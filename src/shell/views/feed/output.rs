@@ -7,8 +7,6 @@
 //! JSON catalog has nowhere to say it, while a renderer has no business
 //! deciding it.
 
-#![allow(dead_code)]
-
 use crate::shell::windowing::window::WindowId;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -81,6 +79,7 @@ impl FeedOutput {
     /// had a control — want only the peer id, and `selected.as_ref().map(…)` at
     /// each of them would read as if the relation were incidental. It is not:
     /// it decides which button the panel draws.
+    #[cfg(test)]
     pub fn selected_peer(&self) -> Option<&str> {
         self.selected.as_ref().map(|s| s.peer_id.as_str())
     }

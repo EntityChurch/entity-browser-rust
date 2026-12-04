@@ -939,12 +939,15 @@ fn append_pending_row(body: &Element, auth: &AuthorizationsView, row: &AuthRow, 
     // Unwired select — the grant profile is read at Authorize-click time, so a
     // change must NOT dispatch (a dispatch would rebuild the row and reset the
     // pick).
+    // The option values are the profiles' own wire tokens, which
+    // `shell/app/authorization.rs` parses back with `GrantProfile::from_token`.
+    use crate::adapters::desktop::backend_auth::GrantProfile;
     let select = components::select_el(
         &[
-            ("file-transfer", &crate::i18n::t("sysoverview.profile_pull", &[])),
-            ("file-transfer-rw", &crate::i18n::t("sysoverview.profile_twoway", &[])),
+            (GrantProfile::FileTransfer.as_str(), &crate::i18n::t("sysoverview.profile_pull", &[])),
+            (GrantProfile::FileTransferRw.as_str(), &crate::i18n::t("sysoverview.profile_twoway", &[])),
         ],
-        "file-transfer",
+        GrantProfile::FileTransfer.as_str(),
     );
 
     let authorize = components::button_el(&crate::i18n::t("btn.authorize", &[]), components::ButtonKind::Primary);
@@ -960,7 +963,7 @@ fn append_pending_row(body: &Element, auth: &AuthorizationsView, row: &AuthRow, 
                 .clone()
                 .dyn_into::<web_sys::HtmlSelectElement>()
                 .map(|s| s.value())
-                .unwrap_or_else(|_| "file-transfer".to_string());
+                .unwrap_or_else(|_| GrantProfile::FileTransfer.as_str().to_string());
             actions.borrow_mut().push(Action::AuthorizePeer {
                 local_peer_id: local.clone(),
                 backend_pid: backend.clone(),

@@ -88,8 +88,6 @@
 //! [`Resumed::FromPage`]: crate::domain::feed::feed_read::Resumed::FromPage
 //! [`Resumed::Behind`]: crate::domain::feed::feed_read::Resumed::Behind
 
-#![allow(dead_code)] // no window calls this yet; the gates are native
-
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::future::Future;

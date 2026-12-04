@@ -299,7 +299,6 @@ impl WindowView for FileTransferWindow {
                 self.load_dir(peers, &target, "", false);
                 self.load_offers(peers, &target);
             }
-            "set_filename" => self.model.set_filename(value),
             // Re-list the share root (Browse / Refresh button).
             "ft_refresh" => {
                 let target = self.model.effective_target(peers);

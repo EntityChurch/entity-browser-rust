@@ -88,8 +88,24 @@ pub struct BindingSpec {
 pub struct RegistryReport {
     pub registry_peer_id: String,
     pub bindings: Vec<IssuedBinding>,
+    /// Every revocation this emission's signed root commits to — the ones asked
+    /// for now and the ones carried forward from earlier emissions (`B-190`).
+    pub revocations: Vec<IssuedRevocation>,
+    /// Peer-relative keys of the files an earlier emission left under
+    /// `system/registry/` that this one's signed root no longer names, removed.
+    pub pruned: Vec<String>,
     pub ttl_ms: u64,
     pub root: SignedRootReport,
+}
+
+/// One revocation in an emission's signed root.
+#[derive(Debug, Clone)]
+pub struct IssuedRevocation {
+    /// The binding it revokes — one an EARLIER emission issued.
+    pub binding_hash: Hash,
+    pub revocation_hash: Hash,
+    /// Asked for in an earlier run and re-committed here, not new.
+    pub carried: bool,
 }
 
 /// One binding this emission issued.
@@ -116,7 +132,36 @@ pub fn emit_registry(
     ttl_ms: u64,
     issued_at_ms: u64,
 ) -> Result<RegistryReport, String> {
-    if bindings.is_empty() {
+    emit_registry_with_revocations(dir, keypair, bindings, &[], ttl_ms, issued_at_ms)
+}
+
+/// [`emit_registry`], also revoking `revoke` — bindings an **earlier** emission
+/// into `dir` issued (`B-190`).
+///
+/// A revocation is written as `entity-registry`'s `handle_revoke` writes one —
+/// the body at `revocation/{own hash}`, the §6a.6 `revocation/by-target/{binding}`
+/// index, the registry's signature over it at the invariant pointer — and every
+/// key is **recorded into the signed root**, so a host that withholds it breaks
+/// the walk instead of serving an absence. `revoked_at` is `issued_at_ms`: the
+/// pinned clock keeps an emission reproducible.
+///
+/// ⛔ **Carried forward, or the next run un-revokes it.** Each run re-commits the
+/// revocations already in `dir` until the binding they revoke has expired
+/// (`issued_at + ttl` — after that the binding refuses itself). A prior
+/// revocation that cannot be read is an error, never dropped.
+///
+/// ⛔ **Refused:** a hash with no binding body in `dir` (a typo, or a binding this
+/// registry never published here — the live handler's `load_binding`), and a
+/// hash this same run issues.
+pub fn emit_registry_with_revocations(
+    dir: &Path,
+    keypair: entity_crypto::Keypair,
+    bindings: &[BindingSpec],
+    revoke: &[Hash],
+    ttl_ms: u64,
+    issued_at_ms: u64,
+) -> Result<RegistryReport, String> {
+    if bindings.is_empty() && revoke.is_empty() {
         return Err("a registry with no bindings names nothing".into());
     }
     if ttl_ms == 0 {
@@ -185,6 +230,8 @@ pub fn emit_registry(
 
     let mut root = RootProjector::new(keypair)?;
     let rid = root.peer_id().to_string();
+    // Every read and refusal of the revocations BEFORE anything is written.
+    let planned = plan_revocations(dir, &rid, revoke, issued_at_ms)?;
 
     // The signer's identity entity. `verify_signed_by_registry` resolves the
     // registry's public key from it, so a projection without it publishes
@@ -275,13 +322,197 @@ pub fn emit_registry(
     // serves it.
     write_names_list(dir, &rid, &issued)?;
 
+    let revocations = write_revocations(dir, &rid, &mut root, &issued, planned)?;
+
     let report = root.finish(dir)?;
+    let pruned = prune_unrecorded(dir, &rid, &root)
+        .map_err(|e| format!("the signed root (seq {}) is published, but {e}", report.seq))?;
     Ok(RegistryReport {
         registry_peer_id: rid,
         bindings: issued,
+        revocations,
+        pruned,
         ttl_ms,
         root: report,
     })
+}
+
+/// Remove the files under `{dir}/{rid}/system/registry/` that this emission's
+/// signed root does not commit to, and return their keys (`B-190`).
+///
+/// Every run re-issues every binding under a new hash, so without this a dropped
+/// name's by-name pointer, the old binding pointers and an expired revocation's
+/// index stay on disk. A signed-root walk ignores them; a reader that trusts the
+/// host's files does not.
+///
+/// ⛔ **After `finish`, never before.** `publish` cleans first because it carries
+/// the prior head across in memory; here a refusal can still come after the
+/// writes begin (`write_revocations`), and a clean before it would leave a
+/// directory with no root, whose next run restarts at `seq 0` — what a consumer
+/// refuses as a rollback. Scoped to the registry's own namespace: the shared
+/// `content/` store holds the binding bodies a later `--revoke` reads, and
+/// `system/signature/` and `system/peer/` are not the registry's alone.
+fn prune_unrecorded(dir: &Path, rid: &str, root: &RootProjector) -> Result<Vec<String>, String> {
+    let peer_dir = dir.join(rid);
+    let names_list = format!("{NAMES_LIST_PATH}.list");
+    let mut pruned = Vec::new();
+    let mut stack = vec![peer_dir.join("system/registry")];
+    while let Some(d) = stack.pop() {
+        let entries = match std::fs::read_dir(&d) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("list {}: {e}", d.display())),
+        };
+        for entry in entries {
+            let path = entry.map_err(|e| format!("list {}: {e}", d.display()))?.path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let Some(key) = path.strip_prefix(&peer_dir).ok().and_then(|p| p.to_str()) else {
+                continue;
+            };
+            let key = key.replace(std::path::MAIN_SEPARATOR, "/");
+            let kept = key == names_list || key.strip_suffix(".bin").is_some_and(|k| root.is_recorded(k));
+            if !kept {
+                std::fs::remove_file(&path).map_err(|e| format!("remove {}: {e}", path.display()))?;
+                pruned.push(key);
+            }
+        }
+    }
+    pruned.sort();
+    Ok(pruned)
+}
+
+/// The revocations of [`emit_registry_with_revocations`], read and checked
+/// before the emission writes anything: the ones already in `dir` that still
+/// matter, then the ones asked for. `(record, revocation entity)`.
+fn plan_revocations(
+    dir: &Path,
+    rid: &str,
+    revoke: &[Hash],
+    now_ms: u64,
+) -> Result<Vec<(IssuedRevocation, entity_entity::Entity)>, String> {
+    use entity_registry::data::RevocationData;
+
+    let mut out: Vec<(IssuedRevocation, entity_entity::Entity)> = Vec::new();
+
+    // ── Carried: every `by-target/{binding}` an earlier emission wrote here.
+    let by_target_dir = dir.join(rid).join(rel(rid, &format!("{}by-target", entity_registry::revocation_prefix(rid))));
+    let mut prior: Vec<std::path::PathBuf> = match std::fs::read_dir(&by_target_dir) {
+        Ok(rd) => rd.map(|e| e.map(|e| e.path())).collect::<Result<_, _>>().map_err(|e| format!("list {}: {e}", by_target_dir.display()))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(format!("list {}: {e}", by_target_dir.display())),
+    };
+    prior.sort();
+    for path in prior {
+        let what = path.display().to_string();
+        let Some(binding) = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_suffix(".bin"))
+            .and_then(crate::base::entity_ref::hash_from_hex)
+        else {
+            return Err(format!("{what}: not a by-target revocation pointer"));
+        };
+        let bytes = std::fs::read(&path).map_err(|e| format!("read {what}: {e}"))?;
+        let rev_hash = super::http_poll::crack_pointer(&bytes).map_err(|e| format!("{what}: {e:?}"))?;
+        let rev = read_body(dir, &rev_hash)?.ok_or_else(|| format!("{what}: the revocation body is not in {}", dir.display()))?;
+        let data = RevocationData::from_entity(&rev).map_err(|e| format!("{what}: {e:?}"))?;
+        if data.revokes != binding {
+            return Err(format!("{what}: the revocation it points at revokes {}, not {}", data.revokes.to_hex(), binding.to_hex()));
+        }
+        // Expired: the binding refuses itself now, and the revocation has
+        // nothing left to say. A binding body we cannot find keeps it.
+        let expired = match read_body(dir, &binding)? {
+            Some(b) => BindingData::from_entity(&b)
+                .ok()
+                .and_then(|b| b.ttl.map(|ttl| b.issued_at.saturating_add(ttl) <= now_ms))
+                .unwrap_or(false),
+            None => false,
+        };
+        if !expired {
+            out.push((IssuedRevocation { binding_hash: binding, revocation_hash: rev_hash, carried: true }, rev));
+        }
+    }
+
+    // ── Asked for now.
+    for binding in revoke {
+        let body = read_body(dir, binding)?;
+        if body.as_ref().is_none_or(|b| BindingData::from_entity(b).is_err()) {
+            return Err(format!(
+                "--revoke={}: no binding with that hash was published in {} — a revocation names a \
+                 binding an earlier `registry` run printed",
+                binding.to_hex(),
+                dir.display()
+            ));
+        }
+        if out.iter().any(|(r, _)| r.binding_hash == *binding) {
+            continue; // already revoked, and carried
+        }
+        let rev = RevocationData { revokes: *binding, revoked_at: now_ms, reason: None }
+            .to_entity()
+            .map_err(|e| format!("revocation encodes: {e:?}"))?;
+        out.push((IssuedRevocation { binding_hash: *binding, revocation_hash: rev.content_hash, carried: false }, rev));
+    }
+    Ok(out)
+}
+
+/// Write and record what [`plan_revocations`] read.
+///
+/// ⚠ The one check that cannot run before the bindings are issued: a revoked
+/// hash this same run issued again (a pinned `--issued-at` equal to the one it
+/// was issued at). Refused before `finish`, so no root commits to it.
+fn write_revocations(
+    dir: &Path,
+    rid: &str,
+    root: &mut RootProjector,
+    issued: &[IssuedBinding],
+    planned: Vec<(IssuedRevocation, entity_entity::Entity)>,
+) -> Result<Vec<IssuedRevocation>, String> {
+    if let Some((r, _)) = planned.iter().find(|(r, _)| issued.iter().any(|b| b.binding_hash == r.binding_hash)) {
+        return Err(format!(
+            "--revoke={}: this run issues that binding — drop its --bind instead of issuing and \
+             revoking it at once",
+            r.binding_hash.to_hex()
+        ));
+    }
+    let mut out = Vec::new();
+    for (record, rev) in planned {
+        let binding = &record.binding_hash;
+        let rev = &rev;
+        let rev_hash = rev.content_hash;
+        let key = rel(rid, &format!("{}{}", entity_registry::revocation_prefix(rid), rev_hash.to_hex()));
+        write_entity(dir, rid, &key, rev)?;
+        root.record(rid, &key, rev);
+        let by_target = rel(rid, &entity_registry::revocation_by_target_path(rid, binding));
+        write_pointer(dir, rid, &by_target, &rev_hash)?;
+        root.record_hash(rid, &by_target, rev_hash);
+        // §2.3 / §6a.6: a peer-issued revocation verifies against the registry key.
+        let (signature, signer) = root.sign_detached(&rev_hash);
+        let sig = entity_types::SignatureData { target: rev_hash, signer, signature }
+            .to_entity()
+            .map_err(|e| format!("signature encodes: {e:?}"))?;
+        let sig_key = rel(rid, &signature_pointer_path(rid, &rev_hash));
+        write_entity(dir, rid, &sig_key, &sig)?;
+        root.record(rid, &sig_key, &sig);
+        out.push(record);
+    }
+    Ok(out)
+}
+
+/// A body `write_entity` put at `content/{aa}/{bb}/{hex}`, verified against its
+/// address. `None` only when the file is absent.
+fn read_body(dir: &Path, h: &Hash) -> Result<Option<entity_entity::Entity>, String> {
+    let hex = h.to_hex();
+    let path = dir.join("content").join(&hex[0..2]).join(&hex[2..4]).join(&hex);
+    match std::fs::read(&path) {
+        Ok(bytes) => super::http_poll::verify_and_decode(&bytes, h)
+            .map(Some)
+            .map_err(|e| format!("{}: {e:?}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("read {}: {e}", path.display())),
+    }
 }
 
 /// §6a name normalization for the by-name key — **the resolver's own function,
@@ -449,8 +680,8 @@ fn write_pointer(dir: &Path, peer_id: &str, key: &str, hash: &Hash) -> Result<()
 // CLI
 // ---------------------------------------------------------------------------
 
-/// `entity-browser registry OUT_DIR --bind=NAME=PEER_ID@ORIGIN [--bind=…] [--ttl-days=N]
-/// [--issued-at=MS]`
+/// `entity-browser registry OUT_DIR --bind=NAME=PEER_ID@ORIGIN [--bind=…] [--revoke=BINDING_HASH …]
+/// [--ttl-days=N] [--issued-at=MS]`
 ///
 /// Identity resolution matches `publish`: the durable publisher keypair by
 /// default, `--identity-seed=hex` / `--demo-identity` to override. **A registry
@@ -469,6 +700,9 @@ fn write_pointer(dir: &Path, peer_id: &str, key: &str, hash: &Hash) -> Result<()
 pub struct RegistryArgs {
     pub out_dir: std::path::PathBuf,
     pub bindings: Vec<BindingSpec>,
+    /// `--revoke=BINDING_HASH`: bindings an earlier run into `out_dir` issued
+    /// (`B-190`, [`emit_registry_with_revocations`]).
+    pub revoke: Vec<Hash>,
     pub ttl_ms: u64,
     /// Inspect an already-emitted tree instead of writing one.
     pub verify: bool,
@@ -496,7 +730,7 @@ pub fn parse_registry_args(args: &[String]) -> Result<RegistryArgs, String> {
     // first non-flag argument and would otherwise be adopted as the output
     // directory — a wrong answer instead of a refusal.
     if let Some(bare) =
-        args.iter().find(|a| matches!(a.as_str(), "--bind" | "--ttl-days" | "--identity-seed" | "--issued-at"))
+        args.iter().find(|a| matches!(a.as_str(), "--bind" | "--revoke" | "--ttl-days" | "--identity-seed" | "--issued-at"))
     {
         return Err(format!(
             "{bare} takes `=`, not a space — write {bare}=VALUE. (With a space the value becomes \
@@ -546,10 +780,23 @@ pub fn parse_registry_args(args: &[String]) -> Result<RegistryArgs, String> {
             _ => return Err(format!("--bind expects NAME=PEER_ID@ORIGIN, got {a:?}")),
         }
     }
+    let mut revoke = Vec::new();
+    for a in args.iter().filter_map(|a| a.strip_prefix("--revoke=")) {
+        match crate::base::entity_ref::hash_from_hex(a.trim()) {
+            Some(h) => revoke.push(h),
+            None => {
+                return Err(format!(
+                    "--revoke expects a binding hash as hex (the 66-character value an earlier \
+                     `registry` run printed), got {a:?}"
+                ))
+            }
+        }
+    }
     // A verify reads a tree that already exists, so it needs no bindings — and
     // demanding them would make the check unreachable for the person most likely
-    // to want it (someone verifying a directory they were handed).
-    if bindings.is_empty() && !verify && !peer_id_only {
+    // to want it (someone verifying a directory they were handed). A run that
+    // only revokes needs none either.
+    if bindings.is_empty() && revoke.is_empty() && !verify && !peer_id_only {
         return Err("at least one --bind=NAME=PEER_ID@ORIGIN is required\n  the @ORIGIN half is \
                     not optional (arch D10) — it becomes the binding's http-poll transport \
                     profile, and without it a consumer resolves WHO but not WHERE"
@@ -564,7 +811,7 @@ pub fn parse_registry_args(args: &[String]) -> Result<RegistryArgs, String> {
         None => DEFAULT_TTL_MS,
     };
 
-    Ok(RegistryArgs { out_dir, bindings, ttl_ms, verify, peer_id_only })
+    Ok(RegistryArgs { out_dir, bindings, revoke, ttl_ms, verify, peer_id_only })
 }
 
 pub fn run(args: &[String]) -> std::process::ExitCode {
@@ -577,7 +824,7 @@ pub fn run(args: &[String]) -> std::process::ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let RegistryArgs { out_dir, bindings, ttl_ms, verify, peer_id_only } = parsed;
+    let RegistryArgs { out_dir, bindings, revoke, ttl_ms, verify, peer_id_only } = parsed;
 
     let keypair = match super::publish::resolve_registry_keypair(args) {
         Ok(kp) => kp,
@@ -658,7 +905,7 @@ pub fn run(args: &[String]) -> std::process::ExitCode {
             .unwrap_or(0),
     };
 
-    match emit_registry(&out_dir, keypair, &bindings, ttl_ms, issued_at_ms) {
+    match emit_registry_with_revocations(&out_dir, keypair, &bindings, &revoke, ttl_ms, issued_at_ms) {
         Ok(r) => {
             println!(
                 "registry published → {} ({} binding(s), ttl {} day(s))",
@@ -666,8 +913,21 @@ pub fn run(args: &[String]) -> std::process::ExitCode {
                 r.bindings.len(),
                 r.ttl_ms / (24 * 60 * 60 * 1000)
             );
-            for IssuedBinding { name, target_peer_id: target, .. } in &r.bindings {
-                println!("  {name} → {target}");
+            for IssuedBinding { name, target_peer_id: target, binding_hash } in &r.bindings {
+                println!("  {name} → {target}  (binding {})", binding_hash.to_hex());
+            }
+            for rev in &r.revocations {
+                println!(
+                    "  revoked binding {}{}",
+                    rev.binding_hash.to_hex(),
+                    if rev.carried { " (carried from an earlier run)" } else { "" }
+                );
+            }
+            if !r.pruned.is_empty() {
+                println!(
+                    "  removed {} file(s) an earlier run left that this signed root no longer names",
+                    r.pruned.len()
+                );
             }
             println!("  registry peer: {}", r.registry_peer_id);
             println!(
@@ -1000,6 +1260,160 @@ mod tests {
         let binding = entity_registry::data::BindingData::from_entity(&got)
             .expect("the by-name key yields the binding itself");
         assert_eq!(binding.name, NAME);
+    }
+
+    /// Emit into `dir` under the 0xE5 registry with one binding per `(name)` and
+    /// the given revocations.
+    fn emit_revoking(dir: &Path, names: &[&str], revoke: &[Hash], ttl: u64, issued_at: u64) -> Result<RegistryReport, String> {
+        let specs: Vec<BindingSpec> = names
+            .iter()
+            .map(|n| BindingSpec { name: (*n).into(), target_peer_id: target_pid(), origin: Some(TEST_ORIGIN.into()) })
+            .collect();
+        emit_registry_with_revocations(dir, entity_crypto::Keypair::from_seed([0xE5; 32]), &specs, revoke, ttl, issued_at)
+    }
+
+    /// Does `key` resolve inside `report`'s SIGNED root (a walk, not a file)?
+    fn in_signed_root(dir: &Path, report: &RegistryReport, key: &str) -> bool {
+        let kp = entity_crypto::Keypair::from_seed([0xE5; 32]);
+        let client = PublishedRootClient::new(
+            DirFetcher::new(dir, &report.registry_peer_id),
+            kp.public_key_bytes().to_vec(),
+            kp.key_type(),
+            Some(report.registry_peer_id.clone()),
+        );
+        client.resolve(&rel(&report.registry_peer_id, key)).expect("the walk runs").is_some()
+    }
+
+    /// ⭐ **`B-190`: a revocation the emitter writes is committed by the signed
+    /// root, and the consumer refuses the binding it names.** v1 issues `NAME`;
+    /// v2 drops it and revokes v1's binding. The consumer here is warmed from the
+    /// whole directory — v1's by-name pointer included — which is a consumer
+    /// that still holds v1: the state a revocation exists for.
+    #[test]
+    fn a_revoked_binding_is_committed_by_the_root_and_refused_by_the_consumer() {
+        let dir = tempfile::tempdir().unwrap();
+        let v1 = emit_revoking(dir.path(), &[NAME, "other.example"], &[], DEFAULT_TTL_MS, now_ms()).expect("v1");
+        let revoked = v1.bindings.iter().find(|b| b.name == NAME).unwrap().binding_hash;
+        let rid = v1.registry_peer_id.clone();
+
+        let (cs, li) = warm_from_dir(dir.path(), &rid);
+        assert!(
+            resolve_one(&cs, &li, &chain_entry(&rid), NAME).is_some_and(|r| r.is_resolved()),
+            "premise: v1's binding resolves before it is revoked"
+        );
+
+        let v2 = emit_revoking(dir.path(), &["other.example"], &[revoked], DEFAULT_TTL_MS, now_ms()).expect("v2");
+        assert_eq!(v2.root.seq, v1.root.seq + 1, "v2 continues v1's sequence");
+        assert_eq!(v2.revocations.len(), 1);
+        assert!(!v2.revocations[0].carried);
+        let by_target = entity_registry::revocation_by_target_path(&rid, &revoked);
+        assert!(in_signed_root(dir.path(), &v2, &by_target), "the by-target index is IN the signed root");
+        let rev_key = format!("{}{}", entity_registry::revocation_prefix(&rid), v2.revocations[0].revocation_hash.to_hex());
+        assert!(in_signed_root(dir.path(), &v2, &rev_key), "and so is the revocation body");
+
+        let (cs, li) = warm_from_dir(dir.path(), &rid);
+        let got = resolve_one(&cs, &li, &chain_entry(&rid), NAME);
+        assert!(
+            !got.as_ref().is_some_and(|r| r.is_resolved()),
+            "a consumer holding v1's binding must refuse it once v2's revocation is served: {got:?}"
+        );
+    }
+
+    /// ⛔ **Carried forward, or the next run un-revokes it** — and dropped once the
+    /// binding it revokes has expired, because then the binding refuses itself.
+    #[test]
+    fn a_revocation_is_carried_by_later_runs_until_its_binding_expires() {
+        let dir = tempfile::tempdir().unwrap();
+        let ttl = 60_000;
+        let v1 = emit_revoking(dir.path(), &[NAME], &[], ttl, ISSUED_AT_MS).expect("v1");
+        let revoked = v1.bindings[0].binding_hash;
+        let rid = v1.registry_peer_id.clone();
+        let by_target = entity_registry::revocation_by_target_path(&rid, &revoked);
+
+        let v2 = emit_revoking(dir.path(), &["other.example"], &[revoked], ttl, ISSUED_AT_MS + 1).expect("v2");
+        assert!(in_signed_root(dir.path(), &v2, &by_target));
+
+        // v3 says nothing about it: still committed, marked carried.
+        let v3 = emit_revoking(dir.path(), &["other.example"], &[], ttl, ISSUED_AT_MS + 2).expect("v3");
+        assert_eq!(v3.revocations.len(), 1, "{:?}", v3.revocations);
+        assert!(v3.revocations[0].carried);
+        assert_eq!(v3.revocations[0].revocation_hash, v2.revocations[0].revocation_hash, "the same revocation, re-committed");
+        assert!(in_signed_root(dir.path(), &v3, &by_target), "a later run must not un-revoke it");
+
+        // Past v1's expiry: nothing left to say.
+        let v4 = emit_revoking(dir.path(), &["other.example"], &[], ttl, ISSUED_AT_MS + ttl + 1).expect("v4");
+        assert!(v4.revocations.is_empty(), "{:?}", v4.revocations);
+        assert!(!in_signed_root(dir.path(), &v4, &by_target));
+    }
+
+    /// ⛔ A hash nobody published here is refused (a typo would otherwise sign a
+    /// revocation of nothing), and so is revoking what this run issues.
+    #[test]
+    fn a_revocation_of_an_unknown_or_same_run_binding_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let v1 = emit_revoking(dir.path(), &[NAME], &[], DEFAULT_TTL_MS, ISSUED_AT_MS).expect("v1");
+        let (ghost, _) = crate::domain::files::file_offer::chunk_bytes(b"no binding").unwrap();
+        let before = walk(dir.path()).len();
+        let err = emit_revoking(dir.path(), &[NAME], &[ghost.content_hash], DEFAULT_TTL_MS, ISSUED_AT_MS + 1).unwrap_err();
+        assert!(err.contains("no binding with that hash was published"), "{err}");
+        assert_eq!(walk(dir.path()).len(), before, "refused before anything is written");
+        // Same instant ⇒ the same binding hash is issued again this run.
+        let same = v1.bindings[0].binding_hash;
+        let err = emit_revoking(dir.path(), &[NAME], &[same], DEFAULT_TTL_MS, ISSUED_AT_MS).unwrap_err();
+        assert!(err.contains("this run issues that binding"), "{err}");
+    }
+
+    /// ⛔ **A name a later run drops stops resolving for a reader that trusts the
+    /// host's files** (`B-190`'s left-over). v2 drops `NAME`; before the prune,
+    /// v1's by-name pointer stayed on disk, and `resolve_one` over the directory
+    /// still resolved it to v1's binding — whose body and signature are valid. The
+    /// body stays in `content/`, so the dropped binding can still be revoked.
+    #[test]
+    fn a_dropped_name_leaves_no_pointer_and_its_binding_can_still_be_revoked() {
+        let dir = tempfile::tempdir().unwrap();
+        let v1 = emit_revoking(dir.path(), &[NAME, "other.example"], &[], DEFAULT_TTL_MS, now_ms()).expect("v1");
+        let dropped = v1.bindings.iter().find(|b| b.name == NAME).unwrap().binding_hash;
+        let rid = v1.registry_peer_id.clone();
+        assert!(v1.pruned.is_empty(), "a first run has nothing to prune: {:?}", v1.pruned);
+
+        let v2 = emit_revoking(dir.path(), &["other.example"], &[], DEFAULT_TTL_MS, now_ms() + 1).expect("v2");
+        let by_name = rel(&rid, &by_name_pointer_path(&rid, NAME));
+        assert!(v2.pruned.contains(&format!("{by_name}.bin")), "{:?}", v2.pruned);
+        assert!(v2.pruned.contains(&format!("{}.bin", body_key(&dropped))), "{:?}", v2.pruned);
+        assert!(!dir.path().join(&rid).join(format!("{by_name}.bin")).exists());
+        assert!(dir.path().join(&rid).join(format!("{NAMES_LIST_PATH}.list")).exists(), "the names list is kept");
+
+        let (cs, li) = warm_from_dir(dir.path(), &rid);
+        let got = resolve_one(&cs, &li, &chain_entry(&rid), NAME);
+        assert!(!got.as_ref().is_some_and(|r| r.is_resolved()), "a dropped name must not resolve from the files: {got:?}");
+        assert!(
+            resolve_one(&cs, &li, &chain_entry(&rid), "other.example").is_some_and(|r| r.is_resolved()),
+            "the name v2 kept still resolves"
+        );
+
+        let v3 = emit_revoking(dir.path(), &["other.example"], &[dropped], DEFAULT_TTL_MS, now_ms() + 2).expect("v3");
+        assert_eq!(v3.revocations.len(), 1);
+        let by_target = entity_registry::revocation_by_target_path(&rid, &dropped);
+        assert!(in_signed_root(dir.path(), &v3, &by_target));
+        assert!(dir.path().join(&rid).join(format!("{}.bin", rel(&rid, &by_target))).exists(), "a committed key is never pruned");
+    }
+
+    /// The CLI half: `--revoke=HEX` parses, a bare `--revoke` is refused by name,
+    /// a non-hex value is refused, and a revoke-only run needs no `--bind`.
+    #[test]
+    fn revoke_parses_and_a_revoke_only_run_needs_no_bind() {
+        let hex = target_hash_hex();
+        let a = parse_registry_args(&argv(&["registry", "out", &format!("--revoke={hex}")])).expect("parses");
+        assert_eq!(a.revoke.len(), 1);
+        assert!(a.bindings.is_empty());
+        let err = parse_registry_args(&argv(&["registry", "out", "--revoke", &hex])).unwrap_err();
+        assert!(err.contains("--revoke takes `=`"), "{err}");
+        let err = parse_registry_args(&argv(&["registry", "out", "--revoke=nothex"])).unwrap_err();
+        assert!(err.contains("--revoke expects a binding hash"), "{err}");
+    }
+
+    fn target_hash_hex() -> String {
+        crate::domain::files::file_offer::chunk_bytes(b"x").unwrap().0.content_hash.to_hex()
     }
 
     /// **F4, measured.** Arch ruled (`ROUTING-2026-08-18-b` §2) that a signed

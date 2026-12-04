@@ -34,8 +34,6 @@
 //! `ctx.store().on_prefix_change_seeded(prefix, …)` (Direct) /
 //! `Peers::observe_with_events(…)` (cross-arm normalized).
 
-#![allow(dead_code)]
-
 use entity_entity::Entity;
 
 /// Entity type of both selection slots (guide §5.4).

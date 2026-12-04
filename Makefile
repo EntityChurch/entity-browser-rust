@@ -401,7 +401,7 @@ help:
 	@echo "  save-full-probe — a real full disk: told, recovered, nothing lost (B-153)"
 	@echo
 	@echo "  wasm / wasm-release / serve / build-serve / e2e-worker"
-	@echo "    e2e-worker  T=<test> UNTIL=<phase> SKIP_BUILD=1 narrow the run"
+	@echo "    e2e-worker  WEBDRIVER=<your grid> (required); T=<test> UNTIL=<phase> SKIP_BUILD=1 narrow; E2E_DISPLAY=1 runs the Tauri leg"
 	@echo "    e2e-phases  list what T= and UNTIL= accept"
 	@echo "    e2e-webrtc  two-browser §6.5 WebRTC S5 gate (host podman; BUILD=1 rebuilds dist/)"
 	@echo "    e2e-webrtc-nat  NEGATIVE control: isolated networks, media must NOT cross (the ICE gap)"
@@ -1120,7 +1120,7 @@ LINT_CHECKS := ./tools/ui-lint.sh ./tools/net-lint.sh ./tools/foreign-cache-lint
   "python3 tools/i18n_untranslated_check.py" "python3 tools/i18n_drift_check.py" \
   ./tools/agents-size-lint.sh ./tools/tree-hygiene.sh ./tools/structure-lint.sh "python3 tools/part-map.py --check" \
   "python3 tools/enforcement-lint.py" "python3 tools/src-path-lint.py" "python3 tools/doc-attr-lint.py" \
-  "python3 tools/memory-index-check.py" "python3 tools/rustlex.py" "python3 tools/lint-canaries.py"
+  "python3 tools/memory-index-check.py" "python3 tools/ref-lint.py" "python3 tools/rustlex.py" "python3 tools/lint-canaries.py"
 lint: image
 	$(call RUN,cargo clippy -- -D warnings && cargo clippy --tests -- -D warnings && cargo clippy --features e2e --tests -- -D warnings && ./tools/run-parallel.sh $(LINT_CHECKS))
 
@@ -1228,12 +1228,18 @@ wasm-measurement: image
 # the port is never an issue either way (the test launches the desktop with
 # both ENTITY_BROWSER_*_PORT=0 — any free port — and reads ws_addr from the
 # READY line).
-E2E_DISPLAY_ARGS = $(shell \
+# ⛔ OPT-IN since 2026-11-25: E2E_DISPLAY=1. Until then a display in the caller's
+# environment was enough to run the Tauri WebView leg, which is a standing red on
+# this host (bisected 2026-09-03, `memory/testing-and-the-gates`). The memory entry
+# naming the headless spelling was missed by two sessions running in a row, each
+# reporting a false red. So headless is the default and the leg is asked for by name.
+E2E_DISPLAY ?=
+E2E_DISPLAY_ARGS = $(if $(filter 1,$(strip $(E2E_DISPLAY))),$(shell \
   if [ -n "$$WAYLAND_DISPLAY" ] && [ -S "$$XDG_RUNTIME_DIR/$$WAYLAND_DISPLAY" ]; then \
     echo "--security-opt label=disable -e XDG_RUNTIME_DIR=/tmp/xdg -e WAYLAND_DISPLAY=$$WAYLAND_DISPLAY -e GDK_BACKEND=wayland -v $$XDG_RUNTIME_DIR/$$WAYLAND_DISPLAY:/tmp/xdg/$$WAYLAND_DISPLAY $(if $(wildcard /dev/dri),--device /dev/dri,) -e WEBKIT_DISABLE_DMABUF_RENDERER=1 -e WEBKIT_DISABLE_COMPOSITING_MODE=1"; \
   elif [ -n "$$DISPLAY" ]; then \
     echo "--security-opt label=disable -e DISPLAY=$$DISPLAY -e GDK_BACKEND=x11 -v /tmp/.X11-unix:/tmp/.X11-unix $(if $(wildcard /dev/dri),--device /dev/dri,) -e WEBKIT_DISABLE_DMABUF_RENDERER=1 -e WEBKIT_DISABLE_COMPOSITING_MODE=1"; \
-  fi)
+  fi),)
 
 # E2E browser test (exercises Worker mode via `?worker=1`). Requires
 # the Selenium-firefox container running on :4444 — see
@@ -1407,6 +1413,23 @@ e2e-grid-down:
 	@podman rm -f $(GRID_NAME) >/dev/null 2>&1 && echo ">>> removed $(GRID_NAME)" || echo ">>> $(GRID_NAME) was not running"
 
 e2e-worker: image
+	@# ⛔ NAME THE GRID (2026-11-25). The `WEBDRIVER ?=` default is :4444, which
+	@# other seats on this box hold, and `setup()` reaps every session on the grid
+	@# it is pointed at. Memory said so; a session still ran on it. A default that
+	@# is the wrong answer here is refused, not warned about. Naming :4444
+	@# explicitly is allowed: it is then a choice, not an inheritance.
+ifeq ($(origin WEBDRIVER),file)
+	@echo ">>> REFUSING: no WEBDRIVER named. :4444 is shared on this box, and the suite reaps every"
+	@echo "    session on the grid it uses. Stand up your own and name it:"
+	@echo "      make e2e-grid GRID_PORT=4466 && make e2e-worker WEBDRIVER=http://localhost:4466"
+	@echo "    (or WEBDRIVER=http://localhost:4444 if you are sure that grid is yours)"
+	@exit 2
+endif
+ifeq ($(filter 1,$(strip $(E2E_DISPLAY))),)
+	@echo ">>> headless: the Tauri WebView phases SKIP. E2E_DISPLAY=1 runs them (standing red on this host)."
+else
+	@echo ">>> E2E_DISPLAY=1: the Tauri WebView phases run$(if $(strip $(E2E_DISPLAY_ARGS)),, — but NO display was found, so they skip anyway)."
+endif
 	@$(call RUN,$(E2E_PREFLIGHT),--network host)
 	# The e2e dist is built WITH `--features demo-apps`: the launcher→player
 	# e2e (Phase 2h.2) needs a deterministic baked app (war/calculator) to

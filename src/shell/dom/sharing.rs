@@ -123,16 +123,11 @@ fn render_row(row: &ShareRow, ctx: &DomCtx) -> Element {
         }
     }
 
-    // **They may** — read, watch, and (named peers only) notify us. The third
-    // is the disclosure of what a standing follow costs today (`K-25`); a
-    // person cannot weigh a grant whose third clause is invisible.
+    // **They may** — read, and watch.
     let may = util::create_element("div");
     let mut words = vec![crate::i18n::t("sharing.may_read", &[])];
     if row.may_watch {
         words.push(crate::i18n::t("sharing.may_watch", &[]));
-    }
-    if row.may_notify {
-        words.push(crate::i18n::t("sharing.may_notify", &[]));
     }
     util::set_text(&may, &words.join(" · "));
 

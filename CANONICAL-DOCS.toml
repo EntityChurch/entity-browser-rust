@@ -137,15 +137,10 @@ blurb = "The in-app entity shell: 20-verb reference, keybindings, alias system, 
 group = "Tools"
 
 # ── How we work — Disciplines & Doctrines (the methodology this repo runs) ────
-# The browser-substrate methodology: the lens (charter), the procedures
-# (doctrines), and the substrate ground-truth model. CLAUDE.md tags these
-# "⭐ READ FIRST"; they were dropped from v0.8.0 (the release-filter gap).
-[[doc]]
-path  = "docs/architecture/specs/DISCIPLINE-REFRAME-BROWSER-SUBSTRATE.md"
-title = "Discipline charter — browser substrate (the lens)"
-blurb = "THE LENS: an L5 app on a double sandwich (browser-as-userspace-OS + entity-OS kernel). 16 ratified disciplines (D1–D11 inherited, D12–D16 browser-native, each earned by a shipped bug) plus candidates from D17 up, the per-diff review questions, and the anti-pattern catalog AP1–AP25 — each entry pinned to the commit that earned it."
-group = "How we work"
-
+# The browser-substrate methodology: the procedures (doctrines) and the
+# substrate ground-truth model. The lens (the charter) is internal since
+# 2026-11-25 — its [[living]] block below says why. These were dropped from
+# v0.8.0 by the release-filter gap and declared here to fix it.
 [[doc]]
 path  = "docs/architecture/specs/DOCTRINES-BROWSER-SUBSTRATE.md"
 title = "Doctrines — browser substrate (the procedures)"
@@ -167,16 +162,7 @@ group = "How we work"
 [[doc]]
 path  = "AGENTS.md"
 title = "AGENTS.md"
-blurb = "The durable agent context and operating agreement for this repo — the repo-specific half: build and test verbs, code conventions, boundaries, and an index into the gotchas reference."
-group = "How we work"
-
-# Split out of AGENTS.md so that file could stay short enough to be read in full.
-# It is the evidence half of the operating agreement — declared in the same commit
-# that created it, because AGENTS.md links into it by section.
-[[doc]]
-path  = "docs/architecture/guides/GOTCHAS.md"
-title = "Repo gotchas — the load-bearing failure modes"
-blurb = "The failure modes this codebase has actually produced, grouped by area: rendering and the frame loop, subscriptions and dirty signals, the Direct/Worker arm split, connection liveness, WebRTC and rendezvous, the publishing trust chain, content sites, apps, file transfer, packaging, the test harness, and the operator surface. Every entry was earned by a shipped bug; AGENTS.md indexes it by what you are about to change."
+blurb = "The durable agent context and operating agreement for this repo — the repo-specific half: build and test verbs, code conventions, boundaries, and the trigger table into the earned-lesson ledger."
 group = "How we work"
 
 [[doc]]
@@ -411,6 +397,22 @@ internal = true
 # ([ADR-0012] Am. 1). Move it to [[doc]] when it has been rewritten for a stranger.
 [[living]]
 path     = "docs/architecture/specs/MODEL-REACTIVE-DATA-FLOW.md"
+internal = true
+
+# The discipline charter and GOTCHAS: UNPUBLISHED 2026-11-25 (docs restructure S1; the operator's call on plan
+# §6 item 3 — "the gotchas was always supposed to be in memory"). Both are written to the next session, not to a
+# reader: the charter is 309 KB of which the AP catalog is 220, GOTCHAS is 648 KB, and both cite internal SHAs,
+# B- rows and sibling paths on nearly every entry ([ADR-0012] Am. 1). Declared [[living]] so they stay durable and
+# every "must be declared" gate (src-path-lint's non-dated living set) still reads them. The published AGENTS.md,
+# the doctrines and the substrate model still link the charter by name: a reader outside gets the doctrine without
+# its lens, which is a document owed (a stranger's charter, the D entries only), not a reason to publish this one.
+[[living]]
+path     = "docs/architecture/specs/DISCIPLINE-REFRAME-BROWSER-SUBSTRATE.md"
+internal = true
+
+# GOTCHAS was folded into memory the same day (S4) and is a stub of 13 anchors now.
+[[living]]
+path     = "docs/architecture/guides/GOTCHAS.md"
 internal = true
 
 # Per-counterpart trackers: what is open between this repo and another one.

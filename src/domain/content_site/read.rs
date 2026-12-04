@@ -19,7 +19,8 @@
 //! (fetch a *remote* peer's site to republish) are the deferred HTTP-poll
 //! job — this reads the **bound peer's own** sites.
 
-#![allow(dead_code)] // the export consumer is native-only; the reader is arm-neutral
+// The reader is arm-neutral, and its only consumers are the native export and publish paths.
+#![cfg(not(target_arch = "wasm32"))]
 
 use std::collections::BTreeSet;
 

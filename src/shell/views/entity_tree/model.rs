@@ -791,8 +791,6 @@ impl EntityTreeModel {
             })
             .collect();
 
-        let match_count = rows.len();
-
         let footer = TreeFooter {
             entity_count: peers.entity_count(&self.peer_id),
             path_count: peers.path_count(&self.peer_id),
@@ -808,8 +806,6 @@ impl EntityTreeModel {
             footer,
             document,
             inspector,
-            search: inner.search.clone(),
-            match_count,
             selection_source: inner.selection_source.to_wire(),
         }
     }
@@ -970,10 +966,10 @@ fn build_inspector_view(current_path: Option<&str>, entity: Option<&Entity>, wai
     };
     let Some(entity) = entity else {
         if waiting.unreadable {
-            return InspectorView::Unreadable { path: path.to_string() };
+            return InspectorView::Unreadable;
         }
         if waiting.loading {
-            return InspectorView::Loading { path: path.to_string() };
+            return InspectorView::Loading;
         }
         return InspectorView::NotFound { path: path.to_string() };
     };
@@ -1004,7 +1000,6 @@ fn build_inspector_view(current_path: Option<&str>, entity: Option<&Entity>, wai
         .collect();
 
     InspectorView::Entity {
-        path: path.to_string(),
         fields,
         raw_hash_hex,
     }
@@ -1195,7 +1190,7 @@ mod tests {
         for _ in 0..3 {
             let out = model.render_output(&peers);
             assert!(matches!(&out.document, DocumentView::Unreadable { path: p } if *p == path), "{:?}", out.document);
-            assert!(matches!(out.inspector, InspectorView::Unreadable { .. }), "{:?}", out.inspector);
+            assert!(matches!(out.inspector, InspectorView::Unreadable), "{:?}", out.inspector);
         }
     }
 

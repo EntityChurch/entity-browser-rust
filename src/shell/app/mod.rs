@@ -610,6 +610,8 @@ fn spawn_worker_sdk_for_peer_into(
             webrtc_enabled,
         },
         additional_peers: vec![],
+        // No app handler: the Direct arm installs the files handler on the
+        // system peer only, and so does the Worker arm.
         handlers: vec![],
         opfs_root,
         webrtc,
@@ -1129,7 +1131,7 @@ impl EntityApp {
     /// become no-op stubs in Worker mode.
     #[cfg(target_arch = "wasm32")]
     pub async fn new_wasm_worker() -> Result<(Self, BootPlan), wasm_bindgen::JsValue> {
-        use entity_wasm_worker_protocol::{InitParams, PersistedPeer as WirePersistedPeer};
+        use entity_wasm_worker_protocol::{HandlerSpec as WireHandlerSpec, InitParams, PersistedPeer as WirePersistedPeer};
         use entity_wasm_worker_proxy::WorkerProxy;
 
         // Drain any pending OPFS tombstones before any worker spawn —
@@ -1262,7 +1264,9 @@ impl EntityApp {
             primary_peer: to_wire(primary, primary_webrtc_enabled),
             // Restored peers: explicit `false` — enable is never inherited.
             additional_peers: persisted.into_iter().map(|p| to_wire(p, false)).collect(),
-            handlers: vec![],
+            // The app's one handler (`B-189`): the Worker registers it on this
+            // primary before `Ready`, as the Direct arm does at boot below.
+            handlers: vec![WireHandlerSpec { pattern: crate::domain::files::person_files::handler::PATTERN.to_string() }],
             opfs_root: Some(format!("workers/{}", primary_peer_id)),
             // v11: the establisher capability hoisted above (a single
             // `webrtc_init_config()` — reused here so it logs once). `None` on a
@@ -1447,6 +1451,9 @@ impl EntityApp {
                     Err(e) => tracing::warn!(error = %e, "files: the handler did not register — shared folders serve no bytes"),
                 }
             });
+        } else {
+            // The Worker registers it itself, on Init (`InitParams.handlers`).
+            tracing::info!("files: the system peer is Worker-hosted — the Worker registers the files handler");
         }
         let kept_take_back = {
             let pid = peer_manager.system_peer_id().to_string();

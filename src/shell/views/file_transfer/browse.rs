@@ -545,6 +545,7 @@ impl FsBrowseCache {
     }
 
     /// The selected file's full tree path (for display), if a file is selected.
+    #[cfg(test)]
     pub fn selected_full_path(&self) -> Option<String> {
         let inner = self.inner.lock().unwrap();
         let sel = inner.selected.as_ref()?;

@@ -328,12 +328,12 @@ fn render_inspector_panel(container: &Element, view: &InspectorView) {
             util::set_text(&p, &crate::i18n::t("entitytree.no_entity_at", &[("path", path)]));
             util::append(container, &p);
         }
-        InspectorView::Loading { .. } => {
+        InspectorView::Loading => {
             let p = util::create_element("p");
             util::set_text(&p, &crate::i18n::t("state.loading", &[]));
             util::append(container, &p);
         }
-        InspectorView::Unreadable { .. } => {
+        InspectorView::Unreadable => {
             util::append(container, &crate::shell::dom::components::error(&crate::i18n::t("state.unreadable", &[])));
         }
         InspectorView::Entity {

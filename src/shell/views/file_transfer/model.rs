@@ -1,6 +1,6 @@
 //! File Transfer model.
 //!
-//! Slice 0 holds only ephemeral session state (selected target + filename)
+//! Slice 0 holds only ephemeral session state (the selected target)
 //! in an `Arc<Mutex<_>>` — no tree persistence yet. What's worth persisting
 //! (transfer history, remembered shares, grants) is a later-phase decision
 //! (DESIGN-CROSS-DEVICE-FILE-TRANSFER §0). Results surface via the shared
@@ -31,10 +31,6 @@ use super::output::{FileTransferOutput, OwnOffer, TargetAccess, TargetOption};
 /// *authorizes* the read, and refuses when they differ. Absence of any of the
 /// three is a failure too, not a pass (`AP77`).
 pub use crate::domain::files::local_files::SHARE_PREFIX;
-
-/// Default file to pull — the backend seeds this so a fresh pairing always
-/// has something to transfer.
-pub const DEFAULT_FILENAME: &str = "welcome.txt";
 
 /// Classify the target's access from the event-log results — the honest,
 /// ground-truth signal. Scans newest-first for the most recent operation
@@ -149,7 +145,6 @@ pub fn pick_target(selected: &str, known: &[(String, bool)]) -> String {
 struct FileTransferState {
     /// Selected target peer id, or empty for "auto / first connected".
     selected_target: String,
-    filename: String,
 }
 
 #[derive(Debug)]
@@ -172,7 +167,6 @@ impl FileTransferModel {
             peer_id,
             inner: Arc::new(Mutex::new(FileTransferState {
                 selected_target: String::new(),
-                filename: DEFAULT_FILENAME.to_string(),
             })),
             event_log: crate::shell::event_log_cache::EventLogCache::new(),
             browse: FsBrowseCache::new(),
@@ -204,10 +198,6 @@ impl FileTransferModel {
 
     pub fn select_target(&self, value: &str) {
         self.inner.lock().unwrap().selected_target = value.to_string();
-    }
-
-    pub fn set_filename(&self, value: &str) {
-        self.inner.lock().unwrap().filename = value.to_string();
     }
 
     // -- Pure read API --
@@ -312,13 +302,11 @@ impl FileTransferModel {
             selected_target: effective_target,
             target_options,
             share_prefix: SHARE_PREFIX.to_string(),
-            filename_initial: state.filename.clone(),
             access,
             target_reach,
             tree_rows,
             root_listed: self.browse.root_listed(),
             root_loading: self.browse.root_loading(),
-            selected_full_path: self.browse.selected_full_path(),
             selected_pull: self.browse.selected_pull(),
             browse_error: self.browse.error(),
             browse_unreachable: self.browse.unreachable(),

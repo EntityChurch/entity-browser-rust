@@ -1009,6 +1009,20 @@ pub async fn hold_from(
 /// lives under their folder id there and ours here (`B-187`); and
 /// `Holder::Local` is a **rebind** — bytes this peer holds in one namespace,
 /// bound into another, every batch read here and none fetched.
+/// ⛔ **The phrase every *the holder did not serve this blob* error carries** —
+/// a `content-response` that lists it in `missing`. Since `A-23b-1` that is also
+/// how a holder answers a blob it holds and may not give you (another folder's
+/// blob through your path, a version it has moved past), so a reader cannot
+/// tell the two apart, and must not try. Read it through [`is_not_served`].
+pub const NOT_SERVED: &str = "does not hold this file's contents";
+
+/// Did the holder decline this blob at this path — no file there (`404`), or
+/// the blob in `missing`? The one test a caller with another road to try (a
+/// keep-both copy, a renamed file: `folder_sync::hold`) asks.
+pub fn is_not_served(why: &str) -> bool {
+    why.contains("status 404") || why.contains(NOT_SERVED)
+}
+
 pub async fn hold_into(
     dispatch: &DispatchHandle,
     source: Holder<'_>,
@@ -1029,7 +1043,7 @@ pub async fn hold_into(
     if !blob_was_held {
         fetch_into(dispatch, source, &remote_ns, &head, &[*blob]).await?;
         if !head.has(blob) {
-            return Err(format!("peer {remote_pid} does not hold this file's contents ({})", blob.to_hex()));
+            return Err(format!("peer {remote_pid} {NOT_SERVED} ({})", blob.to_hex()));
         }
     }
     let (size, chunk_hashes) = blob_chunk_hashes_async(&head, blob).await.map_err(|e| format!("blob decode: {e}"))?;
@@ -1223,7 +1237,7 @@ async fn walk_closure_bounded<P: Fn(usize, usize), S: FnMut(&[u8])>(
                 blob.to_hex()
             ),
             Holder::File { peer, path, .. } => format!(
-                "peer {peer} did not return the file at {path} ({}) — it may have changed",
+                "peer {peer} {NOT_SERVED} at {path} ({}) — it may have changed",
                 blob.to_hex()
             ),
             Holder::Local => format!(

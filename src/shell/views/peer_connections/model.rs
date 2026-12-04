@@ -318,7 +318,6 @@ impl PeerConnectionsModel {
                 ),
                 remote_pid: r.remote_pid,
                 addr: r.addr,
-                last_seen: r.last_seen,
                 // A real registry entry — Forget drops it and the row goes.
                 forgettable: true,
             })
@@ -360,7 +359,7 @@ impl PeerConnectionsModel {
         // fine. Metadata + the kernel liveness read-model is what actually knows.
         //
         // Deduped by peer id, registry row wins: it carries the address the user
-        // actually dialed and a real `last_seen`.
+        // actually dialed.
         for bp in &backend_peers {
             if known_peers.iter().any(|k| k.remote_pid == bp.peer_id) {
                 continue;
@@ -369,10 +368,6 @@ impl PeerConnectionsModel {
                 remote_pid: bp.peer_id.clone(),
                 display: bp.display.clone(),
                 addr: bp.connect_addresses.first().cloned().unwrap_or_default(),
-                // No successful *manual* connect is recorded for an
-                // auto-connected peer, and inventing a timestamp would be a
-                // lie in a field named `last_seen`.
-                last_seen: 0,
                 status: crate::adapters::connectivity::peer_liveness::conn_display(
                     crate::adapters::connectivity::peer_liveness::liveness_of(peers, &bp.peer_id),
                     dials.hint(&bp.peer_id),
@@ -387,7 +382,7 @@ impl PeerConnectionsModel {
         // to reach a peer *here*. The WebView frontend never binds a
         // listener, so this is the system's Tauri-managed backend peer, whose
         // listen address (now the host LAN IP — see src-tauri connectable_addr) arrives via
-        // IPC into peer metadata and is surfaced in `backend_peers`.
+        // IPC into peer metadata and is gathered into `backend_peers` above.
         //
         // When nothing here listens (e.g. a plain browser with no backend
         // started) there is no useful QR — leave it `None` so the display
@@ -465,7 +460,6 @@ impl PeerConnectionsModel {
             window_id: self.window_id,
             bound_peer,
             known_peers,
-            backend_peers,
             address_input_initial: self.inner.lock().unwrap().address.clone(),
             last_attempt: attempt.read(),
             qr_payload,

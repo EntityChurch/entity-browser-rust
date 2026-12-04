@@ -5,8 +5,6 @@
 //! the form; section organization (h3 headings, layout) lives in the
 //! renderer.
 
-#![allow(dead_code)]
-
 use crate::shell::windowing::window::WindowId;
 
 /// Top-level output for one render pass of the Settings window.
@@ -146,6 +144,7 @@ pub struct SessionSettings {
     pub show_toggle: bool,
     /// Whether Phase-1 fast paint is enabled (cut 2c): paint the remote home
     /// over HTTP while the peer boots. User-flippable kill switch.
+    #[allow(dead_code)] // a held seam: the checkbox is unrendered while `boot_fast_paint::DISABLED_FOR_CONSOLIDATION` holds (`dom/settings.rs`, B-21)
     pub fast_paint: bool,
     /// Whether the overlay is locked (lockdown posture). Read-only in the UI
     /// for now — set by the per-domain deployment config (`site_mode.locked`).

@@ -20,7 +20,6 @@
 //! renderer (the "shared render-lib" item, O2/A6).
 
 #![cfg(not(target_arch = "wasm32"))]
-#![allow(dead_code)] // driven by the demo emitter + the test below
 
 use std::fs;
 use std::path::Path;

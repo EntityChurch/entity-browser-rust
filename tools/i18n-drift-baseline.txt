@@ -1046,7 +1046,6 @@ sharing.kind_folder a0086bc0fc4010bf translated
 sharing.kind_offer_list f0f4fb07c1ee3e19 translated
 sharing.kind_site fcc33b632c7419d7 translated
 sharing.kind_subtree d972e4ba647020a8 translated
-sharing.may_notify 94bd0fe1f8f259f5 translated
 sharing.may_read edc7d1815f68353c translated
 sharing.may_watch a2e4f894aaed7ac2 translated
 sharing.stop_listing 242e0a238d57c708 translated

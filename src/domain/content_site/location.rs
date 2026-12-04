@@ -25,8 +25,6 @@
 //! where this lives, shared by the live overlay nav, static export, and the
 //! demo content.
 
-#![allow(dead_code)] // window/renderer consumers land in P1
-
 /// A concrete page address: which peer (None = the bound/current
 /// peer), which site, which page (empty = the site's root page).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
@@ -38,6 +36,7 @@ pub struct Location {
 
 impl Location {
     /// A location on the current peer at the site root.
+    #[cfg(test)]
     pub fn site_root(site_id: impl Into<String>) -> Self {
         Self { peer_id: None, site_id: site_id.into(), page: String::new() }
     }

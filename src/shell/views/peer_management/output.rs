@@ -1,8 +1,6 @@
 //! Renderer-neutral output for the Peer Management window.
 
-#![allow(dead_code)]
-
-use crate::adapters::desktop::peer_display::{PeerDescriptor, PeerDisplay};
+use crate::adapters::desktop::peer_display::PeerDescriptor;
 
 /// One selectable create-peer mode + whether it's creatable in this runtime.
 /// Unsupported modes are rendered disabled with `reason` appended, so a config
@@ -50,8 +48,6 @@ pub struct PeerManagementOutput {
 pub struct PeerRow {
     pub peer_id: String,
     pub short_pid: String,
-    /// Structural classification (which SDK hosts it) — drives badge color.
-    pub kind: PeerDisplay,
     /// The truthful role · runtime · storage facets, replacing the old single
     /// "backend (memory)"-style role string. Rendered as a glyph + chips.
     pub descriptor: PeerDescriptor,

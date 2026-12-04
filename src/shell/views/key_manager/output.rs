@@ -4,8 +4,6 @@
 //! tree-backed peer registry. No private key material — `peer_id` is
 //! the Ed25519-derived public identity.
 
-#![allow(dead_code)]
-
 #[derive(Debug, Clone)]
 pub struct KeyManagerOutput {
     pub keys: Vec<KeyEntry>,

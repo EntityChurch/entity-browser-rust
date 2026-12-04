@@ -106,9 +106,8 @@
 
 // `publish --gather=<peer>@<dir>` reaches the plan half since 2026-09-12
 // (`publish_axes::MirrorAxis`) and `feed_fetch::OriginMirrorSource` reaches the
-// read half from a browser; what stays unused is the WASM side of the planner,
-// since a gatherer writes a directory.
-#![allow(dead_code)]
+// read half from a browser. The planner is native-only, since a gatherer writes a
+// directory: its items carry the gate, and the read half compiles on both arms.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -132,6 +131,7 @@ use crate::domain::feed::feed_read::{finish_entry, recomputed_hash, FeedSource, 
 /// `app/feed/entries/{hex}` and `system/signature/{hex}` under the author, and a
 /// mirror's origin answers both because the gatherer wrote them there.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg(not(target_arch = "wasm32"))]
 pub struct Carried {
     pub peer: String,
     pub key: String,
@@ -141,6 +141,7 @@ pub struct Carried {
 /// Everything one mirror publish emits: the gatherer's signed record, the
 /// foreign bytes it carries, and the hash-addressed closure beneath them.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg(not(target_arch = "wasm32"))]
 pub struct MirrorPlan {
     pub record: FeedMirror,
     /// §6.0a's key-addressed pages, in **gather** order, page 0 first.
@@ -176,6 +177,7 @@ pub struct MirrorPlan {
     pub content: Vec<Entity>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl MirrorPlan {
     /// How many entries this mirror holds, across every page.
     pub fn entry_count(&self) -> usize {
@@ -207,6 +209,7 @@ impl MirrorPlan {
 
 /// Why a gather refused to plan.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg(not(target_arch = "wasm32"))]
 pub enum GatherError {
     /// A row's bytes do not hash to the address the row claims. **Refused at the
     /// gatherer**, not passed on: republishing it would bind bytes under a name
@@ -233,6 +236,7 @@ pub enum GatherError {
     ClosureDoesNotAddress { claimed: Hash, actual: Hash },
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl std::fmt::Display for GatherError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -303,6 +307,7 @@ impl std::fmt::Display for GatherError {
 /// required argument rather than an `Option` with a convenient default — a
 /// caller passing `&[]` is *saying* this is a first gather.
 #[allow(clippy::result_large_err)] // Err carries two inline 66-byte Hashes; returned once per gather plan, boxing would churn every match site
+#[cfg(not(target_arch = "wasm32"))]
 pub fn plan_mirror(
     gathered_by: &str,
     subject: &MirrorSubject,

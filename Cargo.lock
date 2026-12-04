@@ -691,6 +691,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "entity-browser-files-handler"
+version = "0.10.0"
+dependencies = [
+ "ciborium",
+ "entity-capability",
+ "entity-content",
+ "entity-ecf",
+ "entity-entity",
+ "entity-handler",
+ "entity-hash",
+ "entity-local-files",
+ "entity-sdk",
+]
+
+[[package]]
 name = "entity-browser-rust"
 version = "0.10.0"
 dependencies = [
@@ -698,6 +713,7 @@ dependencies = [
  "ciborium",
  "console_error_panic_hook",
  "dirs",
+ "entity-browser-files-handler",
  "entity-capability",
  "entity-content",
  "entity-crypto",
@@ -745,6 +761,7 @@ name = "entity-browser-worker"
 version = "0.10.0"
 dependencies = [
  "console_error_panic_hook",
+ "entity-browser-files-handler",
  "entity-peer",
  "entity-sdk",
  "entity-wasm-worker-host",

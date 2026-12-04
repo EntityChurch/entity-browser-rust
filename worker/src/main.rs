@@ -7,9 +7,11 @@
 //! so a single `make wasm` produces both. The whole file is
 //! `#[cfg(target_arch = "wasm32")]` — it only compiles on the wasm32 target.
 //!
-//! Phase 3.0 — `Vec::new()` for handler factories: SDK bootstrap
-//! handlers cover everything Settings + Event Log pilots need. Phase 1.x
-//! revisits when a custom-handler consumer materializes.
+//! **One handler factory: the person's files** (`app/files`, `B-189`). The SDK
+//! registers its own system handlers at build; this is the app's one handler,
+//! registered on the Init primary when the main thread names it in
+//! `InitParams.handlers` — so a folder shared from a Worker-hosted peer serves
+//! its bytes, as it does from a Direct one.
 
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
@@ -20,7 +22,17 @@ pub fn worker_main() {
     console_error_panic_hook::set_once();
     init_worker_tracing();
     install_worker_error_capture();
-    entity_wasm_worker_host::run_worker(Vec::new());
+    entity_wasm_worker_host::run_worker(handler_factories());
+}
+
+/// The handlers this binary can register, each run only if `Init` asks for it.
+#[cfg(target_arch = "wasm32")]
+fn handler_factories() -> Vec<entity_wasm_worker_host::HandlerFactory> {
+    use entity_browser_files_handler as files;
+    vec![entity_wasm_worker_host::HandlerFactory::with_install(
+        files::PATTERN,
+        Box::new(|ctx, pid| Box::pin(async move { files::install_on(&ctx, &pid).await })),
+    )]
 }
 
 #[cfg(target_arch = "wasm32")]

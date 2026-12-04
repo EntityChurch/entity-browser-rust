@@ -114,10 +114,6 @@
 // module exists to argue against. When a window follows a feed, that half moves
 // and this gate narrows to the emitter.
 #![cfg(not(target_arch = "wasm32"))]
-// `publish --ingest-feed` reaches this since 2026-09-10 (`publish_axes::FeedAxis`)
-// and the browser cannot: this module is native-only, so the WASM build sees
-// every item here as unused. The gate that matters is `make site FEED=…`.
-#![allow(dead_code)]
 
 use std::path::Path;
 

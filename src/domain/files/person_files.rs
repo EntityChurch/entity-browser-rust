@@ -115,7 +115,7 @@
 //! `B-187` every folder shared one granted namespace, so a share of one folder
 //! reached the bytes of all of them (`FILES` A4-2, `W-21t-1`).
 
-use entity_ecf::{bytes as ecf_bytes, integer, text, to_ecf, Value};
+use entity_ecf::{text, to_ecf, Value};
 use entity_entity::Entity;
 use entity_hash::Hash;
 
@@ -134,8 +134,10 @@ pub mod handler;
 /// label and nothing else (F-1).
 pub const FOLDER_TYPE: &str = "app/files/folder";
 
-/// `app/files/file` — a file record, bound at the file's path (F-2).
-pub const FILE_TYPE: &str = "app/files/file";
+/// `app/files/file` and F-2's record live in the files handler's package, which
+/// reads them on both arms (`entity_browser_files_handler`).
+pub use entity_browser_files_handler::{FileRecord, FILE_TYPE};
+use entity_browser_files_handler::{body_of, field};
 
 /// `app/files/directory` — a record with no fields, bound at a directory's path
 /// **only** to hold a directory with nothing in it (F-5).
@@ -479,82 +481,6 @@ pub fn agreed_rule(
     entity_sdk::revision::PerCallMergeRule { strategy: Some(strategy), deletion_resolution: Some(deletion) }
 }
 
-/// F-2's file record: **its bytes, and nothing a disk observed.**
-///
-/// ⛔ There is no `path`, no `name` and no `written` here, and that is the
-/// record's whole content. The file's name is the last segment of the path it is
-/// bound at, so a copy is one new binding of the same entity, a rename is a
-/// re-bind, and two identical files are one entity. A record carrying a
-/// root-relative path, a disk's mtime or a *written* flag would be a different
-/// entity on every device holding the same bytes — and then two replicas of one
-/// folder disagree about a file neither changed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileRecord {
-    /// The `system/content/blob` carrying the bytes.
-    pub content: Hash,
-    /// The blob's `total_size`.
-    pub size: u64,
-    /// **Declared** by whoever wrote the file — absent when nobody declared one.
-    ///
-    /// ⛔ A host that infers a media type from an extension does so **at display
-    /// time** and MUST NOT write the guess here (two hosts' extension tables
-    /// differ). ⚠ **This is why a file placed from a browser's file picker
-    /// carries `None`:** a `File`'s `type` is the engine's extension lookup, not
-    /// a declaration by the writer, and writing it would make the same bytes a
-    /// different entity on a device whose engine guesses differently.
-    pub media_type: Option<String>,
-    /// ms since epoch: when the **writer** changed the content. Carried
-    /// unchanged by every replica and every mount; never a replica's own
-    /// observation. A picker's `lastModified` is the disk's declaration of the
-    /// writer's time and may be used **once, at first index** (F-2).
-    pub modified_at: Option<u64>,
-}
-
-impl FileRecord {
-    /// Encode F-2's record.
-    ///
-    /// ⭐ `content` is a bstr of `Hash::to_bytes()` — **the encoding
-    /// `entity-local-files` already writes for the same field**
-    /// (`hash_to_record`), so the bridge's records and ours are byte-comparable.
-    /// Their encoder is `pub(crate)`, so the spelling is restated here and the
-    /// *decode* calls theirs ([`body_of`]'s sibling below).
-    pub fn to_entity(&self) -> Result<Entity, String> {
-        let mut fields = vec![
-            (text("content"), ecf_bytes(self.content.to_bytes())),
-            (text("size"), integer(self.size as i64)),
-        ];
-        // Absent, never null/empty — their encoder omits an absent optional and
-        // a decoder that required the key reports every bare file as malformed.
-        if let Some(mt) = &self.media_type {
-            fields.push((text("media_type"), text(mt.clone())));
-        }
-        if let Some(ms) = self.modified_at {
-            fields.push((text("modified_at"), integer(ms as i64)));
-        }
-        let data = to_ecf(&Value::Map(fields));
-        Entity::new(FILE_TYPE, data).map_err(|e| e.to_string())
-    }
-
-    /// Decode a file record. Type checked first (F-8); `content` and `size` are
-    /// **required**, because a file row with no content and `size: 0` is a
-    /// nameless empty file in a listing, which is a worse answer than an error.
-    pub fn from_entity(entity: &Entity) -> Result<Self, String> {
-        let value = body_of(entity, FILE_TYPE)?;
-        let content = field(&value, "content")
-            .ok_or_else(|| "file record has no content".to_string())
-            .and_then(entity_local_files::types::decode_hash_record)?;
-        let size = field(&value, "size")
-            .and_then(entity_local_files::types::value_to_u64)
-            .ok_or_else(|| "file record has no size".to_string())?;
-        Ok(FileRecord {
-            content,
-            size,
-            media_type: field(&value, "media_type").and_then(|v| v.as_text().map(str::to_string)),
-            modified_at: field(&value, "modified_at").and_then(entity_local_files::types::value_to_u64),
-        })
-    }
-}
-
 /// F-5's empty-directory record — **no fields**. Bound at a directory's path
 /// only to hold a directory with nothing in it; a reader treats a recorded
 /// directory and an inferred one as the same directory.
@@ -588,18 +514,6 @@ pub fn read_record(entity: &Entity) -> Result<Record, String> {
         DIRECTORY_TYPE => Ok(Record::Directory),
         other => Err(format!("{other} is not a record of app/files")),
     }
-}
-
-/// The CBOR body of an entity whose type must be `expected` (F-8).
-fn body_of(entity: &Entity, expected: &str) -> Result<Value, String> {
-    if entity.entity_type != expected {
-        return Err(format!("not a {expected}: {}", entity.entity_type));
-    }
-    ciborium::from_reader(entity.data.as_slice()).map_err(|e| format!("cbor: {e}"))
-}
-
-fn field<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
-    value.as_map()?.iter().find(|(k, _)| k.as_text() == Some(key)).map(|(_, v)| v)
 }
 
 // ---------------------------------------------------------------------------
@@ -1803,7 +1717,7 @@ pub struct PeerFolderListing {
 /// ⭐ **Read through the folder** (`B-189`): `get-request` on the file's own
 /// path at the owner's `crate::domain::files::person_files::handler`, so the grant on the path is the
 /// whole of the authority. `folder_id` and `rel` are **the owner's**; the
-/// record must still be what is bound there, or the owner answers `409`.
+/// record must still be what is bound there, or the owner answers the blob `missing`.
 /// Test-only since `ad13ec13` (`B-153` P3b-2): the product reads through `Holder::File`; the two-peer
 /// `B-187` / `B-189` rows still read bytes with it.
 #[cfg(test)]
@@ -1868,6 +1782,19 @@ mod two_peer_tests {
     use std::time::Duration;
 
     const NOW: u64 = 1_762_300_000_000;
+
+    /// One list of a `system/content/content-response` (`found` / `missing`).
+    fn content_response_lists(result: &entity_entity::Entity, key: &str) -> Vec<entity_hash::Hash> {
+        let value: entity_ecf::Value = ciborium::from_reader(result.data.as_slice()).expect("a content-response");
+        value
+            .as_map()
+            .and_then(|m| m.iter().find(|(k, _)| k.as_text() == Some(key)))
+            .and_then(|(_, v)| v.as_array())
+            .expect("the list")
+            .iter()
+            .map(|v| entity_hash::Hash::from_bytes(v.as_bytes().expect("a bstr")).expect("a hash"))
+            .collect()
+    }
 
     /// ⭐⭐⭐ **`FILES-SHARE-NO-VERSIONS` — F-12's falsifier, and arch asked for
     /// this one FIRST.**
@@ -2183,10 +2110,28 @@ mod two_peer_tests {
         let leaked = file_offer::pull_file(&dispatch_b, &pid_owner, &private_path, &secret.content).await;
         assert!(matches!(&leaked, Err(e) if e.contains("status 403")), "the unshared folder's path: {leaked:?}");
         // (c) Through a path B holds, naming the other folder's blob: the record
-        // there names other bytes, so the handler answers `409`.
+        // there names other bytes, so the handler answers it `missing`, exactly
+        // as a blob it does not hold (`A-23b-1`).
         let mine_path = file_path(&pid_owner, &id, "notes.md");
         let leaked = file_offer::pull_file(&dispatch_b, &pid_owner, &mine_path, &secret.content).await;
-        assert!(matches!(&leaked, Err(e) if e.contains("status 409")), "another folder's blob through a shared path: {leaked:?}");
+        assert!(
+            matches!(&leaked, Err(e) if file_offer::is_not_served(e) && !e.contains("status 404")),
+            "another folder's blob through a shared path: {leaked:?}"
+        );
+        let asked = crate::adapters::entity::remote_read::remote_execute(
+            &dispatch_b,
+            crate::domain::files::person_files::handler::handler_uri(&pid_owner),
+            crate::domain::files::person_files::handler::GET_REQUEST.to_string(),
+            crate::domain::files::person_files::handler::get_request_params(&secret.content, &[secret.content]).unwrap(),
+            crate::adapters::entity::remote_read::resource_opts(&mine_path),
+        )
+        .await
+        .expect("an answer");
+        assert_eq!(
+            (asked.status, asked.included.contains_key(&secret.content), content_response_lists(&asked.result, "missing")),
+            (200, false, vec![secret.content]),
+            "a blob the path does not name is answered as one not held"
+        );
         // (d) Through a path B holds, naming ITS blob, asking for another blob's
         // hash as though it were a chunk: the handler serves only that blob's own.
         let asked = crate::adapters::entity::remote_read::remote_execute(
@@ -2198,7 +2143,11 @@ mod two_peer_tests {
         )
         .await
         .expect("an answer");
-        assert_eq!(asked.status, 400, "a hash outside the record's blob was served");
+        assert_eq!(
+            (asked.status, asked.included.contains_key(&secret.content), content_response_lists(&asked.result, "missing")),
+            (200, false, vec![secret.content]),
+            "a hash outside the record's blob is answered as one not held, and not served"
+        );
 
         let seen = read_peer_folder(&dispatch_b, &pid_owner, &private).await;
         match &seen {

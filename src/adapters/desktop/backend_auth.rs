@@ -24,8 +24,6 @@
 //! Keying: session/policy keys are identity-hash **hex** (see
 //! `peer_auth`'s keying contract); this module treats keys as opaque strings.
 
-#![allow(dead_code)] // wired into app.rs + the Peer Connections window (step 4)
-
 use entity_capability::{encode_grant_entry, GrantEntry, IdScope, PathScope};
 use entity_ecf::{text, to_ecf, Value};
 use entity_entity::Entity;

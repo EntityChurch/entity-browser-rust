@@ -1,7 +1,5 @@
 //! Renderer-neutral output for the Chain Trace window.
 
-#![allow(dead_code)]
-
 use crate::shell::windowing::window::WindowId;
 
 #[derive(Debug, Clone)]

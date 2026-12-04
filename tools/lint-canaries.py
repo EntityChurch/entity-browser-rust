@@ -48,6 +48,8 @@ SCRATCH = os.path.join(ROOT, "target", "lint-canaries")
 # A plant is one of:
 #   ("append",  path, text)           — the file must exist
 #   ("new",     path, text)           — its directory must exist, the file must not
+#   ("newdir",  path, text)           — its directory must NOT exist, the directory above it must: a file
+#                                       in a subdirectory that is new, the shape a move into one makes
 #   ("replace", path, old, new)       — `old` must occur in the file; the first occurrence is replaced
 # A row is (label, [plants], needle-or-None). All of a row's plants go in together.
 #
@@ -156,10 +158,13 @@ CANARIES = {
     "python3 tools/memory-index-check.py": [
         ("an entry its row does not count", [("append", "docs/agents/memory/testing-and-the-gates.md", "- **a canary entry.**\n")], "testing-and-the-gates.md"),
         ("an area file with no row", [("new", "docs/agents/memory/lint-canary.md", "- **a canary entry.**\n")], "lint-canary.md"),
+        ("a file in a subdirectory with no row", [("newdir", "docs/agents/memory/lint-canary/x.md", "- **a canary entry.**\n")], "lint-canary/x.md"),
         ("a total off its column", [("replace", "docs/agents/memory/INDEX.md", " entries**, the sum of the column", "0 entries**, the sum of the column")], "the total says"),
     ],
     "./tools/agents-size-lint.sh": [
-        ("AGENTS.md over its cap", [("append", "AGENTS.md", "x" * 2048 + "\n")], "AGENTS.md"),
+        # Sized past the cap from ANY size under it: a fixed 2 KiB went blind on 2026-11-25, when S4 took AGENTS.md
+        # from 29,922 to 28,154 bytes and the planted file stayed under 30,720.
+        ("AGENTS.md over its cap", [("append", "AGENTS.md", "x" * 32768 + "\n")], "AGENTS.md"),
     ],
     "./tools/structure-lint.sh": [
         ("a flat module at the root", [("new", "src/" + C, "\n")], None),
@@ -172,6 +177,13 @@ CANARIES = {
     "python3 tools/enforcement-lint.py": [
         ("a clause naming a tool that is gone", [("append", "docs/architecture/specs/DISCIPLINE-REFRAME-BROWSER-SUBSTRATE.md",
                                                  "\n*Enforcement:* `tools/lint-canary-no-such-tool.py`.\n")], "lint-canary-no-such-tool"),
+        # Memory is a source (S0 of the docs restructure): the AP catalog and GOTCHAS move there.
+        ("a memory clause naming a tool that is gone", [("append", "docs/agents/memory/testing-and-the-gates.md",
+                                                        "\n- *Enforcement:* `tools/lint-canary-no-such-tool.py`.\n")], "lint-canary-no-such-tool"),
+        # A clause that leaves every source (a move out of view) must trip the floor, not print OK.
+        ("a clause moved out of view", [("replace", "docs/architecture/specs/DISCIPLINE-REFRAME-BROWSER-SUBSTRATE.md",
+                                          "306.6 MiB as one after keeping it, and a 40-file upload stopped at the 512 MiB ceiling. **Enforcement:**",
+                                          "306.6 MiB as one after keeping it, and a 40-file upload stopped at the 512 MiB ceiling. **Enforced by:**")], "floor"),
     ],
     "python3 tools/src-path-lint.py": [
         ("a tool citing a path that is gone", [("append", "tools/part-map.py", "# src/shell/lint_canary_gone.rs\n")], "lint_canary_gone"),
@@ -188,9 +200,32 @@ CANARIES = {
         # at its pre-move spelling.
         ("a src/ census naming a file by its old path", [("replace", "src/domain/files/file_kinds.rs",
             '("src/domain/files/file_offer.rs",', '("src/domain/file_offer.rs",')], "src/domain/file_offer.rs"),
+        # The docs restructure's homes (S0): memory, a `[[living]]` glob, and a workspace member's code.
+        ("a memory entry citing a path that is gone", [("append", "docs/agents/memory/testing-and-the-gates.md",
+            "\n- See `src/shell/lint_canary_gone.rs`.\n")], "lint_canary_gone"),
+        ("a [[living]] glob doc citing a path that is gone", [("append", "docs/architecture/guides/WORKFLOW-SUBSTRATE-INVENTORY.md",
+            "\nSee `src/shell/lint_canary_gone.rs`.\n")], "lint_canary_gone"),
+        ("a workspace member's census key naming a path that is gone", [("append", "files-handler/src/lib.rs",
+            '\nconst _LINT_CANARY: &str = "src/domain/lint_canary_gone.rs";\n')], "lint_canary_gone"),
         ("a test path to an item that is gone", [("replace", "tests/e2e_worker.rs",
             '"domain::content_site::registry_publish::tests::emit_registry_walk_fixture"',
             '"domain::content_site::registry_publish::tests::emit_registry_walk_gone"')], "emit_registry_walk_gone"),
+    ],
+    "python3 tools/ref-lint.py": [
+        # The docs restructure moves each of these definitions (S2–S4); a move out of view must be a red.
+        ("an open BACKLOG row moved out of view", [("replace", "docs/plans/BACKLOG.md",
+            "## B-2 · Paged / prefix-scoped registry navigation", "## Bx-2 · Paged / prefix-scoped registry navigation")], "`B-2`"),
+        # An archived row is defined twice (its pointer heading and the archive's copy): out of view only if both go.
+        ("an archived row moved out of view", [("replace", "docs/plans/BACKLOG.md",
+            "## B-1 · i18n audit and catch-up pass", "## Bx-1 · i18n audit and catch-up pass"),
+            ("replace", "docs/archive/BACKLOG-CLOSED.md",
+            "## B-1 · i18n audit and catch-up pass", "## Bx-1 · i18n audit and catch-up pass")], "`B-1`"),
+        # The heading moved to memory in S4 (2026-11-25), and GOTCHAS's stub is what cites it now.
+        ("a heading renamed under its anchor", [("replace", "docs/agents/memory/windows-state-and-hydration.md",
+            "## Windows, DOM & rendering", "## Windows and rendering")], "windows-dom--rendering"),
+        ("an AP defined nowhere", [("append", "docs/agents/memory/testing-and-the-gates.md", "\n- see AP999.\n")], "AP999"),
+        ("a memory area that does not exist", [("append", "docs/agents/memory/testing-and-the-gates.md",
+            "\n- see `memory/lint-canary-gone`.\n")], "lint-canary-gone"),
     ],
     "python3 tools/doc-attr-lint.py": [
         ("a doc under an attribute in app/", [("new", "src/shell/app/" + C, "#[inline]\n/// lint canary\nfn lint_canary() {}\n")], C),
@@ -267,6 +302,16 @@ def plant(copy, p):
     """Apply one plant; return how to undo it."""
     op, rel = p[0], p[1]
     path = inside(copy, rel)
+    if op == "newdir":
+        d = os.path.dirname(path)
+        if not os.path.isdir(os.path.dirname(d)):
+            raise PlantError(f"`{os.path.dirname(os.path.dirname(rel))}/` does not exist — the canary's home moved")
+        if os.path.exists(d):
+            raise PlantError(f"`{os.path.dirname(rel)}/` already exists — a new-directory canary must be new")
+        os.mkdir(d)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(p[2])
+        return lambda: shutil.rmtree(d)
     if op == "new":
         if not os.path.isdir(os.path.dirname(path)):
             raise PlantError(f"`{os.path.dirname(rel)}/` does not exist — the canary's home moved")

@@ -46,9 +46,9 @@ D12–D16 here are ours, earned on our own bugs.
   points and converse — read the entry, never this line**, and the converse is half of several of
   them (D27's: an uncovered read is **not** automatically a defect). The per-diff review
   questions (**nine + 5b, and candidate 10: NAME THE OPERATION this verb is**), anti-pattern
-  catalog **AP1–AP96** (AP57+ in the charter; AP54–AP56 only in `memory/` entries). ⛔ **One-liners for them lived
+  catalog **AP1–AP96** (the index is the charter's §5; the entries are in `memory/anti-patterns/`). ⛔ **One-liners for them lived
   here and were removed 2026-11-10** — tier-0 names triggers and does not carry content, and a
-  one-liner was being cited in place of the entry. **Grep the charter for `AP<n>`.** The four that
+  one-liner was being cited in place of the entry. **Look `AP<n>` up in the charter's §5 index.** The four that
   bite at design time: **AP77** derive the population · **AP82** take the FACT · **AP83** COUNTS
   and SHOWS must agree · **AP94** *end to end* from a GATE is about the module.
 - **Doctrines** (Feature/Audit procedures — the *how*):
@@ -108,7 +108,7 @@ make serve         # dist/ on :8480 — every serve target goes through
                    # `tools/cors-serve.py`, never `python3 -m http.server`
 make tauri-run     # build WASM + Tauri, launch with stdout logs (active desktop path)
 make e2e-grid      # FRESH Selenium node, correctly configured. Run this FIRST
-make e2e-worker    # Worker-mode E2E, headless Firefox; Selenium :4444, serves :8092
+make e2e-worker WEBDRIVER=http://localhost:<yours>  # Worker-mode E2E, headless; refuses unnamed grid
 make e2e-phases    # list the e2e test names + phase labels the filters accept
 make preview SCENARIO=federated  # a whole deployment, served + checked (B-132)
 ```
@@ -122,8 +122,8 @@ exit **2 = INCONCLUSIVE**, not a pass, and `crossimpl-wb-feed-live` needs `XI_CO
 `memory/connectivity-webrtc-and-liveness`, `memory/cross-repo-routing-and-claims`.
 
 ⛔ **Do not quote a test count from this file, and never quote one without its invocation** — the
-denominators drift, and `make e2e-worker` scores differently with and without a display on this host.
-**Re-measure, and say what you measured with.** Why, and the headless spelling:
+denominators drift, and `make e2e-worker` scores differently with `E2E_DISPLAY=1` on this host.
+**Re-measure, and say what you measured with.** Why:
 [`memory/testing-and-the-gates`](docs/agents/memory/testing-and-the-gates.md).
 
 - **Always run `make wasm` after changes.** Native tests run against the Direct arm and
@@ -157,25 +157,30 @@ verbatim and the dates are unchanged.
 | [`substrate-ops-and-the-sdk`](docs/agents/memory/substrate-ops-and-the-sdk.md) | **design a mechanism, or claim the substrate lacks one** |
 | [`method-how-we-measure`](docs/agents/memory/method-how-we-measure.md) | write a gate, falsify one, run a scripted edit, or make a claim about code |
 | [`boot-and-availability`](docs/agents/memory/boot-and-availability.md) | touch the boot path, `sw.js`, the build-update prompt, or a rollback slot |
-| [`recovery-and-diagnostics`](docs/agents/memory/recovery-and-diagnostics.md) | touch System Recovery, the kill switch, the Problems card, or a failure detector |
+| [`recovery-and-diagnostics`](docs/agents/memory/recovery-and-diagnostics.md) | touch System Recovery (`index.html`'s L1 screen or what it probes), the kill switch, the Problems card, or a failure detector |
 | [`caching-and-foreign-bytes`](docs/agents/memory/caching-and-foreign-bytes.md) | store, refresh or re-encode bytes somebody else authored |
 | [`deployment-ownership-and-succession`](docs/agents/memory/deployment-ownership-and-succession.md) | touch `/entity-deployment.json`, a home site, an origin registry, or a re-key |
-| [`windows-state-and-hydration`](docs/agents/memory/windows-state-and-hydration.md) | add a window, persist window state, or read the tree at construction |
-| [`peers-arms-and-storage`](docs/agents/memory/peers-arms-and-storage.md) | write across the Direct/Worker split, **author or read a cross-peer GRANT**, or encode an entity's `data` |
-| [`connectivity-webrtc-and-liveness`](docs/agents/memory/connectivity-webrtc-and-liveness.md) | touch signaling, WebRTC establishment, keepalive or peer liveness |
+| [`windows-state-and-hydration`](docs/agents/memory/windows-state-and-hydration.md) | add or change a window, touch the frame loop, call a fallible web API, persist window state, or read the tree from a new surface or at construction |
+| [`peers-arms-and-storage`](docs/agents/memory/peers-arms-and-storage.md) | write across the Direct/Worker split, thread a `peer_id`, **author or read a cross-peer GRANT**, or encode an entity's `data` |
+| [`connectivity-webrtc-and-liveness`](docs/agents/memory/connectivity-webrtc-and-liveness.md) | touch signaling, ICE, transport profiles, pairing, the desktop node, keepalive or liveness; show connection state |
 | [`desktop-tauri`](docs/agents/memory/desktop-tauri.md) | change the desktop shell, its app server, or a service default |
 | [`containers-and-the-host`](docs/agents/memory/containers-and-the-host.md) | change a `make` target's containerization, a serve path, or a host requirement |
-| [`publishing-and-the-axes`](docs/agents/memory/publishing-and-the-axes.md) | change `publish`, an axis, the clean, `--verify`, or a signed root |
-| [`content-sites`](docs/agents/memory/content-sites.md) | change the site vocabulary, an asset payload, or a stored wire shape |
+| [`publishing-and-the-axes`](docs/agents/memory/publishing-and-the-axes.md) | change `publish`, an axis, the clean, `--verify`, a signed root, the trust chain, or name resolution |
+| [`content-sites`](docs/agents/memory/content-sites.md) | change the site vocabulary, an asset payload, a stored wire shape, either site renderer, link resolution, or the document sandbox |
 | [`cross-impl-and-vocabulary`](docs/agents/memory/cross-impl-and-vocabulary.md) | compare bytes with another implementation, or mint a type tag |
 | [`feed-and-the-social-tier`](docs/agents/memory/feed-and-the-social-tier.md) | touch the feed — reading, composing, mirroring, or the browse list |
 | [`cross-repo-routing-and-claims`](docs/agents/memory/cross-repo-routing-and-claims.md) | state the status of another repo, or route a measurement to one |
-| [`build-and-release`](docs/agents/memory/build-and-release.md) | touch the build pair, cache headers, the fleet probe, or a release artifact |
-| [`testing-and-the-gates`](docs/agents/memory/testing-and-the-gates.md) | add a gate, run the e2e suite, or explain a red |
+| [`build-and-release`](docs/agents/memory/build-and-release.md) | touch the build pair, the Makefile, cache headers, `sw.js`, a boot-path fetch, `.gitignore`, or a release artifact |
+| [`testing-and-the-gates`](docs/agents/memory/testing-and-the-gates.md) | add a gate, a phase or a budget, run the e2e suite, or explain a red |
+| [`apps-and-embedded-programs`](docs/agents/memory/apps-and-embedded-programs.md) | change the app host, the iframe tiers, saves, or the programs surface |
+| [`file-transfer-and-chat`](docs/agents/memory/file-transfer-and-chat.md) | change offers, the browse cache, or conversation binding |
+| [`localization-copy-and-the-operator-surface`](docs/agents/memory/localization-copy-and-the-operator-surface.md) | change a user-facing string, a refusal message, or a CLI output |
 
 ⚠ **A new lesson goes to the area file that matches it, never back to this one.** If none
 fits, say so in the handoff — and if a second session says the same, that is the evidence for a
-new area file, not for an appendix here.
+new area file, not for an appendix here. **The ratchet applies to these files:** a lesson lands in the
+same session, and when you land something that spends a stated concession, grep for the sentence it retires.
+**`GOTCHAS.md` and the AP catalog were folded in here on 2026-11-25** (look an `AP<n>` up in the charter's §5).
 
 ## Code style & conventions
 
@@ -316,33 +321,6 @@ answering "do we have X", and quote what you ran.** Same for sibling repos:
 `git log --all -S<symbol>` across every checkout first — a feature on an unmerged branch
 reads as a feature nobody built. Both instances:
 [`cross-repo-routing-and-claims`](docs/agents/memory/cross-repo-routing-and-claims.md).
-
-## Repo gotchas — read before you touch one of these areas
-
-The load-bearing failure modes live in
-**[`docs/architecture/guides/GOTCHAS.md`](docs/architecture/guides/GOTCHAS.md)**, grouped
-by area. Every entry there was earned by a shipped bug. Open the section that matches what
-you are about to change:
-
-| Area | You are about to… |
-|---|---|
-| [Windows, DOM & rendering](docs/architecture/guides/GOTCHAS.md#windows-dom--rendering) | add or change a window, touch the frame loop, or call a fallible web API |
-| [State, subscriptions & change detection](docs/architecture/guides/GOTCHAS.md#state-subscriptions--change-detection) | read the tree from a new surface, or add anything a render depends on |
-| [Peers, SDK arms & the WASM substrate](docs/architecture/guides/GOTCHAS.md#peers-sdk-arms--the-wasm-substrate) | write across the Direct/Worker split, or thread a `peer_id` |
-| [Connection liveness & reachability](docs/architecture/guides/GOTCHAS.md#connection-liveness--reachability) | show connection state, or record a fact about a remote peer |
-| [Connectivity — WebRTC, rendezvous, NAT & relays](docs/architecture/guides/GOTCHAS.md#connectivity--webrtc-rendezvous-nat--relays) | touch signaling, ICE, transport profiles, pairing or the desktop node |
-| [Publishing, signed roots & names](docs/architecture/guides/GOTCHAS.md#publishing-signed-roots--names) | change the publish path, the trust chain, or name resolution |
-| [Content sites & documents](docs/architecture/guides/GOTCHAS.md#content-sites--documents) | change either content-site renderer, link resolution, or the document sandbox |
-| [Apps & embedded programs](docs/architecture/guides/GOTCHAS.md#apps--embedded-programs) | change the app host, the iframe tiers, saves, or the programs surface |
-| [File transfer & chat](docs/architecture/guides/GOTCHAS.md#file-transfer--chat) | change offers, the browse cache, or conversation binding |
-| [Build, packaging & tree hygiene](docs/architecture/guides/GOTCHAS.md#build-packaging--tree-hygiene) | touch the Makefile, the release path, cache headers, `sw.js`, a boot-path fetch, or `.gitignore` |
-| [Testing & the gates](docs/architecture/guides/GOTCHAS.md#testing--the-gates) | add a phase, a budget, or a gate of any kind |
-| [The recovery console (L1 BIOS)](docs/architecture/guides/GOTCHAS.md#the-recovery-console-l1-bios) | touch `index.html`'s System Recovery screen, or anything it probes |
-| [Localization, copy & the operator surface](docs/architecture/guides/GOTCHAS.md#localization-copy--the-operator-surface) | change a user-facing string, a refusal message, or a CLI output |
-
-**The ratchet applies to that file.** When a feature or an audit teaches something, it
-lands there (or here) in the same session, in the section it belongs to — and when you
-land something that spends a stated concession, grep for the sentence it retires.
 
 ## Routing packets and the per-counterpart trackers
 

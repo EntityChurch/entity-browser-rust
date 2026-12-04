@@ -1,7 +1,5 @@
 //! Renderer-neutral output for the Execute Console window.
 
-#![allow(dead_code)]
-
 use crate::shell::views::EventEntry;
 
 #[derive(Debug, Clone)]

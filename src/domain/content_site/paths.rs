@@ -139,6 +139,7 @@ pub fn page_path(peer_id: &str, site_id: &str, page: &str) -> String {
 }
 
 /// Prefix for a site's assets (trailing slash).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn assets_prefix(peer_id: &str, site_id: &str) -> String {
     format!("/{}/{}/{}/assets/", peer_id, SITES_SUBPATH, site_id)
 }

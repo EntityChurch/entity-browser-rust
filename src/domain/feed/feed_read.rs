@@ -65,12 +65,6 @@
 //! the legacy SHA-256 form need an out-of-band key, and *"we could not check"*
 //! must never render as *"this is not theirs"*.
 
-// The Feed window follows a feed since 2026-09-10 (`views::feed` via
-// `feed_fetch`); what is still unused is the half of this module's surface the
-// window does not call — `read_by_enumeration`'s reporting arms and several
-// `Unattributed` constructors that only a gate builds.
-#![allow(dead_code)]
-
 use std::future::Future;
 use std::pin::Pin;
 
@@ -928,7 +922,7 @@ pub(crate) async fn finish_entry<S: FeedSource + ?Sized>(
 ///
 /// **The order is RECONSTRUCTED, not authored.** §4.5 makes the order authored
 /// and the index is what carries it — a prefix listing is in content-hash order,
-/// which is to say none. So this sorts by [`crate::domain::feed::feed_tree::sort_key`], the
+/// which is to say none. So this sorts by `feed_tree::sort_key` (native-only), the
 /// same `(created_at, content_hash)` total order the author's own publisher
 /// assigns pages with, and reverses it for §4.5's newest-first presentation.
 /// That is the best reconstruction available and it is a reconstruction; the arm

@@ -1294,7 +1294,6 @@
   "sharing.who_nobody": "还没有人 — 未与任何人共享",
   "sharing.may_read": "读取",
   "sharing.may_watch": "看到变化",
-  "sharing.may_notify": "向你发送更新",
   "sharing.stop_sharing": "停止共享",
   "sharing.stop_listing": "停止列出",
   "sharing.err_gone": "该共享已经不在了 — 什么都没有改变。",

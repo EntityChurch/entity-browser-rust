@@ -79,7 +79,7 @@
 //!   ([`crate::domain::feed::feed_publish::plan_index`]), derived at publish time from the
 //!   entries plus a page size. Writing it here as well would be two sources for
 //!   one fact, and the one that can go stale is the derived one — C15, and
-//!   [`crate::domain::feed::feed_tree`]'s module doc already rules it. A live reader reaches
+//!   `feed_tree`'s module doc (native-only) already rules it. A live reader reaches
 //!   entries through §4.3 rule 6's prefix enumeration, which
 //!   [`crate::domain::feed::feed_peer`] implements.
 //! - **not a remover of anybody else's copy.** See [`RemovalMeaning`].
@@ -441,7 +441,7 @@ pub struct OwnPost {
 
 /// Your own posts, for the authoring surface.
 ///
-/// ## ⛔ Why this is not [`crate::domain::feed::feed_tree::read_owned_feed`]
+/// ## ⛔ Why this is not `feed_tree::read_owned_feed` (native-only)
 ///
 /// That function is the **publish projection's** reader: it resolves every
 /// pointer body's blob closure, sorts into publish order, and — the part that

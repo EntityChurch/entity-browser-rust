@@ -61,7 +61,7 @@
 //! emits the empty head when it is handed an empty entry set — the trigger is
 //! what changed, not the capability.
 
-#![allow(dead_code)] // the WASM arm has no publisher; the native axis is the consumer
+#![cfg(not(target_arch = "wasm32"))] // the WASM arm has no publisher; the native axis is the consumer
 
 use std::collections::BTreeSet;
 

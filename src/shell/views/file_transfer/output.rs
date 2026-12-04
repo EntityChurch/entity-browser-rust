@@ -5,8 +5,6 @@
 //! `local/files/shared/` root and surfaces the results. Dynamic browsing,
 //! byte-level Save-As, and the reverse (push) direction are later phases.
 
-#![allow(dead_code)]
-
 use crate::shell::views::EventEntry;
 
 #[derive(Debug, Clone)]
@@ -35,8 +33,6 @@ pub struct FileTransferOutput {
     /// Tree prefix the peer exposes its share at (matches the backend's
     /// `SHARE_PREFIX`). Rendered read-only so the demo is legible.
     pub share_prefix: String,
-    /// Initial value of the filename input (defaults to the seeded file).
-    pub filename_initial: String,
     /// The share browsed as a **tree** (`DESIGN-CROSS-DEVICE-FILE-TRANSFER`) —
     /// flattened rows from the shared `TreeNode` machinery, one per visible
     /// file/folder. Empty until the root has been listed.
@@ -45,8 +41,6 @@ pub struct FileTransferOutput {
     pub root_listed: bool,
     /// True while the root list is in flight.
     pub root_loading: bool,
-    /// Full tree path of the currently-selected file (the Pull target), if any.
-    pub selected_full_path: Option<String>,
     /// **How** to pull the selected file — resolved in the model, carried
     /// verbatim by the DOM. `Share` for a file in a native peer's `local/files`
     /// mount, `Offer` for one a browser peer published as hash-addressed

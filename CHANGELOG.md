@@ -53,8 +53,72 @@ to go back.
   it lists no apps from a tree published by this version: publish with this
   version only once its client is what you serve.
 
+### Added
+
+- **Folders you can share with people, and keep on your other devices.** Your
+  files live in folders, and a folder can be shared with a person you name.
+  They see it under *Shared with me*, and can keep a copy on their device that
+  stays in sync both ways. When both sides change one file, both versions are
+  kept by default; you can compare them, or keep yours.
+- **Apps are installed, not just listed.** An app now comes as a signed release
+  with a catalog: install, update and uninstall one app; see several
+  publishers' apps in one list; open an app's detail view; search and filter by
+  tag. Apps can open and save your files when you let them, and a file can be
+  opened *with* an app.
+- **Desktop mode.** Windows can be tiled, grouped onto desks and moved between
+  them, and the windows you had open come back when you reload. A setting
+  chooses where new windows open.
+- **Links that open things.** `?open=app:<id>` (repeatable, optionally
+  `app:<id>@<publisher>`, or an `entity+ref://` address) opens an app or a site
+  in a window, and an app has a *Link to this app* action that copies one.
+  `?layout=<name>` opens a named arrangement.
+- **For deployers, in `/entity-deployment.json`:** `startup`, the steps a
+  profile's first visit opens (the same steps a `?open=` / `?layout=` link
+  takes), and `layouts`, named step lists that are read fresh on every visit.
+  `entity-browser publish` writes both, from `--startup=` and
+  `--layout=NAME=STEPS`.
+- **For deployers, on the command line:** `publish --published-at=<unix-ms>`
+  makes a publish byte-reproducible, and `publish --register-origin=PEER@ORIGIN`
+  names where another publisher's artifacts live. `ENTITY_LOG` sets the native
+  binary's log filter (default `warn`, to standard error).
+- **Make targets:** `make preview SCENARIO=…` serves and checks a whole
+  deployment (`preview-list`, `preview-stop`); `make tauri-apps` /
+  `tauri-apps-run` build and run the desktop app with the app catalog;
+  `make tidy` removes stale run leftovers (serve containers, servers,
+  `dist-*` directories) and `make reclaim` / `make prune-incremental` remove
+  build caches. All three only list what they would remove until you add
+  `YES=1`.
+- **Running out of memory or disk is reported.** A tab that runs out of memory
+  says so instead of freezing, a full disk is reported and saving recovers when
+  space is freed, and the System Monitor shows a memory graph and what the store
+  holds.
+- **A name registry can revoke a binding.** `entity-browser registry OUT_DIR
+  --revoke=BINDING_HASH` revokes a binding an earlier run into the same
+  directory issued; each run now prints every binding's hash so you have it
+  when you need it. The revocation is signed by the registry and covered by
+  its signed root, so to a resolver that checks that root (this app's does) a
+  host that leaves it out serves a broken registry, not a valid old binding.
+  Later runs keep the
+  revocation until the binding it revokes would have expired. A hash that was
+  never published in that directory is refused, and nothing is written.
+
 ### Changed
 
+- **The desktop app enforces permissions by default.** A peer that connects to
+  it reaches only what you shared with that peer. Before, every connected peer
+  could reach everything. Set `ENTITY_BROWSER_OPEN_GRANTS=1` to go back to the
+  old behaviour, for testing only.
+- **The desktop app uses fixed ports**: it serves on 8081 and listens for
+  peers on 4041, and refuses to start, saying which, if either is taken.
+  `ENTITY_BROWSER_APP_PORT` and `ENTITY_BROWSER_PEER_PORT` change them.
+- **A deployment's posture now reaches returning visitors.** `surface`,
+  `site_mode`, `fast_paint` and `peer_creation_enabled` are applied on every
+  visit, except a field the visitor set themselves. Before, they were applied
+  only on a profile's first visit, so a deployer's change never reached anyone
+  who had visited once.
+- **An app gets only what its catalog asks for.** An app whose catalog declares
+  no network reach is not allowed to use the network, and an app gets `eval`,
+  WebAssembly or workers only when its catalog declares them.
 - **Saving means on disk.** A change the app confirms has been committed to
   the browser's storage before it says so. If saving starts failing (a full
   disk, for example), a banner says so and stays up until saving recovers.
@@ -65,6 +129,14 @@ to go back.
 - **Damaged records are kept, not deleted.** A stored record that fails its
   integrity check is set aside and reported as unreadable, rather than
   treated as missing or removed.
+- **A peer you share with can no longer send requests to this app beyond
+  what you shared.** To deliver live updates, 0.10.0 gave every peer you
+  shared with a permission to call into this app. A live update now carries
+  its own authorization, so that permission is no longer granted, and the
+  Sharing window no longer lists *send you updates*. **A peer still on 0.10.0,
+  or on an entity kernel without deliver tokens, cannot send you live updates
+  any more**: what it shares with you still opens and reads, but its changes
+  are no longer pushed to you as they happen.
 - **Apps open in the experimental `?worker=1` mode.** They previously failed
   to start there.
 - The three URL-triggered test probes (`?revision_probe`, `?share_probe`,
@@ -74,6 +146,25 @@ to go back.
 
 ### Fixed
 
+- **A folder shared from a `?worker=1` profile serves its files.** On the
+  Worker storage arm, a person could share a folder and the other side could
+  list it, but every attempt to save or sync a file from it was refused. The
+  Worker now runs the same files handler the default arm runs.
+- **A name you drop from a registry stops resolving.** `entity-browser
+  registry` used to leave the files for a name an earlier run issued in the
+  output directory, so a resolver that reads the host's files without
+  checking the registry's signed root (one built on `entity-core-rust`'s
+  registry resolver does) still resolved it. Each run now removes the
+  registry files its signed root no longer covers and says how many. The
+  binding bodies stay, so a dropped binding can still be revoked.
+- **A shared folder's files can be fetched again after the app is reloaded.**
+  From the second time a browser profile opened, the part of the app that
+  hands out a shared folder's files failed to start, so a person keeping
+  your folder saw its file list but none of the files arrived.
+- **Posts read live from another peer's feed show who wrote them.** Every
+  share now lets the reader fetch your signature over what it reads (and
+  nothing that lists what else you have signed). Before, posts read from a
+  peer you met showed as *unsigned*, even though you had signed them.
 - **Stopping a share now ends access for someone already connected.** Before,
   a person you stopped sharing with could keep reading for up to an hour on
   the permission they had already been given, and if the app closed right

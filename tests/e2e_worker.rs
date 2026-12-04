@@ -1208,8 +1208,8 @@ impl Drop for TauriListener {
 /// `Failed to initialize GTK` on stderr). The phases that need it SKIP
 /// loudly rather than failing the whole suite red forever in headless
 /// runs — a permanent known-red masks every new regression. To exercise
-/// these phases, run where the e2e container gets a display (see the
-/// Makefile's display passthrough / AGENTS §e2e).
+/// these phases, run `make e2e-worker E2E_DISPLAY=1` on a host with a display
+/// (the Makefile's display passthrough is opt-in since 2026-11-25).
 fn start_tauri_listener() -> Result<Option<TauriListener>, Box<dyn std::error::Error>> {
     let has_display = std::env::var("WAYLAND_DISPLAY").is_ok()
         || std::env::var("DISPLAY").is_ok();
@@ -8090,8 +8090,8 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
         println!(
             "--- Phase 14 SKIPPED: no display in this environment \
              (WAYLAND_DISPLAY/DISPLAY unset) — the Tauri autostart + \
-             ConnectPeer phases need a window server; run the e2e where \
-             the container gets a display to exercise them ---"
+             ConnectPeer phases need a window server; run with \
+             E2E_DISPLAY=1 on a host with a display to exercise them ---"
         );
     }
     if let Some(tauri) = &tauri {
@@ -15873,6 +15873,55 @@ async fn click_spawn_btn(
     Ok(v.as_str().unwrap_or("non-string").to_string())
 }
 
+/// [`click_spawn_btn`] as soon as the button is there — polled, never slept for.
+///
+/// The predicate is the button because clicking it is the step: a spawn button
+/// that exists spawns. (Not true of every button — one can exist before the
+/// state it acts on, which is why this is per helper and not a generic poll.)
+/// Clicks at most once: the poll stops on the first `"clicked"`.
+async fn click_spawn_btn_ready(client: &Client, label: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let r = click_spawn_btn(client, label).await?;
+        if r == "clicked" || std::time::Instant::now() > deadline {
+            return Ok(r);
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// [`click_peers_mode_btn`] as soon as the Peers window's create form offers
+/// `kind` — polled. The form script answers a token, not `"clicked"`, while the
+/// section, the select, the option or the button is missing, so it clicks once.
+async fn click_peers_mode_btn_ready(client: &Client, kind: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let r = click_peers_mode_btn(client, kind).await?;
+        if r == "clicked" || std::time::Instant::now() > deadline {
+            return Ok(r);
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Wait until the persisted roster (`entity_peers`, what [`read_persisted_peers`]
+/// reads and a reload replays) holds `n` peers of `mode` — the state a second
+/// create, and the gate after it, depend on. Replaces a fixed 1.5 s between two
+/// creates. `Err` past 15 s, naming what it saw.
+async fn wait_persisted_kind(client: &Client, mode: &str, n: usize) -> Result<(), Box<dyn std::error::Error>> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let peers = read_persisted_peers(client).await?;
+        if peers.iter().filter(|(_, m)| m == mode).count() >= n {
+            return Ok(());
+        }
+        if std::time::Instant::now() > deadline {
+            return Err(format!("{n} persisted {mode} peer(s) never appeared: {peers:?}").into());
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+}
+
 /// Click a `+ <Mode>` button inside the Peers window.
 /// JS that creates a peer via the Peers-window create form: set the
 /// `.peer-create-kind` <select> to `kind` (value = `PeerMode::persist_key`, e.g.
@@ -15984,12 +16033,11 @@ async fn deleted_backend_peers_stay_deleted_across_reload(
     // -- Create two backend peers (Memory + OPFS) via the Peers window.
     assert_eq!(click_spawn_btn(&client, "+ Peers").await?, "clicked",
         "couldn't open the Peers window");
-    sleep(Duration::from_millis(600)).await;
 
-    assert_eq!(click_peers_mode_btn(&client, "backend-memory").await?, "clicked",
+    assert_eq!(click_peers_mode_btn_ready(&client, "backend-memory").await?, "clicked",
         "couldn't click '+ Worker (memory)'");
-    sleep(Duration::from_millis(1500)).await;
-    assert_eq!(click_peers_mode_btn(&client, "backend-opfs").await?, "clicked",
+    wait_persisted_kind(&client, "backend-memory", 1).await?;
+    assert_eq!(click_peers_mode_btn_ready(&client, "backend-opfs").await?, "clicked",
         "couldn't click '+ Worker (OPFS)'");
     sleep(Duration::from_millis(2500)).await;
 
@@ -16138,14 +16186,12 @@ async fn roster_shadow_matches_spawn_list_across_lifecycle(
     // are in flight), so no assertion here.
     client.goto(&url).await?;
     wait_for_boot(&client, 30_000).await?;
-    sleep(Duration::from_millis(1000)).await;
 
     // Create two backend peers (each dual-writes its roster entry).
-    assert_eq!(click_spawn_btn(&client, "+ Peers").await?, "clicked", "open Peers");
-    sleep(Duration::from_millis(600)).await;
-    assert_eq!(click_peers_mode_btn(&client, "backend-memory").await?, "clicked");
-    sleep(Duration::from_millis(1500)).await;
-    assert_eq!(click_peers_mode_btn(&client, "backend-opfs").await?, "clicked");
+    assert_eq!(click_spawn_btn_ready(&client, "+ Peers").await?, "clicked", "open Peers");
+    assert_eq!(click_peers_mode_btn_ready(&client, "backend-memory").await?, "clicked");
+    wait_persisted_kind(&client, "backend-memory", 1).await?;
+    assert_eq!(click_peers_mode_btn_ready(&client, "backend-opfs").await?, "clicked");
     sleep(Duration::from_millis(2500)).await;
 
     // Reload #1: the roster is replayed durably (primary + 2 backends) and the
@@ -16213,8 +16259,7 @@ async fn default_boot_is_idb_and_roster_drives_spawn(
     //     default arm — heavy data stays on OPFS by design). It dual-writes a
     //     roster entry on the IDB system peer.
     assert_eq!(click_spawn_btn(&client, "+ Peers").await?, "clicked", "open Peers");
-    sleep(Duration::from_millis(600)).await;
-    assert_eq!(click_peers_mode_btn(&client, "backend-memory").await?, "clicked");
+    assert_eq!(click_peers_mode_btn_ready(&client, "backend-memory").await?, "clicked");
     sleep(Duration::from_millis(2000)).await;
     let after_create = read_persisted_peers(&client).await?;
     let backend: Vec<_> = after_create.iter().filter(|(_, m)| m == "backend-memory").collect();
@@ -16297,10 +16342,8 @@ async fn cross_arm_roster_migration_flag_is_per_system_peer(
     //     poison every other arm). Create a backend so set A is non-empty.
     client.goto(&idb_url).await?;
     wait_for_boot(&client, 30_000).await?;
-    sleep(Duration::from_millis(1000)).await;
-    assert_eq!(click_spawn_btn(&client, "+ Peers").await?, "clicked", "open Peers");
-    sleep(Duration::from_millis(600)).await;
-    assert_eq!(click_peers_mode_btn(&client, "backend-memory").await?, "clicked");
+    assert_eq!(click_spawn_btn_ready(&client, "+ Peers").await?, "clicked", "open Peers");
+    assert_eq!(click_peers_mode_btn_ready(&client, "backend-memory").await?, "clicked");
     sleep(Duration::from_millis(2000)).await;
 
     // (2) Switch to the Worker arm. Its system peer (set-A primary) has a
@@ -19753,10 +19796,9 @@ async fn deleted_backend_peers_stay_deleted_with_second_tab_open(
     let tab1 = client.window().await?;
 
     assert_eq!(click_spawn_btn(&client, "+ Peers").await?, "clicked");
-    sleep(Duration::from_millis(600)).await;
-    assert_eq!(click_peers_mode_btn(&client, "backend-memory").await?, "clicked");
-    sleep(Duration::from_millis(1500)).await;
-    assert_eq!(click_peers_mode_btn(&client, "backend-opfs").await?, "clicked");
+    assert_eq!(click_peers_mode_btn_ready(&client, "backend-memory").await?, "clicked");
+    wait_persisted_kind(&client, "backend-memory", 1).await?;
+    assert_eq!(click_peers_mode_btn_ready(&client, "backend-opfs").await?, "clicked");
     sleep(Duration::from_millis(2500)).await;
 
     let created = read_persisted_peers(&client).await?;
@@ -19791,11 +19833,9 @@ async fn deleted_backend_peers_stay_deleted_with_second_tab_open(
     //    shared key. If tab 2's view of the roster is stale (or our save
     //    path rewrites from memory), the just-deleted backends ride back in.
     client.switch_to_window(tab2.handle.clone()).await?;
-    sleep(Duration::from_millis(300)).await;
-    let t2_open = click_spawn_btn(&client, "+ Peers").await?;
+    let t2_open = click_spawn_btn_ready(&client, "+ Peers").await?;
     println!("  [tab2] open Peers: {t2_open}");
-    sleep(Duration::from_millis(600)).await;
-    let t2_create = click_peers_mode_btn(&client, "backend-memory").await?;
+    let t2_create = click_peers_mode_btn_ready(&client, "backend-memory").await?;
     println!("  [tab2] create backend-memory: {t2_create}");
     sleep(Duration::from_millis(2500)).await;
     let after_tab2_write = read_persisted_peers(&client).await?;
@@ -20082,11 +20122,10 @@ async fn a_lone_file_transfer_window_lists_what_it_offers() -> Result<(), Box<dy
     let url = format!("http://localhost:{}/?worker=1&log=trace", http_server_port());
     client.goto(&url).await?;
     wait_for_boot(&client, 30_000).await?;
-    sleep(Duration::from_millis(600)).await;
 
     // Open File Transfer, and nothing else.
     assert_eq!(
-        click_spawn_btn(&client, "+ File Transfer").await?,
+        click_spawn_btn_ready(&client, "+ File Transfer").await?,
         "clicked",
         "couldn't open the File Transfer window"
     );
@@ -20488,11 +20527,10 @@ async fn a_name_resolves_cross_origin_to_a_verified_page_in_a_browser(
     let url = format!("{}/?log=trace", app_base());
     client.goto(&url).await?;
     wait_for_boot(&client, 30_000).await?;
-    sleep(Duration::from_millis(600)).await;
 
     // The Shell is the surface; `name` is app-local, like `connector` and `meet`.
     assert_eq!(
-        click_spawn_btn(&client, "+ Shell").await?,
+        click_spawn_btn_ready(&client, "+ Shell").await?,
         "clicked",
         "couldn't open the Shell window"
     );
@@ -20704,10 +20742,9 @@ async fn a_deployment_that_seeds_a_registry_pin_resolves_a_name_with_nothing_typ
     // deployment document is read.
     client.goto(&format!("http://localhost:{spa_port}/?log=trace")).await?;
     wait_for_boot(&client, 30_000).await?;
-    sleep(Duration::from_millis(600)).await;
 
     assert_eq!(
-        click_spawn_btn(&client, "+ Shell").await?,
+        click_spawn_btn_ready(&client, "+ Shell").await?,
         "clicked",
         "couldn't open the Shell window"
     );
@@ -20838,9 +20875,8 @@ async fn a_deployment_that_moves_its_registry_pin_reaches_a_returning_profile(
     );
     client.goto(&format!("http://localhost:{spa_port}/?log=trace")).await?;
     wait_for_boot(&client, 30_000).await?;
-    sleep(Duration::from_millis(600)).await;
     assert_eq!(
-        click_spawn_btn(&client, "+ Shell").await?,
+        click_spawn_btn_ready(&client, "+ Shell").await?,
         "clicked",
         "couldn't open the Shell window"
     );
@@ -20879,9 +20915,8 @@ async fn a_deployment_that_moves_its_registry_pin_reaches_a_returning_profile(
     // already in place. The new pin must be in force.
     client.goto(&format!("http://localhost:{spa_port}/?log=trace")).await?;
     wait_for_boot(&client, 30_000).await?;
-    sleep(Duration::from_millis(800)).await;
     assert_eq!(
-        click_spawn_btn(&client, "+ Shell").await?,
+        click_spawn_btn_ready(&client, "+ Shell").await?,
         "clicked",
         "couldn't open the Shell window after the warm boot"
     );
@@ -36109,17 +36144,15 @@ async fn share_probe_scenario(
          (`system/tree`, `system/content`, `system/subscription`), got {grants}: {text}"
     );
 
-    // 4: ⛔ **A PUBLICATION IS POLLED BY ANYONE AND FOLLOWED BY NOBODY.** The
-    // `default` key must NOT carry the delivery callback — `union_delivery_callback`
-    // excludes the fallback key by construction, because a publication's reader
-    // is unknown and a `default` callback grant would let any peer that reaches
-    // us dispatch `receive` at us.
+    // 4: ⛔ The `default` key must NOT carry a universal handler scope. A
+    // publication's reader is unknown, and a `default` `*` grant would let any
+    // peer that reaches us dispatch at us. (The product authors no delivery
+    // callback for anyone since `B-191`; this still guards the fallback key.)
     assert_eq!(
         r["names_universal_handler"].as_bool(),
         Some(false),
-        "[{label}] the FALLBACK policy key carries a universal handler scope. That \
-         is the delivery callback leaking onto a publication, and it means any peer \
-         that reaches this one may dispatch at it: {text}"
+        "[{label}] the FALLBACK policy key carries a universal handler scope, so \
+         any peer that reaches this one may dispatch at it: {text}"
     );
 
     // 5: ⛔⛔ **REVOCATION IS THE HALF THAT FAILS SILENTLY.** A key whose last

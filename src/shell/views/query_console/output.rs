@@ -1,7 +1,5 @@
 //! Renderer-neutral output for the Query Console window.
 
-#![allow(dead_code)]
-
 use crate::shell::views::EventEntry;
 use crate::shell::windowing::window::WindowId;
 

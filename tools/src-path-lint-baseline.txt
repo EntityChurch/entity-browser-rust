@@ -10,3 +10,10 @@ src/path.rs  # SHELL.md: the upstream entity-shell crate's file
 src/verbs/  # SHELL.md: the upstream entity-shell crate's directory
 src/shell/views/my_window.rs  # WINDOW-ARCHITECTURE's add-a-window template: the file a reader creates
 src/shell/views/my_window/mod.rs  # DEVELOPER-GUIDE's add-a-window template: the file a reader creates
+# Memory (read since 2026-11-25). Entries ABOUT a move name the path it moved from, on purpose.
+src/app.rs  # memory: the testing-and-the-gates and cross-repo-routing entries on the P5 shell move cite its pre-move home
+src/content_site  # memory: testing-and-the-gates' glob-of-a-moved-directory entry cites the pre-move directory
+src/dom  # memory: testing-and-the-gates' path-spelled-in-pieces entry cites the pre-move directory
+src/views  # memory: testing-and-the-gates' path-spelled-in-pieces entry cites the pre-move directory
+src/i18n.rs  # memory: testing-and-the-gates' path-spelled-in-pieces entry cites the pre-move file
+src/storage_durability.rs  # memory: testing-and-the-gates' gate-goes-blind entry cites the file 387e59e3 made a directory

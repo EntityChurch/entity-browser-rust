@@ -6,13 +6,16 @@ file or a tool that has since been deleted or renamed reads exactly like a live 
 re-measure found three such (D9-residency's `assert_no_sync_large_reads`, D16-open's two core
 tests). This makes the name the thing checked, not the reader's memory.
 
-What it reads: in the charter, the text from each `Enforcement` label to the end of its paragraph
-(or the next `Per-diff question` / `Converse` label). What it checks, per backticked span:
+What it reads: in every SOURCE — the charter, and every `.md` under `docs/agents/memory/`, recursively —
+the text from each `Enforcement` label to the end of its paragraph (or the next `Per-diff question` /
+`Converse` label). What it checks, per backticked span:
 
 - a **path** (`tests/x.rs`, `tools/y.py`, `core/store/...`) must exist — here, or in
   `../entity-core-rust` when it is spelled from core's root (`core/`, `extensions/`, `bindings/`);
 - a **`a::b::name`**, a bare **snake_case** name or a **CamelCase** one must be DEFINED — `fn`/`struct`/`const`/… in Rust, `def` in Python, `function` in JS — in either tree;
-- an **UPPER_CASE** name must be defined as a `const`/`static`; a bare **`file.rs`** must exist in a tree;
+- an **UPPER_CASE** name must be defined as a `const`/`static`, or be a **knob**: a Makefile variable
+  (`NAME ?=`, `$(NAME)`) or an environment variable a script reads (`${NAME`, `$NAME`, `environ…"NAME"`);
+  a bare **`file.rs`** must exist in a tree;
 - a **`make <verb>`** must be a Makefile target.
 
 Anything else (prose in backticks, an id like `B-165`, a call fragment like `.shared(`) is not a
@@ -26,6 +29,13 @@ NEW dead name fails, and so does a baseline entry that resolves again or is no l
 legitimate entry is a clause that names a deleted point ON PURPOSE, to say it is gone — say so in the
 reason.
 
+⛔ **The sources are a DERIVED population, and the clause count has a floor** (`# clauses-floor: N` in the
+baseline). Until 2026-11-25 this read one hard-coded path, and moving the AP catalog out of the charter
+(20 of its 30 clauses) would have dropped them from the check and printed OK. A move between sources keeps
+the count; a count below the floor is the instrument going blind, and fails. Raise the floor when clauses
+are added (`--write-baseline` records the current count); lower it only with the commit that deletes a
+clause on purpose.
+
     python3 tools/enforcement-lint.py            # check against the baseline
     python3 tools/enforcement-lint.py --report   # every dead name with its charter line, exit 0
     python3 tools/enforcement-lint.py --write-baseline
@@ -37,6 +47,9 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CORE = os.path.normpath(os.path.join(ROOT, "..", "entity-core-rust"))
 CHARTER = "docs/architecture/specs/DISCIPLINE-REFRAME-BROWSER-SUBSTRATE.md"
+# Every durable rule-bearing doc: the charter, and memory (where the AP catalog and GOTCHAS are moving).
+SOURCE_DIRS = ("docs/agents/memory",)
+FLOOR = re.compile(r"^#\s*clauses-floor:\s*(\d+)")
 BASELINE = os.path.join(ROOT, "tools", "enforcement-lint-baseline.txt")
 
 LABEL = re.compile(r"\*{1,2}Enforcement\b")
@@ -85,6 +98,32 @@ def definitions(root, parts):
             names.update(DEF.findall(body))
             if f.endswith(".rs"):
                 names.update(VARIANT.findall(body))
+    return names
+
+
+KNOB = re.compile(
+    r"^([A-Z][A-Z0-9_]*)\s*[?:+]?=|\$\(([A-Z][A-Z0-9_]*)\)|\$\{([A-Z][A-Z0-9_]*)|\$([A-Z][A-Z0-9_]*)\b"
+    r"|environ(?:\.get)?\(?\[?\s*[\"']([A-Z][A-Z0-9_]*)[\"']"
+    r"|env::var(?:_os)?\(\s*\"([A-Z][A-Z0-9_]*)\"|\s-e\s+([A-Z][A-Z0-9_]*)=",
+    re.M,
+)
+
+
+def knobs():
+    """Every make variable and environment variable this repo's Makefile, scripts and Rust read."""
+    names = set()
+    paths = [os.path.join(ROOT, "Makefile"), os.path.join(ROOT, "build.rs")]
+    for top in ("tools", "tests", "src", "src-tauri/src"):
+        for dirpath, dirs, files in os.walk(os.path.join(ROOT, top)):
+            dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith("target")]
+            paths.extend(os.path.join(dirpath, f) for f in files if f.endswith((".sh", ".py", ".rs")))
+    for path in paths:
+        try:
+            body = open(path, encoding="utf-8", errors="replace").read()
+        except OSError:
+            continue
+        for groups in KNOB.findall(body):
+            names.update(g for g in groups if g)
     return names
 
 
@@ -147,6 +186,29 @@ def classify(name):
     return None
 
 
+def sources():
+    """The charter, then every `.md` under SOURCE_DIRS, sorted — relative paths."""
+    out = [CHARTER]
+    for d in SOURCE_DIRS:
+        for dirpath, dirs, files in os.walk(os.path.join(ROOT, d)):
+            dirs.sort()
+            for f in sorted(files):
+                if f.endswith(".md"):
+                    out.append(os.path.relpath(os.path.join(dirpath, f), ROOT))
+    return out
+
+
+def read_floor():
+    try:
+        for line in open(BASELINE, encoding="utf-8"):
+            m = FLOOR.match(line)
+            if m:
+                return int(m.group(1))
+    except OSError:
+        pass
+    return None
+
+
 def read_baseline():
     """name -> reason."""
     out = {}
@@ -162,70 +224,89 @@ def read_baseline():
 
 
 def main(argv):
-    text = open(os.path.join(ROOT, CHARTER), encoding="utf-8").read()
-    defs = definitions(ROOT, HERE_CODE) | definitions(CORE, CORE_CODE)
+    defs = definitions(ROOT, HERE_CODE) | definitions(CORE, CORE_CODE) | knobs()
     targets = make_targets()
     core_seen = os.path.isdir(CORE)
-    dead = {}  # name -> first charter line
+    dead = {}  # name -> first "path:line" citing it
     unlooked = set()
-    for line, clause in clauses(text):
-        for name in names_in(clause):
-            kind = classify(name)
-            if kind is None:
-                continue
-            what, key = kind
-            if what == "make":
-                ok = key in targets
-            elif what == "path":
-                here = os.path.exists(os.path.join(ROOT, key))
-                if key.startswith(CORE_ROOTS) and not here:
-                    if not core_seen:
-                        unlooked.add(name)
-                        continue
-                    ok = os.path.exists(os.path.join(CORE, key))
-                elif key.startswith("../../") and not here and not os.path.isdir(
-                        os.path.join(ROOT, "../..", key[6:].split("/")[0])):
-                    # Above the siblings: outside what `make lint`'s container mounts. Could not look.
+    n_clauses = 0
+    for src in sources():
+        text = open(os.path.join(ROOT, src), encoding="utf-8").read()
+        found = clauses(text)
+        n_clauses += len(found)
+        for line, clause in found:
+            check_clause(f"{src}:{line}", clause, defs, targets, core_seen, dead, unlooked)
+    return report(argv, dead, unlooked, n_clauses)
+
+
+def check_clause(where, clause, defs, targets, core_seen, dead, unlooked):
+    for name in names_in(clause):
+        kind = classify(name)
+        if kind is None:
+            continue
+        what, key = kind
+        if what == "make":
+            ok = key in targets
+        elif what == "path":
+            here = os.path.exists(os.path.join(ROOT, key))
+            if key.startswith(CORE_ROOTS) and not here:
+                if not core_seen:
                     unlooked.add(name)
                     continue
-                else:
-                    ok = here
-            elif what == "file":
-                ok = key in FILES
+                ok = os.path.exists(os.path.join(CORE, key))
+            elif key.startswith("../../") and not here and not os.path.isdir(
+                    os.path.join(ROOT, "../..", key[6:].split("/")[0])):
+                # Above the siblings: outside what `make lint`'s container mounts. Could not look.
+                unlooked.add(name)
+                continue
             else:
-                ok = key in defs
-            if not ok:
-                dead.setdefault(name, line)
+                ok = here
+        elif what == "file":
+            ok = key in FILES
+        else:
+            ok = key in defs
+        if not ok:
+            dead.setdefault(name, where)
 
+
+def report(argv, dead, unlooked, n_clauses):
     if unlooked:
         print(f"enforcement-lint: ⚠ could not look — {len(unlooked)} path(s) outside what this run can see, unchecked "
               f"(not clean): {', '.join(sorted(unlooked))}")
     if "--report" in argv:
         for name, line in sorted(dead.items(), key=lambda kv: kv[1]):
-            print(f"{CHARTER}:{line}: `{name}` does not resolve")
-        print(f"enforcement-lint: {len(dead)} dead name(s)")
+            print(f"{line}: `{name}` does not resolve")
+        print(f"enforcement-lint: {len(dead)} dead name(s) in {n_clauses} clause(s)")
         return 0
     base = read_baseline()
     if "--write-baseline" in argv:
         with open(BASELINE, "w", encoding="utf-8") as f:
-            f.write("# enforcement-lint baseline — names a charter Enforcement clause cites that do not resolve.\n")
+            f.write("# enforcement-lint baseline — names an Enforcement clause cites that do not resolve.\n")
             f.write("# `name  # why`. Ratchet DOWN only: fix the clause (or the name), then delete the line.\n")
+            f.write(f"# clauses-floor: {n_clauses}\n")
             for name in sorted(dead):
                 f.write(f"{name}  # {base.get(name, 'TODO: why is this cited dead?')}\n")
-        print(f"enforcement-lint: baseline written, {len(dead)} name(s)")
+        print(f"enforcement-lint: baseline written, {len(dead)} name(s), floor {n_clauses} clause(s)")
         return 0
     new = sorted(set(dead) - set(base))
     stale = sorted(set(base) - set(dead))
     unexplained = sorted(n for n, why in base.items() if not why or why.startswith("TODO"))
     for name in new:
-        print(f"enforcement-lint: NEW dead name {CHARTER}:{dead[name]}: `{name}` — the clause cites something that does not exist")
+        print(f"enforcement-lint: NEW dead name {dead[name]}: `{name}` — the clause cites something that does not exist")
     for name in stale:
         print(f"enforcement-lint: baseline entry `{name}` resolves now or is no longer cited — delete it from {os.path.relpath(BASELINE, ROOT)}")
     for name in unexplained:
         print(f"enforcement-lint: baseline entry `{name}` carries no reason — say why the clause cites it dead")
-    if new or stale or unexplained:
+    floor = read_floor()
+    blind = floor is None or n_clauses < floor
+    if floor is None:
+        print("enforcement-lint: the baseline has no `# clauses-floor: N` line — a lint with no floor cannot tell a move from blindness")
+    elif n_clauses < floor:
+        print(f"enforcement-lint: {n_clauses} Enforcement clause(s) found, floor {floor} — a source moved out of view "
+              f"(add its directory to SOURCE_DIRS), or a clause was deleted (lower the floor in that commit)")
+    if new or stale or unexplained or blind:
         return 1
-    print(f"enforcement-lint: OK — {len(dead)} dead name(s), all in the baseline")
+    print(f"enforcement-lint: OK — {n_clauses} clause(s) in {len(sources())} source(s), {len(dead)} dead name(s), all in the baseline")
     return 0
 
 

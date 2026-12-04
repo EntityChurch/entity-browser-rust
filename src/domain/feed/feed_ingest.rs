@@ -70,7 +70,6 @@
 // reads a directory and the browser has none, and the TOML parser is a non-wasm
 // dependency.
 #![cfg(not(target_arch = "wasm32"))]
-#![allow(dead_code)] // reached through the publish axis; the gate is native
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

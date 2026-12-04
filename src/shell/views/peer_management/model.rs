@@ -7,7 +7,7 @@
 //! is still consulted for the two non-per-peer footer facts
 //! (`sdk_count`, Tauri availability).
 
-use crate::adapters::desktop::peer_display::{PeerDescriptor, PeerDisplay, PeerRole, PeerRuntime};
+use crate::adapters::desktop::peer_display::{PeerDescriptor, PeerRole, PeerRuntime};
 use crate::adapters::storage::peer_registry::read_registry;
 use crate::adapters::entity::peers::Peers;
 
@@ -53,7 +53,6 @@ impl PeerManagementModel {
         let modes = crate::adapters::storage::persistence::peer_modes();
 
         for r in &recs {
-            let kind = PeerDisplay::from_tag(&r.display);
             // The truthful role · runtime · storage facets. `describe` owns the
             // native-vs-worker-vs-main-thread call (replacing the old
             // `role.starts_with("backend")` string sniff, which is exactly what
@@ -98,7 +97,6 @@ impl PeerManagementModel {
             rows.push(PeerRow {
                 peer_id: r.peer_id.clone(),
                 short_pid: crate::shell::views::short_pid(&r.peer_id),
-                kind,
                 descriptor,
                 label: r.label.clone(),
                 persisted: r.persisted,

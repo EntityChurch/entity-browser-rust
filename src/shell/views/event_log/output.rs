@@ -1,7 +1,5 @@
 //! Renderer-neutral output for the Event Log window.
 
-#![allow(dead_code)]
-
 use crate::shell::views::EventEntry;
 
 #[derive(Debug, Clone)]

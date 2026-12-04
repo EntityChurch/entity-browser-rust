@@ -1,0 +1,13 @@
+# ref-lint allow-list — a reference that resolves nowhere ON PURPOSE. `ref  # why`. Ratchet DOWN only.
+# Other seats' catalog numbers, cited in packets and memory (AP101+ is not ours).
+AP101  # entity-workbench-go's catalog
+AP102  # entity-workbench-go's catalog
+AP106  # entity-workbench-go's catalog
+# Candidate disciplines: named by AGENTS.md and the charter, not ratified, so no `**D<n> —` entry.
+D17  # candidate (AGENTS.md: "candidates at D17, D18, D22")
+D18  # candidate (AGENTS.md)
+D22  # candidate (AGENTS.md)
+D28  # the next number, named as what an AP would become — ⚠ two charter APs each claim it (lines ~3030 and ~3123)
+# Placeholders.
+X.md#anchor  # the audit naming the class of reference, not one
+page.md#section  # REFERENCE-CONTENT-SITE-APP's link-resolution table: an example input

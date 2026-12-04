@@ -20,7 +20,7 @@ checks `src/shell/dom/`.
 `--exact` test filter uses): one whose first segment is a module `src/lib.rs` declares, or any shaped like
 a test path (`…::tests…`), is resolved through the files — directories, the file, its `mod`s, the item.
 
-Under `src/`, **string literals only**: a path in one is a census's key (`file_kinds` names files by
+Under `src/` and every workspace member's `src/`, **string literals only**: a path in one is a census's key (`file_kinds` names files by
 path). What is NOT read: `src/`'s comments and code (a module's doc naming another module is prose,
 and the compiler checks `mod`/`use`), build outputs under `target/`, and a shell variable spelled
 `$src/…` (a different `src`).
@@ -84,16 +84,37 @@ TESTPATH = re.compile(r'"([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*::t
 ITEM = r"\b(?:fn|mod|struct|enum|trait|type|const|static|union|macro_rules!)\s+"
 
 
-def canonical_docs():
-    """The Markdown documents `CANONICAL-DOCS.toml` declares (`[[doc]]`), read from the file, never
-    listed here: they are what a reader outside this repo is sent to, and a P5/Q4 move left 100 of
-    their `src/` citations dead with no gate reading them (2026-11-23)."""
+def declared_docs():
+    """The Markdown documents `CANONICAL-DOCS.toml` declares durable, read from the file, never listed
+    here: every `[[doc]]` and `[[living]]` (by `path` or `glob`), and every `.md` under an `[[area]]` of
+    kind `memory`, recursively. A P5/Q4 move left 100 `src/` citations in the `[[doc]]`s dead with no gate
+    reading them (2026-11-23); and until 2026-11-25 only `path = "*.md"` lines were read, so a `[[living]]`
+    glob and memory were never checked, and unpublishing the charter or folding GOTCHAS into memory (the
+    docs restructure) would have been read as fine by a scan that had stopped looking. Not read: a
+    `[[living]]` file inside an area of kind `status`/`archive`/`outbox` (below)."""
+    import glob as globmod
     text = open(os.path.join(ROOT, "CANONICAL-DOCS.toml"), encoding="utf-8").read()
-    return [p for p in re.findall(r'^\s*path\s*=\s*"([^"]+\.md)"', text, re.M) if os.path.isfile(os.path.join(ROOT, p))]
+    out, dated = [], []
+    for kind, body in re.findall(r"^\[\[(\w+)\]\]\s*\n((?:(?!^\[\[).*\n?)*)", text, re.M):
+        field = dict(re.findall(r'^\s*(\w+)\s*=\s*"([^"]*)"', body, re.M))
+        if kind in ("doc", "living"):
+            if field.get("path", "").endswith(".md"):
+                out.append(field["path"])
+            elif field.get("glob", "").endswith(".md"):
+                out.extend(sorted(os.path.relpath(g, ROOT) for g in globmod.glob(os.path.join(ROOT, field["glob"]))))
+        elif kind == "area" and field.get("kind") in ("status", "archive", "outbox"):
+            dated.append(field["path"].rstrip("/") + "/")
+        elif kind == "area" and field.get("kind") == "memory":
+            for dirpath, _dirs, files in os.walk(os.path.join(ROOT, field["path"])):
+                out.extend(os.path.relpath(os.path.join(dirpath, f), ROOT) for f in sorted(files) if f.endswith(".md"))
+    # ⛔ A `[[living]]` file inside a DATED area (a tracker under `docs/status/`) is a record: its rows cite
+    # our paths as of the tip each row names, so a path that has moved since is history, not drift.
+    return [p for p in dict.fromkeys(out)
+            if os.path.isfile(os.path.join(ROOT, p)) and not any(p.startswith(d) for d in dated)]
 
 
 def sources():
-    yield from canonical_docs()
+    yield from declared_docs()
     for d in SCAN_DIRS:
         for dirpath, dirnames, filenames in os.walk(os.path.join(ROOT, d)):
             dirnames[:] = [n for n in dirnames if n not in SKIP_DIRS]
@@ -129,7 +150,7 @@ def citations():
     # Only one that starts in a directory src/ HAS (read from disk): a fixture's sample tree
     # (`src/lib/util.rs`, `src/a.js`) is test data that only looks like a citation.
     ours = set(os.listdir(os.path.join(ROOT, "src")))
-    for dirpath, dirnames, filenames in os.walk(os.path.join(ROOT, "src")):
+    for dirpath, dirnames, filenames in (w for top in code_roots() for w in os.walk(os.path.join(ROOT, top))):
         for n in filenames:
             if not n.endswith(".rs"):
                 continue
@@ -144,6 +165,16 @@ def citations():
                     line_no = text.count("\n", 0, start + m.start()) + 1
                     out.setdefault(p, []).append((rel, line_no, text[start:end][:100]))
     return out
+
+
+def code_roots():
+    """`src/`, and every workspace member's `src/` (read from `Cargo.toml`'s `members`, never listed here):
+    `files-handler/` took F-2's record encoder out of `src/` on 2026-11-25, and a scan of `src/` alone
+    would not have seen a census key there."""
+    text = open(os.path.join(ROOT, "Cargo.toml"), encoding="utf-8").read()
+    m = re.search(r"^members\s*=\s*\[([^\]]*)\]", text, re.M)
+    members = re.findall(r'"([^"]+)"', m.group(1)) if m else []
+    return ["src"] + [f"{d}/src" for d in members if os.path.isdir(os.path.join(ROOT, d, "src"))]
 
 
 def exists(p):

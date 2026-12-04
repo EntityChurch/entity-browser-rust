@@ -459,7 +459,10 @@ where
                 report.fetched_chunks += held.fetched;
                 report.chunks += held.total;
             }
-            Err(why) => report.missing.push((file.rel.clone(), why)),
+            Err(why) => {
+                tracing::info!(folder_id, rel = %file.rel, %why, "folder-sync: not held");
+                report.missing.push((file.rel.clone(), why));
+            }
         }
     }
     mark_unsettled(dispatch, folder_id).await;
@@ -576,8 +579,8 @@ pub async fn mark_unsettled(dispatch: &DispatchHandle, folder_id: &str) {
 /// that path is the authority — into our own store. Whatever we already hold is
 /// read here and not asked for.
 ///
-/// ⚠ **Their CURRENT file at `rel`.** A version they have moved past answers
-/// `409`: the read road serves what the folder holds now, and an older version's
+/// ⚠ **Their CURRENT file at `rel`.** A version they have moved past is
+/// answered `missing`, as not held (`A-23b-1`): the read road serves what the folder holds now, and an older version's
 /// bytes are the versions grant's to serve (`FILES` F-14, H-3, not built).
 async fn hold(dispatch: &DispatchHandle, kept: &Kept, folder_id: &str, rel: &str, record: &FileRecord) -> Result<crate::domain::files::file_offer::Held, String> {
     use crate::domain::files::file_offer::{hold_into, Holder};
@@ -593,7 +596,7 @@ async fn hold(dispatch: &DispatchHandle, kept: &Kept, folder_id: &str, rel: &str
         // their version under a new name here (`….keep-both-…`), and they may have
         // renamed since. So ask which of THEIR paths holds this blob now, and read
         // it through that one — the grant still decides; nothing is asked by hash.
-        Err(why) if why.contains("status 404") || why.contains("status 409") => {
+        Err(why) if crate::domain::files::file_offer::is_not_served(&why) => {
             let theirs = person_files::read_peer_folder(dispatch, &kept.from, &kept.folder).await.map_err(|_| why.clone())?;
             let Some(at) = theirs.files.iter().find(|f| f.record.content == record.content) else {
                 return Err(why);
@@ -2160,6 +2163,46 @@ mod two_peer_tests {
         let kept = Kept { from: w.pid_a.clone(), folder: w.folder_a.clone() };
         let err = hold(&w.dispatch_b, &kept, &w.folder_b, "ghost.bin", &honest).await.expect_err("over the limit");
         assert!(err.contains("files up to 16.0 MB are supported"), "{err}");
+    }
+
+    /// ⭐ **`hold`'s moved-on fallback, both ways** (`A-23b-1`). Our record
+    /// says `draft.md` is version 1; the owner has since renamed version 1 to
+    /// `renamed.md` and written version 2 at `draft.md`. Asked at `draft.md`
+    /// for version 1, the owner answers *not held* (`missing`: that path serves
+    /// only what it holds now), and `hold` must find version 1 at the owner's
+    /// other path and read it through that one. ⛔ The control: a version held
+    /// at none of their paths stays refused, as not served.
+    #[tokio::test]
+    async fn a_version_the_owner_moved_to_another_path_is_held_through_that_path() {
+        let w = two_way().await;
+        let v1 = noise(3000, 0x5a1);
+        let first = person_files::place_bytes(&w.dispatch_a, &w.folder_a, "draft.md", &v1, None, None, None).await.expect("v1");
+        // The owner renames v1 and writes v2 where it was.
+        person_files::place_bytes(&w.dispatch_a, &w.folder_a, "renamed.md", &v1, None, None, None).await.expect("renamed");
+        let second = person_files::place_bytes(&w.dispatch_a, &w.folder_a, "draft.md", &noise(3000, 0x5a2), None, None, Some(&first))
+            .await
+            .expect("v2");
+        assert_ne!(first.content, second.content, "fixture: two versions");
+        let writer_b = w.follower.writer_handle_for(&w.pid_b).unwrap();
+        assert!(!writer_b.content_has(&first.content), "fixture: B does not hold v1 yet");
+
+        let kept = Kept { from: w.pid_a.clone(), folder: w.folder_a.clone() };
+        // The direct ask is the premise: without it this measures nothing.
+        let path = person_files::file_path(&w.pid_a, &w.folder_a, "draft.md");
+        let direct = crate::domain::files::file_offer::Holder::File { peer: &w.pid_a, path: &path, blob: first.content };
+        let why = crate::domain::files::file_offer::hold_into(&w.dispatch_b, direct, "", person_files::NAMESPACE, &first.content)
+            .await
+            .expect_err("premise: their draft.md no longer serves v1");
+        assert!(crate::domain::files::file_offer::is_not_served(&why), "premise: answered as not held: {why}");
+
+        hold(&w.dispatch_b, &kept, &w.folder_b, "draft.md", &first).await.expect("held through renamed.md");
+        assert!(writer_b.content_has(&first.content), "v1's bytes are held here");
+
+        // Control: a version none of their paths holds.
+        let (ghost, _) = crate::domain::files::file_offer::chunk_bytes(&noise(3000, 0x5a3)).unwrap();
+        let nowhere = FileRecord { content: ghost.content_hash, size: 3000, media_type: None, modified_at: None };
+        let err = hold(&w.dispatch_b, &kept, &w.folder_b, "draft.md", &nowhere).await.expect_err("held nowhere");
+        assert!(crate::domain::files::file_offer::is_not_served(&err), "refused as not served: {err}");
     }
 
     /// A real wall clock natively (`person_files::now_ms` is 0 off the browser).

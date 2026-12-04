@@ -31,8 +31,8 @@ use entity_peer::{PeerBuilder, PeerConfig, PeerShared};
 
 const POLICY_TYPE: &str = "system/capability/policy-entry";
 
-/// The seeded file every fresh pairing has to transfer (`SHARE_PREFIX` +
-/// `DEFAULT_FILENAME`, `src/shell/views/file_transfer/model.rs`).
+/// The seeded file every fresh pairing has to transfer (`SHARE_PREFIX` + the
+/// name the desktop backend seeds, `src-tauri/src/lib.rs`).
 const SEED_NAME: &str = "welcome.txt";
 const SEED_BODY: &[u8] = b"hello from the backend share";
 

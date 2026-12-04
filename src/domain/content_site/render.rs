@@ -15,8 +15,6 @@
 //! that is the whole safety design: a caller physically cannot hand a raw
 //! document to `set_inner_html` by forgetting a branch.
 
-#![allow(dead_code)] // renderer/model consumers land alongside this in P1
-
 use pulldown_cmark::{html, Event, Options, Parser};
 
 /// What a page body rendered *into*, and therefore how it must be mounted.
@@ -58,9 +56,10 @@ impl Default for PageRender {
 }
 
 impl PageRender {
-    /// The rendered markup, whatever the variant — for callers that only need
-    /// the bytes (the static exporter writes both to a file). A DOM caller must
-    /// match on the variant instead; mounting is variant-specific.
+    /// The rendered markup, whatever the variant — for a test that only needs the
+    /// bytes. Every production caller (the DOM, the static exporter) matches on
+    /// the variant instead: mounting and writing are variant-specific.
+    #[cfg(test)]
     pub fn as_str(&self) -> &str {
         match self {
             PageRender::Markup(s) | PageRender::Document(s) => s,

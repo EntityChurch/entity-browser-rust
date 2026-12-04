@@ -117,7 +117,7 @@
 //! is not a cross-impl mechanism — `A-38` is the routed question and this does
 //! not answer it. And **the authored order is not recoverable from a prefix**:
 //! §4.5 makes order authored and the index is what carries it, so the fallback
-//! sorts by [`feed_tree::sort_key`](crate::domain::feed::feed_tree::sort_key), the same
+//! sorts by `feed_tree::sort_key` (native-only), the same
 //! `(created_at, content_hash)` total order the author's own publisher uses.
 //! That is the best reconstruction available and it is **a reconstruction** —
 //! which is why the walk reports which arm it took rather than presenting the
@@ -562,6 +562,81 @@ mod live_tests {
             hashes.iter().rev().copied().collect::<Vec<_>>(),
             "newest first, as published"
         );
+
+        for h in [h_a, h_b] {
+            h.abort();
+        }
+    }
+
+    /// ⭐⭐ **A stranger's live read of a public feed is ATTRIBUTED — `FEED-R2`
+    /// over the product's own share** (`e2e-webrtc-feed`'s red, reduced).
+    ///
+    /// The posts are signed as the composer signs them (`plan_add_entry`, the
+    /// author's own keypair), the share and its policy are the product's
+    /// (`apply_default`, `ShareSync`), and the read is the Feed window's. Every
+    /// entry must come back `Signed`: the signature sits at
+    /// `/{author}/system/signature/{hex}`, outside the feed prefix, so a share
+    /// that grants only the prefix serves the posts and refuses their
+    /// signatures — and `FEED-R4` then shows every post as by nobody.
+    #[tokio::test]
+    async fn a_strangers_live_read_of_a_public_feed_is_attributed() {
+        use crate::adapters::entity::peers::memory_transport_tests::spawn_peer_on_registry;
+
+        let registry = MemoryTransportRegistry::new();
+        let (author, pid_author, h_a) = spawn_peer_on_registry(registry.clone());
+        let (reader, pid_reader, h_b) = spawn_peer_on_registry(registry.clone());
+        tokio::task::yield_now().await;
+
+        let keypair = crate::adapters::entity::peers::memory_transport_tests::keypair_of(&author, &pid_author);
+        let mut hashes = Vec::new();
+        for i in 0..3u64 {
+            let entry = FeedEntry::new(pid_author.clone(), NOW + i * 1000, body(&format!("post {i}")));
+            let minted = crate::domain::feed::feed_compose::plan_add_entry(&keypair, &entry).expect("minted");
+            for (key, entity) in minted.plan.writes {
+                author
+                    .put_and_wait(&pid_author, format!("/{pid_author}/{key}"), entity, 2_000)
+                    .await
+                    .expect("the composer's write lands");
+            }
+            hashes.push(minted.hash);
+        }
+        seed_index(&author, &pid_author, &hashes).await;
+
+        let writer = author.writer_handle_for(&pid_author).expect("the author can write");
+        assert!(crate::domain::feed::feed_disclosure::apply_default(&author, &writer, &pid_author, NOW));
+        let mut sync = crate::domain::share::ShareSync::new(&author, &pid_author);
+        let mut wrote = 0;
+        for _ in 0..4 {
+            wrote += sync.sync_awaited(&author).await.wrote.len();
+            if wrote > 0 {
+                break;
+            }
+            crate::adapters::entity::dispatch_handle::delay_ms(20).await;
+        }
+        assert!(wrote > 0, "the reconcile authored no policy entry");
+
+        let local = PeerFeedSource::new(author.dispatch_handle(&pid_author).unwrap(), &pid_author);
+        let own = read_feed(&local, &pid_author, 10).await.expect("the author reads its own feed");
+        assert!(
+            own.iter().all(|r| matches!(r.attribution, Attribution::Signed)),
+            "premise: the author's own read is signed — else this measures the composer: {:?}",
+            own.iter().map(|r| &r.attribution).collect::<Vec<_>>()
+        );
+
+        tokio::time::timeout(Duration::from_secs(2), reader.connect_peer(&pid_reader, format!("memory://{pid_author}")))
+            .await
+            .expect("connect_peer timed out")
+            .expect("connect_peer must succeed");
+        let src = PeerFeedSource::new(reader.dispatch_handle(&pid_reader).unwrap(), &pid_author);
+        let read = read_feed(&src, &pid_author, 10).await.expect("a stranger reads a public feed");
+        assert_eq!(read.len(), 3);
+        for row in &read {
+            assert!(
+                matches!(row.attribution, Attribution::Signed),
+                "FEED-R2: the stranger holds the author's signature: {:?}",
+                row.attribution
+            );
+        }
 
         for h in [h_a, h_b] {
             h.abort();

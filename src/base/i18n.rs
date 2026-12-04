@@ -1797,7 +1797,6 @@ pub const EN: &[(&str, Message)] = &[
     ),
     ("sharing.may_read", Message::Simple("read it")),
     ("sharing.may_watch", Message::Simple("see it change")),
-    ("sharing.may_notify", Message::Simple("send you updates")),
     ("sharing.stop_sharing", Message::Simple("Stop sharing")),
     ("sharing.stop_offering", Message::Simple("Stop offering")),
     ("sharing.stop_listing", Message::Simple("Stop listing")),

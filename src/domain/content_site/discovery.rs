@@ -18,8 +18,6 @@
 //! post-sync affordance, deliberately not on this path** (it would force
 //! "sync the whole site to query").
 
-#![allow(dead_code)] // the `.list` render consumer is deferred (review finding #4)
-
 use std::collections::BTreeMap;
 
 use super::paths;
@@ -218,6 +216,7 @@ pub struct SiteRef {
 /// > SDK-blessed shape is an index-/subscription-backed
 /// > `peer.list_matching("/*/sites/*/manifest")` (Gap 2) — lift to it when the
 /// > seam lands; the call site here is the one place that changes.
+#[cfg(test)]
 pub async fn list_all_sites(peers: &Peers, me: &str) -> Vec<SiteRef> {
     match peers.query(me, manifest_type_query()).await {
         Ok(results) => site_refs_from_query(&results, me),

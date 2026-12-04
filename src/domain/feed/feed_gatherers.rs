@@ -43,8 +43,6 @@
 //! question — so it gets our own `app/state/*` type rather than a field
 //! smuggled into somebody else's schema.
 
-#![allow(dead_code)] // the window wires this; the gates below drive it natively
-
 use entity_ecf::{text, to_ecf, uinteger, Value};
 use entity_entity::Entity;
 
@@ -172,6 +170,7 @@ pub fn add(peers: &Peers, our_peer_id: &str, gatherer: &str, since: u64) -> AddO
 
 /// Whether this profile reads through `gatherer`.
 /// `has_entity`, not a body read (B-161): a row still on disk is a gatherer.
+#[cfg(test)]
 pub fn is_gatherer(peers: &Peers, our_peer_id: &str, gatherer: &str) -> bool {
     peers.has_entity(our_peer_id, &app_paths::feed_gatherer_path(APP_ID, our_peer_id, gatherer))
 }

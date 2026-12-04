@@ -334,7 +334,7 @@ impl Origin {
     /// `base` for `peer_id`, as an origin a test can serve or tamper with. The
     /// manifest and signature come through [`DirFetcher`]; the blobs are
     /// `content/{aa}/{bb}/{hex}`; the pointers are every `{peer_id}/….bin`.
-    fn read(base: &Path, peer_id: &str, head_hex: &str) -> Origin {
+    pub fn read(base: &Path, peer_id: &str, head_hex: &str) -> Origin {
         let fetcher = DirFetcher::new(base, peer_id);
         let head = hash_from_hex(head_hex);
         let mut origin = Origin {

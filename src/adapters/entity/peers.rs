@@ -3916,6 +3916,15 @@ pub(crate) mod memory_transport_tests {
     use entity_peer::transport::{MemoryConnector, MemoryListener, MemoryTransportRegistry};
     use std::time::Duration;
 
+    /// The peer's own identity keypair — a gate that signs as that peer (the
+    /// feed composer's `plan_add_entry`) needs it. Direct only, as every peer
+    /// [`spawn_peer_on_registry`] spawns is.
+    pub(crate) fn keypair_of(peers: &Peers, pid: &str) -> entity_crypto::IdentityKeypair {
+        let ctx = peers.direct_peer_context(pid).expect("a Direct peer");
+        let ed = ctx.peer().keypair().as_ed25519().expect("entity-sdk peers are Ed25519").clone_inner();
+        entity_crypto::IdentityKeypair::Ed25519(ed)
+    }
+
     pub(crate) fn spawn_peer_on_registry(
         registry: std::sync::Arc<MemoryTransportRegistry>,
     ) -> (Peers, String, tokio::task::JoinHandle<()>) {
@@ -4088,11 +4097,10 @@ pub(crate) mod memory_transport_tests {
     /// Author on `owner` the policy a **conversation** implies, through the
     /// product's path ([`publish_and_reconcile`]).
     ///
-    /// The delivery-callback grant is no longer a parameter: it is **derived**
-    /// from the share set by `share::union_delivery_callback` (*if I let you
-    /// watch, I must let you deliver*), for named peers only. A gate that wants
-    /// to vary the callback scope wants
-    /// [`author_conversation_policy_with`], which is the control arm.
+    /// The product authors no delivery-callback grant (`B-191`): under
+    /// deliver-token DRAFT 2 the share alone authorizes a watch and its
+    /// deliveries. A gate that wants to add a callback scope wants
+    /// [`author_conversation_policy_with`].
     ///
     /// ⚠ **Authored before the dial**, like every other policy write — see
     /// [`author_offer_policy`].
@@ -4115,24 +4123,13 @@ pub(crate) mod memory_transport_tests {
         .await
     }
 
-    /// ⛔ **The only handler scope that authorizes a delivery callback** — see
-    /// [`only_a_universal_handler_scope_authorizes_a_delivery_callback`], which
-    /// is the gate that measured it. `system/sdk/subs/*` does **not** work.
-    /// The product's spelling of it is `share::DELIVER_CALLBACK_HANDLER_SCOPE`;
-    /// this one exists so the control arm can hold it beside a narrower one.
-    const DELIVER_CALLBACK_HANDLER_SCOPE: &str = "*";
-
     /// **The control arm**: the conversation's share grants with a
     /// delivery-callback scope this function is *told*, so a gate can put a
     /// narrow scope and the universal one through one code path and compare.
     ///
-    /// ⛔ **It deliberately bypasses `share::policy_entries`**, which now
-    /// derives the universal callback grant for every named-peer key. Going
-    /// through it would union `*` into the narrow arm too — and the control
-    /// would silently stop being a control, which is the one failure a control
-    /// arm cannot survive. It therefore builds the key's grants from
-    /// `Share::grants` directly; that is the same union `policy_entries` would
-    /// produce for a single share under a single key.
+    /// It builds the key's grants from `Share::grants` directly — the same
+    /// union `share::policy_entries` produces for a single share under a single
+    /// key — and appends the told scope, if any.
     async fn author_conversation_policy_with(
         owner: &Peers,
         owner_pid: &str,
@@ -5818,7 +5815,14 @@ pub(crate) mod memory_transport_tests {
     /// ⚠ **Both policy writes are now part of the mechanism** — see
     /// `author_conversation_policy`.
     ///
-    /// ⛔⛔⛔ **UNDER ENFORCEMENT THERE IS NO NARROW GRANT THAT AUTHORIZES A
+    /// ⭐ **Superseded 2026-11-24 by deliver-token DRAFT 2 (core-rust `88c8470`):**
+    /// a delivery now presents the subscriber's deliver token, and no callback
+    /// grant is needed at all — the gate is
+    /// [`under_deliver_token_draft_2_a_delivery_needs_no_callback_grant`]. What
+    /// follows is the pre-DRAFT-2 account; the grant it describes was deleted
+    /// (`B-191`), so a publisher on an older kernel can no longer deliver to us.
+    ///
+    /// ⛔⛔⛔ **UNDER ENFORCEMENT THERE WAS NO NARROW GRANT THAT AUTHORIZED A
     /// REMOTE SUBSCRIPTION'S DELIVERY — only `handlers: ["*"]`, i.e. granting
     /// that peer EVERYTHING.** `K-25`, measured here with a control arm.
     ///
@@ -5990,73 +5994,37 @@ pub(crate) mod memory_transport_tests {
         handle_b.abort();
     }
 
-    /// ⛔⛔⛔ **`K-25`, AS A GATE: the two callback scopes, one call apart, on
-    /// opposite sides.** The long reasoning is on
-    /// [`chat_message_crosses_from_a_to_b_over_the_wire`]; this is the
-    /// measurement that makes it evidence instead of a story, and it is the
-    /// arm that will go green on its own the day phases 2+3 land upstream.
+    /// ⛔⛔⛔ **`K-25`, AS A GATE — and since core-rust `88c8470` (deliver-token
+    /// DRAFT 2) it answers the other way: a delivery needs NO callback grant.**
+    /// Every arm arrives, the one that writes no callback grant at all included,
+    /// because a cross-peer delivery now presents the deliver token the
+    /// subscriber minted (rooted at the subscriber's peer, leaf grantee the
+    /// publisher, naming the handler its uri resolves to), not the connection
+    /// grant. Before it (`776b010` and earlier) only `*` arrived: the nonce is
+    /// minted inside `subscribe_at`, after the handshake, so no narrower scope
+    /// could be written in time (the `K-25` / `B-111` history is on the tracker).
     ///
-    /// ⚠ **Both arms run in ONE loop, through the SAME `configure` call,
-    /// differing in one field.** That is the discipline
+    /// ⚠ **All arms run in ONE loop, through the SAME `configure` call,
+    /// differing in one field** — the discipline
     /// `feed_peer::a_grant_over_another_peers_namespace_is_accepted_by_configure`
-    /// earned the hard way: a single arm reporting a refusal is as likely to be
-    /// measuring the rig as the subject. The universal arm is the control that
-    /// says *this harness can deliver a notification at all*.
+    /// earned: a single arm is as likely to measure the rig as the subject.
     ///
-    /// ⭐ **Falsify** by deleting `allow_delivery_callback` from the chat gates:
-    /// they red with *"B must receive a subscription notification"*, which is
-    /// this test's narrow arm, reached from the other direction.
-    ///
-    /// ## ⭐⭐ The third arm, and why it is the one that matters (2026-11-10)
-    ///
-    /// **`K-25` is fixable in `bindings/sdk` — ours — with no kernel change and
-    /// no `deliver_token` phase.** Read in `entity-core-rust` `30a2b9d`:
-    ///
-    /// 1. `core/peer/src/connection.rs`, the inbound gate, in its own words:
-    ///    *"⛔ **The subject is the RESOLVED HANDLER'S PATTERN, never the
-    ///    request path** (§5.2) … a request at `system/inbox/x` needed a grant
-    ///    naming `system/inbox/*` here and `system/inbox` at `check_permission`
-    ///    below"* ⇒ the handler axis is matched against `resolved.pattern`.
-    /// 2. `core/handler/src/lib.rs::resolve_handler` resolves by **longest
-    ///    prefix**, handing the handler a `suffix` ⇒ a handler registered at
-    ///    `system/sdk/subs` serves every path beneath it.
-    /// 3. `advertised_served_scope` is built from the live
-    ///    `handler_registry.patterns()` ⇒ whatever is registered is advertised,
-    ///    so an exact registered prefix is covered by §3 **with equality**.
-    ///
-    /// ⇒ **if the SDK registered ONE delivery handler at the prefix
-    /// `system/sdk/subs` and routed by the nonce in `suffix`, instead of a
-    /// concrete handler per subscription, then the grant a person must write is
-    /// `handlers: ["system/sdk/subs"], operations: ["receive"]`** — narrow,
-    /// nonce-free, writable before the handshake, and a subset of the
-    /// advertisement. The wildcard disappears from the handler axis entirely.
-    ///
-    /// The third arm pins the *current* answer so that claim is falsifiable
-    /// rather than argued: today the resolved pattern IS the per-nonce handler,
-    /// so an exact-prefix grant does not match it and the delivery does not
-    /// arrive. **That arm flips to `true` the day `subscribe_at` registers the
-    /// prefix** — which is `B-111`, ours to build, and the patch is routed.
+    /// ⇒ **The product's delivery-callback grant was deleted on this evidence**
+    /// (`B-191`, the operator, 2026-11-24: we target the spec). The no-grant arm
+    /// is what the product now authors. If it stops arriving, the kernel went
+    /// back to the connection grant and every live update in the product stops.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn only_a_universal_handler_scope_authorizes_a_delivery_callback() {
+    async fn under_deliver_token_draft_2_a_delivery_needs_no_callback_grant() {
         use crate::shell::views::chat::model::{conversation_messages_prefix, ChatModel};
 
-        // (scope, must the notification arrive?)
-        let arms: [(&str, bool); 3] = [
-            // THE SUBJECT: the narrowest scope that can be written before the
-            // nonce exists. Dropped by the §3 advertisement filter.
-            ("system/sdk/subs/*", false),
-            // ⭐ THE THIRD ARM (`B-111`): the exact SDK-internal delivery
-            // prefix. It fails **today** because `subscribe_at` registers a
-            // CONCRETE handler per subscription, so the resolved pattern is
-            // `system/sdk/subs/{nonce}` and an exact-prefix grant does not
-            // match it. ⇒ **this is the arm that goes green when the SDK
-            // registers the prefix once**, and it is the whole of the fix: no
-            // kernel change, no `deliver_token` phase, no go/py dependency.
-            ("system/sdk/subs", false),
-            // THE CONTROL: a pattern we know is retained (the universal-handler
-            // carve-out). If this one fails, the harness is broken and the arms
-            // above say nothing.
-            ("*", true),
+        // (the callback grant's handler scope, if one is written; must the
+        // notification arrive?) — every one, since DRAFT 2.
+        let arms: [(Option<&str>, bool); 4] = [
+            (Some("system/sdk/subs/*"), true),
+            (Some("system/sdk/subs"), true),
+            (Some("*"), true),
+            // ⭐ THE SUBJECT: no callback grant at all.
+            (None, true),
         ];
 
         for (scope, should_arrive) in arms {
@@ -6067,7 +6035,7 @@ pub(crate) mod memory_transport_tests {
 
             let conv = "room-k25".to_string();
             author_conversation_policy_with(&peers_a, &pid_a, &pid_b, &conv, None).await;
-            author_conversation_policy_with(&peers_b, &pid_b, &pid_a, &conv, Some(scope)).await;
+            author_conversation_policy_with(&peers_b, &pid_b, &pid_a, &conv, scope).await;
 
             peers_b
                 .connect_peer(&pid_b, format!("memory://{pid_a}"))
@@ -6119,12 +6087,12 @@ pub(crate) mod memory_transport_tests {
             assert_eq!(
                 arrived,
                 should_arrive,
-                "callback scope {scope:?}: expected the notification to {}. \
-                 If the NARROW arm now arrives, `deliver_token` phases 2+3 (or the \
-                 advertisement filter's reading of a wildcard) have landed — close `K-25`, \
-                 narrow `DELIVER_CALLBACK_HANDLER_SCOPE` off `*`, and invert this arm. \
-                 If the UNIVERSAL arm stopped arriving, the harness is broken and the \
-                 narrow arm proves nothing",
+                "callback scope {scope:?}: expected the notification to {}. Every arm, \
+                 the no-grant one included, arrives under deliver-token DRAFT 2 (the \
+                 publisher presents the subscriber's deliver token). If the no-grant arm \
+                 stopped arriving, the kernel authorizes deliveries by the connection \
+                 grant again, and the product (which writes no callback grant, `B-191`) \
+                 gets no live updates",
                 if should_arrive { "arrive" } else { "never arrive" }
             );
 

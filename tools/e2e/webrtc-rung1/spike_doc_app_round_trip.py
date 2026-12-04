@@ -95,7 +95,12 @@ def picker_row(base, sid, kind, text):
 def launch_app(base, sid, label):
     if not open_window(base, sid, "Apps"):
         ex(base, sid, SR + "const b=[...sr.querySelectorAll('.command-palette button')].find(x=>/apps/i.test(x.textContent||''));if(b)b.click();return !!b;")
-    cards = poll(lambda: ex(base, sid, SR + "return [...sr.querySelectorAll('.app-card')].map(c=>(c.textContent||'').trim().split('\\n')[0]);"), 60) or []
+    # Poll for THE card, not for any card: the built-in demo apps render
+    # before the published catalog arrives, and a poll that stopped at the
+    # first non-empty list reported "no wordsmith among 6" (2026-11-24).
+    names = lambda: ex(base, sid, SR + "return [...sr.querySelectorAll('.app-card')].map(c=>(c.textContent||'').trim().split('\\n')[0]);") or []
+    poll(lambda: any(APP_NAME in n.lower() for n in names()), 60)
+    cards = names()
     idx = next((i for i, n in enumerate(cards) if APP_NAME in n.lower()), None)
     if idx is None:
         print(f"  {label}: no {APP_NAME!r} card among {len(cards)}: {cards[:10]}")
@@ -339,6 +344,15 @@ def report(checks, sa, sb):
     for k, v in checks.items():
         print(f"   {'✅' if v else '❌'}  {k}")
     ok = bool(checks) and all(checks.values())
+    # DOC_LOG_DUMP=<dir>: every browser log line, both sides, pass or fail —
+    # the tail below keeps twelve filtered lines and drops the refusal's reason.
+    dump = os.environ.get("DOC_LOG_DUMP", "").strip()
+    if dump:
+        os.makedirs(dump, exist_ok=True)
+        for base, sid, lbl in ((A_BASE, sa, "A"), (B_BASE, sb, "B")):
+            with open(os.path.join(dump, f"{lbl}.log"), "w") as f:
+                f.write("\n".join(meet.log_lines(base, sid)))
+        print(f"\n(full browser logs in {dump}/A.log, {dump}/B.log)")
     if not ok:
         for base, sid, lbl in ((A_BASE, sa, "A"), (B_BASE, sb, "B")):
             tail = [l for l in meet.log_lines(base, sid)

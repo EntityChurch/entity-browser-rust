@@ -40,6 +40,10 @@ own image documentation calls `--shm-size=2g` a requirement, not a tuning knob.
 `e2e-grid` always **replaces** the node, so a run starts on a cold browser rather
 than one that has been up for days.
 
+**`make e2e-worker` refuses to run without `WEBDRIVER=` (2026-11-25).** The
+default `:4444` is shared on this box and the suite reaps every session on the
+grid it uses, so the grid is named on every run. Naming `:4444` is allowed.
+
 A private grid, when you want isolation from another run:
 
 ```bash
@@ -59,7 +63,11 @@ refusing would block the runs the reaper exists to rescue. Note the grid's
 while a run holds the single slot, which is why `e2e-grid` (fresh container) may
 wait on it and the preflight may not.
 
-**On a machine WITH a display, first build the Tauri binary** — Phase 14 spawns
+**The Tauri phases run only with `E2E_DISPLAY=1` (2026-11-25)** and a display in
+the environment. Headless is the default; a display alone no longer turns them on,
+because on the operator's host that leg is a standing red (`memory/testing-and-the-gates`).
+
+**With `E2E_DISPLAY=1`, first build the Tauri binary** — Phase 14 spawns
 `./src-tauri/target/debug/entity-browser-tauri` for the ConnectPeer test and
 **hard-errors** if it is missing (headless it self-skips instead, so this only
 bites on a desktop). `make e2e-worker` does not build it:

@@ -13,8 +13,6 @@
 //! is what you have shared*, and `B-105` is the row that adds *and here is what
 //! your peer's policy table actually holds*.
 
-#![allow(dead_code)]
-
 /// What kind of thing a share points at, in a person's words.
 ///
 /// Derived from the target (`share::ShareTarget`) and — for a prefix — from the
@@ -108,10 +106,6 @@ pub struct ShareRow {
     /// The share carries a `system/subscription` entry, so the holder may
     /// **watch** and not merely read (`A-130`).
     pub may_watch: bool,
-    /// The holder also carries the derived delivery callback — *it may notify
-    /// us* (`share::delivery_callback_grant`, `K-25`). Named peers only, which
-    /// is why it is a per-row fact and not a global one.
-    pub may_notify: bool,
     /// ms since epoch, our clock, as the record carries it.
     pub created_at: u64,
 }

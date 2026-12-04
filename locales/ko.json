@@ -1294,7 +1294,6 @@
   "sharing.who_nobody": "아직 아무도 — 누구와도 공유하지 않음",
   "sharing.may_read": "읽기",
   "sharing.may_watch": "변경 보기",
-  "sharing.may_notify": "업데이트 보내기",
   "sharing.stop_sharing": "공유 중지",
   "sharing.stop_listing": "목록 표시 중지",
   "sharing.err_gone": "그 공유는 더 이상 없습니다 — 아무것도 변경되지 않았습니다.",

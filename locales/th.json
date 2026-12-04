@@ -1294,7 +1294,6 @@
   "sharing.who_nobody": "ยังไม่มีใคร — ไม่ได้แบ่งปันกับใคร",
   "sharing.may_read": "อ่านได้",
   "sharing.may_watch": "เห็นการเปลี่ยนแปลง",
-  "sharing.may_notify": "ส่งอัปเดตให้คุณ",
   "sharing.stop_sharing": "หยุดแบ่งปัน",
   "sharing.stop_listing": "หยุดแสดงในรายการ",
   "sharing.err_gone": "การแบ่งปันนั้นไม่อยู่ที่นี่แล้ว — ไม่มีอะไรถูกเปลี่ยน",

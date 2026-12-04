@@ -90,11 +90,13 @@
 //! design question about whether SITE's asset model becomes `Embed` entities,
 //! and it is not phase 2a's to answer.
 
-#![allow(dead_code)] // the FEED types that carry a node land in phase 2a's next slice
-
 use std::collections::BTreeMap;
 
-use entity_ecf::{bytes as ecf_bytes, text, to_ecf, Value};
+use entity_ecf::{bytes as ecf_bytes, text, Value};
+// The addressed `Embed` entity form (`EmbedNode::{to_entity, from_entity}`) is test-only today.
+#[cfg(test)]
+use entity_ecf::to_ecf;
+#[cfg(test)]
 use entity_entity::Entity;
 use entity_hash::Hash;
 
@@ -114,6 +116,7 @@ pub const EMBED_TYPE_PREFIX: &str = "app/embed/";
 /// arm. §3.1: *"the inline bound applies unchanged … a property of the payload
 /// and not of the addressing"*, which is why it lives with the union rather
 /// than with either carrier.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))] // native-only: feed_publish and asset_store::stage (the ingest paths) check it
 pub const INLINE_PAYLOAD_MAX: usize = 16384;
 
 // ---------------------------------------------------------------------------
@@ -198,11 +201,13 @@ impl EmbedPayload {
     /// One expression, because there were about to be two: `stage` carried the
     /// range inline for `app/site-asset`, and every later carrier — a FEED
     /// entry body first — needs the same one.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // native-only: feed_publish and asset_store::stage (the ingest paths) check it
     pub fn inline_is_conformant(len: usize) -> bool {
         (1..=INLINE_PAYLOAD_MAX).contains(&len)
     }
 
     /// The wire tag of the arm.
+    #[cfg(test)]
     pub fn tag(&self) -> &'static str {
         match self {
             EmbedPayload::Inline(_) => "inline",
@@ -518,6 +523,7 @@ impl EmbedNode {
     /// The addressed form — an `Embed` **entity**. *"A node and an entity
     /// differ in addressing only"*, so this is the same `data`, hashed under
     /// the same tag.
+    #[cfg(test)]
     pub fn to_entity(&self) -> Result<Entity, String> {
         Entity::new(&self.type_name(), to_ecf(&self.data_value()))
             .map_err(|e| format!("embed entity: {e}"))
@@ -538,6 +544,7 @@ impl EmbedNode {
     /// handler that accepts one accepts the other and an implementation MUST
     /// NOT make behaviour depend on which form it arrived in — so the two entry
     /// points differ only in where they read the pair from.
+    #[cfg(test)]
     pub fn from_entity(entity: &Entity) -> Result<Self, EmbedError> {
         let data: Value = ciborium::from_reader(entity.data.as_slice())
             .map_err(|_| EmbedError::Malformed("embed body is not CBOR"))?;

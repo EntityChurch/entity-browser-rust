@@ -27,8 +27,6 @@
 //! incoming Inspect window family consumes. See the inspectability
 //! feedback correspondence §5 for the design rationale.
 
-#![allow(dead_code)]
-
 /// Privacy classification for one entity type, used by inspect-aware
 /// renderers to decide whether to surface body content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,12 +118,6 @@ impl RenderPolicy {
         Self::Sensitive
     }
 
-    /// True if the policy permits rendering the entity body to a
-    /// non-operator-mode surface.
-    pub fn permits_body_in_normal_mode(self) -> bool {
-        matches!(self, Self::Public)
-    }
-
     /// True if an operator-mode surface may render the body.
     /// Sensitive types remain redacted even for operators by default;
     /// an explicit "show key material" toggle (with audit logging)
@@ -213,13 +205,6 @@ mod tests {
             RenderPolicy::for_entity_type(""),
             RenderPolicy::Sensitive,
         );
-    }
-
-    #[test]
-    fn body_permission_in_normal_mode() {
-        assert!(RenderPolicy::Public.permits_body_in_normal_mode());
-        assert!(!RenderPolicy::CapControlled.permits_body_in_normal_mode());
-        assert!(!RenderPolicy::Sensitive.permits_body_in_normal_mode());
     }
 
     #[test]

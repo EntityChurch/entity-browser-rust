@@ -18,8 +18,6 @@
 //! this codebase's idiom: a sync render loop reading a cache that
 //! background work fills — exactly the Knowledge Base shape.
 
-#![allow(dead_code)] // model consumer lands in P1
-
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -322,6 +320,7 @@ pub struct MultiResolver {
 }
 
 impl MultiResolver {
+    #[cfg(test)]
     pub fn new(our_peer_id: String, repaint: RepaintCell) -> Self {
         Self::for_window(our_peer_id, repaint, None)
     }

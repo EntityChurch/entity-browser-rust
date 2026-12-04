@@ -31,8 +31,6 @@
 //! window subscribes [`crate::app_paths::feed_follows_prefix`] so a write marks
 //! it dirty and the next frame re-reads.
 
-#![allow(dead_code)] // the window lands with this module; native gates drive it
-
 use crate::app_paths::{self, APP_ID};
 use crate::domain::feed::Follow;
 use crate::adapters::entity::peers::{Peers, Rewrite};
@@ -83,6 +81,7 @@ pub fn is_following(peers: &Peers, our_peer_id: &str, subject: &str) -> bool {
 /// with a *new* `since` would move the record for no reason, so [`follow`]
 /// refuses to overwrite an existing row. Unfollow-then-follow is how you reset
 /// it, which is a deliberate act rather than a side effect of clicking twice.
+#[cfg(test)]
 pub fn follow(peers: &Peers, our_peer_id: &str, subject: &str, since: u64) -> FollowOutcome {
     follow_carrying(peers, our_peer_id, subject, since, None)
 }

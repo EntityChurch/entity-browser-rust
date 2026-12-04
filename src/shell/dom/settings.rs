@@ -398,8 +398,8 @@ fn render_site_surface(parent: &Element, output: &SettingsOutput, ctx: &DomCtx) 
     // sole ownership of #site-layer by the live overlay, so the toggle would
     // have no observable effect today (D13: don't show a lever that does
     // nothing). The wiring (config field, model toggle, boot reader) is
-    // preserved so it can be re-surfaced when the seam reopens. `s.fast_paint`
-    // is still read by tests.
+    // preserved so it can be re-surfaced when the seam reopens; until then
+    // nothing reads `s.fast_paint`, which carries an item-level allow saying so.
 
     // Lockdown is surfaced read-only so it's visible — it's set by the
     // per-domain deployment config (`site_mode.locked`), not a control here. A

@@ -145,7 +145,6 @@
 //! authoring gets nothing until someone re-authors — and any surface offering
 //! groups must say so rather than imply it away.
 
-#![allow(dead_code)] // site shares + the read-side listing land in the next slice
 
 use entity_capability::{GrantEntry, IdScope, PathScope, POLICY_FALLBACK_SEGMENT};
 use entity_ecf::{bytes as ecf_bytes, integer, text, to_ecf, uinteger, Value};
@@ -655,6 +654,21 @@ impl Share {
 
         let mut out = vec![self.grant_entry("system/tree", tree)];
         out.extend(bytes);
+        // ── The SIGNATURE half: *you may fetch my signature over what you read.*
+        //
+        // ⭐ `ENTITY-CORE-PROTOCOL` §3.5: a signature lives at the invariant
+        // pointer `/{signer}/system/signature/{hex(target)}`, outside every
+        // share's prefix, and finding it *"is an ordinary `get`"* governed like
+        // any path. A share that granted only its prefix served a feed's posts
+        // and refused their signatures, so `FEED-R4` showed every post a
+        // stranger read as by nobody (`e2e-webrtc-feed`,
+        // `feed_peer::…::a_strangers_live_read_of_a_public_feed_is_attributed`).
+        //
+        // ⛔ **`get` and no `list`.** A reader fetches the signature over a hash
+        // it already holds — the entity's own — and cannot enumerate what the
+        // owner has signed. The same entry for every share: `policy_entries`
+        // keeps one per key.
+        out.push(self.grant_entry_ops("system/tree", vec![signature_pointers(owner)], &["get"]));
         out.push(self.grant_entry_ops("system/subscription", subscription, &["subscribe", "unsubscribe"]));
         if let Some(resource) = versions {
             out.push(self.grant_entry_ops(
@@ -1045,10 +1059,10 @@ impl Share {
     /// entry (`A-130`) — without it the delivery pipeline's `subscribe_at` is
     /// refused `403` and the only road left is the poll.
     ///
-    /// ⚠ **The callback half is NOT in here, deliberately** — see
-    /// [`delivery_callback_grant`]. *You may ask me for notifications* is a
-    /// read and a share expresses it; *you may dispatch `receive` at me* is not
-    /// a read of anything, and no share should ever imply it.
+    /// ⚠ **There is no callback half, deliberately** (`B-191`). *You may ask
+    /// me for notifications* is a read and a share expresses it; the delivery
+    /// is authorized by the deliver token the subscriber mints (deliver-token
+    /// DRAFT 2), so *you may dispatch `receive` at me* is granted to nobody.
     pub fn conversation(owner: &str, conversation_id: &str, other: &str, created_at: u64) -> Self {
         Share {
             // i18n-ignore — a wire value, as in `offer_list`. The room's id is
@@ -1069,25 +1083,6 @@ impl Share {
         }
     }
 
-    /// The inverse, where it exists. `None` for anything that is not a blob
-    /// share — a site has no single hash and cannot be squeezed into the older
-    /// shape, which is precisely why the older shape needed generalizing.
-    ///
-    /// **`size` is `0` for a decoded share**, because it is no longer on the
-    /// wire; this round-trips only a `Share` still holding its in-process
-    /// value. A surface needing the real length asks the content store.
-    pub fn as_file_offer(&self) -> Option<FileOffer> {
-        match &self.target {
-            ShareTarget::Blob(h) => Some(FileOffer {
-                name: self.title.clone(),
-                size: self.size.unwrap_or(0),
-                blob: *h,
-                from: self.from.clone(),
-                source: None,
-            }),
-            ShareTarget::Prefix(_) => None,
-        }
-    }
 }
 
 /// A tree prefix reduced to one safe path segment. Lowercase; every run of
@@ -1491,13 +1486,20 @@ pub fn policy_entries(
         // them separately, which is §3's per-member-token model and not a
         // group identifier smuggled into a key.
         for key in policy_keys(&share.audience) {
-            by_key.entry(key).or_default().extend(share.grants(owner));
+            let grants = by_key.entry(key).or_default();
+            // One copy of an entry two shares both derive (the signature half).
+            for g in share.grants(owner) {
+                if !grants.contains(&g) {
+                    grants.push(g);
+                }
+            }
         }
     }
     union_request_baseline(&mut by_key, request_baseline);
-    // *If I let you watch, I must let you deliver* — named peers only. See
-    // [`union_delivery_callback`] for why the fallback key is excluded.
-    union_delivery_callback(&mut by_key);
+    // ⛔ **No delivery-callback grant** — *you may dispatch `receive` at me* is
+    // not authored for anyone (`B-191`). Under deliver-token DRAFT 2 a
+    // publisher presents the deliver token the subscriber minted in
+    // `subscribe_at`, so a watch needs nothing from us beyond the share.
     by_key.into_iter().collect()
 }
 
@@ -1559,92 +1561,11 @@ fn union_request_baseline(
     }
 }
 
-/// ⛔⛔ **The handler scope a delivery callback requires — and `*` is not a
-/// style choice, it is the measured price of a standing subscription** (`K-25`).
-///
-/// The deliver URI is `entity://{me}/system/sdk/subs/{nonce}`, and the **nonce
-/// is minted inside `subscribe_at`** — after the handshake, while a connection
-/// grant is unioned *at* the handshake. The concrete pattern therefore cannot
-/// exist when the grant must be written, and
-/// `system/sdk/subs/*` is a subset of no *concrete* advertised pattern, so §3's
-/// filter drops it wholesale. The bare `*` survives only through
-/// `advertisement_covers`' explicit universal-handler carve-out.
-///
-/// ⭐ **Measured with a control arm in one loop:**
-/// `peers::memory_transport_tests::only_a_universal_handler_scope_authorizes_a_delivery_callback`
-/// — `["system/sdk/subs/*"]` never delivers, `["*"]` does, one field apart.
-pub const DELIVER_CALLBACK_HANDLER_SCOPE: &str = "*";
-
-/// ⛔⛔ **"You may dispatch `receive` at me" — the one grant in this module that
-/// is NOT a read, and therefore NOT a share.**
-///
-/// A remote subscription needs two authorizations in opposite directions:
-///
-/// 1. the subscriber may **ask** — `system/subscription:subscribe` on the
-///    publisher. That is a read, and [`Share::grants`] expresses it (`A-130`).
-/// 2. the publisher may **call back** — `receive` at the subscriber's deliver
-///    URI. That is not a read of anything, and no share may imply it.
-///
-/// ⭐ **What this actually costs, stated precisely, because we overstated it
-/// once** (the `K-25` packet said *"the price is granting that peer
-/// everything"*): the wildcard is on the **handler** axis only. The operation
-/// axis is exactly `["receive"]`, so the grant authorizes *delivery* and no
-/// other verb. In this product the only registered handler implementing
-/// `receive` is the SDK's own subscription deliver point — we register no
-/// `system/inbox` and no continuation receive point (grepped, 2026-11-10) — so
-/// the reachable set is one handler today while the *grant* is unbounded.
-///
-/// ⚠ **That gap is the whole risk, and it is a future one:** the day this host
-/// registers an inbox or a continuation, this grant widens with no diff and no
-/// gate. ⇒ `a_delivery_callback_grant_is_pinned_to_one_OPERATION` asserts the
-/// axis counts rather than the contents (`AP88`), and the retirement is
-/// upstream: `deliver_token` phases 2+3 (`core/peer/src/lib.rs`), held for
-/// `entity-core-go` and `entity-core-py` to land phase 1.
-pub fn delivery_callback_grant() -> GrantEntry {
-    GrantEntry {
-        readable: true,
-        handlers: PathScope::new(vec![DELIVER_CALLBACK_HANDLER_SCOPE.to_string()]),
-        resources: PathScope::new(vec!["/*/*".to_string()]),
-        operations: IdScope::new(vec!["receive".to_string()]),
-        peers: None,
-        constraints: None,
-        allowances: None,
-    }
-}
-
-/// Union [`delivery_callback_grant`] into every **named peer's** entry that
-/// already carries a watch.
-///
-/// ⭐ **Derived, never configured** — *if I let you watch, I must let you
-/// deliver.* The condition is the presence of a `system/subscription` grant in
-/// that key's union, which is exactly what [`Share::grants`] adds and exactly
-/// what `A-130` asked arch to confirm or split. So if arch splits *may read*
-/// from *may watch*, this follows the split for free; a configured flag would
-/// have had to be migrated.
-///
-/// ⛔⛔ **Never for the fallback key, and that is the security line.** A
-/// publication's reader is unknown by construction (§2.5), so a `default`
-/// callback grant would let **any** peer that reaches us dispatch `receive` at
-/// us. ⇒ **a publication can be polled by anyone and followed by nobody**,
-/// deliberately. A standing follow is a thing you grant a peer you named.
-///
-/// ⚠ It is unioned into the **same** entry, because
-/// `system/capability:configure` writes one entry per key and *replaces* it —
-/// the last-write-wins trap [`policy_entries`] exists to prevent, met one layer
-/// up.
-fn union_delivery_callback(by_key: &mut std::collections::BTreeMap<String, Vec<GrantEntry>>) {
-    let callback = delivery_callback_grant();
-    for (key, grants) in by_key.iter_mut() {
-        if key == POLICY_FALLBACK_SEGMENT {
-            continue;
-        }
-        let watches = grants
-            .iter()
-            .any(|g| g.handlers.include.iter().any(|h| h == "system/subscription"));
-        if watches && !grants.contains(&callback) {
-            grants.push(callback.clone());
-        }
-    }
+/// `/{owner}/system/signature/*` — every invariant pointer the owner signs at
+/// (`ENTITY-CORE-PROTOCOL` §3.5). Granted `get`-only by every share
+/// ([`Share::grants`]' signature half).
+pub fn signature_pointers(owner: &str) -> String {
+    format!("/{owner}/system/signature/*")
 }
 
 /// Build the `configure`-op params entity for one policy key. Same body shape
@@ -2669,6 +2590,7 @@ impl ShareSync {
     /// Runs a pass whether or not the watch is dirty, and consumes the flag.
     ///
     /// ⚠ **Not for the frame loop** — `DispatchHandle`'s rule.
+    #[cfg(any(test, feature = "probes"))] // the gates and `probes::share_probe`; the frame loop calls `sync`
     pub async fn sync_awaited(&mut self, peers: &crate::adapters::entity::peers::Peers) -> PassOutcome {
         let _ = self.watch.take_dirty();
         let Some(dispatch) = peers.dispatch_handle(&self.peer_id) else {
@@ -3183,22 +3105,12 @@ mod tests {
         let keys: Vec<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(keys, vec!["ALICE", "BOB", "CAROL"], "one entry per member");
         for (_, grants) in &entries {
-            // **Three + one, and the one is named rather than counted in.**
-            // Three handler entries are the share itself (`Share::grants`);
-            // the fourth is the derived delivery callback every *named* peer
-            // gets because its share carries a watch
-            // (`union_delivery_callback`). A count of 4 with no fourth
-            // identified would pass on any fourth entry at all.
+            // The share's own handler entries and nothing derived — there is no
+            // delivery callback since deliver-token DRAFT 2 (`B-191`).
             assert_eq!(
                 grants.len(),
                 3,
-                "the share's two handler entries (tree, watch: a site keeps no bytes, `B-188`) \
-                 plus the derived callback"
-            );
-            assert_eq!(
-                grants.iter().filter(|g| **g == delivery_callback_grant()).count(),
-                1,
-                "exactly one of them is the delivery callback"
+                "the share's tree and watch entries (a site keeps no bytes, `B-188`) and its signature `get`"
             );
         }
     }
@@ -3430,7 +3342,7 @@ mod tests {
             let grants = share.grants("MEPID");
             assert_eq!(
                 grants.len(),
-                if matches!(share.target, ShareTarget::Blob(_)) { 3 } else { 2 },
+                if matches!(share.target, ShareTarget::Blob(_)) { 4 } else { 3 },
                 "one entry per handler — a share reads the tree, reads the content store if \
                  its subject keeps bytes (a site does not, `B-188`), and is WATCHABLE (`system/subscription`, which is what lets it be kept \
                  current rather than polled)"
@@ -3568,35 +3480,37 @@ mod tests {
         );
     }
 
-    /// ⛔⛔ **The delivery callback's axes, asserted as COUNTS** — `AP88`.
+    /// ⛔⛔ **No policy entry this product authors lets a peer dispatch
+    /// `receive` at us, or names a universal handler** (`B-191`).
     ///
-    /// The `K-25` packet called this *"granting that peer everything"*, and
-    /// that was an overstatement we have since corrected: the wildcard is on
-    /// the **handler** axis, and the operation axis is exactly one verb. The
-    /// difference is the whole risk assessment, so it is a gate and not a
-    /// sentence: a future edit that adds a second operation here changes what a
-    /// standing follow costs a person.
+    /// Before deliver-token DRAFT 2 every named peer that could watch got
+    /// `{handlers: ["*"], operations: ["receive"]}` — the only scope that
+    /// delivered (`K-25`). Under DRAFT 2 a delivery presents the subscriber's
+    /// deliver token, so that grant was deleted. This is the gate that keeps it
+    /// deleted: a named peer's watch, a conversation and a publication, each
+    /// through `policy_entries`, and not one entry may carry either axis.
     #[test]
-    fn a_delivery_callback_grant_is_pinned_to_one_operation() {
-        let g = delivery_callback_grant();
-        assert_eq!(
-            g.operations.include,
-            vec!["receive".to_string()],
-            "⛔ one operation, and it is delivery. A second verb here widens every \
-             standing follow this product authors"
-        );
-        assert_eq!(
-            g.handlers.include,
-            vec!["*".to_string()],
-            "the handler axis is unbounded, and `K-25` is why: the deliver URI's nonce \
-             is minted after the handshake, so no concrete pattern can be written"
-        );
-        assert!(g.readable, "an unreadable grant is refused by `build_configure_params`");
-        // And it is NOT a share: nothing in `Share::grants` may produce it.
-        assert!(
-            !site_share().grants(ME).contains(&g),
-            "*you may dispatch at me* is not a read, so no share may imply it"
-        );
+    fn no_policy_entry_grants_a_delivery_callback() {
+        let shares = vec![
+            site_share(),
+            file_share(),
+            Share::conversation(ME, "ROOM", "BOB", CREATED),
+        ];
+        let entries = policy_entries(&shares, ME, &[]);
+        assert!(entries.len() >= 3, "named peers and the fallback key: {entries:?}");
+        for (key, grants) in &entries {
+            for g in grants {
+                assert!(
+                    !g.operations.include.iter().any(|o| o == "receive"),
+                    "⛔ key {key} carries a `receive` grant — the delivery callback is \
+                     back, and deliver-token DRAFT 2 never needs it: {g:?}"
+                );
+                assert!(
+                    !g.handlers.include.iter().any(|h| h == "*"),
+                    "⛔ key {key} names the universal handler: {g:?}"
+                );
+            }
+        }
     }
 
     /// ⭐ **The split is narrower, not merely different** — the half of
@@ -3730,16 +3644,6 @@ mod tests {
              what §2.5 calls a publication"
         );
         assert_eq!(share.id(), offer.id(), "same row, so a re-share overwrites");
-        assert_eq!(share.as_file_offer().as_ref(), Some(&offer));
-    }
-
-    #[test]
-    fn a_site_share_has_no_file_offer_form() {
-        assert_eq!(
-            site_share().as_file_offer(),
-            None,
-            "a prefix has no single hash — the reason the old shape needed generalizing"
-        );
     }
 
     #[test]
@@ -3757,9 +3661,9 @@ mod tests {
         assert_eq!(key, "default", "public files under the fallback segment");
         assert_eq!(
             grants.len(),
-            5,
-            "both shares' grants are present, one entry per handler — the file's three, the \
-             site's two (a site keeps no bytes, `B-188`; see `Share::grants`)"
+            6,
+            "both shares' grants are present — the file's four and the site's three (a site \
+             keeps no bytes, `B-188`), the signature `get` both derive kept ONCE"
         );
 
         // And concretely: the site's subtree is still reachable after the file
@@ -3776,29 +3680,16 @@ mod tests {
         let keys: Vec<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(keys, vec!["ALICE", "default"], "sorted, and distinct");
 
-        // ⛔⛔ **The asymmetry IS the rule, so assert it rather than a uniform
-        // count** (`union_delivery_callback`): a named peer's entry carries the
-        // derived delivery callback, and the fallback key MUST NOT — a
-        // publication's reader is unknown by construction, so a `default`
-        // callback grant would let any peer that reaches us dispatch `receive`
-        // at us. **A publication can be polled by anyone and followed by
-        // nobody.**
+        // Both keys carry the same derived nothing: the share's handler
+        // entries, no delivery callback (`B-191`).
         let by_key: std::collections::BTreeMap<&str, &Vec<GrantEntry>> =
             entries.iter().map(|(k, g)| (k.as_str(), g)).collect();
         assert_eq!(
             by_key["ALICE"].len(),
             3,
-            "the site share's two handler entries (no bytes, `B-188`) plus the derived callback"
+            "the site share's tree and watch entries (no bytes, `B-188`) and its signature `get`"
         );
-        assert!(
-            by_key["ALICE"].contains(&delivery_callback_grant()),
-            "a named peer may deliver to us, because we let it watch"
-        );
-        assert_eq!(by_key["default"].len(), 3, "one share, one entry per handler");
-        assert!(
-            !by_key["default"].contains(&delivery_callback_grant()),
-            "⛔ the fallback key must never carry a delivery callback"
-        );
+        assert_eq!(by_key["default"].len(), 4, "one share: tree, bytes, watch, signature `get`");
     }
 
     #[test]
@@ -3885,8 +3776,7 @@ mod tests {
         assert_eq!(
             before[0].1.len(),
             3,
-            "one share, one entry per handler (a site has no bytes entry, `B-188`), plus the \
-             derived callback"
+            "one share: tree, watch (a site has no bytes entry, `B-188`), signature `get`"
         );
 
         // After withdrawing it, the share set is empty — but the write must
@@ -3912,7 +3802,7 @@ mod tests {
         let key = "default".to_string();
 
         let after = policy_writes_for(std::slice::from_ref(&a), "MEPID", std::slice::from_ref(&key), &[]);
-        assert_eq!(after[0].1.len(), 3, "b withdrawn, a survives — all its handler entries");
+        assert_eq!(after[0].1.len(), 4, "b withdrawn, a survives — all its entries");
         let res: Vec<String> = after[0].1.iter().flat_map(|g| g.resources.include.clone()).collect();
         assert!(
             !res.contains(&"/MEPID/sites/blog/*".to_string()),

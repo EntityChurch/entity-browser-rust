@@ -22,8 +22,6 @@
 //! also watch [`app_paths::site_origins_prefix`]
 //! (`[[feedback_worker_cache_get_needs_subscription]]`).
 
-#![allow(dead_code)] // consumers (the overlay/router wiring) land alongside
-
 use entity_entity::Entity;
 
 use crate::app_paths::{self, APP_ID};
@@ -122,6 +120,7 @@ pub fn origin_entity_from(origin: &str, source: &str) -> Entity {
 /// this marker exists to prevent, on every profile that has ever booted. There
 /// has never been a surface where a user types an origin by hand, so the
 /// conservative-looking alternative protects nothing that exists.
+#[cfg(test)]
 pub fn origin_source(peers: &Peers, our_peer_id: &str, target_peer_id: &str) -> Option<String> {
     let path = app_paths::site_origin_path(APP_ID, our_peer_id, target_peer_id);
     let entity = peers.get_entity(our_peer_id, &path)?;
@@ -511,26 +510,6 @@ pub async fn list_origins_async(
         .collect())
 }
 
-/// Look up `target_peer_id`'s registered HTTP origin from `our_peer_id`'s
-/// registry, or `None` if unregistered (→ the resolver falls back to a
-/// local read). Reads L1 via the router so it works on both arms (subject
-/// to the Worker-arm subscription note above).
-/// The keyed registry read, **unresolved** — the primitive both layers sit on.
-///
-/// Private and it must stay that way: this is the operation the 2026-09-05
-/// incident consisted of. It also exists to break a cycle that a first cut of
-/// the fix walked straight into — [`get_origin`] routes through
-/// [`list_origins`], and [`list_origins_raw`] used to build its rows by calling
-/// `get_origin`, so defining one in terms of the other recursed until the stack
-/// died. Caught on the first run of `get_origin_and_list_origins_agree_after_a_rekey`,
-/// which is the entire argument for writing the agreement test rather than
-/// reasoning that two functions "obviously" agree.
-fn raw_origin(peers: &Peers, our_peer_id: &str, target_peer_id: &str) -> Option<String> {
-    let path = app_paths::site_origin_path(APP_ID, our_peer_id, target_peer_id);
-    let entity = peers.get_entity(our_peer_id, &path)?;
-    decode_origin(&entity)
-}
-
 /// How many registry rows the supersession resolve **changed**, and to whom —
 /// a boot-time D13 report, not a per-frame one.
 ///
@@ -558,6 +537,11 @@ pub fn supersession_effect(
     (raw.len(), after, resolved)
 }
 
+/// Look up `target_peer_id`'s registered HTTP origin from `our_peer_id`'s
+/// registry, or `None` if unregistered (→ the resolver falls back to a
+/// local read). Reads L1 via the router so it works on both arms (subject
+/// to the Worker-arm subscription note above).
+///
 /// **Defined in terms of [`list_origins`], deliberately — ONE expression of
 /// "which publisher is live", not two that can drift (C15).**
 ///
@@ -675,9 +659,11 @@ fn list_origins_raw(peers: &Peers, our_peer_id: &str) -> Vec<(String, (String, S
         if target.is_empty() || target.contains('/') {
             continue;
         }
-        // One `get_entity` for both facts. `raw_origin` and `origin_source`
-        // would be two reads of the same entity, and the second could answer
-        // about a row the first rejected.
+        // One `get_entity` for both facts. Two reads (the origin, then its
+        // source) could answer about a row the first one rejected. And this must
+        // never call `get_origin`: that routes through `list_origins`, which reads
+        // this, and the first cut of the 2026-09-05 fix recursed until the stack
+        // died (`get_origin_and_list_origins_agree_after_a_rekey`).
         let path = app_paths::site_origin_path(APP_ID, our_peer_id, target);
         let Some(entity) = peers.get_entity(our_peer_id, &path) else {
             continue;

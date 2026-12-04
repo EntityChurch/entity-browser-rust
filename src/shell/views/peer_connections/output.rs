@@ -1,7 +1,5 @@
 //! Renderer-neutral output for the Peer Connections window.
 
-#![allow(dead_code)]
-
 use crate::adapters::desktop::peer_display::PeerDisplay;
 use crate::shell::windowing::window::WindowId;
 
@@ -16,8 +14,6 @@ pub struct PeerConnectionsOutput {
     /// live list — the honest framing from `DESIGN-CROSS-DEVICE-FILE-TRANSFER
     /// §13.2`. Supersedes the old plain "connected" id list.
     pub known_peers: Vec<KnownPeer>,
-    /// Backend peers with at least one listen address — quick-connect targets.
-    pub backend_peers: Vec<BackendPeer>,
     /// Initial value for the manual address input.
     pub address_input_initial: String,
     /// Outcome of the last manual Connect press — `(address, outcome)`, `None`
@@ -87,9 +83,6 @@ pub struct KnownPeer {
     pub display: String,
     /// Saved reconnect address; empty for legacy entries.
     pub addr: String,
-    /// Epoch-ms of the last successful connect (carried for a later
-    /// "last seen" label; not rendered yet).
-    pub last_seen: u64,
     /// Display status in the one §4c vocabulary — the KERNEL liveness read-model
     /// ([`crate::adapters::connectivity::peer_liveness`], the reactive `system/peer/status` surface)
     /// resolved against the app-owned dialing transient. This is what fixes the

@@ -21,8 +21,6 @@
 //! on malformed input). String-keyed maps (`params`, `frontmatter`) use
 //! `BTreeMap` for deterministic, byte-stable output.
 
-#![allow(dead_code)] // some accessors land with later renderer/edit surfaces
-
 use std::collections::BTreeMap;
 
 use entity_entity::Entity;
@@ -82,6 +80,7 @@ impl NavItem {
     }
 
     /// A section nav entry with a sub-menu of children.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn section(
         label: impl Into<String>,
         target: impl Into<String>,
@@ -334,7 +333,7 @@ impl SitePage {
 /// [`the_inline_ceiling_is_asserted_from_both_sides`] pins both.
 ///
 /// [`the_inline_ceiling_is_asserted_from_both_sides`]: self::tests
-#[cfg_attr(not(test), allow(unused_imports))] // the content-site spelling of the ceiling; only tests use this path today
+#[cfg(test)] // the content-site spelling of the ceiling; only tests use this path today
 pub use crate::base::embed::INLINE_PAYLOAD_MAX;
 
 /// The canonical v1 publisher chunk size — content-site §6.1's
@@ -683,6 +682,7 @@ impl SiteAsset {
 
 /// Best-effort IANA media type for an asset path, by extension. Unknown →
 /// `application/octet-stream`. Covers the image set the content pipeline emits.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn media_type_for_path(name: &str) -> &'static str {
     let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {

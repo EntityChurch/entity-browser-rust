@@ -12,8 +12,6 @@
 //! for renderers (DOM, immediate-mode, terminal) — indentation comes
 //! from `depth` and toggle glyphs come from `expanded`/`has_children`.
 
-#![allow(dead_code)]
-
 /// Top-level output for one render pass of the Entity Tree window.
 #[derive(Debug, Clone)]
 pub struct EntityTreeOutput {
@@ -30,11 +28,6 @@ pub struct EntityTreeOutput {
     pub document: DocumentView,
     /// Resolved inspector data for the current path.
     pub inspector: InspectorView,
-    /// Current search filter (empty when not filtering).
-    pub search: String,
-    /// Number of rows matching the current filter (or total when not
-    /// filtering).
-    pub match_count: usize,
     /// Selection-source wire form (`none` / `app` / `panel:{id}`) —
     /// drives the "Selection source" `<select>`'s marked option.
     pub selection_source: String,
@@ -113,14 +106,9 @@ pub enum InspectorView {
     NotFound {
         path: String,
     },
-    Loading {
-        path: String,
-    },
-    Unreadable {
-        path: String,
-    },
+    Loading,
+    Unreadable,
     Entity {
-        path: String,
         fields: Vec<(String, String)>,
         raw_hash_hex: String,
     },

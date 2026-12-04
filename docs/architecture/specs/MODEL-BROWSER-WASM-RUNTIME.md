@@ -316,7 +316,7 @@ every other section justifies one line.
 
 ## 12. Anti-pattern cross-reference
 
-The catalog lives in the charter (§5, AP1–AP11). Each anti-pattern is anchored
+The catalog is indexed in the charter (§5); its entries are kept with the agent memory. Each anti-pattern is anchored
 to a real incident; this doc supplies the *mechanism* behind each (§§2–11).
 
 ## 12.5 Featured gotcha — the rAF freeze (full treatment)

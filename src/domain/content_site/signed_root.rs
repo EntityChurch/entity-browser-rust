@@ -181,6 +181,11 @@ impl RootProjector {
     /// Handed back as bytes rather than as a keypair reference on purpose: the
     /// signing key never leaves this type, and a caller cannot accidentally sign
     /// something else with it.
+    /// Whether `tree_subpath` is one of the keys this projection commits to.
+    pub fn is_recorded(&self, tree_subpath: &str) -> bool {
+        self.bindings.contains_key(tree_subpath)
+    }
+
     pub fn sign_detached(&self, target: &Hash) -> (Vec<u8>, Hash) {
         let shared = self.peer.shared();
         let sig = shared.keypair.sign(&target.to_bytes()).to_vec();

@@ -66,22 +66,10 @@ impl PeerDisplay {
         }
     }
 
-    /// Inverse of [`as_str`](Self::as_str). Unknown tags fall back to
-    /// `Remote` (the conservative classification — no direct tree
-    /// access assumed). Lets a consumer reconstruct the classification
-    /// from a persisted registry record without re-querying `Peers`.
-    pub fn from_tag(tag: &str) -> Self {
-        match tag {
-            "primary" => Self::Primary,
-            "local" => Self::Local,
-            _ => Self::Remote,
-        }
-    }
-
     /// The localized form, for the one place this classification is shown to a
     /// user (the Peer Connections header). [`as_str`](Self::as_str) stays the
-    /// CSS-class / log / registry-tag token and must not be translated — the
-    /// `from_tag` round-trip depends on it.
+    /// CSS-class / log / registry-tag token and must not be translated: a
+    /// persisted registry record carries it.
     pub fn display_label(self) -> String {
         crate::i18n::t(
             match self {

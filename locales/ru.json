@@ -1314,7 +1314,6 @@
   "sharing.who_nobody": "Пока никто — доступ никому не открыт",
   "sharing.may_read": "читать это",
   "sharing.may_watch": "видеть изменения",
-  "sharing.may_notify": "присылать вам обновления",
   "sharing.stop_sharing": "Закрыть доступ",
   "sharing.stop_listing": "Убрать из списка",
   "sharing.err_gone": "Этого больше нет — ничего не изменено.",

@@ -482,24 +482,7 @@ impl KnowledgeBaseModel {
         let mut items: Vec<ArticleListItem> = inner
             .known_slugs
             .iter()
-            .map(|slug| {
-                let display_title = inner
-                    .cached
-                    .get(slug)
-                    .map(|e| {
-                        let (title, _) = decode_article(e);
-                        if title.is_empty() {
-                            slug.clone()
-                        } else {
-                            title
-                        }
-                    })
-                    .unwrap_or_else(|| slug.clone());
-                ArticleListItem {
-                    slug: slug.clone(),
-                    display_title,
-                }
-            })
+            .map(|slug| ArticleListItem { slug: slug.clone() })
             .collect();
         items.sort_by(|a, b| a.slug.cmp(&b.slug));
         items
@@ -1311,6 +1294,7 @@ mod tests {
         let articles = model.articles_snapshot(&pm);
         assert_eq!(articles.len(), 1, "subscription should have populated cache");
         assert_eq!(articles[0].slug, "external");
-        assert_eq!(articles[0].display_title, "External");
+        let cached = model.read_article_from_cache("external").expect("the entity itself is cached, not only its slug");
+        assert_eq!(cached.title, "External");
     }
 }

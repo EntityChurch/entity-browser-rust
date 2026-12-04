@@ -2,18 +2,18 @@
 //! selection slots.
 //!
 //! A consumer panel declares which selector types it can act on
-//! (`consumes`); a producer declares which it emits (`produces`). The
-//! intersection drives both the build-time dropdown filter and the
-//! run-time consumption filter ("the Lego slot"). A panel's chosen
-//! source persists in its window state as the wire string below.
+//! (`consumes`), and that drives the run-time consumption filter ("the Lego
+//! slot"). A panel's chosen source persists in its window state as the wire
+//! string below. ⚠ The PRODUCE half (`produces`, and `can_be_fed_by` over the
+//! intersection) was removed 2026-11-25: it fed only the per-panel dropdown,
+//! which is not built, and nothing read it. Which windows publish a selection
+//! is the table's comments; when that dropdown lands, the half comes back with it.
 //!
 //! v1 ships `None` + `App aggregate`. `Panel(WindowId)` is in the
 //! enum + wire form for forward-compatibility but the dropdown does
 //! not list per-panel sources yet — that needs a cheap panel
 //! registry (design §4.1). Don't wire per-panel by faking it with a
 //! per-render get-storm; that regresses Stage A's zero-get render.
-
-#![allow(dead_code)]
 
 use crate::shell::windowing::window::WindowId;
 
@@ -60,38 +60,18 @@ impl SelectionSource {
         }
     }
 
-    /// True when the panel should not co-orient to anything.
-    pub fn is_manual(self) -> bool {
-        matches!(self, SelectionSource::None)
-    }
 }
 
-/// The "Lego slot" type contract for a window type. Empty slices =
-/// "this panel neither emits nor accepts cross-panel selections."
+/// The "Lego slot" type contract for a window type. An empty slice =
+/// "this panel accepts no cross-panel selection."
 #[derive(Debug, Clone, Copy)]
 pub struct SelectionContract {
-    /// `Selection.type_` values this panel publishes.
-    pub produces: &'static [&'static str],
     /// `Selection.type_` values this panel can co-orient to.
     pub consumes: &'static [&'static str],
 }
 
 impl SelectionContract {
-    const EMPTY: SelectionContract = SelectionContract {
-        produces: &[],
-        consumes: &[],
-    };
-
-    /// True if `other` can feed this slot — produces ∩ consumes ≠ ∅.
-    /// Used both to filter dropdown options (build-time) and to
-    /// decide whether a delivered `Selection.type_` is acceptable
-    /// (run-time, via [`accepts`]).
-    pub fn can_be_fed_by(&self, other: &SelectionContract) -> bool {
-        other
-            .produces
-            .iter()
-            .any(|p| self.consumes.contains(p))
-    }
+    const EMPTY: SelectionContract = SelectionContract { consumes: &[] };
 
     /// Run-time filter: is this selector type one this slot accepts?
     pub fn accepts(&self, selector_type: &str) -> bool {
@@ -108,17 +88,11 @@ pub fn selection_contract(type_name: &str) -> SelectionContract {
         // Entity Tree publishes `type:"entity"` Selections on
         // Navigate (Stage B) and can co-orient to an entity path —
         // both producer and the first proof consumer.
-        "Entity Tree" => SelectionContract {
-            produces: &["entity"],
-            consumes: &["entity"],
-        },
+        "Entity Tree" => SelectionContract { consumes: &["entity"] },
         // Shell publishes `type:"entity"` Selections on `cd` (Phase 3).
         // Doesn't consume yet — co-orienting the shell's wd to other
         // panels' selections is a Stage 5 question (auto-follow).
-        "Shell" => SelectionContract {
-            produces: &["entity"],
-            consumes: &[],
-        },
+        "Shell" => SelectionContract { consumes: &[] },
         _ => SelectionContract::EMPTY,
     }
 }
@@ -147,12 +121,9 @@ mod tests {
     }
 
     #[test]
-    fn entity_tree_is_producer_and_consumer() {
+    fn entity_tree_is_a_consumer() {
         let et = selection_contract("Entity Tree");
-        assert_eq!(et.produces, &["entity"]);
         assert_eq!(et.consumes, &["entity"]);
-        // Entity Tree can follow another Entity Tree.
-        assert!(et.can_be_fed_by(&et));
         assert!(et.accepts("entity"));
         assert!(!et.accepts("query-result"));
     }
@@ -161,10 +132,8 @@ mod tests {
     fn non_participating_windows_have_empty_contract() {
         for name in ["Event Log", "Settings", "Peer Connections", "Knowledge Base"] {
             let c = selection_contract(name);
-            assert!(c.produces.is_empty(), "{name} should not produce");
             assert!(c.consumes.is_empty(), "{name} should not consume");
-            // Empty consumer can't be fed by Entity Tree.
-            assert!(!c.can_be_fed_by(&selection_contract("Entity Tree")));
+            assert!(!c.accepts("entity"));
         }
     }
 }

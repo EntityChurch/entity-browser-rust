@@ -1,7 +1,7 @@
 [workspace]
 # `worker/` is the Worker-arm binary, a package of its own because it shares no code with the app (its manifest
 # says why). `src-tauri` is the desktop backend, with its own lifecycle and suite.
-members = ["worker"]
+members = ["worker", "files-handler"]
 exclude = ["src-tauri"]
 
 [package]
@@ -85,6 +85,8 @@ entity-revision = { path = "../entity-core-rust/extensions/revision" }
 # `handler.rs`. See `src/domain/files/local_files.rs`, which carries our own spelling and the
 # ask to move it.
 entity-local-files = { path = "../entity-core-rust/extensions/local-files" }
+# The person's files handler (`B-189`), its own package so the Worker binary registers the same body.
+entity-browser-files-handler = { path = "files-handler" }
 
 # Peer runtime (WASM-safe with default-features=false). Direct because
 # `Peer`/`Connection`/`MemoryConnector` etc. are referenced by app-tier

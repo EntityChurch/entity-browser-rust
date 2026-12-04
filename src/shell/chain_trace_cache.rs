@@ -21,7 +21,6 @@
 //! receives `ChangeOp`s, applies to inner state, render reads from
 //! memory with lazy refill for decoded bodies.
 
-#![allow(dead_code)]
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
@@ -133,20 +132,6 @@ impl ChainTraceCache {
         self.refill_for(peers, peer_id, chain_id);
         self.paths_for_chain(peer_id, chain_id)
     }
-
-    /// True if any path is known for this chain_id (used by the
-    /// renderer to distinguish "no chain by that id" from "empty
-    /// trace").
-    pub fn has_chain(&self, peer_id: &str, chain_id: &str) -> bool {
-        let inner = self.inner.lock().unwrap();
-        inner.continuation_paths.iter().any(|p| {
-            continuation_chain_id(p).map(|c| c == chain_id).unwrap_or(false)
-                && path_peer_id(p) == Some(peer_id)
-        }) || inner.marker_paths.iter().any(|p| {
-            marker_chain_id(p).map(|c| c == chain_id).unwrap_or(false)
-                && path_peer_id(p) == Some(peer_id)
-        })
-    }
 }
 
 /// Per-chain path slice returned by [`ChainTraceCache::snapshot_for`].
@@ -232,6 +217,12 @@ fn path_peer_id(path: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Any path known for this chain on this peer — the renderer's `chain_known`, asked of the cache.
+    fn knows(cache: &ChainTraceCache, peer_id: &str, chain_id: &str) -> bool {
+        let p = cache.paths_for_chain(peer_id, chain_id);
+        !p.continuations.is_empty() || !p.markers.is_empty()
+    }
 
     #[test]
     fn continuation_path_parses() {
@@ -381,7 +372,7 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(40)).await;
 
         assert!(
-            cache.has_chain(&pid, chain_id),
+            knows(&cache, &pid, chain_id),
             "cache must observe substrate-written markers via the \
              prefix subscription — this is the B1+pipeline bridge \
              for Chain Trace window",
@@ -437,9 +428,9 @@ mod tests {
         peers.dispatch_write(&pid, marker_path, entity);
         tokio::time::sleep(std::time::Duration::from_millis(40)).await;
 
-        assert!(cache.has_chain(&pid, chain_id), "marker visible on bound peer");
+        assert!(knows(&cache, &pid, chain_id), "marker visible on bound peer");
         assert!(
-            !cache.has_chain(other_pid, chain_id),
+            !knows(&cache, other_pid, chain_id),
             "marker MUST NOT leak across peer boundary",
         );
 
@@ -447,7 +438,7 @@ mod tests {
     }
 
     #[test]
-    fn has_chain_distinguishes_empty_from_unknown() {
+    fn the_cache_tells_a_known_chain_from_an_unknown_one() {
         let cache = ChainTraceCache::new();
         let inner = cache.inner_arc();
         apply_marker_change(
@@ -456,8 +447,8 @@ mod tests {
                 path: "/PEER1/system/runtime/chain-errors/lost/CHAIN_A/0/timeout/0xabc".into(),
             },
         );
-        assert!(cache.has_chain("PEER1", "CHAIN_A"));
-        assert!(!cache.has_chain("PEER1", "UNKNOWN_CHAIN"));
-        assert!(!cache.has_chain("OTHER_PEER", "CHAIN_A"));
+        assert!(knows(&cache, "PEER1", "CHAIN_A"));
+        assert!(!knows(&cache, "PEER1", "UNKNOWN_CHAIN"));
+        assert!(!knows(&cache, "OTHER_PEER", "CHAIN_A"));
     }
 }

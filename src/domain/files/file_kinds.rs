@@ -545,7 +545,7 @@ mod tests {
         const FILES: &[(&str, &str)] = &[
             ("src/domain/files/file_offer.rs", "offers (OFFER_TYPE) and the manifest kept files reuse (KEPT_TYPE)"),
             ("src/domain/apps/workspace.rs", "workspace files (FILE_TYPE)"),
-            ("src/domain/files/person_files.rs", "the person's files — APP-CONVENTION-FILES F-2 (person_files::FILE_TYPE)"),
+            ("files-handler/src/lib.rs", "the person's files — APP-CONVENTION-FILES F-2 (person_files::FILE_TYPE, re-exported from the files handler's package)"),
         ];
         const NOT_FILES: &[(&str, &str)] = &[
             ("src/domain/share.rs", "a share POINTS AT a file or prefix; the file is its offer"),
@@ -556,7 +556,10 @@ mod tests {
             ("src/probes/share_crossimpl_fixture.rs", "a cross-impl test fixture (app/share bodies for the other seat)"),
         ];
         let mut found = Vec::new();
-        let mut stack = vec![std::path::PathBuf::from("src")];
+        // Every workspace package that holds app code, not only `src/`: F-2's
+        // encoder lives in `files-handler/`, and a scan of `src/` alone went
+        // quiet about it when it moved there.
+        let mut stack = vec![std::path::PathBuf::from("src"), std::path::PathBuf::from("files-handler/src")];
         while let Some(dir) = stack.pop() {
             for entry in std::fs::read_dir(&dir).expect("read src") {
                 let path = entry.unwrap().path();

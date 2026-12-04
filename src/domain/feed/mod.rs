@@ -1167,6 +1167,7 @@ impl MirrorSubject {
     }
 
     /// The reference a mirror record carries.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn reference(&self) -> EntityRef {
         match self {
             Self::Thread { peer, root } => EntityRef::pin(peer.clone(), *root),
@@ -1319,6 +1320,7 @@ pub struct FeedMirror {
 }
 
 impl FeedMirror {
+    #[cfg(not(target_arch = "wasm32"))] // publish_axes (the native gather axis) builds the record
     pub fn new(
         subject: EntityRef,
         current: u64,
@@ -1427,6 +1429,7 @@ pub struct MirrorPage {
 }
 
 impl MirrorPage {
+    #[cfg(not(target_arch = "wasm32"))] // publish_axes (the native gather axis) builds the record
     pub fn new(page: u64, entries: Vec<EntityRef>, updated_at: u64) -> Self {
         Self { page, entries, updated_at }
     }

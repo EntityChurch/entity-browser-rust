@@ -87,6 +87,8 @@ pub fn main() -> std::process::ExitCode {
     eprintln!("                                    — emit a static name registry (signed bindings + signed root)");
     eprintln!("      @ORIGIN is REQUIRED           — arch D10: a binding with no transports resolves to a");
     eprintln!("                                      peer-id the consumer has no way to reach");
+    eprintln!("      [--revoke=BINDING_HASH]       — revoke a binding an earlier run into OUT_DIR printed;");
+    eprintln!("                                      repeatable, and kept by later runs until it expires");
     eprintln!("      [--ttl-days=N]                — binding lifetime (default 30; a null ttl is not expressible)");
     eprintln!("      [--identity-seed=HEX]         — 32-byte hex; omit to use the durable registry identity");
     eprintln!("      flags take `=`                — `--bind NAME=…` with a space is NOT this flag");

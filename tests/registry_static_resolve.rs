@@ -44,6 +44,8 @@ mod common;
 use std::sync::Arc;
 
 use common::{text_body, Origin, Publisher, RecordingFetcher};
+use entity_browser_rust::{emit_registry_with_revocations, BindingSpec, REGISTRY_DEFAULT_TTL_MS};
+use entity_crypto::Keypair;
 use entity_entity::Entity;
 use entity_hash::Hash;
 use entity_registry::data::{BindingData, ResolverChainEntry, KIND_PEER_ISSUED};
@@ -86,16 +88,7 @@ fn domain(seed: u8, page_key: &str, text: &str) -> (Publisher, common::Published
     (p, published)
 }
 
-/// Author a registry binding for `name → target` BY HAND, sign it with the
-/// registry's key, and bind body + by-name pointer + signature into the
-/// registry's tree. **Used only where our emitter cannot go:** every honest
-/// registry above is `common::publish_registry` (`emit_registry` itself), and
-/// `emit_registry` issues no revocation, so the withheld-revocation test builds
-/// its registry here. Unlike the emitter, this issues no transports (arch D10),
-/// which nothing in that test reads.
-/// Milliseconds, not seconds — `resolve_one` checks `issued_at + ttl <= now_ms()`.
-const THIRTY_DAYS_MS: u64 = 30 * 24 * 60 * 60 * 1000;
-
+/// Milliseconds — `resolve_one` checks `issued_at + ttl <= now_ms()`.
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -103,54 +96,6 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn issue_binding(registry: &Publisher, name: &str, target_peer_id: &str) -> Hash {
-    let binding = BindingData {
-        name: name.into(),
-        kind: KIND_PEER_ISSUED.into(),
-        target_peer_id: target_peer_id.into(),
-        transports: vec![],
-        // **arch D3, landed upstream (core-rust `a23bb27`).** A `peer-issued`
-        // binding MUST carry a non-null TTL, and `resolve_one` now refuses one
-        // that does not — so this fixture, which predates the ruling, was
-        // returning "backend refused (verify/revocation/expiry)" for every name.
-        // A live clock is required with it: the check is
-        // `issued_at + ttl <= now_ms()`, in MILLISECONDS, so the old fixed
-        // `issued_at: 1000` is permanently expired the moment a TTL exists.
-        issued_at: now_ms(),
-        ttl: Some(THIRTY_DAYS_MS),
-        supersedes: None,
-        issuer_attestation: None,
-        metadata: None,
-    };
-    let entity = binding.to_entity().expect("binding encodes");
-    let binding_hash = entity.content_hash;
-    let rid = registry.peer_id().to_string();
-
-    // §6a.3 body path + by-name index, both peer-relative for the trie.
-    registry.bind(&rel(&rid, &registry_body_path(&rid, &binding_hash)), entity);
-    registry.bind_hash(&rel(&rid, &by_name_pointer_path(&rid, name)), binding_hash);
-
-    // The authenticating signature at the §5.2 invariant pointer, plus the
-    // signer's identity entity — `verify_signed_by_registry` resolves the
-    // signer's public key from it, so a signature without an identity verifies
-    // nothing.
-    let kp = registry.keypair();
-    registry.put(kp.peer_entity().expect("identity entity"));
-    let sig = entity_types::SignatureData {
-        target: binding_hash,
-        signer: kp.peer_identity_hash(),
-        signature: kp.sign(&binding_hash.to_bytes()).to_vec(),
-    };
-    registry.bind(
-        &rel(&rid, &signature_pointer_path(&rid, &binding_hash)),
-        sig.to_entity().expect("signature encodes"),
-    );
-    binding_hash
-}
-
-fn registry_body_path(rid: &str, h: &Hash) -> String {
-    format!("/{}/system/registry/binding/{}", rid, h.to_hex())
-}
 
 /// Strip the `/{peer}/` qualification — the trie keys are relative to it.
 fn rel(peer_id: &str, absolute: &str) -> String {
@@ -504,47 +449,48 @@ fn a_binding_forged_with_the_hosts_own_key_is_rejected_the_swap_is_not() {
 #[test]
 fn a_static_host_that_withholds_a_revocation_serves_the_revoked_name() {
     let (_a, dom_a) = domain(36, PAGE_A, "revoked domain");
-
-    let registry = Publisher::new(37);
-    let binding_hash = issue_binding(&registry, NAME_A, &dom_a.peer_id);
-    let rid = registry.peer_id().to_string();
-
-    // The registry revokes it, signs the revocation, and publishes.
-    let rev = entity_registry::data::RevocationData {
-        revokes: binding_hash,
-        revoked_at: 2000,
-        reason: Some("key compromise".into()),
-    }
-    .to_entity()
-    .expect("revocation encodes");
-    let rev_hash = rev.content_hash;
-    registry.bind(
-        &rel(&rid, &format!("/{rid}/system/registry/revocation/{}", rev_hash.to_hex())),
-        rev,
-    );
-    let kp = registry.keypair();
-    let rev_sig = entity_types::SignatureData {
-        target: rev_hash,
-        signer: kp.peer_identity_hash(),
-        signature: kp.sign(&rev_hash.to_bytes()).to_vec(),
+    let (_b, dom_b) = domain(38, PAGE_B, "kept domain");
+    let spec = |name: &str, peer: &str| BindingSpec {
+        name: name.into(),
+        target_peer_id: peer.into(),
+        origin: Some(format!("https://{name}")),
     };
-    registry.bind(
-        &rel(&rid, &signature_pointer_path(&rid, &rev_hash)),
-        rev_sig.to_entity().expect("encodes"),
-    );
-    // **§6a.6's by-target index, landed upstream (core-rust `a23bb27`).**
-    // `is_revoked` no longer enumerates the revocation prefix — it does an O(1)
-    // `location_index.get(revocation/by-target/{binding_hash})`. A fixture that
-    // publishes only the revocation BODY is now invisible to it, so the honest
-    // arm below stopped refusing and this test failed on its own precondition.
-    registry.bind_hash(
-        &rel(&rid, &entity_registry::revocation_by_target_path(&rid, &binding_hash)),
-        rev_hash,
-    );
-    let reg = registry.publish();
+
+    // **Through the emitter (`B-190`).** v1 issues NAME_A; v2 drops it and
+    // revokes v1's binding, written as `entity-registry` writes one and
+    // committed by v2's signed root.
+    let dir = tempfile::tempdir().expect("a registry directory");
+    let emit = |bindings: &[BindingSpec], revoke: &[Hash]| {
+        emit_registry_with_revocations(
+            dir.path(),
+            Keypair::from_seed([37; 32]),
+            bindings,
+            revoke,
+            REGISTRY_DEFAULT_TTL_MS,
+            now_ms(),
+        )
+        .expect("the registry emits")
+    };
+    let v1 = emit(&[spec(NAME_A, &dom_a.peer_id), spec(NAME_B, &dom_b.peer_id)], &[]);
+    let rid = v1.registry_peer_id.clone();
+    let binding_hash = v1.bindings.iter().find(|b| b.name == NAME_A).expect("issued").binding_hash;
+    let by_name_a = by_name_pointer_path(&rid, NAME_A);
+    let v1_pointer = *Origin::read(dir.path(), &rid, &v1.root.head_hex)
+        .pointers
+        .get(&by_name_a)
+        .expect("v1 publishes NAME_A's by-name pointer");
+    let v2 = emit(&[spec(NAME_B, &dom_b.peer_id)], &[binding_hash]);
+    assert_eq!(v2.revocations.len(), 1, "v2 commits the revocation");
+
+    // Every file v2's directory holds, plus v1's by-name pointer for NAME_A,
+    // which v2 no longer emits (the emitter prunes it): what a consumer that
+    // still holds v1 sees, and the state a revocation exists for.
+    let mut full = Origin::read(dir.path(), &rid, &v2.root.head_hex);
+    assert!(!full.pointers.contains_key(&by_name_a), "v2 left no pointer for the name it dropped");
+    full.pointers.insert(by_name_a, v1_pointer);
 
     // Honest host: the revocation is served, and the name is refused.
-    let (cs, li) = warm_from(&reg.full);
+    let (cs, li) = warm_from(&full);
     assert!(
         resolve_one(&cs, &li, &pi_entry(&rid), NAME_A).is_none(),
         "an honest origin must refuse a revoked binding — if this ever passes, \
@@ -554,7 +500,7 @@ fn a_static_host_that_withholds_a_revocation_serves_the_revoked_name() {
 
     // Hostile host: same bytes, minus the revocation's pointer. Nothing is
     // forged; a file simply is not served.
-    let mut withholding = reg.full.clone();
+    let mut withholding = full.clone();
     // Withholding now means dropping the by-target pointer as well — it is the
     // only thing `is_revoked` consults, so it IS the file a hostile host omits.
     withholding

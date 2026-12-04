@@ -67,7 +67,8 @@ pub struct ShareProbeReport {
     pub handlers: Vec<String>,
     /// ⭐ `B-102`: does any grant name the prefix the live offer listing reads?
     pub names_offers_prefix: bool,
-    /// ⛔ A publication must NOT carry the delivery callback (`union_delivery_callback`).
+    /// ⛔ No grant names the universal handler — the old delivery callback's
+    /// scope, authored for nobody since `B-191`.
     pub names_universal_handler: bool,
     /// The same read after the share is withdrawn and the reconcile runs again.
     pub read_status_after: u32,

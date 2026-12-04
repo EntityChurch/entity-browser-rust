@@ -63,6 +63,6 @@ pub async fn start() -> Result<(), wasm_bindgen::JsValue> {
 pub use domain::content_site::{
     http_poll::crack_pointer,
     publish_writer::{write_entity, write_hash_pointer},
-    registry_publish::{emit_registry, BindingSpec, DEFAULT_TTL_MS as REGISTRY_DEFAULT_TTL_MS},
+    registry_publish::{emit_registry, emit_registry_with_revocations, BindingSpec, DEFAULT_TTL_MS as REGISTRY_DEFAULT_TTL_MS},
     signed_root::{read_prior_head, DirFetcher, RootProjector, SignedRootReport},
 };

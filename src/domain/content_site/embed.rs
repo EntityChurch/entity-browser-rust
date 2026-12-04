@@ -43,10 +43,11 @@
 //! Routed; not repaired here, because the repair is a design question about
 //! whether SITE's asset model becomes `Embed` entities.
 
-#![allow(dead_code)] // consumers (ingest normalize, render lower, closure walk) land alongside
+// The markdown → embed lowering is `ingest`'s (native-only); its four items carry that gate.
 
 use std::ops::Range;
 
+#[cfg(not(target_arch = "wasm32"))]
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 /// One embedded asset — the L5 understanding of an image/figure/media node.
@@ -63,6 +64,7 @@ pub struct Embed {
 
 /// The markdown options the site renderer uses — kept in sync with
 /// [`super::render::markdown_to_html`] so offset spans match what is rendered.
+#[cfg(not(target_arch = "wasm32"))]
 fn md_options() -> Options {
     Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS
 }
@@ -72,6 +74,7 @@ fn md_options() -> Options {
 /// This is the **default-base ingest translator**: it lowers markdown's image
 /// grammar up into the embed standard. Idempotent on a body that already uses
 /// `::embed` (it has no markdown images to translate).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn markdown_to_embed(body: &str) -> String {
     let mut reps: Vec<(Range<usize>, Embed)> = Vec::new();
     let mut iter = Parser::new_ext(body, md_options()).into_offset_iter();
@@ -124,6 +127,7 @@ pub fn embed_refs(body: &str) -> Vec<String> {
 }
 
 /// Render one [`Embed`] to the canonical directive string.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn format_embed(e: &Embed) -> String {
     format!("::embed[{}]{{ref={}}}", escape_fallback(&e.fallback), e.reference)
 }
@@ -213,6 +217,7 @@ fn apply_replacements(
 /// Escape a fallback for the `::embed[…]` slot: a literal `]{` would close the
 /// fallback early, so break that adjacency. (Fallbacks from the render tool are
 /// plain prose; this is belt-and-suspenders.)
+#[cfg(not(target_arch = "wasm32"))]
 fn escape_fallback(s: &str) -> String {
     s.replace("]{", "] {")
 }

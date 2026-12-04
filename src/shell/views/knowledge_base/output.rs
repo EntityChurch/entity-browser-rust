@@ -10,7 +10,6 @@
 // The output types are constructed by the model layer and consumed by
 // the WASM DOM renderer. On native builds without the WASM render path,
 // the structs and their fields appear unused; this is expected.
-#![allow(dead_code)]
 
 /// Top-level output for one render pass of the Knowledge Base window.
 #[derive(Debug, Clone)]
@@ -59,8 +58,6 @@ pub enum ViewMode {
 pub struct ArticleListItem {
     /// URL slug — unique within this peer's knowledge base.
     pub slug: String,
-    /// Display title (falls back to slug if the entity has no title).
-    pub display_title: String,
 }
 
 /// One row of the collapsible docs tree (List view). Shape mirrors

@@ -9,8 +9,6 @@
 //! SDK boundary, this window gains live dispatch event traces; for
 //! now the substrate-read view is the v0 surface.
 
-#![allow(dead_code)]
-
 use std::sync::{Arc, Mutex};
 
 use entity_entity::Entity;
@@ -174,10 +172,6 @@ impl ChainTraceModel {
             .get_entity(&self.peer_id, &self.state_path())
             .filter(|e| e.entity_type == STATE_TYPE)
             .map(|e| ChainTraceState::from_entity(&e))
-    }
-
-    fn read_window_state(&self, peers: &Peers) -> ChainTraceState {
-        self.read_window_state_opt(peers).unwrap_or_default()
     }
 
     fn persist_state(&self, peers: &Peers) {

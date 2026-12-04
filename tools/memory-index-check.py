@@ -9,8 +9,10 @@ An entry is a top-level bullet whose title is bold: INDEX's own command,
 `grep -cP '^- (?:[^*[:alnum:][:space:]]|\s)*\*\*'` (an emoji or two may come first). A bare `^- ` is NOT the
 rule, though INDEX's 11-21 (e) note says it: it also counts the plain sub-bullets inside an entry, which is
 how `peers-arms-and-storage` read 52 for 50. Checked, both ways:
-- every `*.md` in the directory but INDEX has a row, and every row names a file that exists (AP77:
-  the population is the directory, not the table);
+- every `*.md` under the directory, **recursively**, but the root INDEX has a row, named by its path
+  relative to the directory (`anti-patterns/x.md`), and every row names a file that exists (AP77: the
+  population is the directory, not the table). Until 2026-11-25 this listed the directory flat, so a
+  subdirectory — the AP catalog's planned home — would have been invisible and printed OK;
 - each row's count equals its file's;
 - the total (`**N entries**, the sum of the column`) equals the column.
 
@@ -24,7 +26,7 @@ ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
 MEMORY = os.path.join(ROOT, "docs", "agents", "memory")
 INDEX = os.path.join(MEMORY, "INDEX.md")
 ENTRY = re.compile(r"^- (?:[^*\w\s]|\s)*\*\*")
-ROW = re.compile(r"^\| \[`([A-Za-z0-9_.-]+\.md)`\]\([^)]*\) \|[^|]*\| (\d+) \|", re.M)
+ROW = re.compile(r"^\| \[`([A-Za-z0-9_./-]+\.md)`\]\([^)]*\) \|[^|]*\| (\d+) \|", re.M)
 TOTAL = re.compile(r"\*\*(\d+) entries\*\*, the sum of the column")
 
 
@@ -37,7 +39,12 @@ def main():
     with open(INDEX, encoding="utf-8") as f:
         text = f.read()
     rows = {name: int(n) for name, n in ROW.findall(text)}
-    files = {n for n in os.listdir(MEMORY) if n.endswith(".md") and n != "INDEX.md"}
+    files = {
+        os.path.relpath(os.path.join(d, n), MEMORY).replace(os.sep, "/")
+        for d, _dirs, names in os.walk(MEMORY)
+        for n in names
+        if n.endswith(".md")
+    } - {"INDEX.md"}
     problems = []
     for name in sorted(files - rows.keys()):
         problems.append(f"{name}: no row in INDEX.md")

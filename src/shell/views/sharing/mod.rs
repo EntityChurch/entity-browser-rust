@@ -136,13 +136,6 @@ impl SharingWindow {
                     .iter()
                     .any(|g| g.handlers.include.iter().any(|h| h == "system/subscription"));
                 let audience = audience_of(&share.audience);
-                // *It may notify us* is the derived delivery callback, and it
-                // is authored for **named peers only** — see
-                // `share::union_delivery_callback`. Deriving the display from
-                // the same two facts the authoring derives from is what keeps
-                // the row true: a publication may be polled by anyone and
-                // followed by nobody.
-                let may_notify = may_watch && matches!(audience, AudienceView::Peers(_));
                 ShareRow {
                     id: share.id(),
                     title: share.title.clone(),
@@ -153,7 +146,6 @@ impl SharingWindow {
                     },
                     audience,
                     may_watch,
-                    may_notify,
                     created_at: share.created_at,
                 }
             })
@@ -271,7 +263,7 @@ pub fn classify(share: &Share, owner: &str) -> ShareKind {
 fn audience_of(audience: &Audience) -> AudienceView {
     match audience {
         Audience::Public => AudienceView::Anyone,
-        Audience::Direct(members) if members.is_empty() => AudienceView::NobodyYet,
+        a if a.is_self_only() => AudienceView::NobodyYet,
         Audience::Direct(members) => AudienceView::Peers(
             members
                 .iter()
@@ -389,40 +381,10 @@ mod tests {
         let authored = prefix_share(&format!("/{ME}/sites/blog/"), Audience::self_only());
         let rows = SharingWindow::rows_of(vec![authored], ME);
         assert_eq!(rows[0].audience, AudienceView::NobodyYet);
-        assert!(!rows[0].may_notify, "nobody to notify us");
 
         let public = prefix_share(&format!("/{ME}/sites/blog/"), Audience::Public);
         let rows = SharingWindow::rows_of(vec![public], ME);
         assert_eq!(rows[0].audience, AudienceView::Anyone);
-    }
-
-    /// ⛔⛔ **The *may notify us* column is the disclosure of `K-25`'s cost**,
-    /// and it has to match what `share::union_delivery_callback` authors: named
-    /// peers get the delivery callback, a publication never does.
-    #[test]
-    fn only_a_named_peers_row_says_it_may_notify_us() {
-        let to_peer = prefix_share(
-            &format!("/{ME}/app/chat/ROOM/messages/"),
-            Audience::Direct(vec![AudienceMember::direct("ALICE", T)]),
-        );
-        let rows = SharingWindow::rows_of(vec![to_peer.clone()], ME);
-        assert!(rows[0].may_watch, "a share carries a watch (A-130)");
-        assert!(rows[0].may_notify, "and a named peer may deliver to us (K-25)");
-        // The authoring side agrees — same two facts, one rule.
-        let entries = crate::domain::share::policy_entries(&[to_peer], ME, &[]);
-        let (_, grants) = &entries[0];
-        assert!(grants.contains(&crate::domain::share::delivery_callback_grant()));
-
-        let public = prefix_share(&format!("/{ME}/app/feed/"), Audience::Public);
-        let rows = SharingWindow::rows_of(vec![public.clone()], ME);
-        assert!(rows[0].may_watch, "anyone granted a read may also watch");
-        assert!(
-            !rows[0].may_notify,
-            "⛔ a publication is polled by anyone and followed by nobody"
-        );
-        let entries = crate::domain::share::policy_entries(&[public], ME, &[]);
-        let (_, grants) = &entries[0];
-        assert!(!grants.contains(&crate::domain::share::delivery_callback_grant()));
     }
 
     #[test]
