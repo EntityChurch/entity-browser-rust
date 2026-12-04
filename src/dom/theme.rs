@@ -35,6 +35,17 @@ pub const LABEL_CHOICE: &str = "display:block;margin:4px 0;cursor:pointer";
 /// Hint text below a form field.
 pub const HINT: &str = "font-size:11px;color:var(--text-dim,#888);margin:0 0 4px 0";
 
+/// Hint text belonging to **one choice in a group** — the line under a radio
+/// row saying what that option is.
+///
+/// Same type as [`HINT`] with one difference, and it is the whole point: the
+/// inline-start indent clears the radio and its label text, so the sentence
+/// reads as *this option's* description rather than as a hint about the group.
+/// Without it, five descriptions in a row and the group's own hint are six
+/// paragraphs at the same indent, and which one belongs to which is a guess.
+pub const OPTION_HINT: &str =
+    "font-size:11px;color:var(--text-dim,#888);margin:0 0 6px 0;padding-inline-start:20px";
+
 /// Row holding a full identifier plus its Copy button (Peer Connections' bound
 /// peer id). Wraps rather than overflowing — a Base58 peer id is long, and the
 /// point of showing it in full is that all of it is readable and selectable.

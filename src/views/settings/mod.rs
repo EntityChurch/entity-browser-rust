@@ -152,6 +152,8 @@ impl WindowView for SettingsWindow {
                 "toggle_inspector" => self.model.toggle_inspector(peers),
                 "toggle_autoconnect" => self.model.toggle_autoconnect(peers),
                 "toggle_singleton_windows" => self.model.toggle_singleton_windows(peers),
+                "set_windowing_mode" => self.model.set_windowing_mode(peers, value),
+                "set_tile_preset" => self.model.set_tile_preset(peers, value),
                 "toggle_status_gauges" => self.model.toggle_status_gauges(peers),
                 // Site & Surface — the startup-surface (peer, kind, target).
                 "set_boot_kind" => self.model.set_boot_kind(value, peers),

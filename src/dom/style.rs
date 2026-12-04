@@ -69,8 +69,13 @@ select optgroup {
     width: 100%;
     height: 100%;
     overflow: hidden;
-    /* Containing block for a maximized window surface (inset:0 below). */
+    /* Containing block for a maximized window surface (inset:0 below), and for
+       desktop mode's start-menu popup. */
     position: relative;
+    /* ⚠ Declared HERE, not on `.taskbar`, because the start-menu popup reads it
+       and a custom property inherits DOWN, never sideways to a sibling. The
+       taskbar's height and the popup's offset are one number. */
+    --taskbar-h: 34px;
 }
 
 /* Command palette — left sidebar */
@@ -245,6 +250,809 @@ select optgroup {
     min-height: 0; /* allow flex child to shrink and scroll */
 }
 
+/* ── Window arrangement (`crate::windowing_mode`) ───────────────────────────
+   ⭐ **TWO AXES, two attributes.** `data-layout` is what the window area does
+   with its children (`scroll` | `solo` | `parcel`); `data-bar` is where the
+   shell's furniture is (`side` | `task`). Both are written on the root, the
+   host, the window area and the taskbar by the renderer's reconcile, beside
+   the per-section class it computes.
+
+   This used to be ONE attribute carrying both facts at once, and the
+   duplication was all here: seven selector groups each named the desktop mode
+   and the tiled mode together, because the rule was really about the BAR and
+   had nothing to do with the layout. Splitting the axes turned all seven into
+   single rules — see DESIGN-2026-10-26-b §4.3. ⚠ **If you find yourself
+   writing a doubled selector again, you are looking at a third axis.**
+
+   ⚠ The old attribute's name is deliberately not written anywhere in this
+   file: `every_axis_key_is_selected_on_by_the_stylesheet` greps this source
+   for it and fails if it reappears, because a leftover rule keyed to it would
+   be dead CSS that reads as live.
+
+   NOTHING here reparents a section: a window's element is created once and
+   only ever reclassed, because rebuilding or moving it would reload the
+   Games/Apps sandboxed iframe and restart a running app.
+
+   `data-layout="scroll"` needs no rules — it IS `.window-area` above. */
+
+/* A window hidden because another one is current (desktop mode). `display:none`
+   and NOT removal: the element keeps its document, so a minimized app is still
+   loaded. ⚠ Timers and rAF are throttled while hidden, so a minimized VM
+   pauses rather than running on — deliberate, and the thing to measure in two
+   engines before this ships (design note §5). */
+.window.hidden {
+    display: none;
+}
+
+/* ⭐ A taskbar shell goes EDGE TO EDGE. `#dom-layer` is a rounded, bordered
+   card inset 4px (index.html) — right for a scrolling panel, wrong for a
+   desktop, where it reads as a taskbar floating inside a frame instead of
+   sitting on the bottom edge.
+
+   ⇒ **The BAR axis, not the layout**: it is the bar that has to reach the
+   screen edge, whatever the window area is doing above it.
+
+   `:host(...)` styles the shadow HOST from inside the shadow tree, so this
+   stays in one file instead of becoming a third uncompiled index.html contract.
+   ⚠ `!important` is required and is not laziness: for the host element the
+   OUTER document's rules win over `:host` rules, and index.html's `#dom-layer`
+   is an ID selector. This is the documented way to override it. */
+:host([data-bar="task"]) {
+    inset: 0 !important;
+    border: none !important;
+    border-radius: 0 !important;
+}
+
+/* ⭐ THE SHELL STACKS. `.window-manager` is a flex ROW by default (the palette
+   is a left sidebar, the window area fills the rest) — so this has to be on the
+   ROOT, not just on the window area. Getting it wrong put the taskbar down the
+   right-hand edge as a column and left the palette a permanent sidebar, which
+   is not a desktop. Bar axis again: a bottom bar needs a column. */
+.window-manager[data-bar="task"] {
+    flex-direction: column;
+}
+
+/* ⭐⭐ THE SIDE MENU BECOMES THE START BUTTON. With a taskbar the palette stops
+   being a sidebar entirely: it is hidden, and the taskbar's start button
+   (`.tb-start`, which flips the same `shell_open` the mobile `☰ Menu` toggle
+   uses) reveals it as a popup anchored above the taskbar. One menu, reached a
+   different way — not a second menu beside the first. */
+.window-manager[data-bar="task"] > .command-palette {
+    display: none;
+}
+
+.window-manager[data-bar="task"][data-menu-open] > .command-palette {
+    display: block;
+    position: absolute;
+    inset-inline-start: 0;
+    bottom: var(--taskbar-h, 34px);
+    width: 260px;
+    max-width: 90vw;
+    /* Tall enough to be a menu, short enough to leave the desktop visible. */
+    max-height: min(70%, calc(100% - var(--taskbar-h, 34px)));
+    overflow-y: auto;
+    z-index: 500;
+    border: 1px solid var(--border-strong, #444);
+    border-inline-start: none;
+    border-bottom: none;
+    border-start-end-radius: 6px;
+    background: var(--surface, #2a2a4e);
+    box-shadow: 0 -8px 32px rgba(0, 0, 0, 0.55);
+}
+
+/* The start menu does not need an Open Windows list — the taskbar IS that list.
+   Hiding it keeps one answer to "what is open" on screen instead of two. */
+.window-manager[data-bar="task"] .palette-windows {
+    display: none;
+}
+
+/* ── The scrolling ROW (`Layout::Row`) ───────────────────────────────────────
+   ⭐ `Layout::Scroll` on the other axis, and the stylesheet says so: one
+   `flex-direction`, and the overflow moves from y to x. The operator asked for
+   it beside the column, and it is what a wide screen wants — niri/PaperWM's
+   answer to *there is no room*, which is to let the row run off the edge rather
+   than make every window narrower (DESIGN-2026-10-26-b §1.1).
+
+   ⚠ `--row-w` is a width, not a fraction: a window that is a share of the
+   viewport gets unreadable as you open more of them, which is the thing this
+   layout exists not to do. It stops at 85% so a narrow-but-not-mobile window
+   still shows that there is something beside it. */
+.window-area[data-layout="row"] {
+    flex-direction: row;
+    overflow-x: auto;
+    overflow-y: hidden;
+    --row-w: 560px;
+}
+
+.window-area[data-layout="row"] > .window {
+    /* ⚠⚠ **`flex-basis: auto` + a `width`, NOT `flex: 0 0 <width>`** — and the
+       difference is the whole of the row's grip. A basis in the shorthand is a
+       used value the reconcile's inline `width` cannot override, so a dragged
+       width would be written and have no effect. With `auto` the basis IS the
+       width property, so `style.width = "720px"` wins over this line the same
+       way a remembered height wins in the column. */
+    flex: 0 0 auto;
+    width: min(var(--row-w, 560px), 85%);
+    /* ⚠ `!important` for the same reason `solo` needs it: the reconcile writes
+       a remembered COLUMN height inline, and here the window's height is the
+       surface's. `min-height: 0` so the flex row can stretch it down rather
+       than the 200px floor winning. */
+    height: auto !important;
+    min-height: 0;
+    /* The containing block for the width grip, which is an overlay on the
+       trailing edge. ⚠ Scoped to this layout: `position` on every window would
+       re-anchor any absolutely-positioned descendant in every layout, and a
+       window is already a containing block in `parcel` (its rect is inline),
+       so this is the same condition one layout over rather than a new one.
+       The padding is the strip the grip lives in — so it never covers content,
+       or 9px of an app's iframe. */
+    position: relative;
+    padding-inline-end: 9px;
+}
+
+/* Solo: the current window fills the surface above the taskbar. The window
+   area stops scrolling (there is only ever one window in it) and the window
+   stops being a bordered card in a column. */
+.window-area[data-layout="solo"] {
+    overflow: hidden;
+    padding: 0;
+    gap: 0;
+}
+
+.window-area[data-layout="solo"] > .window {
+    flex: 1;
+    min-height: 0;
+    height: auto !important;   /* a remembered column height is not a surface */
+    border: none;
+    border-radius: 0;
+}
+
+/* ⭐⭐ **WHICH GRIP A LAYOUT HAS, and it is now a positive list.**
+   A window has one adjustable dimension and the layout decides which:
+   the scrolling column gives it the surface's width, so the person chooses the
+   HEIGHT; the scrolling row gives it the surface's height, so the person
+   chooses the WIDTH. In `solo` and `parcel` the whole box is computed (by the
+   surface, by the slot) and neither grip has anything to resize.
+
+   ⭐ The row's grip is the operator's ask — *"on the scrolling rows we don't
+   have the horizontal adjustable bars; in columns we have the vertical
+   adjustable bars"* — and it is the same control on the other axis, which is
+   why it is the same element with a `data-axis` (`crate::dom::build_size_grip`)
+   rather than a second kind of handle.
+
+   ⚠ **Default OFF, switched on per layout**, which is the opposite of what
+   shipped: a `:not(...)` list hides the grips a layout should not have, and a
+   FIFTH layout then inherits whichever grips happen not to be excluded. A
+   positive list makes a new layout say what it wants.
+
+   ⚠ `:not(.maximized)` is load-bearing: a maximized window's box is the
+   viewport, so the grip would drag a number nothing applies — and these
+   selectors are deeper than `.window.maximized .win-grip`, so they would
+   otherwise win. */
+.win-grip {
+    display: none;
+}
+
+.window-area[data-layout="scroll"] .window:not(.maximized) .win-grip[data-axis="y"] {
+    display: flex;
+}
+
+.window-area[data-layout="row"] .window:not(.maximized) .win-grip[data-axis="x"] {
+    display: flex;
+}
+
+/* ── Tiled (`crate::tiling`) ─────────────────────────────────────────────────
+   ⭐ **The positioning context, and the ONLY thing the stylesheet contributes
+   to the layout.** Each tile's rectangle is four inline `calc()` percentages
+   written by the renderer's per-frame reconcile — percentages so the whole
+   arrangement re-resolves on a viewport resize with no measurement in Rust and
+   no resize listener at all. This rule is what those percentages are a
+   percentage OF.
+
+   ⚠ `position: relative` is load-bearing: without it the tiles resolve against
+   `#dom-layer` (the nearest positioned ancestor) and every one of them is
+   offset by the taskbar's height, so the bottom row lands under the bar. */
+.window-area[data-layout="parcel"] {
+    position: relative;
+    overflow: hidden;
+    padding: 0;
+    gap: 0;
+}
+
+/* A tile is not a flex item — the inline rect places it. `min-height` has to
+   go: `.window`'s 200px floor is taller than a third of a 600px surface, and
+   it would silently win over the computed height and overflow the row. */
+.window-area[data-layout="parcel"] > .window {
+    min-height: 0;
+    margin: 0;
+    /* ⚠⚠ **A tile clips at its own edge.** The backstop for the header
+       containment rules (`.window header`): a tile narrower than its own
+       control cluster has nothing left to shrink, and WITHOUT this the buttons
+       simply paint outside the box — over the window to its right, which is
+       what the operator saw. Clipped is a legible failure; spilling into a
+       neighbour is not.
+
+       ⚠ Scoped to the parcel layout deliberately. In the scrolling column a
+       window is the full width of the surface (nothing to spill onto) and
+       clipping there could cut off a popover that legitimately overhangs. */
+    overflow: hidden;
+}
+
+/* ⭐ The focused slot — where the next window will go, and what the ⊞ arrows
+   act on. An INSET ring, not a border: a border would change the tile's box
+   and nudge the window inside it by 2px every time the focus moved. */
+.window-area[data-layout="parcel"] > .window[data-slot-focus] {
+    outline: 2px solid var(--accent, #90d0ff);
+    outline-offset: -2px;
+}
+
+/* ── An EMPTY SLOT (`crate::desk`) ───────────────────────────────────────────
+   ⭐ A place that exists with nothing in it — the thing i3's model cannot hold
+   and KWin's cannot fill (DESIGN-2026-10-26-b §1.2–§1.4). Placed by the same
+   `calc()` percentages a tile gets, from the same function, so an empty slot
+   and an occupied one can never disagree about where the boundary is.
+
+   Dashed, dim, and NOT a card: it must read as absence with an invitation, not
+   as a window that failed to load. */
+.slot-empty {
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px dashed var(--border, #3a3a5e);
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--surface, #2a2a4e) 25%, transparent);
+}
+
+.slot-empty[data-slot-focus] {
+    border-color: var(--accent, #90d0ff);
+    border-style: solid;
+}
+
+/* Spacing from the 4·8·12·16·24 scale (S1), tight within the group. */
+.slot-empty-inner {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    padding: 12px;
+    /* A slot can be a sliver. Nothing in here may overflow its own tile and
+       paint over a neighbouring window. */
+    max-width: 100%;
+    max-height: 100%;
+    overflow: hidden;
+}
+
+.slot-empty-label {
+    font-size: 12.5px;
+    color: var(--text-dim, #888);
+    font-family: var(--font-ui, system-ui, sans-serif);
+}
+
+/* ⭐ Remove-the-slot, in the corner every other box on this surface is
+   dismissed from — the operator's own correction, and right on the merits: a
+   destructive button stacked under the primary one competed with it for the
+   same glance. Same `×` as a window's close button, a different subject, and
+   the two are never on one box (an empty slot has no window in it).
+
+   ⚠⚠ **The BOX is the same box, and that is a second correction**: *"you made
+   the remove slot a different format than the X — it's like a smaller X, it's
+   not the same inset."* Correct, and it was worse than cosmetic: two glyphs
+   that mean *dismiss this* at two sizes, two paddings and two insets read as
+   two different controls. So the metrics below are the window close button's
+   (`.window header .close`, 26×22 centred with a real border) and the offset is
+   the window header's own padding (4px 8px), which is what puts the two `×`
+   marks at the same place on their boxes.
+
+   ⚠ Change one of these two rules and you have to change the other; there is
+   no shared selector, because the subjects are unrelated (a slot is not a
+   window) and the e2e asserts both independently. */
+.slot-close {
+    position: absolute;
+    top: 4px;
+    inset-inline-end: 8px;
+    background: none;
+    border: 1px solid var(--border-strong, #444);
+    border-radius: 3px;
+    color: var(--text-dim, #888);
+    cursor: pointer;
+    width: 26px;
+    height: 22px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
+    line-height: 1;
+    font-family: var(--font-ui, system-ui, sans-serif);
+}
+
+.slot-close:hover,
+.slot-close:focus-visible {
+    color: var(--text, #e0e0e0);
+    background: var(--surface-hover, #3a3a5e);
+}
+
+/* ── A RESIZE HANDLE on a boundary (`crate::parcel::Boundary`) ───────────────
+   ⭐ `DESIGN-2026-10-26-b` §5.4, and the operator's loudest complaint about the
+   first version: *"our split panels have no mechanism to move them around …
+   you're just parceling up equal share. No, you want to adjust them."*
+
+   ⚠ **Invisible until you go near it, and always grabbable.** The visible gap
+   between two tiles is 4 px; the handle is 10 px centred on the line, so it
+   overlaps 3 px into each neighbour. That overlap is why it is transparent
+   until hovered — a visible 10 px bar would read as a border that moved.
+
+   ⚠ **`z-index` is load-bearing, and the reason is the OVERLAP — measured,
+   both ways.** Removing it changes nothing on its own (handles are appended
+   after the tiles, and between positioned siblings with `z-index: auto` the
+   later one paints over the earlier) — so the first version of this comment
+   was wrong about the mechanism. What it actually defends is the moment a tile
+   acquires a stacking value of its own, which `.window.maximized` is one rule
+   away from: give a tile `z-index: 99` and the probe reports
+   `hits: [false, true, false]` on every boundary. The middle `true` is the
+   4 px gap, where no tile paints; the two `false`s are the 3 px that overlap
+   each neighbour — i.e. the handle silently shrinks from a 10 px target to a
+   4 px one, which is a drag that works for a mouse and not for a finger. It
+   stays BELOW the taskbar's 501. */
+.slot-divider {
+    z-index: 60;
+    background: transparent;
+    border-radius: 3px;
+    /* The pill below is the whole visual; the box itself stays transparent
+       because it overlaps 3px into each neighbour. */
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    touch-action: none;
+    /* No transition: a handle that eases into place lags the pointer that is
+       dragging it, which reads as the drag being laggy. */
+}
+
+.slot-divider[data-axis="x"] {
+    cursor: col-resize;
+}
+
+.slot-divider[data-axis="y"] {
+    cursor: row-resize;
+}
+
+.slot-divider:hover,
+.slot-divider:focus-visible {
+    outline: none;
+}
+
+/* ⚠ **A divider drag has its OWN shield class, and must not reuse the window
+   grip's.** The renderer strips `grip-drag` on every frame where no *window
+   grip* is held (`render`), and a divider drag repaints on every pointer move
+   — so borrowing that class would drop the shield on the first move of every
+   drag. One class per gesture, each with the frame-level sweep that matches it.
+
+   What the shield buys is the measured Chromium behaviour the window grip
+   already paid for: no iframe in the area takes the pointer, so a drag that
+   crosses a running app keeps reporting to the handle. */
+.window-area.divider-drag iframe {
+    pointer-events: none;
+}
+
+.window-area.divider-drag[data-drag-axis="x"] {
+    cursor: col-resize;
+}
+
+.window-area.divider-drag[data-drag-axis="y"] {
+    cursor: row-resize;
+}
+
+/* Every handle shows while one is held, so the one you are dragging does not
+   vanish when the pointer leaves its 10 px, and the others say what else can
+   move. ⚠ The PILL lights up, not the whole bar — see the shared block below. */
+.window-area.divider-drag .slot-divider::after {
+    background: color-mix(in srgb, var(--accent, #90d0ff) 60%, transparent);
+}
+
+/* …and the one actually held stays the brightest of them. ⚠ It needs its own
+   rule because the selector above is three classes deep and would otherwise
+   outrank the shared `:hover` colour. */
+.window-area.divider-drag .slot-divider:hover::after {
+    background: var(--accent, #90d0ff);
+}
+
+/* ── ⭐⭐ ONE RESIZE HANDLE, TWO SUBJECTS ────────────────────────────────────
+   **A window's height grip and a boundary's handle are the same control and
+   now look like it.** They did not, and the operator read the difference off
+   the screen correctly: the two resize bars had two different styles; the
+   boundary handle highlighted its whole bar where the column grip shows a
+   small highlight in the middle, and the grip's style was the right one,
+   which the later rewrite made worse.
+
+   Right on the merits and right about the cause: the grip shipped first with a
+   centred pill (dim, accent on hover), the boundary handle was written later
+   and filled its whole 10px box with `--accent`. Two visual languages for one
+   verb — *drag this to move an edge* — taught twice, in one app, one of them
+   shouting.
+
+   ⇒ **This is `REFERENCE-UI-DESIGN` S8 outside a window's content**: *a
+   recurring affordance is a shared primitive, not a per-window invention — any
+   interaction that appears in more than one place has ONE implementation.* S8's
+   own examples are atoms in `dom/components.rs`; these two are chrome rather
+   than content, so there is nowhere to put a shared atom — which is precisely
+   how they drifted. The standard still applies; the enforcement point just has
+   to be the stylesheet instead.
+
+   ⇒ The pill is the language. **Both selectors are on this rule on purpose**:
+   there is no shared class because the HOSTS are unrelated (a window is not a
+   boundary, they live in different layers and are built by different
+   functions), so a single declaration naming both is the only enforcement
+   point there is — and `one_resize_language_for_both_handles` reads this
+   source and fails if either one leaves.
+
+   ⚠ What stays different is only the BOX, because the boxes really are
+   different: the grip is a 9px strip of window chrome with a border and a
+   surface (it is part of the window), the boundary handle is a transparent
+   10px overlay in the gap between two tiles (it is part of neither). */
+.win-grip::after,
+.slot-divider::after {
+    content: "";
+    border-radius: 2px;
+    background: var(--border-strong, #444);
+    /* The short side; the long one is per-axis below. */
+    flex: 0 0 auto;
+}
+
+.win-grip:hover::after,
+.win-grip:focus-visible::after,
+.slot-divider:hover::after,
+.slot-divider:focus-visible::after {
+    background: var(--accent, #90d0ff);
+}
+
+/* 36 × 3 is the grip's, and the one a person already knows.
+   ⭐⭐ **ONE AXIS VOCABULARY, and both handles are in it**: `data-axis="y"`
+   moves an edge up and down (so its pill lies flat), `data-axis="x"` moves one
+   left and right (so its pill stands up). A window's height grip is `y` and a
+   row's width grip is `x`, exactly as a boundary's handles are — which is why
+   there are two selectors per rule here and not four. */
+.win-grip[data-axis="y"]::after,
+.slot-divider[data-axis="y"]::after {
+    width: 36px;
+    height: 3px;
+    max-width: 100%;
+}
+
+.win-grip[data-axis="x"]::after,
+.slot-divider[data-axis="x"]::after {
+    width: 3px;
+    height: 36px;
+    /* A sliver of a tile cannot host a 36px pill: cap it at the line's own
+       length so the handle never advertises more than it covers. */
+    max-height: 100%;
+}
+
+/* A finger's pill, for both hosts in one place — the point of the shared
+   block. (The grip's BOX also grows on a coarse pointer; that is in its own
+   rule, because the box is the part that differs.) */
+@media (pointer: coarse) {
+    .win-grip[data-axis="y"]::after,
+    .slot-divider[data-axis="y"]::after {
+        width: 48px;
+        height: 4px;
+    }
+    .win-grip[data-axis="x"]::after,
+    .slot-divider[data-axis="x"]::after {
+        width: 4px;
+        height: 48px;
+    }
+}
+
+/* ── The split strip `⊞ ← ↑ ↓ →` ─────────────────────────────────────────────
+   ⚠ The reveal is CSS ONLY — `:hover` and `:focus-within`, so there is no
+   open/closed state in Rust to persist, reconcile, or leave stuck open after a
+   rebuild that landed mid-click. `:focus-within` is what makes it reachable by
+   keyboard and on a touch screen, where there is no hover. */
+.split-strip {
+    display: none;   /* shown by the parcel layout only, below */
+    align-items: center;
+    gap: 2px;
+    /* The positioning context for the arrows, which are an OVERLAY — see
+       `.split-arrows`. */
+    position: relative;
+    flex: 0 0 auto;
+}
+
+.window-area[data-layout="parcel"] .split-strip,
+.slot-empty .split-strip {
+    display: inline-flex;
+}
+
+.split-toggle,
+.split-arrow {
+    background: none;
+    border: 1px solid transparent;
+    border-radius: 3px;
+    color: var(--text-dim, #888);
+    cursor: pointer;
+    font-size: 13px;
+    line-height: 1;
+    padding: 2px 4px;
+    font-family: var(--font-ui, system-ui, sans-serif);
+    /* ⚠ A real target, not a glyph's worth of box. 22px is the height of the
+       header's other buttons (`.winctl`, `.close`), so the row reads as one
+       cluster — and an arrow you have to aim at is an arrow you miss, which is
+       half of the operator's *"the panel hover is impossible to click"*. */
+    min-width: 22px;
+    height: 22px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.split-toggle:hover,
+.split-arrow:hover {
+    color: var(--text, #e0e0e0);
+    border-color: var(--border-strong, #444);
+    background: var(--surface, #2a2a4e);
+}
+
+/* The four arrows are collapsed until the strip is hovered or focused.
+   ⭐ **And when they appear they OVERLAY the title, they do not push.** Four
+   buttons is ~90px of new width, and in a narrow tile that width can only come
+   out of the header's right edge — which is the escape the containment rules
+   above exist to stop, arriving on a hover instead of on a resize. Absolute
+   positioning makes revealing them cost the cluster nothing: they open leftward
+   over the title (`inset-inline-end: 100%`), which is dead space in exactly the
+   moment somebody is reaching for the splitter.
+
+   ⚠ Hence the opaque background and the border: they are painted over live
+   text, so without a surface behind them the glyphs collide with the title.
+
+   ⛔⛔ **`inset-inline-end` IS `100%` AND MUST STAY FLUSH. It was
+   `calc(100% + 2px)`, and those two pixels made the whole feature
+   unreachable with a mouse** — the operator's report, and the worst defect in
+   this increment: the panel could not be clicked, because crossing the small
+   gap between the toggle and the panel made it disappear unless the pointer
+   somehow jumped the gap.
+
+   Exactly right, and the mechanism is that `:hover` follows the DOM, not the
+   screen: the arrows are a DESCENDANT of the strip, so hovering one keeps
+   `.split-strip:hover` true — but the 2px between the toggle's box and the
+   panel's box belongs to NEITHER element. The pointer crossing it hovers the
+   header, the strip un-hovers, `display: none` applies, and the panel is gone
+   before the pointer arrives. A gap in a hover-revealed overlay is not a
+   spacing decision, it is a hole in the control. Any air between the two has
+   to come out of `padding` INSIDE one of them. */
+.split-arrows {
+    display: none;
+    gap: 2px;
+    position: absolute;
+    inset-inline-end: 100%;
+    top: 50%;
+    transform: translateY(-50%);
+    padding: 1px 2px;
+    border: 1px solid var(--border-strong, #444);
+    border-radius: 3px;
+    background: var(--surface, #2a2a4e);
+    /* Above the header's own text; far below the taskbar's 501 and the
+       divider layer's 60 (a window header is not in that stacking contest). */
+    z-index: 5;
+}
+
+.split-strip:hover .split-arrows,
+.split-strip:focus-within .split-arrows {
+    display: inline-flex;
+}
+
+/* ⚠ **In an EMPTY slot the arrows stay in flow**, and the reason is the
+   opposite of the one above: there is no title to overlay and nothing to push
+   out of place (the strip sits in a centred column with nothing beside it), and
+   `.slot-empty-inner` clips its overflow — so an overlay opening leftward out
+   of that column would be cut off by its own container. Same control, two
+   hosts, and the host decides. */
+.slot-empty .split-arrows {
+    position: static;
+    transform: none;
+    border: none;
+    background: none;
+    padding: 0;
+}
+
+/* The taskbar. A third sibling of the palette and the window area, present in
+   every mode and shown only where it is wanted — so a mode switch is never a
+   structural change to the tree the window sections live in.
+
+   ⚠ Its height is a CSS variable because the start-menu popup above anchors to
+   it. A content-sized taskbar would need measuring in Rust to place the popup;
+   a fixed row is what a taskbar is anyway. */
+.taskbar {
+    display: none;
+}
+
+.taskbar[data-bar="task"] {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex: 0 0 var(--taskbar-h, 34px);
+    height: var(--taskbar-h, 34px);
+    box-sizing: border-box;
+    width: 100%;
+    padding: 3px 4px;
+    border-top: 1px solid var(--border-strong, #444);
+    background: var(--surface-header, #1e1e3e);
+    /* ⚠ **The BAR does not scroll; its window list does** (`.tb-list` below).
+       This was `overflow-x: auto` on the bar itself, and the operator found
+       what that costs: *"there's also an overflow issue if I add a lot of
+       windows."* With the bar scrolling, enough windows push `Start` off one
+       end and the arrangement / `Reset layout` button off the other — so the
+       one control that undoes a layout you are lost in becomes reachable only
+       by scrolling a 34 px strip sideways. Both ends are now pinned. */
+    overflow: hidden;
+    /* Above the start-menu popup, so the popup tucks under the bar it grew
+       from rather than covering it. */
+    position: relative;
+    z-index: 501;
+}
+
+.tb-start {
+    flex: 0 0 auto;
+    font-weight: 600;
+    padding: 4px 12px;
+    cursor: pointer;
+    color: var(--text, #e0e0e0);
+    background: var(--surface, #2a2a4e);
+    border: 1px solid var(--border-strong, #444);
+    border-radius: 3px;
+}
+
+.tb-start:hover,
+.tb-start[data-open] {
+    background: var(--surface-hover, #3a3a5e);
+    border-color: var(--accent, #90d0ff);
+}
+
+/* The window list takes whatever room is left and scrolls inside it, so the
+   buttons at either end of the bar are always where they were. `min-width: 0`
+   is what lets a flex item shrink below its content at all — without it the
+   list refuses to get smaller and pushes the trailing control out of the bar,
+   which is the defect this rule exists to stop. */
+.tb-list {
+    display: flex;
+    gap: 4px;
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: thin;
+}
+
+.tb-win {
+    flex: 0 1 auto;
+    max-width: 180px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: 4px 10px;
+    cursor: pointer;
+    color: var(--text-dim, #a0a0b0);
+    background: transparent;
+    border: 1px solid var(--border, #333);
+    border-radius: 3px;
+}
+
+.tb-win:hover {
+    color: var(--text, #e0e0e0);
+    background: var(--surface-hover, #3a3a5e);
+}
+
+/* The arrangement cycler, at the trailing end of the bar in tiled mode.
+   `margin-inline-start: auto` pushes it away from the window list — it is a
+   control over the whole surface, not another window button, and sitting flush
+   against them read as one. */
+.tb-tile {
+    flex: 0 0 auto;
+    margin-inline-start: auto;
+    padding: 4px 10px;
+    cursor: pointer;
+    white-space: nowrap;
+    color: var(--text-dim, #a0a0b0);
+    background: transparent;
+    border: 1px solid var(--border, #333);
+    border-radius: 3px;
+}
+
+.tb-tile:hover {
+    color: var(--text, #e0e0e0);
+    background: var(--surface-hover, #3a3a5e);
+    border-color: var(--accent, #90d0ff);
+}
+
+/* ⭐⭐ **THE DESK STRIP** — `1 2 3 +`, the surface's own row of places, shown
+   only where desks exist (`data-overflow="desk"`, i.e. the Desks mode). It sits
+   between the window list and the arrangement button, and `flex: 0 0 auto`
+   keeps it pinned: only `.tb-list` scrolls, which is the rule the operator's
+   overflow report earned — a scrolling BAR pushes the control that undoes a
+   layout off the end.
+
+   ⚠ There is no `[data-overflow="park"]` rule, and that is the default: one
+   desk, no strip, nothing to select on. */
+.tb-desks {
+    display: none;
+}
+
+.taskbar[data-overflow="desk"] .tb-desks {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 3px;
+    margin-inline-start: 8px;
+    padding-inline-start: 8px;
+    border-inline-start: 1px solid var(--border, #333);
+}
+
+.tb-desk {
+    min-width: 24px;
+    padding: 4px 7px;
+    cursor: pointer;
+    color: var(--text-dim, #a0a0b0);
+    background: transparent;
+    border: 1px solid var(--border, #333);
+    border-radius: 3px;
+    font-variant-numeric: tabular-nums;
+}
+
+.tb-desk:hover {
+    color: var(--text, #e0e0e0);
+    background: var(--surface-hover, #3a3a5e);
+    border-color: var(--accent, #90d0ff);
+}
+
+/* The desk you are ON, in the same vocabulary a current window button uses —
+   one surface, one way of saying *this is where you are*. */
+.tb-desk[data-current] {
+    color: var(--text, #e0e0e0);
+    background: var(--surface, #2a2a4e);
+    border-color: var(--accent, #90d0ff);
+    border-bottom-width: 2px;
+}
+
+/* An EMPTY desk — a place that exists with nothing on it, which is the same
+   fact an empty slot states and gets the same dashed border for it. A desk you
+   kept stays like this; one that overflow created does not survive emptying. */
+.tb-desk[data-vacant] {
+    border-style: dashed;
+    opacity: 0.75;
+}
+
+/* The current window reads as pressed, the way a taskbar button does. */
+.tb-win[data-current] {
+    color: var(--text, #e0e0e0);
+    background: var(--surface, #2a2a4e);
+    border-color: var(--accent, #90d0ff);
+    border-bottom-width: 2px;
+}
+
+/* ⭐ A PARKED window: open, running, and nowhere on screen. It must not look
+   like a window you can see — a bar that draws them identically is a bar that
+   lies about the surface. Dimmed and dashed, which is the same vocabulary the
+   empty slot uses for "not here yet". */
+.tb-win[data-parked] {
+    opacity: 0.6;
+    border-style: dashed;
+    font-style: italic;
+}
+
+/* ⭐ …and a window that is off screen because it is **on another desk** says
+   WHICH, as a superscript on its own button. Same dimming (it is not on this
+   surface either way), different reason — and a tooltip that said *waiting*
+   about a window sitting on desk 3 would be a small lie that makes the bar
+   unlearnable. */
+.tb-win[data-desk]::after {
+    content: attr(data-desk);
+    font-size: 9px;
+    vertical-align: super;
+    margin-inline-start: 3px;
+    color: var(--accent, #90d0ff);
+    font-style: normal;
+}
+
 /* Individual window sections */
 .window {
     border: 1px solid var(--border, #333);
@@ -303,47 +1111,65 @@ select optgroup {
     outline-offset: -4px;
 }
 
-/* The resize grip along a window's bottom edge. Thin on a mouse, a finger's
-   width on a touch screen; `touch-action: none` so a drag on it resizes the
-   window instead of scrolling the page. */
+/* The resize grip. Thin on a mouse, a finger's width on a touch screen;
+   `touch-action: none` so a drag on it resizes the window instead of scrolling
+   the page.
+   ⚠ `display` is NOT set here — which grip a layout shows is the positive list
+   further up, and a `display` in this block would defeat it. */
 .win-grip {
     flex: 0 0 auto;
-    height: 9px;
-    cursor: ns-resize;
     touch-action: none;
-    display: flex;
     align-items: center;
     justify-content: center;
-    border-top: 1px solid var(--border, #333);
     background: var(--surface-header, #1e1e3e);
+}
+
+/* The HEIGHT grip: a strip of chrome along the bottom edge, in the flow (it is
+   the window's last child, so it takes 9px of the window's own height). */
+.win-grip[data-axis="y"] {
+    height: 9px;
+    cursor: ns-resize;
+    border-top: 1px solid var(--border, #333);
     border-radius: 0 0 4px 4px;
 }
 
-.win-grip::after {
-    content: "";
-    width: 36px;
-    height: 3px;
-    border-radius: 2px;
-    background: var(--border-strong, #444);
+/* The WIDTH grip: the same strip stood on its end, down the trailing edge.
+   ⚠ **An overlay, not a flex child** — `.window` is a flex COLUMN, so a child
+   can only ever be a full-width row. The row layout's `padding-inline-end`
+   reserves exactly this strip, so the overlay never sits over content. */
+.win-grip[data-axis="x"] {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-end: 0;
+    width: 9px;
+    cursor: ew-resize;
+    border-inline-start: 1px solid var(--border, #333);
+    border-radius: 0 4px 4px 0;
 }
 
-.win-grip:hover::after,
-.win-grip:focus-visible::after {
-    background: var(--accent, #90d0ff);
+@media (pointer: coarse) {
+    .win-grip[data-axis="x"] {
+        width: 18px;
+    }
 }
 
+/* ⚠ The pill, its hover colour and its coarse-pointer size are in the SHARED
+   block (`.win-grip::after, .slot-divider::after`) — a boundary handle is the
+   same control on a different host, and one declaration is what keeps them from
+   drifting apart again. Only the box is here. */
 .win-grip:focus-visible {
     outline: 1px solid var(--accent, #90d0ff);
     outline-offset: -1px;
 }
 
 @media (pointer: coarse) {
-    .win-grip {
+    .win-grip[data-axis="y"] {
         height: 18px;
     }
-    .win-grip::after {
-        width: 48px;
-        height: 4px;
+    /* …and the strip the overlay lives in grows with it, or the grip starts
+       covering content on exactly the devices where that is worst. */
+    .window-area[data-layout="row"] > .window {
+        padding-inline-end: 18px;
     }
 }
 
@@ -355,18 +1181,50 @@ select optgroup {
     pointer-events: none;
 }
 
+/* ⚠ The axis is on the attribute, like the divider shield's: a width drag with
+   a `ns-resize` cursor everywhere is the kind of small lie that makes a drag
+   feel broken. No attribute means the height grip, which is what every build
+   before the row's grip wrote. */
 .window-area.grip-drag {
     cursor: ns-resize;
+}
+
+.window-area.grip-drag[data-grip-axis="x"] {
+    cursor: ew-resize;
 }
 
 .window.maximized .win-grip {
     display: none;
 }
 
+/* ⚠⚠ **A HEADER CONTAINS ITS CONTROLS, at every width.** The operator's
+   report, and it was the worst defect in the tiled layout: *"if you make a
+   window too small all those things flip off the thing into the next window —
+   they escape their bounding box."*
+
+   Exactly what happened, and it is a flexbox default rather than a mistake
+   anybody made: a flex item's `min-width` is `auto`, so the `<h3>` title and
+   the peer badge refuse to shrink below their text, and the only thing left to
+   give is the row's own width — so the control cluster was pushed PAST the
+   right edge of a tile, where (with no clipping on the section) it painted over
+   the neighbouring window's content. Three rules fix it, and all three are
+   needed:
+
+     · `min-width: 0` + ellipsis on the TITLE — the one thing here that can
+       lose characters without losing a function;
+     · `flex: 0 0 auto` on the cluster — the buttons never shrink, because a
+       half-width close button is not a smaller control, it is a broken one;
+     · `overflow: hidden` on a TILE (below, under the parcel layout) — the
+       backstop for a tile narrower than the buttons themselves, so the failure
+       is "clipped at my own edge" and never "painted into my neighbour".
+
+   ⚠ The `gap` matters too: without it the title's ellipsis sits flush against
+   the first button. */
 .window header {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 6px;
     padding: 4px 8px;
     background: var(--surface-header, #1e1e3e);
     border-bottom: 1px solid var(--border, #333);
@@ -377,6 +1235,23 @@ select optgroup {
     margin: 0;
     font-size: 13px;
     color: var(--title-muted, #a0a0c0);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* The running-app label and the peer badge are the header's other two text
+   items. Same treatment, same reason, and they shrink BEFORE the title does
+   (`flex-shrink: 2`): which window this is matters more than which app is
+   running in it or which peer it is bound to. */
+.window header .win-app,
+.window header > span {
+    min-width: 0;
+    flex-shrink: 2;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 /* Window controls (maximize / restore / close) share one uniform, centered
@@ -406,12 +1281,16 @@ select optgroup {
 }
 
 /* Header right-side control cluster so title stays left, buttons group right.
-   `gap` spreads maximize and close apart so they're not easy to mis-tap. */
+   `gap` spreads maximize and close apart so they're not easy to mis-tap.
+   ⚠ `flex: 0 0 auto` is load-bearing, not a default being restated: it is what
+   makes the TITLE give way in a narrow tile instead of the buttons being
+   pushed out of the header (see `.window header` above). */
 .window header .winctls {
     display: flex;
     align-items: center;
     gap: 8px;
     margin-inline-start: auto;
+    flex: 0 0 auto;
 }
 
 .window-content {

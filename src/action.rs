@@ -47,6 +47,19 @@ pub enum Action {
     /// window goes back to its default). Changes no window state and marks
     /// nothing dirty — see `crate::window_size`.
     SetWindowSize(WindowId, Option<crate::window_size::SizePref>),
+    /// Remember a WIDTH for this window's size key — the scrolling row's axis
+    /// (`None` forgets it, so the window goes back to the layout's own width).
+    /// Twin of [`Action::SetWindowSize`], and separate because the two axes are
+    /// remembered and forgotten independently: a person who dragged a height in
+    /// the column has not said anything about the width.
+    SetWindowWidth(WindowId, Option<u32>),
+    /// Choose the tiled mode's named arrangement (`crate::tiling`).
+    ///
+    /// An **app-tier** action and not a Settings-window one, because the
+    /// taskbar's arrangement button is the fast path and there is usually no
+    /// Settings window open when it is pressed. Both surfaces write the same
+    /// stored value, so whichever you used last is what the other one shows.
+    SetTilePreset(crate::tiling::TilePreset),
 
     // -- Per-window actions (targeted by window ID) --
     /// Navigate to a tree path in a specific window.

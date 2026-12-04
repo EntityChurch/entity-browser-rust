@@ -1637,6 +1637,7 @@ version = "0.10.0"
 dependencies = [
  "async-trait",
  "ciborium",
+ "entity-capability",
  "entity-crypto",
  "entity-ecf",
  "entity-entity",

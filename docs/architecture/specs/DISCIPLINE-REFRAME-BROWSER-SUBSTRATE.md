@@ -1130,7 +1130,22 @@ these shipped in this repo.
   trap this creates: `peer_registry.sync` sits under the *same* line order and is
   **fine**, because it writes to the tree and tree writes dirty their watchers —
   so **check the mechanism, not the position in the frame.**
-  [D4, D13, `AUDIT-THEME-DELETE-STALE-DROPDOWN-2026-08-13` §8 F1]
+  **Corollary (2026-10-25 → 10-26, two instances in the windowing arc): a
+  SIGNATURE is an invalidation mechanism, and it must enumerate every input the
+  thing it gates renders from.** A signature-gated rebuild is the
+  dirty-flag pattern with the flag computed from a string, and it fails the same
+  way — silently, permanently, and as "it just doesn't update". *Instance 1
+  (shipped, found by the operator in a minute):* desktop mode's start button
+  flipped `shell_open`, which the **palette's** signature does not include, so a
+  signature-gated palette never re-classed and the menu never appeared.
+  *Instance 2 (caught before shipping, only because the first was fresh):* the
+  **taskbar's** signature carried neither the windowing mode nor the tile preset,
+  so desktop→tiled left the arrangement button off the bar and pressing it never
+  changed its own label. The tell is identical to AP18's: a control that is drawn
+  and correct about every input it was told about. **Grep every `last_*_signature`
+  when you add an input to what it gates.**
+  [D4, D13, `AUDIT-THEME-DELETE-STALE-DROPDOWN-2026-08-13` §8 F1,
+  `HANDOFF-2026-10-25-b` §2 defect 3]
 - **AP19 — The optimistic update as test crutch.** A handler mutates local state
   *and* dispatches the durable write, and the test cannot tell which one
   satisfied it — so the test passes on the optimistic path while the reconcile

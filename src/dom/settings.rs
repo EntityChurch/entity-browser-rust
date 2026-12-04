@@ -120,6 +120,107 @@ fn render_appearance(parent: &Element, output: &SettingsOutput, ctx: &DomCtx) {
 /// "Windows" — window-manager behavior toggles.
 fn render_windows(parent: &Element, output: &SettingsOutput, ctx: &DomCtx) {
     let card = components::card(&crate::i18n::t("settings.windows", &[]));
+
+    // Window arrangement (`crate::windowing_mode`).
+    //
+    // ⭐⭐ **RADIO ROWS, each carrying its own one-line description** — and this
+    // replaced a `<select>` plus a constant *"How slots work"* disclosure that
+    // sat under it in every mode. The operator's correction, and it is right
+    // twice: *"how slots work is irrelevant if I'm using a scrolling column, so
+    // why would we have it there? We really just want it for all the different
+    // window types… make it more like each option just has a little description
+    // of what it is, not some constant thing."*
+    //
+    // ⇒ Two consequences, and the second is why the control changed shape:
+    //   1. **help that is true of one option lives ON that option** — so the
+    //      answer to *"when does a new window fill a slot and when does it
+    //      divide one"* is the tiled row's description, read by exactly the
+    //      person deciding whether to switch;
+    //   2. **a `<select>` has nowhere to put a description.** An `<option>`
+    //      renders one line of plain text, so the descriptions could only have
+    //      gone back under the control as a block — the thing being removed.
+    //
+    // The `name` is per-window (like every other radio group here) so two open
+    // Settings windows do not share checked state; `data-kind` is the stable
+    // hook the probe drives, matching the boot-surface radios below.
+    let label = util::create_element("span");
+    label.set_attribute("style", theme::LABEL).ok();
+    util::set_text(&label, &crate::i18n::t("settings.windowing_mode", &[]));
+    util::append(&card, &label);
+    let group = format!("windowing-mode-{}", output.window_id);
+    for o in &output.windowing_modes {
+        let (row, radio) = components::radio(
+            ctx,
+            &group,
+            o.value,
+            o.selected,
+            "set_windowing_mode",
+            &format!(" {}", o.label),
+        );
+        radio.set_attribute("data-kind", o.value).ok();
+        util::append(&card, &row);
+        if !o.description.is_empty() {
+            util::append(&card, &components::choice_hint(&o.description));
+        }
+    }
+    // ⚠ When the viewport is too narrow the stored mode is NOT in force. Say
+    // which one is, or the control shows a selected value that does not match
+    // the screen and reads as broken.
+    let hint = match output.windowing_mode_overridden {
+        Some(live) => crate::i18n::t(
+            "settings.windowing_mode.narrow_override",
+            &[(
+                "mode",
+                &crate::i18n::t(
+                    crate::windowing_mode::WindowingMode::from_key(live).label_key(),
+                    &[],
+                ),
+            )],
+        ),
+        None => crate::i18n::t("settings.windowing_mode.hint", &[]),
+    };
+    {
+        let h = components::hint_line(&hint);
+        util::set_attr(&h, "data-field", "windowing-mode-hint");
+        util::append(&card, &h);
+    }
+
+    // The tiled mode's named arrangement (`crate::tiling`). Directly under the
+    // mode it belongs to, and present whatever the mode is — its hint says
+    // whether it is in force, because a control that disappears when you change
+    // the row above it reads as a glitch.
+    let preset_options: Vec<(&str, &str)> = output
+        .tile_presets
+        .iter()
+        .map(|o| (o.value, o.label.as_str()))
+        .collect();
+    let preset_selected = output
+        .tile_presets
+        .iter()
+        .find(|o| o.selected)
+        .map(|o| o.value)
+        .unwrap_or("");
+    let preset_select =
+        components::select(ctx, &preset_options, preset_selected, "set_tile_preset");
+    preset_select
+        .set_attribute("name", &format!("tile-preset-{}", output.window_id))
+        .ok();
+    util::append(
+        &card,
+        &components::field(
+            &crate::i18n::t("settings.tile_preset", &[]),
+            &crate::i18n::t(
+                if output.tile_presets_in_force {
+                    "settings.tile_preset.hint"
+                } else {
+                    "settings.tile_preset.hint_dormant"
+                },
+                &[],
+            ),
+            &preset_select,
+        ),
+    );
+
     util::append(
         &card,
         &components::checkbox(

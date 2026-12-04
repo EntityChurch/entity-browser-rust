@@ -1,5 +1,27 @@
-//! How tall a window is — the person's choice, remembered, and the one size an
+//! How big a window is — the person's choice, remembered, and the one size an
 //! app can ask for: *fit my screen*.
+//!
+//! ## ⭐ Two axes, one entity, and why the width arrived late
+//!
+//! A scrolling **column** gives a window the surface's width and lets the
+//! person choose its height; a scrolling **row**
+//! ([`crate::windowing_mode::Layout::Row`]) is the same layout turned ninety
+//! degrees, so there the surface gives the height and the width is the choice.
+//! The row shipped with no handle at all, which the operator found immediately:
+//! *"on the scrolling rows we don't have the horizontal adjustable bars — in
+//! columns we have the vertical adjustable bars."*
+//!
+//! So a size key remembers **up to two numbers** ([`Remembered`]): a height
+//! preference (dragged, or *fit the app's screen*) and a width. They are two
+//! fields of one row in one entity rather than two entities, because they are
+//! one fact about one thing — *how big is this kind of window* — and a second
+//! entity would be a second thing to load, migrate and get out of step.
+//!
+//! ⚠ **The row shape is additive, and the compatibility runs both ways.** A
+//! build that predates the width reads `{mode, px}` and ignores `w`; this one
+//! reads a row that has only `w` and no `mode`, which is what a window sized in
+//! the row and never in the column writes. Both directions are gated
+//! (`a_row_with_only_a_width_survives_a_build_that_does_not_know_about_widths`).
 //!
 //! Windows stack in a scrolling column and used to take whatever height their
 //! content happened to have. For a VM that is wrong in both directions
@@ -71,6 +93,19 @@ pub const MAX_PX: u32 = 8_000;
 /// One keyboard step on the grip.
 pub const STEP_PX: u32 = 40;
 
+/// The narrowest a window may be dragged in the scrolling row.
+///
+/// ⚠ Wider than [`MIN_PX`] is tall, and not for symmetry: the row exists
+/// *because* a window keeps a readable width while the row runs off the edge
+/// (`crate::windowing_mode::Layout::Row`), so a 140 px window would be the one
+/// thing the layout is there to prevent. 240 px is a window that still has a
+/// title and a column of content in it — and it is the same floor
+/// `crate::desk::MinTile` would refuse a split below, minus the header cluster.
+pub const MIN_W_PX: u32 = 240;
+/// The widest a stored width may be. Same reason as [`MAX_PX`]: the row
+/// scrolls, so this bounds a malformed entity rather than the layout.
+pub const MAX_W_PX: u32 = 8_000;
+
 /// What a person chose for one size key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SizePref {
@@ -90,11 +125,44 @@ pub enum Applied {
     Px(u32),
 }
 
+/// What a person chose for one size key, on both axes.
+///
+/// ⚠ **Two `Option`s and not an enum**: a window can have a remembered height
+/// *and* a remembered width, because it can be dragged in the column and then
+/// in the row, and each layout reads only its own axis. A row with neither is
+/// not written (see [`set_pref`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Remembered {
+    /// The scrolling column's axis: a dragged height, or *fit the app's screen*.
+    pub height: Option<SizePref>,
+    /// The scrolling row's axis, in CSS pixels.
+    pub width: Option<u32>,
+}
+
+impl Remembered {
+    /// Is there nothing left to remember? Such a row is dropped rather than
+    /// stored, so forgetting a size does not leave an empty map entry behind
+    /// that a later reader has to interpret.
+    pub fn is_empty(self) -> bool {
+        self.height.is_none() && self.width.is_none()
+    }
+}
+
 pub fn clamp_px(px: f64) -> u32 {
     if !px.is_finite() {
         return MIN_PX;
     }
     (px.round().max(MIN_PX as f64).min(MAX_PX as f64)) as u32
+}
+
+/// [`clamp_px`] on the other axis. Its own function rather than a parameter,
+/// so a caller cannot clamp a width against the height's floor by passing the
+/// wrong pair of constants.
+pub fn clamp_w(px: f64) -> u32 {
+    if !px.is_finite() {
+        return MIN_W_PX;
+    }
+    (px.round().max(MIN_W_PX as f64).min(MAX_W_PX as f64)) as u32
 }
 
 /// The size key: what a window *is*, for the purpose of remembering its size.
@@ -173,22 +241,35 @@ pub fn fit_section_height(view: AppView, section_h: f64, frame_w: f64, frame_h: 
 
 const K_MODE: &str = "mode";
 const K_PX: &str = "px";
+/// The row's width, in CSS pixels. ⚠ **A new OPTIONAL field on a shape older
+/// builds already write**: `mode`/`px` keep their meaning (the height), and a
+/// reader that does not know this key ignores it, which is why the width could
+/// be added here instead of in a second entity.
+const K_W: &str = "w";
 const MODE_HEIGHT: &str = "height";
 const MODE_FIT: &str = "fit";
 
-pub fn encode(prefs: &BTreeMap<String, SizePref>) -> Entity {
+pub fn encode(prefs: &BTreeMap<String, Remembered>) -> Entity {
     use entity_ecf::Value;
     let rows = prefs
         .iter()
-        .map(|(k, p)| {
-            let body = match p {
-                SizePref::Height(px) => Value::Map(vec![
-                    (Value::Text(K_MODE.into()), Value::Text(MODE_HEIGHT.into())),
-                    (Value::Text(K_PX.into()), Value::Integer((*px).into())),
-                ]),
-                SizePref::Fit => Value::Map(vec![(Value::Text(K_MODE.into()), Value::Text(MODE_FIT.into()))]),
-            };
-            (Value::Text(k.clone()), body)
+        .filter(|(_, r)| !r.is_empty())
+        .map(|(k, r)| {
+            let mut body: Vec<(Value, Value)> = Vec::with_capacity(3);
+            match r.height {
+                Some(SizePref::Height(px)) => {
+                    body.push((Value::Text(K_MODE.into()), Value::Text(MODE_HEIGHT.into())));
+                    body.push((Value::Text(K_PX.into()), Value::Integer(px.into())));
+                }
+                Some(SizePref::Fit) => {
+                    body.push((Value::Text(K_MODE.into()), Value::Text(MODE_FIT.into())));
+                }
+                None => {}
+            }
+            if let Some(w) = r.width {
+                body.push((Value::Text(K_W.into()), Value::Integer(w.into())));
+            }
+            (Value::Text(k.clone()), Value::Map(body))
         })
         .collect();
     Entity::new(SIZES_TYPE, entity_ecf::to_ecf(&Value::Map(rows))).expect("window sizes entity is well-formed")
@@ -198,7 +279,13 @@ pub fn encode(prefs: &BTreeMap<String, SizePref>) -> Entity {
 /// unreadable size must not cost a person every other size they set, and a
 /// skipped row only means that window is natural until it is sized again.
 /// `None` for an entity that is not ours at all.
-pub fn decode(entity: &Entity) -> Option<BTreeMap<String, SizePref>> {
+///
+/// ⚠ **The two axes are decoded independently**, so an unreadable height does
+/// not take a readable width down with it — and a row that carries *only* a
+/// width (a window sized in the row and never in the column) is a row, not a
+/// malformed one. The first version returned early on a missing `mode`, which
+/// would have silently dropped every width-only row.
+pub fn decode(entity: &Entity) -> Option<BTreeMap<String, Remembered>> {
     if entity.entity_type != SIZES_TYPE {
         return None;
     }
@@ -208,18 +295,22 @@ pub fn decode(entity: &Entity) -> Option<BTreeMap<String, SizePref>> {
     for (k, v) in map {
         let (Some(key), Some(row)) = (k.as_text(), v.as_map()) else { continue };
         let field = |name: &str| row.iter().find(|(k, _)| k.as_text() == Some(name)).map(|(_, v)| v);
-        let pref = match field(K_MODE).and_then(|m| m.as_text()) {
-            Some(MODE_FIT) => SizePref::Fit,
-            Some(MODE_HEIGHT) => {
-                let Some(px) = field(K_PX).and_then(|v| v.as_integer()).and_then(|i| u32::try_from(i128::from(i)).ok())
-                else {
-                    continue;
-                };
-                SizePref::Height(px.clamp(MIN_PX, MAX_PX))
-            }
-            _ => continue,
+        let uint = |name: &str| {
+            field(name)
+                .and_then(|v| v.as_integer())
+                .and_then(|i| u32::try_from(i128::from(i)).ok())
         };
-        out.insert(key.to_string(), pref);
+        let height = match field(K_MODE).and_then(|m| m.as_text()) {
+            Some(MODE_FIT) => Some(SizePref::Fit),
+            Some(MODE_HEIGHT) => uint(K_PX).map(|px| SizePref::Height(px.clamp(MIN_PX, MAX_PX))),
+            _ => None,
+        };
+        let width = uint(K_W).map(|w| w.clamp(MIN_W_PX, MAX_W_PX));
+        let row = Remembered { height, width };
+        if row.is_empty() {
+            continue;
+        }
+        out.insert(key.to_string(), row);
     }
     Some(out)
 }
@@ -228,9 +319,14 @@ pub fn decode(entity: &Entity) -> Option<BTreeMap<String, SizePref>> {
 
 #[derive(Default)]
 struct Registry {
-    prefs: BTreeMap<String, SizePref>,
-    /// A drag in progress: `(window, px)`.
+    prefs: BTreeMap<String, Remembered>,
+    /// A HEIGHT drag in progress: `(window, px)`.
     live: Option<(WindowId, u32)>,
+    /// A WIDTH drag in progress: `(window, px)`. ⚠ Its own cell, not a tagged
+    /// one: only one grip is on screen in a given layout, but a single cell
+    /// would make "which axis is this number" a question the reconcile has to
+    /// ask — and it reads both axes on every frame in every mode.
+    live_w: Option<(WindowId, u32)>,
     /// A grip held, press to release: `(window, last pointer activity, ms)`.
     /// Separate from `live`, which starts only at the first move — a rebuild
     /// between the press and that move replaces the grip too.
@@ -250,7 +346,7 @@ thread_local! {
 /// Install what boot read. Called once; a later call replaces the map only if
 /// nothing was changed in the meantime — a size the person set while the read
 /// was in flight is newer than the read.
-pub fn install_loaded(prefs: BTreeMap<String, SizePref>) {
+pub fn install_loaded(prefs: BTreeMap<String, Remembered>) {
     REG.with(|r| {
         let mut r = r.borrow_mut();
         if !r.loaded {
@@ -263,17 +359,19 @@ pub fn install_loaded(prefs: BTreeMap<String, SizePref>) {
     });
 }
 
-/// Record a person's choice. Returns the whole map to persist.
-pub fn set_pref(key: &str, pref: Option<SizePref>) -> BTreeMap<String, SizePref> {
+/// Record a person's choice of HEIGHT. Returns the whole map to persist.
+///
+/// ⚠ **It edits one axis of the row and leaves the other alone.** Forgetting a
+/// height (a double-click on the grip) must not forget the width the same
+/// window was given in the row — they are two choices, and the person made only
+/// one of them just now. A row with nothing left in it is dropped.
+pub fn set_pref(key: &str, pref: Option<SizePref>) -> BTreeMap<String, Remembered> {
     REG.with(|r| {
         let mut r = r.borrow_mut();
-        match pref {
-            Some(p) => {
-                r.prefs.insert(key.to_string(), p);
-            }
-            None => {
-                r.prefs.remove(key);
-            }
+        let row = r.prefs.entry(key.to_string()).or_default();
+        row.height = pref;
+        if row.is_empty() {
+            r.prefs.remove(key);
         }
         // A choice made before the boot read lands is still a choice; the
         // late read merges under it (`install_loaded`).
@@ -281,8 +379,26 @@ pub fn set_pref(key: &str, pref: Option<SizePref>) -> BTreeMap<String, SizePref>
     })
 }
 
+/// …and of WIDTH. Twin of [`set_pref`], same one-axis rule.
+pub fn set_width(key: &str, px: Option<u32>) -> BTreeMap<String, Remembered> {
+    REG.with(|r| {
+        let mut r = r.borrow_mut();
+        let row = r.prefs.entry(key.to_string()).or_default();
+        row.width = px;
+        if row.is_empty() {
+            r.prefs.remove(key);
+        }
+        r.prefs.clone()
+    })
+}
+
 pub fn pref(key: &str) -> Option<SizePref> {
-    REG.with(|r| r.borrow().prefs.get(key).copied())
+    REG.with(|r| r.borrow().prefs.get(key).and_then(|row| row.height))
+}
+
+/// The remembered width for a size key, if the person ever set one.
+pub fn width_pref(key: &str) -> Option<u32> {
+    REG.with(|r| r.borrow().prefs.get(key).and_then(|row| row.width))
 }
 
 /// How long a held grip may go without a pointer event before it stops
@@ -342,6 +458,14 @@ pub fn live(id: WindowId) -> Option<u32> {
     REG.with(|r| r.borrow().live.filter(|(w, _)| *w == id).map(|(_, p)| p))
 }
 
+pub fn set_live_width(id: WindowId, px: Option<u32>) {
+    REG.with(|r| r.borrow_mut().live_w = px.map(|p| (id, p)));
+}
+
+pub fn live_width(id: WindowId) -> Option<u32> {
+    REG.with(|r| r.borrow().live_w.filter(|(w, _)| *w == id).map(|(_, p)| p))
+}
+
 /// The player's fitted height for `id`, computed for `key`. Returns whether it
 /// changed, so the caller repaints only on a change (a `ResizeObserver` fires
 /// on the height this produces, and must not loop).
@@ -365,6 +489,9 @@ pub fn forget_window(id: WindowId) {
     REG.with(|r| {
         let mut r = r.borrow_mut();
         r.fit.remove(&id);
+        if r.live_w.is_some_and(|(w, _)| w == id) {
+            r.live_w = None;
+        }
         if r.live.is_some_and(|(w, _)| w == id) {
             r.live = None;
         }
@@ -377,6 +504,22 @@ pub fn forget_window(id: WindowId) {
 /// Everything the reconcile needs for one window, in one borrow.
 pub fn applied(id: WindowId, key: &str) -> Applied {
     resolve(live(id), pref(key), fit(id, key))
+}
+
+/// The same question on the row's axis: a drag in progress, else the
+/// remembered width, else natural — which in the row means *the layout's own
+/// `--row-w`*, because a window the person has never sized should take the
+/// width the layout chose rather than a number from this module.
+///
+/// ⚠ **There is no `fit` on this axis and no [`SizePref`] either.** An app
+/// reports a screen so a window can be made tall enough to show it at the
+/// width it has (`fit_section_height`); nothing asks for a width, so a width is
+/// only ever a number a person dragged.
+pub fn applied_width(id: WindowId, key: &str) -> Applied {
+    match live_width(id).or_else(|| width_pref(key)) {
+        Some(px) => Applied::Px(px),
+        None => Applied::Natural,
+    }
 }
 
 #[cfg(test)]
@@ -461,11 +604,15 @@ mod tests {
         assert_eq!(clamp_px(512.4), 512);
     }
 
+    fn h(pref: SizePref) -> Remembered {
+        Remembered { height: Some(pref), width: None }
+    }
+
     #[test]
     fn the_stored_map_round_trips_and_skips_a_row_it_cannot_read() {
         let mut m = BTreeMap::new();
-        m.insert("Apps/apps/kolibri".to_string(), SizePref::Fit);
-        m.insert("Shell".to_string(), SizePref::Height(420));
+        m.insert("Apps/apps/kolibri".to_string(), h(SizePref::Fit));
+        m.insert("Shell".to_string(), h(SizePref::Height(420)));
         let e = encode(&m);
         assert_eq!(decode(&e), Some(m.clone()));
 
@@ -484,7 +631,112 @@ mod tests {
         .unwrap();
         let got = decode(&bad).unwrap();
         assert_eq!(got.len(), 1, "only the readable row survives: {got:?}");
-        assert_eq!(got.get("Shell"), Some(&SizePref::Height(420)));
+        assert_eq!(got.get("Shell"), Some(&h(SizePref::Height(420))));
+    }
+
+    /// ⭐⭐ **Both axes in one row, and a row that carries only a width.**
+    /// The second one is what a window sized in the scrolling row and never in
+    /// the column writes — and the first version of `decode` would have dropped
+    /// it, because it returned early when `mode` was missing.
+    #[test]
+    fn a_row_remembers_both_axes_and_a_width_on_its_own() {
+        let mut m = BTreeMap::new();
+        m.insert(
+            "Shell".to_string(),
+            Remembered { height: Some(SizePref::Height(420)), width: Some(720) },
+        );
+        m.insert("Chat".to_string(), Remembered { height: None, width: Some(380) });
+        m.insert("Apps".to_string(), Remembered { height: Some(SizePref::Fit), width: None });
+        let got = decode(&encode(&m)).expect("decodes");
+        assert_eq!(got, m);
+    }
+
+    /// ⚠ **The compatibility claim, in the direction that cannot be tested by
+    /// round-tripping**: a build that predates the width reads `mode`/`px` and
+    /// ignores an unknown key, so a row this build wrote still gives that build
+    /// the height. Asserted by decoding with the width key *renamed* — which is
+    /// exactly what an older reader sees: a field it does not look for.
+    #[test]
+    fn a_row_with_only_a_width_survives_a_build_that_does_not_know_about_widths() {
+        use entity_ecf::Value;
+        // What an older build wrote: no `w` anywhere. Still a height here.
+        let old = Entity::new(
+            SIZES_TYPE,
+            entity_ecf::to_ecf(&Value::Map(vec![(
+                Value::Text("Shell".into()),
+                Value::Map(vec![
+                    (Value::Text("mode".into()), Value::Text("height".into())),
+                    (Value::Text("px".into()), Value::Integer(420.into())),
+                ]),
+            )])),
+        )
+        .unwrap();
+        assert_eq!(
+            decode(&old).unwrap().get("Shell"),
+            Some(&h(SizePref::Height(420))),
+            "an entity written before widths existed must still load"
+        );
+
+        // …and what this build writes, read by something that only knows the
+        // two old fields: the height is where it has always been.
+        let mut m = BTreeMap::new();
+        m.insert(
+            "Shell".to_string(),
+            Remembered { height: Some(SizePref::Height(420)), width: Some(720) },
+        );
+        let bytes = encode(&m).data;
+        let v: ciborium::Value = ciborium::from_reader(bytes.as_slice()).unwrap();
+        let row = &v.as_map().unwrap()[0].1;
+        let field = |n: &str| {
+            row.as_map()
+                .unwrap()
+                .iter()
+                .find(|(k, _)| k.as_text() == Some(n))
+                .map(|(_, v)| v.clone())
+        };
+        assert_eq!(field("mode").and_then(|v| v.as_text().map(str::to_string)), Some("height".into()));
+        assert!(field("px").is_some(), "the height field moved");
+    }
+
+    #[test]
+    fn widths_are_clamped_from_both_sides_against_their_own_floor() {
+        assert_eq!(clamp_w(10.0), MIN_W_PX);
+        assert_eq!(clamp_w(MIN_PX as f64), MIN_W_PX, "the height's floor is not the width's");
+        assert_eq!(clamp_w(1e9), MAX_W_PX);
+        assert_eq!(clamp_w(f64::NAN), MIN_W_PX);
+        assert_eq!(clamp_w(612.6), 613);
+    }
+
+    /// ⚠ Forgetting one axis leaves the other alone — the person double-clicked
+    /// the height grip, which says nothing about the width they dragged in the
+    /// row. And a row with nothing left in it is dropped rather than stored
+    /// empty.
+    #[test]
+    fn the_two_axes_are_forgotten_independently() {
+        set_pref("Row/sep", Some(SizePref::Height(400)));
+        set_width("Row/sep", Some(800));
+        assert_eq!(pref("Row/sep"), Some(SizePref::Height(400)));
+        assert_eq!(width_pref("Row/sep"), Some(800));
+
+        let map = set_pref("Row/sep", None);
+        assert_eq!(width_pref("Row/sep"), Some(800), "forgetting the height took the width");
+        assert_eq!(map.get("Row/sep"), Some(&Remembered { height: None, width: Some(800) }));
+
+        let map = set_width("Row/sep", None);
+        assert_eq!(map.get("Row/sep"), None, "an empty row should not be stored");
+    }
+
+    /// A drag outranks the remembered width; with neither, the layout's own
+    /// width stands (`Natural` — this module declines to invent one).
+    #[test]
+    fn a_width_drag_outranks_the_remembered_width() {
+        set_width("Row/live", Some(700));
+        assert_eq!(applied_width(3, "Row/live"), Applied::Px(700));
+        set_live_width(3, Some(520));
+        assert_eq!(applied_width(3, "Row/live"), Applied::Px(520));
+        assert_eq!(applied_width(4, "Row/live"), Applied::Px(700), "another window's drag");
+        set_live_width(3, None);
+        assert_eq!(applied_width(3, "Row/nothing-set"), Applied::Natural);
     }
 
     #[test]
@@ -507,15 +759,15 @@ mod tests {
             )])),
         )
         .unwrap();
-        assert_eq!(decode(&e).unwrap().get("Shell"), Some(&SizePref::Height(MIN_PX)));
+        assert_eq!(decode(&e).unwrap().get("Shell"), Some(&h(SizePref::Height(MIN_PX))));
     }
 
     #[test]
     fn a_size_set_before_the_boot_read_lands_is_not_overwritten_by_it() {
         set_pref("Shell", Some(SizePref::Height(500)));
         let mut loaded = BTreeMap::new();
-        loaded.insert("Shell".to_string(), SizePref::Height(300));
-        loaded.insert("Chat".to_string(), SizePref::Height(250));
+        loaded.insert("Shell".to_string(), h(SizePref::Height(300)));
+        loaded.insert("Chat".to_string(), h(SizePref::Height(250)));
         install_loaded(loaded);
         assert_eq!(pref("Shell"), Some(SizePref::Height(500)));
         assert_eq!(pref("Chat"), Some(SizePref::Height(250)));

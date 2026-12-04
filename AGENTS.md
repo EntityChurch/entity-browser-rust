@@ -190,7 +190,7 @@ false regression. The headless spelling is `env -u WAYLAND_DISPLAY -u DISPLAY ma
 
 ## The earned-lesson ledger — `docs/agents/memory/`
 
-**145 earned lessons live in `docs/agents/memory/`, opened by trigger and never read end to
+**180 earned lessons live in `docs/agents/memory/`, opened by trigger and never read end to
 end.** 128 of them were in this file under a heading that described none of them — **AP56**, *a
 fact filed under the exception is not filed under the rule*, which this charter taught about
 itself. The measurements are in the memory `INDEX.md`.
@@ -279,6 +279,7 @@ new area file, not for an appendix here.
 - `frame_wedge.rs` — the `FRAME SKIP` wedge reporter: the app running but not painting. Pure
   decision here, record + banner in `index.html` (`__ENTITY_REPORT_WEDGE__`, `entity_last_wedge`).
   **A second uncompiled two-file contract — grep both together**, like the routing mirror above.
+- `parcel.rs` + `desk.rs` — the windowing model: slots, and who is in them. Pure.
 - `window_watch.rs`, `dom/theme.rs`, `theme_tokens.rs`, `session_config.rs`.
 - `src-tauri/` — Tauri desktop backend. `tools/e2e/` + `tests/e2e_worker.rs` — Worker E2E.
 - `docs/architecture/{specs,guides,reviews}/`, `docs/plans/`, `docs/archive/`

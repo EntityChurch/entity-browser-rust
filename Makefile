@@ -924,6 +924,39 @@ GRID_NAME      ?= e2e-firefox$(if $(filter-out 4444,$(GRID_PORT)),-$(GRID_PORT),
 GRID_SHM       ?= 2g
 .PHONY: e2e-grid e2e-grid-down
 e2e-grid: image
+	# ⛔ REFUSE IF SOMEBODY ELSE HOLDS THE PORT — added 2026-10-26, after this
+	# target printed `READY after 1s` for a node it had never started.
+	#
+	# ⚠⚠ **This check runs BEFORE the `podman rm -f` below, and the order is the
+	# point.** The first cut of it ran after, so a refused invocation had
+	# already destroyed the caller's grid — and since `e2e-grid` is the thing
+	# you reach for when a grid looks wrong, that turned a wrong guess into a
+	# killed in-flight suite. Measured by doing it, to a 16-minute run.
+	# ⇒ **A refusal must change nothing.**
+	#
+	# `--network=host` means the container does not get the port; it ASKS for it,
+	# loses to whoever has it, and exits. `--rm` then deletes the corpse. The
+	# wait below polls a URL, so a foreign Selenium on the same port answers it
+	# and the target reports success — a green line for a grid that is not yours,
+	# which is the whole "a check reporting clean while switched off" shape.
+	#
+	# It cost a full 16-minute `e2e-worker` run driven by another seat's
+	# `perf-firefox` (unknown `/dev/shm`, so the three failures it reported are
+	# unattributable), and `setup()` reaps EVERY session on the grid it is
+	# pointed at — so the collision takes the other seat's work down too. See
+	# `WEBDRIVER ?=` above, which warned about the sharing but not about this
+	# target hiding it.
+	@if ss -ltn 2>/dev/null | grep -qE '(^|[^0-9:]):$(GRID_PORT)[^0-9]'; then \
+	  echo ">>> REFUSING: something already listens on :$(GRID_PORT) and it is not ours."; \
+	  echo "    podman ps --format '{{.Names}} {{.Ports}}' | grep $(GRID_PORT)"; \
+	  echo "    Use your own:  make e2e-grid GRID_PORT=4466"; \
+	  echo "    then point the suite at it:  make e2e-worker WEBDRIVER=http://localhost:4466"; \
+	  echo "    ⚠ Do NOT remove a container you did not start — other seats run here."; \
+	  echo "    ⚠ If the listener is YOUR OWN $(GRID_NAME) serving a run in flight,"; \
+	  echo "      this refusal just saved it: \`make e2e-grid-down GRID_PORT=$(GRID_PORT)\` first,"; \
+	  echo "      deliberately, once you are sure nothing is using it."; \
+	  exit 1; \
+	fi
 	@podman rm -f $(GRID_NAME) >/dev/null 2>&1 || true
 	@podman run -d --rm --name $(GRID_NAME) --network=host --shm-size=$(GRID_SHM) \
 	  -e SE_NODE_MAX_SESSIONS=1 -e SE_NODE_SESSION_TIMEOUT=300 \
@@ -935,7 +968,12 @@ e2e-grid: image
 	@printf '>>> %s on :%s (shm %s, fresh)' "$(GRID_NAME)" "$(GRID_PORT)" "$(GRID_SHM)"
 	# The wait runs IN THE IMAGE, so the host still needs only make + podman.
 	@$(call RUN,python3 tools/e2e/wait-grid.py http://localhost:$(GRID_PORT),--network host) \
-	  || { podman logs --tail 20 $(GRID_NAME); exit 1; }
+	  || { podman logs --tail 20 $(GRID_NAME) 2>/dev/null || true; exit 1; }
+	# ⚠ And the URL answering is not evidence the CONTAINER is ours: assert it
+	# by name, after the wait, so a node that died and left a foreign one
+	# responding cannot pass.
+	@podman ps --filter name='^$(GRID_NAME)$$' --format '{{.Names}}' | grep -qx '$(GRID_NAME)' \
+	  || { echo ">>> FAILED: :$(GRID_PORT) answers but $(GRID_NAME) is not running — that grid is somebody else's."; exit 1; }
 
 e2e-grid-down:
 	@podman rm -f $(GRID_NAME) >/dev/null 2>&1 && echo ">>> removed $(GRID_NAME)" || echo ">>> $(GRID_NAME) was not running"
@@ -1285,6 +1323,36 @@ noscript-check: wasm
 csp-probe: image
 	@$(call RUN,python3 tools/e2e/csp-probe/probe.py --webdriver $(strip $(WEBDRIVER)) \
 	  --browser $(if $(CSP_BROWSER),$(CSP_BROWSER),firefox),--network host)
+
+# Do the windowing modes look like what they claim — `desktop` AND `tiled`?
+# Geometry inside a shadow root, so no native test can reach it: the first cut
+# of this feature passed every native test with the taskbar down the RIGHT-HAND
+# EDGE and the palette still a sidebar. Serves the current `dist/` itself (port
+# DESKTOP_PROBE_PORT) and drives the real Settings control and the real taskbar.
+#
+#   make e2e-grid GRID_PORT=4466        # first, and NOT on :4444 if something
+#   make desktop-probe WEBDRIVER=http://localhost:4466
+#
+# ⚠ An app IS mounted (the baked `calculator`) and its iframe's element identity
+# is checked across a minimize and across four arrangement changes — but NOT
+# that the document inside kept running. See
+# docs/plans/DESIGN-2026-10-25-a-WINDOWING-MODES-… §5.
+# ⚠ If :8111 is already taken (a serve left running), pass
+# DESKTOP_PROBE_PORT=<free> — the bind failure is silent and the run then
+# measures whatever the OTHER server is serving.
+DESKTOP_PROBE_PORT ?= 8111
+.PHONY: desktop-probe
+desktop-probe: wasm
+	@python3 tools/cors-serve.py dist $(DESKTOP_PROBE_PORT) >/tmp/desktop-probe-serve.log 2>&1 & \
+	 SERVE_PID=$$!; \
+	 trap "kill $$SERVE_PID 2>/dev/null" EXIT; \
+	 sleep 2; \
+	 HOST_IP=$$(ip -4 addr show scope global | grep -oP '(?<=inet )[\d.]+' | head -1); \
+	 echo ">>> desktop-probe: serving dist/ on $$HOST_IP:$(DESKTOP_PROBE_PORT)"; \
+	 python3 tools/e2e/desktop-probe/probe.py \
+	   --webdriver $(strip $(WEBDRIVER)) \
+	   --browser $(if $(DESKTOP_BROWSER),$(DESKTOP_BROWSER),firefox) \
+	   --url http://$$HOST_IP:$(DESKTOP_PROBE_PORT)/
 
 # RTC_SLOT — which parallel copy of the WebRTC rig every target below uses.
 #

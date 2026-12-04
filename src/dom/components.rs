@@ -302,6 +302,34 @@ pub fn field(label: &str, hint: &str, control: &Element) -> Element {
     row
 }
 
+/// One line of explanatory prose, in the same voice as a [`field`]'s hint.
+///
+/// Extracted when the windowing-mode card needed a hint with no control to hang
+/// it on: `field` could not be reused (it labels a control) and the alternative
+/// was a hand-rolled `style` string in a view, which `tools/ui-lint.sh`
+/// correctly refused. Same token as the hint, so a standalone help line and a
+/// hint under a control cannot drift apart.
+pub fn hint_line(text: &str) -> Element {
+    let p = util::create_element("p");
+    p.set_attribute("style", theme::HINT).ok();
+    util::set_text(&p, text);
+    p
+}
+
+/// The description of **one option in a choice group** — the line under a
+/// [`radio`] row saying what picking it gets you.
+///
+/// ⭐ The twin of [`hint_line`] at a choice's indent ([`theme::OPTION_HINT`]),
+/// and it exists because a group of radios with descriptions is otherwise six
+/// paragraphs at one indent with no way to tell which belongs to which. Use it
+/// for a sentence about *an option*; use `hint_line` for one about the group.
+pub fn choice_hint(text: &str) -> Element {
+    let p = util::create_element("p");
+    p.set_attribute("style", theme::OPTION_HINT).ok();
+    util::set_text(&p, text);
+    p
+}
+
 // --- Status vocabulary (S4) -------------------------------------------------
 // One state model per recurring status; one word, one color, one glyph each.
 // Rendered ONLY through the chip helpers below — no window hand-rolls a status

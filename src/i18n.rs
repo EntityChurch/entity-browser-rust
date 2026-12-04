@@ -520,6 +520,11 @@ pub const EN: &[(&str, Message)] = &[
     ("tooltip.leave_full_screen", Message::Simple("Back to the window")),
     ("tooltip.fit_screen", Message::Simple("Size this window so the app's whole screen shows at this width")),
     ("tooltip.window_size_grip", Message::Simple("Drag to change this window's height. Double-click for its default height.")),
+    // The same sentence on the other axis — the scrolling row's grip
+    // (`crate::windowing_mode::Layout::Row`). ⚠ Two strings and not one with a
+    // substituted noun: *height* and *width* decline differently in several of
+    // the thirty locales, and a slot would make the translator guess which.
+    ("tooltip.window_width_grip", Message::Simple("Drag to change this window's width. Double-click for its default width.")),
     ("tooltip.maximize_window", Message::Simple("Maximize window")),
     ("tooltip.restore_window", Message::Simple("Restore window")),
     ("tooltip.menu", Message::Simple("Menu")),
@@ -1220,6 +1225,156 @@ pub const EN: &[(&str, Message)] = &[
         Message::Simple(
             "Single-instance windows: focus an open window instead of opening a duplicate",
         ),
+    ),
+    ("tooltip.minimize_window", Message::Simple("Minimize to the taskbar")),
+    // -- The taskbar (desktop / tiled arrangements) --
+    ("taskbar.start", Message::Simple("Menu")),
+    (
+        "taskbar.start_title",
+        Message::Simple("Open the menu to start a window"),
+    ),
+    // -- Window arrangement (`crate::windowing_mode`) --
+    ("settings.windowing_mode", Message::Simple("Window arrangement")),
+    (
+        "settings.windowing_mode.hint",
+        Message::Simple("How open windows are laid out. A narrow screen always scrolls."),
+    ),
+    // Named by what a person SEES, never by a split axis — tmux's
+    // horizontal/vertical naming is its own documented source of confusion
+    // (RESEARCH-2026-10-25-a §4).
+    ("settings.windowing_mode.stack", Message::Simple("Scrolling column")),
+    // ⭐ **One line per mode, on the mode** — `windowing_mode::description_key`
+    // has the reasoning and the operator's words. These replaced a collapsed
+    // *"How slots work"* that was shown under the picker in every mode, which
+    // is help about one option filed under all of them (AP56's shape, one
+    // surface out): *"how slots work is irrelevant if I'm using a scrolling
+    // column."* Each says what the option IS and nothing about the others.
+    (
+        "settings.windowing_mode.stack_desc",
+        Message::Simple("Windows sit in one column, newest first. Scroll to reach the rest."),
+    ),
+    // ⚠ *Scrolling row* is the deliberate twin of *Scrolling column* above —
+    // see `WindowingMode::Rows` for why the near-collision with the tile
+    // arrangement named *Rows* is accepted rather than dodged.
+    ("settings.windowing_mode.rows", Message::Simple("Scrolling row")),
+    (
+        "settings.windowing_mode.rows_desc",
+        Message::Simple(
+            "Windows sit side by side, newest first, each one full height. Scroll sideways \
+             to reach the rest.",
+        ),
+    ),
+    // ⚠ Was "Desktop with taskbar", which stopped being true the day the tiled
+    // arrangement grew a taskbar as well — the label named the furniture both
+    // modes share instead of the thing that distinguishes them. The bar is its
+    // own axis now (`windowing_mode::ShellBar`), so the label names the layout.
+    ("settings.windowing_mode.desktop", Message::Simple("One window at a time")),
+    (
+        "settings.windowing_mode.desktop_desc",
+        Message::Simple(
+            "One window fills the screen. The taskbar holds the rest — click one to show it.",
+        ),
+    ),
+    // ⚠ Was "Tiled — all at once", and the operator is right that it does not
+    // describe what shipped: *"you can't even really call this tiled all at
+    // once — call it tiled with slots or something, because we still have
+    // weird windows."* The layout holds **places** that outlive the windows in
+    // them and parks what does not fit, so "all at once" is the one claim it
+    // cannot make. The noun a person has to learn is `slot`, so the label
+    // teaches it. ("Tiled" alone would be a promise of i3, which it is not.)
+    ("settings.windowing_mode.tiled", Message::Simple("Tiled with slots")),
+    // ⭐⭐ **The answer to *"I can't figure out when it adds a new window versus
+    // when it splits"*, and it is now ON the option it is true of.** Two
+    // sentences, because the question has two halves: what a slot is, and where
+    // the next window goes. Everything else about the layout (resize by
+    // dragging an edge, the ⊞ arrows) is discoverable on the surface itself;
+    // the insertion rule is the one thing the surface cannot say.
+    (
+        "settings.windowing_mode.tiled_desc",
+        Message::Simple(
+            "Windows share the screen, each in a slot. ⊞ on a window header divides its slot; \
+             the next window you open fills an empty slot.",
+        ),
+    ),
+    // ⭐ *Desks* — `Tiled with slots` with somewhere for the overflow to go.
+    // The label is the operator's own word (`DESIGN-2026-10-26-b` §3 measured
+    // `desk` as colliding with nothing on screen), and the description leads
+    // with the thing that differs, because that is the only question somebody
+    // comparing the two rows has.
+    ("settings.windowing_mode.desks", Message::Simple("Desks")),
+    (
+        "settings.windowing_mode.desks_desc",
+        Message::Simple(
+            "Several screens of slots. A window with nowhere to go gets a desk of its own, \
+             and the bar switches between them.",
+        ),
+    ),
+    (
+        "settings.windowing_mode.narrow_override",
+        Message::Simple("This screen is too narrow — using {mode} instead."),
+    ),
+    // -- The tiled arrangement (`crate::tiling`) --
+    ("settings.tile_preset", Message::Simple("Tile arrangement")),
+    (
+        "settings.tile_preset.hint",
+        Message::Simple("How the surface is divided between the open windows."),
+    ),
+    (
+        "settings.tile_preset.hint_dormant",
+        Message::Simple("Used by the tiled arrangement. Stored now, applied when you switch to it."),
+    ),
+    ("settings.tile_preset.columns", Message::Simple("Columns")),
+    ("settings.tile_preset.rows", Message::Simple("Rows")),
+    ("settings.tile_preset.main_left", Message::Simple("Main window and a side column")),
+    ("settings.tile_preset.grid", Message::Simple("Grid")),
+    (
+        "taskbar.tile_preset_title",
+        Message::Simple("Arrangement: {preset}. Click for the next one."),
+    ),
+    (
+        "taskbar.parked_title",
+        Message::Simple("{title} — open, but not on screen. Click to put it in the selected slot."),
+    ),
+    // -- Slots and splitting (`crate::parcel`, `crate::desk`) --
+    // The operator's own words: "you've got slots and parceling up". `slot`
+    // and `occupant` had zero identifier collisions when grepped; `desk` is
+    // not used on screen yet, so none of these say it.
+    ("parcel.slot.empty", Message::Simple("Empty slot")),
+    ("parcel.slot.open_here", Message::Simple("Open a window here")),
+    ("parcel.slot.remove", Message::Simple("Remove slot")),
+    // ⚠ Named by the side the new slot APPEARS on, never by the axis being
+    // divided — tmux's horizontal/vertical naming is its own documented source
+    // of confusion (RESEARCH-2026-10-25-a §4).
+    ("parcel.split.title", Message::Simple("Split this slot — pick a side")),
+    // The resize handle (`crate::parcel::Boundary`). One sentence, because it
+    // has to say BOTH ways in — a pointer and a keyboard — and the handle is
+    // 10 px of transparent box with no room for a second line.
+    (
+        "parcel.divider.title",
+        Message::Simple("Drag to move this edge, or use the arrow keys"),
+    ),
+    ("parcel.split.left", Message::Simple("New slot on the left")),
+    ("parcel.split.right", Message::Simple("New slot on the right")),
+    ("parcel.split.up", Message::Simple("New slot above")),
+    ("parcel.split.down", Message::Simple("New slot below")),
+    // -- The desk strip (`crate::desks`) --
+    // ⛔ **`parcel.reset` / `parcel.reset_title` were removed here**, and not
+    // as tidying: `Reset layout` was the visible half of the clean↔authored bit
+    // (B-40). With no generator there is nothing to reset — the arrangement
+    // button applies an arrangement every time it is pressed — so a control
+    // named *reset* would be describing a state the model no longer has.
+    // ⚠ Two strings rather than one with a count in it, and the reason is a
+    // plural we would be faking: *"{n} window(s)"* is not a sentence in any
+    // language, and a real `t_plural` here would need a plural category on a
+    // message that already carries a slot for the desk's number. The
+    // distinction a person acts on is only *is there anything on it* — which
+    // the strip also shows, dashed.
+    ("taskbar.desk_title", Message::Simple("Desk {n}. Click to switch.")),
+    ("taskbar.desk_title_empty", Message::Simple("Desk {n} — empty. Click to switch.")),
+    ("taskbar.desk_add", Message::Simple("New desk")),
+    (
+        "taskbar.other_desk_title",
+        Message::Simple("{title} — on desk {desk}. Click to go there."),
     ),
     (
         "settings.boot_hint",
@@ -2290,6 +2445,16 @@ pub const EN: &[(&str, Message)] = &[
     ),
     // -- window switcher / desktop chrome --
     ("windows.none_open", Message::Simple("No windows open")),
+    // ⚠ The OTHER blank surface, and it must not borrow the string above —
+    // "No windows open" is false when they are open and minimized, which is
+    // exactly the lie B-36 said a one-line fix would ship.
+    ("windows.all_minimized", Message::Simple("Nothing on screen")),
+    (
+        "windows.all_minimized_body",
+        Message::Simple(
+            "Your windows are still open — pick one from the taskbar to bring it back.",
+        ),
+    ),
     // -- key manager / peer connections header / site nav overflow --
     (
         "keymanager.subtitle",
@@ -4101,6 +4266,50 @@ mod tests {
                 registered.contains(slug),
                 "EN key '{key}' has no registered window — a stale title key \
                  from a rename/removal, still translated in all 30 overlays"
+            );
+        }
+    }
+
+    /// ⭐ **Both directions on the windowing-mode picker's keys**, and it is the
+    /// enforcement point `tools/i18n_callsite_check.py` cannot be: a mode's
+    /// label and description are reached through
+    /// `WindowingMode::{label_key, description_key}`, so the key is a *value*
+    /// and no literal-scanning gate sees it.
+    ///
+    /// - a mode whose key is absent from EN renders the raw key on screen (D13);
+    /// - an EN `settings.windowing_mode.*_desc` with no mode behind it is a
+    ///   stale string translated into all 30 overlays, rendering nowhere —
+    ///   the exact shape `every_window_title_key_has_a_registered_window`
+    ///   exists for, one surface over.
+    #[test]
+    fn every_windowing_mode_has_a_label_and_a_description_and_no_key_is_orphaned() {
+        let present: std::collections::HashSet<&str> = EN.iter().map(|(k, _)| *k).collect();
+        let mut wanted = std::collections::HashSet::new();
+        for m in crate::windowing_mode::WindowingMode::ALL {
+            for key in [m.label_key(), m.description_key()] {
+                assert!(present.contains(key), "{m:?}: EN has no '{key}'");
+                assert!(wanted.insert(key), "two modes share the key '{key}'");
+            }
+        }
+        // Everything under the prefix is a per-mode string EXCEPT these three,
+        // which are about the group. Spelled as an exception list rather than a
+        // pattern so that a key invented for a *fourth* group-level purpose has
+        // to be declared here — the alternative (match `_desc` only) is a gate
+        // that misses exactly the debris it is for, which is how the four
+        // `slots_help_*` lines could have outlived the control that read them.
+        const GROUP_KEYS: [&str; 3] = [
+            "settings.windowing_mode",
+            "settings.windowing_mode.hint",
+            "settings.windowing_mode.narrow_override",
+        ];
+        for (key, _) in EN {
+            if !key.starts_with("settings.windowing_mode") || GROUP_KEYS.contains(key) {
+                continue;
+            }
+            assert!(
+                wanted.contains(key),
+                "EN key '{key}' belongs to no windowing mode — a stale picker string, \
+                 still translated in all 30 overlays"
             );
         }
     }

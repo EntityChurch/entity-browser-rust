@@ -328,6 +328,92 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   the arm that works; `"targets a peer that no longer exists"` has **zero hits in `tests/`**. Backlog
   `B-19`. **Do not fix by widening the guard to accept foreign peers** — the window genuinely reads a
   local store.
+- ⭐ **TWO SOURCES FOR ONE CSS PROPERTY AND NO OWNER — caught while building the tiled
+  arrangement, 2026-10-26.** `crate::window_size` remembers a window's **height** and writes it
+  inline; `crate::tiling` computes a whole **rectangle** and writes `left`/`top`/`width`/`height`
+  inline. Both run in the same per-frame section loop, both write `height`, and the first cut had
+  one `applied_size: Applied` field gating both — so whichever ran second silently undid the other,
+  and *which* that was depended on frame order. A window flickering between two heights with
+  **nothing in any state disagreeing**.
+  ⇒ ***a section's geometry gets exactly one owner, and the owner is an enum of the sources, not a
+  field per source.*** `SectionGeom::{Column(Applied), Tile(TileRect)}` — and **both arms clear
+  what the other sets**, which is the half that is easy to forget: leaving the arrangement has to
+  remove `position`/`left`/`top`/`width`, or the window stays pinned where its tile was while the
+  flex column lays out around it (a window floating over the scrolling list). The probe's
+  *"no inline tile geometry survives the switch back"* is that check.
+  ⚠ **Related trap, same reconcile:** `set_class_name` replaces the **whole** class list every
+  frame, so a class added anywhere else is undone on the next one. Both facts are stated at the
+  call site in `dom/mod.rs`; grep `SectionGeom` before adding a third geometry source.
+  **And a maximized window is not a tile** — `.window.maximized` is `position: fixed; inset: 0`,
+  so an inline rect on top of it shrinks the "maximized" window back into its tile, which is a
+  maximize that visibly does nothing.
+
+- **A MODE IS TWO AXES, AND A DOUBLED SELECTOR IS THE TELL (`data-layout` + `data-bar`, 2026-10-26).**
+  One `data-mode` attribute carried both *what the window area does with its children* and *where
+  the shell's furniture is*, and the stylesheet paid for the conflation in **seven doubled selector
+  groups** — every one of them naming the desktop mode and the tiled mode together, because the
+  rule was about the bar and had nothing to do with the layout. Splitting them
+  (`windowing_mode::{Layout, ShellBar}`) turned all seven into single rules; the refactor **removed**
+  lines. ⇒ ***If you find yourself writing a selector that lists two modes, you have found a third
+  axis*** — name it instead of repeating yourself. `every_axis_key_is_selected_on_by_the_stylesheet`
+  greps `style.rs` for each axis key **and fails if the retired attribute reappears anywhere in it**,
+  because a leftover rule keyed to a dead attribute is dead CSS that reads as live. (That gate fired
+  on the comment explaining the history, which is why the old name is not written in that file.)
+
+- **A CONTROL BUILT ONCE MUST RESOLVE ITS TARGET AT CLICK TIME (`SplitTarget`, 2026-10-26) — and
+  this is the second shape of `mode_cell`'s lesson.** A window's section is built once and is **not**
+  rebuilt when the parcel changes, so the split strip in its header cannot capture a slot index: the
+  first split shifts the indices and the button then divides somebody else's tile. It captures the
+  **window** and asks the desk when pressed. An empty slot's placeholder *is* rebuilt whenever the
+  geometry moves, so there the index is both safe and the only thing available — hence one enum with
+  two cases rather than one convention.
+  ⇒ ***Before capturing an index in a long-lived closure, ask what rebuilds the element that owns
+  it.*** If the answer is "nothing", capture the stable identity.
+  ⚠ And resolve-then-mutate as **two statements**: `desk.borrow()` in the scrutinee of a `match`
+  whose arm calls `borrow_mut()` is a double borrow, and a panic in a click handler kills the frame
+  loop (D13).
+
+- **A PER-FRAME GENERATOR SILENTLY UNDOES EVERY MANUAL EDIT — the dirty bit is not bookkeeping
+  (`Desk::authored`, 2026-10-26).** `Layout::Parcel` regenerates the slot tree *and* the
+  window→slot assignment every frame from the named arrangement, which is what makes the clean
+  state byte-for-byte the `Tiled` that shipped before the model existed. It also gives any operator
+  edit a lifetime of one frame. `Desk::generate` is a **no-op** once `authored` is set, and **every**
+  mutating verb sets it — including `place`, which edits the *assignment* rather than the *shape* and
+  is therefore the one that is easy to miss.
+  ⚠ **This had already shipped as a defect:** a taskbar button click in `Tiled` wrote
+  `desktop_current`, which only the one-at-a-time layout ever reads. The buttons were there,
+  hover-highlighted, and did **nothing at all**. No error, no log — the quietest possible bug, and
+  no gate here would have caught it (`make test` cannot see the taskbar; the probe asserted the
+  tiles, not the buttons). ⇒ ***Every control's write needs a reader in the layout where the control
+  is on screen*** — check that pair, not just that the handler fires.
+  ⛔ **SUPERSEDED 2026-10-27 — the generator and the bit are DELETED** (B-40). Two insertion
+  behaviours behind one surface, switched by a bit with no representation on screen, was an
+  invisible mode: *"sometimes it acts like a tiling window manager, sometimes like full screen."*
+  A named arrangement is now something you **apply** (`Desk::arrange`, three call sites, all acts a
+  person performs) and insertion is one rule for every state of the desk (`crate::desks`). The
+  second half above still stands as written, and is why it is kept: a control's write needs a reader
+  in the layout where the control is on screen. The reasoning behind the deletion is in
+  `docs/agents/memory/windows-state-and-hydration.md`.
+
+- **⚠⚠ A WINDOW HEADER'S CONTROLS ESCAPE THE WINDOW AT SMALL WIDTHS, AND IT IS A FLEXBOX DEFAULT
+  (2026-10-27).** A flex item's `min-width` is `auto`, so a window title and a peer badge refuse to
+  shrink below their text — and in a tiled layout the only thing left to give is the header row's
+  width, so the maximize/close cluster is pushed **past the tile's right edge** and painted over the
+  neighbouring window's content. The operator found it in a minute: *"if you make a window too
+  small all those things flip off the thing into the next window."*
+  ⇒ Three rules, all needed: `min-width: 0` + ellipsis on the **title** (the one thing that can lose
+  characters without losing a function) · `flex: 0 0 auto` on the **cluster** (a half-width close
+  button is not a smaller control, it is a broken one) · `overflow: hidden` on a **tile**, as the
+  backstop for a tile narrower than the buttons themselves.
+  ⚠ **And a control that GROWS on hover must overlay, not push**: the `⊞` strip's four arrows are
+  ~90 px of new width, which in a narrow tile could only come out of the right edge — the same
+  escape, arriving on a hover instead of on a resize. They open leftward over the title, absolutely
+  positioned, so revealing them costs the cluster nothing.
+  ⚠ **Gate it with a HIT TEST, not a rectangle.** `getBoundingClientRect` reports a clipped
+  element's full box, so a rect comparison cannot tell *contained by `overflow: hidden`* from
+  *painted over the neighbour* — it reads identically in both. `elementFromPoint` just inside the
+  neighbour's edge can: the falsified run prints `hit: winctl, owner: 1` three points inside
+  window 3.
 
 ## State, subscriptions & change detection
 

@@ -31,6 +31,38 @@ use crate::session_config::{self, BootSurface};
 /// settings entity lives.
 pub const SETTINGS_PATH: &str = "ui";
 
+/// The global settings entity's full path for a peer.
+///
+/// Free function because **the Settings window is not the only reader.** The
+/// app tier reads this entity every frame for the window arrangement, and the
+/// taskbar's arrangement button writes it with no Settings window open at all —
+/// so the path cannot live only on a window-scoped model. One spelling, here;
+/// `SettingsModel` uses it too.
+pub fn state_path_for(peer_id: &str) -> String {
+    crate::app_paths::settings_path(crate::app_paths::APP_ID, peer_id, SETTINGS_PATH)
+}
+
+/// Read the global settings state, defaults if it is not there yet.
+pub fn read_state_for(peers: &Peers, peer_id: &str) -> SettingsState {
+    peers
+        .get_entity(peer_id, &state_path_for(peer_id))
+        .map(|e| SettingsState::from_entity(&e))
+        .unwrap_or_default()
+}
+
+/// Set the tiled mode's arrangement from outside a Settings window.
+///
+/// ⚠ **Read-modify-write of the WHOLE entity**, which is what every other
+/// setter here does and is only safe because the read is from the live tree
+/// rather than from a cached struct (see this module's header). A caller that
+/// held a `SettingsState` across a frame and wrote it back would clobber any
+/// other field changed meanwhile.
+pub fn set_tile_preset(peers: &Peers, peer_id: &str, key: &str) {
+    let mut state = read_state_for(peers, peer_id);
+    state.tile_preset = crate::tiling::TilePreset::from_key(key).key().into();
+    peers.dispatch_write(peer_id, state_path_for(peer_id), state.to_entity());
+}
+
 /// Persisted settings state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsState {
@@ -62,6 +94,31 @@ pub struct SettingsState {
     /// taste and this is the escape hatch; a switch that still charged you for
     /// the sampling would be the wrong one.
     pub status_gauges: bool,
+    /// How the window area arranges its windows
+    /// ([`crate::windowing_mode::WindowingMode`]) — stored as the mode's stable
+    /// key.
+    ///
+    /// **A preference, not an instruction.** A narrow viewport overrides it
+    /// unconditionally (`windowing_mode::effective`), so this is what the
+    /// person asked for and not necessarily what is on screen. Stored as text
+    /// rather than as the enum so that a value written by another build decodes
+    /// to the mode that always works instead of failing the whole settings
+    /// entity.
+    pub windowing_mode: String,
+    /// Which named arrangement the **tiled** mode uses
+    /// ([`crate::tiling::TilePreset`]) — stored as the preset's stable key.
+    ///
+    /// A second value rather than four more `windowing_mode` variants, because
+    /// it answers a different question: the mode says *how many windows are on
+    /// screen*, the preset says *how the surface is divided between them*. One
+    /// enum spelling `tiled-columns`/`tiled-rows`/… would make
+    /// `one_at_a_time()` and `wants_taskbar()` match on four values each to
+    /// learn nothing new.
+    ///
+    /// **Read in every mode and used in one.** It is stored (and shown in
+    /// Settings) even while `stack` is in force, so switching to tiled lands on
+    /// the arrangement last chosen rather than resetting.
+    pub tile_preset: String,
 }
 
 impl Default for SettingsState {
@@ -74,6 +131,9 @@ impl Default for SettingsState {
             show_inspector: true,
             singleton_windows: false,
             status_gauges: true,
+            // Today's surface. Opting into a new arrangement is a choice.
+            windowing_mode: crate::windowing_mode::WindowingMode::default().key().into(),
+            tile_preset: crate::tiling::TilePreset::default().key().into(),
         }
     }
 }
@@ -127,6 +187,24 @@ impl SettingsState {
                         state.status_gauges = b;
                     }
                 }
+                Some("windowing_mode") => {
+                    if let Some(s) = v.as_text() {
+                        // Normalize through the enum: an unknown key becomes
+                        // `stack` here rather than reaching the renderer as a
+                        // string nothing matches.
+                        state.windowing_mode =
+                            crate::windowing_mode::WindowingMode::from_key(s).key().into();
+                    }
+                }
+                Some("tile_preset") => {
+                    if let Some(s) = v.as_text() {
+                        // Normalized through the enum for the same reason as
+                        // the mode above: an unknown key becomes the default
+                        // here rather than reaching the layout as a string
+                        // nothing matches.
+                        state.tile_preset = crate::tiling::TilePreset::from_key(s).key().into();
+                    }
+                }
                 _ => {}
             }
         }
@@ -141,7 +219,9 @@ impl SettingsState {
             "auto_connect" => entity_ecf::bool_val(self.auto_connect),
             "show_inspector" => entity_ecf::bool_val(self.show_inspector),
             "singleton_windows" => entity_ecf::bool_val(self.singleton_windows),
-            "status_gauges" => entity_ecf::bool_val(self.status_gauges)
+            "status_gauges" => entity_ecf::bool_val(self.status_gauges),
+            "windowing_mode" => entity_ecf::text(&self.windowing_mode),
+            "tile_preset" => entity_ecf::text(&self.tile_preset)
         });
         Entity::new("app/state/setting", data).unwrap()
     }
@@ -161,7 +241,7 @@ impl SettingsModel {
 
     /// Resolve the global settings path for this peer.
     fn state_path(&self, _peers: &Peers) -> String {
-        crate::app_paths::settings_path(crate::app_paths::APP_ID, &self.peer_id, SETTINGS_PATH)
+        state_path_for(&self.peer_id)
     }
 
     /// Ensure the global settings entity exists in the tree (writes
@@ -256,6 +336,22 @@ impl SettingsModel {
         let mut state = self.read_state(peers);
         state.singleton_windows = !state.singleton_windows;
         self.write_state(peers, &state);
+    }
+
+    /// Choose how the window area arranges its windows. Takes the mode's stable
+    /// key (the `<select>`'s value); an unknown one normalizes to `stack`
+    /// rather than being stored verbatim.
+    pub fn set_windowing_mode(&self, peers: &Peers, key: &str) {
+        let mut state = self.read_state(peers);
+        state.windowing_mode = crate::windowing_mode::WindowingMode::from_key(key).key().into();
+        self.write_state(peers, &state);
+    }
+
+    /// Choose the tiled mode's named arrangement. Same contract as
+    /// [`Self::set_windowing_mode`] — a stable key in, normalized on the way to
+    /// the tree.
+    pub fn set_tile_preset(&self, peers: &Peers, key: &str) {
+        set_tile_preset(peers, &self.peer_id, key);
     }
 
     // -- Session config (Site & Surface) — the startup-surface (peer, kind,
@@ -630,6 +726,50 @@ impl SettingsModel {
             auto_connect: state.auto_connect,
             singleton_windows: state.singleton_windows,
             status_gauges: state.status_gauges,
+            windowing_modes: {
+                let stored = crate::windowing_mode::WindowingMode::from_key(&state.windowing_mode);
+                crate::windowing_mode::WindowingMode::ALL
+                    .into_iter()
+                    .map(|m| crate::views::settings::output::WindowingModeOption {
+                        value: m.key(),
+                        label: crate::i18n::t(m.label_key(), &[]),
+                        // Every mode carries its own line — the operator's
+                        // correction to a constant block that was true of one
+                        // of them (`WindowingMode::description_key`).
+                        description: crate::i18n::t(m.description_key(), &[]),
+                        selected: m == stored,
+                    })
+                    .collect()
+            },
+            tile_presets: {
+                let stored = crate::tiling::TilePreset::from_key(&state.tile_preset);
+                crate::tiling::TilePreset::ALL
+                    .into_iter()
+                    .map(|p| crate::views::settings::output::WindowingModeOption {
+                        value: p.key(),
+                        label: crate::i18n::t(p.label_key(), &[]),
+                        // ⇒ `WindowingModeOption::description`: an arrangement's
+                        // label IS its description.
+                        description: String::new(),
+                        selected: p == stored,
+                    })
+                    .collect()
+            },
+            // The arrangement control is only *useful* in tiled mode. Shown
+            // always and dimmed otherwise, rather than appearing and
+            // disappearing: a control that vanishes when you change a neighbour
+            // reads as a glitch, and the stored value matters before the mode
+            // is switched (it decides what you land on).
+            tile_presets_in_force: crate::windowing_mode::effective_now(
+                crate::windowing_mode::WindowingMode::from_key(&state.windowing_mode),
+            ) == crate::windowing_mode::WindowingMode::Tiled,
+            windowing_mode_overridden: {
+                // Say so when the screen is too narrow for what was asked for,
+                // rather than showing a selected mode that is not in force.
+                let stored = crate::windowing_mode::WindowingMode::from_key(&state.windowing_mode);
+                let live = crate::windowing_mode::effective_now(stored);
+                (live != stored).then_some(live.key())
+            },
             session,
         }
     }
@@ -683,6 +823,8 @@ mod tests {
             // Non-default on purpose: a round trip through the default value
             // proves nothing about the field being carried.
             status_gauges: false,
+            windowing_mode: crate::windowing_mode::WindowingMode::Solo.key().into(),
+            tile_preset: crate::tiling::TilePreset::Grid.key().into(),
         };
         let e = s.to_entity();
         let s2 = SettingsState::from_entity(&e);
@@ -719,6 +861,8 @@ mod tests {
             // Non-default on purpose: a round trip through the default value
             // proves nothing about the field being carried.
             status_gauges: false,
+            windowing_mode: crate::windowing_mode::WindowingMode::Solo.key().into(),
+            tile_preset: crate::tiling::TilePreset::Grid.key().into(),
         };
         let path = crate::app_paths::settings_path(crate::app_paths::APP_ID, &pid, SETTINGS_PATH);
         let ctx = pm.test_seed_ctx(&pid);

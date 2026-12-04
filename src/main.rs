@@ -284,6 +284,24 @@ mod window_hydration;
 mod window_index;
 mod window_registry;
 mod window_size;
+mod windowing_mode;
+// The tiled arrangement's pure half — `windowing_mode` decides WHICH
+// arrangement, this decides what one looks like. Both native-tested; nothing in
+// either touches the DOM.
+mod tiling;
+// …and the general case underneath it: a desk divided into SLOTS, which exist
+// whether or not a window is in one. `tiling` generates parcels; this places
+// them. DESIGN-2026-10-26-b.
+mod parcel;
+// The occupancy half: WHICH window is in which slot, and the verbs that shape
+// one desk. `parcel` is geometry and cannot tell an occupied slot from an empty
+// one — deliberately. DESIGN-2026-10-26-b §5.3.
+mod desk;
+// …and the collection: several desks, and THE one decision about where a new
+// window goes (fill a slot · divide one · overflow). That rule replaced a
+// per-frame generator plus a hidden `authored` bit, which is B-40's fix — the
+// deletion of a mode rather than a label for it. DESIGN-2026-10-26-b §5.5.
+mod desks;
 
 // Native binary — prints a deprecation message and exits. There is no
 // native UI: the active browser path is `make wasm` / `make serve` and

@@ -33,8 +33,41 @@ pub struct SettingsOutput {
     pub singleton_windows: bool,
     /// Whether the status bar's live performance gauges are on.
     pub status_gauges: bool,
+    /// "Window arrangement" options — how the window area lays its windows out
+    /// (pre-flagged `selected`).
+    pub windowing_modes: Vec<WindowingModeOption>,
+    /// Set when the stored arrangement is **not** what is on screen, because
+    /// the viewport is too narrow (`windowing_mode::effective`). Carries the
+    /// mode actually in force, so the control can say so instead of looking
+    /// broken.
+    pub windowing_mode_overridden: Option<&'static str>,
+    /// "Tile arrangement" options — how the **tiled** mode divides the surface
+    /// ([`crate::tiling::TilePreset`], pre-flagged `selected`). Shares
+    /// [`WindowingModeOption`] because it is the same shape and the same
+    /// control; a second identical struct would be a name, not a type.
+    pub tile_presets: Vec<WindowingModeOption>,
+    /// Is the tiled arrangement what is on screen right now? False means the
+    /// control above it is stored-but-dormant, and it says so rather than
+    /// implying the choice has an effect you can see.
+    pub tile_presets_in_force: bool,
     /// Site & Surface settings, read from the session config entity.
     pub session: SessionSettings,
+}
+
+/// One "Window arrangement" option. Labels are translated, so owned.
+#[derive(Debug, Clone)]
+pub struct WindowingModeOption {
+    /// The mode's stable key — what gets stored.
+    pub value: &'static str,
+    pub label: String,
+    /// One line saying what this option **is** — rendered under its label.
+    ///
+    /// ⭐ Empty means *no description to show*, and the renderer draws nothing
+    /// rather than an empty line. The tile arrangements share this struct and
+    /// have none: their labels (*Columns*, *Grid*) are already the description,
+    /// and a sentence restating a one-word label is noise.
+    pub description: String,
+    pub selected: bool,
 }
 
 #[derive(Debug, Clone)]

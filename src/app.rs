@@ -3975,8 +3975,12 @@ impl EntityApp {
         );
 
         let mut actions = Vec::new();
+        // Read before taking `&mut self.dom` — this reads the settings entity
+        // through `self`, so it cannot happen inside the borrow.
+        let mode = self.windowing_mode();
+        let preset = self.tile_preset();
         if let Some(ref mut dom) = self.dom {
-            dom.render(&self.peer_manager, &self.window_manager, &mut actions, self.maximized_window, &self.dial_markers, &self.connect_attempt, &self.offer_attempt, &self.pull_attempt, provisioning_drifted);
+            dom.render(&self.peer_manager, &self.window_manager, &mut actions, self.maximized_window, mode, preset, &self.dial_markers, &self.connect_attempt, &self.offer_attempt, &self.pull_attempt, provisioning_drifted);
         }
         if !actions.is_empty() {
             self.process_actions(actions);
@@ -4236,6 +4240,35 @@ impl EntityApp {
             .unwrap_or(false)
     }
 
+    /// The window arrangement in force: the stored preference from the same
+    /// settings entity as [`Self::singleton_windows_enabled`], narrowed by the
+    /// viewport.
+    ///
+    /// Read per frame rather than cached, for the same reason the singleton
+    /// preference is read per spawn — a toggle takes effect at once — and
+    /// because the narrowing input (viewport width) changes with no tree write
+    /// at all, so a cache keyed on the entity would miss a window resize.
+    fn windowing_mode(&self) -> crate::windowing_mode::WindowingMode {
+        let sys = self.peer_manager.system_peer_id();
+        let stored = crate::windowing_mode::WindowingMode::from_key(
+            &crate::views::settings::model::read_state_for(&self.peer_manager, sys).windowing_mode,
+        );
+        crate::windowing_mode::effective_now(stored)
+    }
+
+    /// The tiled mode's named arrangement, from the same settings entity.
+    ///
+    /// Read per frame beside [`Self::windowing_mode`], and read **in every
+    /// mode** — the renderer only applies it when tiling is in force, but
+    /// reading it unconditionally keeps one code path and costs the same tree
+    /// read the mode already does.
+    fn tile_preset(&self) -> crate::tiling::TilePreset {
+        let sys = self.peer_manager.system_peer_id();
+        crate::tiling::TilePreset::from_key(
+            &crate::views::settings::model::read_state_for(&self.peer_manager, sys).tile_preset,
+        )
+    }
+
     fn process_actions(&mut self, actions: Vec<Action>) {
         for action in &actions {
             match action {
@@ -4433,6 +4466,39 @@ impl EntityApp {
                     );
                     self.peer_manager.seed_write(&pid, path, crate::window_size::encode(&map));
                     tracing::info!(window_id = id, key = %key, pref = ?pref, "window size remembered");
+                }
+                // The row's axis. ⚠ The same entity and the same path as the
+                // height above — one row per size key, two fields — so the two
+                // writers cannot disagree about where a window's size lives.
+                Action::SetWindowWidth(id, px) => {
+                    let Some(win) = self.window_manager.get(*id) else { continue };
+                    let key = crate::window_size::size_key(
+                        win.view.type_name(),
+                        win.view.running_app_key().as_deref(),
+                    );
+                    let map = crate::window_size::set_width(&key, *px);
+                    let pid = self.peer_manager.primary_peer_id().to_string();
+                    let path = crate::app_paths::settings_path(
+                        crate::app_paths::APP_ID,
+                        &pid,
+                        crate::window_size::SIZES_SUFFIX,
+                    );
+                    self.peer_manager.seed_write(&pid, path, crate::window_size::encode(&map));
+                    tracing::info!(window_id = id, key = %key, width = ?px, "window width remembered");
+                }
+                Action::SetTilePreset(preset) => {
+                    // ⚠ The SYSTEM peer, matching the reader (`tile_preset()`)
+                    // and `windowing_mode()`. The settings entity is one per
+                    // profile and the system peer is where it lives; writing it
+                    // to the primary peer instead would store a value nothing
+                    // ever reads back.
+                    let sys = self.peer_manager.system_peer_id().to_string();
+                    crate::views::settings::model::set_tile_preset(
+                        &self.peer_manager,
+                        &sys,
+                        preset.key(),
+                    );
+                    tracing::info!(preset = preset.key(), "Action::SetTilePreset");
                 }
                 Action::ToggleMaximizeWindow(id) => {
                     // One-deep (reframe §4-B decision #3): maximizing replaces

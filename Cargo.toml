@@ -335,6 +335,11 @@ web-sys = { version = "0.3", features = [
     # The window resize grip captures the pointer for the length of a drag
     # (src/dom/mod.rs `build_size_grip`), which needs the pointer's id.
     "PointerEvent",
+    # A slot-boundary drag converts a pointer's client coordinates into a
+    # fraction of the window area, which is one bounding box
+    # (src/dom/mod.rs `pointer_fraction`). The parcel has no pixels in it, so
+    # this is the single place the two unit systems meet.
+    "DomRect",
     # The Apps player re-fits a window to its app's screen when the frame's
     # width changes (src/dom/games.rs, `crate::window_size`).
     "ResizeObserver",
