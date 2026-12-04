@@ -20,7 +20,7 @@
 //!
 //! # What it checks
 //!
-//! Every directory under `src/views/` whose sources mention `window_state_path`
+//! Every directory under `src/shell/views/` whose sources mention `window_state_path`
 //! persists per-window state, and therefore has to answer one question: **when
 //! the construction-time read comes back empty for reasons of timing rather
 //! than of truth, what corrects it?** There are exactly two acceptable answers,
@@ -73,7 +73,7 @@ enum Care {
     ReReads(&'static str),
 }
 
-/// **Every** `src/views/` surface that persists per-window state, and what
+/// **Every** `src/shell/views/` surface that persists per-window state, and what
 /// keeps it correct. A new window persisting state is not in this table and
 /// therefore fails — which is the entire point.
 ///
@@ -108,15 +108,15 @@ const CARE: &[(&str, Care)] = &[
 ];
 
 fn views_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("src/views")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("src/shell/views")
 }
 
-/// Every `src/views/<surface>/` directory, mapped to the concatenated text of
+/// Every `src/shell/views/<surface>/` directory, mapped to the concatenated text of
 /// its own `.rs` files. Immediate children only: a surface is a directory, and
 /// a nested helper module belongs to the surface that contains it.
 fn surface_sources() -> BTreeMap<String, String> {
     let mut out: BTreeMap<String, String> = BTreeMap::new();
-    for entry in std::fs::read_dir(views_dir()).expect("read_dir src/views") {
+    for entry in std::fs::read_dir(views_dir()).expect("read_dir src/shell/views") {
         let path = entry.expect("dir entry").path();
         if !path.is_dir() {
             continue;
@@ -272,7 +272,7 @@ fn every_hydrating_surface_actually_overrides_the_hook() {
     for (name, care) in CARE {
         let Care::Hydrates = care else { continue };
         let body = sources.get(*name).unwrap_or_else(|| {
-            panic!("CARE names `{name}`, which is not a directory under src/views/")
+            panic!("CARE names `{name}`, which is not a directory under src/shell/views/")
         });
         // The trait impl specifically — NOT the directory. See
         // `window_view_impls` for the false negative that taught this.
@@ -376,7 +376,7 @@ fn every_re_reading_surface_still_re_reads() {
             continue;
         };
         let body = code_only(sources.get(*name).unwrap_or_else(|| {
-            panic!("CARE names `{name}`, which is not a directory under src/views/")
+            panic!("CARE names `{name}`, which is not a directory under src/shell/views/")
         }));
         if !body.contains(&format!("fn {accessor}")) {
             broken.push(format!("{name}: no `fn {accessor}` — the named accessor is gone"));
@@ -453,7 +453,7 @@ fn every_surface_that_caches_a_resolved_peer_takes_the_phase_2_re_ask() {
     }
     assert!(
         !roster.is_empty(),
-        "no HYDRATING surface under src/views/ resolves a stored peer any more. Either the \
+        "no HYDRATING surface under src/shell/views/ resolves a stored peer any more. Either the \
          supersession resolve moved out of the view layer — in which case this gate must follow \
          it — or the instrument has gone stale and is now reporting a clean sweep of nothing, \
          which is the vacuity every other row in this file guards against"

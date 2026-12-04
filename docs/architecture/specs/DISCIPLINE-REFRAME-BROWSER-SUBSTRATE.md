@@ -617,7 +617,7 @@ heap, namespace, kernel-reuse all clean) with drift in **failure observability +
 tick loop wasn't panic-resilient (→ **D22 candidate**, `guarded`); the s-expr renderer had zero
 tests (→ extracted to native `program_host::sexpr`, 14 tests); the payload's failure/refusal prose
 was hardcoded English and dropped the host locale (→ `t()` + `i18n::apply(boot_choice())`, and
-`src/app_host/` is now inside the i18n/UI gate globs so this can't recur silently); a
+`src/shell/app_host/` is now inside the i18n/UI gate globs so this can't recur silently); a
 `MomentaryGuard` `Rc` self-cycle (→ `Weak` + `Drop`). **The one durable substrate fact:** the e2e
 dist is a **dev/abort** build, so a REAL tick panic aborts the module there — the panic→`Err`
 containment is gated by a **native** `guarded` test, the visible-fault **surface** by an e2e
@@ -686,7 +686,7 @@ captured console stops dead at `app.rs:1740`, the line immediately before the
 fetch, and never reaches `Frame loop started`. Both gates green after the fix.
 
 *How / enforcement — all three, as owed:*
-1. **`src/net.rs`** — `net::fetch_text_bounded()`, the one bounded read. It
+1. **`src/adapters/net.rs`** — `net::fetch_text_bounded()`, the one bounded read. It
    covers **headers and body under a single deadline**: bounding only the header
    phase leaves the identical hazard one step later, since an origin may answer
    `200` and then never send a body. It therefore does not expose a `Response`.
@@ -1054,7 +1054,7 @@ subscriber covers it instead, say so at the reader and state the re-render bound
 *Enforcement — three points, and the division of labour between them is the
 load-bearing part:*
 1. **`tests/worker_read_coverage_census.rs`** — the standing gate. Walks
-   `src/views/` at test time and requires every reader of a declared registry to
+   `src/shell/views/` at test time and requires every reader of a declared registry to
    be covered by itself or by a named standing subscriber. A `Standing` row
    asserts the file it vouches for still holds the subscription.
 2. **`tests/window_hydration_census.rs`** — the *compensated* category's gate. A
@@ -1502,7 +1502,7 @@ these shipped in this repo.
   same mistake as a reconcile scoped to the symptom the author had seen. The
   operator's correction is the rule: **a peer being replaced is ONE fact about a
   peer, not N facts about surfaces** — so it is recorded once
-  (`src/peer_supersession.rs`) and resolved at the single decode point every
+  (`src/adapters/peer_supersession.rs`) and resolved at the single decode point every
   surface shares, which also covers surfaces that do not exist yet. A *sweep* of
   stored state was the obvious alternative and is unreachable: the recursive
   enumeration is arm-dependent and the async one drops directory entries at the
@@ -1596,7 +1596,7 @@ these shipped in this repo.
   the explanation. **A gate that charges you for documenting its own rule teaches people to
   stop documenting it**, which costs more than the drift it was built to catch.
   *Incident (2026-08-27):* the first `tools/net-lint.sh` flagged
-  `src/deployment_config.rs` for a `fetch_with_str` that existed only in the doc comment
+  `src/shell/deployment_config.rs` for a `fetch_with_str` that existed only in the doc comment
   explaining why the call had been routed through the bounded chokepoint, and counted a
   fourth `fetch(` in `sw.js` that was likewise a sentence. Fixed by dropping whole-line
   comments before counting (`flatten`) — deliberately **not** a strip-from-`//`-to-end rule,
@@ -1638,15 +1638,15 @@ these shipped in this repo.
   AP30 was earned on a record *derived from* a remote assertion; these are durable *copies of*
   a remote artifact, gated on `is_none()`, which is the identical "we already asked once"
   defect one layer down:
-  - **The app bundle** (`src/views/games/mod.rs`): the catalog is refreshed once per
+  - **The app bundle** (`src/shell/views/games/mod.rs`): the catalog is refreshed once per
     window-open, the **bundle is fetched only when absent**. A returning profile therefore runs
     the app code it first downloaded, forever. Nothing upstream can compensate — `AppEntry`
-    (`src/apps/format.rs`) carries **no content hash and no version**, so two publishes with
+    (`src/domain/apps/format.rs`) carries **no content hash and no version**, so two publishes with
     entirely different app code produce byte-identical catalogs (measured), while the 58-byte
     bundle pointer is the only thing that moves. The stale blob still resolves because a
     content hotfix does not prune, so nothing 404s and the failure is **completely silent**:
     `boot_load: complete`, frame loop armed, every fetch `ok`, week-old app on screen.
-  - **The deployment config** (`src/app.rs` ~1875): `deployment_config::fetch()` runs only when
+  - **The deployment config** (`src/shell/app.rs` ~1875): `deployment_config::fetch()` runs only when
     `durable.is_none()`. A warm boot therefore never re-reads `/entity-deployment.json` and
     **cannot report on its own routing document at any level** — no `applied`, no `unreachable`,
     no `not served`. The precedence rule it implements (persisted > fetched > build-time) is
@@ -1690,7 +1690,7 @@ these shipped in this repo.
   guard *shape* this entry proposed: the shape rule is the true one and an unreliable grep, and
   **AP29** is this catalog's own entry for a gate that counts prose. The entry stays here as the
   incident record; **D24 is the rule.**
-  [D16, `src/views/games/mod.rs`, `src/app.rs`, `src/apps/format.rs` `AppEntry`,
+  [D16, `src/shell/views/games/mod.rs`, `src/shell/app.rs`, `src/domain/apps/format.rs` `AppEntry`,
   `src/content_site/cache.rs`, `reviews/AUDIT-2026-08-28-CACHE-FRESHNESS-EVERY-COPY-OF-SOMEONE-ELSES-BYTES.md`,
   meta `ROUTING-2026-08-28-THE-BUNDLE-IS-FETCHED-ONLY-WHEN-ABSENT.md`]
   *Closed 2026-08-27:* `peer_supersession::{forget, revalidate, stale_against}` +
@@ -1702,7 +1702,7 @@ these shipped in this repo.
   Ladder position, honestly: **first instance**. The rollback pin's TTL (S-3) is the same
   shape but was caught by analysis, not by a bug, so this stays an anti-pattern and is not
   claimed as a discipline.
-  [D9, D16, `AUDIT-REKEY-RECONCILE-2026-08-27` F2, `src/peer_supersession.rs`]
+  [D9, D16, `AUDIT-REKEY-RECONCILE-2026-08-27` F2, `src/adapters/peer_supersession.rs`]
 
 - **AP31 — A gate that is green by inheritance.** A test asserts against a build artifact
   that the target running the test does not produce. It passes for everyone who happened to
@@ -1798,10 +1798,10 @@ these shipped in this repo.
   report that mattered is ignored too — **a report nobody reads costs more than no report.**
   Same prerequisite as everything else in this entry: the two cases are one `ManifestMissing`
   today, so nothing downstream can give them different salience even if it wanted to.
-  [D13, D19, `src/i18n.rs` `contentsite.err_no_manifest_foreign` /
+  [D13, D19, `src/base/i18n.rs` `contentsite.err_no_manifest_foreign` /
   `contentsite.offline_source_unreachable`, `a_pulled_demo_site_is_reported_not_blank`]
   **Incident 2 (2026-08-28) — the same defect in a LOG line, and it cost a reader two round
-  trips.** `boot_load: remote home has no registered origin` (`src/app.rs` ~2384) fires
+  trips.** `boot_load: remote home has no registered origin` (`src/shell/app.rs` ~2384) fires
   whenever there is no deployment-config entry and `ENTITY_HOME_ORIGIN` is unset — **including
   on a completely healthy profile**, where the origin was persisted on an earlier boot and
   every fetch succeeds. The warning *states its own escape hatch* (*"it will only resolve if
@@ -2121,10 +2121,10 @@ these shipped in this repo.
   `writer == reader` and was therefore green while the two were merged: **the first
   falsification of this finding failed to go red, and that is what exposed the hole.**
   **Count from the roster, not from a grep.** The decoder list was first derived with
-  `grep 'Entity::new("app/state'` over `src/views/` and came up **three short** — it missed
+  `grep 'Entity::new("app/state'` over `src/shell/views/` and came up **three short** — it missed
   `content_site` and `games`, which had already promoted their literal to a constant (so the
   literal was not there to find), and `programs`, which writes through another module's codec
-  entirely. The census is `grep -rln window_state_path src/views/`: **eleven** window types,
+  entirely. The census is `grep -rln window_state_path src/shell/views/`: **eleven** window types,
   and the gate asserts `rows.len()` so the next omission fails rather than passes quietly.
   **What this does and does not buy.** It converts *silently adopt another type's fields* into
   *behave as if there were no state* — it does **not** stop the last window to hold an id from
@@ -2646,7 +2646,7 @@ these shipped in this repo.
 
 - **AP61 — A behavioural rule written inside a `cfg`-gated module, where the native suite cannot
   reach it.** (2026-10-29, `desks::should_arrange`.) *When is a desk re-laid?* shipped as three
-  booleans at their call site in `src/dom/mod.rs`. Each was a deliberate decision about behaviour a
+  booleans at their call site in `src/shell/dom/mod.rs`. Each was a deliberate decision about behaviour a
   person had complained about; none was reachable by `make test`, because `crate::dom` is
   `#[cfg(target_arch = "wasm32")]` — **a test that referenced it would compile to nothing and report
   green without ever running.** ⇒ **Extract the decision into a pure function and leave the gated
@@ -2738,17 +2738,17 @@ these shipped in this repo.
   [AP60, AP61, `B-46`, `B-29`, `testing-and-the-gates`]
 
 - **AP66 — A completeness check keyed to a HAND LIST proves only that the two lists agree with each
-  other.** `src/connections.rs` carried the gate for D27's class over an `include_str!` roster of six
+  other.** `src/adapters/connections.rs` carried the gate for D27's class over an `include_str!` roster of six
   view modules, *and* a second test — `the_connections_reader_roster_is_complete` — whose entire job
   was to stop the roster going stale. It did it by comparing the roster against a **second**
   hand-maintained list of the same modules. Both passed, for months, and the whole arrangement reads
   as belt-and-braces: a gate, plus a gate on the gate.
-  ⇒ **A reader in neither list is invisible to both.** Measured 2026-10-29 by walking `src/views/`:
+  ⇒ **A reader in neither list is invisible to both.** Measured 2026-10-29 by walking `src/shell/views/`:
   **eight** modules read that registry, not six. `shell` and `access_log` were in neither, and
   `shell`'s read was a real uncovered defect — `PeersBinding::connected_peers`, which its own doc
   comment calls *"the source of truth for currently connected remotes."*
   ⚠⚠ **The roster's stated argument for staying hand-made was backwards, and it is persuasive enough
-  that the next person will reach for it:** *"walking `src/views/` at test time would silently cover a
+  that the next person will reach for it:** *"walking `src/shell/views/` at test time would silently cover a
   new module with no decision taken."* The opposite is true. Under a walk, a new reader that does not
   subscribe **fails the gate**, and the author is forced to decide; under a list, it ships and the
   author is never asked. ⇒ **A check over an enumeration must derive the enumeration from the
@@ -2778,10 +2778,10 @@ these shipped in this repo.
   wherever it was first polled. ⇒ **When a gate's verdict depends on WHEN a baseline was taken, take
   it in the test body and assert you have it** — do not route it through a convenience wrapper, and
   do not trust a green falsification of a timing gate until you have seen it red.
-  [AP31, AP44, D27, `B-50`, `src/window_hydration.rs`, `method-how-we-measure`]
+  [AP31, AP44, D27, `B-50`, `src/shell/window_hydration.rs`, `method-how-we-measure`]
 
 - **AP68 — The SCOPE of a search is part of the claim, and a claim written as the result of a grep
-  inherits the grep's blind spot without inheriting its qualifier.** `src/app_reach.rs` recorded a
+  inherits the grep's blind spot without inheriting its qualifier.** `src/domain/app_reach.rs` recorded a
   measured prediction — *a srcdoc app frame inherits the embedder's policy, so the day we add a page
   CSP every app frame narrows with it* — and then, in the same paragraph, this: *"Our page emits none
   today (**grep: no `Content-Security-Policy` and no `http-equiv` in `index.html`**)."* The evidence
@@ -2805,14 +2805,14 @@ these shipped in this repo.
   memory index predicting the `AGENTS.md` size-cap break (`AP65` neighbourhood, 2026-10-29). Now held
   by two: `the_desktop_shells_page_policy_does_not_narrow_the_app_floor` (native, parses the shipped
   conf) and the probe's **S6/S7** (a real engine, same string, same file).
-  [AP29, AP56, AP66, D20, `B-52`, `src/app_reach.rs`, `tools/e2e/csp-probe`, `desktop-tauri`]
+  [AP29, AP56, AP66, D20, `B-52`, `src/domain/app_reach.rs`, `tools/e2e/csp-probe`, `desktop-tauri`]
 
 - **AP69 — An enforcement point is the EMISSION, not the call site.** A `warn!`, a `debug_assert`, a
   lint row or a gate test is enforcement only if something is configured to *receive* it — and
   "configured to receive it" is a **separate fact in a separate file that no compiler and no diff
   relates to the call.** So an inert enforcement point reads in review exactly like one that works,
   and reviewing the *condition* can never find it.
-  ⇒ Measured 2026-11-02 (`B-55`). `src/apps/ingest.rs` carried a `tracing::warn!` written for one
+  ⇒ Measured 2026-11-02 (`B-55`). `src/domain/apps/ingest.rs` carried a `tracing::warn!` written for one
   specific defect, in the right place, with a comment explaining itself: *"**The one place a
   publisher can still fix this.** An app that declares no reach runs under `Reach::DENY` … which
   looks exactly like the app being broken. The bytes are open in front of us here."* **It had never
@@ -2834,7 +2834,7 @@ these shipped in this repo.
   ⚠ **Third correct-but-inert artefact in three sessions** (`AP68`'s prediction; the memory index
   predicting the `AGENTS.md` cap break). The pattern is not carelessness — all three were *written
   by someone who had understood the problem*. What they lacked was a receiver.
-  [AP56, AP68, D20, `B-55`, `B-59`, `src/main.rs` `native_logging_init`, `src/apps/ingest.rs`,
+  [AP56, AP68, D20, `B-55`, `B-59`, `src/main.rs` `native_logging_init`, `src/domain/apps/ingest.rs`,
   `method-how-we-measure`]
 
 - **AP70 — An enforcement point has to be READABLE BY THE PARTY THAT MUST ENFORCE, and a rigorous
@@ -2860,7 +2860,7 @@ these shipped in this repo.
   artifact is documentation. And when *we* file an ask against another seat, ask the same of our own
   side first: **ours was audible in a `warn!` nobody subscribed to** (`AP69`), **theirs was legible
   in a test file no host loads.** One defect, two trees, same shape, same week.
-  [AP56, AP69, D20, `AP-12`, `B-55`, `tools/e2e/csp-probe`, `src/app_reach.rs`,
+  [AP56, AP69, D20, `AP-12`, `B-55`, `tools/e2e/csp-probe`, `src/domain/app_reach.rs`,
   `method-how-we-measure`]
 
 - **AP71 — Two seats converging independently is evidence about the SEATS, not about the world, until
@@ -2974,7 +2974,7 @@ these shipped in this repo.
   match"*) · `EXPLORATION-DEPLOYMENT-SHAPES.md` (1168 lines, **eight** deployment shapes, each with
   its own failure mode) · and **the whole stack implemented in `bindings/sdk/src/`, the crate this
   app links**, reaching our own Shell as the **`bootstrap`** verb we ourselves bound at
-  `src/views/shell/binding.rs:416`. ⇒ Three of the four questions the documents routed to arch were
+  `src/shell/views/shell/binding.rs:416`. ⇒ Three of the four questions the documents routed to arch were
   already answered, one backlog row (`B-66`) asserted the absence of a path **that is in our own
   tree**, and the operator corrected every one of them from memory.
   ⚠ **Note what the first three instances could not teach and this one does: the trigger is not
@@ -2991,8 +2991,8 @@ these shipped in this repo.
   documents in `entity-system-architecture` and **lives in `entity-core-architecture`** — a
   single-tree search finds nothing and prints identically to a clean scan, which is
   `AGENTS-STANDARD`'s path-keyed-scanner warning in a new place.
-  [AP71, D12, AP56, AP58, `B-62`, `B-63`, `B-66`, `src/apps/ingest.rs`,
-  `src/views/shell/binding.rs`, `docs/plans/REVIEW-2026-11-03-b-…`,
+  [AP71, D12, AP56, AP58, `B-62`, `B-63`, `B-66`, `src/domain/apps/ingest.rs`,
+  `src/shell/views/shell/binding.rs`, `docs/plans/REVIEW-2026-11-03-b-…`,
   `docs/plans/RESEARCH-2026-11-03-{a,b}-…`, `docs/plans/DESIGN-2026-11-03-a-…` §5,
   `cross-repo-routing-and-claims`]
 
@@ -3028,7 +3028,7 @@ these shipped in this repo.
   (a denial for one element kind while the three beside it granted the same local schemes), which
   is the mirror image — *granted everywhere but here* rather than *refused by name only* — and if
   a third arrives in either shape this becomes **D28**.
-  [`src/app_reach.rs`, `src/script_pin.rs`, `tools/e2e/csp-probe/probe.py` S1/S9/S10, `B-71`,
+  [`src/domain/app_reach.rs`, `src/domain/script_pin.rs`, `tools/e2e/csp-probe/probe.py` S1/S9/S10, `B-71`,
   `A-109`, `A-111`, `AE-5`, arch `ROUTING-2026-11-03-e-entity-browser-rust-entity-apps-…` §3]
 
 - **AP74 — A cutover to a new format is safe only once the new format can express everything the
@@ -3121,7 +3121,7 @@ these shipped in this repo.
   found this one. Held at candidate on a technicality — nothing shipped broken, because the gap was
   found by building the reader rather than by a person losing a save — and a fourth instance makes
   it **D28** without further argument.
-  [`src/apps/requests.rs`, `src/apps/release.rs`, `src/apps/datasets.rs`, `src/apps/launcher.rs`,
+  [`src/domain/apps/requests.rs`, `src/domain/apps/release.rs`, `src/domain/apps/datasets.rs`, `src/domain/apps/launcher.rs`,
   `B-62` increments 3 · 5 · 6b, `B-55`, `B-57`, `A-112`, `A-113`,
   `entity-apps` `3b3b9a7f` and `d263c2f9`,
   `PROPOSAL-APP-CONVENTION-APPLICATION` DRAFT 3 §2.3/§6/§8]
@@ -3153,13 +3153,13 @@ these shipped in this repo.
   `<[u8]>::eq_ignore_ascii_case` makes the same comparison and cannot panic.
   *Per-diff question:* **this diff indexes a string — is every endpoint a delimiter the code just
   found, or is one of them arithmetic?**
-  [`src/script_pin.rs`, `B-62` increment 6b, `B-71`, `tests/e2e_worker.rs`
-  `a_release_read_app_runs_on_the_direct_arm`, `src/views/games/fixtures/release_probe.html`]
+  [`src/domain/script_pin.rs`, `B-62` increment 6b, `B-71`, `tests/e2e_worker.rs`
+  `a_release_read_app_runs_on_the_direct_arm`, `src/shell/views/games/fixtures/release_probe.html`]
 
 - **AP76 — A capability is denied only when EVERY mechanism that delivers it is denied. A refusal
   established for one vector, written down as the capability, is a hole with a safety claim on top
   of it.**
-  `src/app_reach.rs`'s **"what is NOT enforced here"** section — the one place a reader goes to find
+  `src/domain/app_reach.rs`'s **"what is NOT enforced here"** section — the one place a reader goes to find
   holes — said `links` was *"denied today by structure rather than by this policy"*. `links` is two
   mechanisms wearing one word:
 
@@ -3192,7 +3192,7 @@ these shipped in this repo.
   *Per-diff question:* **this diff says a capability is denied — list the mechanisms that deliver it,
   and name the enforcement point for each. If one has no enforcement point, the capability is
   granted.**
-  [`src/app_reach.rs`, `index.html`, `tools/e2e/csp-probe/`, `ROUTING-2026-11-04-d-entity-system-architecture-…`,
+  [`src/domain/app_reach.rs`, `index.html`, `tools/e2e/csp-probe/`, `ROUTING-2026-11-04-d-entity-system-architecture-…`,
   `ROUTING-2026-11-04-b-entity-system-architecture-…` §2]
 
 - **AP77 — A check keyed on an IDENTIFIER rather than on a ROLE goes blind the day the identifier
@@ -3229,7 +3229,7 @@ these shipped in this repo.
   *Per-diff question:* **this diff renames or adds an identifier that something matches on — what
   matches on it, and is the match's population DERIVED or LISTED? A listed population is a check
   that will go quiet.**
-  [`src/content_site/publish.rs`, `src/apps/datasets.rs`, `src/apps/release.rs`, `B-62` increment 6c]
+  [`src/content_site/publish.rs`, `src/domain/apps/datasets.rs`, `src/domain/apps/release.rs`, `B-62` increment 6c]
 
 - **AP78 — A DE-DUP KEY must be keyed on everything the request varies by, and the only way to
   guarantee that is to make the key's own definition the only thing that decides. An opaque `scope`
@@ -3259,7 +3259,7 @@ these shipped in this repo.
   *Per-diff question:* **this diff adds a dimension to something that is cached, de-duped, or
   memoized — how many keys cover that thing, and does EACH of them carry the new dimension? Count
   them; there is rarely one.**
-  [`src/views/games/mod.rs`, `B-76`, `B-78`]
+  [`src/shell/views/games/mod.rs`, `B-76`, `B-78`]
 
 - **AP79 — A PURE DECISION behind an arm `cfg` is a decision no native gate covers. The cfg line is
   the coverage boundary, and nothing warns you that you put a rule on the wrong side of it.**
@@ -3282,7 +3282,7 @@ these shipped in this repo.
   *Per-diff question:* **does this diff put a pure decision — a key, a predicate, a sort order, a
   refusal — inside an arm `cfg`? If a native test could have caught the bug and cannot reach the
   code, move the code, not the test.**
-  [`src/views/games/mod.rs`, `B-78`]
+  [`src/shell/views/games/mod.rs`, `B-78`]
 
 - **AP80 — A DISTINCTION CARRIED IN DATA is enforced only where it is READ. One consumer that
   collapses it is where the rule stops — and while it is collapsed, the two WRITERS are
@@ -3319,7 +3319,7 @@ these shipped in this repo.
   consumer of that data and say, for each, whether it READS the distinction or collapses it. Then
   check what the fixtures used to write it: if two writers were interchangeable before, at least one
   gate is naming the wrong party.**
-  [`src/views/games/mod.rs`, `src/content_site/origins.rs`, `src/apps/sources.rs`, `B-79`]
+  [`src/shell/views/games/mod.rs`, `src/content_site/origins.rs`, `src/domain/apps/sources.rs`, `B-79`]
 
 - **AP81 — A DISCLOSURE SURFACE MUST SHOW WHAT WAS GRANTED, NOT WHAT WAS DECLARED. Wherever the
   host widens a declaration, the true sentence about the publisher is a false sentence about this
@@ -3341,7 +3341,7 @@ these shipped in this repo.
   *Per-diff question:* **does this diff show a person a capability, a limit or a policy? Name the
   value the RUNTIME uses and show they are the same expression — if the surface recomputes it, the
   two will disagree the first time the widening moves.**
-  [`src/apps/detail.rs`, `src/app_reach.rs`, `B-77`]
+  [`src/domain/apps/detail.rs`, `src/domain/app_reach.rs`, `B-77`]
 
 - **AP82 — N PARALLEL BOOLEANS FOR ONE FACT: the rule lives in a comment, the wiring is the
   implementation, and a call site that swaps two of them is invisible to every gate.**
@@ -3364,7 +3364,7 @@ these shipped in this repo.
   *Per-diff question:* **are two or more of this struct's booleans decided by one underlying fact?
   Then the struct should take the FACT. Count the call sites that would still compile with two of
   them swapped.**
-  [`src/views/games/stage.rs`, `src/dom/games.rs`, `B-77`]
+  [`src/shell/views/games/stage.rs`, `src/shell/dom/games.rs`, `B-77`]
 
 - **AP83 — A SURFACE THAT COUNTS AND A SURFACE THAT SHOWS MUST AGREE, and building the first is
   how you find out the second was wrong.**
@@ -3389,7 +3389,7 @@ these shipped in this repo.
   *Per-diff question:* **does this diff add a surface that COUNTS or SUMMARISES something another
   surface already shows? Put both in one fixture and assert they agree — and when they do not,
   decide which one is wrong before making them match.**
-  [`src/apps/sources.rs`, `src/views/games/mod.rs`, `B-77`]
+  [`src/domain/apps/sources.rs`, `src/shell/views/games/mod.rs`, `B-77`]
 
 - **AP84 — A DISPLAY HIERARCHY DERIVED FROM AN IDENTIFIER'S STRUCTURE SHOWS A PERSON THE SYSTEM'S
   ADDRESSING AND CALLS IT THEIR FOLDERS.**
@@ -3422,7 +3422,7 @@ these shipped in this repo.
   person navigates? Name what the new level tells them that the row did not already — and if the
   answer is "nothing", it is depth without information. Then check whether a backlog row asking for
   that shape is asking for STORAGE, because a display version of it will read as done.**
-  [`src/file_tree.rs`, `src/views/files/mod.rs`, `B-83`, `B-90`]
+  [`src/domain/file_tree.rs`, `src/shell/views/files/mod.rs`, `B-83`, `B-90`]
 
 - **AP85 — A COUNT IS ONLY AS GOOD AS THE READ THAT PRODUCED IT, AND A BLIND READ REPORTS THE
   SUBJECT AS BROKEN.** `B-85` asked whether `system/revision` auto-version fires in a browser. The
@@ -3474,7 +3474,7 @@ these shipped in this repo.
   asserts `!advertised.is_empty()` with the message *"the join is broken again, not the kernel"*,
   asserts the known drift still **reproduces** (so a broken reader cannot pass the
   nothing-unexpected arm), and `eprintln!`s `dispatchable=` / `advertised=` on every run.
-  [`src/revision_probe.rs`, `tests/e2e_worker.rs`, `src/composition.rs`,
+  [`src/probes/revision_probe.rs`, `tests/e2e_worker.rs`, `src/adapters/composition.rs`,
   `src-tauri/tests/backend_composition.rs`, `B-85`, `B-98`, `K-20`, `K-21`]
 
 - **AP86 — A FIXTURE THAT ADDS DATA MOVES EVERY COMPUTED DEFAULT AFTER IT, NOT JUST ITS OWN
@@ -3502,7 +3502,7 @@ these shipped in this repo.
   *Per-diff question:* **does this fixture change how MUCH data a profile has? Then list the
   surfaces that branch on emptiness or pick a default from presence, and check each — a green test
   of your own proves nothing about the boot after it.**
-  [`src/views/games/mod.rs`, `src/views/files/mod.rs`, `tests/e2e_worker.rs`, `B-91`]
+  [`src/shell/views/games/mod.rs`, `src/shell/views/files/mod.rs`, `tests/e2e_worker.rs`, `B-91`]
 
 - **AP87 — A ONE-SENTENCE QUESTION WITH TWO LIVE HYPOTHESES IN IT GETS ANSWERED AS THE WRONG ONE,
   AND ROUTING IT MAKES IT SOMEBODY ELSE'S.** `AP85` caught that our revision probe's `list`-based
@@ -3517,7 +3517,7 @@ these shipped in this repo.
   `config` and `head` *are* leaf bindings. It returns **1 on the Worker arm** while its parent
   returns **0** ⇒ H1 falsified, in the run that was already being made.
   ⛔⛔ **And the half that is worse than the misrouting: we had the answer written down.**
-  `src/peer_supersession.rs`' module note, 2026-09-22 (`8cfc35f8`) — *"the async one returns
+  `src/adapters/peer_supersession.rs`' module note, 2026-09-22 (`8cfc35f8`) — *"the async one returns
   immediate children only, and directory entries are structurally unrepresentable across the worker
   boundary, so they are dropped before a caller could recurse. Either way a sweep silently misses
   entries on one arm"* — the mechanism, the correct boundary and the consequence, **45 days before
@@ -3541,8 +3541,8 @@ these shipped in this repo.
   *Per-diff question:* **if this diff routes a finding to another seat, write the sentence of the
   ask and list every hypothesis it admits. Is at least one of them a defect of OURS? Then the
   reading that separates them runs before the packet goes.**
-  [`src/revision_probe.rs`, `bindings/wasm-worker-host` (theirs, ours to fix),
-  `src/peer_supersession.rs`, `src/window_index.rs`, `B-93`, `B-94`, `K-20`/`KC-3`]
+  [`src/probes/revision_probe.rs`, `bindings/wasm-worker-host` (theirs, ours to fix),
+  `src/adapters/peer_supersession.rs`, `src/shell/window_index.rs`, `B-93`, `B-94`, `K-20`/`KC-3`]
 
 - **AP88 — A RULE ABOUT HOW A VALUE IS *PARTITIONED* IS INVISIBLE TO EVERY ASSERTION ABOUT THE
   VALUE'S *CONTENTS*, so the gate passes on the defect it was written for.** ⛔ **Two instances in
@@ -3576,7 +3576,7 @@ these shipped in this repo.
   is supposed to make impossible.**
   *Per-diff question:* **does this diff carry a rule about a COUNT — of entries, fields, characters,
   bits, containers? Then assert the count, and put what it buys in the failure message.**
-  [`src/share.rs`, `src/apps/sources.rs`, `A-115`, `K-24`, `B-101`]
+  [`src/domain/share.rs`, `src/domain/apps/sources.rs`, `A-115`, `K-24`, `B-101`]
 
 - **AP89 — A DOC COMMENT IS AN ENFORCEMENT POINT WITH NO COMPILER: a sentence recording a deferral
   outlives the deferral, and the next session plans from the sentence.** ⛔ **It cost a whole
@@ -3601,7 +3601,7 @@ these shipped in this repo.
     commit that it was deleted.**
   *Per-diff question:* **does this diff do something a comment, a doc or a `BACKLOG` row says is not
   done? Then that text is part of the diff — grep the phrase, not the symbol.**
-  [`src/share.rs`, `src/peers.rs`, `B-101`, `B-102`]
+  [`src/domain/share.rs`, `src/adapters/peers.rs`, `B-101`, `B-102`]
 
 - **AP90 — A KNOB WHOSE ONLY CONSUMER IS A CONTAINER, AND WHOSE ONLY LAUNCHER DOES NOT FORWARD
   IT, IS A KNOB THAT DOES NOT EXIST — and the posture it names has never been run.** ⛔ **It held
@@ -3653,7 +3653,7 @@ these shipped in this repo.
     a run could find.
   *Per-diff question:* **is this validator's subject the same noun as mine, and does the kernel
   already have one predicate for it? Then assert what it ADMITS, not only what it refuses.**
-  [`src/person_files.rs::normalize_segment`, `entity_entity::path_rules_hold`, `B-106`]
+  [`src/domain/person_files.rs::normalize_segment`, `entity_entity::path_rules_hold`, `B-106`]
 
 - **AP92 — A SURFACE THAT DRIVES THE POLL IT READS FROM IS CORRECT ONLY WHILE SOMEBODY IS LOOKING
   AT IT.** ⛔ **It made a refused device invisible on every enforced desktop** (`B-107` step 3,
@@ -3683,7 +3683,7 @@ these shipped in this repo.
     same run would have been **zero**.
   *Per-diff question:* **would this poll still have to run with this window closed? Then it does
   not belong in the render — and its reader owes D27 a subscription of its own.**
-  [`src/device_authorizations.rs`, `src/views/system_overview/{mod,model}.rs`, `src/app.rs`, `B-107`]
+  [`src/adapters/device_authorizations.rs`, `src/shell/views/system_overview/{mod,model}.rs`, `src/shell/app.rs`, `B-107`]
 
 - **AP93 — A GRANT'S RESOURCE LIST HAS TO BE DERIVED FROM ITS SUBJECT. A CONSTANT IS CORRECT
   UNTIL THERE ARE TWO SUBJECTS — AND A PARTIAL GRANT FAILS ON THE SECOND HALF OF A TWO-STEP
@@ -3714,7 +3714,7 @@ these shipped in this repo.
     resources, never a suffix of a name that is a suffix of another name.
   *Per-diff question:* **does this grant name a constant that is really a property of what is
   being shared? Then derive it — and gate the LAST step of the read, not the first.**
-  [`src/share.rs::content_namespace`, `src/person_files.rs` two-peer gate, `B-9`, `B-106`]
+  [`src/domain/share.rs::content_namespace`, `src/domain/person_files.rs` two-peer gate, `B-9`, `B-106`]
 
 - **AP94 — *END TO END* SOURCED FROM A GATE IS A CLAIM ABOUT THE MODULE, NOT THE PRODUCT. A
   TWO-PEER GATE CAN PASS WHILE THERE IS NOWHERE A PERSON COULD STAND — AND THE GATE IS THE THING
@@ -3743,7 +3743,7 @@ these shipped in this repo.
   *Per-diff question:* **the words *end to end*, *a person can now*, *the product does* — which
   non-test caller makes that true? Name the file. If the answer is the gate, the claim is about
   the module.**
-  [`src/person_files.rs`, `HANDOFF-2026-11-10-b` §3, `CHECKPOINT-2026-11-10-c` §6, `B-113`]
+  [`src/domain/person_files.rs`, `HANDOFF-2026-11-10-b` §3, `CHECKPOINT-2026-11-10-c` §6, `B-113`]
 
 > ⭐ **A third shape keeps arriving beside these two and is NOT yet an anti-pattern — recorded as a
 > candidate so the next instance promotes it rather than re-deriving it: the intersection of a

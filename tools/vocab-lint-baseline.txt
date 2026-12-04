@@ -130,7 +130,7 @@
 #
 # app/feed/mirror — FIFTH ROW, 2026-09-11, and it is the one the prior paragraph
 #   said was waiting on the byte-fidelity republication path. That path is built
-#   (`src/feed_mirror.rs`), so the type is: the family now reads 6 declared /
+#   (`src/domain/feed_mirror.rs`), so the type is: the family now reads 6 declared /
 #   5 implemented, and `collection` is the only one left.
 #
 #   Honest and NOT debt we chose, on the same terms as its four siblings: arch
@@ -148,7 +148,7 @@
 # ⚠ THE ANALYZER CANNOT SEE A PARAMETRIC FAMILY BEING IMPLEMENTED, and this run
 #   is where that surfaced. `spec vocab` reports the `embed` family as
 #   **3 declared / 0 implemented** while this repo ships an
-#   `app/embed/{media_type}` encoder (`src/embed.rs`). The mechanism is in the
+#   `app/embed/{media_type}` encoder (`src/base/embed.rs`). The mechanism is in the
 #   analyzer's own source and its rule is individually correct: a literal ending
 #   in `/` is skipped, because `"app/share/records/"` is a tree PREFIX and
 #   "stripping the slash to make it look like a tag is how the first run of this

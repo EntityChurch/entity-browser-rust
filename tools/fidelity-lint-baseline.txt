@@ -6,7 +6,7 @@
 # here is a claim that somebody asked "whose bytes are these?" and answered
 # "ours". See tools/fidelity-lint.py for why a count would not do.
 #
-# Read src/obtained.rs before adding a row. The short version: re-encoding is
+# Read src/base/obtained.rs before adding a row. The short version: re-encoding is
 # correct when we ARE the author, and a defect when the value came from
 # somebody else — because it drops what we do not model and moves the address.
 
@@ -14,7 +14,7 @@
 # The session config at /{me}/…: read, one field derived from another
 # (`cfg.active = cfg.active_from_boot_surface()`), written back. We author it,
 # so our encoding is canonical for it.
-src/app.rs cfg deliberate-our-own-session-config
+src/shell/app.rs cfg deliberate-our-own-session-config
 # `B-161` moved two read-modify-writes of our own state off a render read onto
 # `Peers::read_for_write`, which decodes at the write site. Same values as
 # before, same author: a site's preferences in MY namespace (bookmark, home,
@@ -24,12 +24,12 @@ src/content_site/prefs.rs prefs deliberate-our-own-site-prefs
 # gate saw a re-encode it never had: the old write went through a local
 # `write(`, which is not a verb here. It was always there. Our own config,
 # and every one of these writes IS an edit of it.
-src/session_config.rs cfg deliberate-our-own-session-config
-src/views/games/mod.rs st deliberate-our-own-window-state
+src/shell/session_config.rs cfg deliberate-our-own-session-config
+src/shell/views/games/mod.rs st deliberate-our-own-window-state
 # `B-178` step 5 moved a follow's amend (`via`, a petname) onto `Peers::rewrite`;
 # the old write was `seed_write`, which this gate does not count. A follow row
 # is the reader's private record (FEED §2.4): ours, and the amend IS an edit.
-src/feed_follows.rs follow deliberate-our-own-follow-row
+src/domain/feed_follows.rs follow deliberate-our-own-follow-row
 
 # -- The site editor: the rewrite IS the feature -------------------------------
 # `rebuild_nav` and the page-rename path decode our own site's manifest, change
@@ -47,15 +47,15 @@ src/feed_follows.rs follow deliberate-our-own-follow-row
 # user behaviour). Fixing it needs a merge-preserving edit (decode to a Value,
 # mutate one key, re-encode), which is a different mechanism from `Obtained<T>`
 # and should be built when it is reachable, not before.
-src/views/site_editor/model.rs manifest deliberate-editing-our-own-site
-src/views/site_editor/model.rs sp deliberate-editing-our-own-site
+src/shell/views/site_editor/model.rs manifest deliberate-editing-our-own-site
+src/shell/views/site_editor/model.rs sp deliberate-editing-our-own-site
 
 # -- Name reuse, not a decode --------------------------------------------------
 # `WorkFile { .. }` is constructed fresh from the caller's bytes at the write
 # site; the flagged binding is a different `file` earlier in the module. The
 # heuristic keys on the name, so this is a known false positive rather than an
 # unanswered question.
-src/folder_sync.rs kept not-a-decode-constructed-fresh
+src/domain/folder_sync.rs kept not-a-decode-constructed-fresh
 
 # ⛔ RETIRED 2026-11-04 (`B-62` increment 6b). The row existed because
 # `ensure_demo_set` writes an authored `AppCatalog` while a DIFFERENT binding

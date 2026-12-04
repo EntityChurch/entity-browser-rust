@@ -61,6 +61,7 @@ PARTS = [
      "peer_mode "  # a two-arm enum, used by base codecs; no dependencies
      + _cs("format")),  # the site wire vocabulary; uses only `embed` (BR-20d-2)
     ("adapters",
+     "adapters "  # the part's own directory (P5): its mod.rs declares the members, nothing else
      "peers peers_worker writer_handle dispatch_handle window_watch remote_read composition "
      "inspect_router persistence event_log_writer access_log_store late_establish tree_children "
      "boot net capabilities multitab diagnostics watchdog frame_wedge boot_diagnostics build_id "
@@ -73,6 +74,7 @@ PARTS = [
                        # beside storage_durability's banners; persistence reports through it
      "refresh_ledger"),  # D25's who-set-it record; no DOM, read by the site cache
     ("domain",
+     "domain "  # the part's own directory (P5)
      "content_site open_link open_target script_pin " + _cs(
          "demo_content resolver signed_fetch origins named_site discovery foreign_cache http_poll cache "
          "session_cache read render doc_css location embed prefs paths signed_root") + " "
@@ -84,14 +86,16 @@ PARTS = [
      "feed_mirror feed_peer feed_publish feed_read feed_route feed_tree "
      "apps program_host app_fs app_reach app_sandbox "
      "publish_axes " + _cs("publish static_export registry_publish publish_layout ingest name_dispatch "
-                          "publish_fixture")),  # the published tree's writer, not a probe (BR-20d-2)
+                          "publish_writer")),  # the published tree's writer, not a probe (BR-20d-2)
     ("shell",
+     "shell "  # the part's own directory (P5)
      "doctor monitor verification_ladder build_slots build_update chain_trace_cache event_log_cache "
      "window window_hydration window_order windowing_mode desk desks parcel tiling status_bar action "
      "selection_source session_config deployment_config user_themes "
      "selection roster window_index window_size tree_click "  # windowing code: uses Peers and WindowId
      "views dom window_registry boot_fast_paint app main bin app_host"),
     ("probes",
+     "probes "  # the part's own directory (P5)
      "commit_probe same_pass_probe share_probe revision_probe crossimpl_feed share_crossimpl_fixture "
      "feed_joint_fixture " + _cs(
          "multi_device_sequence crossimpl_go crossimpl_go_live "
@@ -206,11 +210,22 @@ def strip_probe_gated(raw):
         i = j
 
 
+# A part's own directory (P5). A module moved into one keeps its own name as its unit —
+# `adapters/peers.rs` is `peers`, as it was at the root — so the map, the ledger keys and the
+# cycle report keep their resolution; without this the whole directory read as ONE unit and the
+# adapters' 7-cycle vanished from the report unfixed (2026-11-22 (h)). A module that was born
+# inside one (`base/ids.rs`) takes the directory's part unless the map names it.
+PART_DIRS = {"base", "adapters", "domain", "shell", "probes"}
+
+
 def unit_of(rel):
-    """`content_site/publish.rs` → `content_site::publish`; `views/chat/mod.rs` → `views`."""
+    """`content_site/publish.rs` → `content_site::publish`; `views/chat/mod.rs` → `views`;
+    `adapters/peers.rs` → `peers`; `adapters/mod.rs` → `adapters`."""
     parts = rel[:-3].split("/")
     if parts[-1] == "mod":
         parts = parts[:-1]
+    if parts[0] in PART_DIRS and len(parts) > 1:
+        parts = parts[1:]
     if parts[0] in SPLIT and len(parts) > 1:
         return "::".join(parts[:2])
     return parts[0]
@@ -218,6 +233,8 @@ def unit_of(rel):
 
 def target_of(path):
     parts = path.split("::")
+    if parts[0] in PART_DIRS and len(parts) > 1:
+        parts = parts[1:]
     return "::".join(parts[:2]) if parts[0] in SPLIT and len(parts) > 1 else parts[0]
 
 
@@ -303,7 +320,23 @@ def measure():
     files = []
     for d, _, fs in os.walk(SRC):
         files += [os.path.join(d, f) for f in fs if f.endswith(".rs")]
-    units = {unit_of(os.path.relpath(f, SRC)) for f in files}
+    units, home = set(), {}
+    for f in files:
+        rel = os.path.relpath(f, SRC)
+        u = unit_of(rel)
+        top = rel.split("/")[0]
+        d = top if top in PART_DIRS and "/" in rel else None
+        if u in home and home[u] != d:
+            sys.exit(f"part-map: FAIL — `{u}` is a unit in two places ({home[u] or 'src'}/ and {d or 'src'}/)")
+        home[u] = d
+        units.add(u)
+    for u, d in home.items():
+        if d is None or u == d:
+            continue
+        if u not in PART:
+            PART[u] = d  # born in its part's directory
+        elif PART[u] != d:
+            sys.exit(f"part-map: FAIL — `{u}` lives in src/{d}/ but the map puts it in `{PART[u]}`")
     edges, symbols = collections.Counter(), collections.Counter()
     for f in files:
         a = unit_of(os.path.relpath(f, SRC))

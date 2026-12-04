@@ -75,7 +75,7 @@ use entity_hash::Hash;
 
 use super::format::{NavItem, SiteManifest, SitePage};
 use super::http_poll::{BinSource, Freshness, PollError};
-use super::publish_fixture::emit_owned_sites;
+use super::publish_writer::emit_owned_sites;
 use super::read::OwnedSite;
 use super::signed_fetch::{resolve_signed, PinnedPublisher, SignedFetchError, SignedSession};
 use super::signed_root::{RootProjector, SignedRootReport, PUBLISHED_ROOT_REL};

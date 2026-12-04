@@ -66,9 +66,9 @@ handlers. This is the **only** render path — there is no canvas path and no
 render-mode toggle.
 
 - **Shadow DOM** isolates per-window styles; chrome colors theme via CSS custom
-  properties (`src/theme_tokens.rs`), content sites via a `--site-*` overlay.
+  properties (`src/base/theme_tokens.rs`), content sites via a `--site-*` overlay.
 - **Reactivity is subscription-driven** (not snapshot/hash polling, removed in
-  Phase 4). Each window owns a `WindowWatch` (`src/window_watch.rs`) that wraps
+  Phase 4). Each window owns a `WindowWatch` (`src/adapters/window_watch.rs`) that wraps
   the SDK's L0 `ctx.store().subscribe(prefix, callback)` primitive; tree writes
   flip a per-window dirty flag and the renderer rebuilds only dirty sections.
 
@@ -77,7 +77,7 @@ for the action/runtime flow.
 
 ## Peers: the multi-SDK `Peers` router
 
-The app-layer peer type is **`Peers`** (`src/peers.rs`), **not** a single
+The app-layer peer type is **`Peers`** (`src/adapters/peers.rs`), **not** a single
 `PeerManager`. `Peers` holds `sdks: Vec<Sdk>` + `peer_routes: HashMap<peer_id,
 idx>`, where `Sdk = Direct(PeerManager) | Worker(WorkerPeerStore)`:
 
@@ -107,7 +107,7 @@ hold only `window_id` + `peer_id`.
   workspace/windows/{id}/state   — per-window state (navigation, form fields)
 ```
 
-Path conventions live in `src/app_paths.rs` (application layer) — the SDK is
+Path conventions live in `src/base/app_paths.rs` (application layer) — the SDK is
 generic (`PeerContext::scope(prefix)`); apps own their `app/{app-id}/…`
 namespace. Per-window state is removed from the tree when a window closes; global
 state persists across instances. App-tier state that isn't per-window also lives
@@ -122,7 +122,7 @@ the security boundary.
 
 ## Windows (19 types)
 
-The roster is **one source** — `src/window_registry.rs` (`standard_window_types`),
+The roster is **one source** — `src/shell/window_registry.rs` (`standard_window_types`),
 drift-guarded and read by both the registrar and the startup-surface settings
 control. Each `WindowType` carries a `WindowScope` (System | Peer); the command
 palette and boot-target picker filter by it.

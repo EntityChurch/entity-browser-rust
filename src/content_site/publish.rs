@@ -859,10 +859,10 @@ struct DeployConfigSpec {
 /// reads, and the deployer would ship a startup that opens less than they wrote.
 /// A `layout` step naming a layout is checked at emit, against the merged
 /// document, because another publish may have declared it.
-fn parse_step_flags(
-    startup: Option<&str>,
-    layouts: &[String],
-) -> Result<(Option<Vec<crate::open_link::Step>>, std::collections::BTreeMap<String, Vec<crate::open_link::Step>>), String> {
+/// `--startup`'s steps, and each `--layout`'s by name.
+type StepFlags = (Option<Vec<crate::open_link::Step>>, std::collections::BTreeMap<String, Vec<crate::open_link::Step>>);
+
+fn parse_step_flags(startup: Option<&str>, layouts: &[String]) -> Result<StepFlags, String> {
     use crate::open_link::{one, steps_from_query, OpenLink, Step};
     let read = |what: &str, raw: &str| -> Result<Vec<Step>, String> {
         let steps = steps_from_query(raw);
@@ -7936,7 +7936,7 @@ mod tests {
     //
     // The catalog is deliberately IDENTICAL across the two publishes. That is
     // not a simplification, it is the production shape: `AppEntry` carries no
-    // content hash and no version (`src/apps/format.rs`), so two publishes with
+    // content hash and no version (`src/domain/apps/format.rs`), so two publishes with
     // entirely different app code emit byte-identical catalogs — devops measured
     // exactly that, 139/139 objects byte-identical at the edge. The **only**
     // thing that moves between v1 and v2 is the bundle, which is precisely the

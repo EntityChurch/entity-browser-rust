@@ -4,8 +4,8 @@
 # "A standard without a gate is a suggestion" — the 2026-07-14 UI audit's
 # core finding (AUDIT-UI-STANDARDIZATION-2026-07-14 §5.2): the S1–S8 standard
 # existed, nothing failed a diff that violated it, so every window drifted.
-# This script makes drift cost something. It counts, per file under src/dom/
-# and src/views/:
+# This script makes drift cost something. It counts, per file under src/shell/dom/
+# and src/shell/views/:
 #
 #   atoms  — raw create_element("button"|"input"|"select"|"textarea");
 #            build these via dom/components.rs (button/text_input/select).
@@ -29,16 +29,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 BASELINE=tools/ui-lint-baseline.txt
-# Files exempt from the raw-UI counts. The `src/dom/*` entries are the atom /
+# Files exempt from the raw-UI counts. The `src/shell/dom/*` entries are the atom /
 # token / util definitions themselves — the place raw elements and literal
-# colours are SUPPOSED to live. `demo_content.rs` is a different reason and the
-# distinction matters: it holds bundled demo **content** (a document that
-# renders in an opaque-origin frame, an SVG stored as asset bytes), which our
-# `--site-*` tokens cannot reach by construction. Its colours are data, not
-# theming — exempting it by name keeps them out of the raw-hex baseline instead
-# of normalizing content palettes as tolerated UI drift. Anything that renders
-# through our own DOM does not belong in an exempt file.
-ALLOW='^src/dom/(components|theme|style|util|content_site)\.rs$|^src/views/content_site/demo_content\.rs$'
+# colours are SUPPOSED to live. (`demo_content.rs` was exempt here by name — its
+# colours are bundled demo CONTENT, data our `--site-*` tokens cannot reach — until
+# P4 moved it to `src/content_site/`, outside this scan, 2026-11-22.) Anything that
+# renders through our own DOM does not belong in an exempt file.
+ALLOW='^src/shell/dom/(components|theme|style|util|content_site)\.rs$'
 
 # Occurrences of $1 (basic regex) in $2 — grep exits 1 on zero matches, which
 # `set -e -o pipefail` would turn into a hard abort, so swallow that case.
@@ -47,7 +44,7 @@ count() {
 }
 
 report() {
-    find src/dom src/views -name '*.rs' | LC_ALL=C sort | while read -r f; do
+    find src/shell/dom src/shell/views -name '*.rs' | LC_ALL=C sort | while read -r f; do
         [[ "$f" =~ $ALLOW ]] && continue
         # Flatten so multi-line calls (rustfmt splits args) still match.
         flat=$(tr '\n' ' ' <"$f")

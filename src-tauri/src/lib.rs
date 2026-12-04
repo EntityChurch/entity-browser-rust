@@ -87,7 +87,7 @@ fn connectable_host(addr: std::net::SocketAddr) -> String {
 ///
 /// ⭐ **THIS ONE IS AUTHORITATIVE** — it is the path actually mounted. Two other
 /// declarations have to follow it and no compiler can make them: the browser's
-/// `src/local_files.rs::SHARE_PREFIX` (this crate is workspace-excluded, so the
+/// `src/domain/local_files.rs::SHARE_PREFIX` (this crate is workspace-excluded, so the
 /// bin crate cannot import it), and the `local/files/shared/*` resource scope in
 /// `manager_grant.rs`, which is the capability that *authorizes* the read.
 /// `tools/share-prefix-check.py` in `make lint` compares all three (`B-89`).
@@ -469,7 +469,7 @@ async fn start_backend_peer(
     //
     // Both landed, and the sentence did not move — `AP89`, in the file that
     // decides the posture:
-    //   · **B1 is fixed.** `src/ops/execute.rs::execute` is the app's one
+    //   · **B1 is fixed.** `src/adapters/ops/execute.rs::execute` is the app's one
     //     dispatch chokepoint and heals a remote 403 by evict + reconnect +
     //     retry-once, citing `BUGLOG-2026-07-14` B1 by name. Every caller heals;
     //     the browse path is not special-cased because it does not have to be.

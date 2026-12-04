@@ -352,7 +352,7 @@ def main():
         # `sdp_exchange=INCOMPLETE, fed=0`, and caller-side retry did NOT fix
         # it. Chat never meets this because both sides poll each other at 5 Hz.
         #
-        # `src/reach_keeper.rs` is the app's answer: meeting someone registers
+        # `src/adapters/reach_keeper.rs` is the app's answer: meeting someone registers
         # the intent to be reachable to them, and while they are not connected
         # this peer probes them on a slow cadence — so A attempts because it
         # met B, not because a test typed a command at it. **The mutation check

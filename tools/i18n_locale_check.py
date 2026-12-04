@@ -34,7 +34,7 @@ project's history:
                    rather than a rule that bans it.
 
 The reference for all three structural checks is the **EN base itself**, parsed
-out of `src/i18n.rs`. It used to be `es`, which made the gate self-referential:
+out of `src/base/i18n.rs`. It used to be `es`, which made the gate self-referential:
 it proved the overlays agreed with each other, never that they matched the
 source of truth. A key added to `EN` and to no overlay was invisible — `es`
 lacked it too, so the reference lacked it, so nothing was missing. Every other
@@ -55,7 +55,7 @@ import re
 import sys
 
 LOCALES_DIR = 'locales'
-EN_SRC = os.path.join('src', 'i18n.rs')
+EN_SRC = os.path.join('src', 'base', 'i18n.rs')
 EN_ANCHOR = 'pub const EN: &[(&str, Message)] = &['
 
 # Overlays that are deliberately partial, mapping locale id -> reason. The

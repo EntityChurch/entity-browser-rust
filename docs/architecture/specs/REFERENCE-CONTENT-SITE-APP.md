@@ -42,7 +42,7 @@ goal (§14).
 ## 1. The two surfaces + the one renderer
 
 There are exactly two surfaces, and they share **one** pure DOM renderer
-(`src/dom/content_site.rs::render`). The renderer takes a renderer-neutral
+(`src/shell/dom/content_site.rs::render`). The renderer takes a renderer-neutral
 `SiteRenderOutput`, a `SiteNavHost`, and an `AssetResolver`, and builds DOM into
 a container. It touches no tree/model/peer state — that is the model's job.
 
@@ -477,7 +477,7 @@ papers render dir ──(ingest)──▶ entity tree ──(read)──▶ emit
   `Layout::BareRoot`), `--live=<origin>` (banner deep-link; **empty default =
   same-origin, portable**), `--deployment-config`, `--surface=`/`--window-type=`/`--locked`,
   `--config-site=`, `--prefix=<path>` (hosting-scope nesting; empty = byte-identical root).
-- **`publish_fixture.rs::emit_owned_sites`** writes the entity-native `.bin` +
+- **`publish_writer.rs::emit_owned_sites`** writes the entity-native `.bin` +
   content blobs; **`static_export.rs`** writes the legacy `.html` arm (rewriting
   in-site/cross-site/cross-peer links to projection paths, synthesizing
   section-index pages for bare dirs).
@@ -554,16 +554,16 @@ are set alongside it:
 | `src/content_site/render.rs` | `render_page` → `PageRender::Markup` (markdown, sanitized) or `::Document` (`format:html`, sandboxed); `markdown_to_html` |
 | `src/content_site/read.rs` | recursive tree reader → `OwnedSite` |
 | `src/content_site/publish.rs` | `publish` CLI verb + flags |
-| `src/content_site/publish_fixture.rs` | emit entity-native `.bin` + content blobs |
+| `src/content_site/publish_writer.rs` | emit entity-native `.bin` + content blobs |
 | `src/content_site/static_export.rs` | legacy `.html` projection + link rewriting + `Layout::{Projection,BareRoot}` |
 | `src/content_site/ingest.rs` | disk site dir → tree entities (papers render output) |
-| `src/deployment_config.rs` | parse/apply/emit `entity-deployment.json`; `expand_origin` |
-| `src/session_config.rs` | `SessionConfig`, `Profile`, `home_site`, `DEMO_SITE_ID`, site-mode state |
-| `src/views/content_site/{mod,model,output}.rs` | window controller, `ContentSiteModel`, renderer-neutral output shapes; `ensure_demo_site` |
-| `src/dom/content_site.rs` | host-agnostic renderer: `render`, `render_nav_bar`, sidebar, breadcrumbs, content, asset/image rewrite, `RESPONSIVE_CSS` |
-| `src/dom/site_overlay.rs` | `SiteOverlay` — full-page overlay, rebuild guard, subscription wiring |
-| `src/dom/site_directory.rs` | window-only directory rail |
-| `src/action.rs` | `Site{Navigate,Back,Open,BookmarkToggle,KeepToggle}`, `SiteOverlay{Navigate,Back}`, `ToggleSiteMode` |
+| `src/shell/deployment_config.rs` | parse/apply/emit `entity-deployment.json`; `expand_origin` |
+| `src/shell/session_config.rs` | `SessionConfig`, `Profile`, `home_site`, `DEMO_SITE_ID`, site-mode state |
+| `src/shell/views/content_site/{mod,model,output}.rs` | window controller, `ContentSiteModel`, renderer-neutral output shapes; `ensure_demo_site` |
+| `src/shell/dom/content_site.rs` | host-agnostic renderer: `render`, `render_nav_bar`, sidebar, breadcrumbs, content, asset/image rewrite, `RESPONSIVE_CSS` |
+| `src/shell/dom/site_overlay.rs` | `SiteOverlay` — full-page overlay, rebuild guard, subscription wiring |
+| `src/shell/dom/site_directory.rs` | window-only directory rail |
+| `src/shell/action.rs` | `Site{Navigate,Back,Open,BookmarkToggle,KeepToggle}`, `SiteOverlay{Navigate,Back}`, `ToggleSiteMode` |
 
 ---
 

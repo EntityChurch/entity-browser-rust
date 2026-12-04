@@ -127,7 +127,7 @@ const card = (name, meta, tag) =>
 const setEmpty = (el, msg) => { el.innerHTML = `<div class="empty">${esc(msg)}</div>`; };
 const setErr = (el, msg) => { el.innerHTML = `<div class="err">${esc(msg)}</div>`; };
 const shortId = (s) => (s && s.length > 18) ? s.slice(0, 8) + "…" + s.slice(-6) : (s || "?");
-// Peer mode → [pretty label, durability note]. Mirrors src/peer_mode.rs.
+// Peer mode → [pretty label, durability note]. Mirrors src/base/peer_mode.rs.
 const MODE_INFO = {
   "frontend":       ["frontend · main-thread", "durable in the system IndexedDB (leader tab)"],
   "backend-memory": ["backend · memory",       "ephemeral — data lost on reload"],

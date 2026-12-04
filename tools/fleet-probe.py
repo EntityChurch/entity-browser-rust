@@ -88,7 +88,7 @@ def meta_content(name, html):
 # incident actually pins, so they are probed rather than assumed.
 HASHED_REF = re.compile(r'["\'\(]([^"\'\)\s]*-[0-9a-f]{8,}(?:_bg)?\.(?:wasm|js))["\'\)]')
 # The main bundle's hash = the BUILD ID (§3.1). Mirrors the shape
-# `src/build_id.rs::parse_bundle_hash` and `sw.js` match — needle, 8+ hex, then a
+# `src/adapters/build_id.rs::parse_bundle_hash` and `sw.js` match — needle, 8+ hex, then a
 # REQUIRED extension. Applied to a filename already matched by `HASHED_REF`, not
 # to the raw document, so it cannot be hijacked by prose the way an unanchored
 # scan of `index.html` was on 2026-09-02.
@@ -203,7 +203,7 @@ def probe_domain(base, timeout):
         if p not in paths:
             paths.append(p)
     out["bundles"] = [p for p in paths if p not in ALWAYS]
-    # The BUILD IDENTITY, per design §3.1 and `src/build_slots.rs`: a build is
+    # The BUILD IDENTITY, per design §3.1 and `src/shell/build_slots.rs`: a build is
     # identified by its main bundle hash and merely *labelled* by the commit.
     # Derived from the bundle references already extracted above rather than by a
     # second scan of the document — the extension is what makes a prose mention of

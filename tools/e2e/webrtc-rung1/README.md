@@ -174,5 +174,5 @@ pick them up unchanged — the eventual loud-red is a readable line, not a worke
 | `spike_e2b_crosscontainer.py` | Falsifier: bare cross-container host-candidate WebRTC (no entity stack) — proves the network path. Run against a shared-bridge pair. |
 | `rendezvous_check/` | Standalone `entity-signaling` **consumer** (no upstream modification) that computes `glare_role`/`pair_key` for the live peer ids across all four encodings — the root-cause proof table in the routing doc. |
 
-The webrtc URL params the app reads (`src/session_config.rs`): `?worker=1` (webrtc is worker-only) +
+The webrtc URL params the app reads (`src/shell/session_config.rs`): `?worker=1` (webrtc is worker-only) +
 `&webrtc_node=ws://<host>:<port>&webrtc_node_peer=<node-id>&webrtc_enable=1`.

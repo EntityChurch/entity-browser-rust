@@ -27,15 +27,8 @@ use std::sync::{Arc, Mutex};
 use entity_ecf::{text, to_ecf};
 use entity_entity::Entity;
 use entity_sdk::{
-    InspectDispatchEvent, PeerContext, PeerContextBuilder, TreeChangeEvent,
+    InspectDispatchEvent, PeerContextBuilder, TreeChangeEvent,
 };
-
-fn make_ctx() -> PeerContext {
-    PeerContextBuilder::new()
-        .generate_keypair()
-        .build()
-        .expect("PeerContext build should succeed")
-}
 
 // =====================================================================
 // Demo 1: dispatch hook fires on real tree operations

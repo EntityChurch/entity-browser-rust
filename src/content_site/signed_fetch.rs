@@ -1021,7 +1021,7 @@ mod tests {
     use super::*;
     use crate::content_site::format::{NavItem, SiteManifest, SitePage};
     use crate::content_site::http_poll::{content_url, PollError};
-    use crate::content_site::publish_fixture::emit_owned_sites;
+    use crate::content_site::publish_writer::emit_owned_sites;
     use crate::content_site::read::OwnedSite;
     use crate::content_site::signed_root::RootProjector;
     use std::cell::RefCell;
@@ -1090,7 +1090,7 @@ mod tests {
 
     /// Minimal executor — these futures are `!Send` by design (a wasm
     /// `JsFuture` is), so no runtime is involved. Mirrors the one
-    /// `publish_fixture`'s tests use.
+    /// `publish_writer`'s tests use.
     fn block_on<F: Future>(future: F) -> F::Output {
         use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
         fn raw() -> RawWaker {

@@ -49,7 +49,7 @@ pub mod paths;
 pub mod prefs;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod publish;
-pub mod publish_fixture;
+pub mod publish_writer;
 /// B16 — the static registry emitter (native publisher only).
 #[cfg(not(target_arch = "wasm32"))]
 pub mod registry_publish;

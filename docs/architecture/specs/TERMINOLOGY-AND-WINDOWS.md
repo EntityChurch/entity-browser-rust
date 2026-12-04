@@ -65,7 +65,7 @@ Rule of thumb: `system_overview` = the *window*; `system_peers` = the *cards*;
 
 ## 2. Window taxonomy — where a window belongs
 
-A window has a `WindowScope` (`src/window.rs`). This is the deciding question for
+A window has a `WindowScope` (`src/shell/window.rs`). This is the deciding question for
 *where a feature goes*:
 
 | Scope | Binds to | Purpose | Windows |

@@ -87,7 +87,7 @@ Authored in `entity-apps`; the contract we consume is `entity-apps/docs/EMBEDDIN
 
 ## 3. The data model (entities + tree layout)
 
-Code: `src/apps/format.rs`, `src/apps/paths.rs`.
+Code: `src/domain/apps/format.rs`, `src/domain/apps/paths.rs`.
 
 Three CBOR entity types (thin wrappers, lossy `from_entity`, deterministic
 `to_entity` so identical bytes content-address + dedup):
@@ -113,7 +113,7 @@ games_bundle_path}`; save path: `app_paths::game_save_path`.
 
 ## 4. The runtime — the Games window
 
-Code: `src/views/games/mod.rs` (window), `src/dom/games.rs` (DOM + host loop).
+Code: `src/shell/views/games/mod.rs` (window), `src/shell/dom/games.rs` (DOM + host loop).
 
 A normal **Peer-scoped window** (16th type, in `window_registry`). Two views,
 chosen by view-state:
@@ -186,7 +186,7 @@ Rules (`GAMES_PLAYER_CSS` in `dom/games.rs`):
 
 Publish is a **generic "put this structured data where the app can pull it"**
 mechanism — the same two-hop `.bin` content data as a content site, a different
-subgraph. Code: `content_site::publish_fixture::emit_games`,
+subgraph. Code: `content_site::publish_writer::emit_games`,
 `content_site::http_poll::{fetch_games_catalog, fetch_games_bundle}`,
 `apps::read::read_all_games` / `apps::ingest::ingest_into`.
 
@@ -238,7 +238,7 @@ to this) → identical play/save experience, bundles arriving on demand.
 **8a, live consumer wiring — ✅ DONE.** The window fetches the
 catalog + bundle-on-click **from a registered origin** when absent locally, caching
 into MY store at the foreign peer's natural `/{peer}/apps/games/…` path — the same
-shape as `precache_origin_sites`. Pieces (`src/views/games/mod.rs`):
+shape as `precache_origin_sites`. Pieces (`src/shell/views/games/mod.rs`):
 - `games_source(peers, me) -> (peer, Option<origin>)` — **foreign-first** resolution:
   a registered foreign origin (the publish peer) wins over the locally-baked demo set
   (prefer one whose catalog is already cached, else the first registered origin;
@@ -272,13 +272,13 @@ below — now unblocked).
 
 | Area | Files |
 |---|---|
-| Data model | `src/apps/format.rs` (catalog/bundle/save), `src/apps/paths.rs` |
-| Ingest (disk→entities) | `src/apps/ingest.rs` (`read_dist`) |
-| Window | `src/views/games/mod.rs` (window, view-state, `ensure_demo_games`, fixtures) |
-| DOM + host loop + sizing | `src/dom/games.rs` (`render_grid`, `render_player`, `GAMES_PLAYER_CSS`, postMessage) |
-| Save-state path | `src/app_paths.rs::game_save_path` |
-| Registry | `src/window_registry.rs` (16th type) |
-| Publish-emit | `src/content_site/publish_fixture.rs::emit_games`; `src/content_site/publish.rs` (`--ingest-games`) |
+| Data model | `src/domain/apps/format.rs` (catalog/bundle/save), `src/domain/apps/paths.rs` |
+| Ingest (disk→entities) | `src/domain/apps/ingest.rs` (`read_dist`) |
+| Window | `src/shell/views/games/mod.rs` (window, view-state, `ensure_demo_games`, fixtures) |
+| DOM + host loop + sizing | `src/shell/dom/games.rs` (`render_grid`, `render_player`, `GAMES_PLAYER_CSS`, postMessage) |
+| Save-state path | `src/base/app_paths.rs::game_save_path` |
+| Registry | `src/shell/window_registry.rs` (16th type) |
+| Publish-emit | `src/content_site/publish_writer.rs::emit_games`; `src/content_site/publish.rs` (`--ingest-games`) |
 | Fetch transport | `src/content_site/http_poll.rs::{games_catalog_bin_url, games_bundle_bin_url, fetch_games_catalog, fetch_games_bundle}` |
 | web-sys features | `Cargo.toml` (`HtmlIFrameElement`, `MessageEvent`) |
-| Demo fixtures | `src/views/games/fixtures/` (all 11 `.html` + `index.json`) |
+| Demo fixtures | `src/shell/views/games/fixtures/` (all 11 `.html` + `index.json`) |

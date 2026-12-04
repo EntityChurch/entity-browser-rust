@@ -28,7 +28,7 @@
 //!    `default_connection_grants` covers for every authenticated connection and
 //!    nothing else in the app had noticed.
 //!
-//! ## Why the duplication with `src/composition.rs` is deliberate
+//! ## Why the duplication with `src/adapters/composition.rs` is deliberate
 //!
 //! The decode and the walk are ~40 lines that also exist in the app crate. They
 //! are **not** shared, and must not be: the whole question is whether *two

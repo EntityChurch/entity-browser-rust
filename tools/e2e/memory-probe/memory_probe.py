@@ -36,7 +36,7 @@ deletes it after the upload failed: space coming back, so the run shows whether 
 values — so the filler is random bytes, and `--quota-kib=256000` is an origin limit of ~50 MiB.
 
 Append `?allocfail=<bytes>` to the URL to make the allocator refuse any single
-request that large (`src/monitor/alloc.rs`, a test affordance). With files above
+request that large (`src/shell/monitor/alloc.rs`, a test affordance). With files above
 it, the run measures the real path from Rust's abort to the banner.
 """
 import json

@@ -235,7 +235,7 @@ what shipped.
   inspect verb set (the other 7 sub-ops shipped).
 - `Peers::sdks` Vec compaction — there is no `detach_worker_sdk`, so deleted `Backend*` peers
   leave an empty SDK slot until reload. Gated on upstream `WorkerProxy::terminate()`.
-- ~~Clippy nit in `src/views/shell/binding.rs`~~ — **closed**, no longer present.
+- ~~Clippy nit in `src/shell/views/shell/binding.rs`~~ — **closed**, no longer present.
 
 **Performance (ranked, ready)** — `docs/architecture/reviews/PERF-ANALYSIS.md` §7
 - **Entity Tree local-state refactor** — the biggest single win, and it establishes the per-window
@@ -255,14 +255,14 @@ what shipped.
 **Shell extraction**
 - Tier-E verbs still open: `revision`, `history`, `role` (SDK ops landed, verbs unwritten).
 - Standalone `entity-shell` binary + one-shot `dls` / `dcat` / `dexec`.
-- Persistence-helper consolidation, `src/app_paths.rs` vs crate helpers.
+- Persistence-helper consolidation, `src/base/app_paths.rs` vs crate helpers.
 
 **Open product decisions — need sign-off, not a unilateral call**
 - Stage-A2 tree search is half-wired: `set_search` exists, `flatten_visible` ignores it. It is a
   cross-impl shared-shape question with `entity-workbench-go`.
 - ~~`src/action_event.rs` keep-or-delete~~ — **deleted 2026-11-22**: it was a second copy of the vocabulary
   `GUIDE-ENTITY-WORKBENCH-APP` §6 already holds, with no caller in any implementation.
-- Query / count / execute hard-code the primary peer in `src/app.rs` — a latent peer-scoping bug. Fix
+- Query / count / execute hard-code the primary peer in `src/shell/app.rs` — a latent peer-scoping bug. Fix
   is to thread the window's `peer_id` through `Action::Query` / `Count` / `Execute`.
 
 **Persistence**
@@ -363,7 +363,7 @@ what shipped.
   work is extending a derived read-model, **not** adding a state. Needs i18n across 30 locales
   (`i18n-lint` baseline is empty — `raw=0` — and must stay that way).
 - **`MeetReach::NoNode` / `NeedsReload` still tell the user to reload.** The late-arm fix
-  (`src/late_establish.rs`) made that advice obsolete on the Direct arm; it remains correct on
+  (`src/adapters/late_establish.rs`) made that advice obsolete on the Direct arm; it remains correct on
   Worker. The same
   stale row survives in `RUNBOOK-TWO-MACHINES` §5 (`FAIL rendezvous … reload the page`).
 - **The establisher is primary-only.** Nothing technical requires it — an artifact of the seam

@@ -348,7 +348,7 @@ transitions are gradual.
 - DOM-only rendering; reactivity is subscription-driven via
   `WindowWatch` + per-window dirty flags (no global
   snapshot/generation mechanism)
-- Multi-SDK router `Peers` (`src/peers.rs`) — `Vec<Sdk>` +
+- Multi-SDK router `Peers` (`src/adapters/peers.rs`) — `Vec<Sdk>` +
   per-peer route map; primary slot is boot SDK, each
   Backend\*peer spawns a dedicated Worker SDK. The
   default-to-primary defect class is dead at the type level.

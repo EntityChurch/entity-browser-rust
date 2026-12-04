@@ -49,14 +49,14 @@ SRC = Path("src")
 
 # The two methods, each with the file that DEFINES it (excluded from the caller
 # scan, and asserted to exist — a definition that moved makes this gate blind).
-DEFINER = Path("src/peers.rs")
+DEFINER = Path("src/adapters/peers.rs")
 
 SCAN = "tree_scan_async"
 CHILDREN = "tree_children_async"
 
 # ⛔ The one licensed caller of the raw asymmetric read, with its reason.
 SCAN_LICENSED = {
-    "src/revision_probe.rs": (
+    "src/probes/revision_probe.rs": (
         "heads_by_list — the reading whose whole value is that the two arms "
         "DISAGREE, which is the K-20/B-93 evidence. Switching it to the "
         "children read would make both arms answer 0 and delete the evidence."
@@ -67,12 +67,12 @@ SCAN_LICENSED = {
 # prefix is flat. The prefix helper is named so the claim is auditable, and
 # flatness is checked in `app_paths`' own test, not here.
 CHILDREN_FLAT = {
-    "src/roster.rs": "app_paths::roster_prefix",
-    "src/peer_supersession.rs": "app_paths::peer_supersessions_prefix",
+    "src/shell/roster.rs": "app_paths::roster_prefix",
+    "src/adapters/peer_supersession.rs": "app_paths::peer_supersessions_prefix",
     "src/content_site/origins.rs": "app_paths::site_origins_prefix",
     # The probe reads several prefixes on purpose and RECORDS `directories_visible`
     # rather than branching on it — that recording IS the B-93 gate.
-    "src/revision_probe.rs": "(the B-93 gate reading — records the flag, by design)",
+    "src/probes/revision_probe.rs": "(the B-93 gate reading — records the flag, by design)",
 }
 
 # What counts as "this file withholds on a blind arm".

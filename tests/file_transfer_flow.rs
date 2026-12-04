@@ -1,6 +1,6 @@
 //! End-to-end proof that the **File Transfer window's actual flow works** —
 //! connect → list → pull(read) → upload(write) — against a real backend peer
-//! over a real WebSocket, exactly as `src/dom/file_transfer.rs` drives it
+//! over a real WebSocket, exactly as `src/shell/dom/file_transfer.rs` drives it
 //! (`Action::Execute` list, `Action::DownloadFile` read, `Action::UploadFile`
 //! write, all as `entity://{target}/local/files` ops). This is the thing the
 //! unit tests could not prove: that a file actually moves.
@@ -32,7 +32,7 @@ use entity_peer::{PeerBuilder, PeerConfig, PeerShared};
 const POLICY_TYPE: &str = "system/capability/policy-entry";
 
 /// The seeded file every fresh pairing has to transfer (`SHARE_PREFIX` +
-/// `DEFAULT_FILENAME`, `src/views/file_transfer/model.rs`).
+/// `DEFAULT_FILENAME`, `src/shell/views/file_transfer/model.rs`).
 const SEED_NAME: &str = "welcome.txt";
 const SEED_BODY: &[u8] = b"hello from the backend share";
 

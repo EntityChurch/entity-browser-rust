@@ -53,10 +53,6 @@ use std::pin::Pin;
 use entity_entity::Entity;
 use entity_hash::Hash;
 
-use super::format::{SiteManifest, SitePage};
-use super::location::Location;
-use super::resolver::{ResolveError, ResolvedPage};
-use crate::obtained::Obtained;
 
 /// Entity type of an Amendment-6 tree-leaf pointer.
 const HASH_POINTER_TYPE: &str = "system/hash";
@@ -230,7 +226,7 @@ pub async fn fetch_asset(
 /// HTTP URL of a site's static `pages.list` listing —
 /// `{origin}/{peer_id}/sites/{site_id}/pages.list`. A **plain newline-delimited
 /// slug list** (NOT a `.bin` entity — a one-hop fetch, no pointer/content
-/// indirection), emitted by `publish_fixture::write_pages_list`. The remote
+/// indirection), emitted by `publish_writer::write_pages_list`. The remote
 /// `.list` floor that lets a CDN-hosted site expose its sidebar + deep pages.
 pub fn pages_list_url(origin: &str, peer_id: &str, site_id: &str) -> String {
     format!("{}/{}/sites/{}/pages.list", origin.trim_end_matches('/'), peer_id, site_id)
@@ -256,7 +252,7 @@ pub async fn fetch_pages_list(
 /// `{origin}/{peer_id}/sites.list`. The PEER-level enumeration artifact (the
 /// sibling of each site's `pages.list`): the set of site ids a peer hosts, so a
 /// remote consumer can list a peer's sites before visiting any. Emitted by
-/// `publish_fixture::write_sites_lists`.
+/// `publish_writer::write_sites_lists`.
 pub fn sites_list_url(origin: &str, peer_id: &str) -> String {
     format!("{}/{}/sites.list", origin.trim_end_matches('/'), peer_id)
 }
@@ -439,11 +435,11 @@ impl BinSource for FetchBinSource {
 /// ⛔ **The most one cross-site fetch may hand this tab** (`B-153` M14) — one
 /// URL is one entity, and nothing a publisher can name is bigger: a file is
 /// chunked (FastCDC's largest chunk is 2 MiB), and the largest single entity
-/// shipped, a deployed app bundle, is ~15 MB. Twice [`crate::file_offer::MAX_OFFER_BYTES`]
+/// shipped, a deployed app bundle, is ~15 MB. Twice [`crate::base::bytes::MAX_OFFER_BYTES`]
 /// — the ceiling a whole file is held at — leaves that room and still refuses
 /// an origin that answers with a gigabyte, which before this was copied into
 /// wasm whole and killed the tab.
-pub const MAX_FETCH_BYTES: u64 = 2 * crate::file_offer::MAX_OFFER_BYTES;
+pub const MAX_FETCH_BYTES: u64 = 2 * crate::base::bytes::MAX_OFFER_BYTES;
 
 /// Refuse a response that **declares** more than [`MAX_FETCH_BYTES`] — read off
 /// `Content-Length` before the body is read. `None` (no header, or not a
@@ -462,8 +458,8 @@ pub fn admit_body(url: &str, len: u64) -> Result<(), PollError> {
     if len > MAX_FETCH_BYTES {
         return Err(PollError::Decode(format!(
             "{url} answered with {}, over the {} one fetch may bring in",
-            crate::file_offer::human_bytes(len),
-            crate::file_offer::human_bytes(MAX_FETCH_BYTES),
+            crate::base::bytes::human_bytes(len),
+            crate::base::bytes::human_bytes(MAX_FETCH_BYTES),
         )));
     }
     Ok(())
@@ -519,126 +515,6 @@ async fn fetch_bytes(url: &str, freshness: Freshness) -> Result<Vec<u8>, PollErr
     Ok(bytes.to_vec())
 }
 
-/// Resolve the **render closure** (manifest + page) for `loc` over a
-/// [`BinSource`] rooted at `origin` — the async orchestration an
-/// `HttpPollResolver` runs in a `spawn_local`. Two two-hops: the manifest
-/// (whose `params.root` names the landing page when `loc.page` is empty),
-/// then the page, then the page's **embed-asset closure** (each `::embed` ref
-/// in the page body → that asset's two-hop bytes). It deliberately fetches
-/// **only** that closure — not siblings, not a path→hash index, not the site's
-/// other assets (the scale discipline, closure design §2). Asset fetches are
-/// **best-effort**: a missing/failed asset is skipped (the image degrades to
-/// its alt text), never fatal to the page resolve.
-pub async fn resolve_closure_via(
-    src: &dyn BinSource,
-    origin: &str,
-    loc: &Location,
-) -> Result<ResolvedPage, ResolveError> {
-    let pid = loc.peer_id.clone().unwrap_or_default();
-
-    // **The decode point, and the fact this used to throw away.** `PollError`
-    // already separates "the origin ANSWERED and it is not here" (404/410 — the
-    // one outcome an origin *chooses*) from every retryable failure; its own doc
-    // comment says collapsing the two is how "withheld" and "unreachable" arrive
-    // as the same value. This was `map_err(|_| ManifestMissing)`, which did
-    // exactly that, and every surface downstream then had to guess.
-    let manifest_ent = fetch_entity_two_hop(src, origin, &manifest_bin_url(origin, &pid, &loc.site_id))
-        .await
-        .map_err(|e| match e {
-            PollError::NotFound(_) => ResolveError::SiteWithdrawn,
-            // A 5xx, a dropped connection, a truncated pointer, a hash mismatch:
-            // we do not know what the publisher carries, and must not say we do.
-            _ => ResolveError::OriginUnreachable,
-        })?;
-    // ⭐ **The publisher's entity travels with the decoded view.** This is the
-    // one arm that holds somebody else's bytes, and until 2026-09-16 it decoded
-    // them and dropped them three stack frames before the cache write-through
-    // re-encoded from the struct. See [`crate::obtained`] for the measurement.
-    let manifest = Obtained::decoded_from(manifest_ent, SiteManifest::from_entity);
-
-    let page_slug = if loc.page.is_empty() { manifest.root().to_string() } else { loc.page.clone() };
-
-    let page = match fetch_entity_two_hop(src, origin, &page_bin_url(origin, &pid, &loc.site_id, &page_slug)).await {
-        Ok(page_ent) => Obtained::decoded_from(page_ent, SitePage::from_entity),
-        Err(_) => {
-            // No page entity here. If the static `pages.list` shows this slug
-            // is a SECTION (has descendant pages), render a generated
-            // section-index — same as the local resolver — so a remote
-            // intermediate path (reached from a breadcrumb/sidebar) is a real
-            // destination, not a dead end. Otherwise it's genuinely missing.
-            let slugs = fetch_pages_list(src, origin, &pid, &loc.site_id).await.unwrap_or_default();
-            let children =
-                super::discovery::children_from_slugs(&slugs, &format!("{page_slug}/"));
-            if children.is_empty() {
-                return Err(ResolveError::PageMissing);
-            }
-            // Ours — synthesized from the slug listing, not served by anyone.
-            Obtained::authored(super::resolver::section_index_page(&page_slug, &children))
-        }
-    };
-
-    // The embed-asset closure: each `::embed` ref in the body → the asset's
-    // two-hop bytes, so the cache write-through can land them in MY store where
-    // the renderer's resolver reads them. Site-local refs only
-    // (`asset_name_from_ref` gates external/escaping refs). Best-effort.
-    let mut assets = Vec::new();
-    let mut content: Vec<Entity> = Vec::new();
-    let mut have: std::collections::BTreeSet<Hash> = std::collections::BTreeSet::new();
-    for reference in super::embed::embed_refs(&page.body) {
-        let Some(name) = super::paths::asset_name_from_ref(&reference) else {
-            continue;
-        };
-        if let Ok(ent) = fetch_asset(src, origin, &pid, &loc.site_id, &name).await {
-            let asset = Obtained::decoded_from(ent, super::format::SiteAsset::from_entity);
-            if asset.from_legacy_encoding {
-                // Reported at the FETCH, once per asset, never in the render
-                // loop — a papers page has twenty figures and would emit
-                // twenty lines a frame. This is the instrument behind the
-                // legacy read: without it, "is that arm still load-bearing?"
-                // has no answer short of grepping every origin.
-                tracing::info!(
-                    peer = %pid,
-                    site = %loc.site_id,
-                    asset = %name,
-                    "site asset served in the RETIRED pre-A-27 encoding — the origin has not \
-                     republished since the pointer arm landed"
-                );
-            }
-            // A pointer asset's bytes are a second fetch — the blob, then
-            // every chunk it names. Best-effort like the asset itself: a
-            // figure whose closure the origin cannot serve leaves the page
-            // rendering without it, which is what the `None` arm of
-            // `rewrite_images` already draws.
-            if let Some(blob) = asset.pointer() {
-                match fetch_blob_closure(src, origin, &blob).await {
-                    Ok(entities) => {
-                        for e in entities {
-                            if have.insert(e.content_hash) {
-                                content.push(e);
-                            }
-                        }
-                    }
-                    Err(e) => tracing::warn!(
-                        asset = %name,
-                        blob = %blob.to_hex(),
-                        error = %e,
-                        "asset pointer closure not served by the origin"
-                    ),
-                }
-            }
-            assets.push((name, asset));
-        }
-    }
-
-    Ok(ResolvedPage {
-        location: Location { peer_id: Some(pid), site_id: loc.site_id.clone(), page: page_slug },
-        manifest,
-        page,
-        assets,
-        content,
-    })
-}
-
 /// Fetch a `system/content/blob` and every chunk it names, over the
 /// hash-addressed content route.
 ///
@@ -673,7 +549,7 @@ pub async fn fetch_blob_closure(
 /// Fetch one entity by its `.bin` leaf URL via the Amendment-6 two-hop:
 /// GET the pointer → [`crack_pointer`] → GET `/content/{hex33}` →
 /// [`verify_and_decode`].
-async fn fetch_entity_two_hop(
+pub(super) async fn fetch_entity_two_hop(
     src: &dyn BinSource,
     origin: &str,
     bin_url: &str,
@@ -862,6 +738,8 @@ mod tests {
     use super::*;
     use crate::content_site::format::{NavItem, SiteManifest, SitePage};
     use crate::content_site::http_poll::fixture::PublishedFixture;
+    use crate::content_site::location::Location;
+    use crate::content_site::resolver::{resolve_closure_via, ResolveError};
 
     /// ⛔ `B-153` M14: **a cross-site fetch has a ceiling.** Over it, a declared
     /// `Content-Length` is refused before the body is read, and a body is refused

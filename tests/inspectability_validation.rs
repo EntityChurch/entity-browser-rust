@@ -21,7 +21,7 @@
 //!
 //! **B1 + Chain Trace pipeline (cache observation of substrate-
 //! written markers)** is validated in-binary at
-//! `src/chain_trace_cache.rs` — integration tests can't reach our
+//! `src/shell/chain_trace_cache.rs` — integration tests can't reach our
 //! crate's modules because we ship a binary, not a library. See the
 //! tests there for the end-to-end marker → cache → window snapshot
 //! check.

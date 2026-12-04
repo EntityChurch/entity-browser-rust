@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 /// `peers.rs` is the hatches' definition home (defs + internal self-calls
 /// + the `#[cfg(test)] test_seed_ctx` accessor) — not a caller budget.
-const HOME_FILE: &str = "src/peers.rs";
+const HOME_FILE: &str = "src/adapters/peers.rs";
 
 /// Files allowed to call `Peers::direct_peer_context` (Direct-only L0
 /// `PeerContext`). The arm-aware *write* seeds (site-mode, origins,
@@ -31,15 +31,15 @@ const HOME_FILE: &str = "src/peers.rs";
 /// `Peers::seed_write` and no longer touch the hatch. The sole remaining
 /// caller is genuinely Direct-only and degrades gracefully on Worker.
 const DIRECT_PEER_CONTEXT_ALLOWED: &[&str] = &[
-    "src/views/shell/binding.rs", // shell identity ops: Direct-only, return "not supported on Worker-arm peer"
-    "src/views/chat/delivery.rs", // chat delivery subscribe_at: Direct-only (main-thread PeerContext); no-ops on Worker (proxy-routed remote subscribe is a TODO)
+    "src/shell/views/shell/binding.rs", // shell identity ops: Direct-only, return "not supported on Worker-arm peer"
+    "src/shell/views/chat/delivery.rs", // chat delivery subscribe_at: Direct-only (main-thread PeerContext); no-ops on Worker (proxy-routed remote subscribe is a TODO)
 ];
 
 /// Files allowed to call `Peers::direct_peer_shared` (Direct-only
 /// `PeerShared`). All primary-bootstrap / engine-startup, `Option`-handled.
 const DIRECT_PEER_SHARED_ALLOWED: &[&str] = &[
-    "src/app.rs",                 // engine startup + fetch wiring (primary)
-    "src/views/shell/model.rs",   // shell native ws-listen test/server path
+    "src/shell/app.rs",                 // engine startup + fetch wiring (primary)
+    "src/shell/views/shell/model.rs",   // shell native ws-listen test/server path
 ];
 
 fn src_dir() -> PathBuf {
@@ -148,7 +148,7 @@ fn direct_peer_shared_callers_are_budgeted() {
 /// modules stripped) each file that does is named here with its reason; a new one turns this red.
 const KERNEL_REACH: &[&str] = &[".peer_shared(", ".shared()", "content_store.put(", "location_index."];
 const KERNEL_REACH_ALLOWED: &[&str] = &[
-    "src/peers.rs",                    // the roads' home: boot starts the engines (`start_engines`)
+    "src/adapters/peers.rs",                    // the roads' home: boot starts the engines (`start_engines`)
     "src/content_site/signed_root.rs", // native `publish` only: the publisher signs its own root on its own peer
     "src-tauri/src/lib.rs",            // the desktop node's boot starts its engines
 ];

@@ -184,7 +184,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   that the e2e monolith's fixed-sleep steps missed (falsified: two different steps red without the fix). Sizes are
   remembered by content hash (`StorageModel::sizes`). *Before adding work to a render, check what its watch covers.*
 
-- **A WINDOW'S HEIGHT HAS ONE APPLIER, AND IT IS NEVER A REBUILD — `src/window_size.rs`, 2026-09-14
+- **A WINDOW'S HEIGHT HAS ONE APPLIER, AND IT IS NEVER A REBUILD — `src/shell/window_size.rs`, 2026-09-14
   (BACKLOG B-5).** Three sources — a drag in progress, the remembered size per *size key* (window type,
   or `{type}/{set}/{app}` while an app runs), and the Apps player's **fit** from the app's own `x-view`
   report — resolve in `window_size::resolve`, and only the renderer's per-frame reconcile writes
@@ -208,7 +208,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   design §8, a deployment booting `surface=window`).
 
 - **A WINDOW THAT REBUILDS EVERY SECOND LOSES `<details>` AND CLIPS A GRAPH'S NEWEST END — the System
-  Monitor, 2026-09-14 (`src/dom/system_monitor.rs`, `src/monitor/`).** Two things only a screenshot
+  Monitor, 2026-09-14 (`src/shell/dom/system_monitor.rs`, `src/shell/monitor/`).** Two things only a screenshot
   showed, with every test green: **(1)** a pane-wide braille graph wider than its pane was clipped on
   the RIGHT, which is where the newest samples are, so the CPU graph rendered **blank** while its
   figure line updated — the fix is `direction:rtl` on the box (it overflows left) with the text set
@@ -286,7 +286,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   up three shades of blue. It is **not** a replacement for `collapsible_header`: that one holds
   `open` in the model so a subscription firing mid-entry cannot collapse a form somebody is typing
   into; a `<details>` re-renders closed on every repaint, which is right for a section that is
-  closed by default. `src/dom/peer_connections.rs` went **styles 7 → 2** and the baseline moved with
+  closed by default. `src/shell/dom/peer_connections.rs` went **styles 7 → 2** and the baseline moved with
   it in the same commit.
 
 - **A window id is REUSED, and window state outlives the window — so a decoder that trusts
@@ -314,7 +314,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   shares the codec via `AppViewState::from_entity_as` / `to_entity_as`. The matrix asserts
   type **distinctness before** the cross-check, because the cross-check skips
   `writer == reader` and was green the whole time those two were merged.
-  **Take the census with `grep -rln window_state_path src/views/`, not with the entity-type
+  **Take the census with `grep -rln window_state_path src/shell/views/`, not with the entity-type
   literal** — the literal grep missed three of eleven (`content_site` and `games` had already
   promoted the literal to a constant, and `programs` writes through another module's codec).
   Two things it is easy to overstate, so don't: the adoption is **inert in production today**
@@ -353,7 +353,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   Same mechanism, opposite requirement — decide per surface.
 
 - ⭐⭐ **A WARNING THAT REPORTS A RATE AND NOT A CULPRIT IS A NUMBER, NOT EVIDENCE — and the
-  breakdown was already computed FOUR LINES BELOW IT (2026-09-16, `src/rebuild_attribution.rs`).**
+  breakdown was already computed FOUR LINES BELOW IT (2026-09-16, `src/base/rebuild_attribution.rs`).**
   The 2026-09-15 crash capture carries **32** occurrences of `DOM: HIGH REBUILD RATE
   rebuilds_per_sec=13 total=4438` and not one names a window. In the same function,
   `DOM: SLOW REBUILD` prints a full per-section breakdown out of `section_timings` — which
@@ -372,14 +372,14 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   a section being *removed*, which contributes no timing entry: an empty culprit list would be
   indistinguishable from an unwired instrument, so removals and palette rebuilds are counted and
   an empty interval says *"nothing attributed"* in words.
-  Decision native (`make test`, 7 tests) because `src/dom/` is wasm-only; **wiring** gated by
+  Decision native (`make test`, 7 tests) because `src/shell/dom/` is wasm-only; **wiring** gated by
   `make e2e-worker T=a_high_rebuild_rate`, falsified. `?rebuildrate=<n>` lowers the threshold —
   test affordance, same shape as `?bootstall=`, nothing in the product sets it. Stated bound: the
   `forced=` arm is gated natively only; reaching it from a browser needs a mid-session locale
   switch.
 
 - ⭐⭐ **A SPARKLINE'S SCALE DECIDES WHETHER ITS HEIGHT SAYS ANYTHING, AND OURS SAID NOTHING
-  ACROSS THE WHOLE RANGE THE COLOURS DISCRIMINATE (2026-09-16, `src/status_bar.rs`).** The status
+  ACROSS THE WHOLE RANGE THE COLOURS DISCRIMINATE (2026-09-16, `src/shell/status_bar.rs`).** The status
   bar's held-time gauge filled against **1000 ms** — the obvious scale, *a second* — while the
   `Good`/`Warn` boundary is 50 ms and `Warn`/`Bad` is 200 ms. A braille cell has **four** dot
   levels, so the entire Good band and most of Warn resolved to one dot, which `braille_axis`
@@ -886,7 +886,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
     said so for listings all along; `boot_load` already applied it to the session config
     (*"the durable tree, not the cold cache mirror"*). Nav state simply never got it.
   - **Writing a NEW window that persists state? The census will stop you forgetting.**
-    `tests/window_hydration_census.rs` enumerates every `src/views/` surface that touches
+    `tests/window_hydration_census.rs` enumerates every `src/shell/views/` surface that touches
     `window_state_path` and requires each to be classified `Hydrates` (overrides the hook) or
     `ReReads` (reads afresh per use, so it caches nothing to be wrong about). The table asserts
     its own length, so a new surface is red until someone answers the question. **The axis is
@@ -1098,7 +1098,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
     ours" are different questions, and enumerating is not owning.**
 - **Preserve the public SDK surface** even with no current callers (`#[allow(dead_code)]`,
   ask before removing) — the SDK is a product surface for any consumer, not just this app.
-- **Hosted/backend peers are LOCAL** — they live in the app's `Peers` router (`src/peers.rs`),
+- **Hosted/backend peers are LOCAL** — they live in the app's `Peers` router (`src/adapters/peers.rs`),
   each its own Direct/Worker SDK; only the Direct arm exposes a `PeerContext`
   (`peer_context(pid)` is `Some` only there). **Remote/external peers live in the connection
   pool**, reached via `entity://` URIs through the local peer's execute dispatch — never via
@@ -1374,7 +1374,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   `connections.rs` and handed the address back on every `maintain-peer` — the
   same inversion as the deleted `connection_health` mirror, with `no transport
   profile for peer` after a reload as its symptom. `Peers::connect_peer` now
-  publishes it (`src/transport_profiles.rs`, proof
+  publishes it (`src/adapters/transport_profiles.rs`, proof
   `a_dialed_address_survives_losing_the_pooled_connection`). Rules that bind:
   **only an explicitly dialed address is published** — a traversal (WebRTC)
   connection MUST publish none, an invariant held structurally by the publish
@@ -1898,7 +1898,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   surface that hands out a peer id, or depends on a stranger reaching it, owes the
   same check. [AP22]
 - **THE PRECONDITIONS WERE ALL DOCUMENTED AND NONE OF THEM SAID ANYTHING ON THE MACHINE WHERE THEY
-  FAILED — `src/readiness.rs` + the Shell's `net` verb + `docs/RUNBOOK-TWO-MACHINES.md`.** Every way
+  FAILED — `src/adapters/readiness.rs` + the Shell's `net` verb + `docs/RUNBOOK-TWO-MACHINES.md`.** Every way
   a cross-machine connection silently does not happen was already in this file: an insecure origin
   disabling WebRTC and OPFS, a connector added but never reloaded [AP22], a meet from a non-primary
   peer, zero reflectors being a LAN-only posture. All prose, all correct, and the person who meets
@@ -1965,7 +1965,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   card is desktop-only behind the display gate, so no e2e phase reads it either. The gate asserts
   the **whole string** rather than `contains`: a swapped pair produces `no connector with peer-id
   ws://…` on somebody *else's* machine, which is the worst place to discover it.
-- **THE APP OBSERVES ICE CANDIDATE TYPES NOW — `src/reachability.rs`; the entry saying nothing did
+- **THE APP OBSERVES ICE CANDIDATE TYPES NOW — `src/adapters/reachability.rs`; the entry saying nothing did
   is CLOSED.** The gathered types **are** the topology, so *"no reflector configured"*, *"the
   reflector is down"*, *"both sides are restrictive"* and *"your friend closed their laptop"* stop
   arriving as one sentence. Design of record:
@@ -2396,7 +2396,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   the shell verb used the *bound* peer and so quietly managed a second registry),
   while the **call itself dispatches from the acting/bound peer**, whose pool,
   grants and id it rides — that id is what a counterpart comes away with from a
-  `meet`. (`src/connectors.rs`, `src/rendezvous.rs`,
+  `meet`. (`src/adapters/connectors.rs`, `src/adapters/rendezvous.rs`,
   `STATUS-2026-08-13-naming-modes-meet-at-a-name`.)
 - **RENDEZVOUS IS NOT THE ONLY MEDIATED SUBSTRATE — `EXTENSION-RELAY` Mode S is landed, implemented
   and platform-neutral, and we consume NONE of it.** Measured 2026-08-20 against core-rust
@@ -2598,7 +2598,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
     the user on the retired publisher *while the config reports healthy*. The first attempt
     re-pointed the overlay only and left a Site Browser **window** broken — do not do that
     again. **A peer being replaced is one fact about a peer, not N facts about surfaces:**
-    it is recorded once in `src/peer_supersession.rs` and resolved in
+    it is recorded once in `src/adapters/peer_supersession.rs` and resolved in
     `ContentSiteState::from_entity`, the single decode point every surface shares.
   - **Do not "just sweep" the stored state.** It cannot be made correct on both arms — the
     recursive enumeration is the *sync* `tree_listing` (Worker-arm mirror not reliably
@@ -3987,7 +3987,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
 - ⛔⛔ **THE APP FLOOR PINS THE PAYLOAD'S SCRIPTS BY HASH NOW (2026-11-03, `B-71`), AND THREE THINGS
   BREAK IF YOU FORGET IT.** `script-src` is no longer a constant — `app_reach::csp_for` takes a
   [`ScriptSources`] shape and `policed_document` computes the hashes from the bundle it is about to
-  hand the frame (`src/script_pin.rs`). The rule came from
+  hand the frame (`src/domain/script_pin.rs`). The rule came from
   `PROPOSAL-APP-CONVENTION-APPLICATION` DRAFT 3 **amendment 1**: `eval` is *any* script source that
   runs code the release does not contain, so unpinned `'unsafe-inline'` and a `blob:` script source
   **were** the `eval` capability (`AP73`).
@@ -4028,7 +4028,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   table is the authority — never a grep of the bundle for `fetch(`, which over-counts 13 against a
   gated 5.
 
-- ✅ **Retired 2026-11-11: `x-fs` IS offered now** (`a9686c7e`, `B-56`, `src/app_fs.rs`; Files check 82/0/0/1).
+- ✅ **Retired 2026-11-11: `x-fs` IS offered now** (`a9686c7e`, `B-56`, `src/domain/app_fs.rs`; Files check 82/0/0/1).
   The entry stays for its diagnostic, which still holds. The original text:
   **`x-fs` was NOT offered by this host, and four apps asked for it (measured 2026-11-02).**
   `init` carried `x-assets`, `x-workspace` and `x-files`; the string `x-fs` appears nowhere in this
@@ -4121,7 +4121,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   and **no content-security policy reaches any CORS-permitting origin on the internet** — a
   cross-origin `fetch`, image and audio, all three, in Firefox 149 and Chrome. That is not an
   argument; it is `make csp-probe`'s **control arm**, and it is the pre-policy behaviour of every
-  app frame we ever shipped. `src/app_reach.rs` is the second mechanism; `tools/e2e/csp-probe/` is
+  app frame we ever shipped. `src/domain/app_reach.rs` is the second mechanism; `tools/e2e/csp-probe/` is
   the measurement. Four things about that mechanism that each cost a run to learn:
   - **`'self'` is INERT in an opaque origin and naming it reads as a grant.** Every local source has
     to be spelled (`data:`, `blob:`). Exactly the `allow="screen-wake-lock"`-without-`*` trap one
@@ -4241,7 +4241,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   a filesystem that is not there. `tools/run-env/README.md`, plan §8.
 
 - **AN APP'S ASSET BUNDLES ARE ONE INDEX EACH, AND THE LAUNCHER MUST NOT WATCH THEM — built
-  2026-09-13 (`src/apps/assets.rs`, `src/dom/app_assets.rs`).** An app declares
+  2026-09-13 (`src/domain/apps/assets.rs`, `src/shell/dom/app_assets.rs`).** An app declares
   `"x-assets": [names]` in its catalog entry and ships `<id>.assets/<name>/` beside `<id>.html`;
   it asks the player for a key (`x-asset-get {id, bundle, key}`) and gets bytes or a stable
   refusal code (`x-asset`). The host never learns what a key means, and a test pins that the
@@ -4269,7 +4269,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
     Worker arm, so `?worker=1` refuses every key `unavailable`. Stated, not hidden.
 
 - **AN APP'S WORKING FILES ARE ONE ENTITY PER FILE IN *OUR* TREE, AND A SAVE DELETES ONLY WHAT IT
-  NAMES — built 2026-09-13 (`src/apps/workspace.rs`, `src/dom/app_workspace.rs`).** The catalog opts
+  NAMES — built 2026-09-13 (`src/domain/apps/workspace.rs`, `src/shell/dom/app_workspace.rs`).** The catalog opts
   in with `"x-workspace": true`, `init` carries `x-workspace: true|false`, and the app lists
   (`x-work-list`), reads (`x-work-get`) and saves a batch (`x-work-save {put, remove}`). Files land
   at `app_paths::app_workspace_prefix` — `/{me}/app/entity-browser/apps/{set}/work/{app}/{path}` —
@@ -4360,7 +4360,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   `listFloppy()` worked). Expose what a probe needs on `window` explicitly.
 
 - **A RETURNING PROFILE NEVER RE-FETCHED AN APP BUNDLE — FIXED 2026-08-29 (D24), and the
-  history is kept because the fix is a rule, not a line.** `src/views/games/mod.rs` refreshed
+  history is kept because the fix is a rule, not a line.** `src/shell/views/games/mod.rs` refreshed
   the **catalog** once per window-open but fetched a **bundle** only `if b.is_none()`. Found on
   live production 2026-08-28 by devops, on two domains, immediately after two edge-verified
   publishes; verified here against the code.
@@ -4371,7 +4371,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
     `tools/foreign-cache-lint.sh` stops a new consumer reaching the fetchers directly.
   - **Gate:** `make e2e-worker T=an_app_republished`, observed red on the unfixed tree.
   - **Nothing upstream can compensate, so do not try to fix this by publishing.** `AppEntry`
-    (`src/apps/format.rs`) carries **no content hash and no version** — `id, name, description,
+    (`src/domain/apps/format.rs`) carries **no content hash and no version** — `id, name, description,
     saves, category, glyph, icon, size, app_type` — so two publishes whose app code differs
     entirely produce **byte-identical catalogs** (measured). The 58-byte bundle pointer is the
     only thing that moves, and it is the one thing never re-read.
@@ -4616,7 +4616,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
     not busy* is the whole question a person is asking.
   - **A compute PROGRAM's cost is attributed to no window at all**, and that is the half no app can
     fix for us. `sampler::note_sections` takes the DOM renderer's **per-window rebuild** timings and
-    there is no `note_tick`; a Life/Snake/Asteroids tick (`src/program_host/`, EXTENSION-COMPUTE,
+    there is no `note_tick`; a Life/Snake/Asteroids tick (`src/domain/program_host/`, EXTENSION-COMPUTE,
     in-process on the main thread — **not** an iframe) lands inside `note_frame`'s total frame work
     and in **no** row. So the total says the tab is busy, every row says nobody is. **A per-window
     tick hook beside `note_sections` closes it with no protocol, no app cooperation and no external
@@ -4702,7 +4702,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   samples the card in the page, because a three-chunk pull is over before a WebDriver poll comes round.
 
 - **WHAT COUNTS AS A FILE IS A TABLE, AND A SECOND SURFACE OVER FILES REUSES ACTIONS, NOT CODE —
-  the Files window, 2026-09-14 (`src/file_kinds.rs`, `src/views/files/`).** A file is an entity
+  the Files window, 2026-09-14 (`src/domain/file_kinds.rs`, `src/shell/views/files/`).** A file is an entity
   whose **type** has a row in `file_kinds::KINDS` (never a path — a path is a place). The census
   `every_module_that_encodes_a_blob_pointer_is_classified` fails when a module starts writing a
   `"blob"` pointer nobody has classified as a file or not-a-file, so a new kind of file cannot be
@@ -4719,7 +4719,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
 
 - **KEEPING A FILE AND SHARING A FILE ARE DIFFERENT ACTS — an app's `x-file` was made an OFFER for
   two days, so pulling a file out of a VM advertised it to every connected peer (field report
-  2026-09-14; `src/kept_files.rs`).** The reuse looked free: offers already had storage, a name, a
+  2026-09-14; `src/domain/kept_files.rs`).** The reuse looked free: offers already had storage, a name, a
   list in File Transfer and "Save to this device". But an offer's manifest lives under `offers/`,
   **the prefix peers list**, so "the host kept my file" and "I am sharing my file" became one write.
   **Before reusing a storage path, ask who can LIST it**, not only who can write it. App files now
@@ -4743,7 +4743,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
 - **File transfer: the TRANSFER is transport-agnostic; what the browser lacks is a RECEIVING
   side.** Upload is picker → `File::array_buffer()` → bytes → `Action::UploadFile` →
   `ops::execute` op **`write`**, with a read-back **`read`** verifying it landed
-  (`src/dom/file_transfer.rs`, `app.rs::handle_upload_file`); browse is `list`, download is
+  (`src/shell/dom/file_transfer.rs`, `app.rs::handle_upload_file`); browse is `list`, download is
   `read`. All of it goes through `Peers::execute` over **whatever pooled connection reaches the
   target** — a WebRTC data channel as readily as a WebSocket. **Nothing here is WebSocket-specific.**
   What *is* native-only is the serving handler in use today: `entity-local-files` is
@@ -4754,7 +4754,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   **not** read the nine-line upload path, and concluded to arch that file transfer was
   *structurally incapable* of riding WebRTC in any topology. Withdrawn same day. A `cfg` on one
   handler says nothing about the transport the bytes take.
-  - **A browser CAN serve a file now — `src/file_offer.rs`, and the answer was a different
+  - **A browser CAN serve a file now — `src/domain/file_offer.rs`, and the answer was a different
     handler, not new plumbing.** `system/content` (`ingest` §6.3 / `get` §6.2) is registered on
     **every** peer, wasm included (the `content` feature is on for both `entity-peer` and the
     wasm SDK). Offer = chunk locally (§3.2 fixed, 256 KiB) → `ingest` blob+chunks into our own
@@ -4810,7 +4810,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
       shorter list, adds nothing, and leaves a dead row with a Pull button behind it. Same shape
       as the delete-reconcile lesson below: drive the change from the far side or the test passes
       on the optimistic local update (the gate withdraws from A and asserts on **B**).
-    - **SAVE-STATE MANAGEMENT RIDES THIS PIPE — `src/apps/saves.rs` + the Apps window's Saves
+    - **SAVE-STATE MANAGEMENT RIDES THIS PIPE — `src/domain/apps/saves.rs` + the Apps window's Saves
       panel.** Back up, restore, and hand a save to another peer; the transfer is an ordinary
       file offer carrying a `SaveBundle` (set + id + opaque state), **pulled, never pushed**.
       Five things to know before touching it:
@@ -4879,7 +4879,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
     its offer and wait for `lo`'s, which only works if `hi` is at the bucket collecting. Nothing
     in the app was doing that: a peer that only *serves* dispatched nothing, so it was never
     present, and the puller's 52 deposited offers met 0 collects. That is the specified flow, not
-    a spec gap — what we lacked was **presence**, and `src/reach_keeper.rs` is it: a `meet` (or an
+    a spec gap — what we lacked was **presence**, and `src/adapters/reach_keeper.rs` is it: a `meet` (or an
     `offers`/`pull`, or opening File Transfer on a peer) registers a standing intent, and while
     the kernel says that peer is not `Connected` we probe it — ~3s × 20, then ~30s, forever; a
     connected peer costs one enum compare. **It is exchange-agnostic**: it answers "is this peer
@@ -5096,7 +5096,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
     swap in both directions and that the conversation id actually moves (it is derived from the
     participant pair, so a window that "left" but stayed bound would keep it). Mutation-checked —
     remove the button and it is red on `no way out of a bound chat`.
-- **THE OFFER BUTTON HAD NO SURFACE OF ITS OWN — `src/offer_attempt.rs`, the `connect_attempt`
+- **THE OFFER BUTTON HAD NO SURFACE OF ITS OWN — `src/adapters/offer_attempt.rs`, the `connect_attempt`
   lesson applied to the other silent control.** Reported from Android as *"I hit the button, it
   doesn't work, doesn't give an error, doesn't show anything"* — which is a correct report about
   the **feedback** whatever the underlying cause turns out to be. Every way an offer can fail (over
@@ -5365,7 +5365,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
     `docs/status/REVIEW-2026-08-25-cache-classification-and-the-service-worker.md`.
     **Two expressions of one rule that can disagree eventually do — and four of them already have.**
   - **CLOSED 2026-09-02 (C15) — one rule, one vector file, four call sites gated against it.**
-    `src/cache_policy_rule.rs` is the rule; `src/cache_policy.rs` wraps it for the app crate and
+    `src/base/cache_policy_rule.rs` is the rule; `src/base/cache_policy.rs` wraps it for the app crate and
     `src-tauri/src/app_server.rs` takes it by `#[path]` module, so the two Rust servers compile the
     *same source*, not two careful copies. Python and prose cannot do that, so all four are pinned
     to **`tools/cache-policy-vectors.txt`**: the Rust tests read it (`make test`, `make test-tauri`),
@@ -5864,7 +5864,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
 ## Testing & the gates
 
 - **`git status --short` AFTER the commit, not only before** (2026-11-13). A field added to `Share` through a
-  `perl -pi` over every file with a `copy_of: None,` literal touched `src/views/sharing/mod.rs`, which was not in
+  `perl -pi` over every file with a `copy_of: None,` literal touched `src/shell/views/sharing/mod.rs`, which was not in
   the explicit `git add` list. `make test` was green on disk; the pushed commit did not build its tests
   (`91b53c9c` → fixed `57f89a05`). A scripted edit's file list is the script's, not the commit's.
 - **§11.5's deposit bound varied run to run on identical code** (12/side, then 4 on a rerun) **because the rig
@@ -6987,11 +6987,11 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
 
 - **`mod dom` IS `cfg(wasm32)`, SO A PURE FUNCTION THAT DRIFTS INTO IT IS CHECKED BY NOTHING.**
   The status bar's px→cells estimate and its selector keys were first written beside the renderer
-  in `src/dom/status_bar.rs`, with two tests. Those tests compiled on **no target and ran on none**
+  in `src/shell/dom/status_bar.rs`, with two tests. Those tests compiled on **no target and ran on none**
   — `make test` builds the native target where `mod dom` does not exist, and the wasm build runs no
   tests. **The tell was a count: `make test` came back +11 after 13 tests were added.** Both moved
   to the native module, and the delta became +13. *A test that cannot fail is worse than no test*,
-  and in this crate the cheapest way to write one is to put it under `src/dom/`. **Anything with a
+  and in this crate the cheapest way to write one is to put it under `src/shell/dom/`. **Anything with a
   decision in it belongs outside `dom/`; what stays is element creation, attributes and append
   order, which only a browser gate can measure.**
 
@@ -7069,7 +7069,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   **with a wedge record beside it**, on the rendered surface.
 - **Both wedge hooks are called from Rust BY NAME through `Reflect::get`, which fails silently.**
   `__ENTITY_REPORT_WEDGE__` / `__ENTITY_WEDGE_RECOVERED__` are the same unchecked two-file contract
-  as the routing mirror below — **grep `index.html` and `src/frame_wedge.rs` together.** A rename on
+  as the routing mirror below — **grep `index.html` and `src/adapters/frame_wedge.rs` together.** A rename on
   either side is a reporter that counts, decides and reports to nobody, and nothing in the build
   says so; `the_wedge_reporter_is_wired_across_the_rust_shell_seam` reads both files for exactly
   that reason. They live **inside** the dead-instance IIFE so they inherit its
@@ -7096,7 +7096,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   `entity_routing_mirror` to localStorage on every boot; the BIOS `JSON.parse`s it. The
   authoritative value is a CBOR entity in the durable tree, which the console deliberately
   cannot decode because it must work when the peer does not boot. **Rename the key or change a
-  field and you must grep `src/boot_diagnostics.rs` and `index.html` together** — the unit test
+  field and you must grep `src/adapters/boot_diagnostics.rs` and `index.html` together** — the unit test
   `the_mirror_carries_the_routing_facts_and_when_they_were_true` pins the exact document and is
   the closest thing to a type on this seam.
 - **STALENESS IS THE FEATURE, SO NEVER RENDER THE MIRROR AS "WHAT THIS PROFILE BELIEVES".**
@@ -7186,7 +7186,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
 - **CHANGING AN EN STRING SILENTLY LEAVES 30 TRANSLATIONS ASSERTING THE OLD THING, AND
   `i18n-locale-check` PASSES.** The checker verifies **parity, slots, plural categories and
   script** — every structural property except whether the translation still means what the
-  base says. So correcting the insecure-origin banner in `src/i18n.rs` left all 30 overlays
+  base says. So correcting the insecure-origin banner in `src/base/i18n.rs` left all 30 overlays
   in `locales/` telling non-English users *"the browser blocks peer-to-peer connections"*,
   which had just been measured false, and every gate stayed green. **Deleting the key is not
   an escape**: parity is enforced (a missing key is an error unless the locale is in
@@ -7265,7 +7265,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   `t_plural(key, n, &[])` it selects the right plural category and renders `{n}` as **empty** —
   on screen, the bidi isolation marks around nothing: *"⁨⁩ posts"*. The count goes in **twice**,
   once to choose the rule and once as the value: `t_plural(key, n, &[("n", &n.to_string())])`.
-  **Invisible to every native gate** (the caller is under `src/dom/`, which is `cfg(wasm32)`) and
+  **Invisible to every native gate** (the caller is under `src/shell/dom/`, which is `cfg(wasm32)`) and
   to `i18n-callsite-check`, which verifies the key and its slots against the catalog and cannot see
   what a caller passed. Found by **reading a browser gate's failure dump for an unrelated neuter**
   — the string was sitting in the window text nobody had asserted on.

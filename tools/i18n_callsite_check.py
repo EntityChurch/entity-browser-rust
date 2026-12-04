@@ -30,10 +30,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from i18n_locale_check import parse_en  # noqa: E402
 
 SRC = 'src'
-# `src/i18n.rs` is the catalog itself, and its tests deliberately call
+# `src/base/i18n.rs` is the catalog itself, and its tests deliberately call
 # `t("no.such.key")` to prove the missing-key path. Excluded for the same reason
 # the prose scanner excludes it.
-SKIP = {os.path.join('src', 'i18n.rs')}
+SKIP = {os.path.join('src', 'base', 'i18n.rs')}
 
 SLOT = re.compile(r'\{(\w+)\}')
 CALL = re.compile(r'\bt(_plural)?\(\s*"([a-z0-9_][a-z0-9_.]*)"\s*,', re.M)

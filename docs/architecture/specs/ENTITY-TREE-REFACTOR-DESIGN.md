@@ -514,9 +514,9 @@ on no-event, 0 Gets per render.
   selection change.
 - TreeNode helpers ported from `workbench/ui_tree.go`:
   `insert_or_update`, `remove`, `flatten_visible`, `expand_ancestors`,
-  `count_leaves`, `expand_to_depth`. New file: `src/views/entity_tree/tree.rs`.
+  `count_leaves`, `expand_to_depth`. New file: `src/shell/views/entity_tree/tree.rs`.
 - Output type: flat `Vec<TreeRow>` instead of nested `Vec<TreeNode>`.
-- Renderer (`src/dom/entity_tree.rs`): consume flat rows; render
+- Renderer (`src/shell/dom/entity_tree.rs`): consume flat rows; render
   with `depth`-based indentation; click handlers for row select +
   group toggle.
 - New actions: `EntityTreeToggleExpand(path)`, `EntityTreeSetSearch(text)`.
@@ -691,7 +691,7 @@ Updated after the Go workbench team's alignment review.
    team if a better name surfaces). See §4.4.
 6. **Measurement-feature-flag harness** — you mentioned wanting to
    port our `--features measurement` + per-window render-line
-   pattern. Source is in `src/frame_counters.rs` and the
+   pattern. Source is in `src/base/frame_counters.rs` and the
    `dom/mod.rs::update_window_sections` per-window emit; e2e
    capture in `tests/e2e_worker.rs` Phase 11 boundary. Useful
    reference if you build the Go equivalent.

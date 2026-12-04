@@ -59,7 +59,7 @@ report() {
     # material"). Excludes bare `left:`/`right:` insets (ambiguous) — those are
     # caught by the pseudo-locale visual pass.
     phys_lines=$(
-        find src/dom src/views src/app_host -name '*.rs' | LC_ALL=C sort | while read -r f; do
+        find src/shell/dom src/shell/views src/shell/app_host -name '*.rs' | LC_ALL=C sort | while read -r f; do
             flat=$(tr '\n' ' ' <"$f")
             phys=$(count 'margin-left' "$flat")
             phys=$((phys + $(count 'margin-right' "$flat")))
@@ -110,7 +110,7 @@ if ! diff_out=$(diff -u "$BASELINE" <(printf '%s\n' "$current")); then
     cat >&2 <<'EOF'
 i18n-lint: FAIL — i18n counts diverged from the baseline (-baseline / +current).
   raw UP:   route the new label through crate::i18n::t("key") + add the key
-            to the `en` catalog (src/i18n.rs EN).
+            to the `en` catalog (src/base/i18n.rs EN).
   phys UP:  a new physical-direction CSS prop — use the logical equivalent
             (margin-inline-start/-end, padding-inline-*, border-inline-*,
             text-align:start/end).

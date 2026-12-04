@@ -25,7 +25,7 @@ from pathlib import Path
 DOC = Path("docs/PUBLISHING-QUICKSTART.md")
 
 # The two match expressions the CDN recipe must carry. These are the documented
-# spellings of `src/cache_policy_rule.rs` / `tools/cors-serve.py`; if you change
+# spellings of `src/base/cache_policy_rule.rs` / `tools/cors-serve.py`; if you change
 # the rule, change them here and in §6.2 in the same commit.
 REQUIRED = {
     "the content-store shard regex": r"content/[0-9a-f]{2}/[0-9a-f]{2}/[0-9a-f]{32,}",

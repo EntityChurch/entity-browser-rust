@@ -8,7 +8,7 @@
 //!   (`src/content_site/paths.rs`, written by `src/content_site/discovery.rs`'s
 //!   `warm_peer_sites` and by the resolver's cache-on-read),
 //! - a **chat delivery mirror** at `/{them}/app/chat/{conv}/messages/…`
-//!   (`src/views/chat/delivery.rs` — both the `follow(Payload)` reactive path
+//!   (`src/shell/views/chat/delivery.rs` — both the `follow(Payload)` reactive path
 //!   and the poll path's `dispatch_write`).
 //!
 //! Browsing somebody else's site and receiving somebody else's chat messages
@@ -70,7 +70,7 @@
 //!   ever rolled back to a core-rust that lacks `db21e24`.
 //!
 //! The app registers exactly one handler of its own (`SignalingHandler`,
-//! `src/connectors.rs` + `src-tauri/src/lib.rs`) and it declares an explicit
+//! `src/adapters/connectors.rs` + `src-tauri/src/lib.rs`) and it declares an explicit
 //! EMPTY `internal_scope`, so it never rode the §6.9 default either.
 //!
 //! There is no `[lib]` target in this crate, so — as in
@@ -137,7 +137,7 @@ fn resource_opts(path: &str) -> ExecuteOptions {
     }
 }
 
-/// **The Direct arm's cache write** — `WriterHandle::Direct` (`src/writer_handle.rs`)
+/// **The Direct arm's cache write** — `WriterHandle::Direct` (`src/adapters/writer_handle.rs`)
 /// is a raw L0 `shared.tree.put`, which is how `warm_peer_sites` caches another
 /// peer's site manifest on boot. No dispatch, so no capability dimension of any
 /// kind applies; the store does not validate the path's peer-segment.
@@ -197,7 +197,7 @@ async fn dispatched_write_lands_in_a_foreign_namespace() {
 /// **The `follow(Payload)` mirror write, exactly** — `entity_sdk`'s
 /// `MirrorWriter::local_tree_put` builds its dispatch with
 /// `make_execute_fn(..., DispatchCeiling::PeerRoot)` and puts at the remote's
-/// qualified path. `src/views/chat/delivery.rs` follows each conversation
+/// qualified path. `src/shell/views/chat/delivery.rs` follows each conversation
 /// participant in `FollowMode::Payload`, so this is the reactive delivery path
 /// on the Direct arm, reproduced at the same seam.
 ///

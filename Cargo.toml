@@ -36,7 +36,7 @@ serde_json = "1"
 #   entity-entity   → `Entity` constructor (15 sites)
 #   entity-store    → `LocationEntry` shape for tree_listing (1 site)
 #   entity-types    → `TYPE_CAP_POLICY_ENTRY` / `TYPE_TREE_LISTING` for the
-#                     authorize-gate backend-auth surface (`src/backend_auth.rs`)
+#                     authorize-gate backend-auth surface (`src/adapters/backend_auth.rs`)
 entity-ecf = { path = "../entity-core-rust/core/ecf" }
 entity-hash = { path = "../entity-core-rust/core/hash" }
 entity-entity = { path = "../entity-core-rust/core/entity" }
@@ -51,7 +51,7 @@ entity-types = { path = "../entity-core-rust/core/types" }
 # I/O, so it builds for wasm32 unchanged.
 entity-tree = { path = "../entity-core-rust/core/tree" }
 # Content reassembly (blob → chunks → bytes) for materializing pulled files
-# onto the device (`src/ops/download.rs`). Already compiled transitively via
+# onto the device (`src/adapters/ops/download.rs`). Already compiled transitively via
 # the peer's `content`/`local-files` features; direct dep for `reassemble`.
 entity-content = { path = "../entity-core-rust/extensions/content" }
 # EXTENSION-NETWORK types — `TYPE_MAINTAIN_REQUEST` for the `maintain-peer`
@@ -82,13 +82,13 @@ entity-revision = { path = "../entity-core-rust/extensions/revision" }
 # seat that owns the spec, instead of as a string literal per call site.
 #
 # ⚠ `HANDLER_PATTERN` is NOT reachable on wasm32 — it lives in the native-only
-# `handler.rs`. See `src/local_files.rs`, which carries our own spelling and the
+# `handler.rs`. See `src/domain/local_files.rs`, which carries our own spelling and the
 # ask to move it.
 entity-local-files = { path = "../entity-core-rust/extensions/local-files" }
 
 # Peer runtime (WASM-safe with default-features=false). Direct because
 # `Peer`/`Connection`/`MemoryConnector` etc. are referenced by app-tier
-# (`src/peers.rs`, `src/app.rs`, the integration tests).
+# (`src/adapters/peers.rs`, `src/shell/app.rs`, the integration tests).
 entity-peer = { path = "../entity-core-rust/core/peer", default-features = false, features = [
     "inbox", "continuation", "subscription", "clock", "revision", "query",
     "attestation", "quorum", "identity", "role", "compute",
@@ -173,7 +173,7 @@ entity-sdk = { path = "../entity-core-rust/bindings/sdk", default-features = fal
     "wasm-idb-persist",
 ] }
 
-# Shell verb-dispatcher crate — extracted from `src/views/shell/` per
+# Shell verb-dispatcher crate — extracted from `src/shell/views/shell/` per
 # the shell-extraction plan. Phase 3 finish
 # shipped the renderer-consumes-`VerbOutput` adapter; 18
 # verbs Tier C/E live in the crate.
@@ -337,7 +337,7 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["s
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # Worker-mode infrastructure. Always present on wasm32 — main bin
 # carries the Worker arm of `Peers` and selects mode at runtime
-# (see src/capabilities.rs + src/main.rs). The `host` crate is what
+# (see src/adapters/capabilities.rs + src/main.rs). The `host` crate is what
 # the entity-worker bin links against; only the bin uses it directly,
 # but listing it here keeps `cargo build --bin entity-worker` working
 # without any feature flag (Stage 1B).
@@ -375,17 +375,17 @@ web-sys = { version = "0.3", features = [
     "Event",
     "MouseEvent",
     # The window resize grip captures the pointer for the length of a drag
-    # (src/dom/mod.rs `build_size_grip`), which needs the pointer's id.
+    # (src/shell/dom/mod.rs `build_size_grip`), which needs the pointer's id.
     "PointerEvent",
     # A slot-boundary drag converts a pointer's client coordinates into a
     # fraction of the window area, which is one bounding box
-    # (src/dom/mod.rs `pointer_fraction`). The parcel has no pixels in it, so
+    # (src/shell/dom/mod.rs `pointer_fraction`). The parcel has no pixels in it, so
     # this is the single place the two unit systems meet.
     "DomRect",
     # The Apps player re-fits a window to its app's screen when the frame's
-    # width changes (src/dom/games.rs, `crate::window_size`).
+    # width changes (src/shell/dom/games.rs, `crate::window_size`).
     "ResizeObserver",
-    # Files dropped onto the File Manager land in My files (src/dom/files.rs).
+    # Files dropped onto the File Manager land in My files (src/shell/dom/files.rs).
     "DragEvent",
     "DataTransfer",
     "KeyboardEvent",
@@ -402,12 +402,12 @@ web-sys = { version = "0.3", features = [
     "Blob",
     # A content-site `format:html` document is mounted from a blob: URL, and the
     # blob MUST carry `type: text/html` or the frame renders it as plain text —
-    # so the property bag is not optional decoration (src/dom/content_site.rs).
+    # so the property bag is not optional decoration (src/shell/dom/content_site.rs).
     "BlobPropertyBag",
     "HtmlVideoElement",
     # Games window: embedded self-contained HTML apps run in a sandboxed iframe
     # (`HtmlIFrameElement::content_window` to postMessage into the frame) and the
-    # host listens for the app's replies via `MessageEvent` (src/dom/games.rs).
+    # host listens for the app's replies via `MessageEvent` (src/shell/dom/games.rs).
     "HtmlIFrameElement",
     "MessageEvent",
     "Navigator",
@@ -431,7 +431,7 @@ web-sys = { version = "0.3", features = [
     # at stable URLs) is never served stale from the browser cache.
     "Request",
     "RequestInit",
-    # D23 (`src/net.rs`): a boot-path fetch is bounded by an AbortController on
+    # D23 (`src/adapters/net.rs`): a boot-path fetch is bounded by an AbortController on
     # a deadline. Not decoration — an origin that ACCEPTS AND NEVER ANSWERS
     # never rejects the promise, so a bare fetch on the boot path is a blank
     # page with no watchdog. Gate: `boot_survives_a_blackholed_deployment_config`.

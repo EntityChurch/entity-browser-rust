@@ -202,7 +202,7 @@ fn urlencode(s: &str) -> String {
 // The `#[path]` module brings in `is_immutable`/`cache_control` and their
 // helpers. If it fails to resolve, the app crate moved — fix the path, do NOT
 // inline a copy.
-#[path = "../../src/cache_policy_rule.rs"]
+#[path = "../../src/base/cache_policy_rule.rs"]
 mod cache_policy_rule;
 use cache_policy_rule::cache_control;
 

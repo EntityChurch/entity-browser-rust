@@ -32,7 +32,7 @@ There is **no native UI**: the only render path is DOM (WASM).
 
 ## Architecture in one screen
 
-- **`Peers` (`src/peers.rs`)** is the app-layer peer entry point — a
+- **`Peers` (`src/adapters/peers.rs`)** is the app-layer peer entry point — a
   multi-SDK router, **not** a single `PeerManager`. It holds
   `sdks: Vec<Sdk>` (`Sdk = Direct(PeerManager) | Worker(WorkerPeerStore)`)
   + a `peer_id → slot` route map. Per-peer ops route via the target
@@ -40,18 +40,18 @@ There is **no native UI**: the only render path is DOM (WASM).
   normal. The SDK tier itself (`EntitySDK`, `PeerContext`,
   `PeerManager`, subscriptions) lives in the external `entity-sdk`
   crate, not this repo.
-- **`WindowManager` (`src/window.rs`)** holds `Vec<WindowInstance>`;
+- **`WindowManager` (`src/shell/window.rs`)** holds `Vec<WindowInstance>`;
   each has an id and a `Box<dyn WindowView>`.
-- **`EntityApp` (`src/app.rs`)** is wasm-only. `frame()` runs on rAF:
+- **`EntityApp` (`src/shell/app.rs`)** is wasm-only. `frame()` runs on rAF:
   drains DOM events → `Action` values → `process_actions()` (sync
   window ops handled inline; async peer ops `spawn_local`'d) →
   `handle_action(&Action, &Peers)` for window-targeted events.
 - **Entity-backed state**: windows hold only `window_id` + `peer_id`.
   All state lives in the peer's tree under
-  `{peer_id}/app/entity-browser/...` (see `src/app_paths.rs`;
+  `{peer_id}/app/entity-browser/...` (see `src/base/app_paths.rs`;
   always pass the `app_paths::APP_ID` constant).
 - **Reactivity is subscription-driven, not snapshot/hash.** Each
-  window owns a `WindowWatch` (`src/window_watch.rs`). On creation it
+  window owns a `WindowWatch` (`src/adapters/window_watch.rs`). On creation it
   subscribes to the tree paths its render reads; a tree write flips
   the window's dirty flag; the DOM renderer rebuilds only dirty
   sections. (The old generation/snapshot mechanism was removed in
@@ -59,7 +59,7 @@ There is **no native UI**: the only render path is DOM (WASM).
 - **Model / output / render**: views are split into `model.rs`
   (state + `from_entity`/`to_entity` + `render_output`),
   `output.rs` (renderer-neutral output struct), and the DOM builder
-  in `src/dom/<view>.rs`.
+  in `src/shell/dom/<view>.rs`.
 
 ## Stage / phase numbering glossary
 
@@ -76,11 +76,11 @@ together in `peers.rs`). Disambiguate by scheme → owning doc:
 
 ## How to Add a New Window Type
 
-Views live in `src/views/<name>/` as a module (`mod.rs`, `model.rs`,
+Views live in `src/shell/views/<name>/` as a module (`mod.rs`, `model.rs`,
 `output.rs`). Model the new one on an existing view —
-`src/views/query_console/` is a good canonical reference.
+`src/shell/views/query_console/` is a good canonical reference.
 
-### 1. The view struct + factory (`src/views/my_window/mod.rs`)
+### 1. The view struct + factory (`src/shell/views/my_window/mod.rs`)
 
 ```rust
 use crate::action::Action;
@@ -172,12 +172,12 @@ impl WindowView for MyWindow {
 
 ### 2. Register the module
 
-`src/views/mod.rs`: `pub mod my_window;` (and re-export the window
+`src/shell/views/mod.rs`: `pub mod my_window;` (and re-export the window
 type if the module pattern there does so).
 
 ### 3. Register the window type
 
-`src/app.rs`, in `build_wasm_app` (the only constructor — there is no
+`src/shell/app.rs`, in `build_wasm_app` (the only constructor — there is no
 native `build()` anymore):
 
 ```rust
@@ -229,7 +229,7 @@ any style. The short form for a new window:
   chips, states) — never `create_element("button"|"input"|…)` in a view;
   `tools/ui-lint.sh` (in `make lint`) fails the diff.
 - **Every color is `var(--token, #literal)`** — tokens live in
-  `src/theme_tokens.rs`; semantic status colors via
+  `src/base/theme_tokens.rs`; semantic status colors via
   `theme_tokens::STATUS_OK/ERR/INFO/WARN`; spacing from `theme::SP_*`.
   Raw hex in a view is a lint failure.
 - **Shared widget looks** come from `dom/theme.rs` consts; window-specific

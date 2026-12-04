@@ -184,9 +184,9 @@ new area file, not for an appendix here.
 - **DOM events go through `DomCtx` helpers** (`on_window_event`, `on_select_change`,
   `on_action`, `listen`). **Never `Closure::forget()`** — it leaks permanently;
   closures live in `DomCtx.closures` and are freed on each rebuild.
-- **Theme via tokens:** use `src/dom/theme.rs` constants (`BTN_PRIMARY`, `INPUT`,
+- **Theme via tokens:** use `src/shell/dom/theme.rs` constants (`BTN_PRIMARY`, `INPUT`,
   …), never inline style strings; reference colors as `var(--token, #literal)`,
-  never raw hex (tokens in `src/theme_tokens.rs`). Authoritative:
+  never raw hex (tokens in `src/base/theme_tokens.rs`). Authoritative:
   `REFERENCE-THEMING.md`.
 - **UI atoms via `dom/components.rs`** (`button`/`button_action`, `text_input`
   (draft-tracked — typing survives rebuilds), `select`, `field`, plus
@@ -209,7 +209,7 @@ new area file, not for an appendix here.
 - **Reuse before abstraction:** parameterize/filter an existing view before
   extracting a shared component.
 
-## Project structure (key `src/`)
+## Project structure (key `src/`; a module sits in its part's dir — `tools/part-map.py`)
 
 - `peers.rs` — app-layer `Peers` multi-SDK router (`Direct(PeerManager) |
   Worker(WorkerPeerStore)`); per-peer ops route via `sdk_for(peer_id)`.

@@ -60,10 +60,10 @@
 //! So each registry declares which of the two sound forms it uses, and that is
 //! the whole decision this table encodes.
 //!
-//! # Why this walks `src/views/` instead of carrying a list
+//! # Why this walks `src/shell/views/` instead of carrying a list
 //!
 //! ⚠⚠ **It replaces a hand-maintained one that had a hole, and the hole had
-//! three defects in it.** `src/connections.rs` carried
+//! three defects in it.** `src/adapters/connections.rs` carried
 //! `every_window_that_reads_the_connections_registry_also_subscribes_it` over an
 //! `include_str!` roster of six modules, plus a completeness check
 //! (`the_connections_reader_roster_is_complete`) over a **second** hand list.
@@ -93,7 +93,7 @@
 //! prefix than a standing system-peer subscriber covers — and is named here
 //! rather than silently assumed away.
 //!
-//! [B-47, B-48, B-50, AP41, D15, `src/peers_worker.rs::warn_if_unsubscribed`,
+//! [B-47, B-48, B-50, AP41, D15, `src/adapters/peers_worker.rs::warn_if_unsubscribed`,
 //!  `tests/window_hydration_census.rs`, `tests/escape_hatch_budget.rs`]
 
 use std::collections::BTreeMap;
@@ -102,7 +102,7 @@ use std::path::Path;
 /// How a shared registry's Worker-arm mirror gets primed.
 #[derive(Debug, Clone, Copy)]
 enum Cover {
-    /// Every `src/views/` module that reads it must subscribe it itself.
+    /// Every `src/shell/views/` module that reads it must subscribe it itself.
     PerReader,
     /// A standing, app-lifetime subscriber primes it for everybody. Names the
     /// non-view file that holds the subscription, which is asserted — so this
@@ -178,7 +178,7 @@ const REGISTRIES: &[Registry] = &[
         // session, because the MultiResolver reads it per frame. Readers owe
         // nothing for the *read*; what they owe, and state, is the re-render
         // bound — see the module docs.
-        cover: Cover::Standing { file: "src/dom/site_overlay.rs" },
+        cover: Cover::Standing { file: "src/shell/dom/site_overlay.rs" },
         symptom: "a registered foreign origin resolves to None, so published apps and cross-peer \
                   site links silently fall back to whatever is local",
         hosted: &[],
@@ -190,7 +190,7 @@ const REGISTRIES: &[Registry] = &[
         // `EntityApp::new` and lives for the session; its own doc says why
         // (`read_connectors` would otherwise look empty to every reader).
         subscription: "connectors_prefix",
-        cover: Cover::Standing { file: "src/connectors.rs" },
+        cover: Cover::Standing { file: "src/adapters/connectors.rs" },
         symptom: "the connector list reads empty, so the shell's `net` preflight and the pairing \
                   surface report no signaling node is configured",
         hosted: &[],
@@ -201,13 +201,13 @@ fn crate_root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// Every `src/views/<surface>/` directory mapped to the concatenated text of
+/// Every `src/shell/views/<surface>/` directory mapped to the concatenated text of
 /// every `.rs` file beneath it. A surface is a directory; a nested helper
 /// module belongs to the surface containing it.
 fn surface_sources() -> BTreeMap<String, String> {
     let mut out: BTreeMap<String, String> = BTreeMap::new();
-    let views = crate_root().join("src/views");
-    for entry in std::fs::read_dir(&views).expect("read_dir src/views") {
+    let views = crate_root().join("src/shell/views");
+    for entry in std::fs::read_dir(&views).expect("read_dir src/shell/views") {
         let path = entry.expect("dir entry").path();
         if !path.is_dir() {
             continue;
@@ -280,7 +280,7 @@ fn every_view_that_reads_a_shared_registry_is_covered_on_the_worker_arm() {
                 let host_code = sources
                     .get(*host)
                     .map(|b| code_only(b))
-                    .unwrap_or_else(|| panic!("`{host}` is not a directory under src/views/"));
+                    .unwrap_or_else(|| panic!("`{host}` is not a directory under src/shell/views/"));
                 if host_code.contains(reg.subscription) {
                     continue;
                 }
@@ -361,12 +361,12 @@ fn no_registry_row_has_gone_stale() {
         );
         assert!(
             crate_root()
-                .join("src/app_paths.rs")
+                .join("src/base/app_paths.rs")
                 .exists()
-                .then(|| std::fs::read_to_string(crate_root().join("src/app_paths.rs")).unwrap())
+                .then(|| std::fs::read_to_string(crate_root().join("src/base/app_paths.rs")).unwrap())
                 .map(|s| s.contains(&format!("pub fn {}", reg.subscription)))
                 .unwrap_or(false),
-            "`{}` names `{}` as its subscription marker, but `src/app_paths.rs` has no \
+            "`{}` names `{}` as its subscription marker, but `src/base/app_paths.rs` has no \
              `pub fn {}` — a marker that matches no real path helper can never be found, so \
              this row would fail every reader for the wrong reason (or, if it is also absent \
              from the readers, pass vacuously)",
@@ -386,7 +386,7 @@ fn every_hosted_exemption_is_still_true() {
         for (reader, host) in reg.hosted {
             let body = sources
                 .get(*reader)
-                .unwrap_or_else(|| panic!("`{reader}` is not a directory under src/views/"));
+                .unwrap_or_else(|| panic!("`{reader}` is not a directory under src/shell/views/"));
             let code = code_only(body);
             assert!(
                 reg.readers.iter().any(|r| code.contains(r)),
@@ -397,7 +397,7 @@ fn every_hosted_exemption_is_still_true() {
             assert!(
                 sources.contains_key(*host),
                 "`{reader}` is declared hosted by `{host}`, which is not a directory under \
-                 src/views/"
+                 src/shell/views/"
             );
         }
     }

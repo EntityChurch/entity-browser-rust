@@ -84,7 +84,7 @@ copies `assets/sw.js` (service worker) and `assets/entity-worker-loader.js`.
 ### Entry points
 
 - **WASM** (`src/main.rs`, `#[wasm_bindgen(start)]`): the only UI path. Sets the
-  panic hook + tracing, then runs the owned boot sequence (`src/boot.rs`) and
+  panic hook + tracing, then runs the owned boot sequence (`src/adapters/boot.rs`) and
   installs a `requestAnimationFrame` loop.
 - **Native** (`src/main.rs`, `#[cfg(not(wasm32))]`): **no UI.** It is the
   headless home of the `publish` pipeline — `entity-browser publish [OUT_DIR]
@@ -96,13 +96,13 @@ copies `assets/sw.js` (service worker) and `assets/entity-worker-loader.js`.
 
 ### Boot sequence (WASM/Tauri)
 
-Boot is classified once in `src/boot.rs` (`BootClass`: cold / warm / ephemeral —
+Boot is classified once in `src/adapters/boot.rs` (`BootClass`: cold / warm / ephemeral —
 so a warm-durable boot is never re-seeded as cold) and carried into the owned
-`EntityApp::boot_load` step (`src/app.rs`). In outline:
+`EntityApp::boot_load` step (`src/shell/app.rs`). In outline:
 
 1. Panic hook + WASM tracing (`configured_log_level()` honors `?log=` /
    `localStorage entity_log_level`, default INFO release / DEBUG dev).
-2. Optional **Phase-1 fast paint** (`src/boot_fast_paint.rs`) — peer-free HTTP
+2. Optional **Phase-1 fast paint** (`src/shell/boot_fast_paint.rs`) — peer-free HTTP
    paint of a configured site overlay before the peer spins up.
 3. Resolve the durable session config (a persisted config always wins on a warm
    boot; otherwise the build-time `ENTITY_STARTUP_SURFACE` / per-domain
@@ -123,7 +123,7 @@ so a warm-durable boot is never re-seeded as cold) and carried into the owned
 `try_borrow_mut()` (logs + skips a frame instead of panicking on RefCell
 contention). The loop body is wrapped in `catch_unwind` (hence
 `panic = "unwind"`) so a single frame panic is contained, surfaced, and the app
-keeps running. A **watchdog** (`src/watchdog.rs`) detects a stalled frame.
+keeps running. A **watchdog** (`src/adapters/watchdog.rs`) detects a stalled frame.
 
 ### Action dispatch
 
@@ -189,12 +189,12 @@ holding a clonable `Arc<PeerShared>`) — **not** struct fields on `Peers`/the S
 
 ### Peer identity, roster & persistence
 
-- **Roster** (`src/roster.rs`) — the authoritative peer list at `system/roster/`
+- **Roster** (`src/shell/roster.rs`) — the authoritative peer list at `system/roster/`
   in the durable primary tree; boot reads it and spawns data peers.
 - **Vault** — private keys stay in localStorage (`entity_peers`, set A); boot
-  joins each roster id to its vault key. `src/vault_codec.rs` owns the codec.
+  joins each roster id to its vault key. `src/base/vault_codec.rs` owns the codec.
   The system peer's seed has a second, strict IndexedDB copy
-  (`src/persistence/identity_keep.rs`), committed before the peer is built,
+  (`src/adapters/persistence/identity_keep.rs`), committed before the peer is built,
   because Firefox writes `localStorage` to disk lazily and a crash soon after
   a first boot could otherwise keep the database and lose the identity.
 - A peer is identified everywhere by its **seed-derived id**
@@ -271,7 +271,7 @@ honestly when it is not a durable one:
 
 While saving is failing, a banner stays up until it recovers; it has no
 dismiss button, because the writes it describes are still not on disk.
-Multi-tab election lives in `src/multitab.rs`.
+Multi-tab election lives in `src/adapters/multitab.rs`.
 
 `navigator.storage.persist()` is requested at boot in a browser. Until the
 origin is granted persistent storage, the browser may evict it (the "saved
@@ -314,7 +314,7 @@ CSS custom properties inherit). **Reactivity is subscription-driven** — the
 snapshot/`compute_legacy_hash` polling mechanism was **removed in Phase 4**:
 
 - On window-factory creation, the window subscribes (via `WindowWatch`,
-  `src/window_watch.rs` wrapping `ctx.store().subscribe(prefix, cb)`) to the tree
+  `src/adapters/window_watch.rs` wrapping `ctx.store().subscribe(prefix, cb)`) to the tree
   paths its render reads.
 - A tree write fires the broadcast → the subscription callback flips a per-window
   **dirty flag**.
@@ -322,7 +322,7 @@ snapshot/`compute_legacy_hash` polling mechanism was **removed in Phase 4**:
   in `DomCtx.closures` and freed on each rebuild — never `Closure::forget()`
   (charter D12 / AP1).
 
-Theming is via CSS custom properties on `:root` (`src/theme_tokens.rs` for
+Theming is via CSS custom properties on `:root` (`src/base/theme_tokens.rs` for
 chrome, a `--site-*` overlay for content sites).
 
 ---
@@ -406,5 +406,5 @@ App-tier display state (event log, connections) is **tree-backed**, not held in
   forwards `console.*`, `window.error` (WASM RuntimeError + stack), and
   `unhandledrejection` to the backend via `invoke("webview_log")`, plus a WASM
   memory monitor.
-- **Inspectability** (`src/inspect_router.rs`, `src/diagnostics.rs`): chain
+- **Inspectability** (`src/adapters/inspect_router.rs`, `src/adapters/diagnostics.rs`): chain
   trace, path tap, and wire recorder windows tap the live dispatch/wire surface.

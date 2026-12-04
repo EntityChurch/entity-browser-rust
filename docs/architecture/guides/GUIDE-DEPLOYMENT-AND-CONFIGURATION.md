@@ -274,7 +274,7 @@ the fields you mean, not an opaque preset name.
 ### 4.0 The three boot surfaces (what "boots into" means)
 
 The `surface` field maps 1:1 to `boot_surface`
-(`src/session_config.rs::BootSurface`) — three kinds, all applied in
+(`src/shell/session_config.rs::BootSurface`) — three kinds, all applied in
 `app.rs::boot_load`:
 
 | `surface` | What you see | CSS | Notes |
@@ -739,7 +739,7 @@ The three ways content reaches the desktop app:
 - ⛔ **DO NOT FRONT THIS TREE WITH A `Content-Security-Policy` HEADER UNLESS YOU
   HAVE READ WHAT IT DOES TO THE APPS.** An app runs in a `srcdoc` iframe, which
   **inherits the embedding page's policy**, and the host already injects a
-  measured per-app policy inside the frame (`src/app_reach.rs`). Your header
+  measured per-app policy inside the frame (`src/domain/app_reach.rs`). Your header
   does not replace that one — the two **intersect**, and the narrower of the two
   wins per directive. A header that looks locked-down for the SPA
   (`default-src 'self'`) reads to an app frame as `'none'`, because an app frame
@@ -784,11 +784,11 @@ Authoritative deeper docs (these win where they overlap with this guide):
 
 Code entry points:
 
-- Deployment config parse/apply/precedence — `src/deployment_config.rs`
-- Profiles, posture presets, `BootSurface` — `src/session_config.rs`
+- Deployment config parse/apply/precedence — `src/shell/deployment_config.rs`
+- Profiles, posture presets, `BootSurface` — `src/shell/session_config.rs`
 - Publish command (CLI, `--deployment-config`, identity seed, `dist/` layout) —
   `src/content_site/publish.rs`
-- Runtime system-peer seed / per-browser identity — `src/persistence.rs`
+- Runtime system-peer seed / per-browser identity — `src/adapters/persistence.rs`
   (`system_seed`)
-- Boot application of the config — `src/app.rs` (`boot_load`) and
-  `src/boot_fast_paint.rs`
+- Boot application of the config — `src/shell/app.rs` (`boot_load`) and
+  `src/shell/boot_fast_paint.rs`

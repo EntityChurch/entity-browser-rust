@@ -17,7 +17,7 @@
 # --------------
 #
 #   rust — `fetch_with_str` / `fetch_with_request` / `fetch_with_str_and_init`
-#          anywhere but `src/net.rs` and the allowlist below. The chokepoint is
+#          anywhere but `src/adapters/net.rs` and the allowlist below. The chokepoint is
 #          `net::fetch_text_bounded`, which bounds headers AND body under one
 #          deadline.
 #
@@ -92,7 +92,7 @@ flatten() {
 report() {
     # --- Rust: raw web-sys fetch outside the chokepoint -------------------
     find src -name '*.rs' | LC_ALL=C sort | while read -r f; do
-        [[ "$f" == "src/net.rs" ]] && continue
+        [[ "$f" == "src/adapters/net.rs" ]] && continue
         flat=$(flatten "$f")
         raw=$(count 'fetch_with_\(str\|request\)' "$flat")
         if ((raw > 0)); then

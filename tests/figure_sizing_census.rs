@@ -48,8 +48,8 @@ const SIZING: [&str; 4] = ["max-width", "min-width", "width:", "height:"];
 const FN_HEAD: &str = "fn rewrite_images(";
 
 fn dom_source() -> String {
-    std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/dom/content_site.rs"))
-        .expect("src/dom/content_site.rs is readable from the test's manifest dir")
+    std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/shell/dom/content_site.rs"))
+        .expect("src/shell/dom/content_site.rs is readable from the test's manifest dir")
 }
 
 /// The body of `rewrite_images`, from its signature to the next top-level

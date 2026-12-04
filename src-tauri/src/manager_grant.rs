@@ -49,7 +49,7 @@ use entity_types::TYPE_CAP_POLICY_ENTRY;
 ///   refuses an entry broader than the configurer's presented capability, so the
 ///   authoring right above is inert without this (`B-33` — every authorize
 ///   returned `403 scope_exceeds_authority`). Keep it the union of the profiles
-///   `src/backend_auth.rs::grants` can author; see the entry's own comment for
+///   `src/adapters/backend_auth.rs::grants` can author; see the entry's own comment for
 ///   why `Trusted` is excluded.
 fn build_manager_grant_entity(backend_pid: &str, manager_pid: &str) -> Result<Entity, String> {
     let scoped = |p: &str| format!("/{}/{}", backend_pid, p);
@@ -109,7 +109,7 @@ fn build_manager_grant_entity(backend_pid: &str, manager_pid: &str) -> Result<En
         // **This is the UNION of the two profiles the UI offers** —
         // `GrantProfile::FileTransfer` (`list`+`read`) and `FileTransferRw`
         // (+`write`+`delete`), both over `local/files` on B's `shared` subtree
-        // (`src/backend_auth.rs::grants`). It is deliberately **not** wider:
+        // (`src/adapters/backend_auth.rs::grants`). It is deliberately **not** wider:
         // the same subtree, the same handler, and `peers` absent.
         //
         // ⚠ **`GrantProfile::Trusted` is NOT covered, on purpose.** It confers
@@ -256,12 +256,12 @@ mod tests {
     /// enforcement.
     ///
     /// ⚠ **This is HALF of a two-sided census, and it has to be.** The profile
-    /// definitions live in `src/backend_auth.rs::GrantProfile::grants`, in the
+    /// definitions live in `src/adapters/backend_auth.rs::GrantProfile::grants`, in the
     /// **other crate** — `entity-browser-rust` has no `[lib]` target and
     /// `entity-browser-tauri` does not depend on it, so this test cannot read
     /// them and must restate the tuples. The other half is
     /// `the_offered_profiles_confer_nothing_the_manager_does_not_hold` in
-    /// `src/backend_auth.rs`, which reds if a profile grows past this list.
+    /// `src/adapters/backend_auth.rs`, which reds if a profile grows past this list.
     /// **Change a profile and both sides must move**; each test names the other.
     #[test]
     fn the_manager_holds_every_scope_the_authorize_profiles_confer() {

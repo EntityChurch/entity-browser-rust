@@ -1235,9 +1235,11 @@ fn start_tauri_listener() -> Result<Option<TauriListener>, Box<dyn std::error::E
         // below reads `403 capability_denied` (measured 2026-11-19 (f): Phase
         // 14b red on every display run since the flip, unseen because every run
         // was headless). These phases gate the transfer and the bytes on disk;
-        // the enforced authorize is gated by `src-tauri/tests/authorize_gate.rs`
-        // and `manager_grant_under_enforcement.rs`, and is not covered end to
-        // end here.
+        // the enforced authorize is gated by `src-tauri/src/manager_grant.rs`'s
+        // `the_manager_holds_every_scope_the_authorize_profiles_confer`, `lib.rs`'s
+        // `an_unspoken_environment_enforces_and_only_an_explicit_word_opens` and
+        // `src-tauri/tests/manager_grant_under_enforcement.rs`, and is not
+        // covered end to end here.
         .env("ENTITY_BROWSER_OPEN_GRANTS", "1")
         // Any free port for both: the operator's own desktop may be running
         // on 8081/4041, and the desktop refuses a held fixed port.
@@ -3469,7 +3471,7 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
     phase_gate!(client, "2f.2");
     // -- Phase 2f.2: browser-native diagnostics capture ----------------
     //
-    // Regression guard for sprint #4 (src/diagnostics.rs). An uncaught
+    // Regression guard for sprint #4 (src/adapters/diagnostics.rs). An uncaught
     // browser-level error must be captured and routed to the in-app sink
     // (`note` → tracing target `browser_diagnostics` + the Event Log),
     // not lost to the console users never open. We dispatch a synthetic
@@ -3490,7 +3492,7 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
         diag_log
             .iter()
             .any(|l| l.contains("E2E_DIAG_PROBE") && l.contains("uncaught")),
-        "the window 'error' listener (src/diagnostics.rs) should capture the \
+        "the window 'error' listener (src/adapters/diagnostics.rs) should capture the \
          dispatched error and route it through `note` (prefixed 'uncaught …'). \
          Not found in captured log."
     );
@@ -7651,7 +7653,7 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
 
     // Spawn Entity Tree bound to the non-primary peer. Peer-scoped
     // spawn buttons read the palette's `selected_peer` at click time
-    // (src/dom/mod.rs render_palette), so this binds to the peer we
+    // (src/shell/dom/mod.rs render_palette), so this binds to the peer we
     // just selected.
     let np_spawn = client
         .execute(
@@ -9653,7 +9655,7 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
     // -- Phase 11: reload page, OPFS-backed state must persist --------
     //
     // The persistence acceptance test. With `enable_opfs: true` in
-    // InitParams (src/app.rs new_wasm_worker), the worker host builds
+    // InitParams (src/shell/app.rs new_wasm_worker), the worker host builds
     // its SDK against `OpfsStore` instead of the in-memory default.
     // After a page reload the same primary peer keypair is loaded
     // from localStorage, the worker re-attaches to the same OPFS root,
@@ -14552,7 +14554,7 @@ async fn banner_text(client: &Client) -> Result<String, Box<dyn std::error::Erro
 /// `localStorage`, same OPFS, same Web Lock namespace — which is exactly the
 /// real multi-tab scenario. We drive it directly.
 ///
-/// `src/multitab.rs` is a Web Locks leader election keyed on the primary
+/// `src/adapters/multitab.rs` is a Web Locks leader election keyed on the primary
 /// peer_id, and it only has a peer_id to key on once one is *persisted* —
 /// i.e. for a returning user (the case that matters for "did it save my
 /// work"). So we reproduce that: boot tab 1, reload it (now it's a returning
@@ -14572,7 +14574,7 @@ async fn second_tab_detects_secondary_and_warns() -> Result<(), Box<dyn std::err
     // Tab 1, first boot on a fresh profile: generates + persists the primary
     // Frontend peer. (No lock yet — there was no persisted peer_id to key on
     // at the mode decision; this is the fresh-profile edge documented in
-    // src/multitab.rs.)
+    // src/adapters/multitab.rs.)
     client.goto(&url).await?;
     sleep(Duration::from_millis(3000)).await;
 
@@ -14977,7 +14979,7 @@ async fn frontend_idb_peer_lifecycle() -> Result<(), Box<dyn std::error::Error>>
 
 /// Frozen-frame watchdog (stabilization sprint #3).
 ///
-/// The watchdog (`src/watchdog.rs`) runs a tiny off-main-thread worker that
+/// The watchdog (`src/adapters/watchdog.rs`) runs a tiny off-main-thread worker that
 /// watches the rAF heartbeat; if the UI stops rendering past a threshold it
 /// reports the freeze into the in-app diagnostics sink (#4) + offers a clean
 /// reload. We prove it does something real: boot with a low threshold
@@ -15038,7 +15040,7 @@ async fn watchdog_detects_a_stalled_frame() -> Result<(), Box<dyn std::error::Er
         banner.as_bool(),
         Some(true),
         "after a ~4s main-thread stall the watchdog should surface the reload \
-         banner (src/watchdog.rs). It did not appear."
+         banner (src/adapters/watchdog.rs). It did not appear."
     );
 
     let log = capture_log(&client).await?;
@@ -22673,7 +22675,7 @@ async fn the_system_monitor_counts_a_stall_and_closes_a_window() -> Result<(), B
     // rendered a row with no numbers in it. *A capability with one producer
     // reads, from inside, as a capability the surface has.*
     //
-    // ⚠ And the fix that looks obvious is unbuildable: `src/program_host/` reads
+    // ⚠ And the fix that looks obvious is unbuildable: `src/domain/program_host/` reads
     // as in-process and is not. A Programs window delivers
     // `index.html?app-host={key}` through the same `dom::games::render_player`
     // an app uses, so the tick loop is a separate WASM instance in a separate
@@ -26450,7 +26452,7 @@ const CLICK_MARKER_APP: &str = r#"
 "#;
 
 /// The bytes that reached the sandbox. Self-contained apps are delivered as the
-/// iframe's `srcdoc` (`src/dom/games.rs`, `AppDelivery::Srcdoc`), so this is the
+/// iframe's `srcdoc` (`src/shell/dom/games.rs`, `AppDelivery::Srcdoc`), so this is the
 /// app's actual body — readable from the host document without crossing the
 /// sandbox boundary.
 const READ_PLAYER_SRCDOC: &str = r#"
@@ -26476,7 +26478,7 @@ const READ_PLAYER_SRCDOC: &str = r#"
 // missing coverage is not a weak assertion, it is a missing SEQUENCE: the
 // population of every existing test excludes the second visit.
 //
-// **What it reproduces.** `src/views/games/mod.rs` refreshes an app's CATALOG
+// **What it reproduces.** `src/shell/views/games/mod.rs` refreshes an app's CATALOG
 // once per window-open and fetches its BUNDLE only `if b.is_none()`. Nothing
 // upstream can compensate, because `AppEntry` carries no content hash and no
 // version — so two publishes with entirely different app code emit
@@ -27006,7 +27008,7 @@ async fn app_republish_scenario(
              The publisher republished under a STABLE identity and the new bundle never \
              reached the player: AP30's cache shape. \
              ⭐ ON SCREEN: {marker} ({} chars). ⚠ The `if b.is_none()` in \
-             `src/views/games/mod.rs` that this message used to name NO LONGER EXISTS \
+             `src/shell/views/games/mod.rs` that this message used to name NO LONGER EXISTS \
              there (checked 2026-10-14) — do not start from it. Body: {:?}",
             warm_body.chars().count(),
             warm_body.chars().take(240).collect::<String>()
@@ -30392,7 +30394,7 @@ async fn a_default_profile_can_post_to_its_own_tree_and_the_post_survives_a_relo
 /// on the same origin.
 ///
 /// **The mechanism.** Two tabs at one origin contend for one profile, and the
-/// Web-Lock election (`src/multitab.rs`) makes the loser **ephemeral on
+/// Web-Lock election (`src/adapters/multitab.rs`) makes the loser **ephemeral on
 /// purpose** — it must not open the shared IndexedDB database. That arm built
 /// its primary with `Peers::new_direct()`, whose keypair is generated **inside
 /// the SDK constructor** and handed back to nobody, so the tab ran as a real,
@@ -30618,7 +30620,7 @@ async fn feed_type_and_add_gatherer(
 ///
 /// Every gate under this surface is native: the model, the poller's decision
 /// table, the follow registry and `FEED-R4`'s seven verdicts are all `make
-/// test`. **Nothing had ever executed `src/dom/feed.rs`**, and nothing had ever
+/// test`. **Nothing had ever executed `src/shell/dom/feed.rs`**, and nothing had ever
 /// driven the draft → `Action::WindowEvent` → model → re-render loop, which is
 /// pure wiring and is exactly the half a model test cannot see.
 ///
@@ -30825,7 +30827,7 @@ async fn the_feed_window_follows_a_publisher_and_never_calls_an_unasked_question
         // because that session recorded *"no e2e ran"*. **A gate absent from the
         // recorded run set is a gate nobody ran**, third instance.
         //
-        // It cannot be derived from the catalog: `src/i18n.rs` is a module of a
+        // It cannot be derived from the catalog: `src/base/i18n.rs` is a module of a
         // *bin* crate and an integration test cannot import it, so the coupling is
         // real and unmaintained by any compiler (AP37's family). **Changing
         // `feed.no_route` owes this line a look.** The needle is the distinctive
@@ -33102,7 +33104,7 @@ async fn a_dead_wasm_instance_is_reported_from_outside_the_wasm(
 /// Rust's answer to a failed allocation is an abort — **one** trap — and nothing
 /// calls into a dead instance again, so the detector above (five traps) stopped
 /// at `isolated`, drew nothing, and the person looked at the last frame for as
-/// long as they cared to wait. `src/monitor/alloc.rs` records the size the
+/// long as they cared to wait. `src/shell/monitor/alloc.rs` records the size the
 /// allocator could not satisfy; a trap with a recorded failure is conclusive.
 ///
 /// **Scope: unlike the gate above, the trap here is REAL.** `?allocfail=<bytes>`
@@ -33278,7 +33280,7 @@ async fn running_out_of_memory_is_a_reported_death_not_a_frozen_screen(
 /// across an await that never resolves, and no product affordance creates one —
 /// that is a deliberately broken bundle and a different rig, **recorded as owed
 /// in BACKLOG B-16 rather than implied here.** The counting and the threshold
-/// are gated natively (`src/frame_wedge.rs`, eight tests, ten falsifiers), and
+/// are gated natively (`src/adapters/frame_wedge.rs`, eight tests, ten falsifiers), and
 /// the Rust↔shell name seam by `tests/shell_boot_failure_census.rs` — the hook
 /// is called by string through `Reflect::get`, which fails silently. The call
 /// below is synthetic and everything downstream of it is the production path.
@@ -33966,7 +33968,7 @@ async fn a_failed_wasm_load_retries_then_offers_a_way_out(
 ///
 /// **Why a browser gate for a log line.** The decision — who is named, how a
 /// forced sweep is kept apart from a per-window churn, what an empty interval
-/// says — is pure and gated by `make test` (`src/rebuild_attribution.rs`, seven
+/// says — is pure and gated by `make test` (`src/base/rebuild_attribution.rs`, seven
 /// tests). What no native test can see is the **wiring**: that the real
 /// `section_timings` reach the tally and that the real threshold reads it. That
 /// half is the half that decides whether the *next* capture is evidence or
@@ -35759,7 +35761,7 @@ async fn revision_probe_scenario(
     // the same for `arm=worker`. ⭐ **A gate that tells the next session what to
     // do when it goes green is worth more than one that only fails** — and this
     // is the second time that sentence has paid for itself, the first being the
-    // native twin in `src/revision_probe.rs`.
+    // native twin in `src/probes/revision_probe.rs`.
     //
     // ⚠ **Inverted rather than deleted, and the arm stays.** Their §5.2
     // predicted *"3/3 on all three legs"*; the native Direct leg was verified
@@ -35812,7 +35814,7 @@ async fn revision_auto_version_in_a_browser_worker_arm(
 /// `ShareSync::sync_awaited` closed that on native with a memory transport; this
 /// closes the arm that **ships**.
 ///
-/// **The probe is `src/share_probe.rs`** (`?share_probe`), and it runs the
+/// **The probe is `src/probes/share_probe.rs`** (`?share_probe`), and it runs the
 /// product's own path: `Share::offer_list` → `publish_share` → the reconcile →
 /// a **dispatched** read of `/{pid}/system/capability/policy/default` → withdraw
 /// → reconcile → read again.
@@ -35978,7 +35980,7 @@ async fn a_share_authors_a_policy_entry_in_a_browser_worker_arm(
 /// No native row can see this: a native store commits inside the first poll
 /// (`same_pass_probe`'s native row says *visible* on every road).
 ///
-/// **The probe is `src/same_pass_probe.rs`** (`?same_pass_probe=1`). ⚠ The hook
+/// **The probe is `src/probes/same_pass_probe.rs`** (`?same_pass_probe=1`). ⚠ The hook
 /// is a STRING (`__ENTITY_SAME_PASS_PROBE__`); grep both files together.
 #[tokio::test(flavor = "current_thread")]
 async fn a_dispatched_write_on_indexeddb_is_read_back_only_once_it_is_kept(
@@ -36026,7 +36028,7 @@ async fn a_dispatched_write_on_indexeddb_is_read_back_only_once_it_is_kept(
 /// commit failed** (core-rust `-17-g` §1: *"your falsifier … is still the one
 /// that measures the wire"*).
 ///
-/// **The probe is `src/commit_probe.rs`** (`?commit_probe`), and its module doc
+/// **The probe is `src/probes/commit_probe.rs`** (`?commit_probe`), and its module doc
 /// says why this has to be a browser: only IndexedDB defers its commit, so only
 /// here can a write be applied inside its scope, announced, and then fail to land.
 ///
@@ -36260,7 +36262,7 @@ async fn in_chrome_context(client: &Client, script: &str) -> Result<serde_json::
 /// | durability | `write ok` answers `200` | a dispatched `get` of it answers `200` |
 /// | revocation | the subscriber's renewed token reads `200`; the owner revokes it (`200`); it reads `403` | the marker reads back by dispatch (`200`). A fresh renew reads `200`, the control that the tab is reachable and grants at all |
 ///
-/// The probe is `src/commit_probe.rs` in command mode; grep both together.
+/// The probe is `src/probes/commit_probe.rs` in command mode; grep both together.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_answered_write_and_revocation_survive_a_browser_kill(
 ) -> Result<(), Box<dyn std::error::Error>> {

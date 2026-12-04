@@ -7,7 +7,49 @@
 //! wrong-way callers and nothing else (`PLAN-2026-11-20-a` P4).
 
 pub mod addr;
+pub mod bytes;
 pub mod clock;
 pub mod deployment;
 pub mod ids;
 pub mod webrtc;
+
+// Moved from the crate root, comments and all (`PLAN-2026-11-20-a` P5). `main.rs`
+// re-exports each (`pub(crate) use base::x`), so every `crate::x` path still names it.
+pub mod app_paths;
+pub mod archive;
+pub mod ansi;
+pub mod line_diff;
+pub mod file_types;
+// The applications domain's foundational atom (`APP-CONVENTION-REFERENCE`) and
+// the percent-encoding both it and `session_config` read. `entity_ref` mints no
+// entity type and reaches no published surface until a type that carries one
+// ships — it is here because every FEED field is a reference.
+pub mod entity_ref;
+// `APP-CONVENTION-EMBED` §3's input surface. Distinct from
+// `content_site::embed`, which is the SITE convention's inline-directive
+// grammar — §3 says that grammar belongs to the consuming convention.
+pub mod embed;
+// `publish_axes`' list read backwards: given an address, which viewer shows it.
+// `Action::SpawnWindow` carried a window kind and a peer and no address, so the
+// two callers that knew what a reader wanted to look at used a side channel.
+pub mod obtained;
+pub mod percent;
+pub mod format;
+#[cfg(feature = "measurement")]
+pub mod frame_counters;
+pub mod i18n;
+pub mod peer_mode;
+// Which window a `DOM: HIGH REBUILD RATE` warning is about. Native, because
+// `src/shell/dom/` is wasm-only and a decision reachable solely through Selenium is
+// one `make test` cannot gate.
+pub mod rebuild_attribution;
+pub mod vault_codec;
+pub mod render_policy;
+pub mod theme_tokens;
+// THE cache-immutability rule (C15) — one expression, four call sites, pinned
+// to tools/cache-policy-vectors.txt. A mis-cached mutable file is a deployment
+// nobody can correct for a year. In THIS crate only tests read it; the shipped
+// Rust caller is src-tauri's app server, which `#[path]`-includes the rule.
+#[cfg(test)]
+pub mod cache_policy;
+pub mod watchdog_policy;

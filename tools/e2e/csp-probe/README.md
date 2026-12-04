@@ -17,7 +17,7 @@ make e2e-grid GRID_PORT=4476 GRID_NAME=e2e-chrome-4476 \
 make csp-probe WEBDRIVER=http://localhost:4476 CSP_BROWSER=chrome
 ```
 
-`make test` gates the **derivation** (`src/app_reach.rs`). Only an engine can say
+`make test` gates the **derivation** (`src/domain/app_reach.rs`). Only an engine can say
 whether it honours a `<meta http-equiv>` policy inside a **sandboxed,
 opaque-origin `srcdoc`** frame — the delivery every third-party app takes. This
 asks it, over three origins the probe serves itself, and reads the engine's own
@@ -80,7 +80,7 @@ Arms **`N1`–`N4`**, Firefox 149 and Chrome, **identical verdicts, control
 holding, exit 0.** Against `index.html`'s page policy and
 `src-tauri/tauri.conf.json`'s, both read from the shipped files.
 
-Every directive in `src/app_reach.rs` governs what an app **loads**. None of
+Every directive in `src/domain/app_reach.rs` governs what an app **loads**. None of
 them governs where it **goes**, and a frame's own policy cannot: the policy that
 governs a nested context's navigation is the **embedder's**. `sandbox` does not
 cover it either — it blocks *top-level* navigation, and this is the frame

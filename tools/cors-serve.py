@@ -45,7 +45,7 @@ a deployment that cannot be corrected.
                                 (runbook §3), and the four above
 
 **C15: this rule is not this file's to define.** It is expressed four times in
-three languages — here, `src/cache_policy_rule.rs` (which `src-tauri` also
+three languages — here, `src/base/cache_policy_rule.rs` (which `src-tauri` also
 compiles), and `docs/PUBLISHING-QUICKSTART.md` §6.2, the recipe an operator
 copies into a CDN. `REVIEW-2026-08-25` §2.1 found all four disagreeing, with
 `GOTCHAS.md` asserting they could not. They are pinned to ONE file now —
@@ -103,7 +103,7 @@ def is_immutable(path: str) -> bool:
     defaulted to a one-year immutable cache, which silently applied to
     `entity-deployment.json`, `transport-profile`, `index.html` and `sw.js`.
 
-    Mirrors `src/cache_policy_rule.rs`. Both are pinned to
+    Mirrors `src/base/cache_policy_rule.rs`. Both are pinned to
     `tools/cache-policy-vectors.txt` by `tools/cache-policy-lint.sh` — the
     mirroring is GATED, not asked for in a comment, because the comment version
     is what drifted four ways (C15 / REVIEW-2026-08-25 §2.1).

@@ -8,7 +8,7 @@ gate runs in `make test` with no Go toolchain on the host.
 |---|---|
 | produced by | `entity-workbench-go` `dev` @ `779616d` |
 | delivered in | their `ROUTING-2026-09-15-c-entity-browser-rust-corridor-one-is-cut-both-ways-…` |
-| read by | `src/crossimpl_feed.rs` (four gates, `make test`) |
+| read by | `src/probes/crossimpl_feed.rs` (four gates, `make test`) |
 | publisher | `2KAoCfAP6ZZyLmS9wYz4rUmpehd4JMeek32NLN58R3ehpi` |
 
 Re-cut — deterministic, so a copy can be checked rather than trusted:

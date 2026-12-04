@@ -25,7 +25,7 @@ on the document `:root`, in a `<style>` element in `<head>`. **Switching a
 theme rewrites that one element's text — no DOM rebuild, no re-render.**
 
 The architectural fact that makes this cheap: there is **exactly one
-shadow root** in the whole app — `#dom-layer` (`src/dom/mod.rs`). The
+shadow root** in the whole app — `#dom-layer` (`src/shell/dom/mod.rs`). The
 status bar, the `#site-layer` content-site overlay, the loading screen,
 and every runtime banner are **light DOM**. CSS custom properties are
 *inherited* properties, so a value set on `:root` (`documentElement`)
@@ -37,11 +37,11 @@ element, each installed the same way:
 
 | Family | `<style id>` | Drives | Source of truth |
 |---|---|---|---|
-| **Chrome** `--*` | `theme-vars` | windows, panels, palette, settings, status bar, the 15 views, banners | `src/theme_tokens.rs` `THEMES` (`DARK`, `LIGHT`) |
-| **Site overlay** `--site-*` | `site-theme-vars` | the Content Site overlay + window directory rail (`content_site.rs`, `site_directory.rs`) | `src/theme_tokens.rs` `SITE_TOKENS` |
+| **Chrome** `--*` | `theme-vars` | windows, panels, palette, settings, status bar, the 15 views, banners | `src/base/theme_tokens.rs` `THEMES` (`DARK`, `LIGHT`) |
+| **Site overlay** `--site-*` | `site-theme-vars` | the Content Site overlay + window directory rail (`content_site.rs`, `site_directory.rs`) | `src/base/theme_tokens.rs` `SITE_TOKENS` |
 
-Both layers live in `src/theme_tokens.rs` (crate root — **not** under
-`src/dom/`, which is `#[cfg(target_arch="wasm32")]`; native `model.rs` and
+Both layers live in `src/base/theme_tokens.rs` (crate root — **not** under
+`src/shell/dom/`, which is `#[cfg(target_arch="wasm32")]`; native `model.rs` and
 tests need the data).
 
 Every style string references a token as **`var(--token, #literal)`** —
@@ -52,7 +52,7 @@ token is invisible (renders the original color), never a blank.
 
 ## 2. Chrome theme layer (`--*`)
 
-`src/theme_tokens.rs`:
+`src/base/theme_tokens.rs`:
 
 - **`Theme { name, label, vars }`** — `vars` is an ordered
   `&[(token, value)]`. `name` is the persisted id (`"dark"`); `label` is
@@ -107,7 +107,7 @@ directory rail carry their own palette — they never receive
 `dom::style::DOM_STYLES`, and by design the site surface reads
 *independently* of the chrome theme. So they are a second token family.
 
-`src/theme_tokens.rs`:
+`src/base/theme_tokens.rs`:
 
 - **`SITE_TOKENS: &[(site_token, default_hex, app_token)]`** — ~29 rows.
   `default_hex` is the overlay's original color (the `var()` fallback, and
@@ -192,7 +192,7 @@ Mechanics (`DESIGN-MANIFEST-SITE-THEME.md` is the full rationale):
 
 ## 4. The two Settings controls
 
-Settings → **Appearance** (`src/dom/settings.rs render_appearance`,
+Settings → **Appearance** (`src/shell/dom/settings.rs render_appearance`,
 registry-driven):
 
 1. **Theme** (chrome) — dropdown `select[name^="theme-"]`, one
@@ -358,10 +358,10 @@ theme consts in `theme_tokens.rs`. If this app ever grows an in-app
 ## 8. Surface map — tokenized vs. intentionally raw
 
 **Tokenized (themes):**
-- Chrome: `src/dom/style.rs`, `src/dom/theme.rs` consts, `index.html`
+- Chrome: `src/shell/dom/style.rs`, `src/shell/dom/theme.rs` consts, `index.html`
   `<style>`, and ~19 view/banner files (`var(--token, #literal)`).
-- Overlay: `src/dom/content_site.rs` (`RESPONSIVE_CSS` + every inline
-  style) and `src/dom/site_directory.rs` (the directory rail rows).
+- Overlay: `src/shell/dom/content_site.rs` (`RESPONSIVE_CSS` + every inline
+  style) and `src/shell/dom/site_directory.rs` (the directory rail rows).
 
 **Intentionally raw (NOT bugs — documented decisions):**
 - **Emitted static-export CSS** — `src/content_site/static_export.rs`
@@ -376,7 +376,7 @@ theme consts in `theme_tokens.rs`. If this app ever grows an in-app
   (`#e8c34a`) and keep-offline green (`#5fc27e`) **on-states**; their
   off-states *are* tokenized (`--site-text-faint-2`). Like syntax colors,
   these read on both themes and are conventionally theme-agnostic.
-- **The fast-paint "connecting…" toast** (`src/boot_fast_paint.rs`) — a
+- **The fast-paint "connecting…" toast** (`src/shell/boot_fast_paint.rs`) — a
   fixed translucent badge with its **own** dark `rgba(0,0,0,.55)`
   background, so its `#bbb` text reads on any page theme. (The fast-paint
   *content* render uses the tokenized `content_site::render` path; the
@@ -470,9 +470,9 @@ When adding or changing any style, it goes in exactly one place:
 
 | Home | Owns | Never holds |
 |---|---|---|
-| **`src/theme_tokens.rs`** | color/font/scheme **values**: the `THEMES` registry, `SITE_TOKENS`, `STATUS_*`. The only file where a themable value is *defined*. | selectors, layout, widget styles |
-| **`src/dom/style.rs`** (`DOM_STYLES`) | chrome **layout classes** for the shadow root: window frames, palette, grid/flex scaffolding, responsive rules — things addressed by *class*. | color literals (reference `var(--token, #literal)`), per-widget one-offs |
-| **`src/dom/theme.rs`** | shared **widget-level inline-style consts** (`BTN_*`, `INPUT`, `SELECT`, `TREE_*`, the `SP_*` spacing scale) consumed by `dom/components.rs` atoms and views. | new colors (tokens only), window-specific styles |
+| **`src/base/theme_tokens.rs`** | color/font/scheme **values**: the `THEMES` registry, `SITE_TOKENS`, `STATUS_*`. The only file where a themable value is *defined*. | selectors, layout, widget styles |
+| **`src/shell/dom/style.rs`** (`DOM_STYLES`) | chrome **layout classes** for the shadow root: window frames, palette, grid/flex scaffolding, responsive rules — things addressed by *class*. | color literals (reference `var(--token, #literal)`), per-widget one-offs |
+| **`src/shell/dom/theme.rs`** | shared **widget-level inline-style consts** (`BTN_*`, `INPUT`, `SELECT`, `TREE_*`, the `SP_*` spacing scale) consumed by `dom/components.rs` atoms and views. | new colors (tokens only), window-specific styles |
 | **`src/content_site/doc_css.rs`** | the **content-document** rules (`.cs-doc` family) — one table rendering the live overlay/preview form AND the exporter's frozen form. | chrome styles of any kind |
 
 **Views hold only bespoke, fully-tokenized one-offs** — a style that is

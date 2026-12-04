@@ -595,7 +595,7 @@ change.
 Entity-backed window state is working. All windows store state in
 the peer's tree under `{peer_id}/app/entity-browser/workspace/` (per
 window) and `/app/entity-browser/settings/` (global), per the SDK
-domain namespace convention. Path helpers live in `src/app_paths.rs`
+domain namespace convention. Path helpers live in `src/base/app_paths.rs`
 — application layer, not the SDK. Remaining:
 - State ownership split between app peer and user peer
   (see PEER-IDENTITY-MODEL.md)

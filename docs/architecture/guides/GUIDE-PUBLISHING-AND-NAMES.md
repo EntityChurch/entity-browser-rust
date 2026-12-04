@@ -685,7 +685,7 @@ answered by accident:
 | one session per publisher (the `seq` floor) | `src/content_site/session_cache.rs` |
 | the two-hop resolve + evidence | `src/content_site/named_site.rs` |
 | glob dispatch / disclosure classification | `src/content_site/name_dispatch.rs` |
-| the `name` shell verb | `src/views/shell/model.rs` |
+| the `name` shell verb | `src/shell/views/shell/model.rs` |
 | the local federation rig | `tools/local-federation.sh`, `tools/cors-serve.py` |
 
 Deeper, and authoritative where they overlap with this guide:

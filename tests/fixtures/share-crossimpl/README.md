@@ -8,7 +8,7 @@ which is how the **site** convergence was measured. `entity-workbench-go` asked 
 > spellings, which catches a rename on **our** side and cannot catch one on theirs — and theirs does
 > the same in the mirror.
 
-`src/share.rs` has thirty-two gates and **every fixture in every one of them is authored by the
+`src/domain/share.rs` has thirty-two gates and **every fixture in every one of them is authored by the
 encoder under test.** *A test population you generated cannot contain the shape you are missing.*
 The only cure is bytes crossing the boundary.
 
@@ -28,7 +28,7 @@ a body must give the filename it is filed under; that is the property your reade
 it makes the fixture self-verifying with no manifest.
 
 > **If you would rather have a served tree** (peer prefix, `.bin` pointers, `.list` indexes, a signed
-> root) than loose bodies, say so — we emit those through `publish_fixture::write_entity` already and
+> root) than loose bodies, say so — we emit those through `publish_writer::write_entity` already and
 > it is a small change. Bodies were chosen because `B-7` is about **the encoder**, and a tree adds a
 > publisher, a keypair and a root to a question that has none of them in it.
 
@@ -99,7 +99,7 @@ make test-one T=share_crossimpl EXTRA_RUN_ENV="-e SHARE_CROSSIMPL_REGENERATE=1"
 ```
 
 and that is the only way it should ever change. **A regeneration not accompanied by a deliberate
-edit to `rows()` in `src/share_crossimpl_fixture.rs` is a wire event, not a test fix** — you are
+edit to `rows()` in `src/probes/share_crossimpl_fixture.rs` is a wire event, not a test fix** — you are
 decoding these bytes, so if they moved on their own, our encoder moved, and the question is which
 side is right.
 

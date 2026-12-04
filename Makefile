@@ -1013,7 +1013,7 @@ federation-vectors:
 # ⚠ **This is the REGRESSION GATE, not the breadth run.** Two apps cannot find
 # paging, ordering or memory behaviour; the 55-app tree is a separate one-shot
 # (`make site-dist APPS_DIST=<entity-apps>/dist`). A green here is NOT a claim
-# about that, and `src/apps/exchange_fixture.rs` says so in its own prose.
+# about that, and `src/domain/apps/exchange_fixture.rs` says so in its own prose.
 #
 # The seed is pinned so the publisher's peer-id — which is the address every
 # release and signature path is built from — does not drift. Any
@@ -1103,6 +1103,12 @@ app-exchange-vectors:
 # the same hole and nobody had said so. A ~25k-line suite that no gate
 # type-checks surfaces its compile errors 11 minutes into a Selenium run, on the
 # box that happens to have a grid. It needs NO grid to compile.
+#
+# Every clippy run is `-D warnings` (plan P3's floor, 2026-11-22): the warnings were
+# brought to zero first, so one is a red, not a line nobody reads. `cargo clippy
+# --tests` is its own run because the bin-only and test builds warn differently.
+# A native-only artifact (an arm that exists only on wasm) gets a
+# `cfg_attr(not(target_arch = "wasm32"), allow(…))` with its reason, never a rewrite.
 lint: image
 #
 # The linter tail is independent scripts, so it runs in parallel (tools/run-parallel.sh,
@@ -1113,9 +1119,9 @@ LINT_CHECKS := ./tools/ui-lint.sh ./tools/net-lint.sh ./tools/foreign-cache-lint
   ./tools/i18n-lint.sh "python3 tools/i18n_locale_check.py" "python3 tools/i18n_callsite_check.py" \
   "python3 tools/i18n_untranslated_check.py" "python3 tools/i18n_drift_check.py" \
   ./tools/agents-size-lint.sh ./tools/tree-hygiene.sh ./tools/structure-lint.sh "python3 tools/part-map.py --check" \
-  "python3 tools/enforcement-lint.py"
+  "python3 tools/enforcement-lint.py" "python3 tools/src-path-lint.py"
 lint: image
-	$(call RUN,cargo clippy && cargo clippy --features e2e --tests && ./tools/run-parallel.sh $(LINT_CHECKS))
+	$(call RUN,cargo clippy -- -D warnings && cargo clippy --tests -- -D warnings && cargo clippy --features e2e --tests -- -D warnings && ./tools/run-parallel.sh $(LINT_CHECKS))
 
 # Tier-1 fmt = autoformat (writes), in-container.
 fmt: image
@@ -1204,7 +1210,7 @@ check-dist:
 
 # Phase 0c — frame-time measurement build. Same as `wasm` but with the
 # `measurement` cargo feature, which enables per-frame L0-call counters
-# logged to the browser console (src/frame_counters.rs). Use with
+# logged to the browser console (src/base/frame_counters.rs). Use with
 # `make serve` and a representative working session to gather counts
 # before Phase 1 freezes the cache API.
 wasm-measurement: image
@@ -1747,7 +1753,7 @@ noscript-check: wasm
 
 # `make csp-probe` — is the app frame's network policy actually ENFORCED?
 #
-# `make test` gates the DERIVATION (`src/app_reach.rs`); only an engine can tell
+# `make test` gates the DERIVATION (`src/domain/app_reach.rs`); only an engine can tell
 # us whether it honours a `<meta>` policy inside a sandboxed, opaque-origin
 # `srcdoc` frame, which is the delivery every third-party app takes. This asks
 # Firefox and Chrome directly, over three origins it serves itself.
@@ -2004,7 +2010,7 @@ endif
 # reads the app's own output for confirmation; the spike's docstring has the
 # measured trace and what was ruled out on the way.
 # The SAME journey with step 3's reload REMOVED — the regression gate for late
-# arming (`src/late_establish.rs`). Until 2026-09-07 the §6.5 seam was a
+# arming (`src/adapters/late_establish.rs`). Until 2026-09-07 the §6.5 seam was a
 # constructor argument, so a rendezvous node chosen mid-session could not reach
 # the running peer: a fresh profile (a private window, a first visit, a freshly
 # launched desktop) was findable and unreachable for its whole first session,

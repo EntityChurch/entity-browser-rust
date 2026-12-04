@@ -357,63 +357,9 @@ fn write_names_list(dir: &Path, rid: &str, issued: &[IssuedBinding]) -> Result<(
         .map_err(|e| format!("write {}: {e}", path.display()))
 }
 
-/// The binding's `transports` entry for a statically-published peer — an
-/// **`EXTENSION-NETWORK` §6.5.3 `http-poll` profile**, which is precisely what a
-/// static origin is.
-///
-/// **Why this field is the difference between a resolution and a fetch.**
-/// `resolve(name)` hands back a *peer-id*, and a peer-id is an identity, not an
-/// address. Without transports a consumer knows **who** but not **where**, and
-/// every origin has to be pre-registered out of band (which is what
-/// `entity-deployment.json`'s `origins` map does today). With it, one pinned
-/// registry is enough to reach a domain nobody configured.
-///
-/// Our projection matches the profile field-for-field, which is not a
-/// coincidence — both describe the same Amendment-5 pathing:
-/// `content_layout: "sharded-2-4"`, `tree_leaf_suffix: ".bin"`,
-/// `tree_listing_suffix: ".list"`.
-///
-/// **`freshness` is `static-immutable+signed-pointer`, and we are entitled to
-/// say so** only because B14 emits the signed root *and* its trie closure —
-/// Amendment 10 makes that closure a MUST for any publisher advertising a
-/// `signed_pointer`, on the finding that a path-bound serve scope 404s on
-/// interior nodes and halts the consumer's walk.
-pub fn http_poll_profile(peer_id: &str, origin: &str) -> entity_ecf::Value {
-    let origin = origin.trim_end_matches('/');
-    entity_ecf::cbor_map! {
-        "peer_id" => entity_ecf::Value::Text(peer_id.to_string()),
-        "transport_type" => entity_ecf::Value::Text("http-poll".into()),
-        "endpoint" => entity_ecf::cbor_map! {
-            "tree_url_prefix" => entity_ecf::Value::Text(format!("{origin}/{peer_id}")),
-            "content_url_prefix" => entity_ecf::Value::Text(format!("{origin}/content")),
-            "content_layout" => entity_ecf::Value::Text("sharded-2-4".into()),
-            "tree_leaf_suffix" => entity_ecf::Value::Text(".bin".into()),
-            "tree_listing_suffix" => entity_ecf::Value::Text(".list".into()),
-            "manifest_url_prefix" => entity_ecf::Value::Text(format!(
-                "{origin}/{peer_id}/{}",
-                crate::content_site::paths::PUBLISHED_ROOT_REL
-            )),
-        },
-        // **What we are asserting**, as distinct from where to fetch it. The
-        // profile carried `freshness: static-immutable+signed-pointer` while
-        // omitting the field that names the pointer — the posture claimed in one
-        // field and absent from the one that means it. §6.5.3 is explicit that
-        // the two answer different questions, and that advertising the
-        // `signed_pointer` obliges us to ship the trie closure (Amendment 10) —
-        // which `RootProjector::finish` does, so we are entitled to say it.
-        "signed_pointer" => entity_ecf::Value::Text(
-            crate::content_site::paths::PUBLISHED_ROOT_REL.to_string(),
-        ),
-        "supported_ops" => entity_ecf::Value::Array(vec![
-            entity_ecf::Value::Text("TREE_GET".into()),
-            entity_ecf::Value::Text("CONTENT_GET".into()),
-            entity_ecf::Value::Text("MANIFEST_GET".into()),
-        ]),
-        "freshness" => entity_ecf::Value::Text("static-immutable+signed-pointer".into()),
-        "nonce_required" => entity_ecf::Value::Bool(false),
-        "cap_flow" => entity_ecf::Value::Text("egress".into()),
-    }
-}
+/// Built in [`super::signed_root`], beside the standalone artifact it also emits — the registry is
+/// one of its two emission sites, so the builder lives with the lower one.
+pub use super::signed_root::{http_poll_profile, http_poll_profile_entity};
 
 fn body_key(h: &Hash) -> String {
     format!("system/registry/binding/{}", h.to_hex())
@@ -472,35 +418,6 @@ fn transports_for(
     Ok(vec![hash])
 }
 
-/// The §6.5.3 `http-poll` profile as the **entity** it is published as.
-///
-/// `system/peer/transport/http-poll` is **not an upstream constant** — `core/peer`
-/// defines `TYPE_PEER_TRANSPORT_{TCP,HTTP}` and no `http-poll`, the same shape as
-/// the missing `…/transport/websocket` type this repo already records: the
-/// profile is specified and the Rust type is not. The string is pinned against
-/// workbench-go's emission, read out of their artifact rather than assumed.
-///
-/// One builder for both emission sites — the standalone `transport-profile`
-/// artifact (§6.5.4, out-of-band) and the registry's by-hash reference (D8) —
-/// because a consumer that meets both must not be able to tell them apart.
-pub fn http_poll_profile_entity(
-    peer_id: &str,
-    origin: &str,
-) -> Result<entity_entity::Entity, String> {
-    // **`to_ecf`, NOT `ciborium::into_writer`** — and this is now load-bearing
-    // in a way it was not when the profile only ever travelled as a standalone
-    // artifact. A referenced profile is fetched by hash and
-    // `http_poll::verify_and_decode` canonically **re-encodes** the decoded
-    // `data` before hashing it, so a body encoded any other way fails as
-    // `HashMismatch` — i.e. as *the origin served bytes that do not hash to the
-    // address it committed to*, which is a hostile-origin verdict about our own
-    // correct emission. The old encoding was invisible because
-    // `from_profile_artifact` does not hash-verify.
-    let data = entity_ecf::to_ecf(&http_poll_profile(peer_id, origin));
-    entity_entity::Entity::new("system/peer/transport/http-poll", data)
-        .map_err(|e| format!("profile entity: {e}"))
-}
-
 /// Strip the `/{peer}/` qualification — trie keys and projected paths are both
 /// relative to it, while the upstream path helpers return absolute paths.
 fn rel(peer_id: &str, absolute: &str) -> String {
@@ -518,13 +435,13 @@ fn write_entity(
     key: &str,
     ent: &entity_entity::Entity,
 ) -> Result<(), String> {
-    super::publish_fixture::write_entity(dir, peer_id, key, ent, None)
+    super::publish_writer::write_entity(dir, peer_id, key, ent, None)
         .map_err(|e| format!("write {key}: {e}"))
 }
 
 /// A pointer at `key` naming an already-written body. No new blob.
 fn write_pointer(dir: &Path, peer_id: &str, key: &str, hash: &Hash) -> Result<(), String> {
-    super::publish_fixture::write_hash_pointer(dir, peer_id, key, hash)
+    super::publish_writer::write_hash_pointer(dir, peer_id, key, hash)
         .map_err(|e| format!("write pointer {key}: {e}"))
 }
 
@@ -778,7 +695,7 @@ pub fn run(args: &[String]) -> std::process::ExitCode {
 mod tests {
     use super::*;
     use crate::content_site::format::{NavItem, SiteManifest, SitePage};
-    use crate::content_site::publish_fixture::emit_owned_sites;
+    use crate::content_site::publish_writer::emit_owned_sites;
     use crate::content_site::read::OwnedSite;
     use crate::content_site::signed_root::{DirFetcher, RootProjector};
     use entity_peer::published_root::PublishedRootClient;

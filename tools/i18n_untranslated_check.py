@@ -106,7 +106,7 @@ ALLOWLIST: dict[str, str] = {
     "appfs.replace": "English-only until release (operator ruling 2026-11-11, B-56 x-fs picker)",
     "appfs.not_this_kind": "English-only until release (operator ruling 2026-11-11, B-56 x-fs picker)",
     "files.stopped_keeping": "English-only until release (operator ruling 2026-11-11, B-122 keep)",
-    # `src/i18n.rs` already states this policy where the themes are declared:
+    # `src/base/i18n.rs` already states this policy where the themes are declared:
     # the descriptive words are translated, the scheme proper nouns name a
     # specific published palette and stay as written, the way a typeface would.
     "theme.nord": "published palette name — a proper noun, like a typeface",

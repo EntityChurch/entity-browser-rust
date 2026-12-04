@@ -11,7 +11,7 @@
 //! The async remote form slots in behind this same shape via
 //! [`children_from_slugs`]: a static `pages.list` listing artifact fetched
 //! over HTTP (the static-origin floor — no query handler;
-//! `publish_fixture::write_pages_list` emits it, `http_poll::fetch_pages_list`
+//! `publish_writer::write_pages_list` emits it, `http_poll::fetch_pages_list`
 //! reads it, the HTTP-poll resolver caches + reduces it). A cross-peer
 //! dispatched list against a *live* peer is the remaining future form.
 //! Browse-time discovery is `.list` only; **`query` is a cached-tree /

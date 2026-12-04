@@ -22,7 +22,7 @@
 //!
 //! ## The finding this exists to pin
 //!
-//! Our publisher today (`src/content_site/publish_fixture.rs`) emits a hand-built
+//! Our publisher today (`src/content_site/publish_writer.rs`) emits a hand-built
 //! `path → hash` **pointer mirror** plus the authored bodies, and **no HAMT trie
 //! nodes at all**. `the_signed_root_is_unwalkable_without_the_trie_nodes` is that
 //! layout, and it fails — silently, as `Ok(None)`, indistinguishable from "this

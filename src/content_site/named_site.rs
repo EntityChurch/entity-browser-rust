@@ -532,7 +532,7 @@ mod tests {
     use super::*;
     use crate::content_site::format::{NavItem, SiteManifest, SitePage};
     use crate::content_site::http_poll::{Freshness, PollError};
-    use crate::content_site::publish_fixture::emit_owned_sites;
+    use crate::content_site::publish_writer::emit_owned_sites;
     use crate::content_site::read::OwnedSite;
     use crate::content_site::registry_publish::{
         emit_registry, BindingSpec, DEFAULT_TTL_MS,

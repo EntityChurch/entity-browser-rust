@@ -1,6 +1,6 @@
 //! [A] The subgraph reader — read a real site off the **live tree**.
 //!
-//! The emitters ([`super::static_export`] `.html`, [`super::publish_fixture`]
+//! The emitters ([`super::static_export`] `.html`, [`super::publish_writer`]
 //! `.bin`) render from an in-memory site model. This module produces that
 //! model from a peer's actual tree, so "publish" exports your *real* state,
 //! not a hand-built fixture. It is the single source the emitters share —

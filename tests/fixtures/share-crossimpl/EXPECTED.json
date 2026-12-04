@@ -1,5 +1,5 @@
 {
-  "_comment": "COMPUTED by entity-browser-rust. Not hand-editable — see the module doc on src/share_crossimpl_fixture.rs. Each row's `body_file` holds the CANONICAL HASHABLE BODY, byte-for-byte what a publisher writes to content/{aa}/{bb}/{hex}. No peer id appears in any of these bytes: APP-CONVENTION-SHARE §4 makes the NAMESPACE the publisher, so a reader is handed it rather than reading a `from` field.",
+  "_comment": "COMPUTED by entity-browser-rust. Not hand-editable — see the module doc on src/probes/share_crossimpl_fixture.rs. Each row's `body_file` holds the CANONICAL HASHABLE BODY, byte-for-byte what a publisher writes to content/{aa}/{bb}/{hex}. No peer id appears in any of these bytes: APP-CONVENTION-SHARE §4 makes the NAMESPACE the publisher, so a reader is handed it rather than reading a `from` field.",
   "convention": "APP-CONVENTION-SHARE §2.2 (record), §2.3 (audience-entry), §2.5 (publication)",
   "entities": [
     {

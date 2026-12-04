@@ -30,7 +30,7 @@
 //! real filesystem can't have two files at the same path).
 //!
 //! The generated file is written to `$OUT_DIR/embedded_docs.rs` and
-//! is `include!`'d from `src/views/knowledge_base/ingest.rs`.
+//! is `include!`'d from `src/shell/views/knowledge_base/ingest.rs`.
 
 use std::env;
 use std::fs;
@@ -330,7 +330,7 @@ fn main() {
     // ---- i18n locale catalogs (P4) -------------------------------------
     // Parse the JSON locale files under I18N_LOCALES_ROOT and codegen Rust
     // `&'static` literals into $OUT_DIR/embedded_locales.rs (include!'d by
-    // src/i18n.rs). Unlike the KB corpus (heavy → default embed nothing),
+    // src/base/i18n.rs). Unlike the KB corpus (heavy → default embed nothing),
     // locale catalogs are tiny core-feature data, so the root DEFAULTS to the
     // crate-local `locales/` — a normal build ships the languages. `en` is
     // always the compiled-in base; these layer over it with en fallback.

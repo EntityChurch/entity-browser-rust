@@ -12,373 +12,173 @@
 // `cfg(feature = …)`) or give it an item-level allow with its reason; never a file-wide one.
 #![cfg_attr(target_arch = "wasm32", deny(dead_code, unused_imports))]
 
-mod access_log_store;
-mod action;
-mod app;
+pub(crate) use adapters::access_log_store;
+pub(crate) use shell::action;
+pub(crate) use shell::app;
 #[cfg(target_arch = "wasm32")]
-mod app_host;
-mod app_paths;
+pub(crate) use shell::app_host;
+pub(crate) use base::app_paths;
 mod base;
-// An app's declared network reach and the per-frame content-security policy
-// derived from what was granted — the enforcement half of
-// `PROPOSAL-APP-CONVENTION-APPLICATION` §7, and a DIFFERENT mechanism from the
-// sandbox tokens beside it (`sandbox` does not govern outbound `fetch`).
-mod app_reach;
-mod app_sandbox;
-// The payload's own scripts, by hash — the conformant `script-src` floor of
-// `PROPOSAL-APP-CONVENTION-APPLICATION` DRAFT 3 amendment 1. Separate from
-// `app_reach` because it is a fact about the HTML tokenizer, validated against
-// the publisher's own lockdown policies, not a fact about a grant.
-mod script_pin;
-mod archive;
-mod apps;
-mod boot;
-// Which build is this — read from the shell that loaded it (C5).
-mod boot_diagnostics;
-mod build_id;
-// Is a newer build available to this page (C7)? Keyed to the bundle id, never
-// to `sw.js` bytes — see the module doc for the two production deploys that
-// measured why.
-mod build_update;
-mod chain_trace_cache;
-mod deployment_config;
+mod shell;
+mod probes;
+mod domain;
+mod adapters;
+pub(crate) use domain::app_reach;
+pub(crate) use domain::app_sandbox;
+pub(crate) use domain::script_pin;
+pub(crate) use base::archive;
+pub(crate) use domain::apps;
+pub(crate) use adapters::boot;
+pub(crate) use adapters::boot_diagnostics;
+pub(crate) use adapters::build_id;
+pub(crate) use shell::build_update;
+pub(crate) use shell::chain_trace_cache;
+pub(crate) use shell::deployment_config;
 #[cfg(target_arch = "wasm32")]
-mod capabilities;
-mod inspect_router;
-mod ansi;
-mod connections;
-mod connect_attempt;
-mod connectors;
-mod dial_markers;
-// Piece A (DESIGN-CONNECTIVITY-UX): the subscribed connection-liveness facet of
-// the unified Peer read-model. `allow(dead_code)` while it's staged — the
-// consumers (window renders) wire up across Pieces B/C; today only the WASM
-// shadow-parity probe uses it. Tighten when the mirror migration lands.
-#[allow(dead_code)]
-mod peer_liveness;
-mod peer_supersession;
+pub(crate) use adapters::capabilities;
+pub(crate) use adapters::inspect_router;
+pub(crate) use base::ansi;
+pub(crate) use adapters::connections;
+pub(crate) use adapters::connect_attempt;
+pub(crate) use adapters::connectors;
+pub(crate) use adapters::dial_markers;
+pub(crate) use adapters::peer_liveness;
+pub(crate) use adapters::peer_supersession;
 mod content_site;
-mod peer_auth;
-mod backend_auth;
-// ⭐⭐ **A device waiting to be authorized is VISIBLE, wherever you are**
-// (`B-107` step 3). The cadence used to live in System Overview's `render_dom`,
-// so the one surface that could tell a person about a refused device only asked
-// the question while somebody was looking at it — and the cold boot does not
-// open that window. App-lifetime now, with its own subscription (`D27`).
-mod device_authorizations;
+pub(crate) use adapters::peer_auth;
+pub(crate) use adapters::backend_auth;
+pub(crate) use adapters::device_authorizations;
 #[cfg(target_arch = "wasm32")]
-mod dom;
-// Owned, arm-agnostic dispatch handle for spawned multi-step L1 flows (the
-// awaited twin of `writer_handle`). Staged with its first consumer.
-#[allow(dead_code)]
-mod dispatch_handle;
-mod event_log_cache;
-mod event_log_writer;
-// The browser's serving side of a file transfer (`system/content` + an offer
-// manifest). Staged: the native proof and the window wiring land together with
-// its consumers, so the offer/pull entry points have no caller yet.
-#[allow(dead_code)]
-mod file_offer;
-mod kept_files;
-mod user_files;
-// ⭐⭐ `APP-CONVENTION-FILES`' records — **the person's files at the address the
-// convention gives them** (`B-106` step 1): `files/{id}/` with its label record
-// inside the prefix, so a folder has an **identity** two of the person's devices
-// can hold between them. Written BESIDE `user_files` and `kept_files`; nothing
-// is moved, because a migration moves a person's bytes (`R8`) and is its own
-// increment with its own read-back gate.
-mod person_files;
-// ⭐⭐ Keep a folder another peer shared, on this peer: `pull` + a byte pass,
-// and *kept* only when every byte is here (`B-122`).
-mod folder_sync;
-mod line_diff;
-mod file_kinds;
-// ⭐ The directory noun over the five places (`B-83`) — pure, derived, and the
-// thing `dom::files` renders instead of a flat row list. Folders live INSIDE a
-// place, never as one: a place carries the private/listed distinction, so a
-// place-as-folder would put privacy back in a prefix (`AP57`, `B-9`).
-mod file_tree;
-mod file_types;
-// ⭐ `DOMAIN-LOCAL-FILES`' file/folder nouns, named once for this host (`B-75`
-// increment 1, on `K-12`) — the vocabulary the five models above converge onto
-// (`B-83`). Staged: the read half and the formatters have consumers; the tags
-// are spelled here before anything writes one, which is the point of the
-// increment (the lane was open and unused).
-mod local_files;
-// ⛔ The three URL-triggered probes are TEST INSTRUMENTS, not product (`B-163`):
-// `?commit_probe=` dials an address and authors a grant outside `ShareSync`. A
-// shipped build must not carry a query string that does that, so they compile
-// only for the native suite and for a `--features probes` dist (`make e2e-worker`).
+pub(crate) use shell::dom;
+pub(crate) use adapters::dispatch_handle;
+pub(crate) use shell::event_log_cache;
+pub(crate) use adapters::event_log_writer;
+pub(crate) use domain::file_offer;
+pub(crate) use domain::kept_files;
+pub(crate) use domain::user_files;
+pub(crate) use domain::person_files;
+pub(crate) use domain::folder_sync;
+pub(crate) use base::line_diff;
+pub(crate) use domain::file_kinds;
+pub(crate) use domain::file_tree;
+pub(crate) use base::file_types;
+pub(crate) use domain::local_files;
 #[cfg(any(test, feature = "probes"))]
-mod revision_probe;
+pub(crate) use probes::revision_probe;
 #[cfg(any(test, feature = "probes"))]
-mod share_probe;
-// K-47's wire falsifier: a remote subscriber, a real deferred store, a failed commit.
+pub(crate) use probes::share_probe;
 #[cfg(any(test, feature = "probes"))]
-mod commit_probe;
-// B-178 step 5's measurement: is a dispatched write on IndexedDB readable in the same pass?
+pub(crate) use probes::commit_probe;
 #[cfg(any(test, feature = "probes"))]
-mod same_pass_probe;
-mod monitor;
-// A file crossing an app sandbox, host side: the `x-file` verb pair, opt-in per
-// app via the catalog's `x-files`, landing as a `file_offer`. A local extension
-// until entity-apps rules on the contract (ROUTING-2026-09-11-q).
-mod app_files;
-mod app_fs;
-// Reading something out of ANOTHER peer's tree, over whatever transport reaches
-// them. Extracted from `file_offer` — where every line of it was about a remote
-// read and none about a file — when `feed_peer` became the second consumer.
-// Owns the four-outcome split that keeps a 403 from arriving as an absence.
-mod remote_read;
-// ⭐ What extensions a peer has installed, ASKED of the peer — the one primitive
-// the independence constraint needs (install continuation without revision and
-// no surface may notice from our build). Staged: the model, the cross-peer
-// prefix and the drift derivation have gates; the surfaces that will read it are
-// `B-97`. The local instrument cannot answer for a backend-hosted or remote
-// peer, which is why the prefix here is the load-bearing half.
-#[allow(dead_code)]
-mod composition;
-mod share;
-// The applications domain's foundational atom (`APP-CONVENTION-REFERENCE`) and
-// the percent-encoding both it and `session_config` read. `entity_ref` mints no
-// entity type and reaches no published surface until a type that carries one
-// ships — it is here because every FEED field is a reference.
-mod entity_ref;
-// `APP-CONVENTION-EMBED` §3's input surface. Distinct from
-// `content_site::embed`, which is the SITE convention's inline-directive
-// grammar — §3 says that grammar belongs to the consuming convention.
-mod embed;
-// `APP-CONVENTION-FEED` — the entry, the index and the subscription record.
-// Four of its six types; `collection` and `mirror` are not stage 1's.
-mod feed;
-// Phase 2b — entries, their FEED-R2 detached signatures and the §4 index,
-// projected through the same `RootProjector` a site publish uses. Native only,
-// because a publisher writes a directory and the browser has none; no CLI verb
-// publishes a feed yet.
-mod feed_publish;
-// The third publish axis's reader — a peer's OWN feed, read off the live tree
-// the way `content_site::read` reads their sites. Distinct from `feed_read`
-// below, which walks somebody ELSE's signed origin asynchronously.
-mod feed_tree;
-// …and its inverse: a directory of authored posts written into the tree, the
-// feed's `content_site::ingest`. Native-only for the same two reasons.
-mod feed_ingest;
-// THE list of what enters a publish's projection. Replaces the hardcoded
-// two-convention enumeration inside `run_projection`; a fourth convention is a
-// row plus an `impl`, and the compiler enforces the obligations.
-#[cfg_attr(target_arch = "wasm32", allow(unused))]
-mod publish_axes;
-// …and the same list read backwards: given an address, which viewer shows it.
-// `Action::SpawnWindow` carried a window kind and a peer and no address, so the
-// two callers that knew what a reader wanted to look at used a side channel.
-mod obtained;
-mod open_target;
-// `?open=` — a link that opens a window aimed at an address (B-134).
-mod open_link;
-// …and the question NEITHER of those two answers: given a publisher, what do
-// they publish? A registry binding says who and where and nothing about what,
-// so the Registry Browser guessed `sites`. Asked of the publisher's own signed
-// root, because a verified NO is only available from the party who would have
-// had to say yes.
-mod publication_probe;
-// The consumer half — an author's index walked, their entries fetched, and
-// FEED-R4's attribution attached to each one separately. **Not** native-only:
-// it split out of `feed_publish` precisely because that gate was hiding a
-// synchronous `FeedSource` in a codebase where every real source is async.
-mod feed_read;
-// The poll-shaped adapter between `feed_read`'s async walk and a synchronous
-// `render_dom` — `HttpPollResolver`'s Loading/Ready/Failed shape, reused rather
-// than re-designed. Holds nothing durable, so D24 does not engage yet; the
-// module doc carries the three-way analysis for when it does.
-mod feed_fetch;
-// The AUTHORING half — the four verbs that write a feed into your own tree, and
-// the whole act on the live road: writing `app/feed/entry` into your tree IS
-// publishing, and the static emit is a separate, operational act. Pure planners
-// so `make test` gates the decisions on both arms, and so a caller can ask what
-// a removal would unbind — which is what `FEED-R21`'s UI obligation needs.
-mod feed_body;
-mod feed_compose;
-// ⭐⭐ **Is my feed public** — the ONE place that answers it (from the share set,
-// never a second boolean) and the one place that applies the default, once
-// (`B-110`). Since `I-1` a peer following another peer's feed got 403 and no
-// product act authored the grant; this is the act.
-mod feed_disclosure;
-// Who this profile follows — `app/feed/follow` in a flat, APP-scoped registry.
-// App-scoped and not window-scoped on purpose: two Feed windows must agree, and
-// closing one must not unfollow anybody.
-mod feed_follows;
-// …and who you read them THROUGH. `feed_route::plan` has taken a gatherer list
-// since it shipped and been passed an empty slice, because §6 gives a reader no
-// way to LEARN that a gatherer exists. This is the list somebody types — the
-// alternative is a viewer that invents its source, which is AP54 with a
-// stranger's reading of a third party in the place of their own posts.
-mod feed_gatherers;
-// The live-transport twin of `feed_fetch`'s origin source: the same `read_feed`
-// walk against the peer whose feed it is, over whatever connection reaches them.
-// Its module doc carries the measurement that says what "it is just the
-// transport" does and does not cover — the short version is that the key space
-// really is identical, and the index is a publish artifact the live tree does
-// not have, which is why this module implements §4.3 rule 6's fallback.
-mod feed_peer;
-// Which ways to read one author's feed, and in what order. A PRIORITY LIST, not
-// a choice between two transports: a publisher may serve their feed at only one
-// of the two, so an empty answer from one leg is not evidence about the other.
-// The ordering input a publisher would use to state a preference does not exist
-// in the convention — measured, and routed as `A-43`.
-mod feed_route;
-// §6's gatherer — consume from N sources and PUBLISH the result, which is the
-// one act that makes aggregation aggregatable. Carries `D20`'s two closure
-// preconditions (byte preservation; author-anchored evidence surviving
-// detachment from the author's root) and the two findings building it produced.
-mod feed_mirror;
-// The SOURCE `feed_mirror` never had: somebody else's published tree, read
-// through the real signed consumer, so a gather can be a verb rather than a
-// decision. Native-only, and it reads a DIRECTORY — this tree has no native
-// HTTP client, which its module doc states first because it bounds the verb.
-mod feed_gather;
-// `J-4` — the FEED joint fixture's authored input, our computed half, and the
-// gates that keep them pinned. Ours to build per `AT-30`; `entity-workbench-go`
-// produces against it. Test-only and native-only: it exists to hold our
-// `app/feed/*` encoding still for a second implementation, not to ship.
-mod feed_joint_fixture;
-// Corridor ① — a feed `entity-workbench-go` PUBLISHED, read by our consumer.
-// `J-4` above compares two encoders over authored input; this points a real
-// publisher at a real reader, which per ADR-0012 is a different class of
-// evidence. Cut twice (peer root / `app/feed/`) because that pair is `FEED-14`
-// and a single-prefix fixture measures neither rule. Test-only, native-only.
-mod crossimpl_feed;
-// `B-7` — `app/share/*` bodies from OUR encoder, for entity-workbench-go to
-// vendor. The mirror image of `tests/fixtures/crossimpl-go-site/`: every
-// fixture in `share.rs`'s 32 gates is authored by the encoder under test, and
-// the only cure for that is bytes crossing the boundary.
-mod share_crossimpl_fixture;
-// Arch's verification ladder, EXECUTED against real published bytes rather
-// than restated: what survives detachment from the author's tree. Their §2
-// measurement (*"nothing signs individual entities"*) was taken at `d9cc645`
-// and our feed publisher landed rung 1 at `faf73cb`, four days later. Test-only
-// and native-only — it publishes real projections and deletes them.
-mod verification_ladder;
-mod percent;
-mod format;
+pub(crate) use probes::same_pass_probe;
+pub(crate) use shell::monitor;
+pub(crate) use domain::app_files;
+pub(crate) use domain::app_fs;
+pub(crate) use adapters::remote_read;
+pub(crate) use adapters::composition;
+pub(crate) use domain::share;
+pub(crate) use base::entity_ref;
+pub(crate) use base::embed;
+pub(crate) use domain::feed;
+#[cfg(not(target_arch = "wasm32"))] // the file is `#![cfg(not(wasm32))]` itself
+pub(crate) use domain::feed_publish;
+pub(crate) use domain::feed_tree;
+#[cfg(not(target_arch = "wasm32"))] // the file is `#![cfg(not(wasm32))]` itself
+pub(crate) use domain::feed_ingest;
+#[cfg(not(target_arch = "wasm32"))] // the file is `#![cfg(not(wasm32))]` itself
+pub(crate) use domain::publish_axes;
+pub(crate) use base::obtained;
+pub(crate) use domain::open_target;
+pub(crate) use domain::open_link;
+pub(crate) use domain::publication_probe;
+pub(crate) use domain::feed_read;
+pub(crate) use domain::feed_fetch;
+pub(crate) use domain::feed_body;
+pub(crate) use domain::feed_compose;
+pub(crate) use domain::feed_disclosure;
+pub(crate) use domain::feed_follows;
+pub(crate) use domain::feed_gatherers;
+pub(crate) use domain::feed_peer;
+pub(crate) use domain::feed_route;
+pub(crate) use domain::feed_mirror;
+#[cfg(not(target_arch = "wasm32"))] // the file is `#![cfg(not(wasm32))]` itself
+pub(crate) use domain::feed_gather;
+pub(crate) use base::percent;
+pub(crate) use base::format;
 #[cfg(feature = "measurement")]
-mod frame_counters;
-mod i18n;
-// The visible outcome of the Offer button — the counterpart of
-// `connect_attempt` for the other control that could complete in silence.
-mod offer_attempt;
-mod pull_attempt;
-mod ops;
-mod peers;
-mod program_host;
+pub(crate) use base::frame_counters;
+pub(crate) use base::i18n;
+pub(crate) use adapters::offer_attempt;
+pub(crate) use adapters::pull_attempt;
+pub(crate) use adapters::ops;
+pub(crate) use adapters::peers;
+pub(crate) use domain::program_host;
 #[cfg(target_arch = "wasm32")]
-mod peers_worker;
-mod late_establish;
-mod peer_mode;
-mod peer_registry;
-mod reach_keeper;
-// The one expression of "send the cheapest thing that goes through the full
-// dispatch ladder" — shared by `reach_keeper` (be present while disconnected)
-// and `wake_probe` (test a belief we hold while connected).
-mod peer_probe;
-// After a suspend, re-check every connection we believe in instead of waiting
-// ~130 s for the keepalive to notice. Feeds the §4.1 machine at step 2.
-mod wake_probe;
-// Why a peer could not be reached, from our own ICE agent's gathered candidate
-// types. `dial_markers`' shape (local, in-flight, in-memory) — NOT a fourth
-// liveness store; the kernel owns connection state and this only advises.
-mod reachability;
-// Which window a `DOM: HIGH REBUILD RATE` warning is about. Native, because
-// `src/dom/` is wasm-only and a decision reachable solely through Selenium is
-// one `make test` cannot gate.
-mod rebuild_attribution;
-// Preflight: can this machine reach another machine's peer, and if not which
-// half is missing. The pure model + its remedies are native-tested; the
-// collector is wasm-only. Read by the Shell's `net` verb.
-mod readiness;
-mod rendezvous;
-mod roster;
-mod transport_profiles;
-mod window_watch;
-mod writer_handle;
-mod peer_display;
-mod persistence;
-mod vault_codec;
-mod render_policy;
-mod selection;
-mod session_config;
-mod selection_source;
-mod theme_tokens;
-mod user_themes;
+pub(crate) use adapters::peers_worker;
+pub(crate) use adapters::late_establish;
+pub(crate) use base::peer_mode;
+pub(crate) use adapters::peer_registry;
+pub(crate) use adapters::reach_keeper;
+pub(crate) use adapters::peer_probe;
+pub(crate) use adapters::wake_probe;
+pub(crate) use adapters::reachability;
+pub(crate) use base::rebuild_attribution;
+pub(crate) use adapters::readiness;
+pub(crate) use adapters::rendezvous;
+pub(crate) use shell::roster;
+pub(crate) use adapters::transport_profiles;
+pub(crate) use adapters::window_watch;
+pub(crate) use adapters::writer_handle;
+pub(crate) use adapters::peer_display;
+pub(crate) use adapters::persistence;
+pub(crate) use base::vault_codec;
+pub(crate) use base::render_policy;
+pub(crate) use shell::selection;
+pub(crate) use shell::session_config;
+pub(crate) use shell::selection_source;
+pub(crate) use base::theme_tokens;
+pub(crate) use shell::user_themes;
 #[cfg(target_arch = "wasm32")]
-mod opfs_cleanup;
+pub(crate) use adapters::opfs_cleanup;
 #[cfg(target_arch = "wasm32")]
-mod idb_cleanup;
-mod status_bar;
-mod storage_durability;
+pub(crate) use adapters::idb_cleanup;
+pub(crate) use shell::status_bar;
+pub(crate) use adapters::storage_durability;
 #[cfg(target_arch = "wasm32")]
-mod multitab;
-// Bounded network reads — the D23 chokepoint for every boot-path fetch.
-mod net;
-// THE cache-immutability rule (C15) — one expression, four call sites, pinned
-// to tools/cache-policy-vectors.txt. A mis-cached mutable file is a deployment
-// nobody can correct for a year. In THIS crate only tests read it; the shipped
-// Rust caller is src-tauri's app server, which `#[path]`-includes the rule.
+pub(crate) use adapters::multitab;
+pub(crate) use adapters::net;
 #[cfg(test)]
-mod cache_policy;
-// C9 — retained shells + /builds.json, the publisher half of rollback (row 10).
-// The `builds` verb of the native CLI; nothing in the WASM app reads it.
+pub(crate) use base::cache_policy;
 #[cfg(not(target_arch = "wasm32"))]
-mod build_slots;
+pub(crate) use shell::build_slots;
 #[cfg(target_arch = "wasm32")]
-mod diagnostics;
+pub(crate) use adapters::diagnostics;
 #[cfg(target_arch = "wasm32")]
-mod watchdog;
-mod watchdog_policy;
-mod frame_wedge;
-mod tree_click;
-// `B-93`(2) — the immediate-children listing semantics, and the arm flag that
-// says whether this arm could see a directory-shaped child at all.
-mod tree_children;
+pub(crate) use adapters::watchdog;
+pub(crate) use base::watchdog_policy;
+pub(crate) use adapters::frame_wedge;
+pub(crate) use shell::tree_click;
+pub(crate) use adapters::tree_children;
 #[cfg(target_arch = "wasm32")]
-mod tauri_ipc;
+pub(crate) use adapters::tauri_ipc;
 #[cfg(target_arch = "wasm32")]
-mod boot_fast_paint;
-// The pre-frame-loop boot surface — the observability half of boot audit B-1.
+pub(crate) use shell::boot_fast_paint;
 #[cfg(target_arch = "wasm32")]
-mod boot_progress;
-// Entity Doctor — "do my beliefs still match the world?" (heal-path row 11).
-// Both halves are arch-independent and native: `refresh_ledger` is the
-// recording seam a failed refresh lands in, and `doctor` is the pure verdict
-// logic, so the checks are gated by `make test` and not only through a browser.
-mod doctor;
-mod refresh_ledger;
-mod views;
-mod window;
-mod window_hydration;
-mod window_index;
-// Where a new window appears, and the ONE sequence every surface that lists
-// windows reads. Pure; it exists because five surfaces disagreed (G2).
-mod window_order;
-mod window_registry;
-mod window_size;
-mod windowing_mode;
-// The tiled arrangement's pure half — `windowing_mode` decides WHICH
-// arrangement, this decides what one looks like. Both native-tested; nothing in
-// either touches the DOM.
-mod tiling;
-// …and the general case underneath it: a desk divided into SLOTS, which exist
-// whether or not a window is in one. `tiling` generates parcels; this places
-// them. DESIGN-2026-10-26-b.
-mod parcel;
-// The occupancy half: WHICH window is in which slot, and the verbs that shape
-// one desk. `parcel` is geometry and cannot tell an occupied slot from an empty
-// one — deliberately. DESIGN-2026-10-26-b §5.3.
-mod desk;
-// …and the collection: several desks, and THE one decision about where a new
-// window goes (fill a slot · divide one · overflow). That rule replaced a
-// per-frame generator plus a hidden `authored` bit, which is B-40's fix — the
-// deletion of a mode rather than a label for it. DESIGN-2026-10-26-b §5.5.
-mod desks;
+pub(crate) use adapters::boot_progress;
+pub(crate) use shell::doctor;
+pub(crate) use adapters::refresh_ledger;
+pub(crate) use shell::views;
+pub(crate) use shell::window;
+pub(crate) use shell::window_hydration;
+pub(crate) use shell::window_index;
+pub(crate) use shell::window_order;
+pub(crate) use shell::window_registry;
+pub(crate) use shell::window_size;
+pub(crate) use shell::windowing_mode;
+pub(crate) use shell::tiling;
+pub(crate) use shell::parcel;
+pub(crate) use shell::desk;
+pub(crate) use shell::desks;
 
 // Native binary — prints a deprecation message and exits. There is no
 // native UI: the active browser path is `make wasm` / `make serve` and

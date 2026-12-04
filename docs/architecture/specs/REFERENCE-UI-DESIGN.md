@@ -32,7 +32,7 @@ where things sit, what's primary, what a status means, when a view refreshes.
   disclosure hides **rare/advanced** controls; it never hides the core state.
   When in doubt, show more information but **structure it** (S2 grouping, S7
   tables) rather than removing it.
-- **Scope:** the in-app chrome/windows (DOM views under `src/dom/`). Color/token
+- **Scope:** the in-app chrome/windows (DOM views under `src/shell/dom/`). Color/token
   mechanics stay in `REFERENCE-THEMING.md`; this doc *references* tokens, never
   redefines them.
 

@@ -25,8 +25,13 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use entity_entity::Entity;
+use entity_hash::Hash;
 
 use super::discovery::ChildEntry;
+use super::http_poll::{
+    fetch_asset, fetch_blob_closure, fetch_entity_two_hop, fetch_pages_list, manifest_bin_url, page_bin_url,
+    BinSource, PollError,
+};
 use super::format::{SiteManifest, SitePage};
 use super::location::Location;
 use super::paths;
@@ -943,7 +948,7 @@ impl HttpPollResolver {
         let src = super::http_poll::CountingSource::new(super::http_poll::FetchBinSource, self.note.clone());
         wasm_bindgen_futures::spawn_local(async move {
             let result =
-                super::http_poll::resolve_closure_via(&src, &origin, &loc)
+                resolve_closure_via(&src, &origin, &loc)
                     .await;
             let state = match result {
                 Ok(rp) => CacheState::Done(rp),
@@ -979,6 +984,135 @@ impl HttpPollResolver {
     fn seed_failed(&self, loc: Location, error: ResolveError, retry_at_ms: f64) {
         self.cache.borrow_mut().insert(loc, CacheState::Failed { error, retry_at_ms });
     }
+}
+
+// ---------------------------------------------------------------------------
+// The page half of a static-origin fetch. It was in `http_poll`, which made the transport depend on
+// the page model (`ResolvedPage`, `section_index_page`, `discovery`); `http_poll` is the HTTP road
+// now, and this is the reader built on it (`PLAN-2026-11-20-a` P4, *the `http_poll` split*).
+// ---------------------------------------------------------------------------
+
+/// Resolve the **render closure** (manifest + page) for `loc` over a
+/// [`BinSource`] rooted at `origin` — the async orchestration an
+/// `HttpPollResolver` runs in a `spawn_local`. Two two-hops: the manifest
+/// (whose `params.root` names the landing page when `loc.page` is empty),
+/// then the page, then the page's **embed-asset closure** (each `::embed` ref
+/// in the page body → that asset's two-hop bytes). It deliberately fetches
+/// **only** that closure — not siblings, not a path→hash index, not the site's
+/// other assets (the scale discipline, closure design §2). Asset fetches are
+/// **best-effort**: a missing/failed asset is skipped (the image degrades to
+/// its alt text), never fatal to the page resolve.
+pub async fn resolve_closure_via(
+    src: &dyn BinSource,
+    origin: &str,
+    loc: &Location,
+) -> Result<ResolvedPage, ResolveError> {
+    let pid = loc.peer_id.clone().unwrap_or_default();
+
+    // **The decode point, and the fact this used to throw away.** `PollError`
+    // already separates "the origin ANSWERED and it is not here" (404/410 — the
+    // one outcome an origin *chooses*) from every retryable failure; its own doc
+    // comment says collapsing the two is how "withheld" and "unreachable" arrive
+    // as the same value. This was `map_err(|_| ManifestMissing)`, which did
+    // exactly that, and every surface downstream then had to guess.
+    let manifest_ent = fetch_entity_two_hop(src, origin, &manifest_bin_url(origin, &pid, &loc.site_id))
+        .await
+        .map_err(|e| match e {
+            PollError::NotFound(_) => ResolveError::SiteWithdrawn,
+            // A 5xx, a dropped connection, a truncated pointer, a hash mismatch:
+            // we do not know what the publisher carries, and must not say we do.
+            _ => ResolveError::OriginUnreachable,
+        })?;
+    // ⭐ **The publisher's entity travels with the decoded view.** This is the
+    // one arm that holds somebody else's bytes, and until 2026-09-16 it decoded
+    // them and dropped them three stack frames before the cache write-through
+    // re-encoded from the struct. See [`crate::obtained`] for the measurement.
+    let manifest = Obtained::decoded_from(manifest_ent, SiteManifest::from_entity);
+
+    let page_slug = if loc.page.is_empty() { manifest.root().to_string() } else { loc.page.clone() };
+
+    let page = match fetch_entity_two_hop(src, origin, &page_bin_url(origin, &pid, &loc.site_id, &page_slug)).await {
+        Ok(page_ent) => Obtained::decoded_from(page_ent, SitePage::from_entity),
+        Err(_) => {
+            // No page entity here. If the static `pages.list` shows this slug
+            // is a SECTION (has descendant pages), render a generated
+            // section-index — same as the local resolver — so a remote
+            // intermediate path (reached from a breadcrumb/sidebar) is a real
+            // destination, not a dead end. Otherwise it's genuinely missing.
+            let slugs = fetch_pages_list(src, origin, &pid, &loc.site_id).await.unwrap_or_default();
+            let children =
+                super::discovery::children_from_slugs(&slugs, &format!("{page_slug}/"));
+            if children.is_empty() {
+                return Err(ResolveError::PageMissing);
+            }
+            // Ours — synthesized from the slug listing, not served by anyone.
+            Obtained::authored(section_index_page(&page_slug, &children))
+        }
+    };
+
+    // The embed-asset closure: each `::embed` ref in the body → the asset's
+    // two-hop bytes, so the cache write-through can land them in MY store where
+    // the renderer's resolver reads them. Site-local refs only
+    // (`asset_name_from_ref` gates external/escaping refs). Best-effort.
+    let mut assets = Vec::new();
+    let mut content: Vec<Entity> = Vec::new();
+    let mut have: std::collections::BTreeSet<Hash> = std::collections::BTreeSet::new();
+    for reference in super::embed::embed_refs(&page.body) {
+        let Some(name) = super::paths::asset_name_from_ref(&reference) else {
+            continue;
+        };
+        // Not a durable copy (D24, `tools/foreign-cache-lint.sh`): the closure is resolved for this render
+        // and nothing here reads or writes a store, so there is no staleness to model. Counted in the
+        // lint's baseline since it moved out of `http_poll`, which the lint exempts.
+        if let Ok(ent) = fetch_asset(src, origin, &pid, &loc.site_id, &name).await {
+            let asset = Obtained::decoded_from(ent, super::format::SiteAsset::from_entity);
+            if asset.from_legacy_encoding {
+                // Reported at the FETCH, once per asset, never in the render
+                // loop — a papers page has twenty figures and would emit
+                // twenty lines a frame. This is the instrument behind the
+                // legacy read: without it, "is that arm still load-bearing?"
+                // has no answer short of grepping every origin.
+                tracing::info!(
+                    peer = %pid,
+                    site = %loc.site_id,
+                    asset = %name,
+                    "site asset served in the RETIRED pre-A-27 encoding — the origin has not \
+                     republished since the pointer arm landed"
+                );
+            }
+            // A pointer asset's bytes are a second fetch — the blob, then
+            // every chunk it names. Best-effort like the asset itself: a
+            // figure whose closure the origin cannot serve leaves the page
+            // rendering without it, which is what the `None` arm of
+            // `rewrite_images` already draws.
+            if let Some(blob) = asset.pointer() {
+                match fetch_blob_closure(src, origin, &blob).await {
+                    Ok(entities) => {
+                        for e in entities {
+                            if have.insert(e.content_hash) {
+                                content.push(e);
+                            }
+                        }
+                    }
+                    Err(e) => tracing::warn!(
+                        asset = %name,
+                        blob = %blob.to_hex(),
+                        error = %e,
+                        "asset pointer closure not served by the origin"
+                    ),
+                }
+            }
+            assets.push((name, asset));
+        }
+    }
+
+    Ok(ResolvedPage {
+        location: Location { peer_id: Some(pid), site_id: loc.site_id.clone(), page: page_slug },
+        manifest,
+        page,
+        assets,
+        content,
+    })
 }
 
 #[cfg(test)]

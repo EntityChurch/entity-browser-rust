@@ -64,7 +64,7 @@ const EXPECT_REPORTS: usize = 1;
 
 fn boot_phase2_body(src: &str) -> &str {
     let start = src.find("pub async fn boot_phase2(").expect(
-        "census cannot find `pub async fn boot_phase2(` in src/app.rs — it was renamed or \
+        "census cannot find `pub async fn boot_phase2(` in src/shell/app.rs — it was renamed or \
          moved, and this census is switched off until it is re-pointed. A census that cannot \
          find its subject must FAIL, never pass quietly",
     );
@@ -84,7 +84,7 @@ fn boot_phase2_body(src: &str) -> &str {
 
 #[test]
 fn a_warm_boot_applies_the_deployments_posture_before_reporting_what_it_withheld() {
-    let path = Path::new("src/app.rs");
+    let path = Path::new("src/shell/app.rs");
     let src = std::fs::read_to_string(path)
         .unwrap_or_else(|e| panic!("census could not read {}: {e}", path.display()));
     let body = boot_phase2_body(&src);

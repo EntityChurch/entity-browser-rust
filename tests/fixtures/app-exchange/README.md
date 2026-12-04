@@ -123,7 +123,7 @@ the deployed entry and the vocabulary, and `[]` is the load-bearing value: an
 **absent** `requires` still gets the dated widening (so `entity-apps`' corpus,
 which authors none, is untouched and `B-55` does not recur), while an **empty
 array** is *declared, and the answer is none*. Gated in
-`src/apps/mint.rs::tests` — the authoritative arm, the absent/`null` regression
+`src/domain/apps/mint.rs::tests` — the authoritative arm, the absent/`null` regression
 guard, and the refusal arm.
 
 ⚠ **`notepad` carries `save_format: 0`**, which means *the publisher named no
@@ -193,7 +193,7 @@ nothing about anyone else's. `G-PIN-4`'s trap note stands
 
 ## The gate
 
-`src/apps/exchange_fixture.rs` reads the committed tree and asserts the
+`src/domain/apps/exchange_fixture.rs` reads the committed tree and asserts the
 structural invariants — one catalog, two releases, the authored `requires`, R13
 attribution, the payload resolving by hash, and the chip fold over the
 publisher's own `category` values. It is clock-immune by construction, so it is

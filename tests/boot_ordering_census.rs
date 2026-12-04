@@ -49,7 +49,7 @@
 //! the reason the **count** assertions exist: a reader that leaves this body has
 //! to change a number here, which puts a human on it.
 //!
-//! Runs in `make test` (it reads `src/app.rs` as text), the same instrument and
+//! Runs in `make test` (it reads `src/shell/app.rs` as text), the same instrument and
 //! for the same reason as `tests/window_hydration_census.rs` and
 //! `tests/e2e_phase2_barrier_census.rs`.
 
@@ -72,7 +72,7 @@ const EXPECT_READERS: usize = 1;
 fn boot_load_body(src: &str) -> &str {
     let start = src
         .find("async fn boot_load(")
-        .expect("census cannot find `async fn boot_load(` in src/app.rs — it was renamed or \
+        .expect("census cannot find `async fn boot_load(` in src/shell/app.rs — it was renamed or \
                  moved, and this census is switched off until it is re-pointed. A census that \
                  cannot find its subject must FAIL, never pass quietly");
     // The next function definition at the same indent is the body's end.
@@ -91,7 +91,7 @@ fn boot_load_body(src: &str) -> &str {
 
 #[test]
 fn the_supersession_records_are_installed_before_any_persisted_peer_is_read_back() {
-    let path = Path::new("src/app.rs");
+    let path = Path::new("src/shell/app.rs");
     let src = std::fs::read_to_string(path)
         .unwrap_or_else(|e| panic!("census could not read {}: {e}", path.display()));
     let body = boot_load_body(&src);

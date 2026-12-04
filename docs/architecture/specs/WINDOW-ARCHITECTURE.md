@@ -12,7 +12,7 @@ the model/output/render split; reactivity is subscription-driven via
 `WindowWatch`.
 
 Tree namespace uses `app/entity-browser/` per the SDK domain spec.
-Path conventions live in `src/app_paths.rs` (application layer).
+Path conventions live in `src/base/app_paths.rs` (application layer).
 
 ## Core Architecture
 
@@ -93,7 +93,7 @@ Active entries are clickable to scroll to that window section.
       3/state                <- per-window (unique to instance 3)
 ```
 
-Path conventions live in `src/app_paths.rs` (application layer), not in
+Path conventions live in `src/base/app_paths.rs` (application layer), not in
 the SDK. The SDK is generic — it has no knowledge of `entity-browser`,
 window IDs, or workspace layout. Other applications using the same SDK
 define their own namespace.
@@ -101,7 +101,7 @@ define their own namespace.
 ### State lifecycle (subscription-driven)
 
 1. **Spawn** — the factory installs a `WindowWatch`
-   (`src/window_watch.rs`) over every tree path the window's render
+   (`src/adapters/window_watch.rs`) over every tree path the window's render
    reads (per-window state, any global state it consumes), through
    `peers.watch_prefix`. On the Direct arm that is the SDK's prefix
    subscription; on the Worker arm it is a proxy subscription whose
@@ -288,7 +288,7 @@ ctx.listen(&btn, "click", |e| { /* custom logic */ });
 
 ### DOM theme
 
-Style constants in `src/dom/theme.rs`: `BTN_PRIMARY`, `INPUT`,
+Style constants in `src/shell/dom/theme.rs`: `BTN_PRIMARY`, `INPUT`,
 `LABEL`, `SELECT`, `PRE_OUTPUT`, `SECTION`, `HEADING`,
 `SECTION_GROUP`, `LABEL_CHOICE`, etc.
 
@@ -485,9 +485,9 @@ Map entity types to render functions with a degradation hierarchy:
 
 See `../guides/DEVELOPER-GUIDE.md` for the step-by-step guide. Summary:
 
-1. Create `src/views/my_window.rs` with state struct + WindowView impl
-2. Register module in `src/views/mod.rs`
-3. Register type in `src/app.rs` (`build_wasm_app`; there is no native path)
+1. Create `src/shell/views/my_window.rs` with state struct + WindowView impl
+2. Register module in `src/shell/views/mod.rs`
+3. Register type in `src/shell/app.rs` (`build_wasm_app`; there is no native path)
 4. Define state struct with `from_entity()` / `to_entity()` for CBOR
 5. Read through `peers.get_entity` (render) and `peers.read_for_write`
    (before a write); write through `peers.dispatch_write`

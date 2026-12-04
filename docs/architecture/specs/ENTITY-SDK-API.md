@@ -13,7 +13,7 @@
 > `entity-system-architecture/specs/sdk/SDK-EXTENSION-OPERATIONS.md` (§14 is the whole surface in
 > one table) · `specs/sdk/SDK-OPERATIONS.md` · `guides/GUIDE-SDK-PATTERNS.md`. ⚠ Believe the
 > kernel's own `operations()` where the catalog disagrees (`A-134`).
-> ⇒ **And ask the live peer**, which is the only per-deployment truth: `src/composition.rs`,
+> ⇒ **And ask the live peer**, which is the only per-deployment truth: `src/adapters/composition.rs`,
 > `cargo test the_registry_advertises_what_every_handler_declares -- --nocapture`.
 > The procedure is `docs/architecture/guides/WORKFLOW-SUBSTRATE-INVENTORY.md`.
 >
@@ -730,7 +730,7 @@ provides generic primitives only: `get`/`put`/`list`/`remove`/`has`
 (L1 dispatched, async) and `store()` (L0 direct, sync). Applications
 define their own path helpers.
 
-For `entity-browser`, these live in `src/app_paths.rs`:
+For `entity-browser`, these live in `src/base/app_paths.rs`:
 
 ```rust
 use crate::app_paths;

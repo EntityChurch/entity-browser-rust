@@ -44,7 +44,9 @@
 # counted: a `.list` is fetched fresh on every use and never becomes a durable
 # copy, so it has no staleness to model. `resolve_closure_via` likewise — it is
 # a pure-network resolve with no store read, which is precisely why a stale
-# cached manifest never produced a stale page body.
+# cached manifest never produced a stale page body. (It moved to `resolver` on
+# 2026-11-22, out of the exempt `http_poll`, so its one `fetch_asset` is in the
+# baseline now, with this reason at the call site.)
 #
 # Baseline-ratcheted, like `tools/net-lint.sh` and `tools/ui-lint.sh`: the counts
 # must EQUAL `tools/foreign-cache-lint-baseline.txt`. Went UP → route it through

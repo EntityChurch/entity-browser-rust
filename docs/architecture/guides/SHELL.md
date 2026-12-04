@@ -19,7 +19,7 @@ See also:
 - `docs/archive/handoffs/NEXT-SESSION-HANDOFF.md` — current state
 - `../entity-core-rust/bindings/shell/src/verbs/` — verb
   implementations (crate-side, one file per verb)
-- `src/views/shell/{model,binding,mod,output}.rs` — this app's
+- `src/shell/views/shell/{model,binding,mod,output}.rs` — this app's
   consumer: state mirror,
   `PeerBinding`/`SelectionSink`/`AppActionSink` impls,
   typed `ScrollbackEntry`, tab completion against app state
@@ -185,7 +185,7 @@ validation, never for routing.
 `connector` and `meet` are **not** in `entity_shell::dispatcher::VERBS`. The
 dispatcher returns `None` for a verb outside its vocabulary and the app handles
 that fallback, so a registry that lives in this app gets a verb that lives in
-this app (`src/connectors.rs`, `src/rendezvous.rs`). Their output is plain
+this app (`src/adapters/connectors.rs`, `src/adapters/rendezvous.rs`). Their output is plain
 scrollback and not localized — the Peer Connections window is the localized
 surface over the same operations.
 
@@ -230,7 +230,7 @@ All sub-ops route against the **bound peer**. The Chain Trace window
 | `inspect dump` | `inspect dump <hash-hex> [--paths]` | Look up entity by content hash. `--paths` walks the tree to enumerate every binding that resolves to this hash (O(N), opt-in). |
 | `inspect find` | `inspect find <substring> [--limit N]` | Path substring search across the bound peer's tree. Refuses empty substring. `--limit` defaults to a sane cap. |
 
-Render-policy redaction (`src/render_policy.rs`, conservative-default
+Render-policy redaction (`src/base/render_policy.rs`, conservative-default
 Sensitive per audit §2.6) applies to the Chain Trace + Path Tap windows'
 body rendering, not to the shell verb output — verbs print what the
 store returns.
@@ -285,7 +285,7 @@ in this repo. Steps:
    token to `dispatcher::VERBS` + route in `dispatcher::dispatch`.
 3. If the verb needs a new `PeerBinding` method, add it to
    `binding.rs` (and implement on this app's side in
-   `src/views/shell/binding.rs::PeersBinding`).
+   `src/shell/views/shell/binding.rs::PeersBinding`).
 4. If the verb fires an app-level follow-up action (window spawn,
    peer lifecycle, subscription install), extend
    `action::ShellRequest` + handle in `binding.rs::ShellActionSink`.
@@ -387,12 +387,12 @@ context: tests submit a verb and inspect the pending queue.
 
 | File | Purpose |
 |---|---|
-| `src/views/shell/mod.rs` | `ShellWindow`, `WindowType`, action dispatch, `install_tail` |
-| `src/views/shell/model.rs` | `ShellModel`, `ShellState`, scrollback drain, tab completion |
-| `src/views/shell/binding.rs` | `PeersBinding` / `PanelSelectionSink` / `ShellActionSink` impls of the crate's traits |
-| `src/views/shell/output.rs` | `ShellOutput`, `ScrollbackEntry` typed enum, test helpers |
-| `src/dom/shell.rs` | DOM renderer: per-variant `ScrollbackEntry` matching, prompt header, `<pre>` scrollback, `<input>` with keydown handlers |
-| `src/ops/execute.rs` | `ExecuteRequest` / `ExecuteResponse` / `execute()` — Stage D factoring, shared with Execute Console |
+| `src/shell/views/shell/mod.rs` | `ShellWindow`, `WindowType`, action dispatch, `install_tail` |
+| `src/shell/views/shell/model.rs` | `ShellModel`, `ShellState`, scrollback drain, tab completion |
+| `src/shell/views/shell/binding.rs` | `PeersBinding` / `PanelSelectionSink` / `ShellActionSink` impls of the crate's traits |
+| `src/shell/views/shell/output.rs` | `ShellOutput`, `ScrollbackEntry` typed enum, test helpers |
+| `src/shell/dom/shell.rs` | DOM renderer: per-variant `ScrollbackEntry` matching, prompt header, `<pre>` scrollback, `<input>` with keydown handlers |
+| `src/adapters/ops/execute.rs` | `ExecuteRequest` / `ExecuteResponse` / `execute()` — Stage D factoring, shared with Execute Console |
 
 ### Crate (upstream — `../entity-core-rust/bindings/shell/`)
 
@@ -403,7 +403,7 @@ context: tests submit a verb and inspect the pending queue.
 | `src/shell.rs` | `Shell` session state (peer_id + wd) |
 | `src/binding.rs` | `PeerBinding` trait + `TreeListingEntry` / `EntityRead` / `QueryResults` types |
 | `src/sink.rs` | `SelectionSink` trait |
-| `src/action.rs` | `AppActionSink` trait + `ShellRequest` enum (lifecycle follow-ups) |
+| `src/shell/action.rs` | `AppActionSink` trait + `ShellRequest` enum (lifecycle follow-ups) |
 | `src/result.rs` | `VerbOutput` variants + `ShellError` + `StreamChunk` / `DispatchChunk` |
 | `src/alias.rs` | `@alias` expansion (`expand`/`lookup`/`resolve_pid`/`reverse_lookup`) |
 | `src/path.rs` | Pure path helpers (`peer_id_of`/`resolve`/`normalize`) |

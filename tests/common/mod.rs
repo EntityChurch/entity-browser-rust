@@ -56,7 +56,7 @@ pub struct Origin {
 
 impl Origin {
     /// Everything except the trie nodes — today's projection
-    /// (`content_site/publish_fixture.rs`): authored bodies plus the pointer
+    /// (`content_site/publish_writer.rs`): authored bodies plus the pointer
     /// mirror, and nothing a signed root can be walked through.
     pub fn without_trie_nodes(&self, leaves: &BTreeSet<Hash>) -> Origin {
         let mut o = self.clone();

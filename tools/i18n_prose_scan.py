@@ -9,7 +9,7 @@ table headers, td_text, loading/empty/error, collapsible headers, field HINTS,
 meant "no untranslated UI prose." See docs/plans/AUDIT-I18N-COVERAGE-GAP-2026-07-19.md.
 
 This replaces the opt-in anchor count with an **opt-out** detector: a string
-literal in src/dom + src/views + the top-level render helpers is counted as
+literal in src/shell/dom + src/shell/views + the top-level render helpers is counted as
 translatable prose UNLESS it is excluded (CSS / URI / tree-path / i18n key /
 log-or-diagnostic / value-render / test region) or explicitly suppressed:
 
@@ -278,7 +278,7 @@ def test_region_lines(lines):
 # Atom-defining / machinery files: literal UI text is their raw material (they
 # hold the default labels the atoms emit), exactly as the old anchor metric's
 # ALLOW skipped them. Same rationale as ui-lint's allow-list.
-ALLOW = re.compile(r'^src/dom/(?:components|theme|style|util)\.rs$')
+ALLOW = re.compile(r'^src/shell/dom/(?:components|theme|style|util)\.rs$')
 
 
 def scan(path):
@@ -321,8 +321,8 @@ def scan(path):
 
 def files():
     out = sorted(set(
-        glob.glob('src/dom/**/*.rs', recursive=True) +
-        glob.glob('src/views/**/*.rs', recursive=True) +
+        glob.glob('src/shell/dom/**/*.rs', recursive=True) +
+        glob.glob('src/shell/views/**/*.rs', recursive=True) +
         # app_host/* (the ?app-host= stripped boot) writes user-visible failure
         # captions straight to the DOM — the program-refusal / boot-failure /
         # tick-fault surfaces — from OUTSIDE the two render dirs, so it was
@@ -331,7 +331,7 @@ def files():
         # cannot silently grow prose. debug.rs self-excludes via
         # `//! i18n-ignore-file` (a developer overlay); mod.rs's genuine prose
         # goes through `t()`, its diagnostics carry `i18n-ignore`.
-        glob.glob('src/app_host/**/*.rs', recursive=True)))
+        glob.glob('src/shell/app_host/**/*.rs', recursive=True)))
     # top-level files that emit UI text outside the two render dirs — status
     # bar / durability banner (app, storage_durability), peer-mode & storage
     # display labels (peer_display), byte/size formatting (format), and the
@@ -389,12 +389,13 @@ def files():
     #                          section ships English-first by the operator's
     #                          call (build it, look at it, then translate), and
     #                          the number only ratchets down.
-    for extra in ('src/app.rs', 'src/window.rs', 'src/peer_display.rs',
-                  'src/storage_durability.rs', 'src/format.rs',
-                  'src/backend_auth.rs', 'src/watchdog.rs',
-                  'src/session_config.rs', 'src/boot_fast_paint.rs',
-                  'src/content_site/render.rs', 'src/theme_tokens.rs',
-                  'src/doctor.rs'):
+    for extra in ('src/shell/app.rs', 'src/shell/window.rs', 'src/adapters/peer_display.rs',
+                  'src/adapters/storage_durability/mod.rs', 'src/adapters/storage_durability/save.rs',
+                  'src/adapters/storage_durability/web.rs', 'src/base/format.rs',
+                  'src/adapters/backend_auth.rs', 'src/adapters/watchdog.rs',
+                  'src/shell/session_config.rs', 'src/shell/boot_fast_paint.rs',
+                  'src/content_site/render.rs', 'src/base/theme_tokens.rs',
+                  'src/shell/doctor.rs'):
         out.append(extra)
     return sorted(set(out))
 
@@ -402,10 +403,10 @@ def files():
 def main():
     rows = []
     for f in files():
-        try:
-            c = scan(f)
-        except FileNotFoundError:
-            continue
+        # A listed file that is gone is a red, never a skip: a skip prints like a
+        # clean scan (2026-11-22 — `storage_durability.rs` became a directory at
+        # `387e59e3` and was dropped for two days; tools/src-path-lint.py).
+        c = scan(f)
         if c > 0:
             rows.append((f, c))
     # LC_ALL=C-style byte sort on path for stable, locale-independent order

@@ -1,5 +1,5 @@
 {
-  "_comment": "COMPUTED by entity-browser-rust from feed.json. Not hand-editable — see the module doc on src/feed_joint_fixture.rs. `index_root` is the EXTENSION-TREE v4.0.2 trie root over `index_bindings` and is THE comparand. `feed_root_ours` additionally covers keys whose prefix APP-CONVENTION-FEED leaves to the publisher, so it is our own drift detector and NOT a cross-impl expectation. Neither is a published-root head: that entity carries a wall clock and is not comparable.",
+  "_comment": "COMPUTED by entity-browser-rust from feed.json. Not hand-editable — see the module doc on src/probes/feed_joint_fixture.rs. `index_root` is the EXTENSION-TREE v4.0.2 trie root over `index_bindings` and is THE comparand. `feed_root_ours` additionally covers keys whose prefix APP-CONVENTION-FEED leaves to the publisher, so it is our own drift detector and NOT a cross-impl expectation. Neither is a published-root head: that entity carries a wall clock and is not comparable.",
   "author_peer_id": "2K42FX8pASWDrXaAVsGXMNJbAkCVBuVwXf4RuwFNnmyYis",
   "convention": "APP-CONVENTION-FEED — §2.3 entries, §4.2 index, §1.1 (FEED-R2) signatures",
   "entries": [

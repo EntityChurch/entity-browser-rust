@@ -6,7 +6,7 @@ crosses.
 peer may list and pull. `B-89` found it in **three** places; this gate compares
 **two**, and which two is the whole design:
 
-  1. `src/local_files.rs`   `pub const SHARE_PREFIX` — the browser's one
+  1. `src/domain/local_files.rs`   `pub const SHARE_PREFIX` — the browser's one
      spelling, which the browse surface walks.
   2. `src-tauri/src/lib.rs` `const SHARE_PREFIX`     — ⭐ **the authoritative
      one.** It is the path the backend actually mounts; both app-side comments
@@ -51,7 +51,7 @@ from pathlib import Path
 # const and kept a comment mentioning it.
 SITES = [
     (
-        Path("src/local_files.rs"),
+        Path("src/domain/local_files.rs"),
         "the browser's one spelling",
         re.compile(r'pub const SHARE_PREFIX:\s*&str\s*=\s*"([^"]*)"\s*;'),
         lambda v: v,

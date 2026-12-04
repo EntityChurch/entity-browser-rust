@@ -7,7 +7,7 @@
 //!
 //! ```text
 //! papers render/  →  render/output/domains/<domain>/<site>/  →  INGEST  →  peer tree
-//!   →  read_all_sites  →  static_export (.html) + publish_fixture (.bin)  →  serve
+//!   →  read_all_sites  →  static_export (.html) + publish_writer (.bin)  →  serve
 //! ```
 //!
 //! ## The emit contract we ingest (papers `render/`, deterministic)
