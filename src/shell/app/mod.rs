@@ -225,9 +225,11 @@ pub struct EntityApp {
     /// `None` = the base layer shows (chrome windows, or the site overlay
     /// when `session_config.active`). Set at boot from the durable
     /// `BootSurface::Window { peer, type }` (boot_load spawns + maximizes the
-    /// window on its target peer); a runtime maximize sets it live. The
-    /// *(peer, type)* pair is the durable identifier — the ephemeral window id
-    /// isn't persisted (re-spawned each boot).
+    /// window on its target peer); a runtime maximize sets it live. **Recorded
+    /// in the window layout** (`workspace/window-layout`, `maximized`, B-37) by
+    /// window id — which since `B-259` names the same window across a reload —
+    /// and adopted at boot unless a configured startup surface maximized
+    /// something first.
     maximized_window: Option<crate::shell::windowing::window::WindowId>,
     /// Last bytes persisted to the window index, as the **witness** the
     /// per-frame writer compares against (AP44: prefer a witness over a
@@ -239,6 +241,20 @@ pub struct EntityApp {
     /// and a profile that opens nothing still gets a correct (retained-only)
     /// index written down.
     window_index_witness: Option<Vec<u8>>,
+    /// Last bytes persisted to the **window layout** — the same witness, for
+    /// *where* the windows are (`crate::shell::windowing::window_layout`, B-37).
+    window_layout_witness: Option<Vec<u8>>,
+    /// May this session write its layout? **`false` until boot has adopted the
+    /// recorded one**, and that is what keeps the frames that run before the
+    /// restore from writing a one-desk default over the person's layout. Then
+    /// `window_layout::writable`: restore on, and a read that answered.
+    window_layout_writable: bool,
+    /// The last [`crate::shell::windowing::shell_choices`] written (B-265) —
+    /// the layout's witness, for the shell's own choices.
+    shell_choices_witness: Option<Vec<u8>>,
+    /// May this session write them? `false` until boot has read the record,
+    /// and for the whole session when that read did not answer.
+    shell_choices_writable: bool,
     /// Standing subscription on the global settings entity (`settings/ui`,
     /// system peer) — **held for the data mirror, not for a dirty flag.**
     ///
@@ -810,6 +826,16 @@ pub struct BootPlan {
     /// **Empty** when the index could not be vouched for (AP30 corollary (a)) —
     /// a boot that did not get an answer does not act on one.
     restorable: Vec<crate::shell::windowing::window_index::WindowIndexEntry>,
+    /// The previous session's **window layout** and how its read resolved —
+    /// read in phase 1 beside the index, adopted in phase 2 right after the
+    /// restore re-opens the windows it names (`window_layout` module docs).
+    window_layout: (
+        Option<crate::shell::windowing::window_layout::WindowLayout>,
+        crate::shell::windowing::window_layout::LayoutLoad,
+    ),
+    /// The shell's own choices (`shell_choices`, B-265) — read in phase 1,
+    /// adopted in phase 2 beside the layout.
+    shell_choices: crate::shell::windowing::shell_choices::BootRead,
 }
 
 /// `setTimeout`-backed async sleep for the inbound access-log poll loop (no
@@ -1671,6 +1697,10 @@ impl EntityApp {
             site: site::SiteSurface::new(toggle_closures, site_overlay),
             maximized_window: None,
             window_index_witness: None,
+            window_layout_witness: None,
+            window_layout_writable: false,
+            shell_choices_witness: None,
+            shell_choices_writable: false,
             app_settings_watch: crate::adapters::entity::window_watch::WindowWatch::new(),
             // Safe default: refuse creation until boot_load proves durability.
             // The window between construction and boot_load (no rAF frame runs
@@ -1865,6 +1895,12 @@ impl EntityApp {
         if !actions.is_empty() {
             self.process_actions(actions);
         }
+        // Keep the durable window LAYOUT in step with the desks — the index's
+        // pattern for *where* rather than *which*: derived from the renderer
+        // every frame, written on a byte change (B-37). After the render and the
+        // actions, so a split, a desk switch or a reset made this frame is in it.
+        self.sync_window_layout();
+        self.sync_shell_choices();
 
         // Reconcile the tree-backed peer roster against the live
         // `Peers`. Derived + idempotent: only rewrites a record when

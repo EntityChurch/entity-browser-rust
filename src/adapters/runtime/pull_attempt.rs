@@ -57,6 +57,8 @@ pub struct PullRecord {
 #[derive(Clone, Default)]
 pub struct PullAttempt {
     inner: Arc<Mutex<Option<PullRecord>>>,
+    /// Which window pressed (`B-262`).
+    pub owner: super::press_owner::PressOwner,
 }
 
 impl PullAttempt {
@@ -66,6 +68,7 @@ impl PullAttempt {
 
     /// A pull of `filename` from `target` has started.
     pub fn start(&self, target: &str, filename: &str) {
+        self.owner.start();
         self.set(target, filename, PullOutcome::Pulling { held: 0, total: 0 });
     }
 

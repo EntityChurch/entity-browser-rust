@@ -179,6 +179,23 @@ CANARIES = {
            '\n// println!("cargo:rerun-if-env-changed=ENTITY_LINT_CANARY");\n')],
          "ENTITY_LINT_CANARY"),
     ],
+    # ⭐ D29's gate. Three ways a decision about state can go unmade: a new field on the shell, a
+    # field on a NEW window (the walk is derived from `views/`, so this is the move-blindness row),
+    # and a `gap` that names no row to schedule it.
+    "python3 tools/state-ledger-lint.py": [
+        ("a renderer field nobody classified",
+         [("replace", "src/shell/dom/mod.rs", "    desks: Rc<RefCell<", "    lint_canary_field: u8,\n    desks: Rc<RefCell<")],
+         "lint_canary_field"),
+        ("a field on a window nobody classified",
+         [("new", "src/shell/views/settings/" + C,
+           "pub struct LintCanaryWindow {\n    window_id: u64,\n    canary_choice: u8,\n}\n")],
+         "LintCanaryWindow.canary_choice"),
+        ("a gap with no backlog row",
+         [("replace", "docs/architecture/specs/REFERENCE-WHERE-STATE-LIVES.md",
+           "the show-debug-apps checkbox — session-only for `search`'s reason, deferred by the operator 12-03 (e), B-266",
+           "the show-debug-apps checkbox — session-only for `search`'s reason, deferred by the operator 12-03 (e)")],
+         "show_debug"),
+    ],
     "python3 tools/backlog-status.py --check": [
         # Planted at the END of the backlog, which is where a new row goes: a heading with no
         # closure token whose last subsection reads closed — the shape that made 88 look like 73.

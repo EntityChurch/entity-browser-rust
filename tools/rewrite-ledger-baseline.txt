@@ -44,6 +44,7 @@ src/adapters/connectivity/connectors.rs add_connector bound-rewrite-row-and-sele
 src/adapters/connectivity/connectors.rs add_connector_by_address bound-awaited-rewrite-row-selection
 src/shell/views/games/mod.rs ensure_demo_release bound-idempotent-demo-release-seed
 src/shell/views/games/mod.rs ensure_demo_set bound-idempotent-demo-set-seed
+src/shell/views/games/mod.rs ensure_signature guard-release-gates-signature-fetch
 # The version check's read is the hash each write binds on (`put_over` /
 # `remove_over`): a write meanwhile is a conflict, never overwritten (B-184 item 5).
 src/domain/apps/workspace.rs save_expecting bound-put-over-remove-over-on-the-check
@@ -61,7 +62,6 @@ src/shell/dom/app_hand.rs close guard-listing-picks-records-each-write-rereads-a
 # Only ENDED records go, and an ended record is never reopened (`HandRecord::end`).
 src/shell/dom/app_hand.rs prune guard-listing-picks-ended-records-never-reopened
 src/shell/views/files/mod.rs try_open_with guard-grants-decide-open-grant
-src/shell/views/games/mod.rs ensure_signature guard-release-gates-signature-fetch
 src/shell/views/games/mod.rs handle_action guard-launcher-gates-adopt-offer
 src/shell/views/site_editor/model.rs create_site guard-manifest-gates-site-create
 src/shell/views/site_editor/model.rs reclaim_path guard-hash-decides-blob-reclaim

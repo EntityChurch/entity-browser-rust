@@ -826,7 +826,7 @@ impl ContentSiteModel {
         peers.dispatch_write(&self.peer_id, self.state_path(), entity);
     }
 
-    fn current_location(&self) -> Location {
+    pub(crate) fn current_location(&self) -> Location {
         self.inner.lock().unwrap().state.location()
     }
 

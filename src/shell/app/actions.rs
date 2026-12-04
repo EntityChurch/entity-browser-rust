@@ -63,7 +63,7 @@ impl EntityApp {
                             self.maximized_window = None;
                         }
                         if let Some(dom) = self.dom.as_ref() {
-                            dom.focus_window(existing);
+                            dom.show_window(existing, false);
                         }
                         // **Focusing is not opening, and a focused window is
                         // still owed the address.** Singleton mode reuses the
@@ -150,8 +150,11 @@ impl EntityApp {
                                 self.maximized_window = None;
                             }
                             tracing::info!(type_name = %type_name, existing, "OpenWindow: showing the open one");
+                            // `true`: the window's primary field takes the
+                            // cursor — Apps' search, so Alt+A lands you there
+                            // on an open Apps as it does on a new one.
                             if let Some(dom) = self.dom.as_ref() {
-                                dom.focus_window(existing);
+                                dom.show_window(existing, true);
                             }
                         }
                         None => {
@@ -167,7 +170,7 @@ impl EntityApp {
                     let id = match self.window_manager.find_open(type_name, &pid) {
                         Some(existing) => {
                             if let Some(dom) = self.dom.as_ref() {
-                                dom.focus_window(existing);
+                                dom.show_window(existing, false);
                             }
                             Some(existing)
                         }
@@ -194,7 +197,22 @@ impl EntityApp {
                     }
                     tracing::info!(window_id = id, "Action::ShowWindow");
                     if let Some(dom) = self.dom.as_ref() {
-                        dom.focus_window(*id);
+                        dom.show_window(*id, false);
+                    }
+                }
+                Action::StepWindow { forward } => {
+                    let Some(dom) = self.dom.as_ref() else { continue };
+                    let from = dom.current_window();
+                    let Some(to) = crate::shell::keyboard::step(&dom.step_order(), from, *forward) else {
+                        tracing::info!(forward, "StepWindow: no window to step to");
+                        continue;
+                    };
+                    tracing::info!(from = ?from, to, forward, "StepWindow");
+                    if self.maximized_window.is_some_and(|m| m != to) {
+                        self.maximized_window = None;
+                    }
+                    if let Some(dom) = self.dom.as_ref() {
+                        dom.show_window(to, false);
                     }
                 }
                 Action::SetWindowSize(id, pref) => {
@@ -255,6 +273,7 @@ impl EntityApp {
                     );
                     tracing::info!(preset = preset.key(), "Action::SetTilePreset");
                 }
+                Action::ResetWindowLayout => self.reset_window_layout(),
                 Action::ToggleMaximizeWindow(id) => {
                     // One-deep (reframe §4-B decision #3): maximizing replaces
                     // any prior maximized window; toggling the current one

@@ -5,9 +5,9 @@ AP102  # entity-workbench-go's catalog
 AP106  # entity-workbench-go's catalog
 # Candidate disciplines: named by AGENTS.md and the charter, not ratified, so no `**D<n> —` entry.
 D22  # candidate (AGENTS.md)
-D29  # the next free number, reserved by AP73 and AP74 as what each would become. ⚠ D28 was in this
-     # list for the same reason and was TAKEN on 2026-11-27 (AUDIT-2026-11-27-b) — the promotion
-     # AUDIT-2026-11-10-e deferred for want of a second instance. Drop this line when D29 is ratified.
+D30  # the next free number, reserved by AP73 and AP74 as what each would become. ⚠ D28 and D29 were
+     # in this list for the same reason: D28 TAKEN 2026-11-27 (AUDIT-2026-11-27-b), D29 TAKEN
+     # 2026-12-03 (d) (AUDIT-2026-12-03-d, state lives in the tree). Drop this line when D30 is ratified.
 # Placeholders.
 X.md#anchor  # the audit naming the class of reference, not one
 page.md#section  # REFERENCE-CONTENT-SITE-APP's link-resolution table: an example input

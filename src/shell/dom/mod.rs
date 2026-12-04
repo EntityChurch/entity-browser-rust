@@ -6,6 +6,7 @@
 pub mod access_log;
 pub mod app_assets;
 pub mod app_detail;
+pub mod app_help;
 pub mod app_sources;
 pub mod app_workspace;
 pub mod app_fs;
@@ -24,6 +25,7 @@ pub mod event_log;
 pub mod games;
 pub mod execute_console;
 pub mod file_transfer;
+pub mod keybinds;
 pub mod key_manager;
 pub mod sharing;
 pub mod files;
@@ -112,6 +114,14 @@ struct WindowSectionState {
     /// Open file choosers — like `drafts`, kept across rebuilds
     /// ([`util::ChooserSlots`]).
     choosers: util::ChooserSlots,
+    /// Where the person has scrolled in this window, per scope
+    /// ([`util::ScrollMarks`]) — kept across rebuilds, put back after each.
+    scroll_marks: util::ScrollMarks,
+    /// What the window showed at its last rebuild (`WindowView::scroll_scope`).
+    scroll_scope: std::rc::Rc<std::cell::RefCell<String>>,
+    /// The section's `scroll` listener, for the section's life (not
+    /// `closures`, which a rebuild clears).
+    _on_scroll: wasm_bindgen::closure::Closure<dyn FnMut(web_sys::Event)>,
 }
 
 /// Pixels between neighbouring tiles, and half that at the surface's edges.
@@ -184,6 +194,11 @@ pub struct DomRenderer {
     /// Selected peer for spawning peer-scoped windows.
     /// Defaults to system peer. Updated by the peer selector dropdown.
     selected_peer: Rc<RefCell<String>>,
+    /// The peer the PERSON picked in that dropdown — durable (`B-265`), and
+    /// kept apart from `selected_peer` because the frame falls back to the
+    /// system peer while the picked one is not loaded yet, and that fallback is
+    /// not their choice.
+    chosen_peer: Rc<RefCell<String>>,
     repaint: RepaintFn,
     /// Last palette signature — when this changes, the palette is
     /// rebuilt. Includes things that affect palette rendering (window
@@ -226,11 +241,11 @@ pub struct DomRenderer {
     /// Desktop mode's **current** window — the one that fills the surface while
     /// the rest sit in the taskbar.
     ///
-    /// ⚠ **Renderer-owned on purpose, and deliberately NOT
-    /// `App::maximized_window`.** Which window you are looking at in a
-    /// one-at-a-time surface is a presentation fact, so keeping it here means
-    /// desktop mode cannot reach into app state: switching modes, or abandoning
-    /// this whole feature, touches nothing outside the DOM layer.
+    /// ⚠ **Deliberately NOT `App::maximized_window`** — that is the stacking
+    /// modes' one-deep maximize; this is which window a one-at-a-time surface
+    /// shows. The working copy lives here because the taskbar sets it from a
+    /// closure; **the record is in the tree**, in the window layout
+    /// ([`Self::window_layout`], `crate::shell::windowing::window_layout`, B-37).
     /// Resolved every frame by [`crate::shell::windowing::windowing_mode::resolve_focus`], which
     /// is where the rules (and their tests) live.
     ///
@@ -242,18 +257,20 @@ pub struct DomRenderer {
     /// `crate::shell::windowing::desks`). Read and reconciled every frame in `Layout::Parcel`,
     /// untouched in the other two.
     ///
-    /// ⚠ **Renderer-owned, for exactly the reason [`Self::solo_focus`] is**:
-    /// which window is *where* is a presentation fact, so this whole feature
-    /// can be reworked or abandoned without touching app state, the tree or a
-    /// persisted entity.
+    /// ⭐ **The working copy; the record is in the tree.** The click handlers
+    /// mutate this synchronously, and the app derives
+    /// `crate::shell::windowing::window_layout::WindowLayout` from it every
+    /// frame ([`Self::window_layout`]) and writes it on a byte change — so it
+    /// survives a reload and is adopted back at boot
+    /// ([`Self::adopt_window_layout`]). ⛔ It was held here *instead of* the
+    /// tree for two months on the reason *"the feature can be reworked without
+    /// touching a persisted entity"*, which is a convenience of the builders and
+    /// cost the operator every layout he made (B-37, `AUDIT-2026-12-03-d`).
     ///
-    /// ⭐ **And that is what makes switching modes free** (`DESIGN-2026-10-26-b`
-    /// §2.5): going to the scrolling column and back does not rebuild the
-    /// renderer, so the parcel is still here — *"I scroll in column for a
-    /// while, then go back to tiles and it goes back to that"*. ⛔ **It does
-    /// NOT survive a reload**, which is a named hole, not an oversight: a
-    /// durable parcel needs an assignment keyed `(type_name, peer_id)` rather
-    /// than by `WindowId` (AP42), and that lands with desks (§5.5).
+    /// ⭐ **Switching modes is still free** (`DESIGN-2026-10-26-b` §2.5): going
+    /// to the scrolling column and back does not rebuild the renderer, so the
+    /// parcel is still here — *"I scroll in column for a while, then go back to
+    /// tiles and it goes back to that"*.
     ///
     /// `Rc<RefCell<_>>` because the split strip, the empty-slot affordances and
     /// the taskbar all mutate it from closures — the same shape as
@@ -333,6 +350,20 @@ pub struct DomRenderer {
     /// to the open set each frame, so closing and reopening the same id counts
     /// as new again.
     focus_seen: std::collections::HashSet<WindowId>,
+    /// A window a verb just asked to SHOW, and whether its primary field
+    /// (`[data-window-primary]`) takes the cursor. Applied at the END of the
+    /// next frame, because until the mode's reconcile has run a window may be
+    /// `display: none` (one at a time) or have no section yet, and neither can
+    /// be scrolled to or focused. A request in flight, never a record.
+    pending_show: std::cell::Cell<Option<(WindowId, bool)>>,
+    /// The order the last frame drew the windows in — `window_order::present`'s
+    /// answer, kept so a verb between frames (Alt+], `Self::step_order`) walks
+    /// the taskbar's order without deciding it a second time (D18).
+    shown_order: Vec<WindowId>,
+    /// The app-wide key listener (`crate::shell::keyboard`), attached once on
+    /// the document in [`Self::try_new`] and taken off when the renderer drops
+    /// — held for that drop, never read.
+    _keyboard_closures: ClosureVec,
     /// The current mode, readable from a long-lived event closure. A window
     /// header's surface button is built once and never rebuilt on a mode
     /// change, so it reads the mode at CLICK time from here rather than
@@ -439,6 +470,7 @@ impl DomRenderer {
         let shell_open = Rc::new(RefCell::new(false));
         let windows_open = Rc::new(RefCell::new(false));
         let selected_peer = Rc::new(RefCell::new(String::new()));
+        let chosen_peer = Rc::new(RefCell::new(String::new()));
 
         // Dismiss the start menu by clicking the desktop, the way a start menu
         // behaves everywhere. Attached ONCE here, not per frame — a listener
@@ -460,6 +492,49 @@ impl DomRenderer {
             );
         }
 
+        // ⭐ **The app-wide keys** (`crate::shell::keyboard`). On the document,
+        // not the shadow root: a key pressed with nothing focused targets the
+        // body and never enters the shadow tree, while one pressed in a window
+        // is composed and bubbles out to here. After every field's own
+        // listener, so a field that handled its key (`defaultPrevented`) keeps it.
+        let keyboard_closures = crate::shell::windowing::window::new_closure_vec();
+        if let Some(html) = util::document().document_element() {
+            let (inbox, rp) = (pending_actions.clone(), repaint.clone());
+            let option_types = util::option_key_types();
+            util::listen(
+                &html,
+                "keydown",
+                move |ev| {
+                    let Some(k) = ev.dyn_ref::<web_sys::KeyboardEvent>() else { return };
+                    if !k.alt_key() || ev.default_prevented() {
+                        return;
+                    }
+                    let (code, key) = (k.code(), k.key());
+                    let press = crate::shell::keyboard::Press {
+                        code: &code,
+                        key: &key,
+                        alt: true,
+                        ctrl: k.ctrl_key(),
+                        meta: k.meta_key(),
+                        shift: k.shift_key(),
+                        in_text_field: util::typing_target(&ev),
+                        option_types,
+                    };
+                    let Some(cmd) = crate::shell::keyboard::command_for(&press) else { return };
+                    ev.prevent_default();
+                    tracing::info!(command = ?cmd, "keyboard: binding");
+                    use crate::shell::keyboard::Command;
+                    inbox.push(match cmd {
+                        Command::OpenApps => Action::OpenWindow { type_name: crate::shell::views::games::TYPE_NAME },
+                        Command::NextWindow => Action::StepWindow { forward: true },
+                        Command::PreviousWindow => Action::StepWindow { forward: false },
+                    });
+                    rp();
+                },
+                &keyboard_closures,
+            );
+        }
+
         Ok(Self {
             shadow_root,
             root,
@@ -470,6 +545,7 @@ impl DomRenderer {
             shell_open,
             windows_open,
             selected_peer,
+            chosen_peer,
             repaint,
             last_palette_signature: String::new(),
             palette_closures: crate::shell::windowing::window::new_closure_vec(),
@@ -497,6 +573,9 @@ impl DomRenderer {
             last_menu_open: false,
             last_mode: None,
             focus_seen: std::collections::HashSet::new(),
+            pending_show: std::cell::Cell::new(None),
+            shown_order: Vec::new(),
+            _keyboard_closures: keyboard_closures,
             mode_cell: Rc::new(std::cell::Cell::new(Default::default())),
             rebuild_rate_threshold: rebuild_rate_threshold(),
             // Seed from the current generation (boot already applied a locale),
@@ -521,23 +600,155 @@ impl DomRenderer {
         self.repaint.clone()
     }
 
-    /// Bring an existing window's section into view — smoothly, and not at all
-    /// when it is already wholly visible (`util::reveal`, `B-237`). Used by
-    /// single-instance ("singleton") window mode to surface the already-open
-    /// window instead of spawning a duplicate (mirrors the command palette's
-    /// "Active" list click behavior).
-    pub fn focus_window(&self, id: WindowId) {
-        if let Ok(Some(el)) = self
-            .shadow_root
-            // ⛔ `section.window`, not bare `[data-instance]`: the window-list
-            // row and the taskbar button carry the id too (`fb39c3a9`,
-            // `dd5c2578`), the row comes first in the document, and a bare
-            // selector scrolled THE ROW into view — focus did nothing
-            // (operator, 2026-11-12: *"window focusing being broken"*).
-            .query_selector(&window_selector(id))
-        {
-            util::reveal(&el);
+    /// **Show an open window** — make it the one you are looking at in whatever
+    /// mode is in force, scroll it into view (smoothly, and not at all when it
+    /// is already wholly visible: `util::reveal`, `B-237`) and put focus on it,
+    /// or on its primary field when `primary`. The verb behind `ShowWindow`,
+    /// `OpenWindow` on an open window, singleton reuse and Alt+]/Alt+[.
+    pub fn show_window(&self, id: WindowId, primary: bool) {
+        // ⭐ **One verb, every mode** — and before it existed, a scroll was the
+        // whole of it: in one-at-a-time mode every other window is
+        // `display: none`, so *open Apps* with Apps already open did nothing
+        // you could see, and on desks a window on another desk stayed there.
+        //   · one at a time → it becomes the window shown;
+        //   · slots → look at it here, go to its desk (`Desks::reveal`, D8),
+        //     or, parked, bring it into the focused slot — the taskbar's
+        //     answers, minus its toggle and its empty-slot move;
+        //   · scrolling → the scroll, at the end of the next frame.
+        let mode = self.mode_cell.get();
+        if mode.one_at_a_time() {
+            *self.solo_focus.borrow_mut() = crate::shell::windowing::windowing_mode::SoloFocus::Window(id);
+        } else if mode.parcelled() {
+            let mut desks = self.desks.borrow_mut();
+            match desks.current().slot_of(id) {
+                Some(slot) => desks.current_mut().set_focus(slot),
+                None => {
+                    if !desks.reveal(id) {
+                        let slot = desks.current().focus();
+                        desks.bring(slot, id);
+                    }
+                }
+            }
         }
+        self.pending_show.set(Some((id, primary)));
+        (self.repaint)();
+    }
+
+    /// The window the person is on, for Alt+] to step from: the one holding
+    /// focus, else the one a one-at-a-time surface shows, else the focused
+    /// slot's. `None` in a scrolling layout with nothing focused.
+    pub fn current_window(&self) -> Option<WindowId> {
+        let focused = self
+            .shadow_root
+            .active_element()
+            .and_then(|a| a.closest("section.window").ok().flatten())
+            .and_then(|s| s.get_attribute("data-instance"))
+            .and_then(|v| v.parse().ok());
+        if focused.is_some() {
+            return focused;
+        }
+        let mode = self.mode_cell.get();
+        if mode.one_at_a_time() {
+            return self.solo_focus.borrow().window();
+        }
+        if mode.parcelled() {
+            let desks = self.desks.borrow();
+            let here = desks.current();
+            return here.slots().get(here.focus()).copied().flatten();
+        }
+        None
+    }
+
+    /// What Alt+] steps through, in the order the last frame drew: every
+    /// window, except in a slot layout, where only windows already on a desk —
+    /// stepping onto a parked one would bring it into the slot, and a key press
+    /// would rearrange the saved layout.
+    pub fn step_order(&self) -> Vec<WindowId> {
+        if !self.mode_cell.get().parcelled() {
+            return self.shown_order.clone();
+        }
+        let desks = self.desks.borrow();
+        self.shown_order.iter().copied().filter(|&w| desks.desk_of(w).is_some()).collect()
+    }
+
+    /// **Where the windows are**, as the tree records it — derived, never
+    /// stored here twice. The app calls this every frame and writes on a byte
+    /// difference (`EntityApp::sync_window_layout`), so no verb has to
+    /// remember to save (AP44).
+    /// `maximized` is the app's (`EntityApp::maximized_window`), passed in so
+    /// the record is assembled in one place.
+    pub fn window_layout(
+        &self,
+        maximized: Option<WindowId>,
+    ) -> crate::shell::windowing::window_layout::WindowLayout {
+        crate::shell::windowing::window_layout::WindowLayout {
+            desks: self.desks.borrow().clone(),
+            solo: *self.solo_focus.borrow(),
+            arranged_for: self.last_arranged,
+            maximized,
+        }
+    }
+
+    /// Put a recorded layout back — at boot, **after** the restore has
+    /// re-opened the windows and before the next frame, so the frame's
+    /// `Desks::sync` finds them already placed (`window_layout` module docs).
+    ///
+    /// ⚠ The windows open now are marked as seen, and that is the other half
+    /// of putting them back: an unseen window is *newly opened*, and a newly
+    /// opened window is what a one-at-a-time surface jumps to and what the
+    /// insertion rule places — over the record we just adopted.
+    ///
+    /// Takes a layout already through [`WindowLayout::adopt`](crate::shell::windowing::window_layout::WindowLayout::adopt);
+    /// its `maximized` is the app's to apply.
+    pub fn adopt_window_layout(
+        &mut self,
+        layout: crate::shell::windowing::window_layout::WindowLayout,
+        open: &[WindowId],
+    ) {
+        *self.desks.borrow_mut() = layout.desks;
+        *self.solo_focus.borrow_mut() = layout.solo;
+        self.last_arranged = layout.arranged_for;
+        self.focus_seen.extend(open.iter().copied());
+    }
+
+    /// The shell's own choices as they stand — what
+    /// [`crate::shell::windowing::shell_choices`] records. The registry pin is
+    /// the app's to add; this renderer does not hold it.
+    pub fn shell_choices(&self) -> crate::shell::windowing::shell_choices::ShellChoices {
+        let mut groups: Vec<(String, bool)> = self.group_open.borrow().iter().map(|(k, v)| (k.to_string(), *v)).collect();
+        groups.sort();
+        crate::shell::windowing::shell_choices::ShellChoices {
+            groups,
+            spawn_peer: self.chosen_peer.borrow().clone(),
+            registry_pin: None,
+        }
+    }
+
+    /// Put the recorded choices back (`B-265`) and rebuild the palette they
+    /// show in. A group key this build does not know is skipped.
+    pub fn adopt_shell_choices(&mut self, choices: &crate::shell::windowing::shell_choices::ShellChoices) {
+        {
+            let mut open = self.group_open.borrow_mut();
+            for cat in crate::shell::windowing::window::WindowCategory::all() {
+                if let Some((_, o)) = choices.groups.iter().find(|(k, _)| k == cat.key()) {
+                    open.insert(cat.key(), *o);
+                }
+            }
+        }
+        *self.chosen_peer.borrow_mut() = choices.spawn_peer.clone();
+        self.last_palette_signature.clear();
+    }
+
+    /// **Reset window layout** (`B-44`): one home desk, undivided, nothing
+    /// chosen — the surface a new profile has. **Nothing is closed**; the next
+    /// frame places every open window by the ordinary rule for the mode in
+    /// force. Now that a layout survives a reload, a reload is no longer the
+    /// reset, so this is.
+    pub fn reset_window_layout(&mut self) {
+        let fresh = crate::shell::windowing::window_layout::WindowLayout::default();
+        *self.desks.borrow_mut() = fresh.desks;
+        *self.solo_focus.borrow_mut() = fresh.solo;
+        self.last_arranged = fresh.arranged_for;
     }
 
     /// Render DOM for all windows. Always drains pending actions.
@@ -594,6 +805,7 @@ impl DomRenderer {
         let spawn_order: Vec<WindowId> =
             window_manager.windows.iter().filter(|w| w.open).map(|w| w.id).collect();
         let shown: Vec<WindowId> = crate::shell::windowing::window_order::present(new_window_at, &spawn_order);
+        self.shown_order.clone_from(&shown);
 
         // Update the palette if its signature changed.
         let palette_signature = Self::compute_palette_signature(peers, window_manager, &shown);
@@ -1123,6 +1335,27 @@ impl DomRenderer {
         // signature gate means an unchanged taskbar costs one string compare.
         self.reconcile_taskbar(window_manager, mode, preset, current, &shown);
 
+        // A window a verb asked to show, now that this frame has made it
+        // visible (`Self::show_window`). ⚠ BEFORE the no-op return below:
+        // showing a window that is already drawn changes no section, and the
+        // first build put this after it — Alt+] then did nothing in the
+        // scrolling column, where nothing else moves.
+        if let Some((id, primary)) = self.pending_show.take() {
+            match self.shadow_root.query_selector(&window_selector(id)) {
+                Ok(Some(section)) => {
+                    util::reveal(&section);
+                    let field = primary
+                        .then(|| section.query_selector("[data-window-primary]").ok().flatten())
+                        .flatten();
+                    let target = field.unwrap_or_else(|| section.clone());
+                    if let Some(el) = target.dyn_ref::<web_sys::HtmlElement>() {
+                        util::focus_in_place(el);
+                    }
+                    tracing::info!(window_id = id, primary, "show_window: shown");
+                }
+                _ => tracing::info!(window_id = id, "show_window: no section to show"),
+            }
+        }
         // Diagnostics: only count this as a rebuild if we actually
         // touched the DOM. Pure no-op frames (every window's hash
         // unchanged AND palette unchanged) are silently skipped.
@@ -1592,9 +1825,14 @@ impl DomRenderer {
         util::append(&self.palette, &shell);
 
         // Ensure the selected peer is still valid; default to the system peer.
+        // The person's pick wins whenever it is loaded (`B-265`).
         {
-            let current = self.selected_peer.borrow().clone();
             let all_ids = peers.peer_ids();
+            let chosen = self.chosen_peer.borrow().clone();
+            if !chosen.is_empty() && all_ids.contains(&chosen) {
+                *self.selected_peer.borrow_mut() = chosen;
+            }
+            let current = self.selected_peer.borrow().clone();
             if current.is_empty() || !all_ids.contains(&current) {
                 *self.selected_peer.borrow_mut() = system_pid.clone();
             }
@@ -1752,7 +1990,7 @@ impl DomRenderer {
         }
 
         {
-            let sp = self.selected_peer.clone();
+            let (sp, cp) = (self.selected_peer.clone(), self.chosen_peer.clone());
             let rp = self.repaint.clone();
             util::listen(
                 &select,
@@ -1761,6 +1999,7 @@ impl DomRenderer {
                     if let Some(target) = event.target() {
                         if let Some(sel) = target.dyn_ref::<web_sys::HtmlSelectElement>() {
                             *sp.borrow_mut() = sel.value();
+                            *cp.borrow_mut() = sel.value();
                             rp();
                         }
                     }
@@ -2413,6 +2652,7 @@ impl DomRenderer {
         for id in to_remove {
             if let Some(state) = self.window_sections.remove(&id) {
                 state.section_el.remove();
+                content_site::retire_window_document(id);
                 any_changed = true;
                 // Counted, because this is the one producer of a rebuild that
                 // leaves NO timing entry — an attribution that could not name it
@@ -2460,6 +2700,10 @@ impl DomRenderer {
                 let section_el =
                     util::create_element_with_class("section", "window");
                 util::set_attr(&section_el, "data-instance", &win.id.to_string());
+                // Focusable by a verb, never by Tab (`-1`): showing a window
+                // (`Self::show_window`) puts focus ON it, which is how Alt+]
+                // knows where you are on the next press (`crate::shell::keyboard`).
+                util::set_attr(&section_el, "tabindex", "-1");
                 // The reconcile writes this on every change of height; a window
                 // starts natural, so say so rather than leave it unset.
                 util::set_attr(&section_el, "data-size", "natural"); // i18n-ignore — attribute value
@@ -2479,6 +2723,9 @@ impl DomRenderer {
                 // pushed to the bottom of a scrolled window-area (and the
                 // autofocus/scroll-into-view lands at the top, not the bottom).
                 util::prepend(&self.window_area, &section_el);
+                let scroll_marks: util::ScrollMarks = Default::default();
+                let scroll_scope = std::rc::Rc::new(std::cell::RefCell::new(win.view.scroll_scope()));
+                let on_scroll = util::listen_for_scroll(&section_el, scroll_marks.clone(), scroll_scope.clone());
                 self.window_sections.insert(
                     win.id,
                     WindowSectionState {
@@ -2497,6 +2744,9 @@ impl DomRenderer {
                             std::collections::HashMap::new(),
                         )),
                         choosers: Default::default(),
+                        scroll_marks,
+                        scroll_scope,
+                        _on_scroll: on_scroll,
                     },
                 );
             }
@@ -2520,10 +2770,9 @@ impl DomRenderer {
 
             let state = self.window_sections.get_mut(&win.id).unwrap();
 
-            // Preserve scroll positions of any opted-in scroll containers
-            // (`data-scroll-key`) across the teardown below, so e.g. expanding a
-            // deep Entity Tree node doesn't snap the user back to the top.
-            let saved_scroll = util::capture_scroll_positions(&state.section_el);
+            // What the window shows now: its scroll positions are kept per scope.
+            let scope = win.view.scroll_scope();
+            *state.scroll_scope.borrow_mut() = scope.clone();
             // …and the field a person is typing in, with its cursor.
             let held_focus = util::capture_focus(&state.section_el);
 
@@ -2708,6 +2957,11 @@ impl DomRenderer {
             // Window content — call the view's render_dom with a
             // DomCtx that captures THIS section's closures.
             let content = util::create_element_with_class("div", "window-content");
+            // ⛔ The window's own scroller keeps its place across a rebuild, in
+            // EVERY window, by default. It was opt-in, and two views opted in, so
+            // a click anywhere else (a Settings checkbox) redrew the window at
+            // the top whenever it scrolled itself — a slot, solo, maximized.
+            util::set_attr(&content, "data-scroll-key", "window-content"); // i18n-ignore — attribute value
             let ctx = util::DomCtx {
                 window_id: win.id,
                 actions: pending_actions,
@@ -2766,11 +3020,11 @@ impl DomRenderer {
                 );
             }
 
-            // Re-anchor any preserved scrollers now that the rebuilt content is
-            // attached (matched by `data-scroll-key`; clamps if content shrank).
-            // Focus first: focusing can scroll, and the scroll restore wins.
+            // Put every scroller back where the person left it, now that the
+            // rebuilt content is attached ([`util::ScrollMarks`]). Focus first:
+            // focusing can scroll, and the scroll restore wins.
             util::restore_focus(&state.section_el, held_focus);
-            util::restore_scroll_positions(&state.section_el, &saved_scroll);
+            util::restore_scroll_marks(&state.section_el, &state.scroll_marks, &scope);
 
             timings_out.push((
                 win.view.type_name().to_string(),

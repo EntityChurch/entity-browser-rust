@@ -12,6 +12,7 @@ pub mod event_log;
 pub mod execute_console;
 pub mod file_transfer;
 pub mod games;
+pub mod keybinds;
 pub mod key_manager;
 pub mod files;
 pub mod knowledge_base;

@@ -12,7 +12,7 @@ downloading the artifact.
 
 ## [Unreleased]
 
-## [0.11.0] — 2026-12-02
+## [0.11.0] — 2026-12-03
 
 ### ⚠ Changed in ways that can break an existing profile or deployment
 
@@ -52,7 +52,7 @@ to go back.
   from 0.10.0 can still be imported if you hold exactly one publisher's copy
   of that app; otherwise the import is refused and nothing is written.
 - **An app that moves to another publisher starts with no saves.** Saves,
-  the files you let an app open and a version you chose to keep belong to
+  the files you let an app open and an install belong to
   one app *from one publisher*. If the same app is later offered by a
   different publisher, this device treats it as a new app: the earlier
   publisher's saves stay in your profile, and the new one does not see them.
@@ -79,22 +79,55 @@ to go back.
   **this** application: a folder shared by a different entity-core application
   is not yet found, because the protocol does not yet say where one host should
   look for another's share records.
-- **Apps are installed, not just listed.** An app now comes as a signed release
-  with a catalog: install, update and uninstall one app; see several
-  publishers' apps in one list; open an app's detail view; search and filter by
-  tag. Apps can open and save your files when you let them, and a file can be
-  opened *with* an app.
+- **Apps come as signed releases, and can be installed.** An app now comes as a
+  signed release with a catalog. See several publishers' apps in one list,
+  open an app's details, and search and filter by publisher and tag. Apps can
+  open and save your files when you let them, and a file can be opened *with*
+  an app.
+- **Install keeps a whole app on this device.** *Install* downloads everything
+  the app's release names (its code and its data) and the app then opens with
+  no connection. The details screen says *Installed* only once every part is
+  held, shows progress while it downloads, and says whether the app still uses
+  the network. When the publisher lists a newer release, an installed app
+  downloads it in the background and switches to it once it is whole. Very
+  large apps (over 100 MB by default) are not offered for install, but *Install
+  anyway* is there. *Uninstall* keeps your saves.
+- **The Apps window has two views and an explainer.** *Icons* shows a compact
+  card per app with its tags and where it stands (*Installed*, *In My apps*,
+  *Available*); *List* is a table with every tag and the description, which
+  stacks into cards in a narrow window. The window remembers which you chose.
+  *How apps work* explains where apps come from, installing and offline use,
+  what an app may reach on the network, and what happens to your saves.
+- **An app can hand something to another app.** When an app offers to pass an
+  item on (Code Editor sending a recipe to Nix to run, for example), you
+  choose which app takes it: a window already running that app, or a new one.
+  The app you chose last for that kind of item is offered first. The receiving
+  app does not have to have been opened on this device before. A file goes
+  only to an app that may open your files, and only that file is shared with
+  it; the answer comes back to the app that asked, once.
 - **Search the registry.** The Apps window has a second view, *Search the
   registry*, that lists the apps of every publisher in the registry this site
   points at, not only the ones on your list. It reads a few publishers at a
   time, says how many it has not read yet, and offers *Read more publishers*.
   Looking adds nothing to your list. Opening an app adds that one app to *My
   apps*, where *Remove from My apps* takes it off again. Apps sit under every
-  category their tags name, and a tag enough apps share gets a filter of its
-  own.
+  category their tags name, and every tag is a filter.
 - **Desktop mode.** Windows can be tiled, grouped onto desks and moved between
-  them, and the windows you had open come back when you reload. A setting
-  chooses where new windows open.
+  them. A setting chooses where new windows open.
+- **A reload brings your whole workspace back.** Every window you had open
+  returns, each with what it was showing (three apps open is three apps back),
+  on the desks and in the splits you arranged them in, in the same order.
+  Chat's open conversation, the Shell's palette sections, and which sections
+  of Peer Connections you had open come back too. *Re-open my windows when I
+  come back* (Settings → Windows) turned off starts you with fresh windows;
+  nothing is deleted, so turning it back on returns them. *Reset window
+  layout* in the same place puts every window on one desk without closing any.
+- **Keyboard shortcuts.** <kbd>Alt</kbd>+<kbd>A</kbd> opens Apps with the
+  cursor in its search, and <kbd>Alt</kbd>+<kbd>]</kbd> /
+  <kbd>Alt</kbd>+<kbd>[</kbd> step to the next and previous window, bringing
+  it into view in any layout. The *Keybinds* window (System menu) lists these
+  and the keys individual windows already use. Shortcuts do not work while an
+  app has the keyboard; click outside the app first.
 - **Links that open things.** `?open=app:<id>` (repeatable, optionally
   `app:<id>@<publisher>`, or an `entity+ref://` address) opens an app or a site
   in a window, and an app has a *Link to this app* action that copies one.
@@ -143,6 +176,9 @@ to go back.
   fully kept.
 - **Deleting a file does not free its space** on the devices that held it.
 - **Each folder syncs from one other device**, not from all of them.
+- **After more than 1,000 saves while two devices are apart, every file that
+  changed comes back as a conflict**, with both versions kept. An app that
+  saves automatically can reach that in about an hour.
 - In the experimental `?worker=1` mode, a change is noticed by a timer every
   30 seconds rather than at once.
 - A sync that never finishes gives up after 10 minutes. The cause of the rare
@@ -185,6 +221,15 @@ to go back.
   are no longer pushed to you as they happen.
 - **Apps open in the experimental `?worker=1` mode.** They previously failed
   to start there.
+- **An app may go full screen, copy to the clipboard, and open links in a new
+  tab**, the same permissions entity-apps' own launcher gives it. An app still
+  cannot navigate the page it runs in.
+- **An app can keep a single file of up to 64 MiB in one save.**
+- **The Apps window says which publishers it could not reach**, instead of
+  showing an empty list.
+- **Opening a link no longer replaces an app you are using.** A `?open=` link
+  opens a new window rather than taking over an Apps window that is running
+  something else.
 - The three URL-triggered test probes (`?revision_probe`, `?share_probe`,
   `?commit_probe`) are no longer in a default build. They are compiled only
   with the `probes` feature, which the end-to-end suite turns on. A deployed
@@ -192,6 +237,20 @@ to go back.
 
 ### Fixed
 
+- **The desktop app starts without a burst of pointless requests.** Its
+  window read its own start page as if it were a list of sites and checked
+  each line, about 2,500 requests on every start, and reported its own
+  deployment settings as malformed. A web page sent back in place of a data
+  file is now treated as *not there*, by the desktop app and by any web host
+  that answers missing files with its start page.
+- **The desktop app's own background service is no longer offered as a person
+  to share a folder with.**
+- **Clicking something in a window no longer scrolls it back to the top.**
+  Every window redraws when something in it changes, and any window that
+  scrolls on its own (maximized, on a desk, or a scrolling list inside one)
+  went back to the top each time: ticking a box in Settings, for example. Every
+  scrolled area now keeps its place. Opening a different page in the Site
+  Browser still starts at the top of that page.
 - **A folder shared from a `?worker=1` profile serves its files.** On the
   Worker storage arm, a person could share a folder and the other side could
   list it, but every attempt to save or sync a file from it was refused. The

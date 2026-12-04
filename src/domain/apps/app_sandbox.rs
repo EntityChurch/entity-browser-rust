@@ -16,8 +16,22 @@
 //!
 //! | delivery | tokens | why |
 //! |---|---|---|
-//! | [`AppDelivery::Srcdoc`] | `allow-scripts allow-downloads` | third-party bundle, **opaque origin** |
+//! | [`AppDelivery::Srcdoc`] | `allow-scripts allow-downloads allow-popups allow-popups-to-escape-sandbox` | third-party bundle, **opaque origin** |
 //! | [`AppDelivery::Src`] | `allow-scripts allow-same-origin` | our own L5 payload, needs to load its own wasm |
+//!
+//! ⭐ **The Srcdoc tier is entity-apps' reference launcher's frame, token for
+//! token** (`entity-apps` `templates/index.html`, `docs/EMBEDDING.md` §5) — the
+//! contract every app in their catalog is written against. A token they grant
+//! and we do not is an app button that does nothing here and works there
+//! (2026-12-03: IPTV's ⛶, ~15 apps' Copy, every link out).
+//!
+//! `allow-popups allow-popups-to-escape-sandbox` (2026-12-03): a link out
+//! (`<a target="_blank" rel="noopener">`) is otherwise a tap that does nothing,
+//! silently. The browser's popup blocker still requires a user gesture, and
+//! `noopener` leaves the new tab no handle back; escaping the sandbox makes the
+//! TAB an ordinary page (most sites break inside an opaque origin) and weakens
+//! nothing of the app's own isolation. `allow-top-navigation` stays out: an app
+//! must never be able to navigate the host away.
 //!
 //! `allow-downloads` permits a download to be **initiated** and nothing else. It
 //! does not weaken origin isolation the way `allow-same-origin` does, so the
@@ -51,7 +65,7 @@ pub enum AppDelivery {
 /// else in the tree may spell these tokens.
 pub fn sandbox_tokens(delivery: &AppDelivery) -> &'static str {
     match delivery {
-        AppDelivery::Srcdoc => "allow-scripts allow-downloads",
+        AppDelivery::Srcdoc => "allow-scripts allow-downloads allow-popups allow-popups-to-escape-sandbox", // i18n-ignore — sandbox tokens
         AppDelivery::Src(_) => "allow-scripts allow-same-origin",
     }
 }
@@ -70,7 +84,28 @@ pub fn sandbox_tokens(delivery: &AppDelivery) -> &'static str {
 /// reaches the app frame — Chrome needs the token, Firefox does not (measured)
 /// — so an app may share memory between threads; Nix builds on every CPU.
 /// The page's half is the backend's `isolation_headers`.
-pub const FRAME_ALLOW: &str = "screen-wake-lock *; speaker-selection *; cross-origin-isolated *"; // i18n-ignore — Permissions Policy
+///
+/// `fullscreen *` (2026-12-03, the operator: *"we don't want to see the
+/// chrome — someone watching TV wants the full screen"*): IPTV's ⛶ puts ONE of
+/// its screens on the display, Player and Slides the same, by calling
+/// `requestFullscreen` from inside the frame — refused, with
+/// `document.fullscreenEnabled === false`, unless the embedder delegates it.
+/// The launcher's own ⛶ takes the whole app and cannot pick out one element of
+/// it. From 08-23 until this date we withheld it as a spoofing surface; the
+/// engine bounds it the way it bounds the wake lock — a user gesture only, the
+/// browser's own *"now full screen, Esc to leave"*, and Esc always works.
+///
+/// `clipboard-write *` (2026-12-03): a Copy button inside an app (~15 apps) is
+/// refused in a frame without it. Writing only, on a gesture; reading the
+/// clipboard is a separate feature and is not delegated.
+///
+/// ⚠ **Every app gets every delegation, because no app can yet SAY which it
+/// needs**: the manifest declares `reach` for the network and nothing for
+/// Permissions Policy. The per-app form — the manifest declares, the frame's
+/// `allow` is derived from it — is asked of entity-apps
+/// (`ROUTING-2026-12-03-a-entity-apps-LET-AN-APP-DECLARE-THE-FRAME-PERMISSIONS-IT-NEEDS`).
+pub const FRAME_ALLOW: &str =
+    "screen-wake-lock *; speaker-selection *; cross-origin-isolated *; fullscreen *; clipboard-write *"; // i18n-ignore — Permissions Policy
 
 #[cfg(test)]
 mod tests {
@@ -111,7 +146,14 @@ mod tests {
     /// so a new one has to be added here — with a reason — before it can ship.
     #[test]
     fn no_tier_grants_a_token_nobody_decided_on() {
-        const DECIDED: &[&str] = &["allow-scripts", "allow-downloads", "allow-same-origin"];
+        const DECIDED: &[&str] = &[
+            "allow-scripts",
+            "allow-downloads",
+            "allow-same-origin",
+            // Links out (2026-12-03) — the tab, not the app, leaves the sandbox.
+            "allow-popups",
+            "allow-popups-to-escape-sandbox",
+        ];
         for d in [AppDelivery::Srcdoc, AppDelivery::Src("x".into())] {
             for tok in sandbox_tokens(&d).split_whitespace() {
                 assert!(
@@ -133,10 +175,37 @@ mod tests {
         }
     }
 
-    /// BR-11: both delegations, each with the `*` an opaque origin needs.
+    /// Every delegation, each with the `*` an opaque origin needs (BR-11, B-252,
+    /// and 2026-12-03's full screen and clipboard).
     #[test]
-    fn the_frame_delegates_wake_lock_and_speaker_selection_to_any_origin() {
+    fn the_frame_delegates_every_feature_to_any_origin() {
         let parts: Vec<&str> = FRAME_ALLOW.split(';').map(str::trim).collect();
-        assert_eq!(parts, ["screen-wake-lock *", "speaker-selection *", "cross-origin-isolated *"]);
+        assert_eq!(
+            parts,
+            [
+                "screen-wake-lock *",
+                "speaker-selection *",
+                "cross-origin-isolated *",
+                "fullscreen *",
+                "clipboard-write *",
+            ]
+        );
+    }
+
+    /// An app can put one of its own elements on the display (IPTV's ⛶ on one
+    /// TV screen). Withheld 08-23 → 12-03 while entity-apps' contract asked for
+    /// it from 10-25, and nobody's gate compared the two.
+    #[test]
+    fn an_app_may_take_the_full_screen_itself() {
+        assert!(FRAME_ALLOW.split(';').any(|p| p.trim() == "fullscreen *"));
+    }
+
+    /// A link out opens as an ordinary tab, and nothing lets an app move the
+    /// host page itself.
+    #[test]
+    fn a_link_out_opens_a_tab_and_never_navigates_the_host() {
+        let t = sandbox_tokens(&AppDelivery::Srcdoc);
+        assert!(t.contains("allow-popups-to-escape-sandbox"));
+        assert!(!t.contains("allow-top-navigation"));
     }
 }

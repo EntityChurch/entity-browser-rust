@@ -46,8 +46,8 @@
 //! tags folds to ([`coarse_of`]): a game tagged `music` is under Games *and*
 //! Music. That retires the cost *set wins* was paying — the game is never
 //! hidden from Games, so the fine label no longer has to be dropped. And a
-//! bare word that folds to no chip, but that enough entries share, is a chip of
-//! its own ([`TAG_PREFIX`], [`MIN_TAG_APPS`]) — derived from the population,
+//! bare word that folds to no chip is a chip of its own ([`TAG_PREFIX`]; every
+//! such word since `B-257` U3, when the row became a select) — derived from the population,
 //! never a hand list (`AP77`). Presentation only: R12 keys nothing by a tag.
 //!
 //! **A chip that would show an empty grid is not rendered** ([`chips_for`]).
@@ -82,13 +82,6 @@ pub const COARSE_ORDER: &[&str] =
 /// an i18n stem: the word is the publisher's and is shown as it is.
 pub const TAG_PREFIX: &str = "tag:";
 
-/// A bare word earns a chip of its own once this many listed entries carry it.
-/// Below it a chip is a taxonomy entry, not a filter (the live corpus has 60
-/// distinct words, most on one app — measured 2026-12-02).
-pub const MIN_TAG_APPS: usize = 4;
-
-/// At most this many tag chips follow the coarse ones, most-carried first.
-pub const MAX_TAG_CHIPS: usize = 6;
 
 /// What the chips read off one entry: its set, its category value (the facet
 /// or the field, [`crate::domain::apps::facets::category_of`]) and its tags.
@@ -112,6 +105,17 @@ fn words(tags: &[String]) -> impl Iterator<Item = &str> {
         crate::domain::apps::facets::Tag::Word(w) => Some(w),
         _ => None,
     })
+}
+
+/// ⭐ **The filter key a shown word selects** (`B-257` U5) — the coarse chip
+/// it folds to (`game` → Games), else its own `tag:` key. The same fold
+/// [`coarse_of`] and [`chips_for`] use, so pressing a word selects the chip
+/// that word put the app under.
+pub fn key_of_word(word: &str) -> String {
+    match coarse_for("", Some(word)) {
+        OTHER => format!("{TAG_PREFIX}{word}"),
+        coarse => coarse.to_string(),
+    }
 }
 
 /// ⭐ **Every coarse chip an entry sits under** (`B-257`): its set/category
@@ -228,9 +232,13 @@ where
 }
 
 /// The tag chips a population earns: bare words no coarse chip takes, carried
-/// by at least [`MIN_TAG_APPS`] entries and not by every one (a chip that
-/// keeps the whole grid filters nothing), most-carried first, ties in
-/// first-seen order, at most [`MAX_TAG_CHIPS`].
+/// by some entries and not by every one (a chip that keeps the whole grid
+/// filters nothing), most-carried first, ties in first-seen order.
+///
+/// ⭐ **Every word, uncapped** (`B-257` U3). The row of boxes this fed was
+/// capped at six words carried by four apps; the filter is a select now,
+/// which holds sixty words as easily as six, and a tag pressed on a card
+/// must be a key the filter knows or the press would show everything.
 fn tag_chips(entries: &[Entry<'_>]) -> Vec<Chip> {
     let mut seen: Vec<(&str, usize)> = Vec::new();
     for e in entries {
@@ -246,9 +254,8 @@ fn tag_chips(entries: &[Entry<'_>]) -> Vec<Chip> {
             }
         }
     }
-    seen.retain(|(_, n)| *n >= MIN_TAG_APPS && *n < entries.len());
+    seen.retain(|(_, n)| *n < entries.len());
     seen.sort_by(|a, b| b.1.cmp(&a.1)); // stable: ties keep first-seen order
-    seen.truncate(MAX_TAG_CHIPS);
     seen.into_iter().map(|(w, count)| Chip { key: format!("{TAG_PREFIX}{w}"), count }).collect()
 }
 
@@ -855,9 +862,9 @@ mod tests {
         assert_eq!(coarse_of(Entry { set: paths::APPS_SET, category: None, tags: &m }), vec![MUSIC]);
     }
 
-    /// A bare word earns a chip at [`MIN_TAG_APPS`], never when every entry
-    /// carries it, never when a coarse chip already takes it; counts overlap
-    /// honestly (`AP83`), and the row is capped at [`MAX_TAG_CHIPS`].
+    /// Every bare word is a chip, never when every entry carries it, never
+    /// when a coarse chip already takes it; counts overlap honestly (`AP83`),
+    /// most-carried first, uncapped (`B-257` U3).
     #[test]
     fn tag_chips_are_derived_from_the_population_and_filter_what_they_count() {
         let linux = tags(&["linux", "os"]);
@@ -875,16 +882,16 @@ mod tests {
         let drawn: Vec<(&str, usize)> = chips.iter().map(|c| (c.key.as_str(), c.count)).collect();
         assert_eq!(
             drawn,
-            vec![(ALL, 5), (GAMES, 1), (TOOLS, 1), (DEVELOPER, 1), (VM_APPS, 2), ("tag:linux", 4)],
-            "`linux` on 4 of 5 earns a chip; `os` on 2 does not; `game` folds to Games"
+            vec![(ALL, 5), (GAMES, 1), (TOOLS, 1), (DEVELOPER, 1), (VM_APPS, 2), ("tag:linux", 4), ("tag:os", 2)],
+            "every word earns a chip, most-carried first; `game` folds to Games"
         );
         // The tag chip shows exactly what it counted, across coarse chips.
         let shown = entries.iter().filter(|e| admits("tag:linux", **e)).count();
         assert_eq!(shown, 4);
         assert_eq!(tag_word("tag:linux"), Some("linux"));
         assert_eq!(effective(&chips, "tag:linux"), "tag:linux");
-        // A tag chip the population no longer earns degrades to All.
-        assert_eq!(effective(&chips, "tag:os"), ALL);
+        // A tag chip the population does not carry degrades to All.
+        assert_eq!(effective(&chips, "tag:absent"), ALL);
 
         // A word every entry carries filters nothing, so it is not a chip.
         let all_linux = [
@@ -896,14 +903,26 @@ mod tests {
         ];
         assert!(!chips_for(all_linux).iter().any(|c| c.key == "tag:linux"));
 
-        // Capped: eight words on enough entries, six chips.
+        // Uncapped: eight words, eight chips — and a word on ONE app is one.
         let many = tags(&["a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8"]);
-        let mut pop = vec![Entry { set: paths::APPS_SET, category: None, tags: &none }];
-        for _ in 0..MIN_TAG_APPS {
-            pop.push(Entry { set: paths::APPS_SET, category: None, tags: &many });
-        }
+        let pop = vec![
+            Entry { set: paths::APPS_SET, category: None, tags: &none },
+            Entry { set: paths::APPS_SET, category: None, tags: &many },
+        ];
         let n = chips_for(pop).iter().filter(|c| c.key.starts_with(TAG_PREFIX)).count();
-        assert_eq!(n, MAX_TAG_CHIPS);
+        assert_eq!(n, 8);
+    }
+
+    /// A pressed word selects the chip it put the app under: a word that
+    /// folds to a shelf selects the shelf, any other word its own tag chip.
+    #[test]
+    fn a_pressed_word_selects_the_chip_it_put_the_app_under() {
+        assert_eq!(key_of_word("game"), GAMES);
+        assert_eq!(key_of_word("linux"), "tag:linux");
+        let l = tags(&["linux", "game"]);
+        let e = Entry { set: paths::APPS_SET, category: None, tags: &l };
+        assert!(admits(&key_of_word("linux"), e));
+        assert!(admits(&key_of_word("game"), e));
     }
 
     /// A recount reads tags too, so a tag chip's count is what the search
@@ -912,7 +931,7 @@ mod tests {
     fn recount_counts_tag_chips_against_the_search() {
         let l = tags(&["linux"]);
         let entries: Vec<Entry<'_>> =
-            (0..MIN_TAG_APPS).map(|_| Entry { set: paths::APPS_SET, category: Some("utility"), tags: &l }).collect();
+            (0..4).map(|_| Entry { set: paths::APPS_SET, category: Some("utility"), tags: &l }).collect();
         let mut with_game = entries.clone();
         with_game.push(Entry { set: paths::GAMES_SET, category: None, tags: &[] });
         let mut chips = chips_for(with_game.iter().copied());

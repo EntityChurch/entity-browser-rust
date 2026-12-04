@@ -208,6 +208,9 @@ ALLOWLIST: dict[str, str] = {
     "siteeditor.markdown_label": "file-format proper noun plus a slot",
     # "{window} · {app}": two slots and a separator. Nothing in it is a word.
     "palette.running_title": "two slots and a separator — no text to translate",
+    # "{label} ({count})": a filter option, a slot and a count in brackets.
+    "apps.filter.counted": "a slot and a count in brackets — no text to translate",
+    # "+{n}": how many more words a card carries — a sign and a slot.
     # "{ms} ms": a slot plus the SI symbol for millisecond, which is written
     # `ms` in Greek too. The locales that DO carry a native form (мс, ミリ秒,
     # 毫秒, مللي ثانية …) use it because that is their convention, not because

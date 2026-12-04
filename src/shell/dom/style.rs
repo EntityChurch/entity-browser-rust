@@ -487,6 +487,11 @@ select optgroup {
 .window.hidden {
     display: none;
 }
+/* A window takes focus when it is SHOWN (Alt+], a taskbar verb) or clicked on
+   its blank space (`tabindex="-1"`). The ring only for the keyboard, inset so
+   a slot's edge does not clip it. */
+section.window:focus { outline: none; }
+section.window:focus-visible { outline: 2px solid var(--accent, #7aa2f7); outline-offset: -2px; }
 
 /* ⭐ A taskbar shell goes EDGE TO EDGE. `#dom-layer` is a rounded, bordered
    card inset 4px (index.html) — right for a scrolling panel, wrong for a

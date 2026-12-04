@@ -638,6 +638,40 @@ pub fn effective_publisher<'a>(chips: &[PublisherChip], chosen: &'a str) -> &'a 
     }
 }
 
+/// ⭐ **The hosts this session asked and never heard from** (`B-257` 12-02 (d)).
+///
+/// The operator opened the protocol domain on a phone and saw no apps and no
+/// reason. Its deployment named both app publishers at `http://localhost:…`,
+/// which on a phone is the phone; every fetch failed, the refresh ledger said
+/// so, and the Apps window drew *No apps available yet*. A host named here is
+/// what would have told them.
+///
+/// `origins` is every registered `(peer, origin)`; `records` is the ledger's
+/// `(peer, outcome is current, outcome is unreachable)`. A peer counts only if
+/// something it was asked for **was unreachable and nothing was current** — one
+/// artifact that arrived means the host answers, and a *withheld* is an answer.
+/// Hosts, deduplicated and sorted, so the line does not churn between renders.
+pub fn unreachable_hosts<'a>(
+    origins: impl IntoIterator<Item = (&'a str, &'a str)>,
+    records: impl IntoIterator<Item = (&'a str, bool, bool)> + Clone,
+) -> Vec<String> {
+    let mut out = std::collections::BTreeSet::new();
+    for (peer, origin) in origins {
+        let mine = records.clone().into_iter().filter(|(p, _, _)| *p == peer);
+        let (mut current, mut unreachable) = (false, false);
+        for (_, c, u) in mine {
+            current |= c;
+            unreachable |= u;
+        }
+        if unreachable && !current {
+            if let Some(host) = crate::domain::content_site::origins::origin_host(origin) {
+                out.insert(host);
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
 /// **Which publisher each card names, decided over the WHOLE list.**
 ///
 /// ⭐ **Empty when the list has one publisher, and that is the design.** *"Who
@@ -701,6 +735,24 @@ pub fn publisher_lines<'a>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_host_is_unreachable_only_when_nothing_it_was_asked_arrived() {
+        let origins = [("pA", "http://localhost:8631"), ("pB", "http://localhost:8634"), ("pC", "https://c.example/x")];
+        // pA: every fetch failed. pB: one failed, one arrived. pC: withheld —
+        // an answer. pD: not registered, so not ours to name.
+        let records = [
+            ("pA", false, true),
+            ("pA", false, true),
+            ("pB", false, true),
+            ("pB", true, false),
+            ("pC", false, false),
+            ("pD", false, true),
+        ];
+        assert_eq!(unreachable_hosts(origins, records), vec!["localhost:8631".to_string()]);
+        // Nothing asked, nothing said.
+        assert!(unreachable_hosts(origins, []).is_empty());
+    }
+
     use super::*;
     use crate::domain::content_site::origins::SOURCE_DEPLOYMENT;
 

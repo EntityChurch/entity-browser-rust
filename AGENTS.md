@@ -33,7 +33,7 @@ worked instances the framework was reconciled from** — D1–D11 there are the 
 D12–D16 here are ours, earned on our own bugs.
 - **Disciplines** (invariants — the *what*):
   `docs/architecture/specs/DISCIPLINE-REFRAME-BROWSER-SUBSTRATE.md` —
-  **D1–D16, D18–D21 and D23–D28 ratified** (D17 retired; D22 candidate). ⛔ **These are NUMBERS and
+  **D1–D16, D18–D21 and D23–D29 ratified** (D17 retired; D22 candidate). ⛔ **These are NUMBERS and
   they get no glosses here** — the D23–D27 one-liners were removed 2026-11-27 (d) for the same
   reason the AP ones went on 11-10: **tier-0 names triggers and does not carry content**, and a
   one-liner was being cited in place of the entry. **Every entry carries its own ratification
@@ -201,9 +201,9 @@ same session, and when you land something that spends a stated concession, grep 
   view. Gate: `tools/ui-lint.sh` in `make lint` (baseline-ratcheted; migrations
   lower `tools/ui-lint-baseline.txt` in the same commit). Any new/changed window
   surface closes against **S1–S9** (`REFERENCE-UI-DESIGN.md` §2, Doctrine F5.5).
-- **State lives in the entity tree, not Rust struct fields** — window structs
-  hold only `window_id` + `peer_id`; the tree is the single source of truth.
-  Don't build parallel data structures.
+- **What a person expects back lives in the tree (D29):** a field holding
+  it is a working copy or an exception with a reason about the DATA, ledgered
+  in `REFERENCE-WHERE-STATE-LIVES` with it.
 - **Make the access boundary visible:** `ctx.store()` (L0 sync) or `ctx.get()/.put()`
   (L1 dispatched); every `store()` is a visible security opt-out. Don't call
   `peer.tree().get()`, `peer.location_index()`, `peer.shared()` at runtime.

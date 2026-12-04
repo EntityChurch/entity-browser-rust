@@ -264,6 +264,20 @@ pub trait WindowView {
     /// flag still rebuilds it.
     fn holds_live_document(&self) -> bool { false }
 
+    /// **What this window is showing, for its scroll positions.** Every area a
+    /// person scrolls in a window keeps its place across a rebuild, per scope:
+    /// a window that navigates (the Site Browser's page) names the place, so a
+    /// new one opens at the top rather than where the last one was left.
+    /// Default: one scope for the window's life.
+    fn scroll_scope(&self) -> String { String::new() }
+
+    /// Would aiming this window at `target` replace something the person has
+    /// open in it? Answered from the window's **stored** state as well as its
+    /// live one, because a `?open=` link is applied at boot, before a restored
+    /// window has mounted — when [`Self::holds_live_document`] is still false
+    /// for every one of them (`B-260`). Default: nothing to replace.
+    fn aim_would_replace(&self, _target: &crate::base::entity_ref::EntityRef, _peers: &Peers) -> bool { false }
+
     /// Subscription-driven dirty flag for this window. The DOM renderer
     /// uses [`WindowWatch::take_dirty`] to decide whether to rebuild
     /// the section: dirty → rebuild and clear; clean → skip entirely
@@ -538,17 +552,17 @@ pub struct WindowManager {
     pub windows: Vec<WindowInstance>,
     next_id: WindowId,
     pub types: Vec<WindowType>,
-    /// `(type_name, peer_id)` → the id that pair held last session, from the
-    /// durable window index. A pair present here re-opens onto **its own** id
-    /// instead of the next ordinal, which is what makes
+    /// `(type_name, peer_id)` → the ids that pair held last session, oldest
+    /// first, from the durable window index. A pair present here re-opens onto
+    /// **its own** id instead of the next ordinal, which is what makes
     /// `window_state_path` land on this window's own state regardless of the
     /// order the user re-opens things in. Consumed as claims are taken — an
-    /// entry is good for one window.
+    /// id is good for one window; a pair holds one per window it had (`B-259`).
     ///
     /// Empty is the correct cold state and the correct *failed-read* state:
     /// no claims means "allocate fresh", which is exactly the pre-index
     /// behaviour. See [`crate::shell::windowing::window_index`].
-    claims: std::collections::HashMap<(String, String), WindowId>,
+    claims: std::collections::HashMap<(String, String), Vec<WindowId>>,
     /// Previous-session entries whose window has **not** been re-opened yet.
     ///
     /// These are re-emitted into the durable index alongside the live windows,
@@ -583,8 +597,19 @@ impl WindowManager {
     /// after windows already exist (a second peer's index, a late read), and
     /// dropping `next_id` back would hand out an id a live window is holding.
     pub fn adopt_index(&mut self, index: &crate::shell::windowing::window_index::WindowIndex) {
-        self.claims.extend(index.claims());
-        self.retained.extend(index.entries.iter().cloned());
+        for (pair, ids) in index.claims() {
+            let held = self.claims.entry(pair).or_default();
+            for id in ids {
+                if !held.contains(&id) {
+                    held.push(id);
+                }
+            }
+        }
+        for e in &index.entries {
+            if !self.retained.iter().any(|r| r.id == e.id) {
+                self.retained.push(e.clone());
+            }
+        }
         self.next_id = self.next_id.max(index.next_id_floor());
     }
 
@@ -592,6 +617,17 @@ impl WindowManager {
     /// and the thing the index's whole floor argument is about.
     pub fn peek_next_id(&self) -> WindowId {
         self.next_id
+    }
+
+    /// Drop every claim, keeping the recorded entries and the id floor — what
+    /// *Restore windows: off* means (operator, 12-03). A window the person opens
+    /// starts fresh instead of picking up a previous session's window: an Apps
+    /// window no longer starts last session's app. What an APP saved is its
+    /// own (`app_save_path`, per app) and is untouched — a different setting
+    /// from which windows come back. The entries stay `retained`, so they are
+    /// still recorded, not swept, and turning restore back on brings them back.
+    pub fn withhold_claims(&mut self) {
+        self.claims.clear();
     }
 
     /// Raise the fresh-id floor without installing any claims — the
@@ -627,10 +663,15 @@ impl WindowManager {
             })
             .collect();
         entries.extend(self.retained.iter().cloned());
-        // Stable order so a byte-comparison witness does not see a change that
-        // is only a reordering — the whole persist path is "did these bytes
-        // move", and `windows` is a Vec whose order is spawn order.
-        entries.sort_by_key(|e| e.id);
+        // ⭐ **Spawn order, not id order — the row order IS the window order.**
+        // `windows` is a Vec that is only ever pushed to and filtered, so it is
+        // the order the windows opened in, and the restore re-opens rows in
+        // row order: written this way, a reload gives the taskbar and the
+        // scrolling column back in the order you had them. It was sorted by id
+        // *"so a reordering is not a change"*, and a reordering is exactly a
+        // change — after a reload a re-opened window keeps a low recorded id,
+        // so id order and the order on screen part (B-37, `AUDIT-2026-12-03-d`).
+        // The bytes are still deterministic: one Vec, walked once.
         crate::shell::windowing::window_index::WindowIndex { entries }
     }
 
@@ -670,14 +711,63 @@ impl WindowManager {
         target: Option<&crate::base::entity_ref::EntityRef>,
         peers: &Peers,
     ) -> Option<WindowId> {
+        self.spawn_claiming(type_name, peer_id, target, None, peers)
+    }
+
+    /// Re-open the previous session's window `recorded_id` onto **that** id, so
+    /// it reads its own state — which app an Apps window was running lives
+    /// there. The restore's call: [`Self::spawn_at`] takes a pair's *oldest*
+    /// claim, and with three Apps windows that is the wrong one for two of
+    /// them (`B-259`). An id no longer claimable allocates fresh, as an
+    /// ordinary open would — and the recorded entry is retired either way, or
+    /// it would stay `retained` and re-open again on every boot.
+    pub fn reopen(
+        &mut self,
+        recorded_id: WindowId,
+        type_name: &str,
+        peer_id: &str,
+        peers: &Peers,
+    ) -> Option<WindowId> {
+        let id = self.spawn_claiming(type_name, peer_id, None, Some(recorded_id), peers);
+        if id.is_some() {
+            self.retained.retain(|e| e.id != recorded_id);
+        }
+        id
+    }
+
+    /// Take a claim for `(type, peer)`: `want` if it is one of the pair's,
+    /// otherwise the pair's oldest. Removes it, and the pair when emptied.
+    fn take_claim(&mut self, pair: (String, String), want: Option<WindowId>) -> Option<WindowId> {
+        let ids = self.claims.get_mut(&pair)?;
+        let at = match want {
+            Some(w) => ids.iter().position(|i| *i == w)?,
+            None => 0,
+        };
+        let id = ids.remove(at);
+        if ids.is_empty() {
+            self.claims.remove(&pair);
+        }
+        Some(id)
+    }
+
+    fn spawn_claiming(
+        &mut self,
+        type_name: &str,
+        peer_id: &str,
+        target: Option<&crate::base::entity_ref::EntityRef>,
+        want: Option<WindowId>,
+        peers: &Peers,
+    ) -> Option<WindowId> {
         // Resolve legacy keys (e.g. a boot-surface saved before a type rename).
         let type_name = canonical_window_type(type_name);
-        let factory = self.types.iter().find(|t| t.name == type_name)?;
+        if !self.types.iter().any(|t| t.name == type_name) {
+            return None;
+        }
         // Claim this `(type, peer)` pair's id from the previous session if it
         // has one, so the factory's `window_state_path` addresses this window's
         // OWN state. Without it the id is a bare ordinal and which state a
         // window lands on is decided by re-open order (see `window_index`).
-        let id = match self.claims.remove(&(type_name.to_string(), peer_id.to_string())) {
+        let id = match self.take_claim((type_name.to_string(), peer_id.to_string()), want) {
             Some(claimed) => {
                 tracing::info!(
                     window_type = %type_name,
@@ -696,6 +786,7 @@ impl WindowManager {
                 fresh
             }
         };
+        let factory = self.types.iter().find(|t| t.name == type_name)?;
         let mut view = (factory.create)(id, peer_id, peers);
         // Correct the factory's synchronous `initialize` read with an
         // authoritative one (AP41). Structural rather than per-factory on
@@ -1077,6 +1168,78 @@ mod tests {
         );
     }
 
+    /// ⭐ `B-259`: three windows of one pair each re-open onto their OWN id
+    /// whatever order the restore reaches them in, and an ordinary open after
+    /// takes what is left oldest first, then allocates above the index.
+    #[test]
+    fn reopen_takes_its_exact_id_and_spawn_takes_the_oldest_left() {
+        let peers = test_peers();
+        let pid = peers.primary_peer_id().to_string();
+        let mut mgr = indexed_manager();
+        let e = |id| crate::shell::windowing::window_index::WindowIndexEntry {
+            id,
+            type_name: "Alpha".into(),
+            peer_id: pid.clone(),
+        };
+        mgr.adopt_index(&crate::shell::windowing::window_index::WindowIndex {
+            entries: vec![e(1), e(18), e(19)],
+        });
+        assert_eq!(mgr.reopen(18, "Alpha", &pid, &peers), Some(18));
+        assert_eq!(mgr.spawn("Alpha", &pid, &peers), Some(1), "oldest claim left");
+        assert_eq!(mgr.reopen(19, "Alpha", &pid, &peers), Some(19));
+        assert_eq!(mgr.reopen(19, "Alpha", &pid, &peers), Some(20), "a taken id is not handed out twice");
+        assert_eq!(mgr.durable_index().entries.len(), 4, "every live window listed once, none retained");
+    }
+
+    /// `B-259`'s own regression: an index an older build wrote holds `Games`
+    /// (now `Apps`). The claim must be found under the canonical name, and the
+    /// entry must not survive its re-open — or every boot adds a blank window.
+    #[test]
+    fn a_legacy_type_in_the_index_reopens_onto_its_own_id_once() {
+        let peers = test_peers();
+        let pid = peers.primary_peer_id().to_string();
+        let raw = crate::shell::windowing::window_index::WindowIndex {
+            entries: vec![crate::shell::windowing::window_index::WindowIndexEntry {
+                id: 4,
+                type_name: "Games".into(),
+                peer_id: pid.clone(),
+            }],
+        };
+        // Through the wire, as boot reads it — the door that canonicalizes.
+        let read = crate::shell::windowing::window_index::WindowIndex::from_entity(&raw.to_entity())
+            .expect("decodes");
+        assert_eq!(read.entries[0].type_name, "Apps");
+        let mut mgr = indexed_manager();
+        mgr.register_type(WindowType { name: "Apps", scope: WindowScope::System, create: make_alpha });
+        mgr.adopt_index(&read);
+        assert_eq!(mgr.reopen(4, "Games", &pid, &peers), Some(4), "its own id, not a fresh one");
+        assert_eq!(mgr.durable_index().entries.len(), 1, "listed once, as the live window");
+    }
+
+    /// *Restore windows: off* — a window the person opens is fresh, but the
+    /// previous session is still RECORDED (not swept), so turning restore back
+    /// on returns it.
+    #[test]
+    fn withheld_claims_open_fresh_and_keep_the_record() {
+        let peers = test_peers();
+        let pid = peers.primary_peer_id().to_string();
+        let mut mgr = indexed_manager();
+        let prior = crate::shell::windowing::window_index::WindowIndex {
+            entries: vec![crate::shell::windowing::window_index::WindowIndexEntry {
+                id: 3,
+                type_name: "Alpha".into(),
+                peer_id: pid.clone(),
+            }],
+        };
+        mgr.adopt_index(&prior);
+        mgr.withhold_claims();
+        assert_eq!(mgr.spawn("Alpha", &pid, &peers), Some(4), "fresh, above the floor — not slot 3");
+        assert!(
+            mgr.durable_index().entries.iter().any(|e| e.id == 3),
+            "the unrestored window is still recorded; off is not a delete"
+        );
+    }
+
     /// Same type, **different peer**, is a different window. The claim key is
     /// the pair, and a peer-scoped window opened for peer B must not take the
     /// slot peer A's window of the same type left behind — their state lives in
@@ -1180,25 +1343,31 @@ mod tests {
         assert_eq!(ids, vec![2]);
     }
 
-    /// The index is a byte-comparison witness, so its ordering has to be
-    /// stable — `windows` is in spawn order and `retained` in index order, and
-    /// a set that merely reordered would look like a change and rewrite every
-    /// frame.
+    /// ⭐ **The index rows are the ORDER the windows opened in**, because the
+    /// restore re-opens rows in row order and that order is what the taskbar
+    /// and the scrolling column draw. It was sorted by id, and after a reload
+    /// a re-opened window keeps a low recorded id, so the two parted: open B
+    /// then A, reload, and they came back A, B (`AUDIT-2026-12-03-d`). Live
+    /// windows first in spawn order, then the not-yet-re-opened, and the
+    /// bytes still stable across calls — the witness depends on that.
     #[test]
-    fn the_durable_index_is_ordered_by_id_whatever_order_windows_arrived_in() {
+    fn the_durable_index_is_in_the_order_the_windows_opened() {
         let peers = test_peers();
         let pid = peers.primary_peer_id().to_string();
         let mut mgr = indexed_manager();
+        let e = |id, t: &str| crate::shell::windowing::window_index::WindowIndexEntry {
+            id,
+            type_name: t.into(),
+            peer_id: pid.clone(),
+        };
         mgr.adopt_index(&crate::shell::windowing::window_index::WindowIndex {
-            entries: vec![crate::shell::windowing::window_index::WindowIndexEntry {
-                id: 9,
-                type_name: "Beta".into(),
-                peer_id: pid.clone(),
-            }],
+            entries: vec![e(4, "Alpha"), e(2, "Beta"), e(9, "Beta")],
         });
+        assert_eq!(mgr.reopen(4, "Alpha", &pid, &peers), Some(4));
+        assert_eq!(mgr.reopen(2, "Beta", &pid, &peers), Some(2));
         mgr.spawn("Alpha", &pid, &peers).expect("spawn");
         let ids: Vec<WindowId> = mgr.durable_index().entries.iter().map(|e| e.id).collect();
-        assert_eq!(ids, vec![9, 10]);
+        assert_eq!(ids, vec![4, 2, 10, 9], "live in the order opened, then the one not re-opened yet");
         assert_eq!(
             mgr.durable_index().to_entity().data,
             mgr.durable_index().to_entity().data,
@@ -1689,6 +1858,7 @@ mod tests {
                 crate::shell::views::peer_connections::model::STATE_TYPE,
                 crate::shell::views::peer_connections::model::PeerConnectionsState {
                     address: "ws://elsewhere:9999".into(),
+                    ..Default::default()
                 }
                 .to_entity(),
                 Box::new(|e| {

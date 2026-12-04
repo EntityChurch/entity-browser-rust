@@ -51,6 +51,8 @@ src/shell/deployment_config.rs dead=2 unused=0
 src/shell/doctor.rs dead=1 unused=0
 src/shell/dom/mod.rs dead=1 unused=0
 src/shell/dom/theme.rs dead=3 unused=0
+src/shell/keyboard.rs dead=2 unused=0
+src/shell/mod.rs dead=1 unused=0
 src/shell/session_config.rs dead=2 unused=0
 src/shell/status_bar.rs dead=1 unused=0
 src/shell/views/access_log/mod.rs dead=0 unused=3

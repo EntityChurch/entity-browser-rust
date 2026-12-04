@@ -49,14 +49,18 @@ pub fn held_now(store: &dyn ContentStore, hash: &Hash) -> Option<Entity> {
 /// this, so there is one expression of that schema in this crate rather than
 /// three that agree until one of them does not (C15).
 pub fn chunk_hashes_of(blob: &Entity) -> Result<Vec<Hash>, String> {
+    blob_layout(blob).map(|(_, chunks)| chunks)
+}
+
+/// A blob's declared total bytes and its chunk hashes, in order — what a fetch
+/// that reports progress needs ([`chunk_hashes_of`] is this, without the size).
+pub fn blob_layout(blob: &Entity) -> Result<(u64, Vec<Hash>), String> {
     let hash = blob.content_hash;
     let scratch = MemoryContentStore::new();
     scratch.put(blob.clone()).map_err(|e| format!("stage blob: {e}"))?;
     let scratch: Arc<dyn ContentStore> = Arc::new(scratch);
     // A scratch memory store: the awaited decode answers at once (step 5).
-    let (_total, chunks) =
-        poll_now(entity_content::blob_chunk_hashes_async(&scratch, &hash))
-            .ok_or_else(|| "blob decode over a scratch store would wait".to_string())?
-            .map_err(|e| format!("blob {} decodes: {e}", hash.to_hex()))?;
-    Ok(chunks)
+    poll_now(entity_content::blob_chunk_hashes_async(&scratch, &hash))
+        .ok_or_else(|| "blob decode over a scratch store would wait".to_string())?
+        .map_err(|e| format!("blob {} decodes: {e}", hash.to_hex()))
 }

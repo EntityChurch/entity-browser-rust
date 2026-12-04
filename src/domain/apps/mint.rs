@@ -944,6 +944,38 @@ mod tests {
         IngestedBundle { app_id: app.into(), bundle: bundle.into(), index, content }
     }
 
+    /// ⭐ **`B-269`: Code Editor, as its manifest says (entity-apps `d5d4810b7`),
+    /// takes a FOLDER handed to `open`** — Nix Inspector's *Edit a copy of the
+    /// source* hands `{ at }` and heard `no-app`. The declaration survives the
+    /// mint and the match finds it, so the `no-app` was not the match.
+    #[test]
+    fn code_editor_minted_from_its_manifest_takes_a_folder_handed_to_open() {
+        let decls = SourceDeclarations::from_manifest(
+            &serde_json::from_str(
+                r#"{
+                  "id": "code-editor", "version": "1.0.0", "x-fs": true,
+                  "x-handles": [{ "verb": "open", "args": { "line": "int" } }, { "verb": "open", "media": ["inode/directory"], "mode": "write" }],
+                  "x-opens": [{ "ext": ["txt", "md", "json"], "as": "edit" }]
+                }"#,
+            )
+            .unwrap(),
+        );
+        let entry = AppEntry { id: "code-editor".into(), name: "Code Editor".into(), fs: true, ..Default::default() };
+        let app = mint_release(PUB, &entry, &decls, DECLARES, "<!doctype html><title>ce</title>", &[]).expect("mints");
+        let r = &app.release.requests;
+        let ce = crate::domain::apps::app_hand::HandApp {
+            key: "code-editor".into(),
+            name: "Code Editor".into(),
+            takes_files: r.folder_pick.is_some(),
+            opens: r.opens.clone(),
+            hands: r.hands.clone(),
+            handles: r.handles.clone(),
+        };
+        assert!(ce.takes_files, "x-fs must mint to folder_pick, or no folder can be handed to it");
+        let found = crate::domain::apps::app_hand::handlers_for(std::slice::from_ref(&ce), "open", "hello-2.12", "inode/directory");
+        assert_eq!(found.len(), 1, "a folder handed to open finds Code Editor: rows {:?}", ce.rows());
+    }
+
     /// ⭐⭐ **`AP74`'s per-diff question, as a gate.** Every declaration the
     /// deployed shape carries lands somewhere on the minted release — and the
     /// list is the one §8's table enumerates, not a list of fields someone

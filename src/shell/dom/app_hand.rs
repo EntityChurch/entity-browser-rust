@@ -82,6 +82,19 @@ struct Installed {
     launch: crate::base::entity_ref::EntityRef,
 }
 
+/// One app the launcher lists, whose release may or may not be held here yet.
+struct Candidate {
+    key: String,
+    name: String,
+    rref: crate::domain::apps::foreign::ReleaseRef,
+    /// Where its release is fetched from; `None` for one minted here.
+    origin: Option<String>,
+}
+
+/// How long `init` waits for the launcher's missing releases. Past it the app
+/// starts with what is held, and a later hand still sees what has landed.
+const SETTLE_MS: i32 = 4000;
+
 /// A live player with a hand session, in this tab.
 #[derive(Clone)]
 struct LiveSession {
@@ -249,8 +262,13 @@ pub struct HandHost {
     window: u64,
     mounted_at: u64,
     frame: web_sys::HtmlIFrameElement,
-    /// The installed apps, read at mount.
-    apps: Vec<Installed>,
+    /// The launcher's apps, resolved at mount; [`installed`] reads which are
+    /// held at each use.
+    candidates: Vec<Candidate>,
+    /// Release fetches still out ([`Self::fetch_missing`]).
+    fetching: Cell<usize>,
+    /// What runs once they are in, or [`SETTLE_MS`] passes: the held `init`.
+    on_settled: RefCell<Option<Box<dyn FnOnce()>>>,
     actions: crate::base::inbox::Inbox<crate::shell::action::Action>,
     repaint: crate::base::ids::RepaintFn,
     ui: ChooserUi,
@@ -298,7 +316,9 @@ impl HandHost {
             window: ctx.window_id,
             mounted_at: now(),
             frame: frame.clone(),
-            apps: installed(peers, me),
+            candidates: candidates(peers, me),
+            fetching: Cell::new(0),
+            on_settled: RefCell::new(None),
             actions: ctx.actions.clone(),
             repaint: ctx.repaint.clone(),
             ui: build_chooser(stage),
@@ -314,12 +334,78 @@ impl HandHost {
         });
         LIVE.with(|l| l.borrow_mut().insert(session, LiveSession { app_key: host.me.key.clone(), window: host.window, listening: false }));
         host.wire(ctx);
-        tracing::info!(app = %host.me.key, apps = host.apps.len(), "app hand: mounted");
+        host.fetch_missing();
+        tracing::info!(
+            app = %host.me.key, listed = host.candidates.len(), held = host.installed().len(), fetching = host.fetching.get(),
+            "app hand: mounted"
+        );
         Some(host)
     }
 
+    fn installed(&self) -> Vec<Installed> {
+        installed(&self.io.writer, &self.candidates)
+    }
+
     fn apps(&self) -> Vec<HandApp> {
-        self.apps.iter().map(|i| i.app.clone()).collect()
+        self.installed().into_iter().map(|i| i.app).collect()
+    }
+
+    /// ⭐ **Bring in every listed release this device does not hold** (`B-269`).
+    /// Without it an app the person had not opened yet was not counted, so a
+    /// sender's `hands[].to` came back empty — *"No app here runs a recipe"* —
+    /// until the receiver had been opened once and the sender restarted.
+    fn fetch_missing(self: &Rc<Self>) {
+        let held: BTreeSet<String> = self.installed().into_iter().map(|i| i.app.key).collect();
+        for c in &self.candidates {
+            if held.contains(&c.key) {
+                continue;
+            }
+            let Some(origin) = c.origin.clone() else {
+                tracing::info!(app = %c.key, "app hand: not counted — its release is not here and it names no site to fetch it from");
+                continue;
+            };
+            self.fetching.set(self.fetching.get() + 1);
+            let (writer, rref, window, key) = (self.io.writer.clone(), c.rref.clone(), self.window, c.key.clone());
+            let host = Rc::downgrade(self);
+            wasm_bindgen_futures::spawn_local(async move {
+                let ok = crate::shell::views::games::fetch_release(&writer, &origin, &rref, Some(window)).await;
+                if !ok {
+                    tracing::warn!(app = %key, "app hand: not counted — its release could not be fetched");
+                }
+                let Some(host) = host.upgrade() else { return };
+                host.fetching.set(host.fetching.get().saturating_sub(1));
+                if host.fetching.get() == 0 {
+                    host.settle();
+                }
+            });
+        }
+    }
+
+    /// Run `f` once the missing releases are in — now, when none are out —
+    /// or after [`SETTLE_MS`], whichever is first. The player holds `init`
+    /// here, because an app reads `hands[].to` once, from `init`.
+    pub fn when_settled(self: &Rc<Self>, f: Box<dyn FnOnce()>) {
+        if self.fetching.get() == 0 {
+            return f();
+        }
+        *self.on_settled.borrow_mut() = Some(f);
+        let host = Rc::downgrade(self);
+        wasm_bindgen_futures::spawn_local(async move {
+            crate::shell::dom::programs::sleep_ms(SETTLE_MS).await;
+            if let Some(host) = host.upgrade() {
+                if host.on_settled.borrow().is_some() {
+                    tracing::warn!(app = %host.me.key, fetching = host.fetching.get(), "app hand: init sent before every release was in");
+                }
+                host.settle();
+            }
+        });
+    }
+
+    fn settle(&self) {
+        let f = self.on_settled.borrow_mut().take();
+        if let Some(f) = f {
+            f();
+        }
     }
 
     // ── the offer (init) ────────────────────────────────────────────────────
@@ -721,7 +807,7 @@ impl HandHost {
             rec.end(State::Cancelled, "closed", Some(why::CLOSED), None, None, now());
             return self.io.store(&rec).await;
         }
-        let Some(target) = self.apps.iter().find(|i| i.app.key == choice.key).cloned() else { return };
+        let Some(target) = self.installed().into_iter().find(|i| i.app.key == choice.key) else { return };
         rec.to = Some(target.app.key.clone());
         rec.to_name = Some(target.app.name.clone());
         let name = rec.item_name.clone().unwrap_or_default();
@@ -1106,6 +1192,7 @@ impl HandHost {
             return;
         }
         LIVE.with(|l| l.borrow_mut().remove(&self.session));
+        self.on_settled.borrow_mut().take();
         if let Some(a) = self.asking.borrow_mut().take() {
             self.hide_chooser();
             let mut rec = a.rec;
@@ -1186,38 +1273,65 @@ impl HandHost {
 
 /// Every installed app the hand can reach: release-pinned (the declarations
 /// live on the release), held here, one per state key.
-fn installed(peers: &crate::adapters::entity::peers::Peers, me: &str) -> Vec<Installed> {
+/// The apps the launcher lists that the hand could count, read with `peers`
+/// once at mount: their release by hash, and where to fetch it from.
+///
+/// ⛔ **Listed is not held** (`B-269`): an app from a site is in the launcher
+/// before its release record is in this tree — that arrives when somebody
+/// opens it, selects it in Apps, or asks Files' *Open with*. So the record
+/// read is [`installed`], again at every use, and a missing one is fetched
+/// ([`HandHost::fetch_missing`]) rather than skipped in silence.
+fn candidates(peers: &crate::adapters::entity::peers::Peers, me: &str) -> Vec<Candidate> {
     use crate::domain::apps::launcher::AppPin;
     let launcher = crate::shell::views::games::resolve_launcher(peers, me);
-    let mut out: Vec<Installed> = Vec::new();
+    let mut out: Vec<Candidate> = Vec::new();
     for app in &launcher.apps {
-        let AppPin::Release(hash) = app.pin else { continue };
         let key = app.state_key();
-        if out.iter().any(|i| i.app.key == key) {
+        let AppPin::Release(hash) = app.pin else {
+            tracing::info!(app = %key, "app hand: not counted — a deployed (catalog) app has no release to declare x-handles");
+            continue;
+        };
+        if out.iter().any(|c| c.key == key) {
             continue;
         }
-        let entry = crate::domain::apps::catalog::CatalogEntry {
-            id: app.id.clone(),
-            release: hash,
-            name: None,
-            glyph: None,
-            category: None,
-            description: None,
-            tags: Vec::new(),
+        out.push(Candidate {
+            key,
+            name: app.name.clone(),
+            rref: crate::domain::apps::foreign::ReleaseRef { publisher: app.publisher.clone(), id: app.id.clone(), hash },
+            origin: app.origin.clone(),
+        });
+    }
+    out
+}
+
+/// The candidates whose release is readable HERE, now — what the hand counts.
+/// A miss is logged with its reason; never a bare skip.
+fn installed(writer: &WriterHandle, candidates: &[Candidate]) -> Vec<Installed> {
+    use crate::domain::apps::workspace::WorkStore;
+    let mut out: Vec<Installed> = Vec::new();
+    for c in candidates {
+        let Some(entity) = WorkStore::get(writer, &c.rref.tree_path()) else {
+            tracing::debug!(app = %c.key, "app hand: not counted yet — its release is not on this device");
+            continue;
         };
-        let Ok(v) = crate::domain::apps::view::read_app(peers, me, &app.publisher, &entry) else { continue };
-        let r = &v.release.requests;
-        let release = crate::domain::apps::foreign::ReleaseRef { publisher: app.publisher.clone(), id: app.id.clone(), hash };
+        let release = match c.rref.verify(&entity) {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!(app = %c.key, why = %e, "app hand: not counted — its release is not the one the launcher names");
+                continue;
+            }
+        };
+        let r = &release.requests;
         out.push(Installed {
             app: HandApp {
-                key,
-                name: app.name.clone(),
+                key: c.key.clone(),
+                name: c.name.clone(),
                 takes_files: r.folder_pick.is_some(),
                 opens: r.opens.clone(),
                 hands: r.hands.clone(),
                 handles: r.handles.clone(),
             },
-            launch: crate::base::entity_ref::EntityRef::live(&app.publisher, format!("/{}", release.tree_key())),
+            launch: crate::base::entity_ref::EntityRef::live(&c.rref.publisher, format!("/{}", c.rref.tree_key())),
         });
     }
     out

@@ -2,9 +2,9 @@
 //! running a self-contained entity-app bundle, with the entity-apps postMessage
 //! protocol and save-state persisted to the tree.
 //!
-//! A third-party JS app bundle runs `sandbox="allow-scripts allow-downloads"`
-//! (and **not**
-//! `allow-same-origin`): an opaque origin that can run JS but can't reach our DOM,
+//! A third-party JS app bundle runs `sandbox="allow-scripts allow-downloads …"`
+//! (the full set: `domain::apps::app_sandbox`) and **not**
+//! `allow-same-origin`: an opaque origin that can run JS but can't reach our DOM,
 //! storage, or origin — `postMessage` is the only channel. An **L5 app** (an
 //! `AppDelivery::Src` payload — our own trusted stripped browser-rust) additionally
 //! gets `allow-same-origin` so it can load its own wasm; see [`render_player`] for
@@ -190,6 +190,62 @@ pub struct GridCard {
     /// The app's `tags` (`B-146`): the category facet, the maturity marker and
     /// what the search box reads. Empty when the publisher wrote none.
     pub tags: Vec<String>,
+    /// ⭐ Where the app stands for this person (`B-257` U4) — drawn off the
+    /// person's own list only, where every card would otherwise say the same.
+    pub mark: Option<CardMark>,
+    /// ⭐ Installed, downloading, partly held (`B-257` I4) — only for an app
+    /// the person installed, and only once a count has landed.
+    pub install: Option<crate::domain::apps::install::State>,
+}
+
+/// The mark an install state draws on a card and in the List — `None` for a
+/// state that is not about an installed app.
+fn install_mark(state: crate::domain::apps::install::State) -> Option<Element> {
+    use crate::domain::apps::install::State;
+    let label = match state {
+        State::Installed => crate::i18n::t("apps.mark_installed", &[]),
+        State::Downloading { percent } => crate::i18n::t("apps.mark_downloading", &[("percent", &percent.to_string())]),
+        State::Incomplete { percent } => crate::i18n::t("apps.mark_incomplete", &[("percent", &percent.to_string())]),
+        State::NotInstalled | State::NetworkApp => return None,
+    };
+    Some(crate::shell::dom::components::state_mark(&label, state.word()))
+}
+
+/// ⭐ **A card's state mark** (`B-257` U4, design (b) §3). Derived by the window
+/// from the person's own list, never a second record (`AP82`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardMark {
+    /// On the person's own list: a publisher the site carries or they added,
+    /// or an app they opened.
+    InMyApps,
+    /// Found here and not on their list; opening it adds this one app.
+    Available,
+}
+
+impl CardMark {
+    /// The i18n key of the mark's label.
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::InMyApps => "apps.mark_in_my_apps",
+            Self::Available => "apps.mark_available",
+        }
+    }
+    /// The `data-mark` word a gate reads.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::InMyApps => "in-my-apps",
+            Self::Available => "available",
+        }
+    }
+}
+
+/// ⭐ **How the list draws** (`B-257` U5, design (b) §3–§4): the minimal card,
+/// or the table — the S9 table, which stacks into labelled cards in a narrow
+/// window, so the List *is* the detailed card on a phone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layout {
+    Icons,
+    List,
 }
 
 impl GridCard {
@@ -282,6 +338,15 @@ pub struct GridView<'a> {
     /// In the registry scope: what the walk has read, in place of the browse
     /// note. `None` everywhere else.
     pub walk: Option<crate::shell::views::games::stage::WalkLine>,
+    /// ⭐ *Couldn't reach …* — the hosts this session asked for apps and never
+    /// heard from (`apps::sources::unreachable_hosts`), so an empty or short
+    /// grid says why. `None` when every host answered.
+    pub unreachable: Option<&'a str>,
+    /// The *Search the registry* tab is the selected one (`B-257` U3).
+    pub in_registry: bool,
+    /// *Icons* or *List* (`B-257` U5); `None` for a grid that offers no choice
+    /// (the built-in programs).
+    pub layout: Option<Layout>,
 }
 
 /// The browse's one durable verb — see [`GridView::list_control`].
@@ -310,6 +375,9 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
         debug,
         registry_pinned,
         walk: _,
+        unreachable,
+        in_registry: _,
+        layout,
     } = *view;
     // Resolve the persisted selection against the chips that will actually be
     // drawn: a key whose chip is absent from this catalog shows everything
@@ -323,6 +391,20 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
     // The same body the Saves panel uses — see `theme::PANEL_SURFACE` for why
     // the floor is a min-height and not 100%.
     util::set_attr(&wrap, "style", crate::shell::dom::theme::PANEL_SURFACE);
+    // What a gate reads to know the GRID is drawn (and not the player, a panel
+    // or *Opening…*), now that no filter is a `data-chip` button (`B-257` U3).
+    util::set_attr(&wrap, "data-view", "grid");
+
+    // ⭐ **The scope tabs, with the launcher-level panels at the right**
+    // (`B-257` U3, design (b) §2): *My apps* · *Search the registry* are two
+    // views of one list, so they are tabs, not a button in the filter row.
+    // On the person's own list the row carries the heading too, when there are
+    // no tabs to say where you are — one row, not a row of buttons over a title.
+    let scope = scope_row(ctx, chrome, registry_pinned, view.in_registry, title);
+    let title_in_row = scope.as_ref().is_some_and(|(_, t)| *t);
+    if let Some((row, _)) = scope {
+        util::append(&wrap, &row);
+    }
 
     // ⭐ **The way out of a browse comes FIRST, above the heading.** It is the
     // same shape `render_refusal` uses for its way back, and it is above the
@@ -366,38 +448,31 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
         // *you are in somebody else's catalog* are one fact, and two fields for
         // one fact is how a surface ends up with a note and no way out (or
         // worse, the other way round).
-        match view.walk.as_ref() {
-            // The registry scope says what the walk has read, and offers the
-            // next chunk — the person decides when more is fetched.
-            Some(w) => {
-                for line in &w.lines {
-                    util::append(&wrap, &crate::shell::dom::components::notice(line));
-                }
-                if w.more {
-                    let row = crate::shell::dom::components::filter_bar();
-                    let b = crate::shell::dom::components::button_value(
-                        ctx,
-                        &crate::i18n::t("apps.walk_more", &[]),
-                        crate::shell::dom::components::ButtonKind::Small,
-                        crate::shell::views::games::WALK_MORE_EVENT,
-                        "1",
-                    );
-                    util::set_attr(&b, "data-control", "walk-more");
-                    util::append(&row, &b);
-                    util::append(&wrap, &row);
-                }
-            }
-            None => util::append(
-                &wrap,
-                &crate::shell::dom::components::notice(&crate::i18n::t("apps.browse_note", &[])),
-            ),
-        }
+        util::append(
+            &wrap,
+            &crate::shell::dom::components::hint_line(&crate::i18n::t("apps.browse_note", &[])),
+        );
     }
 
-    let title_el = util::create_element("div");
-    util::set_attr(&title_el, "style", crate::shell::dom::theme::PANEL_TITLE);
-    util::set_text(&title_el, title);
-    util::append(&wrap, &title_el);
+    // The heading — unless the scope row already said it, or the *My apps*
+    // tab does (`B-257` U3): the registry scope keeps its own, which names
+    // the registry.
+    let tabs_say_it = chrome.registry && registry_pinned && !view.in_registry;
+    if !title_in_row && !tabs_say_it {
+        let title_el = util::create_element("div");
+        util::set_attr(&title_el, "style", crate::shell::dom::theme::PANEL_TITLE);
+        util::set_text(&title_el, title);
+        util::append(&wrap, &title_el);
+    }
+
+    // ⭐ *Couldn't reach …* under the heading, above every control: it is why
+    // the grid below is short or empty, and it names the host, which is the
+    // whole diagnosis when the host is `localhost` on a phone (`B-257` 12-02 (d)).
+    if let Some(line) = unreachable {
+        let el = crate::shell::dom::components::hint_line(line);
+        util::set_attr(&el, "data-field", "apps-unreachable");
+        util::append(&wrap, &el);
+    }
 
     // The control row comes BEFORE the empty check, deliberately. A save
     // outlives its catalog: with no apps published (or an origin gone away) the
@@ -406,13 +481,33 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
     // unreachable from the only surface that manages it.
     // ⭐ The search box first — it is the control a person reaches for when
     // the grid is long, and it narrows what every chip below counts.
+    // The registry scope says what the walk has read, and offers the next
+    // chunk — the person decides when more is fetched. ⭐ Status, not a
+    // warning (`B-257` U2): a hint, never S4's ⚠ tone.
+    if let Some(w) = view.walk.as_ref() {
+        for line in &w.lines {
+            util::append(&wrap, &crate::shell::dom::components::hint_line(line));
+        }
+        if w.more {
+            let row = crate::shell::dom::components::filter_bar();
+            let b = crate::shell::dom::components::button_value(
+                ctx,
+                &crate::i18n::t("apps.walk_more", &[]),
+                crate::shell::dom::components::ButtonKind::Small,
+                crate::shell::views::games::WALK_MORE_EVENT,
+                "1",
+            );
+            util::set_attr(&b, "data-control", "walk-more");
+            util::append(&row, &b);
+            util::append(&wrap, &row);
+        }
+    }
     if let Some(s) = search {
         let (row, _input) = search_row(ctx, s.query);
         util::append(&wrap, &row);
     }
-    util::append(&wrap, &controls_row(ctx, chips, filter, chrome, debug, registry_pinned));
-    if publishers.len() >= 2 {
-        util::append(&wrap, &publisher_row(ctx, publishers, publisher_filter));
+    if let Some(row) = filter_row(ctx, chips, filter, publishers, publisher_filter, debug, layout) {
+        util::append(&wrap, &row);
     }
 
     if entries.is_empty() {
@@ -420,6 +515,22 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
         util::set_attr(&hint, "style", crate::shell::dom::theme::HINT);
         util::set_text(&hint, empty_msg);
         util::append(&wrap, &hint);
+        util::append(container, &wrap);
+        return;
+    }
+
+    // ⭐ *List* (`B-257` U5): the same population, the same filter, as a table.
+    if layout == Some(Layout::List) {
+        let shown: Vec<&GridCard> =
+            entries.iter().filter(|e| crate::domain::apps::category::admits(filter, e.chip_entry())).collect();
+        if shown.is_empty() {
+            let hint = util::create_element("div");
+            util::set_attr(&hint, "style", crate::shell::dom::theme::HINT);
+            util::set_text(&hint, empty_msg);
+            util::append(&wrap, &hint);
+        } else {
+            util::append(&wrap, &list_table(ctx, &shown, publisher_lines, chrome));
+        }
         util::append(container, &wrap);
         return;
     }
@@ -447,42 +558,42 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
             &card,
             "style",
             &format!(
-                "display:flex;flex-direction:column;gap:11px;height:100%;text-align:start;\
-                 cursor:pointer;box-sizing:border-box;padding:16px;border-radius:12px;\
+                "display:flex;flex-direction:column;gap:12px;height:100%;text-align:start;\
+                 cursor:pointer;box-sizing:border-box;padding:16px;border-radius:14px;\
                  border:1px solid var(--border, #2a2a3e);\
                  background:var(--surface, #1a1a26);color:var(--text, #e2e2ea);\
                  font-family:inherit;--app-fg:{fg};"
             ),
         );
-        // Header row: a colored icon badge beside the (single-line) name.
+        // Header row: a large colored icon badge beside the (single-line) name
+        // and, under the name, the app's words (`B-257` 12-02 (d): *"the icons
+        // need to be bigger"*, and no empty band in the middle of a card).
         let head = util::create_element("div");
         util::set_attr(
             &head,
             "style",
-            "display:flex;align-items:center;gap:12px;min-width:0;",
+            // The end padding keeps the name clear of the corner *Details* control.
+            "display:flex;align-items:flex-start;gap:14px;min-width:0;padding-inline-end:30px;",
         );
-        util::append(&head, &icon_badge(e, &fg, &bg));
+        util::append(&head, &icon_badge(e, &fg, &bg, BADGE_CARD));
+        let title = util::create_element("div");
+        util::set_attr(&title, "style", crate::shell::dom::theme::APP_CARD_TITLE);
+        let name_row = util::create_element("div");
+        util::set_attr(&name_row, "style", "display:flex;align-items:center;gap:8px;min-width:0;min-height:24px;");
 
         let name = util::create_element("div");
         util::set_attr(
             &name,
             "style",
-            "font-size:15px;font-weight:600;min-width:0;flex:1;\
-             overflow:hidden;text-overflow:ellipsis;white-space:nowrap;",
+            // Two lines, then an ellipsis: a phone's two-column grid leaves a
+            // name ~110px, and one line cut most of them to a syllable.
+            "font-size:15px;font-weight:600;line-height:1.3;min-width:0;flex:1;\
+             overflow:hidden;overflow-wrap:anywhere;display:-webkit-box;\
+             -webkit-box-orient:vertical;-webkit-line-clamp:2;",
         );
         util::set_text(&name, &e.name);
-        util::append(&head, &name);
-        // ⭐ `maturity:labs` / `maturity:debug` — marked, beside the name
-        // (`B-146` §5). The word is translated; `data-maturity` is the gate's.
-        let maturity = crate::domain::apps::facets::maturity(&e.tags);
-        if let Some(key) = maturity.marker_key() {
-            let m = util::create_element("span");
-            util::set_attr(&m, "style", crate::shell::dom::theme::APP_CARD_MATURITY);
-            util::set_attr(&m, "data-maturity", maturity.word());
-            util::set_text(&m, &crate::i18n::t(key, &[]));
-            util::append(&head, &m);
-        }
-        util::append(&card, &head);
+        util::append(&name_row, &name);
+        util::append(&title, &name_row);
 
         // Native tooltip carries the full text the 2-line clamp may truncate —
         // a zero-chrome home for the "extended" card info for now.
@@ -490,18 +601,30 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
             util::set_attr(&card, "title", &format!("{}\n\n{}", e.name, e.description));
         }
 
-        // Description: clamped to two lines so every card is the same height; a
-        // `flex:1` spacer keeps a description-less card the same height too.
+        // ⭐ LABS / DEBUG under the name: it says *not finished*, and it must
+        // not take the name's width (`B-146` §5; `data-maturity` is the gate's).
+        if let Some(m) = maturity_pill(e) {
+            let row = util::create_element("div");
+            util::set_attr(&row, "style", crate::shell::dom::theme::APP_LABEL_ROW);
+            util::append(&row, &m);
+            util::append(&title, &row);
+        }
+        util::append(&head, &title);
+        util::append(&card, &head);
+
+        // ⭐ **The description, back on the card** (`B-257` 12-02 (e)). The
+        // operator, after a day with tags here: *"the tags don't really give
+        // you that much information"*, and the card had a gap where a short
+        // row of words left the foot hanging. Two lines, clamped, and always
+        // two lines tall, so every card in a row is one height and the foot
+        // sits right under it. The words stay on the List and the details
+        // screen, where pressing one filters.
         let desc = util::create_element("div");
-        util::set_attr(
-            &desc,
-            "style",
-            "flex:1;font-size:12px;line-height:1.45;color:var(--text-muted, #9aa3b2);\
-             overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;\
-             -webkit-line-clamp:2;",
-        );
+        util::set_attr(&desc, "style", crate::shell::dom::theme::APP_CARD_DESC);
         util::set_text(&desc, &e.description);
         util::append(&card, &desc);
+        let foot = util::create_element("div");
+        util::set_attr(&foot, "style", crate::shell::dom::theme::APP_CARD_FOOT);
 
         // ⭐ `B-77`(1) — **who published this**, when the list has more than one
         // answer. Drawn after the description so the card's own words come
@@ -517,7 +640,22 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
             util::set_attr(&pub_el, "style", crate::shell::dom::theme::APP_CARD_SOURCE);
             util::set_text(&pub_el, &line.text());
             let _ = pub_el.set_attribute("data-publisher-line", line.word());
-            util::append(&card, &pub_el);
+            util::append(&foot, &pub_el);
+        }
+        let install = e.install.and_then(install_mark);
+        if e.mark.is_some() || install.is_some() {
+            let row = util::create_element("div");
+            util::set_attr(&row, "style", crate::shell::dom::theme::APP_LABEL_ROW);
+            if let Some(mark) = e.mark {
+                util::append(&row, &crate::shell::dom::components::state_mark(&crate::i18n::t(mark.label_key(), &[]), mark.word()));
+            }
+            if let Some(m) = install {
+                util::append(&row, &m);
+            }
+            util::append(&foot, &row);
+        }
+        if foot.child_element_count() > 0 {
+            util::append(&card, &foot);
         }
 
         // The selection vocabulary comes from the model that reads it back
@@ -541,22 +679,26 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
             let holder = util::create_element("div");
             util::set_attr(&holder, "style", crate::shell::dom::theme::APP_CARD_HOLDER);
             util::append(&holder, &card);
-            let foot = util::create_element("div");
-            util::set_attr(&foot, "style", crate::shell::dom::theme::APP_CARD_FOOT);
+            // ⭐ In the card's corner, over it, not a bar under it (`B-257`
+            // U4: *"the details little thing takes over a whole row"*). The
+            // glyph is the label a person sees; the accessible name is the word.
+            let label = crate::i18n::t("apps.details", &[]);
             let details = crate::shell::dom::components::button_value(
                 ctx,
-                &crate::i18n::t("apps.details", &[]),
+                "\u{24d8}",
                 crate::shell::dom::components::ButtonKind::Small,
                 crate::shell::views::games::DETAIL_EVENT,
                 &selection,
             );
+            util::set_attr(&details, "style", crate::shell::dom::theme::APP_CARD_INFO);
+            util::set_attr(&details, "aria-label", &label);
+            util::set_attr(&details, "title", &label);
             // Marks it a control rather than a tile, for anything scanning the
             // grid's buttons — the same reason the Saves entry carries one.
             util::set_attr(&details, "data-control", "details");
-            // Which app, for a gate that has to pick one (`install_check`).
+            // Which app, for a gate that has to pick one.
             util::set_attr(&details, "data-selection", &selection);
-            util::append(&foot, &details);
-            util::append(&holder, &foot);
+            util::append(&holder, &details);
             util::append(&grid, &holder);
         } else {
             util::append(&grid, &card);
@@ -605,6 +747,13 @@ fn search_row(ctx: &DomCtx, query: &str) -> (Element, Element) {
         });
     }
     util::append(&row, &input);
+    // Opening Apps lands the cursor here, so a person can type to filter
+    // without a click (operator, 12-03). Once per window, never on a rebuild,
+    // and only when nobody holds focus — the Shell prompt's rule (`B-237`).
+    util::focus_once_per_window(&input);
+    // …and where *showing* an open Apps puts it (`DomRenderer::show_window`,
+    // Alt+A on an Apps already open).
+    util::set_attr(&input, "data-window-primary", "");
     (row, input)
 }
 
@@ -695,90 +844,292 @@ pub fn render_opening(container: &Element, ctx: &DomCtx, back_label: &str, name:
 /// the entry point with it. Built from the shared filter atoms
 /// (`components::filter_bar` / `filter_chip`) so it cannot drift from any other
 /// filter in the app.
-/// The publisher chips: *All publishers* first, then one per publisher.
-fn publisher_row(ctx: &DomCtx, publishers: &[crate::domain::apps::sources::PublisherChip], active: &str) -> Element {
-    use crate::shell::dom::components;
-    let row = components::filter_bar();
-    util::set_attr(&row, "data-field", "apps-publisher-chips");
-    let total = publishers.iter().map(|p| p.count).sum();
-    let all = crate::i18n::t("apps.filter.all_publishers", &[]);
-    util::append(&row, &components::filter_chip(ctx, &all, total, active.is_empty(), crate::shell::views::games::PUBLISHER_FILTER_EVENT, ""));
-    for p in publishers {
-        let chip = components::filter_chip(ctx, &p.label, p.count, p.publisher == active, crate::shell::views::games::PUBLISHER_FILTER_EVENT, &p.publisher);
-        util::set_attr(&chip, "data-publisher", &p.publisher);
-        util::append(&row, &chip);
-    }
-    row
-}
-
-fn controls_row(
+/// ⭐ **The filters, as one row of selects** (`B-257` U3, design (b) §2) —
+/// *Publisher* and *Tag*, each sized to its options, and the debug checkbox.
+/// A select holds every tag a list carries without a row of boxes per word.
+/// `None` when there is nothing to filter by.
+///
+/// The Tag select's options are [`crate::domain::apps::category::chips_for`]'s
+/// keys in its order (*All*, the coarse shelves, then the tag words by count),
+/// so the select and the grid's [`crate::domain::apps::category::admits`] read
+/// one vocabulary; its counts are the chips' (`AP83`).
+fn filter_row(
     ctx: &DomCtx,
     chips: &[crate::domain::apps::category::Chip],
     filter: &str,
-    chrome: crate::shell::views::games::stage::LauncherChrome,
+    publishers: &[crate::domain::apps::sources::PublisherChip],
+    publisher_filter: &str,
     debug: Option<DebugToggle>,
-    registry_pinned: bool,
-) -> Element {
+    layout: Option<Layout>,
+) -> Option<Element> {
     use crate::domain::apps::category::ALL;
     use crate::shell::dom::components;
-    // An empty persisted filter means "no filter", which is the `all` chip —
-    // resolve it here so exactly one chip is ever highlighted.
-    let active = if filter.is_empty() { ALL } else { filter };
-    let row = components::filter_bar();
-    for chip in chips {
-        util::append(
-            &row,
-            &components::filter_chip(
-                ctx,
-                // A `tag:` chip is labelled with the publisher's word as it
-                // is; a coarse chip with its translated name (`B-257`).
-                &match crate::domain::apps::category::tag_word(&chip.key) {
+    let counted = |label: &str, n: usize| crate::i18n::t("apps.filter.counted", &[("label", label), ("count", &n.to_string())]);
+    let row = util::create_element("div");
+    util::set_attr(&row, "style", crate::shell::dom::theme::APP_FILTER_ROW);
+    let mut any = false;
+    if publishers.len() >= 2 {
+        let total = publishers.iter().map(|p| p.count).sum();
+        let mut options = vec![(String::new(), counted(&crate::i18n::t("apps.filter.all_publishers", &[]), total))];
+        options.extend(publishers.iter().map(|p| (p.publisher.clone(), counted(&p.label, p.count))));
+        let refs: Vec<(&str, &str)> = options.iter().map(|(v, l)| (v.as_str(), l.as_str())).collect();
+        let sel = components::select_inline(ctx, &refs, publisher_filter, crate::shell::views::games::PUBLISHER_FILTER_EVENT);
+        util::set_attr(&sel, "data-field", "apps-publisher-filter");
+        util::set_attr(&sel, "aria-label", &crate::i18n::t("apps.filter.by_publisher", &[]));
+        util::append(&row, &sel);
+        any = true;
+    }
+    if !chips.is_empty() {
+        // An empty persisted filter means "no filter", which is *All*.
+        let active = if filter.is_empty() { ALL } else { filter };
+        let options: Vec<(&str, String)> = chips
+            .iter()
+            .map(|chip| {
+                // A tag is labelled with the publisher's word as it is; a
+                // coarse shelf (and *All tags*) with its translated name.
+                let label = match crate::domain::apps::category::tag_word(&chip.key) {
                     Some(word) => word.to_string(),
                     None => crate::i18n::t(&format!("apps.filter.{}", chip.key), &[]),
-                },
-                chip.count,
-                chip.key == active,
-                FILTER_EVENT,
-                &chip.key,
-            ),
-        );
+                };
+                (chip.key.as_str(), counted(&label, chip.count))
+            })
+            .collect();
+        let refs: Vec<(&str, &str)> = options.iter().map(|(v, l)| (*v, l.as_str())).collect();
+        let sel = components::select_inline(ctx, &refs, active, FILTER_EVENT);
+        util::set_attr(&sel, "data-field", "apps-tag-filter");
+        util::set_attr(&sel, "aria-label", &crate::i18n::t("apps.filter.by_tag", &[]));
+        util::append(&row, &sel);
+        any = true;
     }
-    // ⭐ `maturity:debug` apps are out of the default view; this is the
-    // toggle that asks for them (`B-146` §5). A filter chip because it IS one —
-    // pressed, it lists more; its count is how many it adds.
+    // ⭐ `maturity:debug` apps are out of the default view; this asks for
+    // them (`B-146` §5). Drawn only when there are some to add.
     if let Some(d) = debug.filter(|d| d.count > 0) {
-        let chip = components::filter_chip(
+        let cb = components::checkbox(
             ctx,
-            &crate::i18n::t("apps.show_debug", &[]),
-            d.count,
+            "apps-show-debug",
             d.shown,
             crate::shell::views::games::DEBUG_EVENT,
-            if d.shown { "" } else { "1" },
+            &counted(&crate::i18n::t("apps.show_debug", &[]), d.count),
         );
-        util::set_attr(&chip, "data-control", "debug");
-        util::append(&row, &chip);
+        util::set_attr(&cb, "data-control", "debug");
+        util::append(&row, &cb);
+        any = true;
     }
+    // ⭐ *Icons* · *List* (`B-257` U5) — a view select, as the Access Log's.
+    if let Some(layout) = layout {
+        let icons = crate::i18n::t("apps.layout_icons", &[]);
+        let list = crate::i18n::t("apps.layout_list", &[]);
+        let sel = components::select_inline(
+            ctx,
+            &[("", icons.as_str()), ("list", list.as_str())],
+            if layout == Layout::List { "list" } else { "" },
+            crate::shell::views::games::LAYOUT_EVENT,
+        );
+        util::set_attr(&sel, "data-field", "apps-layout");
+        util::set_attr(&sel, "aria-label", &crate::i18n::t("apps.layout_label", &[]));
+        util::append(&row, &sel);
+        any = true;
+    }
+    any.then_some(row)
+}
+
+/// ⭐ `maturity:labs` / `maturity:debug` — marked (`B-146` §5), on a card
+/// beside the name and in the List's State column. The word is translated;
+/// `data-maturity` is the gate's.
+fn maturity_pill(e: &GridCard) -> Option<Element> {
+    let maturity = crate::domain::apps::facets::maturity(&e.tags);
+    let key = maturity.marker_key()?;
+    let m = util::create_element("span");
+    util::set_attr(&m, "style", crate::shell::dom::theme::APP_CARD_MATURITY);
+    util::set_attr(&m, "data-maturity", maturity.word());
+    util::set_text(&m, &crate::i18n::t(key, &[]));
+    Some(m)
+}
+
+/// ⭐ **The List — the detailed view is the table** (`B-257` U5, design (b) §4).
+///
+/// `components::table`, so below the narrow width every row stacks into a
+/// card labelled by its headers (S9): the detailed card on a phone is this
+/// table, with no code of its own. The name opens the app (the card's own
+/// event, so the two cannot drift); every word is a button that sets the Tag
+/// filter; *Details* is the trailing action (S7). The Publisher column is drawn
+/// only when the list has more than one publisher, as the card's line is.
+fn list_table(
+    ctx: &DomCtx,
+    cards: &[&GridCard],
+    publisher_lines: &std::collections::BTreeMap<String, crate::domain::apps::sources::PublisherLine>,
+    chrome: crate::shell::views::games::stage::LauncherChrome,
+) -> Element {
+    use crate::shell::dom::components;
+    use crate::shell::dom::theme;
+    let show_publisher = !publisher_lines.is_empty();
+    // A State column only where some row has a state to show — on the
+    // person's own list nothing is marked, and an empty labelled cell in every
+    // stacked row is noise.
+    let show_state = cards.iter().any(|e| {
+        e.mark.is_some() || e.install.and_then(install_mark).is_some() || crate::domain::apps::facets::maturity(&e.tags).marker_key().is_some()
+    });
+    let mut headers = vec![crate::i18n::t("apps.col_app", &[])];
+    if show_publisher {
+        headers.push(crate::i18n::t("apps.f_publisher", &[]));
+    }
+    headers.push(crate::i18n::t("apps.col_tags", &[]));
+    if show_state {
+        headers.push(crate::i18n::t("apps.col_state", &[]));
+    }
+    if chrome.details {
+        headers.push(String::new());
+    }
+    let refs: Vec<&str> = headers.iter().map(String::as_str).collect();
+    let (wrap, body) = components::table(&refs);
+    util::set_attr(&wrap, "data-field", "apps-list");
+    for e in cards {
+        let selection = crate::domain::apps::launcher::selection_key(e.set, &e.id, &e.publisher);
+        let mut cells = Vec::new();
+
+        let (fg, bg) = accent_for(&e.id);
+        let app = util::create_element("div");
+        util::set_attr(&app, "style", theme::APP_ROW_APP);
+        util::append(&app, &icon_badge(e, &fg, &bg, BADGE_ROW));
+        let text = util::create_element("div");
+        util::set_attr(&text, "style", theme::APP_ROW_TEXT);
+        let open = components::button_value(ctx, &e.name, components::ButtonKind::Plain, SELECT_EVENT, &selection);
+        util::set_attr(&open, "data-field", "apps-row-open");
+        util::append(&text, &open);
+        if !e.description.is_empty() {
+            let desc = util::create_element("div");
+            util::set_attr(&desc, "style", theme::HINT);
+            util::set_text(&desc, &e.description);
+            util::append(&text, &desc);
+        }
+        util::append(&app, &text);
+        cells.push(components::td(&app));
+
+        if show_publisher {
+            cells.push(components::td_text(&publisher_lines.get(&e.publisher).map(|l| l.text()).unwrap_or_default()));
+        }
+
+        let words = util::create_element("div");
+        util::set_attr(&words, "style", theme::APP_LABEL_ROW);
+        for w in crate::domain::apps::facets::shown_tags(&e.tags, e.category.as_deref()) {
+            util::append(&words, &components::tag_button(ctx, w, FILTER_EVENT, &crate::domain::apps::category::key_of_word(w)));
+        }
+        cells.push(components::td(&words));
+
+        let state = util::create_element("div");
+        util::set_attr(&state, "style", theme::APP_LABEL_ROW);
+        if let Some(mark) = e.mark {
+            util::append(&state, &components::state_mark(&crate::i18n::t(mark.label_key(), &[]), mark.word()));
+        }
+        if let Some(m) = e.install.and_then(install_mark) {
+            util::append(&state, &m);
+        }
+        if let Some(m) = maturity_pill(e) {
+            util::append(&state, &m);
+        }
+        if show_state {
+            cells.push(components::td(&state));
+        }
+
+        if chrome.details {
+            let details = components::button_value(
+                ctx,
+                &crate::i18n::t("apps.details", &[]),
+                components::ButtonKind::Small,
+                crate::shell::views::games::DETAIL_EVENT,
+                &selection,
+            );
+            util::set_attr(&details, "data-control", "details");
+            util::set_attr(&details, "data-selection", &selection);
+            cells.push(components::td(&details));
+        }
+        let row = components::tr(cells);
+        util::set_attr(&row, "data-selection", &selection);
+        util::append(&body, &row);
+    }
+    wrap
+}
+
+/// ⭐ **The scope tabs and the launcher-level panels** (`B-257` U3) — *My
+/// apps* · *Search the registry* on the left (only where a registry is
+/// pinned), *Saves* and *Where these come from* on the right (only on the
+/// person's own list). With no tabs, `title` takes their place, and the second
+/// value says so. `None` when the launcher offers neither.
+fn scope_row(
+    ctx: &DomCtx,
+    chrome: crate::shell::views::games::stage::LauncherChrome,
+    registry_pinned: bool,
+    in_registry: bool,
+    title: &str,
+) -> Option<(Element, bool)> {
+    use crate::shell::dom::components;
+    let tabs = chrome.registry && registry_pinned;
+    if !tabs && !chrome.saves && !chrome.sources {
+        return None;
+    }
+    let row = util::create_element("div");
+    util::set_attr(&row, "style", crate::shell::dom::theme::APP_SCOPE_ROW);
+    if tabs {
+        let mine = crate::i18n::t("apps.back_to_mine", &[]);
+        let registry = crate::i18n::t("apps.search_registry", &[]);
+        let strip = components::tabs(
+            ctx,
+            "apps-scope",
+            &[
+                // The empty subject — this profile's own estate.
+                components::Tab { value: "", label: &mine, selected: !in_registry },
+                components::Tab {
+                    value: crate::domain::apps::sources::REGISTRY_SUBJECT,
+                    label: &registry,
+                    selected: in_registry,
+                },
+            ],
+            crate::shell::views::games::SUBJECT_EVENT,
+        );
+        // The registry tab keeps the hook the sweep scripts click.
+        if let Ok(Some(b)) = strip.query_selector(&format!("[data-tab=\"{}\"]", crate::domain::apps::sources::REGISTRY_SUBJECT)) {
+            util::set_attr(&b, "data-control", "registry");
+        }
+        util::append(&row, &strip);
+    } else {
+        let title_el = util::create_element("div");
+        util::set_attr(&title_el, "style", crate::shell::dom::theme::APP_SCOPE_TITLE);
+        util::set_text(&title_el, title);
+        util::append(&row, &title_el);
+    }
+    let panels = util::create_element("div");
+    util::set_attr(&panels, "style", crate::shell::dom::theme::APP_SCOPE_PANELS);
     if chrome.saves {
         let saves = components::button_value(
             ctx,
             &crate::i18n::t("saves.open", &[]),
             components::ButtonKind::Small,
             crate::shell::views::games::SAVES_PANEL_EVENT,
-            // NOT "" — an empty value is the CLOSE side of this event, and a
-            // button that closes what it is supposed to open would be a silent
-            // no-op from the grid.
+            // NOT "" — an empty value is the CLOSE side of this event.
             "1",
         );
-        // Marks this a control rather than an app card, for anything scanning
-        // the grid's buttons (the e2e does, and would otherwise count it as an
-        // app).
+        // Marks it a control rather than an app card, for anything scanning
+        // the window's buttons.
         util::set_attr(&saves, "data-control", "saves");
-        util::append(&row, &saves);
+        util::append(&panels, &saves);
     }
-    // ⭐ *Where these come from* — the accounting view (`B-77`(3)). Beside
-    // Saves because both are launcher-level, and **only on the person's own
-    // list**: inside a publisher's catalog the question has one answer, which
-    // the heading above already gave.
+    // ⭐ *How apps work* (`B-257` U7) — wherever the panels are, and in the
+    // registry scope, which is where a person first meets strangers' apps.
+    if chrome.saves || chrome.registry {
+        let help = components::button_value(
+            ctx,
+            &crate::i18n::t("apps.help.open", &[]),
+            components::ButtonKind::Small,
+            crate::shell::views::games::HELP_PANEL_EVENT,
+            // NOT "" — the empty value is the LEAVE side of this event.
+            "1",
+        );
+        util::set_attr(&help, "data-control", "help");
+        util::append(&panels, &help);
+    }
+    // ⭐ *Where these come from* — the accounting view (`B-77`(3)), only on
+    // the person's own list: inside a publisher's catalog the question has one
+    // answer, which the heading already gave.
     if chrome.sources {
         let sources = components::button_value(
             ctx,
@@ -789,22 +1140,10 @@ fn controls_row(
             "1",
         );
         util::set_attr(&sources, "data-control", "sources");
-        util::append(&row, &sources);
+        util::append(&panels, &sources);
     }
-    // ⭐ *Search the registry* (`B-257` chunk 3) — the second scope, entered
-    // from the person's own list, and only where there is a registry to search.
-    if chrome.registry && registry_pinned {
-        let b = components::button_value(
-            ctx,
-            &crate::i18n::t("apps.search_registry", &[]),
-            components::ButtonKind::Small,
-            crate::shell::views::games::SUBJECT_EVENT,
-            crate::domain::apps::sources::REGISTRY_SUBJECT,
-        );
-        util::set_attr(&b, "data-control", "registry");
-        util::append(&row, &b);
-    }
-    row
+    util::append(&row, &panels);
+    Some((row, !tabs))
 }
 
 /// A stable (foreground, background-tint) color pair for a card, derived from
@@ -833,25 +1172,41 @@ fn accent_for(id: &str) -> (String, String) {
 /// The card's icon badge: a colored rounded tile holding the app's sanitized SVG
 /// icon, else its glyph emoji, else the first letter of its name. Always present
 /// so every card has the same shape — no empty/ragged headers.
-fn icon_badge(e: &GridCard, fg: &str, bg: &str) -> Element {
+fn icon_badge(e: &GridCard, fg: &str, bg: &str, size: Badge) -> Element {
+    let Badge { side, radius, glyph } = size;
     let badge = util::create_element("div");
     util::set_attr(
         &badge,
         "style",
         &format!(
-            "flex:0 0 auto;width:42px;height:42px;border-radius:11px;\
+            "flex:0 0 auto;width:{side}px;height:{side}px;border-radius:{radius}px;\
              display:flex;align-items:center;justify-content:center;\
-             background:{bg};color:{fg};font-size:23px;line-height:1;"
+             background:{bg};color:{fg};font-size:{glyph}px;line-height:1;"
         ),
     );
-    util::append(&badge, &icon_inner(e, fg));
+    util::append(&badge, &icon_inner(e, fg, glyph));
     badge
 }
 
+/// A badge's measures: the tile, its corner, and the glyph inside it (an SVG
+/// icon is drawn at the glyph's size too).
+#[derive(Clone, Copy)]
+struct Badge {
+    side: u32,
+    radius: u32,
+    glyph: u32,
+}
+
+/// The Icons card's badge — the view is named for it, so it leads the card
+/// (`B-257` 12-02 (d): the operator, twice, *"the icons need to be bigger"*).
+const BADGE_CARD: Badge = Badge { side: 60, radius: 15, glyph: 34 };
+/// The List's badge: a row's lead, sized to the row's two lines of text.
+const BADGE_ROW: Badge = Badge { side: 42, radius: 11, glyph: 23 };
+
 /// The glyph/svg/letter that sits inside [`icon_badge`].
-fn icon_inner(e: &GridCard, fg: &str) -> Element {
+fn icon_inner(e: &GridCard, fg: &str, px: u32) -> Element {
     if let Some(body) = e.icon.as_deref() {
-        if let Some(svg) = build_icon_svg(body) {
+        if let Some(svg) = build_icon_svg(body, px) {
             return svg;
         }
     }
@@ -868,13 +1223,13 @@ fn icon_inner(e: &GridCard, fg: &str) -> Element {
     span
 }
 
-/// Build a 22×22 `<svg>` from a catalog icon body (inline SVG inner-markup,
+/// Build a `px`-square `<svg>` from a catalog icon body (inline SVG inner-markup,
 /// drawn in `currentColor`), or `None` for an empty body. The body is
 /// **attacker-controllable** (a foreign catalog fetched off a registered
 /// origin) and rendered in our (non-sandboxed) page, so it is sanitized: an
 /// innerHTML-inserted `<script>` never runs, but SVG `onload` / SMIL handlers
 /// and `javascript:` refs do — [`sanitize_svg`] strips them.
-fn build_icon_svg(body: &str) -> Option<Element> {
+fn build_icon_svg(body: &str, px: u32) -> Option<Element> {
     if body.trim().is_empty() {
         return None;
     }
@@ -883,8 +1238,8 @@ fn build_icon_svg(body: &str) -> Option<Element> {
         .create_element_ns(Some(SVG_NS), "svg")
         .ok()?;
     let _ = svg.set_attribute("viewBox", "0 0 24 24");
-    let _ = svg.set_attribute("width", "22");
-    let _ = svg.set_attribute("height", "22");
+    let _ = svg.set_attribute("width", &px.to_string());
+    let _ = svg.set_attribute("height", &px.to_string());
     let _ = svg.set_attribute("aria-hidden", "true");
     // Inherit the badge's accent color (app bodies draw in `currentColor`).
     let _ = svg.set_attribute("style", "flex:0 0 auto;color:currentColor;");
@@ -1274,14 +1629,14 @@ pub fn render_player(
     //    hosts *untrusted* apps, this returns to opaque origin behind the
     //    sub-peer capability model (D21).
     //
-    // There is deliberately **no `allow="fullscreen"`**, and the player's own
-    // ⛶ button is why nobody needs one: the HOST takes the whole player to the
-    // screen, and the frame comes along as a descendant. That is unrelated to
-    // this permission, which governs the *app* calling `requestFullscreen`
-    // itself. Granting it would let any published bundle cover the screen at a
-    // moment of its own choosing, with our chrome gone — a spoofing surface
-    // bought for nothing, since the affordance already exists on our side of
-    // the wall. Adding the token is a trust-tier change, not plumbing.
+    // `allow="fullscreen *"` IS delegated (2026-12-03), and two ⛶ coexist: the
+    // player bar's takes the WHOLE app to the screen; the app's own takes ONE
+    // of its elements (IPTV's single TV screen), which only the app can pick.
+    // From 08-23 we withheld the second as a spoofing surface, while
+    // entity-apps' contract asked for it from 10-25 — and a TV with our chrome
+    // round it is the bug, not the safety (the operator). The engine bounds it:
+    // a user gesture only, its own Esc notice, Esc always leaves. The reason
+    // and the full delegation are `domain::apps::app_sandbox::FRAME_ALLOW`.
     // `allow-downloads` — added 2026-09-11, and the reason it is not optional is
     // that THE DOCUMENTED ALTERNATIVE IS NOT AVAILABLE TO US. `EMBEDDING.md` §5:
     //
@@ -1749,6 +2104,20 @@ pub fn render_player(
 
         match mtype.as_deref() {
             Some("ready-for-init") => {
+                // ⭐ The whole init, held by the hand host until the releases
+                // of the launcher's not-yet-held apps are in (`B-269`): an app
+                // reads `hands[].to` from init once, and the contract has no
+                // message that updates it.
+                let frame_iframe = frame_iframe.clone();
+                let init_state = init_state.clone();
+                let asset_host = asset_host.clone();
+                let workspace_host = workspace_host.clone();
+                let fs_host = fs_host.clone();
+                let hand_wait = hand_host.clone();
+                let hand_host = hand_host.clone();
+                let viewport_last = viewport_last.clone();
+                let inited = inited.clone();
+                let send_init = move || {
                 let content = match frame_iframe.content_window() {
                     Some(w) => w,
                     None => return,
@@ -1850,6 +2219,11 @@ pub fn render_player(
                 viewport_last.set(None);
                 inited.set(true);
                 post_viewport(&frame_iframe, &viewport_last);
+                };
+                match hand_wait {
+                    Some(hand) => hand.when_settled(Box::new(send_init)),
+                    None => send_init(),
+                }
             }
             Some("state") => {
                 // "Persist this." Treat the state as opaque: stringify and hold

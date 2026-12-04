@@ -1187,7 +1187,7 @@ LINT_CHECKS := ./tools/ui-lint.sh ./tools/net-lint.sh ./tools/foreign-cache-lint
   "python3 tools/memory-index-check.py" "python3 tools/ref-lint.py" "python3 tools/rustlex.py" "python3 tools/new-window.py --check" \
   "python3 tools/lint-canaries.py" "python3 tools/package-export-lint.py" "python3 tools/substrate-claim-lint.py" \
   "python3 tools/derive-substrate-ops.py --check" "python3 tools/backlog-status.py --check" \
-  "python3 tools/build-knob-lint.py --check"
+  "python3 tools/build-knob-lint.py --check" "python3 tools/state-ledger-lint.py"
 lint: image
 	$(call RUN,cargo clippy -- -D warnings && cargo clippy --tests -- -D warnings && cargo clippy --features e2e --tests -- -D warnings && cargo clippy -p entity-browser-backend --all-targets -- -D warnings && cargo clippy -p entity-browser-dispatch --all-targets -- -D warnings && cargo clippy -p entity-browser-convention --all-targets -- -D warnings && cargo clippy -p entity-browser-files-host --all-targets -- -D warnings && ./tools/run-parallel.sh $(LINT_CHECKS))
 

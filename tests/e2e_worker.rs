@@ -2139,24 +2139,26 @@ async fn setup(
 ///
 /// Module-level because two tests read it: the monolith's launcher phases and
 /// [`a_release_read_app_runs_on_the_direct_arm`], which cannot be a phase (see
-/// its own doc). Chips are read by `data-chip` / `aria-pressed` rather than by
-/// their inline style: which chip is active must be recoverable without parsing
-/// colors back out of a style attribute.
+/// its own doc). The chips are the Tag select's options (`B-257` U3) and the
+/// active one is its value — never read back out of a style attribute.
 const READ_APPS_JS: &str = r#"
     const layer = document.getElementById('dom-layer');
     const root = layer.shadowRoot || layer;
     for (const sec of root.querySelectorAll('section.window')) {
         const h3 = sec.querySelector('header h3');
         if (!h3 || h3.textContent.trim() !== 'Apps') continue;
-        const chips = Array.from(sec.querySelectorAll('button[data-chip]'));
+        // The Tag filter is a select since `B-257` U3: its options are the
+        // chips, in order, and the selected option is the active one.
+        const tag = sec.querySelector('select[data-field="apps-tag-filter"]');
+        const opts = tag ? Array.from(tag.options) : [];
         return {
             found: true,
-            cards: Array.from(sec.querySelectorAll('button'))
-                .filter(b => !b.hasAttribute('data-chip'))
+            cards: Array.from(sec.querySelectorAll('button.app-card'))
                 .map(b => b.textContent.trim()),
-            chips: chips.map(c => c.getAttribute('data-chip')),
-            active: chips.filter(c => c.getAttribute('aria-pressed') === 'true')
-                .map(c => c.getAttribute('data-chip')),
+            chips: opts.map(o => o.value),
+            // The option the RENDER marked, never the live `value`: a gate that
+            // sets the value and reads it back reads itself, not the window.
+            active: opts.filter(o => o.hasAttribute('selected')).map(o => o.value),
         };
     }
     return { found: false };
@@ -2217,6 +2219,26 @@ async fn the_apps_search_box_narrows_and_a_labs_app_is_marked() -> Result<(), Bo
     assert!(
         has(&grid, "War") && has(&grid, "Calculator") && has(&grid, "File Probe"),
         "the demo grid is not all there before searching (is the demo-apps build current?). Got: {grid:?}"
+    );
+
+    // Opening Apps puts the cursor in its search box, so a keyboard user types
+    // to filter with no click (operator, 12-03). Opened from the palette, as a
+    // person does — the click is what could have kept focus elsewhere.
+    let focused = client
+        .execute(
+            r#"
+            const layer = document.getElementById('dom-layer');
+            const root = layer.shadowRoot || layer;
+            const a = root.activeElement;
+            return a ? (a.getAttribute('data-field') || a.tagName) : null;
+            "#,
+            vec![],
+        )
+        .await?;
+    assert_eq!(
+        focused.as_str(),
+        Some("apps-search"),
+        "opening Apps must leave the cursor in its search box; focus is on {focused:?}"
     );
 
     // The marker: on File Probe's card, and on no other.
@@ -2286,6 +2308,102 @@ async fn the_apps_search_box_narrows_and_a_labs_app_is_marked() -> Result<(), Bo
         has(&back, "War") && has(&back, "Calculator") && has(&back, "File Probe"),
         "clearing the box must bring every app back. Got: {back:?}"
     );
+    Ok(())
+}
+
+/// ⭐⭐ **Install holds an app's whole closure, and says so only when it does**
+/// (`B-257` I4, Amendment 4) — on the Direct arm, in a real browser.
+///
+/// Release Probe is the demo build's §2 app (a release, a payload, published
+/// from this profile). Its details screen offers *Install*; pressing it writes
+/// the adoption record and runs the hold pass, which counts what is held with
+/// an await per member. The screen reads `data-install="installed"` only once
+/// that count is whole, the card carries the *Installed* mark, and *Uninstall*
+/// takes it back to *not installed* (the record only, R8).
+#[tokio::test(flavor = "current_thread")]
+async fn an_app_installs_and_says_installed_only_when_held_and_uninstalls() -> Result<(), Box<dyn std::error::Error>> {
+    let (client, _server) = setup().await?;
+    client
+        .goto(&format!("http://localhost:{}/?worker=0&log=trace", http_server_port()))
+        .await?;
+    wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+    spawn_window_labeled(&client, "+ Apps").await?;
+    const SEC: &str = r#"
+        const layer = document.getElementById('dom-layer');
+        const root = layer.shadowRoot || layer;
+        const sec = [...root.querySelectorAll('section.window')]
+            .find(s => s.querySelector('header h3')?.textContent.trim() === 'Apps');
+    "#;
+    let open_details = format!(
+        r#"{SEC}
+        if (!sec) return 'no-apps-window';
+        const d = [...sec.querySelectorAll('[data-control="details"][data-selection]')]
+            .find(e => e.getAttribute('data-selection').includes('release-probe'));
+        if (!d) return 'no-details';
+        d.click(); return 'clicked';"#
+    );
+    let read_install = format!(
+        r#"{SEC}
+        if (!sec) return {{ found: false }};
+        const s = sec.querySelector('[data-field="apps-install"]');
+        return {{
+            found: !!s,
+            word: s ? s.getAttribute('data-install') : null,
+            install: !!(s && s.querySelector('[data-control="install"]')),
+            uninstall: !!(s && s.querySelector('[data-control="uninstall"]')),
+            text: s ? s.innerText : (sec.innerText || '').slice(0, 400),
+        }};"#
+    );
+    let clicked = poll_json(&client, &open_details, ASYNC_ROUND_TRIP_BUDGET, |v| v.as_str() == Some("clicked")).await?;
+    assert_eq!(clicked.as_str(), Some("clicked"), "could not open Release Probe's details: {clicked}");
+    let before = poll_json(&client, &read_install, ASYNC_ROUND_TRIP_BUDGET, |v| v["install"].as_bool() == Some(true)).await?;
+    assert_eq!(before["word"].as_str(), Some("not-installed"), "a fresh profile has nothing installed: {before}");
+
+    let press = |control: &'static str| {
+        format!(
+            r#"{SEC}
+            const b = sec && sec.querySelector('[data-field="apps-install"] [data-control="{control}"]');
+            if (!b) return 'no-button';
+            b.click(); return 'clicked';"#
+        )
+    };
+    // Polled: the screen redraws as the release and its facts land, and a
+    // press between two paints finds no button.
+    let pressed = poll_json(&client, &press("install"), ASYNC_ROUND_TRIP_BUDGET, |v| v.as_str() == Some("clicked")).await?;
+    assert_eq!(pressed.as_str(), Some("clicked"), "no install button: {}", client.execute(&read_install, vec![]).await?);
+    let installed = poll_json(&client, &read_install, ASYNC_ROUND_TRIP_BUDGET, |v| v["word"].as_str() == Some("installed")).await?;
+    assert_eq!(
+        installed["word"].as_str(),
+        Some("installed"),
+        "after Install the hold pass must count the closure whole and say so: {installed}"
+    );
+    assert!(installed["uninstall"].as_bool() == Some(true) && installed["install"].as_bool() == Some(false), "installed offers Uninstall, not Install: {installed}");
+
+    // Back to the grid: the card carries the mark.
+    let back = format!(
+        r#"{SEC}
+        const b = sec && [...sec.querySelectorAll('button')].find(b => b.textContent.trim().startsWith('←'));
+        if (!b) return 'no-back'; b.click(); return 'clicked';"#
+    );
+    assert_eq!(client.execute(&back, vec![]).await?.as_str(), Some("clicked"));
+    let mark = format!(
+        r#"{SEC}
+        const card = sec && [...sec.querySelectorAll('button.app-card')].find(c => c.textContent.includes('Release Probe'));
+        return card ? (card.querySelector('[data-mark="installed"]') ? 'marked' : 'unmarked') : 'no-card';"#
+    );
+    let marked = poll_json(&client, &mark, ASYNC_ROUND_TRIP_BUDGET, |v| v.as_str() == Some("marked")).await?;
+    assert_eq!(marked.as_str(), Some("marked"), "the grid card must say Installed: {marked}");
+
+    // Uninstall: the record goes, and the screen says so.
+    let clicked = poll_json(&client, &open_details, ASYNC_ROUND_TRIP_BUDGET, |v| v.as_str() == Some("clicked")).await?;
+    assert_eq!(clicked.as_str(), Some("clicked"));
+    poll_json(&client, &read_install, ASYNC_ROUND_TRIP_BUDGET, |v| v["uninstall"].as_bool() == Some(true)).await?;
+    // Polled: the screen redraws as the release and its facts land, and a
+    // press between two paints finds no button.
+    let pressed = poll_json(&client, &press("uninstall"), ASYNC_ROUND_TRIP_BUDGET, |v| v.as_str() == Some("clicked")).await?;
+    assert_eq!(pressed.as_str(), Some("clicked"), "no uninstall button: {}", client.execute(&read_install, vec![]).await?);
+    let after = poll_json(&client, &read_install, ASYNC_ROUND_TRIP_BUDGET, |v| v["word"].as_str() == Some("not-installed")).await?;
+    assert_eq!(after["word"].as_str(), Some("not-installed"), "Uninstall takes it back: {after}");
     Ok(())
 }
 
@@ -2504,6 +2622,131 @@ async fn a_rebuild_never_moves_the_column() -> Result<(), Box<dyn std::error::Er
     assert_eq!(after["top"].as_f64(), Some(0.0), "a rebuild took focus for the Shell's prompt and scrolled the column to it. Before {before}, after {after}");
     assert_eq!(after["focused"], false, "the Shell took focus the person had left: {after}");
     rebuild_every_window(&client, "en").await?;
+    client.close().await.ok();
+    Ok(())
+}
+
+/// The operator, 12-03 (g): *"if I re-click something in settings, it re-scrolls
+/// me to the top of the window."* A window that scrolls itself (maximized, a
+/// slot, solo) is torn down and rebuilt on every change, and its content kept
+/// its place only if the view had opted in — two had. Settings maximized,
+/// scrolled to the bottom, *Re-open my windows* clicked twice: it must stay put.
+#[tokio::test(flavor = "current_thread")]
+async fn a_click_in_a_window_that_scrolls_itself_keeps_its_place() -> Result<(), Box<dyn std::error::Error>> {
+    let (client, _server) = setup().await?;
+    client.set_window_size(1000, 520).await?;
+    let url = format!("http://localhost:{}/?worker=0&log=trace", http_server_port());
+    client.goto(&url).await?;
+    wipe_all_storage(&client).await?;
+    client.goto(&url).await?;
+    wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+    spawn_window_labeled(&client, "+ Settings").await?;
+    sleep(Duration::from_millis(1000)).await;
+    const SETTINGS_JS: &str = r#"
+        const [op] = arguments;
+        const layer = document.getElementById('dom-layer');
+        const root = layer.shadowRoot || layer;
+        const sec = [...root.querySelectorAll('section.window')]
+            .find(s => s.querySelector('header h3')?.textContent.trim() === 'Settings');
+        if (!sec) return { why: 'no-settings' };
+        if (op === 'maximize') {
+            const b = sec.querySelector('button.winctl[title="Maximize window"]');
+            if (!b) return { why: 'no-maximize' };
+            b.click();
+            return { done: true };
+        }
+        const c = sec.querySelector('.window-content');
+        if (!c) return { why: 'no-content' };
+        if (op === 'bottom') c.scrollTop = c.scrollHeight;
+        if (op === 'click') {
+            const box = sec.querySelector('input[data-field="restore_windows"]');
+            if (!box) return { why: 'no-checkbox' };
+            box.click();
+        }
+        return { top: c.scrollTop, scrollable: c.scrollHeight - c.clientHeight,
+                 checked: sec.querySelector('input[data-field="restore_windows"]')?.checked ?? null };
+    "#;
+    let run = |op: &'static str| {
+        let c = client.clone();
+        async move { c.execute(SETTINGS_JS, vec![op.into()]).await }
+    };
+    assert_eq!(run("maximize").await?["done"], true, "staging: could not maximize Settings");
+    sleep(Duration::from_millis(600)).await;
+    let before = run("bottom").await?;
+    let top = before["top"].as_f64().unwrap_or(0.0);
+    assert!(top > 100.0, "staging: maximized Settings must scroll on its own at 1000x520: {before}");
+    for leg in ["off", "back on"] {
+        let was = run("read").await?["checked"].clone();
+        run("click").await?;
+        sleep(Duration::from_millis(1200)).await;
+        let after = run("read").await?;
+        assert_ne!(after["checked"], was, "staging ({leg}): the click must change the setting, or nothing rebuilt: {after}");
+        let now = after["top"].as_f64().unwrap_or(0.0);
+        assert!((now - top).abs() < 2.0, "turning restore {leg} scrolled Settings from {top} to {now}: {after}");
+    }
+    client.close().await.ok();
+    Ok(())
+}
+
+/// The other half of keeping a scroll position: a window that NAVIGATES opens
+/// the new place at its top (`WindowView::scroll_scope`). Site Browser
+/// maximized on the demo site, scrolled down, a page link clicked: the new page
+/// is read from the top.
+#[tokio::test(flavor = "current_thread")]
+async fn a_new_page_in_the_site_browser_opens_at_its_top() -> Result<(), Box<dyn std::error::Error>> {
+    let (client, _server) = setup().await?;
+    client.set_window_size(1000, 520).await?;
+    let url = format!("http://localhost:{}/?worker=0&log=trace", http_server_port());
+    client.goto(&url).await?;
+    wipe_all_storage(&client).await?;
+    client.goto(&url).await?;
+    wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+    spawn_window_labeled(&client, "+ Site Browser").await?;
+    sleep(Duration::from_millis(1500)).await;
+    const SITE_JS: &str = r#"
+        const [op] = arguments;
+        const layer = document.getElementById('dom-layer');
+        const root = layer.shadowRoot || layer;
+        const sec = root.querySelector('section.window[data-window-type="Site Browser"]');
+        if (!sec) return { why: 'no-window' };
+        if (op === 'maximize') {
+            sec.querySelector('button.winctl[title="Maximize window"]')?.click();
+            return { done: true };
+        }
+        // The page's own scroller (`.cs-main`), measured on both pages.
+        const s = sec.querySelector('.cs-main');
+        const h = sec.querySelector('.cs-doc h1, .cs-doc h2');
+        if (op === 'bottom' && s) s.scrollTop = s.scrollHeight;
+        if (op === 'nav') {
+            // Showcase: the one demo page long enough to scroll on its own, so
+            // a position carried over from the home page would show.
+            const a = [...sec.querySelectorAll('.cs-sidebar-list a, .cs-nav-desktop a')]
+                .find(a => (a.textContent || '').trim() === 'Showcase');
+            if (!a) return { why: 'no-link' };
+            a.click();
+            return { clicked: 'Showcase' };
+        }
+        return { top: s ? s.scrollTop : null, scrollable: s ? s.scrollHeight - s.clientHeight : null,
+                 heading: (h?.textContent || '').trim() };
+    "#;
+    let run = |op: &'static str| {
+        let c = client.clone();
+        async move { c.execute(SITE_JS, vec![op.into()]).await }
+    };
+    assert_eq!(run("maximize").await?["done"], true, "staging: could not maximize the Site Browser");
+    sleep(Duration::from_millis(800)).await;
+    let before = run("bottom").await?;
+    assert!(before["top"].as_f64().unwrap_or(0.0) > 100.0, "staging: the demo home page must scroll at 1000x520: {before}");
+    let nav = run("nav").await?;
+    assert!(nav.get("clicked").is_some(), "staging: no page link to follow: {nav}");
+    sleep(Duration::from_millis(1500)).await;
+    let after = run("read").await?;
+    assert_ne!(after["heading"], before["heading"], "staging: the click did not change the page: {nav} {after}");
+    assert!(
+        after["scrollable"].as_f64().unwrap_or(0.0) > before["top"].as_f64().unwrap_or(0.0),
+        "staging: the new page must be long enough to hold the old position, or the check cannot fail: {before} -> {after}"
+    );
+    assert!(after["top"].as_f64().unwrap_or(0.0) < 2.0, "the new page opened where the last one was scrolled to: {before} -> {after}");
     client.close().await.ok();
     Ok(())
 }
@@ -2910,7 +3153,7 @@ async fn a_picked_app_says_it_is_opening_and_never_redraws_the_grid() -> Result<
                const states = window.__openStates = [];
                const read = () => sec.querySelector('iframe[sandbox]') ? 'frame'
                    : sec.querySelector('[data-field="app-opening"]') ? 'opening'
-                   : sec.querySelector('button[data-chip]') ? 'grid' : 'other';
+                   : sec.querySelector('[data-view="grid"]') ? 'grid' : 'other';
                const t0 = performance.now();
                window.__openTimes = [];
                new MutationObserver(() => {
@@ -2920,8 +3163,8 @@ async fn a_picked_app_says_it_is_opening_and_never_redraws_the_grid() -> Result<
                        window.__openTimes.push(`${s}@${Math.round(performance.now() - t0)}ms`);
                    }
                }).observe(sec, { childList: true, subtree: true });
-               const card = [...sec.querySelectorAll('button')]
-                   .find(b => !b.hasAttribute('data-chip') && b.textContent.includes('Release Probe'));
+               const card = [...sec.querySelectorAll('button.app-card')]
+                   .find(b => b.textContent.includes('Release Probe'));
                if (!card) return 'no-card';
                card.click();
                return 'clicked';"#,
@@ -3008,9 +3251,8 @@ async fn a_release_read_app_runs_on_the_direct_arm() -> Result<(), Box<dyn std::
             for (const sec of root.querySelectorAll('section.window')) {
                 const h3 = sec.querySelector('header h3');
                 if (!h3 || h3.textContent.trim() !== 'Apps') continue;
-                const card = Array.from(sec.querySelectorAll('button'))
-                    .find(b => !b.hasAttribute('data-chip')
-                            && b.textContent.includes('Release Probe'));
+                const card = Array.from(sec.querySelectorAll('button.app-card'))
+                    .find(b => b.textContent.includes('Release Probe'));
                 if (!card) return 'no-release-card';
                 card.click();
                 return 'clicked';
@@ -3034,7 +3276,7 @@ async fn a_release_read_app_runs_on_the_direct_arm() -> Result<(), Box<dyn std::
             const h3 = sec.querySelector('header h3');
             if (!h3 || h3.textContent.trim() !== 'Apps') continue;
             const fr = sec.querySelector('iframe[sandbox]');
-            const chips = sec.querySelectorAll('button[data-chip]').length;
+            const chips = sec.querySelectorAll('[data-view="grid"]').length;
             // *Opening…* (`B-238`) has no chips either, and is a wait, not an outcome.
             const opening = !!sec.querySelector('[data-field="app-opening"]');
             if (!fr) return { settled: chips === 0 && !opening, found: false, text: (sec.innerText || '') };
@@ -3086,7 +3328,14 @@ async fn a_release_read_app_runs_on_the_direct_arm() -> Result<(), Box<dyn std::
         .collect();
     assert_eq!(
         tokens,
-        ["allow-downloads", "allow-scripts"].into_iter().collect(),
+        [
+            "allow-downloads",
+            "allow-popups",
+            "allow-popups-to-escape-sandbox",
+            "allow-scripts",
+        ]
+        .into_iter()
+        .collect(),
         "a release-read app gets the same sandbox tokens as a bundle-read one — \
          no allow-same-origin. Got: {frame:?}"
     );
@@ -4281,10 +4530,9 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
     //
     // Selector: each window's `section.window` has `<header><h3>{title}`; the
     // grid is one `<button>` card per catalog entry (the app name in a child
-    // `<div>`) and the chip row is `button[data-chip]`, all in the single
-    // `#dom-layer` shadow root. Chips are read by `data-chip` / `aria-pressed`
-    // rather than by their inline style: which chip is active must be
-    // recoverable without parsing colors back out of a style attribute.
+    // `<div>`) and the chips are the Tag select's options (`B-257` U3), all in
+    // the single `#dom-layer` shadow root. The active chip is the select's
+    // value, never read back out of a style attribute.
     let read_apps = READ_APPS_JS;
     let grid = client.execute(read_apps, vec![]).await?;
     assert!(
@@ -4345,9 +4593,10 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
             for (const sec of root.querySelectorAll('section.window')) {
                 const h3 = sec.querySelector('header h3');
                 if (!h3 || h3.textContent.trim() !== 'Apps') continue;
-                const chip = sec.querySelector('button[data-chip="games"]');
-                if (!chip) return 'no-games-chip';
-                chip.click();
+                const sel = sec.querySelector('select[data-field="apps-tag-filter"]');
+                if (!sel || ![...sel.options].some(o => o.value === 'games')) return 'no-games-chip';
+                sel.value = 'games';
+                sel.dispatchEvent(new Event('change', { bubbles: true }));
                 return 'clicked';
             }
             return 'no-apps-window';
@@ -4388,8 +4637,8 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
             for (const sec of root.querySelectorAll('section.window')) {
                 const h3 = sec.querySelector('header h3');
                 if (!h3 || h3.textContent.trim() !== 'Apps') continue;
-                const chip = sec.querySelector('button[data-chip="all"]');
-                if (chip) chip.click();
+                const sel = sec.querySelector('select[data-field="apps-tag-filter"]');
+                if (sel) { sel.value = 'all'; sel.dispatchEvent(new Event('change', { bubbles: true })); }
             }
             return true;
             "#,
@@ -4418,8 +4667,8 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
             for (const sec of root.querySelectorAll('section.window')) {
                 const h3 = sec.querySelector('header h3');
                 if (!h3 || h3.textContent.trim() !== 'Apps') continue;
-                const card = Array.from(sec.querySelectorAll('button'))
-                    .find(b => !b.hasAttribute('data-chip') && b.textContent.includes('War'));
+                const card = Array.from(sec.querySelectorAll('button.app-card'))
+                    .find(b => b.textContent.includes('War'));
                 if (!card) return 'no-war-card';
                 card.click();
                 return 'clicked';
@@ -4480,7 +4729,14 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
     );
     assert_eq!(
         tokens,
-        ["allow-downloads", "allow-scripts"].into_iter().collect(),
+        [
+            "allow-downloads",
+            "allow-popups",
+            "allow-popups-to-escape-sandbox",
+            "allow-scripts",
+        ]
+        .into_iter()
+        .collect(),
         "Game iframe sandbox tokens changed. Got: {frame:?}"
     );
     let srcdoc_len = frame
@@ -4595,9 +4851,8 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
             for (const sec of root.querySelectorAll('section.window')) {
                 const h3 = sec.querySelector('header h3');
                 if (!h3 || h3.textContent.trim() !== 'Apps') continue;
-                const card = Array.from(sec.querySelectorAll('button'))
-                    .find(b => !b.hasAttribute('data-chip')
-                            && b.textContent.includes('Release Probe'));
+                const card = Array.from(sec.querySelectorAll('button.app-card'))
+                    .find(b => b.textContent.includes('Release Probe'));
                 if (!card) return 'no-release-card';
                 card.click();
                 return 'clicked';
@@ -4629,8 +4884,8 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
             // ⚠ "Settled" is NOT "the name is on screen": the GRID carries the
             // card's text, so polling for it returns the pre-click paint
             // immediately and the phase reads the launcher as the outcome. The
-            // chip row is the tell — only the grid draws `data-chip` buttons.
-            const chips = sec.querySelectorAll('button[data-chip]').length;
+            // grid's `data-view` is the tell (`B-257` U3).
+            const chips = sec.querySelectorAll('[data-view="grid"]').length;
             // *Opening…* (`B-238`) has no chips either, and is a wait, not an outcome.
             const opening = !!sec.querySelector('[data-field="app-opening"]');
             return {
@@ -4745,7 +5000,7 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
                 // and the launcher's chips and cards are gone.
                 back: !!Array.from(sec.querySelectorAll('button'))
                     .find(b => b.textContent.trim().startsWith('←')),
-                chips: sec.querySelectorAll('button[data-chip]').length,
+                chips: sec.querySelectorAll('[data-view="grid"]').length,
                 entry: sec.querySelectorAll('button[data-control="saves"]').length,
                 // Count the grid's CARDS, not the app's name in the text: the
                 // panel legitimately lists a save named after the app that
@@ -18682,9 +18937,10 @@ async fn shell_wd_survives_reload_scenario(
             "[{label}] this run must boot on the {want_arm} arm"
         );
 
-        // This gate's subject is what happens when the USER re-opens a window,
-        // so the boot restore has to be out of the way — see the helper.
-        disable_window_restore_for_this_gate(&client, label).await?;
+        // Since `B-259` (12-03) a window the person opens with restore OFF is
+        // fresh — no claim — so the window coming back is the RESTORE's, and
+        // this gate leaves it on. Its last leg asserts the OFF half.
+        close_all_windows(&client).await?;
         // The palette's first option IS the primary peer — the same list
         // `open_peer_shell` selects from, so reading it here means the two can
         // never disagree about which peer this gate is about.
@@ -18712,6 +18968,17 @@ async fn shell_wd_survives_reload_scenario(
         // fails a `contains` against it (measured — the staging assertion caught
         // it, which is what it is for).
         let target_wd = format!("/{pid}/system");
+        // Counted BEFORE the `cd`, so the wait below is for a write that came
+        // after it (`B-268`): it matched any `workspace/windows/` put, and the
+        // window's own first write — before the `cd` — satisfied it, so the
+        // reload could race the write it means to test.
+        let window_state_puts = |log: &[String]| {
+            log.iter()
+                .filter(|l| l.contains("tree put: stored") && l.contains("workspace/windows/") && l.contains("/state"))
+                .count()
+        };
+        let puts_before = window_state_puts(&capture_log(&client).await?);
+        let durable_before = durable_hash_for(&client, "workspace/windows/", "/state").await?;
         let out = shell_type_and_submit(&client, &format!("cd {target_wd}"), 400).await?;
         let pwd = shell_type_and_submit(&client, "pwd", 400).await?;
         let shown = last_shell_output(&pwd, "pwd").trim().to_string();
@@ -18722,14 +18989,20 @@ async fn shell_wd_survives_reload_scenario(
             last_shell_output(&out, &format!("cd {target_wd}")).trim()
         );
 
-        // Wait for the WRITE, not the render — same rule as the navigation gate.
+        // Wait for the WRITE, not the render — same rule as the navigation gate:
+        // a put of the window's state AFTER the `cd`, and on the Direct arm
+        // (write-behind, 250 ms debounce — `durable_state_hash`) that put
+        // reaching IndexedDB. The Worker arm keeps no IDB; OPFS is
+        // flush-on-write.
         let mut persisted = false;
         let deadline = std::time::Instant::now() + ASYNC_ROUND_TRIP_BUDGET;
         while std::time::Instant::now() < deadline {
-            let log = capture_log(&client).await?;
-            if log.iter().any(|l| {
-                l.contains("tree put: stored") && l.contains("workspace/windows/")
-            }) {
+            let put = window_state_puts(&capture_log(&client).await?) > puts_before;
+            let durable = query.contains("worker=1") || {
+                let h = durable_hash_for(&client, "workspace/windows/", "/state").await?;
+                !h.is_empty() && h != durable_before
+            };
+            if put && durable {
                 persisted = true;
                 break;
             }
@@ -18748,19 +19021,9 @@ async fn shell_wd_survives_reload_scenario(
             println!("  [{label}] after reload: {l}");
         }
 
-        // **Windows are NOT restored by a reload — measured, and by design:**
-        // `app.rs` says *"No default window spawn. A Chrome/Full boot opens ZERO
-        // windows"*. So this gate cannot be "the window came back"; the reader
-        // opens a new one, exactly as a returning user does.
-        //
-        // That is what makes the sibling class reachable at all, and it is worth
-        // being precise about the mechanism: window ids restart at 1 each
-        // session, so the newly-spawned Shell gets the SAME
-        // `workspace/windows/1/state` path the previous session wrote — and its
-        // model reads it in `initialize`. (Whether per-session id reuse is a
-        // good idea is a separate question; it is the current behaviour, and it
-        // is what a user experiences as "my shell remembered where I was".)
-        spawn_shell_window(&client).await?;
+        // The restore re-opens the Shell onto its recorded id (`B-259`), so it
+        // reads its own `workspace/windows/{id}/state`. No spawn here: a second
+        // Shell would be a fresh one and `pwd` would read the wrong window.
 
         // Poll for `pwd`'s OUTPUT, not for a fixed settle. A fresh window's
         // scrollback starts at "(scrollback cleared)", and reading too early
@@ -18810,6 +19073,34 @@ async fn shell_wd_survives_reload_scenario(
             "[{label}] AP41's class, on the Shell: a plain reload put the window back at its \
              DEFAULT working directory instead of the one it was left in. left at: \
              {target_wd:?}; after reload `pwd` says: {after_wd:?}\nDIAG: {diag:?}"
+        );
+
+        // -- Restore OFF: a Shell the person opens starts FRESH (`B-259`) ----
+        // It used to claim the old Shell's slot and land in its directory; an
+        // Apps window the same way started last session's app.
+        // ⚠ NOT flip-then-`close_all_windows` (what the retired helper did):
+        // a close deletes the Shell's state — this leg then passed with the
+        // fix removed (measured). The old Shell must stay recorded, unrestored.
+        let flip = set_restore_windows(&client, false).await?;
+        assert_ne!(flip, "no-checkbox", "[{label}] the Restore-windows control is not on the Settings surface");
+        sleep(Duration::from_millis(1500)).await;
+        client.goto(&url).await?;
+        wait_for_boot(&client, 30_000).await?;
+        spawn_shell_window(&client).await?;
+        let mut fresh_wd = String::new();
+        let deadline = std::time::Instant::now() + ASYNC_ROUND_TRIP_BUDGET;
+        while std::time::Instant::now() < deadline {
+            let sb = shell_type_and_submit(&client, "pwd", 300).await?;
+            fresh_wd = last_shell_output(&sb, "pwd").trim().to_string();
+            if fresh_wd.starts_with('/') {
+                break;
+            }
+            sleep(Duration::from_millis(200)).await;
+        }
+        assert!(
+            fresh_wd.starts_with('/') && !fresh_wd.contains(&target_wd),
+            "[{label}] with 'Restore windows' OFF a newly opened Shell must start fresh, \
+             not in the previous session's directory {target_wd:?}; `pwd` says {fresh_wd:?}"
         );
         Ok::<(), Box<dyn std::error::Error>>(())
     }
@@ -18875,9 +19166,9 @@ async fn window_index_restores_each_slot_scenario(
             "[{label}] this run must boot on the {want_arm} arm"
         );
 
-        // This gate's subject is what happens when the USER re-opens a window,
-        // so the boot restore has to be out of the way — see the helper.
-        disable_window_restore_for_this_gate(&client, label).await?;
+        // Since `B-259` (12-03) re-opening is the RESTORE's, by recorded id; a
+        // window the person opens with restore off is fresh by design.
+        close_all_windows(&client).await?;
 
         // -- Session 1: two windows, in this order --------------------------
         spawn_shell_window(&client).await?;
@@ -18937,7 +19228,7 @@ async fn window_index_restores_each_slot_scenario(
             );
         }
 
-        // -- Session 2: re-open in the REVERSE order ------------------------
+        // -- Session 2: reload; the restore re-opens both by recorded id ----
         client.goto(&url).await?;
         wait_for_boot(&client, 30_000).await?;
 
@@ -18957,10 +19248,8 @@ async fn window_index_restores_each_slot_scenario(
             "[{label}] the index was not restored on this boot — line was: {index_line:?}"
         );
 
-        // Entity Tree FIRST. Without the index it takes ordinal 1, which is the
-        // Shell's slot.
-        spawn_window_labeled(&client, "+ Entity Tree").await?;
-        spawn_shell_window(&client).await?;
+        // Both come back through the restore, each onto its recorded id —
+        // order no longer depends on the person (`B-259`).
 
         let mut after_wd = String::new();
         let deadline = std::time::Instant::now() + ASYNC_ROUND_TRIP_BUDGET;
@@ -19033,38 +19322,6 @@ async fn open_window_headers(client: &Client) -> Result<Vec<String>, Box<dyn std
         .unwrap_or_default();
     out.sort();
     Ok(out)
-}
-
-/// Turn the window restore **off** for a gate whose subject is what happens
-/// when the *user* re-opens a window, then clear the surface.
-///
-/// ⚠⚠ **Why several older gates now need this, and it is not bookkeeping.**
-/// They were written when a reload came back to an empty surface, so *"reload,
-/// then open the Entity Tree first"* was a complete description of what the
-/// browser did. Once boot re-opens the previous session's windows that premise
-/// is gone: the click lands with a restored window of that type already open,
-/// multi-instance is the default, so it spawns a **second, blank** one — and
-/// the gate then reads the duplicate's state and reports the very defect it was
-/// written to catch. The restored window had its state all along.
-///
-/// So this is a scope line, not a workaround: *claiming on re-open* (the window
-/// index) and *restoring at boot* are two mechanisms, and a gate for the first
-/// has to deny itself the second or it tests both and names neither.
-/// Found by this change reddening four gates at once.
-async fn disable_window_restore_for_this_gate(
-    client: &Client,
-    label: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let flip = set_restore_windows(client, false).await?;
-    assert_ne!(
-        flip, "no-checkbox",
-        "[{label}] could not reach the Restore-windows control, so this gate cannot \
-         establish the empty-surface premise it depends on"
-    );
-    tokio::time::sleep(Duration::from_millis(600)).await;
-    close_all_windows(client).await?;
-    tokio::time::sleep(Duration::from_millis(600)).await;
-    Ok(())
 }
 
 /// Close every open window through its own header control; returns how many
@@ -19195,17 +19452,20 @@ async fn window_restore_scenario(
              otherwise be a measurement of a different configuration"
         );
 
-        // -- Session 1: open three windows ---------------------------------
+        // -- Session 1: open four windows, two of ONE type -----------------
         // Knowledge Base was the third until it left the menu (`B-256`).
-        for want in ["+ Shell", "+ Entity Tree", "+ Event Log"] {
+        // ⭐ The second Shell is `B-259`: two windows of one `(type, peer)` —
+        // three apps running is three Apps windows — came back as ONE, and the
+        // rest vanished on every reload. Without it this gate could not see that.
+        for want in ["+ Shell", "+ Shell", "+ Entity Tree", "+ Event Log"] {
             spawn_window_labeled(&client, want).await?;
         }
         tokio::time::sleep(Duration::from_millis(1200)).await;
         let before = open_window_headers(&client).await?;
         assert_eq!(
             before.len(),
-            3,
-            "[{label}] staging: expected three windows open, got {before:?}"
+            4,
+            "[{label}] staging: expected four windows open (two Shells), got {before:?}"
         );
         // Let the index write land before the reload races it.
         tokio::time::sleep(Duration::from_millis(1500)).await;
@@ -19232,8 +19492,9 @@ async fn window_restore_scenario(
              checked the screen would pass while the feature did nothing."
         );
         assert!(
-            complete.contains("restored = 3"),
-            "[{label}] the restore line must account for all three windows — was: {complete:?}"
+            complete.contains("restored = 4"),
+            "[{label}] the restore line must account for all four windows, both Shells \
+             included (B-259) — was: {complete:?}"
         );
 
         // -- Session 3: 'fresh slate' comes back EMPTY ----------------------
@@ -19303,6 +19564,504 @@ async fn the_previous_sessions_windows_come_back_on_a_reload_on_the_direct_arm(
 async fn the_previous_sessions_windows_come_back_on_a_reload_on_the_worker_arm(
 ) -> Result<(), Box<dyn std::error::Error>> {
     window_restore_scenario("restore[worker]", "?log=trace&worker=1").await
+}
+
+/// Every desk, walked through the taskbar: how many there are, which one is in
+/// view, and for each desk the windows in its slots **by slot index** plus how
+/// many slots it has. Returns to the desk that was in view, so the walk changes
+/// nothing it reports.
+///
+/// ⚠ Reads `data-slot`, which the renderer sets only on the desk in view —
+/// that is why the walk clicks each desk instead of reading one snapshot.
+async fn desk_layout_probe(client: &Client) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    const READ: &str = r#"
+        const layer = document.getElementById('dom-layer');
+        const root = layer.shadowRoot || layer;
+        const desks = [...root.querySelectorAll('button[data-field=taskbar-desk]')];
+        const current = desks.findIndex(b => b.getAttribute('data-current') === '1');
+        const wins = [...root.querySelectorAll('section.window[data-slot]')]
+            .map(s => [+s.getAttribute('data-slot'), (s.textContent || '').trim().slice(0, 24)])
+            .sort((a, b) => a[0] - b[0]);
+        const empty = root.querySelectorAll('.window-manager [data-slot]:not(section)').length;
+        return { desks: desks.length, current, wins, empty_slots: empty };
+    "#;
+    let first = client.execute(READ, vec![]).await?;
+    let n = first["desks"].as_u64().unwrap_or(0) as usize;
+    let current = first["current"].as_i64().unwrap_or(-1);
+    let mut per_desk = Vec::new();
+    for i in 0..n {
+        client
+            .execute(
+                r#"const [i] = arguments; const layer = document.getElementById('dom-layer');
+                   const root = layer.shadowRoot || layer;
+                   root.querySelectorAll('button[data-field=taskbar-desk]')[i].click();"#,
+                vec![(i as u64).into()],
+            )
+            .await?;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let d = client.execute(READ, vec![]).await?;
+        per_desk.push(serde_json::json!({ "wins": d["wins"], "empty_slots": d["empty_slots"] }));
+    }
+    if current >= 0 {
+        client
+            .execute(
+                r#"const [i] = arguments; const layer = document.getElementById('dom-layer');
+                   const root = layer.shadowRoot || layer;
+                   root.querySelectorAll('button[data-field=taskbar-desk]')[i].click();"#,
+                vec![(current as u64).into()],
+            )
+            .await?;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    Ok(serde_json::json!({ "desks": n, "current": current, "per_desk": per_desk }))
+}
+
+/// ⭐⭐ **B-37 — a layout you built comes back on a reload, and a reset is
+/// recorded too.**
+///
+/// The operator, 12-03: *"I use the desk view most of the time and I do my
+/// layout … and then I reload and you revert to single page things for
+/// everything."* Every window came back (B-46, B-259) and each was placed by
+/// the insertion rule — one per desk — because the desks, the parcels and the
+/// slots were renderer fields and never reached the tree
+/// (`AUDIT-2026-12-03-d`).
+///
+/// Built through the real controls, the way a person builds it: Desks mode, a
+/// hand split on desk 1, two windows side by side there and a third that
+/// overflows onto desk 2, then **desk 1 in view** (so *which desk you are on*
+/// is asserted too, not left to whichever desk the last window opened on).
+///
+/// Without the record the reload gives three desks of one window each, so the
+/// whole-probe equality below fails on the desk count, on desk 1's contents and
+/// on its empty-slot-free split all at once.
+async fn desk_layout_survives_reload_scenario(
+    label: &str,
+    query: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (client, _server) = setup().await?;
+    let url = format!("http://localhost:{}/{query}", http_server_port());
+
+    let r = async {
+        client.goto(&url).await?;
+        wipe_all_storage(&client).await?;
+        client.goto(&url).await?;
+        wait_for_boot(&client, 30_000).await?;
+        let want_arm = if query.contains("worker=1") { "DurableWorker" } else { "DurableDirectIdb" };
+        assert!(
+            capture_log(&client).await?.iter().any(|l| l.contains(want_arm)),
+            "[{label}] this run must boot on the {want_arm} arm"
+        );
+
+        // -- Build the layout ----------------------------------------------
+        spawn_window_labeled(&client, "+ Settings").await?;
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        let picked = client
+            .execute(
+                r#"const layer = document.getElementById('dom-layer');
+                   const root = layer.shadowRoot || layer;
+                   const hit = [...root.querySelectorAll('input[type=radio]')].find(r => r.value === 'desks');
+                   if (!hit) return 'no-radio'; hit.click(); return 'picked';"#,
+                vec![],
+            )
+            .await?;
+        assert_eq!(picked.as_str(), Some("picked"), "[{label}] staging: no desks radio in Settings");
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        let split = client
+            .execute(
+                r#"const layer = document.getElementById('dom-layer');
+                   const root = layer.shadowRoot || layer;
+                   const sec = root.querySelector('section.window[data-slot-focus]');
+                   const b = sec && sec.querySelector('button[data-field=split][data-dir=right]');
+                   if (!b) return 'no-split'; b.click(); return 'split';"#,
+                vec![],
+            )
+            .await?;
+        assert_eq!(split.as_str(), Some("split"), "[{label}] staging: no split-right control on the focused window");
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        // Fills desk 1's empty slot; then nothing is free, so a new desk.
+        spawn_window_labeled(&client, "+ Entity Tree").await?;
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        spawn_window_labeled(&client, "+ Event Log").await?;
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        client
+            .execute(
+                r#"const layer = document.getElementById('dom-layer');
+                   const root = layer.shadowRoot || layer;
+                   root.querySelectorAll('button[data-field=taskbar-desk]')[0].click();"#,
+                vec![],
+            )
+            .await?;
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        let before = desk_layout_probe(&client).await?;
+        println!("  [{label}] built: {before}");
+        assert_eq!(before["desks"], 2, "[{label}] staging: expected two desks, got {before}");
+        assert_eq!(before["current"], 0, "[{label}] staging: desk 1 should be in view: {before}");
+        assert_eq!(
+            before["per_desk"][0]["wins"].as_array().map(|a| a.len()),
+            Some(2),
+            "[{label}] staging: desk 1 should hold two windows side by side: {before}"
+        );
+        // Let the layout write land before the reload races it.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+
+        // -- Reload: the same desks, the same slots, the same desk in view --
+        client.goto(&url).await?;
+        wait_for_boot(&client, 30_000).await?;
+        tokio::time::sleep(Duration::from_millis(2000)).await;
+        let after = desk_layout_probe(&client).await?;
+        println!("  [{label}] after reload: {after}");
+        assert_eq!(after, before, "[{label}] the layout did not survive the reload (B-37)");
+        let log = capture_log(&client).await?;
+        assert!(
+            log.iter().any(|l| l.contains("window layout: adopted")),
+            "[{label}] D13: boot did not report adopting the layout — a pass without the line could \
+             be the insertion rule happening to agree"
+        );
+
+        // -- Reset is recorded too (B-44) ----------------------------------
+        let reset = client
+            .execute(
+                r#"const layer = document.getElementById('dom-layer');
+                   const root = layer.shadowRoot || layer;
+                   const b = root.querySelector('button[data-field=reset_window_layout]');
+                   if (!b) return 'no-button'; b.click(); return 'reset';"#,
+                vec![],
+            )
+            .await?;
+        assert_eq!(reset.as_str(), Some("reset"), "[{label}] no Reset window layout button in Settings");
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let reset_probe = desk_layout_probe(&client).await?;
+        println!("  [{label}] after reset: {reset_probe}");
+        assert_ne!(reset_probe, before, "[{label}] Reset window layout changed nothing");
+        let windows_after_reset: usize = reset_probe["per_desk"]
+            .as_array()
+            .map(|d| d.iter().map(|x| x["wins"].as_array().map_or(0, |a| a.len())).sum())
+            .unwrap_or(0);
+        assert_eq!(windows_after_reset, 3, "[{label}] the reset closed or lost a window: {reset_probe}");
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        client.goto(&url).await?;
+        wait_for_boot(&client, 30_000).await?;
+        tokio::time::sleep(Duration::from_millis(2000)).await;
+        let after_reset = desk_layout_probe(&client).await?;
+        assert_eq!(after_reset, reset_probe, "[{label}] the reset was not what came back — it was not recorded");
+
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+
+    client.close().await.ok();
+    r
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_desk_layout_survives_a_reload_on_the_direct_arm() -> Result<(), Box<dyn std::error::Error>> {
+    desk_layout_survives_reload_scenario("layout[direct]", "?log=trace").await
+}
+
+/// The Worker arm: the record is written through the Worker's store, and a
+/// boot read there has been the place a value read its default before
+/// (`AUDIT-2026-10-29-b` §6).
+#[tokio::test(flavor = "current_thread")]
+async fn a_desk_layout_survives_a_reload_on_the_worker_arm() -> Result<(), Box<dyn std::error::Error>> {
+    desk_layout_survives_reload_scenario("layout[worker]", "?log=trace&worker=1").await
+}
+
+/// ⭐ **`B-265` — the shell's own choices come back on a reload.** The palette
+/// groups a person expanded were renderer fields, reset on every reload. The
+/// record is `workspace/shell-choices`; this flips the group that starts
+/// CLOSED through the real `<details>` (its `toggle` listener is what records
+/// it), waits for the write to be durable, reloads, and reads the group again.
+/// Without the record the group comes back closed.
+async fn shell_choices_survive_reload_scenario(
+    label: &str,
+    query: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (client, _server) = setup().await?;
+    let url = format!("http://localhost:{}/{query}", http_server_port());
+    const GROUPS: &str = r#"const layer = document.getElementById('dom-layer');
+        const root = layer.shadowRoot || layer;
+        return [...root.querySelectorAll('details.palette-group')]
+            .map(d => [(d.querySelector('summary') || {}).textContent || '', d.open]);"#;
+
+    let r = async {
+        client.goto(&url).await?;
+        wipe_all_storage(&client).await?;
+        client.goto(&url).await?;
+        wait_for_boot(&client, 30_000).await?;
+        let want_arm = if query.contains("worker=1") { "DurableWorker" } else { "DurableDirectIdb" };
+        assert!(
+            capture_log(&client).await?.iter().any(|l| l.contains(want_arm)),
+            "[{label}] this run must boot on the {want_arm} arm"
+        );
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let groups = client.execute(GROUPS, vec![]).await?;
+        println!("  [{label}] groups at boot: {groups}");
+        let closed = groups
+            .as_array()
+            .and_then(|g| g.iter().position(|x| x[1] == false))
+            .ok_or_else(|| format!("[{label}] staging: no closed palette group to open: {groups}"))?;
+
+        let puts = |log: &[String]| log.iter().filter(|l| l.contains("tree put: stored") && l.contains("workspace/shell-choices")).count();
+        let puts_before = puts(&capture_log(&client).await?);
+        let durable_before = durable_hash_for(&client, "workspace/shell-choices", "").await?;
+        client
+            .execute(
+                r#"const [i] = arguments;
+                   const layer = document.getElementById('dom-layer');
+                   const root = layer.shadowRoot || layer;
+                   const d = root.querySelectorAll('details.palette-group')[i];
+                   d.open = true;"#,
+                vec![closed.into()],
+            )
+            .await?;
+        let mut persisted = false;
+        let deadline = std::time::Instant::now() + ASYNC_ROUND_TRIP_BUDGET;
+        while std::time::Instant::now() < deadline {
+            let put = puts(&capture_log(&client).await?) > puts_before;
+            let durable = query.contains("worker=1") || {
+                let h = durable_hash_for(&client, "workspace/shell-choices", "").await?;
+                !h.is_empty() && h != durable_before
+            };
+            if put && durable {
+                persisted = true;
+                break;
+            }
+            sleep(Duration::from_millis(200)).await;
+        }
+        assert!(persisted, "[{label}] opening a palette group never reached durable storage");
+        let before = client.execute(GROUPS, vec![]).await?;
+        assert_eq!(before[closed][1], true, "[{label}] staging: the group did not open: {before}");
+
+        client.goto(&url).await?;
+        wait_for_boot(&client, 30_000).await?;
+        tokio::time::sleep(Duration::from_millis(2000)).await;
+        let after = client.execute(GROUPS, vec![]).await?;
+        println!("  [{label}] after reload: {after}");
+        assert_eq!(after, before, "[{label}] the palette groups did not survive the reload (B-265)");
+        assert!(
+            capture_log(&client).await?.iter().any(|l| l.contains("shell choices: adopted")),
+            "[{label}] D13: boot did not report adopting the shell's choices"
+        );
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+
+    client.close().await.ok();
+    r
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_palette_groups_you_opened_survive_a_reload_on_the_direct_arm() -> Result<(), Box<dyn std::error::Error>> {
+    shell_choices_survive_reload_scenario("shell-choices[direct]", "?log=trace").await
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_palette_groups_you_opened_survive_a_reload_on_the_worker_arm() -> Result<(), Box<dyn std::error::Error>> {
+    shell_choices_survive_reload_scenario("shell-choices[worker]", "?log=trace&worker=1").await
+}
+
+/// Press Alt + `c` as a person does: four real key events through WebDriver,
+/// so the browser derives `code` and `key` itself (`crate::shell::keyboard`
+/// matches on the physical key).
+async fn press_alt(client: &Client, c: char) -> Result<(), Box<dyn std::error::Error>> {
+    use fantoccini::actions::{InputSource, KeyAction, KeyActions};
+    const ALT: char = '\u{E00A}';
+    let keys = KeyActions::new("keyboard".to_string())
+        .then(KeyAction::Down { value: ALT })
+        .then(KeyAction::Down { value: c })
+        .then(KeyAction::Up { value: c })
+        .then(KeyAction::Up { value: ALT });
+    client.perform_actions(keys).await?;
+    client.release_actions().await?;
+    sleep(Duration::from_millis(900)).await;
+    Ok(())
+}
+
+/// Where the keyboard is: the type of the window holding focus, whether focus
+/// is in the Apps search, and — in one-at-a-time mode — the type of the one
+/// window not hidden.
+async fn keyboard_probe(client: &Client) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    Ok(client
+        .execute(
+            r#"const layer = document.getElementById('dom-layer');
+               const root = layer.shadowRoot || layer;
+               const a = root.activeElement;
+               const sec = a && a.closest('section.window');
+               const shown = [...root.querySelectorAll('section.window:not(.hidden)')]
+                   .map(s => s.getAttribute('data-window-type'));
+               return {
+                   focused: sec ? sec.getAttribute('data-window-type') : null,
+                   in_search: !!(a && a.hasAttribute('data-window-primary')),
+                   shown,
+               };"#,
+            vec![],
+        )
+        .await?)
+}
+
+/// ⭐ **The keyboard slice (12-03 (e)) — three bindings and the panel, with real
+/// key presses.**
+///
+/// The operator's scope: *"the panel … one binding for menu / new app, which
+/// drops you in … and maybe another one that flips through your windows."*
+///
+/// 1. **The Keybinds window lists what is bound** — one row per binding in
+///    `keyboard::GLOBAL` (its own window since 12-03 (f)).
+/// 2. **Alt+A opens Apps with the cursor in its search.**
+/// 3. **Alt+] / Alt+[ step through the windows** in the scrolling column, and
+///    focus moves with them — the next press steps from where you are.
+/// 4. **One at a time, Alt+A on an open Apps SHOWS it.** Before `show_window`
+///    every other window was `display: none` there and *showing* one was a
+///    scroll, so this was a silent no-op — the check that reddens without it
+///    (falsified 12-03 (e): solo branch off ⇒ red at the first Alt+]).
+/// 5. **Desks: Alt+] goes to the next window's desk** and Alt+[ comes back,
+///    without changing the desks.
+///
+/// Arm-independent: the bindings read and write nothing in the store (the
+/// layout record they move is B-37's, gated on both arms), so Direct only.
+#[tokio::test(flavor = "current_thread")]
+async fn the_keyboard_opens_apps_and_steps_through_windows() -> Result<(), Box<dyn std::error::Error>> {
+    let label = "keyboard";
+    let (client, _server) = setup().await?;
+    let url = format!("http://localhost:{}/?log=trace", http_server_port());
+
+    let r = async {
+        client.goto(&url).await?;
+        wipe_all_storage(&client).await?;
+        client.goto(&url).await?;
+        wait_for_boot(&client, 30_000).await?;
+
+        // -- 1. The Keybinds window -----------------------------------------
+        spawn_window_labeled(&client, "+ Keybinds").await?;
+        sleep(Duration::from_millis(900)).await;
+        let panel = client
+            .execute(
+                r#"const layer = document.getElementById('dom-layer');
+                   const root = layer.shadowRoot || layer;
+                   const card = root.querySelector('[data-field=keyboard]');
+                   if (!card) return null;
+                   return [...card.querySelectorAll('[data-field=keyboard-binding]')]
+                       .map(r => r.textContent.trim());"#,
+                vec![],
+            )
+            .await?;
+        println!("  [{label}] panel: {panel}");
+        let rows = panel.as_array().ok_or("no Keybinds window")?;
+        assert_eq!(rows.len(), 3, "[{label}] the panel should list the three bindings: {panel}");
+        for chord in ["Alt+A", "Alt+]", "Alt+["] {
+            assert!(
+                rows.iter().any(|r| r.as_str().is_some_and(|t| t.starts_with(chord))),
+                "[{label}] the panel does not list {chord}: {panel}"
+            );
+        }
+        // Closed again, so the windows below are the two this test was
+        // written against; Settings is where it stages the layouts.
+        close_all_windows(&client).await?;
+        spawn_window_labeled(&client, "+ Settings").await?;
+        sleep(Duration::from_millis(900)).await;
+
+        // -- 2. Alt+A: Apps, cursor in its search --------------------------
+        // Focus off any field first, the way a person who just clicked a
+        // window's blank space would be.
+        client.execute("document.activeElement && document.activeElement.blur()", vec![]).await?;
+        press_alt(&client, 'a').await?;
+        let k = keyboard_probe(&client).await?;
+        println!("  [{label}] after Alt+A: {k}");
+        assert_eq!(k["focused"], "Apps", "[{label}] Alt+A did not land in Apps: {k}");
+        assert_eq!(k["in_search"], true, "[{label}] Alt+A did not put the cursor in the Apps search: {k}");
+
+        // -- 3. Alt+] / Alt+[ in the column, from inside the search --------
+        press_alt(&client, ']').await?;
+        let next = keyboard_probe(&client).await?;
+        println!("  [{label}] after Alt+]: {next}");
+        for l in capture_log(&client).await?.iter().filter(|l| {
+            l.contains("keyboard:") || l.contains("StepWindow") || l.contains("show_window") || l.contains("OpenWindow")
+        }) {
+            println!("  [{label}]   log: {l}");
+        }
+        assert!(
+            next["focused"].is_string() && next["focused"] != "Apps",
+            "[{label}] Alt+] from the Apps search did not move to another window: {next}"
+        );
+        press_alt(&client, '[').await?;
+        let back = keyboard_probe(&client).await?;
+        println!("  [{label}] after Alt+[: {back}");
+        assert_eq!(back["focused"], "Apps", "[{label}] Alt+[ did not come back to Apps: {back}");
+
+        // -- 4. One at a time: Alt+] switches, Alt+A shows an OPEN Apps ----
+        let picked = client
+            .execute(
+                r#"const layer = document.getElementById('dom-layer');
+                   const root = layer.shadowRoot || layer;
+                   const hit = [...root.querySelectorAll('input[type=radio]')].find(r => r.value === 'desktop');
+                   if (!hit) return 'no-radio'; hit.click(); return 'picked';"#,
+                vec![],
+            )
+            .await?;
+        assert_eq!(picked.as_str(), Some("picked"), "[{label}] staging: no one-at-a-time radio in Settings");
+        sleep(Duration::from_millis(1200)).await;
+        let solo = keyboard_probe(&client).await?;
+        println!("  [{label}] one at a time: {solo}");
+        assert_eq!(solo["shown"].as_array().map(|a| a.len()), Some(1), "[{label}] staging: not one at a time: {solo}");
+        let first = solo["shown"][0].clone();
+        press_alt(&client, ']').await?;
+        let stepped = keyboard_probe(&client).await?;
+        println!("  [{label}] one at a time, after Alt+]: {stepped}");
+        assert_eq!(stepped["shown"].as_array().map(|a| a.len()), Some(1), "[{label}] {stepped}");
+        assert_ne!(stepped["shown"][0], first, "[{label}] Alt+] did not switch the window shown: {stepped}");
+        // Get off Apps, then ask for it by key: it is open, so it must be SHOWN.
+        if stepped["shown"][0] == "Apps" {
+            press_alt(&client, ']').await?;
+        }
+        let off = keyboard_probe(&client).await?;
+        assert_ne!(off["shown"][0], "Apps", "[{label}] staging: could not step off Apps: {off}");
+        press_alt(&client, 'a').await?;
+        let shown = keyboard_probe(&client).await?;
+        println!("  [{label}] one at a time, after Alt+A: {shown}");
+        assert_eq!(shown["shown"][0], "Apps", "[{label}] Alt+A did not show the open Apps window: {shown}");
+        assert_eq!(shown["in_search"], true, "[{label}] Alt+A on an open Apps did not reach its search: {shown}");
+
+        // -- 5. Desks: Alt+] goes to the next window's DESK (D8) -------------
+        // Two windows, one desk each (the insertion rule), so stepping is
+        // visible as the desk in view changing — and coming back.
+        let picked = client
+            .execute(
+                r#"const layer = document.getElementById('dom-layer');
+                   const root = layer.shadowRoot || layer;
+                   const hit = [...root.querySelectorAll('input[type=radio]')].find(r => r.value === 'desks');
+                   if (!hit) return 'no-radio'; hit.click(); return 'picked';"#,
+                vec![],
+            )
+            .await?;
+        assert_eq!(picked.as_str(), Some("picked"), "[{label}] staging: no desks radio in Settings");
+        sleep(Duration::from_millis(1200)).await;
+        const DESK: &str = r#"const layer = document.getElementById('dom-layer');
+            const root = layer.shadowRoot || layer;
+            const desks = [...root.querySelectorAll('button[data-field=taskbar-desk]')];
+            return { desks: desks.length, current: desks.findIndex(b => b.getAttribute('data-current') === '1') };"#;
+        let d0 = client.execute(DESK, vec![]).await?;
+        println!("  [{label}] desks: {d0}");
+        assert_eq!(d0["desks"], 2, "[{label}] staging: expected one desk per window: {d0}");
+        press_alt(&client, ']').await?;
+        let d1 = client.execute(DESK, vec![]).await?;
+        println!("  [{label}] desks, after Alt+]: {d1}");
+        assert_ne!(d1["current"], d0["current"], "[{label}] Alt+] did not go to the other window's desk: {d1}");
+        assert_eq!(d1["desks"], 2, "[{label}] a key press changed the desks: {d1}");
+        press_alt(&client, '[').await?;
+        let d2 = client.execute(DESK, vec![]).await?;
+        println!("  [{label}] desks, after Alt+[: {d2}");
+        assert_eq!(d2, d0, "[{label}] Alt+[ did not come back to the first desk: {d2}");
+
+        // D13: each press said what it did.
+        let log = capture_log(&client).await?;
+        assert!(log.iter().any(|l| l.contains("keyboard: binding")), "[{label}] no binding was logged");
+        assert!(log.iter().any(|l| l.contains("StepWindow")), "[{label}] no step was logged");
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+
+    client.close().await.ok();
+    r
 }
 
 /// ⭐⭐ **B-50 — a restored window comes back with the CHOICES you made in it.**
@@ -22198,8 +22957,8 @@ async fn a_running_app_survives_its_own_save() -> Result<(), Box<dyn std::error:
             if (!h3 || h3.textContent.trim() !== 'Apps') continue;
             return {
                 open: true,
-                war: !!Array.from(sec.querySelectorAll('button'))
-                    .find(b => !b.hasAttribute('data-chip') && b.textContent.includes('War')),
+                war: !!Array.from(sec.querySelectorAll('button.app-card'))
+                    .find(b => b.textContent.includes('War')),
             };
         }
         return { open: false, war: false };
@@ -22221,8 +22980,8 @@ async fn a_running_app_survives_its_own_save() -> Result<(), Box<dyn std::error:
             for (const sec of root.querySelectorAll('section.window')) {
                 const h3 = sec.querySelector('header h3');
                 if (!h3 || h3.textContent.trim() !== 'Apps') continue;
-                const card = Array.from(sec.querySelectorAll('button'))
-                    .find(b => !b.hasAttribute('data-chip') && b.textContent.includes('War'));
+                const card = Array.from(sec.querySelectorAll('button.app-card'))
+                    .find(b => b.textContent.includes('War'));
                 if (!card) return 'no-war-card';
                 card.click();
                 return 'clicked';
@@ -22406,8 +23165,8 @@ async fn a_running_app_survives_another_window_opening() -> Result<(), Box<dyn s
             if (!h3 || h3.textContent.trim() !== 'Apps') continue;
             return {
                 open: true,
-                war: !!Array.from(sec.querySelectorAll('button'))
-                    .find(b => !b.hasAttribute('data-chip') && b.textContent.includes('War')),
+                war: !!Array.from(sec.querySelectorAll('button.app-card'))
+                    .find(b => b.textContent.includes('War')),
             };
         }
         return { open: false, war: false };
@@ -22429,8 +23188,8 @@ async fn a_running_app_survives_another_window_opening() -> Result<(), Box<dyn s
             for (const sec of root.querySelectorAll('section.window')) {
                 const h3 = sec.querySelector('header h3');
                 if (!h3 || h3.textContent.trim() !== 'Apps') continue;
-                const card = Array.from(sec.querySelectorAll('button'))
-                    .find(b => !b.hasAttribute('data-chip') && b.textContent.includes('War'));
+                const card = Array.from(sec.querySelectorAll('button.app-card'))
+                    .find(b => b.textContent.includes('War'));
                 if (!card) return 'no-war-card';
                 card.click();
                 return 'clicked';
@@ -22614,8 +23373,8 @@ async fn a_running_app_survives_windows_opening_when_reads_go_to_the_disk(
         for (const sec of root.querySelectorAll('section.window')) {
             const h3 = sec.querySelector('header h3');
             if (!h3 || h3.textContent.trim() !== 'Apps') continue;
-            const card = Array.from(sec.querySelectorAll('button'))
-                .find(b => !b.hasAttribute('data-chip') && b.textContent.includes('War'));
+            const card = Array.from(sec.querySelectorAll('button.app-card'))
+                .find(b => b.textContent.includes('War'));
             if (!card) return { clicked: false };
             card.click();
             return { clicked: true };
@@ -22827,8 +23586,8 @@ async fn an_app_that_declares_files_can_send_one_to_the_host_and_receive_one_bac
     "#;
     let card = |name: &str| format!(r#"{APPS}
         if (!sec) return 'no-window';
-        const b = Array.from(sec.querySelectorAll('button'))
-            .find(b => !b.hasAttribute('data-chip') && b.textContent.includes('{name}'));
+        const b = Array.from(sec.querySelectorAll('button.app-card'))
+            .find(b => b.textContent.includes('{name}'));
         if (!b) return 'no-card';
         b.click(); return 'clicked';
     "#);
@@ -23052,8 +23811,8 @@ async fn a_folder_an_app_was_just_handed_can_be_listed_in_the_same_pass() -> Res
     "#;
     let launched = poll_json(&client, &format!(r#"{APPS}
             if (!sec) return 'no-window';
-            const b = Array.from(sec.querySelectorAll('button'))
-                .find(b => !b.hasAttribute('data-chip') && b.textContent.includes('Folder Probe'));
+            const b = Array.from(sec.querySelectorAll('button.app-card'))
+                .find(b => b.textContent.includes('Folder Probe'));
             if (!b) return 'no-card';
             b.click(); return 'clicked';
         "#), ASYNC_ROUND_TRIP_BUDGET, |v| v.as_str() == Some("clicked")).await?;
@@ -23131,8 +23890,8 @@ async fn an_app_on_both_file_contracts_exports_by_choice_and_asks_through_the_pi
     "#;
     let launched = poll_json(&client, &format!(r#"{APPS}
             if (!sec) return 'no-window';
-            const b = Array.from(sec.querySelectorAll('button'))
-                .find(b => !b.hasAttribute('data-chip') && b.textContent.includes('Folder Probe'));
+            const b = Array.from(sec.querySelectorAll('button.app-card'))
+                .find(b => b.textContent.includes('Folder Probe'));
             if (!b) return 'no-card';
             b.click(); return 'clicked';
         "#), ASYNC_ROUND_TRIP_BUDGET, |v| v.as_str() == Some("clicked")).await?;
@@ -23603,8 +24362,8 @@ async fn an_app_hands_another_app_an_item_and_hears_one_answer() -> Result<(), B
             for (const sec of root.querySelectorAll('section.window')) {
                 const h3 = sec.querySelector('header h3');
                 if (!h3 || h3.textContent.trim() !== 'Apps') continue;
-                const card = Array.from(sec.querySelectorAll('button'))
-                    .find(b => !b.hasAttribute('data-chip') && b.textContent.includes('Hand Probe'));
+                const card = Array.from(sec.querySelectorAll('button.app-card'))
+                    .find(b => b.textContent.includes('Hand Probe'));
                 if (!card) return 'no-card';
                 card.click();
                 return 'clicked';
@@ -23826,7 +24585,7 @@ async fn the_system_monitor_counts_a_stall_and_closes_a_window() -> Result<(), B
     "#;
     let launched = poll_json(&client, &format!(r#"{APPS}
         if (!sec) return 'no-window';
-        const b = Array.from(sec.querySelectorAll('button')).find(b => !b.hasAttribute('data-chip') && b.textContent.includes('Calculator'));
+        const b = Array.from(sec.querySelectorAll('button.app-card')).find(b => b.textContent.includes('Calculator'));
         if (!b) return 'no-card';
         b.click(); return 'clicked';
     "#), ASYNC_ROUND_TRIP_BUDGET, |v| v.as_str() == Some("clicked")).await?;
@@ -24078,7 +24837,7 @@ async fn a_window_keeps_the_height_it_was_given_and_an_apps_screen_fits_its_wind
     let launched = poll_json(&client, &format!(r#"{ROOT}
         const sec = byTitle('Apps');
         if (!sec) return 'no-window';
-        const b = Array.from(sec.querySelectorAll('button')).find(b => !b.hasAttribute('data-chip') && b.textContent.includes('Calculator'));
+        const b = Array.from(sec.querySelectorAll('button.app-card')).find(b => b.textContent.includes('Calculator'));
         if (!b) return 'no-card';
         b.click(); return 'clicked';
     "#), ASYNC_ROUND_TRIP_BUDGET, |v| v.as_str() == Some("clicked")).await?;
@@ -25316,8 +26075,8 @@ async fn full_screen_fills_the_screen_and_the_app_keeps_running(
         for (const sec of root.querySelectorAll('section.window')) {
             const h3 = sec.querySelector('header h3');
             if (!h3 || h3.textContent.trim() !== 'Apps') continue;
-            return { open: true, war: !!Array.from(sec.querySelectorAll('button'))
-                .find(b => !b.hasAttribute('data-chip') && b.textContent.includes('War')) };
+            return { open: true, war: !!Array.from(sec.querySelectorAll('button.app-card'))
+                .find(b => b.textContent.includes('War')) };
         }
         return { open: false, war: false };
     "#;
@@ -25338,8 +26097,8 @@ async fn full_screen_fills_the_screen_and_the_app_keeps_running(
             for (const sec of root.querySelectorAll('section.window')) {
                 const h3 = sec.querySelector('header h3');
                 if (!h3 || h3.textContent.trim() !== 'Apps') continue;
-                const card = Array.from(sec.querySelectorAll('button'))
-                    .find(b => !b.hasAttribute('data-chip') && b.textContent.includes('War'));
+                const card = Array.from(sec.querySelectorAll('button.app-card'))
+                    .find(b => b.textContent.includes('War'));
                 if (!card) return 'no-war-card';
                 card.click();
                 return 'clicked';
@@ -25576,8 +26335,8 @@ async fn served_as_deployed_the_page_and_a_running_app_are_cross_origin_isolated
             for (const sec of root.querySelectorAll('section.window')) {
                 const h3 = sec.querySelector('header h3');
                 if (!h3 || h3.textContent.trim() !== 'Apps') continue;
-                const card = Array.from(sec.querySelectorAll('button'))
-                    .find(b => !b.hasAttribute('data-chip') && b.textContent.includes('War'));
+                const card = Array.from(sec.querySelectorAll('button.app-card'))
+                    .find(b => b.textContent.includes('War'));
                 if (!card) return 'no-war-card';
                 card.click();
                 return 'clicked';
@@ -25666,8 +26425,8 @@ async fn a_running_app_can_hold_a_screen_wake_lock() -> Result<(), Box<dyn std::
         for (const sec of root.querySelectorAll('section.window')) {
             const h3 = sec.querySelector('header h3');
             if (!h3 || h3.textContent.trim() !== 'Apps') continue;
-            return { war: !!Array.from(sec.querySelectorAll('button'))
-                .find(b => !b.hasAttribute('data-chip') && b.textContent.includes('War')) };
+            return { war: !!Array.from(sec.querySelectorAll('button.app-card'))
+                .find(b => b.textContent.includes('War')) };
         }
         return { war: false };
         "#,
@@ -25687,8 +26446,8 @@ async fn a_running_app_can_hold_a_screen_wake_lock() -> Result<(), Box<dyn std::
             for (const sec of root.querySelectorAll('section.window')) {
                 const h3 = sec.querySelector('header h3');
                 if (!h3 || h3.textContent.trim() !== 'Apps') continue;
-                const card = Array.from(sec.querySelectorAll('button'))
-                    .find(b => !b.hasAttribute('data-chip') && b.textContent.includes('War'));
+                const card = Array.from(sec.querySelectorAll('button.app-card'))
+                    .find(b => b.textContent.includes('War'));
                 if (!card) return 'no-war-card';
                 card.click();
                 return 'clicked';
@@ -25757,7 +26516,23 @@ async fn a_running_app_can_hold_a_screen_wake_lock() -> Result<(), Box<dyn std::
         |v| v.get("state").and_then(|s| s.as_str()).unwrap_or("pending") != "pending",
     )
     .await?;
+    // Full screen, asked from the same vantage: the engine's own answer to
+    // *may this document take an element to the display*. Absent the
+    // delegation it is `false` and IPTV's ⛶ says it is not allowed (12-03).
+    // The request itself needs a real press, which a WebDriver click is not.
+    let fs_enabled = client
+        .execute("return document.fullscreenEnabled === true;", vec![])
+        .await?;
     client.enter_parent_frame().await?;
+    assert_eq!(
+        fs_enabled.as_bool(),
+        Some(true),
+        "inside the app frame `document.fullscreenEnabled` is not true, so an \
+         app's own ⛶ (IPTV's one TV screen) is refused. It is Permissions \
+         Policy: the frame needs `allow=\"fullscreen *\"`. Got: {fs_enabled:?} \
+         (frame allow={:?})",
+        mounted.get("allow")
+    );
     assert_eq!(
         verdict.get("state").and_then(|s| s.as_str()),
         Some("granted"),
@@ -25778,7 +26553,10 @@ async fn a_running_app_can_hold_a_screen_wake_lock() -> Result<(), Box<dyn std::
     // dropped, and it fails with the reason rather than with a denied promise.
     assert_eq!(
         mounted.get("allow").and_then(|v| v.as_str()),
-        Some("screen-wake-lock *; speaker-selection *; cross-origin-isolated *"),
+        Some(
+            "screen-wake-lock *; speaker-selection *; cross-origin-isolated *; \
+             fullscreen *; clipboard-write *"
+        ),
         "the app frame's Permissions Policy delegation changed. Got: {mounted:?}"
     );
 
@@ -27710,8 +28488,8 @@ const CLICK_MARKER_APP: &str = r#"
     for (const sec of root.querySelectorAll('section.window')) {
         const h3 = sec.querySelector('header h3');
         if (!h3 || h3.textContent.trim() !== 'Apps') continue;
-        const card = Array.from(sec.querySelectorAll('button'))
-            .find(b => !b.hasAttribute('data-chip') && b.textContent.includes('Marker App'));
+        const card = Array.from(sec.querySelectorAll('button.app-card'))
+            .find(b => b.textContent.includes('Marker App'));
         if (!card) return 'no-marker-card';
         card.click();
         return 'clicked';

@@ -118,8 +118,10 @@ pub struct LauncherChrome {
     pub details: bool,
     /// The way back to the person's own list. Only when we are not on it.
     pub back_to_own: bool,
-    /// The way into *Search the registry*. Only from the person's own list —
-    /// and drawn only where a registry is pinned, which the grid is told.
+    /// The scope tabs, *My apps* · *Search the registry* (`B-257` U3): on the
+    /// person's own list and in the registry scope, never inside one
+    /// publisher's catalog — and drawn only where a registry is pinned, which
+    /// the grid is told.
     pub registry: bool,
 }
 
@@ -129,8 +131,13 @@ pub fn launcher_chrome(kind: LauncherKind) -> LauncherChrome {
         LauncherKind::OwnList => {
             LauncherChrome { saves: true, sources: true, details: true, back_to_own: false, registry: true }
         }
-        LauncherKind::Browsing | LauncherKind::Registry => {
+        LauncherKind::Browsing => {
             LauncherChrome { saves: false, sources: false, details: true, back_to_own: true, registry: false }
+        }
+        // The registry scope is the second tab, so the tabs are its way back
+        // (`B-257` U3): no ← button over them.
+        LauncherKind::Registry => {
+            LauncherChrome { saves: false, sources: false, details: true, back_to_own: false, registry: true }
         }
         // A built-in program has no publisher, no origin, no route and no
         // release — every row of a detail view would read *not declared*,
@@ -222,14 +229,15 @@ mod tests {
         );
     }
 
-    /// The way back exists exactly where there is somewhere to go back to.
-    /// The registry scope is a browse: the person's own panels are not in it,
-    /// the way back is, and *Search the registry* is offered only from home.
+    /// The registry scope is the second tab (`B-257` U3): the tabs are drawn on
+    /// the person's own list and in the registry scope, the tabs are its way
+    /// back (no ← over them), and the person's own panels are not in it. Inside
+    /// one publisher's catalog there are no tabs, and the ← is the way back.
     #[test]
-    fn the_registry_scope_is_a_browse_and_is_entered_only_from_the_own_list() {
-        assert_eq!(launcher_chrome(LauncherKind::Registry), launcher_chrome(LauncherKind::Browsing));
+    fn the_registry_scope_is_the_second_tab_and_a_publishers_catalog_has_none() {
+        let registry = launcher_chrome(LauncherKind::Registry);
+        assert!(registry.registry && !registry.back_to_own && !registry.saves && !registry.sources && registry.details);
         assert!(launcher_chrome(LauncherKind::OwnList).registry);
-        assert!(!launcher_chrome(LauncherKind::Registry).registry);
         assert!(!launcher_chrome(LauncherKind::Browsing).registry);
         assert!(!launcher_chrome(LauncherKind::BuiltIn).registry);
     }

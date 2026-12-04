@@ -5,7 +5,7 @@ src/shell/dom/entity_tree.rs atoms=0 styles=1 hex=0
 src/shell/dom/event_log.rs atoms=0 styles=1 hex=0
 src/shell/dom/execute_console.rs atoms=0 styles=2 hex=0
 src/shell/dom/file_transfer.rs atoms=0 styles=1 hex=0
-src/shell/dom/games.rs atoms=1 styles=13 hex=0
+src/shell/dom/games.rs atoms=1 styles=11 hex=0
 src/shell/dom/knowledge_base.rs atoms=0 styles=11 hex=0
 src/shell/dom/mod.rs atoms=2 styles=11 hex=0
 src/shell/dom/peer_connections.rs atoms=0 styles=1 hex=0

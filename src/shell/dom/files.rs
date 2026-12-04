@@ -1407,11 +1407,12 @@ fn action_button(action: FileAction, row: &FileRow, output: &FilesOutput, ctx: &
                 store: PrivateStore::Folder(folder.clone()),
             },
         ),
-        (FileAction::SaveToDevice, FileRef::Offer { blob_hex }) => ctx.on_action(
-            &b,
-            "click",
-            Action::SaveOwnOffer { peer_id, offer_id: blob_hex.clone(), filename: name },
-        ),
+        (FileAction::SaveToDevice, FileRef::Offer { blob_hex }) => {
+            // This window pressed: the save reports here (`B-262`).
+            let (owner, wid) = (ctx.offer_attempt.owner.clone(), ctx.window_id);
+            ctx.listen(&b, "click", move |_| owner.claim(wid));
+            ctx.on_action(&b, "click", Action::SaveOwnOffer { peer_id, offer_id: blob_hex.clone(), filename: name })
+        }
         (FileAction::SaveToDevice, FileRef::Work { .. }) => {
             ctx.on_window_event(&b, "click", files::DOWNLOAD_WORK_EVENT, &row.file.encode())
         }

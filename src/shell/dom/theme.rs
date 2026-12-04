@@ -360,6 +360,23 @@ pub const APP_CARD_MATURITY: &str = "flex:0 0 auto;font-size:10px;font-weight:60
 /// The Apps window's search row: the one box, full width, above the chips.
 pub const APP_SEARCH_ROW: &str = "display:flex;align-items:center;gap:8px;margin:0 0 8px;min-width:0";
 
+/// ⭐ **The Apps filter row** (`B-257` U3): the Publisher and Tag selects and
+/// the debug checkbox, wrapping onto a second line in a narrow window.
+pub const APP_FILTER_ROW: &str = "display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 12px;min-width:0";
+
+/// ⭐ **The Apps scope row** (`B-257` U3): the *My apps* · *Search the
+/// registry* tabs at the start, *Saves* and *Where these come from* at the end;
+/// in a narrow window the buttons wrap under the tabs.
+pub const APP_SCOPE_ROW: &str = "display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin:0 0 8px;min-width:0";
+
+/// The heading inside [`APP_SCOPE_ROW`] — [`PANEL_TITLE`]'s type without its
+/// bottom margin, so it centres against the buttons beside it.
+pub const APP_SCOPE_TITLE: &str = "font-size:18px;font-weight:600;margin:0 0 0 2px";
+
+/// The panel buttons at the end of [`APP_SCOPE_ROW`] — pushed to the end even
+/// when they wrap onto a line of their own.
+pub const APP_SCOPE_PANELS: &str = "display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-inline-start:auto";
+
 /// ⭐ **The grid item that holds one app card plus its way in** (`B-77`(2)).
 ///
 /// The card itself stays the launching `button.app-card` — *most people just
@@ -369,10 +386,58 @@ pub const APP_SEARCH_ROW: &str = "display:flex;align-items:center;gap:8px;margin
 /// `button.app-card`. ⚠ `height:100%` so the holder, not the card, is what the
 /// grid's `grid-auto-rows:1fr` stretches; the card takes the slack.
 pub const APP_CARD_HOLDER: &str =
-    "display:flex;flex-direction:column;gap:6px;height:100%;min-width:0";
+    "position:relative;display:flex;flex-direction:column;height:100%;min-width:0";
 
-/// The row under one app card, holding its *Details* control at the end.
-pub const APP_CARD_FOOT: &str = "display:flex;justify-content:flex-end;min-width:0";
+/// ⭐ **An app card's *Details* control, in its corner** (`B-257` U4): a
+/// sibling of the card positioned over it, not a bar under every card. 44px
+/// square (S9's touch target); the glyph is small, the target is not.
+pub const APP_CARD_INFO: &str = "position:absolute;top:2px;right:2px;width:44px;height:44px;\
+    display:flex;align-items:center;justify-content:center;padding:0;border:0;border-radius:10px;\
+    background:transparent;color:var(--text-dim,#888);font-size:18px;line-height:1;cursor:pointer";
+
+/// A row of small labels on an app (its tags, its marks) — wraps, never
+/// scrolls, never pushes the card wider.
+pub const APP_LABEL_ROW: &str = "display:flex;flex-wrap:wrap;align-items:center;gap:4px;min-width:0";
+
+/// The List's *App* cell (`B-257` U5): the icon beside the name and its
+/// description.
+pub const APP_ROW_APP: &str = "display:flex;align-items:center;gap:10px;min-width:0";
+/// The name-and-description column inside [`APP_ROW_APP`].
+pub const APP_ROW_TEXT: &str = "display:flex;flex-direction:column;gap:2px;min-width:0";
+
+/// [`super::components::progress_bar`]'s track: a thin full-width rail.
+pub const PROGRESS_TRACK: &str = "width:100%;max-width:360px;height:6px;border-radius:999px;overflow:hidden;\
+    background:var(--surface-hover,#3a3a5e);background:color-mix(in srgb,var(--text-dim,#888) 22%,transparent)";
+/// [`super::components::progress_bar`]'s fill — the accent; the width is the value.
+pub const PROGRESS_FILL: &str = "height:100%;border-radius:999px;background:var(--accent,#90d0ff);transition:width 0.3s ease;";
+
+/// A tag that is also a control (the List's words, `B-257` U5): a quiet pill,
+/// pressable — it sets the Tag filter to its word.
+///
+/// ⛔ **A tint of the text, never `--surface-sunken`** (operator, 12-02 (d):
+/// *"this weird black"*). Sunken is the output-pane well, `#0a0a1a` by default.
+pub const TAG_PILL_BUTTON: &str = "display:inline-block;font-size:11px;line-height:1.5;padding:1px 8px;\
+    border-radius:999px;background:var(--surface-hover,#3a3a5e);\
+    background:color-mix(in srgb,var(--text-dim,#888) 16%,transparent);color:var(--text-muted,#c0c0c0);\
+    border:0;white-space:nowrap;cursor:pointer;font-family:inherit";
+
+/// ⭐ **The Icons card's name-and-words column** beside the icon (`B-257`
+/// 12-02 (d)): the name, then its words under it, so a card carries no empty
+/// band between what it is and where it came from.
+pub const APP_CARD_TITLE: &str = "display:flex;flex-direction:column;gap:6px;min-width:0;flex:1";
+
+/// The Icons card's description: two lines, clamped, and two lines tall when
+/// shorter, so cards in a row share one height (`B-257` 12-02 (e)).
+pub const APP_CARD_DESC: &str = "font-size:12.5px;line-height:1.45;min-height:2.9em;color:var(--text-muted,#9aa3b2);\
+    overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow-wrap:anywhere";
+
+/// The Icons card's provenance and marks, at the foot whatever the height above.
+pub const APP_CARD_FOOT: &str = "margin-top:auto;display:flex;flex-direction:column;gap:6px;min-width:0";
+
+/// ⭐ **Where an app stands for this person** (`B-257` U4: *In My apps*,
+/// *Available*) — the accent outline, so it reads as a state and not a tag.
+pub const STATE_MARK: &str = "display:inline-block;font-size:11px;line-height:1.4;padding:1px 7px;\
+    border-radius:999px;border:1px solid var(--accent,#7c7cff);color:var(--accent,#7c7cff);white-space:nowrap";
 
 /// One fact about one app: a dim fixed-width label and the sentence beside it
 /// (`crate::domain::apps::detail`). The same `label: value` shape System Overview uses
@@ -387,6 +452,13 @@ pub const FACT_VALUE: &str = "color:var(--text,#ddd);overflow-wrap:anywhere;min-
 /// an identifier a person compares rather than prose they read.
 pub const DETAIL_SUBTITLE: &str =
     "font-size:12px;color:var(--text-dim,#888);margin:-10px 0 12px 2px;overflow-wrap:anywhere";
+
+/// A block of the detail view that is followed by more (the install section,
+/// `B-257` I4) — the gap that keeps its last line off the next row's label.
+pub const DETAIL_SECTION: &str = "margin:0 0 16px 0";
+
+/// The detail view's words and marks, under the identity line (`B-257` U6).
+pub const DETAIL_LABELS: &str = "display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:0 0 12px 2px";
 
 /// The detail view's description paragraph — the publisher's own words, in a
 /// reading column so a long one does not run the width of a maximized window.

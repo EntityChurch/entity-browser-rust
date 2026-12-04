@@ -78,6 +78,8 @@ impl OfferOutcome {
 #[derive(Clone, Default)]
 pub struct OfferAttempt {
     inner: Arc<Mutex<Option<(String, OfferOutcome)>>>,
+    /// Which window pressed (`B-262`).
+    pub owner: super::press_owner::PressOwner,
 }
 
 impl OfferAttempt {
@@ -87,6 +89,7 @@ impl OfferAttempt {
 
     /// The browser is reading `filename`'s bytes.
     pub fn set_reading(&self, filename: &str) {
+        self.owner.start();
         self.set(filename, OfferOutcome::Reading);
     }
 
@@ -102,11 +105,13 @@ impl OfferAttempt {
 
     /// `filename` was not offered, and this is why.
     pub fn set_failed(&self, filename: &str, reason: &str) {
+        self.owner.touch();
         self.set(filename, OfferOutcome::Failed(reason.to_string()));
     }
 
     /// `filename`'s bytes are being read back to save them to this device.
     pub fn set_saving(&self, filename: &str) {
+        self.owner.start();
         self.set(filename, OfferOutcome::Saving);
     }
 
@@ -117,6 +122,7 @@ impl OfferAttempt {
 
     /// `filename` was not saved to this device, and this is why.
     pub fn set_save_failed(&self, filename: &str, reason: &str) {
+        self.owner.touch();
         self.set(filename, OfferOutcome::SaveFailed(reason.to_string()));
     }
 
@@ -128,6 +134,7 @@ impl OfferAttempt {
 
     /// Drop the outcome.
     pub fn clear(&self) {
+        self.owner.clear();
         if let Ok(mut slot) = self.inner.lock() {
             *slot = None;
         }

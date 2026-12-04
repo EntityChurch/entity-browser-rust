@@ -208,6 +208,35 @@ impl Drop for Listener {
     }
 }
 
+/// Is a key press landing in something a person types into — a text input,
+/// a textarea, an editable element? Read from the event's COMPOSED path,
+/// because at the document a press inside a window is retargeted to the
+/// shadow host and `event.target` says nothing about the field.
+pub fn typing_target(ev: &web_sys::Event) -> bool {
+    let Ok(el) = ev.composed_path().get(0).dyn_into::<web_sys::HtmlElement>() else {
+        return false;
+    };
+    if el.is_content_editable() || el.dyn_ref::<web_sys::HtmlTextAreaElement>().is_some() {
+        return true;
+    }
+    match el.dyn_ref::<web_sys::HtmlInputElement>() {
+        Some(i) => !matches!(
+            i.type_().as_str(),
+            "checkbox" | "radio" | "button" | "submit" | "reset" | "range" | "color" | "file" | "image" // i18n-ignore — input types
+        ),
+        None => false,
+    }
+}
+
+/// Does this platform's Option key TYPE characters (macOS, iOS: Option+A is
+/// `å`)? Where it does, Alt is called Option and a binding leaves a typed
+/// character to its field (`crate::shell::keyboard`).
+pub fn option_key_types() -> bool {
+    web_sys::window()
+        .and_then(|w| w.navigator().platform().ok())
+        .is_some_and(|p| p.starts_with("Mac") || p.starts_with("iP")) // i18n-ignore — platform names
+}
+
 pub fn document() -> Document {
     web_sys::window().unwrap().document().unwrap()
 }
@@ -758,11 +787,16 @@ fn take_focus_when_attached(el: &Element, once: bool) {
             Some(r) => r.active_element(),
             None => document().active_element(),
         };
+        // ⚠ A focused WINDOW is nobody too. Sections take focus since the
+        // keyboard slice (`DomRenderer::show_window`, and a click on a window's
+        // blank space), and reading that as *someone holds focus* stopped a new
+        // Apps window's search taking the cursor after Alt+] had landed on
+        // another window.
         let orphaned = match active {
             None => true,
             Some(a) => {
                 let tag = a.tag_name().to_uppercase();
-                tag == "BODY" || tag == "HTML"
+                tag == "BODY" || tag == "HTML" || a.matches("section.window").unwrap_or(false)
             }
         };
         if !orphaned {
@@ -784,38 +818,106 @@ pub fn get_element_by_id(id: &str) -> Option<Element> {
     document().get_element_by_id(id)
 }
 
-/// Capture the `scrollTop` of every `[data-scroll-key]` scroll container under
-/// `root`, keyed by that stable attribute. A window rebuild tears down and
-/// recreates the whole section (`clear_children` + re-render), so a scroller's
-/// position is otherwise lost — jarringly snapping the user back to the top on
-/// any tree expand / state change. Pair with [`restore_scroll_positions`]
-/// around the rebuild; a view opts in by setting `data-scroll-key` on its
-/// scrollable element.
-pub fn capture_scroll_positions(root: &Element) -> Vec<(String, i32)> {
-    let mut out = Vec::new();
-    if let Ok(list) = root.query_selector_all("[data-scroll-key]") {
-        for i in 0..list.length() {
-            if let Some(el) = list.item(i).and_then(|n| n.dyn_into::<Element>().ok()) {
-                if let Some(key) = el.get_attribute("data-scroll-key") {
-                    out.push((key, el.scroll_top()));
-                }
-            }
+/// **Where a person has scrolled, in one window** — `"{scope}\u{1f}{address}"`
+/// → `(top, left)`. Written by the window's own `scroll` listener
+/// ([`listen_for_scroll`]) as the person scrolls, and put back after every
+/// rebuild ([`restore_scroll_marks`]).
+///
+/// ⛔ **Every scroller in every window, with nothing to opt into.** A rebuild
+/// tears the whole section down and draws it again, so a position nobody kept
+/// is the top. This was opt-in (`data-scroll-key`), two views had opted in, and
+/// every other window jumped to its top on any click (the operator, 12-03 (g):
+/// a Settings checkbox). Recorded at scroll time, not read at rebuild time:
+/// reading `scrollTop` across a section before tearing it down forces a layout
+/// per window rebuilt, and a frame can rebuild every window.
+pub type ScrollMarks = Rc<RefCell<std::collections::HashMap<String, (i32, i32)>>>;
+
+const SCOPE_SEP: char = '\u{1f}';
+
+/// The address of `el` under `root`: its nearest ancestor-or-self carrying
+/// `data-scroll-key` (or the root, as `""`), then the child indices down to it.
+/// Stable across a rebuild that draws the same structure; a view whose
+/// preceding siblings come and go names its scroller with `data-scroll-key`.
+pub fn scroll_address(root: &Element, el: &Element) -> Option<String> {
+    let mut path: Vec<u32> = Vec::new();
+    let mut cur = el.clone();
+    loop {
+        if let Some(key) = cur.get_attribute("data-scroll-key") {
+            return Some(format!("{key}>{}", join_path(&path)));
         }
+        if &cur == root {
+            return Some(format!(">{}", join_path(&path)));
+        }
+        let parent = cur.parent_element()?;
+        let mut index = 0u32;
+        let mut prev = cur.previous_element_sibling();
+        while let Some(p) = prev {
+            index += 1;
+            prev = p.previous_element_sibling();
+        }
+        path.push(index);
+        cur = parent;
     }
-    out
 }
 
-/// Restore the scroll positions captured by [`capture_scroll_positions`], after
-/// the section has been rebuilt and re-appended. Matches the freshly-created
-/// scrollers by their `data-scroll-key`. Setting `scrollTop` past the (possibly
-/// shorter, after a collapse) content height is harmless — the browser clamps.
-pub fn restore_scroll_positions(root: &Element, saved: &[(String, i32)]) {
-    for (key, top) in saved {
-        if *top <= 0 {
+fn join_path(path: &[u32]) -> String {
+    path.iter().rev().map(u32::to_string).collect::<Vec<_>>().join(".")
+}
+
+/// The element at `address` under `root`, if the rebuild drew one there.
+pub fn find_by_scroll_address(root: &Element, address: &str) -> Option<Element> {
+    let (key, path) = address.split_once('>')?;
+    let mut cur = if key.is_empty() {
+        root.clone()
+    } else {
+        root.query_selector(&format!("[data-scroll-key=\"{key}\"]")).ok()??
+    };
+    for step in path.split('.').filter(|s| !s.is_empty()) {
+        let n: u32 = step.parse().ok()?;
+        let mut child = cur.first_element_child()?;
+        for _ in 0..n {
+            child = child.next_element_sibling()?;
+        }
+        cur = child;
+    }
+    Some(cur)
+}
+
+/// Record every scroll inside `root` into `marks`, under the scope the window
+/// is showing now. `scroll` does not bubble, so this listens in the capture
+/// phase. The closure is the caller's to hold for the section's life.
+pub fn listen_for_scroll(root: &Element, marks: ScrollMarks, scope: Rc<RefCell<String>>) -> Closure<dyn FnMut(web_sys::Event)> {
+    let root_for_cb = root.clone();
+    let cb = Closure::wrap(Box::new(move |e: web_sys::Event| {
+        let Some(el) = e.target().and_then(|t| t.dyn_into::<Element>().ok()) else { return };
+        let Some(address) = scroll_address(&root_for_cb, &el) else { return };
+        let key = format!("{}{SCOPE_SEP}{address}", scope.borrow());
+        let (top, left) = (el.scroll_top(), el.scroll_left());
+        let mut marks = marks.borrow_mut();
+        if top == 0 && left == 0 {
+            marks.remove(&key);
+        } else {
+            marks.insert(key, (top, left));
+        }
+    }) as Box<dyn FnMut(web_sys::Event)>);
+    root.add_event_listener_with_callback_and_bool("scroll", cb.as_ref().unchecked_ref(), true).ok();
+    cb
+}
+
+/// Put back what [`listen_for_scroll`] recorded under `scope`, after a rebuild
+/// is attached. Only writes; a mark whose element was not drawn this time is
+/// kept for the rebuild that draws it. Past the end of shorter content, the
+/// browser clamps.
+pub fn restore_scroll_marks(root: &Element, marks: &ScrollMarks, scope: &str) {
+    let marks = marks.borrow().clone();
+    for (key, (top, left)) in marks {
+        let Some((s, address)) = key.split_once(SCOPE_SEP) else { continue };
+        if s != scope {
             continue;
         }
-        if let Ok(Some(el)) = root.query_selector(&format!("[data-scroll-key=\"{key}\"]")) {
-            el.set_scroll_top(*top);
+        if let Some(el) = find_by_scroll_address(root, address) {
+            el.set_scroll_top(top);
+            el.set_scroll_left(left);
         }
     }
 }

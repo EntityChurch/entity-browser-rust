@@ -175,6 +175,12 @@ impl WindowView for ContentSiteWindow {
         &self.watch
     }
 
+    /// A page opened is read from its top; one come back to keeps its place.
+    fn scroll_scope(&self) -> String {
+        let l = self.model.current_location();
+        format!("{}/{}/{}", l.peer_id.unwrap_or_default(), l.site_id, l.page)
+    }
+
     /// AP41's original repair, now reached through the class hook. The model
     /// owns the three properties (`Unheard` keeps what we have, the
     /// `nav_generation` guard refuses to clobber a navigation that landed

@@ -436,6 +436,44 @@ fn chip(glyph: &str, word_key: &str, color: &str) -> Element {
     el
 }
 
+/// One word an app is tagged with, pressable: `event` with `value` (`B-257` U5 — a word in the
+/// Apps List sets the Tag filter to it). Same look, so a tag reads as a tag
+/// whether or not this surface lets you press it (S8).
+pub fn tag_button(ctx: &util::DomCtx, word: &str, event: &str, value: &str) -> Element {
+    let b = button_value(ctx, word, ButtonKind::Plain, event, value);
+    b.set_attribute("style", theme::TAG_PILL_BUTTON).ok();
+    b.set_attribute("data-tag", word).ok();
+    b
+}
+
+/// ⭐ **Where something stands for this person, as a small mark** (`B-257`
+/// U4) — *In My apps*, *Available*. One look for a state (S4): `label` is
+/// translated, `word` is the stable `data-mark` a gate reads.
+pub fn state_mark(label: &str, word: &str) -> Element {
+    let el = util::create_element("span");
+    el.set_attribute("style", theme::STATE_MARK).ok();
+    el.set_attribute("data-mark", word).ok();
+    util::set_text(&el, label);
+    el
+}
+
+/// ⭐ **How far along something is, as a bar** (`B-257` 12-02 (d): an install's
+/// percent). A `role="progressbar"` with its value, so a reader hears the
+/// number the bar draws; `percent` is clipped to 100.
+pub fn progress_bar(percent: u8) -> Element {
+    let p = percent.min(100);
+    let track = util::create_element("div");
+    track.set_attribute("style", theme::PROGRESS_TRACK).ok();
+    track.set_attribute("role", "progressbar").ok();
+    track.set_attribute("aria-valuemin", "0").ok();
+    track.set_attribute("aria-valuemax", "100").ok();
+    track.set_attribute("aria-valuenow", &p.to_string()).ok();
+    let fill = util::create_element("div");
+    fill.set_attribute("style", &format!("{}width:{p}%;", theme::PROGRESS_FILL)).ok();
+    util::append(&track, &fill);
+    track
+}
+
 /// Connection-status chip (S4). Use everywhere a connection state is shown.
 pub fn conn_chip(state: ConnState) -> Element {
     let (g, w, c) = state.parts();

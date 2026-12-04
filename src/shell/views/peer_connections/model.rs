@@ -74,12 +74,20 @@ fn is_desktop() -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeerConnectionsState {
     pub address: String,
+    /// Setup folded or unfolded **by a press** — `None` until the person
+    /// presses, so the first-render default (*expanded only until one route
+    /// works*) is never recorded as their choice (`B-266`, 12-03 (f)).
+    pub setup: Option<bool>,
+    /// *Connected to this desktop before* unfolded (`B-266`).
+    pub earlier: bool,
 }
 
 impl Default for PeerConnectionsState {
     fn default() -> Self {
         Self {
             address: default_address(),
+            setup: None,
+            earlier: false,
         }
     }
 }
@@ -104,19 +112,29 @@ impl PeerConnectionsState {
         };
         let mut state = Self::default();
         for (k, v) in map {
-            if k.as_text() == Some("address") {
-                if let Some(s) = v.as_text() {
-                    state.address = s.to_string();
+            match k.as_text() {
+                Some("address") => {
+                    if let Some(s) = v.as_text() {
+                        state.address = s.to_string();
+                    }
                 }
+                Some("setup") => state.setup = v.as_bool(),
+                Some("earlier") => state.earlier = v.as_bool().unwrap_or(false),
+                _ => {}
             }
         }
         state
     }
 
     pub fn to_entity(&self) -> Entity {
-        let data = entity_ecf::to_ecf(&entity_ecf::cbor_map! {
-            "address" => entity_ecf::text(&self.address)
-        });
+        let mut map = entity_ecf::cbor_map! {
+            "address" => entity_ecf::text(&self.address),
+            "earlier" => entity_ecf::bool_val(self.earlier)
+        };
+        if let (Some(open), entity_ecf::Value::Map(entries)) = (self.setup, &mut map) {
+            entries.push((entity_ecf::text("setup"), entity_ecf::bool_val(open)));
+        }
+        let data = entity_ecf::to_ecf(&map);
         Entity::new(STATE_TYPE, data).unwrap()
     }
 }
@@ -173,17 +191,17 @@ pub struct PeerConnectionsModel {
     folds: Arc<Mutex<Folds>>,
 }
 
-/// The window's folds, in memory: a person's view of the window, gone on reload.
+/// The window's folds as shown. What the person pressed is durable
+/// ([`PeerConnectionsState::setup`] / [`PeerConnectionsState::earlier`],
+/// `B-266`); this is the latch over it.
 #[derive(Debug, Default)]
 struct Folds {
-    /// Setup unfolded? `None` until the first render decides, from whether a
-    /// route works yet (`REFERENCE-CONNECTIONS-UI` §3: *expanded only until one
-    /// route works*). **Latched**: decided once, then only the person's press
-    /// changes it, so adding a node does not fold the form it was added from.
+    /// Setup unfolded? `None` until the first render decides — from the
+    /// person's stored press, else from whether a route works yet
+    /// (`REFERENCE-CONNECTIONS-UI` §3: *expanded only until one route works*).
+    /// **Latched**: decided once, then only the person's press changes it, so
+    /// adding a node does not fold the form it was added from.
     setup: Option<bool>,
-    /// *Connected to this desktop before* unfolded? Folded until pressed: they are
-    /// not waiting, and eight of them are what made the list confusing (11-30 (i)).
-    earlier: bool,
 }
 
 /// The open *name it* question, before it is projected for the renderer.
@@ -320,7 +338,17 @@ impl PeerConnectionsModel {
                 let s = self.inner.clone();
                 move || s.lock().unwrap().to_entity()
             },
-            move |e| *inner.lock().unwrap() = PeerConnectionsState::from_entity(e),
+            {
+                let folds = self.folds.clone();
+                move |e| {
+                    let st = PeerConnectionsState::from_entity(e);
+                    // A stored press outranks the first render's guess.
+                    if st.setup.is_some() {
+                        folds.lock().unwrap().setup = None;
+                    }
+                    *inner.lock().unwrap() = st;
+                }
+            },
         )
     }
 
@@ -645,8 +673,9 @@ impl PeerConnectionsModel {
         // Read once, into locals: a guard taken inside the literal below lives to
         // the end of the statement, and a second one would wait on it forever.
         let (setup_open, earlier_open) = {
+            let st = self.inner.lock().unwrap();
             let mut folds = self.folds.lock().unwrap();
-            (*folds.setup.get_or_insert(in_force.is_none()), folds.earlier)
+            (*folds.setup.get_or_insert(st.setup.unwrap_or(in_force.is_none())), st.earlier)
         };
         PeerConnectionsOutput {
             window_id: self.window_id,
@@ -733,16 +762,26 @@ impl PeerConnectionsModel {
         *self.name_form.lock().unwrap() = None;
     }
 
-    /// Fold or unfold Setup. A press before any render opens it.
-    pub fn toggle_setup(&self) {
-        let mut folds = self.folds.lock().unwrap();
-        folds.setup = Some(!folds.setup.unwrap_or(false));
+    /// Fold or unfold Setup, and record it (`B-266`). A press before any
+    /// render opens it.
+    pub fn toggle_setup(&self, peers: &Peers) {
+        let open = {
+            let mut folds = self.folds.lock().unwrap();
+            let open = !folds.setup.unwrap_or(false);
+            folds.setup = Some(open);
+            open
+        };
+        self.inner.lock().unwrap().setup = Some(open);
+        self.persist_state(peers);
     }
 
-    /// Fold or unfold *Connected to this desktop before*.
-    pub fn toggle_earlier(&self) {
-        let mut folds = self.folds.lock().unwrap();
-        folds.earlier = !folds.earlier;
+    /// Fold or unfold *Connected to this desktop before*, and record it.
+    pub fn toggle_earlier(&self, peers: &Peers) {
+        {
+            let mut st = self.inner.lock().unwrap();
+            st.earlier = !st.earlier;
+        }
+        self.persist_state(peers);
     }
 
     pub fn close_share_next(&self) {
@@ -1143,6 +1182,29 @@ mod tests {
              nothing and the row would survive the click — the renderer must not \
              offer it. A visible no-op is the same disease as the silent Connect."
         );
+    }
+
+    /// ⭐ `B-266`: what the person folded comes back on a reload — and the
+    /// first render's own guess about Setup is never recorded as their choice.
+    #[tokio::test]
+    async fn the_folds_you_pressed_come_back_on_a_reload() {
+        let peers = Peers::new_direct();
+        let pid = peers.system_peer_id().to_string();
+        let dials = crate::adapters::connectivity::dial_markers::DialMarkers::new();
+        let attempt = crate::adapters::runtime::connect_attempt::ConnectAttempt::new();
+        let mut model = PeerConnectionsModel::new(7, pid.clone());
+        model.initialize(&peers);
+        let first = model.render_output(&peers, &dials, &attempt, false);
+        assert!(model.inner.lock().unwrap().setup.is_none(), "the first render's guess is not a press");
+        model.toggle_setup(&peers);
+        model.toggle_earlier(&peers);
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+
+        let mut again = PeerConnectionsModel::new(7, pid);
+        again.initialize(&peers);
+        let out = again.render_output(&peers, &dials, &attempt, false);
+        assert_eq!(out.setup_open, !first.setup_open, "Setup's fold did not come back");
+        assert!(out.earlier_open, "the earlier list's fold did not come back");
     }
 
     /// The connect outcome reaches the render output, so the window can report

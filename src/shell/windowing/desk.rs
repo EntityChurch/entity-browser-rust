@@ -153,8 +153,42 @@ impl Desk {
         Desk { id, pinned, shaped: false, parcel: Parcel::Slot, slots: vec![None], focus: 0 }
     }
 
+    /// A desk rebuilt from its recorded parts — **the one door a stored desk
+    /// comes back through** ([`crate::shell::windowing::window_layout`]).
+    ///
+    /// `None` for anything that breaks this type's invariants, checked here
+    /// rather than trusted: the parts were decoded from an entity another build
+    /// (or another device) wrote. Slot count matches the parcel, the parcel is
+    /// well formed, the focus is a slot, and no window is in two slots.
+    pub fn from_parts(
+        id: DeskId,
+        pinned: bool,
+        shaped: bool,
+        parcel: Parcel,
+        slots: Vec<Option<WindowId>>,
+        focus: usize,
+    ) -> Option<Desk> {
+        if !parcel.is_well_formed() || slots.len() != parcel.slot_count() || focus >= slots.len() {
+            return None;
+        }
+        let mut seen: Vec<WindowId> = Vec::new();
+        for w in slots.iter().flatten() {
+            if seen.contains(w) {
+                return None;
+            }
+            seen.push(*w);
+        }
+        Some(Desk { id, pinned, shaped, parcel, slots, focus })
+    }
+
     pub fn id(&self) -> DeskId {
         self.id
+    }
+
+    /// Was this desk made to stay — the home desk, or one from `+`? The
+    /// recorded half of [`Self::kept`]; the other half is [`Self::shaped`].
+    pub fn pinned(&self) -> bool {
+        self.pinned
     }
 
     /// Must this desk survive going empty? **Pinned or shaped** — a desk you

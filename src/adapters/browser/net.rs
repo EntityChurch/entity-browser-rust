@@ -88,6 +88,47 @@ pub struct BoundedResponse {
     pub text: String,
 }
 
+/// ⛔ **Did the origin answer a file it does not hold with its own page?**
+///
+/// A single-page-app host answers an absent path with `200` and `index.html`,
+/// and says nothing about having done so. Tauri's `tauri://` protocol does it
+/// (`p` → `p.html` → `p/index.html` → `index.html`, `tauri` 2.11
+/// `AppManager::get_asset`), and so do the SPA-fallback rules of the common
+/// static hosts. Read as data, the page is a malformed deployment document,
+/// a pointer that will not decode, or a `sites.list` of 2,474 "site ids" that
+/// are lines of our own HTML and script — each then polled as a site
+/// (measured on the desktop, 12-03 (g)). `B-231` closed this for the desktop's
+/// app server with `ExactPaths`; the WebView never goes through that server,
+/// so it is closed here, for every origin, where the read is made.
+///
+/// The rule: an HTML body for an address that is not a page is the host's
+/// fallback, i.e. **absent**. A page is a path ending in `/`, `.html` or
+/// `.htm` — `build_update` reads `/` and must still get it.
+///
+/// ⛔ **The BODY decides, not the label** (`B-271`). Tauri labels every
+/// address with no file ending `text/html` (`tauri-utils` `MimeType::parse`
+/// falls back to `Html`), so a real content entity at `content/00/ab/00ab…`
+/// arrives labelled HTML. Judged on the label alone, every app release the
+/// desktop serves read as absent. A fallback page starts with `<`; no CBOR
+/// entity can (`0x3C` is a reserved initial byte), and neither can JSON or a
+/// `sites.list`.
+pub fn is_page_fallback(url: &str, content_type: Option<&str>, body: &[u8]) -> bool {
+    let is_html = content_type
+        .map(|ct| ct.trim().to_ascii_lowercase().starts_with("text/html"))
+        .unwrap_or(false);
+    if !is_html {
+        return false;
+    }
+    let body = body.strip_prefix(b"\xEF\xBB\xBF".as_slice()).unwrap_or(body);
+    if body.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'<') {
+        return false;
+    }
+    let path = url.split(['?', '#']).next().unwrap_or("");
+    let path = path.split_once("://").map_or(path, |(_, rest)| rest.find('/').map_or("/", |i| &rest[i..]));
+    let path = path.to_ascii_lowercase();
+    !(path.is_empty() || path.ends_with('/') || path.ends_with(".html") || path.ends_with(".htm"))
+}
+
 /// Clears the deadline timer and drops its closure on **every** exit path —
 /// success, HTTP error, parse failure, or early `?`.
 ///
@@ -160,8 +201,69 @@ pub async fn fetch_text_bounded(url: &str, deadline_ms: i32) -> Option<BoundedRe
             text: String::new(),
         });
     }
+    let content_type = resp.headers().get("content-type").ok().flatten();
     // Still inside the deadline: an origin that sends headers and then stalls
     // the body is the same failure one step later.
     let text = JsFuture::from(resp.text().ok()?).await.ok()?.as_string()?;
+    // The host's own page for a file it does not hold is a 404, not a body.
+    if is_page_fallback(url, content_type.as_deref(), text.as_bytes()) {
+        tracing::debug!(url, "net: the origin answered with its page — absent");
+        return Some(BoundedResponse { status: 404, ok: false, text: String::new() });
+    }
     Some(BoundedResponse { status, ok, text })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_page_fallback;
+
+    const HTML: Option<&str> = Some("text/html; charset=utf-8");
+    /// What tauri sends back for an absent path: our own `index.html`.
+    const PAGE: &[u8] = b"\n<!DOCTYPE html><html lang=\"en\"><head>";
+
+    /// The shapes measured on the desktop, 12-03 (g): every one came back as
+    /// `index.html`, and every one is a file, not a page.
+    #[test]
+    fn a_page_for_a_data_file_is_the_hosts_fallback() {
+        for url in [
+            "tauri://localhost/2KHPSR/sites.list",
+            "tauri://localhost/2KHPSR/sites/try {/manifest.bin",
+            "tauri://localhost/2KHPSR/app/application/catalog.bin",
+            "/entity-deployment.json",
+            "https://example.org/content/00/ab/00abcdef",
+            "https://example.org/builds.json?x=1",
+        ] {
+            assert!(is_page_fallback(url, HTML, PAGE), "{url}");
+        }
+    }
+
+    /// A page asked for as a page is the answer, not a fallback —
+    /// `build_update` reads `/`.
+    #[test]
+    fn a_page_asked_for_as_a_page_is_kept() {
+        for url in ["/", "https://example.org", "https://example.org/", "/docs/index.html", "/a.HTM#top", "/?worker=1"] {
+            assert!(!is_page_fallback(url, HTML, PAGE), "{url}");
+        }
+    }
+
+    /// Anything not HTML is whatever the origin says it is.
+    #[test]
+    fn a_body_that_is_not_html_is_never_a_fallback() {
+        for ct in [None, Some("application/octet-stream"), Some("application/json"), Some("text/plain")] {
+            assert!(!is_page_fallback("/entity-deployment.json", ct, PAGE), "{ct:?}");
+        }
+        assert!(is_page_fallback("/x.bin", Some("  TEXT/HTML"), PAGE));
+    }
+
+    /// ⛔ `B-271`: tauri labels every address with no ending `text/html`, so a
+    /// real entity at a content address arrives labelled HTML. Its bytes are
+    /// the answer, and they are not a page.
+    #[test]
+    fn a_real_body_labelled_html_is_kept() {
+        let url = "tauri://localhost/content/00/5d/005db18369711609";
+        for body in [&[0xA4u8, 0x64, 0x74, 0x79][..], b"{\"v\":1}", b"2KHPSR\n", b""] {
+            assert!(!is_page_fallback(url, HTML, body), "{body:?}");
+        }
+        assert!(is_page_fallback(url, HTML, b"\xEF\xBB\xBF  <!doctype html>"), "a BOM and whitespace before the page");
+    }
 }

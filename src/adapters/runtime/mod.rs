@@ -6,5 +6,6 @@ pub mod connect_attempt;
 // The visible outcome of the Offer button — the counterpart of
 // `connect_attempt` for the other control that could complete in silence.
 pub mod offer_attempt;
+pub mod press_owner;
 pub mod pull_attempt;
 pub mod refresh_ledger;

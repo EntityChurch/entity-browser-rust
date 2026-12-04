@@ -201,6 +201,8 @@ impl WindowView for ProgramsWindow {
                     icon: None,
                     category: None,
                     tags: Vec::new(),
+                    mark: None,
+                    install: None,
                 })
                 .collect();
             let empty = crate::i18n::t("programs.empty", &[]);
@@ -244,6 +246,10 @@ impl WindowView for ProgramsWindow {
                     debug: None,
                     registry_pinned: false,
                     walk: None,
+                    unreachable: None,
+                    in_registry: false,
+                    // Nine built-in programs: no List to choose.
+                    layout: None,
                 },
             );
             return;

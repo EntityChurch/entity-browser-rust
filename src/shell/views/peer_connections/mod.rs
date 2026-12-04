@@ -512,12 +512,12 @@ impl WindowView for PeerConnectionsWindow {
                         false
                     }
                     "setup_toggle" => {
-                        self.model.toggle_setup();
+                        self.model.toggle_setup(peers);
                         self.watch.mark_dirty();
                         false
                     }
                     "earlier_toggle" => {
-                        self.model.toggle_earlier();
+                        self.model.toggle_earlier(peers);
                         self.watch.mark_dirty();
                         false
                     }

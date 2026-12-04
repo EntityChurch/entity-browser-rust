@@ -275,11 +275,15 @@ fn render_setup(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomCtx) 
 /// a `tracing::error!`, and a *successful* dial reported nowhere the user was
 /// looking. Pressing Connect and being told nothing is indistinguishable from a
 /// dead button (D13).
-fn render_connect_outcome(card: &Element, output: &PeerConnectionsOutput) {
+fn render_connect_outcome(card: &Element, output: &PeerConnectionsOutput, ctx: &DomCtx) {
     use crate::adapters::runtime::connect_attempt::ConnectOutcome;
     let Some((addr, outcome)) = &output.last_attempt else {
         return;
     };
+    // Pressed in another Peer Connections window: it reports there (`B-262`).
+    if !ctx.connect_attempt.owner.shown_in(ctx.window_id) {
+        return;
+    }
     let line = match outcome {
         ConnectOutcome::Dialing => {
             components::loading(&crate::i18n::t("peerconn.connect_dialing", &[("addr", addr)]))
@@ -408,7 +412,7 @@ fn rows_table(card: &Element, rows: &[&KnownPeer], output: &PeerConnectionsOutpu
                 answered,
             })) = &output.last_attempt
             {
-                if expected == &kp.remote_pid {
+                if expected == &kp.remote_pid && ctx.connect_attempt.owner.shown_in(ctx.window_id) {
                     util::append(&wrap, &someone_else(output, addr, expected, answered));
                 }
             }
@@ -432,6 +436,9 @@ fn rows_table(card: &Element, rows: &[&KnownPeer], output: &PeerConnectionsOutpu
                         expect: Some(kp.remote_pid.clone()),
                     },
                 );
+                // This window pressed: the dial reports here (`B-262`).
+                let (owner, wid) = (ctx.connect_attempt.owner.clone(), ctx.window_id);
+                ctx.listen(&btn, "click", move |_| owner.claim(wid));
                 util::append(&wrap, &btn);
             }
             // Forget on every REMEMBERED row — a remembered link can read a
@@ -510,6 +517,7 @@ fn render_connect(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomCtx
         let drafts = ctx.drafts.clone();
         let initial = output.address_input_initial.clone();
         let from_pid = output.bound_peer.peer_id.clone();
+        let (owner, wid) = (ctx.connect_attempt.owner.clone(), ctx.window_id);
         ctx.listen(&btn, "click", move |_| {
             // Submit-time read: the draft when the user typed (or scanned),
             // else the render's initial (the untouched suggestion).
@@ -525,6 +533,7 @@ fn render_connect(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomCtx
                 // typed and left them retyping an address they could no longer
                 // see. The outcome line below reports what happened to it; the
                 // user clears the field when they're done with it, not us.
+                owner.claim(wid);
                 actions.push(Action::ConnectPeer { peer_id: from_pid.clone(), addr, expect: None });
                 rp();
             }
@@ -578,7 +587,7 @@ fn render_connect(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomCtx
     // What happened to the last press. Without this the action was silent in
     // both directions — a failure showed nothing, and a success whose row the
     // user wasn't watching also showed nothing (D13, the reported bug).
-    render_connect_outcome(&card, output);
+    render_connect_outcome(&card, output, ctx);
     render_find_outcome(&card, output);
 
     // Scan a device's QR to populate the address (outbound: I scan them).

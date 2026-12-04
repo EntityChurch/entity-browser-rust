@@ -83,6 +83,7 @@ enum Care {
 const CARE: &[(&str, Care)] = &[
     // -- The AP41 class: `initialize` caches a construction read. -----------
     ("chain_trace", Care::Hydrates),
+    ("chat", Care::Hydrates),
     ("content_site", Care::Hydrates),
     ("entity_tree", Care::Hydrates),
     ("execute_console", Care::Hydrates),

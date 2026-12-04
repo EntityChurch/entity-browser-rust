@@ -62,6 +62,7 @@ pub fn standard_window_types() -> Vec<WindowType> {
         QueryConsoleWindow::window_type(),
         RegistryBrowserWindow::window_type(),
         SettingsWindow::window_type(),
+        crate::shell::views::keybinds::KeybindsWindow::window_type(),
         EventLogWindow::window_type(),
         FeedWindow::window_type(),
         PeerManagementWindow::window_type(),
@@ -133,6 +134,7 @@ pub fn window_groups() -> Vec<(WindowCategory, Vec<&'static str>)> {
                 "System Overview",
                 "System Monitor",
                 "Settings",
+                "Keybinds",
                 "Theme Editor",
                 "Peers",
                 "Peer Connections",
@@ -227,7 +229,9 @@ mod tests {
         // Before it, nothing in the product read the shares prefix, so every
         // standing cross-peer grant this host authored was invisible to the
         // person who authorized it (`B-9`'s rule, met from the other side).
-        assert_eq!(meta.len(), 29, "the standard roster is 29 windows");
+        // 29 → 30: Keybinds — the keyboard panel out of Settings into a
+        // window of its own (the operator, 12-03 (f)).
+        assert_eq!(meta.len(), 30, "the standard roster is 30 windows");
         // **System-scoped, and it was already so while it sat in the Apps &
         // Content menu.** A registry pin is deployment infrastructure read from
         // the durable `SessionConfig`, not a property of whichever peer a window

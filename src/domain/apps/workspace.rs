@@ -106,7 +106,13 @@ pub const NOT_SAVED_YET: &str = "not-saved-yet";
 
 /// Largest single file a save accepts. The app holds it in memory to send it,
 /// and so does the host to chunk it.
-pub const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
+///
+/// **64 MiB, the per-save cap**, since 12-03 (`BR-15`, `B-263`): at 32 MiB Nix
+/// could not keep a 56 MB NAR and downloaded it again on every install. A file
+/// may be a whole save on its own, and no larger — the save is one message.
+/// Matches `app_fs::MAX_WHOLE_READ`, so what is saved can be read back whole.
+/// Bigger needs a ranged / by-reference save, not a bigger number.
+pub const MAX_FILE_BYTES: u64 = MAX_SAVE_BYTES;
 /// Largest total a single save accepts. An app with more to save sends it in
 /// more than one batch.
 pub const MAX_SAVE_BYTES: u64 = 64 * 1024 * 1024;
@@ -769,6 +775,17 @@ mod tests {
         let r = block_on(save(&s, P, &[file("f", 0o100644, b"x")], &[])).unwrap();
         assert_eq!(r.failed[0].1, Refusal::BadMode);
         assert!(list(&s, P).unwrap().0.is_empty());
+    }
+
+    /// `BR-15` (`B-263`): the operator's NAR — 56,515,872 bytes, refused at
+    /// 32 MiB — is kept when it is a save on its own.
+    #[test]
+    fn a_file_over_32_mib_alone_in_a_save_is_kept() {
+        let s = MemStore::default();
+        let nar = vec![7u8; 56_515_872];
+        let r = block_on(save(&s, P, &[file("nix/nar/x.nar.zst", 0o644, &nar)], &[])).unwrap();
+        assert!(r.failed.is_empty(), "refused: {:?}", r.failed);
+        assert_eq!(r.saved, 1);
     }
 
     #[test]

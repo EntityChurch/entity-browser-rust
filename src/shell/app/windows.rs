@@ -28,21 +28,20 @@ impl EntityApp {
     /// # Why this needs no new durable shape
     ///
     /// Every piece it stands on already exists and is already gated: the entry
-    /// carries `(id, type_name, peer_id)`; [`crate::shell::windowing::window::WindowManager::spawn_at`]
-    /// makes the re-opened pair **claim its own id**, so `window_state_path`
+    /// carries `(id, type_name, peer_id)`; [`crate::shell::windowing::window::WindowManager::reopen`]
+    /// makes the re-opened window **claim its own recorded id**, so `window_state_path`
     /// lands on its own state; and the view hydrates through
     /// [`crate::shell::windowing::window_hydration`], which is also what brings a mounted app back
     /// (the `selected` naming it lives on that same per-window entity). **No new
-    /// entity, no new path, no new key.** The expensive half — keying durable
-    /// identity `(type_name, peer_id)` rather than by `WindowId`, because ids
-    /// restart at 1 — was the index's whole point and was already paid for.
+    /// entity, no new path, no new key.** A window's identity is its recorded
+    /// id; `(type_name, peer_id)` is only what a *user's* open claims by, oldest
+    /// first. ⛔ Treating the pair as identity lost every Apps window but one
+    /// on each reload (`B-259`).
     ///
-    /// ⛔ **This restores WHICH windows, not WHERE they were.** Desks, parcels
-    /// and slot occupancy are renderer-owned and die with the tab (B-37), so a
-    /// restored window is placed by the ordinary insertion rule for whatever
-    /// mode is in force. That is a deliberate scope line: B-37 needs a bounded
-    /// durable shape *and* a visible reset (B-44) before it can ship, and
-    /// *which* is coherent without *where* while the reverse cannot exist.
+    /// This restores WHICH windows. **WHERE they were** is the window layout,
+    /// adopted straight after this by [`Self::adopt_window_layout`] (B-37); a
+    /// window the layout does not place is placed by the ordinary insertion
+    /// rule for the mode in force.
     ///
     /// # The three things it refuses to do
     ///
@@ -57,8 +56,9 @@ impl EntityApp {
     ///    window could not render in a degraded way. B-22 is the scar — a
     ///    retired peer surviving window-state restore 404'd every site fetch.
     /// 3. **Duplicate a window that is already open.** The startup surface
-    ///    spawns first and claims its pair; `find_open` is the same identity
-    ///    test singleton windows use.
+    ///    spawns first and may claim a recorded id; that id is skipped. ⛔ By
+    ///    id, never by `(type, peer)` — that collapsed every Apps window to one
+    ///    and lost the rest on each reload (`B-259`).
     pub(super) fn restore_windows(
         &mut self,
         entries: Vec<crate::shell::windowing::window_index::WindowIndexEntry>,
@@ -71,6 +71,12 @@ impl EntityApp {
         if !enabled {
             // D13: a boot that deliberately restored nothing must be
             // distinguishable from one where the walk silently did nothing.
+            // Fresh slate for what the person opens next too, not only for what
+            // boot would have opened: with the claims left installed, the first
+            // Apps window opened took the oldest one and started last session's
+            // app (`B-259`, operator 12-03). The startup surface above has
+            // already taken its own — a configured boot window keeps its place.
+            self.window_manager.withhold_claims();
             tracing::info!(
                 candidates = entries.len(),
                 "window restore: skipped — 'restore windows' is off (fresh slate)"
@@ -79,18 +85,14 @@ impl EntityApp {
         }
         let _ = system_pid;
         let hosted = self.peer_manager.peer_ids();
-        // Every pair already on screen — the startup surface's, if it spawned.
-        let already_open: Vec<(String, String)> = self
+        // Every window already on screen — the startup surface's, if it
+        // spawned. By id: a pair is a kind of window, not a window (`B-259`).
+        let already_open: Vec<crate::shell::windowing::window::WindowId> = self
             .window_manager
             .windows
             .iter()
             .filter(|w| w.open)
-            .map(|w| {
-                (
-                    crate::shell::windowing::window::canonical_window_type(w.view.type_name()).to_string(),
-                    w.view.peer_id().to_string(),
-                )
-            })
+            .map(|w| w.id)
             .collect();
         // ⭐ **The decision is `window_index::plan_restore`, not this function.**
         // This half is wasm-only, so anything decided here is unreachable from
@@ -118,7 +120,7 @@ impl EntityApp {
                 } => {
                     match self
                         .window_manager
-                        .spawn_at(type_name, peer_id, None, &self.peer_manager)
+                        .reopen(*recorded_id, type_name, peer_id, &self.peer_manager)
                     {
                         Some(id) => {
                             restored += 1;
@@ -334,10 +336,15 @@ impl EntityApp {
                     if !reusable.iter().any(|(t, _)| *t == window_type) {
                         reusable.push((window_type, self.window_manager.open_of(window_type, system_pid)));
                     }
-                    let open = reusable
-                        .iter_mut()
-                        .find(|(t, _)| *t == window_type)
-                        .and_then(|(_, ids)| (!ids.is_empty()).then(|| ids.remove(0)));
+                    // ⛔ Never the oldest window blindly: with several Apps
+                    // windows that re-aimed one running an app and replaced it
+                    // (`B-260`). A window aimed at this already, or holding
+                    // nothing, is reused; with none, a new window.
+                    let (wm, pm) = (&self.window_manager, &self.peer_manager);
+                    let open = reusable.iter_mut().find(|(t, _)| *t == window_type).and_then(|(_, ids)| {
+                        let i = ids.iter().position(|&id| wm.get(id).is_some_and(|w| !w.view.aim_would_replace(&target, pm)))?;
+                        Some(ids.remove(i))
+                    });
                     let (id, reused) = match open.and_then(|id| self.window_manager.get_mut(id).map(|w| (id, w))) {
                         Some((id, win)) => {
                             win.view.aim(&target, &self.peer_manager);
@@ -454,5 +461,128 @@ impl EntityApp {
         );
         self.window_index_witness = Some(entity.data.clone());
         self.peer_manager.dispatch_write(&pid, path, entity);
+    }
+
+    /// Put the previous session's **layout** back — desks, parcels, slots, the
+    /// desk in view, solo's window and the maximize — and decide whether this
+    /// session may write its own over it (`window_layout::writable`).
+    ///
+    /// Called once, at boot, **straight after [`Self::restore_windows`]** and
+    /// before the next frame; the module docs give the ordering argument. A
+    /// layout with restore off is not adopted (*fresh slate*) and not written
+    /// over, so turning restore back on brings the layout back with the
+    /// windows.
+    pub(super) fn adopt_window_layout(
+        &mut self,
+        layout: Option<crate::shell::windowing::window_layout::WindowLayout>,
+        outcome: crate::shell::windowing::window_layout::LayoutLoad,
+        restore_on: bool,
+    ) {
+        self.window_layout_writable = crate::shell::windowing::window_layout::writable(outcome, restore_on);
+        let Some(layout) = layout else { return };
+        if !restore_on {
+            tracing::info!("window layout: not adopted — 'restore windows' is off (fresh slate); the record is kept");
+            return;
+        }
+        let open: Vec<crate::shell::windowing::window::WindowId> =
+            self.window_manager.windows.iter().filter(|w| w.open).map(|w| w.id).collect();
+        let layout = layout.adopt(&open);
+        // A startup surface configured to boot maximized was applied first and
+        // is the deployment's explicit choice; the record does not replace it.
+        if self.maximized_window.is_none() {
+            self.maximized_window = layout.maximized;
+        }
+        let desks = layout.desks.desks().len();
+        let placed: usize = layout.desks.desks().iter().map(|d| d.windows().len()).sum();
+        match self.dom.as_mut() {
+            Some(dom) => {
+                dom.adopt_window_layout(layout, &open);
+                tracing::info!(desks, placed, open = open.len(), "window layout: adopted");
+            }
+            // Not a silent drop (D13): without a renderer there is nothing to
+            // place into, and the first frame that has one would write a
+            // default over the record — so this session does not write.
+            None => {
+                self.window_layout_writable = false;
+                tracing::warn!("window layout: no renderer to adopt into — keeping the record, not writing this session");
+            }
+        }
+    }
+
+    /// Keep the durable **window layout** in step with the renderer — the
+    /// window index's witness pattern, for *where* rather than *which*.
+    ///
+    /// Derived from [`crate::shell::dom::DomRenderer::window_layout`] every
+    /// frame and written on a byte difference, so the dozen click handlers that
+    /// split, resize, move, switch desks or arrange need not each remember to
+    /// save (AP44) — and a thirteenth is covered the day it is added. Written to
+    /// the PRIMARY peer beside the index whose ids it names.
+    pub(super) fn sync_window_layout(&mut self) {
+        if !self.window_layout_writable {
+            return;
+        }
+        let Some(dom) = self.dom.as_ref() else { return };
+        let entity = dom.window_layout(self.maximized_window).to_entity();
+        if self.window_layout_witness.as_deref() == Some(entity.data.as_slice()) {
+            return;
+        }
+        let pid = self.peer_manager.primary_peer_id().to_string();
+        let path = crate::app_paths::window_layout_path(crate::app_paths::APP_ID, &pid);
+        tracing::debug!(path = %path, bytes = entity.data.len(), "persisting window layout");
+        self.window_layout_witness = Some(entity.data.clone());
+        self.peer_manager.dispatch_write(&pid, path, entity);
+    }
+
+    /// Put the shell's own choices back (`B-265`) and decide whether this
+    /// session may write its own. The record is the authority for the registry
+    /// pin once read — a pin made on another machine arrives, an unpin there
+    /// unpins here — and with no record the mirror's pin stands and the first
+    /// frame writes it into the tree.
+    pub(super) fn adopt_shell_choices(&mut self, read: crate::shell::windowing::shell_choices::BootRead) {
+        self.shell_choices_writable = read.is_some();
+        let Some(Some(choices)) = read else { return };
+        if choices.registry_pin != crate::shell::session_config::user_registry_pin() {
+            tracing::info!(pinned = choices.registry_pin.is_some(), "shell choices: the registry pin follows the record");
+            crate::shell::session_config::set_user_registry_pin(choices.registry_pin.clone());
+        }
+        match self.dom.as_mut() {
+            Some(dom) => dom.adopt_shell_choices(&choices),
+            None => {
+                self.shell_choices_writable = false;
+                tracing::warn!("shell choices: no renderer to adopt into — keeping the record, not writing this session");
+                return;
+            }
+        }
+        tracing::info!(groups = choices.groups.len(), spawn_peer = %choices.spawn_peer, "shell choices: adopted");
+    }
+
+    /// Keep the shell's own choices in the tree (`B-265`) — the layout's
+    /// witness: derived every frame, written on a byte change.
+    pub(super) fn sync_shell_choices(&mut self) {
+        if !self.shell_choices_writable {
+            return;
+        }
+        let Some(dom) = self.dom.as_ref() else { return };
+        let mut choices = dom.shell_choices();
+        choices.registry_pin = crate::shell::session_config::user_registry_pin();
+        let entity = choices.to_entity();
+        if self.shell_choices_witness.as_deref() == Some(entity.data.as_slice()) {
+            return;
+        }
+        let pid = self.peer_manager.primary_peer_id().to_string();
+        let path = crate::app_paths::shell_choices_path(crate::app_paths::APP_ID, &pid);
+        self.shell_choices_witness = Some(entity.data.clone());
+        self.peer_manager.dispatch_write(&pid, path, entity);
+    }
+
+    /// **Reset window layout** (`B-44`, Settings → Windows): one home desk,
+    /// undivided, nothing closed. The renderer resets; the next frame's
+    /// [`Self::sync_window_layout`] records it — one writer either way.
+    pub(super) fn reset_window_layout(&mut self) {
+        self.maximized_window = None;
+        if let Some(dom) = self.dom.as_mut() {
+            dom.reset_window_layout();
+        }
+        tracing::info!("window layout: reset to one home desk (nothing closed)");
     }
 }

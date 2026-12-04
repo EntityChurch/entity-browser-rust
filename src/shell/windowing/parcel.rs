@@ -19,8 +19,9 @@
 //!
 //! Here a slot is a tree node and costs nothing to leave empty. ⇒ So this type
 //! carries **no window reference at all** — a `Slot` is pure geometry, and
-//! *which* window is in it is an assignment held beside the parcel, keyed
-//! `(type_name, peer_id)` (`DESIGN-2026-10-26-a` §1.2, which is AP42's repair).
+//! *which* window is in it is an assignment held beside the parcel, by window
+//! id (`desk.rs`'s occupancy). `DESIGN-2026-10-26-a` §1.2 proposed
+//! `(type_name, peer_id)`; that key cannot tell two Apps windows apart (`B-259`).
 //! That split is deliberate: a parcel stays a plain value you can compare,
 //! store and test, and a desk with no windows still has its slots.
 //!
@@ -326,6 +327,44 @@ impl Parcel {
             Parcel::Slot => 1,
             Parcel::Split { children, .. } => children.iter().map(Parcel::slot_count).sum(),
         }
+    }
+
+    /// The deepest nesting and the most slots a parcel read back from the tree
+    /// may have. Nothing on screen gets near either (a slot below
+    /// [`crate::shell::windowing::desk::MinTile`] is unusable long before); they bound
+    /// what a decoder will walk, so a corrupt or hostile record costs a refusal
+    /// rather than a stack.
+    pub const MAX_DEPTH: usize = 32;
+    pub const MAX_SLOTS: usize = 256;
+
+    /// Is this a parcel every function here can be handed? Every split has
+    /// children, one positive finite weight per child, and the whole is within
+    /// [`Self::MAX_DEPTH`] / [`Self::MAX_SLOTS`].
+    ///
+    /// Nothing built here can fail it; it exists for a parcel **decoded from an
+    /// entity**, which is the case the type's invariant note names
+    /// (*"this value may one day be decoded from an entity another build
+    /// wrote"*). That day is `crate::shell::windowing::window_layout`.
+    pub fn is_well_formed(&self) -> bool {
+        fn walk(p: &Parcel, depth: usize, slots: &mut usize) -> bool {
+            if depth > Parcel::MAX_DEPTH {
+                return false;
+            }
+            match p {
+                Parcel::Slot => {
+                    *slots += 1;
+                    *slots <= Parcel::MAX_SLOTS
+                }
+                Parcel::Split { weights, children, .. } => {
+                    !children.is_empty()
+                        && weights.len() == children.len()
+                        && weights.iter().all(|w| w.is_finite() && *w > 0.0)
+                        && children.iter().all(|c| walk(c, depth + 1, slots))
+                }
+            }
+        }
+        let mut slots = 0;
+        walk(self, 0, &mut slots)
     }
 
     /// Divide slot `index` in two, putting the new slot on the given side.

@@ -470,6 +470,11 @@ The current `Action` enum is flat. Evolution toward discoverable
 commands bindable to keyboard shortcuts and available in contextual
 menus.
 
+The first slice landed 2026-12-03 without a registry: `crate::shell::keyboard`
+holds one table of app-wide bindings that the document listener matches and
+the Keybinds window lists (Alt+A, Alt+], Alt+[), each mapped to an existing
+`Action`. A registry is the step after it, not a prerequisite.
+
 ### Targeted refresh (future)
 
 Currently: full DOM rebuild on any change. Target: subscription-based

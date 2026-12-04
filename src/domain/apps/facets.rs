@@ -84,6 +84,25 @@ pub fn category_of<'a>(tags: &'a [String], category: Option<&'a str>) -> Option<
     facet(tags, CATEGORY).or(category)
 }
 
+/// ⭐ **The words a person sees on an app** (`B-257` U4): its category (the
+/// facet, else the field) and every bare word, in that order, each once. Other
+/// facets are not shown — `maturity:` is its own mark, and an unknown axis is a
+/// publisher's machinery, not a word.
+pub fn shown_tags<'a>(tags: &'a [String], category: Option<&'a str>) -> Vec<&'a str> {
+    let mut out: Vec<&'a str> = Vec::new();
+    if let Some(c) = category_of(tags, category) {
+        out.push(c);
+    }
+    for t in tags {
+        if let Tag::Word(w) = parse(t) {
+            if !out.contains(&w) {
+                out.push(w);
+            }
+        }
+    }
+    out
+}
+
 /// The convention's reserved axis. Anything but `labs` / `debug` — including
 /// no `maturity:` tag at all — is [`Maturity::Stable`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -219,6 +238,15 @@ mod tests {
         assert_eq!(category_of(&tags(&["puzzle", "maturity:labs"]), Some("art")), Some("art"));
         assert_eq!(category_of(&tags(&["category:music"]), None), Some("music"));
         assert_eq!(category_of(&[], None), None);
+    }
+
+    #[test]
+    fn the_shown_words_are_the_category_then_each_bare_word_once_and_no_other_facet() {
+        let t = tags(&["category:games", "maturity:labs", "puzzle", "games", "net:any", "8bit"]);
+        assert_eq!(shown_tags(&t, Some("ignored")), vec!["games", "puzzle", "8bit"]);
+        let none = tags(&["puzzle"]);
+        assert_eq!(shown_tags(&none, Some("cards")), vec!["cards", "puzzle"], "the field when no facet");
+        assert!(shown_tags(&[], None).is_empty());
     }
 
     #[test]

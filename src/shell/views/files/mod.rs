@@ -969,12 +969,11 @@ impl FilesWindow {
                     .collect()
             })
             .unwrap_or_default();
-        // Everyone this profile has ever connected to, minus the ones already
-        // on the list — by difference, so the two controls cannot offer the
-        // same peer.
-        let candidates: Vec<(String, String)> = crate::adapters::connectivity::connections::read_connections(peers)
+        // Everyone this profile has ever connected to who is a person (never
+        // this machine's own backend), minus the ones already on the list — by
+        // difference, so the two controls cannot offer the same peer.
+        let candidates: Vec<(String, String)> = shared::people(peers, &self.peer_id)
             .into_iter()
-            .map(|c| c.remote_pid)
             .filter(|pid| !shared_with.iter().any(|p| p.peer == *pid) && shared_by.as_ref().is_none_or(|(by, _)| by != pid))
             .map(|pid| name(&pid))
             .collect();

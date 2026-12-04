@@ -115,6 +115,8 @@ impl DialPlan {
 #[derive(Clone, Default)]
 pub struct ConnectAttempt {
     inner: Arc<Mutex<Option<(String, ConnectOutcome)>>>,
+    /// Which window pressed (`B-262`).
+    pub owner: super::press_owner::PressOwner,
 }
 
 impl ConnectAttempt {
@@ -124,6 +126,7 @@ impl ConnectAttempt {
 
     /// A dial to `addr` is in flight.
     pub fn set_dialing(&self, addr: &str) {
+        self.owner.start();
         self.set(addr, ConnectOutcome::Dialing);
     }
 
@@ -153,6 +156,7 @@ impl ConnectAttempt {
     /// Drop the outcome — the user dismissed it or started somewhere new.
     #[cfg_attr(not(test), allow(dead_code))] // no surface dismisses an outcome yet; its test does
     pub fn clear(&self) {
+        self.owner.clear();
         if let Ok(mut slot) = self.inner.lock() {
             *slot = None;
         }

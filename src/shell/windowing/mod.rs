@@ -36,3 +36,8 @@ pub mod desk;
 // per-frame generator plus a hidden `authored` bit, which is B-40's fix — the
 // deletion of a mode rather than a label for it. DESIGN-2026-10-26-b §5.5.
 pub mod desks;
+// …and the durable record of all of it: WHERE the windows are, in the tree beside
+// the index of WHICH windows exist. Written by a witness, read once at boot,
+// adopted after the restore (B-37, AUDIT-2026-12-03-d).
+pub mod shell_choices;
+pub mod window_layout;

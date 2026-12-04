@@ -34,6 +34,8 @@
 /// rules, so the labels and what is offered are covered by `make test` rather
 /// than living inside `create_element` calls.
 pub mod stage;
+#[cfg(target_arch = "wasm32")]
+mod install;
 
 #[allow(unused_imports)]
 use crate::shell::action::Action;
@@ -73,6 +75,9 @@ fn payload_fetch_key(app: &crate::domain::apps::launcher::LauncherApp, payload: 
 /// `WindowEvent` name a category chip emits. Value = the chip key
 /// ([`crate::domain::apps::category`]), `"all"` for no filter.
 pub const FILTER_EVENT: &str = "filter_apps";
+/// *Icons* (`""`) or *List* (`"list"`) — how the grid draws (`B-257` U5),
+/// persisted per window in [`AppViewState::layout`].
+pub const LAYOUT_EVENT: &str = "apps_layout";
 
 /// ⭐ **Whose apps this window shows.** Value = a publisher's peer id, or `""`
 /// to come back to this profile's own list
@@ -91,10 +96,16 @@ pub const SUBJECT_EVENT: &str = "apps_subject";
 /// different things to a person: *open this* runs an app, *details* tells them
 /// what it is. Emitted by the control beside each card and by the way back.
 pub const DETAIL_EVENT: &str = "apps_detail";
+/// A word pressed on the details screen (`B-257` U6): back to the list,
+/// filtered by it. Value = the filter key the word selects
+/// ([`crate::domain::apps::category::key_of_word`]).
+pub const DETAIL_TAG_EVENT: &str = "apps_detail_tag";
 
 /// ⭐ Open (`"1"`) or leave (`""`) the *where your apps come from* view
 /// (`B-77`(3), [`crate::shell::dom::app_sources`]).
 pub const SOURCES_PANEL_EVENT: &str = "apps_sources";
+/// *How apps work* (`B-257` U7): `"1"` opens the explainer, `""` leaves it.
+pub const HELP_PANEL_EVENT: &str = "apps_help";
 /// Add a publisher (the value, a peer id) to this profile's Apps list — §2.6's
 /// *source*, `B-133`.
 pub const ADD_SOURCE_EVENT: &str = "apps_add_source";
@@ -103,11 +114,12 @@ pub const REMOVE_SOURCE_EVENT: &str = "apps_remove_source";
 /// Narrow the person's own list to one publisher (the value, a peer id; `""`
 /// = all) — [`AppViewState::publisher`].
 pub const PUBLISHER_FILTER_EVENT: &str = "apps_publisher_filter";
-/// **Install** the app the value (a selection key) names — or take its listed
-/// release when installed: an update, or a switch (`B-81`, §2.5). Takes what
-/// the catalog lists NOW, re-read from the tree; R13 is checked again here.
-pub const TAKE_EVENT: &str = "apps_take";
-/// **Uninstall** the app the value names — the adoption record only (R8).
+/// ⭐ **Install** the app the value (a selection key) names (`B-257` I4,
+/// Amendment 4): adopt the release the catalog lists now (R13-gated) and hold
+/// its whole closure. Also *Finish installing* and *Install anyway*.
+pub const INSTALL_EVENT: &str = "apps_install";
+/// **Uninstall** the app the value names — the adoption record only (R8); the
+/// bytes stay as a cache, the saves stay.
 pub const UNINSTALL_EVENT: &str = "apps_uninstall";
 /// *Remove from My apps* — an app listed only because the person ran it
 /// (`B-257`, [`crate::domain::apps::ran`]). Value: the app's selection key.
@@ -122,8 +134,8 @@ pub const WALK_MORE_EVENT: &str = "apps_walk_more";
 pub const SEARCH_EVENT: &str = "apps_search";
 /// The search box's draft-tracked field id (`components::text_input`).
 pub const SEARCH_FIELD: &str = "apps-search";
-/// List (`"1"`) or hide (`""`) the `maturity:debug` apps (`B-146` §5).
-/// Session-only, for [`SEARCH_EVENT`]'s reason.
+/// Toggle whether the `maturity:debug` apps are listed (`B-146` §5) — the
+/// filter row's checkbox. Session-only, for [`SEARCH_EVENT`]'s reason.
 pub const DEBUG_EVENT: &str = "apps_show_debug";
 
 /// Open (`"1"`) or leave (`""`) the Saves panel.
@@ -629,6 +641,22 @@ pub fn ensure_demo_release(peers: &Peers, peer_id: &str) {
     }
     let mut bindings: Vec<(String, Entity)> =
         minted.iter().map(|app| (app.release_path(), app.entity.clone())).collect();
+    // ⭐ R13's detached signature for each release, as a publish writes one
+    // (`publish_writer`, step 4) — at the kernel's invariant pointer, signed
+    // with this profile's own authoring key, the one the feed signs with. A
+    // release with none is *listable only*: it runs, and it cannot be
+    // installed (`B-257` I6 found the demo fixture had never signed).
+    if let Some(kp) = crate::domain::feed::feed_compose::authoring_keypair(peer_id) {
+        for app in &minted {
+            let hash = app.entity.content_hash;
+            let sig = entity_types::SignatureData { target: hash, signer: kp.peer_identity_hash(), signature: kp.sign(&hash.to_bytes()) }
+                .to_entity();
+            match sig {
+                Ok(sig) => bindings.push((entity_hash::invariant_signature_path(peer_id, &hash), sig)),
+                Err(e) => tracing::warn!(error = ?e, "demo apps: a release signature did not encode — that release is listable only"),
+            }
+        }
+    }
     bindings.push((crate::domain::apps::catalog::catalog_path(peer_id), catalog_entity));
     // The content KEPT before any release or the catalog names it (`B-165`, `-18-b`).
     crate::adapters::entity::writer_handle::run_local(async move {
@@ -925,6 +953,11 @@ pub struct AppViewState {
     /// only way to see somebody's apps. A key no longer in the list draws all
     /// of it, as [`crate::domain::apps::category::effective`] does for a chip.
     pub publisher: String,
+    /// ⭐ **How the list draws** (`B-257` U5): `""` = *Icons* (the minimal
+    /// card, the default), `"list"` = the table. Per window and persisted, so
+    /// a reload keeps it — the operator: *"just be an option and it would
+    /// remember."* ⚠ Absent on an older state, or any other word → *Icons*.
+    pub layout: String,
 }
 
 /// Entity type for the **Apps** window's view-state (app/state/ prefix).
@@ -963,6 +996,12 @@ impl AppViewState {
             }
             FILTER_EVENT => self.filter = value.to_string(),
             PUBLISHER_FILTER_EVENT => self.publisher = value.trim().to_string(),
+            LAYOUT_EVENT => self.layout = if value.trim() == "list" { "list".into() } else { String::new() },
+            DETAIL_TAG_EVENT => {
+                self.filter = value.to_string();
+                self.detail.clear();
+                self.panel.clear();
+            }
             // Digging into one app, and the way back out of it. ⛔ The
             // selection is deliberately NOT touched: a person who had
             // an app open, pressed Details on another card and came
@@ -970,6 +1009,10 @@ impl AppViewState {
             DETAIL_EVENT => {
                 self.detail = value.trim().to_string();
                 self.panel = if self.detail.is_empty() { String::new() } else { "detail".into() };
+            }
+            HELP_PANEL_EVENT => {
+                self.panel = if value.is_empty() { String::new() } else { "help".into() };
+                self.detail.clear();
             }
             SOURCES_PANEL_EVENT => {
                 self.panel = if value.is_empty() { String::new() } else { "sources".into() };
@@ -1039,6 +1082,8 @@ impl AppViewState {
                     Some("detail") => out.detail = v.as_text().unwrap_or("").to_string(),
                     // Absent on a state written before the chip → `""`, all.
                     Some("publisher") => out.publisher = v.as_text().unwrap_or("").to_string(),
+                    // Absent on a state written before the List → `""`, *Icons*.
+                    Some("layout") => out.layout = v.as_text().unwrap_or("").to_string(),
                     _ => {}
                 }
             }
@@ -1081,6 +1126,10 @@ impl AppViewState {
             (
                 entity_ecf::Value::Text("publisher".into()),
                 entity_ecf::text(&self.publisher),
+            ),
+            (
+                entity_ecf::Value::Text("layout".into()),
+                entity_ecf::text(&self.layout),
             ),
         ]));
         Entity::new(entity_type, data).unwrap()
@@ -1289,10 +1338,91 @@ pub fn listed_only_as_ran(peers: &Peers, me: &str, publisher: &str, id: &str) ->
 /// (`crate::domain::apps::launcher`, `B-62` increment 6b).
 pub fn resolve_launcher(peers: &Peers, me: &str) -> crate::domain::apps::launcher::Launcher {
     let (_, mut launcher) = scoped_launcher(peers, me, &crate::domain::apps::sources::AppScope::Estate);
-    // An installed app runs the release the person took (`B-81`) — here too,
-    // so *Open with* and a link run the same bytes the Apps window does.
-    crate::domain::apps::adoption::pin_taken(&mut launcher, &crate::domain::apps::adoption::list(peers, me));
+    // An installed app runs a held release (`B-257` I4) — here too, so *Open
+    // with* and a link run the same bytes the Apps window does.
+    crate::domain::apps::adoption::pin_taken(&mut launcher, &crate::domain::apps::adoption::list(peers, me), runs_listed(peers, me));
     launcher
+}
+
+/// ⭐ **May an installed app run the release listed now?** (`B-257` I4) Only
+/// an update — a release whose `replaces` chain names the installed one, so a
+/// stale or withheld catalog cannot roll an app back (§2.5) — and only once
+/// it is wholly held, so offline the app runs what it holds.
+fn runs_listed<'a>(peers: &'a Peers, me: &'a str) -> impl Fn(&crate::domain::apps::adoption::Adoption, &entity_hash::Hash) -> bool + 'a {
+    move |a, listed| listed_held(listed) && update_of(peers, me, a, Some(*listed)).is_some()
+}
+
+/// The listed release when it is an UPDATE of `a` (§2.5's chain), else `None`.
+fn update_of(
+    peers: &Peers,
+    me: &str,
+    a: &crate::domain::apps::adoption::Adoption,
+    listed: Option<entity_hash::Hash>,
+) -> Option<entity_hash::Hash> {
+    use crate::domain::apps::adoption::{held_replaces, standing, Standing};
+    match standing(Some(a), listed, held_replaces(peers, me, &a.publisher, &a.id)) {
+        Standing::Update { listed } => Some(listed),
+        _ => None,
+    }
+}
+
+/// Is release `h` wholly held? The install pass's last census (`B-257` I4);
+/// a native build holds nothing this way.
+fn listed_held(h: &entity_hash::Hash) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        install::all_held(h)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = h;
+        false
+    }
+}
+
+/// ⭐ **Where an installed app stands** (`B-257` I4) — `update` (the listed
+/// release when it is an update, [`update_of`]) when it is wholly held (that is
+/// the one that runs), else the one installed.
+/// `None` until a census of the relevant release has landed, so a card does
+/// not flash *0%* before anything was counted.
+#[cfg(target_arch = "wasm32")]
+fn install_state(
+    adopted: &crate::domain::apps::adoption::Adoption,
+    update: Option<entity_hash::Hash>,
+) -> Option<crate::domain::apps::install::State> {
+    install_state_of(adopted, update).map(|(s, _)| s)
+}
+
+/// [`install_state`], and the release it describes — the one whose bytes the
+/// details screen counts. A percent is [`install::progress_of`]'s: the census
+/// with the payload's size and the member in flight, so a one-blob app moves
+/// while it downloads (`B-257` 12-02 (d)).
+#[cfg(target_arch = "wasm32")]
+fn install_state_of(
+    adopted: &crate::domain::apps::adoption::Adoption,
+    update: Option<entity_hash::Hash>,
+) -> Option<(crate::domain::apps::install::State, entity_hash::Hash)> {
+    use crate::domain::apps::install::{state, State};
+    let shown = |r: &entity_hash::Hash| install::progress_of(r).map_or(0, |p| p.percent);
+    if let Some(l) = update {
+        if install::all_held(&l) {
+            return Some((State::Installed, l));
+        }
+        if install::holding(&l) && !install::all_held(&adopted.release) {
+            return Some((State::Downloading { percent: shown(&l) }, l));
+        }
+    }
+    let r = adopted.release;
+    let census = install::census_of(&r);
+    if census.is_none() && !install::holding(&r) {
+        return None;
+    }
+    let s = match state(true, census.as_ref(), install::holding(&r), false) {
+        State::Downloading { .. } => State::Downloading { percent: shown(&r) },
+        State::Incomplete { .. } => State::Incomplete { percent: shown(&r) },
+        other => other,
+    };
+    Some((s, r))
 }
 
 /// **How a publisher is named in the browse heading** — the origin we fetch
@@ -1318,8 +1448,17 @@ pub fn publisher_label(peers: &Peers, me: &str, publisher: &str) -> String {
 
 /// The grid's input: one card per app, display copies only
 /// ([`crate::shell::dom::games::GridCard`] has why it is not an `AppEntry`).
+///
+/// `mine` is the person's own list as `(publisher, id)` pairs when the grid is
+/// NOT that list — each card is marked *In My apps* or *Available* off it
+/// (`B-257` U4) — and `None` on the list itself, where every card would say the
+/// same thing.
 #[cfg(target_arch = "wasm32")]
-fn grid_cards(launcher: &crate::domain::apps::launcher::Launcher) -> Vec<crate::shell::dom::games::GridCard> {
+fn grid_cards(
+    launcher: &crate::domain::apps::launcher::Launcher,
+    mine: Option<&std::collections::BTreeSet<(String, String)>>,
+    install_of: impl Fn(&crate::domain::apps::launcher::LauncherApp) -> Option<crate::domain::apps::install::State>,
+) -> Vec<crate::shell::dom::games::GridCard> {
     launcher
         .apps
         .iter()
@@ -1333,7 +1472,29 @@ fn grid_cards(launcher: &crate::domain::apps::launcher::Launcher) -> Vec<crate::
             icon: a.icon.clone(),
             category: a.category.clone(),
             tags: a.tags.clone(),
+            install: install_of(a),
+            mark: mine.map(|m| {
+                if m.contains(&(a.publisher.clone(), a.id.clone())) {
+                    crate::shell::dom::games::CardMark::InMyApps
+                } else {
+                    crate::shell::dom::games::CardMark::Available
+                }
+            }),
         })
+        .collect()
+}
+
+/// The person's own list as `(publisher, id)` pairs — what [`grid_cards`]
+/// marks a browse or the registry scope against. Read off the SAME
+/// [`scoped_launcher`] the *My apps* tab draws, so a card marked *In My apps*
+/// is a card that tab shows (`AP83`).
+#[cfg(target_arch = "wasm32")]
+fn own_list_keys(peers: &Peers, me: &str) -> std::collections::BTreeSet<(String, String)> {
+    scoped_launcher(peers, me, &crate::domain::apps::sources::AppScope::Estate)
+        .1
+        .apps
+        .into_iter()
+        .map(|a| (a.publisher, a.id))
         .collect()
 }
 
@@ -1472,6 +1633,18 @@ impl AppWindow {
     }
 
     /// This window's view-state path.
+    /// The app an aim at `target` runs, if it names one.
+    ///
+    /// ⭐ `releases/{id}/{hex}` names ONE app — run it (Files' *Open with*,
+    /// HOST-FILES §8). `{id}@{publisher}` is a selection `Launcher::find`
+    /// reads; the publisher is the address's, never a guess — and a bare
+    /// `{id}` for my list, which `find` resolves against what the list holds.
+    fn selection_for(&self, target: &crate::base::entity_ref::EntityRef, payload: &str) -> Option<String> {
+        let mine = target.peer() == self.peer_id;
+        let id = payload.strip_prefix("releases/").and_then(|r| r.split('/').next()).filter(|id| crate::domain::apps::release::is_app_id(id))?;
+        Some(if mine { id.to_string() } else { format!("{id}@{}", target.peer()) })
+    }
+
     fn state_path(&self) -> String {
         crate::app_paths::window_state_path(
             crate::app_paths::APP_ID,
@@ -2029,8 +2202,8 @@ impl AppWindow {
         app: &crate::domain::apps::launcher::LauncherApp,
         back_label: &str,
         scope: &crate::domain::apps::sources::AppScope,
-        // What the catalog lists now, when the person installed this app and
-        // `app.pin` is therefore the taken release (`pin_taken`).
+        // What the catalog lists now, when the app is installed and `app.pin`
+        // is therefore the release that runs (`pin_taken`).
         listed_now: Option<entity_hash::Hash>,
     ) {
         let release = match &app.pin {
@@ -2080,7 +2253,6 @@ impl AppWindow {
             route: detail_route,
             release: release.as_ref(),
         });
-        let install = self.install_view(peers, app, release.as_ref(), listed_now);
 
         crate::shell::dom::app_detail::render(
             container,
@@ -2104,16 +2276,29 @@ impl AppWindow {
                         Some(format!("{}{}", l.origin().ok()?, l.pathname().ok()?))
                     })
                     .map(|base| crate::domain::open_link::app_link(&base, &app.id, &app.publisher, detail_route.shared_by_the_site())),
-                install,
+                // ⭐ `B-257` U6: the words and the state, under the name — the
+                // same derivations the card and the List draw from (`AP83`).
+                tags: crate::domain::apps::facets::shown_tags(&app.tags, app.category.as_deref())
+                    .into_iter()
+                    .map(|w| (w.to_string(), crate::domain::apps::category::key_of_word(w)))
+                    .collect(),
+                mark: (*scope != crate::domain::apps::sources::AppScope::Estate).then(|| {
+                    if own_list_keys(peers, &self.peer_id).contains(&(app.publisher.clone(), app.id.clone())) {
+                        crate::shell::dom::games::CardMark::InMyApps
+                    } else {
+                        crate::shell::dom::games::CardMark::Available
+                    }
+                }),
+                maturity: crate::domain::apps::facets::maturity(&app.tags),
+                install: self.install_view(peers, app, release.as_ref(), listed_now),
             },
         );
     }
 
-    /// **The detail view's install section** (`B-81`): where the app stands
-    /// for this person ([`crate::domain::apps::adoption::standing`]) and whether R13
-    /// lets them take the listed release. Kicks the two fetches the answer
-    /// needs — a release the `replaces` walk is missing, and the signature of
-    /// a foreign release nobody has fetched — under the once-per-open guards.
+    /// ⭐ **The details screen's install section** (`B-257` I4, Amendment 4):
+    /// where the app stands, and what pressing does. `None` for an app with no
+    /// release to install (the deployed catalog shape). Kicks the signature
+    /// fetch a foreign release needs before it may be adopted (R13).
     #[cfg(target_arch = "wasm32")]
     fn install_view(
         &self,
@@ -2122,103 +2307,102 @@ impl AppWindow {
         shown: Option<&crate::domain::apps::view::ReleaseView>,
         listed_now: Option<entity_hash::Hash>,
     ) -> Option<crate::shell::dom::app_detail::InstallView> {
-        use crate::domain::apps::adoption::{self, Standing, Take};
+        use crate::domain::apps::install::{self as decide, State};
         use crate::i18n::t;
-        // The deployed shape pins no release, so there is nothing to adopt.
-        let pinned = app.pin.release()?;
-        let taken = adoption::get(peers, &self.peer_id, &app.publisher, &app.id);
-        // Not installed: `app.pin` IS the listed release.
-        let listed = if taken.is_some() { listed_now } else { Some(pinned) };
-        let standing = adoption::standing(
-            taken.as_ref(),
-            listed,
-            adoption::held_replaces(peers, &self.peer_id, &app.publisher, &app.id),
-        );
-        if let Standing::Checking { missing, .. } = standing {
-            self.ensure_release(peers, app, missing);
-        }
-        let offer = standing.offer();
-        // R13 on the release a take would write: the shown one when not
-        // installed, else the listed one.
-        let (take, blocked) = match (offer.take, listed) {
-            (Some(kind), Some(h)) => {
-                let disposition = if taken.is_none() {
-                    shown.map(|v| v.disposition.clone())
-                } else {
-                    self.disposition_of(peers, app, h)
-                };
-                match disposition {
-                    Some(d) if d.may_adopt() => (
-                        Some(t(match kind {
-                            Take::Install => "apps.install",
-                            Take::Update => "apps.update",
-                            Take::Switch => "apps.switch_version",
-                        }, &[])),
-                        None,
-                    ),
-                    Some(crate::domain::apps::foreign::ExchangeDisposition::ListableOnly(
-                        crate::domain::feed::feed_read::Unattributed::NoSignature,
-                    )) if app.origin.is_some() => {
-                        self.ensure_signature(peers, app, h);
-                        (None, Some(t("apps.install_checking_sig", &[])))
-                    }
-                    // The release is not read yet (its fetch is in flight).
-                    None => (None, Some(t("apps.install_checking_sig", &[]))),
-                    Some(_) => (None, Some(t("apps.install_unsigned", &[]))),
-                }
+        let shown = shown?;
+        let adopted = crate::domain::apps::adoption::get(peers, &self.peer_id, &app.publisher, &app.id);
+        // ⭐ **The size is the payload's and the datasets', or it is not said**
+        // (`B-257` 12-02 (f)). `declared_bytes` counts datasets only, so an app
+        // with none read *About 0 B*, and the true size appeared after Install.
+        // The payload's comes from its blob entity ([`install::weigh`]: one
+        // small fetch, no chunk); until it lands, nothing is said.
+        let plan = decide::plan(&shown.release, |_| None);
+        let size = match (install::payload_bytes(&shown.hash), plan.declared_bytes) {
+            (Some(p), Some(d)) => Some(p + d),
+            _ => None,
+        };
+        if install::payload_bytes(&shown.hash).is_none() {
+            if let Some(writer) = peers.writer_handle_for(&self.peer_id) {
+                install::weigh(writer, app.origin.clone(), shown.release.payload, shown.hash, self.window_id, self.watch.flag());
             }
-            _ => (None, None),
+        }
+        let size_text = size.map(crate::base::bytes::human_bytes);
+        // The line reads the whole when it is known — a 500 MB payload with no
+        // datasets weighed 0 against it, and installed without *Install anyway*.
+        let over_line = size.map_or_else(|| plan.over_line(decide::DEFAULT_SIZE_LINE), |b| b > decide::DEFAULT_SIZE_LINE);
+        let (state, described) = match &adopted {
+            Some(a) => match install_state_of(a, update_of(peers, &self.peer_id, a, listed_now)) {
+                Some((s, r)) => (s, Some(r)),
+                None => (State::Incomplete { percent: 0 }, Some(a.release)),
+            },
+            None => (decide::state(false, None, false, over_line), None),
+        };
+        // ⭐ The bytes behind the percent (`B-257` 12-02 (d): *"more details to
+        // the installation"*) — *3.1 MB of 7.4 MB* while it comes, the size kept
+        // once it is here. Nothing when no size is known: a percent alone then.
+        let progress = described.and_then(|r| install::progress_of(&r)).filter(|p| p.bytes > 0);
+        let bytes_line = progress.and_then(|p| match state {
+            State::Downloading { .. } | State::Incomplete { .. } => Some(t(
+                "apps.install_state.bytes_of",
+                &[
+                    ("done", &crate::base::bytes::human_bytes(p.held_bytes)),
+                    ("total", &crate::base::bytes::human_bytes(p.bytes)),
+                ],
+            )),
+            State::Installed => Some(t("apps.install_state.held_size", &[("size", &crate::base::bytes::human_bytes(p.bytes))])),
+            _ => None,
+        });
+        let offline = decide::offline_capable(&shown.release);
+        let pct = |p: u8| p.to_string();
+        let sentence = match state {
+            State::NotInstalled => t("apps.install_state.not_installed", &[]),
+            State::NetworkApp => t("apps.install_state.network_app", &[("size", size_text.as_deref().unwrap_or("?"))]),
+            State::Downloading { percent } => t("apps.install_state.downloading", &[("percent", &pct(percent))]),
+            State::Incomplete { percent } => t("apps.install_state.incomplete", &[("percent", &pct(percent))]),
+            State::Installed if offline => t("apps.install_state.installed_offline", &[]),
+            State::Installed => t("apps.install_state.installed_network", &[]),
+        };
+        // The press, and R13 on the release it would adopt — the one shown when
+        // not installed, else the one listed now.
+        let press_key = match state {
+            State::NotInstalled => Some("apps.install"),
+            State::NetworkApp => Some("apps.install_anyway"),
+            State::Incomplete { .. } => Some("apps.install_finish"),
+            State::Downloading { .. } | State::Installed => None,
+        };
+        let (press, blocked) = match press_key {
+            None => (None, None),
+            Some(key) => match &shown.disposition {
+                d if d.may_adopt() => (Some(t(key, &[])), None),
+                crate::domain::apps::foreign::ExchangeDisposition::ListableOnly(
+                    crate::domain::feed::feed_read::Unattributed::NoSignature,
+                ) if app.origin.is_some() => {
+                    self.ensure_signature(peers, app, shown.hash);
+                    (None, Some(t("apps.install_state.checking_sig", &[])))
+                }
+                _ => (None, Some(t("apps.install_state.unsigned", &[]))),
+            },
         };
         Some(crate::shell::dom::app_detail::InstallView {
-            standing: t(
-                match standing {
-                    Standing::NotInstalled => "apps.standing.not_installed",
-                    Standing::Current | Standing::Unlisted => "apps.standing.current",
-                    Standing::Update { .. } => "apps.standing.update",
-                    Standing::Different { .. } => "apps.standing.different",
-                    Standing::Checking { .. } => "apps.standing.checking",
-                },
-                &[],
-            ),
-            word: standing.word(),
-            take,
+            sentence,
+            word: state.word(),
+            size: size_text
+                .filter(|_| matches!(state, State::NotInstalled))
+                .map(|s| t("apps.install_state.size", &[("size", &s)]))
+                .or(bytes_line),
+            progress: match state {
+                State::Downloading { percent } | State::Incomplete { percent } => Some(percent),
+                _ => None,
+            },
+            press,
             blocked,
-            uninstall: offer.uninstall,
+            uninstall: adopted.is_some(),
             selection: app.selection_key(),
         })
     }
 
-    /// R13's disposition of release `hash` of `app`, or `None` (and its fetch
-    /// kicked) when it is not held yet.
-    #[cfg(target_arch = "wasm32")]
-    fn disposition_of(
-        &self,
-        peers: &Peers,
-        app: &crate::domain::apps::launcher::LauncherApp,
-        hash: entity_hash::Hash,
-    ) -> Option<crate::domain::apps::foreign::ExchangeDisposition> {
-        let entry = crate::domain::apps::catalog::CatalogEntry {
-            id: app.id.clone(),
-            release: hash,
-            name: None,
-            glyph: None,
-            category: None,
-            description: None,
-            tags: Vec::new(),
-        };
-        match crate::domain::apps::view::read_app(peers, &self.peer_id, &app.publisher, &entry) {
-            Ok(v) => Some(v.disposition),
-            Err(crate::domain::apps::view::ViewError::ReleaseMissing(_)) => {
-                self.ensure_release(peers, app, hash);
-                None
-            }
-            Err(_) => None,
-        }
-    }
-
-    /// **Bring release `hash`'s detached signature (R13) into the tree** —
-    /// what lets another publisher's app be installed at all (`B-81`). Once per
-    /// window-open, `ensure_release`'s guard.
+    /// **Bring release `hash`'s detached signature (R13) into the tree** — what
+    /// lets another publisher's app be installed at all. Once per window-open.
     #[cfg(target_arch = "wasm32")]
     fn ensure_signature(&self, peers: &Peers, app: &crate::domain::apps::launcher::LauncherApp, hash: entity_hash::Hash) {
         let Some(origin) = app.origin.clone() else { return };
@@ -2267,8 +2451,79 @@ impl AppWindow {
         });
     }
 
-    /// The app `selection` names, as the catalog lists it NOW — before
-    /// [`crate::domain::apps::adoption::pin_taken`], so its pin is the listed release.
+    /// ⭐ **Installed apps, once per window-open** (`B-257` I4): survey what of
+    /// the installed release is held, and when the catalog lists a different
+    /// release, hold that one in the background — an update lands by being
+    /// downloaded, and runs once it is whole ([`crate::domain::apps::adoption::pin_taken`]).
+    /// `launcher` is the list as the catalogs give it, before the pin.
+    #[cfg(target_arch = "wasm32")]
+    fn install_passes(
+        &self,
+        peers: &Peers,
+        launcher: &crate::domain::apps::launcher::Launcher,
+        adoptions: &[crate::domain::apps::adoption::Adoption],
+    ) {
+        let Some(writer) = peers.writer_handle_for(&self.peer_id) else { return };
+        for a in adoptions {
+            let Some(app) = launcher.apps.iter().find(|x| x.publisher == a.publisher && x.id == a.id) else { continue };
+            let listed = app.pin.release();
+            // A listed release that is not the installed one is fetched only
+            // when it is an UPDATE; while the chain is undecided, the missing
+            // link is what is fetched (`ensure_release`), and a release that
+            // does not descend is never downloaded on the person's behalf.
+            if let crate::domain::apps::adoption::Standing::Checking { missing, .. } = crate::domain::apps::adoption::standing(
+                Some(a),
+                listed,
+                crate::domain::apps::adoption::held_replaces(peers, &self.peer_id, &a.publisher, &a.id),
+            ) {
+                self.ensure_release(peers, app, missing);
+            }
+            let update = update_of(peers, &self.peer_id, a, listed);
+            for (hash, fetch) in [(Some(a.release), false), (update, true)] {
+                let Some(hash) = hash else { continue };
+                if !self.refreshed.borrow_mut().insert(format!("install:{}", hash.to_hex())) {
+                    continue;
+                }
+                let Some(release) = self.release_of(peers, app, hash) else { continue };
+                if fetch {
+                    install::hold(writer.clone(), app.origin.clone(), release, hash, self.window_id, self.watch.flag());
+                } else {
+                    install::survey(writer.clone(), release, hash, self.watch.flag());
+                }
+            }
+        }
+    }
+
+    /// Release `hash` of `app`, read from the tree and verified (R2/R1), or
+    /// `None` with its fetch kicked when it is not held yet.
+    #[cfg(target_arch = "wasm32")]
+    fn release_of(
+        &self,
+        peers: &Peers,
+        app: &crate::domain::apps::launcher::LauncherApp,
+        hash: entity_hash::Hash,
+    ) -> Option<crate::domain::apps::release::AppRelease> {
+        let entry = crate::domain::apps::catalog::CatalogEntry {
+            id: app.id.clone(),
+            release: hash,
+            name: None,
+            glyph: None,
+            category: None,
+            description: None,
+            tags: Vec::new(),
+        };
+        match crate::domain::apps::view::read_app(peers, &self.peer_id, &app.publisher, &entry) {
+            Ok(v) => Some(v.release),
+            Err(crate::domain::apps::view::ViewError::ReleaseMissing(_)) => {
+                self.ensure_release(peers, app, hash);
+                None
+            }
+            Err(_) => None,
+        }
+    }
+
+    /// The app `selection` names, as the catalog lists it NOW, re-read from the
+    /// tree at the moment of the act.
     fn listed_app(&self, peers: &Peers, selection: &str) -> Option<crate::domain::apps::launcher::LauncherApp> {
         let scope = crate::domain::apps::sources::AppScope::from_subject(&self.view_state(peers).subject);
         scoped_launcher(peers, &self.peer_id, &scope).1.find(selection).cloned()
@@ -2448,6 +2703,10 @@ impl AppWindow {
                                 "apps: live fetch failed after retries — reopen the window to \
                                  retry (recorded for Entity Doctor)"
                             );
+                            // Repaint: the grid names a host it could not
+                            // reach (`B-257` 12-02 (d)), and it reads the ledger
+                            // entry this failure has just written.
+                            dirty.mark();
                             break;
                         }
                     },
@@ -3327,8 +3586,8 @@ fn create_apps(id: WindowId, peer_id: &str, pm: &Peers) -> Box<dyn WindowView> {
         crate::app_paths::app_sources_prefix(crate::app_paths::APP_ID, &window.peer_id),
         Some(window.player_gate.clone()),
     );
-    // What the person installed (`B-81`): an install, an update or an
-    // uninstall re-reads the list — gated, so a running app is not restarted.
+    // What the person installed (`B-257` I4): an install or an uninstall
+    // re-reads the list — gated, so a running app is not restarted.
     pm.watch_prefix_gated(
         &mut window.watch,
         &window.peer_id,
@@ -3388,6 +3647,22 @@ impl WindowView for AppWindow {
 
     fn holds_live_document(&self) -> bool {
         !self.player_gate.is_open()
+    }
+
+    /// An app open here — running now, or the one its stored state will run
+    /// once it mounts — is replaced by an aim at a different one (`B-260`).
+    fn aim_would_replace(&self, target: &crate::base::entity_ref::EntityRef, peers: &Peers) -> bool {
+        if self.holds_live_document() {
+            return true;
+        }
+        let held = self.view_state(peers).selected;
+        if held.is_empty() {
+            return false;
+        }
+        let Some(payload) = crate::domain::open_target::payload(target, crate::domain::open_target::APPS_SEGMENT) else {
+            return false;
+        };
+        self.selection_for(target, payload).as_deref() != Some(held.as_str())
     }
 
     fn type_name(&self) -> &'static str {
@@ -3491,14 +3766,7 @@ impl WindowView for AppWindow {
         // publisher the site carries it from, with no peer id in the URL.
         let mine = target.peer() == self.peer_id;
         let subject = if mine { String::new() } else { target.peer().to_string() };
-        let mut selected = None;
-        // ⭐ `releases/{id}/{hex}` names ONE app — run it (Files' *Open with*,
-        // HOST-FILES §8). `{id}@{publisher}` is a selection `Launcher::find`
-        // reads; the publisher is the address's, never a guess — and a bare
-        // `{id}` for my list, which `find` resolves against what the list holds.
-        if let Some(id) = payload.strip_prefix("releases/").and_then(|r| r.split('/').next()).filter(|id| crate::domain::apps::release::is_app_id(id)) {
-            selected = Some(if mine { id.to_string() } else { format!("{id}@{}", target.peer()) });
-        }
+        let selected = self.selection_for(target, payload);
         let Some(writer) = peers.writer_handle_for(&self.peer_id) else {
             return Aim::Unusable("this profile cannot write its window state"); // i18n-ignore
         };
@@ -3529,8 +3797,10 @@ impl WindowView for AppWindow {
                 *self.search.borrow_mut() = value.clone();
                 self.watch.mark_dirty();
             }
+            // A checkbox says only *changed* (`components::checkbox` sends ""),
+            // so the press toggles (`B-257` U3: it was a chip carrying "1"/"").
             DEBUG_EVENT => {
-                self.show_debug.set(!value.is_empty());
+                self.show_debug.set(!self.show_debug.get());
                 self.watch.mark_dirty();
             }
             // The guard is once per window-open; a press is a person asking for
@@ -3547,8 +3817,8 @@ impl WindowView for AppWindow {
             // the filter every time an app is opened, drop the open app every
             // time a chip is pressed, and collapse the backup list on every
             // action taken inside it.
-            SELECT_EVENT | FILTER_EVENT | PUBLISHER_FILTER_EVENT | SAVES_PANEL_EVENT | SAVES_FOCUS_EVENT
-            | SUBJECT_EVENT | DETAIL_EVENT | SOURCES_PANEL_EVENT => {
+            SELECT_EVENT | FILTER_EVENT | PUBLISHER_FILTER_EVENT | LAYOUT_EVENT | DETAIL_TAG_EVENT | SAVES_PANEL_EVENT | SAVES_FOCUS_EVENT
+            | SUBJECT_EVENT | DETAIL_EVENT | SOURCES_PANEL_EVENT | HELP_PANEL_EVENT => {
                 // A pick — or the way back — is a person's retry of a fetch
                 // that gave up (`B-238`): forget it, and let it be kicked again.
                 #[cfg(target_arch = "wasm32")]
@@ -3581,14 +3851,16 @@ impl WindowView for AppWindow {
                 self.watch.mark_dirty();
             }
 
-            // -- installing one app (`B-81`, §2.5) ------------------------------
-            TAKE_EVENT => {
+            // -- install (`B-257` I4, Amendment 4) ---------------------------
+            // Adopt what the catalog lists NOW, re-read from the tree with R13
+            // checked at the moment of the act, then hold its whole closure.
+            INSTALL_EVENT => {
                 let Some(app) = self.listed_app(peers, value) else {
                     tracing::warn!(selection = %value, "apps: install — that app is not listed");
                     return;
                 };
                 let Some(hash) = app.pin.release() else {
-                    tracing::warn!(app = %app.id, "apps: install — the deployed shape pins no release");
+                    tracing::warn!(app = %app.id, "apps: install — the deployed shape names no release");
                     return;
                 };
                 let entry = crate::domain::apps::catalog::CatalogEntry {
@@ -3600,22 +3872,27 @@ impl WindowView for AppWindow {
                     description: None,
                     tags: Vec::new(),
                 };
-                // R13, from the tree, at the moment of the act — never from
-                // what the view drew.
-                let outcome = match crate::domain::apps::view::read_app(peers, &self.peer_id, &app.publisher, &entry) {
-                    Ok(v) => crate::domain::apps::adoption::adopt(peers, &self.peer_id, &app.publisher, &app.id, hash, &v.disposition, now_ms()),
+                let view = match crate::domain::apps::view::read_app(peers, &self.peer_id, &app.publisher, &entry) {
+                    Ok(v) => v,
                     Err(e) => {
                         tracing::warn!(app = %app.id, why = %e, "apps: install — the release is not readable");
                         return;
                     }
                 };
+                let outcome = crate::domain::apps::adoption::adopt(peers, &self.peer_id, &app.publisher, &app.id, hash, &view.disposition, now_ms());
                 tracing::info!(publisher = %app.publisher, app = %app.id, release = %hash.to_hex(), ?outcome, "apps: install");
+                #[cfg(target_arch = "wasm32")]
+                if outcome.is_ok() {
+                    if let Some(writer) = peers.writer_handle_for(&self.peer_id) {
+                        install::hold(writer, app.origin.clone(), view.release, hash, self.window_id, self.watch.flag());
+                    }
+                }
                 self.watch.mark_dirty();
             }
             UNINSTALL_EVENT => {
                 if let Some(app) = self.listed_app(peers, value) {
                     crate::domain::apps::adoption::remove(peers, &self.peer_id, &app.publisher, &app.id);
-                    tracing::info!(publisher = %app.publisher, app = %app.id, "apps: uninstall — the record only; saves and files kept");
+                    tracing::info!(publisher = %app.publisher, app = %app.id, "apps: uninstall — the record only; saves kept, bytes kept as a cache");
                 }
                 self.watch.mark_dirty();
             }
@@ -3759,6 +4036,33 @@ impl WindowView for AppWindow {
             },
         };
         let walk_line = (scope == crate::domain::apps::sources::AppScope::Registry).then(|| self.walk_line(peers));
+        // ⭐ **The hosts that never answered** (`B-257` 12-02 (d): the operator's
+        // phone showed no apps and no reason — the deployment named both
+        // publishers at `localhost`). The person's list asks of every registered
+        // origin, a browse of one; the registry scope has its walk line instead.
+        let unreachable_line = {
+            let origins = crate::domain::content_site::origins::list_origins(peers, &self.peer_id);
+            let asked: Vec<(&str, &str)> = origins
+                .iter()
+                .filter(|(p, _)| match &scope {
+                    crate::domain::apps::sources::AppScope::Estate => true,
+                    crate::domain::apps::sources::AppScope::Publisher(who) => p == who,
+                    crate::domain::apps::sources::AppScope::Registry => false,
+                })
+                .map(|(p, o)| (p.as_str(), o.as_str()))
+                .collect();
+            let ledger = crate::adapters::runtime::refresh_ledger::snapshot();
+            let records: Vec<(&str, bool, bool)> = ledger
+                .records
+                .iter()
+                .map(|r| {
+                    let unreachable = matches!(r.outcome, crate::adapters::runtime::refresh_ledger::RefreshOutcome::Unreachable(_));
+                    (r.peer_id.as_str(), r.outcome.is_current(), unreachable)
+                })
+                .collect();
+            let hosts = crate::domain::apps::sources::unreachable_hosts(asked, records);
+            (!hosts.is_empty()).then(|| crate::i18n::t("apps.unreachable", &[("hosts", &hosts.join(", "))]))
+        };
         let registry_pinned = pinned_registry_id().is_some();
 
         // Where every set's apps come from, then the list itself — off
@@ -3767,10 +4071,13 @@ impl WindowView for AppWindow {
         // foreign content is cached) at the publisher's own paths; saves stay
         // under `self.peer_id`.
         let (origins, mut launcher) = scoped_launcher(peers, &self.peer_id, &scope);
-        // ⭐ **An installed app runs the release the person took** (`B-81`),
-        // and `listed` keeps what the catalog lists now, for the update check.
-        let listed =
-            crate::domain::apps::adoption::pin_taken(&mut launcher, &crate::domain::apps::adoption::list(peers, &self.peer_id));
+        // ⭐ Installed apps (`B-257` I4): survey what is held, fetch an update
+        // in the background — off the catalog as listed, before the pin below
+        // swaps in what the person installed.
+        let adoptions = crate::domain::apps::adoption::list(peers, &self.peer_id);
+        self.install_passes(peers, &launcher, &adoptions);
+        // An installed app runs a release that is held.
+        let listed = crate::domain::apps::adoption::pin_taken(&mut launcher, &adoptions, runs_listed(peers, &self.peer_id));
         // ⭐ The browse's one durable verb (`B-133`): add this publisher to my
         // list, or take them out. Decided off the SAME route the sources view
         // shows, so the button and *how it got here* cannot disagree.
@@ -3828,6 +4135,11 @@ impl WindowView for AppWindow {
         // one browsed publisher), and this answers *where do these come from*
         // over every publisher this profile knows of, including the addresses
         // the person went and got themselves. Nothing is fetched for it.
+        // ⭐ *How apps work* (`B-257` U7) — reads nothing; it explains.
+        if view.panel == "help" {
+            crate::shell::dom::app_help::render(container, ctx, &own_title);
+            return;
+        }
         if view.panel == "sources" {
             crate::shell::dom::app_sources::render(
                 container,
@@ -3844,8 +4156,12 @@ impl WindowView for AppWindow {
         // The grid, drawn by every path that is not a mounted player — nothing
         // selected, a selection whose app is gone, and *"not here yet"* while a
         // fetch runs. One closure so those three cannot drift apart.
+        let mine = (scope != crate::domain::apps::sources::AppScope::Estate).then(|| own_list_keys(peers, &self.peer_id));
         let grid = || {
-            let all_cards = grid_cards(&launcher);
+            let all_cards = grid_cards(&launcher, mine.as_ref(), |a| {
+                let adopted = adoptions.iter().find(|x| x.publisher == a.publisher && x.id == a.id)?;
+                install_state(adopted, update_of(peers, &self.peer_id, adopted, listed.get(&a.selection_key()).copied()))
+            });
             // ⭐ `B-77`(1) — **who published each card**, decided over the whole
             // list rather than per card: a publisher line on every tile of a
             // single-publisher grid is noise, and the question only exists when
@@ -3924,6 +4240,13 @@ impl WindowView for AppWindow {
                     }),
                     registry_pinned,
                     walk: walk_line.clone(),
+                    unreachable: unreachable_line.as_deref(),
+                    in_registry: scope == crate::domain::apps::sources::AppScope::Registry,
+                    layout: Some(if view.layout == "list" {
+                        crate::shell::dom::games::Layout::List
+                    } else {
+                        crate::shell::dom::games::Layout::Icons
+                    }),
                 },
             );
         };
@@ -4361,9 +4684,38 @@ mod tests {
             subject: "2KSomePublisher".into(),
             detail: "games/chess@2KSomePublisher".into(),
             publisher: "2KOtherPublisher".into(),
+            layout: "list".into(),
         };
         assert_eq!(AppViewState::from_entity(&s.to_entity()), s);
         assert_eq!(s.to_entity().entity_type, APP_VIEW_TYPE);
+    }
+
+    /// ⭐ `B-257` U5: the layout is *Icons* unless the event says `list`, and any
+    /// other word — a newer build's, a typo — is *Icons*, never a blank window.
+    #[test]
+    fn the_layout_is_icons_unless_the_event_says_list() {
+        let mut st = AppViewState::default();
+        assert_eq!(st.layout, "");
+        st.apply_event(LAYOUT_EVENT, "list");
+        assert_eq!(st.layout, "list");
+        assert_eq!(AppViewState::from_entity(&st.to_entity()).layout, "list");
+        st.apply_event(LAYOUT_EVENT, "mosaic");
+        assert_eq!(st.layout, "");
+        st.apply_event(LAYOUT_EVENT, "list");
+        st.apply_event(FILTER_EVENT, "games");
+        assert_eq!(st.layout, "list", "a filter keeps the layout");
+    }
+
+    /// ⭐ `B-257` U6: a word pressed on the details screen goes back to the
+    /// list, filtered by it — the view is left, the layout kept.
+    #[test]
+    fn a_word_pressed_in_details_leaves_for_the_list_filtered_by_it() {
+        let mut st = AppViewState { layout: "list".into(), ..AppViewState::default() };
+        st.apply_event(DETAIL_EVENT, "games/war@2KPub");
+        assert_eq!(st.panel, "detail");
+        st.apply_event(DETAIL_TAG_EVENT, "tag:cards");
+        assert_eq!((st.panel.as_str(), st.detail.as_str(), st.filter.as_str()), ("", "", "tag:cards"));
+        assert_eq!(st.layout, "list");
     }
 
     /// A state written by the pre-merge windows carries `selected` and no
@@ -4858,6 +5210,24 @@ mod tests {
     ///
     /// ⭐ Files' *Open with* opens the Apps window aimed at ONE release: that
     /// app runs, from that publisher (HOST-FILES §8, B-132).
+    /// ⭐ `B-260`: an open link must not re-aim an Apps window that already
+    /// holds a different app — read from the STORED state, because at boot a
+    /// restored window has not mounted and holds no live document yet.
+    #[test]
+    fn an_aim_at_another_app_would_replace_the_one_this_window_holds() {
+        use crate::shell::windowing::window::{Aim, WindowView};
+        let peers = Peers::new_direct();
+        let me = peers.primary_peer_id().to_string();
+        let f = AppWindow::apps_window_type();
+        let mut w = (f.create)(1, &me, &peers);
+        let editor = crate::base::entity_ref::EntityRef::live("PUBPEER", "/app/application/releases/code-editor/ab12");
+        let chess = crate::base::entity_ref::EntityRef::live("PUBPEER", "/app/application/releases/chess/cd34");
+        assert!(!w.aim_would_replace(&editor, &peers), "an empty window replaces nothing");
+        assert_eq!(w.aim(&editor, &peers), Aim::Aimed);
+        assert!(!w.aim_would_replace(&editor, &peers), "aimed at the same app again: nothing replaced");
+        assert!(w.aim_would_replace(&chess, &peers), "a different app would replace the one it holds");
+    }
+
     #[test]
     fn aiming_the_apps_window_at_a_release_runs_that_app() {
         use crate::shell::windowing::window::{Aim, WindowView};

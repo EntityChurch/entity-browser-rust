@@ -349,6 +349,23 @@ pub async fn ensure_content(
     origin: &str,
     blob_hash: &Hash,
 ) -> Result<(), PollError> {
+    ensure_content_progress(src, writer, origin, blob_hash, &|_, _| {}).await
+}
+
+/// [`ensure_content`], telling `progress` *(bytes held, the blob's total)* once
+/// the blob's size is known and after every chunk — what lets an install show a
+/// percent that moves while one large payload arrives (`B-257` 12-02 (d): an app
+/// whose payload is its only member read *0%* until it was done). A held chunk
+/// counts as it is found held. The bytes are the blob's declared total shared
+/// evenly over its chunks, so they are an estimate until the last one, which
+/// reports the total exactly.
+pub async fn ensure_content_progress(
+    src: &dyn BinSource,
+    writer: &WriterHandle,
+    origin: &str,
+    blob_hash: &Hash,
+    progress: &dyn Fn(u64, u64),
+) -> Result<(), PollError> {
     let kept = |r: Result<(), String>| r.map_err(|e| PollError::Decode(format!("content fetched and not kept: {e}")));
     let blob = match writer.content_load(blob_hash).await {
         Ok(Some(b)) => b,
@@ -363,15 +380,21 @@ pub async fn ensure_content(
             b
         }
     };
-    let chunks = crate::adapters::storage::blob::chunk_hashes_of(&blob)
+    let (total, chunks) = crate::adapters::storage::blob::blob_layout(&blob)
         .map_err(PollError::Decode)?;
-    for ch in chunks {
+    let n = chunks.len() as u64;
+    progress(0, total);
+    for (i, ch) in chunks.into_iter().enumerate() {
         // No answer is not *not held*: fetching then is only a refetch of a
         // hash-verified body, so it is safe, and it is never a write over one.
         if !writer.content_held(&ch).await.unwrap_or(false) {
             let e = http_poll::fetch_content(src, origin, &ch).await?;
             kept(writer.content_put_kept(e).await)?;
         }
+        progress((total as u128 * (i as u128 + 1) / n.max(1) as u128) as u64, total);
+    }
+    if n == 0 {
+        progress(total, total);
     }
     Ok(())
 }

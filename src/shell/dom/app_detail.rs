@@ -46,27 +46,38 @@ pub struct DetailView<'a> {
     /// ⭐ Offer *Remove from My apps*: this app is on the person's list only
     /// because they ran it (`B-257`, `views::games::listed_only_as_ran`).
     pub remove_from_list: bool,
-    /// ⭐ **Installed or not, and what pressing does** (`B-81`, §2.5). `None`
-    /// for an app that cannot be installed at all (the deployed shape has no
-    /// release to pin).
+    /// ⭐ The app's words (`B-257` U6), each with the filter key it selects —
+    /// the card's and the List's words ([`crate::domain::apps::facets::shown_tags`]).
+    pub tags: Vec<(String, String)>,
+    /// Where the app stands for this person; `None` on their own list.
+    pub mark: Option<crate::shell::dom::games::CardMark>,
+    /// `labs` / `debug`, marked as on the card.
+    pub maturity: crate::domain::apps::facets::Maturity,
+    /// ⭐ **Install** (`B-257` I4) — where the app stands and what pressing
+    /// does. `None` for an app with no release to install.
     pub install: Option<InstallView>,
 }
 
-/// The install section of the detail view — composed by the window from
-/// [`crate::domain::apps::adoption::standing`] and R13's disposition.
+/// The install section (`B-257` I4, Amendment 4), composed by the window from
+/// `domain::apps::install`.
 pub struct InstallView {
-    /// One sentence: where this app stands for this person.
-    pub standing: String,
-    /// The `data-standing` word, for a gate.
+    /// One sentence: where the app stands for this person.
+    pub sentence: String,
+    /// The `data-install` word, for a gate.
     pub word: &'static str,
-    /// The take press (Install / Update / Switch), its label — `None` when
-    /// there is nothing to take or R13 refuses it.
-    pub take: Option<String>,
-    /// Why the take press is absent though there is something to take.
+    /// *About 12 MB.* — before installing, when the publisher declared it;
+    /// *3.1 MB of 7.4 MB* while it comes; *7.4 MB on this device* once here.
+    pub size: Option<String>,
+    /// The percent to draw as a bar — downloading or partly held, else `None`.
+    pub progress: Option<u8>,
+    /// The press (*Install* / *Finish installing* / *Install anyway*) — `None`
+    /// when there is nothing to press, or R13 refuses it.
+    pub press: Option<String>,
+    /// Why the press is absent though there is something to press.
     pub blocked: Option<String>,
-    /// Offer Uninstall, with the sentence that says what it keeps (R8).
+    /// Offer *Uninstall*.
     pub uninstall: bool,
-    /// The selection key both presses carry.
+    /// The selection key every press carries.
     pub selection: String,
 }
 
@@ -108,8 +119,31 @@ pub fn render(container: &Element, ctx: &DomCtx, view: &DetailView) {
     util::set_text(&subtitle, &d.subtitle);
     util::append(&wrap, &subtitle);
 
+    // ⭐ The words and the state (`B-257` U6). A word goes back to the list
+    // filtered by it: the same event the List's words send, which also
+    // leaves this view (the filter is the grid's).
+    if !view.tags.is_empty() || view.mark.is_some() || view.maturity.marker_key().is_some() {
+        let row = util::create_element("div");
+        util::set_attr(&row, "style", theme::DETAIL_LABELS);
+        for (word, key) in &view.tags {
+            util::append(&row, &components::tag_button(ctx, word, crate::shell::views::games::DETAIL_TAG_EVENT, key));
+        }
+        if let Some(mark) = view.mark {
+            util::append(&row, &components::state_mark(&crate::i18n::t(mark.label_key(), &[]), mark.word()));
+        }
+        if let Some(key) = view.maturity.marker_key() {
+            let m = util::create_element("span");
+            util::set_attr(&m, "style", theme::APP_CARD_MATURITY);
+            util::set_attr(&m, "data-maturity", view.maturity.word());
+            util::set_text(&m, &crate::i18n::t(key, &[]));
+            util::append(&row, &m);
+        }
+        util::append(&wrap, &row);
+    }
+
     if view.browsing {
-        util::append(&wrap, &components::notice(&crate::i18n::t("apps.browse_note", &[])));
+        // True and calm, not a warning (`B-257` U2): a hint.
+        util::append(&wrap, &components::hint_line(&crate::i18n::t("apps.browse_note", &[])));
     }
 
     if !d.description.is_empty() {
@@ -230,20 +264,30 @@ fn fact_row(ctx: &DomCtx, fact: &DetailFact, offer_saves: bool) -> Element {
     row
 }
 
-/// Installed or not, the press that changes it, and what Uninstall keeps.
+/// ⭐ **The install section** (`B-257` I4): the sentence, the size, the press,
+/// and *Uninstall* with what it keeps (R8).
 fn install_section(ctx: &DomCtx, v: &InstallView) -> Element {
-    let box_ = util::create_element("div");
-    util::set_attr(&box_, "data-field", "apps-install");
-    util::set_attr(&box_, "data-standing", v.word);
+    let section = util::create_element("div");
+    util::set_attr(&section, "style", theme::DETAIL_SECTION);
+    util::set_attr(&section, "data-field", "apps-install");
+    util::set_attr(&section, "data-install", v.word);
     let line = util::create_element("div");
     util::set_attr(&line, "style", theme::FACT_ROW);
-    util::set_text(&line, &v.standing);
-    util::append(&box_, &line);
+    util::set_text(&line, &v.sentence);
+    util::append(&section, &line);
+    if let Some(p) = v.progress {
+        util::append(&section, &components::progress_bar(p));
+    }
+    if let Some(size) = &v.size {
+        util::append(&section, &components::hint_line(size));
+    }
     let row = util::create_element("div");
     util::set_attr(&row, "style", theme::ROW_START);
-    if let Some(label) = &v.take {
-        let b = components::button_value(ctx, label, ButtonKind::Primary, crate::shell::views::games::TAKE_EVENT, &v.selection);
-        util::set_attr(&b, "data-control", "take");
+    if let Some(label) = &v.press {
+        // Secondary: *Open* is the screen's one primary (S3), and installing is
+        // the second thing a person might do with an app, not the first.
+        let b = components::button_value(ctx, label, ButtonKind::Secondary, crate::shell::views::games::INSTALL_EVENT, &v.selection);
+        util::set_attr(&b, "data-control", "install");
         util::append(&row, &b);
     }
     if v.uninstall {
@@ -257,18 +301,12 @@ fn install_section(ctx: &DomCtx, v: &InstallView) -> Element {
         util::set_attr(&b, "data-control", "uninstall");
         util::append(&row, &b);
     }
-    util::append(&box_, &row);
+    util::append(&section, &row);
     if let Some(why) = &v.blocked {
-        let hint = util::create_element("div");
-        util::set_attr(&hint, "style", theme::HINT);
-        util::set_text(&hint, why);
-        util::append(&box_, &hint);
+        util::append(&section, &components::hint_line(why));
     }
     if v.uninstall {
-        let hint = util::create_element("div");
-        util::set_attr(&hint, "style", theme::HINT);
-        util::set_text(&hint, &crate::i18n::t("apps.uninstall_keeps", &[]));
-        util::append(&box_, &hint);
+        util::append(&section, &components::hint_line(&crate::i18n::t("apps.install_state.uninstall_keeps", &[])));
     }
-    box_
+    section
 }

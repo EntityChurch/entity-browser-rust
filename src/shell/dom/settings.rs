@@ -285,6 +285,23 @@ fn render_windows(parent: &Element, output: &SettingsOutput, ctx: &DomCtx) {
         &card,
         &components::hint_line(&crate::i18n::t("settings.restore_windows.hint", &[])),
     );
+
+    // Reset window layout (B-44). Here and not only on the taskbar because it
+    // must be reachable from EVERY mode — the desks are kept while you are in
+    // the scrolling column too, and that is exactly when you cannot see them.
+    // Now that a layout survives a reload, a reload is no longer the reset.
+    let reset = components::button_action(
+        ctx,
+        &crate::i18n::t("settings.reset_window_layout", &[]),
+        components::ButtonKind::Secondary,
+        crate::shell::action::Action::ResetWindowLayout,
+    );
+    util::set_attr(&reset, "data-field", "reset_window_layout");
+    util::append(&card, &reset);
+    util::append(
+        &card,
+        &components::hint_line(&crate::i18n::t("settings.reset_window_layout.hint", &[])),
+    );
     util::append(parent, &card);
 }
 

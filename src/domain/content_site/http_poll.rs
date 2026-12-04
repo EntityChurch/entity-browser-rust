@@ -500,6 +500,7 @@ async fn fetch_bytes(url: &str, freshness: Freshness) -> Result<Vec<u8>, PollErr
         }
         return Err(PollError::Decode(format!("HTTP {status} for {url}")));
     }
+    let content_type = resp.headers().get("content-type").ok().flatten();
     // ⛔ `B-153` M14: the declared size before the body, and the real size
     // before the copy into wasm. (A streamed running total would need the
     // `ReadableStream` reader; the body sits in the JS heap until refused.)
@@ -511,8 +512,14 @@ async fn fetch_bytes(url: &str, freshness: Freshness) -> Result<Vec<u8>, PollErr
         .map_err(|e| PollError::Decode(format!("array_buffer await: {e:?}")))?;
     let bytes = js_sys::Uint8Array::new(&buf);
     admit_body(url, bytes.length() as u64)?;
+    let bytes = bytes.to_vec();
+    // The host's own page for a file it does not hold: absent, as a 404 is.
+    // Judged on the body — tauri labels every content address `text/html`.
+    if crate::adapters::browser::net::is_page_fallback(url, content_type.as_deref(), &bytes) {
+        return Err(PollError::NotFound(404));
+    }
     tracing::debug!(url, "http_poll fetch ok");
-    Ok(bytes.to_vec())
+    Ok(bytes)
 }
 
 /// Fetch a `system/content/blob` and every chunk it names, over the

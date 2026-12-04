@@ -369,10 +369,12 @@ fn render_pull_selected(parent: &Element, output: &FileTransferOutput, ctx: &Dom
                 let peer_id = output.peer_id.clone();
                 let target = output.selected_target.clone();
                 let plan = plan.clone();
+                let (owner, wid) = (ctx.pull_attempt.owner.clone(), ctx.window_id);
                 ctx.listen(&btn, "click", move |_| {
                     if target.is_empty() {
                         return;
                     }
+                    owner.claim(wid);
                     actions.push(Action::PullFile {
                         peer_id: peer_id.clone(),
                         target: target.clone(),
@@ -400,7 +402,8 @@ fn render_pull_selected(parent: &Element, output: &FileTransferOutput, ctx: &Dom
 fn render_pull_status(parent: &Element, output: &FileTransferOutput, ctx: &DomCtx) {
     use crate::adapters::runtime::pull_attempt::PullOutcome;
     let Some(rec) = ctx.pull_attempt.read() else { return };
-    if rec.target != output.selected_target {
+    // Another File Transfer window's press is not news here (`B-262`).
+    if rec.target != output.selected_target || !ctx.pull_attempt.owner.shown_in(ctx.window_id) {
         return;
     }
     let el = match rec.outcome {
@@ -517,7 +520,10 @@ fn picker_shell(
     // Weak, so a closed window's slots are not kept by a listener it left.
     let slots = std::rc::Rc::downgrade(&ctx.choosers);
     let field = field.to_string();
+    let wid = ctx.window_id;
     ctx.listen(&btn, "click", move |_| {
+        // This window pressed: the offer it starts reports here (`B-262`).
+        attempt.owner.claim(wid);
         let Some(slots_rc) = slots.upgrade() else { return };
         let Some(body) = util::document().body() else { return };
         let input = chooser_input(&format!("{field}-chooser"));
@@ -832,7 +838,9 @@ fn render_offer_controls(parent: &Element, output: &FileTransferOutput, ctx: &Do
                 let peer_id = output.peer_id.clone();
                 let offer_id = offer.id.clone();
                 let filename = offer.name.clone();
+                let (owner, wid) = (ctx.offer_attempt.owner.clone(), ctx.window_id);
                 ctx.listen(&save, "click", move |_| {
+                    owner.claim(wid);
                     actions.push(Action::SaveOwnOffer {
                         peer_id: peer_id.clone(),
                         offer_id: offer_id.clone(),
@@ -934,6 +942,10 @@ fn open_files_button(ctx: &DomCtx, label_key: &str, field: &str) -> Element {
 pub(crate) fn render_offer_status(parent: &Element, ctx: &DomCtx) {
     use crate::adapters::runtime::offer_attempt::OfferOutcome;
     let Some((filename, outcome)) = ctx.offer_attempt.read() else { return };
+    // Pressed in another window: its outcome shows there (`B-262`).
+    if !ctx.offer_attempt.owner.shown_in(ctx.window_id) {
+        return;
+    }
     let el = match outcome {
         // The catalog's own "Loading…" plus the file, because on a slow read
         // the *name* is what tells the user the right file was picked.

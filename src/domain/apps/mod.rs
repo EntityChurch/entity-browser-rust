@@ -96,6 +96,7 @@ pub mod foreign;
 pub mod format;
 pub mod identity;
 pub mod ingest;
+pub mod install;
 pub mod launcher;
 pub mod mint;
 pub mod paths;

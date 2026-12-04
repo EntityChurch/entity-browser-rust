@@ -1086,7 +1086,7 @@ fn render_content(
             // An untrusted `format:html` document. It never touches our
             // document — neither rewriter runs, by construction: they operate
             // on elements, and there are no elements of ours to operate on.
-            PageRender::Document(doc) => render_document_frame(&pane, doc, &output.page_title),
+            PageRender::Document(doc) => render_document_frame(&pane, doc, &output.page_title, host),
         }
     }
 
@@ -1116,7 +1116,8 @@ fn render_content(
 ///
 /// The tiers we run, so the difference is visible in one place:
 /// - `"allow-same-origin"` — **here**. Passive document, no execution.
-/// - `"allow-scripts allow-downloads"` — `dom::games` app bundle. Opaque origin,
+/// - `"allow-scripts allow-downloads allow-popups allow-popups-to-escape-sandbox"`
+///   — `dom::games` app bundle (`domain::apps::app_sandbox`). Opaque origin,
 ///   JS runs, `postMessage` is the only channel. The download token permits a
 ///   download to be *initiated* and nothing else; it does not weaken origin
 ///   isolation, and without it `Entity.Export` fails **silently** in every art
@@ -1194,12 +1195,18 @@ const DOCUMENT_SANDBOX: &str = "allow-same-origin";
 /// a handful of anchor jumps**; the reasoning, the measurement that missed it,
 /// and the numbers are in [`retire_live_document_url`]. What survives is the
 /// accounting: this surface rebuilds on a subscription tick, so the invariant is
-/// **exactly one live object URL at a time**, not one per rebuild.
+/// **exactly one live object URL per surface**, not one per rebuild.
+///
+/// ⚠ **Per surface, not per tab** (`B-261`, 12-03): it was one `thread_local`
+/// slot for the whole tab, so with two Site Browser windows on documents a
+/// rebuild of one revoked the other's URL and its table of contents went dead
+/// with no error — this function's own bug, between windows. The slot is keyed
+/// by the host; a closed window's is retired by [`retire_window_document`].
 ///
 /// **The blob MUST carry `type: "text/html"`.** Without it the frame renders
 /// the book as plain text — a failure that looks like a rendering bug in the
 /// document rather than a missing property bag here.
-fn mount_document_blob(frame: &Element, doc: &str) {
+fn mount_document_blob(frame: &Element, doc: &str, host: SiteNavHost) {
     let parts = js_sys::Array::new();
     parts.push(&wasm_bindgen::JsValue::from_str(doc));
     let opts = web_sys::BlobPropertyBag::new();
@@ -1214,17 +1221,33 @@ fn mount_document_blob(frame: &Element, doc: &str) {
     };
 
     // Retire the PREVIOUS document's URL, never this one — see
-    // [`retire_live_document_url`]. At most one book is ever held.
-    retire_live_document_url();
-    LIVE_DOCUMENT_URL.with(|slot| *slot.borrow_mut() = Some(url.clone()));
+    // [`retire_live_document_url`]. At most one book per surface is held.
+    let key = host_key(host);
+    retire_live_document_url(key);
+    LIVE_DOCUMENT_URL.with(|slots| slots.borrow_mut().insert(key, url.clone()));
 
     util::set_attr(frame, "src", &url);
 }
 
 thread_local! {
-    /// The object URL of the document currently mounted, and the only one alive.
-    static LIVE_DOCUMENT_URL: std::cell::RefCell<Option<String>> =
-        const { std::cell::RefCell::new(None) };
+    /// The object URL of the document each surface has mounted — the only
+    /// one alive for it. Keyed by [`host_key`]: a window's id, `None` for the
+    /// overlay.
+    static LIVE_DOCUMENT_URL: std::cell::RefCell<std::collections::HashMap<Option<WindowId>, String>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+fn host_key(host: SiteNavHost) -> Option<WindowId> {
+    match host {
+        SiteNavHost::Window(id) => Some(id),
+        SiteNavHost::Overlay { .. } => None,
+    }
+}
+
+/// A Site Browser window closed: retire the document it held. Called where the
+/// renderer drops a closed window's section, the one place that knows.
+pub fn retire_window_document(id: WindowId) {
+    retire_live_document_url(Some(id));
 }
 
 /// Revoke the object URL of the document we are replacing.
@@ -1273,9 +1296,9 @@ thread_local! {
 /// **The gate does not cover this** — `e2e_worker` Phase 19-doc stays green
 /// with the original bug reintroduced (mutation-checked). See the note there;
 /// the check that works is a real book and a dozen TOC clicks.
-fn retire_live_document_url() {
-    LIVE_DOCUMENT_URL.with(|slot| {
-        if let Some(url) = slot.borrow_mut().take() {
+fn retire_live_document_url(key: Option<WindowId>) {
+    LIVE_DOCUMENT_URL.with(|slots| {
+        if let Some(url) = slots.borrow_mut().remove(&key) {
             let _ = web_sys::Url::revoke_object_url(&url);
         }
     });
@@ -1297,7 +1320,7 @@ fn retire_live_document_url() {
 /// of the delivery. **When a note says a failure is invisible, the useful
 /// question is which *other* causes produce the same invisible outcome** — here
 /// it was the one that mattered for every real book.
-fn render_document_frame(pane: &Element, doc: &str, title: &str) {
+fn render_document_frame(pane: &Element, doc: &str, title: &str, host: SiteNavHost) {
     if doc.trim().is_empty() {
         let empty = util::create_element("div");
         util::set_attr(&empty, "style", "color:var(--site-text-muted, #9aa3b2);");
@@ -1320,7 +1343,7 @@ fn render_document_frame(pane: &Element, doc: &str, title: &str) {
     // A `blob:` URL on `src`, NOT `srcdoc` — see [`mount_document_blob`]. The
     // document needs a base URL of its own or its own table of contents
     // navigates the frame away from it.
-    mount_document_blob(&frame, doc);
+    mount_document_blob(&frame, doc, host);
     util::append(pane, &frame);
 }
 

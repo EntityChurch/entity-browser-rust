@@ -13,6 +13,7 @@
 pub mod delivery;
 pub mod model;
 pub mod output;
+pub mod view_state;
 
 #[allow(unused_imports)]
 use crate::shell::action::Action;
@@ -35,6 +36,14 @@ pub struct ChatWindow {
     /// shows the default single-peer `self` conversation; `Some` once bound to a
     /// 1:1 with another peer (drives subscribe/fetch/cache; `tick` pumps it).
     delivery: Option<ChatDelivery>,
+    /// Which conversation is open, as stored (`B-266`): written on every bind
+    /// and leave, read back at construction and by the durable hydration.
+    view: std::sync::Arc<std::sync::Mutex<view_state::ChatViewState>>,
+    /// Did the construction-time read answer (AP41)?
+    hydrated: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// A stored conversation not yet bound — the binding needs `&mut self` and
+    /// the window's peers, so the first `tick` after a read applies it.
+    restore: std::sync::Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl ChatWindow {
@@ -45,6 +54,84 @@ impl ChatWindow {
             model: ChatModel::new(peer_id),
             watch: WindowWatch::new(),
             delivery: None,
+            view: Default::default(),
+            hydrated: Default::default(),
+            restore: Default::default(),
+        }
+    }
+
+    fn state_path(&self) -> String {
+        crate::app_paths::window_state_path(crate::app_paths::APP_ID, &self.peer_id, self.window_id)
+    }
+
+    /// The cold read. Authoritative on Direct; the durable hydration corrects
+    /// the arms where it is not (AP41).
+    fn initialize(&mut self, peers: &Peers) {
+        let Some(e) = peers.get_entity(&self.peer_id, &self.state_path()).filter(|e| e.entity_type == view_state::STATE_TYPE) else {
+            return;
+        };
+        let st = view_state::ChatViewState::from_entity(&e);
+        self.hydrated.store(true, std::sync::atomic::Ordering::SeqCst);
+        *self.restore.lock().unwrap() = Some(st.with.clone());
+        *self.view.lock().unwrap() = st;
+    }
+
+    fn hydration_job(&self, peers: &Peers) -> Option<impl std::future::Future<Output = crate::shell::windowing::window::Hydration> + 'static> {
+        let (w, s, v, r) = (self.view.clone(), self.view.clone(), self.view.clone(), self.restore.clone());
+        crate::shell::windowing::window_hydration::durable_hydration_job(
+            peers,
+            &self.peer_id,
+            self.state_path(),
+            view_state::STATE_TYPE,
+            self.hydrated.clone(),
+            move || w.lock().unwrap().to_entity().data,
+            move || s.lock().unwrap().to_entity(),
+            move |e| {
+                let st = view_state::ChatViewState::from_entity(e);
+                *r.lock().unwrap() = Some(st.with.clone());
+                *v.lock().unwrap() = st;
+            },
+        )
+    }
+
+    /// Record which conversation is open — the person's choice (D29).
+    fn persist(&self, peers: &Peers, with: &str) {
+        let entity = {
+            let mut v = self.view.lock().unwrap();
+            v.with = with.to_string();
+            v.to_entity()
+        };
+        // ⛔ Held while the hydration read is out (`B-193` R8); the merge on
+        // its return keeps this change.
+        if crate::shell::windowing::window_hydration::held(&self.state_path()) {
+            return;
+        }
+        peers.dispatch_write(&self.peer_id, self.state_path(), entity);
+    }
+
+    /// The peer this window is bound to, if any.
+    fn bound_to(&self) -> Option<&str> {
+        self.delivery.as_ref()?;
+        self.model.participants().iter().map(String::as_str).find(|p| *p != self.peer_id)
+    }
+
+    /// Apply a stored conversation the read produced: bind it, or go back to
+    /// the picker. Never re-binds the one already open.
+    fn apply_restore(&mut self, peers: &Peers) {
+        let Some(with) = self.restore.lock().unwrap().take() else { return };
+        if with.is_empty() {
+            if self.delivery.is_some() {
+                self.unbind();
+            }
+            return;
+        }
+        if self.bound_to() == Some(with.as_str()) {
+            return;
+        }
+        self.bind_one_to_one(peers, &with);
+        #[cfg(target_arch = "wasm32")]
+        if let Some(delivery) = &self.delivery {
+            delivery.start(peers);
         }
     }
 
@@ -158,6 +245,7 @@ impl ChatWindow {
             scope: crate::shell::windowing::window::WindowScope::Peer,
             create: |id, peer_id, pm| {
                 let mut window = ChatWindow::new(id, peer_id.to_string());
+                window.initialize(pm);
                 // Subscribe EACH participant's message prefix (§1.4 union), all
                 // under the bound peer's own store — ours plus the cached copies
                 // delivery lands under each other participant's prefix. Must
@@ -240,6 +328,11 @@ impl WindowView for ChatWindow {
         &self.watch
     }
 
+    fn hydrate_durable(&self, _peers: &Peers) {
+        #[cfg(target_arch = "wasm32")]
+        crate::shell::windowing::window_hydration::spawn_hydration(self.hydration_job(_peers));
+    }
+
     fn handle_action(&mut self, action: &Action, peers: &Peers) {
         match action {
             // The compose draft is tracked in the DOM atom (`ctx.drafts`), so the
@@ -251,6 +344,7 @@ impl WindowView for ChatWindow {
             // Bind a 1:1 with the picked peer and start pulling their messages.
             Action::ChatStartWith { window_id, peer_id } if *window_id == self.window_id => {
                 self.bind_one_to_one(peers, peer_id);
+                self.persist(peers, peer_id);
                 // Start reactive delivery off the frame loop (Direct arm; can't
                 // await here). `tick` pumps the pipeline each frame — and its
                 // poll is what carries delivery on the Worker arm, where
@@ -264,6 +358,7 @@ impl WindowView for ChatWindow {
             // talk to exactly one peer for the rest of its life.
             Action::ChatLeave { window_id } if *window_id == self.window_id => {
                 self.unbind();
+                self.persist(peers, "");
             }
             Action::ChatShareAgain { window_id } if *window_id == self.window_id => {
                 let Some(writer) = peers.writer_handle_for(&self.peer_id) else { return };
@@ -284,6 +379,7 @@ impl WindowView for ChatWindow {
     }
 
     fn tick(&mut self, peers: &Peers) {
+        self.apply_restore(peers);
         // Drain the delivery pipeline: spawn fetches for newly-notified messages,
         // cache completed ones into our store (which wakes render via the watch).
         if let Some(delivery) = &mut self.delivery {
@@ -306,6 +402,31 @@ impl WindowView for ChatWindow {
 #[cfg(test)]
 mod window_tests {
     use super::*;
+
+    /// ⭐ `B-266`: the conversation a Chat window has open comes back on a
+    /// window rebuilt at the same id — what a reload does.
+    #[tokio::test]
+    async fn the_open_conversation_comes_back_on_a_reload() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let wt = ChatWindow::window_type();
+        let mut view = (wt.create)(7, &pid, &peers);
+        view.handle_action(&Action::ChatStartWith { window_id: 7, peer_id: "PEER_B".into() }, &peers);
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        assert_eq!(view.maintained_remotes(), vec!["PEER_B".to_string()]);
+
+        let mut again = (wt.create)(7, &pid, &peers);
+        assert!(again.maintained_remotes().is_empty(), "bound only once the frame runs");
+        again.tick(&peers);
+        assert_eq!(again.maintained_remotes(), vec!["PEER_B".to_string()], "the reload lost the conversation");
+
+        // Leaving is recorded too: back to the picker after the next reload.
+        again.handle_action(&Action::ChatLeave { window_id: 7 }, &peers);
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        let mut third = (wt.create)(7, &pid, &peers);
+        third.tick(&peers);
+        assert!(third.maintained_remotes().is_empty(), "a conversation left came back");
+    }
 
     #[tokio::test]
     async fn chat_send_action_writes_a_message() {

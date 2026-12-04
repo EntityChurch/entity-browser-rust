@@ -555,6 +555,29 @@ pub fn window_index_path(app_id: &str, peer_id: &str) -> String {
     workspace_path(app_id, peer_id, "window-index")
 }
 
+/// The **window layout** — *where* the windows are: the desks, each desk's
+/// parcel and who is in which slot, the desk in view, and which window fills a
+/// one-at-a-time surface.
+///
+/// The index's sibling, on the same peer (**PRIMARY**, by the rule above: it
+/// names window ids, which mean something only beside the index that holds
+/// them). The guide draws the line this pair follows — *membership is portable,
+/// arrangement is not* (`GUIDE-ENTITY-WORKBENCH-APP` §4.2a) — so the index is a
+/// cross-impl type and this is an app-internal one, `app/entity-browser/window-layout`.
+/// Not portable is not the same as not persisted: both are the workspace, and
+/// both live in the tree. See `shell::windowing::window_layout` (the app).
+pub fn window_layout_path(app_id: &str, peer_id: &str) -> String {
+    workspace_path(app_id, peer_id, "window-layout")
+}
+
+/// The **shell's own choices** — the palette groups expanded, the peer new
+/// windows open on, the name registry pinned (`B-265`). The layout's sibling,
+/// on the same PRIMARY peer; app-internal, `app/entity-browser/shell-choices`.
+/// See `shell::windowing::shell_choices` (the app).
+pub fn shell_choices_path(app_id: &str, peer_id: &str) -> String {
+    workspace_path(app_id, peer_id, "shell-choices")
+}
+
 /// Per-panel selection slot — a panel's own "what is selected here"
 /// state. Panels publish here on navigate/select; other panels that
 /// want to track a specific panel's cursor subscribe to this exact
@@ -732,6 +755,22 @@ mod tests {
     fn window_state_path_builds_correctly() {
         let path = window_state_path(APP_ID, "PEER1", 5);
         assert_eq!(path, "/PEER1/app/entity-browser/workspace/windows/5/state");
+    }
+
+    #[test]
+    fn window_layout_path_is_the_index_sibling() {
+        assert_eq!(
+            window_layout_path(APP_ID, "PEER1"),
+            "/PEER1/app/entity-browser/workspace/window-layout"
+        );
+    }
+
+    #[test]
+    fn shell_choices_path_is_the_layout_sibling() {
+        assert_eq!(
+            shell_choices_path(APP_ID, "PEER1"),
+            "/PEER1/app/entity-browser/workspace/shell-choices"
+        );
     }
 
     #[test]

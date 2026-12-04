@@ -165,10 +165,22 @@ impl SharedOutput {
 /// population the share picker offers, so *who can I share with* and *who
 /// might have shared with me* are one list (`AP77`: derive the population).
 pub fn owners_to_ask(peers: &crate::adapters::entity::peers::Peers, me: &str) -> Vec<String> {
+    people(peers, me)
+}
+
+/// **The peers a folder is shared with or asked about: people, not this
+/// machine's own infrastructure.** Everyone this profile has connected to,
+/// minus `me` and minus a system peer — on a desktop, the window's own backend,
+/// which the share picker offered as a person to share with (`B-130` item 2).
+/// One population for the picker and for *Shared with me* (`AP77`); the rule
+/// for *system* is `PeerDescriptor::describe`'s, not a second one.
+pub fn people(peers: &crate::adapters::entity::peers::Peers, me: &str) -> Vec<String> {
+    use crate::adapters::desktop::peer_display::{PeerDescriptor, PeerRole};
     let mut out: Vec<String> = crate::adapters::connectivity::connections::read_connections(peers)
         .into_iter()
         .map(|c| c.remote_pid)
         .filter(|pid| pid != me)
+        .filter(|pid| PeerDescriptor::describe(peers, pid, &Default::default()).role != PeerRole::System)
         .collect();
     out.sort();
     out.dedup();
@@ -181,6 +193,26 @@ mod tests {
 
     fn folder(owner: &str, id: &str, label: &str) -> SharedFolder {
         SharedFolder { owner: owner.into(), folder_id: id.into(), label: label.into(), versions: false, unsettled: false }
+    }
+
+    /// `B-130` item 2: the desktop's own backend is connected to like anyone
+    /// else, and the share picker offered it as a person.
+    #[test]
+    fn this_machines_backend_is_not_a_person_to_share_with() {
+        use crate::adapters::desktop::peer_display::SYSTEM_BACKEND_LABEL;
+        let mut peers = crate::adapters::entity::peers::PeerHost::new(crate::adapters::entity::peers::Peers::new_direct());
+        let backend = "2KNativeSystemBackend1".to_string();
+        peers.register_backend_peer_primary(
+            backend.clone(),
+            Some(SYSTEM_BACKEND_LABEL.to_string()),
+            vec!["ws://127.0.0.1:4041".to_string()],
+        );
+        let writer = crate::adapters::connectivity::connections::ConnectionsWriter::new(&peers);
+        writer.add(&backend);
+        writer.add("2KSomeoneElse1");
+        let me = peers.primary_peer_id().to_string();
+        assert_eq!(people(&peers, &me), vec!["2KSomeoneElse1".to_string()]);
+        assert_eq!(owners_to_ask(&peers, &me), vec!["2KSomeoneElse1".to_string()]);
     }
 
     #[test]

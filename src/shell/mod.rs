@@ -18,6 +18,9 @@ pub mod deployment_config;
 #[cfg(target_arch = "wasm32")]
 pub mod dom;
 pub mod event_log_cache;
+// What is bound to a key — one table the listener and the Keyboard panel share.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))] // its listener and panel are wasm-only (`dom`); native builds it for `step` and the tests
+pub mod keyboard;
 pub mod monitor;
 pub mod windowing;
 pub mod session_config;

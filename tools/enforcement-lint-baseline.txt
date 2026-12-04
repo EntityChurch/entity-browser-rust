@@ -1,6 +1,6 @@
 # enforcement-lint baseline — names an Enforcement clause cites that do not resolve.
 # `name  # why`. Ratchet DOWN only: fix the clause (or the name), then delete the line.
-# clauses-floor: 67
+# clauses-floor: 68
 an_unreadable_index_is_rebuilt_at_this_boot  # cited ON PURPOSE as deleted (core acc3174) — the clause says it is no enforcement point
 assert_no_sync_large_reads  # cited ON PURPOSE as deleted (2402c416) — the clause says it is no enforcement point
 publish.sh  # another seat's script (meta-devops' tree, outside every mount here) — could not look, not dead

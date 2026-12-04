@@ -49,6 +49,9 @@
 //! **preserved** on rewrite ([`Adoption::extra`]).
 //!
 //! `taken_at` orders nothing (§2.5 [MUST NOT]): display only.
+//!
+//! ⭐ **Install's half** (`B-257` I4, 12-02 (c)). The *Keep this version* pin that wrote this record is gone; Amendment 4
+//! makes the record half of *installed* (adopted **and** held), and Install is what writes it now.
 
 use crate::domain::apps::foreign::ExchangeDisposition;
 use crate::base::entity_ref::EntityRef;
@@ -273,50 +276,6 @@ pub fn standing(
     Standing::Different { listed }
 }
 
-impl Standing {
-    /// A stable word per arm — the detail view's `data-standing`, for a gate.
-    pub fn word(&self) -> &'static str {
-        match self {
-            Self::NotInstalled => "not-installed", // i18n-ignore — a diagnostic key
-            Self::Current => "current",            // i18n-ignore
-            Self::Update { .. } => "update",       // i18n-ignore
-            Self::Different { .. } => "different", // i18n-ignore
-            Self::Checking { .. } => "checking",   // i18n-ignore
-            Self::Unlisted => "unlisted",          // i18n-ignore
-        }
-    }
-
-    /// **What the person may press.** `take` is the listed release, under a
-    /// name that says what taking it is; `None` when there is nothing listed to
-    /// take or the walk has not decided. ⛔ `Different` offers a **switch**,
-    /// never an update — the person chooses a version that does not descend
-    /// from theirs, it is not handed to them as newer.
-    pub fn offer(&self) -> Offer {
-        let (take, uninstall) = match self {
-            Self::NotInstalled => (Some(Take::Install), false),
-            Self::Current | Self::Unlisted | Self::Checking { .. } => (None, true),
-            Self::Update { .. } => (Some(Take::Update), true),
-            Self::Different { .. } => (Some(Take::Switch), true),
-        };
-        Offer { take, uninstall }
-    }
-}
-
-/// What [`Standing::offer`] offers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Offer {
-    pub take: Option<Take>,
-    pub uninstall: bool,
-}
-
-/// The one take press, named for what it is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Take {
-    Install,
-    Update,
-    Switch,
-}
-
 /// [`standing`]'s `replaces_of`, over the releases held in this tree.
 pub fn held_replaces<'a>(peers: &'a Peers, me: &'a str, publisher: &str, id: &str) -> impl Fn(&Hash) -> Option<Option<Hash>> + 'a {
     let publisher = publisher.to_string();
@@ -328,9 +287,16 @@ pub fn held_replaces<'a>(peers: &'a Peers, me: &'a str, publisher: &str, id: &st
     }
 }
 
-/// ⭐ **Run what the person took, not what the catalog lists now.** Rewrites
-/// each installed §2 app's pin to the taken release and returns what the
-/// catalog listed for it, by selection key — [`standing`]'s `listed`.
+/// ⭐ **An installed app runs a release that is HELD** (`B-257` I4, Amendment
+/// 4). Rewrites each installed §2 app's pin to the taken release — **unless**
+/// `runs_listed` says the release the catalog lists now may run instead: the
+/// caller's answer is *an update ([`Standing::Update`]) and wholly held* — an
+/// update lands by being downloaded, with
+/// no version screen: a person does not need to see a version number to
+/// take an update. Returns what the catalog listed, by selection key.
+///
+/// ⚠ So an installed app never runs a half-held release: offline, it runs the
+/// one it holds.
 ///
 /// A deployed-shape app has no release hash and cannot be adopted, so it is
 /// left alone. ⚠ An installed app its catalog no longer lists (R11) is not in
@@ -339,6 +305,7 @@ pub fn held_replaces<'a>(peers: &'a Peers, me: &'a str, publisher: &str, id: &st
 pub fn pin_taken(
     launcher: &mut crate::domain::apps::launcher::Launcher,
     adoptions: &[Adoption],
+    runs_listed: impl Fn(&Adoption, &Hash) -> bool,
 ) -> std::collections::BTreeMap<String, Hash> {
     use crate::domain::apps::launcher::AppPin;
     let mut listed = std::collections::BTreeMap::new();
@@ -346,7 +313,9 @@ pub fn pin_taken(
         let AppPin::Release(now) = app.pin else { continue };
         if let Some(a) = adoptions.iter().find(|a| a.publisher == app.publisher && a.id == app.id) {
             listed.insert(app.selection_key(), now);
-            app.pin = AppPin::Release(a.release);
+            if !runs_listed(a, &now) {
+                app.pin = AppPin::Release(a.release);
+            }
         }
     }
     listed
@@ -465,11 +434,17 @@ mod tests {
         };
         let mut l = Launcher { apps: vec![app("P", h(3)), app("Q", h(3))], notes: vec![] };
         let taken = Adoption { publisher: "P".into(), id: "x".into(), release: h(1), taken_at: None, extra: vec![] };
-        let listed = pin_taken(&mut l, &[taken]);
+        let listed = pin_taken(&mut l, std::slice::from_ref(&taken), |_, _| false);
         assert_eq!(l.apps[0].pin, AppPin::Release(h(1)), "P's x runs the taken release");
         assert_eq!(l.apps[1].pin, AppPin::Release(h(3)), "Q's x is a different app");
         assert_eq!(listed.get(&l.apps[0].selection_key()), Some(&h(3)));
         assert_eq!(listed.len(), 1);
+
+        // ⭐ `B-257` I4: once the listed release is wholly held, it runs — the
+        // update landed by being downloaded.
+        let mut l = Launcher { apps: vec![app("P", h(3))], notes: vec![] };
+        pin_taken(&mut l, &[taken], |_, x| *x == h(3));
+        assert_eq!(l.apps[0].pin, AppPin::Release(h(3)));
     }
 
     /// ⭐ §2.5: an update is a release that names the taken one in its
@@ -497,10 +472,5 @@ mod tests {
         assert_eq!(standing(Some(&taken), Some(h(6)), chain), Standing::Checking { listed: h(6), missing: h(5) });
         assert_eq!(standing(Some(&taken), None, chain), Standing::Unlisted, "R11: unlisted, kept");
 
-        // ⛔ A different release is offered as a switch, never as an update.
-        assert_eq!(Standing::Different { listed: h(9) }.offer().take, Some(Take::Switch));
-        assert_eq!(Standing::Update { listed: h(3) }.offer().take, Some(Take::Update));
-        assert_eq!(Standing::Checking { listed: h(6), missing: h(5) }.offer().take, None, "undecided: nothing offered");
-        assert!(!Standing::NotInstalled.offer().uninstall);
     }
 }

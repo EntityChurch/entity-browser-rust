@@ -198,6 +198,61 @@ impl Desks {
         Desks::default()
     }
 
+    /// The desks rebuilt from a record — the door
+    /// [`crate::shell::windowing::window_layout`] reads through.
+    ///
+    /// `None` unless this type's invariants hold: at least one desk, the first
+    /// is the home desk and pinned, desk ids are unique and below `next_id` (so
+    /// a new desk can never take a recorded one's id), `current` names one of
+    /// them, and no window is on two desks.
+    pub fn from_parts(desks: Vec<Desk>, current: DeskId, next_id: DeskId) -> Option<Desks> {
+        if !desks.first().is_some_and(Desk::pinned) {
+            return None;
+        }
+        let mut ids: Vec<DeskId> = Vec::new();
+        let mut windows: Vec<WindowId> = Vec::new();
+        for d in &desks {
+            if ids.contains(&d.id()) || d.id() >= next_id {
+                return None;
+            }
+            ids.push(d.id());
+            for w in d.windows() {
+                if windows.contains(&w) {
+                    return None;
+                }
+                windows.push(w);
+            }
+        }
+        let current = desks.iter().position(|d| d.id() == current)?;
+        Some(Desks { desks, current, next_id })
+    }
+
+    /// Every desk in bar order. Read by the layout record; nothing on screen
+    /// needs the desks themselves (see [`Self::roster`]).
+    pub fn desks(&self) -> &[Desk] {
+        &self.desks
+    }
+
+    /// The id the next desk will get. Recorded, so ids are never reused across
+    /// a reload either.
+    pub fn next_id(&self) -> DeskId {
+        self.next_id
+    }
+
+    /// Take every window that is not in `open` out of its slot — **the slots
+    /// stay**, as on a close. What a recorded layout goes through on the way
+    /// in: a window that did not come back (restore refused it, its peer is not
+    /// hosted here) leaves a place, not a hole in the record.
+    pub fn keep_only(&mut self, open: &[WindowId]) {
+        for d in self.desks.iter_mut() {
+            for w in d.windows() {
+                if !open.contains(&w) {
+                    d.vacate(w);
+                }
+            }
+        }
+    }
+
     pub fn current(&self) -> &Desk {
         &self.desks[self.current]
     }

@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""*By publisher* as a chip row in the one Apps list (B-133).
+"""*By publisher* as a filter in the one Apps list (B-133; a select since B-257 U3).
 
     python3 tools/e2e/apps-sweep/publisher_chip_check.py http://host:8620/ [--webdriver=http://localhost:4481]
 
 In a fresh profile on a preview whose list has two or more publishers
 (`make preview SCENARIO=curated`):
 
-1. The row is drawn, with "All publishers" first and one chip per publisher;
-   All's count is the number of cards.
-2. Each publisher chip narrows the grid to exactly its count.
+1. The Publisher select is drawn, with "All publishers" first and one option
+   per publisher; All's count is the number of cards.
+2. Each publisher option narrows the grid to exactly its count.
 3. The choice survives a reload; All gives every card back.
 
 Exit 0 when every check holds.
@@ -21,9 +21,8 @@ import probe  # noqa: E402
 
 SR = "const sr=document.getElementById('dom-layer').shadowRoot;"
 SHELL = "const h=document.getElementById('dom-layer');return !!(h&&h.shadowRoot&&h.shadowRoot.querySelector('.command-palette'))"
-CHIPS = SR + ("const r=sr.querySelector('[data-field=\"apps-publisher-chips\"]');if(!r)return null;"
-              "return [...r.querySelectorAll('button')].map(b=>({pub:b.getAttribute('data-publisher')||'',"
-              "text:b.textContent,pressed:b.getAttribute('aria-pressed')}))")
+CHIPS = SR + ("const r=sr.querySelector('select[data-field=\"apps-publisher-filter\"]');if(!r)return null;"
+              "return [...r.options].map(o=>({pub:o.value,text:o.textContent,pressed:String(o.selected)}))")
 CARDS = SR + "return sr.querySelectorAll('.app-card').length"
 
 
@@ -57,8 +56,8 @@ def main(argv):
         return probe.wd("POST", f"{base}/session/{sid}/execute/sync", {"script": src, "args": args or []})["value"]
 
     def click(pub):
-        js(SR + "const r=sr.querySelector('[data-field=\"apps-publisher-chips\"]');"
-           "const b=[...r.querySelectorAll('button')].find(b=>(b.getAttribute('data-publisher')||'')===arguments[0]);if(b)b.click();", [pub])
+        js(SR + "const r=sr.querySelector('select[data-field=\"apps-publisher-filter\"]');"
+           "if(r){r.value=arguments[0];r.dispatchEvent(new Event('change',{bubbles:true}));}", [pub])
         time.sleep(1.5)
 
     fails = []

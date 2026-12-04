@@ -39,6 +39,11 @@ pub enum Action {
     /// Bring a window into view: restore any OTHER maximized window and scroll
     /// this one's section into view. Changes no tree state.
     ShowWindow(WindowId),
+    /// **Alt+] / Alt+[** (`crate::shell::keyboard`): show the next (or the
+    /// previous) window in the taskbar's order, wrapping, starting from the
+    /// window that holds focus. In a slot layout only windows already on a desk
+    /// are stepped through, so a key press never rearranges a saved layout.
+    StepWindow { forward: bool },
     /// Maximize a window into the full-screen surface, or restore it if it is
     /// already the maximized one (reframe §4-B Surfaces, one-deep).
     ToggleMaximizeWindow(WindowId),
@@ -59,6 +64,12 @@ pub enum Action {
     /// Settings window open when it is pressed. Both surfaces write the same
     /// stored value, so whichever you used last is what the other one shows.
     SetTilePreset(crate::shell::windowing::tiling::TilePreset),
+    /// **Reset window layout** (`B-44`): one home desk, undivided, nothing
+    /// maximized — and **nothing closed**; every open window is placed again by
+    /// the ordinary rule. App-tier because the layout is the renderer's working
+    /// copy and the app's record (`crate::shell::windowing::window_layout`), and
+    /// Settings, which offers it, owns neither.
+    ResetWindowLayout,
 
     // -- Per-window actions (targeted by window ID) --
     /// Navigate to a tree path in a specific window.

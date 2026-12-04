@@ -236,6 +236,7 @@ impl EntityApp {
         // while the record of what had been open sat in the tree, correct and
         // unread (`AUDIT-2026-10-29-b` §4).
         let mut restorable: Vec<crate::shell::windowing::window_index::WindowIndexEntry> = Vec::new();
+        let mut index_vouched = false;
         {
             crate::adapters::boot::boot_progress::step("window index"); // i18n-ignore — the pre-app boot surface is English by construction (index.html has no i18n); see boot_progress
             let resolution = crate::shell::windowing::window_index::resolve_at_boot(
@@ -252,6 +253,7 @@ impl EntityApp {
                 // vouch for would be the one action in this function that
                 // *acts* on an answer we just said we did not get.
                 restorable = resolution.index.entries.clone();
+                index_vouched = true;
                 self.window_manager.adopt_index(&resolution.index);
             } else {
                 // Claim nothing, delete nothing — but do not hand out an id a
@@ -267,6 +269,35 @@ impl EntityApp {
                 resolution.swept,
             );
         }
+
+        // (0c') The window LAYOUT (`window_layout.rs`): where those windows
+        // were — desks, parcels, slots. Read here beside the index it refers to
+        // and carried to phase 2, where it is adopted right after the restore
+        // re-opens the windows (`BootPlan::window_layout`). Only behind an index
+        // we could vouch for: the layout names window ids, and an index we could
+        // not read re-opens nothing for it to place. (An index that vouches for
+        // ZERO windows still reads it — a desk divided by hand keeps its shape
+        // empty, and that shape is the person's too.)
+        let window_layout = if !index_vouched {
+            (None, crate::shell::windowing::window_layout::LayoutLoad::NoRecord)
+        } else {
+            crate::shell::windowing::window_layout::resolve_at_boot(
+                &self.peer_manager,
+                &primary_pid,
+                crate::app_paths::APP_ID,
+            )
+            .await
+        };
+
+        // (0c'') The shell's own choices (`shell_choices.rs`, B-265): palette
+        // groups, the spawn peer, the registry pin. Not behind the index — they
+        // name no window.
+        let shell_choices = crate::shell::windowing::shell_choices::resolve_at_boot(
+            &self.peer_manager,
+            &primary_pid,
+            crate::app_paths::APP_ID,
+        )
+        .await;
 
         // (0d) Remembered window heights (`window_size.rs`). Local, one entity,
         // and before any spawn so a restored window opens at its height rather
@@ -542,6 +573,8 @@ impl EntityApp {
             cfg,
             config_was_absent,
             restorable,
+            window_layout,
+            shell_choices,
         }
     }
 
@@ -620,6 +653,8 @@ impl EntityApp {
             mut cfg,
             config_was_absent,
             restorable,
+            window_layout,
+            shell_choices,
         } = plan;
         {
             let doc_outcome = read.label();
@@ -1601,17 +1636,32 @@ impl EntityApp {
             // boot's A→B supersession record is written above. See
             // `BootPlan::restorable`.
             //
-            // **After, not before**, so the configured startup surface wins the
-            // claim on its own `(type, peer)` pair: the skip below then leaves
-            // it alone instead of opening a second window of that type behind
-            // the maximized one.
+            // **After, not before**, so the configured startup surface takes
+            // its pair's oldest claim first: the restore then skips that one id
+            // instead of opening a second copy of it behind the maximized one —
+            // and still re-opens every OTHER window of that type (`B-259`).
             // A FIRST visit: no durable config and nothing to put back. Taken
             // before the restore consumes the list.
             let first_visit = config_was_absent && restorable.is_empty();
             // Awaited before the restore decides (B-171), and only when there is
             // something to restore.
-            let enabled = restorable.is_empty() || self.restore_windows_enabled().await;
+            // The setting itself whenever there is a window OR a layout to put
+            // back; neither ⇒ nothing to decide, and nothing is awaited (B-171).
+            let restore_on = if restorable.is_empty() && window_layout.0.is_none() {
+                true
+            } else {
+                self.restore_windows_enabled().await
+            };
+            let enabled = restorable.is_empty() || restore_on;
             self.restore_windows(restorable, &system_pid, enabled);
+            // ⭐⭐ **And put them back WHERE they were** (B-37) — immediately,
+            // before the next frame: `Desks::sync` takes a window that is not
+            // open out of its slot, so the layout has to arrive after the
+            // windows it names and before anything places them.
+            self.adopt_window_layout(window_layout.0, window_layout.1, restore_on);
+            // The shell's own choices (B-265) — not behind restore: they are
+            // not about windows.
+            self.adopt_shell_choices(shell_choices);
 
             // ⭐ **Steps — the deployment's `startup`, then a link's `?open=` /
             // `?layout=`** (`B-134`, `crate::domain::open_link`, design §4). After the

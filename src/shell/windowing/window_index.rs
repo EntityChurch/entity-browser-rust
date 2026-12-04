@@ -56,10 +56,11 @@
 //! It is also exactly the identity [`crate::shell::windowing::window::WindowManager::find_open`]
 //! already uses for singleton windows.
 //!
-//! Two windows of the same type on the same peer are a real configuration, and
-//! the key does not distinguish them: the **first** to open claims the entry,
-//! the second allocates fresh. That is a deliberate limit, not an oversight —
-//! see the module's test of the same name.
+//! Two windows of the same type on the same peer are a real configuration —
+//! three apps running is three Apps windows — so the pair keys a **list** of
+//! ids: an ordinary open takes them oldest first, and a restore takes its own
+//! exact id. ⛔ It once kept only the first, and every Apps window but one
+//! vanished on reload (`B-259`).
 //!
 //! # Not "roster"
 //!
@@ -200,9 +201,14 @@ impl WindowIndex {
                     }
                 }
                 match (id, type_name, peer_id) {
+                    // Canonicalized HERE, at the one door: the claim table is
+                    // keyed by what this returns, and every lookup (`plan_restore`,
+                    // `spawn_claiming`) canonicalizes. A legacy `Games` entry kept
+                    // its key, missed its claim, and re-opened blank onto a fresh
+                    // id on EVERY boot — one more window a reload (`B-259`).
                     (Some(id), Some(type_name), Some(peer_id)) => entries.push(WindowIndexEntry {
                         id,
-                        type_name,
+                        type_name: crate::shell::windowing::window::canonical_window_type(&type_name).to_string(),
                         peer_id,
                     }),
                     _ => return None,
@@ -240,19 +246,24 @@ impl WindowIndex {
         Entity::new(INDEX_TYPE, data).expect("window index entity is well-formed")
     }
 
-    /// The claim table: `(type_name, peer_id)` → the id that pair held last
-    /// session.
+    /// The claim table: `(type_name, peer_id)` → **every** id that pair held
+    /// last session, in index (id) order.
     ///
-    /// **First entry wins** on a duplicate pair, matching the claim order at
-    /// spawn: the first window of a pair to re-open takes the entry, and a
-    /// second gets a fresh id. Building it the other way would hand the first
-    /// re-opened window the *second* instance's state, which is worse than
-    /// giving it nothing.
-    pub fn claims(&self) -> HashMap<(String, String), WindowId> {
-        let mut out: HashMap<(String, String), WindowId> = HashMap::new();
+    /// ⛔ **It used to keep only the first, and that dropped windows** (`B-259`,
+    /// operator 12-03: *"I had three apps open … two of the apps just
+    /// disappeared"*). Every Apps window on one peer is the same pair, so a
+    /// person running three apps got one back per reload — and the other two
+    /// stayed in the index unrestored, so it grew every boot (15, then 17
+    /// entries, against 3–4 windows on screen). An ordinary open takes the
+    /// pair's ids oldest first; a restore takes its own exact id
+    /// ([`crate::shell::windowing::window::WindowManager::reopen`]).
+    pub fn claims(&self) -> HashMap<(String, String), Vec<WindowId>> {
+        let mut out: HashMap<(String, String), Vec<WindowId>> = HashMap::new();
         for e in &self.entries {
-            out.entry((e.type_name.clone(), e.peer_id.clone()))
-                .or_insert(e.id);
+            let ids = out.entry((e.type_name.clone(), e.peer_id.clone())).or_default();
+            if !ids.contains(&e.id) {
+                ids.push(e.id);
+            }
         }
         out
     }
@@ -544,9 +555,10 @@ pub enum RestoreAction {
     /// Re-open it. `type_name` is **canonicalized**, so a legacy key stored by
     /// an older build resolves to a factory that exists.
     Reopen { recorded_id: WindowId, type_name: String, peer_id: String },
-    /// A window of this `(type, peer)` pair is already on screen — the
-    /// configured startup surface spawns first and claims its own pair. Same
-    /// identity test singleton windows use.
+    /// **This window** — this recorded id — is already on screen: the
+    /// configured startup surface spawns first and may claim it. Keyed on the
+    /// id, never the `(type, peer)` pair: a pair is a *kind* of window, and
+    /// skipping on it is what dropped every Apps window but the first (`B-259`).
     SkipAlreadyOpen { type_name: String },
     /// Its bound peer is not hosted on this device, so there is no local store
     /// for it to read. **This one has to reach a person**, not just a log:
@@ -567,8 +579,8 @@ pub struct RestoreAsk<'a> {
     /// is the local store it reads, and the distinction cost a wrong refusal
     /// message once already (B-19).
     pub hosted: &'a [String],
-    /// `(canonical type_name, peer_id)` pairs already on screen.
-    pub already_open: &'a [(String, String)],
+    /// Ids of the windows already on screen.
+    pub already_open: &'a [WindowId],
 }
 
 /// Decide the whole restore, purely.
@@ -590,17 +602,14 @@ pub fn plan_restore(ask: RestoreAsk) -> Vec<RestoreAction> {
         return Vec::new();
     }
     let mut out = Vec::new();
-    // Pairs claimed as we go, so two index entries of the same `(type, peer)`
-    // do not both re-open. The index can legitimately hold two — two windows of
-    // one type on one peer is a real configuration — but the claim table
-    // collapses them to one (`claims()`, first entry wins), so the second would
-    // open onto a FRESH id and read no state. One window with its state back
-    // beats two where the second is blank.
-    let mut taken: Vec<(String, String)> = ask.already_open.to_vec();
+    // Ids taken as we go. Two windows of one type on one peer are two windows
+    // — three apps running is three Apps windows — and each re-opens onto its
+    // OWN id, so each reads its own state (`B-259`). Only the same id twice is
+    // a duplicate.
+    let mut taken: Vec<WindowId> = ask.already_open.to_vec();
     for e in ask.entries {
         let type_name = crate::shell::windowing::window::canonical_window_type(&e.type_name).to_string();
-        let pair = (type_name.clone(), e.peer_id.clone());
-        if taken.contains(&pair) {
+        if taken.contains(&e.id) {
             out.push(RestoreAction::SkipAlreadyOpen { type_name });
             continue;
         }
@@ -608,7 +617,7 @@ pub fn plan_restore(ask: RestoreAsk) -> Vec<RestoreAction> {
             out.push(RestoreAction::RefuseUnhosted { type_name });
             continue;
         }
-        taken.push(pair);
+        taken.push(e.id);
         out.push(RestoreAction::Reopen {
             recorded_id: e.id,
             type_name,
@@ -630,7 +639,7 @@ mod restore_plan_tests {
         entries: &'a [WindowIndexEntry],
         enabled: bool,
         hosted: &'a [String],
-        open: &'a [(String, String)],
+        open: &'a [WindowId],
     ) -> RestoreAsk<'a> {
         RestoreAsk { entries, enabled, hosted, already_open: open }
     }
@@ -706,28 +715,42 @@ mod restore_plan_tests {
     }
 
     /// The configured startup surface spawns BEFORE the restore and claims its
-    /// own pair; without this the maximized window gets a blank twin behind it.
+    /// own slot; without this the maximized window gets a blank twin behind it.
     #[test]
     fn a_window_already_on_screen_is_skipped_not_duplicated() {
         let es = vec![entry(1, "Shell", "P1"), entry(2, "Entity Tree", "P1")];
         let h = hosted(&["P1"]);
-        let open = vec![("Shell".to_string(), "P1".to_string())];
-        let plan = plan_restore(ask(&es, true, &h, &open));
+        let plan = plan_restore(ask(&es, true, &h, &[1]));
         assert_eq!(plan[0], RestoreAction::SkipAlreadyOpen { type_name: "Shell".into() });
         assert!(matches!(&plan[1], RestoreAction::Reopen { .. }));
     }
 
-    /// ⭐ Two entries of one `(type, peer)` pair: the claim table collapses them
-    /// to one id, so re-opening both would give the second a fresh id and no
-    /// state. One window holding its state beats two where one is blank.
+    /// ⭐ `B-259`, the operator's reload: three apps open, one came back. Every
+    /// Apps window on a peer is one `(type, peer)` pair, and the plan used to
+    /// re-open a pair once. **Each entry re-opens onto its own id.**
     #[test]
-    fn two_entries_of_one_type_and_peer_reopen_once() {
-        let es = vec![entry(1, "Shell", "P1"), entry(5, "Shell", "P1")];
+    fn every_window_of_one_type_and_peer_reopens_onto_its_own_id() {
+        let es = vec![entry(1, "Apps", "P1"), entry(18, "Apps", "P1"), entry(19, "Apps", "P1")];
         let h = hosted(&["P1"]);
-        let plan = plan_restore(ask(&es, true, &h, &[]));
-        let reopened = plan.iter().filter(|a| matches!(a, RestoreAction::Reopen { .. })).count();
-        assert_eq!(reopened, 1, "the second entry of the same pair must not re-open");
-        assert_eq!(plan[1], RestoreAction::SkipAlreadyOpen { type_name: "Shell".into() });
+        let ids: Vec<WindowId> = plan_restore(ask(&es, true, &h, &[]))
+            .into_iter()
+            .filter_map(|a| match a {
+                RestoreAction::Reopen { recorded_id, .. } => Some(recorded_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids, vec![1, 18, 19], "three apps open is three windows back");
+    }
+
+    /// The startup surface holding one Apps window does not stand in for the
+    /// others — the skip is the id on screen, not the kind of window.
+    #[test]
+    fn a_startup_window_of_a_pair_skips_only_its_own_entry() {
+        let es = vec![entry(1, "Apps", "P1"), entry(18, "Apps", "P1")];
+        let h = hosted(&["P1"]);
+        let plan = plan_restore(ask(&es, true, &h, &[1]));
+        assert_eq!(plan[0], RestoreAction::SkipAlreadyOpen { type_name: "Apps".into() });
+        assert!(matches!(&plan[1], RestoreAction::Reopen { recorded_id: 18, .. }));
     }
 
     /// Two windows of one type on DIFFERENT peers are two windows, and the
@@ -935,27 +958,21 @@ mod tests {
             entry(3, "Knowledge Base", "PEER1"),
         ])
         .claims();
-        assert_eq!(claims.get(&("Shell".into(), "PEER1".into())), Some(&1));
-        assert_eq!(claims.get(&("Shell".into(), "PEER2".into())), Some(&2));
+        assert_eq!(claims.get(&("Shell".into(), "PEER1".into())), Some(&vec![1]));
+        assert_eq!(claims.get(&("Shell".into(), "PEER2".into())), Some(&vec![2]));
         assert_eq!(
             claims.get(&("Knowledge Base".into(), "PEER1".into())),
-            Some(&3)
+            Some(&vec![3])
         );
     }
 
-    /// The stated limit, pinned so it is a decision and not a surprise: two
-    /// windows of one type on one peer collapse to one claim, and the first to
-    /// re-open takes it.
+    /// `B-259`: two windows of one type on one peer keep BOTH claims, in index
+    /// order — it used to keep the first and drop the second's window.
     #[test]
-    fn two_windows_of_one_type_on_one_peer_yield_one_claim_and_it_is_the_first() {
+    fn two_windows_of_one_type_on_one_peer_keep_both_claims_in_order() {
         let claims = index(vec![entry(2, "Shell", "PEER1"), entry(5, "Shell", "PEER1")]).claims();
         assert_eq!(claims.len(), 1);
-        assert_eq!(
-            claims.get(&("Shell".into(), "PEER1".into())),
-            Some(&2),
-            "the first entry wins, so the first re-opened window gets the first \
-             instance's state rather than the second's"
-        );
+        assert_eq!(claims.get(&("Shell".into(), "PEER1".into())), Some(&vec![2, 5]));
     }
 
     #[test]
