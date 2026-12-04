@@ -7,7 +7,7 @@
 
 #![allow(dead_code)]
 
-use crate::views::EventEntry;
+use crate::shell::views::EventEntry;
 
 #[derive(Debug, Clone)]
 pub struct FileTransferOutput {
@@ -52,7 +52,7 @@ pub struct FileTransferOutput {
     /// mount, `Offer` for one a browser peer published as hash-addressed
     /// content. The window renders one Pull button either way, and knows
     /// nothing about which kind of peer it is talking to.
-    pub selected_pull: Option<crate::action::PullPlan>,
+    pub selected_pull: Option<crate::shell::action::PullPlan>,
     /// Last **real** browse error, surfaced loudly (D13). A peer that serves no
     /// share is not one — see [`share_absent`](Self::share_absent).
     pub browse_error: Option<String>,
@@ -99,7 +99,7 @@ pub struct FileTransferOutput {
     /// facts where only one failed loudly.)
     ///
     /// [`access`]: FileTransferOutput::access
-    pub target_reach: crate::peer_liveness::ConnDisplay,
+    pub target_reach: crate::adapters::connectivity::peer_liveness::ConnDisplay,
     /// Access status of the **effective target** — what drives the status chip
     /// and the (only-when-real) authorize affordance. File Transfer is a pure
     /// *consumer* of authorization (`DESIGN-AUTHORIZE-GATE-INCREMENT-3 §2.1`);
@@ -121,7 +121,7 @@ pub struct FileTransferOutput {
     /// (Read from our own tree, so it needs the offers prefix subscribed — see
     /// `FileTransferWindow::window_type`.)
     pub own_offers: Vec<OwnOffer>,
-    /// Files apps handed the host, kept **privately** (`crate::kept_files`) —
+    /// Files apps handed the host, kept **privately** (`crate::domain::files::kept_files`) —
     /// listed apart from `own_offers` because nobody else can discover them. Each
     /// row can be saved to this device, or deliberately offered to peers.
     pub kept_files: Vec<OwnOffer>,
@@ -149,7 +149,7 @@ pub struct TargetOption {
     pub selected: bool,
 }
 
-/// One visible row of the share tree — a flattened [`crate::views::entity_tree::
+/// One visible row of the share tree — a flattened [`crate::shell::views::entity_tree::
 /// tree::VisibleRow`] enriched with file/dir metadata. Indentation comes from
 /// `depth`; the toggle glyph from `is_dir`/`expanded`; a spinner from `loading`.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -6,9 +6,9 @@
 //! `tree_listing` / `get_entity` calls per render once the
 //! subscription seed completes.
 
-use crate::event_log_cache::EventLogCache;
-use crate::peers::Peers;
-use crate::views::{EventCategory, EventEntry};
+use crate::shell::event_log_cache::EventLogCache;
+use crate::adapters::entity::peers::Peers;
+use crate::shell::views::{EventCategory, EventEntry};
 
 use super::output::EventLogOutput;
 

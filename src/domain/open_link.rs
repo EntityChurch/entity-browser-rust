@@ -15,7 +15,7 @@
 //!
 //! ⭐ **One route.** The `app:` forms are spelling for the `entity+ref://` form
 //! at `/app/application/releases/<id>`, so every target goes through
-//! [`crate::open_target::route`] — the table that already decides which window
+//! [`crate::domain::open_target::route`] — the table that already decides which window
 //! shows an address — and lands as an **aim** (`WindowView::aim`).
 //!
 //! ⛔ **A link shapes what this visit shows and nothing else** (design §5): it
@@ -25,7 +25,7 @@
 //!
 //! Pure, so `make test` reaches every arm on the native target (`AP79`).
 
-use crate::entity_ref::EntityRef;
+use crate::base::entity_ref::EntityRef;
 
 /// The query key.
 pub const OPEN_PARAM: &str = "open";
@@ -74,7 +74,7 @@ pub fn steps_from_query(search: &str) -> Vec<Step> {
         .filter_map(|(k, raw)| {
             // `+` is a space in a query (`application/x-www-form-urlencoded`),
             // but `entity+ref://` is spelled with one — so `+` is kept.
-            let value = crate::percent::decode_lenient(raw).into_owned();
+            let value = crate::base::percent::decode_lenient(raw).into_owned();
             match k {
                 OPEN_PARAM => Some(Step::Open(value)),
                 LAYOUT_PARAM => Some(Step::Layout(value.trim().to_string())),
@@ -178,30 +178,30 @@ pub fn one(value: &str, me: &str) -> OpenLink {
             Some((id, p)) => (id, p.trim()),
             None => (rest, me),
         };
-        if !crate::apps::release::is_app_id(id) {
+        if !crate::domain::apps::release::is_app_id(id) {
             return refused("not an app id"); // i18n-ignore — a log field
         }
         if publisher.is_empty() || publisher.contains('/') {
             return refused("names no publisher"); // i18n-ignore
         }
-        EntityRef::live(publisher, format!("{}/releases/{id}", crate::open_target::APPS_SEGMENT))
+        EntityRef::live(publisher, format!("{}/releases/{id}", crate::domain::open_target::APPS_SEGMENT))
     } else {
-        match crate::open_target::parse(value) {
+        match crate::domain::open_target::parse(value) {
             Some(t) => t,
             None => return refused("not an entity reference"), // i18n-ignore
         }
     };
-    match crate::open_target::route(&target) {
-        crate::open_target::Routing::Viewer(window_type) => OpenLink::Window { window_type, target },
-        crate::open_target::Routing::Unaddressed => refused("a pin names bytes, not a place to open"), // i18n-ignore
-        crate::open_target::Routing::NoViewer { .. } => refused("no window shows that address"), // i18n-ignore
+    match crate::domain::open_target::route(&target) {
+        crate::domain::open_target::Routing::Viewer(window_type) => OpenLink::Window { window_type, target },
+        crate::domain::open_target::Routing::Unaddressed => refused("a pin names bytes, not a place to open"), // i18n-ignore
+        crate::domain::open_target::Routing::NoViewer { .. } => refused("no window shows that address"), // i18n-ignore
     }
 }
 
 /// **The link that opens app `id`** — what *Link to this app* shows.
 ///
 /// `site_carries_it`: the publisher is one the SITE carries
-/// ([`crate::apps::sources::AppRoute::shared_by_the_site`]), so the bare
+/// ([`crate::domain::apps::sources::AppRoute::shared_by_the_site`]), so the bare
 /// `app:<id>` opens it for anybody who visits this site — the short, shareable
 /// form. Otherwise — the person's own apps, a publisher they added — the
 /// publisher is named, because the bare form resolves against the visitor's
@@ -304,7 +304,7 @@ mod tests {
     /// their own, is named — else the link opens nothing for the recipient.
     #[test]
     fn only_a_publisher_the_site_carries_gets_the_short_link() {
-        use crate::apps::sources::AppRoute;
+        use crate::domain::apps::sources::AppRoute;
         for (route, short) in
             [(AppRoute::Deployment, true), (AppRoute::Added, false), (AppRoute::Mine, false), (AppRoute::Person, false), (AppRoute::NoRoute, false)]
         {

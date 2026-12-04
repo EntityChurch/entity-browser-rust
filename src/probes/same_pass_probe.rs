@@ -41,8 +41,8 @@
 
 use entity_entity::Entity;
 
-use crate::dispatch_handle::DispatchHandle;
-use crate::peers::{Peers, Rewrite, WriteBase};
+use crate::adapters::entity::dispatch_handle::DispatchHandle;
+use crate::adapters::entity::peers::{Peers, Rewrite, WriteBase};
 
 /// The prefix every road writes under.
 pub fn probe_prefix(peer_id: &str) -> String {
@@ -87,7 +87,7 @@ async fn landed(peers: &Peers, peer_id: &str, path: &str, wrote: &Entity) -> &'s
         if last == "written" {
             break;
         }
-        crate::dispatch_handle::delay_ms(100).await;
+        crate::adapters::entity::dispatch_handle::delay_ms(100).await;
         last = read_back(peers, peer_id, path, wrote);
     }
     last

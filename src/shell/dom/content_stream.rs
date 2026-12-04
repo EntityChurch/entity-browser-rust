@@ -1,10 +1,10 @@
 //! Content Stream DOM renderer — pure consumer of
-//! [`ContentStreamOutput`](crate::views::content_stream::output::ContentStreamOutput).
+//! [`ContentStreamOutput`](crate::shell::views::content_stream::output::ContentStreamOutput).
 
-use crate::dom::components;
-use crate::dom::theme;
-use crate::dom::util::{self, DomCtx};
-use crate::views::content_stream::output::{BindingKind, BindingRow, ContentStreamOutput};
+use crate::shell::dom::components;
+use crate::shell::dom::theme;
+use crate::shell::dom::util::{self, DomCtx};
+use crate::shell::views::content_stream::output::{BindingKind, BindingRow, ContentStreamOutput};
 
 use web_sys::Element;
 
@@ -65,7 +65,7 @@ fn render_rows(parent: &Element, rows: &[BindingRow]) {
             BindingKind::Put => (if r.is_new { "PUT*" } else { "PUT" }, "var(--status-ok, #9c9)"),
             BindingKind::Remove => ("DEL", "var(--status-err, #f99)"),
             BindingKind::Snapshot => ("SNAP", "var(--status-info, #9cf)"),
-            BindingKind::CacheInvalidate => ("INV", crate::theme_tokens::STATUS_WARN),
+            BindingKind::CacheInvalidate => ("INV", crate::base::theme_tokens::STATUS_WARN),
         };
         let etype = r.entity_type.as_deref().unwrap_or("?");
         html.push_str(&format!(

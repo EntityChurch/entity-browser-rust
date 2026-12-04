@@ -185,7 +185,7 @@ validation, never for routing.
 `connector` and `meet` are **not** in `entity_shell::dispatcher::VERBS`. The
 dispatcher returns `None` for a verb outside its vocabulary and the app handles
 that fallback, so a registry that lives in this app gets a verb that lives in
-this app (`src/adapters/connectors.rs`, `src/adapters/rendezvous.rs`). Their output is plain
+this app (`src/adapters/connectivity/connectors.rs`, `src/adapters/connectivity/rendezvous.rs`). Their output is plain
 scrollback and not localized — the Peer Connections window is the localized
 surface over the same operations.
 
@@ -392,7 +392,7 @@ context: tests submit a verb and inspect the pending queue.
 | `src/shell/views/shell/binding.rs` | `PeersBinding` / `PanelSelectionSink` / `ShellActionSink` impls of the crate's traits |
 | `src/shell/views/shell/output.rs` | `ShellOutput`, `ScrollbackEntry` typed enum, test helpers |
 | `src/shell/dom/shell.rs` | DOM renderer: per-variant `ScrollbackEntry` matching, prompt header, `<pre>` scrollback, `<input>` with keydown handlers |
-| `src/adapters/ops/execute.rs` | `ExecuteRequest` / `ExecuteResponse` / `execute()` — Stage D factoring, shared with Execute Console |
+| `src/adapters/entity/ops/execute.rs` | `ExecuteRequest` / `ExecuteResponse` / `execute()` — Stage D factoring, shared with Execute Console |
 
 ### Crate (upstream — `../entity-core-rust/bindings/shell/`)
 

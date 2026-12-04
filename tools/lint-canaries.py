@@ -1,0 +1,373 @@
+"""lint-canaries — every lint in `make lint` must still SEE: a committed canary it has to find (plan §3b Q3).
+
+In P5–P6 at least six lints went blind on a *pure move* and stayed green: a glob of a moved
+directory is empty, a helper-following scope stopped at a file that had become two, a census
+window ran past its subject, a path spelled in pieces was not read (`REVIEW-2026-11-23-b` §4.2).
+Each was caught by a session's diligence, by hand, once, and the falsification was reverted.
+**A lint that finds nothing prints byte-identically to a lint that can no longer look.**
+
+So each lint gets a standing falsification. For every command in the Makefile's `LINT_CHECKS`
+(the population is DERIVED from the Makefile, never kept here, AP77) this:
+
+1. copies the working tree (`git ls-files -co --exclude-standard`) into a scratch directory, with
+   every sibling of this checkout symlinked beside it so `../entity-core-rust` still resolves;
+2. runs the lint there unplanted, which must be GREEN (otherwise a red canary proves nothing);
+3. plants each of its canaries, one at a time, and runs it again, which must be RED, and print the
+   canary's needle when the row names one, so it is red for the canary's reason.
+
+A canary is planted **where the lint is supposed to look and where a move would take it**: the
+named file, the globbed directory, the unit a helper-follow spans. It is planted into a file or
+directory that EXISTS: a canary whose home has moved is a red that names the lint to re-check, the
+same red a moved scan target should have given. A lint with no row and no exemption is a red.
+
+A plant never writes outside the copy: siblings are symlinks, and a path that resolves through one
+is refused.
+
+    python3 tools/lint-canaries.py              # every lint
+    python3 tools/lint-canaries.py ui-lint      # the rows whose command contains this
+    python3 tools/lint-canaries.py --keep       # leave the scratch trees, print where
+
+What this cannot see: a lint blind to a spelling no canary spells. Every new blind spot found is a
+new row here, in the same commit as the lint's fix.
+"""
+import concurrent.futures
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+SELF = "python3 tools/lint-canaries.py"
+TIMEOUT = 600
+# Under the ignored `target/`, not `/tmp`: eight 34 MB copies at once exhaust a per-user tmpfs quota.
+SCRATCH = os.path.join(ROOT, "target", "lint-canaries")
+
+# A plant is one of:
+#   ("append",  path, text)           — the file must exist
+#   ("new",     path, text)           — its directory must exist, the file must not
+#   ("replace", path, old, new)       — `old` must occur in the file; the first occurrence is replaced
+# A row is (label, [plants], needle-or-None). All of a row's plants go in together.
+#
+# The homes are the places a move takes: each part's directory, the directories P5/P6 made
+# (`shell/app/`, `domain/content_site/`), the one file a lint is keyed to. A new-file canary is
+# named `lint_canary.rs` so a kept copy is easy to read.
+C = "lint_canary.rs"
+ATOM = 'fn lint_canary(d: &web_sys::Document) { let _ = d.create_element("button"); }\n'
+PROSE = 'fn lint_canary(e: &web_sys::Element) { e.set_text_content(Some("The canary sentence a person would read")); }\n'
+WOR = ("fn lint_canary(peers: &Peers, p: &str) {\n"
+       "    let v = peers.get_entity(p).unwrap_or_default();\n"
+       "    peers.dispatch_write(p, v);\n}\n")
+SYNC_HELPER = "pub(super) fn lint_canary_read(peers: &Peers, p: &str) -> bool { peers.has_entity(p) }\n"
+SYNC_WRITER = ("fn lint_canary_write(peers: &Peers, p: &str) {\n"
+               "    if !super::lint_canary_a::lint_canary_read(peers, p) { peers.dispatch_write(p, 1); }\n}\n")
+FIDELITY = ("fn lint_canary(peers: &Peers, e: &Entity) {\n"
+            "    let m = Manifest::from_entity(e).unwrap();\n"
+            "    peers.seed_write(\"/p/x\", m.to_entity());\n}\n")
+PHYS = 'const LINT_CANARY: &str = "margin-left: 4px";\n'
+OPEN = "fn lint_canary() { let c = PeerConfig { debug_open_grants: true }; }\n"
+
+CANARIES = {
+    "./tools/ui-lint.sh": [
+        ("raw atom in dom/", [("new", "src/shell/dom/" + C, ATOM)], C),
+        ("raw atom in views/", [("new", "src/shell/views/" + C, ATOM)], C),
+        ("inline style string in views/", [("new", "src/shell/views/" + C, 'fn lint_canary(e: &web_sys::Element) { let _ = e.set_attribute("style", "color: red"); }\n')], C),
+        ("raw hex colour in dom/", [("new", "src/shell/dom/" + C, 'const LINT_CANARY: &str = "#ff00aa";\n')], C),
+    ],
+    "./tools/net-lint.sh": [
+        ("raw fetch in rust", [("new", "src/shell/app/" + C, "fn lint_canary(w: &web_sys::Window) { let _ = w.fetch_with_str(\"/x\"); }\n")], None),
+        ("bare fetch in sw.js", [("append", "assets/sw.js", "fetch('/lint-canary');\n")], None),
+        ("bare fetch in index.html", [("append", "index.html", "<script>fetch('/lint-canary')</script>\n")], None),
+    ],
+    "./tools/foreign-cache-lint.sh": [
+        ("direct foreign fetch", [("new", "src/domain/" + C, "fn lint_canary() { let _ = fetch_manifest(\"x\"); }\n")], C),
+    ],
+    "./tools/cache-policy-lint.sh": [
+        ("a vector flipped", [("replace", "tools/cache-policy-vectors.txt", "\nimmutable ", "\nmutable ")], None),
+    ],
+    "python3 tools/publish-doc-check.py": [
+        ("a file the doc does not count", [("new", "src/domain/content_site/" + C, "\n")], None),
+        ("a flag the doc does not list", [("append", "src/domain/content_site/publish.rs", 'const LINT_CANARY: &str = "--lint-canary";\n')], "--lint-canary"),
+    ],
+    "python3 tools/share-prefix-check.py": [
+        ("the browser's spelling drifts", [("replace", "src/domain/files/local_files.rs", 'pub const SHARE_PREFIX: &str = "local/files/shared/"', 'pub const SHARE_PREFIX: &str = "local/files/lint-canary/"')], None),
+    ],
+    "python3 tools/listing-arm-check.py": [
+        ("an unlicensed raw scan", [("new", "src/shell/app/" + C, "fn lint_canary(p: &Peers) { let _ = p.tree_scan_async(\"x\"); }\n")], C),
+    ],
+    "python3 tools/open-grants-lint.py": [
+        ("an open door in shell/app/", [("new", "src/shell/app/" + C, OPEN)], C),
+        ("an open door in adapters/", [("new", "src/adapters/" + C, OPEN)], C),
+    ],
+    "python3 tools/write-over-read-lint.py": [
+        ("a defaulted read that writes, in shell/app/", [("new", "src/shell/app/" + C, WOR)], None),
+        ("a defaulted read that writes, in domain/", [("new", "src/domain/" + C, WOR)], None),
+    ],
+    "python3 tools/rewrite-ledger.py": [
+        ("an unledgered read_for_write", [("new", "src/shell/views/" + C, "fn lint_canary(p: &Peers) { let _ = p.read_for_write(\"x\"); }\n")], "lint_canary"),
+        # The unit `rewrite-ledger` follows a helper across: `shell/app/` is one impl split in files.
+        ("a sync read in one app/ file deciding a write in another", [
+            ("new", "src/shell/app/lint_canary_a.rs", SYNC_HELPER),
+            ("new", "src/shell/app/lint_canary_b.rs", SYNC_WRITER)], "lint_canary_write"),
+    ],
+    "./tools/ecf-lint.sh": [
+        ("a non-canonical encoder", [("new", "src/adapters/" + C, "fn lint_canary() { let _ = ciborium::into_writer(&1, Vec::new()); }\n")], None),
+    ],
+    "python3 tools/fidelity-lint.py": [
+        ("a decoded view written back", [("new", "src/domain/content_site/" + C, FIDELITY)], C),
+        # In a real file, after its early test-only helper (line 230) and before its test module
+        # (1487): the region a cut at the first `#[cfg(test)]` never read. A new file has no such region.
+        ("a decoded view written back, after an early test-only item", [
+            ("replace", "src/domain/feed/mod.rs", "\n#[cfg(test)]\nmod tests {", "\n" + FIDELITY + "\n#[cfg(test)]\nmod tests {")],
+         "src/domain/feed/mod.rs"),
+    ],
+    "./tools/vocab-lint.sh": [
+        # A DECLARED family: an undeclared tag in a family nothing declares is "NOT MEASURED", by design.
+        ("a tag no spec declares, in a declared family", [("new", "src/domain/" + C, 'pub const LINT_CANARY_TYPE: &str = "app/feed/lint-canary-undeclared";\n')], None),
+    ],
+    "./tools/webrtc-slot-check.sh": [
+        ("slot 0 moved", [("replace", "tools/e2e/webrtc-rung1/rung1_repro.sh", "PORT_A=$(( 4446 + STRIDE ))", "PORT_A=$(( 4448 + STRIDE ))")], "port_a"),
+    ],
+    "./tools/i18n-lint.sh": [
+        ("raw prose in dom/", [("new", "src/shell/dom/" + C, PROSE)], C),
+        ("raw prose in views/", [("new", "src/shell/views/" + C, PROSE)], C),
+        ("raw prose in app/", [("new", "src/shell/app/" + C, PROSE)], C),
+        ("raw prose in app_host/", [("new", "src/shell/app_host/" + C, PROSE)], C),
+        # One per metric per directory the metric reads: the `find` behind `phys` and the prose
+        # scan behind `raw` are two lists, and a raw canary cannot see a dropped `phys` directory.
+        ("physical CSS in dom/", [("new", "src/shell/dom/" + C, PHYS)], C),
+        ("physical CSS in views/", [("new", "src/shell/views/" + C, PHYS)], C),
+        ("physical CSS in app_host/", [("new", "src/shell/app_host/" + C, PHYS)], C),
+    ],
+    "python3 tools/i18n_locale_check.py": [
+        ("an overlay missing a key", [("replace", "locales/de.json", '"accesslog.actor_system_backend"', '"accesslog.lint_canary"')], None),
+    ],
+    "python3 tools/i18n_callsite_check.py": [
+        ("a key EN does not have", [("new", "src/shell/app/" + C, 'fn lint_canary() -> String { crate::i18n::t("lint.canary_no_such_key", &[]) }\n')], "lint.canary_no_such_key"),
+    ],
+    "python3 tools/i18n_untranslated_check.py": [
+        ("a non-Latin locale left in English", [("replace", "locales/ja.json", '"システムバックエンド"', '"System backend"')], None),
+    ],
+    "python3 tools/i18n_drift_check.py": [
+        ("EN reworded, locales not", [("replace", "src/base/i18n.rs", '("btn.cancel", Message::Simple("Cancel"))', '("btn.cancel", Message::Simple("Cancel it"))')], "btn.cancel"),
+    ],
+    "./tools/agents-size-lint.sh": [
+        ("AGENTS.md over its cap", [("append", "AGENTS.md", "x" * 2048 + "\n")], "AGENTS.md"),
+    ],
+    "./tools/structure-lint.sh": [
+        ("a flat module at the root", [("new", "src/" + C, "\n")], None),
+        ("a dead_code blindfold in app/", [("new", "src/shell/app/" + C, "#[allow(dead_code)]\nfn lint_canary() {}\n")], C),
+    ],
+    "python3 tools/part-map.py --check": [
+        ("base reaching up into shell", [("new", "src/base/" + C, "use crate::shell::app::EntityApp;\n")], None),
+        ("adapters reaching up into shell", [("new", "src/adapters/" + C, "use crate::shell::app::EntityApp;\n")], None),
+    ],
+    "python3 tools/enforcement-lint.py": [
+        ("a clause naming a tool that is gone", [("append", "docs/architecture/specs/DISCIPLINE-REFRAME-BROWSER-SUBSTRATE.md",
+                                                 "\n*Enforcement:* `tools/lint-canary-no-such-tool.py`.\n")], "lint-canary-no-such-tool"),
+    ],
+    "python3 tools/src-path-lint.py": [
+        ("a tool citing a path that is gone", [("append", "tools/part-map.py", "# src/shell/lint_canary_gone.rs\n")], "lint_canary_gone"),
+        ("a canonical doc citing a path that is gone", [("append", "docs/architecture/guides/DEVELOPER-GUIDE.md", "\nSee `src/shell/lint_canary_gone.rs`.\n")], "lint_canary_gone"),
+        ("a test citing a path that is gone", [("append", "tests/e2e_worker.rs", "// src/domain/lint_canary_gone.rs\n")], "lint_canary_gone"),
+        # The two spellings `948c9a90` fixed, put back: a test path from the module's pre-P5 home.
+        ("an --exact test path the move renamed", [("replace", "tests/e2e_worker.rs",
+            '"domain::content_site::publish::tests::emit_gathered_feed_fixture"',
+            '"content_site::publish::tests::emit_gathered_feed_fixture"')], "content_site::publish::tests"),
+        ("a format! test path whose module moved", [("replace", "tests/e2e_worker.rs",
+            'format!("domain::content_site::publish::tests::{name}")',
+            'format!("content_site::publish::tests::{name}")')], "content_site::publish::tests"),
+        # A census key in a string literal under src/ (file_kinds' blob-pointer census), put back
+        # at its pre-move spelling.
+        ("a src/ census naming a file by its old path", [("replace", "src/domain/files/file_kinds.rs",
+            '("src/domain/files/file_offer.rs",', '("src/domain/file_offer.rs",')], "src/domain/file_offer.rs"),
+        ("a test path to an item that is gone", [("replace", "tests/e2e_worker.rs",
+            '"domain::content_site::registry_publish::tests::emit_registry_walk_fixture"',
+            '"domain::content_site::registry_publish::tests::emit_registry_walk_gone"')], "emit_registry_walk_gone"),
+    ],
+    "python3 tools/doc-attr-lint.py": [
+        ("a doc under an attribute in app/", [("new", "src/shell/app/" + C, "#[inline]\n/// lint canary\nfn lint_canary() {}\n")], C),
+    ],
+}
+
+# Lints a canary cannot falsify, each with the reason. A reason is owed, not assumed.
+EXEMPT = {
+    SELF: "this harness; it fails on a lint with no row, which is its own falsification",
+    "python3 tools/rustlex.py": "the shared lexer's own vectors; it reads no tree, so no move can narrow it — "
+                                "every lint that imports it is canaried here",
+    "./tools/tree-hygiene.sh": "asks git's index whether .gitignore covers a tracked path; it names no path and "
+                               "globs no directory, so a move cannot take its input from it",
+}
+
+
+def lint_checks():
+    """The `LINT_CHECKS :=` list, parsed the way `sh` would read the Makefile's quoting."""
+    text = open(os.path.join(ROOT, "Makefile"), encoding="utf-8").read()
+    m = re.search(r"^LINT_CHECKS\s*:=((?:.*\\\n)*.*)$", text, re.M)
+    if not m:
+        sys.exit("lint-canaries: no `LINT_CHECKS :=` in the Makefile — could not look is not clean")
+    return shlex.split(m.group(1).replace("\\\n", " "))
+
+
+def tree_files():
+    """The tracked files, and an untracked one (a new file in the diff) only under a top-level
+    directory the tracked tree has: a stray build directory at the root is not the tree."""
+    def ls(*flags):
+        out = subprocess.run(["git", "ls-files", *flags, "-z"], cwd=ROOT, capture_output=True,
+                             check=True).stdout.decode()
+        return [p for p in out.split("\0") if p and os.path.lexists(os.path.join(ROOT, p))]
+    tracked = ls("-c")
+    tops = {p.split("/", 1)[0] for p in tracked if "/" in p}
+    return tracked + [p for p in ls("-o", "--exclude-standard") if p.split("/", 1)[0] in tops]
+
+
+def make_copy(files):
+    """`<tmp>/<parent>/<repo>` holds the copy; every sibling of the real checkout is a symlink."""
+    os.makedirs(SCRATCH, exist_ok=True)
+    base = tempfile.mkdtemp(prefix="copy-", dir=SCRATCH)
+    parent = os.path.join(base, os.path.basename(os.path.dirname(ROOT)))
+    copy = os.path.join(parent, os.path.basename(ROOT))
+    os.makedirs(copy)
+    real_parent = os.path.dirname(ROOT)
+    for name in os.listdir(real_parent):
+        if name != os.path.basename(ROOT):
+            os.symlink(os.path.join(real_parent, name), os.path.join(parent, name))
+    for rel in files:
+        src, dst = os.path.join(ROOT, rel), os.path.join(copy, rel)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        if os.path.islink(src):
+            os.symlink(os.readlink(src), dst)
+        else:
+            shutil.copy2(src, dst)
+    # The index, for the lints that ask git. Read through the real one; `GIT_OPTIONAL_LOCKS=0` (in
+    # `run`) keeps a `git status` from refreshing it with the copy's stat data.
+    os.symlink(os.path.join(ROOT, ".git"), os.path.join(copy, ".git"))
+    return base, copy
+
+
+def inside(copy, rel):
+    path = os.path.realpath(os.path.join(copy, rel))
+    if os.path.commonpath([path, os.path.realpath(copy)]) != os.path.realpath(copy):
+        raise PlantError(f"`{rel}` resolves outside the copy ({path}) — a plant never writes there")
+    return path
+
+
+class PlantError(Exception):
+    pass
+
+
+def plant(copy, p):
+    """Apply one plant; return how to undo it."""
+    op, rel = p[0], p[1]
+    path = inside(copy, rel)
+    if op == "new":
+        if not os.path.isdir(os.path.dirname(path)):
+            raise PlantError(f"`{os.path.dirname(rel)}/` does not exist — the canary's home moved")
+        if os.path.exists(path):
+            raise PlantError(f"`{rel}` already exists — a new-file canary must be new")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(p[2])
+        return lambda: os.unlink(path)
+    if not os.path.isfile(path):
+        raise PlantError(f"`{rel}` does not exist — the canary's home moved")
+    before = open(path, encoding="utf-8").read()
+    if op == "append":
+        after = before + ("" if before.endswith("\n") else "\n") + p[2]
+    elif op == "replace":
+        if p[2] not in before:
+            raise PlantError(f"`{rel}` no longer contains {p[2]!r} — the canary's anchor moved")
+        after = before.replace(p[2], p[3], 1)
+    else:
+        raise PlantError(f"unknown plant op {op!r}")
+
+    def undo():
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(before)
+
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(after)
+    return undo
+
+
+def run(cmd, copy):
+    try:
+        r = subprocess.run(["sh", "-c", cmd], cwd=copy, capture_output=True, timeout=TIMEOUT,
+                           env=dict(os.environ, LC_ALL="C.UTF-8", GIT_OPTIONAL_LOCKS="0", TMPDIR=SCRATCH))
+    except subprocess.TimeoutExpired:
+        return 124, f"(timed out after {TIMEOUT} s)"
+    return r.returncode, (r.stdout + r.stderr).decode(errors="replace")
+
+
+def check(cmd, files, keep):
+    """Every finding for one lint, as lines; empty is a pass."""
+    rows = CANARIES[cmd]
+    base, copy = make_copy(files)
+    out = []
+    try:
+        rc, text = run(cmd, copy)
+        if rc != 0:
+            tail = "\n".join(text.strip().splitlines()[-6:])
+            return [f"unplanted, it is already red in the copy (exit {rc}), so no canary can be read:\n{tail}"]
+        for label, plants, needle in rows:
+            undos = []
+            try:
+                for p in plants:
+                    undos.append(plant(copy, p))
+            except PlantError as e:
+                for undo in reversed(undos):
+                    undo()
+                out.append(f"[{label}] {e}")
+                continue
+            rc, text = run(cmd, copy)
+            for undo in reversed(undos):
+                undo()
+            if rc == 0:
+                out.append(f"[{label}] planted and still GREEN — the lint no longer sees "
+                           f"{', '.join(p[1] for p in plants)}")
+            elif needle and needle not in text:
+                tail = "\n".join(text.strip().splitlines()[-4:])
+                out.append(f"[{label}] red (exit {rc}) but not for the canary: `{needle}` is not in its "
+                           f"output:\n{tail}")
+    finally:
+        if keep:
+            print(f"   kept {copy}")
+        else:
+            shutil.rmtree(base, ignore_errors=True)
+    return out
+
+
+def main(argv):
+    keep = "--keep" in argv
+    only = [a for a in argv if not a.startswith("--")]
+    print(">> lint-canaries: every lint in LINT_CHECKS finds the canary planted where it must look")
+    checks = lint_checks()
+    fail = []
+    for cmd in checks:
+        if cmd not in CANARIES and cmd not in EXEMPT:
+            fail.append(f"   ❌ `{cmd}` has no canary and no exemption — add a row, or say why it cannot have one")
+    for cmd in list(CANARIES) + list(EXEMPT):
+        if cmd not in checks:
+            fail.append(f"   ❌ `{cmd}` has a row here but is not in LINT_CHECKS — remove the row or the rename")
+    todo = [c for c in checks if c in CANARIES and (not only or any(o in c for o in only))]
+    files = tree_files()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 2)) as pool:
+        results = list(pool.map(lambda c: (c, check(c, files, keep)), todo))
+    planted = 0
+    for cmd, found in results:
+        planted += len(CANARIES[cmd])
+        for line in found:
+            fail.append(f"   ❌ {cmd}: {line}")
+    for line in fail:
+        print(line)
+    if fail:
+        print("   A lint that cannot see its canary cannot see the code. Fix the lint, then the row.")
+        return 1
+    print(f"   ✅ {len(todo)} lints, {planted} canaries, each red when planted and green when not; "
+          f"{len(EXEMPT)} exempt with a reason")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

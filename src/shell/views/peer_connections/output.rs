@@ -2,8 +2,8 @@
 
 #![allow(dead_code)]
 
-use crate::peer_display::PeerDisplay;
-use crate::window::WindowId;
+use crate::adapters::desktop::peer_display::PeerDisplay;
+use crate::shell::windowing::window::WindowId;
 
 #[derive(Debug, Clone)]
 pub struct PeerConnectionsOutput {
@@ -24,8 +24,8 @@ pub struct PeerConnectionsOutput {
     /// when nothing has been tried this session. Rendered in the Connect card so
     /// the action reports itself; without this, both a failed dial and a
     /// successful one that produced no visible row looked identical to "the
-    /// button did nothing" (`crate::connect_attempt`).
-    pub last_attempt: Option<(String, crate::connect_attempt::ConnectOutcome)>,
+    /// button did nothing" (`crate::adapters::runtime::connect_attempt`).
+    pub last_attempt: Option<(String, crate::adapters::runtime::connect_attempt::ConnectOutcome)>,
     /// QR pairing payload — `{ws_addr}|{peer_id}` for a peer that can
     /// actually be reached here (the system's Tauri-managed backend
     /// listener). `None` when nothing
@@ -34,7 +34,7 @@ pub struct PeerConnectionsOutput {
     /// Connections renderer's `render_qr_section`.
     pub qr_payload: Option<String>,
     /// The **connector registry** — signaling nodes this peer may rendezvous
-    /// through, and which one is selected (`crate::connectors`). Same list the
+    /// through, and which one is selected (`crate::adapters::connectivity::connectors`). Same list the
     /// `connector` shell verb prints; this window is its localized surface.
     pub connectors: Vec<ConnectorRow>,
     /// The selection is not what this session is running on — reload to apply.
@@ -50,7 +50,7 @@ pub struct PeerConnectionsOutput {
     /// disease Phase 14.5 exists to catch.
     pub connector_notice: Option<ConnectorNotice>,
     /// **Meet at a name** — the `lobby` / `tag` / `secret` rendezvous modes
-    /// (`crate::rendezvous`). The same operations the `meet` shell verb
+    /// (`crate::adapters::connectivity::rendezvous`). The same operations the `meet` shell verb
     /// exposes; this window is their localized surface.
     pub meet: MeetPanel,
     /// Where the last *Find peers here* press has got to, or `None` before the
@@ -91,11 +91,11 @@ pub struct KnownPeer {
     /// "last seen" label; not rendered yet).
     pub last_seen: u64,
     /// Display status in the one §4c vocabulary — the KERNEL liveness read-model
-    /// ([`crate::peer_liveness`], the reactive `system/peer/status` surface)
+    /// ([`crate::adapters::connectivity::peer_liveness`], the reactive `system/peer/status` surface)
     /// resolved against the app-owned dialing transient. This is what fixes the
     /// stale-"Connected" lie: a real mid-session drop the old mirror missed now
     /// surfaces as Offline/Reconnecting.
-    pub status: crate::peer_liveness::ConnDisplay,
+    pub status: crate::adapters::connectivity::peer_liveness::ConnDisplay,
     /// Whether "Forget" means anything for this row.
     ///
     /// `true` for a remembered-registry row — Forget drops the entry and the row
@@ -138,7 +138,7 @@ pub struct ConnectorRow {
 pub enum ConnectorSource {
     /// A durable row the user added. Selectable, removable.
     Registry,
-    /// Synthesized from the provisioning in force ([`crate::connectors::node_in_force`]).
+    /// Synthesized from the provisioning in force ([`crate::adapters::connectivity::connectors::node_in_force`]).
     ///
     /// Rendered, and deliberately offered **no** Use or Remove: there is no
     /// stored row to reselect or delete, so both buttons would be visible
@@ -293,7 +293,7 @@ mod time_left_tests {
     #[test]
     fn the_phrase_never_goes_back_up() {
         let mut last = u64::MAX;
-        let mut ms = crate::rendezvous::SEARCH_WINDOW.as_millis() as u64;
+        let mut ms = crate::adapters::connectivity::rendezvous::SEARCH_WINDOW.as_millis() as u64;
         while ms > 0 {
             if let TimeLeft::Minutes(n) = TimeLeft::from_remaining_ms(ms, true) {
                 assert!(n <= last, "{n} min at {ms}ms follows {last} min");

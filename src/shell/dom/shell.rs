@@ -8,9 +8,9 @@
 use wasm_bindgen::JsCast;
 use web_sys::{Element, HtmlInputElement, KeyboardEvent};
 
-use crate::action::Action;
-use crate::dom::util::{self, DomCtx};
-use crate::views::shell::output::{render_verb_output_lines, ScrollbackEntry, ShellOutput};
+use crate::shell::action::Action;
+use crate::shell::dom::util::{self, DomCtx};
+use crate::shell::views::shell::output::{render_verb_output_lines, ScrollbackEntry, ShellOutput};
 use entity_shell::{DispatchChunk, StreamChunk, VerbOutput};
 
 pub fn render(container: &Element, output: &ShellOutput, ctx: &DomCtx) {
@@ -155,8 +155,8 @@ fn push_row(html: &mut String, color: &str, text: &str) {
 
 const COLOR_PROMPT: &str = "var(--text-dim, #888)";
 const COLOR_INFO: &str = "var(--text-muted, #bbb)";
-const COLOR_SUCCESS: &str = crate::theme_tokens::STATUS_OK;
-const COLOR_ERROR: &str = crate::theme_tokens::STATUS_ERR;
+const COLOR_SUCCESS: &str = crate::base::theme_tokens::STATUS_OK;
+const COLOR_ERROR: &str = crate::base::theme_tokens::STATUS_ERR;
 const COLOR_LISTING: &str = "var(--accent, #9ac)";
 const COLOR_ENTITY: &str = "var(--status-warn, #cb8)";
 

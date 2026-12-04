@@ -25,7 +25,7 @@
 //!   mode-agnostic fire-and-forget `dispatch_write`; the KB window's
 //!   subscription surfaces them as they land.
 
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 
 use super::model::{article_path, encode_article};
 
@@ -126,7 +126,7 @@ pub fn ingest_embedded_docs(peers: &Peers) {
             .collect();
         let skipped = todo.iter().filter(|(_, path)| peers.has_entity(&pid, path)).count();
         let todo: Vec<_> = todo.into_iter().filter(|(_, path)| !peers.has_entity(&pid, path)).collect();
-        crate::writer_handle::write_now(async move {
+        crate::adapters::entity::writer_handle::write_now(async move {
             let (mut written, mut failed) = (0usize, 0usize);
             for (rel_path, path) in todo {
                 let Some(&(_, title, content)) = EMBEDDED_DOCS.iter().find(|d| d.0 == rel_path) else {

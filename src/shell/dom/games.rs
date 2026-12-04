@@ -29,14 +29,14 @@ use web_sys::{Element, MessageEvent};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use crate::apps::format::{AppSave, AppSize};
-use crate::apps::paths::GAMES_SET;
-use crate::apps::save_retention::{SaveRing, DEFAULT_RETAIN};
-use crate::dom::util;
-use crate::dom::DomCtx;
-use crate::peers::Peers;
+use crate::domain::apps::format::{AppSave, AppSize};
+use crate::domain::apps::paths::GAMES_SET;
+use crate::domain::apps::save_retention::{SaveRing, DEFAULT_RETAIN};
+use crate::shell::dom::util;
+use crate::shell::dom::DomCtx;
+use crate::adapters::entity::peers::Peers;
 
-use crate::views::games::{FILTER_EVENT, SELECT_EVENT};
+use crate::shell::views::games::{FILTER_EVENT, SELECT_EVENT};
 
 /// Trailing-edge debounce for save-state writes. A running app posts a `state`
 /// message on every move; coalescing them to ~one write per quiet interval
@@ -159,7 +159,7 @@ fn stage_style(size: Option<AppSize>, is_game: bool) -> String {
 
 /// One card's worth of an app — **display copies only.**
 ///
-/// ⭐ Not an [`AppEntry`](crate::apps::format::AppEntry), and that is the cutover
+/// ⭐ Not an [`AppEntry`](crate::domain::apps::format::AppEntry), and that is the cutover
 /// in one type. §2.4's catalog
 /// entry carries `name`/`glyph`/`category`/`description` *"so a launcher renders
 /// without fetching every release"* and **nothing that decides what runs** (R3);
@@ -168,7 +168,7 @@ fn stage_style(size: Option<AppSize>, is_game: bool) -> String {
 /// renderer a half-defaulted entry whose `reach` and `requires` mean nothing —
 /// the kind of value somebody later reads in good faith.
 ///
-/// `crate::apps::launcher::LauncherApp` is what both arms produce; this is the
+/// `crate::domain::apps::launcher::LauncherApp` is what both arms produce; this is the
 /// slice of it a card draws.
 pub struct GridCard {
     /// The set, for the chip filter and for the selection the click emits.
@@ -194,9 +194,9 @@ pub struct GridCard {
 
 impl GridCard {
     /// The category value the chip filter folds — a `category:` tag first,
-    /// then the field ([`crate::apps::facets::category_of`]).
+    /// then the field ([`crate::domain::apps::facets::category_of`]).
     pub fn chip_category(&self) -> Option<&str> {
-        crate::apps::facets::category_of(&self.tags, self.category.as_deref())
+        crate::domain::apps::facets::category_of(&self.tags, self.category.as_deref())
     }
 }
 
@@ -229,15 +229,15 @@ pub struct GridView<'a> {
     pub entries: &'a [GridCard],
     /// The chip row to render. Empty means "nothing worth filtering" and no
     /// chips are drawn (see `apps::category::chips_for`).
-    pub chips: &'a [crate::apps::category::Chip],
+    pub chips: &'a [crate::domain::apps::category::Chip],
     /// The selected chip key; the grid shows the entries that pass it
-    /// ([`crate::apps::category::passes`]).
+    /// ([`crate::domain::apps::category::passes`]).
     pub filter: &'a str,
     /// ⭐ **Everything this grid offers around its cards, as ONE value** —
-    /// [`crate::views::games::stage::launcher_chrome`], derived from which
+    /// [`crate::shell::views::games::stage::launcher_chrome`], derived from which
     /// launcher this is. It was three parallel booleans for about an hour, and
     /// the browser caught two of them wired to each other's meaning.
-    pub chrome: crate::views::games::stage::LauncherChrome,
+    pub chrome: crate::shell::views::games::stage::LauncherChrome,
     /// Heads the grid.
     pub title: &'a str,
     /// Shown when there are no entries at all, so the window degrades to
@@ -250,18 +250,18 @@ pub struct GridView<'a> {
     /// itself: one fact, one place.
     pub back_label: &'a str,
     /// ⭐ **Who published each card**, keyed by publisher peer-id —
-    /// [`crate::apps::sources::publisher_lines`], which is **empty when the
+    /// [`crate::domain::apps::sources::publisher_lines`], which is **empty when the
     /// list has one publisher** because then there is nothing to tell apart.
     /// A card whose publisher is absent from the map draws no line.
     pub publisher_lines:
-        &'a std::collections::BTreeMap<String, crate::apps::sources::PublisherLine>,
+        &'a std::collections::BTreeMap<String, crate::domain::apps::sources::PublisherLine>,
     /// ⭐ **While browsing a publisher: put them in my list, or take them out**
     /// (`B-133`, §2.6's *source*). `None` when there is nothing to decide —
     /// the person's own list, or a publisher the site already carries.
     pub list_control: Option<ListControl>,
     /// ⭐ **The publisher chip row** (`B-133`'s *by publisher*, a filter in the
     /// one view). Drawn only with two or more; empty while browsing.
-    pub publishers: &'a [crate::apps::sources::PublisherChip],
+    pub publishers: &'a [crate::domain::apps::sources::PublisherChip],
     /// The publisher the grid is narrowed to, already resolved against
     /// `publishers` — `""` = all.
     pub publisher_filter: &'a str,
@@ -301,15 +301,15 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
     // Resolve the persisted selection against the chips that will actually be
     // drawn: a key whose chip is absent from this catalog shows everything
     // rather than an empty grid nobody can explain
-    // ([`crate::apps::category::effective`]). Resolved once, here, so the
+    // ([`crate::domain::apps::category::effective`]). Resolved once, here, so the
     // control row's highlight and the grid's own filtering can never disagree.
-    let filter = crate::apps::category::effective(chips, filter);
+    let filter = crate::domain::apps::category::effective(chips, filter);
     util::clear_children(container);
 
     let wrap = util::create_element("div");
     // The same body the Saves panel uses — see `theme::PANEL_SURFACE` for why
     // the floor is a min-height and not 100%.
-    util::set_attr(&wrap, "style", crate::dom::theme::PANEL_SURFACE);
+    util::set_attr(&wrap, "style", crate::shell::dom::theme::PANEL_SURFACE);
 
     // ⭐ **The way out of a browse comes FIRST, above the heading.** It is the
     // same shape `render_refusal` uses for its way back, and it is above the
@@ -317,25 +317,25 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
     // catalog this is, so the control that leaves it has to be adjacent to the
     // sentence that says you are not home.
     if chrome.back_to_own {
-        let row = crate::dom::components::filter_bar();
+        let row = crate::shell::dom::components::filter_bar();
         util::append(
             &row,
-            &crate::dom::components::button_value(
+            &crate::shell::dom::components::button_value(
                 ctx,
                 &format!("\u{2190} {back_label}"),
-                crate::dom::components::ButtonKind::Small,
-                crate::views::games::SUBJECT_EVENT,
+                crate::shell::dom::components::ButtonKind::Small,
+                crate::shell::views::games::SUBJECT_EVENT,
                 // The empty subject — this profile's own estate.
                 "",
             ),
         );
         if let Some(control) = view.list_control.as_ref() {
             let (key, event, kind) = if control.added {
-                ("apps.remove_source", crate::views::games::REMOVE_SOURCE_EVENT, crate::dom::components::ButtonKind::Secondary)
+                ("apps.remove_source", crate::shell::views::games::REMOVE_SOURCE_EVENT, crate::shell::dom::components::ButtonKind::Secondary)
             } else {
-                ("apps.add_source", crate::views::games::ADD_SOURCE_EVENT, crate::dom::components::ButtonKind::Primary)
+                ("apps.add_source", crate::shell::views::games::ADD_SOURCE_EVENT, crate::shell::dom::components::ButtonKind::Primary)
             };
-            let b = crate::dom::components::button_value(ctx, &crate::i18n::t(key, &[]), kind, event, &control.publisher);
+            let b = crate::shell::dom::components::button_value(ctx, &crate::i18n::t(key, &[]), kind, event, &control.publisher);
             util::set_attr(&b, "data-field", "apps-list-control");
             util::set_attr(&b, "data-added", if control.added { "true" } else { "false" });
             util::append(&row, &b);
@@ -355,12 +355,12 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
         // worse, the other way round).
         util::append(
             &wrap,
-            &crate::dom::components::notice(&crate::i18n::t("apps.browse_note", &[])),
+            &crate::shell::dom::components::notice(&crate::i18n::t("apps.browse_note", &[])),
         );
     }
 
     let title_el = util::create_element("div");
-    util::set_attr(&title_el, "style", crate::dom::theme::PANEL_TITLE);
+    util::set_attr(&title_el, "style", crate::shell::dom::theme::PANEL_TITLE);
     util::set_text(&title_el, title);
     util::append(&wrap, &title_el);
 
@@ -382,7 +382,7 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
 
     if entries.is_empty() {
         let hint = util::create_element("div");
-        util::set_attr(&hint, "style", crate::dom::theme::HINT);
+        util::set_attr(&hint, "style", crate::shell::dom::theme::HINT);
         util::set_text(&hint, empty_msg);
         util::append(&wrap, &hint);
         util::append(container, &wrap);
@@ -402,7 +402,7 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
     let mut drawn = 0usize;
     for e in entries {
         let set = e.set;
-        if !crate::apps::category::passes(filter, set, e.chip_category()) {
+        if !crate::domain::apps::category::passes(filter, set, e.chip_category()) {
             continue;
         }
         drawn += 1;
@@ -439,10 +439,10 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
         util::append(&head, &name);
         // ⭐ `maturity:labs` / `maturity:debug` — marked, beside the name
         // (`B-146` §5). The word is translated; `data-maturity` is the gate's.
-        let maturity = crate::apps::facets::maturity(&e.tags);
+        let maturity = crate::domain::apps::facets::maturity(&e.tags);
         if let Some(key) = maturity.marker_key() {
             let m = util::create_element("span");
-            util::set_attr(&m, "style", crate::dom::theme::APP_CARD_MATURITY);
+            util::set_attr(&m, "style", crate::shell::dom::theme::APP_CARD_MATURITY);
             util::set_attr(&m, "data-maturity", maturity.word());
             util::set_text(&m, &crate::i18n::t(key, &[]));
             util::append(&head, &m);
@@ -479,7 +479,7 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
         // sentence is translated in thirty locales and the word is not).
         if let Some(line) = publisher_lines.get(&e.publisher) {
             let pub_el = util::create_element("div");
-            util::set_attr(&pub_el, "style", crate::dom::theme::APP_CARD_SOURCE);
+            util::set_attr(&pub_el, "style", crate::shell::dom::theme::APP_CARD_SOURCE);
             util::set_text(&pub_el, &line.text());
             let _ = pub_el.set_attribute("data-publisher-line", line.word());
             util::append(&card, &pub_el);
@@ -487,7 +487,7 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
 
         // The selection vocabulary comes from the model that reads it back
         // (`apps::launcher::find`), never from a format string here.
-        let selection = crate::apps::launcher::selection_key(set, &e.id, &e.publisher);
+        let selection = crate::domain::apps::launcher::selection_key(set, &e.id, &e.publisher);
         ctx.on_window_event(&card, "click", SELECT_EVENT, &selection);
 
         // ⭐ **The way in — a SIBLING of the card, never a child** (`B-77`(2)).
@@ -504,15 +504,15 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
         // still stretches every tile in a row to the tallest.
         if chrome.details {
             let holder = util::create_element("div");
-            util::set_attr(&holder, "style", crate::dom::theme::APP_CARD_HOLDER);
+            util::set_attr(&holder, "style", crate::shell::dom::theme::APP_CARD_HOLDER);
             util::append(&holder, &card);
             let foot = util::create_element("div");
-            util::set_attr(&foot, "style", crate::dom::theme::APP_CARD_FOOT);
-            let details = crate::dom::components::button_value(
+            util::set_attr(&foot, "style", crate::shell::dom::theme::APP_CARD_FOOT);
+            let details = crate::shell::dom::components::button_value(
                 ctx,
                 &crate::i18n::t("apps.details", &[]),
-                crate::dom::components::ButtonKind::Small,
-                crate::views::games::DETAIL_EVENT,
+                crate::shell::dom::components::ButtonKind::Small,
+                crate::shell::views::games::DETAIL_EVENT,
                 &selection,
             );
             // Marks it a control rather than a tile, for anything scanning the
@@ -531,7 +531,7 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
         // The search AND the chip leave nothing — say so rather than draw an
         // empty grid nobody can explain.
         let hint = util::create_element("div");
-        util::set_attr(&hint, "style", crate::dom::theme::HINT);
+        util::set_attr(&hint, "style", crate::shell::dom::theme::HINT);
         util::set_text(&hint, empty_msg);
         util::append(&wrap, &hint);
     } else {
@@ -544,11 +544,11 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
 /// every keystroke is a window event, so the grid narrows as a person types.
 /// Files' search box is the same shape (`dom::files::render_toolbar`).
 fn search_row(ctx: &DomCtx, query: &str) -> (Element, Element) {
-    use crate::dom::components;
+    use crate::shell::dom::components;
     let row = util::create_element("div");
-    util::set_attr(&row, "style", crate::dom::theme::APP_SEARCH_ROW);
+    util::set_attr(&row, "style", crate::shell::dom::theme::APP_SEARCH_ROW);
     let placeholder = crate::i18n::t("apps.search_placeholder", &[]);
-    let input = components::text_input(ctx, crate::views::games::SEARCH_FIELD, query, &placeholder);
+    let input = components::text_input(ctx, crate::shell::views::games::SEARCH_FIELD, query, &placeholder);
     input.set_attribute("type", "search").ok();
     input.set_attribute("aria-label", &placeholder).ok();
     {
@@ -561,9 +561,9 @@ fn search_row(ctx: &DomCtx, query: &str) -> (Element, Element) {
                 .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
                 .map(|i| i.value())
                 .unwrap_or_default();
-            actions.borrow_mut().push(crate::action::Action::WindowEvent {
+            actions.borrow_mut().push(crate::shell::action::Action::WindowEvent {
                 window_id,
-                event: crate::views::games::SEARCH_EVENT.into(),
+                event: crate::shell::views::games::SEARCH_EVENT.into(),
                 value,
             });
             rp();
@@ -590,15 +590,15 @@ fn search_row(ctx: &DomCtx, query: &str) -> (Element, Element) {
 pub fn render_refusal(container: &Element, ctx: &DomCtx, back_label: &str, name: &str, why: &str) {
     util::clear_children(container);
     let wrap = util::create_element("div");
-    util::set_attr(&wrap, "style", crate::dom::theme::PANEL_SURFACE);
+    util::set_attr(&wrap, "style", crate::shell::dom::theme::PANEL_SURFACE);
 
-    let row = crate::dom::components::filter_bar();
+    let row = crate::shell::dom::components::filter_bar();
     util::append(
         &row,
-        &crate::dom::components::button_value(
+        &crate::shell::dom::components::button_value(
             ctx,
             &format!("\u{2190} {back_label}"),
-            crate::dom::components::ButtonKind::Small,
+            crate::shell::dom::components::ButtonKind::Small,
             SELECT_EVENT,
             // The grid — the same empty selection the player's back button
             // emits.
@@ -608,13 +608,13 @@ pub fn render_refusal(container: &Element, ctx: &DomCtx, back_label: &str, name:
     util::append(&wrap, &row);
 
     let title = util::create_element("div");
-    util::set_attr(&title, "style", crate::dom::theme::PANEL_TITLE);
+    util::set_attr(&title, "style", crate::shell::dom::theme::PANEL_TITLE);
     util::set_text(&title, name);
     util::append(&wrap, &title);
 
     util::append(
         &wrap,
-        &crate::dom::components::error(&crate::i18n::t(
+        &crate::shell::dom::components::error(&crate::i18n::t(
             "apphost.cannot_run",
             &[("program", name), ("reason", why)],
         )),
@@ -632,15 +632,15 @@ pub fn render_refusal(container: &Element, ctx: &DomCtx, back_label: &str, name:
 /// (`components::filter_bar` / `filter_chip`) so it cannot drift from any other
 /// filter in the app.
 /// The publisher chips: *All publishers* first, then one per publisher.
-fn publisher_row(ctx: &DomCtx, publishers: &[crate::apps::sources::PublisherChip], active: &str) -> Element {
-    use crate::dom::components;
+fn publisher_row(ctx: &DomCtx, publishers: &[crate::domain::apps::sources::PublisherChip], active: &str) -> Element {
+    use crate::shell::dom::components;
     let row = components::filter_bar();
     util::set_attr(&row, "data-field", "apps-publisher-chips");
     let total = publishers.iter().map(|p| p.count).sum();
     let all = crate::i18n::t("apps.filter.all_publishers", &[]);
-    util::append(&row, &components::filter_chip(ctx, &all, total, active.is_empty(), crate::views::games::PUBLISHER_FILTER_EVENT, ""));
+    util::append(&row, &components::filter_chip(ctx, &all, total, active.is_empty(), crate::shell::views::games::PUBLISHER_FILTER_EVENT, ""));
     for p in publishers {
-        let chip = components::filter_chip(ctx, &p.label, p.count, p.publisher == active, crate::views::games::PUBLISHER_FILTER_EVENT, &p.publisher);
+        let chip = components::filter_chip(ctx, &p.label, p.count, p.publisher == active, crate::shell::views::games::PUBLISHER_FILTER_EVENT, &p.publisher);
         util::set_attr(&chip, "data-publisher", &p.publisher);
         util::append(&row, &chip);
     }
@@ -649,13 +649,13 @@ fn publisher_row(ctx: &DomCtx, publishers: &[crate::apps::sources::PublisherChip
 
 fn controls_row(
     ctx: &DomCtx,
-    chips: &[crate::apps::category::Chip],
+    chips: &[crate::domain::apps::category::Chip],
     filter: &str,
-    chrome: crate::views::games::stage::LauncherChrome,
+    chrome: crate::shell::views::games::stage::LauncherChrome,
     debug: Option<DebugToggle>,
 ) -> Element {
-    use crate::apps::category::ALL;
-    use crate::dom::components;
+    use crate::domain::apps::category::ALL;
+    use crate::shell::dom::components;
     // An empty persisted filter means "no filter", which is the `all` chip —
     // resolve it here so exactly one chip is ever highlighted.
     let active = if filter.is_empty() { ALL } else { filter };
@@ -682,7 +682,7 @@ fn controls_row(
             &crate::i18n::t("apps.show_debug", &[]),
             d.count,
             d.shown,
-            crate::views::games::DEBUG_EVENT,
+            crate::shell::views::games::DEBUG_EVENT,
             if d.shown { "" } else { "1" },
         );
         util::set_attr(&chip, "data-control", "debug");
@@ -693,7 +693,7 @@ fn controls_row(
             ctx,
             &crate::i18n::t("saves.open", &[]),
             components::ButtonKind::Small,
-            crate::views::games::SAVES_PANEL_EVENT,
+            crate::shell::views::games::SAVES_PANEL_EVENT,
             // NOT "" — an empty value is the CLOSE side of this event, and a
             // button that closes what it is supposed to open would be a silent
             // no-op from the grid.
@@ -714,7 +714,7 @@ fn controls_row(
             ctx,
             &crate::i18n::t("apps.sources_open", &[]),
             components::ButtonKind::Small,
-            crate::views::games::SOURCES_PANEL_EVENT,
+            crate::shell::views::games::SOURCES_PANEL_EVENT,
             // NOT "" — the empty value is the LEAVE side of this event.
             "1",
         );
@@ -856,12 +856,12 @@ fn sanitize_svg(root: &Element) {
     }
 }
 
-// `AppDelivery` and the sandbox token sets live in `crate::app_sandbox`, which is
+// `AppDelivery` and the sandbox token sets live in `crate::domain::apps::app_sandbox`, which is
 // NATIVE. They were here, in a `cfg(target_arch = "wasm32")` module, and the only
 // thing that could see them was a Selenium run — which is how a token
 // `EMBEDDING.md` §5 documents as required stayed missing for two months with
 // every gate green. Re-exported so no call site changed.
-pub use crate::app_sandbox::AppDelivery;
+pub use crate::domain::apps::app_sandbox::AppDelivery;
 
 /// Fixed inputs the host loop needs for one loaded app.
 pub struct GamesHostConfig {
@@ -889,30 +889,30 @@ pub struct GamesHostConfig {
     /// The network reach **granted** to this app (catalog `reach`, §7 of
     /// `PROPOSAL-APP-CONVENTION-APPLICATION`). The frame derives its
     /// content-security policy from this and nothing else, so the default —
-    /// [`Reach::DENY`](crate::app_reach::Reach::DENY) — is an app that cannot
+    /// [`Reach::DENY`](crate::domain::apps::app_reach::Reach::DENY) — is an app that cannot
     /// contact the network at all.
     ///
     /// ⚠ **Granted, not declared.** Today the two are the same value because
     /// there is no consent surface yet; when there is one, this field is what
     /// it writes, and `app_reach` does not need to change.
-    pub reach: crate::app_reach::Reach,
+    pub reach: crate::domain::apps::app_reach::Reach,
     /// The **code capabilities** granted to this app (catalog `x-eval` today,
     /// §2.1 `requires` when it lands). The default —
-    /// [`Requires::NONE`](crate::app_reach::Requires::NONE) — is an app that
+    /// [`Requires::NONE`](crate::domain::apps::app_reach::Requires::NONE) — is an app that
     /// cannot turn a runtime string into code; 50 of the 52 built bundles are
     /// that, and the two that are not say so in their manifest.
     ///
     /// ⚠ **Granted, not declared**, exactly as for [`Self::reach`] — the same
     /// consent surface writes both, and `B-58` is where it has to be visible.
-    pub requires: crate::app_reach::Requires,
+    pub requires: crate::domain::apps::app_reach::Requires,
     /// Whether this payload came from a §2.1 `release` (whose `requires`
     /// decides the `script-src` shape) or from a legacy `app/app-catalog`
     /// entry, which cannot declare one.
     ///
     /// ⏳ Only the call site knows, which is why it is a field and not a
     /// derivation — see
-    /// [`ScriptSources::legacy_catalog_cutover`](crate::app_reach::ScriptSources::legacy_catalog_cutover).
-    pub script_posture: crate::app_reach::ScriptPosture,
+    /// [`ScriptSources::legacy_catalog_cutover`](crate::domain::apps::app_reach::ScriptSources::legacy_catalog_cutover).
+    pub script_posture: crate::domain::apps::app_reach::ScriptPosture,
     /// How `bundle_html` (or a served URL) reaches the iframe. See [`AppDelivery`].
     pub delivery: AppDelivery,
     /// The opaque saved-state JSON read at render time (empty = none).
@@ -920,22 +920,22 @@ pub struct GamesHostConfig {
     /// Content hash of the live save read at open, if any — seeds the
     /// retention ring so the first reclaim drops the prior session's blob.
     pub init_save_hash: Option<entity_hash::Hash>,
-    /// The app declared the file verbs (`x-files`, see [`crate::app_files`]).
+    /// The app declared the file verbs (`x-files`, see [`crate::domain::apps::app_files`]).
     /// `false` draws no file control and drops every `x-file` message, so an
     /// app that did not opt in runs against exactly the host it always had.
     pub files: bool,
     /// Where the app's declared asset bundles come from (`x-assets`, see
-    /// [`crate::apps::assets`]). `None` — or an empty bundle list — and the app
+    /// [`crate::domain::apps::assets`]). `None` — or an empty bundle list — and the app
     /// runs against exactly the host it always had.
-    pub assets: Option<crate::apps::assets::AssetSource>,
+    pub assets: Option<crate::domain::apps::assets::AssetSource>,
     /// Where the app's working files are kept (`x-workspace`, see
-    /// [`crate::apps::workspace`]). `None` and the app runs against exactly the
+    /// [`crate::domain::apps::workspace`]). `None` and the app runs against exactly the
     /// host it always had.
-    pub workspace: Option<crate::apps::workspace::WorkspaceSource>,
-    /// The person's files (`x-fs`, see [`crate::app_fs`]). `None` and the app is
+    pub workspace: Option<crate::domain::apps::workspace::WorkspaceSource>,
+    /// The person's files (`x-fs`, see [`crate::domain::apps::app_fs`]). `None` and the app is
     /// offered none — it uses the device's own picker and downloads.
-    pub fs: Option<crate::app_fs::FsSource>,
-    /// The window's size key while this app runs ([`crate::window_size::size_key`])
+    pub fs: Option<crate::domain::apps::app_fs::FsSource>,
+    /// The window's size key while this app runs ([`crate::shell::windowing::window_size::size_key`])
     /// — what the player files a fitted height under. It must be the key the
     /// renderer's reconcile computes for the same window, or a fit is never
     /// applied.
@@ -962,7 +962,7 @@ pub struct HostListener {
     resize: Option<(web_sys::ResizeObserver, Closure<dyn FnMut()>)>,
     /// The person's files for this app (`x-fs`), when it declared them and this
     /// arm can host them. Polled from the window's frame tick for its watches.
-    fs: Option<Rc<crate::dom::app_fs::FsHost>>,
+    fs: Option<Rc<crate::shell::dom::app_fs::FsHost>>,
 }
 
 impl HostListener {
@@ -988,7 +988,7 @@ pub fn render_player(
 
     // Layout rules (root-scoped <style>; see GAMES_PLAYER_CSS).
     let style = util::create_element("style");
-    util::set_text(&style, &format!("{GAMES_PLAYER_CSS}{}", crate::dom::app_fs::PICKER_CSS));
+    util::set_text(&style, &format!("{GAMES_PLAYER_CSS}{}", crate::shell::dom::app_fs::PICKER_CSS));
     util::append(container, &style);
 
     // The player. Classed (not just inline-styled) because it is the element
@@ -1059,7 +1059,7 @@ pub fn render_player(
     }
 
     // ⤓ Fit — size the WINDOW so the app's whole screen shows at this width
-    // (`crate::window_size`). Hidden until the app says what its screen is
+    // (`crate::shell::windowing::window_size`). Hidden until the app says what its screen is
     // (`x-view`); an app that never does has nothing to fit.
     let fit_btn = util::create_element_with_class("button", "gm-bar-btn gm-fit-btn"); // i18n-ignore — CSS class names
     util::set_attr(&fit_btn, "type", "button");
@@ -1070,15 +1070,15 @@ pub fn render_player(
     ctx.on_action(
         &fit_btn,
         "click",
-        crate::action::Action::SetWindowSize(ctx.window_id, Some(crate::window_size::SizePref::Fit)),
+        crate::shell::action::Action::SetWindowSize(ctx.window_id, Some(crate::shell::windowing::window_size::SizePref::Fit)),
     );
     util::append(&actions, &fit_btn);
 
     // File verbs — drawn ONLY for an app whose catalog entry opted in
-    // (`x-files`, `crate::app_files`). Wired below once the frame exists.
+    // (`x-files`, `crate::domain::apps::app_files`). Wired below once the frame exists.
     let file_ui = cfg.files.then(|| {
         // Visually hidden, not `display:none` (see the component for why).
-        let input = crate::dom::components::hidden_file_input("app-file-input");
+        let input = crate::shell::dom::components::hidden_file_input("app-file-input");
         let btn = util::create_element_with_class("button", "gm-bar-btn gm-file-btn"); // i18n-ignore — CSS class names
         util::set_attr(&btn, "type", "button");
         util::set_attr(&btn, "data-field", "app-file-send");
@@ -1172,10 +1172,10 @@ pub fn render_player(
     // token to the tier that already holds `allow-same-origin` deserves its own
     // measured reason rather than symmetry with this one.
     //
-    // THE TOKENS THEMSELVES ARE IN `crate::app_sandbox`, gated by `make test`.
+    // THE TOKENS THEMSELVES ARE IN `crate::domain::apps::app_sandbox`, gated by `make test`.
     // They are not spelled here, because the reason this defect lasted two
     // months is that they were only spelled somewhere no native test could read.
-    let sandbox = crate::app_sandbox::sandbox_tokens(&cfg.delivery);
+    let sandbox = crate::domain::apps::app_sandbox::sandbox_tokens(&cfg.delivery);
     util::set_attr(&frame, "sandbox", sandbox);
     // Permissions Policy — a DIFFERENT mechanism from `sandbox`, and the one
     // thing an app cannot grant itself. `screen-wake-lock` is denied in a frame
@@ -1230,7 +1230,7 @@ pub fn render_player(
     // top-navigation and **does not govern outbound `fetch`**: an
     // opaque-origin frame can reach any CORS-permitting origin on the
     // internet, and until this line ours did. The derivation, the measured
-    // floor and every reason are in `crate::app_reach`, which `make test`
+    // floor and every reason are in `crate::domain::apps::app_reach`, which `make test`
     // reaches — the same reason the sandbox tokens live in `app_sandbox`.
     //
     // **Only the `Srcdoc` tier can be policed from here, and that is not a
@@ -1245,7 +1245,7 @@ pub fn render_player(
         AppDelivery::Srcdoc => util::set_attr(
             &frame,
             "srcdoc",
-            &crate::app_reach::policed_document(
+            &crate::domain::apps::app_reach::policed_document(
                 &cfg.delivery,
                 &cfg.bundle_html,
                 &cfg.reach,
@@ -1275,7 +1275,7 @@ pub fn render_player(
         Rc::new(move || {
             // Asked of the engine, never remembered from our own click: a
             // refused request and an Esc both have to land here truthfully.
-            let chrome = crate::views::games::stage::stage_chrome(
+            let chrome = crate::shell::views::games::stage::stage_chrome(
                 util::is_fullscreen(&wrapper),
                 expanded_in_window.get(),
             );
@@ -1343,12 +1343,12 @@ pub fn render_player(
         Err(_) => return None,
     };
 
-    // --- Fitting the window to the app's screen (`crate::window_size`) --------
+    // --- Fitting the window to the app's screen (`crate::shell::windowing::window_size`) --------
     // The player measures; the renderer applies. `refit` computes the section
     // height that shows the whole screen at the frame's current width and files
     // it under this window's size key; it asks for a frame only when the figure
     // changed, because the observer below fires on the very height it produces.
-    let app_view: Rc<Cell<Option<crate::window_size::AppView>>> = Rc::new(Cell::new(None));
+    let app_view: Rc<Cell<Option<crate::shell::windowing::window_size::AppView>>> = Rc::new(Cell::new(None));
     let refit: Rc<dyn Fn()> = {
         let (app_view, frame, wrapper) = (app_view.clone(), frame_iframe.clone(), wrapper.clone());
         let (key, wid, repaint) = (cfg.size_key.clone(), ctx.window_id, ctx.repaint.clone());
@@ -1376,8 +1376,8 @@ pub fn render_player(
             // itself every time the keyboard opened would be a worse bug than
             // the one this fixes.
             let room = section.parent_element().map(|a| a.client_height() as f64 - 8.0).unwrap_or(0.0);
-            let px = crate::window_size::fit_section_height(view, section_h, frame_w, frame_h, room);
-            if crate::window_size::set_fit(wid, &key, px) {
+            let px = crate::shell::windowing::window_size::fit_section_height(view, section_h, frame_w, frame_h, room);
+            if crate::shell::windowing::window_size::set_fit(wid, &key, px) {
                 let _ = frame.set_attribute("data-fit-px", &px.to_string());
                 repaint();
             }
@@ -1409,23 +1409,23 @@ pub fn render_player(
             &frame_iframe,
             peers
                 .dispatch_handle(&cfg.peer_id)
-                .ok_or_else(|| crate::file_offer::not_routed_message(&cfg.peer_id)),
+                .ok_or_else(|| crate::domain::files::file_offer::not_routed_message(&cfg.peer_id)),
         );
     }
     let asset_host = cfg
         .assets
         .clone()
-        .and_then(|source| crate::dom::app_assets::AssetHost::mount(peers, &cfg.peer_id, source, &frame_iframe, ctx.window_id));
+        .and_then(|source| crate::shell::dom::app_assets::AssetHost::mount(peers, &cfg.peer_id, source, &frame_iframe, ctx.window_id));
     let workspace_host = cfg
         .workspace
         .clone()
-        .and_then(|source| crate::dom::app_workspace::WorkspaceHost::mount(peers, &cfg.peer_id, source, &frame_iframe));
+        .and_then(|source| crate::shell::dom::app_workspace::WorkspaceHost::mount(peers, &cfg.peer_id, source, &frame_iframe));
     // `x-fs`: the person's files, behind a grant the person makes in a picker
-    // drawn over this stage (`crate::app_fs`).
+    // drawn over this stage (`crate::domain::apps::app_fs`).
     let fs_host = cfg
         .fs
         .clone()
-        .and_then(|source| crate::dom::app_fs::FsHost::mount(ctx, peers, &cfg.peer_id, source, &frame_iframe, &stage));
+        .and_then(|source| crate::shell::dom::app_fs::FsHost::mount(ctx, peers, &cfg.peer_id, source, &frame_iframe, &stage));
     let fs_for_listener = fs_host.clone();
     let files_declared = cfg.files;
     // Taken once, here, for the same reason `AppWindow::send_save` does: the
@@ -1434,7 +1434,7 @@ pub fn render_player(
     // so the refusal a person reads is the same sentence File Transfer shows.
     let file_dispatch = peers
         .dispatch_handle(&cfg.peer_id)
-        .ok_or_else(|| crate::file_offer::not_routed_message(&cfg.peer_id));
+        .ok_or_else(|| crate::domain::files::file_offer::not_routed_message(&cfg.peer_id));
     let file_status = file_ui.as_ref().map(|u| u.status.clone());
     let file_btn = file_ui.as_ref().map(|u| u.btn.clone());
     let file_save = file_ui.as_ref().map(|u| u.save.clone());
@@ -1443,7 +1443,7 @@ pub fn render_player(
     let window_id = ctx.window_id;
     // What an offer records as its origin (`file_offer::OfferSource`), so File
     // Transfer can say which app a file came from.
-    let file_source = crate::file_offer::OfferSource {
+    let file_source = crate::domain::files::file_offer::OfferSource {
         set: cfg.set.clone(),
         app: cfg.game_id.clone(),
         name: cfg.game_name.clone(),
@@ -1632,7 +1632,7 @@ pub fn render_player(
                     }
                     let _ = js_sys::Reflect::set(
                         &out,
-                        &JsValue::from_str(crate::apps::assets::INIT_KEY),
+                        &JsValue::from_str(crate::domain::apps::assets::INIT_KEY),
                         &names,
                     );
                 }
@@ -1641,7 +1641,7 @@ pub fn render_player(
                 if let Some(ws) = &workspace_host {
                     let _ = js_sys::Reflect::set(
                         &out,
-                        &JsValue::from_str(crate::apps::workspace::INIT_KEY),
+                        &JsValue::from_str(crate::domain::apps::workspace::INIT_KEY),
                         &JsValue::from_bool(ws.usable()),
                     );
                 }
@@ -1656,14 +1656,14 @@ pub fn render_player(
                 if files_declared {
                     let _ = js_sys::Reflect::set(
                         &out,
-                        &JsValue::from_str(crate::app_files::INIT_KEY),
+                        &JsValue::from_str(crate::domain::apps::app_files::INIT_KEY),
                         &JsValue::from_bool(true),
                     );
                 }
                 // `x-fs`: an OBJECT (HOST-FILES §1 — `true` reads as absent).
                 // Absent when not hosted here, so the app uses the device.
                 if let Some(fs) = &fs_host {
-                    let _ = js_sys::Reflect::set(&out, &JsValue::from_str(crate::app_fs::INIT_KEY), &fs.offer());
+                    let _ = js_sys::Reflect::set(&out, &JsValue::from_str(crate::domain::apps::app_fs::INIT_KEY), &fs.offer());
                 }
                 let _ = content.post_message(&out, "*");
                 // Record what locale we initialized this app with — a debug
@@ -1709,11 +1709,11 @@ pub fn render_player(
             // The app's own account of its load — a local extension, read only
             // while a System Monitor is open (the sampler drops it otherwise).
             // The app's screen, so the window can be sized to show all of it.
-            Some(crate::window_size::MSG_VIEW) => {
+            Some(crate::shell::windowing::window_size::MSG_VIEW) => {
                 let num = |k: &str| js_sys::Reflect::get(&data, &JsValue::from_str(k)).ok().and_then(|v| v.as_f64());
                 let view = match (num("screen_w"), num("screen_h")) {
                     (Some(w), Some(h)) => {
-                        crate::window_size::AppView::new(w, h, num("extra_w").unwrap_or(0.0), num("extra_h").unwrap_or(0.0))
+                        crate::shell::windowing::window_size::AppView::new(w, h, num("extra_w").unwrap_or(0.0), num("extra_h").unwrap_or(0.0))
                     }
                     _ => None,
                 };
@@ -1728,13 +1728,13 @@ pub fn render_player(
                     None => tracing::warn!(app = %app_label, "app view: x-view that describes no screen — ignored"),
                 }
             }
-            Some(crate::monitor::MSG_STATS) => {
+            Some(crate::shell::monitor::MSG_STATS) => {
                 let num = |k: &str| js_sys::Reflect::get(&data, &JsValue::from_str(k)).ok().and_then(|v| v.as_f64());
                 if let (Some(busy), Some(span)) = (num("busy_ms"), num("span_ms")) {
-                    crate::monitor::sampler::note_app_stats(window_id, busy, span, num("instructions"), num("memory_bytes"));
+                    crate::shell::monitor::sampler::note_app_stats(window_id, busy, span, num("instructions"), num("memory_bytes"));
                 }
             }
-            Some(crate::apps::assets::MSG_GET) => match &asset_host {
+            Some(crate::domain::apps::assets::MSG_GET) => match &asset_host {
                 Some(assets) => assets.handle_get(&data),
                 // Not declared: dropped without a reply, the `x-files` rule —
                 // the app never asked to receive one.
@@ -1744,9 +1744,9 @@ pub fn render_player(
                 ),
             },
             Some(
-                t @ (crate::apps::workspace::MSG_LIST
-                | crate::apps::workspace::MSG_GET
-                | crate::apps::workspace::MSG_SAVE),
+                t @ (crate::domain::apps::workspace::MSG_LIST
+                | crate::domain::apps::workspace::MSG_GET
+                | crate::domain::apps::workspace::MSG_SAVE),
             ) => match &workspace_host {
                 Some(ws) => ws.handle(t, &data),
                 // Not declared: dropped without a reply, the `x-files` rule.
@@ -1761,7 +1761,7 @@ pub fn render_player(
                 // Not offered: dropped without a reply, the `x-files` rule.
                 None => tracing::warn!(app = %app_label, kind = %t, "app fs: request from an app this host offers no files to — ignored"),
             },
-            Some(crate::app_files::MSG_FILE) => {
+            Some(crate::domain::apps::app_files::MSG_FILE) => {
                 receive_file(
                     &data,
                     files_declared,
@@ -1772,7 +1772,7 @@ pub fn render_player(
                     file_save.clone(),
                 );
             }
-            Some(crate::app_files::MSG_REQUEST_FILE) => {
+            Some(crate::domain::apps::app_files::MSG_REQUEST_FILE) => {
                 if !files_declared {
                     tracing::warn!(
                         app = %app_label,
@@ -1831,12 +1831,12 @@ struct FileUi {
 }
 
 /// Host → app: the "send a file" button opens a chooser and posts the chosen
-/// file into the frame as [`crate::app_files::MSG_FILE`].
+/// file into the frame as [`crate::domain::apps::app_files::MSG_FILE`].
 fn wire_file_picker(
     ctx: &DomCtx,
     ui: &FileUi,
     frame: &web_sys::HtmlIFrameElement,
-    dispatch: Result<crate::dispatch_handle::DispatchHandle, String>,
+    dispatch: Result<crate::adapters::entity::dispatch_handle::DispatchHandle, String>,
 ) {
     // "Save to this device": read the kept file back out of our own store and
     // hand it to the browser. The tap is the gesture; the read is local.
@@ -1862,13 +1862,13 @@ fn wire_file_picker(
                 Ok(d) => d,
                 Err(why) => return failed(why),
             };
-            let blob = match crate::file_offer::hash_from_id(&id) {
+            let blob = match crate::domain::files::file_offer::hash_from_id(&id) {
                 Ok(h) => h,
                 Err(e) => return failed(e),
             };
             wasm_bindgen_futures::spawn_local(async move {
-                let saved = match crate::kept_files::read_bytes(&dispatch, &blob).await {
-                    Ok(bytes) => crate::ops::download::save_bytes(&name, &bytes).map(|()| bytes.len()),
+                let saved = match crate::domain::files::kept_files::read_bytes(&dispatch, &blob).await {
+                    Ok(bytes) => crate::adapters::entity::ops::download::save_bytes(&name, &bytes).map(|()| bytes.len()),
                     Err(e) => Err(e),
                 };
                 match saved {
@@ -1905,7 +1905,7 @@ fn wire_file_picker(
         // One limit in both directions: the app holds what it is sent in memory
         // exactly as the host holds what it keeps.
         if size > crate::base::bytes::MAX_OFFER_BYTES {
-            let why = crate::file_offer::too_large_message(&name, size);
+            let why = crate::domain::files::file_offer::too_large_message(&name, size);
             util::set_text(&status, &crate::i18n::t("apps.file.not_sent", &[("why", &why)]));
             return;
         }
@@ -1922,7 +1922,7 @@ fn wire_file_picker(
                 }
             };
             let Some(cw) = frame.content_window() else { return };
-            let msg = host_message(crate::app_files::MSG_FILE);
+            let msg = host_message(crate::domain::apps::app_files::MSG_FILE);
             let _ = js_sys::Reflect::set(&msg, &JsValue::from_str("name"), &JsValue::from_str(&name));
             let _ = js_sys::Reflect::set(
                 &msg,
@@ -1980,15 +1980,15 @@ pub(crate) fn bytes_of(v: &JsValue) -> Option<js_sys::Uint8Array> {
     file_bytes(v)
 }
 
-/// App → host: decide on an `x-file`, keep it PRIVATELY (`crate::kept_files` —
+/// App → host: decide on an `x-file`, keep it PRIVATELY (`crate::domain::files::kept_files` —
 /// never as an offer: a file pulled out of an app is not shared), and ALWAYS
-/// answer a declared app with `x-file-result`. See [`crate::app_files`].
+/// answer a declared app with `x-file-result`. See [`crate::domain::apps::app_files`].
 fn receive_file(
     data: &JsValue,
     declared: bool,
-    source: &crate::file_offer::OfferSource,
+    source: &crate::domain::files::file_offer::OfferSource,
     frame: &web_sys::HtmlIFrameElement,
-    dispatch: Result<crate::dispatch_handle::DispatchHandle, String>,
+    dispatch: Result<crate::adapters::entity::dispatch_handle::DispatchHandle, String>,
     status: Option<Element>,
     save: Option<Element>,
 ) {
@@ -1997,9 +1997,9 @@ fn receive_file(
     let size = bytes.as_ref().map(|b| b.length() as u64);
     let app = source.app.as_str();
 
-    let kept_name = match crate::app_files::admit(declared, name.as_deref(), size) {
+    let kept_name = match crate::domain::apps::app_files::admit(declared, name.as_deref(), size) {
         Ok(n) => n,
-        Err(crate::app_files::Refusal::NotDeclared) => {
+        Err(crate::domain::apps::app_files::Refusal::NotDeclared) => {
             // No reply: the app never asked to receive one (app_files module doc).
             tracing::warn!(app = %app, "app file: x-file from an app that does not declare x-files — dropped");
             return;
@@ -2015,7 +2015,7 @@ fn receive_file(
     let dispatch = match dispatch {
         Ok(d) => d,
         Err(why) => {
-            file_result(frame, status.as_ref(), None, app, &kept_name, Err(crate::app_files::Refusal::StoreFailed(why)));
+            file_result(frame, status.as_ref(), None, app, &kept_name, Err(crate::domain::apps::app_files::Refusal::StoreFailed(why)));
             return;
         }
     };
@@ -2023,10 +2023,10 @@ fn receive_file(
     let source = source.clone();
     wasm_bindgen_futures::spawn_local(async move {
         let app = source.app.clone();
-        let outcome = crate::kept_files::keep(&dispatch, &kept_name, &raw, source)
+        let outcome = crate::domain::files::kept_files::keep(&dispatch, &kept_name, &raw, source)
             .await
             .map(|offer| offer.id())
-            .map_err(crate::app_files::Refusal::StoreFailed);
+            .map_err(crate::domain::apps::app_files::Refusal::StoreFailed);
         file_result(&frame, status.as_ref(), save.as_ref(), &app, &kept_name, outcome);
     });
 }
@@ -2040,9 +2040,9 @@ fn file_result(
     save: Option<&Element>,
     app: &str,
     name: &str,
-    outcome: Result<String, crate::app_files::Refusal>,
+    outcome: Result<String, crate::domain::apps::app_files::Refusal>,
 ) {
-    let msg = host_message(crate::app_files::MSG_FILE_RESULT);
+    let msg = host_message(crate::domain::apps::app_files::MSG_FILE_RESULT);
     let _ = js_sys::Reflect::set(&msg, &JsValue::from_str("name"), &JsValue::from_str(name));
     let _ = js_sys::Reflect::set(&msg, &JsValue::from_str("ok"), &JsValue::from_bool(outcome.is_ok()));
     // `detail` is the sentence the person reads in the player bar, handed to

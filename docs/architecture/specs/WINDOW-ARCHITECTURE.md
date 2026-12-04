@@ -101,7 +101,7 @@ define their own namespace.
 ### State lifecycle (subscription-driven)
 
 1. **Spawn** — the factory installs a `WindowWatch`
-   (`src/adapters/window_watch.rs`) over every tree path the window's render
+   (`src/adapters/entity/window_watch.rs`) over every tree path the window's render
    reads (per-window state, any global state it consumes), through
    `peers.watch_prefix`. On the Direct arm that is the SDK's prefix
    subscription; on the Worker arm it is a proxy subscription whose

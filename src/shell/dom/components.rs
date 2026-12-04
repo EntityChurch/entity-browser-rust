@@ -15,9 +15,9 @@
 //! - [`loading`] / [`empty`] / [`error`] — the three non-content states (S5),
 //!   so no async/list surface ever ships a blank.
 
-use crate::action::Action;
-use crate::dom::theme;
-use crate::dom::util;
+use crate::shell::action::Action;
+use crate::shell::dom::theme;
+use crate::shell::dom::util;
 use web_sys::Element;
 
 // --- Atoms (S3/S8) -----------------------------------------------------------
@@ -356,7 +356,7 @@ pub enum ConnState {
 
 impl ConnState {
     /// Map the app's one connection vocabulary
-    /// ([`crate::peer_liveness::ConnDisplay`]) to a chip. `Unknown` has no chip —
+    /// ([`crate::adapters::connectivity::peer_liveness::ConnDisplay`]) to a chip. `Unknown` has no chip —
     /// the caller renders a quiet dash (paired, no current signal), never a
     /// misleading "connecting".
     ///
@@ -364,8 +364,8 @@ impl ConnState {
     /// non-red — a correct intermediate). Its distinct §4c "Reconnecting…"
     /// label + amber is Piece C's status-vocabulary work (needs the i18n key
     /// across the catalog); folded in there, not here.
-    pub fn from_display(d: crate::peer_liveness::ConnDisplay) -> Option<Self> {
-        use crate::peer_liveness::ConnDisplay;
+    pub fn from_display(d: crate::adapters::connectivity::peer_liveness::ConnDisplay) -> Option<Self> {
+        use crate::adapters::connectivity::peer_liveness::ConnDisplay;
         match d {
             ConnDisplay::Connected => Some(ConnState::Connected),
             ConnDisplay::Dialing | ConnDisplay::Reconnecting => Some(ConnState::Connecting),
@@ -1047,17 +1047,17 @@ pub fn error(msg: &str) -> Element {
 ///
 /// `title` is the hover hint; pass `None` when the surrounding label already
 /// says what the string is.
-pub fn copy_code(ctx: &crate::dom::util::DomCtx, text: &str, title: Option<&str>) -> Element {
-    let holder = crate::dom::util::create_element("span");
-    holder.set_attribute("style", crate::dom::theme::ID_ROW).ok();
+pub fn copy_code(ctx: &crate::shell::dom::util::DomCtx, text: &str, title: Option<&str>) -> Element {
+    let holder = crate::shell::dom::util::create_element("span");
+    holder.set_attribute("style", crate::shell::dom::theme::ID_ROW).ok();
 
-    let code = crate::dom::util::create_element("code");
-    code.set_attribute("style", crate::dom::theme::ID_CODE).ok();
+    let code = crate::shell::dom::util::create_element("code");
+    code.set_attribute("style", crate::shell::dom::theme::ID_CODE).ok();
     if let Some(t) = title {
         code.set_attribute("title", t).ok();
     }
-    crate::dom::util::set_text(&code, text);
-    crate::dom::util::append(&holder, &code);
+    crate::shell::dom::util::set_text(&code, text);
+    crate::shell::dom::util::append(&holder, &code);
 
     let copy = button_el(&crate::i18n::t("btn.copy", &[]), ButtonKind::Secondary);
     {
@@ -1081,6 +1081,6 @@ pub fn copy_code(ctx: &crate::dom::util::DomCtx, text: &str, title: Option<&str>
             el.set_text_content(Some(&crate::i18n::t("status.copied", &[])));
         });
     }
-    crate::dom::util::append(&holder, &copy);
+    crate::shell::dom::util::append(&holder, &copy);
     holder
 }

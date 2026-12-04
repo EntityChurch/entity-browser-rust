@@ -15,13 +15,13 @@ pub mod model;
 pub mod output;
 
 #[allow(unused_imports)]
-use crate::action::Action;
+use crate::shell::action::Action;
 #[allow(unused_imports)]
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 #[allow(unused_imports)]
-use crate::window::{WindowId, WindowType, WindowView};
+use crate::shell::windowing::window::{WindowId, WindowType, WindowView};
 
-use crate::window_watch::WindowWatch;
+use crate::adapters::entity::window_watch::WindowWatch;
 use model::RegistryBrowserModel;
 
 pub struct RegistryBrowserWindow {
@@ -46,7 +46,7 @@ impl RegistryBrowserWindow {
         WindowType {
             name: "Registry Browser", // i18n-ignore — identity key; display via window.registry_browser
             description: "Pinned name registries, what they carry, and what a resolve checked", // i18n-ignore — dead_code
-            scope: crate::window::WindowScope::System,
+            scope: crate::shell::windowing::window::WindowScope::System,
             create: |id, peer_id, _pm| {
                 Box::new(RegistryBrowserWindow::new(id, peer_id.to_string()))
             },
@@ -129,14 +129,14 @@ impl WindowView for RegistryBrowserWindow {
                 let out = self.model.render_output(peers);
                 let output::Phase::Done(target) = out.resolved else { return };
                 let acted = match value.as_str() {
-                    crate::open_target::FEED => self
+                    crate::domain::open_target::FEED => self
                         .model
                         .add_to_feed(peers, &target, now_ms_u64())
                         .is_some(),
-                    crate::open_target::SITE_BROWSER => {
+                    crate::domain::open_target::SITE_BROWSER => {
                         self.model.open_in_site_browser(peers, &target).is_some()
                     }
-                    crate::open_target::APPS => self.model.browse_apps(peers, &target).is_some(),
+                    crate::domain::open_target::APPS => self.model.browse_apps(peers, &target).is_some(),
                     other => {
                         tracing::warn!(
                             viewer = %other,
@@ -158,10 +158,10 @@ impl WindowView for RegistryBrowserWindow {
         &self,
         container: &web_sys::Element,
         peers: &Peers,
-        ctx: &crate::dom::util::DomCtx,
+        ctx: &crate::shell::dom::util::DomCtx,
     ) {
         let output = self.model.render_output(peers);
-        crate::dom::registry_browser::render(container, &output, ctx, self.window_id);
+        crate::shell::dom::registry_browser::render(container, &output, ctx, self.window_id);
     }
 }
 

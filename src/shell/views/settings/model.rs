@@ -17,15 +17,15 @@
 //! No web-sys, no DOM imports.
 
 use entity_entity::Entity;
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 
-use crate::window::WindowId;
+use crate::shell::windowing::window::WindowId;
 
 use super::output::{
     LanguageOption, PeerOption, SessionSettings, SettingsOutput, SiteAppearanceOption,
     TargetOption, ThemeOption,
 };
-use crate::session_config::{self, BootSurface};
+use crate::shell::session_config::{self, BootSurface};
 
 /// Tree path stem (under `app/{app-id}/settings/`) where the global
 /// settings entity lives.
@@ -62,7 +62,7 @@ fn change_state(peers: &Peers, peer_id: &str, f: impl Fn(&mut SettingsState) + '
         f(&mut state);
         Some(state.to_entity())
     });
-    matches!(written, crate::peers::Rewrite::Wrote | crate::peers::Rewrite::Sent)
+    matches!(written, crate::adapters::entity::peers::Rewrite::Wrote | crate::adapters::entity::peers::Rewrite::Sent)
 }
 
 /// Set the tiled mode's arrangement from outside a Settings window.
@@ -73,7 +73,7 @@ fn change_state(peers: &Peers, peer_id: &str, f: impl Fn(&mut SettingsState) + '
 /// held a `SettingsState` across a frame and wrote it back would clobber any
 /// other field changed meanwhile.
 pub fn set_tile_preset(peers: &Peers, peer_id: &str, key: &str) {
-    let key = crate::tiling::TilePreset::from_key(key).key().to_string();
+    let key = crate::shell::windowing::tiling::TilePreset::from_key(key).key().to_string();
     change_state(peers, peer_id, move |state| state.tile_preset = key.clone());
 }
 
@@ -89,7 +89,7 @@ pub struct SettingsState {
     /// How the Content Site overlay is colored, independent of `theme` (the
     /// chrome theme). One of: `"site"` (the overlay's own palette — default),
     /// `"system"` (follow the chrome theme), or a registered theme name (strict
-    /// override). See [`crate::theme_tokens::site_appearance_catalog`].
+    /// override). See [`crate::base::theme_tokens::site_appearance_catalog`].
     pub site_appearance: String,
     pub auto_connect: bool,
     pub show_inspector: bool,
@@ -99,7 +99,7 @@ pub struct SettingsState {
     /// historical multi-instance behavior).
     pub singleton_windows: bool,
     /// Re-open the previous session's windows at boot
-    /// ([`crate::app::EntityApp::restore_windows`]).
+    /// ([`crate::shell::app::EntityApp::restore_windows`]).
     ///
     /// ⭐ **ON by default, and the default came with the option.** The operator
     /// asked for both halves in one breath: *"maybe that's a setting too, maybe
@@ -131,7 +131,7 @@ pub struct SettingsState {
     /// the sampling would be the wrong one.
     pub status_gauges: bool,
     /// How the window area arranges its windows
-    /// ([`crate::windowing_mode::WindowingMode`]) — stored as the mode's stable
+    /// ([`crate::shell::windowing::windowing_mode::WindowingMode`]) — stored as the mode's stable
     /// key.
     ///
     /// **A preference, not an instruction.** A narrow viewport overrides it
@@ -142,7 +142,7 @@ pub struct SettingsState {
     /// entity.
     pub windowing_mode: String,
     /// Which named arrangement the **tiled** mode uses
-    /// ([`crate::tiling::TilePreset`]) — stored as the preset's stable key.
+    /// ([`crate::shell::windowing::tiling::TilePreset`]) — stored as the preset's stable key.
     ///
     /// A second value rather than four more `windowing_mode` variants, because
     /// it answers a different question: the mode says *how many windows are on
@@ -156,7 +156,7 @@ pub struct SettingsState {
     /// the arrangement last chosen rather than resetting.
     pub tile_preset: String,
     /// Where a newly-opened window appears in every list of windows
-    /// ([`crate::window_order::NewWindowAt`]) — stored as the stable key.
+    /// ([`crate::shell::windowing::window_order::NewWindowAt`]) — stored as the stable key.
     ///
     /// ⚠ **A PRESENTATION preference, and nothing else is derived from it.** It
     /// orders the scrolling column, the scrolling row, the taskbar's buttons,
@@ -186,11 +186,11 @@ impl Default for SettingsState {
             restore_windows: true,
             status_gauges: true,
             // Today's surface. Opting into a new arrangement is a choice.
-            windowing_mode: crate::windowing_mode::WindowingMode::default().key().into(),
-            tile_preset: crate::tiling::TilePreset::default().key().into(),
+            windowing_mode: crate::shell::windowing::windowing_mode::WindowingMode::default().key().into(),
+            tile_preset: crate::shell::windowing::tiling::TilePreset::default().key().into(),
             // The shipped behaviour of the one surface that had an opinion —
             // the scrolling column put the newest window at the top.
-            new_window_at: crate::window_order::NewWindowAt::default().key().into(),
+            new_window_at: crate::shell::windowing::window_order::NewWindowAt::default().key().into(),
         }
     }
 }
@@ -255,7 +255,7 @@ impl SettingsState {
                         // `stack` here rather than reaching the renderer as a
                         // string nothing matches.
                         state.windowing_mode =
-                            crate::windowing_mode::WindowingMode::from_key(s).key().into();
+                            crate::shell::windowing::windowing_mode::WindowingMode::from_key(s).key().into();
                     }
                 }
                 Some("tile_preset") => {
@@ -264,7 +264,7 @@ impl SettingsState {
                         // the mode above: an unknown key becomes the default
                         // here rather than reaching the layout as a string
                         // nothing matches.
-                        state.tile_preset = crate::tiling::TilePreset::from_key(s).key().into();
+                        state.tile_preset = crate::shell::windowing::tiling::TilePreset::from_key(s).key().into();
                     }
                 }
                 Some("new_window_at") => {
@@ -275,7 +275,7 @@ impl SettingsState {
                         // `Default` above stands — which is the behaviour that
                         // build shipped, so an older profile reads as unchanged.
                         state.new_window_at =
-                            crate::window_order::NewWindowAt::from_key(s).key().into();
+                            crate::shell::windowing::window_order::NewWindowAt::from_key(s).key().into();
                     }
                 }
                 _ => {}
@@ -361,7 +361,7 @@ impl SettingsModel {
         if self.change(move |state| state.theme = v.clone(), peers) {
             // Recolor the live page + mirror the choice for next boot. The tree
             // write above is the durable record; this is the appearance side.
-            crate::theme_tokens::apply_and_persist(value);
+            crate::base::theme_tokens::apply_and_persist(value);
         }
     }
 
@@ -382,7 +382,7 @@ impl SettingsModel {
     pub fn set_site_appearance(&self, value: &str, peers: &Peers) {
         let v = value.to_string();
         if self.change(move |state| state.site_appearance = v.clone(), peers) {
-            crate::theme_tokens::apply_site_appearance(value);
+            crate::base::theme_tokens::apply_site_appearance(value);
         }
     }
 
@@ -420,7 +420,7 @@ impl SettingsModel {
     /// key (the `<select>`'s value); an unknown one normalizes to `stack`
     /// rather than being stored verbatim.
     pub fn set_windowing_mode(&self, peers: &Peers, key: &str) {
-        let mode = crate::windowing_mode::WindowingMode::from_key(key).key().to_string();
+        let mode = crate::shell::windowing::windowing_mode::WindowingMode::from_key(key).key().to_string();
         self.change(move |state| state.windowing_mode = mode.clone(), peers);
     }
 
@@ -433,9 +433,9 @@ impl SettingsModel {
 
     /// Choose where a new window appears. Same contract as the two above — a
     /// stable key in, normalized on the way to the tree
-    /// (`crate::window_order`).
+    /// (`crate::shell::windowing::window_order`).
     pub fn set_new_window_at(&self, peers: &Peers, key: &str) {
-        let at = crate::window_order::NewWindowAt::from_key(key).key().to_string();
+        let at = crate::shell::windowing::window_order::NewWindowAt::from_key(key).key().to_string();
         self.change(move |state| state.new_window_at = at.clone(), peers);
     }
 
@@ -503,9 +503,9 @@ impl SettingsModel {
     /// default Entity Tree). Order preserved from the registry.
     fn scope_valid_window_types(&self, peers: &Peers, peer: &str) -> Vec<&'static str> {
         let system = self.is_system_peer(peers, peer);
-        crate::window_registry::standard_window_type_meta()
+        crate::shell::windowing::window_registry::standard_window_type_meta()
             .into_iter()
-            .filter(|(_, scope)| system || *scope == crate::window::WindowScope::Peer)
+            .filter(|(_, scope)| system || *scope == crate::shell::windowing::window::WindowScope::Peer)
             .map(|(name, _)| name)
             .collect()
     }
@@ -537,7 +537,7 @@ impl SettingsModel {
                 // writing is the only way to not claim authorship.
                 let cfg = session_config::read(peers, &self.peer_id);
                 if cfg.home_site.id.is_empty() {
-                    let id = crate::content_site::discovery::list_sites(peers, &peer)
+                    let id = crate::domain::content_site::discovery::list_sites(peers, &peer)
                         .into_iter()
                         .next()
                         .unwrap_or_default();
@@ -546,7 +546,7 @@ impl SettingsModel {
                 session_config::set_boot_surface(peers, &self.peer_id, BootSurface::Site);
                 // Refresh the owned+cached site index so the target picker is
                 // current when the user lands on Site kind.
-                crate::content_site::discovery::refresh_site_index(peers, &self.peer_id);
+                crate::domain::content_site::discovery::refresh_site_index(peers, &self.peer_id);
             }
             "window" => {
                 // **Resolve the binding BEFORE scoping the type list.** The
@@ -589,7 +589,7 @@ impl SettingsModel {
             BootSurface::Window { window_type, target, .. } => {
                 // Resolve a legacy key first so a boot choice saved before a type
                 // rename validates against its current key (not dropped to fallback).
-                let window_type = crate::window::canonical_window_type(window_type);
+                let window_type = crate::shell::windowing::window::canonical_window_type(window_type);
                 let valid = self.scope_valid_window_types(peers, value);
                 let window_type = if valid.contains(&window_type) {
                     window_type.to_string()
@@ -663,11 +663,11 @@ impl SettingsModel {
     }
 
     /// The device's bound on unsaved bytes, in MiB (`"0"`: off). Not a tree
-    /// write — see [`crate::persistence::unsaved_limit`] — and it applies at the
+    /// write — see [`crate::adapters::storage::persistence::unsaved_limit`] — and it applies at the
     /// next reload, which the control says.
     pub fn set_unsaved_limit(&self, value: &str) {
         if let Ok(mib) = value.parse::<u64>() {
-            crate::persistence::unsaved_limit::choose_mib(mib);
+            crate::adapters::storage::persistence::unsaved_limit::choose_mib(mib);
         }
     }
 
@@ -677,7 +677,7 @@ impl SettingsModel {
     pub fn toggle_fast_paint(&self, peers: &Peers) {
         let Some(value) = session_config::toggle_fast_paint(peers, &self.peer_id) else { return };
         #[cfg(target_arch = "wasm32")]
-        crate::boot_fast_paint::write_enabled_mirror(value);
+        crate::shell::boot_fast_paint::write_enabled_mirror(value);
         #[cfg(not(target_arch = "wasm32"))]
         let _ = value;
     }
@@ -695,7 +695,7 @@ impl SettingsModel {
         // Registry-driven: one option per registered theme — built-ins plus
         // user-defined (`theme_tokens::all_themes`). Adding a built-in is one
         // entry in THEMES; a user theme appears the moment it registers.
-        let themes: Vec<ThemeOption> = crate::theme_tokens::all_themes()
+        let themes: Vec<ThemeOption> = crate::base::theme_tokens::all_themes()
             .into_iter()
             .map(|t| ThemeOption {
                 value: t.name,
@@ -729,7 +729,7 @@ impl SettingsModel {
         // Site appearance: two fixed modes ("Site's theme" / "Match system
         // theme") + a strict override per registered theme. Registry-driven via
         // the catalog so adding a theme adds an "Always X" override.
-        let site_appearance = crate::theme_tokens::site_appearance_catalog()
+        let site_appearance = crate::base::theme_tokens::site_appearance_catalog()
             .into_iter()
             .map(|(value, label)| SiteAppearanceOption {
                 selected: state.site_appearance == value,
@@ -752,7 +752,7 @@ impl SettingsModel {
             .filter(|pid| peers.has_peer_context(pid))
             .map(|pid| PeerOption {
                 selected: pid == selected_peer,
-                label: crate::views::display_name(peers, &pid),
+                label: crate::shell::views::display_name(peers, &pid),
                 id: pid,
             })
             .collect();
@@ -775,7 +775,7 @@ impl SettingsModel {
                 // foreign sites are selectable as boot targets, not just owned
                 // ones — the picker must never omit a site the directory rail
                 // can show (BUG-3 divergence). See `list_targetable_sites`.
-                let targets = crate::content_site::discovery::list_targetable_sites(peers, &self.peer_id)
+                let targets = crate::domain::content_site::discovery::list_targetable_sites(peers, &self.peer_id)
                     .into_iter()
                     .map(|sr| TargetOption {
                         selected: &sr.peer == cur_peer && &sr.site == cur_id,
@@ -792,7 +792,7 @@ impl SettingsModel {
                     .map(|name| TargetOption {
                         selected: name == window_type,
                         // Display the friendly label; the durable key stays in `value`.
-                        label: crate::window::window_display_name(name).to_string(),
+                        label: crate::shell::windowing::window::window_display_name(name).to_string(),
                         value: name.to_string(),
                     })
                     .collect();
@@ -822,10 +822,10 @@ impl SettingsModel {
             restore_windows: state.restore_windows,
             status_gauges: state.status_gauges,
             unsaved_limit: {
-                let chosen = crate::persistence::unsaved_limit::chosen_mib();
+                let chosen = crate::adapters::storage::persistence::unsaved_limit::chosen_mib();
                 // A choice no longer offered (an earlier build's) is still the
                 // one in force: list it, so the control does not read "off".
-                let mut choices = crate::persistence::unsaved_limit::CHOICES_MIB.to_vec();
+                let mut choices = crate::adapters::storage::persistence::unsaved_limit::CHOICES_MIB.to_vec();
                 if !choices.contains(&chosen) {
                     choices.push(chosen);
                 }
@@ -838,13 +838,13 @@ impl SettingsModel {
                     })
                     .collect()
             },
-            unsaved_limit_in_force: crate::persistence::unsaved_limit::in_force_mib()
+            unsaved_limit_in_force: crate::adapters::storage::persistence::unsaved_limit::in_force_mib()
                 .map(unsaved_limit_label),
             windowing_modes: {
-                let stored = crate::windowing_mode::WindowingMode::from_key(&state.windowing_mode);
-                crate::windowing_mode::WindowingMode::ALL
+                let stored = crate::shell::windowing::windowing_mode::WindowingMode::from_key(&state.windowing_mode);
+                crate::shell::windowing::windowing_mode::WindowingMode::ALL
                     .into_iter()
-                    .map(|m| crate::views::settings::output::WindowingModeOption {
+                    .map(|m| crate::shell::views::settings::output::WindowingModeOption {
                         value: m.key(),
                         label: crate::i18n::t(m.label_key(), &[]),
                         // Every mode carries its own line — the operator's
@@ -856,10 +856,10 @@ impl SettingsModel {
                     .collect()
             },
             tile_presets: {
-                let stored = crate::tiling::TilePreset::from_key(&state.tile_preset);
-                crate::tiling::TilePreset::ALL
+                let stored = crate::shell::windowing::tiling::TilePreset::from_key(&state.tile_preset);
+                crate::shell::windowing::tiling::TilePreset::ALL
                     .into_iter()
-                    .map(|p| crate::views::settings::output::WindowingModeOption {
+                    .map(|p| crate::shell::views::settings::output::WindowingModeOption {
                         value: p.key(),
                         label: crate::i18n::t(p.label_key(), &[]),
                         // ⇒ `WindowingModeOption::description`: an arrangement's
@@ -870,10 +870,10 @@ impl SettingsModel {
                     .collect()
             },
             new_window_ats: {
-                let stored = crate::window_order::NewWindowAt::from_key(&state.new_window_at);
-                crate::window_order::NewWindowAt::ALL
+                let stored = crate::shell::windowing::window_order::NewWindowAt::from_key(&state.new_window_at);
+                crate::shell::windowing::window_order::NewWindowAt::ALL
                     .into_iter()
-                    .map(|a| crate::views::settings::output::WindowingModeOption {
+                    .map(|a| crate::shell::views::settings::output::WindowingModeOption {
                         value: a.key(),
                         label: crate::i18n::t(a.label_key(), &[]),
                         // The label names all four surfaces it moves; a second
@@ -896,15 +896,15 @@ impl SettingsModel {
             // question is the one to ask; the operator's *"the tile arrangements
             // — obviously that's only relevant to the tiled ones"* is exactly
             // right and *the tiled ones* is two modes, not one.
-            tile_presets_in_force: crate::windowing_mode::effective_now(
-                crate::windowing_mode::WindowingMode::from_key(&state.windowing_mode),
+            tile_presets_in_force: crate::shell::windowing::windowing_mode::effective_now(
+                crate::shell::windowing::windowing_mode::WindowingMode::from_key(&state.windowing_mode),
             )
             .parcelled(),
             windowing_mode_overridden: {
                 // Say so when the screen is too narrow for what was asked for,
                 // rather than showing a selected mode that is not in force.
-                let stored = crate::windowing_mode::WindowingMode::from_key(&state.windowing_mode);
-                let live = crate::windowing_mode::effective_now(stored);
+                let stored = crate::shell::windowing::windowing_mode::WindowingMode::from_key(&state.windowing_mode);
+                let live = crate::shell::windowing::windowing_mode::effective_now(stored);
                 (live != stored).then_some(live.key())
             },
             session,
@@ -917,7 +917,7 @@ fn unsaved_limit_label(mib: u64) -> String {
     if mib == 0 {
         crate::i18n::t("settings.unsaved_limit.off", &[])
     } else {
-        crate::persistence::unsaved_limit::size_label(mib)
+        crate::adapters::storage::persistence::unsaved_limit::size_label(mib)
     }
 }
 
@@ -930,7 +930,7 @@ mod tests {
     /// wrote the defaults and its one field — one click reset every setting.
     #[tokio::test]
     async fn a_setter_never_writes_the_defaults_over_a_record_still_being_read() {
-        let store = std::sync::Arc::new(crate::writer_handle::tests::WaitsOnceStore::default());
+        let store = std::sync::Arc::new(crate::adapters::entity::writer_handle::tests::WaitsOnceStore::default());
         let (peers, pid) = Peers::new_direct_over_store(store.clone());
         let path = state_path_for(&pid);
         let chosen = SettingsState { theme: "b161-chosen-theme".into(), ..SettingsState::default() };
@@ -1094,7 +1094,7 @@ mod tests {
         let read = SettingsState::from_entity(&old);
         assert_eq!(
             read.new_window_at,
-            crate::window_order::NewWindowAt::default().key(),
+            crate::shell::windowing::window_order::NewWindowAt::default().key(),
             "a profile written before the field existed must read as the default"
         );
         assert_eq!(read.theme, "light", "and its other fields must survive");
@@ -1128,7 +1128,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             SettingsState::from_entity(&junk).new_window_at,
-            crate::window_order::NewWindowAt::default().key()
+            crate::shell::windowing::window_order::NewWindowAt::default().key()
         );
     }
 
@@ -1148,9 +1148,9 @@ mod tests {
             // Non-default on purpose: a round trip through the default value
             // proves nothing about the field being carried.
             status_gauges: false,
-            windowing_mode: crate::windowing_mode::WindowingMode::Solo.key().into(),
-            tile_preset: crate::tiling::TilePreset::Grid.key().into(),
-            new_window_at: crate::window_order::NewWindowAt::Last.key().into(),
+            windowing_mode: crate::shell::windowing::windowing_mode::WindowingMode::Solo.key().into(),
+            tile_preset: crate::shell::windowing::tiling::TilePreset::Grid.key().into(),
+            new_window_at: crate::shell::windowing::window_order::NewWindowAt::Last.key().into(),
         };
         let e = s.to_entity();
         let s2 = SettingsState::from_entity(&e);
@@ -1191,9 +1191,9 @@ mod tests {
             // Non-default on purpose: a round trip through the default value
             // proves nothing about the field being carried.
             status_gauges: false,
-            windowing_mode: crate::windowing_mode::WindowingMode::Solo.key().into(),
-            tile_preset: crate::tiling::TilePreset::Grid.key().into(),
-            new_window_at: crate::window_order::NewWindowAt::Last.key().into(),
+            windowing_mode: crate::shell::windowing::windowing_mode::WindowingMode::Solo.key().into(),
+            tile_preset: crate::shell::windowing::tiling::TilePreset::Grid.key().into(),
+            new_window_at: crate::shell::windowing::window_order::NewWindowAt::Last.key().into(),
         };
         let path = crate::app_paths::settings_path(crate::app_paths::APP_ID, &pid, SETTINGS_PATH);
         let ctx = pm.test_seed_ctx(&pid);
@@ -1278,7 +1278,7 @@ mod tests {
         model.ensure_state(&pm);
         flush_writes().await;
         let other = pm.writer_handle_for(&pid).unwrap();
-        let raced = crate::peers::race::between_read_and_write(move |path| {
+        let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| {
             other.put(path.to_string(), SettingsState { language: "fr".into(), ..SettingsState::default() }.to_entity());
         });
         model.set_theme("light", &pm);
@@ -1299,7 +1299,7 @@ mod tests {
         model.ensure_state(&pm);
         flush_writes().await;
         let other = pm.writer_handle_for(&pid).unwrap();
-        let raced = crate::peers::race::between_read_and_write(move |path| {
+        let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| {
             other.put(path.to_string(), SettingsState { show_inspector: false, ..SettingsState::default() }.to_entity());
         });
         model.toggle_inspector(&pm);
@@ -1364,7 +1364,7 @@ mod tests {
         model.ensure_state(&pm);
 
         let out = model.render_output(&pm);
-        assert_eq!(out.themes.len(), crate::theme_tokens::THEMES.len());
+        assert_eq!(out.themes.len(), crate::base::theme_tokens::THEMES.len());
         assert!(out.themes[0].selected); // "dark"
         assert!(!out.themes[1].selected);
         assert!(out.show_inspector);
@@ -1398,7 +1398,7 @@ mod tests {
         // On the system peer ALL window types are valid targets (derived from
         // the registry so a new window can't silently break this), and exactly
         // one is pre-selected (the default the mutator picked).
-        let roster = crate::window_registry::standard_window_types().len();
+        let roster = crate::shell::windowing::window_registry::standard_window_types().len();
         assert_eq!(s.targets.len(), roster, "system peer hosts every window type");
         assert_eq!(s.targets.iter().filter(|t| t.selected).count(), 1);
     }
@@ -1442,7 +1442,7 @@ mod tests {
         // See `switching_to_site_kind_must_not_re_point_a_foreign_home_site`.
         const PUBLISHER: &str = "2KLoskzrRgWZoUEFnotalocalpeeratall";
         model.set_boot_kind("site", &pm);
-        crate::session_config::set_home_site(&pm, &pid, PUBLISHER, "main");
+        crate::shell::session_config::set_home_site(&pm, &pid, PUBLISHER, "main");
         assert_eq!(
             model.current_boot_peer(&pm),
             PUBLISHER,
@@ -1454,7 +1454,7 @@ mod tests {
         // The transition the operator made.
         model.set_boot_kind("window", &pm);
 
-        let cfg = crate::session_config::read(&pm, &pid);
+        let cfg = crate::shell::session_config::read(&pm, &pid);
         let BootSurface::Window { peer_id, window_type, .. } = &cfg.boot_surface else {
             panic!("set_boot_kind(\"window\") did not persist a Window surface: {:?}", cfg.boot_surface);
         };
@@ -1518,10 +1518,10 @@ mod tests {
         const PUBLISHER: &str = "2KLoskzrRgWZoUEFnotalocalpeeratall";
         // The state a deployment leaves a visitor in: home site on the
         // publisher, declared by the document rather than chosen by the user.
-        crate::session_config::set_home_site(&pm, &pid, PUBLISHER, "main");
-        crate::session_config::set_boot_surface(&pm, &pid, BootSurface::Chrome);
+        crate::shell::session_config::set_home_site(&pm, &pid, PUBLISHER, "main");
+        crate::shell::session_config::set_boot_surface(&pm, &pid, BootSurface::Chrome);
         assert_eq!(
-            crate::session_config::read(&pm, &pid).home_site.peer_id,
+            crate::shell::session_config::read(&pm, &pid).home_site.peer_id,
             PUBLISHER,
             "PRECONDITION: the home site must start out on the publisher"
         );
@@ -1530,7 +1530,7 @@ mod tests {
         // about WHOSE site — only about which surface.
         model.set_boot_kind("site", &pm);
 
-        let cfg = crate::session_config::read(&pm, &pid);
+        let cfg = crate::shell::session_config::read(&pm, &pid);
         assert_eq!(
             cfg.home_site.peer_id, PUBLISHER,
             "CHOOSING A SURFACE RE-POINTED THE CONTENT. `set_boot_kind(\"site\")` carried the \
@@ -1554,13 +1554,13 @@ mod tests {
         let model = SettingsModel::new(1, pid.clone());
 
         // A home site on a peer we DO host — the bundled-demo shape.
-        crate::session_config::set_home_site(&pm, &pid, &pid, "demo");
+        crate::shell::session_config::set_home_site(&pm, &pid, &pid, "demo");
         model.set_boot_kind("site", &pm);
         assert_eq!(model.current_boot_peer(&pm), pid, "PRECONDITION: the carried peer is local");
 
         model.set_boot_kind("window", &pm);
 
-        let cfg = crate::session_config::read(&pm, &pid);
+        let cfg = crate::shell::session_config::read(&pm, &pid);
         let BootSurface::Window { peer_id, .. } = &cfg.boot_surface else {
             panic!("expected a Window surface, got {:?}", cfg.boot_surface);
         };
@@ -1578,7 +1578,7 @@ mod tests {
         let model = SettingsModel::new(1, pid.clone());
         model.set_boot_kind("window", &pm);
         model.set_boot_target("Shell", &pm);
-        let cfg = crate::session_config::read(&pm, &pid);
+        let cfg = crate::shell::session_config::read(&pm, &pid);
         assert_eq!(
             cfg.boot_surface,
             BootSurface::Window { peer_id: pid.clone(), window_type: "Shell".into(), target: None }
@@ -1592,8 +1592,8 @@ mod tests {
         // as a target). A cached manifest physically in my store + its origin,
         // with NO async index refresh (plain #[test] = no runtime → the refresh
         // task is dropped), must still surface via the direct scan union.
-        use crate::site_format::SiteManifest;
-        use crate::content_site::{origins, paths};
+        use crate::base::site_format::SiteManifest;
+        use crate::domain::content_site::{origins, paths};
         let pm = pm();
         let pid = pm.system_peer_id().to_string();
         let foreign = Peers::new_direct().primary_peer_id().to_string();
@@ -1627,14 +1627,14 @@ mod tests {
         let model = SettingsModel::new(1, pid.clone());
         model.set_boot_kind("site", &pm);
         model.set_boot_target("FOREIGNPEER/labs", &pm);
-        let cfg = crate::session_config::read(&pm, &pid);
+        let cfg = crate::shell::session_config::read(&pm, &pid);
         assert!(matches!(cfg.boot_surface, BootSurface::Site));
         assert_eq!(cfg.home_site.peer_id, "FOREIGNPEER");
         assert_eq!(cfg.home_site.id, "labs");
 
         // A bare site id (owned-only / backward compat) keeps the current peer.
         model.set_boot_target("aboutme", &pm);
-        let cfg = crate::session_config::read(&pm, &pid);
+        let cfg = crate::shell::session_config::read(&pm, &pid);
         assert_eq!(cfg.home_site.peer_id, "FOREIGNPEER", "bare id keeps current peer");
         assert_eq!(cfg.home_site.id, "aboutme");
     }

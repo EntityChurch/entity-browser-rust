@@ -12,8 +12,8 @@ use entity_shell::{
     SelectionSink, ShellRequest, TailInfo, TreeListingEntry,
 };
 
-use crate::peers::Peers;
-use crate::window::WindowId;
+use crate::adapters::entity::peers::Peers;
+use crate::shell::windowing::window::WindowId;
 use super::model::TailEntry;
 
 /// `PeerBinding` impl backed by `&Peers`. Constructed per verb call;
@@ -48,7 +48,7 @@ impl<'a> PeerBinding for PeersBinding<'a> {
     }
 
     fn connected_peers(&self) -> Vec<String> {
-        crate::connections::read_connected(self.peers)
+        crate::adapters::connectivity::connections::read_connected(self.peers)
     }
 
     fn peer_label(&self, peer_id: &str) -> Option<String> {
@@ -85,7 +85,7 @@ impl<'a> PeerBinding for PeersBinding<'a> {
     /// What `cat` awaits when the synchronous read misses (`B-168`): since core
     /// step 5 (e) every body is on disk after a boot, so a small note's first
     /// read is a disk read, and the copy answers *loading*. Both arms through
-    /// [`crate::writer_handle::WriterHandle::load_at`]. Native keeps the trait's
+    /// [`crate::adapters::entity::writer_handle::WriterHandle::load_at`]. Native keeps the trait's
     /// default: a native store answers the synchronous read at once.
     #[cfg(target_arch = "wasm32")]
     fn load_entity(
@@ -120,7 +120,7 @@ impl<'a> PeerBinding for PeersBinding<'a> {
     }
 
     fn remove_connection(&self, peer_id: &str) {
-        let connections = crate::connections::ConnectionsWriter::new(self.peers);
+        let connections = crate::adapters::connectivity::connections::ConnectionsWriter::new(self.peers);
         connections.remove(peer_id);
     }
 
@@ -134,7 +134,7 @@ impl<'a> PeerBinding for PeersBinding<'a> {
         // existing verb did this inline; crate-side connect verb just
         // forwards the success).
         let connect_fut = self.peers.connect_peer(from_peer, address.clone());
-        let connections = crate::connections::ConnectionsWriter::new(self.peers);
+        let connections = crate::adapters::connectivity::connections::ConnectionsWriter::new(self.peers);
         Box::pin(async move {
             match connect_fut.await {
                 Ok(remote_pid) => {
@@ -169,7 +169,7 @@ impl<'a> PeerBinding for PeersBinding<'a> {
 
     /// What `put` awaits and reports (`B-176`, the `put` half of `B-170`): *kept*,
     /// or the failure, both arms, through
-    /// [`crate::dispatch_handle::DispatchHandle::put`], which answers only once
+    /// [`crate::adapters::entity::dispatch_handle::DispatchHandle::put`], which answers only once
     /// the write is committed. Fire-and-forget printed `put: <path>` whatever
     /// happened.
     fn put_entity_awaited(
@@ -202,7 +202,7 @@ impl<'a> PeerBinding for PeersBinding<'a> {
     }
 
     /// What `rm` awaits and reports (`B-170`): *removed* or *nothing there*,
-    /// both arms, through [`crate::dispatch_handle::DispatchHandle::remove_reporting`].
+    /// both arms, through [`crate::adapters::entity::dispatch_handle::DispatchHandle::remove_reporting`].
     /// It was fire-and-forget, so a remove of a path not in the bound peer's
     /// tree printed `rm: <path>` and removed nothing.
     fn remove_entity_awaited(
@@ -224,7 +224,7 @@ impl<'a> PeerBinding for PeersBinding<'a> {
         type_filter: &str,
         limit: usize,
     ) -> entity_shell::runtime::BoxFuture<'static, Result<QueryResults, String>> {
-        let expr = crate::views::query_console::model::build_expression_from_fields(
+        let expr = crate::shell::views::query_console::model::build_expression_from_fields(
             type_filter,
             "",
             "",
@@ -257,7 +257,7 @@ impl<'a> PeerBinding for PeersBinding<'a> {
         peer_id: &str,
         type_filter: &str,
     ) -> entity_shell::runtime::BoxFuture<'static, Result<usize, String>> {
-        let expr = crate::views::query_console::model::build_expression_from_fields(
+        let expr = crate::shell::views::query_console::model::build_expression_from_fields(
             type_filter, "", "", "", "", false,
         );
         let fut = self.peers.count(peer_id, expr);
@@ -288,14 +288,14 @@ impl<'a> PeerBinding for PeersBinding<'a> {
                 }
             },
         };
-        let req = crate::ops::ExecuteRequest {
+        let req = crate::adapters::entity::ops::ExecuteRequest {
             peer_id: peer_id.to_string(),
             handler_uri,
             operation,
             params,
             resource: None,
         };
-        let fut = crate::ops::execute(self.peers, req);
+        let fut = crate::adapters::entity::ops::execute(self.peers, req);
         Box::pin(async move {
             match fut.await {
                 Ok(resp) => Ok(resp.summary),
@@ -393,7 +393,7 @@ impl<'a> PeerBinding for PeersBinding<'a> {
         // decode via the SDK's `decode_subgraph_entity` — same parse the
         // Direct-arm `ComputeOps::list` uses.
         let prefix = format!("/{}/{}", peer_id, entity_sdk::compute::PROCESSES_PREFIX);
-        let expr = crate::views::query_console::model::build_expression_from_fields(
+        let expr = crate::shell::views::query_console::model::build_expression_from_fields(
             "system/compute/subgraph", // type_filter
             &prefix,                   // path_prefix
             "",                        // ref_filter
@@ -641,7 +641,7 @@ impl<'a> PanelSelectionSink<'a> {
 
 impl<'a> SelectionSink for PanelSelectionSink<'a> {
     fn publish(&self, path: &str) {
-        crate::selection::publish_entity_selection(
+        crate::shell::windowing::selection::publish_entity_selection(
             self.peers,
             self.peer_id,
             self.window_id,
@@ -655,14 +655,14 @@ impl<'a> SelectionSink for PanelSelectionSink<'a> {
 /// variants. Also exposes the WINDOW_TYPES catalog for `open` and
 /// reads `ShellModel::tails` for `tails`.
 pub struct ShellActionSink<'a> {
-    pending: &'a Mutex<Vec<crate::action::Action>>,
+    pending: &'a Mutex<Vec<crate::shell::action::Action>>,
     window_id: WindowId,
     tails_handle: Arc<Mutex<Vec<TailEntry>>>,
 }
 
 impl<'a> ShellActionSink<'a> {
     pub fn new(
-        pending: &'a Mutex<Vec<crate::action::Action>>,
+        pending: &'a Mutex<Vec<crate::shell::action::Action>>,
         window_id: WindowId,
         tails_handle: Arc<Mutex<Vec<TailEntry>>>,
     ) -> Self {
@@ -678,7 +678,7 @@ impl<'a> AppActionSink for ShellActionSink<'a> {
                 // up the crate-resolved name against our static list.
                 let resolved = resolve_static_window_name(&type_name)
                     .unwrap_or("Shell"); // i18n-ignore — identity key; mirrors WindowType.name
-                crate::action::Action::SpawnWindow {
+                crate::shell::action::Action::SpawnWindow {
                     type_name: resolved,
                     peer_id,
                     // `window open <type>` names a window, never a subject —
@@ -689,19 +689,19 @@ impl<'a> AppActionSink for ShellActionSink<'a> {
             }
             ShellRequest::CreatePeer { mode, label } => {
                 let app_mode = match mode {
-                    PeerMode::Frontend => crate::peer_mode::PeerMode::Frontend,
-                    PeerMode::BackendMemory => crate::peer_mode::PeerMode::BackendMemory,
-                    PeerMode::BackendOpfs => crate::peer_mode::PeerMode::BackendOpfs,
+                    PeerMode::Frontend => crate::base::peer_mode::PeerMode::Frontend,
+                    PeerMode::BackendMemory => crate::base::peer_mode::PeerMode::BackendMemory,
+                    PeerMode::BackendOpfs => crate::base::peer_mode::PeerMode::BackendOpfs,
                 };
-                crate::action::Action::CreatePeerWithMode { label, mode: app_mode }
+                crate::shell::action::Action::CreatePeerWithMode { label, mode: app_mode }
             }
             ShellRequest::DeletePeer { peer_id } => {
-                crate::action::Action::DeletePeer(peer_id)
+                crate::shell::action::Action::DeletePeer(peer_id)
             }
             ShellRequest::RenamePeer { peer_id, label } => {
-                crate::action::Action::RenamePeer { peer_id, label }
+                crate::shell::action::Action::RenamePeer { peer_id, label }
             }
-            ShellRequest::InstallTail { prefix } => crate::action::Action::ShellTail {
+            ShellRequest::InstallTail { prefix } => crate::shell::action::Action::ShellTail {
                 window_id: self.window_id,
                 prefix,
             },
@@ -761,7 +761,7 @@ mod tests {
         cold.make_cold(big.content_hash);
         let path = format!("/{pid}/app/test/big");
         // Awaited: a seed is kept before it is seen (`B-178` step 5).
-        crate::feed_read::block_on(peers.put_and_wait(&pid, &path, big, 0)).expect("the fixture is kept");
+        crate::domain::feed::feed_read::block_on(peers.put_and_wait(&pid, &path, big, 0)).expect("the fixture is kept");
         let binding = PeersBinding::new(&peers, &pid);
         match entity_shell::verbs::cat::cat_op(&binding, &path).expect("held") {
             entity_shell::VerbOutput::Entity(v) => {

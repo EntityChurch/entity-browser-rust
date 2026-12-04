@@ -17,7 +17,7 @@
 //! The scope selector is a parameter so the exporter keeps its established
 //! `main.page` class vocabulary while the app uses `.cs-doc`.
 
-use crate::theme_tokens::{site_token_value, Theme, SITE_TOKENS};
+use crate::base::theme_tokens::{site_token_value, Theme, SITE_TOKENS};
 
 /// How a color slot renders in the emitted CSS.
 #[derive(Clone, Copy)]
@@ -204,7 +204,7 @@ mod tests {
         // A manifest-declared theme freezes the SAME values the strict
         // "Always X" override installs live (`site_token_value` is the one
         // resolution rule) — export parity with "Site's theme" mode.
-        use crate::theme_tokens::{site_token_value, LIGHT};
+        use crate::base::theme_tokens::{site_token_value, LIGHT};
         let css = doc_css("main.page", PaletteMode::Frozen(Some(&LIGHT)));
         assert!(!css.contains("var("), "themed export must be self-contained: {css}");
         let text = site_token_value(&LIGHT, "--site-text");
@@ -228,7 +228,7 @@ mod tests {
         let live = doc_css(".x", PaletteMode::Live);
         let frozen = doc_css(".x", PaletteMode::Frozen(None));
         assert_eq!(strip(&live), strip(&frozen));
-        let themed = doc_css(".x", PaletteMode::Frozen(Some(&crate::theme_tokens::LIGHT)));
+        let themed = doc_css(".x", PaletteMode::Frozen(Some(&crate::base::theme_tokens::LIGHT)));
         assert_eq!(strip(&live), strip(&themed));
     }
 

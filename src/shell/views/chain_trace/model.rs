@@ -17,10 +17,10 @@ use entity_entity::Entity;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::chain_trace_cache::ChainTraceCache;
-use crate::peers::Peers;
-use crate::render_policy::RenderPolicy;
-use crate::window::WindowId;
+use crate::shell::chain_trace_cache::ChainTraceCache;
+use crate::adapters::entity::peers::Peers;
+use crate::base::render_policy::RenderPolicy;
+use crate::shell::windowing::window::WindowId;
 
 use super::output::{ChainTraceOutput, TraceEntry};
 
@@ -31,7 +31,7 @@ pub struct ChainTraceState {
 
 /// Entity type of this window's persisted state. Window ids are reused across
 /// a reload, so a foreign type's state can sit at this path — see
-/// [`crate::views::entity_tree::model::STATE_TYPE`] for the full reason.
+/// [`crate::shell::views::entity_tree::model::STATE_TYPE`] for the full reason.
 pub const STATE_TYPE: &str = "app/state/chain_trace";
 
 impl ChainTraceState {
@@ -109,7 +109,7 @@ impl ChainTraceModel {
     }
 
     /// AP41's correction, through the shared machinery
-    /// (`crate::window_hydration`), which owns the three traps.
+    /// (`crate::shell::windowing::window_hydration`), which owns the three traps.
     ///
     /// **Assign, not merge:** every field of `ChainTraceState` appears in
     /// `to_entity`, so a decoded state is a complete state and there is no
@@ -118,10 +118,10 @@ impl ChainTraceModel {
     fn hydration_job(
         &self,
         peers: &Peers,
-    ) -> Option<impl std::future::Future<Output = crate::window::Hydration> + 'static> {
+    ) -> Option<impl std::future::Future<Output = crate::shell::windowing::window::Hydration> + 'static> {
         let inner = self.inner.clone();
         let w = self.inner.clone();
-        crate::window_hydration::durable_hydration_job(
+        crate::shell::windowing::window_hydration::durable_hydration_job(
             peers,
             &self.peer_id,
             self.state_path(),
@@ -133,10 +133,10 @@ impl ChainTraceModel {
     }
 
     #[cfg(test)]
-    pub async fn hydrate_durable(&self, peers: &Peers) -> crate::window::Hydration {
+    pub async fn hydrate_durable(&self, peers: &Peers) -> crate::shell::windowing::window::Hydration {
         match self.hydration_job(peers) {
             Some(job) => job.await,
-            None => crate::window::Hydration::AlreadyResolved,
+            None => crate::shell::windowing::window::Hydration::AlreadyResolved,
         }
     }
 
@@ -144,7 +144,7 @@ impl ChainTraceModel {
     /// window factory runs inside the synchronous frame loop and cannot await.
     #[cfg(target_arch = "wasm32")]
     pub fn spawn_hydrate_durable(&self, peers: &Peers) {
-        crate::window_hydration::spawn_hydration(self.hydration_job(peers));
+        crate::shell::windowing::window_hydration::spawn_hydration(self.hydration_job(peers));
     }
 
     fn state_path(&self) -> String {
@@ -252,7 +252,7 @@ fn build_trace_entry(cache: &ChainTraceCache, path: &str, is_marker: bool) -> Tr
     let body_available = entity.is_some();
     let body_display = entity.as_ref().and_then(|e| {
         if policy.permits_body_in_operator_mode() {
-            Some(crate::format::format_entity_data(&e.data))
+            Some(crate::base::format::format_entity_data(&e.data))
         } else {
             None
         }

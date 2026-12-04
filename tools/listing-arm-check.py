@@ -49,7 +49,7 @@ SRC = Path("src")
 
 # The two methods, each with the file that DEFINES it (excluded from the caller
 # scan, and asserted to exist — a definition that moved makes this gate blind).
-DEFINER = Path("src/adapters/peers.rs")
+DEFINER = Path("src/adapters/entity/peers.rs")
 
 SCAN = "tree_scan_async"
 CHILDREN = "tree_children_async"
@@ -67,8 +67,8 @@ SCAN_LICENSED = {
 # prefix is flat. The prefix helper is named so the claim is auditable, and
 # flatness is checked in `app_paths`' own test, not here.
 CHILDREN_FLAT = {
-    "src/shell/roster.rs": "app_paths::roster_prefix",
-    "src/adapters/peer_supersession.rs": "app_paths::peer_supersessions_prefix",
+    "src/shell/windowing/roster.rs": "app_paths::roster_prefix",
+    "src/adapters/storage/peer_supersession.rs": "app_paths::peer_supersessions_prefix",
     "src/domain/content_site/origins.rs": "app_paths::site_origins_prefix",
     # The probe reads several prefixes on purpose and RECORDS `directories_visible`
     # rather than branching on it — that recording IS the B-93 gate.

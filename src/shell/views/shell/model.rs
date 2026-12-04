@@ -47,8 +47,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use entity_entity::Entity;
 
-use crate::peers::Peers;
-use crate::window::{Hydration, WindowId};
+use crate::adapters::entity::peers::Peers;
+use crate::shell::windowing::window::{Hydration, WindowId};
 
 use super::output::{ScrollbackEntry, ShellOutput};
 
@@ -88,7 +88,7 @@ pub struct ShellState {
 
 /// Entity type of this window's persisted state. Window ids are reused across
 /// a reload, so a foreign type's state can sit at this path — see
-/// [`crate::views::entity_tree::model::STATE_TYPE`] for the full reason.
+/// [`crate::shell::views::entity_tree::model::STATE_TYPE`] for the full reason.
 pub const STATE_TYPE: &str = "app/state/shell";
 
 impl ShellState {
@@ -293,11 +293,11 @@ fn parse_offer_payload(rest: &str) -> Result<Vec<u8>, String> {
 const CONNECTOR_SUBS: &[&str] = &["ls", "add", "rm", "use", "check"];
 
 /// Sub-commands of the app-local `meet` verb — the three naming modes plus
-/// `stop`. The modes are spelled by [`crate::rendezvous::Mode::NAMES`], which
+/// `stop`. The modes are spelled by [`crate::adapters::connectivity::rendezvous::Mode::NAMES`], which
 /// spells them from the upstream constants, so this list cannot drift from what
 /// `Mode::parse` accepts.
 fn meet_subs() -> Vec<&'static str> {
-    let mut v = crate::rendezvous::Mode::NAMES.to_vec();
+    let mut v = crate::adapters::connectivity::rendezvous::Mode::NAMES.to_vec();
     v.push("stop");
     v
 }
@@ -537,12 +537,12 @@ pub struct ShellModel {
     /// (no `DomCtx` at verb-dispatch time), so verbs append here
     /// and the window's `render_dom` drains the queue into
     /// `ctx.actions` before each render. One-frame delay; cheap.
-    pub(super) pending_out: Arc<Mutex<Vec<crate::action::Action>>>,
+    pub(super) pending_out: Arc<Mutex<Vec<crate::shell::action::Action>>>,
     /// Active tail subscriptions. The controller's `install_tail`
     /// records each entry here; verbs read it (`tails`) and flip
     /// the flag on cancel (`untail`).
     pub(super) tails: Arc<Mutex<Vec<TailEntry>>>,
-    /// The `meet` in progress, if any (`crate::rendezvous`).
+    /// The `meet` in progress, if any (`crate::adapters::connectivity::rendezvous`).
     ///
     /// **In memory, never in the tree** — a meet is an action in progress, like
     /// a dial marker: it is meaningless across a reload, and a tree-backed one
@@ -558,7 +558,7 @@ pub struct ShellModel {
 /// the per-frame pump reports each peer once rather than on every poll.
 #[derive(Debug)]
 pub(super) struct MeetRun {
-    session: crate::rendezvous::MeetSession,
+    session: crate::adapters::connectivity::rendezvous::MeetSession,
     reported: std::collections::HashSet<String>,
     settled: bool,
 }
@@ -580,7 +580,7 @@ impl ShellModel {
     /// Drain queued follow-up actions. Called by `ShellWindow::render_dom`
     /// before each render and forwarded to `DomCtx.actions` so the
     /// next frame's `process_actions` picks them up.
-    pub fn drain_pending_actions(&self) -> Vec<crate::action::Action> {
+    pub fn drain_pending_actions(&self) -> Vec<crate::shell::action::Action> {
         std::mem::take(&mut *self.pending_out.lock().unwrap())
     }
 
@@ -700,7 +700,7 @@ impl ShellModel {
             // The sync read already answered (Direct arm). Reported rather than
             // returned silently — this is the happy path on the shipped arm and
             // it was the one outcome nothing said anything about.
-            crate::window_hydration::report(
+            crate::shell::windowing::window_hydration::report(
                 "shell",
                 &self.state_path(),
                 Hydration::AlreadyResolved,
@@ -736,7 +736,7 @@ impl ShellModel {
                 // newer than this read; leave it alone. Deliberately NOT marked
                 // hydrated — the change is in memory, so there is nothing to
                 // adopt.
-                return crate::window_hydration::report(
+                return crate::shell::windowing::window_hydration::report(
                     "shell",
                     &path,
                     Hydration::Superseded,
@@ -791,7 +791,7 @@ impl ShellModel {
                     Hydration::Unheard
                 }
             };
-            crate::window_hydration::report("shell", &path, outcome)
+            crate::shell::windowing::window_hydration::report("shell", &path, outcome)
         })
     }
 
@@ -818,7 +818,7 @@ impl ShellModel {
         line: &str,
         peers: &Peers,
         window_id: WindowId,
-        dirty: crate::window_watch::DirtyFlag,
+        dirty: crate::adapters::entity::window_watch::DirtyFlag,
     ) {
         // Echo the prompt + line first so failures still leave a
         // visible record of what the user submitted.
@@ -866,7 +866,7 @@ impl ShellModel {
         match verb {
             "clear" => self.clear(),
             // App-local verb: the connector registry lives in this app
-            // (`crate::connectors`), not in the shell crate's vocabulary, so it
+            // (`crate::adapters::connectivity::connectors`), not in the shell crate's vocabulary, so it
             // is handled here rather than upstream. The crate dispatcher
             // returned `None` for it, which is exactly the extension point.
             //
@@ -884,7 +884,7 @@ impl ShellModel {
             // come up, and the one whose output you paste to the person at the
             // other machine.
             "net" => self.net_verb(peers),
-            // The transfer verbs (`crate::file_offer`) — a browser as the
+            // The transfer verbs (`crate::domain::files::file_offer`) — a browser as the
             // SERVING side of a file transfer, over whatever transport reaches
             // the peer. App-local for the same reason as the two above: the
             // offer manifest lives in this app's namespace.
@@ -936,7 +936,7 @@ impl ShellModel {
     /// while native `spawn_task` requires `Send`. The logic itself is covered
     /// natively by `named_site`'s `LocalWeb` tests; what only the browser can
     /// prove is CORS, the real `fetch`, and a cross-origin walk.
-    fn name_verb(&self, line: &str, _peers: &Peers, dirty: &crate::window_watch::DirtyFlag) {
+    fn name_verb(&self, line: &str, _peers: &Peers, dirty: &crate::adapters::entity::window_watch::DirtyFlag) {
         let args: Vec<String> =
             line.split_whitespace().skip(1).map(|s| s.to_string()).collect();
         let push = |e: ScrollbackEntry| self.inner.lock().unwrap().push(e);
@@ -960,22 +960,22 @@ impl ShellModel {
                 // peer-id carries the public key (Ed25519 canonical form), so
                 // there is no separate key to fetch and nothing the origin can
                 // say about who it is.
-                match crate::content_site::session_cache::session_for(pid, origin) {
+                match crate::domain::content_site::session_cache::session_for(pid, origin) {
                     Some(_) => {
                         // Written to the ONE shared pin, not to a slot on this
                         // window: `name pin` used to bind a registry the
                         // Registry Browser could not see, which then reported
                         // "no registry pinned" with the pin sitting a few
                         // hundred lines away in another window's `Mutex`.
-                        crate::session_config::set_user_registry_pin(Some(
-                            crate::session_config::RegistryPin {
+                        crate::shell::session_config::set_user_registry_pin(Some(
+                            crate::shell::session_config::RegistryPin {
                                 peer_id: pid.clone(),
                                 origin: origin.clone(),
                             },
                         ));
                         push(ScrollbackEntry::Info(format!(
                             "pinned registry {} at {} — nothing else is trusted", // i18n-ignore — dev-facing CLI
-                            crate::views::short_pid(pid),
+                            crate::shell::views::short_pid(pid),
                             origin
                         )))
                     }
@@ -991,15 +991,15 @@ impl ShellModel {
                 // dropped: unpinning does not leave you with no registry when
                 // the deployment seeds one, and a person who thinks it did will
                 // read the next successful resolve as a bug.
-                let had = crate::session_config::user_registry_pin();
-                crate::session_config::set_user_registry_pin(None);
-                match (had, crate::session_config::active_registry_pin()) {
+                let had = crate::shell::session_config::user_registry_pin();
+                crate::shell::session_config::set_user_registry_pin(None);
+                match (had, crate::shell::session_config::active_registry_pin()) {
                     (None, _) => push(ScrollbackEntry::Info(
                         "no pin of yours to drop".into(), // i18n-ignore — dev-facing CLI
                     )),
                     (Some(_), Some(seed)) => push(ScrollbackEntry::Info(format!(
                         "unpinned — back to this deployment's registry {}", // i18n-ignore — dev-facing CLI
-                        crate::views::short_pid(&seed.peer_id)
+                        crate::shell::views::short_pid(&seed.peer_id)
                     ))),
                     (Some(_), None) => push(ScrollbackEntry::Info(
                         "unpinned — no registry is in force now, so names will not resolve" // i18n-ignore — dev-facing CLI
@@ -1015,13 +1015,13 @@ impl ShellModel {
                 match self.pinned_registry_with_source() {
                     Some((pid, origin, PinSource::User)) => push(ScrollbackEntry::Info(format!(
                         "registry: {} at {} — yours, and it survives a reload (`name unpin` returns to the deployment's)", // i18n-ignore — dev-facing CLI
-                        crate::views::short_pid(&pid),
+                        crate::shell::views::short_pid(&pid),
                         if origin.is_empty() { "this origin" } else { origin.as_str() } // i18n-ignore — dev-facing CLI
                     ))),
                     Some((pid, origin, PinSource::Deployment)) => {
                         push(ScrollbackEntry::Info(format!(
                             "registry: {} at {} — seeded by this deployment; `name pin` overrides it", // i18n-ignore — dev-facing CLI
-                            crate::views::short_pid(&pid),
+                            crate::shell::views::short_pid(&pid),
                             if origin.is_empty() { "this origin" } else { origin.as_str() } // i18n-ignore — dev-facing CLI
                         )))
                     }
@@ -1031,7 +1031,7 @@ impl ShellModel {
                 }
                 push(ScrollbackEntry::Info(format!(
                     "{} publisher(s) pinned in this tab (each holds its own seq floor)", // i18n-ignore — dev-facing CLI
-                    crate::content_site::session_cache::len()
+                    crate::domain::content_site::session_cache::len()
                 )));
             }
             Some("resolve") | Some("open") => {
@@ -1078,12 +1078,12 @@ impl ShellModel {
     ///    `name pin` invisible to the Registry Browser, which read only the
     ///    deployment seed and so reported "no registry pinned" while this verb
     ///    held one — with no way to set a pin from the GUI at all. It now lives
-    ///    in [`crate::session_config::user_registry_pin`], shared and durable
+    ///    in [`crate::shell::session_config::user_registry_pin`], shared and durable
     ///    across a reload (its mirror is localStorage, for the reason that
     ///    module gives).
     /// 2. **The deployment's seeded pin** — `/entity-deployment.json`'s
     ///    `name_registry_pin`, out of the durable config via
-    ///    [`crate::session_config::active_registry_pin`]. `None` in a generic
+    ///    [`crate::shell::session_config::active_registry_pin`]. `None` in a generic
     ///    build, which keeps the fail-closed posture: no pin, no resolution.
     ///
     /// There is still exactly ONE, not a chain. `default_rules()` matches the
@@ -1101,10 +1101,10 @@ impl ShellModel {
     /// is announced [AP25]: a name resolving through a registry the user never
     /// typed, silently, is indistinguishable from one they did.
     fn pinned_registry_with_source(&self) -> Option<(String, String, PinSource)> {
-        crate::session_config::pinned_registry().map(|(p, src)| {
+        crate::shell::session_config::pinned_registry().map(|(p, src)| {
             let src = match src {
-                crate::session_config::PinSource::User => PinSource::User,
-                crate::session_config::PinSource::Deployment => PinSource::Deployment,
+                crate::shell::session_config::PinSource::User => PinSource::User,
+                crate::shell::session_config::PinSource::Deployment => PinSource::Deployment,
             };
             (p.peer_id, p.origin, src)
         })
@@ -1141,9 +1141,9 @@ impl ShellModel {
         page: Option<String>,
         report: impl Fn(ScrollbackEntry) + 'static,
     ) {
-        use crate::content_site::http_poll::FetchBinSource;
-        use crate::content_site::named_site::resolve_name;
-        use crate::content_site::session_cache;
+        use crate::domain::content_site::http_poll::FetchBinSource;
+        use crate::domain::content_site::named_site::resolve_name;
+        use crate::domain::content_site::session_cache;
 
         spawn_task(async move {
             let Some(registry) = session_cache::session_for(&reg_pid, &reg_origin) else {
@@ -1156,8 +1156,8 @@ impl ShellModel {
             // §6a's resolver-side ceiling, out of the durable config. `None`
             // is the shipped default (no number is defensible) — the deployment
             // sets `name_resolver_max_ttl_ms` when it wants the protection.
-            let policy = crate::content_site::named_site::ResolverPolicy {
-                max_ttl_ms: crate::session_config::active_resolver_ceiling_ms(),
+            let policy = crate::domain::content_site::named_site::ResolverPolicy {
+                max_ttl_ms: crate::shell::session_config::active_resolver_ceiling_ms(),
             };
 
             // Hop 1 — the name, through the registry's SIGNED root.
@@ -1172,7 +1172,7 @@ impl ShellModel {
             report(ScrollbackEntry::Info(format!(
                 "{} → {}  [{}]  checked: association={} name={} revocation={}  expires {}", // i18n-ignore — dev-facing CLI
                 target.name,
-                crate::views::short_pid(&target.peer_id),
+                crate::shell::views::short_pid(&target.peer_id),
                 target.origin.clone().unwrap_or_else(|| "no origin published".into()), // i18n-ignore — dev-facing CLI
                 ev.association_committed,
                 ev.name_checked,
@@ -1225,7 +1225,7 @@ impl ShellModel {
             // as a menu and nothing is fetched from it except through the signed
             // root on the next command.
             let Some(site) = site else {
-                let msg = match crate::content_site::http_poll::fetch_sites_list(
+                let msg = match crate::domain::content_site::http_poll::fetch_sites_list(
                     &src,
                     &origin,
                     &target.peer_id,
@@ -1258,7 +1258,7 @@ impl ShellModel {
             let page = match page {
                 Some(p) => p,
                 None => match domain.resolve(&src, &format!("sites/{site}/manifest")).await {
-                    Ok(ent) => crate::site_format::SiteManifest::from_entity(&ent)
+                    Ok(ent) => crate::base::site_format::SiteManifest::from_entity(&ent)
                         .root()
                         .to_string(),
                     Err(e) => {
@@ -1290,7 +1290,7 @@ impl ShellModel {
         });
     }
 
-    /// `connector` — manage the signaling-node registry (`crate::connectors`).
+    /// `connector` — manage the signaling-node registry (`crate::adapters::connectivity::connectors`).
     ///
     /// ```text
     /// connector ls                              list; ● marks the selected one
@@ -1314,9 +1314,9 @@ impl ShellModel {
         &self,
         line: &str,
         peers: &Peers,
-        dirty: &crate::window_watch::DirtyFlag,
+        dirty: &crate::adapters::entity::window_watch::DirtyFlag,
     ) {
-        use crate::connectors;
+        use crate::adapters::connectivity::connectors;
 
         // The registry lives on the **system** peer — it is deployment
         // infrastructure, it is where provisioning reads its node, and it is
@@ -1374,7 +1374,7 @@ impl ShellModel {
                     };
                     push(ScrollbackEntry::Info(format!(
                         "{mark} {}  {}{}{}",
-                        crate::views::short_pid(&c.node_peer_id),
+                        crate::shell::views::short_pid(&c.node_peer_id),
                         c.node_addr,
                         label,
                         ice
@@ -1451,14 +1451,14 @@ impl ShellModel {
                             format!(
                                 "added connector {} and selected it (nothing was) — \
                                  reload the page to rendezvous through it", // i18n-ignore — dev-facing CLI
-                                crate::views::short_pid(id)
+                                crate::shell::views::short_pid(id)
                             )
                         } else {
                             format!(
                                 "added connector {} — `connector use {}` then reload to \
                                  rendezvous through it", // i18n-ignore — dev-facing CLI
-                                crate::views::short_pid(id),
-                                crate::views::short_pid(id)
+                                crate::shell::views::short_pid(id),
+                                crate::shell::views::short_pid(id)
                             )
                         }))
                     }
@@ -1473,7 +1473,7 @@ impl ShellModel {
                 connectors::remove_connector(peers, &registry_pid, id);
                 push(ScrollbackEntry::Info(format!(
                     "removed connector {}", // i18n-ignore — dev-facing CLI
-                    crate::views::short_pid(id)
+                    crate::shell::views::short_pid(id)
                 )));
             }
             "use" => {
@@ -1484,7 +1484,7 @@ impl ShellModel {
                 match connectors::select_connector(peers, &registry_pid, id) {
                     Ok(()) => push(ScrollbackEntry::Info(format!(
                         "selected {}", // i18n-ignore — dev-facing CLI
-                        crate::views::short_pid(id)
+                        crate::shell::views::short_pid(id)
                     ))),
                     Err(e) => push(ScrollbackEntry::ErrorText(e)),
                 }
@@ -1523,13 +1523,13 @@ impl ShellModel {
                 let node = node_row.node_peer_id.clone();
                 push(ScrollbackEntry::Info(format!(
                     "asking {} what it serves…", // i18n-ignore — dev-facing CLI
-                    crate::views::short_pid(&node)
+                    crate::shell::views::short_pid(&node)
                 )));
                 let reach = connectors::reach_node(peers, &self.peer_id, &node_row);
                 let fut = connectors::advertise(peers, &self.peer_id, &node);
                 let inner = self.inner.clone();
                 let dirty = dirty.clone();
-                let short = crate::views::short_pid(&node);
+                let short = crate::shell::views::short_pid(&node);
                 // §4.5.1's automatic half — the same recording the Peer
                 // Connections `Check` does, because it is the same round trip.
                 let writer = peers.writer_handle();
@@ -1590,7 +1590,7 @@ impl ShellModel {
     /// the node will.
     ///
     /// Routes through the **same**
-    /// [`crate::connectors::add_connector_by_address`] the window's Add uses, so
+    /// [`crate::adapters::connectivity::connectors::add_connector_by_address`] the window's Add uses, so
     /// the validation, the normalization, the preserve-what-the-node-advertised
     /// rule and the first-node-becomes-the-selection rule cannot differ between
     /// the two surfaces. What differs is only how the answer is reported.
@@ -1599,16 +1599,16 @@ impl ShellModel {
         peers: &Peers,
         registry_pid: &str,
         args: &[&str],
-        dirty: &crate::window_watch::DirtyFlag,
+        dirty: &crate::adapters::entity::window_watch::DirtyFlag,
     ) {
         let addr = args.get(1).copied().unwrap_or("").to_string();
-        let draft = crate::connectors::ConnectorDraft {
+        let draft = crate::adapters::connectivity::connectors::ConnectorDraft {
             node_addr: addr.clone(),
             label: args[2.min(args.len())..].join(" "),
             ..Default::default()
         };
         let push = |e: ScrollbackEntry| self.inner.lock().unwrap().push(e);
-        let fut = match crate::connectors::add_connector_by_address(peers, registry_pid, &draft) {
+        let fut = match crate::adapters::connectivity::connectors::add_connector_by_address(peers, registry_pid, &draft) {
             Ok(f) => f,
             // Everything judgeable offline comes back here, synchronously —
             // a bad reflector URI must not cost a dial timeout first.
@@ -1653,11 +1653,11 @@ impl ShellModel {
     /// preflight that names a fault without naming the remedy has just moved
     /// the guessing somewhere else.
     ///
-    /// The judging lives in [`crate::readiness::assess`] — pure, native-tested,
+    /// The judging lives in [`crate::adapters::connectivity::readiness::assess`] — pure, native-tested,
     /// including that every non-`OK` row has a remedy. This function only
     /// collects and prints.
     fn net_verb(&self, peers: &Peers) {
-        use crate::readiness::{self, Level};
+        use crate::adapters::connectivity::readiness::{self, Level};
 
         // The **bound** peer, not the primary: `meet` from this shell announces
         // this peer's id, and the establisher is primary-only. Asking about the
@@ -1682,7 +1682,7 @@ impl ShellModel {
     }
 
     /// `meet` — find a peer by **name** instead of by its 44-character id
-    /// (`crate::rendezvous`).
+    /// (`crate::adapters::connectivity::rendezvous`).
     ///
     /// ```text
     /// meet tag <label>       anyone who knows the label — public, not a gate
@@ -1701,7 +1701,7 @@ impl ShellModel {
     /// of this module; the Peer Connections window is the localized surface over
     /// the same operations.
     fn meet_verb(&self, line: &str, peers: &Peers) {
-        use crate::rendezvous::{MeetSession, Mode};
+        use crate::adapters::connectivity::rendezvous::{MeetSession, Mode};
 
         let args: Vec<&str> = line.split_whitespace().skip(1).collect();
         let push = |e: ScrollbackEntry| self.inner.lock().unwrap().push(e);
@@ -1768,7 +1768,7 @@ impl ShellModel {
         // has a working establisher and an EMPTY registry, and asking the
         // registry refused the meet while `net` said `OK rendezvous` one command
         // earlier. Reproduced in two real browsers, 2026-08-21.
-        let Some(node) = crate::connectors::node_in_force(peers, &registry_pid) else {
+        let Some(node) = crate::adapters::connectivity::connectors::node_in_force(peers, &registry_pid) else {
             push(ScrollbackEntry::ErrorText(
                 "no rendezvous — this session is provisioned with no signaling node. \
                  Open the app from a desktop that is serving one, or \
@@ -1808,8 +1808,8 @@ impl ShellModel {
         // *"bind the shell to your primary peer"*, correct only for a shell bound
         // to a second local peer — and this very test binds to the PRIMARY, so
         // the case it claimed to guard was never the case it exercised.
-        use crate::views::peer_connections::model::MeetReach;
-        let advice = match crate::views::peer_connections::model::meet_reach_for(
+        use crate::shell::views::peer_connections::model::MeetReach;
+        let advice = match crate::shell::views::peer_connections::model::meet_reach_for(
             peers,
             &self.peer_id,
         ) {
@@ -1841,7 +1841,7 @@ impl ShellModel {
     }
 
     /// `offer` / `offers` / `pull` — the transfer verbs
-    /// ([`crate::file_offer`]).
+    /// ([`crate::domain::files::file_offer`]).
     ///
     /// ```text
     /// offer  <name> <text…>        offer a small text file
@@ -1865,9 +1865,9 @@ impl ShellModel {
         verb: &str,
         line: &str,
         peers: &Peers,
-        dirty: &crate::window_watch::DirtyFlag,
+        dirty: &crate::adapters::entity::window_watch::DirtyFlag,
     ) {
-        use crate::file_offer;
+        use crate::domain::files::file_offer;
 
         let args: Vec<&str> = line.split_whitespace().skip(1).collect();
         let push = |e: ScrollbackEntry| self.inner.lock().unwrap().push(e);
@@ -1932,7 +1932,7 @@ impl ShellModel {
                                     w,
                                     &share_pid,
                                     &o,
-                                    crate::share::now_epoch_ms(),
+                                    crate::domain::share::now_epoch_ms(),
                                 ),
                                 None => vec!["no writer for this peer — offered, but not shared".into()], // i18n-ignore — dev-facing CLI
                             };
@@ -1959,10 +1959,10 @@ impl ShellModel {
                 };
                 // Talking to a peer is intent to reach it: keep our side of the
                 // §6.5 attempt alive even after this one command finishes.
-                crate::reach_keeper::global().want(&self.peer_id, &peer);
+                crate::adapters::connectivity::reach_keeper::global().want(&self.peer_id, &peer);
                 push(ScrollbackEntry::Info(format!(
                     "asking {} what it offers…", // i18n-ignore — dev-facing CLI
-                    crate::views::short_pid(&peer)
+                    crate::shell::views::short_pid(&peer)
                 )));
                 let renew = peers.renew_peer(&self.peer_id, &peer);
                 spawn_task(async move {
@@ -1996,10 +1996,10 @@ impl ShellModel {
                     ));
                     return;
                 };
-                crate::reach_keeper::global().want(&self.peer_id, &peer);
+                crate::adapters::connectivity::reach_keeper::global().want(&self.peer_id, &peer);
                 push(ScrollbackEntry::Info(format!(
                     "pulling {sel} from {}…", // i18n-ignore — dev-facing CLI
-                    crate::views::short_pid(&peer)
+                    crate::shell::views::short_pid(&peer)
                 )));
                 let renew = peers.renew_peer(&self.peer_id, &peer);
                 spawn_task(async move {
@@ -2041,13 +2041,13 @@ impl ShellModel {
     /// Advance the running `meet` one frame and report what changed.
     ///
     /// Called from [`super::ShellWindow::tick`], which is where the `&Peers` a
-    /// round trip needs actually exists — see `crate::rendezvous`'s module doc
+    /// round trip needs actually exists — see `crate::adapters::connectivity::rendezvous`'s module doc
     /// on why the session is frame-pumped rather than a spawned loop.
     ///
     /// Reports each peer **once** (a bucket re-serves the same messages every
     /// poll) and the outcome once, then leaves the finished run in place so
     /// `meet` can still print its result.
-    pub fn pump_meet(&self, peers: &Peers, dirty: &crate::window_watch::DirtyFlag) {
+    pub fn pump_meet(&self, peers: &Peers, dirty: &crate::adapters::entity::window_watch::DirtyFlag) {
         let Ok(mut slot) = self.meet.lock() else { return };
         let Some(run) = slot.as_mut() else { return };
         run.session.pump(peers);
@@ -2060,12 +2060,12 @@ impl ShellModel {
             // one-directional in practice: whichever side dispatches first
             // negotiates, the other never does, and a peer that only serves is
             // unreachable (`reach_keeper`'s module doc has the measurement).
-            crate::reach_keeper::global().want(&self.peer_id, &found.peer_id);
+            crate::adapters::connectivity::reach_keeper::global().want(&self.peer_id, &found.peer_id);
             if run.reported.insert(found.peer_id.clone()) {
                 let mark = if found.verified { "" } else { "  (unverified claim)" }; // i18n-ignore — dev-facing CLI
                 self.inner.lock().unwrap().push(ScrollbackEntry::Info(format!(
                     "met {}  {}{}", // i18n-ignore — dev-facing CLI
-                    crate::views::short_pid(&found.peer_id),
+                    crate::shell::views::short_pid(&found.peer_id),
                     found.peer_id,
                     mark
                 )));
@@ -2075,7 +2075,7 @@ impl ShellModel {
         if status.phase.is_settled() && !run.settled {
             run.settled = true;
             let entry = match &status.phase {
-                crate::rendezvous::MeetPhase::Failed(e) => {
+                crate::adapters::connectivity::rendezvous::MeetPhase::Failed(e) => {
                     ScrollbackEntry::ErrorText(format!("meet failed: {e}")) // i18n-ignore — dev-facing CLI
                 }
                 _ if status.found.is_empty() => ScrollbackEntry::Info(
@@ -2103,7 +2103,7 @@ impl ShellModel {
     fn absorb_dispatch_result(
         &self,
         result: Result<entity_shell::VerbOutput, entity_shell::ShellError>,
-        dirty: &crate::window_watch::DirtyFlag,
+        dirty: &crate::adapters::entity::window_watch::DirtyFlag,
     ) {
         use entity_shell::VerbOutput;
         match result {
@@ -2121,7 +2121,7 @@ impl ShellModel {
     fn drain_stream(
         &self,
         mut rx: tokio::sync::mpsc::Receiver<entity_shell::StreamChunk>,
-        dirty: crate::window_watch::DirtyFlag,
+        dirty: crate::adapters::entity::window_watch::DirtyFlag,
     ) {
         let scrollback = self.inner.clone();
         spawn_task(async move {
@@ -2135,7 +2135,7 @@ impl ShellModel {
     fn drain_dispatch_stream(
         &self,
         mut rx: tokio::sync::mpsc::Receiver<entity_shell::DispatchChunk>,
-        dirty: crate::window_watch::DirtyFlag,
+        dirty: crate::adapters::entity::window_watch::DirtyFlag,
     ) {
         let scrollback = self.inner.clone();
         spawn_task(async move {
@@ -2319,7 +2319,7 @@ impl ShellModel {
 /// where the node's peer-id is learned by dialing) rather than a peer-id?
 ///
 /// **The discriminator is exact, not a heuristic.**
-/// [`crate::connectors::validate_node_peer_id`] refuses any id containing `/`,
+/// [`crate::adapters::connectivity::connectors::validate_node_peer_id`] refuses any id containing `/`,
 /// and there is no address form without one (`ws://…`, `wss://…`,
 /// `memory://…`). So a first argument with a slash cannot be an id and a
 /// peer-id can never be mistaken for an address — which matters, because
@@ -2401,7 +2401,7 @@ fn complete_alias(prefix: &str, alias_partial: &str, peers: &Peers) -> Option<St
         "default".into(),
     ];
     let mut ids: Vec<String> = peers.peer_ids();
-    ids.extend(crate::connections::read_connected(peers));
+    ids.extend(crate::adapters::connectivity::connections::read_connected(peers));
     for pid in &ids {
         if let Some(label) = peers
             .peer_metadata(pid)
@@ -2477,8 +2477,8 @@ impl ShellModel {
 /// `connectors::applied_source`, i.e. from the arm — so it describes the node
 /// that makes us reachable, not a second resolve that could name a different
 /// one.
-fn describe_node(node: &crate::connectors::Connector) -> String {
-    let short = crate::views::short_pid(&node.node_peer_id);
+fn describe_node(node: &crate::adapters::connectivity::connectors::Connector) -> String {
+    let short = crate::shell::views::short_pid(&node.node_peer_id);
     let named = if node.label.trim().is_empty() {
         format!("{} [{}]", node.node_addr, short)
     } else {
@@ -2495,12 +2495,12 @@ fn describe_node(node: &crate::connectors::Connector) -> String {
 /// rather than inventing an address.
 fn describe_node_id(peers: &Peers, node_peer_id: &str) -> String {
     let sys = peers.system_peer_id().to_string();
-    match crate::connectors::read_connectors(peers, &sys)
+    match crate::adapters::connectivity::connectors::read_connectors(peers, &sys)
         .into_iter()
         .find(|c| c.node_peer_id == node_peer_id)
     {
         Some(row) => describe_node(&row),
-        None => crate::views::short_pid(node_peer_id),
+        None => crate::shell::views::short_pid(node_peer_id),
     }
 }
 
@@ -2511,7 +2511,7 @@ fn describe_node_id(peers: &Peers, node_peer_id: &str) -> String {
 /// would be saying the only thing that could be true.
 #[cfg(target_arch = "wasm32")]
 fn source_note() -> Option<&'static str> {
-    Some(match crate::connectors::applied_source()? {
+    Some(match crate::adapters::connectivity::connectors::applied_source()? {
         s if s.contains("selected") => "the connector you selected", // i18n-ignore — dev-facing CLI
         "URL query" => "from the page you opened", // i18n-ignore — dev-facing CLI
         _ => "this build's default", // i18n-ignore — dev-facing CLI
@@ -2543,7 +2543,7 @@ mod tests {
             assert!(first_arg_is_an_address(&["add", a, "my", "box"]), "{a} with a label");
             // …and the property the discriminator rests on.
             assert!(
-                crate::connectors::validate_node_peer_id(a).is_err(),
+                crate::adapters::connectivity::connectors::validate_node_peer_id(a).is_err(),
                 "{a} must be unusable as a peer-id, or the rule is a guess"
             );
         }
@@ -2553,7 +2553,7 @@ mod tests {
             .split(' ')
             .collect();
         assert!(!first_arg_is_an_address(&pairing));
-        assert!(crate::connectors::validate_node_peer_id(pairing[1]).is_ok());
+        assert!(crate::adapters::connectivity::connectors::validate_node_peer_id(pairing[1]).is_ok());
         // No argument at all falls through to the usage line, not to a dial.
         assert!(!first_arg_is_an_address(&["add"]));
     }
@@ -2574,7 +2574,7 @@ mod tests {
     /// indistinguishable from a correct one.
     #[tokio::test]
     async fn a_meet_from_a_peer_with_no_establisher_warns_and_otherwise_does_not() {
-        use crate::connectors::{self, Connector};
+        use crate::adapters::connectivity::connectors::{self, Connector};
         use entity_peer::transport::{MemoryConnector, MemoryTransportRegistry};
 
         async fn meet_scrollback(with_establisher: bool) -> Vec<String> {
@@ -2841,7 +2841,7 @@ mod tests {
         let m = ShellModel::new(6, pid.clone());
         // The Knowledge Base held id 6 last session.
         let foreign = Entity::new(
-            crate::views::knowledge_base::model::STATE_TYPE,
+            crate::shell::views::knowledge_base::model::STATE_TYPE,
             ShellState::initial(&pid).to_entity().data,
         )
         .expect("foreign state entity well-formed");
@@ -2904,8 +2904,8 @@ mod tests {
         assert_eq!(s.history, vec!["ls", "pwd", "ls"]);
     }
 
-    fn flag() -> crate::window_watch::DirtyFlag {
-        crate::window_watch::WindowWatch::new().flag()
+    fn flag() -> crate::adapters::entity::window_watch::DirtyFlag {
+        crate::adapters::entity::window_watch::WindowWatch::new().flag()
     }
 
     /// **The deployment seeds a pin; the user's own outranks it** (design §4
@@ -2930,12 +2930,12 @@ mod tests {
 
         // (a) Nothing seeded: fail closed. `name resolve` has nowhere to go, and
         // that is the correct shipped default rather than a gap.
-        crate::session_config::set_active_registry_pin(None);
+        crate::shell::session_config::set_active_registry_pin(None);
         assert_eq!(model.pinned_registry_with_source(), None);
 
         // (b) The deployment's, installed at boot out of the durable config.
-        crate::session_config::set_active_registry_pin(Some(
-            crate::session_config::RegistryPin {
+        crate::shell::session_config::set_active_registry_pin(Some(
+            crate::shell::session_config::RegistryPin {
                 peer_id: "2KDeploymentRegistry".into(),
                 origin: "https://reg.example".into(),
             },
@@ -2954,8 +2954,8 @@ mod tests {
         // unpin` has something to fall back TO. Overwriting the seed would make
         // the override unwithdrawable — which matters more now that the user's
         // pin persists across a reload rather than dying with the tab.
-        crate::session_config::set_user_registry_pin(Some(
-            crate::session_config::RegistryPin {
+        crate::shell::session_config::set_user_registry_pin(Some(
+            crate::shell::session_config::RegistryPin {
                 peer_id: "2KUsersOwnRegistry".into(),
                 origin: "https://mine.example".into(),
             },
@@ -2969,13 +2969,13 @@ mod tests {
             ))
         );
         assert_eq!(
-            crate::session_config::active_registry_pin().map(|p| p.peer_id),
+            crate::shell::session_config::active_registry_pin().map(|p| p.peer_id),
             Some("2KDeploymentRegistry".to_string()),
             "the user's pin must not have overwritten what the deployment seeded"
         );
 
-        crate::session_config::set_active_registry_pin(None);
-        crate::session_config::set_user_registry_pin(None);
+        crate::shell::session_config::set_active_registry_pin(None);
+        crate::shell::session_config::set_user_registry_pin(None);
     }
 
     #[test]
@@ -3095,7 +3095,7 @@ mod tests {
         let panel_entity = peers.get_entity(&pid, &panel_path).expect("panel slot");
         let app_entity = peers.get_entity(&pid, &app_path).expect("app slot");
         assert_eq!(panel_entity.entity_type, "app/state/selection");
-        let app_sel = crate::selection::Selection::from_entity(&app_entity);
+        let app_sel = crate::shell::windowing::selection::Selection::from_entity(&app_entity);
         assert_eq!(app_sel.path, target);
         assert_eq!(app_sel.type_.as_deref(), Some("entity"));
     }
@@ -3491,7 +3491,7 @@ mod tests {
         let pending = model.drain_pending_actions();
         assert_eq!(pending.len(), 1);
         match &pending[0] {
-            crate::action::Action::ShellTail { window_id, prefix: p } => {
+            crate::shell::action::Action::ShellTail { window_id, prefix: p } => {
                 assert_eq!(*window_id, 1);
                 assert_eq!(*p, prefix);
             }
@@ -3527,7 +3527,7 @@ mod tests {
         let pending = model.drain_pending_actions();
         assert_eq!(pending.len(), 1);
         match &pending[0] {
-            crate::action::Action::ShellTail { prefix, .. } => {
+            crate::shell::action::Action::ShellTail { prefix, .. } => {
                 assert!(prefix.starts_with(&format!("/{}", pid)),
                     "expected prefix to resolve to primary peer, got {}", prefix);
             }
@@ -3555,7 +3555,7 @@ mod tests {
         let pending = model.drain_pending_actions();
         assert_eq!(pending.len(), 1);
         match &pending[0] {
-            crate::action::Action::SpawnWindow { type_name, .. } => {
+            crate::shell::action::Action::SpawnWindow { type_name, .. } => {
                 assert_eq!(*type_name, "Entity Tree");
             }
             other => panic!("expected SpawnWindow, got {:?}", other),
@@ -3571,7 +3571,7 @@ mod tests {
         let pending = model.drain_pending_actions();
         assert_eq!(pending.len(), 1);
         match &pending[0] {
-            crate::action::Action::SpawnWindow { type_name, .. } => {
+            crate::shell::action::Action::SpawnWindow { type_name, .. } => {
                 assert_eq!(*type_name, "Execute Console");
             }
             other => panic!("expected SpawnWindow, got {:?}", other),
@@ -3619,21 +3619,21 @@ mod tests {
         // we *can* enumerate the per-window `window_type()` factories
         // and verify each name appears.
         let registered: Vec<&'static str> = vec![
-            crate::views::chain_trace::ChainTraceWindow::window_type().name,
-            crate::views::chat::ChatWindow::window_type().name,
-            crate::views::content_stream::ContentStreamWindow::window_type().name,
-            crate::views::entity_tree::EntityTreeWindow::window_type().name,
-            crate::views::event_log::EventLogWindow::window_type().name,
-            crate::views::execute_console::ExecuteConsoleWindow::window_type().name,
-            crate::views::key_manager::KeyManagerWindow::window_type().name,
-            crate::views::knowledge_base::KnowledgeBaseWindow::window_type().name,
-            crate::views::path_tap::PathTapWindow::window_type().name,
-            crate::views::peer_connections::PeerConnectionsWindow::window_type().name,
-            crate::views::peer_management::PeerManagementWindow::window_type().name,
-            crate::views::query_console::QueryConsoleWindow::window_type().name,
-            crate::views::settings::SettingsWindow::window_type().name,
-            crate::views::shell::ShellWindow::window_type().name,
-            crate::views::wire_recorder::WireRecorderWindow::window_type().name,
+            crate::shell::views::chain_trace::ChainTraceWindow::window_type().name,
+            crate::shell::views::chat::ChatWindow::window_type().name,
+            crate::shell::views::content_stream::ContentStreamWindow::window_type().name,
+            crate::shell::views::entity_tree::EntityTreeWindow::window_type().name,
+            crate::shell::views::event_log::EventLogWindow::window_type().name,
+            crate::shell::views::execute_console::ExecuteConsoleWindow::window_type().name,
+            crate::shell::views::key_manager::KeyManagerWindow::window_type().name,
+            crate::shell::views::knowledge_base::KnowledgeBaseWindow::window_type().name,
+            crate::shell::views::path_tap::PathTapWindow::window_type().name,
+            crate::shell::views::peer_connections::PeerConnectionsWindow::window_type().name,
+            crate::shell::views::peer_management::PeerManagementWindow::window_type().name,
+            crate::shell::views::query_console::QueryConsoleWindow::window_type().name,
+            crate::shell::views::settings::SettingsWindow::window_type().name,
+            crate::shell::views::shell::ShellWindow::window_type().name,
+            crate::shell::views::wire_recorder::WireRecorderWindow::window_type().name,
         ];
         for name in WINDOW_TYPES {
             assert!(
@@ -3931,9 +3931,9 @@ mod tests {
         let pending = model.drain_pending_actions();
         assert_eq!(pending.len(), 1);
         match &pending[0] {
-            crate::action::Action::CreatePeerWithMode { label, mode } => {
+            crate::shell::action::Action::CreatePeerWithMode { label, mode } => {
                 assert_eq!(label.as_deref(), Some("test-store"));
-                assert_eq!(*mode, crate::peer_mode::PeerMode::BackendMemory);
+                assert_eq!(*mode, crate::base::peer_mode::PeerMode::BackendMemory);
             }
             other => panic!("expected CreatePeerWithMode, got {:?}", other),
         }
@@ -3955,12 +3955,12 @@ mod tests {
         assert_eq!(pending.len(), 2);
         assert!(matches!(
             &pending[0],
-            crate::action::Action::CreatePeerWithMode { mode: crate::peer_mode::PeerMode::Frontend, label }
+            crate::shell::action::Action::CreatePeerWithMode { mode: crate::base::peer_mode::PeerMode::Frontend, label }
                 if label.is_none()
         ));
         assert!(matches!(
             &pending[1],
-            crate::action::Action::CreatePeerWithMode { mode: crate::peer_mode::PeerMode::BackendOpfs, .. }
+            crate::shell::action::Action::CreatePeerWithMode { mode: crate::base::peer_mode::PeerMode::BackendOpfs, .. }
         ));
     }
 
@@ -3992,7 +3992,7 @@ mod tests {
         let pending = model.drain_pending_actions();
         assert_eq!(pending.len(), 1);
         match &pending[0] {
-            crate::action::Action::RenamePeer { peer_id, label } => {
+            crate::shell::action::Action::RenamePeer { peer_id, label } => {
                 assert_eq!(*peer_id, pid);
                 assert_eq!(label.as_deref(), Some("My Primary"));
             }
@@ -4117,7 +4117,7 @@ mod tests {
         assert!(s.scrollback.iter().any(|l|
             l.is_info() && l.text_contains("local")
         ));
-        let short = crate::views::short_pid(&pid);
+        let short = crate::shell::views::short_pid(&pid);
         let primary_row = s.scrollback.iter().find(|l|
             l.is_listing() && l.text_contains(&short)
         );
@@ -4239,7 +4239,7 @@ mod tests {
 
         // Wait up to 2s for the connect future to resolve and the
         // success line to land in scrollback.
-        let success_line = format!("connected to {}", crate::views::short_pid(&server_pid));
+        let success_line = format!("connected to {}", crate::shell::views::short_pid(&server_pid));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         let mut hit = false;
         while std::time::Instant::now() < deadline {
@@ -4308,9 +4308,9 @@ mod tests {
         // And a content-defined chunker finds real boundaries in them — the
         // gates' "several chunks" premise. A periodic fill cuts at the max.
         let big = parse_offer_payload("size=6500000").unwrap();
-        let (_, chunks) = crate::file_offer::chunk_bytes(&big).unwrap();
+        let (_, chunks) = crate::domain::files::file_offer::chunk_bytes(&big).unwrap();
         assert!(
-            chunks.len() > crate::file_offer::FETCH_BATCH,
+            chunks.len() > crate::domain::files::file_offer::FETCH_BATCH,
             "6.5 MB of generated bytes must span more than one fetch batch, got {} chunks",
             chunks.len()
         );
@@ -4336,8 +4336,8 @@ mod tests {
     /// lives.
     #[tokio::test]
     async fn meet_at_a_tag_reports_a_peer_this_shell_never_knew() {
-        use crate::connectors::{self, Connector};
-        use crate::rendezvous::{MeetSession, Mode};
+        use crate::adapters::connectivity::connectors::{self, Connector};
+        use crate::adapters::connectivity::rendezvous::{MeetSession, Mode};
         use entity_peer::transport::{MemoryConnector, MemoryTransportRegistry};
 
         let registry = MemoryTransportRegistry::new();
@@ -4474,7 +4474,7 @@ mod tests {
         // Every check id the model emits must reach the scrollback. Asserting
         // on the ids rather than the prose keeps this from re-testing wording
         // that `readiness` already owns.
-        let report = crate::readiness::assess(&crate::readiness::collect(&peers, "irrelevant"));
+        let report = crate::adapters::connectivity::readiness::assess(&crate::adapters::connectivity::readiness::collect(&peers, "irrelevant"));
         for c in &report.checks {
             assert!(text.contains(c.id), "`{}` never reached the shell: {text}", c.id);
         }
@@ -4605,7 +4605,7 @@ mod tests {
         // installs the state-path subscription, and `handle_action` is what
         // decides whether anything rebuilds. Reproducing that wiring by hand
         // here would let the gate pass while the window still failed.
-        let factory = crate::views::shell::ShellWindow::window_type().create;
+        let factory = crate::shell::views::shell::ShellWindow::window_type().create;
         let mut window = factory(1, &pid, &peers);
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         window.watch().take_dirty(); // clear whatever the seed produced
@@ -4615,12 +4615,12 @@ mod tests {
         );
 
         async fn submit_and_take(
-            window: &mut Box<dyn crate::window::WindowView>,
+            window: &mut Box<dyn crate::shell::windowing::window::WindowView>,
             peers: &Peers,
             line: &str,
         ) -> bool {
             window.handle_action(
-                &crate::action::Action::ShellSubmit {
+                &crate::shell::action::Action::ShellSubmit {
                     window_id: 1,
                     line: line.to_string(),
                 },

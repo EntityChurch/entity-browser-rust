@@ -11,14 +11,14 @@ pub mod model;
 pub mod output;
 
 #[allow(unused_imports)]
-use crate::action::Action;
+use crate::shell::action::Action;
 #[allow(unused_imports)]
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 #[allow(unused_imports)]
-use crate::window::{WindowId, WindowType, WindowView};
+use crate::shell::windowing::window::{WindowId, WindowType, WindowView};
 
-use crate::inspect_router::PeersInspectSinkHandle;
-use crate::window_watch::WindowWatch;
+use crate::adapters::entity::inspect_router::PeersInspectSinkHandle;
+use crate::adapters::entity::window_watch::WindowWatch;
 use model::PathTapModel;
 
 pub struct PathTapWindow {
@@ -48,7 +48,7 @@ impl PathTapWindow {
         WindowType {
             name: "Path Tap", // i18n-ignore — identity key; display via window.path_tap
             description: "Inspect: live dispatch-event stream for the bound peer", // i18n-ignore — dead_code
-            scope: crate::window::WindowScope::Peer,
+            scope: crate::shell::windowing::window::WindowScope::Peer,
             create: |id, peer_id, pm| {
                 let mut window = PathTapWindow::new(id, peer_id.to_string());
 
@@ -109,10 +109,10 @@ impl WindowView for PathTapWindow {
         &self,
         container: &web_sys::Element,
         _peers: &Peers,
-        ctx: &crate::dom::DomCtx,
+        ctx: &crate::shell::dom::DomCtx,
     ) {
         let output = self.model.render_output();
-        crate::dom::path_tap::render(container, &output, ctx);
+        crate::shell::dom::path_tap::render(container, &output, ctx);
     }
 }
 
@@ -124,7 +124,7 @@ mod tests {
     fn window_type_is_peer_scoped() {
         let wt = PathTapWindow::window_type();
         assert_eq!(wt.name, "Path Tap");
-        assert!(matches!(wt.scope, crate::window::WindowScope::Peer));
+        assert!(matches!(wt.scope, crate::shell::windowing::window::WindowScope::Peer));
     }
 
     #[tokio::test]

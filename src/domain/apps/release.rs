@@ -10,7 +10,7 @@
 //!
 //! ## Why this decoder REFUSES where `apps::format`'s decoders narrow
 //!
-//! Every decoder in [`crate::apps::format`] is lossy on purpose: a catalog is
+//! Every decoder in [`crate::domain::apps::format`] is lossy on purpose: a catalog is
 //! untrusted input, a malformed entry is dropped, and the other apps still run.
 //! **This one returns a `Result`, and the difference is the convention's**, not
 //! a change of taste: §4's rules are written as refusals a host performs
@@ -33,21 +33,21 @@
 //! ## What has since landed on this type, and what has not
 //!
 //! `requests` (§6, increment 3), `datasets` (§2.3, increment 5) and R12's key
-//! ([`crate::apps::identity`], increment 4b) are read and minted here; the
-//! catalog type is §2.4 ([`crate::apps::catalog`], increment 2). ⛔ **Still
+//! ([`crate::domain::apps::identity`], increment 4b) are read and minted here; the
+//! catalog type is §2.4 ([`crate::domain::apps::catalog`], increment 2). ⛔ **Still
 //! absent: the adoption record (§2.5) and its `granted`** — so nothing on this
 //! type is wired to a provider, which is R5's two-gate rule and the one thing
 //! this module must not be read as deciding.
 //! ⚠ `B-60` / `A-99` are **not decided here**: the payload is chunked with
-//! whatever [`crate::apps::assets::stage_bytes`] already uses, which is §6.1's
+//! whatever [`crate::domain::apps::assets::stage_bytes`] already uses, which is §6.1's
 //! locked default, and this module adds no constant.
 
 use entity_entity::Entity;
 use entity_hash::Hash;
 
-use crate::app_reach::{Requires, UnknownRequirement};
-use crate::apps::format::AppSize;
-use crate::apps::requests::AppRequests;
+use crate::domain::apps::app_reach::{Requires, UnknownRequirement};
+use crate::domain::apps::format::AppSize;
+use crate::domain::apps::requests::AppRequests;
 
 /// Release entity type — one version of one app.
 #[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
@@ -122,8 +122,8 @@ pub enum ReleaseError {
     /// ⚠ **The opposite direction from `requests`**, which drops what it cannot
     /// read: a dropped dataset costs the app its own data and surfaces as
     /// `not-found` for a key the publisher shipped. Argued on
-    /// [`crate::apps::datasets::DatasetError`].
-    Dataset(crate::apps::datasets::DatasetError),
+    /// [`crate::domain::apps::datasets::DatasetError`].
+    Dataset(crate::domain::apps::datasets::DatasetError),
 }
 
 impl std::fmt::Display for ReleaseError {
@@ -163,7 +163,7 @@ pub struct AppRelease {
     /// Presentation only.
     pub category: Option<String>,
     /// APPLICATION DRAFT 7 am. 1's `tags` — presentation only, read by
-    /// [`crate::apps::facets`] (`B-146`). ⚠ **Empty encodes as an ABSENT key**,
+    /// [`crate::domain::apps::facets`] (`B-146`). ⚠ **Empty encodes as an ABSENT key**,
     /// `datasets`' rule: every release minted before tags re-mints to the same
     /// bytes, so no pinned release hash moves.
     pub tags: Vec<String>,
@@ -197,7 +197,7 @@ pub struct AppRelease {
     ///
     /// ⛔ R9 is enforced at the decode boundary, so a `Dataset` reached through
     /// here has already had both halves checked.
-    pub datasets: Vec<crate::apps::datasets::Dataset>,
+    pub datasets: Vec<crate::domain::apps::datasets::Dataset>,
     /// §6 — what the release asks the host for: services, mount slots, handles
     /// and §7's reach. **Absent means it asks for nothing** (R5), which is
     /// [`AppRequests::NOTHING`] and is what this field holds for every release
@@ -206,7 +206,7 @@ pub struct AppRelease {
     /// ⛔ **A declaration, never a grant.** R5 has two gates and this is the
     /// first; the second is the adoption record's `granted` (§2.5, increment
     /// 4). Nothing in this type may be read as permission — see
-    /// [`crate::apps::requests`]'s module doc.
+    /// [`crate::domain::apps::requests`]'s module doc.
     pub requests: AppRequests,
     /// The app keeps saves, in this format version (R12).
     ///
@@ -285,7 +285,7 @@ impl AppRelease {
             None => Vec::new(),
             Some(items) => items
                 .iter()
-                .map(crate::apps::datasets::Dataset::decode)
+                .map(crate::domain::apps::datasets::Dataset::decode)
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(ReleaseError::Dataset)?,
         };
@@ -304,8 +304,8 @@ impl AppRelease {
             description: text("description"),
             category: text("category"),
             // Must-ignore when absent; lossy per element, never a refusal.
-            tags: get(crate::apps::format::TAGS_KEY)
-                .map(crate::apps::format::decode_tags)
+            tags: get(crate::domain::apps::format::TAGS_KEY)
+                .map(crate::domain::apps::format::decode_tags)
                 .unwrap_or_default(),
             glyph: text("glyph"),
             icon: get("icon").and_then(icon_body),
@@ -358,7 +358,7 @@ impl AppRelease {
         // key order, so where this is pushed never reaches the wire.)
         if !self.tags.is_empty() {
             f.push((
-                Value::Text(crate::apps::format::TAGS_KEY.into()),
+                Value::Text(crate::domain::apps::format::TAGS_KEY.into()),
                 Value::Array(self.tags.iter().map(text).collect()),
             ));
         }
@@ -469,13 +469,13 @@ where
     if blob.content_hash != named {
         return Err(PayloadRefusal::HashMismatch { named, got: blob.content_hash });
     }
-    crate::asset_store::reassemble_blob(named, |h| {
+    crate::adapters::storage::asset_store::reassemble_blob(named, |h| {
         // Every chunk is checked the same way, for the same reason: a lookup
         // that lies about one chunk lies about the payload.
         lookup(h).filter(|e| e.content_hash == *h)
     })
     .map_err(|e| {
-        use crate::asset_store::ResolveError;
+        use crate::adapters::storage::asset_store::ResolveError;
         match e {
             ResolveError::BlobMissing(h) | ResolveError::ChunkMissing(h) => {
                 PayloadRefusal::Unavailable(format!("content {} is not held", h.to_hex()))
@@ -545,7 +545,7 @@ mod tests {
     /// (`B-60` / `A-99` are not decided here).
     fn payload(bytes: &[u8]) -> (Hash, Vec<Entity>) {
         let s = store();
-        let (entry, closure) = crate::apps::assets::stage_bytes(bytes, &s).unwrap();
+        let (entry, closure) = crate::domain::apps::assets::stage_bytes(bytes, &s).unwrap();
         (entry.blob, closure)
     }
 
@@ -648,8 +648,8 @@ mod tests {
     /// nothing. An empty map here would have re-hashed the whole corpus.
     #[test]
     fn requests_survive_a_release_round_trip_and_asking_for_nothing_adds_no_key() {
-        use crate::app_reach::{Origins, Reach};
-        use crate::apps::requests::{AccessMode, AppRequests, Mount, Service};
+        use crate::domain::apps::app_reach::{Origins, Reach};
+        use crate::domain::apps::requests::{AccessMode, AppRequests, Mount, Service};
 
         let (h, _) = payload(b"<!doctype html><title>radio</title>");
 
@@ -706,7 +706,7 @@ mod tests {
     /// over, and the reason both are asserted in one test.
     #[test]
     fn datasets_survive_a_release_round_trip_and_r9_refuses_the_whole_release() {
-        use crate::apps::datasets::{dataset_for_bundle, Dataset, Supplier};
+        use crate::domain::apps::datasets::{dataset_for_bundle, Dataset, Supplier};
         use entity_ecf::{text, Value};
 
         let (h, _) = payload(b"<!doctype html><title>tinycore</title>");
@@ -726,8 +726,8 @@ mod tests {
 
         // The adapter's output, on a release: `x-assets`' index, as §2.3's.
         let s = store();
-        let mut idx = crate::apps::assets::AssetIndex::default();
-        let (entry, _) = crate::apps::assets::stage_bytes(b"vmlinuz", &s).unwrap();
+        let mut idx = crate::domain::apps::assets::AssetIndex::default();
+        let (entry, _) = crate::domain::apps::assets::stage_bytes(b"vmlinuz", &s).unwrap();
         idx.entries.insert("vmlinuz".to_string(), entry);
         let (image, _) = dataset_for_bundle("image", &idx).unwrap();
         let ships = AppRelease {
@@ -783,7 +783,7 @@ mod tests {
         assert_eq!(
             got,
             Err(ReleaseError::Dataset(
-                crate::apps::datasets::DatasetError::PublisherWithoutIndex("image".into())
+                crate::domain::apps::datasets::DatasetError::PublisherWithoutIndex("image".into())
             )),
             "a dataset the app could never read must refuse the release, not be dropped"
         );

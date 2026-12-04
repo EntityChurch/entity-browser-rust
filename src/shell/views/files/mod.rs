@@ -3,22 +3,22 @@
 //! `DESIGN-2026-09-14-b`. File Transfer is about **peers** (what a device
 //! offers, what I pull); Files is about **my files**: what apps kept, saves and
 //! their backups, apps' working files, and what I offer. It is a query over
-//! [`crate::file_kinds`], which decides what counts as a file, and every action
+//! [`crate::domain::files::file_kinds`], which decides what counts as a file, and every action
 //! it offers has exactly one implementation somewhere else:
 //!
 //! - save / offer / stop offering a kept file or an offer → the app-level
 //!   actions File Transfer already raises (`Action::SaveKeptFile`, …), which wake
 //!   this window too (`app::shows_own_files`);
-//! - backups, save files, imports → `crate::apps::saves`, shared with the Apps
+//! - backups, save files, imports → `crate::domain::apps::saves`, shared with the Apps
 //!   window's Saves panel;
-//! - a working file's bytes → `crate::apps::workspace::read`.
+//! - a working file's bytes → `crate::domain::apps::workspace::read`.
 //!
 //! # Which place you were looking at IS persisted — and this doc said the
 //! opposite until 2026-10-29
 //!
 //! It read: *"No persisted window state, deliberately: which place someone is
 //! looking at is not a fact about the profile."* The reasoning behind it was
-//! AP42's reused window-id slot, which [`crate::window_hydration`] now owns
+//! AP42's reused window-id slot, which [`crate::shell::windowing::window_hydration`] now owns
 //! through the `entity_type` discriminator — so the cost that sentence was
 //! avoiding is paid for elsewhere, and the concession is spent (B-50).
 //!
@@ -47,13 +47,13 @@ use std::sync::{Arc, Mutex};
 use entity_entity::Entity;
 
 #[allow(unused_imports)]
-use crate::action::Action;
-use crate::file_kinds::{self, FileRef, Place};
+use crate::shell::action::Action;
+use crate::domain::files::file_kinds::{self, FileRef, Place};
 #[allow(unused_imports)]
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 #[allow(unused_imports)]
-use crate::window::{WindowId, WindowType, WindowView};
-use crate::window_watch::WindowWatch;
+use crate::shell::windowing::window::{WindowId, WindowType, WindowView};
+use crate::adapters::entity::window_watch::WindowWatch;
 use output::{FilesNotice, FilesOutput};
 
 pub const TYPE_NAME: &str = "Files"; // i18n-ignore — identity key; display via window.files
@@ -111,7 +111,7 @@ pub const DELETE_EVENT: &str = "files_delete";
 pub const MOVE_EVENT: &str = "files_move";
 /// Find by name across every folder of the place (`value` = the words).
 pub const SEARCH_EVENT: &str = "files_search";
-/// Find by kind (`value` = [`crate::file_types::Find::key`], or `""` for any).
+/// Find by kind (`value` = [`crate::base::file_types::Find::key`], or `""` for any).
 pub const FIND_EVENT: &str = "files_find";
 /// ⭐ `B-148`: `"go"` starts the batch the person was asked about, `"stop"` ends
 /// the running one at its next file.
@@ -165,7 +165,7 @@ pub type ExportPlan = Vec<(String, u64, ExportSource)>;
 /// Hand bytes to the browser as a download. Native: nothing to hand them to.
 fn save_file_bytes(name: &str, bytes: &[u8]) -> Result<(), String> {
     #[cfg(target_arch = "wasm32")]
-    return crate::ops::download::save_bytes(name, bytes);
+    return crate::adapters::entity::ops::download::save_bytes(name, bytes);
     #[cfg(not(target_arch = "wasm32"))]
     {
         let _ = (name, bytes);
@@ -192,7 +192,7 @@ const UPLOAD_REPAINT_MS: f64 = 1_000.0;
 
 /// Entity type of this window's persisted view-state. Window ids are **reused**
 /// across a reload, so another window type's state can sit at this path — the
-/// discriminator is what keeps it out ([`crate::window_hydration`], AP42).
+/// discriminator is what keeps it out ([`crate::shell::windowing::window_hydration`], AP42).
 pub const STATE_TYPE: &str = "app/state/files_view";
 
 /// This window's durable view-state: **the place a person picked**, and nothing
@@ -286,15 +286,15 @@ pub struct FilesWindow {
     /// Shared with the async keep of an added file, which reports when it lands.
     notice: Rc<RefCell<Option<FilesNotice>>>,
     /// A folder-share change being answered from the tree (`B-176` item 4).
-    share_ack: Rc<RefCell<Option<crate::monitor::save_ack::ShareAck>>>,
+    share_ack: Rc<RefCell<Option<crate::shell::monitor::save_ack::ShareAck>>>,
     /// The save mark for the action being handled, taken BEFORE its writes
-    /// ([`crate::monitor::save_ack::Written`]); [`Self::say_saved`] reads it.
-    save_mark: RefCell<Option<crate::monitor::save_ack::Written>>,
+    /// ([`crate::shell::monitor::save_ack::Written`]); [`Self::say_saved`] reads it.
+    save_mark: RefCell<Option<crate::shell::monitor::save_ack::Written>>,
     /// ⭐ `B-148`: **closed while an upload batch runs**, so the folder's own
     /// writes stop rebuilding this window once per landed file — the batch
     /// repaints on its own clock instead ([`UPLOAD_REPAINT_MS`]) and once at
     /// the end. Gates only the `files/` domain subscription.
-    upload_gate: crate::window_watch::RebuildGate,
+    upload_gate: crate::adapters::entity::window_watch::RebuildGate,
     #[allow(dead_code)] // read on the wasm render path
     inbox: Inbox,
     #[allow(dead_code)] // filled on the wasm render path
@@ -311,7 +311,7 @@ pub struct FilesWindow {
     form: RefCell<Option<output::Form>>,
     moving: RefCell<Option<output::Entry>>,
     search: RefCell<String>,
-    find: Cell<Option<crate::file_types::Find>>,
+    find: Cell<Option<crate::base::file_types::Find>>,
     /// Releases *Open with* has asked for this session (`{publisher}:{hex}`),
     /// so a render does not ask twice — the Apps window's `refreshed` rule.
     #[allow(dead_code)] // filled on the wasm render path
@@ -331,23 +331,23 @@ pub struct FilesWindow {
 /// Is the app with this R12 key running in this tab with its files hosted?
 #[cfg(target_arch = "wasm32")]
 fn app_running(app_key: &str) -> bool {
-    crate::dom::app_fs::is_running(app_key)
+    crate::shell::dom::app_fs::is_running(app_key)
 }
 #[cfg(not(target_arch = "wasm32"))]
 fn app_running(_app_key: &str) -> bool {
     false
 }
 
-/// [`FilesWindow`]'s notice line as a [`crate::monitor::save_ack::NoticeSlot`].
+/// [`FilesWindow`]'s notice line as a [`crate::shell::monitor::save_ack::NoticeSlot`].
 struct FilesSlot {
     notice: Rc<RefCell<Option<FilesNotice>>>,
-    dirty: crate::window_watch::DirtyFlag,
+    dirty: crate::adapters::entity::window_watch::DirtyFlag,
 }
 
 /// [`FilesWindow::saying`]'s result: say a flow's outcome against its mark.
 #[cfg(target_arch = "wasm32")]
 struct Saying {
-    written: crate::monitor::save_ack::Written,
+    written: crate::shell::monitor::save_ack::Written,
     slot: FilesSlot,
 }
 
@@ -358,13 +358,13 @@ impl Saying {
     /// at once.
     fn say(self, said: FilesNotice) {
         match said {
-            FilesNotice::Info(done) => crate::monitor::save_ack::acknowledge(self.written.again(), done, self.slot),
-            FilesNotice::Error(why) => crate::monitor::save_ack::NoticeSlot::show(&self.slot, why, true),
+            FilesNotice::Info(done) => crate::shell::monitor::save_ack::acknowledge(self.written.again(), done, self.slot),
+            FilesNotice::Error(why) => crate::shell::monitor::save_ack::NoticeSlot::show(&self.slot, why, true),
         }
     }
 }
 
-impl crate::monitor::save_ack::NoticeSlot for FilesSlot {
+impl crate::shell::monitor::save_ack::NoticeSlot for FilesSlot {
     fn key(&self) -> usize {
         Rc::as_ptr(&self.notice) as *const () as usize
     }
@@ -395,7 +395,7 @@ impl FilesWindow {
             notice: Rc::new(RefCell::new(None)),
             share_ack: Rc::new(RefCell::new(None)),
             save_mark: RefCell::new(None),
-            upload_gate: crate::window_watch::RebuildGate::open(),
+            upload_gate: crate::adapters::entity::window_watch::RebuildGate::open(),
             inbox: Rc::new(RefCell::new(None)),
             adds: Rc::new(RefCell::new(Vec::new())),
             upload: Rc::new(upload::Batch::default()),
@@ -414,7 +414,7 @@ impl FilesWindow {
 
     /// ⛔⛔ **`D27` for every kept folder, including one kept AFTER this window
     /// opened.** The panel reads the engine's open conflicts synchronously
-    /// ([`crate::folder_sync::conflicts`]); on the Worker arm that read sees
+    /// ([`crate::domain::files::folder_sync::conflicts`]); on the Worker arm that read sees
     /// only a subscribed prefix. Subscribing once, at construction, left a
     /// folder kept from this very window with a cold mirror — and the cost was
     /// not a stale panel: the kernel reported `merged_with_conflicts`, the panel
@@ -423,9 +423,9 @@ impl FilesWindow {
     /// nothing shown to either person (`B-123`, `MODE=worker`, 2026-11-12).
     /// A late `observe` snapshots what is already there, so this backfills.
     fn watch_kept_conflicts(&mut self, peers: &Peers) {
-        for (id, _) in crate::folder_sync::list_kept(peers, &self.peer_id) {
+        for (id, _) in crate::domain::files::folder_sync::list_kept(peers, &self.peer_id) {
             if self.conflicts_watched.insert(id.clone()) {
-                peers.watch_prefix(&mut self.watch, &self.peer_id, crate::folder_sync::conflicts_prefix(&self.peer_id, &id));
+                peers.watch_prefix(&mut self.watch, &self.peer_id, crate::domain::files::folder_sync::conflicts_prefix(&self.peer_id, &id));
                 self.watch.mark_dirty();
             }
         }
@@ -435,7 +435,7 @@ impl FilesWindow {
         WindowType {
             name: TYPE_NAME,
             description: "This device's own files: kept by apps, saves, working files, offers", // i18n-ignore — dead_code
-            scope: crate::window::WindowScope::Peer,
+            scope: crate::shell::windowing::window::WindowScope::Peer,
             create: |id, peer_id, pm| {
                 // E2e-only, and OPT-IN by `?demo_workspace`: a workspace with a
                 // nested path, the only stored shape that makes this window draw
@@ -449,9 +449,9 @@ impl FilesWindow {
                 // first-non-empty fallback), so seeding unconditionally broke a
                 // passing gate. See `views::games::ensure_demo_workspace`.
                 #[cfg(all(feature = "demo-apps", target_arch = "wasm32"))]
-                crate::views::games::ensure_demo_workspace(pm, peer_id);
+                crate::shell::views::games::ensure_demo_workspace(pm, peer_id);
                 let mut window = FilesWindow::new(id, peer_id.to_string());
-                let domain = crate::person_files::watch_prefixes(peer_id);
+                let domain = crate::domain::files::person_files::watch_prefixes(peer_id);
                 for prefix in file_kinds::watch_prefixes(peer_id) {
                     let gate = domain.contains(&prefix).then(|| window.upload_gate.clone());
                     pm.watch_prefix_gated(&mut window.watch, peer_id, prefix, gate);
@@ -470,7 +470,7 @@ impl FilesWindow {
                     crate::app_paths::shares_prefix(crate::app_paths::APP_ID, peer_id),
                 );
                 // What a share verb's answer is read from (`ShareAck`).
-                for prefix in crate::share::status_watch_prefixes(peer_id) {
+                for prefix in crate::domain::share::status_watch_prefixes(peer_id) {
                     pm.watch_prefix(&mut window.watch, peer_id, prefix);
                 }
                 // ⛔ `D27` again, and **the census caught this one rather than a
@@ -492,10 +492,10 @@ impl FilesWindow {
                 // another peer's, what their last sync found, and the engine's
                 // open conflicts for each — and for a folder kept later, from
                 // `tick` and after every action (`watch_kept_conflicts`).
-                pm.watch_prefix(&mut window.watch, peer_id, crate::folder_sync::kept_prefix(peer_id));
-                pm.watch_prefix(&mut window.watch, peer_id, crate::folder_sync::status_prefix(peer_id));
+                pm.watch_prefix(&mut window.watch, peer_id, crate::domain::files::folder_sync::kept_prefix(peer_id));
+                pm.watch_prefix(&mut window.watch, peer_id, crate::domain::files::folder_sync::status_prefix(peer_id));
                 // *Syncing…* is memory, not the tree (`is_syncing`).
-                crate::folder_sync::watch_syncing(window.watch.flag());
+                crate::domain::files::folder_sync::watch_syncing(window.watch.flag());
                 window.watch_kept_conflicts(pm);
                 // The cold read; `hydrate_durable` is the authoritative
                 // correction. No subscription on the state path: this window is
@@ -530,10 +530,10 @@ impl FilesWindow {
     fn hydration_job(
         &self,
         peers: &Peers,
-    ) -> Option<impl std::future::Future<Output = crate::window::Hydration> + 'static> {
+    ) -> Option<impl std::future::Future<Output = crate::shell::windowing::window::Hydration> + 'static> {
         let adopt = self.chosen.clone();
         let witness = self.chosen.clone();
-        crate::window_hydration::durable_hydration_job(
+        crate::shell::windowing::window_hydration::durable_hydration_job(
             peers,
             &self.peer_id,
             self.state_path(),
@@ -545,10 +545,10 @@ impl FilesWindow {
     }
 
     #[cfg(test)]
-    async fn hydrate_durable_for_test(&self, peers: &Peers) -> crate::window::Hydration {
+    async fn hydrate_durable_for_test(&self, peers: &Peers) -> crate::shell::windowing::window::Hydration {
         match self.hydration_job(peers) {
             Some(job) => job.await,
-            None => crate::window::Hydration::AlreadyResolved,
+            None => crate::shell::windowing::window::Hydration::AlreadyResolved,
         }
     }
 
@@ -565,7 +565,7 @@ impl FilesWindow {
             Some(mark) => mark.again(),
             None => peers.written_so_far(&self.peer_id),
         };
-        crate::monitor::save_ack::acknowledge(written, done, self.notice_slot());
+        crate::shell::monitor::save_ack::acknowledge(written, done, self.notice_slot());
     }
 
     /// ⭐ For a flow that writes **later, in a spawned task**: a mark taken now,
@@ -590,29 +590,29 @@ impl FilesWindow {
             .map(|p| (*p, rows.iter().filter(|r| r.place() == *p).count()))
             .collect();
         let place = self.showing_place(&rows);
-        let rows: Vec<crate::file_kinds::FileRow> = rows.into_iter().filter(|r| r.place() == place).collect();
+        let rows: Vec<crate::domain::files::file_kinds::FileRow> = rows.into_iter().filter(|r| r.place() == place).collect();
         // ⭐ `B-83`: the place's folder tree, derived from the same rows — so the
         // chip's count, the export's contents and the list a person walks cannot
         // disagree about what is in a place (`AP83`).
-        let mut tree = crate::file_tree::folder_of(&rows, place);
+        let mut tree = crate::domain::files::file_tree::folder_of(&rows, place);
         // ⭐⭐ `B-106` step 2: the person's folders, which a row-derived tree
         // cannot produce on its own — an EMPTY folder has no rows, and a label
         // is not a path. Only in *My files*, which is the place the person's own
         // files are a lens over.
-        let root = crate::person_files::root_folder_id(peers, &self.peer_id);
+        let root = crate::domain::files::person_files::root_folder_id(peers, &self.peer_id);
         let folder_labels = if place == Place::MyFiles {
-            let listed = crate::person_files::list_folders(peers, &self.peer_id);
+            let listed = crate::domain::files::person_files::list_folders(peers, &self.peer_id);
             // ⭐ `B-131`: empty directories, which no file row can produce.
             for f in &listed {
-                for dir in crate::person_files::read_folder(peers, &self.peer_id, &f.id).empty_directories {
-                    crate::file_tree::add_folder_path(&mut tree, &format!("{}/{dir}", f.id));
+                for dir in crate::domain::files::person_files::read_folder(peers, &self.peer_id, &f.id).empty_directories {
+                    crate::domain::files::file_tree::add_folder_path(&mut tree, &format!("{}/{dir}", f.id));
                 }
             }
-            let labels = crate::person_files::display_labels(&listed);
-            crate::file_tree::label_folders(&mut tree, &labels);
+            let labels = crate::domain::files::person_files::display_labels(&listed);
+            crate::domain::files::file_tree::label_folders(&mut tree, &labels);
             // ⭐ `S-2`: the root folder's contents are the top of My files.
             if let Some(root) = &root {
-                crate::file_tree::lift_root(&mut tree, root);
+                crate::domain::files::file_tree::lift_root(&mut tree, root);
             }
             labels
         } else {
@@ -640,10 +640,10 @@ impl FilesWindow {
             .flatten();
         let unreadable = open
             .as_ref()
-            .map(|(id, _)| crate::person_files::read_folder(peers, &self.peer_id, id).unreadable)
+            .map(|(id, _)| crate::domain::files::person_files::read_folder(peers, &self.peer_id, id).unreadable)
             .unwrap_or_default();
         let folder_sharing = open.as_ref().map(|(id, _)| self.folder_sharing(peers, id, &folder_labels));
-        let kept = crate::folder_sync::list_kept(peers, &self.peer_id);
+        let kept = crate::domain::files::folder_sync::list_kept(peers, &self.peer_id);
         let mut browse = self.browse(place, &rows, &folder, &cwd, &folder_labels, root.as_deref());
         if let Some(output::Form::OpenWith { name, .. }) = &browse.form {
             browse.open_with = Some(self.open_with_choices(peers, name));
@@ -671,16 +671,16 @@ impl FilesWindow {
                 let state = self.shared.borrow();
                 state.showing.then(|| {
                     let mut out =
-                        shared::SharedOutput::from_state(&state, |pid| crate::views::display_name(peers, pid));
+                        shared::SharedOutput::from_state(&state, |pid| crate::shell::views::display_name(peers, pid));
                     out.open_kept_as = out.open.as_ref().and_then(|(f, _, _)| {
-                        crate::folder_sync::kept_as(&kept, &f.owner, &f.folder_id)
+                        crate::domain::files::folder_sync::kept_as(&kept, &f.owner, &f.folder_id)
                     });
                     out
                 })
             },
             kept: open.as_ref().and_then(|(id, _)| {
                 let (_, k) = kept.iter().find(|(kid, _)| kid == id)?;
-                let conflicts = crate::folder_sync::conflicts(peers, &self.peer_id, id);
+                let conflicts = crate::domain::files::folder_sync::conflicts(peers, &self.peer_id, id);
                 // A comparison outlives its conflict only until the next render.
                 let compare = self
                     .compare
@@ -690,9 +690,9 @@ impl FilesWindow {
                     .map(|(_, c)| c.clone());
                 Some(output::KeptView {
                     folder_id: id.clone(),
-                    from_name: crate::views::display_name(peers, &k.from),
-                    status: crate::folder_sync::status(peers, &self.peer_id, id),
-                    syncing: crate::folder_sync::is_syncing(id),
+                    from_name: crate::shell::views::display_name(peers, &k.from),
+                    status: crate::domain::files::folder_sync::status(peers, &self.peer_id, id),
+                    syncing: crate::domain::files::folder_sync::is_syncing(id),
                     conflicts,
                     compare,
                 })
@@ -705,9 +705,9 @@ impl FilesWindow {
     /// own folder, which the window already watches.
     fn keep_both_view(&self, peers: &Peers, folder_id: &str) -> output::KeepBothView {
         let record = peers
-            .get_entity(&self.peer_id, &crate::person_files::folder_record_path(&self.peer_id, folder_id))
-            .and_then(|e| crate::person_files::Folder::from_entity(&e).ok());
-        let pairs = crate::folder_sync::keep_both_pairs(&crate::person_files::read_folder(peers, &self.peer_id, folder_id).files);
+            .get_entity(&self.peer_id, &crate::domain::files::person_files::folder_record_path(&self.peer_id, folder_id))
+            .and_then(|e| crate::domain::files::person_files::Folder::from_entity(&e).ok());
+        let pairs = crate::domain::files::folder_sync::keep_both_pairs(&crate::domain::files::person_files::read_folder(peers, &self.peer_id, folder_id).files);
         let compare = self
             .compare
             .borrow()
@@ -716,7 +716,7 @@ impl FilesWindow {
             .map(|(_, c)| c.clone());
         output::KeepBothView {
             folder_id: folder_id.to_string(),
-            on: crate::person_files::MergeRule::keeps_both(record.as_ref().and_then(|f| f.merge.as_ref())),
+            on: crate::domain::files::person_files::MergeRule::keeps_both(record.as_ref().and_then(|f| f.merge.as_ref())),
             pairs,
             compare,
         }
@@ -730,11 +730,11 @@ impl FilesWindow {
             // (an absent rule equals the explicit default, F-13) and *off*
             // writes the one rule that differs from it.
             "on" => None,
-            "off" => Some(crate::person_files::MergeRule::choose()),
+            "off" => Some(crate::domain::files::person_files::MergeRule::choose()),
             _ => return,
         };
         let Some(_dispatch) = peers.dispatch_handle(&self.peer_id) else {
-            self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
+            self.say(FilesNotice::Error(crate::domain::files::file_offer::not_routed_message(&self.peer_id)));
             return;
         };
         #[cfg(target_arch = "wasm32")]
@@ -742,7 +742,7 @@ impl FilesWindow {
             // A refused write is the notice; the toggle redraws from the tree.
             let (notice, flag, id, dispatch) = (self.notice.clone(), self.watch.flag(), folder_id.to_string(), _dispatch.clone());
             wasm_bindgen_futures::spawn_local(async move {
-                if let Err(why) = crate::person_files::set_merge_rule(&dispatch, &id, rule).await {
+                if let Err(why) = crate::domain::files::person_files::set_merge_rule(&dispatch, &id, rule).await {
                     *notice.borrow_mut() = Some(FilesNotice::Error(why));
                 }
                 flag.mark();
@@ -761,9 +761,9 @@ impl FilesWindow {
             "copy" => true,
             _ => return,
         };
-        let Some(original) = crate::person_files::keep_both_original(copy).map(str::to_string) else { return };
+        let Some(original) = crate::domain::files::person_files::keep_both_original(copy).map(str::to_string) else { return };
         let Some(_dispatch) = peers.dispatch_handle(&self.peer_id) else {
-            self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
+            self.say(FilesNotice::Error(crate::domain::files::file_offer::not_routed_message(&self.peer_id)));
             return;
         };
         *self.compare.borrow_mut() = None;
@@ -771,7 +771,7 @@ impl FilesWindow {
         {
             let (saying, id, copy, dispatch) = (self.saying(peers), folder_id.to_string(), copy.to_string(), _dispatch.clone());
             wasm_bindgen_futures::spawn_local(async move {
-                let said = match crate::folder_sync::keep_one_copy(&dispatch, &id, &original, &copy, keep_copy).await {
+                let said = match crate::domain::files::folder_sync::keep_one_copy(&dispatch, &id, &original, &copy, keep_copy).await {
                     Ok(()) => FilesNotice::Info(crate::i18n::t("files.keep_both_settled", &[("name", &original)])),
                     Err(why) => FilesNotice::Error(crate::i18n::t("files.conflict_failed", &[("name", &original), ("why", &why)])),
                 };
@@ -788,9 +788,9 @@ impl FilesWindow {
             *self.compare.borrow_mut() = None;
             return;
         };
-        let Some(original) = crate::person_files::keep_both_original(copy).map(str::to_string) else { return };
+        let Some(original) = crate::domain::files::person_files::keep_both_original(copy).map(str::to_string) else { return };
         let Some(_dispatch) = peers.dispatch_handle(&self.peer_id) else {
-            self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
+            self.say(FilesNotice::Error(crate::domain::files::file_offer::not_routed_message(&self.peer_id)));
             return;
         };
         let view = |load| output::CompareView { path: copy.to_string(), load };
@@ -799,7 +799,7 @@ impl FilesWindow {
         {
             let (slot, flag, id, copy) = (self.compare.clone(), self.watch.flag(), folder_id.to_string(), copy.to_string());
             wasm_bindgen_futures::spawn_local(async move {
-                let load = match crate::folder_sync::compare_copies(&_dispatch, &id, &original, &copy).await {
+                let load = match crate::domain::files::folder_sync::compare_copies(&_dispatch, &id, &original, &copy).await {
                     Ok(c) => output::CompareLoad::Ready(c),
                     Err(why) => output::CompareLoad::Failed(why),
                 };
@@ -828,7 +828,7 @@ impl FilesWindow {
             .find(|(id, _)| id == folder_id)
             .map(|(_, shown)| shown.clone())
             .unwrap_or_else(|| folder_id.to_string());
-        let name = |pid: &str| (pid.to_string(), crate::views::display_name(peers, pid));
+        let name = |pid: &str| (pid.to_string(), crate::shell::views::display_name(peers, pid));
         let shared_with: Vec<(String, String)> = self
             .folder_share(peers, folder_id)
             .map(|s| s.grantees().iter().map(|g| name(g)).collect())
@@ -836,7 +836,7 @@ impl FilesWindow {
         // Everyone this profile has ever connected to, minus the ones already
         // on the list — by difference, so the two controls cannot offer the
         // same peer.
-        let candidates: Vec<(String, String)> = crate::connections::read_connections(peers)
+        let candidates: Vec<(String, String)> = crate::adapters::connectivity::connections::read_connections(peers)
             .into_iter()
             .map(|c| c.remote_pid)
             .filter(|pid| !shared_with.iter().any(|(id, _)| id == pid))
@@ -856,9 +856,9 @@ impl FilesWindow {
     /// This folder's share record, if one has been authored — found by the id
     /// the product itself would give it, so the reader and the writer cannot
     /// disagree about which row is this folder's.
-    fn folder_share(&self, peers: &Peers, folder_id: &str) -> Option<crate::share::Share> {
-        let want = crate::share::Share::folder(&self.peer_id, folder_id, "", Vec::new(), 0).id();
-        crate::share::read_own_shares(peers, &self.peer_id).into_iter().find(|s| s.id() == want)
+    fn folder_share(&self, peers: &Peers, folder_id: &str) -> Option<crate::domain::share::Share> {
+        let want = crate::domain::share::Share::folder(&self.peer_id, folder_id, "", Vec::new(), 0).id();
+        crate::domain::share::read_own_shares(peers, &self.peer_id).into_iter().find(|s| s.id() == want)
     }
 
     /// Which of the person's folders the current `cwd` is inside, if any — the
@@ -878,7 +878,7 @@ impl FilesWindow {
     /// without this a `cwd` from `Workspace` that happened to equal a folder id
     /// would place a dropped file into that folder. **Measured: the gate caught
     /// it**, which is why the decision is one function and not two.
-    fn showing_place(&self, rows: &[crate::file_kinds::FileRow]) -> Place {
+    fn showing_place(&self, rows: &[crate::domain::files::file_kinds::FileRow]) -> Place {
         self.chosen.lock().unwrap().chosen.unwrap_or_else(|| {
             self.settled.get().unwrap_or_else(|| {
                 let first =
@@ -907,13 +907,13 @@ impl FilesWindow {
     fn browse(
         &self,
         place: Place,
-        rows: &[crate::file_kinds::FileRow],
-        folder: &crate::file_tree::Folder,
+        rows: &[crate::domain::files::file_kinds::FileRow],
+        folder: &crate::domain::files::file_tree::Folder,
         cwd: &str,
         labels: &[(String, String)],
         root: Option<&str>,
     ) -> output::Browse {
-        use crate::file_types::{group_of, Group};
+        use crate::base::file_types::{group_of, Group};
         let editable = place == Place::MyFiles;
         let search = self.search.borrow().trim().to_string();
         let find = self.find.get();
@@ -923,7 +923,7 @@ impl FilesWindow {
             }
             labels.iter().find(|(i, _)| i == id).map(|(_, l)| l.clone()).unwrap_or_else(|| id.to_string())
         };
-        let file_item = |row: &crate::file_kinds::FileRow, detail: Option<String>| output::Item {
+        let file_item = |row: &crate::domain::files::file_kinds::FileRow, detail: Option<String>| output::Item {
             entry: Some(output::Entry::File(row.file.clone())),
             name: row.name.clone(),
             group: group_of(&row.name),
@@ -934,7 +934,7 @@ impl FilesWindow {
             open_path: None,
             row: Some(row.clone()),
         };
-        let owner_detail = |row: &crate::file_kinds::FileRow| -> Option<String> {
+        let owner_detail = |row: &crate::domain::files::file_kinds::FileRow| -> Option<String> {
             let mut parts = Vec::new();
             if !row.owner.is_empty() {
                 parts.push(row.owner.clone());
@@ -1046,18 +1046,18 @@ impl FilesWindow {
     /// fetch — and says how many it is still waiting on rather than showing a
     /// list that silently omits them.
     fn open_with_choices(&self, peers: &Peers, name: &str) -> output::OpenWith {
-        use crate::apps::launcher::AppPin;
-        let ext = crate::app_fs::ext_of(name);
-        let launcher = crate::views::games::resolve_launcher(peers, &self.peer_id);
+        use crate::domain::apps::launcher::AppPin;
+        let ext = crate::domain::apps::app_fs::ext_of(name);
+        let launcher = crate::shell::views::games::resolve_launcher(peers, &self.peer_id);
         let remembered = peers
-            .get_entity(&self.peer_id, &crate::app_fs::remembered_path(&self.peer_id))
-            .map(|e| crate::app_fs::remembered_from_entity(&e))
+            .get_entity(&self.peer_id, &crate::domain::apps::app_fs::remembered_path(&self.peer_id))
+            .map(|e| crate::domain::apps::app_fs::remembered_from_entity(&e))
             .unwrap_or_default();
         let mut known = Vec::new();
         let mut pending = 0;
         for app in &launcher.apps {
             let AppPin::Release(hash) = app.pin else { continue };
-            let entry = crate::apps::catalog::CatalogEntry {
+            let entry = crate::domain::apps::catalog::CatalogEntry {
                 id: app.id.clone(),
                 release: hash,
                 name: None,
@@ -1066,31 +1066,31 @@ impl FilesWindow {
                 description: None,
                 tags: Vec::new(),
             };
-            match crate::apps::view::read_app(peers, &self.peer_id, &app.publisher, &entry) {
+            match crate::domain::apps::view::read_app(peers, &self.peer_id, &app.publisher, &entry) {
                 Ok(v) => known.push((app, v.release.requests.opens.clone())),
-                Err(crate::apps::view::ViewError::ReleaseMissing(_)) if app.origin.is_some() => {
+                Err(crate::domain::apps::view::ViewError::ReleaseMissing(_)) if app.origin.is_some() => {
                     pending += 1;
                     self.ask_release(peers, app, hash);
                 }
                 Err(_) => {}
             }
         }
-        let openers: Vec<crate::app_fs::Opener<'_>> = known
+        let openers: Vec<crate::domain::apps::app_fs::Opener<'_>> = known
             .iter()
-            .map(|(a, opens)| crate::app_fs::Opener { selection: a.selection_key(), name: a.name.clone(), opens })
+            .map(|(a, opens)| crate::domain::apps::app_fs::Opener { selection: a.selection_key(), name: a.name.clone(), opens })
             .collect();
         let candidates = ext
             .as_deref()
-            .map(|x| crate::app_fs::candidates(x, &openers, remembered.get(x).map(String::as_str)))
+            .map(|x| crate::domain::apps::app_fs::candidates(x, &openers, remembered.get(x).map(String::as_str)))
             .unwrap_or_default();
         let choices = candidates
             .into_iter()
             .filter_map(|c| {
                 let app = launcher.find(&c.selection)?;
                 let AppPin::Release(hash) = app.pin else { return None };
-                let release = crate::apps::foreign::ReleaseRef { publisher: app.publisher.clone(), id: app.id.clone(), hash };
+                let release = crate::domain::apps::foreign::ReleaseRef { publisher: app.publisher.clone(), id: app.id.clone(), hash };
                 let launch = (!app_running(&app.state_key()))
-                    .then(|| crate::entity_ref::EntityRef::live(&app.publisher, format!("/{}", release.tree_key())));
+                    .then(|| crate::base::entity_ref::EntityRef::live(&app.publisher, format!("/{}", release.tree_key())));
                 Some(output::OpenChoice { selection: c.selection, name: c.name, edit: c.edit, launch })
             })
             .collect();
@@ -1099,25 +1099,25 @@ impl FilesWindow {
 
     /// Fetch one release *Open with* needs, once per session.
     #[cfg(target_arch = "wasm32")]
-    fn ask_release(&self, peers: &Peers, app: &crate::apps::launcher::LauncherApp, hash: entity_hash::Hash) {
+    fn ask_release(&self, peers: &Peers, app: &crate::domain::apps::launcher::LauncherApp, hash: entity_hash::Hash) {
         let Some(origin) = app.origin.clone() else { return };
         let key = format!("{}:{}", app.publisher, hash.to_hex());
         if !self.releases_asked.borrow_mut().insert(key) {
             return;
         }
         let Some(writer) = peers.writer_handle_for(&self.peer_id) else { return };
-        let rref = crate::apps::foreign::ReleaseRef { publisher: app.publisher.clone(), id: app.id.clone(), hash };
+        let rref = crate::domain::apps::foreign::ReleaseRef { publisher: app.publisher.clone(), id: app.id.clone(), hash };
         let dirty = self.watch.flag();
         let window_id = self.window_id;
         wasm_bindgen_futures::spawn_local(async move {
-            if crate::views::games::fetch_release(&writer, &origin, &rref, Some(window_id)).await {
+            if crate::shell::views::games::fetch_release(&writer, &origin, &rref, Some(window_id)).await {
                 dirty.mark();
             }
         });
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn ask_release(&self, _peers: &Peers, _app: &crate::apps::launcher::LauncherApp, _hash: entity_hash::Hash) {}
+    fn ask_release(&self, _peers: &Peers, _app: &crate::domain::apps::launcher::LauncherApp, _hash: entity_hash::Hash) {}
 
     /// ⭐ **Open with, the host's half** (§8): the person's choice IS the pick.
     /// Grant the file as an open pick would (write for `edit`, read for
@@ -1140,23 +1140,23 @@ impl FilesWindow {
         let (folder, rel) = entry.in_folder().ok_or("not a file in one of your folders")?; // i18n-ignore
         let choices = self.open_with_choices(peers, &name);
         let choice = choices.choices.iter().find(|c| c.selection == selection).ok_or("that app no longer opens this file")?; // i18n-ignore
-        let launcher = crate::views::games::resolve_launcher(peers, &self.peer_id);
+        let launcher = crate::shell::views::games::resolve_launcher(peers, &self.peer_id);
         let app = launcher.find(selection).ok_or("that app is not installed here")?; // i18n-ignore
         let writer = peers.writer_handle_for(&self.peer_id).ok_or("this profile cannot write")?; // i18n-ignore
         let app_key = app.state_key();
         let me = &self.peer_id;
-        let prefix = crate::app_fs::grants_prefix(me, &app_key);
-        let grants: Vec<crate::app_fs::Grant> = crate::apps::workspace::WorkStore::list(&writer, &prefix)
+        let prefix = crate::domain::apps::app_fs::grants_prefix(me, &app_key);
+        let grants: Vec<crate::domain::apps::app_fs::Grant> = crate::domain::apps::workspace::WorkStore::list(&writer, &prefix)
             .into_iter()
-            .filter_map(|p| crate::apps::workspace::WorkStore::get(&writer, &p))
-            .filter_map(|e| crate::app_fs::Grant::from_entity(&e).ok())
+            .filter_map(|p| crate::domain::apps::workspace::WorkStore::get(&writer, &p))
+            .filter_map(|e| crate::domain::apps::app_fs::Grant::from_entity(&e).ok())
             .collect();
-        let mode = if choice.edit { crate::app_fs::Mode::Write } else { crate::app_fs::Mode::Read };
-        let grant = crate::app_fs::grant_for(&grants, folder, rel, crate::app_fs::Kind::File, mode, crate::share::now_epoch_ms());
-        writer.put(crate::app_fs::grant_path(me, &app_key, &grant.handle), grant.to_entity()?);
-        writer.put(crate::app_fs::open_request_path(me, &app_key), crate::app_fs::open_request_entity(&grant.handle)?);
+        let mode = if choice.edit { crate::domain::apps::app_fs::Mode::Write } else { crate::domain::apps::app_fs::Mode::Read };
+        let grant = crate::domain::apps::app_fs::grant_for(&grants, folder, rel, crate::domain::apps::app_fs::Kind::File, mode, crate::domain::share::now_epoch_ms());
+        writer.put(crate::domain::apps::app_fs::grant_path(me, &app_key, &grant.handle), grant.to_entity()?);
+        writer.put(crate::domain::apps::app_fs::open_request_path(me, &app_key), crate::domain::apps::app_fs::open_request_entity(&grant.handle)?);
         if let Some(ext) = &choices.ext {
-            crate::app_fs::remember_opener(peers, me, ext, selection);
+            crate::domain::apps::app_fs::remember_opener(peers, me, ext, selection);
         }
         tracing::info!(app = %app_key, mode = mode.as_str(), "files: open with");
         *self.form.borrow_mut() = None;
@@ -1167,7 +1167,7 @@ impl FilesWindow {
     fn entry_name(&self, peers: &Peers, entry: &output::Entry) -> String {
         match entry {
             output::Entry::Folder { id } => {
-                crate::person_files::display_labels(&crate::person_files::list_folders(peers, &self.peer_id))
+                crate::domain::files::person_files::display_labels(&crate::domain::files::person_files::list_folders(peers, &self.peer_id))
                     .into_iter()
                     .find(|(i, _)| i == id)
                     .map(|(_, l)| l)
@@ -1196,8 +1196,8 @@ impl FilesWindow {
 
     /// The person's folder and the path inside it that the window is showing.
     fn here(&self, peers: &Peers) -> Option<(String, String)> {
-        let labels = crate::person_files::display_labels(&crate::person_files::list_folders(peers, &self.peer_id));
-        let root = crate::person_files::root_folder_id(peers, &self.peer_id);
+        let labels = crate::domain::files::person_files::display_labels(&crate::domain::files::person_files::list_folders(peers, &self.peer_id));
+        let root = crate::domain::files::person_files::root_folder_id(peers, &self.peer_id);
         self.open_folder(&self.cwd.borrow(), &labels, root.as_deref())
     }
 
@@ -1209,7 +1209,7 @@ impl FilesWindow {
     /// ⭐ *New folder*, wherever the person is: at the top of *My files* it is
     /// one of their folders (F-1, shareable on its own); inside one, a directory.
     fn make_folder(&self, peers: &Peers, name: &str) {
-        let name = match crate::person_files::normalize_segment(name.trim()) {
+        let name = match crate::domain::files::person_files::normalize_segment(name.trim()) {
             Ok(n) => n,
             Err(why) => return self.say(FilesNotice::Error(crate::i18n::t("files.bad_name", &[("why", &why)]))),
         };
@@ -1217,10 +1217,10 @@ impl FilesWindow {
         match (top, self.here(peers)) {
             (false, Some((folder, within))) => {
                 let Some(fs) = self.fs(peers) else {
-                    return self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
+                    return self.say(FilesNotice::Error(crate::domain::files::file_offer::not_routed_message(&self.peer_id)));
                 };
                 let at = if within.is_empty() { name.clone() } else { format!("{within}/{name}") };
-                match crate::app_fs::make_directory(&fs, &self.peer_id, &folder, &at) {
+                match crate::domain::apps::app_fs::make_directory(&fs, &self.peer_id, &folder, &at) {
                     Ok(()) => self.say_saved(peers, crate::i18n::t("files.folder_added", &[("name", &name)])),
                     Err(r) => self.say(FilesNotice::Error(reason_text(&r, &name))),
                 }
@@ -1232,7 +1232,7 @@ impl FilesWindow {
     /// ⭐ Rename what the open form names.
     fn rename(&self, peers: &Peers, new_name: &str) {
         let Some(output::Form::Rename { entry, name: old }) = self.form.borrow().clone() else { return };
-        let new_name = match crate::person_files::normalize_segment(new_name.trim()) {
+        let new_name = match crate::domain::files::person_files::normalize_segment(new_name.trim()) {
             Ok(n) => n,
             Err(why) => return self.say(FilesNotice::Error(crate::i18n::t("files.bad_name", &[("why", &why)]))),
         };
@@ -1243,13 +1243,13 @@ impl FilesWindow {
         match &entry {
             output::Entry::Folder { id } => {
                 let Some(_dispatch) = peers.dispatch_handle(&self.peer_id) else {
-                    return self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
+                    return self.say(FilesNotice::Error(crate::domain::files::file_offer::not_routed_message(&self.peer_id)));
                 };
                 #[cfg(target_arch = "wasm32")]
                 {
                     let (id, saying, dispatch) = (id.clone(), self.saying(peers), _dispatch.clone());
                     wasm_bindgen_futures::spawn_local(async move {
-                        let said = match crate::person_files::relabel(&dispatch, &id, &new_name).await {
+                        let said = match crate::domain::files::person_files::relabel(&dispatch, &id, &new_name).await {
                             Ok(()) => FilesNotice::Info(crate::i18n::t("files.renamed", &[("name", &new_name)])),
                             Err(why) => FilesNotice::Error(crate::i18n::t("files.rename_failed", &[("name", &old), ("why", &why)])),
                         };
@@ -1266,9 +1266,9 @@ impl FilesWindow {
                     None => new_name.clone(),
                 };
                 let Some(fs) = self.fs(peers) else {
-                    return self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
+                    return self.say(FilesNotice::Error(crate::domain::files::file_offer::not_routed_message(&self.peer_id)));
                 };
-                match crate::app_fs::move_entry(&fs, &self.peer_id, folder, rel, folder, &to) {
+                match crate::domain::apps::app_fs::move_entry(&fs, &self.peer_id, folder, rel, folder, &to) {
                     Ok(_) => self.say_saved(peers, crate::i18n::t("files.renamed", &[("name", &new_name)])),
                     Err(r) => self.say(FilesNotice::Error(reason_text(&r, &new_name))),
                 }
@@ -1283,28 +1283,28 @@ impl FilesWindow {
         match entry {
             output::Entry::Folder { id } => {
                 // ⛔ B-161: the guard needs the root read, not a render's `None`.
-                match crate::person_files::root_folder_id_for_write(peers, &self.peer_id) {
+                match crate::domain::files::person_files::root_folder_id_for_write(peers, &self.peer_id) {
                     Err(()) => return self.say(FilesNotice::Error(crate::i18n::t("state.loading", &[]))),
                     Ok(root) if root.as_deref() == Some(id.as_str()) => return,
                     Ok(_) => {}
                 }
                 let Some(fs) = self.fs(peers) else {
-                    return self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
+                    return self.say(FilesNotice::Error(crate::domain::files::file_offer::not_routed_message(&self.peer_id)));
                 };
-                let label = crate::person_files::display_labels(&crate::person_files::list_folders(peers, &self.peer_id))
+                let label = crate::domain::files::person_files::display_labels(&crate::domain::files::person_files::list_folders(peers, &self.peer_id))
                     .into_iter()
                     .find(|(i, _)| i == id)
                     .map(|(_, l)| l)
                     .unwrap_or_else(|| id.clone());
-                use crate::app_fs::FsTree;
-                for p in fs.list(&crate::person_files::folder_prefix(&self.peer_id, id)) {
+                use crate::domain::apps::app_fs::FsTree;
+                for p in fs.list(&crate::domain::files::person_files::folder_prefix(&self.peer_id, id)) {
                     fs.remove(p);
                 }
                 if let Some(share) = self.folder_share(peers, id) {
-                    crate::share::withdraw_share(&fs.writer, &self.peer_id, &share.id());
+                    crate::domain::share::withdraw_share(&fs.writer, &self.peer_id, &share.id());
                 }
-                if crate::folder_sync::list_kept(peers, &self.peer_id).iter().any(|(k, _)| k == id) {
-                    crate::folder_sync::stop_keeping(&fs.writer, &self.peer_id, id);
+                if crate::domain::files::folder_sync::list_kept(peers, &self.peer_id).iter().any(|(k, _)| k == id) {
+                    crate::domain::files::folder_sync::stop_keeping(&fs.writer, &self.peer_id, id);
                 }
                 self.cwd.borrow_mut().clear();
                 self.say_saved(peers, crate::i18n::t("files.deleted", &[("name", &label)]));
@@ -1314,9 +1314,9 @@ impl FilesWindow {
                 let Some((folder, rel)) = entry.in_folder() else { return };
                 let name = rel.rsplit('/').next().unwrap_or(rel).to_string();
                 let Some(fs) = self.fs(peers) else {
-                    return self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
+                    return self.say(FilesNotice::Error(crate::domain::files::file_offer::not_routed_message(&self.peer_id)));
                 };
-                match crate::app_fs::remove_entry(&fs, &self.peer_id, folder, rel) {
+                match crate::domain::apps::app_fs::remove_entry(&fs, &self.peer_id, folder, rel) {
                     Ok(()) => self.say_saved(peers, crate::i18n::t("files.deleted", &[("name", &name)])),
                     Err(r) => self.say(FilesNotice::Error(reason_text(&r, &name))),
                 }
@@ -1332,9 +1332,9 @@ impl FilesWindow {
         let Some((to, within)) = self.here(peers) else { return };
         let dest = if within.is_empty() { name.clone() } else { format!("{within}/{name}") };
         let Some(fs) = self.fs(peers) else {
-            return self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
+            return self.say(FilesNotice::Error(crate::domain::files::file_offer::not_routed_message(&self.peer_id)));
         };
-        match crate::app_fs::move_entry(&fs, &self.peer_id, from, rel, &to, &dest) {
+        match crate::domain::apps::app_fs::move_entry(&fs, &self.peer_id, from, rel, &to, &dest) {
             Ok(_) => self.say_saved(peers, crate::i18n::t("files.moved", &[("name", &name)])),
             Err(r) => self.say(FilesNotice::Error(reason_text(&r, &name))),
         }
@@ -1359,11 +1359,11 @@ impl FilesWindow {
             // store, unlisted, until storage reclaim exists. The convention is
             // explicit that *delete*, for a person's data, means unbind.
             FileRef::InFolder { folder, rel } => {
-                writer.remove(crate::person_files::file_path(&self.peer_id, folder, rel));
+                writer.remove(crate::domain::files::person_files::file_path(&self.peer_id, folder, rel));
                 self.say_saved(peers, crate::i18n::t("files.removed_kept", &[]));
             }
             FileRef::Backup { key, stamp } => {
-                crate::apps::saves::drop_backup(peers, &writer, &self.peer_id, key, *stamp);
+                crate::domain::apps::saves::drop_backup(peers, &writer, &self.peer_id, key, *stamp);
                 self.say_saved(peers, crate::i18n::t("saves.backup_dropped", &[]));
             }
             // Refused by `FileRef::actions`; a hand-made event is ignored.
@@ -1381,13 +1381,13 @@ impl FilesWindow {
             _ => return,
         };
         let Some(writer) = peers.writer_handle_for(&self.peer_id) else { return };
-        let name = crate::views::games::state_key_name(peers, &self.peer_id, &key);
+        let name = crate::shell::views::games::state_key_name(peers, &self.peer_id, &key);
         let me = self.peer_id.clone();
         let value = value.to_string();
         let notice = self.notice.clone();
         let flag = self.watch.flag();
-        crate::writer_handle::run_local(async move {
-            let said = match crate::apps::saves::bundle_at(&writer, &me, &key, stamp, &name, now_ms()).await {
+        crate::adapters::entity::writer_handle::run_local(async move {
+            let said = match crate::domain::apps::saves::bundle_at(&writer, &me, &key, stamp, &name, now_ms()).await {
                 Ok(Some(bundle)) => {
                     let file = bundle.file_name();
                     match save_file_bytes(&file, &bundle.to_bytes()) {
@@ -1410,22 +1410,22 @@ impl FilesWindow {
         let Some((name, bytes)) = self.inbox.borrow_mut().take() else { return };
         let Some(writer) = peers.writer_handle_for(&self.peer_id) else { return };
         let me = self.peer_id.clone();
-        let outcome = crate::apps::saves::import_file(
+        let outcome = crate::domain::apps::saves::import_file(
             peers,
             &writer,
             &self.peer_id,
             &name,
             &bytes,
-            |id| crate::views::games::publishers_of_id(peers, &me, id),
+            |id| crate::shell::views::games::publishers_of_id(peers, &me, id),
             now_ms(),
             {
                 let (written, slot) = (peers.written_so_far(&self.peer_id), self.notice_slot());
-                move |o: crate::apps::saves::FileImport| {
+                move |o: crate::domain::apps::saves::FileImport| {
                     // A refusal wrote nothing: an error now, not a save to wait on.
                     if o.is_error() {
-                        crate::monitor::save_ack::NoticeSlot::show(&slot, o.message(), true);
+                        crate::shell::monitor::save_ack::NoticeSlot::show(&slot, o.message(), true);
                     } else {
-                        crate::monitor::save_ack::acknowledge(written.again(), o.message(), slot)
+                        crate::shell::monitor::save_ack::acknowledge(written.again(), o.message(), slot)
                     }
                 }
             },
@@ -1446,7 +1446,7 @@ impl FilesWindow {
     /// `size`, a save's header), **never by reading a body**, so an export can be
     /// refused before it holds anything (`B-153` H7).
     fn export_plan_sized(&self, peers: &Peers, place: Place) -> Vec<((String, u64, ExportSource), u64)> {
-        let stored = |namespace: &'static str, hex: &str| match crate::file_offer::hash_from_id(hex) {
+        let stored = |namespace: &'static str, hex: &str| match crate::domain::files::file_offer::hash_from_id(hex) {
             Ok(blob) => ExportSource::Stored { namespace, blob },
             Err(e) => ExportSource::Unreadable(e),
         };
@@ -1457,7 +1457,7 @@ impl FilesWindow {
             .map(|row| {
                 let secs = row.when_ms.map(|ms| ms / 1000).unwrap_or(0);
                 let item = match &row.file {
-                    FileRef::Mine { blob_hex } => (row.name.clone(), secs, stored(crate::user_files::NAMESPACE, blob_hex)),
+                    FileRef::Mine { blob_hex } => (row.name.clone(), secs, stored(crate::domain::files::user_files::NAMESPACE, blob_hex)),
                     // ⭐ `B-106`: under the folder, by the path it is bound at —
                     // which is what makes an export of *My files* hold the
                     // person's directory structure instead of flattening it.
@@ -1466,7 +1466,7 @@ impl FilesWindow {
                         rel.clone(),
                         secs,
                         match &row.blob_hex {
-                            Some(hex) => match crate::file_offer::hash_from_id(hex) {
+                            Some(hex) => match crate::domain::files::file_offer::hash_from_id(hex) {
                                 Ok(blob) => ExportSource::InFolder { folder: folder.clone(), blob },
                                 Err(e) => ExportSource::Unreadable(e),
                             },
@@ -1478,9 +1478,9 @@ impl FilesWindow {
                     ),
                     // Under the app's name: two apps may each keep a `notes.txt`.
                     FileRef::Kept { blob_hex, .. } => {
-                        (format!("{}/{}", row.owner, row.name), secs, stored(crate::kept_files::NAMESPACE, blob_hex))
+                        (format!("{}/{}", row.owner, row.name), secs, stored(crate::domain::files::kept_files::NAMESPACE, blob_hex))
                     }
-                    FileRef::Offer { blob_hex } => (row.name.clone(), secs, stored(crate::file_offer::NAMESPACE, blob_hex)),
+                    FileRef::Offer { blob_hex } => (row.name.clone(), secs, stored(crate::domain::files::file_offer::NAMESPACE, blob_hex)),
                     // Under the KEY, not the id: two publishers' `calc` must not
                     // overwrite each other inside one archive (R1).
                     FileRef::Save { key } => {
@@ -1497,7 +1497,7 @@ impl FilesWindow {
                                 prefix: crate::app_paths::app_workspace_prefix(crate::app_paths::APP_ID, &self.peer_id, key),
                                 path: path.clone(),
                             },
-                            None => ExportSource::Unreadable(crate::file_offer::not_routed_message(&self.peer_id)),
+                            None => ExportSource::Unreadable(crate::domain::files::file_offer::not_routed_message(&self.peer_id)),
                         };
                         (format!("{key}/{path}"), secs, source)
                     }
@@ -1519,15 +1519,15 @@ impl FilesWindow {
     }
 
     fn export_folder_plan_sized(&self, peers: &Peers, place: Place, path: &str) -> Vec<((String, u64, ExportSource), u64)> {
-        let root = crate::person_files::root_folder_id(peers, &self.peer_id);
-        let rows: Vec<crate::file_kinds::FileRow> =
+        let root = crate::domain::files::person_files::root_folder_id(peers, &self.peer_id);
+        let rows: Vec<crate::domain::files::file_kinds::FileRow> =
             file_kinds::list(peers, &self.peer_id).into_iter().filter(|r| r.place() == place).collect();
         let prefix = format!("{}/", path.trim_matches('/'));
         rows.iter()
             .zip(self.export_plan_sized(peers, place))
             .filter_map(|(row, ((_, secs, source), size))| {
                 // The path a person sees: the root folder's files sit at the top.
-                let full = crate::file_tree::path_of(row);
+                let full = crate::domain::files::file_tree::path_of(row);
                 let shown = match (&row.file, root.as_deref()) {
                     (FileRef::InFolder { folder, rel }, Some(r)) if folder == r => rel.clone(),
                     _ => full,
@@ -1543,7 +1543,7 @@ impl FilesWindow {
 
     fn export_folder(&self, peers: &Peers, path: &str) {
         let place = self.showing_place(&file_kinds::list(peers, &self.peer_id));
-        let labels = crate::person_files::display_labels(&crate::person_files::list_folders(peers, &self.peer_id));
+        let labels = crate::domain::files::person_files::display_labels(&crate::domain::files::person_files::list_folders(peers, &self.peer_id));
         let last = path.rsplit('/').next().unwrap_or(path);
         let stem = labels.iter().find(|(id, _)| id == last).map(|(_, l)| l.clone()).unwrap_or_else(|| last.to_string());
         let stem: String = stem.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' { c } else { '_' }).collect();
@@ -1574,7 +1574,7 @@ impl FilesWindow {
         #[cfg(target_arch = "wasm32")]
         {
             let Some(dispatch) = peers.dispatch_handle(&self.peer_id) else {
-                self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
+                self.say(FilesNotice::Error(crate::domain::files::file_offer::not_routed_message(&self.peer_id)));
                 return;
             };
             let writer = peers.writer_handle_for(&self.peer_id);
@@ -1589,36 +1589,36 @@ impl FilesWindow {
                 let mut unread = 0usize;
                 for (path, mtime, source) in plan {
                     let bytes = match source {
-                        ExportSource::Stored { namespace, blob } => crate::file_offer::read_own_in(&dispatch, namespace, &blob).await,
-                        ExportSource::InFolder { folder, blob } => crate::person_files::read_blob(&dispatch, &folder, &blob).await,
+                        ExportSource::Stored { namespace, blob } => crate::domain::files::file_offer::read_own_in(&dispatch, namespace, &blob).await,
+                        ExportSource::InFolder { folder, blob } => crate::domain::files::person_files::read_blob(&dispatch, &folder, &blob).await,
                         ExportSource::Work { prefix, path } => match &writer {
-                            Some(w) => crate::apps::workspace::read_loaded(w, &prefix, &path).await.map_err(|why| why.to_string()),
-                            None => Err(crate::file_offer::not_routed_message(&self_peer)),
+                            Some(w) => crate::domain::apps::workspace::read_loaded(w, &prefix, &path).await.map_err(|why| why.to_string()),
+                            None => Err(crate::domain::files::file_offer::not_routed_message(&self_peer)),
                         },
                         ExportSource::Save { path } => match &writer {
                             Some(w) => match w.load_at(&path).await {
-                                Ok(Some(e)) => Ok(crate::apps::format::AppSave::from_entity(&e).state.into_bytes()),
+                                Ok(Some(e)) => Ok(crate::domain::apps::format::AppSave::from_entity(&e).state.into_bytes()),
                                 Ok(None) => Err("gone".to_string()), // i18n-ignore — an export log diagnostic, not a person's sentence
                                 Err(e) => Err(format!("could not be read: {e}")), // i18n-ignore — an export log diagnostic
                             },
-                            None => Err(crate::file_offer::not_routed_message(&self_peer)),
+                            None => Err(crate::domain::files::file_offer::not_routed_message(&self_peer)),
                         },
                         ExportSource::Unreadable(why) => Err(why),
                     };
                     match bytes {
-                        Ok(bytes) => entries.push(crate::archive::ArchiveEntry { path, bytes, mtime }),
+                        Ok(bytes) => entries.push(crate::base::archive::ArchiveEntry { path, bytes, mtime }),
                         Err(why) => {
                             tracing::warn!(path = %path, why = %why, "files export: left out a file that could not be read");
                             unread += 1;
                         }
                     }
                 }
-                crate::archive::unique_names(&mut entries);
+                crate::base::archive::unique_names(&mut entries);
                 let (name, tar) = match format {
                     ArchiveFormat::Zip => {
                         let mut deflated = Vec::with_capacity(entries.len());
                         for e in &entries {
-                            match crate::ops::gzip::deflate_raw(&e.bytes).await {
+                            match crate::adapters::entity::ops::gzip::deflate_raw(&e.bytes).await {
                                 Ok(d) => deflated.push(Some(d)),
                                 Err(err) => {
                                     tracing::warn!(error = ?err, "files export: no deflate here, the zip stores its files");
@@ -1626,12 +1626,12 @@ impl FilesWindow {
                                 }
                             }
                         }
-                        (format!("{stem}.zip"), crate::archive::write_zip(&entries, &deflated))
+                        (format!("{stem}.zip"), crate::base::archive::write_zip(&entries, &deflated))
                     }
                     ArchiveFormat::TarGz => {
-                        let tar = crate::archive::write_tar(&entries);
-                        match crate::ops::gzip::gzip(&tar.bytes).await {
-                            Ok(gz) => (format!("{stem}.tar.gz"), crate::archive::Archive { bytes: gz, ..tar }),
+                        let tar = crate::base::archive::write_tar(&entries);
+                        match crate::adapters::entity::ops::gzip::gzip(&tar.bytes).await {
+                            Ok(gz) => (format!("{stem}.tar.gz"), crate::base::archive::Archive { bytes: gz, ..tar }),
                             Err(e) => {
                                 tracing::warn!(error = ?e, "files export: no gzip here, handing over a plain .tar");
                                 (format!("{stem}.tar"), tar)
@@ -1640,7 +1640,7 @@ impl FilesWindow {
                     }
                 };
                 let left_out = unread + tar.skipped.len();
-                let said = match crate::ops::download::save_bytes(&name, &tar.bytes) {
+                let said = match crate::adapters::entity::ops::download::save_bytes(&name, &tar.bytes) {
                     Ok(()) if left_out == 0 => FilesNotice::Info(crate::i18n::t(
                         "files.exported",
                         &[("name", &name), ("n", &tar.written.to_string())],
@@ -1667,14 +1667,14 @@ impl FilesWindow {
             return;
         }
         let Some(_dispatch) = peers.dispatch_handle(&self.peer_id) else {
-            self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
+            self.say(FilesNotice::Error(crate::domain::files::file_offer::not_routed_message(&self.peer_id)));
             return;
         };
         #[cfg(target_arch = "wasm32")]
         {
             let (saying, dispatch) = (self.saying(peers), _dispatch.clone());
             wasm_bindgen_futures::spawn_local(async move {
-                let said = match crate::person_files::create_folder(&dispatch, &label).await {
+                let said = match crate::domain::files::person_files::create_folder(&dispatch, &label).await {
                     // ⛔⛔ **Two success surfaces, because there are two success
                     // states.** `create_folder` switches the folder's history on
                     // before it writes the label (`B-103` increment 0), and a
@@ -1688,8 +1688,8 @@ impl FilesWindow {
                     }
                     Ok(made) => {
                         let why = match &made.versioning {
-                            crate::person_files::VersioningState::Off(why) => why.clone(),
-                            crate::person_files::VersioningState::On => String::new(),
+                            crate::domain::files::person_files::VersioningState::Off(why) => why.clone(),
+                            crate::domain::files::person_files::VersioningState::On => String::new(),
                         };
                         FilesNotice::Error(crate::i18n::t(
                             "files.folder_added_no_versioning",
@@ -1730,8 +1730,8 @@ impl FilesWindow {
             return;
         }
         let cwd = self.cwd.borrow().clone();
-        let labels = crate::person_files::display_labels(&crate::person_files::list_folders(peers, &self.peer_id));
-        let root = crate::person_files::root_folder_id(peers, &self.peer_id);
+        let labels = crate::domain::files::person_files::display_labels(&crate::domain::files::person_files::list_folders(peers, &self.peer_id));
+        let root = crate::domain::files::person_files::root_folder_id(peers, &self.peer_id);
         let Some((folder_id, _)) = self.open_folder(&cwd, &labels, root.as_deref()) else { return };
         let label = labels
             .iter()
@@ -1739,12 +1739,12 @@ impl FilesWindow {
             .map(|(_, shown)| shown.clone())
             .unwrap_or_else(|| folder_id.clone());
         let Some(writer) = peers.writer_handle_for(&self.peer_id) else {
-            self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
+            self.say(FilesNotice::Error(crate::domain::files::file_offer::not_routed_message(&self.peer_id)));
             return;
         };
         // The row's own path, computable without reading anything: the id is
         // derived from the target prefix.
-        let share_id = crate::share::Share::folder(&self.peer_id, &folder_id, &label, Vec::new(), 0).id();
+        let share_id = crate::domain::share::Share::folder(&self.peer_id, &folder_id, &label, Vec::new(), 0).id();
         let path = crate::app_paths::share_path(crate::app_paths::APP_ID, &self.peer_id, &share_id);
         let existing = peers.get_entity_async(&self.peer_id, &path);
         let (peer_id, slot, written) = (self.peer_id.clone(), self.notice_slot(), peers.written_so_far(&self.peer_id));
@@ -1758,7 +1758,7 @@ impl FilesWindow {
             // during it would be told as this share's (audit (i)).
             let written = written.mark();
             let (keys, withdraws) = folder_share_effect(&verb, &grantee, &existing, &peer_id);
-            let said = crate::views::files::apply_folder_share(
+            let said = crate::shell::views::files::apply_folder_share(
                 &writer, &peer_id, &folder_id, &label, &verb, &grantee, existing, now,
             );
             // ⛔ *Shared* once the PERMISSION carries it, and a withdrawal said
@@ -1766,7 +1766,7 @@ impl FilesWindow {
             // the ack; nothing here waits.
             match said {
                 FilesNotice::Info(done) => {
-                    *share_ack.borrow_mut() = Some(crate::monitor::save_ack::ShareAck::new(
+                    *share_ack.borrow_mut() = Some(crate::shell::monitor::save_ack::ShareAck::new(
                         &peer_id,
                         path,
                         keys,
@@ -1778,7 +1778,7 @@ impl FilesWindow {
                     ));
                     slot.dirty.mark();
                 }
-                FilesNotice::Error(why) => crate::monitor::save_ack::NoticeSlot::show(&slot, why, true),
+                FilesNotice::Error(why) => crate::shell::monitor::save_ack::NoticeSlot::show(&slot, why, true),
             }
         });
         #[cfg(not(target_arch = "wasm32"))]
@@ -1802,14 +1802,14 @@ impl FilesWindow {
         // A browser's relative path is `/`-separated; a `\` means a full path
         // some engine leaked, which is a name, not a structure.
         let leaf = (!name.contains('\\'))
-            .then(|| crate::person_files::normalize_relative(name).ok())
+            .then(|| crate::domain::files::person_files::normalize_relative(name).ok())
             .flatten()
             .filter(|p| !p.is_empty())
-            .unwrap_or_else(|| crate::user_files::clean_name(name));
+            .unwrap_or_else(|| crate::domain::files::user_files::clean_name(name));
         // ⛔ The place first: a drop lands in My files whichever place is
         // showing, and a `cwd` from another place is not a folder of the
         // person's however much it looks like one — so it lands at the root.
-        let root = crate::person_files::root_folder_id(peers, &self.peer_id);
+        let root = crate::domain::files::person_files::root_folder_id(peers, &self.peer_id);
         if self.showing_place(&file_kinds::list(peers, &self.peer_id)) != Place::MyFiles {
             return match root {
                 Some(root) => AddTarget::Folder { folder: root, rel: leaf },
@@ -1817,7 +1817,7 @@ impl FilesWindow {
             };
         }
         let cwd = self.cwd.borrow().clone();
-        let labels = crate::person_files::display_labels(&crate::person_files::list_folders(peers, &self.peer_id));
+        let labels = crate::domain::files::person_files::display_labels(&crate::domain::files::person_files::list_folders(peers, &self.peer_id));
         match self.open_folder(&cwd, &labels, root.as_deref()) {
             Some((folder, within)) => {
                 let within = within.trim_matches('/');
@@ -1852,7 +1852,7 @@ impl FilesWindow {
     /// under a long batch), and hand the jobs to the batch.
     fn start_upload(&self, peers: &Peers, pending: Vec<upload::Pending>) {
         let Some(dispatch) = peers.dispatch_handle(&self.peer_id) else {
-            let why = crate::file_offer::not_routed_message(&self.peer_id);
+            let why = crate::domain::files::file_offer::not_routed_message(&self.peer_id);
             let name = pending.first().map(|p| p.name.clone()).unwrap_or_default();
             self.say(FilesNotice::Error(crate::i18n::t("files.add_failed", &[("name", &name), ("why", &why)])));
             return;
@@ -1918,7 +1918,7 @@ impl FilesWindow {
         }
         let Some(_dispatch) = peers.dispatch_handle(&self.peer_id) else {
             self.shared.borrow_mut().owners.clear();
-            self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
+            self.say(FilesNotice::Error(crate::domain::files::file_offer::not_routed_message(&self.peer_id)));
             return;
         };
         #[cfg(target_arch = "wasm32")]
@@ -1929,7 +1929,7 @@ impl FilesWindow {
             // handshake's grant; the helper renews once and asks again.
             let renew = peers.renew_peer(&me, &owner);
             wasm_bindgen_futures::spawn_local(async move {
-                let found = crate::person_files::folders_shared_with_renewing(&dispatch, &owner, &me, renew).await;
+                let found = crate::domain::files::person_files::folders_shared_with_renewing(&dispatch, &owner, &me, renew).await;
                 state.borrow_mut().owners.insert(owner, found.into());
                 flag.mark();
             });
@@ -1945,7 +1945,7 @@ impl FilesWindow {
         let Some(folder) = self.shared.borrow().find(value) else { return };
         self.shared.borrow_mut().open = Some((folder.clone(), shared::Load::Loading));
         let Some(_dispatch) = peers.dispatch_handle(&self.peer_id) else {
-            self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
+            self.say(FilesNotice::Error(crate::domain::files::file_offer::not_routed_message(&self.peer_id)));
             return;
         };
         #[cfg(target_arch = "wasm32")]
@@ -1953,7 +1953,7 @@ impl FilesWindow {
             let (state, flag) = (self.shared.clone(), self.watch.flag());
             wasm_bindgen_futures::spawn_local(async move {
                 let listing =
-                    crate::person_files::read_peer_folder(&_dispatch, &folder.owner, &folder.folder_id).await;
+                    crate::domain::files::person_files::read_peer_folder(&_dispatch, &folder.owner, &folder.folder_id).await;
                 state.borrow_mut().land_listing(&folder.owner, &folder.folder_id, listing.into());
                 flag.mark();
             });
@@ -1971,7 +1971,7 @@ impl FilesWindow {
             (folder.owner.clone(), folder.folder_id.clone(), file.record.clone())
         };
         let Some(_dispatch) = peers.dispatch_handle(&self.peer_id) else {
-            self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
+            self.say(FilesNotice::Error(crate::domain::files::file_offer::not_routed_message(&self.peer_id)));
             return;
         };
         let name = rel.rsplit('/').next().unwrap_or(rel).to_string();
@@ -1982,9 +1982,9 @@ impl FilesWindow {
                 // A batch at a time into the download (`B-153` P3b-2), read
                 // through the owner's folder: `get-request` on the file's path
                 // (`B-189`).
-                let path = crate::person_files::file_path(&owner, &folder_id, &rel_owned);
-                let source = crate::file_offer::Holder::File { peer: &owner, path: &path, blob: record.content };
-                let saved = crate::file_offer::save_to_device(&_dispatch, source, "", &record.content, &name, |_, _| {}).await;
+                let path = crate::domain::files::person_files::file_path(&owner, &folder_id, &rel_owned);
+                let source = crate::domain::files::file_offer::Holder::File { peer: &owner, path: &path, blob: record.content };
+                let saved = crate::domain::files::file_offer::save_to_device(&_dispatch, source, "", &record.content, &name, |_, _| {}).await;
                 let said = match saved {
                     Ok(_) => FilesNotice::Info(crate::i18n::t("files.downloaded", &[("name", &name)])),
                     Err(why) => FilesNotice::Error(crate::i18n::t(
@@ -2000,26 +2000,26 @@ impl FilesWindow {
         let _ = (owner, record, name);
     }
 
-    /// ⭐ **Keep the open shared folder on this peer** — [`crate::folder_sync::keep`],
+    /// ⭐ **Keep the open shared folder on this peer** — [`crate::domain::files::folder_sync::keep`],
     /// then its first sync, and the notice says *kept* only off that sync's answer.
     fn keep_shared(&self, peers: &Peers, value: &str) {
         let Some(folder) = self.shared.borrow().find(value) else { return };
         let Some(_dispatch) = peers.dispatch_handle(&self.peer_id) else {
-            self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
+            self.say(FilesNotice::Error(crate::domain::files::file_offer::not_routed_message(&self.peer_id)));
             return;
         };
-        let owner = crate::views::display_name(peers, &folder.owner);
+        let owner = crate::shell::views::display_name(peers, &folder.owner);
         let renew = peers.renew_peer(&self.peer_id, &folder.owner);
         self.say(FilesNotice::Info(crate::i18n::t("files.keeping", &[("name", &folder.label)])));
         #[cfg(target_arch = "wasm32")]
         {
             let (saying, dispatch) = (self.saying(peers), _dispatch.clone());
             wasm_bindgen_futures::spawn_local(async move {
-                use crate::folder_sync::KeepRefused;
-                let said = match crate::folder_sync::keep(&dispatch, &folder).await {
+                use crate::domain::files::folder_sync::KeepRefused;
+                let said = match crate::domain::files::folder_sync::keep(&dispatch, &folder).await {
                     Ok(id) => {
-                        let kept = crate::folder_sync::Kept { from: folder.owner.clone(), folder: folder.folder_id.clone() };
-                        match crate::folder_sync::sync_once(&dispatch, &id, &kept, renew).await {
+                        let kept = crate::domain::files::folder_sync::Kept { from: folder.owner.clone(), folder: folder.folder_id.clone() };
+                        match crate::domain::files::folder_sync::sync_once(&dispatch, &id, &kept, renew).await {
                             Some((r, status)) => sync_notice(&folder.label, &owner, &r, &status),
                             None => FilesNotice::Info(crate::i18n::t("files.keeping", &[("name", &folder.label)])),
                         }
@@ -2040,24 +2040,24 @@ impl FilesWindow {
 
     /// *Sync now* on one kept folder.
     fn sync_now(&self, peers: &Peers, folder_id: &str) {
-        self.sync_now_with(peers, folder_id, crate::folder_sync::Hold::Respect)
+        self.sync_now_with(peers, folder_id, crate::domain::files::folder_sync::Hold::Respect)
     }
 
     /// *Sync now*, or *take their version anyway* past their open conflict
-    /// ([`crate::folder_sync::Hold`]).
-    fn sync_now_with(&self, peers: &Peers, folder_id: &str, hold: crate::folder_sync::Hold) {
-        let kept = crate::folder_sync::list_kept(peers, &self.peer_id);
+    /// ([`crate::domain::files::folder_sync::Hold`]).
+    fn sync_now_with(&self, peers: &Peers, folder_id: &str, hold: crate::domain::files::folder_sync::Hold) {
+        let kept = crate::domain::files::folder_sync::list_kept(peers, &self.peer_id);
         let Some((_, k)) = kept.into_iter().find(|(id, _)| id == folder_id) else { return };
         let Some(_dispatch) = peers.dispatch_handle(&self.peer_id) else {
-            self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
+            self.say(FilesNotice::Error(crate::domain::files::file_offer::not_routed_message(&self.peer_id)));
             return;
         };
-        let label = crate::person_files::display_labels(&crate::person_files::list_folders(peers, &self.peer_id))
+        let label = crate::domain::files::person_files::display_labels(&crate::domain::files::person_files::list_folders(peers, &self.peer_id))
             .into_iter()
             .find(|(id, _)| id == folder_id)
             .map(|(_, l)| l)
             .unwrap_or_else(|| folder_id.to_string());
-        let owner = crate::views::display_name(peers, &k.from);
+        let owner = crate::shell::views::display_name(peers, &k.from);
         let renew = peers.renew_peer(&self.peer_id, &k.from);
         *self.notice.borrow_mut() = None;
         self.watch.mark_dirty();
@@ -2066,7 +2066,7 @@ impl FilesWindow {
             let (notice, flag, id) = (self.notice.clone(), self.watch.flag(), folder_id.to_string());
             flag.mark();
             wasm_bindgen_futures::spawn_local(async move {
-                if let Some((r, status)) = crate::folder_sync::sync_once_with(&_dispatch, &id, &k, renew, hold).await {
+                if let Some((r, status)) = crate::domain::files::folder_sync::sync_once_with(&_dispatch, &id, &k, renew, hold).await {
                     *notice.borrow_mut() = Some(sync_notice(&label, &owner, &r, &status));
                 }
                 flag.mark();
@@ -2077,9 +2077,9 @@ impl FilesWindow {
     }
 
     /// The conflict named by `"{folder_id}|{path}"`, with the folder it is kept from.
-    fn find_conflict(&self, peers: &Peers, folder_id: &str, path: &str) -> Option<(crate::folder_sync::Kept, crate::folder_sync::Conflict)> {
-        let (_, kept) = crate::folder_sync::list_kept(peers, &self.peer_id).into_iter().find(|(id, _)| id == folder_id)?;
-        let conflict = crate::folder_sync::conflicts(peers, &self.peer_id, folder_id).into_iter().find(|c| c.path == path)?;
+    fn find_conflict(&self, peers: &Peers, folder_id: &str, path: &str) -> Option<(crate::domain::files::folder_sync::Kept, crate::domain::files::folder_sync::Conflict)> {
+        let (_, kept) = crate::domain::files::folder_sync::list_kept(peers, &self.peer_id).into_iter().find(|(id, _)| id == folder_id)?;
+        let conflict = crate::domain::files::folder_sync::conflicts(peers, &self.peer_id, folder_id).into_iter().find(|c| c.path == path)?;
         Some((kept, conflict))
     }
 
@@ -2088,14 +2088,14 @@ impl FilesWindow {
         let mut parts = value.splitn(3, '|');
         let (Some(side), Some(folder_id), Some(path)) = (parts.next(), parts.next(), parts.next()) else { return };
         let side = match side {
-            "ours" => crate::folder_sync::Side::Ours,
-            "theirs" => crate::folder_sync::Side::Theirs,
-            "both" => crate::folder_sync::Side::Both,
+            "ours" => crate::domain::files::folder_sync::Side::Ours,
+            "theirs" => crate::domain::files::folder_sync::Side::Theirs,
+            "both" => crate::domain::files::folder_sync::Side::Both,
             _ => return,
         };
         let Some((kept, conflict)) = self.find_conflict(peers, folder_id, path) else { return };
         let Some(_dispatch) = peers.dispatch_handle(&self.peer_id) else {
-            self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
+            self.say(FilesNotice::Error(crate::domain::files::file_offer::not_routed_message(&self.peer_id)));
             return;
         };
         *self.compare.borrow_mut() = None;
@@ -2105,7 +2105,7 @@ impl FilesWindow {
             let label = crate::i18n::t("files.conflict_copy_label", &[]);
             wasm_bindgen_futures::spawn_local(async move {
                 let name = conflict.path.clone();
-                let said = match crate::folder_sync::resolve(&dispatch, &id, &kept, &conflict, side, &label).await {
+                let said = match crate::domain::files::folder_sync::resolve(&dispatch, &id, &kept, &conflict, side, &label).await {
                     Ok(Some(copy)) => {
                         FilesNotice::Info(crate::i18n::t("files.conflict_kept_both", &[("name", &name), ("copy", &copy)]))
                     }
@@ -2128,7 +2128,7 @@ impl FilesWindow {
         };
         let Some((kept, conflict)) = self.find_conflict(peers, folder_id, path) else { return };
         let Some(_dispatch) = peers.dispatch_handle(&self.peer_id) else {
-            self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
+            self.say(FilesNotice::Error(crate::domain::files::file_offer::not_routed_message(&self.peer_id)));
             return;
         };
         let view = |load| output::CompareView { path: path.to_string(), load };
@@ -2137,7 +2137,7 @@ impl FilesWindow {
         {
             let (slot, flag, id) = (self.compare.clone(), self.watch.flag(), folder_id.to_string());
             wasm_bindgen_futures::spawn_local(async move {
-                let load = match crate::folder_sync::compare(&_dispatch, &kept, &conflict).await {
+                let load = match crate::domain::files::folder_sync::compare(&_dispatch, &kept, &conflict).await {
                     Ok(c) => output::CompareLoad::Ready(c),
                     Err(why) => output::CompareLoad::Failed(why),
                 };
@@ -2162,13 +2162,13 @@ impl FilesWindow {
     /// Download an app's working file. Read after an await (`read_loaded`: a
     /// chunk may be on disk, not in memory), so the notice lands when it is done.
     #[cfg(target_arch = "wasm32")]
-    fn download_work(&self, writer: crate::writer_handle::WriterHandle, prefix: String, path: String) {
+    fn download_work(&self, writer: crate::adapters::entity::writer_handle::WriterHandle, prefix: String, path: String) {
         let notice = self.notice.clone();
         let flag = self.watch.flag();
         wasm_bindgen_futures::spawn_local(async move {
             let name = path.rsplit('/').next().unwrap_or(&path).to_string();
-            let said = match crate::apps::workspace::read_loaded(&writer, &prefix, &path).await {
-                Ok(bytes) => match crate::ops::download::save_bytes(&name, &bytes) {
+            let said = match crate::domain::apps::workspace::read_loaded(&writer, &prefix, &path).await {
+                Ok(bytes) => match crate::adapters::entity::ops::download::save_bytes(&name, &bytes) {
                     Ok(()) => FilesNotice::Info(crate::i18n::t("files.downloaded", &[("name", &name)])),
                     Err(why) => FilesNotice::Error(crate::i18n::t(
                         "filetransfer.save_failed",
@@ -2186,8 +2186,8 @@ impl FilesWindow {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn download_work(&self, writer: crate::writer_handle::WriterHandle, prefix: String, path: String) {
-        match crate::apps::workspace::read(&writer, &prefix, &path) {
+    fn download_work(&self, writer: crate::adapters::entity::writer_handle::WriterHandle, prefix: String, path: String) {
+        match crate::domain::apps::workspace::read(&writer, &prefix, &path) {
             Ok(bytes) => self.download(path.rsplit('/').next().unwrap_or(&path), &bytes),
             Err(why) => self.say(FilesNotice::Error(crate::i18n::t(
                 "filetransfer.save_failed",
@@ -2198,16 +2198,16 @@ impl FilesWindow {
 }
 
 /// The person's files over `Peers`' subscribed reads — what the Files window
-/// changes them through ([`crate::app_fs::FsTree`], `B-131`). The reads are the
+/// changes them through ([`crate::domain::apps::app_fs::FsTree`], `B-131`). The reads are the
 /// window's own subscriptions (`person_files::watch_prefixes`), so this works on
 /// both arms; the writes go through the peer's writer.
 struct PeersFs<'a> {
     peers: &'a Peers,
     peer_id: &'a str,
-    writer: crate::writer_handle::WriterHandle,
+    writer: crate::adapters::entity::writer_handle::WriterHandle,
 }
 
-impl crate::app_fs::FsTree for PeersFs<'_> {
+impl crate::domain::apps::app_fs::FsTree for PeersFs<'_> {
     fn get(&self, path: &str) -> Option<Entity> {
         self.peers.get_entity(self.peer_id, path)
     }
@@ -2223,8 +2223,8 @@ impl crate::app_fs::FsTree for PeersFs<'_> {
 }
 
 /// A refusal in the person's words, naming the thing.
-fn reason_text(r: &crate::app_fs::Reason, name: &str) -> String {
-    use crate::app_fs::Reason;
+fn reason_text(r: &crate::domain::apps::app_fs::Reason, name: &str) -> String {
+    use crate::domain::apps::app_fs::Reason;
     let key = match r {
         Reason::Exists => "files.err_exists",
         Reason::NotFound => "files.err_gone",
@@ -2244,8 +2244,8 @@ fn reason_text(r: &crate::app_fs::Reason, name: &str) -> String {
 fn sync_notice(
     label: &str,
     owner: &str,
-    r: &crate::folder_sync::SyncReport,
-    status: &crate::folder_sync::Status,
+    r: &crate::domain::files::folder_sync::SyncReport,
+    status: &crate::domain::files::folder_sync::Status,
 ) -> FilesNotice {
     let t = crate::i18n::t;
     if !r.conflicts.is_empty() {
@@ -2273,7 +2273,7 @@ enum AddTarget {
 }
 
 /// Which policy keys a folder-share press changes, and whether it takes
-/// anything away — what [`crate::share::permission_landed`] waits on.
+/// anything away — what [`crate::domain::share::permission_landed`] waits on.
 /// *Add* and *drop* change the one grantee's key; *sync* changes every
 /// member's, and turning it off withdraws the versions grant.
 fn folder_share_effect(
@@ -2285,14 +2285,14 @@ fn folder_share_effect(
     match verb {
         "sync" => {
             let members = match existing {
-                Ok(Some(e)) => crate::share::decode_share(e, peer_id)
-                    .map(|s| crate::share::policy_keys(&s.audience))
+                Ok(Some(e)) => crate::domain::share::decode_share(e, peer_id)
+                    .map(|s| crate::domain::share::policy_keys(&s.audience))
                     .unwrap_or_default(),
                 _ => Vec::new(),
             };
             (members, grantee == "off")
         }
-        _ => (vec![crate::share::policy_key_for(grantee)], verb == "drop"),
+        _ => (vec![crate::domain::share::policy_key_for(grantee)], verb == "drop"),
     }
 }
 
@@ -2308,7 +2308,7 @@ fn folder_share_effect(
 /// (`AP30`'s corollary: an errored round trip is not an answer.)
 #[allow(clippy::too_many_arguments)] // each argument is a distinct fact the caller already holds; a params struct would be built once and destructured once
 pub(crate) fn apply_folder_share(
-    writer: &crate::writer_handle::WriterHandle,
+    writer: &crate::adapters::entity::writer_handle::WriterHandle,
     peer_id: &str,
     folder_id: &str,
     label: &str,
@@ -2329,7 +2329,7 @@ pub(crate) fn apply_folder_share(
     // A row of another type at our own share path is also *not an answer* — it
     // is somebody else's entity, and overwriting it from an audience we could
     // not read is the same defect one step along.
-    let current = match existing.as_ref().map(|e| crate::share::decode_share(e, peer_id)) {
+    let current = match existing.as_ref().map(|e| crate::domain::share::decode_share(e, peer_id)) {
         None => None,
         Some(Ok(share)) => Some(share),
         Some(Err(e)) => {
@@ -2341,7 +2341,7 @@ pub(crate) fn apply_folder_share(
     };
     let current_exists = current.is_some();
     let base = current
-        .unwrap_or_else(|| crate::share::Share::folder(peer_id, folder_id, label, Vec::new(), now));
+        .unwrap_or_else(|| crate::domain::share::Share::folder(peer_id, folder_id, label, Vec::new(), now));
     let updated = match verb {
         "add" => base.with_member(grantee, now),
         "drop" => base.without_member(grantee),
@@ -2370,10 +2370,10 @@ pub(crate) fn apply_folder_share(
     // row in the Sharing window saying it is shared with nobody is a sentence
     // nobody asked for.
     if verb == "drop" && updated.grantees().is_empty() {
-        crate::share::withdraw_share(writer, peer_id, &updated.id());
+        crate::domain::share::withdraw_share(writer, peer_id, &updated.id());
         return FilesNotice::Info(crate::i18n::t("files.share_stopped", &[("name", label)]));
     }
-    match crate::share::publish_share(writer, peer_id, &updated) {
+    match crate::domain::share::publish_share(writer, peer_id, &updated) {
         Ok(()) if verb == "drop" => FilesNotice::Info(crate::i18n::t("files.share_stopped", &[("name", label)])),
         Ok(()) if verb == "sync" && updated.versions => {
             FilesNotice::Info(crate::i18n::t("files.sync_allowed", &[("name", label)]))
@@ -2433,7 +2433,7 @@ impl WindowView for FilesWindow {
     /// Assign — `FilesViewState` is fully persisted.
     fn hydrate_durable(&self, _peers: &Peers) {
         #[cfg(target_arch = "wasm32")]
-        crate::window_hydration::spawn_hydration(self.hydration_job(_peers));
+        crate::shell::windowing::window_hydration::spawn_hydration(self.hydration_job(_peers));
     }
 
     /// Pick up a folder kept since the last look — by this window's *Keep*,
@@ -2491,10 +2491,10 @@ impl WindowView for FilesWindow {
             shared::SHARED_SAVE_EVENT => self.save_shared(peers, value),
             shared::KEEP_EVENT => self.keep_shared(peers, value),
             shared::SYNC_NOW_EVENT => self.sync_now(peers, value),
-            shared::TAKE_ANYWAY_EVENT => self.sync_now_with(peers, value, crate::folder_sync::Hold::TakeAnyway),
+            shared::TAKE_ANYWAY_EVENT => self.sync_now_with(peers, value, crate::domain::files::folder_sync::Hold::TakeAnyway),
             shared::STOP_KEEP_EVENT => {
                 if let Some(writer) = peers.writer_handle_for(&self.peer_id) {
-                    crate::folder_sync::stop_keeping(&writer, &self.peer_id, value);
+                    crate::domain::files::folder_sync::stop_keeping(&writer, &self.peer_id, value);
                     // `B-176`: said once the stop is on disk, as every other
                     // write this window acknowledges; `say` claimed it at once.
                     self.say_saved(peers, crate::i18n::t("files.stopped_keeping", &[]));
@@ -2588,7 +2588,7 @@ impl WindowView for FilesWindow {
             },
             SEARCH_EVENT => *self.search.borrow_mut() = value.clone(),
             FIND_EVENT => {
-                let picked = crate::file_types::Find::from_key(value);
+                let picked = crate::base::file_types::Find::from_key(value);
                 self.find.set(if picked == self.find.get() { None } else { picked });
             }
             SHARE_TARGET_EVENT => *self.share_target.borrow_mut() = value.clone(),
@@ -2608,13 +2608,13 @@ impl WindowView for FilesWindow {
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn render_dom(&self, container: &web_sys::Element, peers: &Peers, ctx: &crate::dom::DomCtx) {
+    fn render_dom(&self, container: &web_sys::Element, peers: &Peers, ctx: &crate::shell::dom::DomCtx) {
         let finished = self.share_ack.borrow().as_ref().is_some_and(|ack| ack.follow(peers, self.notice_slot()));
         if finished {
             *self.share_ack.borrow_mut() = None;
         }
         let output = self.output(peers);
-        crate::dom::files::render(container, &output, ctx, self.inbox.clone(), self.adds.clone());
+        crate::shell::dom::files::render(container, &output, ctx, self.inbox.clone(), self.adds.clone());
     }
 }
 
@@ -2623,8 +2623,8 @@ mod tests {
     use super::*;
     /// An R12 state key for the fixtures (`S-1`).
     const CHESS: &str = "chess-0123456789abcdef";
-    use crate::apps::format::AppSave;
-    use crate::apps::paths;
+    use crate::domain::apps::format::AppSave;
+    use crate::domain::apps::paths;
     use crate::app_paths::{self, APP_ID};
 
     fn event(event: &str, value: &str) -> Action {
@@ -2648,7 +2648,7 @@ mod tests {
         w.handle_action(&event(IMPORT_EVENT, ""), &peers);
         assert!(matches!(w.notice.borrow().clone(), Some(FilesNotice::Error(_))));
 
-        let bundle = crate::apps::saves::SaveBundle {
+        let bundle = crate::domain::apps::saves::SaveBundle {
             set: paths::GAMES_SET.into(),
             id: "chess".into(),
             key: CHESS.into(),
@@ -2668,7 +2668,7 @@ mod tests {
     /// model with **stored** nesting, and therefore the only one that grows
     /// folders (`file_tree::path_of`).
     fn seed_work(peers: &Peers, pid: &str, app: &str, path: &str, bytes: &[u8]) {
-        let entity = crate::apps::workspace::WorkFile {
+        let entity = crate::domain::apps::workspace::WorkFile {
             size: bytes.len() as u64,
             mode: 0,
             mtime: 0,
@@ -2774,17 +2774,17 @@ mod tests {
     /// Seed one of the person's folders at the convention's address, with its
     /// label record and `files` inside it — exactly as `person_files` writes it.
     fn seed_person_folder(peers: &Peers, pid: &str, label: &str, files: &[(&str, &[u8])]) -> String {
-        let id = crate::person_files::mint_folder_id();
+        let id = crate::domain::files::person_files::mint_folder_id();
         peers.seed_write(
             pid,
-            crate::person_files::folder_record_path(pid, &id),
-            crate::person_files::Folder::labelled(label).to_entity().unwrap(),
+            crate::domain::files::person_files::folder_record_path(pid, &id),
+            crate::domain::files::person_files::Folder::labelled(label).to_entity().unwrap(),
         );
         for (rel, bytes) in files {
             peers.seed_write(
                 pid,
-                crate::person_files::file_path(pid, &id, rel),
-                crate::person_files::FileRecord {
+                crate::domain::files::person_files::file_path(pid, &id, rel),
+                crate::domain::files::person_files::FileRecord {
                     content: entity_hash::Hash::sha256_over_bytes(bytes),
                     size: bytes.len() as u64,
                     media_type: None,
@@ -2811,15 +2811,15 @@ mod tests {
         peers.seed_write(
             &pid,
             app_paths::user_file_path(APP_ID, &pid, "00ab"),
-            crate::file_offer::manifest_entity_as(
-                &crate::file_offer::FileOffer {
+            crate::domain::files::file_offer::manifest_entity_as(
+                &crate::domain::files::file_offer::FileOffer {
                     name: "legacy.txt".into(),
                     size: 3,
                     blob: entity_hash::Hash::sha256_over_bytes(b"old"),
                     from: pid.clone(),
                     source: None,
                 },
-                crate::user_files::USER_FILE_TYPE,
+                crate::domain::files::user_files::USER_FILE_TYPE,
             )
             .unwrap(),
         );
@@ -2855,8 +2855,8 @@ mod tests {
 
         // …and the row's tree path is where its entity actually is.
         let row = &out.folder.files[0];
-        assert_eq!(row.file.tree_path(&pid), crate::person_files::file_path(&pid, &id, "notes.md"));
-        assert_eq!(peers.get_entity(&pid, &row.file.tree_path(&pid)).map(|e| e.entity_type), Some(crate::person_files::FILE_TYPE.to_string()));
+        assert_eq!(row.file.tree_path(&pid), crate::domain::files::person_files::file_path(&pid, &id, "notes.md"));
+        assert_eq!(peers.get_entity(&pid, &row.file.tree_path(&pid)).map(|e| e.entity_type), Some(crate::domain::files::person_files::FILE_TYPE.to_string()));
         // The blob pointer rides the row, because the path is the NAME (F-2) —
         // and it is what *Save to device* and *Offer to peers* need.
         assert_eq!(row.blob_hex, Some(entity_hash::Hash::sha256_over_bytes(b"n").to_hex()));
@@ -3062,8 +3062,8 @@ mod tests {
     fn seed_root_pointer(peers: &Peers, pid: &str, root: &str) {
         peers.seed_write(
             pid,
-            crate::person_files::root_pointer_path(pid),
-            crate::person_files::root_pointer_entity_for_test(root),
+            crate::domain::files::person_files::root_pointer_path(pid),
+            crate::domain::files::person_files::root_pointer_entity_for_test(root),
         );
     }
 
@@ -3107,7 +3107,7 @@ mod tests {
         let id = seed_person_folder(&peers, &pid, "Work", &[("notes.md", b"n")]);
         peers.seed_write(
             &pid,
-            crate::person_files::file_path(&pid, &id, "mystery"),
+            crate::domain::files::person_files::file_path(&pid, &id, "mystery"),
             Entity::new("app/something-else", entity_ecf::to_ecf(&entity_ecf::Value::Map(vec![]))).unwrap(),
         );
 
@@ -3158,13 +3158,13 @@ mod tests {
         let pid = peers.primary_peer_id().to_string();
         let writer = peers.writer_handle_for(&pid).expect("a local writer");
         let id = seed_person_folder(&peers, &pid, "Holiday", &[("a.txt", b"a")]);
-        let share_path = |share: &crate::share::Share| {
+        let share_path = |share: &crate::domain::share::Share| {
             app_paths::share_path(APP_ID, &pid, &share.id())
         };
         let read_back = || {
-            crate::share::read_own_shares(&peers, &pid)
+            crate::domain::share::read_own_shares(&peers, &pid)
                 .into_iter()
-                .find(|s| matches!(&s.target, crate::share::ShareTarget::Prefix(p) if p.contains(&id)))
+                .find(|s| matches!(&s.target, crate::domain::share::ShareTarget::Prefix(p) if p.contains(&id)))
         };
 
         // Nobody, to start — and the surface says so about THIS device rather
@@ -3233,9 +3233,9 @@ mod tests {
         let writer = peers.writer_handle_for(&pid).expect("a local writer");
         let id = seed_person_folder(&peers, &pid, "Work", &[]);
         let find = || {
-            crate::share::read_own_shares(&peers, &pid)
+            crate::domain::share::read_own_shares(&peers, &pid)
                 .into_iter()
-                .find(|s| matches!(&s.target, crate::share::ShareTarget::Prefix(p) if p.contains(&id)))
+                .find(|s| matches!(&s.target, crate::domain::share::ShareTarget::Prefix(p) if p.contains(&id)))
         };
 
         apply_folder_share(&writer, &pid, &id, "Work", "add", "2KPeerA", Ok(None), 10);
@@ -3266,7 +3266,7 @@ mod tests {
     async fn shared_with_me_asks_every_known_peer_and_a_place_press_leaves_it() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
-        let connections = crate::connections::ConnectionsWriter::new(&peers);
+        let connections = crate::adapters::connectivity::connections::ConnectionsWriter::new(&peers);
         for remote in ["2KPeerB", "2KPeerA"] {
             connections.add(remote);
         }
@@ -3296,7 +3296,7 @@ mod tests {
         let writer = peers.writer_handle_for(&pid).expect("a local writer");
         let id = seed_person_folder(&peers, &pid, "Holiday", &[]);
         // Two remembered peers, through the product's own writer.
-        let connections = crate::connections::ConnectionsWriter::new(&peers);
+        let connections = crate::adapters::connectivity::connections::ConnectionsWriter::new(&peers);
         for remote in ["2KPeerA", "2KPeerB"] {
             connections.add(remote);
         }
@@ -3329,30 +3329,30 @@ mod tests {
     async fn a_folder_share_grants_that_folders_prefix_to_that_peer_and_nothing_else() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
-        let mine = crate::person_files::mint_folder_id();
-        let other = crate::person_files::mint_folder_id();
-        let share = crate::share::Share::folder(
+        let mine = crate::domain::files::person_files::mint_folder_id();
+        let other = crate::domain::files::person_files::mint_folder_id();
+        let share = crate::domain::share::Share::folder(
             &pid,
             &mine,
             "Holiday",
-            vec![crate::share::AudienceMember::direct("2KPeerA", 1)],
+            vec![crate::domain::share::AudienceMember::direct("2KPeerA", 1)],
             1,
         );
         // One key, and it is the grantee's — never `default`, which is what a
         // publication files under. That is a fact about THIS act (a named
         // audience), not a rule about a person's files: a published folder is
         // F-7's publication attachment and is the person's to make (`B-112`).
-        let keys = crate::share::policy_keys(&share.audience);
+        let keys = crate::domain::share::policy_keys(&share.audience);
         assert_eq!(keys, vec!["2KPeerA".to_string()]);
-        let entries = crate::share::policy_entries(std::slice::from_ref(&share), &pid, &[]);
+        let entries = crate::domain::share::policy_entries(std::slice::from_ref(&share), &pid, &[]);
         let (key, grants) = entries.iter().find(|(k, _)| k == "2KPeerA").expect("a grant for the peer");
         assert_eq!(key, "2KPeerA");
         assert!(!grants.is_empty());
         // Every resource the grant names, asserted on the SCOPE rather than on
         // a Debug dump — a `contains` over `{:?}` would also pass for a
         // resource that merely mentions the folder inside a wider one.
-        let mine_prefix = crate::person_files::folder_prefix(&pid, &mine);
-        let other_prefix = crate::person_files::folder_prefix(&pid, &other);
+        let mine_prefix = crate::domain::files::person_files::folder_prefix(&pid, &mine);
+        let other_prefix = crate::domain::files::person_files::folder_prefix(&pid, &other);
         let resources: Vec<String> =
             grants.iter().flat_map(|g| g.resources.include.iter().cloned()).collect();
         assert!(
@@ -3366,7 +3366,7 @@ mod tests {
         // ⛔ And NOT the whole domain: `files/*` would be every folder the
         // person has, which is the difference between *this folder* and *my
         // files*.
-        let domain = crate::person_files::domain_prefix(&pid);
+        let domain = crate::domain::files::person_files::domain_prefix(&pid);
         assert!(
             !resources.iter().any(|r| *r == format!("{domain}*") || *r == domain),
             "the grant reaches the whole files domain: {resources:?}"
@@ -3380,20 +3380,20 @@ mod tests {
         assert_eq!(share.content_namespace(&pid), None);
         let bytes: Vec<_> = grants
             .iter()
-            .filter(|g| g.handlers.include.iter().any(|h| h == crate::person_files::handler::PATTERN))
+            .filter(|g| g.handlers.include.iter().any(|h| h == crate::domain::files::person_files::handler::PATTERN))
             .collect();
         assert_eq!(bytes.len(), 1, "one byte grant, the files handler's: {grants:?}");
         assert_eq!(bytes[0].resources.include, vec![format!("{mine_prefix}*")], "the byte grant is this folder's prefix");
-        assert_eq!(bytes[0].operations.include, vec![crate::person_files::handler::GET_REQUEST.to_string()], "and reads only");
+        assert_eq!(bytes[0].operations.include, vec![crate::domain::files::person_files::handler::GET_REQUEST.to_string()], "and reads only");
         assert!(
             !grants.iter().any(|g| g.handlers.include.iter().any(|h| h == "system/content")),
             "a folder share names `system/content`: {grants:?}"
         );
         // …an offer's bytes are still the offers namespace, and the feed, which
         // keeps none, names none (`B-188`).
-        let offer_share = crate::share::Share::offer_list(&pid, 1);
-        assert_eq!(offer_share.content_namespace(&pid).as_deref(), Some(crate::file_offer::NAMESPACE));
-        assert_eq!(crate::share::Share::feed(&pid, 1).content_namespace(&pid), None);
+        let offer_share = crate::domain::share::Share::offer_list(&pid, 1);
+        assert_eq!(offer_share.content_namespace(&pid).as_deref(), Some(crate::domain::files::file_offer::NAMESPACE));
+        assert_eq!(crate::domain::share::Share::feed(&pid, 1).content_namespace(&pid), None);
     }
 
     /// ⛔ **Navigation is session-only, and the state entity still has exactly
@@ -3590,7 +3590,7 @@ mod tests {
         assert_eq!(w.output(&peers).place, Place::Saves);
         assert_eq!(
             job.await,
-            crate::window::Hydration::Adopted,
+            crate::shell::windowing::window::Hydration::Adopted,
             "the fallback settling is not a user change — a witness that counted it would \
              report Superseded here, forever"
         );
@@ -3603,7 +3603,7 @@ mod tests {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
         let foreign = entity_entity::Entity::new(
-            crate::views::chain_trace::model::STATE_TYPE,
+            crate::shell::views::chain_trace::model::STATE_TYPE,
             FilesViewState { chosen: Some(Place::Offered) }.to_entity().data,
         )
         .expect("foreign entity well-formed");
@@ -3614,7 +3614,7 @@ mod tests {
         assert_eq!(w.chosen.lock().unwrap().chosen, None, "not ours, so not adopted");
         assert_eq!(
             w.hydrate_durable_for_test(&peers).await,
-            crate::window::Hydration::NonePersisted,
+            crate::shell::windowing::window::Hydration::NonePersisted,
         );
     }
 
@@ -3649,7 +3649,7 @@ mod tests {
             let peers = Peers::new_direct();
             let pid = peers.primary_peer_id().to_string();
             let dispatch = peers.dispatch_handle(&pid).expect("routed");
-            let made = crate::person_files::create_folder(&dispatch, "Holiday").await.expect("folder");
+            let made = crate::domain::files::person_files::create_folder(&dispatch, "Holiday").await.expect("folder");
             let mut w = FilesWindow::new(1, pid.clone());
             w.handle_action(&event(PLACE_EVENT, Place::MyFiles.key()), &peers);
             w.handle_action(&event(FOLDER_EVENT, &made.id), &peers);
@@ -3715,12 +3715,12 @@ mod tests {
             let peers = Peers::new_direct();
             let pid = peers.primary_peer_id().to_string();
             let dispatch = peers.dispatch_handle(&pid).expect("routed");
-            let made = crate::person_files::create_folder(&dispatch, "Holiday").await.expect("folder");
+            let made = crate::domain::files::person_files::create_folder(&dispatch, "Holiday").await.expect("folder");
             let before = rss_mb();
             let t0 = std::time::Instant::now();
             for i in 0..n {
                 let bytes = vec![b'x'; 200 + (i * 997) % 3800];
-                crate::person_files::place_bytes(&dispatch, &made.id, &format!("small-{i:04}.txt"), &bytes, None, None, None)
+                crate::domain::files::person_files::place_bytes(&dispatch, &made.id, &format!("small-{i:04}.txt"), &bytes, None, None, None)
                     .await
                     .expect("placed");
             }

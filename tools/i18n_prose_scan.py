@@ -396,10 +396,10 @@ def files():
     #                          section ships English-first by the operator's
     #                          call (build it, look at it, then translate), and
     #                          the number only ratchets down.
-    for extra in ('src/shell/window.rs', 'src/adapters/peer_display.rs',
-                  'src/adapters/storage_durability/mod.rs', 'src/adapters/storage_durability/save.rs',
-                  'src/adapters/storage_durability/web.rs', 'src/base/format.rs',
-                  'src/adapters/backend_auth.rs', 'src/adapters/watchdog.rs',
+    for extra in ('src/shell/windowing/window.rs', 'src/adapters/desktop/peer_display.rs',
+                  'src/adapters/storage/storage_durability/mod.rs', 'src/adapters/storage/storage_durability/save.rs',
+                  'src/adapters/storage/storage_durability/web.rs', 'src/base/format.rs',
+                  'src/adapters/desktop/backend_auth.rs', 'src/adapters/browser/watchdog.rs',
                   'src/shell/session_config.rs', 'src/shell/boot_fast_paint.rs',
                   'src/domain/content_site/render.rs', 'src/base/theme_tokens.rs',
                   'src/shell/doctor.rs'):

@@ -65,8 +65,8 @@ use entity_entity::Entity;
 use entity_hash::Hash;
 
 use super::http_poll::{self, BinSource, PollError};
-use crate::peers::Peers;
-use crate::writer_handle::WriterHandle;
+use crate::adapters::entity::peers::Peers;
+use crate::adapters::entity::writer_handle::WriterHandle;
 
 /// A foreign artifact we keep a durable copy of: what it is, where it lives on
 /// the origin, and where it lands in our tree.
@@ -85,7 +85,7 @@ pub enum ForeignArtifact {
     /// publish ships new app code (`AppEntry` carries no hash and no version, so
     /// the catalog above it does not).
     AppBundle { peer: String, set: String, id: String },
-    /// An app's asset-bundle index (`crate::apps::assets`) — the bundle's one
+    /// An app's asset-bundle index (`crate::domain::apps::assets`) — the bundle's one
     /// mutable pointer. **Only the index needs currency**: every file it names
     /// is fetched by content hash through [`ensure_content`], which cannot go
     /// stale. A republished bundle moves exactly this pointer.
@@ -100,7 +100,7 @@ pub enum ForeignArtifact {
     /// and is immutable under R2, its signature is keyed by that same hex, and
     /// the payload is content-addressed. So one trigger per publisher covers
     /// the whole subgraph, and ⛔ **a release deliberately has no variant
-    /// here** — see [`crate::apps::foreign`], which argues it and holds the
+    /// here** — see [`crate::domain::apps::foreign`], which argues it and holds the
     /// verification that replaces it.
     ///
     /// ⚠ **Not a second spelling of [`Self::AppCatalog`].** That one is the
@@ -125,7 +125,7 @@ impl ForeignArtifact {
             // §3's path, through the generic tree-key builder rather than a
             // fifth hand-rolled join (C15).
             Self::ApplicationCatalog { peer } => {
-                http_poll::tree_bin_url(origin, peer, crate::apps::foreign::CATALOG_KEY)
+                http_poll::tree_bin_url(origin, peer, crate::domain::apps::foreign::CATALOG_KEY)
             }
         }
     }
@@ -135,12 +135,12 @@ impl ForeignArtifact {
     pub fn store_path(&self) -> String {
         match self {
             Self::Manifest { peer, site } => super::paths::manifest_path(peer, site),
-            Self::AppCatalog { peer, set } => crate::apps::paths::catalog_path(peer, set),
-            Self::AppBundle { peer, set, id } => crate::apps::paths::bundle_path(peer, set, id),
+            Self::AppCatalog { peer, set } => crate::domain::apps::paths::catalog_path(peer, set),
+            Self::AppBundle { peer, set, id } => crate::domain::apps::paths::bundle_path(peer, set, id),
             Self::AppAssetIndex { peer, set, id, bundle } => {
-                crate::apps::paths::asset_index_path(peer, set, id, bundle)
+                crate::domain::apps::paths::asset_index_path(peer, set, id, bundle)
             }
-            Self::ApplicationCatalog { peer } => crate::apps::catalog::catalog_path(peer),
+            Self::ApplicationCatalog { peer } => crate::domain::apps::catalog::catalog_path(peer),
         }
     }
 
@@ -222,7 +222,7 @@ pub fn held_hash(peers: &Peers, me: &str, what: &ForeignArtifact) -> HeldHash {
 
 /// The pins for **many** artifacts, taken in one synchronous pass.
 ///
-/// The boot sweeps ([`crate::app::EntityApp::precache_origin_sites`],
+/// The boot sweeps ([`crate::shell::app::EntityApp::precache_origin_sites`],
 /// [`super::discovery::warm_peer_sites`]) discover *which* sites exist only
 /// after an await, and they may not borrow `Peers` across it. So they snapshot
 /// what they hold up front — exactly as the sweep already did to build its
@@ -363,7 +363,7 @@ pub async fn ensure_content(
             b
         }
     };
-    let chunks = crate::asset_store::chunk_hashes_of(&blob)
+    let chunks = crate::adapters::storage::asset_store::chunk_hashes_of(&blob)
         .map_err(PollError::Decode)?;
     for ch in chunks {
         // No answer is not *not held*: fetching then is only a refetch of a
@@ -436,7 +436,7 @@ pub enum HashedEntity {
 /// the body against it before anything is written. A pointer that cannot move
 /// without changing its own name has nothing for a currency check to compare —
 /// which is why a release deliberately has **no [`ForeignArtifact`] variant**
-/// (`crate::apps::foreign`, increment 4a).
+/// (`crate::domain::apps::foreign`, increment 4a).
 ///
 /// ⚠ **`accept` runs BEFORE the write, and that is R1.** Hashing to what we
 /// asked for is not the same as *being* what we asked for: a release that
@@ -519,7 +519,7 @@ pub async fn ensure_signature(
 /// fact about the world as *we just fetched them* — a steady-state session where
 /// nothing moves must not look like a session that never asked.
 fn record(what: &ForeignArtifact, outcome: Currency) -> Currency {
-    use crate::refresh_ledger::RefreshOutcome;
+    use crate::adapters::runtime::refresh_ledger::RefreshOutcome;
     let ledger_outcome = match &outcome {
         Currency::Fetched(_) | Currency::Unchanged => RefreshOutcome::Current,
         // The 404/network split is `PollError`'s, not ours, and it is carried
@@ -530,16 +530,16 @@ fn record(what: &ForeignArtifact, outcome: Currency) -> Currency {
         // Our copy is not the current bytes: the fetch worked and the write did not.
         Currency::NotKept(e) => RefreshOutcome::Unreachable(format!("fetched, and this device did not keep it: {e}")), // i18n-ignore — a ledger field, the Unavailable arm's register
     };
-    crate::refresh_ledger::record(what.peer(), &what.ledger_name(), ledger_outcome);
+    crate::adapters::runtime::refresh_ledger::record(what.peer(), &what.ledger_name(), ledger_outcome);
     outcome
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::apps::format::AppBundle;
-    use crate::content_site::http_poll::fixture::PublishedFixture;
-    use crate::content_site::http_poll::Freshness;
+    use crate::domain::apps::format::AppBundle;
+    use crate::domain::content_site::http_poll::fixture::PublishedFixture;
+    use crate::domain::content_site::http_poll::Freshness;
     use std::cell::RefCell;
     use std::future::Future;
     use std::pin::Pin;
@@ -875,7 +875,7 @@ mod tests {
     }
 
     fn publish_manifest(fx: &mut PublishedFixture, foreign: &str, title: &str) {
-        let manifest = crate::site_format::SiteManifest::new(
+        let manifest = crate::base::site_format::SiteManifest::new(
             "labs",
             title,
             "index",
@@ -919,7 +919,7 @@ mod tests {
         assert!(matches!(out, Currency::Fetched(_)), "the pointer moved → fetch. Got {out:?}");
         let stored = peers.get_entity(&me, &what.store_path()).expect("still cached");
         assert_eq!(
-            crate::site_format::SiteManifest::from_entity(&stored).title,
+            crate::base::site_format::SiteManifest::from_entity(&stored).title,
             "Labs — Renamed",
             "the directory listing must carry the title the publisher is serving NOW"
         );

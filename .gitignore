@@ -116,5 +116,8 @@ AGENTS.local.md
 
 # Native build output. Swept into git by accident in 5fae37b5 (2026-11-04), untracked 2026-11-11.
 /target-native
+# Any other root `target-*` (a scratch CARGO_TARGET_DIR). Untracked but NOT ignored, two of them
+# (8 GB, 19 generated `.rs`) were read as our seat by vocab-lint, 441 files vs 422 (2026-11-23).
+/target-*/
 /.build.lock
 /.preview/

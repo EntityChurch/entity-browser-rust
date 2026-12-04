@@ -1,10 +1,10 @@
 //! Wire Recorder DOM renderer — pure consumer of
-//! [`WireRecorderOutput`](crate::views::wire_recorder::output::WireRecorderOutput).
+//! [`WireRecorderOutput`](crate::shell::views::wire_recorder::output::WireRecorderOutput).
 
-use crate::dom::components;
-use crate::dom::theme;
-use crate::dom::util::{self, DomCtx};
-use crate::views::wire_recorder::output::{WireDirection, WireRecorderOutput, WireRow};
+use crate::shell::dom::components;
+use crate::shell::dom::theme;
+use crate::shell::dom::util::{self, DomCtx};
+use crate::shell::views::wire_recorder::output::{WireDirection, WireRecorderOutput, WireRow};
 
 use web_sys::Element;
 

@@ -1,4 +1,4 @@
-# rewrite-ledger baseline — every production `read_for_write(` outside `src/adapters/peers.rs`, and (below) every writing fn that reads synchronously,
+# rewrite-ledger baseline — every production `read_for_write(` outside `src/adapters/entity/peers.rs`, and (below) every writing fn that reads synchronously,
 # keyed `<file> <innermost fn> <reason>`. Must match `tools/rewrite-ledger.py` EXACTLY.
 #
 # ⛔ A read of P then a write of P is never a row: it is `Peers::rewrite` (B-178).
@@ -8,10 +8,10 @@
 
 # The add refuses while the registry is loading; what it then writes is bound on
 # its own paths (`row_over`, `select_if_none`), not on this read.
-src/adapters/connectors.rs add_context gate-refuses-while-loading
+src/adapters/connectivity/connectors.rs add_context gate-refuses-while-loading
 # *Never delete the root*: the root pointer decides whether a folder delete is
 # refused. The delete is of the folder, not the pointer.
-src/domain/person_files.rs root_folder_id_for_write guard-root-pointer-decides-a-folder-delete
+src/domain/files/person_files.rs root_folder_id_for_write guard-root-pointer-decides-a-folder-delete
 # A render read: the share list and whether it is settled. Writes nothing; it
 # borrows read_for_write for `NotYet`, which a render read folds into absent.
 src/domain/share.rs read_own_shares_settled_or_not render-wants-notyet
@@ -35,12 +35,12 @@ src/shell/dom/app_fs.rs drop false-match-running-map-remove
 src/shell/dom/app_fs.rs read false-match-ranges-cache-remove
 src/shell/dom/app_fs.rs unwatch false-match-watches-map-remove
 src/shell/views/site_editor/model.rs nav_pages false-match-slug-set-remove
-src/adapters/writer_handle.rs warm false-match-loading-set-remove
+src/adapters/entity/writer_handle.rs warm false-match-loading-set-remove
 # not-deciding: the read picks an in-memory choice, or a mirror the next refresh fixes.
 src/shell/app/actions.rs process_actions not-deciding-settings-window-spawn
 # bound: the write is a rewrite, or idempotent over constant bytes.
-src/adapters/connectors.rs add_connector bound-rewrite-row-and-selection
-src/adapters/connectors.rs add_connector_by_address bound-awaited-rewrite-row-selection
+src/adapters/connectivity/connectors.rs add_connector bound-rewrite-row-and-selection
+src/adapters/connectivity/connectors.rs add_connector_by_address bound-awaited-rewrite-row-selection
 src/shell/views/games/mod.rs ensure_demo_release bound-idempotent-demo-release-seed
 src/shell/views/games/mod.rs ensure_demo_set bound-idempotent-demo-set-seed
 src/shell/views/knowledge_base/ingest.rs ingest_embedded_docs bound-idempotent-boot-doc-seed
@@ -63,6 +63,6 @@ src/shell/views/site_editor/model.rs rename_page guard-target-check-move-is-a-cr
 # ⛔ debt: a stale read decides a wrong write (B-184).
 src/domain/apps/saves.rs import_bundle debt-B-184-live-save-replaced-unbacked
 src/domain/apps/workspace.rs save_expecting debt-B-184-stale-version-decides-conflict
-src/adapters/connectors.rs remove_connector debt-B-184-selection-decides-selection-remove
-src/adapters/connectors.rs select_connector debt-B-184-registry-refuses-just-added
+src/adapters/connectivity/connectors.rs remove_connector debt-B-184-selection-decides-selection-remove
+src/adapters/connectivity/connectors.rs select_connector debt-B-184-registry-refuses-just-added
 src/shell/dom/app_fs.rs take_open answer-once-until-the-remove-is-answered

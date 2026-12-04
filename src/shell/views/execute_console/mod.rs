@@ -4,15 +4,15 @@ pub mod model;
 pub mod output;
 
 #[allow(unused_imports)]
-use crate::action::Action;
+use crate::shell::action::Action;
 #[allow(unused_imports)]
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 #[allow(unused_imports)]
-use crate::window::{WindowId, WindowType, WindowView};
+use crate::shell::windowing::window::{WindowId, WindowType, WindowView};
 
 use model::ExecuteConsoleModel;
 
-use crate::window_watch::WindowWatch;
+use crate::adapters::entity::window_watch::WindowWatch;
 
 pub struct ExecuteConsoleWindow {
     window_id: WindowId,
@@ -36,7 +36,7 @@ impl ExecuteConsoleWindow {
         WindowType {
             name: "Execute Console", // i18n-ignore — identity key; display via window.execute_console
             description: "Execute handler operations on local or remote peers", // i18n-ignore — dead_code
-            scope: crate::window::WindowScope::Peer,
+            scope: crate::shell::windowing::window::WindowScope::Peer,
             create: |id, peer_id, pm| {
                 let mut window = ExecuteConsoleWindow::new(id, peer_id.to_string());
                 window.model.initialize(pm);
@@ -54,7 +54,7 @@ impl ExecuteConsoleWindow {
                     &mut window.watch,
                     &sys_pid,
                     crate::app_paths::event_log_prefix(crate::app_paths::APP_ID, &sys_pid),
-                    move |op| crate::event_log_cache::apply_change(&event_log_inner, op),
+                    move |op| crate::shell::event_log_cache::apply_change(&event_log_inner, op),
                 );
                 pm.watch_prefix(
                     &mut window.watch,
@@ -70,7 +70,7 @@ impl ExecuteConsoleWindow {
                 pm.watch_prefix(
                     &mut window.watch,
                     &sys_pid,
-                    crate::transport_profiles::routes_prefix(&sys_pid),
+                    crate::adapters::connectivity::transport_profiles::routes_prefix(&sys_pid),
                 );
                 // Wake on roster changes via the tree-backed registry.
                 pm.watch_prefix(
@@ -142,9 +142,9 @@ impl WindowView for ExecuteConsoleWindow {
         &self,
         container: &web_sys::Element,
         peers: &Peers,
-        ctx: &crate::dom::DomCtx,
+        ctx: &crate::shell::dom::DomCtx,
     ) {
         let output = self.model.render_output(peers);
-        crate::dom::execute_console::render(container, &output, ctx);
+        crate::shell::dom::execute_console::render(container, &output, ctx);
     }
 }

@@ -7,7 +7,7 @@ overwrites whatever landed between them: a second window, a sync. That is
 F-5, and it was in 9 places before anything counted them.
 
 What this lists: every production call of `read_for_write(` outside the
-adapter that defines it (`src/adapters/peers.rs`), keyed `<file> <innermost fn>`. Each
+adapter that defines it (`src/adapters/entity/peers.rs`), keyed `<file> <innermost fn>`. Each
 key must be a row in `tools/rewrite-ledger-baseline.txt` with a one-word
 reason, and every row must still be live. The set must match EXACTLY, both
 ways, as `fidelity-lint` does: a row that outlives its call re-admits one
@@ -41,7 +41,7 @@ import sys
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(__file__), ".."))
 BASELINE = os.path.join(ROOT, "tools", "rewrite-ledger-baseline.txt")
-ADAPTERS = {"src/adapters/peers.rs"}
+ADAPTERS = {"src/adapters/entity/peers.rs"}
 CALL = re.compile(r"\bread_for_write\(")
 FN = re.compile(r"\bfn\s+(\w+)\s*(<[^>{]*>)?\s*\(")
 SYNC_READ = re.compile(

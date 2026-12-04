@@ -1,8 +1,8 @@
 //! Key Manager DOM renderer — pure consumer of
-//! [`KeyManagerOutput`](crate::views::key_manager::output::KeyManagerOutput).
+//! [`KeyManagerOutput`](crate::shell::views::key_manager::output::KeyManagerOutput).
 
-use crate::dom::util;
-use crate::views::key_manager::output::KeyManagerOutput;
+use crate::shell::dom::util;
+use crate::shell::views::key_manager::output::KeyManagerOutput;
 
 use web_sys::Element;
 

@@ -27,7 +27,7 @@
 use entity_entity::Entity;
 
 use crate::app_paths::{self, APP_ID};
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 
 /// Entity type for a registry entry (frontend app state).
 const ORIGIN_TYPE: &str = "app/state/site_origin";
@@ -47,7 +47,7 @@ const ORIGIN_TYPE: &str = "app/state/site_origin";
 /// 2026-11-12). Resolving `media.example` — a publisher the landing domain
 /// registered — used to overwrite the deployment's row with this one, same
 /// address, now marked `user`. The Apps estate reads only deployment-marked
-/// rows ([`crate::apps::sources::sources_for`]) and the deployment never
+/// rows ([`crate::domain::apps::sources::sources_for`]) and the deployment never
 /// overwrites a `user` row, so **looking a name up once took that publisher's
 /// apps out of the person's list for good**, reachable only through *by
 /// publisher* — the operator's *"I have to view apps by publisher to see their
@@ -75,7 +75,7 @@ pub fn set_origin(peers: &Peers, our_peer_id: &str, target_peer_id: &str, origin
 
 /// Tree path of `target_peer_id`'s origin entry under `our_peer_id`'s
 /// registry. Exposed so the owned boot-load step can seed it durably via
-/// [`Peers::put_if_absent`](crate::peers::Peers::put_if_absent) instead of
+/// [`Peers::put_if_absent`](crate::adapters::entity::peers::Peers::put_if_absent) instead of
 /// the fire-and-forget [`set_origin`].
 pub fn origin_path(our_peer_id: &str, target_peer_id: &str) -> String {
     app_paths::site_origin_path(APP_ID, our_peer_id, target_peer_id)
@@ -293,7 +293,7 @@ impl MirrorReport {
 ///
 /// But both production writers — boot's `adopt_deployment_origin` and the
 /// Registry Browser's *Open in Site Browser* — write under
-/// [`Peers::system_peer_id`](crate::peers::Peers::system_peer_id) only. So a
+/// [`Peers::system_peer_id`](crate::adapters::entity::peers::Peers::system_peer_id) only. So a
 /// Site Browser bound to any **other** local peer reads an empty registry: every
 /// foreign site resolves `Unreachable`, and the deployment's own home origin is
 /// invisible. That is reachable today — `open "Site Browser" @somepeer` in the
@@ -429,7 +429,7 @@ pub async fn mirror_to_all_local_peers(peers: &Peers) {
 }
 
 /// The D13 line for one mirror pass — one per Site Browser spawn, whatever
-/// happened, for the reason [`crate::window_hydration::report`] exists: the
+/// happened, for the reason [`crate::shell::windowing::window_hydration::report`] exists: the
 /// outcome that logs nothing is the one an incident needs.
 pub fn report_mirror(from_peer: &str, to_peer: &str, r: &MirrorReport) {
     tracing::info!(
@@ -550,11 +550,11 @@ pub fn supersession_effect(
     let resolved: Vec<(String, String)> = raw
         .iter()
         .filter_map(|(peer, _)| {
-            let live = crate::peer_supersession::resolve(peer);
+            let live = crate::adapters::storage::peer_supersession::resolve(peer);
             (live != *peer).then(|| (peer.clone(), live))
         })
         .collect();
-    let after = apply_supersession(raw.clone(), crate::peer_supersession::resolve).len();
+    let after = apply_supersession(raw.clone(), crate::adapters::storage::peer_supersession::resolve).len();
     (raw.len(), after, resolved)
 }
 
@@ -578,7 +578,7 @@ pub fn supersession_effect(
 /// being true, cache the listing per frame — do **not** reintroduce a second
 /// path to the answer.
 pub fn get_origin(peers: &Peers, our_peer_id: &str, target_peer_id: &str) -> Option<String> {
-    let live = crate::peer_supersession::resolve(target_peer_id);
+    let live = crate::adapters::storage::peer_supersession::resolve(target_peer_id);
     list_origins(peers, our_peer_id)
         .into_iter()
         .find(|(peer, _)| *peer == live)
@@ -642,7 +642,7 @@ pub fn list_origins_marked(
 ) -> Vec<(String, String, String)> {
     apply_supersession(
         list_origins_raw(peers, our_peer_id),
-        crate::peer_supersession::resolve,
+        crate::adapters::storage::peer_supersession::resolve,
     )
     .into_iter()
     .map(|(peer, (origin, source))| (peer, origin, source))
@@ -1096,7 +1096,7 @@ mod tests {
     /// with no row, or the person's own row, takes the lookup's.
     #[test]
     fn a_lookup_of_a_deployed_route_leaves_it_the_deployments() {
-        let peers = crate::peers::Peers::new_direct();
+        let peers = crate::adapters::entity::peers::Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
         seed_deployment_origin(&peers, &me, "PUBA", "https://a.example");
         seed_deployment_origin(&peers, &me, "PUBB", "https://b.example");
@@ -1113,7 +1113,7 @@ mod tests {
         set_origin(&peers, &me, "PUBC", "https://c.example");
         assert_eq!(origin_source(&peers, &me, "PUBC").as_deref(), Some(SOURCE_USER), "no row: the person's, as before");
 
-        let estate = crate::apps::sources::sources_for(&list_origins_marked(&peers, &me), &me, &crate::apps::sources::AppScope::Estate);
+        let estate = crate::domain::apps::sources::sources_for(&list_origins_marked(&peers, &me), &me, &crate::domain::apps::sources::AppScope::Estate);
         assert!(estate.iter().any(|(p, _)| p == "PUBA"), "the looked-up deployed publisher is still in the list: {estate:?}");
     }
 
@@ -1122,10 +1122,10 @@ mod tests {
     /// deployed row; the blind write took this one, because it had read none.
     #[test]
     fn a_deployed_row_bound_while_a_lookup_is_in_flight_stays_the_deployments() {
-        let peers = crate::peers::Peers::new_direct();
+        let peers = crate::adapters::entity::peers::Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
         let other = peers.writer_handle_for(&me).unwrap();
-        let raced = crate::peers::race::between_read_and_write(move |path| {
+        let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| {
             other.put(path.to_string(), origin_entity("https://deployed.example"));
         });
         set_origin(&peers, &me, "PUBD", "https://looked-up.example");
@@ -1140,7 +1140,7 @@ mod tests {
     /// is the rule `get_origin` next door exists to obey).
     #[test]
     fn the_marked_listing_and_the_plain_one_cannot_disagree() {
-        let peers = crate::peers::Peers::new_direct();
+        let peers = crate::adapters::entity::peers::Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
         seed_deployment_origin(&peers, &me, "PUBA", "https://a.example");
         set_origin(&peers, &me, "PUBB", "https://b.example");
@@ -1239,11 +1239,11 @@ mod tests {
              not a stored sweep, so revalidation can still drop a false record"
         );
 
-        crate::peer_supersession::set_all(
+        crate::adapters::storage::peer_supersession::set_all(
             [("AAAold".to_string(), "ZZZnew".to_string())].into_iter().collect(),
         );
         let live = list_origins(&peers, &me);
-        crate::peer_supersession::set_all(Default::default());
+        crate::adapters::storage::peer_supersession::set_all(Default::default());
 
         assert_eq!(
             live,
@@ -1264,14 +1264,14 @@ mod tests {
         // Only the RETIRED peer is registered — the successor has no row of its
         // own, so its origin is reachable only via the carried-forward one.
         set_origin(&peers, &me, "OLD", "http://shared.example");
-        crate::peer_supersession::set_all(
+        crate::adapters::storage::peer_supersession::set_all(
             [("OLD".to_string(), "NEW".to_string())].into_iter().collect(),
         );
 
         let listed = list_origins(&peers, &me);
         let asked_new = get_origin(&peers, &me, "NEW");
         let asked_old = get_origin(&peers, &me, "OLD");
-        crate::peer_supersession::set_all(Default::default());
+        crate::adapters::storage::peer_supersession::set_all(Default::default());
 
         assert_eq!(listed, vec![("NEW".to_string(), "http://shared.example".to_string())]);
         assert_eq!(
@@ -1300,11 +1300,11 @@ mod tests {
         assert_eq!((before, after), (2, 2));
         assert!(resolved.is_empty(), "nothing is superseded — this boot must log nothing");
 
-        crate::peer_supersession::set_all(
+        crate::adapters::storage::peer_supersession::set_all(
             [("OLD".to_string(), "LIVE".to_string())].into_iter().collect(),
         );
         let (before, after, resolved) = supersession_effect(&peers, &me);
-        crate::peer_supersession::set_all(Default::default());
+        crate::adapters::storage::peer_supersession::set_all(Default::default());
 
         assert_eq!(before, 2, "the registry itself is untouched — read-time resolve");
         assert_eq!(after, 1, "the retired row collapses onto its successor");
@@ -1508,9 +1508,9 @@ mod tests {
     /// with `apps_peer == the withdrawn publisher`.
     #[test]
     fn a_withdrawn_publisher_stops_serving_apps_to_a_returning_profile() {
-        use crate::apps::format::AppCatalog;
-        use crate::apps::paths;
-        use crate::views::games::app_sources;
+        use crate::domain::apps::format::AppCatalog;
+        use crate::domain::apps::paths;
+        use crate::shell::views::games::app_sources;
         // ⚠ `skip(1)`: `app_sources`' first row is this profile's OWN tree,
         // which is always present and is not a declared publisher
         // (`apps::sources::sources_for`'s `Estate` arm). This gate is about

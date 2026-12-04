@@ -74,7 +74,7 @@
 //!
 //! That is `APP-CONVENTION-FEED`'s `FEED-R2`/`FEED-R4` shape with a different
 //! noun — *(author, entity hash, detached signature at an invariant pointer)* —
-//! and [`crate::feed_read::attribute`] is already the whole of it as a pure
+//! and [`crate::domain::feed::feed_read::attribute`] is already the whole of it as a pure
 //! function, with six named `Unattributed` reasons that each say whose defect
 //! it is. **Reuse before abstraction** (`AGENTS.md`), and a second
 //! implementation of signature checking is the thing most worth not having two
@@ -98,15 +98,15 @@
 use entity_entity::Entity;
 use entity_hash::Hash;
 
-use crate::apps::catalog::APPLICATION_SUBPATH;
-use crate::apps::release::{AppRelease, ReleaseError};
-use crate::feed_read::{attribute, Attribution, Unattributed};
+use crate::domain::apps::catalog::APPLICATION_SUBPATH;
+use crate::domain::apps::release::{AppRelease, ReleaseError};
+use crate::domain::feed::feed_read::{attribute, Attribution, Unattributed};
 
 /// The peer-relative tree key of §2.4's catalog — `app/application/catalog`.
 ///
 /// The **key**, not the qualified path: `foreign_cache` needs it to build a
 /// `.bin` URL through the generic tree-key builder, and
-/// [`crate::apps::catalog::catalog_path`] is the qualified form for a tree read.
+/// [`crate::domain::apps::catalog::catalog_path`] is the qualified form for a tree read.
 /// One constant so the two cannot disagree
 /// ([`the_catalog_key_and_the_catalog_path_are_the_same_place`](tests)).
 pub const CATALOG_KEY: &str = "app/application/catalog";
@@ -115,7 +115,7 @@ pub const CATALOG_KEY: &str = "app/application/catalog";
 /// check it, and find its signature.
 ///
 /// ⛔ The `hash` is the authority. It comes from a catalog entry
-/// ([`crate::apps::catalog::CatalogEntry::release`], which R3 makes
+/// ([`crate::domain::apps::catalog::CatalogEntry::release`], which R3 makes
 /// authoritative) or from an adoption record, **never from the path it is about
 /// to be used to build** — see the module doc.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,7 +134,7 @@ impl ReleaseRef {
     /// **catalog's**, because §2.4's entries carry no publisher of their own —
     /// an entry's identity is `{the catalog's publisher, entry.id}` (R1), and
     /// nothing in the entry may override that.
-    pub fn from_entry(publisher: &str, entry: &crate::apps::catalog::CatalogEntry) -> Self {
+    pub fn from_entry(publisher: &str, entry: &crate::domain::apps::catalog::CatalogEntry) -> Self {
         Self { publisher: publisher.to_string(), id: entry.id.clone(), hash: entry.release }
     }
 
@@ -307,9 +307,9 @@ impl ExchangeDisposition {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::apps::catalog::{catalog_path, AppCatalog};
-    use crate::apps::release::{is_app_id, PayloadKind};
-    use crate::content_site::foreign_cache::ForeignArtifact;
+    use crate::domain::apps::catalog::{catalog_path, AppCatalog};
+    use crate::domain::apps::release::{is_app_id, PayloadKind};
+    use crate::domain::content_site::foreign_cache::ForeignArtifact;
 
     fn release(publisher: &str, id: &str) -> AppRelease {
         AppRelease {
@@ -328,7 +328,7 @@ mod tests {
             requires_words: Vec::new(),
             payload: Hash::compute("system/content/blob", b"payload"),
             datasets: Vec::new(),
-            requests: crate::apps::requests::AppRequests::NOTHING,
+            requests: crate::domain::apps::requests::AppRequests::NOTHING,
             saves_format: None,
         }
     }
@@ -483,7 +483,7 @@ mod tests {
     /// held copy to whoever handed it over.
     #[test]
     fn a_really_signed_release_is_adoptable_and_a_signature_by_anyone_else_is_not() {
-        use crate::content_site::signed_root::RootProjector;
+        use crate::domain::content_site::signed_root::RootProjector;
 
         let publisher = RootProjector::new(entity_crypto::Keypair::from_seed([7u8; 32])).unwrap();
         let other = RootProjector::new(entity_crypto::Keypair::from_seed([9u8; 32])).unwrap();
@@ -495,7 +495,7 @@ mod tests {
         let h = ent.content_hash;
 
         // 1. The publisher signs the RELEASE ENTITY's hash — R13's target.
-        let sig = crate::feed_publish::signature_entity(&publisher, &h).unwrap();
+        let sig = crate::domain::feed::feed_publish::signature_entity(&publisher, &h).unwrap();
         let d = ExchangeDisposition::of(&r, &h, Some(&sig));
         assert_eq!(d, ExchangeDisposition::Attributed, "R13 satisfied");
         assert!(d.may_adopt());
@@ -504,7 +504,7 @@ mod tests {
 
         // 2. ⛔ Somebody else's signature over the same release. Not a forgery
         //    to test — a different claim, so verification is not attempted.
-        let theirs = crate::feed_publish::signature_entity(&other, &h).unwrap();
+        let theirs = crate::domain::feed::feed_publish::signature_entity(&other, &h).unwrap();
         assert_eq!(
             ExchangeDisposition::of(&r, &h, Some(&theirs)),
             ExchangeDisposition::ListableOnly(Unattributed::SignerIsNotTheAuthor),
@@ -517,7 +517,7 @@ mod tests {
         let other_release = AppRelease { version: "2".into(), ..release(&pub_id, "chess") };
         let other_hash = other_release.to_entity().content_hash;
         assert_ne!(other_hash, h);
-        let misapplied = crate::feed_publish::signature_entity(&publisher, &other_hash).unwrap();
+        let misapplied = crate::domain::feed::feed_publish::signature_entity(&publisher, &other_hash).unwrap();
         match ExchangeDisposition::of(&r, &h, Some(&misapplied)) {
             ExchangeDisposition::ListableOnly(Unattributed::WrongTarget { target, entry }) => {
                 assert_eq!(target, other_hash);
@@ -539,7 +539,7 @@ mod tests {
         // case needs its own signature rather than reusing the one above.
         let keyless = release("2KNotAPeerId", "chess");
         let kh = keyless.to_entity().content_hash;
-        let over_kh = crate::feed_publish::signature_entity(&publisher, &kh).unwrap();
+        let over_kh = crate::domain::feed::feed_publish::signature_entity(&publisher, &kh).unwrap();
         match ExchangeDisposition::of(&keyless, &kh, Some(&over_kh)) {
             ExchangeDisposition::ListableOnly(Unattributed::KeyNotInPeerId { peer_id }) => {
                 assert_eq!(peer_id, "2KNotAPeerId")
@@ -601,7 +601,7 @@ mod tests {
         // the predicate is shared rather than restated.
         assert_eq!(
             is_app_id("chess"),
-            crate::apps::requests::is_slot_name("chess"),
+            crate::domain::apps::requests::is_slot_name("chess"),
             "one regexp, two uses (§2.1's app-id is §6.2's slot-name)"
         );
     }

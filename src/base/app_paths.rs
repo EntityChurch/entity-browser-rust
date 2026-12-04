@@ -74,7 +74,7 @@ pub fn window_state_path(app_id: &str, peer_id: &str, window_id: WindowId) -> St
 
 /// ⭐ **The app's state key** (`S-1`, APPLICATION **R12**): every piece of an
 /// app's private state hangs off `{id}-{h}`, `h` from the PUBLISHER — never the
-/// app-set, never the version (`crate::apps::identity::state_key_segment`).
+/// app-set, never the version (`crate::domain::apps::identity::state_key_segment`).
 /// A host's grouping (`games`/`apps`) is presentation and stays out of the key,
 /// so regrouping an app never moves its saves and two publishers' `calc` never
 /// share one. ⚠ State written before 2026-11-11 is at the legacy
@@ -95,7 +95,7 @@ pub fn app_saves_prefix(app_id: &str, peer_id: &str) -> String {
     format!("/{}/app/{}/apps/state/", peer_id, app_id)
 }
 
-/// Prefix holding one app's **working files** (`crate::apps::workspace`), one
+/// Prefix holding one app's **working files** (`crate::domain::apps::workspace`), one
 /// entity per file at `{prefix}{path}` — visible in the entity tree.
 /// A sibling of `state/` and `backups/`, **not under either**: the Apps window
 /// watches those, and a watch covering this prefix would rebuild the player —
@@ -116,7 +116,7 @@ pub const APPS_SET: &str = "apps";
 pub const APP_SETS: &[&str] = &[GAMES_SET, APPS_SET];
 
 /// Prefix holding the files **apps in one set handed the host** (`x-file`,
-/// `crate::kept_files`), one manifest each at `{prefix}{app}/{blob-hex}`.
+/// `crate::domain::files::kept_files`), one manifest each at `{prefix}{app}/{blob-hex}`.
 ///
 /// **Private, and deliberately not `offers/`.** A file pulled out of an app is
 /// the person's own work; putting it where peers list offers would share it the
@@ -135,7 +135,7 @@ pub fn app_file_path(app_id: &str, peer_id: &str, set: &str, app_id_in_set: &str
 }
 
 /// Prefix holding **My files** — files a person brought onto this device, kept
-/// privately (`crate::user_files`). One level, keyed by the hex of the blob.
+/// privately (`crate::domain::files::user_files`). One level, keyed by the hex of the blob.
 /// e.g. `user_files_prefix(APP_ID, pid)` → `"/{pid}/app/entity-browser/files/"`
 pub fn user_files_prefix(app_id: &str, peer_id: &str) -> String {
     format!("/{}/app/{}/files/", peer_id, app_id)
@@ -273,7 +273,7 @@ pub fn peer_supersession_path(app_id: &str, peer_id: &str, retired_peer_id: &str
 /// Prefix for the **app-tier** site-cache preferences for a cached foreign
 /// site — the browser's own bookkeeping (visit count, bookmarked, is-home,
 /// last-viewed-page). The FIELD-SPLIT counterpart to the SDK-tier provenance
-/// ledger ([`crate::content_site::cache`], which lives under
+/// ledger ([`crate::domain::content_site::cache`], which lives under
 /// `/{me}/system/cache/...`): provenance is uniform across every L5 app and is
 /// SDK-tier; preferences are genuinely Content-Site-specific and stay in the
 /// app namespace. Keyed by `(foreign_peer, site)`, mirroring the content tail.
@@ -295,7 +295,7 @@ pub fn site_cache_pref_prefix(
 /// `(peer, site)` preference record this peer holds. A Worker-arm surface
 /// that reads preferences (the site-aware Content Site window) must observe
 /// this prefix, exactly like the SDK-tier provenance ledger
-/// ([`crate::content_site::cache::provenance_prefix`]) — the cache mirror only
+/// ([`crate::domain::content_site::cache::provenance_prefix`]) — the cache mirror only
 /// feeds subscribed prefixes (`feedback_worker_cache_get_needs_subscription`).
 /// e.g. `site_cache_prefix(APP_ID, me)` → `"/{me}/app/entity-browser/site-cache/"`
 pub fn site_cache_prefix(app_id: &str, peer_id: &str) -> String {
@@ -322,7 +322,7 @@ pub fn site_cache_prefs_path(
 
 /// Path to the **derived site index** — a small app-tier cache of every site
 /// my store holds (owned + cached), refreshed by an async
-/// [`crate::content_site::discovery::list_all_sites`] type-query and read
+/// [`crate::domain::content_site::discovery::list_all_sites`] type-query and read
 /// synchronously by surfaces that can't await (the Settings picker). The query
 /// is the source of truth; this is just its materialized, subscribable result —
 /// a sync surface reads it, and a normal subscription on this path re-renders
@@ -335,7 +335,7 @@ pub fn site_index_path(app_id: &str, peer_id: &str) -> String {
 /// Prefix for the **user-defined themes** — one entity per theme, keyed by
 /// its registered name, on the system peer. The runtime theme registry
 /// (`theme_tokens`) is a rebuildable projection of this prefix, synced by
-/// the app-level watch in [`crate::user_themes`] (a Worker-arm reader needs
+/// the app-level watch in [`crate::shell::user_themes`] (a Worker-arm reader needs
 /// that subscription for the cache mirror to feed the listing).
 /// e.g. `user_themes_prefix(APP_ID, me)` → `"/{me}/app/entity-browser/themes/"`
 pub fn user_themes_prefix(app_id: &str, peer_id: &str) -> String {
@@ -366,7 +366,7 @@ pub fn connectors_prefix(app_id: &str, peer_id: &str) -> String {
 
 /// Path for one connector, keyed by the **node's peer-id** — which is unique
 /// per node and already a safe single path segment (Base58, validated by
-/// [`crate::connectors::validate_node_peer_id`] before it is ever used here).
+/// [`crate::adapters::connectivity::connectors::validate_node_peer_id`] before it is ever used here).
 ///
 /// Keying by peer-id rather than a nickname means re-adding the same node is an
 /// idempotent overwrite instead of a duplicate row pointing at one node.
@@ -386,7 +386,7 @@ pub fn connector_selection_path(app_id: &str, peer_id: &str) -> String {
 }
 
 /// Prefix for the **file offers** this peer is serving — one manifest entity
-/// per offered file (`crate::file_offer`). A counterpart *lists this prefix on
+/// per offered file (`crate::domain::files::file_offer`). A counterpart *lists this prefix on
 /// our tree*, so unlike most app-tier state it is read by strangers: it is the
 /// browser's answer to the native peer's `local/files` share, and the reason a
 /// browser can be the serving side of a transfer at all.
@@ -407,7 +407,7 @@ pub fn offer_path(app_id: &str, peer_id: &str, offer_id: &str) -> String {
 }
 
 /// Prefix for the **shares** this peer publishes — the generalization of
-/// [`offers_prefix`] to any kind of published thing (`crate::share`). Like
+/// [`offers_prefix`] to any kind of published thing (`crate::domain::share`). Like
 /// offers, a counterpart lists this prefix *on our tree*, so it is app-tier
 /// state read by strangers.
 ///
@@ -422,7 +422,7 @@ pub fn shares_prefix(app_id: &str, peer_id: &str) -> String {
     format!("/{}/app/{}/shares/", peer_id, app_id)
 }
 
-/// Path for one share. `share_id` is [`crate::share::Share::id`] — the blob hex
+/// Path for one share. `share_id` is [`crate::domain::share::Share::id`] — the blob hex
 /// for a content share, a prefix slug for a subtree share; both already safe
 /// single segments, and both content/target-derived so a re-share is an
 /// idempotent overwrite rather than a duplicate row.
@@ -432,7 +432,7 @@ pub fn share_path(app_id: &str, peer_id: &str, share_id: &str) -> String {
 
 /// The share reconcile's ledger: one record per `system/capability` policy key
 /// it authored — what it wrote there, and what it is withdrawing and has not
-/// yet seen revoked (`B-164`, `crate::share::LedgerRecord`). Beside the shares
+/// yet seen revoked (`B-164`, `crate::domain::share::LedgerRecord`). Beside the shares
 /// rather than under them, so a listing of the shares is only shares.
 pub fn share_policy_ledger_prefix(app_id: &str, peer_id: &str) -> String {
     format!("/{}/app/{}/share-policy/", peer_id, app_id)
@@ -490,7 +490,7 @@ pub fn windows_prefix(app_id: &str, peer_id: &str) -> String {
 ///
 /// A sibling of `windows/`, not a child: it describes the whole set, and a child
 /// of `windows/` would be indistinguishable from a window whose id happened to
-/// parse. See [`crate::window_index`] for why the set needs recording at all —
+/// parse. See [`crate::shell::windowing::window_index`] for why the set needs recording at all —
 /// `{window_id}` is a per-session ordinal, so per-window state alone cannot say
 /// whose state it is.
 pub fn window_index_path(app_id: &str, peer_id: &str) -> String {
@@ -749,7 +749,7 @@ mod tests {
         // anywhere in a path. Our own feed keys live under `app/feed/` on
         // purpose and are the convention's, not ours.
         assert!(
-            crate::feed::index_head_key().starts_with("app/feed/"),
+            crate::domain::feed::index_head_key().starts_with("app/feed/"),
             "the convention's own namespace is what the exclusion protects"
         );
         assert!(
@@ -770,7 +770,7 @@ mod tests {
             app_backups_prefix(APP_ID, "P"),
             window_state_path(APP_ID, "P", 1),
         ];
-        watched.extend(crate::apps::paths::launcher_watch_prefixes("P", "apps"));
+        watched.extend(crate::domain::apps::paths::launcher_watch_prefixes("P", "apps"));
         for w in &watched {
             assert!(
                 !work.starts_with(w.as_str()) && !w.starts_with(work.as_str()),

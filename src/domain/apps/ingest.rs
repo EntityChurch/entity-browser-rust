@@ -16,13 +16,13 @@ use std::collections::BTreeMap;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 
-use crate::apps::format::{AppBundle, AppCatalog};
+use crate::domain::apps::format::{AppBundle, AppCatalog};
 #[cfg(not(target_arch = "wasm32"))]
-use crate::apps::format::{AppEntry, AppSize};
+use crate::domain::apps::format::{AppEntry, AppSize};
 #[cfg(not(target_arch = "wasm32"))]
-use crate::apps::paths;
+use crate::domain::apps::paths;
 #[cfg(not(target_arch = "wasm32"))]
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 
 /// Parse a catalog `size` value (`{ "width": N|null, "height": N|null }`) into
 /// an [`AppSize`]. A missing/null/non-positive axis → `None` ("fill that axis").
@@ -58,11 +58,11 @@ fn parse_bundle_names(v: Option<&serde_json::Value>) -> Result<Vec<String>, Stri
     let Some(v) = v else { return Ok(Vec::new()) };
     let arr = v
         .as_array()
-        .ok_or_else(|| format!("{} must be an array of bundle names", crate::apps::assets::MANIFEST_KEY))?;
+        .ok_or_else(|| format!("{} must be an array of bundle names", crate::domain::apps::assets::MANIFEST_KEY))?;
     let mut out: Vec<String> = Vec::new();
     for item in arr {
-        let name = item.as_str().filter(|n| crate::apps::assets::valid_bundle_name(n)).ok_or_else(|| {
-            format!("{} holds an invalid bundle name: {item}", crate::apps::assets::MANIFEST_KEY)
+        let name = item.as_str().filter(|n| crate::domain::apps::assets::valid_bundle_name(n)).ok_or_else(|| {
+            format!("{} holds an invalid bundle name: {item}", crate::domain::apps::assets::MANIFEST_KEY)
         })?;
         if !out.iter().any(|n| n == name) {
             out.push(name.to_string());
@@ -73,7 +73,7 @@ fn parse_bundle_names(v: Option<&serde_json::Value>) -> Result<Vec<String>, Stri
 
 /// Parse the manifest's **three** code-capability declarations (`x-eval`,
 /// `x-wasm`, `x-worker` today; §2.1's `requires` list when the rename lands).
-/// All absent → [`Requires::NONE`](crate::app_reach::Requires::NONE).
+/// All absent → [`Requires::NONE`](crate::domain::apps::app_reach::Requires::NONE).
 ///
 /// **Present and wrong is an error**, like `parse_reach` and for the inverse
 /// reason: a value we cannot read means *no capability*, the app's console
@@ -103,8 +103,8 @@ fn parse_bundle_names(v: Option<&serde_json::Value>) -> Result<Vec<String>, Stri
 fn parse_requires(
     item: &serde_json::Value,
     app_id: &str,
-) -> Result<crate::app_reach::Requires, String> {
-    use crate::app_reach::{EVAL_KEY, WASM_KEY, WORKER_KEY};
+) -> Result<crate::domain::apps::app_reach::Requires, String> {
+    use crate::domain::apps::app_reach::{EVAL_KEY, WASM_KEY, WORKER_KEY};
 
     // `null` is absent, for `parse_reach`'s reason — and written even where
     // `build.py` cannot produce it today, because a hand-written `index.json`
@@ -120,7 +120,7 @@ fn parse_requires(
         })
     };
 
-    Ok(crate::app_reach::Requires {
+    Ok(crate::domain::apps::app_reach::Requires {
         eval: flag(EVAL_KEY)?,
         wasm: flag(WASM_KEY)?,
         worker: flag(WORKER_KEY)?,
@@ -128,7 +128,7 @@ fn parse_requires(
 }
 
 /// Parse a manifest `reach` value into `PROPOSAL-APP-CONVENTION-APPLICATION`
-/// §7's shape. Absent → [`Reach::DENY`](crate::app_reach::Reach::DENY).
+/// §7's shape. Absent → [`Reach::DENY`](crate::domain::apps::app_reach::Reach::DENY).
 ///
 /// **Present and wrong is an error**, for `parse_bundle_names`' reason and a
 /// sharper one: a mistyped origin here does not fail loudly at run time, it
@@ -136,8 +136,8 @@ fn parse_requires(
 /// publisher is the only party who can tell the two apart, and only while the
 /// manifest is open.
 #[cfg(not(target_arch = "wasm32"))]
-fn parse_reach(v: Option<&serde_json::Value>, app_id: &str) -> Result<crate::app_reach::Reach, String> {
-    use crate::app_reach::{normalize_origin, Origins, Reach};
+fn parse_reach(v: Option<&serde_json::Value>, app_id: &str) -> Result<crate::domain::apps::app_reach::Reach, String> {
+    use crate::domain::apps::app_reach::{normalize_origin, Origins, Reach};
     // ⛔⛔ **A JSON `null` IS ABSENT HERE, and reading it as present-and-wrong
     // refused the whole corpus** (found 2026-11-03 by building `entity-apps`
     // master `8a665467` and publishing it — `B-69`).
@@ -277,18 +277,18 @@ pub struct IngestedApps {
     pub catalog: AppCatalog,
     pub bundles: Vec<(String, AppBundle)>,
     /// Every declared asset bundle that was found, with its content closure.
-    /// See [`crate::apps::assets`].
-    pub assets: Vec<crate::apps::assets::IngestedBundle>,
+    /// See [`crate::domain::apps::assets`].
+    pub assets: Vec<crate::domain::apps::assets::IngestedBundle>,
     /// ⭐⭐ **The three declarations the DEPLOYED tree shape has nowhere to
     /// put**, per app id — §2.1's required `version`, plus `x-opens` and
-    /// `x-mounts`. See [`crate::apps::mint::SourceDeclarations`].
+    /// `x-mounts`. See [`crate::domain::apps::mint::SourceDeclarations`].
     ///
     /// ⛔ **Populated by [`read_dist`] and by nothing else.** They live only in
     /// `dist/source/{apps,games}/{id}/manifest.json`, and
-    /// [`crate::apps::read::read_app_set`] rebuilds an `IngestedApps` from
+    /// [`crate::domain::apps::read::read_app_set`] rebuilds an `IngestedApps` from
     /// `app/app-catalog` + `app/app-bundle`, which carry none of them. So this
     /// map is **empty on the tree-read path by construction**, the mint refuses
-    /// by name ([`crate::apps::mint::MintError::NoSourceDeclarations`]), and
+    /// by name ([`crate::domain::apps::mint::MintError::NoSourceDeclarations`]), and
     /// the operator is told to pass `--ingest-apps=<dist>`.
     ///
     /// ⚠ **This is why the publish stopped round-tripping the apps axis
@@ -297,7 +297,7 @@ pub struct IngestedApps {
     /// field §2.1 makes required. The tree write still happens — a publish is a
     /// projection of a tree — and these three travel beside it.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // the publisher's half (native); a browser never builds it
-    pub declarations: BTreeMap<String, crate::apps::mint::SourceDeclarations>,
+    pub declarations: BTreeMap<String, crate::domain::apps::mint::SourceDeclarations>,
     /// How many of this set's entries declared a reach, and how many this
     /// instrument is blind to. Carried rather than only logged, so a gate can
     /// assert the blind spot is still being counted.
@@ -400,17 +400,17 @@ pub fn read_dist(dir: &Path) -> Result<IngestedSets, String> {
             // The file-verb opt-in. Only a JSON `true` opts in: a string "true",
             // a 1, or an absent key all leave the app on the unchanged host.
             files: item
-                .get(crate::app_files::MANIFEST_KEY)
+                .get(crate::domain::apps::app_files::MANIFEST_KEY)
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
-            assets: parse_bundle_names(item.get(crate::apps::assets::MANIFEST_KEY))?,
+            assets: parse_bundle_names(item.get(crate::domain::apps::assets::MANIFEST_KEY))?,
             // Only a JSON `true`, like `files`.
             workspace: item
-                .get(crate::apps::workspace::MANIFEST_KEY)
+                .get(crate::domain::apps::workspace::MANIFEST_KEY)
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
             // `x-fs`: only a JSON `true`, like `files`.
-            fs: item.get(crate::apps::format::FS_MANIFEST_KEY).and_then(|v| v.as_bool()).unwrap_or(false),
+            fs: item.get(crate::domain::apps::format::FS_MANIFEST_KEY).and_then(|v| v.as_bool()).unwrap_or(false),
             // §7's reach declaration. **A declared origin we cannot parse
             // stops the ingest**, unlike every optional hint above, and unlike
             // the reader in `app_reach::decode` which drops it: a publisher who
@@ -421,8 +421,8 @@ pub fn read_dist(dir: &Path) -> Result<IngestedSets, String> {
             // Read under the convention's name first, then under the
             // deployed producer's only available spelling — see `parse_reach`.
             reach: parse_reach(
-                item.get(crate::apps::format::REACH_KEY)
-                    .or_else(|| item.get(crate::apps::format::REACH_KEY_X)),
+                item.get(crate::domain::apps::format::REACH_KEY)
+                    .or_else(|| item.get(crate::domain::apps::format::REACH_KEY_X)),
                 &id,
             )?,
             // The code axis — all three words. Read here rather than dropped:
@@ -436,9 +436,9 @@ pub fn read_dist(dir: &Path) -> Result<IngestedSets, String> {
             // string element, normalized. Absent, `null` or not an array is no
             // tags (presentation, never a reason to stop the ingest).
             tags: item
-                .get(crate::apps::format::TAGS_KEY)
+                .get(crate::domain::apps::format::TAGS_KEY)
                 .and_then(|v| v.as_array())
-                .map(|a| crate::apps::facets::normalize(a.iter().filter_map(|x| x.as_str())))
+                .map(|a| crate::domain::apps::facets::normalize(a.iter().filter_map(|x| x.as_str())))
                 .unwrap_or_default(),
         };
 
@@ -447,7 +447,7 @@ pub fn read_dist(dir: &Path) -> Result<IngestedSets, String> {
             Ok(html) => {
                 // ⚠ **The one place a publisher can still fix this.** An app
                 // that declares no reach runs under `Reach::DENY` and cannot
-                // contact the network (`crate::app_reach`) — which is right,
+                // contact the network (`crate::domain::apps::app_reach`) — which is right,
                 // and which looks exactly like the app being broken. The bytes
                 // are open in front of us here, so say so here rather than
                 // leaving it to a user's bug report.
@@ -476,9 +476,9 @@ pub fn read_dist(dir: &Path) -> Result<IngestedSets, String> {
                 let mut ingested = Vec::new();
                 for bundle in &entry.assets {
                     let bdir = dir.join(format!("{id}.assets")).join(bundle);
-                    let (index, content) = crate::apps::assets::read_bundle_dir(&bdir)
+                    let (index, content) = crate::domain::apps::assets::read_bundle_dir(&bdir)
                         .map_err(|e| format!("app '{id}' declares asset bundle '{bundle}': {e}"))?;
-                    ingested.push(crate::apps::assets::IngestedBundle {
+                    ingested.push(crate::domain::apps::assets::IngestedBundle {
                         app_id: id.clone(),
                         bundle: bundle.clone(),
                         index,
@@ -498,7 +498,7 @@ pub fn read_dist(dir: &Path) -> Result<IngestedSets, String> {
                 // **Absent is recorded as absent, not as a default** — the mint
                 // refuses an app with no manifest by name rather than inventing
                 // a version, and a `None` here is what reaches that refusal.
-                if let Some(decls) = crate::apps::mint::read_source_declarations(dir, &id) {
+                if let Some(decls) = crate::domain::apps::mint::read_source_declarations(dir, &id) {
                     into.declarations.insert(id.clone(), decls);
                 }
                 into.bundles.push((id.clone(), AppBundle::new(html)));
@@ -546,7 +546,7 @@ pub fn write_set_into(peers: &Peers, peer_id: &str, set: &str, ing: &IngestedApp
     // whose bytes have not landed yet.
     for b in &ing.assets {
         for e in &b.content {
-            crate::feed_read::block_on(peers.seed_content_kept(peer_id, e.clone()))?;
+            crate::domain::feed::feed_read::block_on(peers.seed_content_kept(peer_id, e.clone()))?;
         }
         peers.seed_write(
             peer_id,
@@ -760,7 +760,7 @@ mod tests {
     /// ~62,000 broadcaster hosts are its dataset, not its source).
     #[test]
     fn a_declared_reach_is_ingested_per_element_kind() {
-        use crate::app_reach::Origins;
+        use crate::domain::apps::app_reach::Origins;
         let tmp = std::env::temp_dir().join(format!("apps-ingest-reach-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
@@ -895,7 +895,7 @@ mod tests {
         let w = get("weather");
         assert_eq!(
             w.reach.connect,
-            Some(crate::app_reach::Origins::Listed(vec!["https://api.weather.gov".into()]))
+            Some(crate::domain::apps::app_reach::Origins::Listed(vec!["https://api.weather.gov".into()]))
         );
         assert_eq!(w.size.unwrap().width, Some(900));
         std::fs::remove_dir_all(&tmp).ok();
@@ -969,16 +969,16 @@ mod tests {
         // …and the policy the player derives differs in exactly that token —
         // and, since amendment 1, in the SHAPE: the declaring app's scripts are
         // unpinned, the plain app's are pinned to what it ships.
-        let hashes = crate::script_pin::script_source_list("<html><script>x()</script></html>");
-        let granted = crate::app_reach::csp_for(
+        let hashes = crate::domain::apps::script_pin::script_source_list("<html><script>x()</script></html>");
+        let granted = crate::domain::apps::app_reach::csp_for(
             &get("runner").reach,
             &get("runner").requires,
-            &crate::app_reach::ScriptSources::for_release(&get("runner").requires, &hashes),
+            &crate::domain::apps::app_reach::ScriptSources::for_release(&get("runner").requires, &hashes),
         );
-        let plain = crate::app_reach::csp_for(
+        let plain = crate::domain::apps::app_reach::csp_for(
             &get("calc").reach,
             &get("calc").requires,
-            &crate::app_reach::ScriptSources::for_release(&get("calc").requires, &hashes),
+            &crate::domain::apps::app_reach::ScriptSources::for_release(&get("calc").requires, &hashes),
         );
         assert!(granted.contains("'unsafe-eval'"), "{granted}");
         assert!(!plain.contains("'unsafe-eval'"), "{plain}");
@@ -1034,14 +1034,14 @@ mod tests {
 
         // And into a tree: the index at its path, the bytes resolvable from the
         // peer's own content store — the round trip the host serves from.
-        let peers = crate::peers::Peers::new_direct();
+        let peers = crate::adapters::entity::peers::Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
         write_set_into(&peers, &me, paths::APPS_SET, apps).expect("the set is kept");
         let ent = peers
             .get_entity(&me, &paths::asset_index_path(&me, paths::APPS_SET, "vm", "guest"))
             .expect("index written");
-        let index = crate::apps::assets::AssetIndex::from_entity(&ent).unwrap();
-        let bytes = crate::apps::assets::resolve_entry(&index.entries["blobs/abc"], |h| {
+        let index = crate::domain::apps::assets::AssetIndex::from_entity(&ent).unwrap();
+        let bytes = crate::domain::apps::assets::resolve_entry(&index.entries["blobs/abc"], |h| {
             peers.content_by_hash(&me, h)
         })
         .unwrap();

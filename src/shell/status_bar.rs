@@ -99,8 +99,8 @@
 //! it off stops the *sampling*, not just the drawing, and the segment model
 //! needs no branch for it.
 
-use crate::monitor::graph;
-use crate::monitor::sampler::{History, STALL_MS};
+use crate::shell::monitor::graph;
+use crate::shell::monitor::sampler::{History, STALL_MS};
 
 /// A gauge's colour band. **The level is encoded twice** — in bar height and in
 /// colour — which is what makes green/amber/red safe for a red-green colourblind
@@ -397,7 +397,7 @@ pub fn cells_available(host_px: f64) -> usize {
 /// right.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppReading {
-    pub window: crate::window::WindowId,
+    pub window: crate::shell::windowing::window::WindowId,
     pub name: String,
     /// Busy ms/s as the app reported it, oldest first.
     pub samples: Vec<f64>,
@@ -443,7 +443,7 @@ fn clearly_beats(challenger: f64, incumbent: f64) -> bool {
 /// Returns the **whole** ranked list, not just the slots that will be shown:
 /// the caller carries all of it back, so an app that sits at rank four keeps
 /// its incumbency and does not re-enter the bar as a newcomer every second.
-pub fn rank_apps(prev: &[crate::window::WindowId], pool: Vec<AppReading>) -> Vec<AppReading> {
+pub fn rank_apps(prev: &[crate::shell::windowing::window::WindowId], pool: Vec<AppReading>) -> Vec<AppReading> {
     let mut pool = pool;
     let mut out = Vec::with_capacity(pool.len());
     while !pool.is_empty() {
@@ -495,7 +495,7 @@ impl Metrics {
     /// the bar has always carried.
     ///
     /// Only windows whose report is current are eligible
-    /// ([`crate::monitor::sampler::WindowHistory::app_reporting`]) — an app
+    /// ([`crate::shell::monitor::sampler::WindowHistory::app_reporting`]) — an app
     /// that has gone quiet must not keep its slot showing stale work. `prev` is
     /// the previous frame's order; see [`rank_apps`].
     pub fn from_history(
@@ -503,7 +503,7 @@ impl Metrics {
         windows: usize,
         peers: usize,
         can_persist: bool,
-        prev: &[crate::window::WindowId],
+        prev: &[crate::shell::windowing::window::WindowId],
     ) -> Self {
         let pool: Vec<AppReading> = h
             .windows
@@ -530,7 +530,7 @@ impl Metrics {
     }
 
     /// The order to carry into the next frame. See [`rank_apps`].
-    pub fn app_order(&self) -> Vec<crate::window::WindowId> {
+    pub fn app_order(&self) -> Vec<crate::shell::windowing::window::WindowId> {
         self.apps.iter().map(|a| a.window).collect()
     }
 }
@@ -735,7 +735,7 @@ pub fn layout(all: &[Segment], cells: usize) -> Vec<Segment> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::window::WindowId;
+    use crate::shell::windowing::window::WindowId;
 
     fn metrics(windows: usize, peers: usize, persist: bool) -> Metrics {
         Metrics { windows, peers, can_persist: persist, ..Default::default() }
@@ -1223,7 +1223,7 @@ mod tests {
     /// work, and the ranking is read out of a real `History`.
     #[test]
     fn a_quiet_app_loses_its_slot() {
-        use crate::monitor::sampler::WindowHistory;
+        use crate::shell::monitor::sampler::WindowHistory;
         let ring = |vals: &[f64]| {
             let mut r = graph::Ring::default();
             for v in vals {

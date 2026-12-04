@@ -2,8 +2,8 @@
 
 #![allow(dead_code)]
 
-use crate::views::EventEntry;
-use crate::window::WindowId;
+use crate::shell::views::EventEntry;
+use crate::shell::windowing::window::WindowId;
 
 #[derive(Debug, Clone)]
 pub struct QueryConsoleOutput {

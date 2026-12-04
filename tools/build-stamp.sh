@@ -124,7 +124,7 @@ build_env=${ENTITY_BUILD_ENV:-unknown}
 # At that moment it cannot scan the document for a bundle reference. It can read
 # a meta tag stamped ahead of it.
 #
-# It is DERIVED here from the same reference `src/adapters/build_id.rs` and `assets/sw.js`
+# It is DERIVED here from the same reference `src/adapters/browser/build_id.rs` and `assets/sw.js`
 # parse, so it cannot disagree with them at emit time -- a convenience for the
 # pre-WASM tier, not a second source of truth. `build_id.rs` keeps parsing rather
 # than reading this tag, deliberately: that parse is the cross-check against

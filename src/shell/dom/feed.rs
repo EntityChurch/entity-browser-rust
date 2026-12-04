@@ -1,17 +1,17 @@
 //! Feed DOM renderer — pure consumer of
-//! [`FeedOutput`](crate::views::feed::output::FeedOutput).
+//! [`FeedOutput`](crate::shell::views::feed::output::FeedOutput).
 //!
 //! **It decides nothing.** Every sentence is a catalog lookup on a key the model
 //! chose, including which of the seven attribution verdicts an entry carries —
 //! `FEED-R4` is a MUST about what a reader *presents*, so that choice is the
 //! rule itself and not presentation polish.
 
-use crate::action::Action;
-use crate::dom::components;
-use crate::dom::theme;
-use crate::dom::util::{self, DomCtx};
-use crate::feed_body::BodyRender;
-use crate::views::feed::output::{EntryRow, FeedOutput, FeedPanel, FeedTab, Selection, Via};
+use crate::shell::action::Action;
+use crate::shell::dom::components;
+use crate::shell::dom::theme;
+use crate::shell::dom::util::{self, DomCtx};
+use crate::domain::feed::feed_body::BodyRender;
+use crate::shell::views::feed::output::{EntryRow, FeedOutput, FeedPanel, FeedTab, Selection, Via};
 
 use wasm_bindgen::JsCast;
 use web_sys::Element;
@@ -134,7 +134,7 @@ pub fn render(container: &Element, output: &FeedOutput, ctx: &DomCtx) {
 /// **The page is decided by the selection and by nothing else.** There is no
 /// second bit saying *which page* — a bit that could disagree with the selection
 /// is a bit that eventually does, and *back* is exactly *nobody is selected*
-/// ([`crate::views::feed::model::FeedModel::back`]).
+/// ([`crate::shell::views::feed::model::FeedModel::back`]).
 fn render_read(parent: &Element, output: &FeedOutput, ctx: &DomCtx) {
     let pane = util::create_element("div");
     // The pane's own marker, so a gate can wait on *the reading surface is on
@@ -191,12 +191,12 @@ fn render_nobody(parent: &Element, output: &FeedOutput) {
 const POST_FIELD: &str = "feed_post";
 
 /// Place one entry body — EMBED §6's ladder, decided by
-/// [`crate::feed_body::decide`] and only *placed* here.
+/// [`crate::domain::feed::feed_body::decide`] and only *placed* here.
 ///
 /// ⛔ **`set_inner_html` is reachable from exactly ONE arm, and the variant is
 /// the safety claim.** `BodyRender::Markup` is constructible only by
 /// `feed_body`, which produces it only from
-/// [`crate::content_site::markdown_to_html`] — the sanitizer the Site Browser
+/// [`crate::domain::content_site::markdown_to_html`] — the sanitizer the Site Browser
 /// uses, with the XSS tests on it. A renderer that matched on the media type
 /// here instead would be a second place that decides what is safe to inject,
 /// which is C15 with a sanitizer on the end of it.
@@ -224,7 +224,7 @@ fn place_body(card: &Element, body: &BodyRender) {
             // doing; *who could fix it* is the orthogonal fact, and merging the
             // two axes into one key would make `nobody looked` and `the
             // publisher's closure is broken` the same string.
-            if let crate::feed_body::FallbackReason::PayloadNotInHand { miss } = reason {
+            if let crate::domain::feed::feed_body::FallbackReason::PayloadNotInHand { miss } = reason {
                 let _ = el.set_attribute("data-fallback-miss", miss.key());
             }
             util::set_text(&el, text); // i18n-ignore — the author's own words
@@ -252,7 +252,7 @@ fn place_body(card: &Element, body: &BodyRender) {
 /// ⛔ **`FEED-R21` lives on the Remove button's own notice, at the moment of the
 /// action.** §7.5 is explicit that the honest sentence belongs there and not in
 /// a help page, and the model hands it back from the verb
-/// ([`crate::feed_compose::RemovalMeaning`]) so this renderer cannot forget to
+/// ([`crate::domain::feed::feed_compose::RemovalMeaning`]) so this renderer cannot forget to
 /// ask for it — it renders whatever key the model chose, and for a removal that
 /// key is the unpublication sentence.
 fn render_composer(parent: &Element, output: &FeedOutput, ctx: &DomCtx) {
@@ -545,7 +545,7 @@ fn render_known(parent: &Element, output: &FeedOutput, ctx: &DomCtx) {
         // is wrong here: half an id still cannot be read *and* can no longer be
         // copied, so an abbreviation costs the only thing the string was still
         // good for. There is no name to show in its place — see
-        // [`crate::views::feed::output::Selection::heading_key`] for why that is
+        // [`crate::shell::views::feed::output::Selection::heading_key`] for why that is
         // a held decision at arch (`F-6`) and not an omission here.
         //
         // So it goes in `components::copy_code`, the atom whose own doc names
@@ -592,7 +592,7 @@ fn render_known(parent: &Element, output: &FeedOutput, ctx: &DomCtx) {
 
         // **Follow is offered only where it would do something**, and *"where"*
         // is three-valued rather than two — see
-        // [`crate::views::feed::output::relation`]. A followed row gets
+        // [`crate::shell::views::feed::output::relation`]. A followed row gets
         // Unfollow; **our own row gets nothing**, because the registry verb
         // refuses our own peer (`FollowOutcome::ThatIsYou`) and this table
         // offered that button for its whole life: a control whose only outcome
@@ -602,11 +602,11 @@ fn render_known(parent: &Element, output: &FeedOutput, ctx: &DomCtx) {
         // person can follow the same peer cannot disagree about them.
         // The follow control itself, or an empty span where there is none —
         // **an element, not a `<td>`**: it shares the Actions cell with Open.
-        let follow_control = match crate::views::feed::output::relation(row.own, row.followed) {
-            crate::views::feed::output::Relation::Own => util::create_element("span"),
+        let follow_control = match crate::shell::views::feed::output::relation(row.own, row.followed) {
+            crate::shell::views::feed::output::Relation::Own => util::create_element("span"),
             rel => {
                 let (label, event) = match rel {
-                    crate::views::feed::output::Relation::Followed => {
+                    crate::shell::views::feed::output::Relation::Followed => {
                         ("feed.unfollow", "feed_unfollow")
                     }
                     _ => ("feed.follow", "feed_follow"),
@@ -665,9 +665,9 @@ fn render_known(parent: &Element, output: &FeedOutput, ctx: &DomCtx) {
 fn publisher_cell(
     ctx: &DomCtx,
     peer_id: &str,
-    label: &crate::views::feed::output::PeerLabel,
+    label: &crate::shell::views::feed::output::PeerLabel,
 ) -> Element {
-    use crate::views::feed::output::PeerLabel;
+    use crate::shell::views::feed::output::PeerLabel;
     let cell = util::create_element("div");
     let _ = cell.set_attribute("data-field", "feed-publisher");
     // The source as an attribute so a gate can assert *which* word won without
@@ -965,7 +965,7 @@ fn render_panel(parent: &Element, output: &FeedOutput, selected: &Selection, ctx
     // The heading now carries the one true thing we know about this publisher
     // (*you* / *this deployment's publisher* / *publisher*); the id follows in
     // `copy_code`, complete and copyable. See
-    // [`crate::views::feed::output::Selection::heading_key`] for why there is no
+    // [`crate::shell::views::feed::output::Selection::heading_key`] for why there is no
     // name to put there and why that is a held decision rather than a gap here.
     //
     // ⭐⭐ **…and it is the publisher's NAME when we have one.** Everything
@@ -1015,13 +1015,13 @@ fn render_panel(parent: &Element, output: &FeedOutput, selected: &Selection, ctx
     // (`aiming_at_a_publisher_does_not_follow_them`) — reading somebody is not
     // subscribing to them, and that is right. This is the control that makes
     // the second act available where the first one landed.
-    match crate::views::feed::output::relation(selected.own, selected.followed) {
+    match crate::shell::views::feed::output::relation(selected.own, selected.followed) {
         // Us. `feed_follows::follow` refuses our own peer, so a button here
         // could only ever produce a refusal notice.
-        crate::views::feed::output::Relation::Own => {}
+        crate::shell::views::feed::output::Relation::Own => {}
         rel => {
             let (label, event) = match rel {
-                crate::views::feed::output::Relation::Followed => {
+                crate::shell::views::feed::output::Relation::Followed => {
                     ("feed.unfollow", "feed_unfollow")
                 }
                 _ => ("feed.follow", "feed_follow"),
@@ -1088,8 +1088,8 @@ fn render_panel(parent: &Element, output: &FeedOutput, selected: &Selection, ctx
     // three lines of prose between the heading and the posts, on the surface
     // whose complaint was that the reading is buried. *An explanation belongs
     // beside the decision, and after the decision it is clutter.*
-    if crate::views::feed::output::relation(selected.own, selected.followed)
-        == crate::views::feed::output::Relation::Stranger
+    if crate::shell::views::feed::output::relation(selected.own, selected.followed)
+        == crate::shell::views::feed::output::Relation::Stranger
     {
         let what = util::create_element("div");
         what.set_attribute("style", theme::HINT).ok();
@@ -1164,7 +1164,7 @@ const FILTER_FROM: usize = 8;
 ///
 /// ⛔ **This is a READING cap and it is not the fetch's.** The two are different
 /// dimensions and conflating them is how *"show me more"* turns into a network
-/// round trip nobody asked for: [`crate::feed_fetch::LIMIT`] bounds what one
+/// round trip nobody asked for: [`crate::domain::feed::feed_fetch::LIMIT`] bounds what one
 /// walk **obtains**, this bounds what one screen **draws**, and every post
 /// counted here is already in hand. Revealing more is free and instant, which
 /// is what makes it a DOM control rather than an event through the model.
@@ -1309,7 +1309,7 @@ fn render_entries(parent: &Element, via: &Via, rows: &[EntryRow], ctx: &DomCtx) 
     // bound rather than a guess about the publisher. Unreachable on every feed
     // published today (the largest is 34 against a limit of 50), which is
     // exactly why it would otherwise ship untested and wrong.
-    if rows.len() >= crate::feed_fetch::LIMIT {
+    if rows.len() >= crate::domain::feed::feed_fetch::LIMIT {
         let more = util::create_element("div");
         more.set_attribute("style", theme::HINT).ok();
         let _ = more.set_attribute("data-field", "feed-newest-only");
@@ -1317,7 +1317,7 @@ fn render_entries(parent: &Element, via: &Via, rows: &[EntryRow], ctx: &DomCtx) 
             &more,
             &crate::i18n::t(
                 "feed.newest_only",
-                &[("n", &crate::feed_fetch::LIMIT.to_string())],
+                &[("n", &crate::domain::feed::feed_fetch::LIMIT.to_string())],
             ),
         );
         util::append(parent, &more);

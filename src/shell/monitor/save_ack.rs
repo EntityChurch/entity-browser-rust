@@ -15,7 +15,7 @@
 //! on disk while any of them is unanswered, or *refused* if one was. Off wasm, and on the Worker arm (OPFS writes inside
 //! the call; its own barrier is step 6), there is nothing to wait for.
 
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 
 /// What a peer had queued at one moment, and whether it has reached the disk.
 ///
@@ -88,7 +88,7 @@ impl Written {
         {
             let store = self.store.clone();
             let (seq, end) = store.as_ref().map_or((0, self.refused), |s| (s.seq(), s.health().unsaved_refused));
-            let (from, to) = (self.from, Some(crate::writer_handle::fence::now()));
+            let (from, to) = (self.from, Some(crate::adapters::entity::writer_handle::fence::now()));
             Written { store, seq, refused: self.refused, refused_end: Some(end), from, to }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -102,7 +102,7 @@ impl Written {
         {
             let store = self.store.clone();
             let (seq, refused) = store.as_ref().map_or((0, 0), |s| (s.seq(), s.health().unsaved_refused));
-            let from = crate::writer_handle::fence::now();
+            let from = crate::adapters::entity::writer_handle::fence::now();
             Written { store, seq, refused, refused_end: None, from, to: None }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -113,9 +113,9 @@ impl Written {
     pub fn since(&self) -> Since {
         #[cfg(target_arch = "wasm32")]
         match self.spawned() {
-            crate::writer_handle::fence::Range::Refused => return Since::Refused,
-            crate::writer_handle::fence::Range::InFlight => return Since::Queued,
-            crate::writer_handle::fence::Range::Answered => {}
+            crate::adapters::entity::writer_handle::fence::Range::Refused => return Since::Refused,
+            crate::adapters::entity::writer_handle::fence::Range::InFlight => return Since::Queued,
+            crate::adapters::entity::writer_handle::fence::Range::Answered => {}
         }
         #[cfg(target_arch = "wasm32")]
         if let Some(s) = &self.store {
@@ -127,14 +127,14 @@ impl Written {
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn spawned(&self) -> crate::writer_handle::fence::Range {
-        crate::writer_handle::fence::range(self.from, self.to.unwrap_or_else(crate::writer_handle::fence::now))
+    fn spawned(&self) -> crate::adapters::entity::writer_handle::fence::Range {
+        crate::adapters::entity::writer_handle::fence::range(self.from, self.to.unwrap_or_else(crate::adapters::entity::writer_handle::fence::now))
     }
 
     /// The spawned writes since the mark, once each is answered.
     #[cfg(target_arch = "wasm32")]
-    async fn spawned_settled(&self) -> crate::writer_handle::fence::Range {
-        crate::writer_handle::fence::settled(self.from, self.to.unwrap_or_else(crate::writer_handle::fence::now)).await
+    async fn spawned_settled(&self) -> crate::adapters::entity::writer_handle::fence::Range {
+        crate::adapters::entity::writer_handle::fence::settled(self.from, self.to.unwrap_or_else(crate::adapters::entity::writer_handle::fence::now)).await
     }
 
     /// Nothing to wait for (no IndexedDB store, or already committed). False
@@ -148,7 +148,7 @@ impl Written {
     /// store refused a write outright.
     #[cfg(target_arch = "wasm32")]
     pub async fn durable(&self) -> Result<(), NotSaved> {
-        if self.spawned_settled().await == crate::writer_handle::fence::Range::Refused {
+        if self.spawned_settled().await == crate::adapters::entity::writer_handle::fence::Range::Refused {
             return Err(NotSaved::Refused);
         }
         if self.since() == Since::Refused {
@@ -162,7 +162,7 @@ impl Written {
 
     #[cfg(target_arch = "wasm32")]
     async fn eventually(&self) -> Result<(), String> {
-        if self.spawned_settled().await == crate::writer_handle::fence::Range::Refused {
+        if self.spawned_settled().await == crate::adapters::entity::writer_handle::fence::Range::Refused {
             return Err("a write was refused".into());
         }
         match &self.store {
@@ -183,7 +183,7 @@ impl Peers {
         {
             let store = self.idb_checkpoint_for(peer_id);
             let (seq, refused) = store.as_ref().map_or((0, 0), |s| (s.seq(), s.health().unsaved_refused));
-            let from = crate::writer_handle::fence::now();
+            let from = crate::adapters::entity::writer_handle::fence::now();
             Written { store, seq, refused, refused_end: None, from, to: None }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -287,13 +287,13 @@ pub fn acknowledge(written: Written, saved: String, slot: impl NoticeSlot) {
 /// ⭐ **A share change being answered** (`B-176` item 4,
 /// `DESIGN-2026-11-20-f-SHARE-STATUS-IS-READ-FROM-THE-TREE-…`). The surface
 /// keeps one beside its notice line and calls [`ShareAck::follow`] each render:
-/// the line is drawn from [`crate::share::change_status`], which reads the tree,
+/// the line is drawn from [`crate::domain::share::change_status`], which reads the tree,
 /// so it waits on nothing in memory, races no pass (it runs none) and reads the
 /// same after a reload. When the status says the change has landed, the done
 /// sentence goes to [`acknowledge`], which also waits for the row to be on disk.
 ///
 /// ⛔ Its window must subscribe the ledger and policy prefixes
-/// ([`crate::share::status_watch_prefixes`]), or its render never re-runs when
+/// ([`crate::domain::share::status_watch_prefixes`]), or its render never re-runs when
 /// the pass writes.
 pub struct ShareAck {
     pub owner: String,
@@ -301,7 +301,7 @@ pub struct ShareAck {
     pub row: String,
     /// The policy keys it affects.
     pub keys: Vec<String>,
-    /// A withdrawal: said by [`crate::share::WithdrawalNotice::claim`].
+    /// A withdrawal: said by [`crate::domain::share::WithdrawalNotice::claim`].
     pub withdraws: bool,
     /// An `app/share/publication` (unlisted, not *access ended*).
     pub publication: bool,
@@ -323,12 +323,12 @@ impl ShareAck {
 
     /// Draw the line from the tree. `true` = this ack is finished (answered,
     /// or replaced by a newer notice on the line): drop it.
-    pub fn follow(&self, peers: &crate::peers::Peers, slot: impl NoticeSlot) -> bool {
+    pub fn follow(&self, peers: &crate::adapters::entity::peers::Peers, slot: impl NoticeSlot) -> bool {
         if self.shown.borrow().is_some() && slot.current() != *self.shown.borrow() {
             return true; // somebody newer owns the line
         }
-        let statuses = crate::share::change_status(peers, &self.owner, &self.row, &self.keys);
-        let (line, error, landed) = match crate::share::WithdrawalNotice::of(&statuses, self.publication) {
+        let statuses = crate::domain::share::change_status(peers, &self.owner, &self.row, &self.keys);
+        let (line, error, landed) = match crate::domain::share::WithdrawalNotice::of(&statuses, self.publication) {
             None => (crate::i18n::t("share.applying", &[("name", &self.name)]), false, false),
             Some(n) if self.withdraws => (n.claim(&self.name), n.failed.is_some(), n.complete()),
             Some(n) if n.policy_written => (self.done.clone(), false, true),
@@ -393,14 +393,14 @@ impl Tracked {
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn set(&self, p: Progress, wake: &crate::window_watch::DirtyFlag) {
+    fn set(&self, p: Progress, wake: &crate::adapters::entity::window_watch::DirtyFlag) {
         *self.0.borrow_mut() = p;
         wake.mark();
     }
 }
 
 /// Follow `written` to the disk.
-pub fn track(written: Written, wake: crate::window_watch::DirtyFlag) -> Tracked {
+pub fn track(written: Written, wake: crate::adapters::entity::window_watch::DirtyFlag) -> Tracked {
     match written.since() {
         Since::OnDisk => return Tracked::on_disk(),
         Since::Refused => return Tracked::at(Progress::Failed(crate::i18n::t("save.refused", &[]))),
@@ -433,13 +433,13 @@ pub fn track(written: Written, wake: crate::window_watch::DirtyFlag) -> Tracked 
     tracked
 }
 
-/// Follow a dispatched write ([`crate::dispatch_handle::DispatchHandle::put`])
+/// Follow a dispatched write ([`crate::adapters::entity::dispatch_handle::DispatchHandle::put`])
 /// to its answer: `Ok` is kept (the store commits before the dispatch
 /// answers), an `Err` was never kept.
 #[cfg(target_arch = "wasm32")]
 pub fn track_saved(
-    put: crate::dispatch_handle::DispatchFuture<()>,
-    wake: crate::window_watch::DirtyFlag,
+    put: crate::adapters::entity::dispatch_handle::DispatchFuture<()>,
+    wake: crate::adapters::entity::window_watch::DirtyFlag,
 ) -> Tracked {
     let tracked = Tracked::at(Progress::Saving);
     let t = tracked.clone();

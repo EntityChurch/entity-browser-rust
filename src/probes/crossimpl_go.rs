@@ -32,10 +32,10 @@
 
 use std::path::PathBuf;
 
-use crate::content_site::http_poll::{BinSource, Freshness, PollError};
-use crate::content_site::publish_layout::PublishLayout;
-use crate::content_site::signed_fetch::{PinnedPublisher, SignedFetchError, SignedSession};
-use crate::content_site::signed_root::DirFetcher;
+use crate::domain::content_site::http_poll::{BinSource, Freshness, PollError};
+use crate::domain::content_site::publish_layout::PublishLayout;
+use crate::domain::content_site::signed_fetch::{PinnedPublisher, SignedFetchError, SignedSession};
+use crate::domain::content_site::signed_root::DirFetcher;
 use entity_peer::published_root::PublishedRootClient;
 
 /// The fixture's publisher. Pinned by `FixtureSeed`; changing it on their side
@@ -257,7 +257,7 @@ impl BinSource for OriginDir {
             return Box::pin(std::future::ready(Err(PollError::NotFound(404))));
         };
         let r = std::fs::read(self.root.join(rel))
-            .map_err(|e| crate::content_site::http_poll::poll_error_for_io(rel, &e));
+            .map_err(|e| crate::domain::content_site::http_poll::poll_error_for_io(rel, &e));
         Box::pin(std::future::ready(r))
     }
 }

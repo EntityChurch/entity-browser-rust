@@ -13,7 +13,7 @@ pub struct WireRecorderOutput {
     /// Cumulative per-variant fact counter — same strip as Path Tap /
     /// Content Stream so users can compare "wire facts arriving" vs
     /// "dispatches arriving" vs "bindings arriving."
-    pub counts: crate::views::path_tap::model::VariantCounts,
+    pub counts: crate::shell::views::path_tap::model::VariantCounts,
     /// Recent wire facts, newest-first, capped at the ring capacity.
     pub rows: Vec<WireRow>,
 }

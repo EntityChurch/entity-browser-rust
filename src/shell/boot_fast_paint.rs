@@ -7,8 +7,8 @@
 //! page is the product; the peer is the engine."
 //!
 //! **It's Rust, not JS, and that is the safety guarantee.** This reuses the
-//! exact [`crate::dom::content_site::render`] path the live overlay uses, fed
-//! by the same [`output_from_resolved`](crate::views::content_site::model::output_from_resolved)
+//! exact [`crate::shell::dom::content_site::render`] path the live overlay uses, fed
+//! by the same [`output_from_resolved`](crate::shell::views::content_site::model::output_from_resolved)
 //! builder — so the static paint and the live page are *identical*. The peer
 //! comes up underneath and re-renders the same page from the same code; there
 //! is no flash of a different version.
@@ -40,17 +40,17 @@ use std::rc::Rc;
 
 use wasm_bindgen::JsCast;
 
-use crate::content_site::http_poll::FetchBinSource;
-use crate::content_site::resolver::resolve_closure_via;
-use crate::content_site::Location;
-use crate::dom::content_site::{render, SiteNavHost};
-use crate::dom::util::{self, DomCtx};
-use crate::window::{new_closure_vec, ClosureVec, RepaintFn};
+use crate::domain::content_site::http_poll::FetchBinSource;
+use crate::domain::content_site::resolver::resolve_closure_via;
+use crate::domain::content_site::Location;
+use crate::shell::dom::content_site::{render, SiteNavHost};
+use crate::shell::dom::util::{self, DomCtx};
+use crate::shell::windowing::window::{new_closure_vec, ClosureVec, RepaintFn};
 
 /// DomCtx window id for the pre-peer paint — shares the overlay's id (0); it
 /// only namespaces the (unused) input drafts and is replaced when the live
 /// overlay takes over.
-const FAST_PAINT_WINDOW_ID: crate::window::WindowId = 0;
+const FAST_PAINT_WINDOW_ID: crate::shell::windowing::window::WindowId = 0;
 
 /// Hard off-switch for the pre-peer fast-paint while the site surface is
 /// consolidated onto a single owner (the live `SiteOverlay`). See
@@ -111,7 +111,7 @@ pub fn maybe_paint_home() {
     }
     // The kill-switch is cheap + pre-fetch; everything else needs the config.
     wasm_bindgen_futures::spawn_local(async move {
-        let deployment = crate::deployment_config::fetch().await;
+        let deployment = crate::shell::deployment_config::fetch().await;
 
         // A deployment config that explicitly sets `fast_paint: false` suppresses
         // the pre-paint from the FIRST visit — `enabled()` (localStorage/URL,
@@ -129,11 +129,11 @@ pub fn maybe_paint_home() {
         // the site then flipping to chrome on the first frame would just flash.
         // `resolve_boots_into_site` consults the fetched config's profile, else
         // the build default.
-        if !crate::deployment_config::resolve_boots_into_site(deployment.as_ref()) {
+        if !crate::shell::deployment_config::resolve_boots_into_site(deployment.as_ref()) {
             tracing::debug!("fast-paint: deployment does not boot into the site — skipping");
             return;
         }
-        let home = crate::deployment_config::resolve_home_site(deployment.as_ref());
+        let home = crate::shell::deployment_config::resolve_home_site(deployment.as_ref());
         // A *remote* home (real content deployment) carries a hosting peer; a
         // local home (empty peer = system) is seeded instantly, no fast paint.
         if home.peer_id.is_empty() {
@@ -142,11 +142,11 @@ pub fn maybe_paint_home() {
         }
         // Origin: the config's `origins[home_peer]`, else `ENTITY_HOME_ORIGIN`;
         // `""`/`self` expands to this SPA's own origin (same-origin CDN case).
-        let origin = match crate::deployment_config::resolve_home_origin(
+        let origin = match crate::shell::deployment_config::resolve_home_origin(
             deployment.as_ref(),
             &home.peer_id,
         )
-        .and_then(|o| crate::deployment_config::expand_origin(&o))
+        .and_then(|o| crate::shell::deployment_config::expand_origin(&o))
         {
             Some(o) => o,
             None => {
@@ -219,7 +219,7 @@ async fn paint(loc: Location, origin: String) {
     };
     // Build the SAME output the live overlay would (no sidebar — no peer yet).
     let output =
-        crate::views::content_site::model::output_from_resolved(&rp, &loc, false, vec![]);
+        crate::shell::views::content_site::model::output_from_resolved(&rp, &loc, false, vec![]);
 
     // Fresh closure holder for this paint; held in the thread-local so the
     // listeners outlive this future until the overlay rebuilds the layer.
@@ -235,18 +235,18 @@ async fn paint(loc: Location, origin: String) {
         drafts: Rc::new(RefCell::new(std::collections::HashMap::new())),
         // Pre-peer boot paint renders only the site surface, never a
         // peer/system window — no dial transients to project.
-        dial_markers: crate::dial_markers::DialMarkers::default(),
+        dial_markers: crate::adapters::connectivity::dial_markers::DialMarkers::default(),
         // No connect surface on this path — a default (empty) slot.
-        connect_attempt: crate::connect_attempt::ConnectAttempt::default(),
-        offer_attempt: crate::offer_attempt::OfferAttempt::default(),
-        pull_attempt: crate::pull_attempt::PullAttempt::default(),
+        connect_attempt: crate::adapters::runtime::connect_attempt::ConnectAttempt::default(),
+        offer_attempt: crate::adapters::runtime::offer_attempt::OfferAttempt::default(),
+        pull_attempt: crate::adapters::runtime::pull_attempt::PullAttempt::default(),
         // Pre-peer: nothing has resolved provisioning yet, and this path
         // renders no connector surface — never a pending reload.
         provisioning_drifted: false,
     };
     // `render` clears the container first; show the site surface now that we
     // have content (only on success — a failed fetch leaves chrome as-is).
-    crate::dom::util::set_container_mode("mode-site");
+    crate::shell::dom::util::set_container_mode("mode-site");
     // Read-only pre-peer paint: no live actions are wired, so no exit control
     // (the live overlay re-renders with the real `can_exit`). No peer exists
     // yet, so embeds can't resolve from the store — pass a no-op resolver;

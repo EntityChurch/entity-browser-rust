@@ -363,7 +363,7 @@ what shipped.
   work is extending a derived read-model, **not** adding a state. Needs i18n across 30 locales
   (`i18n-lint` baseline is empty — `raw=0` — and must stay that way).
 - **`MeetReach::NoNode` / `NeedsReload` still tell the user to reload.** The late-arm fix
-  (`src/adapters/late_establish.rs`) made that advice obsolete on the Direct arm; it remains correct on
+  (`src/adapters/connectivity/late_establish.rs`) made that advice obsolete on the Direct arm; it remains correct on
   Worker. The same
   stale row survives in `RUNBOOK-TWO-MACHINES` §5 (`FAIL rendezvous … reload the page`).
 - **The establisher is primary-only.** Nothing technical requires it — an artifact of the seam

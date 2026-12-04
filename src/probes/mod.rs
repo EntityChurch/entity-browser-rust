@@ -2,7 +2,7 @@
 //! fixtures. No part may use one; each is behind `test` or the `probes` feature.
 //!
 //! Moved from the crate root, comments and all (`PLAN-2026-11-20-a` P5). A probe somebody calls is
-//! re-exported from `main.rs` (`pub(crate) use probes::x`); a test-only fixture nobody calls is
+//! named through the part, `crate::probes::share_probe` (§3b Q4); a test-only fixture nobody calls is
 //! declared here and nowhere else.
 
 // ⛔ The three URL-triggered probes are TEST INSTRUMENTS, not product (`B-163`):

@@ -41,7 +41,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use super::graph::Ring;
-use crate::window::WindowId;
+use crate::shell::windowing::window::WindowId;
 
 /// A rAF gap over this is a **stall**: three frames at 60 Hz lost.
 pub const STALL_MS: f64 = 50.0;
@@ -676,7 +676,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_counting_source_counts_what_its_window_fetched_and_nothing_it_failed_to() {
-        use crate::content_site::http_poll::{BinSource, Freshness, PollError};
+        use crate::domain::content_site::http_poll::{BinSource, Freshness, PollError};
         struct Fixed;
         impl BinSource for Fixed {
             fn get(&self, url: String, _f: Freshness) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>, PollError>>>> {

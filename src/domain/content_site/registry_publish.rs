@@ -374,7 +374,7 @@ fn body_key(h: &Hash) -> String {
 fn transport_key(target_peer_id: &str) -> String {
     format!(
         "system/peer/transport/{target_peer_id}/{}",
-        crate::transport_profiles::PROFILE_ID_PRIMARY
+        crate::adapters::connectivity::transport_profiles::PROFILE_ID_PRIMARY
     )
 }
 
@@ -694,10 +694,10 @@ pub fn run(args: &[String]) -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::site_format::{NavItem, SiteManifest, SitePage};
-    use crate::content_site::publish_writer::emit_owned_sites;
-    use crate::content_site::read::OwnedSite;
-    use crate::content_site::signed_root::{DirFetcher, RootProjector};
+    use crate::base::site_format::{NavItem, SiteManifest, SitePage};
+    use crate::domain::content_site::publish_writer::emit_owned_sites;
+    use crate::domain::content_site::read::OwnedSite;
+    use crate::domain::content_site::signed_root::{DirFetcher, RootProjector};
     use entity_peer::published_root::PublishedRootClient;
     use entity_registry::data::ResolverChainEntry;
     use entity_registry::{peer_issued, BACKEND_KIND_PEER_ISSUED};
@@ -792,7 +792,7 @@ mod tests {
                 continue;
             }
             let Ok(bytes) = fs::read(&ptr) else { continue };
-            let Ok(hash) = crate::content_site::http_poll::crack_pointer(&bytes) else { continue };
+            let Ok(hash) = crate::domain::content_site::http_poll::crack_pointer(&bytes) else { continue };
             let rel = ptr.strip_prefix(dir).unwrap().to_string_lossy().replace(".bin", "");
             li.set(&format!("/{rel}"), hash);
         }
@@ -1044,7 +1044,7 @@ mod tests {
 
         // A warmed memory store: the awaited walk answers at once.
         let recovered =
-            crate::writer_handle::poll_now(recovered_names(cs.as_ref(), root.root_hash, &report.registry_peer_id))
+            crate::adapters::entity::writer_handle::poll_now(recovered_names(cs.as_ref(), root.root_hash, &report.registry_peer_id))
                 .expect("a memory store answers at once");
         let want: BTreeSet<String> = names.iter().map(|n| (*n).to_string()).collect();
         assert_eq!(
@@ -1396,7 +1396,7 @@ mod tests {
         );
         let root = client.fetch_root().expect("root verifies");
         let victim =
-            crate::writer_handle::poll_now(hiding_link_below_root(cs.as_ref(), root.root_hash, &report.registry_peer_id))
+            crate::adapters::entity::writer_handle::poll_now(hiding_link_below_root(cs.as_ref(), root.root_hash, &report.registry_peer_id))
                 .expect("a memory store answers at once")
                 .expect("a 24-name registry has such a link");
         let removed = remove_blob(dir.path(), &victim);
@@ -1404,7 +1404,7 @@ mod tests {
 
         assert_eq!(
             verify(),
-            ExitCode::from(crate::content_site::publish::VERIFY_DEFECT_EXIT),
+            ExitCode::from(crate::domain::content_site::publish::VERIFY_DEFECT_EXIT),
             "an incomplete closure must FAIL — every pointer still resolves and every body \
              still hashes, so this is the only check that can see it"
         );
@@ -1578,7 +1578,7 @@ mod tests {
             .unwrap();
         }
 
-        let author_hex = crate::vault_codec::seed_to_hex(&REGISTRY_WALK_AUTHOR_SEED);
+        let author_hex = crate::base::vault_codec::seed_to_hex(&REGISTRY_WALK_AUTHOR_SEED);
         let registry_peer =
             entity_crypto::Keypair::from_seed(REGISTRY_WALK_SEED).peer_id().to_string();
         let author_peer =
@@ -1588,7 +1588,7 @@ mod tests {
         //    registry. The pin's origin half is omitted, which is same-origin —
         //    the registry lives on this domain too.
         assert_eq!(
-            crate::content_site::publish::run(&[
+            crate::domain::content_site::publish::run(&[
                 "publish".into(),
                 "--demo-sites".into(),
                 out.clone(),
@@ -1621,7 +1621,7 @@ mod tests {
         // in that file reds the gate — correctly. The gate's subject is the
         // publish verb's flag surface, so the fix is the factoring and not a
         // row in somebody else's table.
-        let registry_hex = crate::vault_codec::seed_to_hex(&REGISTRY_WALK_SEED);
+        let registry_hex = crate::base::vault_codec::seed_to_hex(&REGISTRY_WALK_SEED);
         // ⛔ **THIS FIXTURE MUST NOT PIN THE CLOCK, AND THE REASON IS `B-28`.**
         //
         // It used to pass `--issued-at=1789000000000` — 2026-09-10 — for the

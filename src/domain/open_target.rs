@@ -1,4 +1,4 @@
-//! **What a viewer is aimed at** — the read side of [`crate::publish_axes`].
+//! **What a viewer is aimed at** — the read side of [`crate::domain::publish_axes`].
 //!
 //! `publish_axes` is THE list of what enters a projection: a convention is a row
 //! there and the compiler enforces the obligations. This module is the same list
@@ -41,7 +41,7 @@
 //! lives at `/{foreign}/…` in *my* store, so binding a Site Browser to the
 //! publisher makes every read answer `UnknownPeer` and produces a real window with
 //! an empty rail. That is why an aim carries the subject and
-//! [`crate::action::Action::SpawnWindow`] still carries the binding — two fields,
+//! [`crate::shell::action::Action::SpawnWindow`] still carries the binding — two fields,
 //! because they are two facts.
 //!
 //! # What this does NOT answer: discovery
@@ -54,7 +54,7 @@
 //! has nothing in the binding saying what they publish; its guess is now a single
 //! visible target rather than a window name in a literal.
 
-use crate::entity_ref::EntityRef;
+use crate::base::entity_ref::EntityRef;
 
 /// One viewer that can be aimed, and the peer-relative tree segment it reads.
 ///
@@ -62,7 +62,7 @@ use crate::entity_ref::EntityRef;
 /// tree is the universal namespace (`paths.rs`: *"the universal tree carries the
 /// partition"*), so *where a thing lives* is the one thing every convention
 /// already agrees about. **Another viewer is a row here plus a
-/// [`crate::window::WindowView::aim`] override** — and ⚠ a row without the
+/// [`crate::shell::windowing::window::WindowView::aim`] override** — and ⚠ a row without the
 /// override is a button that opens the window and does not point it anywhere,
 /// which is what the third row (Apps) would have been on its own: see
 /// `DESIGN-2026-11-05-b` §6.
@@ -178,7 +178,7 @@ pub fn viewers() -> &'static [Viewer] {
             // `PROPOSAL-APP-CONVENTION-APPLICATION` §3 **pins** the catalog at
             // `/{publisher}/app/application/catalog` — one per publisher, the
             // convention's single mutable pointer. So this arm is one
-            // `resolve`, [`PROBE_BUDGET`](crate::publication_probe::PROBE_BUDGET)
+            // `resolve`, [`PROBE_BUDGET`](crate::domain::publication_probe::PROBE_BUDGET)
             // never binds, and a **verified negative** is available at any
             // publisher size — the asymmetry `publication_probe`'s own
             // `a_verified_negative_needs_the_whole_trie_…` measured and routed
@@ -212,7 +212,7 @@ const SITES_ENTRY_PREFIX: &str = "/sites/";
 const FEED_ENTRY_KEY: &str = "/app/feed/index";
 
 /// `PROPOSAL-APP-CONVENTION-APPLICATION` §3's catalog key — **the
-/// convention's**, pinned against [`crate::apps::foreign::CATALOG_KEY`] by
+/// convention's**, pinned against [`crate::domain::apps::foreign::CATALOG_KEY`] by
 /// [`the_entry_points_are_pinned_against_the_conventions_own_paths`].
 ///
 /// ⭐ One per **publisher**, not per set: the set is this host's own grouping
@@ -224,14 +224,14 @@ const APPS_ENTRY_KEY: &str = "/app/application/catalog";
 /// The Site Browser's identity key.
 ///
 /// The keys and the segments below are public so the table **and** each viewer's
-/// [`crate::window::WindowView::aim`] read one expression of each. Two spellings
+/// [`crate::shell::windowing::window::WindowView::aim`] read one expression of each. Two spellings
 /// of *"which addresses are mine"* is C15's drift with a routing symptom: the
 /// table sends a target to a window whose own decode then answers `NotMine`.
 pub const SITE_BROWSER: &str = "Site Browser"; // i18n-ignore — identity key
 /// The Feed window's identity key.
 pub const FEED: &str = "Feed"; // i18n-ignore — identity key
 /// The Apps window's identity key — pinned against
-/// [`crate::views::games::TYPE_NAME`] by
+/// [`crate::shell::views::games::TYPE_NAME`] by
 /// [`every_viewer_in_the_table_is_a_registered_window_type`] through the roster,
 /// and directly by [`the_segments_are_pinned_against_the_conventions_own_paths`].
 pub const APPS: &str = "Apps"; // i18n-ignore — identity key
@@ -371,7 +371,7 @@ pub fn directory(peer: &str, viewer: &Viewer) -> EntityRef {
 /// which is where a reader holding no reference has to start.
 #[cfg_attr(not(test), allow(dead_code))] // target builder; only tests build this one today
 pub fn feed(peer: &str) -> EntityRef {
-    EntityRef::live(peer, format!("/{}", crate::feed::index_head_key()))
+    EntityRef::live(peer, format!("/{}", crate::domain::feed::index_head_key()))
 }
 
 /// Parse a target out of its §3.1 string form, or say why not.
@@ -426,18 +426,18 @@ mod tests {
     fn the_segments_are_pinned_against_the_conventions_own_paths() {
         let site_seg = viewers().iter().find(|v| v.window_type == SITE_BROWSER).unwrap().segment;
         assert!(
-            crate::content_site::paths::manifest_path("PEER", "demo")
+            crate::domain::content_site::paths::manifest_path("PEER", "demo")
                 .starts_with(&format!("/PEER{site_seg}/")),
             "the site viewer's segment no longer matches content_site::paths"
         );
         let feed_seg = viewers().iter().find(|v| v.window_type == FEED).unwrap().segment;
         assert!(
-            crate::feed::index_head_path("PEER").starts_with(&format!("/PEER{feed_seg}/")),
+            crate::domain::feed::index_head_path("PEER").starts_with(&format!("/PEER{feed_seg}/")),
             "the feed viewer's segment no longer matches APP-CONVENTION-FEED §4.2"
         );
         let apps_seg = viewers().iter().find(|v| v.window_type == APPS).unwrap().segment;
         assert!(
-            crate::apps::catalog::catalog_path("PEER").starts_with(&format!("/PEER{apps_seg}/")),
+            crate::domain::apps::catalog::catalog_path("PEER").starts_with(&format!("/PEER{apps_seg}/")),
             "the apps viewer's segment no longer matches APP-CONVENTION-APPLICATION §3"
         );
         // ⭐ **And the identity key is the window's own**, not a second
@@ -445,7 +445,7 @@ mod tests {
         // string resolves to a factory; this proves it is the string that
         // module exports, so a rename there reds here rather than routing a
         // person to a window that no longer answers to this name (AP77).
-        assert_eq!(APPS, crate::views::games::TYPE_NAME);
+        assert_eq!(APPS, crate::shell::views::games::TYPE_NAME);
     }
 
     /// ⭐ **The entry points are the conventions' own too, and one of them is
@@ -469,7 +469,7 @@ mod tests {
             panic!("a convention that pins no tree path cannot have a keyed entry point");
         };
         assert!(
-            crate::content_site::paths::manifest_path("PEER", "demo")
+            crate::domain::content_site::paths::manifest_path("PEER", "demo")
                 .starts_with(&format!("/PEER{site_entry}")),
             "the site viewer's entry prefix no longer matches content_site::paths"
         );
@@ -480,7 +480,7 @@ mod tests {
         };
         assert_eq!(
             feed.entry.relative(),
-            crate::feed::index_head_key(),
+            crate::domain::feed::index_head_key(),
             "the feed viewer's entry key no longer matches APP-CONVENTION-FEED §4.2"
         );
         // ⭐ **The apps arm is KEYED, and that is the convention's doing, not a
@@ -497,7 +497,7 @@ mod tests {
         };
         assert_eq!(
             apps.entry.relative(),
-            crate::apps::foreign::CATALOG_KEY,
+            crate::domain::apps::foreign::CATALOG_KEY,
             "the apps viewer's entry key no longer matches APP-CONVENTION-APPLICATION §3"
         );
         assert!(
@@ -571,7 +571,7 @@ mod tests {
     /// nothing, which is the exact defect `open_target` was built to fix.
     #[test]
     fn every_viewer_in_the_table_is_a_registered_window_type() {
-        let roster = crate::window_registry::standard_window_type_meta();
+        let roster = crate::shell::windowing::window_registry::standard_window_type_meta();
         for v in viewers() {
             assert!(
                 roster.iter().any(|(name, _)| *name == v.window_type),
@@ -618,7 +618,7 @@ mod tests {
         let apps = viewers().iter().find(|v| v.window_type == APPS).unwrap();
         assert_eq!(route(&directory("PEER", apps)), Routing::Viewer(APPS));
         assert_eq!(
-            route(&EntityRef::live("PEER", format!("/{}", crate::apps::foreign::CATALOG_KEY))),
+            route(&EntityRef::live("PEER", format!("/{}", crate::domain::apps::foreign::CATALOG_KEY))),
             Routing::Viewer(APPS),
         );
         assert_eq!(

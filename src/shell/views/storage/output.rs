@@ -17,7 +17,7 @@ pub struct PrefixCount {
 /// declare. Answers *what is using my space* in the words the File Manager
 /// uses, where a person can act on it.
 pub struct PlaceUsage {
-    pub place: crate::file_kinds::Place,
+    pub place: crate::domain::files::file_kinds::Place,
     pub files: usize,
     pub bytes: u64,
 }

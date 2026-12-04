@@ -5,15 +5,15 @@ pub mod model;
 pub mod output;
 
 #[allow(unused_imports)]
-use crate::action::Action;
+use crate::shell::action::Action;
 #[allow(unused_imports)]
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 #[allow(unused_imports)]
-use crate::window::{WindowId, WindowType, WindowView};
+use crate::shell::windowing::window::{WindowId, WindowType, WindowView};
 
 use model::ShellModel;
 
-use crate::window_watch::WindowWatch;
+use crate::adapters::entity::window_watch::WindowWatch;
 
 pub struct ShellWindow {
     window_id: WindowId,
@@ -37,7 +37,7 @@ impl ShellWindow {
         WindowType {
             name: "Shell", // i18n-ignore — identity key; display via window.shell
             description: "Entity shell — verbs, paths, exec", // i18n-ignore — dead_code
-            scope: crate::window::WindowScope::Peer,
+            scope: crate::shell::windowing::window::WindowScope::Peer,
             create: |id, peer_id, pm| {
                 let mut window = ShellWindow::new(id, peer_id.to_string());
                 window.model.initialize(pm);
@@ -55,7 +55,7 @@ impl ShellWindow {
                 // `Unknown` forever — a preflight that always says "nothing has
                 // dialled it" would be worse than no row at all. Every vantage,
                 // never a subset (see the helper).
-                crate::peer_liveness::watch_all_vantages(pm, &mut window.watch);
+                crate::adapters::connectivity::peer_liveness::watch_all_vantages(pm, &mut window.watch);
                 // ⭐ The CONNECTIONS registry, on the **system** peer — where
                 // `connections::read_connected` resolves it, whichever peer
                 // this shell is bound to. **Read here and subscribed by
@@ -106,7 +106,7 @@ impl ShellWindow {
         // get the handle back.
         let active = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
         self.model.tails.lock().unwrap().push(
-            crate::views::shell::model::TailEntry {
+            crate::shell::views::shell::model::TailEntry {
                 prefix: prefix.to_string(),
                 active: active.clone(),
             },
@@ -121,15 +121,15 @@ impl ShellWindow {
                 if !active.load(std::sync::atomic::Ordering::Relaxed) {
                     return;
                 }
-                use crate::views::shell::output::ScrollbackEntry;
+                use crate::shell::views::shell::output::ScrollbackEntry;
                 let entry = match op {
-                    crate::peers::ChangeOp::Put { path } => {
+                    crate::adapters::entity::peers::ChangeOp::Put { path } => {
                         ScrollbackEntry::Listing(format!("+ {}", path))
                     }
-                    crate::peers::ChangeOp::Remove { path } => {
+                    crate::adapters::entity::peers::ChangeOp::Remove { path } => {
                         ScrollbackEntry::ErrorText(format!("- {}", path))
                     }
-                    crate::peers::ChangeOp::Resync => {
+                    crate::adapters::entity::peers::ChangeOp::Resync => {
                         ScrollbackEntry::Info("(tail resync — events dropped)".into()) // i18n-ignore — shell console output (§6)
                     }
                 };
@@ -235,7 +235,7 @@ impl WindowView for ShellWindow {
         }
     }
 
-    /// Drive a running `meet` (`crate::rendezvous`). This is where the round
+    /// Drive a running `meet` (`crate::adapters::connectivity::rendezvous`). This is where the round
     /// trips a meet needs get their `&Peers`; nothing else in the shell runs per
     /// frame. Free when no meet is running — one lock and a `None`.
     fn tick(&mut self, peers: &Peers) {
@@ -247,7 +247,7 @@ impl WindowView for ShellWindow {
         &self,
         container: &web_sys::Element,
         _peers: &Peers,
-        ctx: &crate::dom::DomCtx,
+        ctx: &crate::shell::dom::DomCtx,
     ) {
         // Forward any follow-up actions a verb produced
         // (`peer create`, `peer delete`, …) into the renderer's
@@ -257,7 +257,7 @@ impl WindowView for ShellWindow {
             ctx.actions.borrow_mut().extend(pending);
         }
         let output = self.model.render_output();
-        crate::dom::shell::render(container, &output, ctx);
+        crate::shell::dom::shell::render(container, &output, ctx);
     }
 }
 

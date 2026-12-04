@@ -183,7 +183,7 @@ After this, a wire prefix like `/peer/` correctly fans out to every
 descendant write.
 
 **Verification:** Entity Tree's `mark_dirty()` mask in
-`src/views/entity_tree/mod.rs::handle_action` was removed. E2E
+`src/shell/views/entity_tree/mod.rs::handle_action` was removed. E2E
 (`tests/e2e_worker.rs` Phase 5) passes the `inspector_populated`
 assertion — proving the subscription pipeline alone drives the
 re-render after a self-initiated Navigate. The `tree_items` count
@@ -222,10 +222,10 @@ trip green). Native: 124/124 tests pass via the legacy
 `save_article` test-helper which now delegates to `prepare_save`
 + `commit_view_after_save`.
 
-**References:** `src/peers.rs` (Peers::put_and_wait),
-`src/peers_worker.rs` (WorkerPeerStore::put_and_wait),
-`src/views/knowledge_base/mod.rs` "save" branch,
-`src/views/knowledge_base/model.rs::prepare_save` /
+**References:** `src/adapters/entity/peers.rs` (Peers::put_and_wait),
+`src/adapters/entity/peers_worker.rs` (WorkerPeerStore::put_and_wait),
+`src/shell/views/knowledge_base/mod.rs` "save" branch,
+`src/shell/views/knowledge_base/model.rs::prepare_save` /
 `commit_view_after_save` / `window_state_entity`.
 
 ### 3.3 Worker-mode networking primitives — M — design

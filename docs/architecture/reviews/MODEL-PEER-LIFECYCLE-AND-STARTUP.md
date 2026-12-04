@@ -30,7 +30,7 @@ e.g. a peer-id/hash-type derivation that changed across app versions on an
 accumulated profile — Delete matched nothing: it **logged success**, the row
 **vanished** (registry self-heal), and the peer **resurrected on reload**
 because it was never actually removed from localStorage. Fixed by matching the
-**seed-derived id** (`src/persistence.rs::delete_peer`, with a loud `warn!` on a
+**seed-derived id** (`src/adapters/storage/persistence.rs::delete_peer`, with a loud `warn!` on a
 no-op delete; `primary_peer_id_for_boot` derives too). Gated by e2e
 `drifted_identity_peers_are_durably_deletable`.
 
@@ -65,7 +65,7 @@ reads a stored id string and compares it to a live id is a latent drift bug.
 
 ## 2. The persistence record (`entity_peers`, localStorage)
 
-`src/persistence.rs` (the `wasm` module) is the **only** writer of the
+`src/adapters/storage/persistence.rs` (the `wasm` module) is the **only** writer of the
 `entity_peers` localStorage key — verified by grep; there is no bulk re-save
 anywhere. Format is line-oriented, `|`-delimited, four fields:
 
@@ -91,7 +91,7 @@ substrates with different lifetimes. That split is central to the migration.
 Direct mode / Tauri WebView: same `entity_peers` localStorage record. The
 difference is the *tree* store — IndexedDB on Direct (durable, the default),
 OPFS on Worker — not the peer record. The system peer's seed also has a strict
-IndexedDB copy (`src/persistence/identity_keep.rs`), committed before the peer
+IndexedDB copy (`src/adapters/storage/persistence/identity_keep.rs`), committed before the peer
 is built, so a crash soon after a first boot cannot keep the tree and lose the
 identity.
 
@@ -259,7 +259,7 @@ single + multi-tab (`deleted_backend_peers_stay_deleted_*`) and the drift case
 
 **Migration framing** (✅ the IndexedDB front-end is built and is the default;
 the roster lives at `system/roster/` in the system peer's durable tree,
-`src/roster.rs`, with localStorage kept as the keypair vault. The paragraph
+`src/shell/windowing/roster.rs`, with localStorage kept as the keypair vault. The paragraph
 below is the plan as written, kept for its two re-validation rules.)
 The stated plan is an **IndexedDB front-end + persistent
 system peer**. The cleanest target: make the system peer's store the *single
@@ -275,7 +275,7 @@ non-destructive.
 
 ## 7. What changed this session (the fix + gates)
 
-- `src/persistence.rs`: `delete_peer` matches the **seed-derived id** (field as
+- `src/adapters/storage/persistence.rs`: `delete_peer` matches the **seed-derived id** (field as
   fallback) + loud `warn!` on a no-op delete (D13 silence-is-the-enemy);
   `primary_peer_id_for_boot` derives the id from the seed.
 - `tests/e2e_worker.rs`: three new Worker-arm gates —

@@ -26,13 +26,13 @@ use std::sync::{Arc, Mutex};
 use entity_entity::Entity;
 
 #[allow(unused_imports)]
-use crate::action::Action;
-use crate::monitor::sampler::{self, MonitorHold};
+use crate::shell::action::Action;
+use crate::shell::monitor::sampler::{self, MonitorHold};
 #[allow(unused_imports)]
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 #[allow(unused_imports)]
-use crate::window::{WindowId, WindowType, WindowView};
-use crate::window_watch::WindowWatch;
+use crate::shell::windowing::window::{WindowId, WindowType, WindowView};
+use crate::adapters::entity::window_watch::WindowWatch;
 
 pub const TYPE_NAME: &str = "System Monitor"; // i18n-ignore — identity key; display via window.system_monitor
 
@@ -41,7 +41,7 @@ pub const ABOUT_EVENT: &str = "monitor_about";
 
 /// Entity type of this window's persisted view-state. Window ids are **reused**
 /// across a reload, so another window type's state can sit at this path — the
-/// discriminator is what keeps it out ([`crate::window_hydration`], AP42).
+/// discriminator is what keeps it out ([`crate::shell::windowing::window_hydration`], AP42).
 pub const STATE_TYPE: &str = "app/state/system_monitor_view";
 
 /// The one durable choice: is the browser-facts pane expanded.
@@ -109,7 +109,7 @@ pub struct SystemMonitorWindow {
     #[cfg(target_arch = "wasm32")]
     pressure: Rc<RefCell<Option<String>>>,
     #[cfg(target_arch = "wasm32")]
-    _pressure_watch: Option<crate::monitor::probe::PressureWatch>,
+    _pressure_watch: Option<crate::shell::monitor::probe::PressureWatch>,
 }
 
 impl SystemMonitorWindow {
@@ -118,7 +118,7 @@ impl SystemMonitorWindow {
         #[cfg(target_arch = "wasm32")]
         let pressure = Rc::new(RefCell::new(None));
         #[cfg(target_arch = "wasm32")]
-        let pressure_watch = crate::monitor::probe::watch_pressure(pressure.clone(), watch.flag());
+        let pressure_watch = crate::shell::monitor::probe::watch_pressure(pressure.clone(), watch.flag());
         Self {
             window_id,
             peer_id,
@@ -127,7 +127,7 @@ impl SystemMonitorWindow {
             hydrated: Arc::new(AtomicBool::new(false)),
             #[cfg(target_arch = "wasm32")]
             probes: Rc::new(RefCell::new(output::Probes {
-                facts: Some(crate::monitor::probe::engine_facts()),
+                facts: Some(crate::shell::monitor::probe::engine_facts()),
                 ..Default::default()
             })),
             #[cfg(target_arch = "wasm32")]
@@ -146,7 +146,7 @@ impl SystemMonitorWindow {
         WindowType {
             name: TYPE_NAME,
             description: "Live CPU, memory and storage figures for this tab, and what the browser will not tell it", // i18n-ignore — dead_code
-            scope: crate::window::WindowScope::System,
+            scope: crate::shell::windowing::window::WindowScope::System,
             create: |id, peer_id, pm| {
                 let mut window = SystemMonitorWindow::new(id, peer_id.to_string());
                 // The cold read; `hydrate_durable` is the authoritative
@@ -181,10 +181,10 @@ impl SystemMonitorWindow {
     fn hydration_job(
         &self,
         peers: &Peers,
-    ) -> Option<impl std::future::Future<Output = crate::window::Hydration> + 'static> {
+    ) -> Option<impl std::future::Future<Output = crate::shell::windowing::window::Hydration> + 'static> {
         let adopt = self.state.clone();
         let witness = self.state.clone();
-        crate::window_hydration::durable_hydration_job(
+        crate::shell::windowing::window_hydration::durable_hydration_job(
             peers,
             &self.peer_id,
             self.state_path(),
@@ -196,10 +196,10 @@ impl SystemMonitorWindow {
     }
 
     #[cfg(test)]
-    async fn hydrate_durable_for_test(&self, peers: &Peers) -> crate::window::Hydration {
+    async fn hydrate_durable_for_test(&self, peers: &Peers) -> crate::shell::windowing::window::Hydration {
         match self.hydration_job(peers) {
             Some(job) => job.await,
-            None => crate::window::Hydration::AlreadyResolved,
+            None => crate::shell::windowing::window::Hydration::AlreadyResolved,
         }
     }
 
@@ -212,18 +212,18 @@ impl SystemMonitorWindow {
         self.last_probe_ms.set(now);
         {
             let mut p = self.probes.borrow_mut();
-            p.wasm_memory = crate::monitor::probe::wasm_memory_bytes();
-            p.wasm_in_use = Some(crate::monitor::alloc::in_use_bytes() as f64);
-            p.wasm_peak_in_use = Some(crate::monitor::alloc::peak_in_use_bytes() as f64);
-            p.wasm_ceiling = Some(crate::monitor::alloc::MAX_MEMORY_BYTES as f64);
-            p.save = crate::monitor::save::last_save_health();
-            p.worker_memory = crate::monitor::save::last_worker_memory();
-            p.js_heap = crate::monitor::probe::js_heap();
+            p.wasm_memory = crate::shell::monitor::probe::wasm_memory_bytes();
+            p.wasm_in_use = Some(crate::shell::monitor::alloc::in_use_bytes() as f64);
+            p.wasm_peak_in_use = Some(crate::shell::monitor::alloc::peak_in_use_bytes() as f64);
+            p.wasm_ceiling = Some(crate::shell::monitor::alloc::MAX_MEMORY_BYTES as f64);
+            p.save = crate::shell::monitor::save::last_save_health();
+            p.worker_memory = crate::shell::monitor::save::last_worker_memory();
+            p.js_heap = crate::shell::monitor::probe::js_heap();
         }
         let probes = self.probes.clone();
         let dirty = self.watch.flag();
         wasm_bindgen_futures::spawn_local(async move {
-            let answer = crate::views::storage::fetch_origin_estimate().await.map(|est| output::StorageFigures {
+            let answer = crate::shell::views::storage::fetch_origin_estimate().await.map(|est| output::StorageFigures {
                 usage: est.usage_bytes,
                 quota: est.quota_bytes,
                 persisted: est.persisted,
@@ -258,7 +258,7 @@ impl WindowView for SystemMonitorWindow {
     /// Assign — `MonitorViewState` is fully persisted.
     fn hydrate_durable(&self, _peers: &Peers) {
         #[cfg(target_arch = "wasm32")]
-        crate::window_hydration::spawn_hydration(self.hydration_job(_peers));
+        crate::shell::windowing::window_hydration::spawn_hydration(self.hydration_job(_peers));
     }
 
     fn handle_action(&mut self, action: &Action, peers: &Peers) {
@@ -285,8 +285,8 @@ impl WindowView for SystemMonitorWindow {
             let rolls = sampler::rolls();
             if rolls != self.seen_rolls.get() {
                 self.seen_rolls.set(rolls);
-                let unsaved = crate::monitor::save::last_save_health().map(|h| h.pending_bytes as f64).unwrap_or(0.0);
-                sampler::note_memory(crate::monitor::alloc::in_use_bytes() as f64, unsaved);
+                let unsaved = crate::shell::monitor::save::last_save_health().map(|h| h.pending_bytes as f64).unwrap_or(0.0);
+                sampler::note_memory(crate::shell::monitor::alloc::in_use_bytes() as f64, unsaved);
                 self.refresh_probes();
                 self.watch.mark_dirty();
             }
@@ -294,7 +294,7 @@ impl WindowView for SystemMonitorWindow {
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn render_dom(&self, container: &web_sys::Element, _peers: &Peers, ctx: &crate::dom::DomCtx) {
+    fn render_dom(&self, container: &web_sys::Element, _peers: &Peers, ctx: &crate::shell::dom::DomCtx) {
         let mut probes = self.probes.borrow().clone();
         probes.pressure = self.pressure.borrow().clone();
         let out = output::MonitorOutput {
@@ -303,7 +303,7 @@ impl WindowView for SystemMonitorWindow {
             own_window: ctx.window_id,
             about_open: self.state.lock().unwrap().about_open,
         };
-        crate::dom::system_monitor::render(container, &out, ctx);
+        crate::shell::dom::system_monitor::render(container, &out, ctx);
     }
 }
 
@@ -357,7 +357,7 @@ mod tests {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
         let foreign = entity_entity::Entity::new(
-            crate::views::chain_trace::model::STATE_TYPE,
+            crate::shell::views::chain_trace::model::STATE_TYPE,
             MonitorViewState { about_open: true }.to_entity().data,
         )
         .expect("foreign entity well-formed");
@@ -372,7 +372,7 @@ mod tests {
         assert!(!w.state.lock().unwrap().about_open, "not ours, so not adopted");
         assert_eq!(
             w.hydrate_durable_for_test(&peers).await,
-            crate::window::Hydration::NonePersisted,
+            crate::shell::windowing::window::Hydration::NonePersisted,
         );
     }
 

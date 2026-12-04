@@ -11,9 +11,9 @@ use std::sync::{Arc, Mutex};
 
 use entity_sdk::InspectFact;
 
-use crate::views::path_tap::model::VariantCounts;
-use crate::views::wire_recorder::output::{WireDirection, WireRecorderOutput, WireRow};
-use crate::window::WindowId;
+use crate::shell::views::path_tap::model::VariantCounts;
+use crate::shell::views::wire_recorder::output::{WireDirection, WireRecorderOutput, WireRow};
+use crate::shell::windowing::window::WindowId;
 
 /// Maximum wire rows retained. Older rows are dropped from the front
 /// on overflow. Same cap as Path Tap.

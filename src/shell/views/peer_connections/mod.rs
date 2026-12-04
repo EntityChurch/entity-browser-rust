@@ -4,15 +4,15 @@ pub mod model;
 pub mod output;
 
 #[allow(unused_imports)]
-use crate::action::Action;
+use crate::shell::action::Action;
 #[allow(unused_imports)]
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 #[allow(unused_imports)]
-use crate::window::{WindowId, WindowType, WindowView};
+use crate::shell::windowing::window::{WindowId, WindowType, WindowView};
 
 use model::{FindPeers, PeerConnectionsModel};
 
-use crate::window_watch::WindowWatch;
+use crate::adapters::entity::window_watch::WindowWatch;
 
 pub struct PeerConnectionsWindow {
     window_id: WindowId,
@@ -36,7 +36,7 @@ impl PeerConnectionsWindow {
         WindowType {
             name: "Peer Connections", // i18n-ignore — identity key; display via window.peer_connections
             description: "Manage peer network connections and pairing", // i18n-ignore — dead_code, never rendered
-            scope: crate::window::WindowScope::Peer,
+            scope: crate::shell::windowing::window::WindowScope::Peer,
             create: |id, peer_id, pm| {
                 let mut window = PeerConnectionsWindow::new(id, peer_id.to_string());
                 window.model.initialize(pm);
@@ -62,7 +62,7 @@ impl PeerConnectionsWindow {
                 pm.watch_prefix(
                     &mut window.watch,
                     &sys_pid,
-                    crate::transport_profiles::routes_prefix(&sys_pid),
+                    crate::adapters::connectivity::transport_profiles::routes_prefix(&sys_pid),
                 );
                 // `render_output` reads `read_connections`, which joins the
                 // sibling `authz` mirror — so watch it too, or an authorize
@@ -100,7 +100,7 @@ impl PeerConnectionsWindow {
                 // The KERNEL liveness surface the known-device rows render from
                 // — the authoritative read-model. See the helper for why the
                 // subscription is load-bearing and why it is every vantage.
-                crate::peer_liveness::watch_all_vantages(pm, &mut window.watch);
+                crate::adapters::connectivity::peer_liveness::watch_all_vantages(pm, &mut window.watch);
                 Box::new(window)
             },
         }
@@ -112,7 +112,7 @@ impl PeerConnectionsWindow {
     fn set_connector_notice(&self, notice: Option<(String, bool)>) {
         if let Ok(mut slot) = self.model.connector_notice_handle().lock() {
             *slot = notice.map(|(text, is_error)| {
-                crate::views::peer_connections::output::ConnectorNotice { text, is_error }
+                crate::shell::views::peer_connections::output::ConnectorNotice { text, is_error }
             });
         }
         // A notice that changes no tree state still has to reach the screen —
@@ -123,7 +123,7 @@ impl PeerConnectionsWindow {
     /// **Add a rendezvous node from what the form collected.**
     ///
     /// The add is asynchronous now — the node's peer-id comes from dialing it
-    /// ([`crate::connectors::add_connector_by_address`]) — so this owes the user
+    /// ([`crate::adapters::connectivity::connectors::add_connector_by_address`]) — so this owes the user
     /// three things it did not before:
     ///
     /// 1. Anything wrong *offline* is reported instantly, from the synchronous
@@ -135,10 +135,10 @@ impl PeerConnectionsWindow {
     /// 3. A success line. The old sync add said nothing on success and got away
     ///    with it because the row appeared in the same frame; the row now
     ///    appears seconds later, and silence in between is not an answer.
-    fn add_node(&self, peers: &Peers, draft: crate::connectors::ConnectorDraft) {
+    fn add_node(&self, peers: &Peers, draft: crate::adapters::connectivity::connectors::ConnectorDraft) {
         let sys = peers.system_peer_id().to_string();
         let addr = draft.node_addr.trim().to_string();
-        let fut = match crate::connectors::add_connector_by_address(peers, &sys, &draft) {
+        let fut = match crate::adapters::connectivity::connectors::add_connector_by_address(peers, &sys, &draft) {
             Ok(fut) => fut,
             // A refusal (no address, a malformed reflector, a half-configured
             // relay, an unusable expectation) must be sayable — otherwise Add is
@@ -151,17 +151,17 @@ impl PeerConnectionsWindow {
         )));
         let slot = self.model.connector_notice_handle();
         let dirty = self.watch.flag();
-        crate::views::peer_connections::spawn_check(async move {
+        crate::shell::views::peer_connections::spawn_check(async move {
             let notice = match fut.await {
                 // The selection half needs no word of its own: selecting the
                 // first node is exactly what makes `connector_reload_pending`
                 // fire, so the one thing the user must now do is already on
                 // screen in a translated string.
-                Ok(_) => crate::views::peer_connections::output::ConnectorNotice {
+                Ok(_) => crate::shell::views::peer_connections::output::ConnectorNotice {
                     text: crate::i18n::t("peerconn.connector_added", &[("addr", &addr)]),
                     is_error: false,
                 },
-                Err(e) => crate::views::peer_connections::output::ConnectorNotice {
+                Err(e) => crate::shell::views::peer_connections::output::ConnectorNotice {
                     text: e,
                     is_error: true,
                 },
@@ -182,7 +182,7 @@ impl PeerConnectionsWindow {
     /// step already existed and had its own gate; what was missing was one
     /// press that performs them in order and says where it got to.
     ///
-    /// The add goes through [`crate::connectors::add_connector_by_address`] with
+    /// The add goes through [`crate::adapters::connectivity::connectors::add_connector_by_address`] with
     /// `use_now`, so it shares every rule the Add form has (the dial, the
     /// learned reflectors, the row). The meet starts from `tick`, once the node
     /// is actually in force — see [`FindPeers::Switching`].
@@ -194,13 +194,13 @@ impl PeerConnectionsWindow {
                 *f = state;
             }
         };
-        let draft = crate::connectors::ConnectorDraft {
+        let draft = crate::adapters::connectivity::connectors::ConnectorDraft {
             node_addr: addr.clone(),
             use_now: true,
             ..Default::default()
         };
         let sys = peers.system_peer_id().to_string();
-        let fut = match crate::connectors::add_connector_by_address(peers, &sys, &draft) {
+        let fut = match crate::adapters::connectivity::connectors::add_connector_by_address(peers, &sys, &draft) {
             Ok(fut) => fut,
             Err(reason) => {
                 set(Some(FindPeers::Failed { addr, reason }));
@@ -213,12 +213,12 @@ impl PeerConnectionsWindow {
         set(Some(FindPeers::Adding { addr: addr.clone() }));
         self.watch.mark_dirty();
         let dirty = self.watch.flag();
-        crate::views::peer_connections::spawn_check(async move {
+        crate::shell::views::peer_connections::spawn_check(async move {
             let next = match fut.await {
                 Ok(outcome) => FindPeers::Switching {
                     addr,
                     node: outcome.node_peer_id,
-                    frames_left: crate::views::peer_connections::model::FIND_SWITCH_FRAMES,
+                    frames_left: crate::shell::views::peer_connections::model::FIND_SWITCH_FRAMES,
                 },
                 Err(reason) => FindPeers::Failed { addr, reason },
             };
@@ -246,7 +246,7 @@ impl PeerConnectionsWindow {
         // registry — a registry-only lookup answered "no connector with peer-id
         // …" about the node the same window had just labelled *in use*. That is
         // what the operator hit.
-        let Some(resolved) = crate::connectors::resolve_node(peers, &sys, node_peer_id) else {
+        let Some(resolved) = crate::adapters::connectivity::connectors::resolve_node(peers, &sys, node_peer_id) else {
             self.set_connector_notice(Some((
                 format!("no connector with peer-id {node_peer_id}"), // i18n-ignore — unreachable via the UI (the button rides a row)
                 true,
@@ -258,16 +258,16 @@ impl PeerConnectionsWindow {
         // one has nowhere to put it, and writing it anyway would materialize a
         // connector the user never added.
         let writable_row = resolved.row().cloned();
-        let reach = crate::connectors::reach_node(peers, &sys, &row);
-        let fut = crate::connectors::advertise(peers, &sys, node_peer_id);
+        let reach = crate::adapters::connectivity::connectors::reach_node(peers, &sys, &row);
+        let fut = crate::adapters::connectivity::connectors::advertise(peers, &sys, node_peer_id);
         let slot = self.model.connector_notice_handle();
         let dirty = self.watch.flag();
-        let short = crate::views::short_pid(node_peer_id);
+        let short = crate::shell::views::short_pid(node_peer_id);
         // §4.5.1's automatic half: a `Check` is exactly the round trip that
         // learns the node's own reflectors, so record them while we have them.
         let writer = peers.writer_handle();
         let sys_for_write = sys.clone();
-        crate::views::peer_connections::spawn_check(async move {
+        crate::shell::views::peer_connections::spawn_check(async move {
             let outcome = match reach.await {
                 Ok(()) => fut.await,
                 Err(e) => Err(e),
@@ -275,7 +275,7 @@ impl PeerConnectionsWindow {
             if let (Ok(ad), Some(w), Some(row)) =
                 (&outcome, writer.as_ref(), writable_row.as_ref())
             {
-                crate::connectors::record_advertised_reflectors(
+                crate::adapters::connectivity::connectors::record_advertised_reflectors(
                     w,
                     &sys_for_write,
                     row,
@@ -283,18 +283,18 @@ impl PeerConnectionsWindow {
                 );
             }
             let notice = match outcome {
-                Ok(ad) => crate::views::peer_connections::output::ConnectorNotice {
+                Ok(ad) => crate::shell::views::peer_connections::output::ConnectorNotice {
                     text: crate::i18n::t(
                         "peerconn.connector_serves",
                         &[
                             ("node", &short),
                             ("endpoint", &ad.endpoint),
-                            ("lobby", crate::connectors::lobby_constant_for(&ad)),
+                            ("lobby", crate::adapters::connectivity::connectors::lobby_constant_for(&ad)),
                         ],
                     ),
                     is_error: false,
                 },
-                Err(e) => crate::views::peer_connections::output::ConnectorNotice {
+                Err(e) => crate::shell::views::peer_connections::output::ConnectorNotice {
                     text: e,
                     is_error: true,
                 },
@@ -363,7 +363,7 @@ impl WindowView for PeerConnectionsWindow {
                     }
                     // Connector registry — the same four operations the
                     // `connector` shell verb exposes (add / use / rm / check),
-                    // driving the same `crate::connectors` functions. One
+                    // driving the same `crate::adapters::connectivity::connectors` functions. One
                     // model, two surfaces.
                     //
                     // These write the SYSTEM peer's registry, not this window's
@@ -381,7 +381,7 @@ impl WindowView for PeerConnectionsWindow {
                         // place for the remainder either way).
                         let mut parts = value.splitn(7, '\x1f');
                         let mut next = || parts.next().unwrap_or("").to_string();
-                        let draft = crate::connectors::ConnectorDraft {
+                        let draft = crate::adapters::connectivity::connectors::ConnectorDraft {
                             node_addr: next(),
                             label: next(),
                             expect_peer_id: next(),
@@ -397,7 +397,7 @@ impl WindowView for PeerConnectionsWindow {
                     "connector_use" => {
                         let sys = peers.system_peer_id().to_string();
                         self.set_connector_notice(
-                            match crate::connectors::select_connector(peers, &sys, value) {
+                            match crate::adapters::connectivity::connectors::select_connector(peers, &sys, value) {
                                 Ok(()) => None,
                                 Err(e) => Some((e, true)),
                             },
@@ -406,7 +406,7 @@ impl WindowView for PeerConnectionsWindow {
                     }
                     "connector_rm" => {
                         let sys = peers.system_peer_id().to_string();
-                        crate::connectors::remove_connector(peers, &sys, value);
+                        crate::adapters::connectivity::connectors::remove_connector(peers, &sys, value);
                         self.set_connector_notice(None);
                         false
                     }
@@ -418,13 +418,13 @@ impl WindowView for PeerConnectionsWindow {
                         self.find_peers(peers, value);
                         false
                     }
-                    // Meet at a name (`crate::rendezvous`) — the same three
+                    // Meet at a name (`crate::adapters::connectivity::rendezvous`) — the same three
                     // modes the `meet` shell verb takes, over the same session
                     // type. Packed "{mode}\x1f{input}", the app's multi-field
                     // convention, so one event carries the form.
                     "meet_start" => {
                         let (mode, input) = value.split_once('\u{1f}').unwrap_or((value, ""));
-                        let notice = match crate::rendezvous::Mode::parse(mode, input)
+                        let notice = match crate::adapters::connectivity::rendezvous::Mode::parse(mode, input)
                             .and_then(|m| self.model.start_meet(peers, m))
                         {
                             // Started — but a meet hands strangers THIS peer's
@@ -443,7 +443,7 @@ impl WindowView for PeerConnectionsWindow {
                             // no rendezvous node at boot, so it is on its main
                             // peer already and was told to move to it. See
                             // `MeetReach`.
-                            Ok(()) => crate::views::peer_connections::model::meet_reach_for(
+                            Ok(()) => crate::shell::views::peer_connections::model::meet_reach_for(
                                 peers,
                                 &self.peer_id,
                             )
@@ -469,7 +469,7 @@ impl WindowView for PeerConnectionsWindow {
                     // posting in one would otherwise write rows into this
                     // registry. Discovery reports; the user decides who to keep.
                     "meet_remember" => {
-                        crate::connections::ConnectionsWriter::new(peers).add(value);
+                        crate::adapters::connectivity::connections::ConnectionsWriter::new(peers).add(value);
                         self.watch.mark_dirty();
                         false
                     }
@@ -500,7 +500,7 @@ impl WindowView for PeerConnectionsWindow {
         &self,
         container: &web_sys::Element,
         peers: &Peers,
-        ctx: &crate::dom::DomCtx,
+        ctx: &crate::shell::dom::DomCtx,
     ) {
         let output = self.model.render_output(
             peers,
@@ -508,6 +508,6 @@ impl WindowView for PeerConnectionsWindow {
             &ctx.connect_attempt,
             ctx.provisioning_drifted,
         );
-        crate::dom::peer_connections::render(container, &output, ctx);
+        crate::shell::dom::peer_connections::render(container, &output, ctx);
     }
 }

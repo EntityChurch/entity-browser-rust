@@ -2,7 +2,7 @@
 //! operations are crossing the dispatch boundary, **which peer issued them**,
 //! against which target, and whether they were allowed or denied.
 //!
-//! Pure reader over the app-tier [`crate::access_log_store`] global ring, which
+//! Pure reader over the app-tier [`crate::adapters::storage::access_log_store`] global ring, which
 //! is fed from two complementary sources so both halves of an access are visible:
 //!
 //! - **Local dispatches** (queries, counts, local executes) — a session-lived
@@ -26,13 +26,13 @@ pub mod model;
 pub mod output;
 
 #[allow(unused_imports)]
-use crate::action::Action;
+use crate::shell::action::Action;
 #[allow(unused_imports)]
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 #[allow(unused_imports)]
-use crate::window::{WindowId, WindowType, WindowView};
+use crate::shell::windowing::window::{WindowId, WindowType, WindowView};
 
-use crate::window_watch::WindowWatch;
+use crate::adapters::entity::window_watch::WindowWatch;
 use model::AccessLogModel;
 use output::{AccessView, DirectionFilter};
 
@@ -66,7 +66,7 @@ impl AccessLogWindow {
         WindowType {
             name: "Access Log", // i18n-ignore — identity key; display via window.access_log
             description: "Live access log: who accessed what, and allow/deny outcomes", // i18n-ignore — dead_code
-            scope: crate::window::WindowScope::System,
+            scope: crate::shell::windowing::window::WindowScope::System,
             create: |id, peer_id, pm| {
                 let mut window = AccessLogWindow::new(id, peer_id.to_string());
                 // The cold read; `hydrate_durable` below is the authoritative
@@ -187,7 +187,7 @@ impl WindowView for AccessLogWindow {
         &self,
         container: &web_sys::Element,
         peers: &Peers,
-        ctx: &crate::dom::DomCtx,
+        ctx: &crate::shell::dom::DomCtx,
     ) {
         let state = self.model.view_state();
         match state.view {
@@ -195,11 +195,11 @@ impl WindowView for AccessLogWindow {
                 let output = self
                     .model
                     .render_output(peers, state.filter, &state.peer_filter);
-                crate::dom::access_log::render(container, &output, state.view, ctx);
+                crate::shell::dom::access_log::render(container, &output, state.view, ctx);
             }
             AccessView::Capabilities => {
                 let output = self.model.capability_map(peers);
-                crate::dom::access_log::render_capabilities(container, &output, state.view, ctx);
+                crate::shell::dom::access_log::render_capabilities(container, &output, state.view, ctx);
             }
         }
     }
@@ -218,7 +218,7 @@ mod tests {
     fn window_type_is_system_scoped() {
         let wt = AccessLogWindow::window_type();
         assert_eq!(wt.name, "Access Log");
-        assert!(matches!(wt.scope, crate::window::WindowScope::System));
+        assert!(matches!(wt.scope, crate::shell::windowing::window::WindowScope::System));
     }
 
     #[tokio::test]
@@ -291,7 +291,7 @@ mod tests {
             peer_filter: "THEIRS".into(),
         };
         let foreign = entity_entity::Entity::new(
-            crate::views::chain_trace::model::STATE_TYPE,
+            crate::shell::views::chain_trace::model::STATE_TYPE,
             ours.to_entity().data,
         )
         .expect("foreign entity well-formed");
@@ -306,7 +306,7 @@ mod tests {
         );
         assert_eq!(
             window.model.hydrate_durable(&peers).await,
-            crate::window::Hydration::NonePersisted,
+            crate::shell::windowing::window::Hydration::NonePersisted,
             "and it reports `no state of ours` — the weakest claim, not something specific \
              and wrong (AP40)"
         );

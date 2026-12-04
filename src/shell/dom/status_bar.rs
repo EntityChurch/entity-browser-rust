@@ -1,7 +1,7 @@
 //! Rendering the status bar's segments into `#mode-display`.
 //!
 //! **This file is the DOM and nothing else.** The model, the px→cells estimate
-//! and the selector keys all live in [`crate::status_bar`], which is native —
+//! and the selector keys all live in [`crate::shell::status_bar`], which is native —
 //! `mod dom` is `#[cfg(target_arch = "wasm32")]`, so anything with a decision in
 //! it that sits here is a decision `make test` cannot see. The first cut of this
 //! file had `cells_available` and `seg_key` in it with two tests that never
@@ -11,14 +11,14 @@
 //! attributes and append order. `make e2e-worker T=the_status_bar` is what
 //! measures it.
 
-use crate::dom::util;
-use crate::status_bar::{Segment, SegmentBody, SegmentGroup};
+use crate::shell::dom::util;
+use crate::shell::status_bar::{Segment, SegmentBody, SegmentGroup};
 
 /// Render `segments` into the bar, replacing whatever was there.
 ///
 /// `summary` is the bar's accessible name — one sentence for a screen reader
 /// rather than the segment labels read in a row (see
-/// [`crate::status_bar::summary_text`]).
+/// [`crate::shell::status_bar::summary_text`]).
 #[cfg(target_arch = "wasm32")]
 pub fn render(segments: &[Segment], summary: &str) {
     let Some(host) = util::get_element_by_id("mode-display") else { return };

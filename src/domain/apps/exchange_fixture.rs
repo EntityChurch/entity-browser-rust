@@ -30,7 +30,7 @@
 //! root per run"* caveat.
 //!
 //! `entity-core-rust` `65a3910` added `publish_root_with_prefix_at`; our
-//! `--published-at=` flag plumbs it ([`crate::content_site::publish`]), and
+//! `--published-at=` flag plumbs it ([`crate::domain::content_site::publish`]), and
 //! `make app-exchange-vectors` pins `AX_VECTORS_AT`. ⇒ **the whole corpus is
 //! byte-stable across regenerations now, and any diff is the emitter.**
 //!
@@ -61,7 +61,7 @@ use std::path::{Path, PathBuf};
 use entity_entity::Entity;
 use entity_hash::Hash;
 
-use crate::content_site::http_poll::{crack_pointer, verify_and_decode};
+use crate::domain::content_site::http_poll::{crack_pointer, verify_and_decode};
 
 /// The publisher, minted from the Makefile's `AX_VECTORS_SEED`. The peer-id is
 /// the address every release and signature path in the corpus is built from, so
@@ -75,7 +75,7 @@ pub fn corpus() -> PathBuf {
 }
 
 /// Hop 2's on-disk form of
-/// [`content_url`](crate::content_site::http_poll::content_url) —
+/// [`content_url`](crate::domain::content_site::http_poll::content_url) —
 /// `content/{hex[0..2]}/{hex[2..4]}/{hex}`.
 pub fn content_path(root: &Path, h: &Hash) -> PathBuf {
     let hex = h.to_hex();
@@ -119,9 +119,9 @@ pub fn walk(dir: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app_reach::Requires;
-    use crate::apps::catalog::{AppCatalog, CatalogEntry};
-    use crate::apps::release::AppRelease;
+    use crate::domain::apps::app_reach::Requires;
+    use crate::domain::apps::catalog::{AppCatalog, CatalogEntry};
+    use crate::domain::apps::release::AppRelease;
 
     fn catalog(root: &Path) -> AppCatalog {
         AppCatalog::from_entity(&read_through_pointer(root, "app/application/catalog"))
@@ -182,7 +182,7 @@ mod tests {
     ///    [`CatalogEntry`] carries `category` and **no set** — §2.4 is one
     ///    catalog per publisher — so a profile with no deployed catalog for this
     ///    publisher resolves every app to [`paths::APPS_SET`]
-    ///    ([`crate::apps::launcher::set_for_release`] rule 2). `tiles` is a
+    ///    ([`crate::domain::apps::launcher::set_for_release`] rule 2). `tiles` is a
     ///    `canvas-game` whose `puzzle` therefore **decides** a chip for a new
     ///    visitor, and lands in `other`.
     ///
@@ -194,7 +194,7 @@ mod tests {
     /// `A-113` lands, this test is where the change shows up.
     #[test]
     fn the_chip_fold_over_the_corpus_is_clean_at_publish_and_shows_a_113_on_the_read() {
-        use crate::apps::{category, paths};
+        use crate::domain::apps::{category, paths};
 
         let root = corpus();
         let c = catalog(&root);
@@ -264,7 +264,7 @@ mod tests {
     /// `[]`.**
     ///
     /// Before 2026-11-06 this corpus could not exist honestly:
-    /// [`CatalogVocabulary`](crate::app_reach::CatalogVocabulary) derives *"can
+    /// [`CatalogVocabulary`](crate::domain::apps::app_reach::CatalogVocabulary) derives *"can
     /// this catalog say `wasm`/`worker`"* from whether any entry declares one
     /// **true**, so a publisher whose apps need none could never demonstrate the
     /// vocabulary, and the dated legacy cutover widened every release to

@@ -4,7 +4,7 @@
 // `src/base/cache_policy.rs`, where an inner doc comment is a syntax error. That is
 // the price of one source for two crates and it is worth it.
 //
-// Split out from [`crate::cache_policy`] so that `src-tauri`'s asset server can
+// Split out from [`crate::base::cache_policy`] so that `src-tauri`'s asset server can
 // `include!` it **verbatim**. That is the whole point: there is no `[lib]`
 // target here to depend on, and a second careful copy of this logic is exactly
 // what `REVIEW-2026-08-25` §2.1 found had drifted four ways.

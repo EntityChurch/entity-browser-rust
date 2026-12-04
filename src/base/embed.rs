@@ -9,7 +9,7 @@
 //!   pair, the tagged [`EmbedPayload`] union, `fallback`, `renditions`. It is
 //!   the shared vocabulary, and `APP-CONVENTION-FEED` §2.3's `body` **is** one
 //!   of these, carried inline.
-//! - [`crate::content_site::embed`] is the SITE convention's **inline-directive
+//! - [`crate::domain::content_site::embed`] is the SITE convention's **inline-directive
 //!   grammar** (`::embed[fallback]{ref=…}` in a markdown body). §3 says that
 //!   grammar *"belongs to the consuming convention … NOT to EMBED"*, so its
 //!   home is correct — see the ⚠ below for the MUST that joins them and that
@@ -98,7 +98,7 @@ use entity_ecf::{bytes as ecf_bytes, text, to_ecf, Value};
 use entity_entity::Entity;
 use entity_hash::Hash;
 
-use crate::entity_ref::{EntityRef, RefError};
+use crate::base::entity_ref::{EntityRef, RefError};
 
 /// `app/embed/{media_type}` — §3's type-tag prefix, which **is** the dispatch
 /// key. There is no `data.media_type`; it would be *"a redundant second source
@@ -609,7 +609,7 @@ impl EmbedNode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity_ref::EntityRef;
+    use crate::base::entity_ref::EntityRef;
 
     fn h(seed: &str) -> Hash {
         Hash::compute("test/note", seed.as_bytes())

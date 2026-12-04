@@ -26,7 +26,7 @@
 //! | the legacy-web `.html` export | **only sites have one.** A projection to HTML is a site concern by construction — `static_export` renders pages and nav, and a feed's analogue would be a different artifact answering a different question |
 //! | `--bare-root` | one site at a domain root; there is no "bare-root feed" |
 //! | `--plan`'s per-unit add/remove naming | the value of the plan is naming *which site* disappears, and a uniform "N units" term would be strictly worse reporting than what sites and apps have. Every axis owes a term (see [`PublishAxis::incoming`]); only the naming is bespoke |
-//! | the `http_poll` URL builders | consumer-side, and the feed's already exist ([`crate::feed_fetch`]) |
+//! | the `http_poll` URL builders | consumer-side, and the feed's already exist ([`crate::domain::feed::feed_fetch`]) |
 //!
 //! ## The clean is wholesale, so [`PublishAxis::tree_prefixes`] is load-bearing
 //!
@@ -41,7 +41,7 @@
 //! ## ⭐ The declaration is MEASURED, and it was a false statement until it was
 //!
 //! `tree_prefix` was singular, `FeedAxis` answered `app/feed/`, and
-//! [`crate::feed_publish::publish_feed`] also writes `system/signature/{hex}` —
+//! [`crate::domain::feed::feed_publish::publish_feed`] also writes `system/signature/{hex}` —
 //! `FEED-R2`'s per-entry detached signature, at the kernel's invariant pointer.
 //! So the one method whose whole job is to state what a publish touches was
 //! **wrong about the axis that had most recently joined the table**, and the
@@ -75,7 +75,7 @@
 //! signatures, which our peer-root projection already does. Nothing on the
 //! emitter moved. What moved is that the table now **says** so, and the reader
 //! half is `FEED-14` —
-//! `crate::feed_publish::a_feed_published_over_a_scope_that_excludes_the_signatures_is_read_as_unattributed`.
+//! `crate::domain::feed::feed_publish::a_feed_published_over_a_scope_that_excludes_the_signatures_is_read_as_unattributed`.
 
 // Native-only: every emitter below writes a directory, which is what
 // `RootProjector`, `publish_writer` and `feed_publish` are all gated on.
@@ -83,10 +83,10 @@
 
 use std::path::Path;
 
-use crate::content_site::read::OwnedSite;
-use crate::content_site::signed_root::RootProjector;
-use crate::content_site::{paths, publish_writer};
-use crate::feed_tree::OwnedFeed;
+use crate::domain::content_site::read::OwnedSite;
+use crate::domain::content_site::signed_root::RootProjector;
+use crate::domain::content_site::{paths, publish_writer};
+use crate::domain::feed::feed_tree::OwnedFeed;
 
 /// One L5 convention's `.bin` half of a publish.
 ///
@@ -186,9 +186,9 @@ pub trait PublishAxis {
 pub fn axes<'a>(
     peer_id: &'a str,
     sites: &'a [OwnedSite],
-    app_sets: &'a crate::apps::ingest::IngestedSets,
+    app_sets: &'a crate::domain::apps::ingest::IngestedSets,
     feed: Option<&'a OwnedFeed>,
-    mirrors: &'a [crate::feed_mirror::MirrorPlan],
+    mirrors: &'a [crate::domain::feed::feed_mirror::MirrorPlan],
 ) -> Vec<Box<dyn PublishAxis + 'a>> {
     vec![
         Box::new(SiteAxis { sites }),
@@ -270,7 +270,7 @@ impl PublishAxis for SiteAxis<'_> {
 /// follow-on, not a silent default.
 pub struct AppsAxis<'a> {
     pub peer_id: &'a str,
-    pub sets: &'a crate::apps::ingest::IngestedSets,
+    pub sets: &'a crate::domain::apps::ingest::IngestedSets,
 }
 
 impl PublishAxis for AppsAxis<'_> {
@@ -337,7 +337,7 @@ impl PublishAxis for AppsAxis<'_> {
         // ⛔ ONE catalog over EVERY set — §2.4's catalog is per publisher, and
         // minting per set would emit the second over the first.
         let (minted, catalog, refusals) =
-            crate::apps::mint::mint_publication(peer_id, None, self.sets)
+            crate::domain::apps::mint::mint_publication(peer_id, None, self.sets)
                 .map_err(|v| format!("R7: {v}"))?;
 
         if minted.is_empty() {
@@ -411,7 +411,7 @@ impl PublishAxis for AppsAxis<'_> {
         // population lives in the publisher's repo, so no test of ours can see a
         // value they add tomorrow; a publish is where it is readable, and a
         // publisher is present to act on it.
-        let unmapped = crate::apps::mint::unmapped_categories(&minted);
+        let unmapped = crate::domain::apps::mint::unmapped_categories(&minted);
         if !unmapped.is_empty() {
             let shown = unmapped
                 .iter()
@@ -477,12 +477,12 @@ impl PublishAxis for FeedAxis<'_> {
         // feed written to the un-prefixed root would sit outside the hosting
         // scope its own signed root is served from.
         let base = paths::prefixed_root(out_dir, prefix);
-        let report = crate::feed_publish::publish_feed(
+        let report = crate::domain::feed::feed_publish::publish_feed(
             &base,
             root,
             &feed.entries,
             &feed.content,
-            crate::feed_publish::DEFAULT_PAGE_SIZE,
+            crate::domain::feed::feed_publish::DEFAULT_PAGE_SIZE,
             head_clock(feed),
         )?;
         Ok(Some(format!(
@@ -525,7 +525,7 @@ impl PublishAxis for FeedAxis<'_> {
 /// `app/site-asset` and `app/feed/entry` instances (*a heuristic scan filters on
 /// presence, so it cannot see absence — structure can*).
 pub struct MirrorAxis<'a> {
-    pub mirrors: &'a [crate::feed_mirror::MirrorPlan],
+    pub mirrors: &'a [crate::domain::feed::feed_mirror::MirrorPlan],
 }
 
 impl PublishAxis for MirrorAxis<'_> {
@@ -537,7 +537,7 @@ impl PublishAxis for MirrorAxis<'_> {
         // here and cannot be — see `carried_peers`. No `system/signature/` row:
         // a gathered entry's signature is its **author's**, so it is carried
         // under the author's segment and never minted under ours.
-        vec![crate::feed::mirror_prefix()]
+        vec![crate::domain::feed::mirror_prefix()]
     }
     fn incoming(&self) -> usize {
         self.mirrors.len()
@@ -568,7 +568,7 @@ impl PublishAxis for MirrorAxis<'_> {
         let base = paths::prefixed_root(out_dir, prefix);
         let mut entries = 0usize;
         for plan in self.mirrors {
-            crate::feed_mirror::publish_mirror(&base, root, plan)?;
+            crate::domain::feed::feed_mirror::publish_mirror(&base, root, plan)?;
             entries += plan.entry_count();
         }
         let authors = self.carried_peers().len();
@@ -576,7 +576,7 @@ impl PublishAxis for MirrorAxis<'_> {
             "mirrors: {} gathered view(s), {entries} entry(ies) from {authors} author(s) \
              → {}",
             self.mirrors.len(),
-            crate::feed::mirror_prefix(),
+            crate::domain::feed::mirror_prefix(),
         )))
     }
 }
@@ -621,7 +621,7 @@ mod tests {
     /// two days this test was green over a `FeedAxis` row that was wrong.
     #[test]
     fn every_axis_names_the_tree_prefixes_the_clean_would_remove() {
-        let sets = crate::apps::ingest::IngestedSets::new();
+        let sets = crate::domain::apps::ingest::IngestedSets::new();
         let all = axes("QmPeer", &[], &sets, None, &[]);
         let rows: Vec<(&str, Vec<&str>)> =
             all.iter().map(|a| (a.name(), a.tree_prefixes())).collect();
@@ -752,7 +752,7 @@ mod tests {
     }
 
     fn fixture_site(peer_id: &str) -> OwnedSite {
-        use crate::site_format::{SiteManifest, SitePage};
+        use crate::base::site_format::{SiteManifest, SitePage};
         OwnedSite {
             peer_id: peer_id.to_string(),
             site_id: "demo".into(),
@@ -769,16 +769,16 @@ mod tests {
     /// reads like a product defect. §2.1 makes `version` required and the
     /// deployed catalog entry has nowhere to carry it; that asymmetry is the
     /// whole of `IngestedApps::declarations`.
-    fn fixture_app_sets() -> crate::apps::ingest::IngestedSets {
-        use crate::apps::format::{AppBundle, AppCatalog, AppEntry};
-        use crate::apps::ingest::IngestedApps;
-        use crate::apps::mint::SourceDeclarations;
+    fn fixture_app_sets() -> crate::domain::apps::ingest::IngestedSets {
+        use crate::domain::apps::format::{AppBundle, AppCatalog, AppEntry};
+        use crate::domain::apps::ingest::IngestedApps;
+        use crate::domain::apps::mint::SourceDeclarations;
         let mut declarations = std::collections::BTreeMap::new();
         declarations.insert(
             "demo".to_string(),
             SourceDeclarations { version: Some("1.0.0".into()), ..Default::default() },
         );
-        let mut sets = crate::apps::ingest::IngestedSets::new();
+        let mut sets = crate::domain::apps::ingest::IngestedSets::new();
         sets.insert(
             "apps".to_string(),
             IngestedApps {
@@ -799,8 +799,8 @@ mod tests {
     }
 
     fn fixture_feed(peer_id: &str) -> OwnedFeed {
-        use crate::embed::{EmbedData, EmbedNode, EmbedPayload};
-        use crate::feed::FeedEntry;
+        use crate::base::embed::{EmbedData, EmbedNode, EmbedPayload};
+        use crate::domain::feed::FeedEntry;
         let body = EmbedNode::new(
             "text/plain",
             EmbedData::new(EmbedPayload::Inline(b"a post".to_vec()), "a post"),
@@ -812,9 +812,9 @@ mod tests {
         }
     }
 
-    fn fixture_mirrors(gatherer: &str) -> Vec<crate::feed_mirror::MirrorPlan> {
-        use crate::feed::{FeedMirror, MirrorSubject};
-        use crate::feed_mirror::{Carried, MirrorPlan};
+    fn fixture_mirrors(gatherer: &str) -> Vec<crate::domain::feed::feed_mirror::MirrorPlan> {
+        use crate::domain::feed::{FeedMirror, MirrorSubject};
+        use crate::domain::feed::feed_mirror::{Carried, MirrorPlan};
         let author = "2AuthorPeerIdForThisCensus";
         vec![MirrorPlan {
             record: FeedMirror::new(
@@ -866,7 +866,7 @@ mod tests {
     /// without the other's. It has to be cleaned **once, for both**.
     #[test]
     fn the_only_prefix_overlaps_are_a_nesting_and_a_shared_kernel_pointer() {
-        let sets = crate::apps::ingest::IngestedSets::new();
+        let sets = crate::domain::apps::ingest::IngestedSets::new();
         let all = axes("QmPeer", &[], &sets, None, &[]);
 
         let mut nested: Vec<(&str, &str)> = Vec::new();
@@ -927,7 +927,7 @@ mod tests {
     /// about it.
     #[test]
     fn only_the_mirror_axis_writes_under_a_peer_that_is_not_the_publisher() {
-        let sets = crate::apps::ingest::IngestedSets::new();
+        let sets = crate::domain::apps::ingest::IngestedSets::new();
         let empty = axes("QmPeer", &[], &sets, None, &[]);
         assert!(
             empty.iter().all(|a| a.carried_peers().is_empty()),
@@ -952,8 +952,8 @@ mod tests {
     /// [`head_clock`].
     #[test]
     fn the_feeds_head_is_stamped_from_its_entries_and_not_from_the_wall_clock() {
-        use crate::embed::{EmbedData, EmbedNode, EmbedPayload};
-        use crate::feed::FeedEntry;
+        use crate::base::embed::{EmbedData, EmbedNode, EmbedPayload};
+        use crate::domain::feed::FeedEntry;
 
         let node = |s: &str| {
             EmbedNode::new(

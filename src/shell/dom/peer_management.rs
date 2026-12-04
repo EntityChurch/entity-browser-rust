@@ -1,13 +1,13 @@
 //! Peer Management DOM renderer — pure consumer of
-//! [`PeerManagementOutput`](crate::views::peer_management::output::PeerManagementOutput).
+//! [`PeerManagementOutput`](crate::shell::views::peer_management::output::PeerManagementOutput).
 
 use wasm_bindgen::JsCast;
 
-use crate::action::Action;
-use crate::dom::components;
-use crate::dom::util::{self, DomCtx};
-use crate::peer_display::PeerRole;
-use crate::views::peer_management::output::{
+use crate::shell::action::Action;
+use crate::shell::dom::components;
+use crate::shell::dom::util::{self, DomCtx};
+use crate::adapters::desktop::peer_display::PeerRole;
+use crate::shell::views::peer_management::output::{
     AddressDisplay, BackendButton, PeerManagementOutput, PeerRow,
 };
 
@@ -100,7 +100,7 @@ fn render_header(container: &Element, output: &PeerManagementOutput, ctx: &DomCt
     util::set_attr(&alias_input, "data-field", "peer-alias");
     util::append(&create_panel, &alias_input);
 
-    use crate::peer_mode::PeerMode;
+    use crate::base::peer_mode::PeerMode;
     let add_btn = components::button_el(&crate::i18n::t("btn.add_peer", &[]), components::ButtonKind::Primary);
     {
         let actions = ctx.actions.clone();
@@ -125,7 +125,7 @@ fn render_header(container: &Element, output: &PeerManagementOutput, ctx: &DomCt
             // back to the list. Model-held close, routed via handle_action.
             actions.borrow_mut().push(Action::WindowEvent {
                 window_id: wid,
-                event: crate::views::peer_management::EV_CLOSE_CREATE.to_string(),
+                event: crate::shell::views::peer_management::EV_CLOSE_CREATE.to_string(),
                 value: String::new(),
             });
             rp();
@@ -161,7 +161,7 @@ fn render_header(container: &Element, output: &PeerManagementOutput, ctx: &DomCt
             ctx,
             &crate::i18n::t("peers.add_a_peer", &[]),
             output.create_open,
-            crate::views::peer_management::EV_TOGGLE_CREATE,
+            crate::shell::views::peer_management::EV_TOGGLE_CREATE,
         ),
     );
     if !output.create_open {

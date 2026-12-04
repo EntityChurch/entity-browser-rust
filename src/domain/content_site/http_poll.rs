@@ -211,7 +211,7 @@ pub fn asset_bin_url(origin: &str, peer_id: &str, site_id: &str, name: &str) -> 
 
 /// Fetch + decode a site asset entity over `src` (the asset two-hop). Returns
 /// the `app/site-asset` entity (media type + bytes); the caller decodes it with
-/// [`SiteAsset::from_entity`](crate::site_format::SiteAsset::from_entity). Same
+/// [`SiteAsset::from_entity`](crate::base::site_format::SiteAsset::from_entity). Same
 /// verified two-hop the manifest/page closure runs.
 pub async fn fetch_asset(
     src: &dyn BinSource,
@@ -290,7 +290,7 @@ pub fn app_bundle_bin_url(origin: &str, peer_id: &str, set: &str, id: &str) -> S
 /// HTTP URL of an app's asset-bundle index `.bin` leaf —
 /// `{origin}/{peer_id}/apps/{set}/assets/{id}/{bundle}.bin`. The one mutable
 /// pointer a bundle has; every file under it is fetched by content hash
-/// ([`content_url`]). See `crate::apps::assets`.
+/// ([`content_url`]). See `crate::domain::apps::assets`.
 pub fn app_asset_index_bin_url(origin: &str, peer_id: &str, set: &str, id: &str, bundle: &str) -> String {
     format!(
         "{}/{}/apps/{}/assets/{}/{}.bin",
@@ -303,7 +303,7 @@ pub fn app_asset_index_bin_url(origin: &str, peer_id: &str, set: &str, id: &str,
 }
 
 /// Fetch + decode an app-set catalog entity over `src` (the catalog two-hop).
-/// Decode with [`AppCatalog::from_entity`](crate::apps::format::AppCatalog::from_entity).
+/// Decode with [`AppCatalog::from_entity`](crate::domain::apps::format::AppCatalog::from_entity).
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn fetch_app_catalog(
     src: &dyn BinSource,
@@ -315,7 +315,7 @@ pub async fn fetch_app_catalog(
 }
 
 /// Fetch + decode an app-set bundle entity over `src` (the bundle two-hop).
-/// Decode with [`AppBundle::from_entity`](crate::apps::format::AppBundle::from_entity).
+/// Decode with [`AppBundle::from_entity`](crate::domain::apps::format::AppBundle::from_entity).
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn fetch_app_bundle(
     src: &dyn BinSource,
@@ -377,7 +377,7 @@ pub trait BinSource {
 pub type FetchNote = std::rc::Rc<dyn Fn(f64)>;
 
 /// A [`BinSource`] that reports how many bytes it fetched to a [`FetchNote`] —
-/// the System Monitor's, for one window (`crate::monitor::window_note`) (BACKLOG B-6: *"you
+/// the System Monitor's, for one window (`crate::shell::monitor::window_note`) (BACKLOG B-6: *"you
 /// download this stuff from the entity tree, you should track it"*).
 ///
 /// **At the source, not at each caller.** Every foreign byte this app fetches
@@ -537,7 +537,7 @@ pub async fn fetch_blob_closure(
     // reads — so fetch the blob first, ask what it names, then fetch those.
     // Two awaited passes rather than one closure.
     let blob_ent = fetch_content(src, origin, blob).await?;
-    let chunks = crate::asset_store::chunk_hashes_of(&blob_ent).map_err(PollError::Decode)?;
+    let chunks = crate::adapters::storage::asset_store::chunk_hashes_of(&blob_ent).map_err(PollError::Decode)?;
     let mut out = Vec::with_capacity(chunks.len() + 1);
     out.push(blob_ent);
     for ch in chunks {
@@ -567,7 +567,7 @@ pub(super) async fn fetch_entity_two_hop(
 ///
 /// Split out of [`fetch_entity_two_hop`] so a caller can ask *"has this moved?"*
 /// without paying for the body. That question is the whole of
-/// [`crate::content_site::foreign_cache`], and the reason it is a separate
+/// [`crate::domain::content_site::foreign_cache`], and the reason it is a separate
 /// function is that **every cache-staleness defect this repo has had was a
 /// consumer that never issued this hop** (AP30's cache shape): it decided from a
 /// presence check in its own store that it already had the artifact, which
@@ -736,10 +736,10 @@ pub(crate) mod fixture {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::site_format::{NavItem, SiteManifest, SitePage};
-    use crate::content_site::http_poll::fixture::PublishedFixture;
-    use crate::content_site::location::Location;
-    use crate::content_site::resolver::{resolve_closure_via, ResolveError};
+    use crate::base::site_format::{NavItem, SiteManifest, SitePage};
+    use crate::domain::content_site::http_poll::fixture::PublishedFixture;
+    use crate::domain::content_site::location::Location;
+    use crate::domain::content_site::resolver::{resolve_closure_via, ResolveError};
 
     /// ⛔ `B-153` M14: **a cross-site fetch has a ceiling.** Over it, a declared
     /// `Content-Length` is refused before the body is read, and a body is refused
@@ -1011,7 +1011,7 @@ mod tests {
 
     #[test]
     fn async_closure_fetches_the_pages_embed_assets() {
-        use crate::site_format::SiteAsset;
+        use crate::base::site_format::SiteAsset;
         let origin = "http://labs.example";
         let (peer, site) = ("PEERB", "labs");
         let mut fx = PublishedFixture::new(origin);

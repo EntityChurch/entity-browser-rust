@@ -54,9 +54,9 @@
 //! record type that does not exist yet — is the open design question rather
 //! than something to invent here.
 
-use crate::content_site::signed_fetch::{EnumerationBudget, SignedFetchError, SignedSession};
-use crate::content_site::http_poll::BinSource;
-use crate::open_target::{EntryPoint, Viewer};
+use crate::domain::content_site::signed_fetch::{EnumerationBudget, SignedFetchError, SignedSession};
+use crate::domain::content_site::http_poll::BinSource;
+use crate::domain::open_target::{EntryPoint, Viewer};
 
 /// A probe walks a **prefix**, so it is bounded on both axes a large or hostile
 /// origin can grow. Tighter than [`DEFAULT_ENUMERATION_BUDGET`] on purpose:
@@ -236,7 +236,7 @@ pub fn classify_prefix(
     let manifests = keys
         .iter()
         .filter(|k| {
-            crate::content_site::paths::parse_manifest_path(&format!("/{peer_id}/{k}")).is_some()
+            crate::domain::content_site::paths::parse_manifest_path(&format!("/{peer_id}/{k}")).is_some()
         })
         .count();
     Publishes::Yes { units: (complete && manifests > 0).then_some(manifests) }
@@ -310,7 +310,7 @@ pub async fn probe_all<S: BinSource + ?Sized>(
     peer_id: &str,
 ) -> Vec<Finding> {
     let mut out = Vec::new();
-    for v in crate::open_target::viewers() {
+    for v in crate::domain::open_target::viewers() {
         let f = probe_one(src, session, peer_id, v).await;
         tracing::info!(
             publisher = %peer_id,
@@ -327,7 +327,7 @@ pub async fn probe_all<S: BinSource + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::content_site::signed_fetch::DEFAULT_ENUMERATION_BUDGET;
+    use crate::domain::content_site::signed_fetch::DEFAULT_ENUMERATION_BUDGET;
 
     /// Every outcome a reader can be shown, in one place.
     fn every_outcome() -> Vec<Publishes> {
@@ -524,9 +524,9 @@ mod tests {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod published {
     use super::*;
-    use crate::content_site::signed_fetch::PinnedPublisher;
-    use crate::feed_gather::DirOrigin;
-    use crate::feed_read::block_on;
+    use crate::domain::content_site::signed_fetch::PinnedPublisher;
+    use crate::domain::feed::feed_gather::DirOrigin;
+    use crate::domain::feed::feed_read::block_on;
     use std::path::Path;
 
     fn session_for(author: &str) -> SignedSession {
@@ -564,17 +564,17 @@ mod published {
     /// the pair is what keeps the bound honest rather than implied.
     #[test]
     fn a_feed_only_publisher_reads_as_a_feed_and_a_verified_absence_of_sites() {
-        let (dir, author) = crate::feed_publish::tests::published_dir(3);
+        let (dir, author) = crate::domain::feed::feed_publish::tests::published_dir(3);
         let found = probe(dir.path(), &author);
 
-        assert_eq!(found.len(), crate::open_target::viewers().len(), "every viewer owes an answer");
+        assert_eq!(found.len(), crate::domain::open_target::viewers().len(), "every viewer owes an answer");
         assert_eq!(
-            outcome(&found, crate::open_target::FEED),
+            outcome(&found, crate::domain::open_target::FEED),
             &Publishes::Yes { units: None },
             "§4.2's head is bound in this publisher's signed root"
         );
         assert_eq!(
-            outcome(&found, crate::open_target::SITE_BROWSER),
+            outcome(&found, crate::domain::open_target::SITE_BROWSER),
             &Publishes::No,
             "this root binds no `sites/` key, and that is a fact about the publisher — \
              not a fetch that missed"
@@ -624,18 +624,18 @@ mod published {
     /// What retires it is A-71 being ruled, and then this gate inverts.
     #[test]
     fn a_verified_negative_needs_the_whole_trie_and_is_lost_above_the_budget() {
-        use crate::content_site::signed_root::RootProjector;
+        use crate::domain::content_site::signed_root::RootProjector;
 
         let dir = tempfile::tempdir().unwrap();
-        let mut root = RootProjector::new(crate::feed_publish::tests::identity()).unwrap();
+        let mut root = RootProjector::new(crate::domain::feed::feed_publish::tests::identity()).unwrap();
         let author = root.peer_id().to_string();
-        crate::feed_publish::publish_feed(
+        crate::domain::feed::feed_publish::publish_feed(
             dir.path(),
             &mut root,
-            &crate::feed_publish::tests::entries_for(&author, 1_000),
+            &crate::domain::feed::feed_publish::tests::entries_for(&author, 1_000),
             &[],
             32,
-            crate::feed_publish::tests::NOW,
+            crate::domain::feed::feed_publish::tests::NOW,
         )
         .expect("the feed half publishes");
         let nodes = root.finish(dir.path()).expect("one root over a feed-only tree").trie_nodes;
@@ -653,12 +653,12 @@ mod published {
         // separates *"the prefix negative is bounded"* from *"this publisher
         // could not be probed at all"*.
         assert_eq!(
-            outcome(&found, crate::open_target::FEED),
+            outcome(&found, crate::domain::open_target::FEED),
             &Publishes::Yes { units: None },
             "a KEYED entry point answers in one resolve at any tree size — the asymmetry A-71 \
              is about"
         );
-        let sites = outcome(&found, crate::open_target::SITE_BROWSER);
+        let sites = outcome(&found, crate::domain::open_target::SITE_BROWSER);
         assert!(
             matches!(sites, Publishes::Partial { .. }),
             "a {nodes}-node feed-only trie answered `{}` on the sites arm. If this is `{}`, the \
@@ -683,22 +683,22 @@ mod published {
     /// conventions', not ours.
     #[test]
     fn a_publisher_carrying_both_axes_reads_as_both_and_counts_its_sites() {
-        use crate::site_format::{NavItem, SiteManifest, SitePage};
-        use crate::content_site::publish_writer::emit_owned_sites;
-        use crate::content_site::read::OwnedSite;
-        use crate::content_site::signed_root::RootProjector;
+        use crate::base::site_format::{NavItem, SiteManifest, SitePage};
+        use crate::domain::content_site::publish_writer::emit_owned_sites;
+        use crate::domain::content_site::read::OwnedSite;
+        use crate::domain::content_site::signed_root::RootProjector;
 
         let dir = tempfile::tempdir().unwrap();
-        let mut root = RootProjector::new(crate::feed_publish::tests::identity()).unwrap();
+        let mut root = RootProjector::new(crate::domain::feed::feed_publish::tests::identity()).unwrap();
         let author = root.peer_id().to_string();
 
-        crate::feed_publish::publish_feed(
+        crate::domain::feed::feed_publish::publish_feed(
             dir.path(),
             &mut root,
-            &crate::feed_publish::tests::entries_for(&author, 2),
+            &crate::domain::feed::feed_publish::tests::entries_for(&author, 2),
             &[],
             10,
-            crate::feed_publish::tests::NOW,
+            crate::domain::feed::feed_publish::tests::NOW,
         )
         .expect("the feed half publishes");
 
@@ -718,12 +718,12 @@ mod published {
 
         let found = probe(dir.path(), &author);
         assert_eq!(
-            outcome(&found, crate::open_target::FEED),
+            outcome(&found, crate::domain::open_target::FEED),
             &Publishes::Yes { units: None },
             "a keyed entry point establishes presence and counts nothing"
         );
         assert_eq!(
-            outcome(&found, crate::open_target::SITE_BROWSER),
+            outcome(&found, crate::domain::open_target::SITE_BROWSER),
             &Publishes::Yes { units: Some(2) },
             "two site manifests under the walked prefix is two sites"
         );
@@ -738,22 +738,22 @@ mod published {
     /// the wrong reason, which is the trap the one-node fixture in
     /// `signed_fetch` fell into and caught itself.
     fn published_wide_site(pages: usize, with_feed: bool) -> (tempfile::TempDir, String, usize) {
-        use crate::site_format::{NavItem, SiteManifest, SitePage};
-        use crate::content_site::publish_writer::emit_owned_sites;
-        use crate::content_site::read::OwnedSite;
-        use crate::content_site::signed_root::RootProjector;
+        use crate::base::site_format::{NavItem, SiteManifest, SitePage};
+        use crate::domain::content_site::publish_writer::emit_owned_sites;
+        use crate::domain::content_site::read::OwnedSite;
+        use crate::domain::content_site::signed_root::RootProjector;
 
         let dir = tempfile::tempdir().unwrap();
-        let mut root = RootProjector::new(crate::feed_publish::tests::identity()).unwrap();
+        let mut root = RootProjector::new(crate::domain::feed::feed_publish::tests::identity()).unwrap();
         let author = root.peer_id().to_string();
         if with_feed {
-            crate::feed_publish::publish_feed(
+            crate::domain::feed::feed_publish::publish_feed(
                 dir.path(),
                 &mut root,
-                &crate::feed_publish::tests::entries_for(&author, 2),
+                &crate::domain::feed::feed_publish::tests::entries_for(&author, 2),
                 &[],
                 10,
-                crate::feed_publish::tests::NOW,
+                crate::domain::feed::feed_publish::tests::NOW,
             )
             .expect("the feed half publishes");
         }
@@ -810,7 +810,7 @@ mod published {
         );
 
         let found = probe(dir.path(), &author);
-        let sites = outcome(&found, crate::open_target::SITE_BROWSER);
+        let sites = outcome(&found, crate::domain::open_target::SITE_BROWSER);
         assert!(
             sites.is_offerable(),
             "a publisher with 3,000 pages under `sites/` in a {nodes}-node trie read as `{}` — \
@@ -822,7 +822,7 @@ mod published {
         // was that the feed was offered and the sites were not, so a fix that
         // traded one for the other would satisfy a sites-only assertion.
         assert!(
-            outcome(&found, crate::open_target::FEED).is_offerable(),
+            outcome(&found, crate::domain::open_target::FEED).is_offerable(),
             "the feed half must survive the fix — it was the half that worked"
         );
     }
@@ -840,11 +840,11 @@ mod published {
 
         let found = probe(dir.path(), &author);
         assert!(
-            outcome(&found, crate::open_target::SITE_BROWSER).is_offerable(),
+            outcome(&found, crate::domain::open_target::SITE_BROWSER).is_offerable(),
             "a publisher whose entire tree is sites must be offered a Site Browser"
         );
         assert_eq!(
-            outcome(&found, crate::open_target::FEED),
+            outcome(&found, crate::domain::open_target::FEED),
             &Publishes::No,
             "this root binds no feed head, and that is a verified fact about the publisher"
         );
@@ -873,7 +873,7 @@ mod published {
         );
 
         let found = probe(dir.path(), &author);
-        let got = outcome(&found, crate::open_target::SITE_BROWSER);
+        let got = outcome(&found, crate::domain::open_target::SITE_BROWSER);
         assert!(
             got.is_offerable(),
             "a {nodes}-node trie whose every key is under `sites/` read as `{}` — a budget of \
@@ -888,27 +888,27 @@ mod published {
     /// real minter — never a hand-built catalog, which would gate the probe
     /// against bytes the writer does not produce (`apps::view`'s own rule).
     fn published_with_apps(with_feed: bool) -> (tempfile::TempDir, String) {
-        use crate::apps::format::{AppBundle, AppEntry};
-        use crate::apps::mint::{mint_set, SourceDeclarations};
-        use crate::content_site::signed_root::RootProjector;
+        use crate::domain::apps::format::{AppBundle, AppEntry};
+        use crate::domain::apps::mint::{mint_set, SourceDeclarations};
+        use crate::domain::content_site::signed_root::RootProjector;
 
         let dir = tempfile::tempdir().unwrap();
-        let mut root = RootProjector::new(crate::feed_publish::tests::identity()).unwrap();
+        let mut root = RootProjector::new(crate::domain::feed::feed_publish::tests::identity()).unwrap();
         let author = root.peer_id().to_string();
         if with_feed {
-            crate::feed_publish::publish_feed(
+            crate::domain::feed::feed_publish::publish_feed(
                 dir.path(),
                 &mut root,
-                &crate::feed_publish::tests::entries_for(&author, 2),
+                &crate::domain::feed::feed_publish::tests::entries_for(&author, 2),
                 &[],
                 10,
-                crate::feed_publish::tests::NOW,
+                crate::domain::feed::feed_publish::tests::NOW,
             )
             .expect("the feed half publishes");
         }
 
         let entry = AppEntry { id: "probe-app".into(), name: "Probe".into(), ..Default::default() };
-        let mut ing = crate::apps::ingest::IngestedApps::default();
+        let mut ing = crate::domain::apps::ingest::IngestedApps::default();
         ing.bundles.push((entry.id.clone(), AppBundle::new("<html>probe</html>")));
         ing.catalog.entries.push(entry.clone());
         let mut decls = std::collections::BTreeMap::new();
@@ -919,7 +919,7 @@ mod published {
         let (minted, catalog, refusals) =
             mint_set(&author, None, &ing, &decls).expect("minting under our own id cannot hit R7");
         assert!(refusals.is_empty(), "{refusals:?}");
-        crate::content_site::publish_writer::emit_application(
+        crate::domain::content_site::publish_writer::emit_application(
             dir.path(),
             &author,
             &minted,
@@ -965,21 +965,21 @@ mod published {
         let (dir, author) = published_with_apps(false);
         let found = probe(dir.path(), &author);
 
-        assert_eq!(found.len(), crate::open_target::viewers().len(), "every viewer owes an answer");
+        assert_eq!(found.len(), crate::domain::open_target::viewers().len(), "every viewer owes an answer");
         assert_eq!(
-            outcome(&found, crate::open_target::APPS),
+            outcome(&found, crate::domain::open_target::APPS),
             &Publishes::Yes { units: None },
             "§3's catalog key is bound in this publisher's signed root"
         );
-        assert!(outcome(&found, crate::open_target::APPS).is_offerable());
+        assert!(outcome(&found, crate::domain::open_target::APPS).is_offerable());
         assert_eq!(
-            outcome(&found, crate::open_target::FEED),
+            outcome(&found, crate::domain::open_target::FEED),
             &Publishes::No,
             "⛔ this publisher binds NO feed head — if this is a `Yes`, the apps arm is \
              probing somebody else's key and this gate is measuring nothing"
         );
         assert_eq!(
-            outcome(&found, crate::open_target::SITE_BROWSER),
+            outcome(&found, crate::domain::open_target::SITE_BROWSER),
             &Publishes::No,
             "this root binds no `sites/` key — a fact about the publisher"
         );
@@ -987,9 +987,9 @@ mod published {
         // The live shape: apps beside a feed, both read as themselves.
         let (dir, author) = published_with_apps(true);
         let found = probe(dir.path(), &author);
-        assert_eq!(outcome(&found, crate::open_target::APPS), &Publishes::Yes { units: None });
+        assert_eq!(outcome(&found, crate::domain::open_target::APPS), &Publishes::Yes { units: None });
         assert_eq!(
-            outcome(&found, crate::open_target::FEED),
+            outcome(&found, crate::domain::open_target::FEED),
             &Publishes::Yes { units: None },
             "the feed half must survive the fix — a trade is not a fix"
         );
@@ -1009,17 +1009,17 @@ mod published {
     fn a_publisher_with_no_apps_reads_as_a_verified_absence_at_any_size() {
         // The 1,000-entry feed: a trie far larger than the probe's node budget,
         // where the PREFIX arm cannot prove an absence and the KEYED one can.
-        use crate::content_site::signed_root::RootProjector;
+        use crate::domain::content_site::signed_root::RootProjector;
         let dir = tempfile::tempdir().unwrap();
-        let mut root = RootProjector::new(crate::feed_publish::tests::identity()).unwrap();
+        let mut root = RootProjector::new(crate::domain::feed::feed_publish::tests::identity()).unwrap();
         let author = root.peer_id().to_string();
-        crate::feed_publish::publish_feed(
+        crate::domain::feed::feed_publish::publish_feed(
             dir.path(),
             &mut root,
-            &crate::feed_publish::tests::entries_for(&author, 1_000),
+            &crate::domain::feed::feed_publish::tests::entries_for(&author, 1_000),
             &[],
             32,
-            crate::feed_publish::tests::NOW,
+            crate::domain::feed::feed_publish::tests::NOW,
         )
         .expect("the feed half publishes");
         let nodes = root.finish(dir.path()).expect("one root").trie_nodes;
@@ -1032,16 +1032,16 @@ mod published {
 
         let found = probe(dir.path(), &author);
         assert_eq!(
-            outcome(&found, crate::open_target::APPS),
+            outcome(&found, crate::domain::open_target::APPS),
             &Publishes::No,
             "a KEYED entry point proves an absence in one resolve at any tree size"
         );
         // The control: at this size the PREFIX arm cannot, and says so.
         assert!(
-            matches!(outcome(&found, crate::open_target::SITE_BROWSER), Publishes::Partial { .. }),
+            matches!(outcome(&found, crate::domain::open_target::SITE_BROWSER), Publishes::Partial { .. }),
             "if the prefix arm answered `No` here the asymmetry this gate pins is gone"
         );
-        assert!(!outcome(&found, crate::open_target::APPS).is_offerable());
+        assert!(!outcome(&found, crate::domain::open_target::APPS).is_offerable());
     }
 
     /// ⭐ **An origin that cannot be reached is not a publisher with nothing** —
@@ -1055,7 +1055,7 @@ mod published {
     /// root), and that case is the one above.
     #[test]
     fn an_unreachable_origin_is_never_read_as_publishing_nothing() {
-        let (_real, author) = crate::feed_publish::tests::published_dir(1);
+        let (_real, author) = crate::domain::feed::feed_publish::tests::published_dir(1);
         let empty = tempfile::tempdir().unwrap();
         for f in probe(empty.path(), &author) {
             assert!(

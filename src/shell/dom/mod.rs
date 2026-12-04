@@ -58,9 +58,9 @@ use std::rc::Rc;
 
 use wasm_bindgen::JsCast;
 
-use crate::action::Action;
-use crate::peers::Peers;
-use crate::window::{
+use crate::shell::action::Action;
+use crate::adapters::entity::peers::Peers;
+use crate::shell::windowing::window::{
     ClosureVec, RepaintFn, WindowId, WindowManager, WindowScope, WindowType,
 };
 
@@ -120,8 +120,8 @@ const TILE_GAP_PX: f64 = 4.0;
 /// Where a window's box comes from this frame.
 ///
 /// ⭐ **One owner for a section's geometry, because there are now two sources
-/// for it and they write the same CSS properties.** `crate::window_size`
-/// remembers a height per window type; `crate::tiling` computes a whole
+/// for it and they write the same CSS properties.** `crate::shell::windowing::window_size`
+/// remembers a height per window type; `crate::shell::windowing::tiling` computes a whole
 /// rectangle. Before this existed there was one `applied_size` field and the
 /// tile's inline `height` would have been silently undone by the size
 /// reconcile on the next frame (or vice versa, depending on frame order) — a
@@ -131,7 +131,7 @@ const TILE_GAP_PX: f64 = 4.0;
 enum SectionGeom {
     /// An entry in the scrolling column, or desktop mode's single surface: a
     /// remembered height and nothing else. The flex column places it.
-    Column(crate::window_size::Applied),
+    Column(crate::shell::windowing::window_size::Applied),
     /// An entry in the scrolling ROW: a remembered **width** and nothing else.
     /// The flex row places it, and the surface sets the height.
     ///
@@ -140,11 +140,11 @@ enum SectionGeom {
     /// width, each set in a different layout, and writing both at once would
     /// put a column's height on a row's window — geometry from a layout nobody
     /// is in, which is the defect this type exists to make unrepresentable.
-    Row(crate::window_size::Applied),
+    Row(crate::shell::windowing::window_size::Applied),
     /// A tile: an absolutely positioned rectangle in fractions of the window
     /// area, written as `calc()` percentages so it survives a viewport resize
     /// with no measurement and no resize listener.
-    Tile(crate::tiling::TileRect),
+    Tile(crate::shell::windowing::tiling::TileRect),
 }
 
 /// DOM renderer with Shadow DOM encapsulation.
@@ -195,7 +195,7 @@ pub struct DomRenderer {
     /// in-place when their content hash changes.
     window_sections: HashMap<WindowId, WindowSectionState>,
     /// Windows whose rebuild was held back while their grip was dragged
-    /// ([`crate::window_size::holding`]); rebuilt on the first frame after.
+    /// ([`crate::shell::windowing::window_size::holding`]); rebuilt on the first frame after.
     /// Kept here rather than re-marked on the watch, because a closed
     /// `RebuildGate` would drop a re-mark and the change with it.
     deferred_rebuild: std::collections::HashSet<WindowId>,
@@ -212,8 +212,8 @@ pub struct DomRenderer {
     last_rebuild_log: f64,
     rebuilds_since_log: u64,
     /// Who rebuilt, over the current log interval. The rate alone is a number;
-    /// this is what makes it evidence (`crate::rebuild_attribution`).
-    rebuild_tally: crate::rebuild_attribution::RebuildTally,
+    /// this is what makes it evidence (`crate::base::rebuild_attribution`).
+    rebuild_tally: crate::base::rebuild_attribution::RebuildTally,
     /// Rebuilds-per-second above which the rate warning fires. `?rebuildrate=<n>`
     /// lowers it so a gate can reach the branch inside a scenario the harness can
     /// build — the same affordance shape, and the same reason, as `?bootstall=`
@@ -227,15 +227,15 @@ pub struct DomRenderer {
     /// one-at-a-time surface is a presentation fact, so keeping it here means
     /// desktop mode cannot reach into app state: switching modes, or abandoning
     /// this whole feature, touches nothing outside the DOM layer.
-    /// Resolved every frame by [`crate::windowing_mode::resolve_focus`], which
+    /// Resolved every frame by [`crate::shell::windowing::windowing_mode::resolve_focus`], which
     /// is where the rules (and their tests) live.
     ///
     /// `Rc<RefCell<_>>` because the taskbar's buttons set it from a closure,
     /// the same shape as `shell_open` and `windows_open` above.
-    solo_focus: Rc<RefCell<crate::windowing_mode::SoloFocus>>,
+    solo_focus: Rc<RefCell<crate::shell::windowing::windowing_mode::SoloFocus>>,
     /// The desks: how each surface is divided into slots, which window is in
-    /// each one, and which desk you are looking at (`crate::desk`,
-    /// `crate::desks`). Read and reconciled every frame in `Layout::Parcel`,
+    /// each one, and which desk you are looking at (`crate::shell::windowing::desk`,
+    /// `crate::shell::windowing::desks`). Read and reconciled every frame in `Layout::Parcel`,
     /// untouched in the other two.
     ///
     /// ⚠ **Renderer-owned, for exactly the reason [`Self::solo_focus`] is**:
@@ -254,7 +254,7 @@ pub struct DomRenderer {
     /// `Rc<RefCell<_>>` because the split strip, the empty-slot affordances and
     /// the taskbar all mutate it from closures — the same shape as
     /// `shell_open` and `solo_focus`.
-    desks: Rc<RefCell<crate::desks::Desks>>,
+    desks: Rc<RefCell<crate::shell::windowing::desks::Desks>>,
     /// Which arrangement the desk in view was last ARRANGED for, or `None`
     /// when the parcel layout is not in force.
     ///
@@ -263,18 +263,18 @@ pub struct DomRenderer {
     /// arriving in a slot layout, choosing a different arrangement, and pressing
     /// the bar's button — and this is how the first two are recognised: the
     /// value moved since last frame. Nothing re-lays the surface in between, so
-    /// opening a window can only ever do what `crate::desks`'s one rule says.
+    /// opening a window can only ever do what `crate::shell::windowing::desks`'s one rule says.
     /// ⚠ **Cleared on the way out of the layout, and that is not tidiness.**
     /// Windows opened while you were in the scrolling column have no slot, so
     /// coming BACK has to arrange — otherwise they are all parked on arrival and
     /// the surface looks like it lost them. `None` ⇒ *arrange on the next
     /// parcelled frame*, which is what makes "arriving" a trigger at all.
-    last_arranged: Option<crate::tiling::TilePreset>,
+    last_arranged: Option<crate::shell::windowing::tiling::TilePreset>,
     /// Which end a new window appears at, as last written to the window area's
     /// `data-neworder`. Its own compare rather than part of `last_mode`: it is a
     /// preference and not an axis of the mode, and it changes independently of
-    /// one (`crate::window_order`).
-    last_new_window_at: Option<crate::window_order::NewWindowAt>,
+    /// one (`crate::shell::windowing::window_order`).
+    last_new_window_at: Option<crate::shell::windowing::window_order::NewWindowAt>,
     /// The empty-slot placeholders currently on screen, and the signature they
     /// were built for. They hold no live state (no iframe, no typing), so they
     /// are rebuilt wholesale when the signature moves rather than reconciled —
@@ -289,12 +289,12 @@ pub struct DomRenderer {
     /// design.** A divider is the one element on this surface that is moved by
     /// the pointer currently holding it, so rebuilding it on a geometry change
     /// would destroy it mid-drag — the window grip needed
-    /// [`crate::window_size::HOLD_STALE_MS`] to survive exactly that, measured
-    /// in Chromium. [`crate::parcel::Boundary::key`] is deliberately not a
+    /// [`crate::shell::windowing::window_size::HOLD_STALE_MS`] to survive exactly that, measured
+    /// in Chromium. [`crate::shell::windowing::parcel::Boundary::key`] is deliberately not a
     /// function of position, so a *drag* leaves the key list unchanged and only
     /// the inline style is written; a *split* changes it and the layer is
     /// rebuilt, which can never happen under a pointer that is holding a line.
-    divider_els: Vec<(Element, crate::parcel::Boundary)>,
+    divider_els: Vec<(Element, crate::shell::windowing::parcel::Boundary)>,
     /// Closures owned by those handles. Cleared only on a topology rebuild.
     divider_closures: ClosureVec,
     /// The drag in progress: `(pointer id, boundary key)`. Runtime only.
@@ -305,7 +305,7 @@ pub struct DomRenderer {
     divider_drag: Rc<RefCell<Option<(i32, String)>>>,
     /// The taskbar element — a third sibling of the palette and the window
     /// area, present in every mode and hidden by CSS in [`
-    /// crate::windowing_mode::WindowingMode::Stack`]. Its contents are rebuilt
+    /// crate::shell::windowing::windowing_mode::WindowingMode::Stack`]. Its contents are rebuilt
     /// only when its signature changes.
     taskbar: Element,
     /// Last taskbar signature (ids + titles + which is current), so the taskbar
@@ -323,7 +323,7 @@ pub struct DomRenderer {
     last_menu_open: bool,
     /// The mode the last frame applied, so an unchanged mode costs a comparison
     /// rather than a class write on the window area.
-    last_mode: Option<crate::windowing_mode::WindowingMode>,
+    last_mode: Option<crate::shell::windowing::windowing_mode::WindowingMode>,
     /// Window ids the focus logic has already considered, so a window that
     /// appears this frame can be told from one that was already open. Pruned
     /// to the open set each frame, so closing and reopening the same id counts
@@ -333,13 +333,13 @@ pub struct DomRenderer {
     /// header's surface button is built once and never rebuilt on a mode
     /// change, so it reads the mode at CLICK time from here rather than
     /// capturing it.
-    mode_cell: Rc<std::cell::Cell<crate::windowing_mode::WindowingMode>>,
+    mode_cell: Rc<std::cell::Cell<crate::shell::windowing::windowing_mode::WindowingMode>>,
     /// Last locale generation this renderer acted on. When
     /// `i18n::locale_generation()` advances (a language switch), every open
     /// window is force-rebuilt for one frame so `t()` strings re-resolve — the
     /// "dirty all" the per-window `WindowWatch` can't express (i18n P1).
     last_locale_generation: u64,
-    /// Twin of [`Self::last_locale_generation`] for `crate::reachability` —
+    /// Twin of [`Self::last_locale_generation`] for `crate::adapters::connectivity::reachability` —
     /// the diagnosis store is mutated off the frame loop and carries no
     /// per-window flag, so this compare is its only path to the screen.
     last_reachability_generation: u64,
@@ -422,10 +422,10 @@ impl DomRenderer {
         // Lives as long as the renderer: the dismiss listener below is attached
         // once and never rebuilt, so its closure must not be in a vec that any
         // rebuild clears.
-        let palette_dismiss_closures = crate::window::new_closure_vec();
+        let palette_dismiss_closures = crate::shell::windowing::window::new_closure_vec();
 
         let pending_actions = Rc::new(RefCell::new(Vec::new()));
-        let group_open: HashMap<&'static str, bool> = crate::window::WindowCategory::all()
+        let group_open: HashMap<&'static str, bool> = crate::shell::windowing::window::WindowCategory::all()
             .iter()
             .map(|c| (c.key(), c.open_by_default()))
             .collect();
@@ -466,7 +466,7 @@ impl DomRenderer {
             selected_peer,
             repaint,
             last_palette_signature: String::new(),
-            palette_closures: crate::window::new_closure_vec(),
+            palette_closures: crate::shell::windowing::window::new_closure_vec(),
             window_sections: HashMap::new(),
             deferred_rebuild: std::collections::HashSet::new(),
             empty_state: None,
@@ -475,18 +475,18 @@ impl DomRenderer {
             rebuilds_since_log: 0,
             rebuild_tally: Default::default(),
             solo_focus: Rc::new(RefCell::new(Default::default())),
-            desks: Rc::new(RefCell::new(crate::desks::Desks::new())),
+            desks: Rc::new(RefCell::new(crate::shell::windowing::desks::Desks::new())),
             last_arranged: None,
             last_new_window_at: None,
             empty_slot_els: Vec::new(),
             last_slots_signature: String::new(),
-            slot_closures: crate::window::new_closure_vec(),
+            slot_closures: crate::shell::windowing::window::new_closure_vec(),
             divider_els: Vec::new(),
-            divider_closures: crate::window::new_closure_vec(),
+            divider_closures: crate::shell::windowing::window::new_closure_vec(),
             divider_drag: Rc::new(RefCell::new(None)),
             taskbar,
             last_taskbar_signature: String::new(),
-            taskbar_closures: crate::window::new_closure_vec(),
+            taskbar_closures: crate::shell::windowing::window::new_closure_vec(),
             palette_dismiss_closures,
             last_menu_open: false,
             last_mode: None,
@@ -496,7 +496,7 @@ impl DomRenderer {
             // Seed from the current generation (boot already applied a locale),
             // so the first frame doesn't spuriously force-rebuild everything.
             last_locale_generation: crate::i18n::locale_generation(),
-            last_reachability_generation: crate::reachability::generation(),
+            last_reachability_generation: crate::adapters::connectivity::reachability::generation(),
             last_body_copy_generation: entity_sdk::body_copy::generation(),
         })
     }
@@ -551,16 +551,16 @@ impl DomRenderer {
         window_manager: &WindowManager,
         actions: &mut Vec<Action>,
         maximized: Option<WindowId>,
-        mode: crate::windowing_mode::WindowingMode,
-        preset: crate::tiling::TilePreset,
+        mode: crate::shell::windowing::windowing_mode::WindowingMode,
+        preset: crate::shell::windowing::tiling::TilePreset,
         // ⭐ Where a new window appears, read from the settings entity by the
         // app tier beside `mode` and `preset` — one reader, so no surface can
-        // hold a different answer than another (`crate::window_order`).
-        new_window_at: crate::window_order::NewWindowAt,
-        dial_markers: &crate::dial_markers::DialMarkers,
-        connect_attempt: &crate::connect_attempt::ConnectAttempt,
-        offer_attempt: &crate::offer_attempt::OfferAttempt,
-        pull_attempt: &crate::pull_attempt::PullAttempt,
+        // hold a different answer than another (`crate::shell::windowing::window_order`).
+        new_window_at: crate::shell::windowing::window_order::NewWindowAt,
+        dial_markers: &crate::adapters::connectivity::dial_markers::DialMarkers,
+        connect_attempt: &crate::adapters::runtime::connect_attempt::ConnectAttempt,
+        offer_attempt: &crate::adapters::runtime::offer_attempt::OfferAttempt,
+        pull_attempt: &crate::adapters::runtime::pull_attempt::PullAttempt,
         provisioning_drifted: bool,
     ) {
         // Always drain pending actions.
@@ -587,7 +587,7 @@ impl DomRenderer {
         // the five.
         let spawn_order: Vec<WindowId> =
             window_manager.windows.iter().filter(|w| w.open).map(|w| w.id).collect();
-        let shown: Vec<WindowId> = crate::window_order::present(new_window_at, &spawn_order);
+        let shown: Vec<WindowId> = crate::shell::windowing::window_order::present(new_window_at, &spawn_order);
 
         // Update the palette if its signature changed.
         let palette_signature = Self::compute_palette_signature(peers, window_manager, &shown);
@@ -609,17 +609,17 @@ impl DomRenderer {
         let any_section_changed = pass.any_changed;
         // The System Monitor's hooks — no-ops unless a monitor is open. The
         // timings were always measured; this is where they stop being thrown away.
-        crate::monitor::sampler::note_sections(&section_timings);
-        if crate::monitor::sampler::active() {
-            crate::monitor::sampler::note_open_windows(
+        crate::shell::monitor::sampler::note_sections(&section_timings);
+        if crate::shell::monitor::sampler::active() {
+            crate::shell::monitor::sampler::note_open_windows(
                 window_manager
                     .windows
                     .iter()
                     .filter(|w| w.open)
-                    .map(|w| crate::monitor::sampler::OpenWindow {
+                    .map(|w| crate::shell::monitor::sampler::OpenWindow {
                         id: w.id,
                         type_name: w.view.type_name(),
-                        title: crate::window::display_title(w.view.as_ref()),
+                        title: crate::shell::windowing::window::display_title(w.view.as_ref()),
                         app: w.view.running_app(),
                     }),
             );
@@ -639,7 +639,7 @@ impl DomRenderer {
         // The grip's release handler takes the iframe shield down; a grip replaced
         // before its release never runs it, and a shield left up makes every app
         // in the window area unclickable. So no held grip means no shield.
-        if !crate::window_size::holding_any(js_sys::Date::now()) {
+        if !crate::shell::windowing::window_size::holding_any(js_sys::Date::now()) {
             let _ = self.window_area.class_list().remove_1("grip-drag"); // i18n-ignore — CSS class name
         }
         // Same sweep, same reason, for a boundary drag (`build_divider`): a
@@ -653,7 +653,7 @@ impl DomRenderer {
             set_divider_shield(&self.window_area, None);
         }
 
-        // -- The window arrangement (`crate::windowing_mode`) ----------------
+        // -- The window arrangement (`crate::shell::windowing::windowing_mode`) ----------------
         // A mode is a class on the window AREA plus a per-section class state
         // below. Nothing is reparented and nothing is rebuilt, which is what
         // lets a mode switch happen with a VM running in an Apps window.
@@ -700,7 +700,7 @@ impl DomRenderer {
 
         // ⭐ Where a new window appears, on the window area only — the two
         // scrolling layouts take their order from its flex direction, and the
-        // other two have no flow order to reverse (`crate::window_order`, and
+        // other two have no flow order to reverse (`crate::shell::windowing::window_order`, and
         // the stylesheet block of the same name). Its own compare rather than a
         // fourth attribute in the block above: this is a preference, not an
         // axis of the mode, and it changes on its own schedule.
@@ -751,13 +751,13 @@ impl DomRenderer {
         // vector's own order, which is the only honest record of what opened
         // when (`window_order::newest`).
         let open: &[WindowId] = &spawn_order;
-        let newly_opened = crate::window_order::newest(
+        let newly_opened = crate::shell::windowing::window_order::newest(
             &open.iter().copied().filter(|id| !self.focus_seen.contains(id)).collect::<Vec<_>>(),
         );
         self.focus_seen.retain(|id| open.contains(id));
         self.focus_seen.extend(open.iter().copied());
         if mode.one_at_a_time() {
-            let resolved = crate::windowing_mode::resolve_focus(
+            let resolved = crate::shell::windowing::windowing_mode::resolve_focus(
                 *self.solo_focus.borrow(),
                 open,
                 maximized,
@@ -770,7 +770,7 @@ impl DomRenderer {
             .then(|| self.solo_focus.borrow().window())
             .flatten();
 
-        // -- The desk: which slot each window is in (`crate::desk`) ----------
+        // -- The desk: which slot each window is in (`crate::shell::windowing::desk`) ----------
         // Resolved once per frame for the whole set, because a slot is a
         // property of the DESK and not of a window. Keyed to spawn order
         // (`window_manager.windows`) — NOT DOM order, which is newest-first
@@ -783,16 +783,16 @@ impl DomRenderer {
         // hidden `authored` bit was false, and slot-filling once it flipped —
         // and the operator could not tell them apart: *"I can't figure out when
         // it adds a new window versus when it splits."* Now a frame does
-        // nothing to a desk but *read* it; `crate::desks::Desks::sync` applies
+        // nothing to a desk but *read* it; `crate::shell::windowing::desks::Desks::sync` applies
         // one insertion rule, and a named arrangement is applied only when
         // somebody asks (see `last_arranged` below).
-        let mut tiles: std::collections::HashMap<WindowId, crate::tiling::TileRect> =
+        let mut tiles: std::collections::HashMap<WindowId, crate::shell::windowing::tiling::TileRect> =
             std::collections::HashMap::new();
         let mut slot_of: std::collections::HashMap<WindowId, usize> =
             std::collections::HashMap::new();
         let mut parked: Vec<WindowId> = Vec::new();
-        let mut empty_slots: Vec<(usize, crate::tiling::TileRect)> = Vec::new();
-        let mut boundaries: Vec<crate::parcel::Boundary> = Vec::new();
+        let mut empty_slots: Vec<(usize, crate::shell::windowing::tiling::TileRect)> = Vec::new();
+        let mut boundaries: Vec<crate::shell::windowing::parcel::Boundary> = Vec::new();
         let mut focus_slot = 0usize;
         // ⭐⭐ Is the desk ONE EMPTY SLOT — i.e. the whole surface, with nothing
         // in it? That state is **the backdrop**, and it gets the welcome, not a
@@ -820,7 +820,7 @@ impl DomRenderer {
         // as a slot when it is one of several, i.e. when the surface really has
         // been divided.
         let mut sole_empty_slot = false;
-        let mut desk_of: std::collections::HashMap<WindowId, crate::desk::DeskId> =
+        let mut desk_of: std::collections::HashMap<WindowId, crate::shell::windowing::desk::DeskId> =
             std::collections::HashMap::new();
         if mode.parcelled() {
             // ⚠ **The PRESENTATION order** (`shown`), which is the preference
@@ -835,22 +835,22 @@ impl DomRenderer {
             // the question the insertion rule turns on. `client_width/height`
             // is the padding box of the window area, which is exactly what the
             // percentages resolve against.
-            let surface = crate::desk::Surface {
+            let surface = crate::shell::windowing::desk::Surface {
                 w: self.window_area.client_width() as f64,
                 h: self.window_area.client_height() as f64,
             };
-            let policy = crate::desks::Policy {
+            let policy = crate::shell::windowing::desks::Policy {
                 // ⭐ The two policy values the mode resolves to, and the whole
-                // table in `crate::desks`'s module docs is their product.
+                // table in `crate::shell::windowing::desks`'s module docs is their product.
                 // `Tiled` divides and benches; `Desks` fills and overflows.
                 insertion: if mode.desks_enabled() {
-                    crate::desks::Insertion::FillSlots
+                    crate::shell::windowing::desks::Insertion::FillSlots
                 } else {
-                    crate::desks::Insertion::AutoSplit
+                    crate::shell::windowing::desks::Insertion::AutoSplit
                 },
                 overflow: mode.overflow(),
                 surface,
-                min: crate::desk::MinTile::DEFAULT,
+                min: crate::shell::windowing::desk::MinTile::DEFAULT,
             };
             let mut desks = self.desks.borrow_mut();
             // ⭐⭐ **A mode with no desk strip stands on desk 1**, and it is
@@ -860,7 +860,7 @@ impl DomRenderer {
             // frame ago. `sync` and `arrange` still fold (idempotently, moving
             // nothing) because they are also reached from the gates, where the
             // invariant has to hold without a renderer.
-            let folded = if policy.overflow == crate::windowing_mode::Overflow::Park {
+            let folded = if policy.overflow == crate::shell::windowing::windowing_mode::Overflow::Park {
                 desks.fold_onto_the_home_desk()
             } else {
                 0
@@ -876,7 +876,7 @@ impl DomRenderer {
             // building it here from `order.len()` was how *"one window in and
             // then all the three empty slots"* happened (`Desks::arrange`).
             //
-            // ⚠ **The three conditions are a PURE function in `crate::desks`**
+            // ⚠ **The three conditions are a PURE function in `crate::shell::windowing::desks`**
             // (`should_arrange`), with the reasoning and a truth table there.
             // They lived here as inlined booleans and `make test` cannot reach
             // this module at all — it is wasm-only — so a rule written here had
@@ -884,7 +884,7 @@ impl DomRenderer {
             // corrections to behaviour the operator reported; this is what
             // keeps them from coming back.
             let arriving = self.last_arranged.is_none();
-            let want_arrange = crate::desks::should_arrange(crate::desks::ArrangeAsk {
+            let want_arrange = crate::shell::windowing::desks::should_arrange(crate::shell::windowing::desks::ArrangeAsk {
                 arriving,
                 arrangement_changed: !arriving && self.last_arranged != Some(preset),
                 folded,
@@ -893,7 +893,7 @@ impl DomRenderer {
             });
             self.last_arranged = Some(preset);
             if want_arrange {
-                desks.arrange(preset, crate::tiling::MAIN_DEFAULT, order, policy.overflow);
+                desks.arrange(preset, crate::shell::windowing::tiling::MAIN_DEFAULT, order, policy.overflow);
             }
             desks.sync(order, newly_opened, policy);
             for w in order {
@@ -946,12 +946,12 @@ impl DomRenderer {
         }
 
         for (id, state) in self.window_sections.iter_mut() {
-            // The window's remembered height AND width (`crate::window_size`).
+            // The window's remembered height AND width (`crate::shell::windowing::window_size`).
             // Both read for every window in every mode; which one gets
             // *written* is `SectionGeom`'s decision below.
             let (applied, applied_width) = match window_manager.get(*id) {
                 Some(win) => {
-                    let key = crate::window_size::size_key(
+                    let key = crate::shell::windowing::window_size::size_key(
                         win.view.type_name(),
                         win.view.running_app_key().as_deref(),
                     );
@@ -965,11 +965,11 @@ impl DomRenderer {
                         }
                     }
                     (
-                        crate::window_size::applied(*id, &key),
-                        crate::window_size::applied_width(*id, &key),
+                        crate::shell::windowing::window_size::applied(*id, &key),
+                        crate::shell::windowing::window_size::applied_width(*id, &key),
                     )
                 }
-                None => (crate::window_size::Applied::Natural, crate::window_size::Applied::Natural),
+                None => (crate::shell::windowing::window_size::Applied::Natural, crate::shell::windowing::window_size::Applied::Natural),
             };
             let is_max = maximized == Some(*id);
             // ⚠ A maximized window is NOT a tile. `.window.maximized` is
@@ -982,7 +982,7 @@ impl DomRenderer {
             // the WIDTH, so the geometry owner writes `width` and nothing else.
             let want_geom = match tiles.get(id) {
                 Some(rect) if !is_max => SectionGeom::Tile(*rect),
-                _ if !is_max && mode.layout() == crate::windowing_mode::Layout::Row => {
+                _ if !is_max && mode.layout() == crate::shell::windowing::windowing_mode::Layout::Row => {
                     SectionGeom::Row(applied_width)
                 }
                 _ => SectionGeom::Column(applied),
@@ -996,7 +996,7 @@ impl DomRenderer {
             // floor released) — reuse rather than a fifth class state.
             let sized = match want_geom {
                 SectionGeom::Tile(_) => true,
-                SectionGeom::Column(a) => matches!(a, crate::window_size::Applied::Px(_)),
+                SectionGeom::Column(a) => matches!(a, crate::shell::windowing::window_size::Applied::Px(_)),
                 // ⚠ **A width is not a height, and `.sized` is about the
                 // height**: it releases content floors so a window can be
                 // SHORTER than its content wants. In the row the height comes
@@ -1091,14 +1091,14 @@ impl DomRenderer {
             // predicate on purpose: a fifth layout must not inherit an answer
             // to this question, it must be made to give one, and an exhaustive
             // match is the only thing that insists.
-            crate::windowing_mode::Layout::Scroll | crate::windowing_mode::Layout::Row => {
+            crate::shell::windowing::windowing_mode::Layout::Scroll | crate::shell::windowing::windowing_mode::Layout::Row => {
                 window_manager.windows.iter().any(|w| w.open)
             }
             // ⭐ The FOCUS, not the open set. Minimizing the last window leaves
             // windows open and nothing on screen, and `SoloFocus::Backdrop`
             // draws nothing at all — so without this the surface is blank and
             // the hint is withheld precisely when it is wanted.
-            crate::windowing_mode::Layout::Solo => current.is_some(),
+            crate::shell::windowing::windowing_mode::Layout::Solo => current.is_some(),
             // Every empty slot draws its own affordance — a helpful line plus
             // the next action, which is what an empty state is for (S5) — so
             // the welcome hint would be a second answer to the same question
@@ -1106,7 +1106,7 @@ impl DomRenderer {
             // empty slot IS the whole surface, nothing has been parcelled, and
             // the honest rendering of that is the backdrop (see
             // `sole_empty_slot` above for the defect this fixes).
-            crate::windowing_mode::Layout::Parcel => !sole_empty_slot,
+            crate::shell::windowing::windowing_mode::Layout::Parcel => !sole_empty_slot,
         };
         self.sync_empty_state(
             anything_on_screen,
@@ -1242,7 +1242,7 @@ impl DomRenderer {
     /// everything these elements draw.
     fn sync_empty_slots(
         &mut self,
-        slots: &[(usize, crate::tiling::TileRect)],
+        slots: &[(usize, crate::shell::windowing::tiling::TileRect)],
         focus: usize,
         removable: bool,
     ) {
@@ -1393,7 +1393,7 @@ impl DomRenderer {
     /// ⚠⚠ **Two tiers, and which one runs is the entire correctness story.**
     ///
     /// - **Topology changed** (a split, a removal, a reset, a mode switch): the
-    ///   layer is rebuilt. Keys come from [`crate::parcel::Boundary::key`],
+    ///   layer is rebuilt. Keys come from [`crate::shell::windowing::parcel::Boundary::key`],
     ///   which names a boundary by its split and not by its position.
     /// - **Topology the same**: nothing is created or destroyed, and only the
     ///   four inline properties are written.
@@ -1403,9 +1403,9 @@ impl DomRenderer {
     /// every geometry change would destroy the handle on its first pointer
     /// move, and the drag would end there with the pointer still down. That is
     /// not hypothetical: the window grip hit it, in a browser, and needed
-    /// [`crate::window_size::HOLD_STALE_MS`] to survive a rebuild it could not
+    /// [`crate::shell::windowing::window_size::HOLD_STALE_MS`] to survive a rebuild it could not
     /// avoid. This layer avoids it instead.
-    fn sync_dividers(&mut self, bounds: &[crate::parcel::Boundary]) {
+    fn sync_dividers(&mut self, bounds: &[crate::shell::windowing::parcel::Boundary]) {
         let same_topology = self.divider_els.len() == bounds.len()
             && self
                 .divider_els
@@ -1470,13 +1470,13 @@ impl DomRenderer {
                     "{}:{}:{};",
                     win.id,
                     win.view.type_name(),
-                    crate::window::display_title(win.view.as_ref())
+                    crate::shell::windowing::window::display_title(win.view.as_ref())
                 ));
             }
         }
         // Peer list affects the peer selector dropdown.
         for pid in peers.peer_ids() {
-            let display = crate::peer_display::PeerDisplay::classify(peers, &pid);
+            let display = crate::adapters::desktop::peer_display::PeerDisplay::classify(peers, &pid);
             let label = peers
                 .peer_metadata(&pid)
                 .and_then(|m| m.label)
@@ -1608,7 +1608,7 @@ impl DomRenderer {
 
         // Grouped, collapsible spawn sections. The roster→group mapping lives in
         // `window_registry::window_groups`; only the everyday group starts open.
-        for (cat, names) in crate::window_registry::window_groups() {
+        for (cat, names) in crate::shell::windowing::window_registry::window_groups() {
             let open = self
                 .group_open
                 .borrow()
@@ -1726,13 +1726,13 @@ impl DomRenderer {
         );
 
         // Authoritative mode map, read once (not per peer).
-        let modes = crate::persistence::peer_modes();
+        let modes = crate::adapters::storage::persistence::peer_modes();
         for pid in selectable {
             let option = util::create_element("option");
             util::set_attr(&option, "value", pid);
             // Glyph + alias-or-pid + role, e.g. "◆⛁ notes-store (backend (opfs))".
-            let (_, glyph, role) = crate::peer_display::resolve_role(peers, pid, &modes);
-            let name = crate::views::display_name(peers, pid);
+            let (_, glyph, role) = crate::adapters::desktop::peer_display::resolve_role(peers, pid, &modes);
+            let name = crate::shell::views::display_name(peers, pid);
             util::set_text(&option, &format!("{} {} ({})", glyph, name, role));
             if *self.selected_peer.borrow() == *pid {
                 util::set_attr(&option, "selected", "");
@@ -1775,10 +1775,10 @@ impl DomRenderer {
     /// What `data-size` says about an applied size: the number with its axis
     /// prefix, or `natural`. One function so the two axes cannot spell the
     /// *absence* of a size two different ways.
-    fn applied_key(applied: crate::window_size::Applied, prefix: &str) -> String {
+    fn applied_key(applied: crate::shell::windowing::window_size::Applied, prefix: &str) -> String {
         match applied {
-            crate::window_size::Applied::Px(px) => format!("{prefix}{px}"),
-            crate::window_size::Applied::Natural => "natural".to_string(), // i18n-ignore — attribute value
+            crate::shell::windowing::window_size::Applied::Px(px) => format!("{prefix}{px}"),
+            crate::shell::windowing::window_size::Applied::Natural => "natural".to_string(), // i18n-ignore — attribute value
         }
     }
 
@@ -1787,7 +1787,7 @@ impl DomRenderer {
         let style = el.style();
         match geom {
             SectionGeom::Tile(rect) => {
-                let css = crate::tiling::tile_css(rect, TILE_GAP_PX);
+                let css = crate::shell::windowing::tiling::tile_css(rect, TILE_GAP_PX);
                 let _ = style.set_property("position", "absolute"); // i18n-ignore — CSS
                 let _ = style.set_property("left", &css.left); // i18n-ignore — CSS
                 let _ = style.set_property("top", &css.top); // i18n-ignore — CSS
@@ -1800,10 +1800,10 @@ impl DomRenderer {
                     let _ = style.remove_property(prop);
                 }
                 match applied {
-                    crate::window_size::Applied::Px(px) => {
+                    crate::shell::windowing::window_size::Applied::Px(px) => {
                         let _ = style.set_property("height", &format!("{px}px")); // i18n-ignore — CSS
                     }
-                    crate::window_size::Applied::Natural => {
+                    crate::shell::windowing::window_size::Applied::Natural => {
                         let _ = style.remove_property("height");
                     }
                 }
@@ -1820,10 +1820,10 @@ impl DomRenderer {
                     let _ = style.remove_property(prop);
                 }
                 match applied {
-                    crate::window_size::Applied::Px(px) => {
+                    crate::shell::windowing::window_size::Applied::Px(px) => {
                         let _ = style.set_property("width", &format!("{px}px")); // i18n-ignore — CSS
                     }
-                    crate::window_size::Applied::Natural => {
+                    crate::shell::windowing::window_size::Applied::Natural => {
                         let _ = style.remove_property("width");
                     }
                 }
@@ -1847,8 +1847,8 @@ impl DomRenderer {
     fn reconcile_taskbar(
         &mut self,
         window_manager: &WindowManager,
-        mode: crate::windowing_mode::WindowingMode,
-        preset: crate::tiling::TilePreset,
+        mode: crate::shell::windowing::windowing_mode::WindowingMode,
+        preset: crate::shell::windowing::tiling::TilePreset,
         current: Option<WindowId>,
         // ⭐ The presentation order, built once in `render` — **not**
         // `window_manager.windows`, which is spawn order. The bar used to read
@@ -1865,7 +1865,7 @@ impl DomRenderer {
         let open: Vec<(WindowId, String)> = shown
             .iter()
             .filter_map(|id| window_manager.get(*id))
-            .map(|w| (w.id, crate::window::display_title(w.view.as_ref())))
+            .map(|w| (w.id, crate::shell::windowing::window::display_title(w.view.as_ref())))
             .collect();
         // ⚠ The mode and the preset are both in the signature. Without the
         // mode, switching desktop→tiled leaves the arrangement button off the
@@ -1877,7 +1877,7 @@ impl DomRenderer {
         let (roster, off_screen) = {
             let desks = self.desks.borrow();
             let here = desks.current();
-            let off: Vec<(WindowId, Option<crate::desk::DeskId>)> = open
+            let off: Vec<(WindowId, Option<crate::shell::windowing::desk::DeskId>)> = open
                 .iter()
                 .map(|(id, _)| *id)
                 .filter(|id| here.slot_of(*id).is_none())
@@ -2073,7 +2073,7 @@ impl DomRenderer {
                             // that distinction is the whole reason
                             // `SoloFocus` is an enum.
                             let next = {
-                                use crate::windowing_mode::SoloFocus;
+                                use crate::shell::windowing::windowing_mode::SoloFocus;
                                 if *cur.borrow() == SoloFocus::Window(wid) {
                                     SoloFocus::Backdrop
                                 } else {
@@ -2230,7 +2230,7 @@ impl DomRenderer {
         &self,
         parent: &Element,
         window_manager: &WindowManager,
-        // ⭐ The presentation order (`crate::window_order`). This list and the
+        // ⭐ The presentation order (`crate::shell::windowing::window_order`). This list and the
         // column it points at are the two halves of the operator's *"the open
         // windows stack … and the location and the view is actually not
         // matching"* — one sequence now, so clicking the second entry scrolls
@@ -2257,7 +2257,7 @@ impl DomRenderer {
             // the only comparable thing is the truncated title, which is a
             // different string from the one in the window's own header.
             util::set_attr(&entry, "data-instance", &win.id.to_string());
-            let title = crate::window::display_title(win.view.as_ref());
+            let title = crate::shell::windowing::window::display_title(win.view.as_ref());
             // Char-safe truncation: titles are static ASCII today, but a future
             // dynamic title (site/page name, app label with emoji) could put a
             // multibyte boundary at byte 27 — byte-slicing there would panic and
@@ -2337,10 +2337,10 @@ impl DomRenderer {
         window_manager: &WindowManager,
         timings_out: &mut Vec<(String, WindowId, f64)>,
         maximized: Option<WindowId>,
-        dial_markers: &crate::dial_markers::DialMarkers,
-        connect_attempt: &crate::connect_attempt::ConnectAttempt,
-        offer_attempt: &crate::offer_attempt::OfferAttempt,
-        pull_attempt: &crate::pull_attempt::PullAttempt,
+        dial_markers: &crate::adapters::connectivity::dial_markers::DialMarkers,
+        connect_attempt: &crate::adapters::runtime::connect_attempt::ConnectAttempt,
+        offer_attempt: &crate::adapters::runtime::offer_attempt::OfferAttempt,
+        pull_attempt: &crate::adapters::runtime::pull_attempt::PullAttempt,
         provisioning_drifted: bool,
     ) -> SectionPass {
         use std::collections::HashSet;
@@ -2363,7 +2363,7 @@ impl DomRenderer {
         // happens to repaint the window — measured on the first `e2e-webrtc-nat`
         // run against the feature, where ~30 failed negotiations per side
         // produced the note on exactly one of the two browsers.
-        let reach_gen = crate::reachability::generation();
+        let reach_gen = crate::adapters::connectivity::reachability::generation();
         let force_all = force_all || reach_gen != self.last_reachability_generation;
         self.last_reachability_generation = reach_gen;
 
@@ -2422,7 +2422,7 @@ impl DomRenderer {
             }
             // A rebuild replaces the grip, and a replaced grip ends a drag in
             // progress (`window_size::holding`). Hold it until the release.
-            if !first && crate::window_size::holding(win.id, js_sys::Date::now()) {
+            if !first && crate::shell::windowing::window_size::holding(win.id, js_sys::Date::now()) {
                 self.deferred_rebuild.insert(win.id);
                 continue;
             }
@@ -2463,8 +2463,8 @@ impl DomRenderer {
                         // A fresh section is a plain column entry; the reconcile
                         // below gives it a tile on the same frame if tiling is
                         // in force.
-                        geom: SectionGeom::Column(crate::window_size::Applied::Natural),
-                        closures: crate::window::new_closure_vec(),
+                        geom: SectionGeom::Column(crate::shell::windowing::window_size::Applied::Natural),
+                        closures: crate::shell::windowing::window::new_closure_vec(),
                         drafts: std::rc::Rc::new(std::cell::RefCell::new(
                             std::collections::HashMap::new(),
                         )),
@@ -2508,7 +2508,7 @@ impl DomRenderer {
             util::set_text(&h3, &win.view.title());
             util::append(&header, &h3);
             let app_el = util::create_element_with_class("span", "win-app"); // i18n-ignore — CSS class name
-            util::set_attr(&app_el, "style", crate::dom::theme::WINDOW_APP_LABEL);
+            util::set_attr(&app_el, "style", crate::shell::dom::theme::WINDOW_APP_LABEL);
             util::set_attr(&app_el, "data-field", "window-running-app");
             match win.view.running_app() {
                 Some(app) => util::set_text(&app_el, &app),
@@ -2520,16 +2520,16 @@ impl DomRenderer {
             let pid = win.view.peer_id();
             if !pid.is_empty() {
                 let badge = util::create_element("span");
-                let modes = crate::persistence::peer_modes();
+                let modes = crate::adapters::storage::persistence::peer_modes();
                 let (kind, glyph, role) =
-                    crate::peer_display::resolve_role(peers, pid, &modes);
+                    crate::adapters::desktop::peer_display::resolve_role(peers, pid, &modes);
                 let color = match kind {
-                    crate::peer_display::PeerDisplay::Primary => "var(--peer-primary, #6b8)",
-                    crate::peer_display::PeerDisplay::Local => "var(--peer-local, #8ab)",
-                    crate::peer_display::PeerDisplay::Remote => "var(--peer-remote, #b8a)",
+                    crate::adapters::desktop::peer_display::PeerDisplay::Primary => "var(--peer-primary, #6b8)",
+                    crate::adapters::desktop::peer_display::PeerDisplay::Local => "var(--peer-local, #8ab)",
+                    crate::adapters::desktop::peer_display::PeerDisplay::Remote => "var(--peer-remote, #b8a)",
                 };
                 // Glyph (role/type) + alias-or-pid, e.g. "◆⛁ notes-store".
-                let name = crate::views::display_name(peers, pid);
+                let name = crate::shell::views::display_name(peers, pid);
                 util::set_text(&badge, &format!("{} {}", glyph, name));
                 util::set_attr(
                     &badge,
@@ -2538,7 +2538,7 @@ impl DomRenderer {
                         "{} · {} · {}",
                         name,
                         role,
-                        crate::views::short_pid(pid),
+                        crate::shell::views::short_pid(pid),
                     ),
                 );
                 util::set_attr(
@@ -2601,7 +2601,7 @@ impl DomRenderer {
                         if mode_cell.get().one_at_a_time() {
                             // Minimize: show the desktop. `Backdrop`, not
                             // "unset" — see `SoloFocus`.
-                            *focus.borrow_mut() = crate::windowing_mode::SoloFocus::Backdrop;
+                            *focus.borrow_mut() = crate::shell::windowing::windowing_mode::SoloFocus::Backdrop;
                         } else {
                             actions_rc.borrow_mut().push(Action::ToggleMaximizeWindow(wid));
                         }
@@ -2648,7 +2648,7 @@ impl DomRenderer {
             // that is not told cannot tell anyone — it keeps showing what it
             // read last.
             for refused in watch.refused() {
-                let note = crate::dom::components::notice(&crate::i18n::t(
+                let note = crate::shell::dom::components::notice(&crate::i18n::t(
                     "watch.refused",
                     &[("prefix", &refused.prefix), ("reason", &refused.reason)],
                 ));
@@ -2676,7 +2676,7 @@ impl DomRenderer {
             #[cfg(feature = "measurement")]
             let render_start = js_sys::Date::now();
             #[cfg(feature = "measurement")]
-            let counters_before = crate::frame_counters::snapshot();
+            let counters_before = crate::base::frame_counters::snapshot();
 
             win.view.render_dom(&content, peers, &ctx);
 
@@ -2684,7 +2684,7 @@ impl DomRenderer {
             {
                 let render_elapsed = js_sys::Date::now() - render_start;
                 let (d_get, d_list) =
-                    crate::frame_counters::diff_since(counters_before);
+                    crate::base::frame_counters::diff_since(counters_before);
                 tracing::info!(
                     window = %win.view.title(),
                     window_id = win.id,
@@ -2751,7 +2751,7 @@ fn rebuild_rate_threshold() -> u64 {
 }
 
 /// What one pass over the window sections did — the facts
-/// [`crate::rebuild_attribution`] needs to name a culprit.
+/// [`crate::base::rebuild_attribution`] needs to name a culprit.
 ///
 /// `forced` is carried out rather than inferred at the call site because it is
 /// the difference between *one window rebuilding eleven times* and *eleven
@@ -2772,7 +2772,7 @@ struct SectionPass {
 /// the width. One builder, one set of handlers, one visual language
 /// (`style.rs`'s shared pill) — because *drag this edge* is one verb.
 ///
-/// ⚠ The keys are the ones [`crate::parcel::Boundary`]'s handles already use
+/// ⚠ The keys are the ones [`crate::shell::windowing::parcel::Boundary`]'s handles already use
 /// (`x` moves an edge left/right, `y` moves one up/down), so the stylesheet has
 /// one axis vocabulary for every handle on the surface rather than two.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2814,7 +2814,7 @@ impl GripAxis {
 /// step, Home to forget.
 ///
 /// **It writes no size itself.** A drag records the size in progress with
-/// [`crate::window_size::set_live`] / `set_live_width` and asks for a frame;
+/// [`crate::shell::windowing::window_size::set_live`] / `set_live_width` and asks for a frame;
 /// the renderer's reconcile is the one applier (see that module for why). On
 /// release the size becomes the remembered one through
 /// [`Action::SetWindowSize`] / [`Action::SetWindowWidth`].
@@ -2832,10 +2832,10 @@ fn build_size_grip(
     section: &Element,
     wid: WindowId,
     actions: &Rc<RefCell<Vec<Action>>>,
-    repaint: &crate::window::RepaintFn,
-    closures: &crate::window::ClosureVec,
+    repaint: &crate::shell::windowing::window::RepaintFn,
+    closures: &crate::shell::windowing::window::ClosureVec,
 ) -> Element {
-    use crate::window_size::{set_held, SizePref, STEP_PX};
+    use crate::shell::windowing::window_size::{set_held, SizePref, STEP_PX};
     let grip = util::create_element_with_class("div", "win-grip"); // i18n-ignore — CSS class name
     util::set_attr(&grip, "data-field", "window-size-grip");
     util::set_attr(&grip, "data-axis", axis.key());
@@ -2851,8 +2851,8 @@ fn build_size_grip(
     // they are measuring, clamping and writing, and a `match` in each is five
     // places for them to stop agreeing.
     let clamp: fn(f64) -> u32 = match axis {
-        GripAxis::Height => crate::window_size::clamp_px,
-        GripAxis::Width => crate::window_size::clamp_w,
+        GripAxis::Height => crate::shell::windowing::window_size::clamp_px,
+        GripAxis::Width => crate::shell::windowing::window_size::clamp_w,
     };
     let size_of = move |section: &Element| {
         section
@@ -2870,8 +2870,8 @@ fn build_size_grip(
         GripAxis::Width => p.client_x() as f64,
     };
     let set_live = move |wid: WindowId, px: Option<u32>| match axis {
-        GripAxis::Height => crate::window_size::set_live(wid, px),
-        GripAxis::Width => crate::window_size::set_live_width(wid, px),
+        GripAxis::Height => crate::shell::windowing::window_size::set_live(wid, px),
+        GripAxis::Width => crate::shell::windowing::window_size::set_live_width(wid, px),
     };
     let remember = move |wid: WindowId, px: Option<u32>| match axis {
         GripAxis::Height => Action::SetWindowSize(wid, px.map(SizePref::Height)),
@@ -3049,7 +3049,7 @@ enum SplitTarget {
 }
 
 impl SplitTarget {
-    fn resolve(self, desk: &crate::desk::Desk) -> Option<usize> {
+    fn resolve(self, desk: &crate::shell::windowing::desk::Desk) -> Option<usize> {
         match self {
             SplitTarget::Slot(i) => Some(i),
             SplitTarget::Window(id) => desk.slot_of(id),
@@ -3082,7 +3082,7 @@ impl SplitTarget {
 /// half of that fix, which is that there must be no gap to cross.
 fn build_split_strip(
     target: SplitTarget,
-    desks: &Rc<RefCell<crate::desks::Desks>>,
+    desks: &Rc<RefCell<crate::shell::windowing::desks::Desks>>,
     repaint: &RepaintFn,
     closures: &ClosureVec,
 ) -> Element {
@@ -3134,7 +3134,7 @@ fn build_split_strip(
     util::append(&strip, &toggle);
 
     let arrows = util::create_element_with_class("div", "split-arrows"); // i18n-ignore — CSS class name
-    for dir in crate::parcel::Dir::ALL {
+    for dir in crate::shell::windowing::parcel::Dir::ALL {
         let btn = util::create_element_with_class("button", "split-arrow"); // i18n-ignore — CSS class name
         util::set_text(&btn, dir.glyph());
         util::set_attr(&btn, "data-field", "split");
@@ -3192,10 +3192,10 @@ const DIVIDER_STEP: f64 = 0.02;
 /// Place a handle over the line it drags.
 ///
 /// Percentages, from the same fractions the tiles get, for the same reason
-/// (`crate::tiling::tile_css`): the browser re-resolves them against the live
+/// (`crate::shell::windowing::tiling::tile_css`): the browser re-resolves them against the live
 /// containing block, so a handle stays on its boundary across a viewport
 /// resize with no measurement in Rust.
-fn apply_divider_geom(el: &Element, b: &crate::parcel::Boundary) {
+fn apply_divider_geom(el: &Element, b: &crate::shell::windowing::parcel::Boundary) {
     let Some(html) = el.dyn_ref::<web_sys::HtmlElement>() else { return };
     let line = b.line();
     let style = html.style();
@@ -3208,7 +3208,7 @@ fn apply_divider_geom(el: &Element, b: &crate::parcel::Boundary) {
     // weight, which is not a number this attribute can honestly carry.)
     util::set_attr(el, "aria-valuenow", &format!("{}", (b.pos * 100.0).round() as i32));
     let half = DIVIDER_GRAB_PX / 2.0;
-    let row = b.presentation == crate::parcel::Presentation::Row;
+    let row = b.presentation == crate::shell::windowing::parcel::Presentation::Row;
     let _ = style.set_property("position", "absolute"); // i18n-ignore — CSS
     if row {
         // A vertical line: fixed width, the height of its split's area.
@@ -3236,16 +3236,16 @@ fn apply_divider_geom(el: &Element, b: &crate::parcel::Boundary) {
 /// cannot change while a pointer is down — [`DomRenderer::sync_dividers`]
 /// rebuilds the layer when it does, which cancels the drag. So the captured
 /// `area` is the right one for the whole gesture, and a stale `path` is refused
-/// by [`crate::parcel::Parcel::resize`] rather than acting on a different node.
+/// by [`crate::shell::windowing::parcel::Parcel::resize`] rather than acting on a different node.
 fn build_divider(
-    b: &crate::parcel::Boundary,
-    desks: &Rc<RefCell<crate::desks::Desks>>,
+    b: &crate::shell::windowing::parcel::Boundary,
+    desks: &Rc<RefCell<crate::shell::windowing::desks::Desks>>,
     window_area: &Element,
     drag: &Rc<RefCell<Option<(i32, String)>>>,
     repaint: &RepaintFn,
     closures: &ClosureVec,
 ) -> Element {
-    let row = b.presentation == crate::parcel::Presentation::Row;
+    let row = b.presentation == crate::shell::windowing::parcel::Presentation::Row;
     let el = util::create_element_with_class("div", "slot-divider"); // i18n-ignore — CSS class name
     util::set_attr(&el, "data-field", "slot-divider");
     util::set_attr(&el, "data-boundary", &b.key());
@@ -3372,7 +3372,7 @@ fn build_divider(
             "keydown",
             move |ev| {
                 let Some(k) = ev.dyn_ref::<web_sys::KeyboardEvent>() else { return };
-                let row = bound.presentation == crate::parcel::Presentation::Row;
+                let row = bound.presentation == crate::shell::windowing::parcel::Presentation::Row;
                 let step = match (k.key().as_str(), row) {
                     ("ArrowLeft", true) | ("ArrowUp", false) => -DIVIDER_STEP,
                     ("ArrowRight", true) | ("ArrowDown", false) => DIVIDER_STEP,
@@ -3424,7 +3424,7 @@ fn set_divider_shield(area: &Element, axis: Option<&str>) {
 }
 
 /// Where a pointer is on the window area's divided axis, as a fraction of the
-/// surface — the unit [`crate::parcel::Boundary::pos_from_surface`] takes.
+/// surface — the unit [`crate::shell::windowing::parcel::Boundary::pos_from_surface`] takes.
 ///
 /// ⚠ `getBoundingClientRect` is the **border box**, and the parcel layout's
 /// percentages resolve against the **padding box**. They are the same box only
@@ -3434,14 +3434,14 @@ fn set_divider_shield(area: &Element, axis: Option<&str>) {
 fn pointer_fraction(
     area: &Element,
     p: &web_sys::PointerEvent,
-    presentation: crate::parcel::Presentation,
+    presentation: crate::shell::windowing::parcel::Presentation,
 ) -> Option<f64> {
     let r = area.get_bounding_client_rect();
     match presentation {
-        crate::parcel::Presentation::Row if r.width() > 0.0 => {
+        crate::shell::windowing::parcel::Presentation::Row if r.width() > 0.0 => {
             Some((p.client_x() as f64 - r.left()) / r.width())
         }
-        crate::parcel::Presentation::Column if r.height() > 0.0 => {
+        crate::shell::windowing::parcel::Presentation::Column if r.height() > 0.0 => {
             Some((p.client_y() as f64 - r.top()) / r.height())
         }
         _ => None,
@@ -3555,7 +3555,7 @@ fn build_empty_state(minimized: bool) -> Element {
         "display:flex;flex-direction:column;gap:6px;text-align:start;\
          font-size:12.5px;max-width:380px;",
     );
-    for cat in crate::window::WindowCategory::all() {
+    for cat in crate::shell::windowing::window::WindowCategory::all() {
         let row = util::create_element("div");
         let name = util::create_element_with_class("span", "empty-state-cat");
         util::set_attr(

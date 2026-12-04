@@ -36,7 +36,7 @@ serde_json = "1"
 #   entity-entity   → `Entity` constructor (15 sites)
 #   entity-store    → `LocationEntry` shape for tree_listing (1 site)
 #   entity-types    → `TYPE_CAP_POLICY_ENTRY` / `TYPE_TREE_LISTING` for the
-#                     authorize-gate backend-auth surface (`src/adapters/backend_auth.rs`)
+#                     authorize-gate backend-auth surface (`src/adapters/desktop/backend_auth.rs`)
 entity-ecf = { path = "../entity-core-rust/core/ecf" }
 entity-hash = { path = "../entity-core-rust/core/hash" }
 entity-entity = { path = "../entity-core-rust/core/entity" }
@@ -51,7 +51,7 @@ entity-types = { path = "../entity-core-rust/core/types" }
 # I/O, so it builds for wasm32 unchanged.
 entity-tree = { path = "../entity-core-rust/core/tree" }
 # Content reassembly (blob → chunks → bytes) for materializing pulled files
-# onto the device (`src/adapters/ops/download.rs`). Already compiled transitively via
+# onto the device (`src/adapters/entity/ops/download.rs`). Already compiled transitively via
 # the peer's `content`/`local-files` features; direct dep for `reassemble`.
 entity-content = { path = "../entity-core-rust/extensions/content" }
 # EXTENSION-NETWORK types — `TYPE_MAINTAIN_REQUEST` for the `maintain-peer`
@@ -82,13 +82,13 @@ entity-revision = { path = "../entity-core-rust/extensions/revision" }
 # seat that owns the spec, instead of as a string literal per call site.
 #
 # ⚠ `HANDLER_PATTERN` is NOT reachable on wasm32 — it lives in the native-only
-# `handler.rs`. See `src/domain/local_files.rs`, which carries our own spelling and the
+# `handler.rs`. See `src/domain/files/local_files.rs`, which carries our own spelling and the
 # ask to move it.
 entity-local-files = { path = "../entity-core-rust/extensions/local-files" }
 
 # Peer runtime (WASM-safe with default-features=false). Direct because
 # `Peer`/`Connection`/`MemoryConnector` etc. are referenced by app-tier
-# (`src/adapters/peers.rs`, `src/shell/app/mod.rs`, the integration tests).
+# (`src/adapters/entity/peers.rs`, `src/shell/app/mod.rs`, the integration tests).
 entity-peer = { path = "../entity-core-rust/core/peer", default-features = false, features = [
     "inbox", "continuation", "subscription", "clock", "revision", "query",
     "attestation", "quorum", "identity", "role", "compute",
@@ -337,7 +337,7 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["s
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # Worker-mode infrastructure. Always present on wasm32 — main bin
 # carries the Worker arm of `Peers` and selects mode at runtime
-# (see src/adapters/capabilities.rs + src/main.rs). The `host` crate is what
+# (see src/adapters/browser/capabilities.rs + src/main.rs). The `host` crate is what
 # the entity-worker bin links against; only the bin uses it directly,
 # but listing it here keeps `cargo build --bin entity-worker` working
 # without any feature flag (Stage 1B).
@@ -431,7 +431,7 @@ web-sys = { version = "0.3", features = [
     # at stable URLs) is never served stale from the browser cache.
     "Request",
     "RequestInit",
-    # D23 (`src/adapters/net.rs`): a boot-path fetch is bounded by an AbortController on
+    # D23 (`src/adapters/browser/net.rs`): a boot-path fetch is bounded by an AbortController on
     # a deadline. Not decoration — an origin that ACCEPTS AND NEVER ANSWERS
     # never rejects the promise, so a bare fetch on the boot path is a blank
     # page with no watchdog. Gate: `boot_survives_a_blackholed_deployment_config`.

@@ -1,7 +1,7 @@
 //! Access Log output — the user-facing "who did what, where, with what result"
 //! projection. Pure presentation (no SDK refs); built by
 //! [`super::model::AccessLogModel::render_output`] from the app-tier
-//! [`crate::access_log_store`].
+//! [`crate::adapters::storage::access_log_store`].
 //!
 //! This is the *visible* half of the capability-audit direction
 //! (`RESEARCH-CAPABILITY-MANAGEMENT-UX §4 Step 1`): every row is one operation
@@ -12,7 +12,7 @@
 
 // The entry + outcome types live with the store that produces them; re-export so
 // the renderer and callers keep importing them from the view module.
-pub use crate::access_log_store::{AccessDirection, AccessEntry, AccessOutcome};
+pub use crate::adapters::storage::access_log_store::{AccessDirection, AccessEntry, AccessOutcome};
 
 /// Which directions the log is showing — the operator's dropdown selection.
 /// `All` is the default; the rest narrow to one boundary crossing so the single

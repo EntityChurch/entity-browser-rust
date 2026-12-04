@@ -10,7 +10,7 @@
 //! is owned by the window, not here.
 //!
 //! This module is the non-DOM, unit-testable core:
-//! - [`site_format`](crate::site_format) — entity types (manifest / page / nav) + CBOR codec;
+//! - [`site_format`](crate::base::site_format) — entity types (manifest / page / nav) + CBOR codec;
 //!   in `base` since P5, as are the asset store (`adapters`) and the
 //!   cross-impl fixtures (`probes`).
 //! - [`paths`]    — site tree-path helpers + the legacy-web URL projection.
@@ -65,7 +65,7 @@ pub mod signed_root;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod static_export;
 
-pub use crate::site_format::{NavItem, SiteManifest, SitePage};
+pub use crate::base::site_format::{NavItem, SiteManifest, SitePage};
 pub use location::{classify_link, humanize, resolve_target, LinkTarget, Location};
 pub use render::{markdown_to_html, render_page, PageRender};
 pub use resolver::{ContentResolver, MultiResolver, RepaintCell, ResolveError, ResolveOutcome};

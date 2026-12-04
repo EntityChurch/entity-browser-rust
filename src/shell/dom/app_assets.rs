@@ -1,4 +1,4 @@
-//! The player's half of [`crate::apps::assets`]: answer an app's `x-asset-get`.
+//! The player's half of [`crate::domain::apps::assets`]: answer an app's `x-asset-get`.
 //!
 //! i18n-ignore-file — every string here is a refusal DETAIL that travels to the
 //! app (which branches on the stable `reason` code, never on prose) and to the
@@ -32,11 +32,11 @@ use std::rc::Rc;
 
 use wasm_bindgen::JsValue;
 
-use crate::apps::assets::{self, AssetIndex, AssetSource, Refusal};
-use crate::apps::datasets::{DatasetIndex, IndexBinding};
-use crate::content_site::foreign_cache::{self, Currency, ForeignArtifact};
-use crate::peers::Peers;
-use crate::writer_handle::WriterHandle;
+use crate::domain::apps::assets::{self, AssetIndex, AssetSource, Refusal};
+use crate::domain::apps::datasets::{DatasetIndex, IndexBinding};
+use crate::domain::content_site::foreign_cache::{self, Currency, ForeignArtifact};
+use crate::adapters::entity::peers::Peers;
+use crate::adapters::entity::writer_handle::WriterHandle;
 
 enum BundleState {
     /// The currency check is in flight. Requests wait here.
@@ -59,7 +59,7 @@ pub struct AssetHost {
     frame: web_sys::HtmlIFrameElement,
     bundles: RefCell<HashMap<String, BundleState>>,
     /// The window the app runs in — what the System Monitor charges its data to.
-    window: crate::window::WindowId,
+    window: crate::shell::windowing::window::WindowId,
 }
 
 impl AssetHost {
@@ -71,7 +71,7 @@ impl AssetHost {
         me: &str,
         source: AssetSource,
         frame: &web_sys::HtmlIFrameElement,
-        window: crate::window::WindowId,
+        window: crate::shell::windowing::window::WindowId,
     ) -> Option<Rc<Self>> {
         if source.bundles.is_empty() {
             return None;
@@ -134,7 +134,7 @@ impl AssetHost {
                     let bundle = bundle.clone();
                     wasm_bindgen_futures::spawn_local(async move {
                         let held_index = held_asset_index(&host, &bundle, &index_path).await;
-                        let src = crate::content_site::http_poll::FetchBinSource;
+                        let src = crate::domain::content_site::http_poll::FetchBinSource;
                         let outcome = foreign_cache::ensure_current(&src, &host.writer, held, &origin, &what).await;
                         let (state, how) = match outcome {
                             Currency::Fetched(ent) => match AssetIndex::from_entity(&ent) {
@@ -248,12 +248,12 @@ impl AssetHost {
                     "the file's bytes are not held and there is no origin to ask".into(),
                 )),
                 (Ok(_), Some(origin)) => {
-                    let src = crate::content_site::http_poll::FetchBinSource;
+                    let src = crate::domain::content_site::http_poll::FetchBinSource;
                     match foreign_cache::ensure_content(&src, &host.writer, &origin, &entry.blob).await {
                         Ok(()) => {
                             let out = host.resolve_held(&entry).await;
                             if let Ok(bytes) = &out {
-                                crate::monitor::sampler::note_app_data(host.window, 0.0, bytes.len() as f64);
+                                crate::shell::monitor::sampler::note_app_data(host.window, 0.0, bytes.len() as f64);
                             }
                             out
                         }
@@ -276,7 +276,7 @@ impl AssetHost {
             Ok(None) => return Ok(vec![entry.blob]),
             Err(e) => return Err(Refusal::Unreadable(format!("the file's bytes are held and could not be read: {e}"))),
         };
-        let chunks = crate::asset_store::chunk_hashes_of(&blob).map_err(Refusal::Unreadable)?;
+        let chunks = crate::adapters::storage::asset_store::chunk_hashes_of(&blob).map_err(Refusal::Unreadable)?;
         let mut missing = Vec::new();
         for ch in chunks {
             // No answer is not *not held*; fetching then is a verified refetch.
@@ -310,7 +310,7 @@ impl AssetHost {
         let transfer = js_sys::Array::new();
         let stamp = match &outcome {
             Ok(bytes) => {
-                crate::monitor::sampler::note_app_data(self.window, bytes.len() as f64, 0.0);
+                crate::shell::monitor::sampler::note_app_data(self.window, bytes.len() as f64, 0.0);
                 let arr = js_sys::Uint8Array::from(bytes.as_slice());
                 let buf = arr.buffer();
                 set("size", &JsValue::from_f64(bytes.len() as f64));
@@ -394,7 +394,7 @@ fn mount_pinned(
             Ok(None) => match host.source.origin.clone() {
                 None => (BundleState::Failed(Refusal::Unavailable(PINNED_ABSENT.into())), "pinned-absent"),
                 Some(origin) => {
-                    let src = crate::content_site::http_poll::FetchBinSource;
+                    let src = crate::domain::content_site::http_poll::FetchBinSource;
                     match foreign_cache::ensure_content_entity(&src, &host.writer, &origin, &hash).await {
                         Ok(e) => match decode(&e) {
                             Ok(i) => (BundleState::Ready(i), "pinned-fetched"),

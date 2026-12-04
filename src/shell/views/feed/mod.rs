@@ -1,20 +1,20 @@
 //! **Feed window** — follow a publisher by peer id and read what they posted.
 //!
 //! The first product surface over `APP-CONVENTION-FEED`. The pieces beneath it
-//! were built in order and each has its own module doc: [`crate::feed`] is the
-//! codec, [`crate::feed_publish`] the emitter, [`crate::feed_read`] the walk,
-//! [`crate::feed_fetch`] the poll-shaped adapter over it, and
-//! [`crate::feed_follows`] the durable follow registry, and
-//! [`crate::feed_gatherers`] the peers this profile reads others THROUGH.
+//! were built in order and each has its own module doc: [`crate::domain::feed`] is the
+//! codec, [`crate::domain::feed::feed_publish`] the emitter, [`crate::domain::feed::feed_read`] the walk,
+//! [`crate::domain::feed::feed_fetch`] the poll-shaped adapter over it, and
+//! [`crate::domain::feed::feed_follows`] the durable follow registry, and
+//! [`crate::domain::feed::feed_gatherers`] the peers this profile reads others THROUGH.
 //!
 //! ## What this window does NOT do, stated rather than implied
 //!
 //! - **It holds nothing durable of anybody else's.** The fetched feed is
 //!   in-memory and per-window, so there is no offline read and D24 does not
-//!   engage. [`crate::feed_fetch`]'s module doc carries the three-way currency
+//!   engage. [`crate::domain::feed::feed_fetch`]'s module doc carries the three-way currency
 //!   analysis for when that changes.
 //! - ~~**It cannot post.**~~ **It can, as of 2026-09-15** —
-//!   [`crate::feed_compose`]'s four verbs, wired as the *Your feed* pane.
+//!   [`crate::domain::feed::feed_compose`]'s four verbs, wired as the *Your feed* pane.
 //!   Writing `app/feed/entry` into your own tree **is** publishing on the live
 //!   road; the static emit is a separate operational act and is not this
 //!   window's business. What it still cannot do is author a **collection** —
@@ -35,13 +35,13 @@ pub mod model;
 pub mod output;
 
 #[allow(unused_imports)]
-use crate::action::Action;
+use crate::shell::action::Action;
 #[allow(unused_imports)]
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 #[allow(unused_imports)]
-use crate::window::{WindowId, WindowType, WindowView};
+use crate::shell::windowing::window::{WindowId, WindowType, WindowView};
 
-use crate::window_watch::WindowWatch;
+use crate::adapters::entity::window_watch::WindowWatch;
 use model::FeedModel;
 
 pub struct FeedWindow {
@@ -56,7 +56,7 @@ pub struct FeedWindow {
 }
 
 impl FeedWindow {
-    pub fn new(window_id: WindowId, peer_id: &str, repaint: crate::content_site::resolver::RepaintCell) -> Self {
+    pub fn new(window_id: WindowId, peer_id: &str, repaint: crate::domain::content_site::resolver::RepaintCell) -> Self {
         let watch = WindowWatch::new();
         let mut model = FeedModel::new(window_id, repaint);
         model.set_wake(watch.flag());
@@ -67,7 +67,7 @@ impl FeedWindow {
         WindowType {
             name: "Feed", // i18n-ignore — identity key; display via window.feed
             description: "Follow publishers and read what they posted", // i18n-ignore — dead_code
-            scope: crate::window::WindowScope::Peer,
+            scope: crate::shell::windowing::window::WindowScope::Peer,
             create: |id, peer_id, pm| {
                 let mut window = FeedWindow::new(id, peer_id, Default::default());
                 // The follow registry is the one thing on this surface that
@@ -94,7 +94,7 @@ impl FeedWindow {
                 // than dirtying: the per-prefix mirror is filled only for
                 // subscribed prefixes, so an unsubscribed entry prefix lists
                 // EMPTY and the surface would say you have posted nothing.
-                let entries = format!("/{peer_id}/{}", crate::feed::entry_prefix());
+                let entries = format!("/{peer_id}/{}", crate::domain::feed::entry_prefix());
                 pm.watch_prefix(&mut window.watch, peer_id, entries);
                 // ⭐ **The FOURTH watch — the browse list's.** `known` is built
                 // per render from `origins::list_origins`, and the origin
@@ -160,7 +160,7 @@ impl WindowView for FeedWindow {
     ///
     /// The address a deployment or a registry walk hands us names *whose feed*,
     /// and `FeedModel::select` is exactly that: the panel reads through
-    /// [`crate::feed_route`] whether or not the subject is in the follow
+    /// [`crate::domain::feed::feed_route`] whether or not the subject is in the follow
     /// registry. So an aim shows you somebody without quietly adding them to a
     /// durable list you did not ask for — *naming a source is not asking to keep
     /// reading them*, which is the same line `add_gatherer` draws one button
@@ -169,13 +169,13 @@ impl WindowView for FeedWindow {
     /// The subject is the target's peer; **the binding is untouched** — the
     /// follow and gatherer registries live in *our* tree and this window keeps
     /// reading them from the peer it was bound to.
-    fn aim(&mut self, target: &crate::entity_ref::EntityRef, _peers: &Peers) -> crate::window::Aim {
-        use crate::window::Aim;
+    fn aim(&mut self, target: &crate::base::entity_ref::EntityRef, _peers: &Peers) -> crate::shell::windowing::window::Aim {
+        use crate::shell::windowing::window::Aim;
         // §4.2 pins `app/feed/index` and what hangs under it. A deeper payload
         // names a *page* of the index and this surface has no page control; the
         // author is the whole of what it can honour, so a page is not a second
         // outcome, it is a term we do not read.
-        if crate::open_target::payload(target, crate::open_target::FEED_SEGMENT).is_none() {
+        if crate::domain::open_target::payload(target, crate::domain::open_target::FEED_SEGMENT).is_none() {
             return Aim::NotMine;
         }
         if target.peer().is_empty() {
@@ -238,7 +238,7 @@ impl WindowView for FeedWindow {
         &self,
         container: &web_sys::Element,
         peers: &Peers,
-        ctx: &crate::dom::DomCtx,
+        ctx: &crate::shell::dom::DomCtx,
     ) {
         // ⚠ **Mark dirty AND request a frame, composed — a bare repaint is not
         // enough.** A frame only rebuilds DIRTY windows, and a landed feed walk
@@ -256,9 +256,9 @@ impl WindowView for FeedWindow {
         let output = self.model.render_output(
             peers,
             &self.peer_id,
-            crate::dom::programs::now_ms(),
+            crate::shell::dom::programs::now_ms(),
         );
-        crate::dom::feed::render(container, &output, ctx);
+        crate::shell::dom::feed::render(container, &output, ctx);
     }
 }
 
@@ -284,7 +284,7 @@ fn now_ms_u64() -> u64 {
 #[cfg(test)]
 mod aim_tests {
     use super::*;
-    use crate::window::Aim;
+    use crate::shell::windowing::window::Aim;
 
     fn peer_id(seed: u8) -> String {
         let kp = entity_crypto::Keypair::from_seed([seed; 32]);
@@ -303,7 +303,7 @@ mod aim_tests {
         let me = peers.primary_peer_id().to_string();
         let author = peer_id(9);
         let mut w = window(&peers);
-        assert_eq!(w.aim(&crate::open_target::feed(&author), &peers), Aim::Aimed);
+        assert_eq!(w.aim(&crate::domain::open_target::feed(&author), &peers), Aim::Aimed);
         let out = w.model.render_output(&peers, &me, 0.0);
         assert_eq!(out.selected_peer(), Some(author.as_str()));
         assert_eq!(w.peer_id, me, "the store this window reads must not move");
@@ -320,9 +320,9 @@ mod aim_tests {
         let me = peers.primary_peer_id().to_string();
         let author = peer_id(11);
         let mut w = window(&peers);
-        w.aim(&crate::open_target::feed(&author), &peers);
+        w.aim(&crate::domain::open_target::feed(&author), &peers);
         assert!(
-            crate::feed_follows::list(&peers, &me).is_empty(),
+            crate::domain::feed::feed_follows::list(&peers, &me).is_empty(),
             "an aim must not write a follow record"
         );
         assert_eq!(
@@ -341,7 +341,7 @@ mod aim_tests {
         let peers = Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
         let mut w = window(&peers);
-        let site = crate::open_target::site(&peer_id(12), "demo", "about");
+        let site = crate::domain::open_target::site(&peer_id(12), "demo", "about");
         assert_eq!(w.aim(&site, &peers), Aim::NotMine);
         assert_eq!(w.model.render_output(&peers, &me, 0.0).selected_peer(), None);
     }
@@ -354,7 +354,7 @@ mod aim_tests {
     fn a_feed_address_with_no_publisher_is_unusable_rather_than_not_mine() {
         let peers = Peers::new_direct();
         let mut w = window(&peers);
-        let anonymous = crate::entity_ref::EntityRef::live("", "/app/feed/index");
+        let anonymous = crate::base::entity_ref::EntityRef::live("", "/app/feed/index");
         assert!(matches!(w.aim(&anonymous, &peers), Aim::Unusable(_)));
     }
 }

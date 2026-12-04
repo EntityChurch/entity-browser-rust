@@ -530,15 +530,15 @@ fn decode_names_listing(bytes: &[u8]) -> Result<Vec<String>, String> {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
-    use crate::site_format::{NavItem, SiteManifest, SitePage};
-    use crate::content_site::http_poll::{Freshness, PollError};
-    use crate::content_site::publish_writer::emit_owned_sites;
-    use crate::content_site::read::OwnedSite;
-    use crate::content_site::registry_publish::{
+    use crate::base::site_format::{NavItem, SiteManifest, SitePage};
+    use crate::domain::content_site::http_poll::{Freshness, PollError};
+    use crate::domain::content_site::publish_writer::emit_owned_sites;
+    use crate::domain::content_site::read::OwnedSite;
+    use crate::domain::content_site::registry_publish::{
         emit_registry, BindingSpec, DEFAULT_TTL_MS,
     };
-    use crate::content_site::signed_fetch::PinnedPublisher;
-    use crate::content_site::signed_root::RootProjector;
+    use crate::domain::content_site::signed_fetch::PinnedPublisher;
+    use crate::domain::content_site::signed_root::RootProjector;
     use std::cell::RefCell;
     use std::collections::BTreeMap;
     use std::future::Future;
@@ -581,7 +581,7 @@ mod tests {
             self.fetched.borrow_mut().push(url.clone());
             let rel = url.trim_start_matches('/');
             let r = std::fs::read(self.root.join(rel))
-                .map_err(|e| crate::content_site::http_poll::poll_error_for_io(rel, &e));
+                .map_err(|e| crate::domain::content_site::http_poll::poll_error_for_io(rel, &e));
             Box::pin(std::future::ready(r))
         }
     }
@@ -908,7 +908,7 @@ mod tests {
     /// URL doubles the peer-id.
     #[test]
     fn a_prefix_is_read_as_peer_rooted_or_origin_rooted_never_truncated() {
-        use crate::content_site::registry_publish::http_poll_profile;
+        use crate::domain::content_site::registry_publish::http_poll_profile;
         let peer = "2PEERTARGET";
         let layout = |p: entity_ecf::Value| PublishLayout::from_http_poll_profile(&p).expect("decodes");
 
@@ -953,7 +953,7 @@ mod tests {
     /// §6.5.3 v1.8 MUST, at the one call site a name resolution goes through.
     #[test]
     fn a_binding_carries_the_publishers_own_manifest_url_not_ours() {
-        use crate::content_site::registry_publish::http_poll_profile;
+        use crate::domain::content_site::registry_publish::http_poll_profile;
         let peer = "2PEERTARGET";
 
         let ours = PublishLayout::from_http_poll_profile(&http_poll_profile(peer, "https://x.example"))
@@ -1587,7 +1587,7 @@ mod tests {
                         // the server our tests trust classified differently from
                         // the config an operator copies, which is precisely what
                         // `GOTCHAS.md` claimed could not happen.
-                        let cache = crate::cache_policy::cache_control(rel);
+                        let cache = crate::base::cache_policy::cache_control(rel);
                         let head = format!(
                             "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\n\
                              Access-Control-Allow-Methods: GET, HEAD\r\n\

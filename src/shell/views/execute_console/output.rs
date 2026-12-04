@@ -2,7 +2,7 @@
 
 #![allow(dead_code)]
 
-use crate::views::EventEntry;
+use crate::shell::views::EventEntry;
 
 #[derive(Debug, Clone)]
 pub struct ExecuteConsoleOutput {

@@ -12,7 +12,7 @@
 //! Sequence continuity is anchored in the **output directory**, not in the
 //! identity. [`RootProjector::adopt_prior_head`] recovers the previous head from
 //! the directory being published into, because every CLI run builds a fresh
-//! in-memory peer ([`resolve_publish_source`](crate::content_site::publish)) and the only
+//! in-memory peer ([`resolve_publish_source`](crate::domain::content_site::publish)) and the only
 //! durable half is the **keypair**. So two out-dirs under one key are two
 //! independent sequences — the C-2 configuration, reachable with no second
 //! machine.
@@ -73,12 +73,12 @@ use std::pin::Pin;
 
 use entity_hash::Hash;
 
-use crate::site_format::{NavItem, SiteManifest, SitePage};
-use crate::content_site::http_poll::{BinSource, Freshness, PollError};
-use crate::content_site::publish_writer::emit_owned_sites;
-use crate::content_site::read::OwnedSite;
-use crate::content_site::signed_fetch::{resolve_signed, PinnedPublisher, SignedFetchError, SignedSession};
-use crate::content_site::signed_root::{RootProjector, SignedRootReport, PUBLISHED_ROOT_REL};
+use crate::base::site_format::{NavItem, SiteManifest, SitePage};
+use crate::domain::content_site::http_poll::{BinSource, Freshness, PollError};
+use crate::domain::content_site::publish_writer::emit_owned_sites;
+use crate::domain::content_site::read::OwnedSite;
+use crate::domain::content_site::signed_fetch::{resolve_signed, PinnedPublisher, SignedFetchError, SignedSession};
+use crate::domain::content_site::signed_root::{RootProjector, SignedRootReport, PUBLISHED_ROOT_REL};
 
 /// **One identity, shared by every device below.** The durable half of a real
 /// deployment is exactly this: `persistence::publisher_keypair`, one keypair,
@@ -196,7 +196,7 @@ impl BinSource for Device {
     ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, PollError>>>> {
         let rel = url.trim_start_matches('/').to_string();
         let r = fs::read(self.root.join(&rel))
-            .map_err(|e| crate::content_site::http_poll::poll_error_for_io(&rel, &e));
+            .map_err(|e| crate::domain::content_site::http_poll::poll_error_for_io(&rel, &e));
         Box::pin(std::future::ready(r))
     }
 }

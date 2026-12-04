@@ -7,9 +7,9 @@
 
 use web_sys::Element;
 
-use crate::dom::components;
-use crate::dom::util;
-use crate::views::system_peers::output::{SystemPeersOutput, SystemPeerCard};
+use crate::shell::dom::components;
+use crate::shell::dom::util;
+use crate::shell::views::system_peers::output::{SystemPeersOutput, SystemPeerCard};
 
 /// Append the posture line + system-peer identity cards into `parent`. No header
 /// of its own — the window titles itself "System Overview" once. The native

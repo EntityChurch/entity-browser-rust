@@ -1,5 +1,5 @@
 //! Access Log model — a thin reader over the app-tier
-//! [`crate::access_log_store`] global ring.
+//! [`crate::adapters::storage::access_log_store`] global ring.
 //!
 //! The store is fed at the `ops::execute` chokepoint (every app-issued execute,
 //! local OR remote — see the store's module doc for why not the per-peer inspect
@@ -24,9 +24,9 @@ use std::sync::{Arc, Mutex};
 
 use entity_entity::Entity;
 
-use crate::access_log_store::{self, AccessStore};
-use crate::peers::Peers;
-use crate::window::WindowId;
+use crate::adapters::storage::access_log_store::{self, AccessStore};
+use crate::adapters::entity::peers::Peers;
+use crate::shell::windowing::window::WindowId;
 
 use super::output::{
     subject_key, AccessLogOutput, AccessView, CapabilityMapOutput, DirectionFilter, ObservedGrant,
@@ -40,7 +40,7 @@ pub const SYSTEM_BACKEND_KEY: &str = "@system-backend";
 
 /// Entity type of this window's persisted view-state. Window ids are **reused**
 /// across a reload, so another window type's state can sit at this path — the
-/// discriminator is what keeps it out ([`crate::window_hydration`], AP42).
+/// discriminator is what keeps it out ([`crate::shell::windowing::window_hydration`], AP42).
 pub const STATE_TYPE: &str = "app/state/access_log_view";
 
 /// The three choices the operator makes over the log: which view, which
@@ -189,7 +189,7 @@ impl AccessLogModel {
     }
 
     /// AP41's correction, through the shared machinery
-    /// ([`crate::window_hydration`]), which owns the three traps.
+    /// ([`crate::shell::windowing::window_hydration`]), which owns the three traps.
     ///
     /// **Assign, not merge:** every field of [`AccessLogViewState`] appears in
     /// `to_entity`, so a decoded state is a complete state and there is no
@@ -200,10 +200,10 @@ impl AccessLogModel {
     fn hydration_job(
         &self,
         peers: &Peers,
-    ) -> Option<impl std::future::Future<Output = crate::window::Hydration> + 'static> {
+    ) -> Option<impl std::future::Future<Output = crate::shell::windowing::window::Hydration> + 'static> {
         let inner = self.inner.clone();
         let w = self.inner.clone();
-        crate::window_hydration::durable_hydration_job(
+        crate::shell::windowing::window_hydration::durable_hydration_job(
             peers,
             &self.peer_id,
             self.state_path(),
@@ -218,10 +218,10 @@ impl AccessLogModel {
     }
 
     #[cfg(test)]
-    pub async fn hydrate_durable(&self, peers: &Peers) -> crate::window::Hydration {
+    pub async fn hydrate_durable(&self, peers: &Peers) -> crate::shell::windowing::window::Hydration {
         match self.hydration_job(peers) {
             Some(job) => job.await,
-            None => crate::window::Hydration::AlreadyResolved,
+            None => crate::shell::windowing::window::Hydration::AlreadyResolved,
         }
     }
 
@@ -229,7 +229,7 @@ impl AccessLogModel {
     /// window is built inside the synchronous frame loop and cannot await.
     #[cfg(target_arch = "wasm32")]
     pub fn spawn_hydrate_durable(&self, peers: &Peers) {
-        crate::window_hydration::spawn_hydration(self.hydration_job(peers));
+        crate::shell::windowing::window_hydration::spawn_hydration(self.hydration_job(peers));
     }
 
     /// Apply one dropdown change and record it. Returns whether anything moved,
@@ -237,7 +237,7 @@ impl AccessLogModel {
     ///
     /// **Nothing is written on open**, only on a change: a profile that has
     /// never touched a filter has no filter state, and *"you have no history"*
-    /// is not a fact worth a durable entity ([`crate::window_hydration`]).
+    /// is not a fact worth a durable entity ([`crate::shell::windowing::window_hydration`]).
     pub fn apply(&self, peers: &Peers, edit: impl FnOnce(&mut AccessLogViewState)) -> bool {
         let mut state = self.inner.lock().unwrap();
         let before = state.clone();
@@ -350,7 +350,7 @@ impl AccessLogModel {
                 e.operation.clone(),
                 resource.clone(),
             );
-            let denied = e.outcome == crate::access_log_store::AccessOutcome::Denied;
+            let denied = e.outcome == crate::adapters::storage::access_log_store::AccessOutcome::Denied;
             if let Some(&i) = index.get(&k) {
                 let g = &mut grants.get_mut(&e.actor).unwrap()[i];
                 g.count += 1;
@@ -401,14 +401,14 @@ impl AccessLogModel {
     fn label_ctx(&self, peers: &Peers) -> LabelCtx {
         // The System backend peer (System + Native), if provisioned — the same
         // structural test System Overview uses (no magic label).
-        let modes = crate::persistence::peer_modes();
-        let backend_pid = crate::peer_registry::read_registry(peers)
+        let modes = crate::adapters::storage::persistence::peer_modes();
+        let backend_pid = crate::adapters::storage::peer_registry::read_registry(peers)
             .into_iter()
             .map(|r| r.peer_id)
             .find(|pid| {
-                let d = crate::peer_display::PeerDescriptor::describe(peers, pid, &modes);
-                d.role == crate::peer_display::PeerRole::System
-                    && d.runtime == crate::peer_display::PeerRuntime::Native
+                let d = crate::adapters::desktop::peer_display::PeerDescriptor::describe(peers, pid, &modes);
+                d.role == crate::adapters::desktop::peer_display::PeerRole::System
+                    && d.runtime == crate::adapters::desktop::peer_display::PeerRuntime::Native
             });
         let backend_key = backend_pid
             .clone()
@@ -428,7 +428,7 @@ struct LabelCtx {
     system_pid: String,
     backend_pid: Option<String>,
     backend_key: String,
-    modes: HashMap<String, crate::peer_mode::PeerMode>,
+    modes: HashMap<String, crate::base::peer_mode::PeerMode>,
 }
 
 impl LabelCtx {
@@ -447,8 +447,8 @@ fn authored_grant(
     ctx: &LabelCtx,
     actor: &str,
 ) -> Option<super::output::AuthoredGrant> {
-    let token = crate::connections::read_authz(peers, &ctx.system_pid, actor)?;
-    let profile = crate::backend_auth::GrantProfile::from_token(&token)?;
+    let token = crate::adapters::connectivity::connections::read_authz(peers, &ctx.system_pid, actor)?;
+    let profile = crate::adapters::desktop::backend_auth::GrantProfile::from_token(&token)?;
     let backend = ctx.backend_pid.as_deref().unwrap_or("<backend>");
     let view = profile.grant_view(backend);
     Some(super::output::AuthoredGrant {
@@ -467,7 +467,7 @@ fn label_for(
     key: &str,
     system_pid: &str,
     backend_pid: Option<&str>,
-    modes: &HashMap<String, crate::peer_mode::PeerMode>,
+    modes: &HashMap<String, crate::base::peer_mode::PeerMode>,
 ) -> String {
     // Canonical UI names (see docs/architecture/specs/TERMINOLOGY-AND-WINDOWS.md):
     // the frontend peer is the "System peer"; the native backend is the
@@ -478,8 +478,8 @@ fn label_for(
     if key == system_pid {
         return crate::i18n::t("accesslog.actor_system_peer", &[]);
     }
-    let d = crate::peer_display::PeerDescriptor::describe(peers, key, modes);
-    format!("{} · {}", d.role_name(), crate::views::short_pid(key))
+    let d = crate::adapters::desktop::peer_display::PeerDescriptor::describe(peers, key, modes);
+    format!("{} · {}", d.role_name(), crate::shell::views::short_pid(key))
 }
 
 /// Sort key: system peer first, native backend second, everyone else after (by
@@ -497,7 +497,7 @@ fn subject_rank(key: &str, system_pid: &str, backend_key: &str) -> (u8, String) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::access_log_store::{AccessDirection, AccessEntry, AccessOutcome};
+    use crate::adapters::storage::access_log_store::{AccessDirection, AccessEntry, AccessOutcome};
 
     fn entry(actor: &str, op: &str) -> AccessEntry {
         AccessEntry {
@@ -669,7 +669,7 @@ mod tests {
 
     #[test]
     fn capability_map_pairs_the_authored_grant() {
-        use crate::connections::ConnectionsWriter;
+        use crate::adapters::connectivity::connections::ConnectionsWriter;
         let peers = Peers::new_direct();
         let model = AccessLogModel::new(1, "peer".into());
         let device = "DEVICE_CAP_AUTH_1";

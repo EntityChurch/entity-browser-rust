@@ -1,7 +1,7 @@
 //! ⭐ **Shared with me** — folders other peers have shared with this one, read
 //! live from them (`APP-CONVENTION-FILES` F-7's consumer half).
 //!
-//! Not a [`crate::file_kinds::Place`]: a place is a filter over rows in **this**
+//! Not a [`crate::domain::files::file_kinds::Place`]: a place is a filter over rows in **this**
 //! tree, read synchronously, and these folders are in somebody else's — every
 //! answer here is a round trip that can be refused or never land. So the state
 //! is its own, **session-only** (it is a cache of another party's answers, not
@@ -9,12 +9,12 @@
 //!
 //! ⚠ **Opening is view only**: a file's bytes are read from the owner, now.
 //! *Keep on this peer* is the one act that copies — F-11's pull plus the byte
-//! pass, in [`crate::folder_sync`] — and *kept* is said only off its answer.
+//! pass, in [`crate::domain::files::folder_sync`] — and *kept* is said only off its answer.
 
 use std::collections::BTreeMap;
 
-use crate::person_files::{PeerFolderListing, SharedFolder};
-use crate::remote_read::RemoteReadError;
+use crate::domain::files::person_files::{PeerFolderListing, SharedFolder};
+use crate::adapters::entity::remote_read::RemoteReadError;
 
 /// Show *Shared with me* and ask every known peer again (`value` ignored).
 pub const SHARED_EVENT: &str = "files_shared";
@@ -136,8 +136,8 @@ impl SharedOutput {
 /// Every peer worth asking: everyone this profile has connected to — the same
 /// population the share picker offers, so *who can I share with* and *who
 /// might have shared with me* are one list (`AP77`: derive the population).
-pub fn owners_to_ask(peers: &crate::peers::Peers, me: &str) -> Vec<String> {
-    let mut out: Vec<String> = crate::connections::read_connections(peers)
+pub fn owners_to_ask(peers: &crate::adapters::entity::peers::Peers, me: &str) -> Vec<String> {
+    let mut out: Vec<String> = crate::adapters::connectivity::connections::read_connections(peers)
         .into_iter()
         .map(|c| c.remote_pid)
         .filter(|pid| pid != me)

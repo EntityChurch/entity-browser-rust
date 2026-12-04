@@ -2,7 +2,7 @@
 
 #![allow(dead_code)]
 
-use crate::peer_display::{PeerDescriptor, PeerDisplay};
+use crate::adapters::desktop::peer_display::{PeerDescriptor, PeerDisplay};
 
 /// One selectable create-peer mode + whether it's creatable in this runtime.
 /// Unsupported modes are rendered disabled with `reason` appended, so a config

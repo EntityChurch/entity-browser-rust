@@ -21,7 +21,7 @@
 //!
 //! ## ⚠ This is the SITE convention's directive grammar, not `APP-CONVENTION-EMBED`
 //!
-//! [`crate::embed`] is that convention's §3 input surface — `embed-node`, the
+//! [`crate::base::embed`] is that convention's §3 input surface — `embed-node`, the
 //! tagged payload union, `fallback`, `renditions`. **Two different things, and
 //! EMBED §3 puts each where it is:** *"the inline-directive grammar belongs to
 //! the consuming convention (e.g. the SITE convention), NOT to EMBED."* So this

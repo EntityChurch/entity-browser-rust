@@ -16,7 +16,7 @@
 //! 5. Hard default (chrome, local demo).
 //!
 //! So a fetched config only shapes a **cold** boot (no durable config yet);
-//! a returning user's persisted config always wins ([`crate::app::EntityApp::boot_load`]
+//! a returning user's persisted config always wins ([`crate::shell::app::EntityApp::boot_load`]
 //! only fetches when the durable config is absent). The build-time env vars are
 //! the *fallback under* the fetched config, not a competitor — a generic bundle
 //! with empty `ENTITY_HOME_*` defers entirely to `/entity-deployment.json`.
@@ -33,7 +33,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::session_config::{
+use crate::shell::session_config::{
     boot_default, boot_surface_from, home_origin_default, home_site_default, BootSurface,
     SessionConfig, SiteRef,
 };
@@ -86,16 +86,16 @@ pub struct DeploymentConfig {
     /// **What a first visit opens** (`B-134` increment 2, the link design's
     /// §4): `[{"open": "app:sudoku"}, {"layout": "reading"}]` — the same steps
     /// a `?open=` / `?layout=` link takes, in order, read by
-    /// [`crate::open_link::expand`]. Applied once, on a profile's **first**
+    /// [`crate::domain::open_link::expand`]. Applied once, on a profile's **first**
     /// visit, after the `surface`: by the second, the windows are the person's
     /// and restoring them is what a return visit does. Unknown steps are
     /// dropped at parse with a log line (MUST-ignore, design §1).
-    pub startup: Vec<crate::open_link::Step>,
+    pub startup: Vec<crate::domain::open_link::Step>,
     /// **Named step lists** a `?layout=<name>` link, a `startup` step, or
     /// another layout applies. Read live from the document every boot and
     /// stored nowhere, so a deployer who edits one changes what the next link
     /// opens.
-    pub layouts: BTreeMap<String, Vec<crate::open_link::Step>>,
+    pub layouts: BTreeMap<String, Vec<crate::domain::open_link::Step>>,
     /// The startup site — where a `Site` boot lands / the home toggle opens.
     pub home_site: Option<SiteRef>,
     /// `target-peer-id → HTTP origin` — where each hosting peer's published
@@ -137,7 +137,7 @@ pub struct DeploymentConfig {
     /// no peer-id is **dropped**, not completed from the origin: pinning an
     /// origin would trust the origin, which is the one thing this chain never
     /// does.
-    pub name_registry_pin: Option<crate::session_config::RegistryPin>,
+    pub name_registry_pin: Option<crate::shell::session_config::RegistryPin>,
     /// **`retired-peer-id → replacement-peer-id`, declared by the deployer** —
     /// the succession the client cannot infer.
     ///
@@ -157,7 +157,7 @@ pub struct DeploymentConfig {
     /// not replace it.
     ///
     /// Two malformed shapes are dropped at parse rather than defended against
-    /// downstream, matching [`crate::peer_supersession::record`]'s own rules: an
+    /// downstream, matching [`crate::adapters::storage::peer_supersession::record`]'s own rules: an
     /// entry with an empty side, and a self-loop (`A → A`).
     pub superseded: BTreeMap<String, String>,
 }
@@ -202,7 +202,7 @@ impl DeploymentConfig {
         // The startup steps and the named layouts (`B-134` inc. 2) — the link
         // vocabulary, so `open_link` reads them, and the publisher's read-back
         // calls the same function.
-        (cfg.startup, cfg.layouts) = crate::open_link::deployment_links(obj);
+        (cfg.startup, cfg.layouts) = crate::domain::open_link::deployment_links(obj);
 
         if let Some(hs) = obj.get("home_site").and_then(|v| v.as_object()) {
             let field = |k: &str| hs.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
@@ -247,7 +247,7 @@ impl DeploymentConfig {
             let peer_id = field("peer_id");
             if !peer_id.is_empty() {
                 cfg.name_registry_pin =
-                    Some(crate::session_config::RegistryPin { peer_id, origin: field("origin") });
+                    Some(crate::shell::session_config::RegistryPin { peer_id, origin: field("origin") });
             }
         }
 
@@ -286,7 +286,7 @@ impl DeploymentConfig {
     /// *reachable here*, and a retired peer stays reachable through a re-key
     /// transition on purpose — so treating one as an affirmation of currency
     /// contradicts the record the re-key just wrote. See
-    /// [`crate::peer_supersession::stale_against_declared`], which has the
+    /// [`crate::adapters::storage::peer_supersession::stale_against_declared`], which has the
     /// measurement.
     pub fn affirmed_home(&self) -> &str {
         self.home_site.as_ref().map(|h| h.peer_id.as_str()).unwrap_or("")
@@ -327,7 +327,7 @@ impl DeploymentConfig {
             // a `SessionConfig` goes through it — so the mark cannot be
             // forgotten by a caller added later (AP44). Its twin is
             // `session_config::set_home_site`, which stamps `User`.
-            cfg.home_site_source = crate::session_config::HomeSource::Deployment;
+            cfg.home_site_source = crate::shell::session_config::HomeSource::Deployment;
         }
         if self.name_resolver_max_ttl_ms.is_some() {
             cfg.name_resolver_max_ttl_ms = self.name_resolver_max_ttl_ms;
@@ -365,7 +365,7 @@ impl DeploymentConfig {
     /// Idempotent, so the `FirstContact` arm applying the whole document and the
     /// warm-boot block applying posture again is not a conflict.
     pub fn apply_posture_to(&self, base: SessionConfig) -> SessionConfig {
-        use crate::session_config::posture;
+        use crate::shell::session_config::posture;
         let mut cfg = base;
         let overridden = |f: &str| cfg.posture_overrides.is_overridden(f);
         // A named surface sets the boot surface directly; an unnamed one keeps
@@ -444,7 +444,7 @@ impl DeploymentConfig {
     /// the operator (B-21), and this reports today's behaviour either way.
     pub fn posture_not_adopted(
         &self,
-        cfg: &crate::session_config::SessionConfig,
+        cfg: &crate::shell::session_config::SessionConfig,
     ) -> Vec<(&'static str, String, String)> {
         let mut out: Vec<(&'static str, String, String)> = Vec::new();
 
@@ -455,7 +455,7 @@ impl DeploymentConfig {
             let wt = self.window_type.clone().unwrap_or_default();
             let target = self.window_target.clone().unwrap_or_default();
             let declared =
-                crate::session_config::boot_surface_from(kind, "", &wt, &target);
+                crate::shell::session_config::boot_surface_from(kind, "", &wt, &target);
             if declared != cfg.boot_surface {
                 out.push((
                     "surface",
@@ -720,7 +720,7 @@ impl DocumentRead {
 ///
 /// `None` in means the bounded read gave us nothing: unreachable, aborted, or
 /// the deadline. That is [`DocumentRead::Unheard`] and nothing else.
-pub fn classify(resp: Option<crate::net::BoundedResponse>) -> DocumentRead {
+pub fn classify(resp: Option<crate::adapters::browser::net::BoundedResponse>) -> DocumentRead {
     let Some(resp) = resp else {
         return DocumentRead::Unheard;
     };
@@ -787,9 +787,9 @@ pub async fn fetch() -> Option<DeploymentConfig> {
 #[cfg(target_arch = "wasm32")]
 pub async fn read_document() -> DocumentRead {
     let out = classify(
-        crate::net::fetch_text_bounded(
+        crate::adapters::browser::net::fetch_text_bounded(
             DEPLOYMENT_CONFIG_PATH,
-            crate::net::BOOT_FETCH_DEADLINE_MS,
+            crate::adapters::browser::net::BOOT_FETCH_DEADLINE_MS,
         )
         .await,
     );
@@ -833,7 +833,7 @@ pub async fn read_document() -> DocumentRead {
         ),
         DocumentRead::Unheard => tracing::warn!(
             outcome = out.label(),
-            deadline_ms = crate::net::BOOT_FETCH_DEADLINE_MS,
+            deadline_ms = crate::adapters::browser::net::BOOT_FETCH_DEADLINE_MS,
             "deployment-config: {} (D23: a deadline is a state the boot proceeds from)",
             out.describe()
         ),
@@ -925,7 +925,7 @@ mod tests {
     /// unknown step is dropped and the document still stands.
     #[test]
     fn startup_and_layouts_parse_into_steps() {
-        use crate::open_link::Step;
+        use crate::domain::open_link::Step;
         let cfg = DeploymentConfig::parse(
             r#"{"startup": [{"open": "app:sudoku"}, {"arrange": "grid"}, {"layout": "reading"}],
                 "layouts": {"reading": [{"open": "entity+ref://2KPub/sites/blog"}], " ": [], "solo": "app:x"}}"#,
@@ -1203,7 +1203,7 @@ mod tests {
             );
         }
     }
-    use crate::session_config::{BootSurface, DEMO_SITE_ID};
+    use crate::shell::session_config::{BootSurface, DEMO_SITE_ID};
 
     #[test]
     fn parse_full_config() {
@@ -1369,7 +1369,7 @@ mod tests {
     /// is the other side of it).
     #[test]
     fn posture_a_warm_boot_will_not_adopt_is_reported() {
-        use crate::session_config::posture;
+        use crate::shell::session_config::posture;
         let dc = DeploymentConfig::parse(
             r#"{"surface": "window", "window_type": "Site Browser",
                  "site_mode": {"show_toggle": false}, "peer_creation_enabled": false}"#,
@@ -1379,7 +1379,7 @@ mod tests {
         // A returning profile that disagrees on all three — and whose user
         // actually set them, which is what now makes them theirs.
         let mut profile = SessionConfig {
-            boot_surface: crate::session_config::BootSurface::Chrome,
+            boot_surface: crate::shell::session_config::BootSurface::Chrome,
             peer_creation_enabled: true,
             ..SessionConfig::default()
         };
@@ -1453,7 +1453,7 @@ mod tests {
     /// deployment.
     #[test]
     fn an_override_protects_only_its_own_field() {
-        use crate::session_config::posture;
+        use crate::shell::session_config::posture;
         let dc = DeploymentConfig::parse(
             r#"{"site_mode": {"show_toggle": false, "enabled": false},
                  "peer_creation_enabled": false, "fast_paint": false}"#,
@@ -1490,7 +1490,7 @@ mod tests {
     /// against a deployer who otherwise cannot correct a live domain at all.
     #[test]
     fn a_pre_provenance_profile_has_no_overrides_so_posture_refreshes() {
-        use crate::session_config::{PostureOverrides, SessionConfig as SC};
+        use crate::shell::session_config::{PostureOverrides, SessionConfig as SC};
         let dc = DeploymentConfig::parse(
             r#"{"surface": "site", "site_mode": {"show_toggle": false, "locked": true},
                  "peer_creation_enabled": false}"#,
@@ -1729,8 +1729,8 @@ mod tests {
     // These are native because [`classify`] is pure — the split exists so every
     // outcome has a test instead of only the one a browser happened to produce.
 
-    fn answered(status: u16, body: &str) -> Option<crate::net::BoundedResponse> {
-        Some(crate::net::BoundedResponse {
+    fn answered(status: u16, body: &str) -> Option<crate::adapters::browser::net::BoundedResponse> {
+        Some(crate::adapters::browser::net::BoundedResponse {
             status,
             ok: (200..300).contains(&status),
             text: body.to_string(),

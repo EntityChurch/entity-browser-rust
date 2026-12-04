@@ -1,5 +1,5 @@
 //! Render-ready output for the System Overview window. Pure data — the DOM
-//! renderer (`crate::dom::system_overview`) consumes this without touching the
+//! renderer (`crate::shell::dom::system_overview`) consumes this without touching the
 //! model or `Peers`.
 
 /// Backend identity + lifecycle for the status panel.
@@ -51,7 +51,7 @@ pub struct HealthView {
     /// Every finding, including the clear ones — the renderer decides what to
     /// show. Handing it only the problems would make "quiet when healthy" a
     /// property of the model, where nothing can see it change.
-    pub findings: Vec<crate::doctor::Finding>,
+    pub findings: Vec<crate::shell::doctor::Finding>,
     /// What the last applied remedy reported, if one was applied this session.
     pub remedy_message: Option<String>,
     /// Whether the *what was checked* roster is expanded. Held in the model

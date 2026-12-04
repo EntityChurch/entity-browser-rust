@@ -62,7 +62,7 @@ impl WebRtcProvisioning {
     /// **The distinction only came into existence when the relay field landed,
     /// and reading `!ice_servers.is_empty()` for it is now wrong.** That list is
     /// mixed: a relay-only session has one entry and no reflector at all. The
-    /// consumer is [`crate::reachability`], where this single bool is the whole
+    /// consumer is [`crate::adapters::connectivity::reachability`], where this single bool is the whole
     /// difference between *"we asked a reflector and learned nothing"* and *"we
     /// never asked"* — so conflating the two tells a user with a rented relay
     /// and no reflector that **their reflector did not answer**, sending them to
@@ -360,7 +360,7 @@ pub fn resolve_webrtc_provisioning(
 /// is provisioned on any worker (exact v10 behaviour). This is the **build-knob
 /// layer** — available *before* the boot worker spawns (`InitParams.webrtc` is
 /// Init-only upstream, so a post-boot deployment-config fetch cannot reach it),
-/// and per this module's convention (see [`crate::session_config::boot_default`]) the build knob is
+/// and per this module's convention (see [`crate::shell::session_config::boot_default`]) the build knob is
 /// the **testing / dev** path. The production per-domain mechanism is
 /// `/entity-deployment.json`; carrying the node there is a later, additive
 /// layer (it needs a pre-spawn fetch) and is deliberately not wired yet.
@@ -375,7 +375,7 @@ pub fn webrtc_provisioning_default() -> Option<WebRtcProvisioning> {
 /// Whether the **primary** peer installs the §6.5 establisher.
 ///
 /// **A provisioned signaling node *is* the decision.** `provisioned` is whether
-/// [`crate::connectors::resolve_provisioning`] yielded a node at all —
+/// [`crate::adapters::connectivity::connectors::resolve_provisioning`] yielded a node at all —
 /// URL param, the user's durable connector selection, or the build knob.
 ///
 /// This used to be a second, independent axis (`ENTITY_WEBRTC_ENABLE_PRIMARY`
@@ -430,14 +430,14 @@ fn query_param<'a>(query: &'a str, key: &str) -> Option<std::borrow::Cow<'a, str
 /// Decode `%XX` escapes. Borrows when there is nothing to decode, which is the
 /// common case (a Base58 peer-id needs no escaping).
 ///
-/// **The mechanism lives in [`crate::percent`]; the policy lives here.** A
+/// **The mechanism lives in [`crate::base::percent`]; the policy lives here.** A
 /// malformed escape yields the original rather than an error: this feeds a
 /// fail-closed resolver, and handing it undecodable bytes is a better outcome
 /// than a panic on a URL somebody typed. The reference parser
-/// ([`crate::entity_ref`]) takes the opposite policy over the same decoder,
+/// ([`crate::base::entity_ref`]) takes the opposite policy over the same decoder,
 /// because `REF-R20` owes a refusal where this owes a best effort.
 pub(crate) fn percent_decode(s: &str) -> std::borrow::Cow<'_, str> {
-    crate::percent::decode_lenient(s)
+    crate::base::percent::decode_lenient(s)
 }
 
 /// Runtime WebRTC provisioning from a URL query — the dev/showcase / e2e

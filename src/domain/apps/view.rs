@@ -60,26 +60,26 @@
 use entity_entity::Entity;
 use entity_hash::Hash;
 
-use crate::app_reach::{Reach, Requires, ScriptPosture, UnknownRequirement};
-use crate::apps::catalog::CatalogEntry;
-use crate::apps::datasets::{BundleBinding, IndexBinding, Supply};
-use crate::apps::foreign::{ExchangeDisposition, ForeignReleaseError, ReleaseRef};
-use crate::apps::format::AppSize;
-use crate::apps::release::{AppRelease, PayloadRefusal, PayloadKind};
-use crate::peers::Peers;
+use crate::domain::apps::app_reach::{Reach, Requires, ScriptPosture, UnknownRequirement};
+use crate::domain::apps::catalog::CatalogEntry;
+use crate::domain::apps::datasets::{BundleBinding, IndexBinding, Supply};
+use crate::domain::apps::foreign::{ExchangeDisposition, ForeignReleaseError, ReleaseRef};
+use crate::domain::apps::format::AppSize;
+use crate::domain::apps::release::{AppRelease, PayloadRefusal, PayloadKind};
+use crate::adapters::entity::peers::Peers;
 
 /// ⏳ **The date the `A-111` waiver below is reviewed**, and the same date the
-/// dual read ends ([`crate::apps::catalog::DUAL_READ_UNTIL`]) — deliberately
+/// dual read ends ([`crate::domain::apps::catalog::DUAL_READ_UNTIL`]) — deliberately
 /// the same, because both are *"the deployed corpus has been republished and
 /// nothing reads the old shape"*, and two dates would drift.
 #[cfg(test)]
-pub const WORKLET_WAIVER_UNTIL: &str = crate::apps::catalog::DUAL_READ_UNTIL;
+pub const WORKLET_WAIVER_UNTIL: &str = crate::domain::apps::catalog::DUAL_READ_UNTIL;
 
 /// ⛔⛔ **The `A-111` waiver: a payload may build a module from its own bytes,
 /// as a dated DEPLOYMENT posture — and this is the only place it is decided.**
 ///
 /// §5.1 + amendment 1 make the conformant shape for a release that declared
-/// nothing **pinned, with no `blob:`** ([`crate::app_reach::ScriptSources::for_release`]),
+/// nothing **pinned, with no `blob:`** ([`crate::domain::apps::app_reach::ScriptSources::for_release`]),
 /// and that is right. But the SDK's **recorder worklet** has no other URL for a
 /// payload's own bytes: `addModule` takes a URL, a sandboxed `srcdoc` document
 /// has an opaque origin where `'self'` matches nothing, and a `web-document`
@@ -145,7 +145,7 @@ impl std::fmt::Display for ViewError {
 /// here"* send a person to different places (`AP40`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PayloadError {
-    /// APP-3 / R3, verbatim from [`crate::apps::release::resolve_payload`].
+    /// APP-3 / R3, verbatim from [`crate::domain::apps::release::resolve_payload`].
     Refused(PayloadRefusal),
     /// The payload resolved and is not UTF-8, so it is not a `web-document`.
     /// A publisher error, and distinct from *"a kind we do not run"*.
@@ -221,7 +221,7 @@ impl ReleaseView {
     #[allow(clippy::result_large_err)] // Err carries two inline 66-byte Hashes; returned once per verify, boxing would churn every match site
     #[cfg(test)]
     pub fn payload_bytes(&self, peers: &Peers, me: &str) -> Result<Vec<u8>, PayloadError> {
-        crate::apps::release::resolve_payload(&self.release, |h| peers.content_by_hash(me, h))
+        crate::domain::apps::release::resolve_payload(&self.release, |h| peers.content_by_hash(me, h))
             .map_err(PayloadError::Refused)
     }
 
@@ -241,7 +241,7 @@ impl ReleaseView {
         if !matches!(self.release.payload_kind, PayloadKind::WebDocument) {
             return Err(PayloadError::NotAWebDocument(self.release.payload_kind.clone()));
         }
-        let bytes = crate::apps::release::resolve_payload(&self.release, lookup).map_err(PayloadError::Refused)?;
+        let bytes = crate::domain::apps::release::resolve_payload(&self.release, lookup).map_err(PayloadError::Refused)?;
         String::from_utf8(bytes).map_err(|_| PayloadError::NotText)
     }
 }
@@ -303,29 +303,29 @@ pub fn read_app(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::apps::catalog::{catalog_path, AppCatalog};
-    use crate::apps::format::{AppBundle, AppEntry};
-    use crate::apps::mint::{mint_set, SourceDeclarations};
-    use crate::app_reach::{Origins, Requires as Req};
+    use crate::domain::apps::catalog::{catalog_path, AppCatalog};
+    use crate::domain::apps::format::{AppBundle, AppEntry};
+    use crate::domain::apps::mint::{mint_set, SourceDeclarations};
+    use crate::domain::apps::app_reach::{Origins, Requires as Req};
     use std::collections::BTreeMap;
 
     /// Mint one app, write everything it needs into a tree, and hand back the
     /// catalog — the §2 shape as the writer (6c) will put it there, built by
     /// the minter rather than by hand so the two cannot drift.
     fn seed(peers: &Peers, me: &str, entry: AppEntry, html: &str) -> AppCatalog {
-        let mut ing = crate::apps::ingest::IngestedApps::default();
+        let mut ing = crate::domain::apps::ingest::IngestedApps::default();
         let id = entry.id.clone();
-        let assets: Vec<crate::apps::assets::IngestedBundle> = entry
+        let assets: Vec<crate::domain::apps::assets::IngestedBundle> = entry
             .assets
             .iter()
             .map(|b| {
                 let store: std::sync::Arc<dyn entity_store::ContentStore> =
                     std::sync::Arc::new(entity_store::MemoryContentStore::new());
-                let mut index = crate::apps::assets::AssetIndex::default();
+                let mut index = crate::domain::apps::assets::AssetIndex::default();
                 let (e, content) =
-                    crate::apps::assets::stage_bytes(b.as_bytes(), &store).unwrap();
+                    crate::domain::apps::assets::stage_bytes(b.as_bytes(), &store).unwrap();
                 index.entries.insert("one".to_string(), e);
-                crate::apps::assets::IngestedBundle {
+                crate::domain::apps::assets::IngestedBundle {
                     app_id: id.clone(),
                     bundle: b.clone(),
                     index,
@@ -354,8 +354,8 @@ mod tests {
         // The writer's three writes, as 6c will do them: the content closure
         // (payload blobs, chunks, dataset indexes), each release at its §3
         // path, and the catalog.
-        for e in crate::apps::mint::content_closure(&minted) {
-            crate::feed_read::block_on(peers.seed_content_kept(me, e)).expect("kept");
+        for e in crate::domain::apps::mint::content_closure(&minted) {
+            crate::domain::feed::feed_read::block_on(peers.seed_content_kept(me, e)).expect("kept");
         }
         for app in &minted {
             peers.seed_write(me, app.release_path(), app.entity.clone());
@@ -364,7 +364,7 @@ mod tests {
         // mint (it would double every VM image).
         for b in &ing.assets {
             for e in &b.content {
-                crate::feed_read::block_on(peers.seed_content_kept(me, e.clone())).expect("kept");
+                crate::domain::feed::feed_read::block_on(peers.seed_content_kept(me, e.clone())).expect("kept");
             }
         }
         peers.seed_write(me, catalog_path(me), catalog.to_entity());
@@ -416,8 +416,8 @@ mod tests {
         assert_eq!(view.html(&peers, &me).unwrap(), html);
 
         // §6 and §7 survived the trip.
-        assert!(view.release.requests.declares(&crate::apps::requests::Service::Files));
-        assert!(view.release.requests.declares(&crate::apps::requests::Service::Workspace));
+        assert!(view.release.requests.declares(&crate::domain::apps::requests::Service::Files));
+        assert!(view.release.requests.declares(&crate::domain::apps::requests::Service::Workspace));
         assert_eq!(
             view.declared_reach().connect,
             Some(Origins::Listed(vec!["https://samples.example".into()]))
@@ -439,7 +439,7 @@ mod tests {
         assert_eq!(view.bundles[0].name, "samples");
         assert!(!view.bundles[0].index.needs_currency_check());
         let index_hash = view.bundles[0].index.expected_hash().expect("pinned names its index");
-        let page = crate::apps::datasets::DatasetIndex::from_entity(
+        let page = crate::domain::apps::datasets::DatasetIndex::from_entity(
             &peers.content_by_hash(&me, &index_hash).expect("the index is held as content"),
         )
         .unwrap();
@@ -462,7 +462,7 @@ mod tests {
         let catalog = seed(&peers, &me, recorder_app(), "<!doctype html>");
         let mut entry = catalog.entry("sfx-lab").unwrap().clone();
         // Point the entry at a release nobody published.
-        entry.release = Hash::compute(crate::apps::release::APP_RELEASE_TYPE, b"not ours");
+        entry.release = Hash::compute(crate::domain::apps::release::APP_RELEASE_TYPE, b"not ours");
 
         let got = read_app(&peers, &me, &me, &entry);
         let path = match &got {
@@ -510,7 +510,7 @@ mod tests {
             &me,
             AppEntry {
                 id: "l5".into(),
-                app_type: Some(crate::apps::paths::APP_TYPE_L5.into()),
+                app_type: Some(crate::domain::apps::paths::APP_TYPE_L5.into()),
                 ..Default::default()
             },
             "a wasm-ish payload",
@@ -534,7 +534,7 @@ mod tests {
         let peers = Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
         // Seed the catalog and the release, and deliberately NOT the content.
-        let mut ing = crate::apps::ingest::IngestedApps::default();
+        let mut ing = crate::domain::apps::ingest::IngestedApps::default();
         ing.catalog.entries.push(AppEntry { id: "calc".into(), ..Default::default() });
         ing.bundles.push(("calc".into(), AppBundle::new("<!doctype html>")));
         let mut decls = BTreeMap::new();
@@ -578,7 +578,7 @@ mod tests {
             3,
             "a second posture decision appeared in this module"
         );
-        assert_eq!(WORKLET_WAIVER_UNTIL, crate::apps::catalog::DUAL_READ_UNTIL);
+        assert_eq!(WORKLET_WAIVER_UNTIL, crate::domain::apps::catalog::DUAL_READ_UNTIL);
         assert!(src.contains("A-111"), "the waiver names the open ask that retires it");
     }
 }

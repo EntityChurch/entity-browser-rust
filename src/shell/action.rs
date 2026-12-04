@@ -3,7 +3,7 @@
 //! The DOM renderer produces `Action` values. The app processes
 //! them to mutate state.
 
-use crate::window::WindowId;
+use crate::shell::windowing::window::WindowId;
 
 /// Actions produced by renderers.
 #[derive(Debug, Clone)]
@@ -22,12 +22,12 @@ pub enum Action {
     /// aimed, and a window that invented a subject here would be `app_source`'s
     /// guess (AP54) with a new door.
     ///
-    /// See [`crate::open_target`] for which viewer an address routes to, and
-    /// [`crate::window::WindowView::aim`] for what a viewer does with one.
+    /// See [`crate::domain::open_target`] for which viewer an address routes to, and
+    /// [`crate::shell::windowing::window::WindowView::aim`] for what a viewer does with one.
     SpawnWindow {
         type_name: &'static str,
         peer_id: Option<String>,
-        target: Option<crate::entity_ref::EntityRef>,
+        target: Option<crate::base::entity_ref::EntityRef>,
     },
     /// Close a specific window instance.
     CloseWindow(WindowId),
@@ -45,21 +45,21 @@ pub enum Action {
     ToggleMaximizeWindow(WindowId),
     /// Remember a height for this window's size key (`None` forgets it, so the
     /// window goes back to its default). Changes no window state and marks
-    /// nothing dirty — see `crate::window_size`.
-    SetWindowSize(WindowId, Option<crate::window_size::SizePref>),
+    /// nothing dirty — see `crate::shell::windowing::window_size`.
+    SetWindowSize(WindowId, Option<crate::shell::windowing::window_size::SizePref>),
     /// Remember a WIDTH for this window's size key — the scrolling row's axis
     /// (`None` forgets it, so the window goes back to the layout's own width).
     /// Twin of [`Action::SetWindowSize`], and separate because the two axes are
     /// remembered and forgotten independently: a person who dragged a height in
     /// the column has not said anything about the width.
     SetWindowWidth(WindowId, Option<u32>),
-    /// Choose the tiled mode's named arrangement (`crate::tiling`).
+    /// Choose the tiled mode's named arrangement (`crate::shell::windowing::tiling`).
     ///
     /// An **app-tier** action and not a Settings-window one, because the
     /// taskbar's arrangement button is the fast path and there is usually no
     /// Settings window open when it is pressed. Both surfaces write the same
     /// stored value, so whichever you used last is what the other one shows.
-    SetTilePreset(crate::tiling::TilePreset),
+    SetTilePreset(crate::shell::windowing::tiling::TilePreset),
 
     // -- Per-window actions (targeted by window ID) --
     /// Navigate to a tree path in a specific window.
@@ -132,7 +132,7 @@ pub enum Action {
         /// The peer serving the file.
         target: String,
         plan: PullPlan,
-        /// Keep the pulled bytes in My files (`crate::user_files`) instead of
+        /// Keep the pulled bytes in My files (`crate::domain::files::user_files`) instead of
         /// handing them to the browser as a download.
         keep: bool,
     },
@@ -151,11 +151,11 @@ pub enum Action {
         /// success can re-list its share (S5 write-refresh): the app enqueues a
         /// `ft_refresh` WindowEvent for this window once the write lands. The
         /// user never manually refreshes a change the app just caused.
-        window_id: crate::window::WindowId,
+        window_id: crate::shell::windowing::window::WindowId,
     },
     /// Offer a file **from** this device: chunk it, ingest it into this peer's
     /// own `system/content`, and publish a manifest so any peer that lists our
-    /// offers can pull it (`crate::file_offer`).
+    /// offers can pull it (`crate::domain::files::file_offer`).
     ///
     /// Deliberately **untargeted**, and that is the difference from
     /// [`UploadFile`](Action::UploadFile). An upload pushes bytes into one
@@ -171,7 +171,7 @@ pub enum Action {
     },
     /// Stop listing one of our own offers (remove its manifest). The bytes stay
     /// fetchable by content id to anyone who already has it — see
-    /// [`crate::file_offer::withdraw_offer`], which is why this is worded as
+    /// [`crate::domain::files::file_offer::withdraw_offer`], which is why this is worded as
     /// "stop offering" everywhere and never as "delete".
     WithdrawOffer {
         peer_id: String,
@@ -182,7 +182,7 @@ pub enum Action {
     },
     /// Save one of our own offers to this device as a browser download — the
     /// way a file an app handed the host (`x-file`) leaves a phone. The bytes
-    /// are read from our own `system/content` ([`crate::file_offer::read_own_offer`]),
+    /// are read from our own `system/content` ([`crate::domain::files::file_offer::read_own_offer`]),
     /// so no peer and no connection is involved.
     SaveOwnOffer {
         peer_id: String,
@@ -191,15 +191,15 @@ pub enum Action {
         /// The download's file name.
         filename: String,
     },
-    /// Save a privately kept file to this device — an app's (`crate::kept_files`)
-    /// or one of My files (`crate::user_files`).
+    /// Save a privately kept file to this device — an app's (`crate::domain::files::kept_files`)
+    /// or one of My files (`crate::domain::files::user_files`).
     SaveKeptFile {
         peer_id: String,
         /// Hex of the blob hash — the kept file's path segment.
         file_id: String,
         filename: String,
         /// Which private store holds the bytes.
-        store: crate::user_files::PrivateStore,
+        store: crate::domain::files::user_files::PrivateStore,
     },
     /// Share a privately kept file: offer it to peers. The ONLY way a private
     /// file becomes an offer (field report 2026-09-14: keeping one used to offer
@@ -208,7 +208,7 @@ pub enum Action {
         peer_id: String,
         file_id: String,
         filename: String,
-        store: crate::user_files::PrivateStore,
+        store: crate::domain::files::user_files::PrivateStore,
     },
     /// Refresh the **backend-auth observability** surface for one backend
     /// (`DESIGN-AUTHORIZE-GATE-INCREMENT-3 §3 Step 3`). Reads B's
@@ -313,7 +313,7 @@ pub enum Action {
     /// `BackendOpfs` lazy-spawn a dedicated Worker SDK.
     CreatePeerWithMode {
         label: Option<String>,
-        mode: crate::peer_mode::PeerMode,
+        mode: crate::base::peer_mode::PeerMode,
     },
     /// Create a backend peer via Tauri IPC (native peer in Tauri process).
     CreateBackendPeer { label: Option<String> },
@@ -389,7 +389,7 @@ pub enum PullPlan {
     /// A file in the target's `local/files` share: `read` at this tree path.
     Share { path: String, filename: String },
     /// A file the target **offered**: walk the blob's closure over
-    /// `system/content:get` (`crate::file_offer::pull_offer`).
+    /// `system/content:get` (`crate::domain::files::file_offer::pull_offer`).
     Offer { blob_hex: String, filename: String },
 }
 

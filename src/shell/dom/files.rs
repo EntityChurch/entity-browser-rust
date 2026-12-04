@@ -1,5 +1,5 @@
 //! Files window DOM renderer — pure consumer of
-//! [`FilesOutput`](crate::views::files::output::FilesOutput).
+//! [`FilesOutput`](crate::shell::views::files::output::FilesOutput).
 //!
 //! Places as filter chips, then the files in the selected place, each row
 //! carrying exactly the actions its kind permits (`file_kinds::FileRef::actions`).
@@ -7,19 +7,19 @@
 //! the private/listed distinction is the thing a person most needs to know
 //! before pressing anything.
 
-use crate::action::Action;
-use crate::dom::components::{self, ButtonKind};
-use crate::dom::theme;
-use crate::dom::util::{self, DomCtx};
-use crate::file_kinds::{FileAction, FileRef, FileRow, Place};
-use crate::user_files::PrivateStore;
-use crate::views::files::output::{FilesNotice, FilesOutput};
-use crate::views::files::shared::{Load, SharedOutput};
-use crate::views::files::{self, AddInbox, Inbox};
+use crate::shell::action::Action;
+use crate::shell::dom::components::{self, ButtonKind};
+use crate::shell::dom::theme;
+use crate::shell::dom::util::{self, DomCtx};
+use crate::domain::files::file_kinds::{FileAction, FileRef, FileRow, Place};
+use crate::domain::files::user_files::PrivateStore;
+use crate::shell::views::files::output::{FilesNotice, FilesOutput};
+use crate::shell::views::files::shared::{Load, SharedOutput};
+use crate::shell::views::files::{self, AddInbox, Inbox};
 
 use web_sys::Element;
 
-pub(crate) use crate::views::files::place_label;
+pub(crate) use crate::shell::views::files::place_label;
 
 fn place_hint(place: Place) -> String {
     crate::i18n::t(
@@ -76,7 +76,7 @@ pub fn render(container: &Element, output: &FilesOutput, ctx: &DomCtx, inbox: In
     hint.set_attribute("data-field", "files-place-hint").ok();
     util::append(&main, &hint);
 
-    crate::dom::file_transfer::render_offer_status(&main, ctx);
+    crate::shell::dom::file_transfer::render_offer_status(&main, ctx);
     if let Some(p) = &b.upload {
         render_upload_progress(&main, p, ctx);
     }
@@ -166,12 +166,12 @@ fn render_sidebar(output: &FilesOutput, ctx: &DomCtx) -> Element {
     let side = util::create_element_with_class("nav", "fm-side");
     side.set_attribute("data-field", "files-places").ok();
     side.set_attribute("aria-label", &crate::i18n::t("window.files", &[])).ok();
-    let entry = |label: &str, count: Option<usize>, selected: bool, event: &str, value: &str, group: Option<crate::file_types::Group>| {
+    let entry = |label: &str, count: Option<usize>, selected: bool, event: &str, value: &str, group: Option<crate::base::file_types::Group>| {
         let b = components::button_el("", ButtonKind::Plain);
         b.set_attribute("data-chip", value).ok();
         b.set_attribute("aria-pressed", if selected { "true" } else { "false" }).ok();
         if let Some(g) = group {
-            util::append(&b, &crate::dom::icons::file_icon(g));
+            util::append(&b, &crate::shell::dom::icons::file_icon(g));
         }
         let text = util::create_element("span");
         util::set_text(&text, label);
@@ -188,7 +188,7 @@ fn render_sidebar(output: &FilesOutput, ctx: &DomCtx) -> Element {
     let showing = |p: Place| output.shared.is_none() && output.place == p;
     util::append(
         &side,
-        &entry(&place_label(Place::MyFiles), Some(count_of(Place::MyFiles)), showing(Place::MyFiles), files::PLACE_EVENT, Place::MyFiles.key(), Some(crate::file_types::Group::Folder)),
+        &entry(&place_label(Place::MyFiles), Some(count_of(Place::MyFiles)), showing(Place::MyFiles), files::PLACE_EVENT, Place::MyFiles.key(), Some(crate::base::file_types::Group::Folder)),
     );
     // ⭐ *Shared with me*. ⛔ Its count is drawn only once every peer asked
     // has answered: a `0` while they are still answering is a claim about
@@ -204,7 +204,7 @@ fn render_sidebar(output: &FilesOutput, ctx: &DomCtx) -> Element {
             output.shared.is_some(),
             files::shared::SHARED_EVENT,
             "shared-with-me",
-            Some(crate::file_types::Group::Folder),
+            Some(crate::base::file_types::Group::Folder),
         ),
     );
     let group = util::create_element_with_class("div", "fm-side-group");
@@ -225,7 +225,7 @@ fn render_toolbar(main: &Element, output: &FilesOutput, ctx: &DomCtx, inbox: Inb
     up.set_attribute("data-field", "files-up").ok();
     up.set_attribute("title", &crate::i18n::t("files.up", &[])).ok();
     up.set_attribute("aria-label", &crate::i18n::t("files.up", &[])).ok();
-    util::append(&up, &crate::dom::icons::tool_icon(crate::dom::icons::Tool::Up));
+    util::append(&up, &crate::shell::dom::icons::tool_icon(crate::shell::dom::icons::Tool::Up));
     if output.cwd.is_empty() {
         components::disable(&up);
     } else {
@@ -237,7 +237,7 @@ fn render_toolbar(main: &Element, output: &FilesOutput, ctx: &DomCtx, inbox: Inb
     util::append(&bar, &util::create_element_with_class("span", "fm-spacer"));
 
     let search = util::create_element_with_class("label", "fm-search");
-    util::append(&search, &crate::dom::icons::tool_icon(crate::dom::icons::Tool::Search));
+    util::append(&search, &crate::shell::dom::icons::tool_icon(crate::shell::dom::icons::Tool::Search));
     let input = components::text_input(ctx, "files-search", &b.search, &crate::i18n::t("files.search_placeholder", &[]));
     input.set_attribute("type", "search").ok();
     input.set_attribute("aria-label", &crate::i18n::t("files.search_placeholder", &[])).ok();
@@ -264,7 +264,7 @@ fn render_toolbar(main: &Element, output: &FilesOutput, ctx: &DomCtx, inbox: Inb
     if b.editable {
         let nf = components::button_el("", ButtonKind::Plain);
         nf.set_attribute("data-field", "files-new-folder").ok();
-        util::append(&nf, &crate::dom::icons::tool_icon(crate::dom::icons::Tool::NewFolder));
+        util::append(&nf, &crate::shell::dom::icons::tool_icon(crate::shell::dom::icons::Tool::NewFolder));
         let t = util::create_element("span");
         util::set_text(&t, &crate::i18n::t("files.new_folder", &[]));
         util::append(&nf, &t);
@@ -289,7 +289,7 @@ fn render_toolbar(main: &Element, output: &FilesOutput, ctx: &DomCtx, inbox: Inb
     util::append(&acts, &util::create_element_with_class("span", "fm-spacer"));
     let kinds = util::create_element_with_class("div", "fm-kinds");
     kinds.set_attribute("data-field", "files-kinds").ok();
-    for f in crate::file_types::Find::ALL {
+    for f in crate::base::file_types::Find::ALL {
         let chip = components::filter_chip(ctx, &crate::i18n::t(f.label_key(), &[]), 0, b.find == Some(f), files::FIND_EVENT, f.key());
         // A filter chip carries its count; a kind filter's count would be a
         // second listing, so it says only its name.
@@ -306,13 +306,13 @@ fn render_toolbar(main: &Element, output: &FilesOutput, ctx: &DomCtx, inbox: Inb
 /// whole folder with its structure. ⭐ `B-148`: what is queued is each file's
 /// **handle**; nothing is read until its turn ([`files::upload::run`]).
 fn render_add(parent: &Element, ctx: &DomCtx, adds: AddInbox) {
-    use crate::dom::file_transfer::Pick;
+    use crate::shell::dom::file_transfer::Pick;
     for (key, field, pick) in [("files.upload", "files-add", Pick::Many), ("files.upload_folder", "files-add-folder", Pick::Folder)] {
         let actions = ctx.actions.clone();
         let rp = ctx.repaint.clone();
         let window_id = ctx.window_id;
         let adds = adds.clone();
-        crate::dom::file_transfer::file_picker_handles(
+        crate::shell::dom::file_transfer::file_picker_handles(
             parent,
             ctx,
             &crate::i18n::t(key, &[]),
@@ -392,11 +392,11 @@ fn render_upload_progress(parent: &Element, p: &files::upload::Progress, ctx: &D
 /// question — never the engine's `prompt()` / `confirm()`. Enter submits,
 /// Escape closes.
 fn render_form(
-    form: &crate::views::files::output::Form,
-    open_with: Option<&crate::views::files::output::OpenWith>,
+    form: &crate::shell::views::files::output::Form,
+    open_with: Option<&crate::shell::views::files::output::OpenWith>,
     ctx: &DomCtx,
 ) -> (Element, Option<Element>) {
-    use crate::views::files::output::Form;
+    use crate::shell::views::files::output::Form;
     let focus: std::cell::RefCell<Option<Element>> = std::cell::RefCell::new(None);
     let foot = util::create_element_with_class("div", "fm-foot");
     foot.set_attribute("data-field", "files-form").ok();
@@ -474,7 +474,7 @@ fn render_form(
             let text = util::create_element_with_class("span", "fm-foot-text");
             util::set_text(&text, &crate::i18n::t("files.open_with_title", &[("name", name)]));
             util::append(&foot, &text);
-            let ow = open_with.cloned().unwrap_or(crate::views::files::output::OpenWith { ext: None, choices: Vec::new(), pending: 0 });
+            let ow = open_with.cloned().unwrap_or(crate::shell::views::files::output::OpenWith { ext: None, choices: Vec::new(), pending: 0 });
             for c in &ow.choices {
                 let label = if c.edit { c.name.clone() } else { crate::i18n::t("files.open_with_view", &[("app", &c.name)]) };
                 let b = components::button_el(&label, ButtonKind::Secondary);
@@ -485,7 +485,7 @@ fn render_form(
                     ctx.on_action(
                         &b,
                         "click",
-                        Action::SpawnWindow { type_name: crate::views::games::TYPE_NAME, peer_id: None, target: Some(target.clone()) },
+                        Action::SpawnWindow { type_name: crate::shell::views::games::TYPE_NAME, peer_id: None, target: Some(target.clone()) },
                     );
                 }
                 util::append(&foot, &b);
@@ -522,7 +522,7 @@ fn render_form(
         }
         Form::Delete { entry, name } => {
             foot.set_attribute("data-form", "delete").ok();
-            let key = if matches!(entry, crate::views::files::output::Entry::Folder { .. }) {
+            let key = if matches!(entry, crate::shell::views::files::output::Entry::Folder { .. }) {
                 "files.delete_folder_confirm"
             } else {
                 "files.delete_confirm"
@@ -614,7 +614,7 @@ fn render_import(parent: &Element, ctx: &DomCtx, inbox: Inbox) {
     let rp = ctx.repaint.clone();
     let window_id = ctx.window_id;
     let attempt = ctx.offer_attempt.clone();
-    crate::dom::file_transfer::file_picker(
+    crate::shell::dom::file_transfer::file_picker(
         &row,
         ctx,
         &crate::i18n::t("files.import_save", &[]),
@@ -680,7 +680,7 @@ fn render_crumbs(output: &FilesOutput, ctx: &DomCtx) -> Element {
 /// surface making one (`AP81`: a disclosure surface shows what the host
 /// granted).
 fn render_folder_sharing(
-    sharing: &crate::views::files::output::FolderSharing,
+    sharing: &crate::shell::views::files::output::FolderSharing,
     ctx: &DomCtx,
 ) -> Element {
     // `components::card` — the ONE way this repo draws "a group of related
@@ -778,8 +778,8 @@ fn render_folder_sharing(
 /// *Sync now*, and every file changed on both peers with its two choices.
 ///
 /// ⛔ The status line says *on this peer* only off the byte pass
-/// ([`crate::folder_sync::Status::kept`]); a pull that ran is never enough.
-fn render_kept(kept: &crate::views::files::output::KeptView, ctx: &DomCtx) -> Element {
+/// ([`crate::domain::files::folder_sync::Status::kept`]); a pull that ran is never enough.
+fn render_kept(kept: &crate::shell::views::files::output::KeptView, ctx: &DomCtx) -> Element {
     let t = crate::i18n::t;
     let card = components::card("");
     let _ = card.set_attribute("data-field", "files-kept");
@@ -900,7 +900,7 @@ fn render_kept(kept: &crate::views::files::output::KeptView, ctx: &DomCtx) -> El
 /// ⭐ **A synced folder's *keep both* rule** (`B-136` §2, F-13): what happens
 /// when a file is changed on two devices, the switch, and every pair it made —
 /// with *Compare* and *keep this one* on each.
-fn render_keep_both(view: &crate::views::files::output::KeepBothView, ctx: &DomCtx) -> Element {
+fn render_keep_both(view: &crate::shell::views::files::output::KeepBothView, ctx: &DomCtx) -> Element {
     let t = crate::i18n::t;
     let card = components::card("");
     let _ = card.set_attribute("data-field", "files-keep-both");
@@ -960,7 +960,7 @@ fn render_keep_both(view: &crate::views::files::output::KeepBothView, ctx: &DomC
 /// pair) rather than two peers' versions of one.
 fn render_compare(view: &files::output::CompareView, from_name: &str, sides: Option<(&str, &str)>) -> Element {
     use crate::i18n::t;
-    use crate::line_diff::{Line, Row};
+    use crate::base::line_diff::{Line, Row};
     use files::output::CompareLoad;
     let panel = util::create_element("div");
     let _ = panel.set_attribute("data-field", "files-compare");
@@ -976,7 +976,7 @@ fn render_compare(view: &files::output::CompareView, from_name: &str, sides: Opt
         }
         CompareLoad::Ready(c) => c,
     };
-    let size = |v: &crate::folder_sync::Version| crate::base::bytes::human_bytes(v.size);
+    let size = |v: &crate::domain::files::folder_sync::Version| crate::base::bytes::human_bytes(v.size);
     let (mine, theirs) = match (sides, &c.mine, &c.theirs) {
         (Some((a, b)), Some(x), Some(y)) => (
             t("files.compare_file", &[("name", a), ("size", &size(x))]),
@@ -1056,7 +1056,7 @@ fn render_list(output: &FilesOutput, ctx: &DomCtx) -> Element {
     table
 }
 
-fn render_item(item: &crate::views::files::output::Item, output: &FilesOutput, ctx: &DomCtx) -> Element {
+fn render_item(item: &crate::shell::views::files::output::Item, output: &FilesOutput, ctx: &DomCtx) -> Element {
     let tr = util::create_element("tr");
     let name_td = util::create_element("td");
     let name = util::create_element_with_class("div", "fm-name");
@@ -1074,7 +1074,7 @@ fn render_item(item: &crate::views::files::output::Item, output: &FilesOutput, c
             let open = components::button_el("", ButtonKind::Plain);
             open.set_attribute("data-field", "files-folder").ok();
             open.set_attribute("data-folder-path", path).ok();
-            util::append(&open, &crate::dom::icons::file_icon(item.group));
+            util::append(&open, &crate::shell::dom::icons::file_icon(item.group));
             util::append(&open, &text);
             ctx.on_window_event(&open, "click", files::FOLDER_EVENT, path);
             util::append(&name, &open);
@@ -1082,7 +1082,7 @@ fn render_item(item: &crate::views::files::output::Item, output: &FilesOutput, c
             tr.set_attribute("data-folder-path", path).ok();
         }
         None => {
-            util::append(&name, &crate::dom::icons::file_icon(item.group));
+            util::append(&name, &crate::shell::dom::icons::file_icon(item.group));
             util::append(&name, &text);
             tr.set_attribute("data-field", "files-row").ok();
             tr.set_attribute("data-file-name", &item.name).ok();
@@ -1113,7 +1113,7 @@ fn render_item(item: &crate::views::files::output::Item, output: &FilesOutput, c
 
 /// A row's acts: the common ones in sight (Download, Rename, Move, Delete),
 /// the rest under *More*.
-fn render_actions(item: &crate::views::files::output::Item, output: &FilesOutput, ctx: &DomCtx) -> Element {
+fn render_actions(item: &crate::shell::views::files::output::Item, output: &FilesOutput, ctx: &DomCtx) -> Element {
     let acts = util::create_element_with_class("div", "fm-actions");
     let (more, more_body) = components::disclosure(&crate::i18n::t("files.more", &[]));
     more.set_attribute("data-field", "files-more").ok();
@@ -1150,9 +1150,9 @@ fn render_actions(item: &crate::views::files::output::Item, output: &FilesOutput
         ctx.on_window_event(&b, "click", files::EXPORT_FOLDER_EVENT, path);
         util::append(&acts, &b);
     }
-    if let Some(entry) = item.entry.as_ref().filter(|_| output.browse.editable || matches!(item.entry, Some(crate::views::files::output::Entry::File(_)))) {
+    if let Some(entry) = item.entry.as_ref().filter(|_| output.browse.editable || matches!(item.entry, Some(crate::shell::views::files::output::Entry::File(_)))) {
         let encoded = entry.encode();
-        if matches!(entry, crate::views::files::output::Entry::File(FileRef::InFolder { .. })) {
+        if matches!(entry, crate::shell::views::files::output::Entry::File(FileRef::InFolder { .. })) {
             let b = components::button_el(&crate::i18n::t("files.open_with", &[]), ButtonKind::Plain);
             b.set_attribute("data-field", "files-open-with").ok();
             ctx.on_window_event(&b, "click", files::FORM_EVENT, &format!("openwith|{encoded}"));
@@ -1343,7 +1343,7 @@ fn render_shared_list(section: &Element, shared: &SharedOutput, ctx: &DomCtx) {
         return;
     }
 
-    let folders: Vec<(&str, &crate::person_files::SharedFolder)> = shared
+    let folders: Vec<(&str, &crate::domain::files::person_files::SharedFolder)> = shared
         .owners
         .iter()
         .filter_map(|(_, name, l)| match l {
@@ -1380,7 +1380,7 @@ fn render_shared_list(section: &Element, shared: &SharedOutput, ctx: &DomCtx) {
     // ⚠ *Nothing from these devices* is ONE line, not a row per device: it is
     // the common answer, and it carries the one thing a person can do about it
     // (`B-104` — a share made after the connection reaches them on reconnect).
-    let names = |pick: &dyn Fn(&Load<Vec<crate::person_files::SharedFolder>>) -> bool| -> Vec<&str> {
+    let names = |pick: &dyn Fn(&Load<Vec<crate::domain::files::person_files::SharedFolder>>) -> bool| -> Vec<&str> {
         shared.owners.iter().filter(|(_, _, l)| pick(l)).map(|(_, n, _)| n.as_str()).collect()
     };
     let nothing = names(&|l| match l {
@@ -1416,7 +1416,7 @@ fn render_shared_list(section: &Element, shared: &SharedOutput, ctx: &DomCtx) {
 
 fn render_shared_folder(
     section: &Element,
-    (folder, owner_name, listing): &(crate::person_files::SharedFolder, String, Load<crate::person_files::PeerFolderListing>),
+    (folder, owner_name, listing): &(crate::domain::files::person_files::SharedFolder, String, Load<crate::domain::files::person_files::PeerFolderListing>),
     kept_as: Option<&str>,
     ctx: &DomCtx,
 ) {

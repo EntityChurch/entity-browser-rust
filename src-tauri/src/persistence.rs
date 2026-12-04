@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use entity_crypto::Keypair;
 
 // ---------------------------------------------------------------------------
-// Shared pure helpers (mirror src/adapters/persistence.rs exactly)
+// Shared pure helpers (mirror src/adapters/storage/persistence.rs exactly)
 // ---------------------------------------------------------------------------
 
 /// Resolve the configuration root. Honors `ENTITY_DATA_DIR` so tests

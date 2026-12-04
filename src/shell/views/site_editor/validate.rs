@@ -11,8 +11,8 @@
 //!
 //! All pure / native-testable; no WASM, no DOM.
 
-use crate::content_site::{discovery, paths, SiteManifest};
-use crate::peers::Peers;
+use crate::domain::content_site::{discovery, paths, SiteManifest};
+use crate::adapters::entity::peers::Peers;
 
 /// Is `c` allowed in a single slug segment? Lowercase/uppercase letters,
 /// digits, `-`, `_`. Deliberately conservative: no `.`, `/`, whitespace, or
@@ -104,7 +104,7 @@ pub fn site_health(peers: &Peers, peer_id: &str, site_id: &str) -> SiteHealth {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::content_site::{paths, SitePage};
+    use crate::domain::content_site::{paths, SitePage};
 
     #[test]
     fn site_id_accepts_clean_slugs_rejects_unsafe() {
@@ -146,7 +146,7 @@ mod tests {
         peers.seed_write(
             &me,
             paths::manifest_path(&me, "s"),
-            crate::content_site::SiteManifest::new("s", "S", "index", vec![]).to_entity(),
+            crate::domain::content_site::SiteManifest::new("s", "S", "index", vec![]).to_entity(),
         );
         match site_health(&peers, &me, "s") {
             SiteHealth::NotRenderable(r) => assert!(r.contains("index"), "reason names the page: {r}"),

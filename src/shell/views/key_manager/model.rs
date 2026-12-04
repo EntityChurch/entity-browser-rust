@@ -6,8 +6,8 @@
 //! same tree data the window subscribes to. `peer_id` is the
 //! Ed25519-derived public identity; no private key material is read.
 
-use crate::peer_registry::read_registry;
-use crate::peers::Peers;
+use crate::adapters::storage::peer_registry::read_registry;
+use crate::adapters::entity::peers::Peers;
 
 use super::output::{KeyEntry, KeyManagerOutput};
 
@@ -33,7 +33,7 @@ impl KeyManagerModel {
             .map(|r| KeyEntry {
                 label: r
                     .label
-                    .unwrap_or_else(|| crate::views::short_pid(&r.peer_id)),
+                    .unwrap_or_else(|| crate::shell::views::short_pid(&r.peer_id)),
                 peer_id: r.peer_id,
                 role: r.role,
             })

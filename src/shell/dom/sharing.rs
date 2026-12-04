@@ -1,5 +1,5 @@
 //! Sharing window DOM renderer — pure consumer of
-//! [`SharingOutput`](crate::views::sharing::output::SharingOutput).
+//! [`SharingOutput`](crate::shell::views::sharing::output::SharingOutput).
 //!
 //! One table: **what · who · they may · taken back how.** The two sentences
 //! under it are not decoration — they are the two things a person gets wrong
@@ -11,11 +11,11 @@
 //! state here — *you have not shared anything* — so it renders as an explicit
 //! `empty`, never as a blank table.
 
-use crate::dom::components::{self, ButtonKind};
-use crate::dom::theme;
-use crate::dom::util::{self, DomCtx};
-use crate::views::sharing::output::{AudienceView, ShareKind, ShareRow, SharingOutput};
-use crate::views::sharing::TAKE_BACK_EVENT;
+use crate::shell::dom::components::{self, ButtonKind};
+use crate::shell::dom::theme;
+use crate::shell::dom::util::{self, DomCtx};
+use crate::shell::views::sharing::output::{AudienceView, ShareKind, ShareRow, SharingOutput};
+use crate::shell::views::sharing::TAKE_BACK_EVENT;
 
 use web_sys::Element;
 

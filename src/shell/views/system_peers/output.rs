@@ -1,6 +1,6 @@
 //! Renderer-neutral output for the System Overview window.
 
-use crate::peer_display::PeerDescriptor;
+use crate::adapters::desktop::peer_display::PeerDescriptor;
 
 /// One system peer, rendered as an identity card: its id + the truthful
 /// role·runtime·storage facts. (The native peer's live listen address / share

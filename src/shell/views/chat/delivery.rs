@@ -109,7 +109,7 @@ use entity_sdk::follow::{FollowHandle, FollowOptions};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 use super::model::conversation_messages_prefix;
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 
 /// Pumps between poll-list passes. `pump` runs once per frame (~60/s); polling
 /// every frame would hammer, so throttle to a fresh listing a few times a
@@ -384,14 +384,14 @@ impl ChatDelivery {
         let participant = participant.to_string();
         spawn(async move {
             if let Ok(hr) = list.await {
-                match crate::remote_read::classify(hr.status, &prefix) {
-                    crate::remote_read::ReadOutcome::Served => {
+                match crate::adapters::entity::remote_read::classify(hr.status, &prefix) {
+                    crate::adapters::entity::remote_read::ReadOutcome::Served => {
                         for name in listing_child_names(&hr.result) {
                             let _ = sink.send(format!("{prefix}{name}"));
                         }
                     }
-                    crate::remote_read::ReadOutcome::Refused(
-                        crate::remote_read::RemoteReadError::NotShared { .. },
+                    crate::adapters::entity::remote_read::ReadOutcome::Refused(
+                        crate::adapters::entity::remote_read::RemoteReadError::NotShared { .. },
                     ) => {
                         let _ = refused.send(participant);
                     }

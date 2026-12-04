@@ -1,11 +1,11 @@
 //! Event Log DOM renderer — pure consumer of
-//! [`EventLogOutput`](crate::views::event_log::output::EventLogOutput).
+//! [`EventLogOutput`](crate::shell::views::event_log::output::EventLogOutput).
 
-use crate::action::Action;
-use crate::dom::theme;
-use crate::dom::util::{self, DomCtx};
-use crate::views::event_log::output::EventLogOutput;
-use crate::views::EventCategory;
+use crate::shell::action::Action;
+use crate::shell::dom::theme;
+use crate::shell::dom::util::{self, DomCtx};
+use crate::shell::views::event_log::output::EventLogOutput;
+use crate::shell::views::EventCategory;
 
 use web_sys::Element;
 
@@ -23,10 +23,10 @@ pub fn render(container: &Element, output: &EventLogOutput, ctx: &DomCtx) {
     util::set_text(&h2, &crate::i18n::t("window.event_log", &[]));
     util::append(&header, &h2);
 
-    let clear_btn = crate::dom::components::button_action(
+    let clear_btn = crate::shell::dom::components::button_action(
         ctx,
         &crate::i18n::t("btn.clear", &[]),
-        crate::dom::components::ButtonKind::Small,
+        crate::shell::dom::components::ButtonKind::Small,
         Action::ClearEventLog,
     );
     util::append(&header, &clear_btn);
@@ -59,9 +59,9 @@ pub fn render(container: &Element, output: &EventLogOutput, ctx: &DomCtx) {
 
 pub(crate) fn color_for(category: EventCategory) -> &'static str {
     match category {
-        EventCategory::Success => crate::theme_tokens::STATUS_OK,
-        EventCategory::Failure => crate::theme_tokens::STATUS_ERR,
-        EventCategory::Info => crate::theme_tokens::STATUS_INFO,
+        EventCategory::Success => crate::base::theme_tokens::STATUS_OK,
+        EventCategory::Failure => crate::base::theme_tokens::STATUS_ERR,
+        EventCategory::Info => crate::base::theme_tokens::STATUS_INFO,
         EventCategory::Neutral => "var(--text-muted, #ccc)",
     }
 }

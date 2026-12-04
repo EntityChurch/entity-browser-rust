@@ -58,7 +58,7 @@ pub fn bundle_path(peer_id: &str, set: &str, id: &str) -> String {
 }
 
 /// An app's asset-bundle index: `/{peer}/apps/{set}/assets/{id}/{bundle}`.
-/// One entity per bundle — see [`crate::apps::assets`] for why the index, and
+/// One entity per bundle — see [`crate::domain::apps::assets`] for why the index, and
 /// not a binding per file, is the unit.
 pub fn asset_index_path(peer_id: &str, set: &str, id: &str, bundle: &str) -> String {
     format!("/{}/{}/{}/assets/{}/{}", peer_id, APPS_SUBPATH, set, id, bundle)

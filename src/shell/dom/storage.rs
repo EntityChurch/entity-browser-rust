@@ -1,14 +1,14 @@
 //! Storage window DOM renderer — pure consumer of
-//! [`StorageOutput`](crate::views::storage::output::StorageOutput).
+//! [`StorageOutput`](crate::shell::views::storage::output::StorageOutput).
 //!
 //! Read-only dashboard: per hosted peer it shows the content-store blob count,
 //! the live-path count, the approximate orphan gap, the save-state churn
 //! highlight, and a per-top-level-prefix breakdown; plus the origin disk
 //! estimate. The only interactive element is a Refresh button.
 
-use crate::dom::theme;
-use crate::dom::util::{self, DomCtx};
-use crate::views::storage::output::{BackendStoreView, EstimateUnavailable, OriginEstimate, PeerStorage, StorageOutput};
+use crate::shell::dom::theme;
+use crate::shell::dom::util::{self, DomCtx};
+use crate::shell::views::storage::output::{BackendStoreView, EstimateUnavailable, OriginEstimate, PeerStorage, StorageOutput};
 
 use web_sys::Element;
 
@@ -35,11 +35,11 @@ pub fn render(container: &Element, output: &StorageOutput, ctx: &DomCtx) {
     util::set_text(&h2, &crate::i18n::t("window.storage", &[]));
     util::append(&header, &h2);
     // Counts update live via subscription; this re-probes the disk estimate.
-    let refresh = crate::dom::components::button(
+    let refresh = crate::shell::dom::components::button(
         ctx,
         &crate::i18n::t("storage.refresh", &[]),
-        crate::dom::components::ButtonKind::Small,
-        crate::views::storage::REFRESH_EVENT,
+        crate::shell::dom::components::ButtonKind::Small,
+        crate::shell::views::storage::REFRESH_EVENT,
     );
     util::append(&header, &refresh);
     util::append(&wrapper, &header);
@@ -206,7 +206,7 @@ fn peer_card(peer: &PeerStorage) -> Element {
         &stat_row_colored(
             &crate::i18n::t("storage.orphaned_blobs", &[]),
             &orphans.to_string(),
-            if orphans > 0 { Some(crate::theme_tokens::STATUS_INFO) } else { None },
+            if orphans > 0 { Some(crate::base::theme_tokens::STATUS_INFO) } else { None },
         ),
     );
     util::append(
@@ -214,7 +214,7 @@ fn peer_card(peer: &PeerStorage) -> Element {
         &stat_row_colored(
             &crate::i18n::t("storage.save_state_paths", &[]),
             &peer.save_state_paths.to_string(),
-            if peer.save_state_paths > 0 { Some(crate::theme_tokens::STATUS_INFO) } else { None },
+            if peer.save_state_paths > 0 { Some(crate::base::theme_tokens::STATUS_INFO) } else { None },
         ),
     );
 
@@ -250,7 +250,7 @@ fn peer_card(peer: &PeerStorage) -> Element {
         util::append(&card, &sub);
         for f in &peer.files {
             let row = stat_row(
-                &format!("  {}", crate::dom::files::place_label(f.place)), // i18n-ignore — indentation before a localized label
+                &format!("  {}", crate::shell::dom::files::place_label(f.place)), // i18n-ignore — indentation before a localized label
                 &format!("{} · {}", f.files, format_bytes(f.bytes as f64)), // i18n-ignore — a count and a byte size
             );
             row.set_attribute("data-place", f.place.key()).ok();

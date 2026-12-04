@@ -32,8 +32,8 @@ use super::output::{
     NameListing, Phase, PinOrigin, PinnedRegistry, Publications, RegistryBrowserOutput,
     ResolvedName,
 };
-use crate::peers::Peers;
-use crate::window::WindowId;
+use crate::adapters::entity::peers::Peers;
+use crate::shell::windowing::window::WindowId;
 
 /// The trie prefix a registry publishes its by-name index under. The trie's key
 /// set under this prefix **is** the name set (`EXTENSION-TREE` §3.1: a leaf is
@@ -91,12 +91,12 @@ impl RegistryBrowserModel {
         // `Mutex` on the Shell window — so pinning in one surface left the other
         // reporting "no registry pinned", with no way to fix it from here at
         // all. Both write `session_config::set_user_registry_pin` now.
-        crate::session_config::pinned_registry().map(|(p, src)| PinnedRegistry {
+        crate::shell::session_config::pinned_registry().map(|(p, src)| PinnedRegistry {
             peer_id: p.peer_id,
             origin: p.origin,
             source: match src {
-                crate::session_config::PinSource::User => PinOrigin::User,
-                crate::session_config::PinSource::Deployment => PinOrigin::Deployment,
+                crate::shell::session_config::PinSource::User => PinOrigin::User,
+                crate::shell::session_config::PinSource::Deployment => PinOrigin::Deployment,
             },
         })
     }
@@ -125,7 +125,7 @@ impl RegistryBrowserModel {
         // `from_peer_id` is the "user typed an origin, there is no endpoint
         // document to read" constructor — exactly this case — and it returns
         // `None` precisely when the peer-id carries no key.
-        if crate::content_site::signed_fetch::PinnedPublisher::from_peer_id(origin, peer_id)
+        if crate::domain::content_site::signed_fetch::PinnedPublisher::from_peer_id(origin, peer_id)
             .is_none()
         {
             let e = crate::i18n::t("registry.pin_not_canonical", &[]);
@@ -133,8 +133,8 @@ impl RegistryBrowserModel {
             self.mark();
             return Err(e);
         }
-        crate::session_config::set_user_registry_pin(Some(
-            crate::session_config::RegistryPin {
+        crate::shell::session_config::set_user_registry_pin(Some(
+            crate::shell::session_config::RegistryPin {
                 peer_id: peer_id.to_string(),
                 origin: origin.to_string(),
             },
@@ -146,7 +146,7 @@ impl RegistryBrowserModel {
 
     /// Drop the user's pin, falling back to whatever the deployment seeded.
     pub fn unpin(&self) {
-        crate::session_config::set_user_registry_pin(None);
+        crate::shell::session_config::set_user_registry_pin(None);
         *self.pin_error.borrow_mut() = None;
         self.clear_for_new_registry();
     }
@@ -172,7 +172,7 @@ impl RegistryBrowserModel {
             pinned: self.pinned(),
             listing: self.listing.borrow().clone(),
             resolved: self.resolved.borrow().clone(),
-            sessions: crate::content_site::session_cache::len(),
+            sessions: crate::domain::content_site::session_cache::len(),
             browser_only: cfg!(not(target_arch = "wasm32")),
             // The store `open_in_site_browser` writes into, and so the only one
             // an opened Site Browser can read those sites from. **One accessor,
@@ -202,7 +202,7 @@ impl RegistryBrowserModel {
     /// not download one to discover that; a partial answer is useful **provided
     /// it says it is partial**, which is what `complete` is for.
     ///
-    /// [`DEFAULT_ENUMERATION_BUDGET`]: crate::content_site::signed_fetch::DEFAULT_ENUMERATION_BUDGET
+    /// [`DEFAULT_ENUMERATION_BUDGET`]: crate::domain::content_site::signed_fetch::DEFAULT_ENUMERATION_BUDGET
     #[cfg(target_arch = "wasm32")]
     pub fn browse(&self) {
         let Some(pin) = self.pinned() else {
@@ -211,7 +211,7 @@ impl RegistryBrowserModel {
             return;
         };
         let Some(session) =
-            crate::content_site::session_cache::session_for(&pin.peer_id, &pin.origin)
+            crate::domain::content_site::session_cache::session_for(&pin.peer_id, &pin.origin)
         else {
             *self.listing.borrow_mut() = Phase::Failed(crate::i18n::t("registry.no_key", &[]));
             self.mark();
@@ -223,13 +223,13 @@ impl RegistryBrowserModel {
 
         let slot = self.listing.clone();
         let changed = self.changed.clone();
-        crate::views::shell::model::spawn_task(async move {
-            let src = crate::content_site::http_poll::FetchBinSource;
+        crate::shell::views::shell::model::spawn_task(async move {
+            let src = crate::domain::content_site::http_poll::FetchBinSource;
             let out = session
                 .enumerate_bounded(
                     &src,
                     BY_NAME_PREFIX,
-                    crate::content_site::signed_fetch::DEFAULT_ENUMERATION_BUDGET,
+                    crate::domain::content_site::signed_fetch::DEFAULT_ENUMERATION_BUDGET,
                 )
                 .await;
             *slot.borrow_mut() = match out {
@@ -275,7 +275,7 @@ impl RegistryBrowserModel {
             return;
         };
         let Some(session) =
-            crate::content_site::session_cache::session_for(&pin.peer_id, &pin.origin)
+            crate::domain::content_site::session_cache::session_for(&pin.peer_id, &pin.origin)
         else {
             *self.resolved.borrow_mut() = Phase::Failed(crate::i18n::t("registry.no_key", &[]));
             self.mark();
@@ -294,16 +294,16 @@ impl RegistryBrowserModel {
         let slot = self.resolved.clone();
         let published = self.published.clone();
         let changed = self.changed.clone();
-        crate::views::shell::model::spawn_task(async move {
-            let src = crate::content_site::http_poll::FetchBinSource;
+        crate::shell::views::shell::model::spawn_task(async move {
+            let src = crate::domain::content_site::http_poll::FetchBinSource;
             let now_ms = js_sys::Date::now() as u64;
             // The §6a resolver-side ceiling is a REQUIRED argument, deliberately:
             // an overload that defaulted it is how the protecting half gets
             // skipped at the one call site that needed it.
-            let policy = crate::content_site::named_site::ResolverPolicy {
-                max_ttl_ms: crate::session_config::active_resolver_ceiling_ms(),
+            let policy = crate::domain::content_site::named_site::ResolverPolicy {
+                max_ttl_ms: crate::shell::session_config::active_resolver_ceiling_ms(),
             };
-            *slot.borrow_mut() = match crate::content_site::named_site::resolve_name(
+            *slot.borrow_mut() = match crate::domain::content_site::named_site::resolve_name(
                 &src, &session, &name, now_ms, &policy,
             )
             .await
@@ -347,7 +347,7 @@ impl RegistryBrowserModel {
             // keyed by peer-id so this shares the `seq` floor with every other
             // surface reading them, which is the point of that cache.
             let Some(theirs) =
-                crate::content_site::session_cache::session_for(&target.peer_id, &origin)
+                crate::domain::content_site::session_cache::session_for(&target.peer_id, &origin)
             else {
                 *published.borrow_mut() =
                     Phase::Failed(crate::i18n::t("registry.published_no_key", &[]));
@@ -356,8 +356,8 @@ impl RegistryBrowserModel {
             };
             *published.borrow_mut() = Phase::Running;
             changed.set(true);
-            let found = crate::publication_probe::probe_all(
-                &crate::content_site::http_poll::FetchBinSource,
+            let found = crate::domain::publication_probe::probe_all(
+                &crate::domain::content_site::http_poll::FetchBinSource,
                 &theirs,
                 &target.peer_id,
             )
@@ -406,7 +406,7 @@ impl RegistryBrowserModel {
     /// It is the **system** peer, not the target: the sites are cached in our
     /// tree, not the publisher's. A window bound to any other local peer reads
     /// its own empty registry — which is real, and is what
-    /// [`crate::content_site::origins::mirror_origins`] repairs at spawn for the
+    /// [`crate::domain::content_site::origins::mirror_origins`] repairs at spawn for the
     /// windows that get bound elsewhere.
     fn reader_peer(peers: &Peers) -> String {
         peers.system_peer_id().to_string()
@@ -415,7 +415,7 @@ impl RegistryBrowserModel {
     pub fn open_in_site_browser(&self, peers: &Peers, target: &ResolvedName) -> Option<String> {
         let origin = self.register_route(peers, target)?;
         let system_pid = Self::reader_peer(peers);
-        crate::content_site::discovery::warm_peer_sites(
+        crate::domain::content_site::discovery::warm_peer_sites(
             peers,
             &system_pid,
             vec![(target.peer_id.clone(), origin)],
@@ -472,7 +472,7 @@ impl RegistryBrowserModel {
     /// ⛔ **So the caption says *add*, not *open*.** Following somebody is a
     /// durable act and a button that performs one while promising to show you a
     /// window is doing more than it says — see
-    /// [`crate::open_target::Viewer::open_key`], which is where the two viewers
+    /// [`crate::domain::open_target::Viewer::open_key`], which is where the two viewers
     /// stopped sharing a caption.
     ///
     /// The route is registered first and unconditionally: a follow with no
@@ -484,9 +484,9 @@ impl RegistryBrowserModel {
         peers: &Peers,
         target: &ResolvedName,
         now: u64,
-    ) -> Option<crate::feed_follows::FollowOutcome> {
+    ) -> Option<crate::domain::feed::feed_follows::FollowOutcome> {
         self.register_route(peers, target)?;
-        let outcome = crate::feed_follows::follow_via(
+        let outcome = crate::domain::feed::feed_follows::follow_via(
             peers,
             &Self::reader_peer(peers),
             &target.peer_id,
@@ -523,7 +523,7 @@ impl RegistryBrowserModel {
     fn register_route(&self, peers: &Peers, target: &ResolvedName) -> Option<String> {
         let origin = target.origin.clone()?;
         let system_pid = Self::reader_peer(peers);
-        crate::content_site::origins::set_origin(peers, &system_pid, &target.peer_id, &origin);
+        crate::domain::content_site::origins::set_origin(peers, &system_pid, &target.peer_id, &origin);
         Some(origin)
     }
 
@@ -546,7 +546,7 @@ impl RegistryBrowserModel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::views::registry_browser::output::Phase;
+    use crate::shell::views::registry_browser::output::Phase;
 
     /// **"Nothing asked yet" and "asked, and the answer was empty" are different
     /// states**, and a surface that renders them the same way tells a user a
@@ -666,8 +666,8 @@ mod tests {
     #[test]
     fn a_pin_set_in_one_surface_is_the_pin_every_surface_reads() {
         let m = RegistryBrowserModel::new(1);
-        crate::session_config::set_user_registry_pin(None);
-        crate::session_config::set_active_registry_pin(None);
+        crate::shell::session_config::set_user_registry_pin(None);
+        crate::shell::session_config::set_active_registry_pin(None);
 
         assert!(m.pinned().is_none(), "fail closed: nothing seeded, nothing typed");
 
@@ -681,14 +681,14 @@ mod tests {
         assert_eq!(p.source, PinOrigin::User);
         // …and the Shell resolves through the same one, without a second slot.
         assert_eq!(
-            crate::session_config::pinned_registry().map(|(p, s)| (p.peer_id, s)),
-            Some((pid.clone(), crate::session_config::PinSource::User)),
+            crate::shell::session_config::pinned_registry().map(|(p, s)| (p.peer_id, s)),
+            Some((pid.clone(), crate::shell::session_config::PinSource::User)),
         );
 
         // Unpinning falls back to the deployment's seed rather than to nothing —
         // which is why the two are separate slots.
-        crate::session_config::set_active_registry_pin(Some(
-            crate::session_config::RegistryPin {
+        crate::shell::session_config::set_active_registry_pin(Some(
+            crate::shell::session_config::RegistryPin {
                 peer_id: "2KDeployment".into(),
                 origin: "https://seeded.example".into(),
             },
@@ -698,7 +698,7 @@ mod tests {
         assert_eq!(p.peer_id, "2KDeployment");
         assert_eq!(p.source, PinOrigin::Deployment);
 
-        crate::session_config::set_active_registry_pin(None);
+        crate::shell::session_config::set_active_registry_pin(None);
     }
 
     /// A pin is a key, and the two refusals are the two ways it can fail to be
@@ -708,8 +708,8 @@ mod tests {
     #[test]
     fn a_peer_id_that_carries_no_key_is_refused_with_its_reason() {
         let m = RegistryBrowserModel::new(1);
-        crate::session_config::set_user_registry_pin(None);
-        crate::session_config::set_active_registry_pin(None);
+        crate::shell::session_config::set_user_registry_pin(None);
+        crate::shell::session_config::set_active_registry_pin(None);
 
         let e = m.pin("   ", "https://reg.example").expect_err("an origin alone is not a pin");
         assert!(!e.is_empty(), "the refusal must say something");
@@ -726,7 +726,7 @@ mod tests {
         m.pin(&pid, "").expect("same-origin is a valid place for a registry to live");
         assert_eq!(m.pinned().map(|p| p.origin), Some(String::new()));
 
-        crate::session_config::set_user_registry_pin(None);
+        crate::shell::session_config::set_user_registry_pin(None);
     }
 
     /// **The whole correctness argument of *Open in Site Browser*, in one
@@ -761,7 +761,7 @@ mod tests {
 
         let bound_to = m.render_output(&peers).local_peer;
         assert_eq!(
-            crate::content_site::origins::get_origin(&peers, &bound_to, "PUBPEER").as_deref(),
+            crate::domain::content_site::origins::get_origin(&peers, &bound_to, "PUBPEER").as_deref(),
             Some("https://pub.example"),
             "the window is bound to a peer whose registry does not carry the origin \
              the click just resolved — the site will report as unreachable"
@@ -806,11 +806,11 @@ mod tests {
 
         assert_eq!(
             m.add_to_feed(&peers, &target, 1_757_000_000_000),
-            Some(crate::feed_follows::FollowOutcome::Followed)
+            Some(crate::domain::feed::feed_follows::FollowOutcome::Followed)
         );
 
         let bound_to = m.render_output(&peers).local_peer;
-        let rows = crate::feed_follows::list(&peers, &bound_to);
+        let rows = crate::domain::feed::feed_follows::list(&peers, &bound_to);
         assert_eq!(rows.len(), 1, "the follow lands in the store the window reads");
         assert_eq!(rows[0].subject, peer_id);
         assert_eq!(
@@ -823,7 +823,7 @@ mod tests {
         // ever render *"this deployment does not know where they are hosted"*
         // about a publisher whose origin we had a moment ago.
         assert_eq!(
-            crate::content_site::origins::get_origin(&peers, &bound_to, &peer_id).as_deref(),
+            crate::domain::content_site::origins::get_origin(&peers, &bound_to, &peer_id).as_deref(),
             Some("https://billslab.com")
         );
     }
@@ -851,7 +851,7 @@ mod tests {
 
         assert_eq!(m.add_to_feed(&peers, &target, 0), None);
         let bound_to = m.render_output(&peers).local_peer;
-        assert!(crate::feed_follows::list(&peers, &bound_to).is_empty());
+        assert!(crate::domain::feed::feed_follows::list(&peers, &bound_to).is_empty());
     }
 
     /// ⭐⭐ **THE SAME-ORIGIN BINDING — the shape every single-domain deployment
@@ -863,7 +863,7 @@ mod tests {
     /// the Site Browser rail said **"No sites yet"**, on the same boot that had
     /// just cached all seven of that publisher's manifests. Two reloads did not
     /// heal it, and nothing in the product could: the row this click writes is
-    /// marked [`SOURCE_USER`](crate::content_site::origins::SOURCE_USER), so
+    /// marked [`SOURCE_USER`](crate::domain::content_site::origins::SOURCE_USER), so
     /// boot's adoption correctly refused to touch it —
     /// `outcome = KeptUserOverride { theirs: "" }`, in the log, every time.
     ///
@@ -906,13 +906,13 @@ mod tests {
         let bound_to = m.render_output(&peers).local_peer;
 
         assert_eq!(
-            crate::content_site::origins::get_origin(&peers, &bound_to, "PUBPEER").as_deref(),
+            crate::domain::content_site::origins::get_origin(&peers, &bound_to, "PUBPEER").as_deref(),
             Some(""),
             "a same-origin publisher was un-named by the click that opened them — \
              the Feed window renders `no_route` about a publisher one relative URL away"
         );
         assert!(
-            crate::content_site::origins::list_origins(&peers, &bound_to)
+            crate::domain::content_site::origins::list_origins(&peers, &bound_to)
                 .iter()
                 .any(|(p, _)| p == "PUBPEER"),
             "the roster lost the publisher, so every surface that ENUMERATES rather \

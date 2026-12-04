@@ -36,7 +36,7 @@
 //! exists for **55 of 55** catalog entries and **all 55 carry `version`**, so
 //! the required field has a real source and nothing has to be invented.
 //!
-//! ⛔ **A tree read cannot mint.** [`crate::apps::read::read_app_set`] rebuilds
+//! ⛔ **A tree read cannot mint.** [`crate::domain::apps::read::read_app_set`] rebuilds
 //! `IngestedApps` from the **deployed entities**, which never carried
 //! `version`, `x-opens` or `x-mounts` — so an app reached that way is refused
 //! by name ([`MintError::NoSourceDeclarations`]) rather than minted with a
@@ -49,7 +49,7 @@
 //!
 //! `requires` (§5.1) is the opposite problem from `version`: the deployed
 //! catalog **cannot** declare `wasm` or `worker` at all
-//! ([`crate::app_reach::Requires::granted_for_deployed`] is the host-side
+//! ([`crate::domain::apps::app_reach::Requires::granted_for_deployed`] is the host-side
 //! reading that kept the VM, audio and wasm apps alive), and the manifests did
 //! not carry them either. So a mint had three choices and two of them are wrong:
 //!
@@ -78,7 +78,7 @@
 //! catalog already in a returning profile's tree) that predates 2026-11-04
 //! carries neither key, and reading that silence as *"declares nothing"* takes
 //! the three VMs, `llm-chat`, `iade` and `iptv` dark — `B-55` a third time, by
-//! vocabulary. ⇒ [`crate::app_reach::CatalogVocabulary`] scopes the widening to
+//! vocabulary. ⇒ [`crate::domain::apps::app_reach::CatalogVocabulary`] scopes the widening to
 //! a producer that **demonstrably cannot** spell the keys, derived from the
 //! population and never dated by hand (`AP77`).
 //!
@@ -100,27 +100,27 @@ use entity_hash::Hash;
 use entity_store::{ContentStore, MemoryContentStore};
 
 #[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
-use crate::apps::assets::IngestedBundle;
+use crate::domain::apps::assets::IngestedBundle;
 #[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
-use crate::apps::catalog::{AppCatalog, R7Violation};
+use crate::domain::apps::catalog::{AppCatalog, R7Violation};
 #[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
-use crate::apps::datasets::dataset_for_bundle;
-use crate::apps::datasets::DatasetError;
+use crate::domain::apps::datasets::dataset_for_bundle;
+use crate::domain::apps::datasets::DatasetError;
 #[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
-use crate::apps::format::AppEntry;
-use crate::apps::release::AppRelease;
+use crate::domain::apps::format::AppEntry;
+use crate::domain::apps::release::AppRelease;
 #[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
-use crate::apps::release::PayloadKind;
-use crate::apps::requests::DroppedRequest;
+use crate::domain::apps::release::PayloadKind;
+use crate::domain::apps::requests::DroppedRequest;
 #[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
-use crate::apps::requests::AppRequests;
+use crate::domain::apps::requests::AppRequests;
 
 /// The declarations that live **only** in the app's source manifest, not in the
 /// publisher's catalog (§8's `version` row, plus `B-57`'s `x-opens` and §8's
 /// `x-mounts`).
 ///
 /// Held as the authored JSON rather than parsed into a third format: the two
-/// `x-` readers in [`crate::apps::requests`] already take JSON, and that module
+/// `x-` readers in [`crate::domain::apps::requests`] already take JSON, and that module
 /// holds the whole deployed→§6 mapping on purpose.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[cfg_attr(all(target_arch = "wasm32", not(feature = "demo-apps")), allow(dead_code))] // the publisher and the demo fixtures build it; a shipped browser only reads
@@ -137,7 +137,7 @@ pub struct SourceDeclarations {
     ///
     /// ⛔⛔ **Why this had to exist, and it is a hole this repo printed
     /// instructions for and never closed.** [`CatalogVocabulary::of`]
-    /// ([`crate::app_reach`]) derives *"can this catalog say `wasm`/`worker`"*
+    /// ([`crate::domain::apps::app_reach`]) derives *"can this catalog say `wasm`/`worker`"*
     /// from whether any entry declares one **true** — so a publisher whose apps
     /// genuinely need no code capability can never demonstrate the vocabulary,
     /// lands in the [`MintNote::RequiresWidenedByTheCutover`] arm **forever**,
@@ -163,7 +163,7 @@ pub struct SourceDeclarations {
 /// whose genre is canvas-game"*).
 ///
 /// ⚠ **Theirs, not ours.** These are directory names in somebody else's dist —
-/// `crate::apps::paths::APP_SETS` is the launcher's two sets and answers a
+/// `crate::domain::apps::paths::APP_SETS` is the launcher's two sets and answers a
 /// different question, and the two happening to share a word is exactly the
 /// confusion `apps::paths` warns about for type tags and tree paths.
 #[cfg(not(target_arch = "wasm32"))]
@@ -255,7 +255,7 @@ pub enum MintNote {
     /// **[MUST NOT]** act on the number either way (§2.1).
     SavesFormatUndeclared,
     /// ⭐ **This app's `category` decides a launcher chip and no chip maps it**
-    /// ([`crate::apps::category::unmapped_category`]) — `B-100`'s detector.
+    /// ([`crate::domain::apps::category::unmapped_category`]) — `B-100`'s detector.
     ///
     /// ⚠ **A report, never a refusal**, and the split matters: an unmapped
     /// category costs this app its **chip**, never its listing — it lands in
@@ -360,7 +360,7 @@ impl std::fmt::Display for MintError {
 }
 
 /// Read §5.1's `requires` **list** out of a source manifest into the resolved
-/// [`Requires`](crate::app_reach::Requires).
+/// [`Requires`](crate::domain::apps::app_reach::Requires).
 ///
 /// ⚠ **An empty array is the whole point and is NOT an error** — it is the
 /// publisher saying *this app needs no code capability*, which is the one fact
@@ -376,7 +376,7 @@ impl std::fmt::Display for MintError {
 fn requires_from_source(
     v: &serde_json::Value,
     app_id: &str,
-) -> Result<crate::app_reach::Requires, MintError> {
+) -> Result<crate::domain::apps::app_reach::Requires, MintError> {
     let bad = |why: String| MintError::BadRequires { id: app_id.to_string(), why };
     let arr = v
         .as_array()
@@ -388,7 +388,7 @@ fn requires_from_source(
             .ok_or_else(|| bad(format!("it holds a non-string entry {item}")))?;
         words.push(w);
     }
-    crate::app_reach::Requires::from_entries(&words)
+    crate::domain::apps::app_reach::Requires::from_entries(&words)
         .map_err(|e| bad(format!("unknown capability {:?}", e.0)))
 }
 
@@ -419,7 +419,7 @@ impl MintedApp {
     /// The §3 path this release is published at.
     #[cfg(any(test, feature = "demo-apps"))]
     pub fn release_path(&self) -> String {
-        crate::apps::catalog::release_path(&self.release, &self.entity.content_hash)
+        crate::domain::apps::catalog::release_path(&self.release, &self.entity.content_hash)
     }
 }
 
@@ -453,7 +453,7 @@ pub fn mint_release(
     publisher: &str,
     entry: &AppEntry,
     decls: &SourceDeclarations,
-    vocabulary: crate::app_reach::CatalogVocabulary,
+    vocabulary: crate::domain::apps::app_reach::CatalogVocabulary,
     html: &str,
     assets: &[IngestedBundle],
 ) -> Result<MintedApp, MintError> {
@@ -491,11 +491,11 @@ pub fn mint_release(
     // §6: services + reach off the deployed entry, handles and mounts off the
     // source manifest. One module owns all three mappings.
     let (mut requests, gaps) = AppRequests::from_legacy_entry(entry);
-    let (opens, dropped_opens) = crate::apps::requests::opens_from_legacy_opens(
+    let (opens, dropped_opens) = crate::domain::apps::requests::opens_from_legacy_opens(
         decls.opens.as_ref(),
     );
     let (mounts, dropped_mounts) =
-        crate::apps::requests::mounts_from_legacy_mounts(decls.mounts.as_ref());
+        crate::domain::apps::requests::mounts_from_legacy_mounts(decls.mounts.as_ref());
     requests.opens = opens;
     requests.mounts = mounts;
     for d in dropped_opens.into_iter().chain(dropped_mounts) {
@@ -524,7 +524,7 @@ pub fn mint_release(
     // R3: the payload is a content blob, never inline — chunked with the app
     // tier's existing chunker, so this module adds no constant (`B-60`).
     let store: Arc<dyn ContentStore> = Arc::new(MemoryContentStore::new());
-    let (payload_entry, closure) = crate::apps::assets::stage_bytes(html.as_bytes(), &store)
+    let (payload_entry, closure) = crate::domain::apps::assets::stage_bytes(html.as_bytes(), &store)
         .expect("staging a document in a memory store cannot fail");
     content.extend(closure);
 
@@ -594,13 +594,13 @@ pub fn mint_release(
     // `set_for_type` is the one place the games/apps split is decided, and the
     // fold's *set wins over category* rule means a canvas game's fine label
     // never decides a chip, so reporting it would be noise.
-    let set = crate::apps::paths::set_for_type(app_type.as_deref().unwrap_or(""));
+    let set = crate::domain::apps::paths::set_for_type(app_type.as_deref().unwrap_or(""));
     // ⚠ Over the category the chips actually FOLD — a `category:` tag first,
     // the field second (`apps::facets::category_of`) — so the note cannot
     // name a value the launcher no longer reads.
-    if let Some(c) = crate::apps::category::unmapped_category(
+    if let Some(c) = crate::domain::apps::category::unmapped_category(
         set,
-        crate::apps::facets::category_of(tags, category.as_deref()),
+        crate::domain::apps::facets::category_of(tags, category.as_deref()),
     ) {
         notes.push(MintNote::CategoryHasNoCoarseChip { category: c.to_string() });
     }
@@ -680,7 +680,7 @@ pub fn unmapped_categories(minted: &[MintedApp]) -> Vec<(String, usize)> {
 /// point of the split.
 #[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
 pub fn payload_kind_for(app_type: Option<&str>) -> PayloadKind {
-    if crate::apps::paths::is_l5_app(app_type) {
+    if crate::domain::apps::paths::is_l5_app(app_type) {
         PayloadKind::EntityPeer
     } else {
         PayloadKind::WebDocument
@@ -714,7 +714,7 @@ pub struct MintRefusal {
 pub fn mint_set(
     publisher: &str,
     publisher_name: Option<String>,
-    ing: &crate::apps::ingest::IngestedApps,
+    ing: &crate::domain::apps::ingest::IngestedApps,
     declarations: &BTreeMap<String, SourceDeclarations>,
 ) -> Result<(Vec<MintedApp>, AppCatalog, Vec<MintRefusal>), R7Violation> {
     let mut minted = Vec::new();
@@ -743,14 +743,14 @@ pub fn mint_set(
 /// the other set's apps simply gone, and nothing in the report saying so.
 ///
 /// ⚠ **The set does not survive into §2 and does not need to.** The launcher's
-/// grouping comes from [`crate::apps::launcher::set_for_release`], which is why
+/// grouping comes from [`crate::domain::apps::launcher::set_for_release`], which is why
 /// `A-113` was answered *grouping is the host's, no new field* — so flattening
 /// the sets here loses nothing a reader asks for.
 ///
 /// ⛔ **Refusals are per app and the caller MUST report them.** `B-69`'s rule
 /// one layer up: one publisher's broken manifest costs that app, never the
 /// list. The counter-rule is the caller's — see
-/// [`crate::publish_axes::AppsAxis::project`], which **fails the publish** when
+/// [`crate::domain::publish_axes::AppsAxis::project`], which **fails the publish** when
 /// every app refused, because that is the shape of *"you published from a tree
 /// and a tree read cannot mint"* and emitting an empty catalog over a live
 /// corpus is the one outcome worse than stopping.
@@ -758,7 +758,7 @@ pub fn mint_set(
 pub fn mint_publication(
     publisher: &str,
     publisher_name: Option<String>,
-    sets: &crate::apps::ingest::IngestedSets,
+    sets: &crate::domain::apps::ingest::IngestedSets,
 ) -> Result<(Vec<MintedApp>, AppCatalog, Vec<MintRefusal>), R7Violation> {
     let mut minted = Vec::new();
     let mut refusals = Vec::new();
@@ -777,7 +777,7 @@ pub fn mint_publication(
     // ⇒ `AP78` in one line: *adding a dimension to a cached thing — count the
     // keys that cover it, there is rarely one.* The key is the publisher, and
     // this loop is where every one of their sets is in scope at once.
-    let vocabulary = crate::app_reach::CatalogVocabulary::of(
+    let vocabulary = crate::domain::apps::app_reach::CatalogVocabulary::of(
         sets.values().flat_map(|ing| ing.catalog.entries.iter().map(|e| &e.requires)),
     );
     for ing in sets.values() {
@@ -798,9 +798,9 @@ pub fn mint_publication(
 #[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
 fn mint_into(
     publisher: &str,
-    ing: &crate::apps::ingest::IngestedApps,
+    ing: &crate::domain::apps::ingest::IngestedApps,
     declarations: &BTreeMap<String, SourceDeclarations>,
-    vocabulary: crate::app_reach::CatalogVocabulary,
+    vocabulary: crate::domain::apps::app_reach::CatalogVocabulary,
     minted: &mut Vec<MintedApp>,
     refusals: &mut Vec<MintRefusal>,
 ) {
@@ -844,10 +844,10 @@ pub fn content_closure(minted: &[MintedApp]) -> Vec<Entity> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app_reach::{Origins, Reach, Requires};
-    use crate::apps::datasets::{DatasetIndex, Supplier};
-    use crate::apps::format::{AppBundle, AppSize};
-    use crate::apps::requests::{AccessMode, Service};
+    use crate::domain::apps::app_reach::{Origins, Reach, Requires};
+    use crate::domain::apps::datasets::{DatasetIndex, Supplier};
+    use crate::domain::apps::format::{AppBundle, AppSize};
+    use crate::domain::apps::requests::{AccessMode, Service};
 
     const PUB: &str = "zPeerPublisher";
 
@@ -890,13 +890,13 @@ mod tests {
     /// ⭐ **The post-`AP-16` normal** — the producer's build declares
     /// `x-wasm`/`x-worker`, so an absent one is the publisher saying *no* and
     /// every entry is minted at its word (`B-82`).
-    const DECLARES: crate::app_reach::CatalogVocabulary =
-        crate::app_reach::CatalogVocabulary::DeclaresCodeCapabilities;
+    const DECLARES: crate::domain::apps::app_reach::CatalogVocabulary =
+        crate::domain::apps::app_reach::CatalogVocabulary::DeclaresCodeCapabilities;
 
     /// ⏳ **A producer whose whole build can say neither word** — a dist or a
     /// catalog from before 2026-11-04. The dated widening's only remaining arm.
-    const PRE: crate::app_reach::CatalogVocabulary =
-        crate::app_reach::CatalogVocabulary::PreCodeCapabilities;
+    const PRE: crate::domain::apps::app_reach::CatalogVocabulary =
+        crate::domain::apps::app_reach::CatalogVocabulary::PreCodeCapabilities;
 
     fn declarations() -> SourceDeclarations {
         SourceDeclarations::from_manifest(
@@ -914,8 +914,8 @@ mod tests {
 
     fn one_bundle(app: &str, bundle: &str) -> IngestedBundle {
         let store: Arc<dyn ContentStore> = Arc::new(MemoryContentStore::new());
-        let mut index = crate::apps::assets::AssetIndex::default();
-        let (entry, content) = crate::apps::assets::stage_bytes(b"vmlinuz-bytes", &store).unwrap();
+        let mut index = crate::domain::apps::assets::AssetIndex::default();
+        let (entry, content) = crate::domain::apps::assets::stage_bytes(b"vmlinuz-bytes", &store).unwrap();
         index.entries.insert("boot/vmlinuz".to_string(), entry);
         IngestedBundle { app_id: app.into(), bundle: bundle.into(), index, content }
     }
@@ -995,7 +995,7 @@ mod tests {
             .expect("the payload blob is published with the release");
         assert_eq!(payload.content_hash, r.payload);
         assert_eq!(
-            crate::apps::release::resolve_payload(r, |h| app
+            crate::domain::apps::release::resolve_payload(r, |h| app
                 .content
                 .iter()
                 .find(|e| &e.content_hash == h)
@@ -1007,7 +1007,7 @@ mod tests {
         // …and the release reads back out of its own entity unchanged, so what
         // is published is what was minted.
         assert_eq!(AppRelease::from_entity(&app.entity).unwrap(), *r);
-        assert_eq!(app.release_path(), crate::apps::catalog::release_path(r, &app.entity.content_hash));
+        assert_eq!(app.release_path(), crate::domain::apps::catalog::release_path(r, &app.entity.content_hash));
     }
 
     /// ⭐⭐ **`B-100`'s detector fires at mint, and the set decides whether it
@@ -1144,7 +1144,7 @@ mod tests {
     ///
     /// Both arms run at [`PRE`], which is the only arm the widening survives
     /// on: a 2-app fixture needing no code capability can **never** reach
-    /// [`DECLARES`], because [`crate::app_reach::CatalogVocabulary::of`] counts
+    /// [`DECLARES`], because [`crate::domain::apps::app_reach::CatalogVocabulary::of`] counts
     /// positive declarations only. So before this, the honest minimal publisher
     /// and the pre-`AP-16` legacy corpus were the same input, and every release
     /// such a publisher cut disclosed `wasm` + `worker` they never asked for.
@@ -1254,10 +1254,10 @@ mod tests {
     /// (`AP78`: *count the keys that cover it, there is rarely one*).
     #[test]
     fn a_publishers_vocabulary_spans_every_set_so_a_silent_set_is_not_widened() {
-        let mut sets = crate::apps::ingest::IngestedSets::new();
+        let mut sets = crate::domain::apps::ingest::IngestedSets::new();
 
         // The `apps` set: one declarer, as `entity-apps` ships.
-        let mut apps = crate::apps::ingest::IngestedApps::default();
+        let mut apps = crate::domain::apps::ingest::IngestedApps::default();
         apps.catalog.entries.push(AppEntry {
             id: "alpine".into(),
             requires: Requires { eval: false, wasm: true, worker: true },
@@ -1266,7 +1266,7 @@ mod tests {
         apps.bundles.push(("alpine".into(), AppBundle::new("<!doctype html>")));
 
         // The `games` set: **not one declarer**, which is the real corpus.
-        let mut games = crate::apps::ingest::IngestedApps::default();
+        let mut games = crate::domain::apps::ingest::IngestedApps::default();
         games.catalog.entries.push(AppEntry { id: "war".into(), ..Default::default() });
         games.bundles.push(("war".into(), AppBundle::new("<!doctype html>")));
 
@@ -1322,7 +1322,7 @@ mod tests {
         );
 
         // …and through `mint_set`, where a missing manifest is the other road.
-        let mut ing = crate::apps::ingest::IngestedApps::default();
+        let mut ing = crate::domain::apps::ingest::IngestedApps::default();
         ing.catalog.entries.push(entry.clone());
         ing.bundles.push(("tinycore".into(), AppBundle::new("<!doctype html>")));
         ing.assets.push(one_bundle("tinycore", "image"));
@@ -1346,7 +1346,7 @@ mod tests {
     /// R7-checked, and the content closure is deduplicated across apps.
     #[test]
     fn a_set_mints_into_a_catalog_that_pins_every_release_hash() {
-        let mut ing = crate::apps::ingest::IngestedApps::default();
+        let mut ing = crate::domain::apps::ingest::IngestedApps::default();
         let mut decls = BTreeMap::new();
         for (id, html) in [("tinycore", "<!doctype html><title>tc</title>"), ("war", "<!doctype html>")] {
             ing.catalog.entries.push(AppEntry {
@@ -1441,7 +1441,7 @@ mod tests {
     #[test]
     fn only_an_l5_payload_is_not_a_web_document() {
         assert_eq!(
-            payload_kind_for(Some(crate::apps::paths::APP_TYPE_L5)),
+            payload_kind_for(Some(crate::domain::apps::paths::APP_TYPE_L5)),
             PayloadKind::EntityPeer
         );
         for t in [Some("canvas-game"), Some("tool"), Some("calendar"), None] {
@@ -1513,7 +1513,7 @@ mod tests {
             return;
         };
         let dist = std::path::PathBuf::from(dist);
-        let sets = crate::apps::ingest::read_dist(&dist).expect("the dist reads");
+        let sets = crate::domain::apps::ingest::read_dist(&dist).expect("the dist reads");
         // ⛔⛔ **Derived across EVERY set, and this instrument used to call
         // `mint_set` per set — which would have measured the bug rather than the
         // corpus.** All six declarers are `type: "tool"`, so a per-set
@@ -1521,7 +1521,7 @@ mod tests {
         // widened that are not. ⚠ `mint_publication` is the production spelling
         // and gets this right; the instrument has to agree with it or the number
         // it prints is about neither the corpus nor the code (`AP78`).
-        let vocabulary = crate::app_reach::CatalogVocabulary::of(
+        let vocabulary = crate::domain::apps::app_reach::CatalogVocabulary::of(
             sets.values().flat_map(|ing| ing.catalog.entries.iter().map(|e| &e.requires)),
         );
         println!("mint: catalog vocabulary across every set = {vocabulary:?}");

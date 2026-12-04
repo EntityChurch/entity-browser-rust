@@ -14,7 +14,7 @@
 //! POSIX ustar, written by hand: ~60 lines, no dependency, and the same rule the
 //! VMs' `vm-sdk.js makeTar` follows, so a folder that left a machine and a folder
 //! that left the File Manager open the same way. Compression is the browser's
-//! own `CompressionStream('gzip')` (`crate::ops::gzip`), not a crate.
+//! own `CompressionStream('gzip')` (`crate::adapters::entity::ops::gzip`), not a crate.
 //!
 //! Two things a naive writer gets wrong, both tested:
 //! - **a name longer than 100 bytes** is split at a `/` into ustar's 155-byte

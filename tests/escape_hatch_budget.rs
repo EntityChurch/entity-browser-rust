@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 /// `peers.rs` is the hatches' definition home (defs + internal self-calls
 /// + the `#[cfg(test)] test_seed_ctx` accessor) — not a caller budget.
-const HOME_FILE: &str = "src/adapters/peers.rs";
+const HOME_FILE: &str = "src/adapters/entity/peers.rs";
 
 /// Files allowed to call `Peers::direct_peer_context` (Direct-only L0
 /// `PeerContext`). The arm-aware *write* seeds (site-mode, origins,
@@ -152,7 +152,7 @@ fn direct_peer_shared_callers_are_budgeted() {
 /// modules stripped) each file that does is named here with its reason; a new one turns this red.
 const KERNEL_REACH: &[&str] = &[".peer_shared(", ".shared()", "content_store.put(", "location_index."];
 const KERNEL_REACH_ALLOWED: &[&str] = &[
-    "src/adapters/peers.rs",                    // the roads' home: boot starts the engines (`start_engines`)
+    "src/adapters/entity/peers.rs",                    // the roads' home: boot starts the engines (`start_engines`)
     "src/domain/content_site/signed_root.rs", // native `publish` only: the publisher signs its own root on its own peer
     "src-tauri/src/lib.rs",            // the desktop node's boot starts its engines
 ];

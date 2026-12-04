@@ -8,7 +8,7 @@ writers by hand (`Peers::read_for_write` -> `WriteBase::{Here, Absent, NotYet}`)
 and the charter's AP96 entry names what was missing: a check that a new one has
 not appeared.
 
-What it counts, per function body outside `#[cfg(test)]` modules: a synchronous
+What it counts, per function body outside test-gated items (`tools/rustlex.py`): a synchronous
 `get_entity(` whose answer is defaulted or presence-tested in the same statement
 (`unwrap_or_default()`, `unwrap_or(`, `unwrap_or_else(`, `.is_some()`,
 `.is_none()`, `.is_some_and(`), in a function that also writes
@@ -38,6 +38,9 @@ import os
 import re
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from rustlex import strip, strip_test_items  # noqa: E402  (the shared lexer, plan §3b Q3)
+
 ROOT = os.path.normpath(os.path.join(os.path.dirname(__file__), ".."))
 BASELINE = os.path.join(ROOT, "tools", "write-over-read-lint-baseline.txt")
 KEY = "write_over_read"
@@ -48,37 +51,6 @@ DEFAULTED = re.compile(
 )
 WRITE = re.compile(r"\bdispatch_write\(|\bseed_write\(|\.put\(|\bput_entity\(")
 FN = re.compile(r"\bfn\s+(\w+)\s*(<[^>{]*>)?\s*\(")
-
-
-def strip_test_modules(text):
-    """Drop every `#[cfg(test)]` item body (the module or fn after it)."""
-    out, i = [], 0
-    for m in re.finditer(r"#\[cfg\(test\)\]", text):
-        if m.start() < i:
-            continue
-        out.append(text[i:m.start()])
-        brace = text.find("{", m.end())
-        semi = text.find(";", m.end())
-        if brace == -1 or (semi != -1 and semi < brace):
-            i = m.end()
-            continue
-        depth, j = 0, brace
-        while j < len(text):
-            if text[j] == "{":
-                depth += 1
-            elif text[j] == "}":
-                depth -= 1
-                if depth == 0:
-                    break
-            j += 1
-        i = j + 1
-    out.append(text[i:])
-    return "".join(out)
-
-
-def strip_comments(text):
-    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
-    return re.sub(r"//[^\n]*", "", text)
 
 
 def fn_bodies(text):
@@ -100,8 +72,10 @@ def fn_bodies(text):
 
 
 def read_text(path):
+    """Product code through the shared lexer (`tools/rustlex.py`): comments and strings out, and
+    every test-gated item. This file's own regex cut a line at a `//` inside a string."""
     with open(path, encoding="utf-8") as f:
-        return strip_comments(strip_test_modules(f.read()))
+        return strip_test_items(strip(f.read()))
 
 
 def defaulted_reads(body):

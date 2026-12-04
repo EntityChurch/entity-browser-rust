@@ -739,7 +739,7 @@ The three ways content reaches the desktop app:
 - ⛔ **DO NOT FRONT THIS TREE WITH A `Content-Security-Policy` HEADER UNLESS YOU
   HAVE READ WHAT IT DOES TO THE APPS.** An app runs in a `srcdoc` iframe, which
   **inherits the embedding page's policy**, and the host already injects a
-  measured per-app policy inside the frame (`src/domain/app_reach.rs`). Your header
+  measured per-app policy inside the frame (`src/domain/apps/app_reach.rs`). Your header
   does not replace that one — the two **intersect**, and the narrower of the two
   wins per directive. A header that looks locked-down for the SPA
   (`default-src 'self'`) reads to an app frame as `'none'`, because an app frame
@@ -788,7 +788,7 @@ Code entry points:
 - Profiles, posture presets, `BootSurface` — `src/shell/session_config.rs`
 - Publish command (CLI, `--deployment-config`, identity seed, `dist/` layout) —
   `src/domain/content_site/publish.rs`
-- Runtime system-peer seed / per-browser identity — `src/adapters/persistence.rs`
+- Runtime system-peer seed / per-browser identity — `src/adapters/storage/persistence.rs`
   (`system_seed`)
 - Boot application of the config — `src/shell/app/mod.rs` (`boot_load`) and
   `src/shell/boot_fast_paint.rs`

@@ -41,7 +41,7 @@
 //!
 //! ## Why every name here starts with `x-`
 //!
-//! For the reason [`crate::app_files`] gives: the message contract and the
+//! For the reason [`crate::domain::apps::app_files`] gives: the message contract and the
 //! catalog belong to entity-apps, and we have said we will not mint vocabulary
 //! in them unilaterally. If they rule on a shape, the rename is this module's
 //! constants and one catalog key.
@@ -63,8 +63,8 @@ use entity_store::ContentStore;
 #[cfg(not(target_arch = "wasm32"))]
 use entity_store::MemoryContentStore;
 
-use crate::asset_store::{self, ResolveError};
-use crate::site_format::CANONICAL_CHUNK_SIZE;
+use crate::adapters::storage::asset_store::{self, ResolveError};
+use crate::base::site_format::CANONICAL_CHUNK_SIZE;
 
 /// The catalog key an app sets to the list of bundle names it reads.
 pub const MANIFEST_KEY: &str = "x-assets";
@@ -340,7 +340,7 @@ pub struct AssetSource {
     /// means answer from the local tree only.
     pub origin: Option<String>,
     /// The declared bundles, **each carrying how its index is named**
-    /// ([`crate::apps::datasets::IndexBinding`]).
+    /// ([`crate::domain::apps::datasets::IndexBinding`]).
     ///
     /// ⏳ `LegacyPointer` off a deployed catalog entry — a tree path, which can
     /// move under a reader, so it needs a currency check per launch.
@@ -348,7 +348,7 @@ pub struct AssetSource {
     /// go stale, so it needs none. **That difference is the whole of increment
     /// 5's "one row of the migration table is a DELETION"**, and it reaches the
     /// player here.
-    pub bundles: Vec<crate::apps::datasets::BundleBinding>,
+    pub bundles: Vec<crate::domain::apps::datasets::BundleBinding>,
 }
 
 impl AssetSource {
@@ -366,7 +366,7 @@ impl AssetSource {
 
 /// Why the host did not answer a request with bytes. **Each names whose
 /// problem it is**, because an app author and a publisher go to different
-/// places for each — [`crate::app_files::Refusal`]'s rule.
+/// places for each — [`crate::domain::apps::app_files::Refusal`]'s rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
     /// The app's catalog entry does not declare this bundle. The app's defect,
@@ -667,7 +667,7 @@ mod tests {
     /// must agree are a list and a liability.
     #[test]
     fn a_sources_names_are_what_admission_checks_whichever_shape_bound_them() {
-        use crate::apps::datasets::{BundleBinding, IndexBinding};
+        use crate::domain::apps::datasets::{BundleBinding, IndexBinding};
         let pinned = AssetSource {
             apps_peer: "2KPub".into(),
             set: "apps".into(),

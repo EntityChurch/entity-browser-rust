@@ -1,15 +1,15 @@
 //! Settings window DOM renderer — pure consumer of
-//! [`SettingsOutput`](crate::views::settings::output::SettingsOutput).
+//! [`SettingsOutput`](crate::shell::views::settings::output::SettingsOutput).
 //!
 //! Every group is a bounded card (S2) and every control is a shared atom
 //! (S8): `components::select` (wrapped in `field`), `components::checkbox`,
 //! `components::radio`. The `name` / `data-kind` attributes are stable DOM
 //! hooks the e2e drives — keep them when touching a control.
 
-use crate::dom::components;
-use crate::dom::theme;
-use crate::dom::util::{self, DomCtx};
-use crate::views::settings::output::SettingsOutput;
+use crate::shell::dom::components;
+use crate::shell::dom::theme;
+use crate::shell::dom::util::{self, DomCtx};
+use crate::shell::views::settings::output::SettingsOutput;
 
 use web_sys::Element;
 
@@ -122,7 +122,7 @@ fn render_appearance(parent: &Element, output: &SettingsOutput, ctx: &DomCtx) {
 fn render_windows(parent: &Element, output: &SettingsOutput, ctx: &DomCtx) {
     let card = components::card(&crate::i18n::t("settings.windows", &[]));
 
-    // Window arrangement (`crate::windowing_mode`).
+    // Window arrangement (`crate::shell::windowing::windowing_mode`).
     //
     // ⭐⭐ **RADIO ROWS, each carrying its own one-line description** — and this
     // replaced a `<select>` plus a constant *"How slots work"* disclosure that
@@ -173,7 +173,7 @@ fn render_windows(parent: &Element, output: &SettingsOutput, ctx: &DomCtx) {
             &[(
                 "mode",
                 &crate::i18n::t(
-                    crate::windowing_mode::WindowingMode::from_key(live).label_key(),
+                    crate::shell::windowing::windowing_mode::WindowingMode::from_key(live).label_key(),
                     &[],
                 ),
             )],
@@ -186,7 +186,7 @@ fn render_windows(parent: &Element, output: &SettingsOutput, ctx: &DomCtx) {
         util::append(&card, &h);
     }
 
-    // The tiled mode's named arrangement (`crate::tiling`). Directly under the
+    // The tiled mode's named arrangement (`crate::shell::windowing::tiling`). Directly under the
     // mode it belongs to, and present whatever the mode is — its hint says
     // whether it is in force, because a control that disappears when you change
     // the row above it reads as a glitch.
@@ -222,7 +222,7 @@ fn render_windows(parent: &Element, output: &SettingsOutput, ctx: &DomCtx) {
         ),
     );
 
-    // ⭐ Where a new window appears (`crate::window_order`). Under the two
+    // ⭐ Where a new window appears (`crate::shell::windowing::window_order`). Under the two
     // controls that decide what the surface looks like, because it is the third
     // question about the same surface — and it is one control rather than one
     // per layout for the reason it exists at all: the column, the row, the
@@ -482,8 +482,8 @@ fn render_storage(parent: &Element, output: &SettingsOutput, ctx: &DomCtx) {
             "settings.unsaved_limit.counts",
             &[(
                 "ceiling",
-                &crate::persistence::unsaved_limit::size_label(
-                    crate::monitor::alloc::MAX_MEMORY_BYTES as u64 >> 20,
+                &crate::adapters::storage::persistence::unsaved_limit::size_label(
+                    crate::shell::monitor::alloc::MAX_MEMORY_BYTES as u64 >> 20,
                 ),
             )],
         )),

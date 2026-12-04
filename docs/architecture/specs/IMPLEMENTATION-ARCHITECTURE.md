@@ -83,13 +83,12 @@ copies `assets/sw.js` (service worker) and `assets/entity-worker-loader.js`.
 
 ### Entry points
 
-- **WASM** (`src/main.rs`, `#[wasm_bindgen(start)]`): the only UI path. Sets the
-  panic hook + tracing, then runs the owned boot sequence (`src/adapters/boot.rs`) and
-  installs a `requestAnimationFrame` loop.
-- **Native** (`src/main.rs`, `#[cfg(not(wasm32))]`): **no UI.** It is the
-  headless home of the `publish` pipeline — `entity-browser publish [OUT_DIR]
-  …` dispatches to `content_site::publish::run`; any other invocation prints a
-  redirect to the active build targets and exits non-zero.
+- **WASM** (`src/main.rs`, `#[wasm_bindgen(start)]`): the only UI path. A one-line wrapper over
+  `shell::app::start::start` (`src/shell/app/start.rs`), which is the boot below.
+- **Native** (`src/main.rs`, `#[cfg(not(wasm32))]`): **no UI.** `main` calls `shell::cli::main`
+  (`src/shell/cli/mod.rs`), the command line: `publish` (`domain::content_site::publish::run`),
+  `registry` (`domain::content_site::registry_publish::run`) and `builds`
+  (`shell::cli::build_slots::run`). Any other invocation prints the usage and exits non-zero.
 - **Tauri**: the same WASM frontend runs in a WebKitGTK WebView. The Tauri-side
   Rust binary (`src-tauri/`) creates the window, injects a console bridge, and
   exposes IPC commands to spawn/manage native backend peers.
@@ -97,28 +96,36 @@ copies `assets/sw.js` (service worker) and `assets/entity-worker-loader.js`.
 ### Boot sequence (WASM/Tauri)
 
 Boot is classified once, in `EntityApp::boot_load` (`src/shell/app/boot.rs`), right after
-the durable session-config read (`BootClass` in `src/adapters/boot.rs`: cold / warm /
+the durable session-config read (`BootClass` in `src/adapters/boot/mod.rs`: cold / warm /
 ephemeral). On a durable substrate (IndexedDB or OPFS) a boot is *returning* when a session
 config was already persisted; off one, when a keypair was. What stops a returning boot being
 re-seeded as cold is that every default is seeded only if absent, and the overlay re-point is
-gated on the config read. The class records the same facts and is logged. In outline:
+gated on the config read. The class records the same facts and is logged.
 
-1. Panic hook + WASM tracing (`configured_log_level()` honors `?log=` /
-   `localStorage entity_log_level`, default INFO release / DEBUG dev).
-2. Optional **Phase-1 fast paint** (`src/shell/boot_fast_paint.rs`) — peer-free HTTP
-   paint of a configured site overlay before the peer spins up.
-3. Resolve the durable session config (a persisted config always wins on a warm
-   boot; otherwise the build-time `ENTITY_STARTUP_SURFACE` / per-domain
-   `/entity-deployment.json` seeds the absent-config case — `put_if_absent`, so
-   it never clobbers).
-4. Bring up the **primary SDK** and the durable store arm (IDB by default; see
-   *Storage* below), read the authoritative peer **roster**, and join each id to
-   its localStorage vault key to spawn data peers.
-5. Register the window roster (`window_registry::standard_window_types` —
-   19 types, drift-guarded) and land on the configured **boot surface**
-   (a `Window{peer,type}` or a `SiteRef`, possibly the `?boot_window=` / `?site=`
-   ephemeral override).
-6. Each peer's event bridge is spawned via `spawn_local`; the rAF loop starts.
+**The boot path, in order, file by file:**
+
+| # | step | where |
+|---|---|---|
+| 1 | tracing level (`?log=`, `localStorage entity_log_level`), the allocation monitor, the IndexedDB store configured | `src/shell/app/start.rs` |
+| 2 | `?systemrecovery` yields the page to the recovery console in `index.html`; `?app-host=` runs an embedded program instead of the app | `src/shell/app/start.rs`, `src/shell/app_host/` |
+| 3 | the boot surface names its step; theme tokens, the site appearance, and the locale's `lang`/`dir`, all before the first paint | `src/adapters/boot/boot_progress.rs`, `src/base/theme_tokens.rs`, `src/base/i18n.rs` |
+| 4 | **Phase-1 fast paint**: a peer-free HTTP paint of a configured home site, racing the peer boot | `src/shell/boot_fast_paint.rs` |
+| 5 | the arm: Direct + IndexedDB by default, Worker + OPFS on `?worker=1` | `src/adapters/browser/capabilities.rs`, `src/shell/app/start.rs` |
+| 6 | the identity seed and the peer key vault settled, before anything derives a key from them | `src/adapters/storage/persistence.rs` |
+| 7 | multi-tab election: a secondary tab stays ephemeral and says so | `src/adapters/browser/multitab.rs` |
+| 8 | a profile a newer build saved is refused, not opened | `src/adapters/storage/storage_durability/` |
+| 9 | construction (`EntityApp::new_wasm` / `new_wasm_worker`): tombstoned OPFS and IndexedDB stores dropped, the key vault read, the primary SDK and its store up, and `build_wasm_app` registering `standard_window_types` | `src/shell/app/mod.rs`, `src/adapters/storage/{opfs_cleanup,idb_cleanup}.rs`, `src/shell/windowing/window_registry.rs` |
+| 10 | **phase 1** (`boot_load`): the peer roster, the window index, the session config, publisher records; `BootClass` classified after the config read | `src/shell/app/boot.rs`, `src/adapters/boot/mod.rs` |
+| 11 | the honesty banners (storage durability, an insecure origin, no WebRTC) and the persistent-storage request | `src/adapters/storage/storage_durability/`, `src/adapters/connectivity/readiness.rs` |
+| 12 | the frozen-frame watchdog | `src/adapters/browser/watchdog.rs` |
+| 13 | the `requestAnimationFrame` loop, with the `FRAME SKIP` wedge tracker; `frame_loop_live` arms the hold failsafe | `src/shell/app/start.rs`, `src/adapters/browser/frame_wedge.rs` |
+| 14 | **phase 2** (`boot_phase2`), behind the live loop (`?boot=inline` runs it first): the deployment document, content origins, the home site; then the boot surface comes down | `src/shell/app/boot.rs`, `src/shell/deployment_config.rs` |
+| 15 | the newer-build check armed | `src/shell/build_update.rs` |
+
+A persisted session config always wins on a warm boot; otherwise the build-time
+`ENTITY_STARTUP_SURFACE` or the per-domain `/entity-deployment.json` seeds the absent-config case
+(`put_if_absent`, so it never clobbers). The boot surface lands on a `Window{peer,type}` or a
+`SiteRef`, or the `?boot_window=` / `?site=` ephemeral override.
 
 ### Frame loop
 
@@ -126,7 +133,7 @@ gated on the config read. The class records the same facts and is logged. In out
 `try_borrow_mut()` (logs + skips a frame instead of panicking on RefCell
 contention). The loop body is wrapped in `catch_unwind` (hence
 `panic = "unwind"`) so a single frame panic is contained, surfaced, and the app
-keeps running. A **watchdog** (`src/adapters/watchdog.rs`) detects a stalled frame.
+keeps running. A **watchdog** (`src/adapters/browser/watchdog.rs`) detects a stalled frame.
 
 ### Action dispatch
 
@@ -192,12 +199,12 @@ holding a clonable `Arc<PeerShared>`) — **not** struct fields on `Peers`/the S
 
 ### Peer identity, roster & persistence
 
-- **Roster** (`src/shell/roster.rs`) — the authoritative peer list at `system/roster/`
+- **Roster** (`src/shell/windowing/roster.rs`) — the authoritative peer list at `system/roster/`
   in the durable primary tree; boot reads it and spawns data peers.
 - **Vault** — private keys stay in localStorage (`entity_peers`, set A); boot
   joins each roster id to its vault key. `src/base/vault_codec.rs` owns the codec.
   The system peer's seed has a second, strict IndexedDB copy
-  (`src/adapters/persistence/identity_keep.rs`), committed before the peer is built,
+  (`src/adapters/storage/persistence/identity_keep.rs`), committed before the peer is built,
   because Firefox writes `localStorage` to disk lazily and a crash soon after
   a first boot could otherwise keep the database and lose the identity.
 - A peer is identified everywhere by its **seed-derived id**
@@ -261,7 +268,7 @@ it, on every surface, rather than booting an empty profile over it.
 
 ### Boot storage status
 
-`src/storage_durability.rs` names which store this boot got, and says so
+`src/adapters/storage/storage_durability/` names which store this boot got, and says so
 honestly when it is not a durable one:
 
 | Status | Meaning |
@@ -274,7 +281,7 @@ honestly when it is not a durable one:
 
 While saving is failing, a banner stays up until it recovers; it has no
 dismiss button, because the writes it describes are still not on disk.
-Multi-tab election lives in `src/adapters/multitab.rs`.
+Multi-tab election lives in `src/adapters/browser/multitab.rs`.
 
 `navigator.storage.persist()` is requested at boot in a browser. Until the
 origin is granted persistent storage, the browser may evict it (the "saved
@@ -317,7 +324,7 @@ CSS custom properties inherit). **Reactivity is subscription-driven** — the
 snapshot/`compute_legacy_hash` polling mechanism was **removed in Phase 4**:
 
 - On window-factory creation, the window subscribes (via `WindowWatch`,
-  `src/adapters/window_watch.rs` wrapping `ctx.store().subscribe(prefix, cb)`) to the tree
+  `src/adapters/entity/window_watch.rs` wrapping `ctx.store().subscribe(prefix, cb)`) to the tree
   paths its render reads.
 - A tree write fires the broadcast → the subscription callback flips a per-window
   **dirty flag**.
@@ -409,5 +416,5 @@ App-tier display state (event log, connections) is **tree-backed**, not held in
   forwards `console.*`, `window.error` (WASM RuntimeError + stack), and
   `unhandledrejection` to the backend via `invoke("webview_log")`, plus a WASM
   memory monitor.
-- **Inspectability** (`src/adapters/inspect_router.rs`, `src/adapters/diagnostics.rs`): chain
+- **Inspectability** (`src/adapters/entity/inspect_router.rs`, `src/adapters/browser/diagnostics.rs`): chain
   trace, path tap, and wire recorder windows tap the live dispatch/wire surface.

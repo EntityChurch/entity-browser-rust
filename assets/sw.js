@@ -324,7 +324,7 @@ async function cacheFirst(req) {
 // after the connection eventually times out (which can take 30-60 seconds),"
 // leaving "loading spinners spinning endlessly."
 //
-// Keep this in step with `BOOT_FETCH_DEADLINE_MS` in `src/adapters/net.rs`. They are two
+// Keep this in step with `BOOT_FETCH_DEADLINE_MS` in `src/adapters/browser/net.rs`. They are two
 // tiers of the same discipline (D23) and a user hitting one hits the other.
 const NETWORK_DEADLINE_MS = 3000;
 

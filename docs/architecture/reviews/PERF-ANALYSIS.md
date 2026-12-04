@@ -258,7 +258,7 @@ Stage F closed the last window above 1 ms after Stage C. Peer
 Connections measured **8.8 ms avg / 13.0 ms max with 0 Gets and 0
 tree_listings** (§0) — pure DOM-build cost, not data work.
 
-**Root cause:** `render_qr_section` (`src/dom/peer_connections.rs`)
+**Root cause:** `render_qr_section` (`src/shell/dom/peer_connections.rs`)
 called `generate_qr_svg(&output.qr_payload)` on *every* render:
 Reed-Solomon encode → an SVG string with one `<rect>` per QR module
 → `set_inner_html` parse of that string. The QR `<details>` ships
@@ -347,7 +347,7 @@ signatures live on it.
 
 ## 3. The Entity Tree refactor — what it actually means
 
-Current render path (`src/views/entity_tree/model.rs:176-205`):
+Current render path (`src/shell/views/entity_tree/model.rs:176-205`):
 
 ```rust
 let entries = peers.tree_listing(&self.peer_id, "");      // O(N)
@@ -461,7 +461,7 @@ maintained in memory; tree writes update the ring.
 
 ## 5. Latent gap not closed by Ask 1 — worker-side `cache_list().len()`
 
-Worker mode's count APIs (`src/peers_worker.rs:142-151`):
+Worker mode's count APIs (`src/adapters/entity/peers_worker.rs:142-151`):
 
 ```rust
 pub fn entity_count_estimate(&self, peer_id: &str) -> usize {
@@ -580,5 +580,5 @@ side is also tractable.
   (1 + 2 landed; 3 + 4 deferred; 5 candidate for next round)
 - `EXPLORATION-EMIT-DURABILITY-AND-DELIVERY.md` §28 — system
   guarantees + composition synthesis
-- Internal: `src/views/{entity_tree,knowledge_base,event_log,query_console}/model.rs`
-- Internal: `src/peers_worker.rs:142` (worker count gap), `src/event_log_writer.rs:124` (shared reader)
+- Internal: `src/shell/views/{entity_tree,knowledge_base,event_log,query_console}/model.rs`
+- Internal: `src/adapters/entity/peers_worker.rs:142` (worker count gap), `src/adapters/storage/event_log_writer.rs:124` (shared reader)

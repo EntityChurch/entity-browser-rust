@@ -12,7 +12,7 @@
 
 use entity_entity::Entity;
 
-/// The catalog key an app sets to `true` to ask for the person's files (`crate::app_fs`). Here,
+/// The catalog key an app sets to `true` to ask for the person's files (`crate::domain::apps::app_fs`). Here,
 /// not in `app_fs`, because the codec reads it and `app_fs` is built on `apps`.
 pub const FS_MANIFEST_KEY: &str = "x-fs";
 
@@ -57,17 +57,17 @@ pub struct AppEntry {
     /// `srcdoc`). `None` on older catalogs that predate the field.
     pub app_type: Option<String>,
     /// The app opted in to the host's file verbs (catalog key
-    /// [`crate::app_files::MANIFEST_KEY`], `x-files`). A **local extension**
+    /// [`crate::domain::apps::app_files::MANIFEST_KEY`], `x-files`). A **local extension**
     /// until entity-apps rules on the contract — see `app_files`. `false` for
     /// every catalog that does not carry the key, which is every catalog today.
     pub files: bool,
     /// The asset bundles the app reads by key (catalog key
-    /// [`crate::apps::assets::MANIFEST_KEY`], `x-assets`). A **local extension**,
+    /// [`crate::domain::apps::assets::MANIFEST_KEY`], `x-assets`). A **local extension**,
     /// like `files`. Empty for every catalog that does not carry the key, and an
     /// empty list encodes to the pre-existing catalog bytes.
     pub assets: Vec<String>,
     /// The app keeps working files through the host (catalog key
-    /// [`crate::apps::workspace::MANIFEST_KEY`], `x-workspace`). A **local
+    /// [`crate::domain::apps::workspace::MANIFEST_KEY`], `x-workspace`). A **local
     /// extension**, like `files`; `false` encodes to the pre-existing bytes.
     pub workspace: bool,
     /// The app asks for the person's files (catalog key
@@ -75,7 +75,7 @@ pub struct AppEntry {
     /// `false` encodes to the pre-existing bytes, like `files`.
     pub fs: bool,
     /// The network origins the app intends to contact, per element kind
-    /// ([`REACH_KEY`]). **[`crate::app_reach::Reach::DENY`] for every catalog
+    /// ([`REACH_KEY`]). **[`crate::domain::apps::app_reach::Reach::DENY`] for every catalog
     /// that does not carry the key, which is every catalog shipped today** —
     /// and a denying reach encodes to the pre-existing bytes.
     ///
@@ -86,11 +86,11 @@ pub struct AppEntry {
     /// catalog entry, so this spelling moves when the release type lands; what
     /// does not move is the value's shape, which is why the enforcement in
     /// `app_reach` is written against the shape and not against the location.
-    pub reach: crate::app_reach::Reach,
+    pub reach: crate::domain::apps::app_reach::Reach,
     /// The **code capabilities** the app declared it requires (today: catalog
-    /// keys [`crate::app_reach::EVAL_KEY`], [`crate::app_reach::WASM_KEY`] and
-    /// [`crate::app_reach::WORKER_KEY`]). Default
-    /// [`Requires::NONE`](crate::app_reach::Requires::NONE) — no capability
+    /// keys [`crate::domain::apps::app_reach::EVAL_KEY`], [`crate::domain::apps::app_reach::WASM_KEY`] and
+    /// [`crate::domain::apps::app_reach::WORKER_KEY`]). Default
+    /// [`Requires::NONE`](crate::domain::apps::app_reach::Requires::NONE) — no capability
     /// beyond what the payload format itself forces — and a `NONE` requires
     /// encodes to the pre-existing catalog bytes.
     ///
@@ -100,9 +100,9 @@ pub struct AppEntry {
     /// `app_reach`'s module doc has the argument. A `Requires` rather than a
     /// bare `bool` because §2.1's `requires` is a list and this entry is what
     /// it decodes into when its vocabulary lands.
-    pub requires: crate::app_reach::Requires,
+    pub requires: crate::domain::apps::app_reach::Requires,
     /// APPLICATION DRAFT 7 am. 1's `tags` — open lowercase words, `key:value`
-    /// facets among them ([`crate::apps::facets`], `B-146`). **Empty for every
+    /// facets among them ([`crate::domain::apps::facets`], `B-146`). **Empty for every
     /// catalog that does not carry the key**, and an empty list encodes as an
     /// absent key, so a catalog without tags keeps its pre-existing bytes.
     pub tags: Vec<String>,
@@ -126,12 +126,12 @@ pub const REACH_KEY: &str = "reach";
 pub const TAGS_KEY: &str = "tags";
 
 /// Decode a `tags` array: every **text** element, normalized
-/// ([`crate::apps::facets::normalize`]). A non-text element is dropped and a
+/// ([`crate::domain::apps::facets::normalize`]). A non-text element is dropped and a
 /// non-array value reads as no tags — lossy and never a refusal, because tags
 /// are presentation and decide nothing that runs.
 pub fn decode_tags(v: &ciborium::Value) -> Vec<String> {
     match v.as_array() {
-        Some(items) => crate::apps::facets::normalize(items.iter().filter_map(|x| x.as_text())),
+        Some(items) => crate::domain::apps::facets::normalize(items.iter().filter_map(|x| x.as_text())),
         None => Vec::new(),
     }
 }
@@ -188,11 +188,11 @@ impl AppCatalog {
 
     /// ⭐ **Can this catalog say `wasm` and `worker` at all?** — derived from
     /// its own entries, which is the only input that cannot drift (`AP77`). The
-    /// one bit [`crate::app_reach::Requires::granted_for_deployed`] needs to
+    /// one bit [`crate::domain::apps::app_reach::Requires::granted_for_deployed`] needs to
     /// decide whether an absent declaration means *said no* or *could not say*.
     #[cfg(any(test, feature = "demo-apps"))]
-    pub fn vocabulary(&self) -> crate::app_reach::CatalogVocabulary {
-        crate::app_reach::CatalogVocabulary::of(self.entries.iter().map(|e| &e.requires))
+    pub fn vocabulary(&self) -> crate::domain::apps::app_reach::CatalogVocabulary {
+        crate::domain::apps::app_reach::CatalogVocabulary::of(self.entries.iter().map(|e| &e.requires))
     }
 
     #[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
@@ -255,21 +255,21 @@ fn encode_entry(e: &AppEntry) -> entity_ecf::Value {
     // gets the same bytes.
     if e.files {
         fields.push((
-            entity_ecf::Value::Text(crate::app_files::MANIFEST_KEY.into()),
+            entity_ecf::Value::Text(crate::domain::apps::app_files::MANIFEST_KEY.into()),
             entity_ecf::Value::Bool(true),
         ));
     }
     // Only when non-empty, for the same reason as `files`.
     if !e.assets.is_empty() {
         fields.push((
-            entity_ecf::Value::Text(crate::apps::assets::MANIFEST_KEY.into()),
+            entity_ecf::Value::Text(crate::domain::apps::assets::MANIFEST_KEY.into()),
             entity_ecf::Value::Array(e.assets.iter().map(entity_ecf::text).collect()),
         ));
     }
     // Only when true, last, for the same reason as `files`.
     if e.workspace {
         fields.push((
-            entity_ecf::Value::Text(crate::apps::workspace::MANIFEST_KEY.into()),
+            entity_ecf::Value::Text(crate::domain::apps::workspace::MANIFEST_KEY.into()),
             entity_ecf::Value::Bool(true),
         ));
     }
@@ -287,7 +287,7 @@ fn encode_entry(e: &AppEntry) -> entity_ecf::Value {
     if !e.reach.is_offline() || e.reach.links {
         fields.push((
             entity_ecf::Value::Text(REACH_KEY.into()),
-            crate::app_reach::encode(&e.reach),
+            crate::domain::apps::app_reach::encode(&e.reach),
         ));
     }
     // Last, and only when the app asked: 2 of the 55 entries declare `x-eval`,
@@ -321,9 +321,9 @@ fn encode_entry(e: &AppEntry) -> entity_ecf::Value {
         ));
     }
     for (declared, key) in [
-        (e.requires.eval, crate::app_reach::EVAL_KEY),
-        (e.requires.wasm, crate::app_reach::WASM_KEY),
-        (e.requires.worker, crate::app_reach::WORKER_KEY),
+        (e.requires.eval, crate::domain::apps::app_reach::EVAL_KEY),
+        (e.requires.wasm, crate::domain::apps::app_reach::WASM_KEY),
+        (e.requires.worker, crate::domain::apps::app_reach::WORKER_KEY),
     ] {
         if declared {
             fields.push((entity_ecf::Value::Text(key.into()), entity_ecf::Value::Bool(true)));
@@ -347,12 +347,12 @@ fn decode_entry(item: &ciborium::Value) -> AppEntry {
                 Some("size") => e.size = decode_size(v),
                 Some("type") => e.app_type = v.as_text().map(str::to_string),
                 Some(TAGS_KEY) => e.tags = decode_tags(v),
-                Some(crate::app_files::MANIFEST_KEY) => e.files = v.as_bool().unwrap_or(false),
-                Some(crate::apps::assets::MANIFEST_KEY) => e.assets = decode_bundle_names(v),
-                Some(crate::apps::workspace::MANIFEST_KEY) => e.workspace = v.as_bool().unwrap_or(false),
+                Some(crate::domain::apps::app_files::MANIFEST_KEY) => e.files = v.as_bool().unwrap_or(false),
+                Some(crate::domain::apps::assets::MANIFEST_KEY) => e.assets = decode_bundle_names(v),
+                Some(crate::domain::apps::workspace::MANIFEST_KEY) => e.workspace = v.as_bool().unwrap_or(false),
                 Some(FS_MANIFEST_KEY) => e.fs = v.as_bool().unwrap_or(false),
                 Some(REACH_KEY) => {
-                    e.reach = crate::app_reach::decode(v).unwrap_or(crate::app_reach::Reach::DENY)
+                    e.reach = crate::domain::apps::app_reach::decode(v).unwrap_or(crate::domain::apps::app_reach::Reach::DENY)
                 }
                 // Only a CBOR `true` grants it. Anything else — a text "true",
                 // a 1, a map — decodes to no capability, which is the safe
@@ -360,13 +360,13 @@ fn decode_entry(item: &ciborium::Value) -> AppEntry {
                 // decoder follows (the catalog is untrusted input; the
                 // publisher-side check that a wrong value is an ERROR lives in
                 // `apps::ingest`).
-                Some(crate::app_reach::EVAL_KEY) => {
+                Some(crate::domain::apps::app_reach::EVAL_KEY) => {
                     e.requires.eval = v.as_bool().unwrap_or(false)
                 }
-                Some(crate::app_reach::WASM_KEY) => {
+                Some(crate::domain::apps::app_reach::WASM_KEY) => {
                     e.requires.wasm = v.as_bool().unwrap_or(false)
                 }
-                Some(crate::app_reach::WORKER_KEY) => {
+                Some(crate::domain::apps::app_reach::WORKER_KEY) => {
                     e.requires.worker = v.as_bool().unwrap_or(false)
                 }
                 _ => {}
@@ -384,7 +384,7 @@ fn decode_bundle_names(v: &ciborium::Value) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for item in v.as_array().map(Vec::as_slice).unwrap_or(&[]) {
         if let Some(name) = item.as_text() {
-            if crate::apps::assets::valid_bundle_name(name) && !out.iter().any(|n| n == name) {
+            if crate::domain::apps::assets::valid_bundle_name(name) && !out.iter().any(|n| n == name) {
                 out.push(name.to_string());
             }
         }
@@ -531,8 +531,8 @@ mod tests {
                     assets: vec!["guest".into(), "packages".into()],
                     workspace: true,
                     fs: true,
-                    reach: crate::app_reach::Reach::DENY,
-                    requires: crate::app_reach::Requires { eval: true, ..crate::app_reach::Requires::NONE },
+                    reach: crate::domain::apps::app_reach::Reach::DENY,
+                    requires: crate::domain::apps::app_reach::Requires { eval: true, ..crate::domain::apps::app_reach::Requires::NONE },
                 },
                 // width-only cap (height fills), and no hints at all.
                 AppEntry {
@@ -598,7 +598,7 @@ mod tests {
         // network, so the default posture must not re-address a single catalog.
         let denied = AppCatalog {
             entries: vec![AppEntry {
-                reach: crate::app_reach::Reach::DENY,
+                reach: crate::domain::apps::app_reach::Reach::DENY,
                 ..bare.entries[0].clone()
             }],
         };
@@ -607,7 +607,7 @@ mod tests {
         // Nor does an app that requires no code capability — 50 of the 52.
         let plain = AppCatalog {
             entries: vec![AppEntry {
-                requires: crate::app_reach::Requires::NONE,
+                requires: crate::domain::apps::app_reach::Requires::NONE,
                 ..bare.entries[0].clone()
             }],
         };
@@ -622,7 +622,7 @@ mod tests {
         let opted = AppCatalog {
             entries: vec![AppEntry {
                 id: "runner".into(),
-                requires: crate::app_reach::Requires { eval: true, ..crate::app_reach::Requires::NONE },
+                requires: crate::domain::apps::app_reach::Requires { eval: true, ..crate::domain::apps::app_reach::Requires::NONE },
                 ..Default::default()
             }],
         };
@@ -668,7 +668,7 @@ mod tests {
     /// existed, or 55 published releases change hash for nothing.
     #[test]
     fn an_entry_round_trips_every_code_capability_through_the_tree() {
-        use crate::app_reach::Requires;
+        use crate::domain::apps::app_reach::Requires;
 
         for declared in [
             Requires { eval: true, wasm: false, worker: false },
@@ -756,7 +756,7 @@ mod tests {
     /// spells, with the origins normalized on the way in.
     #[test]
     fn a_declared_reach_is_encoded_under_the_convention_key_and_round_trips() {
-        use crate::app_reach::{Origins, Reach};
+        use crate::domain::apps::app_reach::{Origins, Reach};
         let declared = Reach {
             connect: Some(Origins::Listed(vec!["https://api.weather.gov".into()])),
             image: Some(Origins::Listed(vec!["https://gibs.earthdata.nasa.gov".into()])),

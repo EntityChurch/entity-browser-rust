@@ -5,7 +5,7 @@
 //! Floor is **raw markdown in entities**: a page stores its markdown body
 //! as a string + a `format` marker; the renderer translates
 //! markdown→HTML at the last minute. Links use the entity-native scheme
-//! classified in [`crate::content_site::location`]. Assets are deferred (passive
+//! classified in [`crate::domain::content_site::location`]. Assets are deferred (passive
 //! `Embed`, post-v1).
 //!
 //! Migration note: the type tags moved
@@ -27,7 +27,7 @@ use std::collections::BTreeMap;
 
 use entity_entity::Entity;
 
-use crate::embed::{EmbedPayload, PayloadError};
+use crate::base::embed::{EmbedPayload, PayloadError};
 
 /// Entity type for a site manifest (the site's cover — identity + the
 /// optional human nav menu). `app/site-*` per the locked convention §4.
@@ -38,7 +38,7 @@ pub const SITE_PAGE_TYPE: &str = "app/site-page";
 
 /// Entity type for a site asset — the raw bytes of an embedded resource
 /// (image/figure) plus its media type. Stored site-subgraph-bound at
-/// [`crate::content_site::paths::asset_path`]; the bytes content-address, so the same image
+/// [`crate::domain::content_site::paths::asset_path`]; the bytes content-address, so the same image
 /// across sites dedups in the store (one blob, many tree refs). An embed's
 /// `ref` (`assets/figures/x.png`) resolves to one of these.
 pub const SITE_ASSET_TYPE: &str = "app/site-asset";
@@ -58,7 +58,7 @@ pub const HTML_PAGE_FORMAT: &str = "html";
 
 /// One navigation/menu entry — "this is the menu, this is where the
 /// links go." `target` is an entity-native link (see
-/// [`crate::content_site::location::classify_link`]); it is **optional** — an empty
+/// [`crate::domain::content_site::location::classify_link`]); it is **optional** — an empty
 /// `target` is a section header with no link (spec `nav-node.? target`).
 ///
 /// `children` lets a top-level entry declare a section sub-menu (the
@@ -258,7 +258,7 @@ impl SitePage {
     /// stored verbatim.
     ///
     /// The renderer hands this to a fully-restricted sandbox rather than to our
-    /// own document; see `crate::content_site::render::PageRender::Document`. The `title` is
+    /// own document; see `crate::domain::content_site::render::PageRender::Document`. The `title` is
     /// the *site's* name for the page (nav, breadcrumbs) and is independent of
     /// whatever `<title>` the document carries internally.
     pub fn html(title: impl Into<String>, body: impl Into<String>) -> Self {
@@ -322,7 +322,7 @@ impl SitePage {
 ///
 /// **Re-exported, not defined here.** §3.1 says the bound is *"a property of
 /// the payload and not of the addressing"*, so it lives with the union in
-/// [`crate::embed`] and every carrier reads the one constant. This alias stays
+/// [`crate::base::embed`] and every carrier reads the one constant. This alias stays
 /// because the site's own callers and vectors name it, and because C15's rule
 /// is one *expression*, not one spelling.
 ///
@@ -335,7 +335,7 @@ impl SitePage {
 ///
 /// [`the_inline_ceiling_is_asserted_from_both_sides`]: self::tests
 #[cfg_attr(not(test), allow(unused_imports))] // the content-site spelling of the ceiling; only tests use this path today
-pub use crate::embed::INLINE_PAYLOAD_MAX;
+pub use crate::base::embed::INLINE_PAYLOAD_MAX;
 
 /// The canonical v1 publisher chunk size — content-site §6.1's
 /// `[LOCKED — G-PIN-4]` default: **1 MiB FastCDC average** (min/avg/max =
@@ -353,7 +353,7 @@ pub const CANONICAL_CHUNK_SIZE: usize = 1024 * 1024;
 /// rather than restated (the content-site CDDL says so in as many words:
 /// *"NOT a second payload union; the embed one, reused"*).
 ///
-/// **The union itself now lives in [`crate::embed`], and this enum is the
+/// **The union itself now lives in [`crate::base::embed`], and this enum is the
 /// SITE layer's reading of it.** Until phase 2a the sentence above was true of
 /// the comment and false of the code: the union was implemented here, private
 /// to a codec named for assets, which is why it could not be carried by
@@ -386,7 +386,7 @@ pub enum AssetPayload {
     /// **This variant exists because its absence was a shipped defect.** The
     /// default used to be `Inline(Vec::new())`, so an asset whose payload we
     /// could not read decoded as *an asset with zero bytes* and
-    /// [`crate::asset_store::resolve`] returned **`Ok(vec![])`** — a success
+    /// [`crate::adapters::storage::asset_store::resolve`] returned **`Ok(vec![])`** — a success
     /// carrying nothing, which no caller could tell from a publisher shipping
     /// an empty file. Measured on a real 30,778-byte published asset:
     /// `Inline(0 bytes)`, `Ok(0)`, and a renderer emitting
@@ -727,23 +727,23 @@ fn decode_string_map(v: &ciborium::Value) -> BTreeMap<String, String> {
 // Every `from_entity` above closes on `_ => {}`, which is V7 §2.6's MUST-ignore
 // and is correct for *reading*. It is also lossy, so the value that comes back
 // out of `to_entity` is **our** entity, not the publisher's. Implementing
-// [`Encodes`](crate::obtained::Encodes) is what lets a write path hold an
-// [`Obtained<T>`](crate::obtained::Obtained) and store the author's own bytes
+// [`Encodes`](crate::base::obtained::Encodes) is what lets a write path hold an
+// [`Obtained<T>`](crate::base::obtained::Obtained) and store the author's own bytes
 // instead — see that module for what the loss was measured to cost.
 
-impl crate::obtained::Encodes for SiteManifest {
+impl crate::base::obtained::Encodes for SiteManifest {
     fn to_entity(&self) -> Entity {
         SiteManifest::to_entity(self)
     }
 }
 
-impl crate::obtained::Encodes for SitePage {
+impl crate::base::obtained::Encodes for SitePage {
     fn to_entity(&self) -> Entity {
         SitePage::to_entity(self)
     }
 }
 
-impl crate::obtained::Encodes for SiteAsset {
+impl crate::base::obtained::Encodes for SiteAsset {
     fn to_entity(&self) -> Entity {
         SiteAsset::to_entity(self)
     }

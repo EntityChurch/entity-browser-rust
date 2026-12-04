@@ -1,16 +1,16 @@
 //! System Overview DOM renderer — pure consumer of
-//! [`SystemOverviewOutput`](crate::views::system_overview::output::SystemOverviewOutput).
+//! [`SystemOverviewOutput`](crate::shell::views::system_overview::output::SystemOverviewOutput).
 
 use wasm_bindgen::JsCast;
 
-use crate::action::Action;
-use crate::dom::components::{self, AuthState, ConnState};
-use crate::dom::theme;
-use crate::dom::util::{self, DomCtx};
-use crate::views::system_overview::output::{
+use crate::shell::action::Action;
+use crate::shell::dom::components::{self, AuthState, ConnState};
+use crate::shell::dom::theme;
+use crate::shell::dom::util::{self, DomCtx};
+use crate::shell::views::system_overview::output::{
     AppServerView, AuthorizationsView, AuthRow, BackendStatusView, PairScope, SystemOverviewOutput,
 };
-use crate::views::system_peers::output::SystemPeersOutput;
+use crate::shell::views::system_peers::output::SystemPeersOutput;
 
 use web_sys::Element;
 
@@ -22,7 +22,7 @@ pub fn render(
     container: &Element,
     output: &SystemOverviewOutput,
     overview: &SystemPeersOutput,
-    health: &crate::views::system_overview::output::HealthView,
+    health: &crate::shell::views::system_overview::output::HealthView,
     ctx: &DomCtx,
 ) {
     util::clear_children(container);
@@ -51,7 +51,7 @@ pub fn render(
         util::set_text(&lvl_label, &crate::i18n::t("label.level", &[]));
         util::append(&controls, &lvl_label);
 
-        let levels: Vec<(&str, &str)> = crate::views::system_overview::model::LEVELS
+        let levels: Vec<(&str, &str)> = crate::shell::views::system_overview::model::LEVELS
             .iter()
             .map(|l| (*l, *l))
             .collect();
@@ -73,7 +73,7 @@ pub fn render(
 
     // System peers + posture (always — this is the browser view too). The
     // native peer's identity card here is terse; its live detail follows below.
-    crate::dom::system_peers::render_system_peers(&wrapper, overview);
+    crate::shell::dom::system_peers::render_system_peers(&wrapper, overview);
 
     // --- Problems (the health checks) ---
     //
@@ -162,10 +162,10 @@ pub fn render(
     } else {
         // The backend keeps ANSI color on its `tracing` output; convert the
         // escapes to colored HTML so the logs render with their level/field
-        // coloring (crate::ansi HTML-escapes the text, so this is injection-safe).
+        // coloring (crate::base::ansi HTML-escapes the text, so this is injection-safe).
         let mut html = String::new();
         for line in &output.log_lines {
-            html.push_str(&crate::ansi::ansi_to_html(line));
+            html.push_str(&crate::base::ansi::ansi_to_html(line));
             html.push('\n');
         }
         pre.set_inner_html(&html);
@@ -202,10 +202,10 @@ pub fn render(
 /// surface's copy in one file for translation.
 fn render_health(
     parent: &Element,
-    health: &crate::views::system_overview::output::HealthView,
+    health: &crate::shell::views::system_overview::output::HealthView,
     ctx: &DomCtx,
 ) {
-    use crate::doctor::{copy, Verdict};
+    use crate::shell::doctor::{copy, Verdict};
 
     let card = components::card(&copy::title());
 
@@ -220,7 +220,7 @@ fn render_health(
     // three come back "nothing to compare"/"not checked yet", and listing those
     // put three paragraphs of non-problems under a heading that says
     // **Problems**. See the note on `Verdict::warrants_attention`.
-    let problems: Vec<&crate::doctor::Finding> =
+    let problems: Vec<&crate::shell::doctor::Finding> =
         health.findings.iter().filter(|f| f.verdict.warrants_attention()).collect();
 
     if problems.is_empty() {
@@ -281,7 +281,7 @@ fn render_health(
                 ctx,
                 &copy::what_was_checked(),
                 health.checks_open,
-                crate::views::system_overview::HEALTH_TOGGLE_CHECKS_EVENT,
+                crate::shell::views::system_overview::HEALTH_TOGGLE_CHECKS_EVENT,
             ),
         );
         if health.checks_open {
@@ -311,7 +311,7 @@ fn render_health(
                 ctx,
                 &copy::recheck(),
                 components::ButtonKind::Small,
-                crate::views::system_overview::HEALTH_RECHECK_EVENT,
+                crate::shell::views::system_overview::HEALTH_RECHECK_EVENT,
             ),
         );
     }
@@ -334,7 +334,7 @@ fn render_health(
 /// unknown rather than as a tick: three of the six verdicts land on
 /// `HealthTone::Unknown`, and that mapping is the reason a roster is safe to
 /// show at all.
-fn health_roster_row(f: &crate::doctor::Finding) -> Element {
+fn health_roster_row(f: &crate::shell::doctor::Finding) -> Element {
     let block = util::create_element("div");
     block.set_attribute("style", theme::SECTION_GROUP).ok();
 
@@ -357,7 +357,7 @@ fn health_roster_row(f: &crate::doctor::Finding) -> Element {
 /// One finding: what this machine believes, what it was checked against, what
 /// that means, and — where one exists — the repair, with what it would change
 /// stated **beside the button rather than after pressing it**.
-fn health_finding(f: &crate::doctor::Finding, ctx: &DomCtx) -> Element {
+fn health_finding(f: &crate::shell::doctor::Finding, ctx: &DomCtx) -> Element {
     let block = util::create_element("div");
     block.set_attribute("style", theme::SECTION_GROUP).ok();
 
@@ -373,7 +373,7 @@ fn health_finding(f: &crate::doctor::Finding, ctx: &DomCtx) -> Element {
     // opinion; belief + source is what makes it checkable by the person
     // reading it.
     for (label, value) in
-        [(crate::doctor::copy::belief(), &f.belief), (crate::doctor::copy::source(), &f.source)]
+        [(crate::shell::doctor::copy::belief(), &f.belief), (crate::shell::doctor::copy::source(), &f.source)]
     {
         let row = util::create_element("p");
         row.set_attribute("style", theme::HINT).ok();
@@ -400,7 +400,7 @@ fn health_finding(f: &crate::doctor::Finding, ctx: &DomCtx) -> Element {
                 ctx,
                 &remedy.label(),
                 components::ButtonKind::Primary,
-                crate::views::system_overview::HEALTH_REMEDY_EVENT,
+                crate::shell::views::system_overview::HEALTH_REMEDY_EVENT,
                 remedy.key(),
             ),
         );
@@ -484,7 +484,7 @@ fn render_device_card(parent: &Element, output: &SystemOverviewOutput, b: &Backe
 ///
 /// The composition — which steps exist, whether the URL claims to be the
 /// finished flow, whether a pairing line may be printed at all — stays in
-/// [`connect_steps`](crate::views::system_overview::output::connect_steps),
+/// [`connect_steps`](crate::shell::views::system_overview::output::connect_steps),
 /// where native tests read it; this only *distributes* the result. The mapping
 /// is not arbitrary: the URL is produced by the app server, the LAN pairing line
 /// by the rendezvous (it is that node's own address), and the internet one by
@@ -504,7 +504,7 @@ fn render_services_card(
     b: &BackendStatusView,
     ctx: &DomCtx,
 ) {
-    use crate::views::system_overview::output::{connect_steps, ConnectStep};
+    use crate::shell::views::system_overview::output::{connect_steps, ConnectStep};
 
     let card = components::card(&crate::i18n::t("sysoverview.card_services", &[]));
     let steps = connect_steps(b, &output.app_server);
@@ -990,7 +990,7 @@ fn append_pending_row(body: &Element, auth: &AuthorizationsView, row: &AuthRow, 
 fn grant_cell(profile: Option<&str>) -> Element {
     let span = util::create_element("span");
     span.set_attribute("style", "font-size:12px").ok();
-    match profile.and_then(crate::backend_auth::GrantProfile::from_token) {
+    match profile.and_then(crate::adapters::desktop::backend_auth::GrantProfile::from_token) {
         Some(p) => {
             util::set_text(&span, &crate::i18n::t(p.label(), &[]));
             span.set_attribute("title", &crate::i18n::t(p.scope_summary(), &[])).ok();
@@ -1011,9 +1011,9 @@ fn grant_cell(profile: Option<&str>) -> Element {
 fn status_color_for(status: &str) -> &'static str {
     let up = status.to_ascii_uppercase();
     if up.contains("RUN") {
-        crate::theme_tokens::STATUS_OK
+        crate::base::theme_tokens::STATUS_OK
     } else if up.contains("STOP") {
-        crate::theme_tokens::STATUS_WARN
+        crate::base::theme_tokens::STATUS_WARN
     } else {
         "var(--text-muted, #c0c0c0)"
     }

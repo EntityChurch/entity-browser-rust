@@ -11,10 +11,10 @@ use std::sync::{Arc, Mutex};
 use entity_entity::Entity;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 
-use crate::peer_display::PeerDisplay;
-use crate::window::WindowId;
+use crate::adapters::desktop::peer_display::PeerDisplay;
+use crate::shell::windowing::window::WindowId;
 
 use super::output::{BackendPeer, BoundPeerInfo, KnownPeer, PeerConnectionsOutput};
 
@@ -34,7 +34,7 @@ impl Default for PeerConnectionsState {
 
 /// Entity type of this window's persisted state. Window ids are reused across
 /// a reload, so a foreign type's state can sit at this path — see
-/// [`crate::views::entity_tree::model::STATE_TYPE`] for the full reason.
+/// [`crate::shell::views::entity_tree::model::STATE_TYPE`] for the full reason.
 pub const STATE_TYPE: &str = "app/state/peer_connections";
 
 impl PeerConnectionsState {
@@ -74,7 +74,7 @@ impl PeerConnectionsState {
 /// running a native peer with a WS listener.
 #[cfg(target_arch = "wasm32")]
 fn default_address() -> String {
-    if crate::tauri_ipc::is_tauri() {
+    if crate::adapters::desktop::tauri_ipc::is_tauri() {
         return String::new();
     }
     web_sys::window()
@@ -102,13 +102,13 @@ pub struct PeerConnectionsModel {
     /// tree-backed: it is the result of an action in progress, meaningless
     /// across a reload — the same reasoning that keeps `dial_markers` out of
     /// the tree.
-    connector_notice: Arc<Mutex<Option<crate::views::peer_connections::output::ConnectorNotice>>>,
-    /// The meet in progress (`crate::rendezvous`). In memory for the same
+    connector_notice: Arc<Mutex<Option<crate::shell::views::peer_connections::output::ConnectorNotice>>>,
+    /// The meet in progress (`crate::adapters::connectivity::rendezvous`). In memory for the same
     /// reason as the notice above — a search is an action in progress, gone on
     /// reload, and a tree-backed one would come back as a search nobody started.
-    meet: Arc<Mutex<Option<crate::rendezvous::MeetSession>>>,
+    meet: Arc<Mutex<Option<crate::adapters::connectivity::rendezvous::MeetSession>>>,
     /// Why the last Meet press did nothing, when it did nothing.
-    meet_notice: Arc<Mutex<Option<crate::views::peer_connections::output::ConnectorNotice>>>,
+    meet_notice: Arc<Mutex<Option<crate::shell::views::peer_connections::output::ConnectorNotice>>>,
     /// Where the last *Find peers here* press has got to. In memory, like the
     /// meet it starts.
     find: Arc<Mutex<Option<FindPeers>>>,
@@ -189,7 +189,7 @@ impl PeerConnectionsModel {
     }
 
     /// AP41's correction, through the shared machinery
-    /// (`crate::window_hydration`), which owns the three traps.
+    /// (`crate::shell::windowing::window_hydration`), which owns the three traps.
     ///
     /// **Assign, not merge:** every field of `PeerConnectionsState` appears in `to_entity`, so a
     /// decoded state is a complete state and there is no session-only half to
@@ -198,10 +198,10 @@ impl PeerConnectionsModel {
     fn hydration_job(
         &self,
         peers: &Peers,
-    ) -> Option<impl std::future::Future<Output = crate::window::Hydration> + 'static> {
+    ) -> Option<impl std::future::Future<Output = crate::shell::windowing::window::Hydration> + 'static> {
         let inner = self.inner.clone();
         let w = self.inner.clone();
-        crate::window_hydration::durable_hydration_job(
+        crate::shell::windowing::window_hydration::durable_hydration_job(
             peers,
             &self.peer_id,
             self.state_path(peers),
@@ -213,10 +213,10 @@ impl PeerConnectionsModel {
     }
 
     #[cfg(test)]
-    pub async fn hydrate_durable(&self, peers: &Peers) -> crate::window::Hydration {
+    pub async fn hydrate_durable(&self, peers: &Peers) -> crate::shell::windowing::window::Hydration {
         match self.hydration_job(peers) {
             Some(job) => job.await,
-            None => crate::window::Hydration::AlreadyResolved,
+            None => crate::shell::windowing::window::Hydration::AlreadyResolved,
         }
     }
 
@@ -224,7 +224,7 @@ impl PeerConnectionsModel {
     /// window factory runs inside the synchronous frame loop and cannot await.
     #[cfg(target_arch = "wasm32")]
     pub fn spawn_hydrate_durable(&self, peers: &Peers) {
-        crate::window_hydration::spawn_hydration(self.hydration_job(peers));
+        crate::shell::windowing::window_hydration::spawn_hydration(self.hydration_job(peers));
     }
 
     fn state_path(&self, _peers: &Peers) -> String {
@@ -280,14 +280,14 @@ impl PeerConnectionsModel {
     pub fn render_output(
         &self,
         peers: &Peers,
-        dials: &crate::dial_markers::DialMarkers,
-        attempt: &crate::connect_attempt::ConnectAttempt,
+        dials: &crate::adapters::connectivity::dial_markers::DialMarkers,
+        attempt: &crate::adapters::runtime::connect_attempt::ConnectAttempt,
         connector_reload_pending: bool,
     ) -> PeerConnectionsOutput {
         let kind = PeerDisplay::classify(peers, &self.peer_id);
         let bound_peer = BoundPeerInfo {
             peer_id: self.peer_id.clone(),
-            short_pid: crate::views::display_name(peers, &self.peer_id),
+            short_pid: crate::shell::views::display_name(peers, &self.peer_id),
             kind,
         };
 
@@ -304,16 +304,16 @@ impl PeerConnectionsModel {
         // its registry row here, and the row was then filtered straight back
         // out — a connect that fully worked was indistinguishable from one that
         // did nothing at all (D13; the reported bug).
-        let mut known_peers: Vec<KnownPeer> = crate::connections::read_connections(peers)
+        let mut known_peers: Vec<KnownPeer> = crate::adapters::connectivity::connections::read_connections(peers)
             .into_iter()
             .map(|r| KnownPeer {
-                display: crate::views::display_name(peers, &r.remote_pid),
+                display: crate::shell::views::display_name(peers, &r.remote_pid),
                 // Kernel read-model is authoritative for real liveness; the
                 // in-memory dial marker contributes only the app-owned dial
                 // transient (a dial in flight / gave-up-before-connecting) the
                 // kernel does not model — and only while the kernel is silent.
-                status: crate::peer_liveness::conn_display(
-                    crate::peer_liveness::liveness_of(peers, &r.remote_pid),
+                status: crate::adapters::connectivity::peer_liveness::conn_display(
+                    crate::adapters::connectivity::peer_liveness::liveness_of(peers, &r.remote_pid),
                     dials.hint(&r.remote_pid),
                 ),
                 remote_pid: r.remote_pid,
@@ -337,7 +337,7 @@ impl PeerConnectionsModel {
             if meta.listen_addresses.is_empty() {
                 continue;
             }
-            let display = crate::views::display_name(peers, p);
+            let display = crate::shell::views::display_name(peers, p);
             let connect_addresses = meta
                 .listen_addresses
                 .iter()
@@ -373,8 +373,8 @@ impl PeerConnectionsModel {
                 // auto-connected peer, and inventing a timestamp would be a
                 // lie in a field named `last_seen`.
                 last_seen: 0,
-                status: crate::peer_liveness::conn_display(
-                    crate::peer_liveness::liveness_of(peers, &bp.peer_id),
+                status: crate::adapters::connectivity::peer_liveness::conn_display(
+                    crate::adapters::connectivity::peer_liveness::liveness_of(peers, &bp.peer_id),
                     dials.hint(&bp.peer_id),
                 ),
                 // Derived from live metadata, not the registry: there is nothing
@@ -401,7 +401,7 @@ impl PeerConnectionsModel {
         // infrastructure, not per-window state), which is also the peer
         // `connectors::ConnectorRegistry` watches and mirrors from.
         let sys_pid = peers.system_peer_id().to_string();
-        let selected = crate::connectors::selected_connector(peers, &sys_pid)
+        let selected = crate::adapters::connectivity::connectors::selected_connector(peers, &sys_pid)
             .map(|c| c.node_peer_id);
         // The node the Meet panel can actually use. NOT the same question as
         // which ROW is selected: a session provisioned by URL (the link this
@@ -411,10 +411,10 @@ impl PeerConnectionsModel {
         // one. The row list above keeps using `selected` — a synthesized node is
         // not a row, and marking it as one would offer a Remove that removes
         // nothing.
-        let in_force = crate::connectors::node_in_force(peers, &sys_pid);
+        let in_force = crate::adapters::connectivity::connectors::node_in_force(peers, &sys_pid);
         let node_in_force = in_force.as_ref().map(|c| c.node_peer_id.clone());
         let connectors = connector_rows(
-            crate::connectors::read_connectors(peers, &sys_pid),
+            crate::adapters::connectivity::connectors::read_connectors(peers, &sys_pid),
             selected.as_deref(),
             in_force.as_ref(),
         );
@@ -425,31 +425,31 @@ impl PeerConnectionsModel {
         let meet = {
             let selected_node = node_in_force.clone();
             let status = self.meet.lock().ok().and_then(|s| s.as_ref().map(|s| s.status()));
-            crate::views::peer_connections::output::MeetPanel {
+            crate::shell::views::peer_connections::output::MeetPanel {
                 has_connector: selected_node.is_some(),
                 node_short: selected_node
                     .as_deref()
-                    .map(crate::views::short_pid)
+                    .map(crate::shell::views::short_pid)
                     .unwrap_or_default(),
                 status: status.map(|st| {
-                    crate::views::peer_connections::output::MeetStatusRow {
+                    crate::shell::views::peer_connections::output::MeetStatusRow {
                         mode_name: st.mode_name.to_string(),
                         mode_input: st.mode_input,
                         searching: !st.phase.is_settled(),
                         error: match &st.phase {
-                            crate::rendezvous::MeetPhase::Failed(e) => Some(e.clone()),
+                            crate::adapters::connectivity::rendezvous::MeetPhase::Failed(e) => Some(e.clone()),
                             _ => None,
                         },
                         time_left:
-                            crate::views::peer_connections::output::TimeLeft::from_remaining_ms(
+                            crate::shell::views::peer_connections::output::TimeLeft::from_remaining_ms(
                                 st.remaining_ms,
                                 !st.phase.is_settled(),
                             ),
                         found: st
                             .found
                             .into_iter()
-                            .map(|d| crate::views::peer_connections::output::MeetFoundRow {
-                                short_pid: crate::views::short_pid(&d.peer_id),
+                            .map(|d| crate::shell::views::peer_connections::output::MeetFoundRow {
+                                short_pid: crate::shell::views::short_pid(&d.peer_id),
                                 remembered: known_peers.iter().any(|k| k.remote_pid == d.peer_id),
                                 peer_id: d.peer_id,
                                 verified: d.verified,
@@ -493,7 +493,7 @@ impl PeerConnectionsModel {
             _ => return false,
         };
         let sys = peers.system_peer_id().to_string();
-        let in_force = crate::connectors::node_in_force(peers, &sys).map(|c| c.node_peer_id);
+        let in_force = crate::adapters::connectivity::connectors::node_in_force(peers, &sys).map(|c| c.node_peer_id);
         let next = match find_step(&node, in_force.as_deref(), frames_left) {
             FindStep::Wait => {
                 if let Ok(mut f) = self.find.lock() {
@@ -505,7 +505,7 @@ impl PeerConnectionsModel {
                 reason: crate::i18n::t("peerconn.find_not_in_use", &[("addr", &addr)]),
                 addr,
             },
-            FindStep::StartMeet => match self.start_meet(peers, crate::rendezvous::Mode::Lobby) {
+            FindStep::StartMeet => match self.start_meet(peers, crate::adapters::connectivity::rendezvous::Mode::Lobby) {
                 Ok(()) => {
                     // The same reachability warning a Meet press gives, in the
                     // same slot — a lobby meet from this button is a meet.
@@ -525,7 +525,7 @@ impl PeerConnectionsModel {
         true
     }
 
-    // -- Meet (crate::rendezvous) --
+    // -- Meet (crate::adapters::connectivity::rendezvous) --
 
     /// Start a search at `mode` through the selected connector. Replaces any
     /// previous one — a second press means "look for this instead".
@@ -534,14 +534,14 @@ impl PeerConnectionsModel {
     /// infrastructure) while the search runs from this window's **bound** peer:
     /// that is the peer whose pool carries the calls, and whose id we announce,
     /// so it is the identity a counterpart comes away with.
-    pub fn start_meet(&self, peers: &Peers, mode: crate::rendezvous::Mode) -> Result<(), String> {
+    pub fn start_meet(&self, peers: &Peers, mode: crate::adapters::connectivity::rendezvous::Mode) -> Result<(), String> {
         let sys = peers.system_peer_id().to_string();
         // `node_in_force`, not `selected_connector` — see `render_output`'s note:
         // a URL- or build-provisioned session has a working establisher and no
         // registry row, and asking for a row refused the meet.
-        let node = crate::connectors::node_in_force(peers, &sys)
+        let node = crate::adapters::connectivity::connectors::node_in_force(peers, &sys)
             .ok_or_else(|| crate::i18n::t("peerconn.meet_needs_connector", &[]))?;
-        let session = crate::rendezvous::MeetSession::start(&self.peer_id, node, mode);
+        let session = crate::adapters::connectivity::rendezvous::MeetSession::start(&self.peer_id, node, mode);
         if let Ok(mut slot) = self.meet.lock() {
             *slot = Some(session);
         }
@@ -552,7 +552,7 @@ impl PeerConnectionsModel {
     pub fn set_meet_notice(&self, notice: Option<(String, bool)>) {
         if let Ok(mut slot) = self.meet_notice.lock() {
             *slot = notice.map(|(text, is_error)| {
-                crate::views::peer_connections::output::ConnectorNotice { text, is_error }
+                crate::shell::views::peer_connections::output::ConnectorNotice { text, is_error }
             });
         }
     }
@@ -592,7 +592,7 @@ impl PeerConnectionsModel {
         // `reach_keeper` is idempotent per `(local, remote)`, so re-registering
         // every pump costs an enum compare once the peer reads `Connected`.
         for found in &session.status().found {
-            crate::reach_keeper::global().want(&self.peer_id, &found.peer_id);
+            crate::adapters::connectivity::reach_keeper::global().want(&self.peer_id, &found.peer_id);
         }
         // Ask the session, do NOT diff the status around the pump: nearly every
         // change lands in a spawned round trip *between* frames, so a diff sees
@@ -606,7 +606,7 @@ impl PeerConnectionsModel {
     /// off-frame can publish into the next render.
     pub fn connector_notice_handle(
         &self,
-    ) -> Arc<Mutex<Option<crate::views::peer_connections::output::ConnectorNotice>>> {
+    ) -> Arc<Mutex<Option<crate::shell::views::peer_connections::output::ConnectorNotice>>> {
         self.connector_notice.clone()
     }
 
@@ -633,15 +633,15 @@ pub(crate) use crate::base::addr::rewrite_for_browser;
 /// What can be wrong here is the *position*, the *flags*, and whether a node
 /// gets listed twice — none of it observable from inside a render.
 pub(crate) fn connector_rows(
-    registry: Vec<crate::connectors::Connector>,
+    registry: Vec<crate::adapters::connectivity::connectors::Connector>,
     selected: Option<&str>,
-    in_force: Option<&crate::connectors::Connector>,
+    in_force: Option<&crate::adapters::connectivity::connectors::Connector>,
 ) -> Vec<super::output::ConnectorRow> {
     use super::output::{ConnectorRow, ConnectorSource};
     let mut rows: Vec<ConnectorRow> = registry
         .into_iter()
         .map(|c| ConnectorRow {
-            short_pid: crate::views::short_pid(&c.node_peer_id),
+            short_pid: crate::shell::views::short_pid(&c.node_peer_id),
             selected: Some(c.node_peer_id.as_str()) == selected,
             node_peer_id: c.node_peer_id,
             node_addr: c.node_addr,
@@ -663,7 +663,7 @@ pub(crate) fn connector_rows(
     rows.insert(
         0,
         ConnectorRow {
-            short_pid: crate::views::short_pid(&c.node_peer_id),
+            short_pid: crate::shell::views::short_pid(&c.node_peer_id),
             // In force IS in use. `selected` asks which node this session
             // rendezvous through, and for this row that is true by construction
             // — it is where the answer came from.
@@ -680,8 +680,8 @@ pub(crate) fn connector_rows(
 #[cfg(test)]
 mod connector_row_tests {
     use super::connector_rows;
-    use crate::connectors::Connector;
-    use crate::views::peer_connections::output::ConnectorSource;
+    use crate::adapters::connectivity::connectors::Connector;
+    use crate::shell::views::peer_connections::output::ConnectorSource;
 
     fn node(id: &str, addr: &str) -> Connector {
         Connector {
@@ -755,7 +755,7 @@ mod connector_row_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::connections::ConnectionsWriter;
+    use crate::adapters::connectivity::connections::ConnectionsWriter;
 
     #[test]
     fn known_peers_surface_the_remembered_registry_with_reconnect_addr() {
@@ -765,7 +765,7 @@ mod tests {
         // route entity, whose path segment derives from the identity hash.
         let remote = entity_crypto::Keypair::generate().peer_id().to_string();
         ConnectionsWriter::new(&peers).add(&remote);
-        crate::transport_profiles::publish_dialed(
+        crate::adapters::connectivity::transport_profiles::publish_dialed(
             &peers.writer_handle().expect("Direct writer handle"),
             &pid,
             &remote,
@@ -776,8 +776,8 @@ mod tests {
         let model = PeerConnectionsModel::new(7, pid);
         let out = model.render_output(
             &peers,
-            &crate::dial_markers::DialMarkers::new(),
-            &crate::connect_attempt::ConnectAttempt::new(),
+            &crate::adapters::connectivity::dial_markers::DialMarkers::new(),
+            &crate::adapters::runtime::connect_attempt::ConnectAttempt::new(),
             false,
         );
 
@@ -806,8 +806,8 @@ mod tests {
         let model = PeerConnectionsModel::new(7, pid);
         let out = model.render_output(
             &peers,
-            &crate::dial_markers::DialMarkers::new(),
-            &crate::connect_attempt::ConnectAttempt::new(),
+            &crate::adapters::connectivity::dial_markers::DialMarkers::new(),
+            &crate::adapters::runtime::connect_attempt::ConnectAttempt::new(),
             false,
         );
 
@@ -838,15 +838,15 @@ mod tests {
         // classifies Remote) and a listen address (so it is dialable).
         peers.register_backend_peer_primary(
             backend.clone(),
-            Some(crate::views::system_overview::model::SYSTEM_BACKEND_LABEL.to_string()),
+            Some(crate::shell::views::system_overview::model::SYSTEM_BACKEND_LABEL.to_string()),
             vec!["ws://192.168.68.55:4041".to_string()],
         );
 
         let model = PeerConnectionsModel::new(7, pid);
         let out = model.render_output(
             &peers,
-            &crate::dial_markers::DialMarkers::new(),
-            &crate::connect_attempt::ConnectAttempt::new(),
+            &crate::adapters::connectivity::dial_markers::DialMarkers::new(),
+            &crate::adapters::runtime::connect_attempt::ConnectAttempt::new(),
             false,
         );
 
@@ -878,12 +878,12 @@ mod tests {
     /// directions — the reported bug.
     #[test]
     fn the_last_connect_outcome_reaches_the_output() {
-        use crate::connect_attempt::{ConnectAttempt, ConnectOutcome};
+        use crate::adapters::runtime::connect_attempt::{ConnectAttempt, ConnectOutcome};
 
         let peers = Peers::new_direct();
         let pid = peers.system_peer_id().to_string();
         let model = PeerConnectionsModel::new(7, pid);
-        let dials = crate::dial_markers::DialMarkers::new();
+        let dials = crate::adapters::connectivity::dial_markers::DialMarkers::new();
 
         // Nothing pressed yet ⇒ nothing claimed.
         let attempt = ConnectAttempt::new();
@@ -922,13 +922,13 @@ mod tests {
         let pid = peers.system_peer_id().to_string();
         let model = PeerConnectionsModel::new(7, pid);
 
-        let refused = model.start_meet(&peers, crate::rendezvous::Mode::Tag("chess".into()));
+        let refused = model.start_meet(&peers, crate::adapters::connectivity::rendezvous::Mode::Tag("chess".into()));
         assert!(refused.is_err(), "no connector ⇒ no search");
 
         let out = model.render_output(
             &peers,
-            &crate::dial_markers::DialMarkers::new(),
-            &crate::connect_attempt::ConnectAttempt::new(),
+            &crate::adapters::connectivity::dial_markers::DialMarkers::new(),
+            &crate::adapters::runtime::connect_attempt::ConnectAttempt::new(),
             false,
         );
         assert!(!out.meet.has_connector, "the form says why it can't run");
@@ -949,8 +949,8 @@ mod tests {
     /// so. Revert to the diff and it fails on exactly that.
     #[tokio::test]
     async fn a_meet_outcome_that_lands_between_frames_still_wakes_the_window() {
-        use crate::connectors::{self, Connector};
-        use crate::rendezvous::Mode;
+        use crate::adapters::connectivity::connectors::{self, Connector};
+        use crate::adapters::connectivity::rendezvous::Mode;
         use entity_peer::transport::{MemoryConnector, MemoryTransportRegistry};
 
         let registry = MemoryTransportRegistry::new();
@@ -985,8 +985,8 @@ mod tests {
         let model = PeerConnectionsModel::new(7, pid);
         model.start_meet(&peers, Mode::Tag("chess".into())).expect("a connector is selected");
 
-        let dials = crate::dial_markers::DialMarkers::new();
-        let attempt = crate::connect_attempt::ConnectAttempt::new();
+        let dials = crate::adapters::connectivity::dial_markers::DialMarkers::new();
+        let attempt = crate::adapters::runtime::connect_attempt::ConnectAttempt::new();
         let mut said_so = None;
         for _ in 0..2000 {
             let changed = model.pump_meet(&peers);
@@ -1015,8 +1015,8 @@ mod tests {
     /// at all. A button that would change nothing visible is a dead button.
     #[tokio::test]
     async fn the_meet_panel_reports_what_the_search_found() {
-        use crate::connectors::{self, Connector};
-        use crate::rendezvous::{MeetSession, Mode};
+        use crate::adapters::connectivity::connectors::{self, Connector};
+        use crate::adapters::connectivity::rendezvous::{MeetSession, Mode};
         use entity_peer::transport::{MemoryConnector, MemoryTransportRegistry};
 
         let registry = MemoryTransportRegistry::new();
@@ -1058,8 +1058,8 @@ mod tests {
         let model = PeerConnectionsModel::new(7, pid);
         model.start_meet(&peers, Mode::Tag("chess".into())).expect("a connector is selected");
 
-        let dials = crate::dial_markers::DialMarkers::new();
-        let attempt = crate::connect_attempt::ConnectAttempt::new();
+        let dials = crate::adapters::connectivity::dial_markers::DialMarkers::new();
+        let attempt = crate::adapters::runtime::connect_attempt::ConnectAttempt::new();
         let render = || model.render_output(&peers, &dials, &attempt, false);
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
@@ -1089,11 +1089,11 @@ mod tests {
         // symptom has no pixels: everything *looks* met, and the failure only
         // appears later as a transfer that never starts.
         assert!(
-            crate::reach_keeper::global().targets().contains(&other_pid),
+            crate::adapters::connectivity::reach_keeper::global().targets().contains(&other_pid),
             "a meet through the window registered no reach intent, so this peer \
              is discoverable and unreachable — the asymmetry that made offers \
              work from the Shell and hang from the GUI. targets: {:?}",
-            crate::reach_keeper::global().targets()
+            crate::adapters::connectivity::reach_keeper::global().targets()
         );
 
         let out = render();
@@ -1105,7 +1105,7 @@ mod tests {
         );
 
         // Once remembered, the row must stop offering Remember.
-        crate::connections::ConnectionsWriter::new(&peers).add(&other_pid);
+        crate::adapters::connectivity::connections::ConnectionsWriter::new(&peers).add(&other_pid);
         let mut flipped = false;
         for _ in 0..200 {
             if render()
@@ -1243,11 +1243,11 @@ impl MeetReach {
 pub fn meet_reach_for(peers: &Peers, window_peer: &str) -> MeetReach {
     #[cfg(target_arch = "wasm32")]
     let node_available =
-        crate::connectors::resolve_provisioning_quietly(&crate::base::webrtc::webrtc_url_query()).is_some();
+        crate::adapters::connectivity::connectors::resolve_provisioning_quietly(&crate::base::webrtc::webrtc_url_query()).is_some();
     #[cfg(not(target_arch = "wasm32"))]
     let node_available = {
         let sys = peers.system_peer_id().to_string();
-        crate::connectors::selected_connector(peers, &sys).is_some()
+        crate::adapters::connectivity::connectors::selected_connector(peers, &sys).is_some()
     };
 
     // Feature-detect the constructor rather than construct one — the same probe

@@ -6,7 +6,7 @@
 //! filter that each decided *kind* on their own would disagree about a file.
 //!
 //! ⚠ **By name, at display time, never stored** — the reasoning
-//! [`crate::app_fs::media_for`] carries: two hosts' tables differ, and a guess
+//! [`crate::domain::apps::app_fs::media_for`] carries: two hosts' tables differ, and a guess
 //! written into a record would make the same bytes a different entity. The
 //! media type comes from that function, so an app's reply and this window agree.
 
@@ -136,7 +136,7 @@ pub const UNKNOWN_MEDIA: &str = "application/octet-stream";
 
 /// The media type a reply carries (§4): the writer's **declaration** when there
 /// is one, else a guess from the name **at display time** — never written into
-/// the record (`crate::person_files::FileRecord::media_type`: two hosts' extension
+/// the record (`crate::domain::files::person_files::FileRecord::media_type`: two hosts' extension
 /// tables differ, and a guess stored would make the same bytes a different
 /// entity). §4's SHOULD is to judge by content; by name is the cheaper half.
 pub fn media_for(path: &str, declared: Option<&str>) -> String {

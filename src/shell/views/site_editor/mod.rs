@@ -14,10 +14,10 @@ pub mod model;
 pub mod output;
 pub mod validate;
 
-use crate::action::Action;
-use crate::peers::Peers;
-use crate::window::{WindowType, WindowView};
-use crate::window_watch::WindowWatch;
+use crate::shell::action::Action;
+use crate::adapters::entity::peers::Peers;
+use crate::shell::windowing::window::{WindowType, WindowView};
+use crate::adapters::entity::window_watch::WindowWatch;
 use model::SiteEditorModel;
 
 // `WindowEvent` names this window interprets (routed by window_id). The
@@ -83,7 +83,7 @@ impl SiteEditorWindow {
         WindowType {
             name: "Site Creator", // i18n-ignore — identity key; display via window.site_creator
             description: "Create and edit your own content sites (markdown)", // i18n-ignore — dead_code
-            scope: crate::window::WindowScope::Peer,
+            scope: crate::shell::windowing::window::WindowScope::Peer,
             create: |_id, peer_id, pm| {
                 let mut window = SiteEditorWindow::new(peer_id.to_string());
                 // Reactive: the owned-site list rebuilds when this peer's
@@ -95,7 +95,7 @@ impl SiteEditorWindow {
                 pm.watch_prefix(
                     &mut window.watch,
                     peer_id,
-                    crate::content_site::paths::sites_prefix(peer_id),
+                    crate::domain::content_site::paths::sites_prefix(peer_id),
                 );
                 Box::new(window)
             },
@@ -172,10 +172,10 @@ impl WindowView for SiteEditorWindow {
         &self,
         container: &web_sys::Element,
         peers: &Peers,
-        ctx: &crate::dom::DomCtx,
+        ctx: &crate::shell::dom::DomCtx,
     ) {
         let output = self.model.render_output(peers, &self.peer_id);
-        crate::dom::site_editor::render(container, &output, ctx);
+        crate::shell::dom::site_editor::render(container, &output, ctx);
     }
 }
 
@@ -187,6 +187,6 @@ mod tests {
     fn window_type_is_peer_scoped() {
         let t = SiteEditorWindow::window_type();
         assert_eq!(t.name, "Site Creator");
-        assert!(matches!(t.scope, crate::window::WindowScope::Peer));
+        assert!(matches!(t.scope, crate::shell::windowing::window::WindowScope::Peer));
     }
 }

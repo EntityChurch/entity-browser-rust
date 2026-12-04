@@ -17,11 +17,11 @@ use super::*;
 pub(super) struct PeerHosting {
     /// Pending backend peer registrations from async Tauri IPC results.
     /// Drained each frame in WASM mode.
-    pub(super) pending_backend_peers: crate::inbox::Inbox<crate::tauri_ipc::BackendPeerInfo>,
+    pub(super) pending_backend_peers: crate::base::inbox::Inbox<crate::adapters::desktop::tauri_ipc::BackendPeerInfo>,
     /// Pending Worker-SDK attachments from async `WorkerProxy::spawn`
     /// completions (Stage 2B). Drained each frame and integrated into
-    /// `peer_manager` via `attach_worker_sdk` ([`crate::inbox`]).
-    pending_sdk_attachments: crate::inbox::Inbox<super::PendingSdkAttachment>,
+    /// `peer_manager` via `attach_worker_sdk` ([`crate::base::inbox`]).
+    pending_sdk_attachments: crate::base::inbox::Inbox<super::PendingSdkAttachment>,
     /// Durable `frontend-idb` peers whose async `PeerContext` build has
     /// completed and are waiting to be inserted into the primary Direct SDK.
     /// The build (`Peers::build_idb_ctx`) runs in a `spawn_local` off the frame
@@ -29,7 +29,7 @@ pub(super) struct PeerHosting {
     /// completed ctx lands here and is drained under `&mut self` each frame by
     /// [`drain_pending_idb_peers`]. Same defer idiom as
     /// `pending_sdk_attachments`, main-thread flavour.
-    pending_idb_peers: crate::inbox::Inbox<super::PendingIdbPeer>,
+    pending_idb_peers: crate::base::inbox::Inbox<super::PendingIdbPeer>,
     /// Local peers whose engine start is **settled**, and how it settled.
     /// Engines and the connection pool are **per-peer**, and local peers come
     /// and go (a durable `frontend-idb` peer lands frames after boot, a backend
@@ -41,7 +41,7 @@ pub(super) struct PeerHosting {
     /// only EXECUTE `maintain-peer` on a peer that actually got engines
     /// (`Started`) — on a Worker-arm peer (`NotApplicable`) the network handler
     /// is unbound and every call would 500.
-    pub(super) engine_state: std::collections::HashMap<String, crate::peers::EnginesStart>,
+    pub(super) engine_state: std::collections::HashMap<String, crate::adapters::entity::peers::EnginesStart>,
     /// Cross-Worker MessagePort transport broker. Owns the main-side
     /// control ports for every backend Worker; routes inbound
     /// `xworker://<peer-id>` `OpenChannel` requests by transferring a
@@ -60,15 +60,15 @@ pub(super) struct PeerHosting {
 #[cfg(target_arch = "wasm32")]
 impl PeerHosting {
     pub(super) fn new(
-        pending_backend_peers: crate::inbox::Inbox<crate::tauri_ipc::BackendPeerInfo>,
-        pending_sdk_attachments: crate::inbox::Inbox<super::PendingSdkAttachment>,
+        pending_backend_peers: crate::base::inbox::Inbox<crate::adapters::desktop::tauri_ipc::BackendPeerInfo>,
+        pending_sdk_attachments: crate::base::inbox::Inbox<super::PendingSdkAttachment>,
         xworker_broker: std::rc::Rc<entity_wasm_worker_proxy::MessagePortBroker>,
         boot_control_port: Option<web_sys::MessagePort>,
     ) -> Self {
         Self {
             pending_backend_peers,
             pending_sdk_attachments,
-            pending_idb_peers: crate::inbox::Inbox::new(),
+            pending_idb_peers: crate::base::inbox::Inbox::new(),
             engine_state: std::collections::HashMap::new(),
             xworker_broker,
             boot_control_port,
@@ -83,7 +83,7 @@ impl EntityApp {
     pub(super) fn handle_create_backend_peer(&mut self, label: Option<String>) {
         #[cfg(target_arch = "wasm32")]
         {
-            if !crate::tauri_ipc::is_tauri() {
+            if !crate::adapters::desktop::tauri_ipc::is_tauri() {
                 tracing::warn!("CreateBackendPeer: not running in Tauri");
                 self.writers.event_log
                     .log("Backend peers require Tauri desktop app");
@@ -99,7 +99,7 @@ impl EntityApp {
             let pending = self.hosting.pending_backend_peers.clone();
 
             wasm_bindgen_futures::spawn_local(async move {
-                match crate::tauri_ipc::create_backend_peer(label).await {
+                match crate::adapters::desktop::tauri_ipc::create_backend_peer(label).await {
                     Ok(info) => {
                         tracing::info!(
                             peer_id = %info.peer_id,
@@ -126,14 +126,14 @@ impl EntityApp {
     pub(super) fn handle_start_backend_peer(&self, peer_id: String) {
         #[cfg(target_arch = "wasm32")]
         {
-            if !crate::tauri_ipc::is_tauri() { return; }
+            if !crate::adapters::desktop::tauri_ipc::is_tauri() { return; }
             let log = self.writers.event_log.clone();
             let pending = self.hosting.pending_backend_peers.clone();
             // Designate this system peer (S) as the backend's manager so B can
             // self-seed S's manager grant (increment 3, step 1).
             let manager_pid = self.peer_manager.system_peer_id().to_string();
             wasm_bindgen_futures::spawn_local(async move {
-                match crate::tauri_ipc::start_backend_peer(&peer_id, &manager_pid).await {
+                match crate::adapters::desktop::tauri_ipc::start_backend_peer(&peer_id, &manager_pid).await {
                     Ok(info) => {
                         log.log(format!(
                             "Backend peer started: {}",
@@ -153,11 +153,11 @@ impl EntityApp {
     pub(super) fn handle_stop_backend_peer(&self, peer_id: String) {
         #[cfg(target_arch = "wasm32")]
         {
-            if !crate::tauri_ipc::is_tauri() { return; }
+            if !crate::adapters::desktop::tauri_ipc::is_tauri() { return; }
             let log = self.writers.event_log.clone();
             let pending = self.hosting.pending_backend_peers.clone();
             wasm_bindgen_futures::spawn_local(async move {
-                match crate::tauri_ipc::stop_backend_peer(&peer_id).await {
+                match crate::adapters::desktop::tauri_ipc::stop_backend_peer(&peer_id).await {
                     Ok(info) => {
                         log.log("Backend peer stopped");
                         pending.push(info);
@@ -174,10 +174,10 @@ impl EntityApp {
     pub(super) fn handle_delete_backend_peer(&self, peer_id: String) {
         #[cfg(target_arch = "wasm32")]
         {
-            if !crate::tauri_ipc::is_tauri() { return; }
+            if !crate::adapters::desktop::tauri_ipc::is_tauri() { return; }
             let log = self.writers.event_log.clone();
             wasm_bindgen_futures::spawn_local(async move {
-                if let Err(e) = crate::tauri_ipc::delete_backend_peer(&peer_id).await {
+                if let Err(e) = crate::adapters::desktop::tauri_ipc::delete_backend_peer(&peer_id).await {
                     log.log(format!("Delete failed: {}", e));
                 }
             });
@@ -204,7 +204,7 @@ impl EntityApp {
                 .iter()
                 .map(|pi| pi.peer_id.clone())
                 .collect();
-            let store = crate::peers_worker::WorkerPeerStore::new(
+            let store = crate::adapters::entity::peers_worker::WorkerPeerStore::new(
                 p.proxy,
                 p.primary_in_sdk,
                 p.peer_mirror,
@@ -263,12 +263,12 @@ impl EntityApp {
     /// prevents the vault write) and any caller use this single decision so the
     /// guard and the hidden UI never disagree (CR-5).
     pub(super) fn peer_create_refusal(&self) -> Option<&'static str> {
-        let enabled = crate::session_config::read(
+        let enabled = crate::shell::session_config::read(
             &self.peer_manager,
             self.peer_manager.system_peer_id(),
         )
         .peer_creation_enabled;
-        crate::session_config::peer_create_refusal_reason(self.can_persist, enabled)
+        crate::shell::session_config::peer_create_refusal_reason(self.can_persist, enabled)
     }
 
     /// Create a "Frontend" peer — one hosted on the primary SDK.
@@ -313,7 +313,7 @@ impl EntityApp {
                 Ok((new_pid, seed, _metadata)) => {
                     tracing::info!(peer_id = %new_pid, "Created frontend peer");
                     let keypair = entity_crypto::Keypair::from_seed(seed);
-                    crate::persistence::save_peer(
+                    crate::adapters::storage::persistence::save_peer(
                         &new_pid,
                         &keypair,
                         label_for_persist.as_deref(),
@@ -322,12 +322,12 @@ impl EntityApp {
                     // roster, keyed on the seed-derived `new_pid` (BUG-A
                     // invariant: identity is always re-derived).
                     if let Some(h) = roster_handle.as_ref() {
-                        crate::roster::put_entry(
+                        crate::shell::windowing::roster::put_entry(
                             h,
                             &roster_sys,
-                            &crate::roster::RosterEntry {
+                            &crate::shell::windowing::roster::RosterEntry {
                                 peer_id: new_pid.clone(),
-                                mode: crate::peer_mode::PeerMode::Frontend,
+                                mode: crate::base::peer_mode::PeerMode::Frontend,
                                 label: label_for_persist.clone(),
                             },
                         );
@@ -381,23 +381,23 @@ impl EntityApp {
         // crash can keep the database and lose the only key that opens it.
         // The drain saves it again with the same values; a failed build takes
         // it back out.
-        crate::persistence::save_peer_with_mode(
+        crate::adapters::storage::persistence::save_peer_with_mode(
             &new_pid,
             &keypair,
             label.as_deref(),
-            crate::peer_mode::PeerMode::FrontendIdb,
+            crate::base::peer_mode::PeerMode::FrontendIdb,
         );
         wasm_bindgen_futures::spawn_local(async move {
-            if let Err(e) = crate::persistence::keep_peer_vault().await {
+            if let Err(e) = crate::adapters::storage::persistence::keep_peer_vault().await {
                 tracing::warn!(error = %e, "durable this-tab peer: the key could not be kept before the build");
             }
-            match crate::peers::Peers::build_idb_ctx(keypair).await {
+            match crate::adapters::entity::peers::Peers::build_idb_ctx(keypair).await {
                 Ok(ctx) => {
                     queue.push(PendingIdbPeer { ctx, seed, label });
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, "durable this-tab peer build failed");
-                    crate::persistence::delete_peer(&new_pid);
+                    crate::adapters::storage::persistence::delete_peer(&new_pid);
                     event_log.log(format!("Create peer failed: {e}"));
                 }
             }
@@ -424,7 +424,7 @@ impl EntityApp {
     /// the router lookup for every Worker peer on every frame, forever. Only
     /// `Unknown` — a peer that may simply not be registered *yet* — is retried.
     pub(super) fn sync_peer_engines(&mut self) {
-        use crate::peers::EnginesStart;
+        use crate::adapters::entity::peers::EnginesStart;
         // S is not guaranteed to appear in `peer_ids()` (same reason
         // `system_overview` unions it in explicitly), and it is the one peer the
         // backend auto-connect drain depends on — so name it rather than assume.
@@ -467,21 +467,21 @@ impl EntityApp {
             };
             tracing::info!(peer_id = %new_pid, "Created durable this-tab (idb) peer");
             let keypair = entity_crypto::Keypair::from_seed(seed);
-            crate::persistence::save_peer_with_mode(
+            crate::adapters::storage::persistence::save_peer_with_mode(
                 &new_pid,
                 &keypair,
                 label.as_deref(),
-                crate::peer_mode::PeerMode::FrontendIdb,
+                crate::base::peer_mode::PeerMode::FrontendIdb,
             );
             // Roster dual-write (Brick 3) on the SYSTEM peer, keyed on the
             // seed-derived id, mode = FrontendIdb. Checkpoint makes it durable.
             if let Some(h) = self.peer_manager.writer_handle() {
-                crate::roster::put_entry(
+                crate::shell::windowing::roster::put_entry(
                     &h,
                     self.peer_manager.system_peer_id(),
-                    &crate::roster::RosterEntry {
+                    &crate::shell::windowing::roster::RosterEntry {
                         peer_id: new_pid.clone(),
-                        mode: crate::peer_mode::PeerMode::FrontendIdb,
+                        mode: crate::base::peer_mode::PeerMode::FrontendIdb,
                         label: label.clone(),
                     },
                 );
@@ -511,11 +511,11 @@ impl EntityApp {
     pub(super) fn handle_create_worker_peer_in_new_sdk(
         &self,
         label: Option<String>,
-        mode: crate::peer_mode::PeerMode,
+        mode: crate::base::peer_mode::PeerMode,
     ) {
         let keypair = entity_crypto::Keypair::generate();
         let peer_id = keypair.peer_id().to_string();
-        crate::persistence::save_peer_with_mode(
+        crate::adapters::storage::persistence::save_peer_with_mode(
             &peer_id,
             &keypair,
             label.as_deref(),
@@ -525,10 +525,10 @@ impl EntityApp {
         // roster on the SYSTEM peer. `peer_id` is already the seed-derived id
         // (keypair.peer_id()). Sync fn → spawn the checkpoint await.
         if let Some(h) = self.peer_manager.writer_handle() {
-            crate::roster::put_entry(
+            crate::shell::windowing::roster::put_entry(
                 &h,
                 self.peer_manager.system_peer_id(),
-                &crate::roster::RosterEntry {
+                &crate::shell::windowing::roster::RosterEntry {
                     peer_id: peer_id.clone(),
                     mode,
                     label: label.clone(),
@@ -558,7 +558,7 @@ impl EntityApp {
     /// Drain pending backend peer updates from async IPC results.
     /// Handles both new registrations and updates (start/stop changing addresses).
     pub(super) fn drain_pending_backend_peers(&mut self) {
-        let pending: Vec<crate::tauri_ipc::BackendPeerInfo> = self.hosting.pending_backend_peers.drain();
+        let pending: Vec<crate::adapters::desktop::tauri_ipc::BackendPeerInfo> = self.hosting.pending_backend_peers.drain();
         for info in pending {
             if self.peer_manager.sdk_primary().peer_metadata(&info.peer_id).is_some() {
                 // Existing peer — update metadata (addresses changed on start/stop).

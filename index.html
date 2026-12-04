@@ -73,7 +73,7 @@
         // L1 "BIOS" gate: ?systemrecovery=1 (or bare ?systemrecovery) requests
         // the read-only System Recovery console (rendered below). Detect it
         // FIRST so the WASM-retry script + the recovery renderer both see it.
-        // The matching guard in main.rs (start()) skips the WASM boot so the
+        // The matching guard in shell/app/start.rs (start()) skips the WASM boot so the
         // app doesn't fight the recovery screen for the DOM.
         window.__ENTITY_RECOVERY__ = (function () {
             try {
@@ -359,7 +359,7 @@
     <script>
         // L1 "BIOS" — System Recovery / Storage Inventory console.
         // Activated by ?systemrecovery=1 (or bare ?systemrecovery). Pure JS,
-        // runs INSTEAD of the WASM app (main.rs start() bails on the same
+        // runs INSTEAD of the WASM app (shell/app/start.rs start() bails on the same
         // param), so it works even when the peer (L2) won't boot. Defensive
         // throughout — every probe is independently try/caught so one
         // unsupported API can't blank the rest. Reachable offline (the SW
@@ -2007,7 +2007,7 @@
             // broken thing, so the banner cannot be drawn by `frame()` and the
             // record must not live in a window `frame()` paints (the watchdog's
             // Event Log sink is unreadable during the very event it reports).
-            // Hence: Rust decides, the shell speaks. See `src/adapters/frame_wedge.rs`.
+            // Hence: Rust decides, the shell speaks. See `src/adapters/browser/frame_wedge.rs`.
             //
             // Inside this IIFE on purpose — it inherits the
             // `__ENTITY_RECOVERY__` early return above, so the recovery console

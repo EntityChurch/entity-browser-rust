@@ -13,14 +13,14 @@ pub mod model;
 pub mod output;
 
 #[allow(unused_imports)]
-use crate::action::Action;
+use crate::shell::action::Action;
 #[allow(unused_imports)]
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 #[allow(unused_imports)]
-use crate::window::{WindowType, WindowView};
+use crate::shell::windowing::window::{WindowType, WindowView};
 
-use crate::window::WindowId;
-use crate::window_watch::WindowWatch;
+use crate::shell::windowing::window::WindowId;
+use crate::adapters::entity::window_watch::WindowWatch;
 use model::SystemOverviewModel;
 
 /// ⭐ **This window's durable spawn/lookup key, as ONE expression.**
@@ -35,7 +35,7 @@ pub const TYPE_NAME: &str = "System Overview"; // i18n-ignore — identity key; 
 /// Re-run the health checks. Raised by the *Problems* card's own button.
 pub const HEALTH_RECHECK_EVENT: &str = "health_recheck";
 /// Apply a remedy. `value` is the remedy's stable key
-/// ([`crate::doctor::Remedy::key`]) — resolved through `Remedy::from_key`,
+/// ([`crate::shell::doctor::Remedy::key`]) — resolved through `Remedy::from_key`,
 /// which returns `None` for anything unrecognised rather than guessing.
 pub const HEALTH_REMEDY_EVENT: &str = "health_remedy";
 /// Open or close the *what was checked* roster. Display state only — it runs
@@ -63,7 +63,7 @@ struct HealthState {
     /// button looked dead for that long; with unchanged findings, which is the
     /// common case, it looked dead forever (audit F6).
     checking: bool,
-    findings: Vec<crate::doctor::Finding>,
+    findings: Vec<crate::shell::doctor::Finding>,
     remedy_message: Option<String>,
     /// **Is the *what was checked* roster open?** Session-only display state,
     /// and it lives in the model rather than in a native `<details>` on
@@ -124,7 +124,7 @@ impl SystemOverviewWindow {
             // this, so no state was stranded. See TERMINOLOGY-AND-WINDOWS.md.
             name: TYPE_NAME,
             description: "Govern the System peer and System backend: status, authorizations, share, live logs", // i18n-ignore — dead_code
-            scope: crate::window::WindowScope::System,
+            scope: crate::shell::windowing::window::WindowScope::System,
             create: |id, _peer_id, pm| {
                 let sys_pid = pm.system_peer_id().to_string();
                 let mut window = SystemOverviewWindow::new(id, sys_pid.clone());
@@ -144,15 +144,15 @@ impl SystemOverviewWindow {
                 pm.watch_prefix(
                     &mut window.watch,
                     &sys_pid,
-                    crate::transport_profiles::routes_prefix(&sys_pid),
+                    crate::adapters::connectivity::transport_profiles::routes_prefix(&sys_pid),
                 );
                 // The KERNEL liveness surface behind the S↔B link chip — the
                 // authoritative `connected/suspect/disconnected` (subscribe,
                 // don't poll). See the helper for why it is every vantage.
-                crate::peer_liveness::watch_all_vantages(pm, &mut window.watch);
+                crate::adapters::connectivity::peer_liveness::watch_all_vantages(pm, &mut window.watch);
                 // The app-owned `Dialing` transient (a dial in flight, before the
                 // kernel writes any status) is an in-memory marker now
-                // (`crate::dial_markers`), not a tree entity — nothing to watch.
+                // (`crate::adapters::connectivity::dial_markers`), not a tree entity — nothing to watch.
                 // Watch the backend-auth mirror so the device-authorizations
                 // surface repaints when a Check/Refresh read lands — and (Worker
                 // arm) so the synchronous `get_entity` read is seeded for this
@@ -181,7 +181,7 @@ impl SystemOverviewWindow {
                 pm.watch_prefix(
                     &mut window.watch,
                     &sys_pid,
-                    crate::session_config::state_path(&sys_pid),
+                    crate::shell::session_config::state_path(&sys_pid),
                 );
                 // Kick the background poll loop (status + log tail). No-op in a
                 // browser (guards on `is_tauri`); ends when the window closes.
@@ -300,7 +300,7 @@ impl WindowView for SystemOverviewWindow {
                     // `from_key` returns `None` for anything unrecognised. A
                     // surface that fell back to "the only remedy we have" would
                     // run a repair nobody asked for the day there are two.
-                    match crate::doctor::Remedy::from_key(value) {
+                    match crate::shell::doctor::Remedy::from_key(value) {
                         Some(remedy) => {
                             let outcome = remedy.apply();
                             let mut h = self.health.borrow_mut();
@@ -346,13 +346,13 @@ impl WindowView for SystemOverviewWindow {
         &self,
         container: &web_sys::Element,
         peers: &Peers,
-        ctx: &crate::dom::DomCtx,
+        ctx: &crate::shell::dom::DomCtx,
     ) {
         let output = self.model.render_output(peers, &ctx.dial_markers);
         // Merged overview projection (stateless): re-derived from Peers + the
         // watched registry/config prefixes each render.
         let overview =
-            crate::views::system_peers::model::SystemPeersModel::new().render_output(peers);
+            crate::shell::views::system_peers::model::SystemPeersModel::new().render_output(peers);
 
         // ⛔⛔ **THE DEVICE-AUTHORIZATION RE-READ IS NO LONGER FIRED FROM HERE —
         // `B-107` step 3, 2026-11-10.** It was: a throttled
@@ -366,7 +366,7 @@ impl WindowView for SystemOverviewWindow {
         // poll it reads from cannot answer *is anybody waiting* when it is
         // closed, which is the whole question.
         //
-        // ⇒ [`crate::device_authorizations::PendingDevices`] owns the cadence
+        // ⇒ [`crate::adapters::desktop::device_authorizations::PendingDevices`] owns the cadence
         // now and the app's update pass calls it every frame. This window still
         // repaints on the mirror write, through the `backend_auth` prefix watch
         // its factory installs — the subscription, not the render, is what makes
@@ -386,7 +386,7 @@ impl WindowView for SystemOverviewWindow {
         if self.needs_health.replace(false) {
             let cfg_fut = peers.get_entity_async(
                 &self.peer_id,
-                &crate::session_config::state_path(&self.peer_id),
+                &crate::shell::session_config::state_path(&self.peer_id),
             );
             let slot = self.health.clone();
             let flag = self.watch.flag();
@@ -402,7 +402,7 @@ impl WindowView for SystemOverviewWindow {
                 // reports as "nothing to check" — never as agreement (AP30
                 // corollary: an errored round-trip is not an answer).
                 let cfg = match cfg_fut.await {
-                    Ok(Some(e)) => Some(crate::session_config::SessionConfig::from_entity(&e)),
+                    Ok(Some(e)) => Some(crate::shell::session_config::SessionConfig::from_entity(&e)),
                     _ => None,
                 };
                 let believed = cfg
@@ -412,8 +412,8 @@ impl WindowView for SystemOverviewWindow {
                 // What the domain says. Bounded by D23 — this is the same
                 // reader boot uses, deadline and all, so a black-holing origin
                 // cannot wedge the window that is supposed to explain it.
-                let doc = crate::deployment_config::read_document().await;
-                let ledger = crate::refresh_ledger::snapshot();
+                let doc = crate::shell::deployment_config::read_document().await;
+                let ledger = crate::adapters::runtime::refresh_ledger::snapshot();
 
                 // **The decision boot makes, not a second opinion.** Same
                 // function, same inputs — so the surface reports what the boot
@@ -426,13 +426,13 @@ impl WindowView for SystemOverviewWindow {
                             .config()
                             .and_then(|d| d.home_site.as_ref().map(|h| h.peer_id.as_str()))
                             .filter(|p| !p.is_empty());
-                        crate::session_config::decide_home(c, &system_pid, declared)
+                        crate::shell::session_config::decide_home(c, &system_pid, declared)
                     }
-                    None => crate::session_config::HomeDecision::Unchanged,
+                    None => crate::shell::session_config::HomeDecision::Unchanged,
                 };
 
                 let findings =
-                    crate::doctor::run_checks(believed.as_deref(), home, &doc, &ledger);
+                    crate::shell::doctor::run_checks(believed.as_deref(), home, &doc, &ledger);
                 let mut h = slot.borrow_mut();
                 h.findings = findings;
                 h.ran = true;
@@ -444,7 +444,7 @@ impl WindowView for SystemOverviewWindow {
 
         let health = {
             let h = self.health.borrow();
-            crate::views::system_overview::output::HealthView {
+            crate::shell::views::system_overview::output::HealthView {
                 ran: h.ran,
                 checking: h.checking,
                 findings: h.findings.clone(),
@@ -453,6 +453,6 @@ impl WindowView for SystemOverviewWindow {
             }
         };
 
-        crate::dom::system_overview::render(container, &output, &overview, &health, ctx);
+        crate::shell::dom::system_overview::render(container, &output, &overview, &health, ctx);
     }
 }

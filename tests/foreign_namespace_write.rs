@@ -70,7 +70,7 @@
 //!   ever rolled back to a core-rust that lacks `db21e24`.
 //!
 //! The app registers exactly one handler of its own (`SignalingHandler`,
-//! `src/adapters/connectors.rs` + `src-tauri/src/lib.rs`) and it declares an explicit
+//! `src/adapters/connectivity/connectors.rs` + `src-tauri/src/lib.rs`) and it declares an explicit
 //! EMPTY `internal_scope`, so it never rode the §6.9 default either.
 //!
 //! There is no `[lib]` target in this crate, so — as in
@@ -137,7 +137,7 @@ fn resource_opts(path: &str) -> ExecuteOptions {
     }
 }
 
-/// **The Direct arm's cache write** — `WriterHandle::Direct` (`src/adapters/writer_handle.rs`)
+/// **The Direct arm's cache write** — `WriterHandle::Direct` (`src/adapters/entity/writer_handle.rs`)
 /// is a raw L0 `shared.tree.put`, which is how `warm_peer_sites` caches another
 /// peer's site manifest on boot. No dispatch, so no capability dimension of any
 /// kind applies; the store does not validate the path's peer-segment.

@@ -63,7 +63,7 @@
 //! # Why this walks `src/shell/views/` instead of carrying a list
 //!
 //! ⚠⚠ **It replaces a hand-maintained one that had a hole, and the hole had
-//! three defects in it.** `src/adapters/connections.rs` carried
+//! three defects in it.** `src/adapters/connectivity/connections.rs` carried
 //! `every_window_that_reads_the_connections_registry_also_subscribes_it` over an
 //! `include_str!` roster of six modules, plus a completeness check
 //! (`the_connections_reader_roster_is_complete`) over a **second** hand list.
@@ -93,7 +93,7 @@
 //! prefix than a standing system-peer subscriber covers — and is named here
 //! rather than silently assumed away.
 //!
-//! [B-47, B-48, B-50, AP41, D15, `src/adapters/peers_worker.rs::warn_if_unsubscribed`,
+//! [B-47, B-48, B-50, AP41, D15, `src/adapters/entity/peers_worker.rs::warn_if_unsubscribed`,
 //!  `tests/window_hydration_census.rs`, `tests/escape_hatch_budget.rs`]
 
 use std::collections::BTreeMap;
@@ -190,7 +190,7 @@ const REGISTRIES: &[Registry] = &[
         // `EntityApp::new` and lives for the session; its own doc says why
         // (`read_connectors` would otherwise look empty to every reader).
         subscription: "connectors_prefix",
-        cover: Cover::Standing { file: "src/adapters/connectors.rs" },
+        cover: Cover::Standing { file: "src/adapters/connectivity/connectors.rs" },
         symptom: "the connector list reads empty, so the shell's `net` preflight and the pairing \
                   surface report no signaling node is configured",
         hosted: &[],

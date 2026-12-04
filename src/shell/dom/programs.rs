@@ -7,25 +7,25 @@
 //! `<polygon>`s (a DOM-native vector surface — the DOM-only rule is about the
 //! window shell, and SVG *is* DOM; not a canvas path).
 //!
-//! These are `pub` so the L5 app-host ([`crate::app_host`]) renders the exact
+//! These are `pub` so the L5 app-host ([`crate::shell::app_host`]) renders the exact
 //! same drivers inside its sandboxed iframe — one code path for both surfaces.
-//! The Programs window itself is now a launcher ([`crate::views::programs`])
+//! The Programs window itself is now a launcher ([`crate::shell::views::programs`])
 //! that runs programs behind the L5 boundary, so it no longer renders cards
 //! here — only the drivers below survive, shared with the app-host.
 
 use web_sys::Element;
 
-use crate::dom::components;
-use crate::dom::theme;
-use crate::dom::util;
+use crate::shell::dom::components;
+use crate::shell::dom::theme;
+use crate::shell::dom::util;
 use crate::i18n::t;
-use crate::peers::Peers;
-use crate::program_host::host::qualify;
-use crate::program_host::shapes::{DisplayList, TextFrame};
+use crate::adapters::entity::peers::Peers;
+use crate::domain::apps::program_host::host::qualify;
+use crate::domain::apps::program_host::shapes::{DisplayList, TextFrame};
 
 /// The `text` shape driver: read the port entity, decode the
 /// text-frame, render a `<pre>` character grid. `pub` so the L5 app-host
-/// (`crate::app_host`) renders the same program display inside its iframe —
+/// (`crate::shell::app_host`) renders the same program display inside its iframe —
 /// the identical program-blind, shape-bound driver, one code path.
 pub fn text_driver(peers: &Peers, peer_id: &str, ns: &str, port_path: &str) -> Element {
     let path = qualify(ns, port_path);
@@ -67,7 +67,7 @@ const SVG_NS: &str = "http://www.w3.org/2000/svg";
 /// (vector games — Asteroids). The host does not guess it; the manifest declares
 /// it (the same "declare presentation, don't infer it" lesson as the input roles).
 ///
-/// [`scene.render`]: crate::program_host::descriptor
+/// [`scene.render`]: crate::domain::apps::program_host::descriptor
 pub fn display_list_driver(
     peers: &Peers,
     peer_id: &str,
@@ -174,7 +174,7 @@ pub async fn sleep_ms(ms: i32) {
 /// resolves (a lost worker round-trip) becomes a loud fault instead of
 /// a frozen-but-green clock.
 pub async fn with_timeout(
-    fut: crate::program_host::host::HostFuture<()>,
+    fut: crate::domain::apps::program_host::host::HostFuture<()>,
     ms: i32,
 ) -> Result<(), String> {
     use std::future::Future;

@@ -9,7 +9,7 @@
 //!   stale when another window writes the same path.
 //! - This **window** is a thin controller that translates `Action`s
 //!   into model method calls.
-//! - The **DOM renderer** (`crate::dom::settings`) consumes a pure
+//! - The **DOM renderer** (`crate::shell::dom::settings`) consumes a pure
 //!   [`SettingsOutput`](output::SettingsOutput) and never touches
 //!   `Peers`.
 
@@ -17,15 +17,15 @@ pub mod model;
 pub mod output;
 
 #[allow(unused_imports)]
-use crate::action::Action;
+use crate::shell::action::Action;
 #[allow(unused_imports)]
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 #[allow(unused_imports)]
-use crate::window::{WindowId, WindowType, WindowView};
+use crate::shell::windowing::window::{WindowId, WindowType, WindowView};
 
 use model::{SettingsModel, SETTINGS_PATH};
 
-use crate::window_watch::WindowWatch;
+use crate::adapters::entity::window_watch::WindowWatch;
 
 pub struct SettingsWindow {
     #[allow(dead_code)]
@@ -50,7 +50,7 @@ impl SettingsWindow {
         WindowType {
             name: "Settings", // i18n-ignore — identity key; display via window.settings
             description: "Application settings and preferences", // i18n-ignore — dead_code, never rendered
-            scope: crate::window::WindowScope::System,
+            scope: crate::shell::windowing::window::WindowScope::System,
             create: |id, peer_id, pm| {
                 let mut window = SettingsWindow::new(id, peer_id.to_string());
                 window.model.ensure_state(pm);
@@ -80,7 +80,7 @@ impl SettingsWindow {
                 pm.watch_prefix(
                     &mut window.watch,
                     &window.peer_id,
-                    crate::session_config::state_path(&window.peer_id),
+                    crate::shell::session_config::state_path(&window.peer_id),
                 );
                 // Site-target dropdown reads `{peer}/sites/` via L0
                 // `.list`; on the Worker arm the cache mirror only feeds
@@ -90,7 +90,7 @@ impl SettingsWindow {
                 pm.watch_prefix(
                     &mut window.watch,
                     &window.peer_id,
-                    crate::content_site::paths::sites_prefix(&window.peer_id),
+                    crate::domain::content_site::paths::sites_prefix(&window.peer_id),
                 );
                 // Peer dropdown must REACT to the roster: a peer added/deleted
                 // re-renders the control. The roster lives in the tree under the
@@ -119,7 +119,7 @@ impl SettingsWindow {
                     &window.peer_id,
                     crate::app_paths::site_index_path(crate::app_paths::APP_ID, &window.peer_id),
                 );
-                crate::content_site::discovery::refresh_site_index(pm, &window.peer_id);
+                crate::domain::content_site::discovery::refresh_site_index(pm, &window.peer_id);
                 Box::new(window)
             },
         }
@@ -170,7 +170,7 @@ impl WindowView for SettingsWindow {
                         peers.watch_prefix(
                             &mut self.watch,
                             value,
-                            crate::content_site::paths::sites_prefix(value),
+                            crate::domain::content_site::paths::sites_prefix(value),
                         );
                     }
                 }
@@ -188,10 +188,10 @@ impl WindowView for SettingsWindow {
         &self,
         container: &web_sys::Element,
         peers: &Peers,
-        ctx: &crate::dom::DomCtx,
+        ctx: &crate::shell::dom::DomCtx,
     ) {
         let output = self.model.render_output(peers);
-        crate::dom::settings::render(container, &output, ctx);
+        crate::shell::dom::settings::render(container, &output, ctx);
     }
 }
 
@@ -284,9 +284,9 @@ mod tests {
             "a device setting: the tree is unchanged"
         );
         // An earlier build offered 64 MiB: still in force, so still shown.
-        crate::persistence::unsaved_limit::choose_mib(64);
+        crate::adapters::storage::persistence::unsaved_limit::choose_mib(64);
         assert_eq!(selected(&model).as_deref(), Some("64"), "not shown as off");
-        crate::persistence::unsaved_limit::choose_mib(0);
+        crate::adapters::storage::persistence::unsaved_limit::choose_mib(0);
     }
 
     #[tokio::test]

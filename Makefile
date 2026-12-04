@@ -1119,7 +1119,8 @@ LINT_CHECKS := ./tools/ui-lint.sh ./tools/net-lint.sh ./tools/foreign-cache-lint
   ./tools/i18n-lint.sh "python3 tools/i18n_locale_check.py" "python3 tools/i18n_callsite_check.py" \
   "python3 tools/i18n_untranslated_check.py" "python3 tools/i18n_drift_check.py" \
   ./tools/agents-size-lint.sh ./tools/tree-hygiene.sh ./tools/structure-lint.sh "python3 tools/part-map.py --check" \
-  "python3 tools/enforcement-lint.py" "python3 tools/src-path-lint.py" "python3 tools/doc-attr-lint.py"
+  "python3 tools/enforcement-lint.py" "python3 tools/src-path-lint.py" "python3 tools/doc-attr-lint.py" \
+  "python3 tools/rustlex.py" "python3 tools/lint-canaries.py"
 lint: image
 	$(call RUN,cargo clippy -- -D warnings && cargo clippy --tests -- -D warnings && cargo clippy --features e2e --tests -- -D warnings && ./tools/run-parallel.sh $(LINT_CHECKS))
 
@@ -1753,7 +1754,7 @@ noscript-check: wasm
 
 # `make csp-probe` — is the app frame's network policy actually ENFORCED?
 #
-# `make test` gates the DERIVATION (`src/domain/app_reach.rs`); only an engine can tell
+# `make test` gates the DERIVATION (`src/domain/apps/app_reach.rs`); only an engine can tell
 # us whether it honours a `<meta>` policy inside a sandboxed, opaque-origin
 # `srcdoc` frame, which is the delivery every third-party app takes. This asks
 # Firefox and Chrome directly, over three origins it serves itself.
@@ -2010,7 +2011,7 @@ endif
 # reads the app's own output for confirmation; the spike's docstring has the
 # measured trace and what was ruled out on the way.
 # The SAME journey with step 3's reload REMOVED — the regression gate for late
-# arming (`src/adapters/late_establish.rs`). Until 2026-09-07 the §6.5 seam was a
+# arming (`src/adapters/connectivity/late_establish.rs`). Until 2026-09-07 the §6.5 seam was a
 # constructor argument, so a rendezvous node chosen mid-session could not reach
 # the running peer: a fresh profile (a private window, a first visit, a freshly
 # launched desktop) was findable and unreachable for its whole first session,

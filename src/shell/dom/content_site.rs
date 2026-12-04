@@ -18,11 +18,11 @@
 use wasm_bindgen::JsCast;
 use web_sys::Element;
 
-use crate::action::Action;
-use crate::content_site::{classify_link, paths, LinkTarget, Location, PageRender};
-use crate::dom::{util, DomCtx};
-use crate::views::content_site::output::{NavLink, SectionLink, SiteRenderOutput};
-use crate::window::WindowId;
+use crate::shell::action::Action;
+use crate::domain::content_site::{classify_link, paths, LinkTarget, Location, PageRender};
+use crate::shell::dom::{util, DomCtx};
+use crate::shell::views::content_site::output::{NavLink, SectionLink, SiteRenderOutput};
+use crate::shell::windowing::window::WindowId;
 
 /// Which surface hosts this render — decides the nav action a link
 /// click dispatches. The renderer is otherwise identical for both.
@@ -81,7 +81,7 @@ pub type AssetResolver<'a> = dyn Fn(&str) -> Option<(String, Vec<u8>)> + 'a;
 /// subscription). Borrows `peers`; the closure is used immediately by
 /// [`render`], never stored.
 ///
-/// [`resolve_from_my_store`]: crate::content_site::resolver
+/// [`resolve_from_my_store`]: crate::domain::content_site::resolver
 ///
 /// A `pointer` asset whose closure is held is read through `warm`
 /// (`WarmClosures`): never a synchronous chunk read, because a chunk may be one
@@ -89,15 +89,15 @@ pub type AssetResolver<'a> = dyn Fn(&str) -> Option<(String, Vec<u8>)> + 'a;
 /// when the bytes land (mark the window dirty, or repaint). **The caller sweeps `warm` after the render**, so what
 /// stays loaded is what the page shows.
 pub fn make_asset_resolver<'a>(
-    peers: &'a crate::peers::Peers,
+    peers: &'a crate::adapters::entity::peers::Peers,
     bound_peer_id: &str,
     output: &SiteRenderOutput,
-    warm: &'a crate::writer_handle::WarmClosures,
+    warm: &'a crate::adapters::entity::writer_handle::WarmClosures,
     ready: std::rc::Rc<dyn Fn()>,
 ) -> impl Fn(&str) -> Option<(String, Vec<u8>)> + 'a {
-    use crate::asset_store;
-    use crate::site_format::{SiteAsset, SITE_ASSET_TYPE};
-    use crate::content_site::paths;
+    use crate::adapters::storage::asset_store;
+    use crate::base::site_format::{SiteAsset, SITE_ASSET_TYPE};
+    use crate::domain::content_site::paths;
     let selector = bound_peer_id.to_string();
     let path_peer = output.peer.clone().unwrap_or_else(|| bound_peer_id.to_string());
     let site_id = output.site_id.clone();
@@ -108,9 +108,9 @@ pub fn make_asset_resolver<'a>(
             return None;
         }
         let asset = SiteAsset::from_entity(&entity);
-        if let crate::site_format::AssetPayload::Pointer(blob) = asset.payload {
+        if let crate::base::site_format::AssetPayload::Pointer(blob) = asset.payload {
             if let Some(closure) = warm.get(&blob) {
-                return match asset_store::resolve(&asset, crate::writer_handle::closure_lookup(&closure)) {
+                return match asset_store::resolve(&asset, crate::adapters::entity::writer_handle::closure_lookup(&closure)) {
                     Ok(bytes) => Some((asset.media_type, bytes)),
                     Err(why) => {
                         tracing::warn!(site = %site_id, asset = %name, %why, "site asset did not resolve — the image is left unrendered");
@@ -125,7 +125,7 @@ pub fn make_asset_resolver<'a>(
                     warm.warm(&writer, blob, move || ready());
                     if let Some(closure) = warm.get(&blob) {
                         // Native: the read finished inside `warm`.
-                        return asset_store::resolve(&asset, crate::writer_handle::closure_lookup(&closure))
+                        return asset_store::resolve(&asset, crate::adapters::entity::writer_handle::closure_lookup(&closure))
                             .ok()
                             .map(|bytes| (asset.media_type, bytes));
                     }
@@ -270,9 +270,9 @@ pub fn render(
         format!(
             "{}{}{}",
             RESPONSIVE_CSS,
-            crate::content_site::doc_css::doc_css(
+            crate::domain::content_site::doc_css::doc_css(
                 ".cs-doc",
-                crate::content_site::doc_css::PaletteMode::Live
+                crate::domain::content_site::doc_css::PaletteMode::Live
             ),
             // A figure may exceed the prose column, bounded by the SCROLLING
             // PANE (`.cs-main`) and never by the viewport: this surface renders
@@ -291,7 +291,7 @@ pub fn render(
             // from more room and starts being a wall.
             format!(
                 "@supports (container-type:inline-size){{{}}}",
-                crate::content_site::doc_css::figure_css(".cs-doc", "min(1400px, 94cqw)")
+                crate::domain::content_site::doc_css::figure_css(".cs-doc", "min(1400px, 94cqw)")
             )
         )
     });
@@ -1344,7 +1344,7 @@ fn rewrite_links(body: &Element, output: &SiteRenderOutput, ctx: &DomCtx, host: 
 
 /// Resolve the mounted page's `<img>` sources against the site's asset
 /// subgraph. Each `src` is an embed `ref` (`assets/figures/x.png`, left there
-/// by [`crate::content_site::render`]); we replace it with an inline `data:`
+/// by [`crate::domain::content_site::render`]); we replace it with an inline `data:`
 /// URL built from the asset bytes. A ref that doesn't resolve to a site-local
 /// asset (external URL, missing, wrong type) has its `src` **removed** — so the
 /// browser never fetches an off-site/404 URL (the image degrades to its `alt`
@@ -1401,7 +1401,7 @@ fn rewrite_images(body: &Element, resolve_asset: &AssetResolver, ctx: &DomCtx, z
 
 /// Build an inline `data:` URL from an asset's media type + bytes.
 fn data_url(media_type: &str, bytes: &[u8]) -> String {
-    format!("data:{};base64,{}", media_type, crate::content_site::embed::base64_encode(bytes))
+    format!("data:{};base64,{}", media_type, crate::domain::content_site::embed::base64_encode(bytes))
 }
 
 /// Attach a click handler that suppresses default navigation and

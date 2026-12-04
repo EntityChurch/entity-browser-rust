@@ -1,0 +1,17 @@
+//! **The browser's seams** (plan §3b Q4): bounded network reads (`net`), the multi-tab guard, the
+//! capability probe, the frozen-frame watchdog and `FRAME SKIP` reporter (`frame_wedge`), the build
+//! id the shell was loaded with, and failure capture (`diagnostics`). Each names `web_sys`/`js_sys`.
+
+// Which build is this — read from the shell that loaded it (C5).
+pub mod build_id;
+#[cfg(target_arch = "wasm32")]
+pub mod capabilities;
+#[cfg(target_arch = "wasm32")]
+pub mod multitab;
+// Bounded network reads — the D23 chokepoint for every boot-path fetch.
+pub mod net;
+#[cfg(target_arch = "wasm32")]
+pub mod diagnostics;
+#[cfg(target_arch = "wasm32")]
+pub mod watchdog;
+pub mod frame_wedge;

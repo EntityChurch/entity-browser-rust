@@ -14,7 +14,7 @@
 //!   into model method calls, and asks the model to persist state
 //!   after actions that change it.
 //!
-//! - The **DOM renderer** (`crate::dom::knowledge_base`) reads the
+//! - The **DOM renderer** (`crate::shell::dom::knowledge_base`) reads the
 //!   model's pure `render_output()` and constructs DOM. It never
 //!   touches Peers.
 //!
@@ -28,15 +28,15 @@ pub mod model;
 pub mod output;
 
 #[allow(unused_imports)]
-use crate::action::Action;
+use crate::shell::action::Action;
 #[allow(unused_imports)]
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 #[allow(unused_imports)]
-use crate::window::{WindowId, WindowType, WindowView};
+use crate::shell::windowing::window::{WindowId, WindowType, WindowView};
 
 use model::KnowledgeBaseModel;
 
-use crate::window_watch::WindowWatch;
+use crate::adapters::entity::window_watch::WindowWatch;
 
 /// Separator between title and content in the packed `save` event value.
 /// ASCII 0x1f (Unit Separator) — purpose-built for delimiting fields,
@@ -71,7 +71,7 @@ impl KnowledgeBaseWindow {
         WindowType {
             name: "Knowledge Base", // i18n-ignore — identity key; display via window.knowledge_base
             description: "Browse, read, and edit knowledge articles", // i18n-ignore — dead_code
-            scope: crate::window::WindowScope::Peer,
+            scope: crate::shell::windowing::window::WindowScope::Peer,
             create: |id, peer_id, pm| {
                 let mut window = KnowledgeBaseWindow::new(id, peer_id.to_string());
                 window.model.initialize(pm);
@@ -279,10 +279,10 @@ impl WindowView for KnowledgeBaseWindow {
         &self,
         container: &web_sys::Element,
         peers: &Peers,
-        ctx: &crate::dom::DomCtx,
+        ctx: &crate::shell::dom::DomCtx,
     ) {
         let output = self.model.render_output(peers);
-        crate::dom::knowledge_base::render(container, &output, ctx);
+        crate::shell::dom::knowledge_base::render(container, &output, ctx);
     }
 }
 

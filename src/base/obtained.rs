@@ -13,9 +13,9 @@
 //! ## Why this is a type and not a convention
 //!
 //! It was a convention, and it decayed exactly the way AP44 says a convention
-//! decays. [`crate::content_site::foreign_cache::ensure_current`] — written for
+//! decays. [`crate::domain::content_site::foreign_cache::ensure_current`] — written for
 //! D24, which is *about* holding somebody else's bytes — gets it right by
-//! carrying the [`Entity`] itself. [`crate::feed_mirror::plan_mirror`] gets it
+//! carrying the [`Entity`] itself. [`crate::domain::feed::feed_mirror::plan_mirror`] gets it
 //! right, and says so in a comment (*"the obtained entity, cloned. Never
 //! `row.entry.to_entity()`"*). The content-site resolver's write-through, which
 //! is older than both, got it wrong at three call sites in one function — while
@@ -50,7 +50,7 @@
 //! ## What it cost, and it is not the fidelity
 //!
 //! The stored copy lands at the **publisher's own path** in our tree, which is
-//! also [`ForeignArtifact::Manifest::store_path`](crate::content_site::foreign_cache::ForeignArtifact::store_path)
+//! also [`ForeignArtifact::Manifest::store_path`](crate::domain::content_site::foreign_cache::ForeignArtifact::store_path)
 //! — so D24's currency check reads it back and compares its `content_hash`
 //! against the origin's hop-1 pointer. A rewritten copy's hash **can never
 //! match the pointer it came from**, so `ensure_current` answers `Fetched` on

@@ -41,12 +41,12 @@ use entity_entity::Entity;
 use super::output::{
     ArticleDetail, ArticleListItem, DraftInitial, KbTreeRow, KnowledgeBaseOutput, ViewMode,
 };
-use crate::peers::{ChangeOp, Peers};
-use crate::views::entity_tree::tree::{
+use crate::adapters::entity::peers::{ChangeOp, Peers};
+use crate::shell::views::entity_tree::tree::{
     collect_expanded, flatten_visible, insert_or_update, remove as tree_remove,
     restore_expanded, toggle_expanded, TreeNode,
 };
-use crate::window::WindowId;
+use crate::shell::windowing::window::WindowId;
 
 /// New tree nodes are created collapsed (depth < 0 is never true), so
 /// the docs browser opens showing just the top-level repo folders —
@@ -73,7 +73,7 @@ pub struct KnowledgeBaseState {
 
 /// Entity type of this window's persisted state. Window ids are reused across
 /// a reload, so a foreign type's state can sit at this path — see
-/// [`crate::views::entity_tree::model::STATE_TYPE`] for the full reason. This
+/// [`crate::shell::views::entity_tree::model::STATE_TYPE`] for the full reason. This
 /// pair is the measured one: both types persist `expanded_paths`.
 pub const STATE_TYPE: &str = "app/state/knowledge_base";
 
@@ -336,7 +336,7 @@ impl KnowledgeBaseModel {
     }
 
     /// AP41's correction, through the shared machinery
-    /// (`crate::window_hydration`), which owns the three traps.
+    /// (`crate::shell::windowing::window_hydration`), which owns the three traps.
     ///
     /// **Assign, but only to `.state` — which IS the merge boundary here.**
     /// `ModelInner` holds heavy session-only state beside the persisted half
@@ -349,10 +349,10 @@ impl KnowledgeBaseModel {
     fn hydration_job(
         &self,
         peers: &Peers,
-    ) -> Option<impl std::future::Future<Output = crate::window::Hydration> + 'static> {
+    ) -> Option<impl std::future::Future<Output = crate::shell::windowing::window::Hydration> + 'static> {
         let inner = self.inner.clone();
         let w = self.inner.clone();
-        crate::window_hydration::durable_hydration_job(
+        crate::shell::windowing::window_hydration::durable_hydration_job(
             peers,
             &self.peer_id,
             self.state_path(),
@@ -364,10 +364,10 @@ impl KnowledgeBaseModel {
     }
 
     #[cfg(test)]
-    pub async fn hydrate_durable(&self, peers: &Peers) -> crate::window::Hydration {
+    pub async fn hydrate_durable(&self, peers: &Peers) -> crate::shell::windowing::window::Hydration {
         match self.hydration_job(peers) {
             Some(job) => job.await,
-            None => crate::window::Hydration::AlreadyResolved,
+            None => crate::shell::windowing::window::Hydration::AlreadyResolved,
         }
     }
 
@@ -375,7 +375,7 @@ impl KnowledgeBaseModel {
     /// window factory runs inside the synchronous frame loop and cannot await.
     #[cfg(target_arch = "wasm32")]
     pub fn spawn_hydrate_durable(&self, peers: &Peers) {
-        crate::window_hydration::spawn_hydration(self.hydration_job(peers));
+        crate::shell::windowing::window_hydration::spawn_hydration(self.hydration_job(peers));
     }
 
     fn state_path(&self) -> String {
@@ -713,7 +713,7 @@ impl KnowledgeBaseModel {
             .and_then(|slug| self.read_article_from_cache(slug));
         let draft_initial = compute_draft_initial(view_mode, &current);
 
-        let peer_label = crate::views::display_name(peers, &self.peer_id);
+        let peer_label = crate::shell::views::display_name(peers, &self.peer_id);
         KnowledgeBaseOutput {
             view_mode,
             articles,
@@ -858,7 +858,7 @@ mod tests {
 
     // ---- AP41: the decision that is THIS model's -------------------------
     //
-    // The four-outcome decision table lives once, in `crate::window_hydration`.
+    // The four-outcome decision table lives once, in `crate::shell::windowing::window_hydration`.
     // What is specific here is that `ModelInner` holds the article cache, the
     // docs tree and `known_slugs` beside the persisted `.state`, so the adopt
     // is scoped to `.state` — the same line `initialize` already drew.
@@ -895,7 +895,7 @@ mod tests {
 
         assert_eq!(
             m.hydrate_durable(&peers).await,
-            crate::window::Hydration::Adopted
+            crate::shell::windowing::window::Hydration::Adopted
         );
 
         let inner = m.inner.lock().unwrap();
@@ -921,7 +921,7 @@ mod tests {
         // model + peers outlive it.
         let inner = model.inner_arc();
         let peer_id_for_cb = pid.clone();
-        let mut watch = crate::window_watch::WindowWatch::new();
+        let mut watch = crate::adapters::entity::window_watch::WindowWatch::new();
         peers.observe_with_events(
             &mut watch,
             &pid,

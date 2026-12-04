@@ -56,8 +56,10 @@
 use std::path::Path;
 
 /// Installs the records. Exactly one call site is expected: it is a boot step,
-/// not a utility.
-const INSTALL: &str = "crate::peer_supersession::load(";
+/// not a utility. Keyed on the module and the function, not the `crate::` path:
+/// plan §3b Q4 respelled it `crate::adapters::peer_supersession::load(`, and the
+/// census went red on the spelling, not the order (2026-11-23).
+const INSTALL: &str = "peer_supersession::load(";
 
 /// Every corrective read of a surface's persisted state in this body. Each one
 /// resolves a stored peer through the live map, so each one must come after

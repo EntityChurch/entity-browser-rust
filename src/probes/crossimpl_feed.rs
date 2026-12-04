@@ -40,7 +40,7 @@
 //!
 //! ## ⭐ What building this found, and neither defect was visible from inside
 //!
-//! Both are in [`crate::feed_gather::PublishedTree`], the source `publish
+//! Both are in [`crate::domain::feed::feed_gather::PublishedTree`], the source `publish
 //! --gather` uses, and **both blocked the walk outright** — this is the first
 //! time anything in this tree read a feed somebody else published.
 //!
@@ -75,8 +75,8 @@
 
 use std::path::PathBuf;
 
-use crate::feed_gather::PublishedTree;
-use crate::feed_read::{block_on, read_feed_from, FeedSource, FeedWindow, Resumed, Unattributed};
+use crate::domain::feed::feed_gather::PublishedTree;
+use crate::domain::feed::feed_read::{block_on, read_feed_from, FeedSource, FeedWindow, Resumed, Unattributed};
 
 /// The fixture's publisher, pinned by their `-seed`. **Its own seed, distinct
 /// from their site fixture's**, so the two are two peers: a reader consuming
@@ -196,7 +196,7 @@ fn a_feed_published_over_a_prefix_that_excludes_the_signatures_can_name_nobody()
         assert!(
             matches!(
                 e.attribution,
-                crate::feed_read::Attribution::Unattributed(Unattributed::NoSignature)
+                crate::domain::feed::feed_read::Attribution::Unattributed(Unattributed::NoSignature)
             ),
             "{}: a signature the PUBLISHER did not commit must read as unsigned, \
              never as a fault of the author's — got {:?}",
@@ -225,7 +225,7 @@ fn a_feed_published_over_a_prefix_that_excludes_the_signatures_can_name_nobody()
 /// - [`FeedSource::list`] **defaults to `Ok(None)`** — *this source cannot
 ///   enumerate* — and [`PublishedTree`] does not override it. So on the
 ///   published leg the fallback is not merely unused, it is unavailable: an
-///   index miss is a loud [`crate::feed_read::FeedReadError::NoIndex`] and can
+///   index miss is a loud [`crate::domain::feed::feed_read::FeedReadError::NoIndex`] and can
 ///   never be a quiet success.
 ///
 /// ⭐ **That is not a virtue we designed and it is worth saying so.** It is the
@@ -252,7 +252,7 @@ fn the_index_is_what_answered_and_no_fallback_could_have_rescued_it() {
 
         let src = open(name);
         assert_eq!(
-            block_on(src.list(crate::feed::entry_prefix().to_string())),
+            block_on(src.list(crate::domain::feed::entry_prefix().to_string())),
             Ok(None),
             "{name}: the published leg cannot enumerate at all, so a broken index \
              cannot be masked by a fallback here"
@@ -281,7 +281,7 @@ fn the_index_is_what_answered_and_no_fallback_could_have_rescued_it() {
 /// **The `FEED-12` comparand: where a mirror of the corridor author lives.**
 ///
 /// Derived independently of the code under test, by the method
-/// [`crate::feed::path_coordinate`]'s own pinned vector uses — `hashlib` over
+/// [`crate::domain::feed::path_coordinate`]'s own pinned vector uses — `hashlib` over
 /// `EXTENSION-REVISION` §3.1's framing, `"00" || sha256(ecf_for_hash(
 /// "system/tree/path", to_ecf(text("/{author}/app/feed/index"))))` — and
 /// cross-checked by reproducing that vector's literal with the same script
@@ -328,7 +328,7 @@ const GATHERER: &str = "2K7sRmfmtwghK8rqjkoXTM2d3EkCPNyX5XveTqZhQfs6v6";
 #[derive(Default)]
 struct Served(std::collections::BTreeMap<(String, String), entity_entity::Entity>);
 
-impl crate::feed_mirror::MirrorSource for Served {
+impl crate::domain::feed::feed_mirror::MirrorSource for Served {
     fn get(
         &self,
         peer: String,
@@ -342,16 +342,16 @@ impl crate::feed_mirror::MirrorSource for Served {
 
 /// Gather the corridor author through the **shipped** gatherer — the one
 /// `publish --gather` calls — and serve the result.
-fn gathered() -> (crate::feed_mirror::MirrorPlan, Served) {
-    let plan = block_on(crate::feed_gather::gather_timeline(
+fn gathered() -> (crate::domain::feed::feed_mirror::MirrorPlan, Served) {
+    let plan = block_on(crate::domain::feed::feed_gather::gather_timeline(
         &cut("peer-root"),
         PEER_ID,
         GATHERER,
-        crate::feed_gather::DEFAULT_GATHER_LIMIT,
+        crate::domain::feed::feed_gather::DEFAULT_GATHER_LIMIT,
     ))
     .expect("their published tree gathers");
 
-    let subject = crate::feed::MirrorSubject::from_reference(&plan.record.subject);
+    let subject = crate::domain::feed::MirrorSubject::from_reference(&plan.record.subject);
     let mut served = Served::default();
     for c in &plan.carried {
         served.0.insert((c.peer.clone(), c.key.clone()), c.entity.clone());
@@ -381,7 +381,7 @@ fn gathered() -> (crate::feed_mirror::MirrorPlan, Served) {
 #[test]
 fn a_mirror_of_their_author_is_bound_at_the_key_the_other_seat_derives() {
     let (plan, _) = gathered();
-    let subject = crate::feed::MirrorSubject::from_reference(&plan.record.subject);
+    let subject = crate::domain::feed::MirrorSubject::from_reference(&plan.record.subject);
 
     assert_eq!(
         subject.coordinate(),
@@ -390,12 +390,12 @@ fn a_mirror_of_their_author_is_bound_at_the_key_the_other_seat_derives() {
     );
     assert_eq!(
         subject.key(),
-        format!("{}{MIRROR_COORDINATE}", crate::feed::mirror_prefix()),
+        format!("{}{MIRROR_COORDINATE}", crate::domain::feed::mirror_prefix()),
         "…and §6.0.1's prefix is what the coordinate hangs off"
     );
     assert_eq!(
         subject,
-        crate::feed::MirrorSubject::Timeline {
+        crate::domain::feed::MirrorSubject::Timeline {
             peer: PEER_ID.to_string(),
             path: "/app/feed/index".to_string()
         },
@@ -417,7 +417,7 @@ fn a_mirror_of_their_author_is_bound_at_the_key_the_other_seat_derives() {
 /// claimed it did: §6.1's byte-preservation `MUST`.** The obvious falsifier —
 /// make `plan_mirror` carry `row.entry.to_entity()` instead of the obtained
 /// bytes — was run against this gate and came back **GREEN**, and reds only
-/// [`crate::feed_mirror::tests::a_gatherer_that_re_encodes_publishes_a_feed_nobody_wrote`],
+/// [`crate::domain::feed::feed_mirror::tests::a_gatherer_that_re_encodes_publishes_a_feed_nobody_wrote`],
 /// whose entry carries a field the reader does not model.
 ///
 /// ⇒ ***another implementation's bytes are a different population, not
@@ -435,9 +435,9 @@ fn a_mirror_of_their_author_is_bound_at_the_key_the_other_seat_derives() {
 fn their_entries_survive_our_gather_and_still_name_them() {
     let direct = walk("peer-root");
     let (plan, served) = gathered();
-    let subject = crate::feed::MirrorSubject::from_reference(&plan.record.subject);
+    let subject = crate::domain::feed::MirrorSubject::from_reference(&plan.record.subject);
 
-    let read = block_on(crate::feed_mirror::read_mirror(&served, GATHERER, &subject, 100))
+    let read = block_on(crate::domain::feed::feed_mirror::read_mirror(&served, GATHERER, &subject, 100))
         .expect("our own mirror of their feed reads back");
 
     assert_eq!(read.len(), ENTRIES, "an entry was lost crossing the gather");
@@ -471,18 +471,18 @@ fn their_entries_survive_our_gather_and_still_name_them() {
 #[test]
 fn a_gathered_view_of_their_feed_spans_more_than_one_page() {
     let (plan, served) = gathered();
-    let subject = crate::feed::MirrorSubject::from_reference(&plan.record.subject);
+    let subject = crate::domain::feed::MirrorSubject::from_reference(&plan.record.subject);
 
     assert!(
         plan.pages.len() > 1,
         "34 entries at a {}-entry page size is not one page — a single-page view \
          passes against a flat list and measures nothing",
-        crate::feed_publish::DEFAULT_PAGE_SIZE
+        crate::domain::feed::feed_publish::DEFAULT_PAGE_SIZE
     );
     assert_eq!(plan.record.current as usize, plan.pages.len() - 1, "the head names the top page");
     assert_eq!(plan.record.oldest, 0, "nothing has been dropped");
 
-    let short = block_on(crate::feed_mirror::read_mirror(&served, GATHERER, &subject, 2))
+    let short = block_on(crate::domain::feed::feed_mirror::read_mirror(&served, GATHERER, &subject, 2))
         .expect("the walk reads");
     assert_eq!(short.len(), 2, "a reader asking for two got two");
 }

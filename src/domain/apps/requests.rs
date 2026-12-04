@@ -13,7 +13,7 @@
 //! | `x-opens: [{ext, media, as}]` | [`Handle`] (`B-57`'s declaration half) |
 //! | `x-mounts: [{name, suggest, mode, why}]` | [`Mount`] |
 //! | `reach` on a **catalog entry** | [`AppRequests::reach`] on the **release** |
-//! | `x-assets: [names]` | `datasets` (§2.3) — **a release field, not a request** ([`crate::apps::datasets`], increment 5) |
+//! | `x-assets: [names]` | `datasets` (§2.3) — **a release field, not a request** ([`crate::domain::apps::datasets`], increment 5) |
 //!
 //! ⛔⛔ **This module is why the writer cannot flip yet, and it is the whole
 //! reason it exists before the flip.** Our publisher emits one shape (§8: *"no
@@ -66,14 +66,14 @@
 //! [`Service::provided_by_this_host`] answers per service, with the mechanism
 //! named in its own arm. ⛔ `datasets` is still **false**, and ⚠ **as of
 //! increment 5 the reason has changed** — the vocabulary is built
-//! ([`crate::apps::datasets`]) and the mechanism always was; what is missing is
+//! ([`crate::domain::apps::datasets`]) and the mechanism always was; what is missing is
 //! the **binding**, because nothing hands the player a release's datasets until
 //! the launcher reads a release at all. Read the arm, not this line: *"we do not
 //! support datasets"*, *"we do not support app data"* and *"nothing has wired
 //! the two together yet"* are three different sentences, and the first one
 //! misled the operator once already (`AP74`).
 
-use crate::app_reach::Reach;
+use crate::domain::apps::app_reach::Reach;
 #[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
 use entity_ecf::Value;
 
@@ -184,12 +184,12 @@ impl Service {
             // was written, which is why the sentence is kept rather than
             // replaced:
             //
-            //   1. the MECHANISM was missing — it was not: `crate::apps::assets`
+            //   1. the MECHANISM was missing — it was not: `crate::domain::apps::assets`
             //      + `dom::app_assets` have served app data since September
             //      (five apps, three of them VMs whose guest images *are*
             //      bundles);
             //   2. the SHAPE was missing — built in increment 5:
-            //      `crate::apps::datasets` reads and mints §2.3's `datasets`
+            //      `crate::domain::apps::datasets` reads and mints §2.3's `datasets`
             //      and `app/application/dataset-index` in both directions;
             //   3. the WIRE was missing — the launcher built the player's
             //      `AssetSource` from the deployed catalog entry, so a
@@ -204,9 +204,9 @@ impl Service {
             // different true answers in six weeks, and only the last of them
             // was the one that stopped an app from reading its own data.
             Self::Datasets => true,
-            // `crate::app_files` — the `x-files` contract, built and measured.
+            // `crate::domain::apps::app_files` — the `x-files` contract, built and measured.
             Self::Files => true,
-            // `crate::apps::workspace` — built. ⚠ In-tree, where R17 says
+            // `crate::domain::apps::workspace` — built. ⚠ In-tree, where R17 says
             // outside the entity system; that is a placement gap (`B-62`), not
             // an absence, so the service IS provided.
             Self::Workspace => true,
@@ -276,7 +276,7 @@ pub struct Open {
 /// §2.1's `app-id` regexp is also §6.2's `slot-name` — one predicate, so the
 /// two cannot drift apart.
 pub fn is_slot_name(s: &str) -> bool {
-    crate::apps::release::is_app_id(s)
+    crate::domain::apps::release::is_app_id(s)
 }
 
 // ---------------------------------------------------------------------------
@@ -288,7 +288,7 @@ pub fn is_slot_name(s: &str) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestKind {
     /// ⚠ Kept although DRAFT 4 has no `services` array: the deployed shape is
-    /// still dual-read until [`crate::apps::catalog::DUAL_READ_UNTIL`], and a
+    /// still dual-read until [`crate::domain::apps::catalog::DUAL_READ_UNTIL`], and a
     /// drop recorded under the old shape still has to name which list it came
     /// out of. It stops being reachable when the dual read ends, not now.
     #[allow(dead_code)] // kept until `DUAL_READ_UNTIL`, per the note above
@@ -398,7 +398,7 @@ pub struct AppRequests {
     pub folder_pick: Option<AccessMode>,
     pub mounts: Vec<Mount>,
     pub opens: Vec<Open>,
-    /// §7, decoded by [`crate::app_reach`] — the same type the person's grant
+    /// §7, decoded by [`crate::domain::apps::app_reach`] — the same type the person's grant
     /// takes, because *"reach may be granted in part"* makes declaration and
     /// grant one shape.
     pub reach: Reach,
@@ -566,7 +566,7 @@ impl AppRequests {
                 }
             }
         }
-        if let Some(r) = get("reach").and_then(crate::app_reach::decode) {
+        if let Some(r) = get("reach").and_then(crate::domain::apps::app_reach::decode) {
             out.reach = r;
         }
 
@@ -671,7 +671,7 @@ impl AppRequests {
             ));
         }
         if !self.reach.is_offline() || self.reach.links {
-            f.push((Value::Text("reach".into()), crate::app_reach::encode(&self.reach)));
+            f.push((Value::Text("reach".into()), crate::domain::apps::app_reach::encode(&self.reach)));
         }
         Some(Value::Map(f))
     }
@@ -683,7 +683,7 @@ impl AppRequests {
     /// ROUTING note rather than a gap.** §8 sends `x-assets` to `datasets`
     /// (§2.3), which is built — but `datasets` is a **release** field, and this
     /// type cannot carry one. So the names come back as a [`LegacyGap`] the
-    /// minter must place with [`crate::apps::datasets::dataset_for_bundle`];
+    /// minter must place with [`crate::domain::apps::datasets::dataset_for_bundle`];
     /// a mint that ignores it still publishes an app that cannot read its own
     /// data, which is why it is returned and not logged.
     ///
@@ -693,12 +693,12 @@ impl AppRequests {
     /// `AppRelease::requires_words` carries it.
     ///
     /// The destructure below is **exhaustive on purpose**: adding a field to
-    /// [`crate::apps::format::AppEntry`] is a compile error here until someone
+    /// [`crate::domain::apps::format::AppEntry`] is a compile error here until someone
     /// decides where §8 sends it. `AP44` — *if the rule needs the word "every",
     /// the structure has to enforce it.*
     #[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
-    pub fn from_legacy_entry(entry: &crate::apps::format::AppEntry) -> (Self, Vec<LegacyGap>) {
-        let crate::apps::format::AppEntry {
+    pub fn from_legacy_entry(entry: &crate::domain::apps::format::AppEntry) -> (Self, Vec<LegacyGap>) {
+        let crate::domain::apps::format::AppEntry {
             // Presentation and identity: §2.1 release fields, not requests.
             id: _,
             name: _,
@@ -762,11 +762,11 @@ impl AppRequests {
 /// ⏳ **`x-opens` → §6.3's handles, read off the SOURCE manifest** — `B-57`'s
 /// declaration half, and the second place §8's table is executable.
 ///
-/// **Why here and not in [`crate::apps::ingest`]**, where `parse_reach` and
+/// **Why here and not in [`crate::domain::apps::ingest`]**, where `parse_reach` and
 /// `parse_bundle_names` live: nothing in this repo has ever read `x-opens`, so
-/// there is no field for it on the deployed [`crate::apps::format::AppEntry`]
+/// there is no field for it on the deployed [`crate::domain::apps::format::AppEntry`]
 /// and adding one would grow a format that is dated for deletion
-/// ([`crate::apps::catalog::DUAL_READ_UNTIL`]). The declaration goes straight
+/// ([`crate::domain::apps::catalog::DUAL_READ_UNTIL`]). The declaration goes straight
 /// to §6, which is the only shape that will outlive the cutover. One module
 /// holds the whole deployed→§6 mapping.
 ///
@@ -1104,7 +1104,7 @@ fn decode_open(item: &ciborium::Value) -> Result<Open, DroppedRequest> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app_reach::{Origins, Requires};
+    use crate::domain::apps::app_reach::{Origins, Requires};
 
     fn cbor(v: entity_ecf::Value) -> ciborium::Value {
         ciborium::from_reader(entity_ecf::to_ecf(&v).as_slice()).expect("ecf round-trips to cbor")
@@ -1163,9 +1163,9 @@ mod tests {
         );
         // ⚠ And *built* is a third fact, measured on the module rather than
         // remembered: the type exists and the adapter maps our shipped index.
-        let (ds, index) = crate::apps::datasets::dataset_for_bundle(
+        let (ds, index) = crate::domain::apps::datasets::dataset_for_bundle(
             "image",
-            &crate::apps::assets::AssetIndex::default(),
+            &crate::domain::apps::assets::AssetIndex::default(),
         )
         .expect("§2.3 is built");
         assert_eq!(ds.index, Some(index.content_hash));
@@ -1415,7 +1415,7 @@ mod tests {
     /// lands in `requests`, is a release field, or is a **named** gap.
     #[test]
     fn the_deployed_entrys_declarations_map_onto_section_6_except_the_one_named_gap() {
-        use crate::apps::format::AppEntry;
+        use crate::domain::apps::format::AppEntry;
 
         let entry = AppEntry {
             id: "radio".into(),

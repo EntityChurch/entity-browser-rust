@@ -1,5 +1,5 @@
 //! Registry Browser DOM renderer — a pure consumer of
-//! [`RegistryBrowserOutput`](crate::views::registry_browser::output::RegistryBrowserOutput).
+//! [`RegistryBrowserOutput`](crate::shell::views::registry_browser::output::RegistryBrowserOutput).
 //!
 //! **Two honesty rules are enforced here rather than left to a caller**, because
 //! this is the last place before pixels:
@@ -13,12 +13,12 @@
 
 use web_sys::Element;
 
-use crate::dom::components as c;
-use crate::dom::util::{self, DomCtx};
-use crate::views::registry_browser::output::{
+use crate::shell::dom::components as c;
+use crate::shell::dom::util::{self, DomCtx};
+use crate::shell::views::registry_browser::output::{
     NameListing, Phase, PinOrigin, Publications, RegistryBrowserOutput, ResolvedName,
 };
-use crate::window::WindowId;
+use crate::shell::windowing::window::WindowId;
 
 const NAME_FIELD: &str = "registry_name";
 const PIN_PID_FIELD: &str = "registry_pin_pid";
@@ -75,7 +75,7 @@ fn render_pin(root: &Element, output: &RegistryBrowserOutput, ctx: &DomCtx) {
             util::append(
                 &tbody,
                 &c::tr(vec![
-                    c::td_text(&crate::views::short_pid(&p.peer_id)),
+                    c::td_text(&crate::shell::views::short_pid(&p.peer_id)),
                     c::td_text(&origin),
                     c::td_text(&source),
                 ]),
@@ -152,7 +152,7 @@ fn render_pin_form(card: &Element, output: &RegistryBrowserOutput, ctx: &DomCtx)
             // `\x1f`-packed, the repo's idiom for a multi-field save: an origin
             // cannot contain it, and splitting on it keeps an empty origin
             // (same-origin) distinguishable from an absent second field.
-            actions.borrow_mut().push(crate::action::Action::WindowEvent {
+            actions.borrow_mut().push(crate::shell::action::Action::WindowEvent {
                 window_id: wid,
                 event: "registry_pin".into(),
                 value: format!("{peer_id}\u{1f}{}", read(PIN_ORIGIN_FIELD)),
@@ -297,7 +297,7 @@ fn render_resolve(
             if value.trim().is_empty() {
                 return;
             }
-            actions.borrow_mut().push(crate::action::Action::WindowEvent {
+            actions.borrow_mut().push(crate::shell::action::Action::WindowEvent {
                 window_id: wid,
                 event: "registry_resolve".into(),
                 value,
@@ -375,7 +375,7 @@ fn render_evidence(
     row(&crate::i18n::t("label.name", &[]), target.name.clone());
     row(
         &crate::i18n::t("label.peer_id", &[]),
-        crate::views::short_pid(&target.peer_id),
+        crate::shell::views::short_pid(&target.peer_id),
     );
     row(
         &crate::i18n::t("registry.origin", &[]),
@@ -396,7 +396,7 @@ fn render_evidence(
     );
     row(
         &crate::i18n::t("registry.expires", &[]),
-        crate::views::format_day(target.expires_at_ms),
+        crate::shell::views::format_day(target.expires_at_ms),
     );
     util::append(card, &t);
 
@@ -421,7 +421,7 @@ fn render_evidence(
 ///
 /// A resolve establishes *who* and *where*; a `system/registry/binding` says
 /// nothing about *what*. This asks the publisher's own signed root
-/// ([`crate::publication_probe`]) and renders **one row per registered
+/// ([`crate::domain::publication_probe`]) and renders **one row per registered
 /// convention**, including the ones that answered no and the ones that could
 /// not be asked.
 ///
@@ -441,7 +441,7 @@ fn render_publications(
     local_peer: &str,
     published: &Phase<Publications>,
 ) {
-    use crate::publication_probe::{Publishes, Unknown};
+    use crate::domain::publication_probe::{Publishes, Unknown};
 
     match published {
         // Not asked yet — and a blank here would read as an answer.
@@ -516,7 +516,7 @@ fn render_publications(
             // One button per DEMONSTRATED convention. `opens` is where that
             // rule lives — natively tested, unlike anything in this file.
             for to_open in
-                crate::views::registry_browser::output::opens(found, resolved, local_peer)
+                crate::shell::views::registry_browser::output::opens(found, resolved, local_peer)
             {
                 // **TWO listeners on one click, and the order is load-bearing.**
                 // The window event runs the window's own handler, which
@@ -561,7 +561,7 @@ fn render_publications(
                 ctx.on_action(
                     &open,
                     "click",
-                    crate::action::Action::SpawnWindow {
+                    crate::shell::action::Action::SpawnWindow {
                         type_name: to_open.window_type,
                         peer_id: Some(to_open.bind_peer),
                         target: Some(to_open.target),

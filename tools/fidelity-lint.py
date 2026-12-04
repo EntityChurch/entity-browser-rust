@@ -60,8 +60,10 @@ Stated limits, because a gate that overclaims is worse than none:
     value is written in module B is invisible to it, as is a decode threaded
     through a struct field (which is exactly the shape `Obtained<T>` exists to
     make safe, and exactly what this cannot see).
-  * It reads product code only — everything from the first `#[cfg(test)]`
-    onward is skipped.
+  * It reads product code only: comments, strings and every test-gated item
+    are lexed out (`tools/rustlex.py`). Until 2026-11-23 it skipped everything
+    from the first `#[cfg(test)]` onward, which in 59 files was a test-only
+    helper long before the test module.
   * It flags on **name binding**, so a reused local name produces a false
     positive. Those are `not-a-decode` rows.
 """
@@ -69,6 +71,9 @@ Stated limits, because a gate that overclaims is worse than none:
 import pathlib
 import re
 import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from rustlex import strip, strip_test_items  # noqa: E402  (the shared lexer, plan §3b Q3)
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 BASELINE = ROOT / "tools" / "fidelity-lint-baseline.txt"
@@ -81,9 +86,12 @@ WRITES = ("seed_write", "dispatch_write", "seed_content", "put_and_wait", "conte
 
 
 def product_only(text: str) -> str:
-    """Everything before the first test module. Product code is the subject."""
-    i = text.find("#[cfg(test)]")
-    return text[:i] if i >= 0 else text
+    """Product code is the subject: comments, strings and every test-gated item out (`rustlex`).
+
+    This was *everything before the first `#[cfg(test)]`*, and 59 files declare a test-only
+    helper long before their test module, so 25,614 lines of product code were never read
+    (`src/domain/content_site/publish.rs` from line 1,760 of 8,825, 2026-11-23)."""
+    return strip_test_items(strip(text))
 
 
 def paren_args(text: str, open_at: int) -> str:

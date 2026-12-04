@@ -6,13 +6,13 @@
 //! (no dispatch, no network), exactly like `read_all_sites`.
 
 #[cfg(not(target_arch = "wasm32"))]
-use crate::apps::format::{AppBundle, AppCatalog};
+use crate::domain::apps::format::{AppBundle, AppCatalog};
 #[cfg(not(target_arch = "wasm32"))]
-use crate::apps::ingest::IngestedApps;
+use crate::domain::apps::ingest::IngestedApps;
 #[cfg(not(target_arch = "wasm32"))]
-use crate::apps::paths;
+use crate::domain::apps::paths;
 #[cfg(not(target_arch = "wasm32"))]
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 
 /// Read one app set's catalog + every bundle it lists off `peer_id`'s tree.
 /// Returns `None` when no catalog is present for that set (nothing to publish);
@@ -64,9 +64,9 @@ fn read_asset_bundles(
     peer_id: &str,
     set: &str,
     catalog: &AppCatalog,
-) -> Vec<crate::apps::assets::IngestedBundle> {
-    use crate::apps::assets::{AssetIndex, IngestedBundle};
-    use crate::asset_store::chunk_hashes_of;
+) -> Vec<crate::domain::apps::assets::IngestedBundle> {
+    use crate::domain::apps::assets::{AssetIndex, IngestedBundle};
+    use crate::adapters::storage::asset_store::chunk_hashes_of;
     let mut out = Vec::new();
     for entry in &catalog.entries {
         for bundle in &entry.assets {
@@ -112,7 +112,7 @@ fn read_asset_bundles(
 /// set id — what the publish pipeline emits (every set rides every publish, the
 /// way sites do). Sets with no catalog are omitted.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn read_all_app_sets(peers: &Peers, peer_id: &str) -> crate::apps::ingest::IngestedSets {
+pub fn read_all_app_sets(peers: &Peers, peer_id: &str) -> crate::domain::apps::ingest::IngestedSets {
     paths::APP_SETS
         .iter()
         .filter_map(|set| read_app_set(peers, peer_id, set).map(|ing| (set.to_string(), ing)))
@@ -131,7 +131,7 @@ mod tests {
 
     #[tokio::test]
     async fn reads_seeded_games_off_the_tree() {
-        use crate::apps::format::AppEntry;
+        use crate::domain::apps::format::AppEntry;
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
         // Seed a catalog + bundle directly (no demo-apps fixture dependency) so

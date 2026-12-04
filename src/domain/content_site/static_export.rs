@@ -25,7 +25,7 @@
 use std::fs;
 use std::path::Path;
 
-use crate::site_format::{NavItem, SiteAsset, SiteManifest, SitePage};
+use crate::base::site_format::{NavItem, SiteAsset, SiteManifest, SitePage};
 use super::location::{self, LinkTarget};
 use super::paths::SITE_URL_PREFIX;
 use super::read::OwnedSite;
@@ -360,7 +360,7 @@ fn resolve_export_assets(site: &OwnedSite) -> Vec<(String, ExportAsset)> {
     site.assets
         .iter()
         .filter_map(|(name, asset)| {
-            match crate::asset_store::resolve_from(asset, &site.content) {
+            match crate::adapters::storage::asset_store::resolve_from(asset, &site.content) {
                 Ok(bytes) => {
                     Some((name.clone(), ExportAsset { media_type: asset.media_type.clone(), bytes }))
                 }
@@ -537,9 +537,9 @@ fn render_page(
 /// defaults). Mirrors the live "Site's theme" mode resolution (S-T2) — a
 /// published page looks the way that mode shows the site in-app. Unknown
 /// names warn loudly (the publish CLI's console) and export as today.
-fn site_theme(manifest: &SiteManifest) -> Option<&'static crate::theme_tokens::Theme> {
+fn site_theme(manifest: &SiteManifest) -> Option<&'static crate::base::theme_tokens::Theme> {
     let name = manifest.params.get("theme").filter(|s| !s.is_empty())?;
-    let theme = crate::theme_tokens::registered(name);
+    let theme = crate::base::theme_tokens::registered(name);
     if theme.is_none() {
         tracing::warn!(
             theme = %name,
@@ -1125,7 +1125,7 @@ fn esc(s: &str) -> String {
 /// `[open]` both raise a background and a border, so the target advertises
 /// its own size. **An affordance that is bigger than it looks is a defect
 /// even when every click lands.**
-fn page_css(theme: Option<&'static crate::theme_tokens::Theme>) -> String {
+fn page_css(theme: Option<&'static crate::base::theme_tokens::Theme>) -> String {
     use super::doc_css::{doc_css, PaletteMode};
     let frozen = |token: &str| super::doc_css::frozen(theme, token);
     format!(
@@ -1572,9 +1572,9 @@ mod tests {
     #[test]
     #[ignore = "demo emitter; produces dist/static-demo, not a unit assertion"]
     fn emit_live_tree_demo() {
-        use crate::content_site::publish::seed_demo_site_set;
-        use crate::content_site::read;
-        use crate::peers::Peers;
+        use crate::domain::content_site::publish::seed_demo_site_set;
+        use crate::domain::content_site::read;
+        use crate::adapters::entity::peers::Peers;
 
         // A real (Direct-arm, in-memory) peer tree — a live tree, just not
         // durable. Seed the demo site SET (bundled deep demo + a second site
@@ -1658,7 +1658,7 @@ mod tests {
         // without one keeps the default; the cross-site index pages (not any
         // one site's surface) keep the default too. Values must equal the
         // live strict-override resolution (`site_token_value` — one rule).
-        use crate::theme_tokens::{site_token_value, LIGHT};
+        use crate::base::theme_tokens::{site_token_value, LIGHT};
         let (mut dm, dp, im, ip) = two_demo_sites();
         dm.params.insert("theme".into(), "light".into());
         let sites = [
@@ -1673,7 +1673,7 @@ mod tests {
         let light_bg = site_token_value(&LIGHT, "--site-bg");
         let light_scheme = format!("color-scheme:{}", LIGHT.scheme);
         let default_bg =
-            format!("background:{}", crate::content_site::doc_css::frozen(None, "--site-bg"));
+            format!("background:{}", crate::domain::content_site::doc_css::frozen(None, "--site-bg"));
 
         let themed = fs::read_to_string(dir.join("sites/PEER1/demo/index.html")).unwrap();
         assert!(themed.contains(&format!("background:{light_bg}")), "themed site: light bg");
@@ -1700,7 +1700,7 @@ mod tests {
 
     #[test]
     fn bare_root_renders_single_site_at_domain_root() {
-        use crate::content_site::read::OwnedSite;
+        use crate::domain::content_site::read::OwnedSite;
 
         // A small site with a nested page + an in-site, a cross-site, and an
         // external link — the three href classes bare-root must handle.
@@ -2073,7 +2073,7 @@ mod tests {
 #[cfg(test)]
 mod nav_depth_f5 {
     use super::*;
-    use crate::site_format::{NavItem, SiteManifest};
+    use crate::base::site_format::{NavItem, SiteManifest};
 
     /// `depth` levels of nesting, every level carrying the **same** label and
     /// target — as close to an authored cycle as this data model admits.

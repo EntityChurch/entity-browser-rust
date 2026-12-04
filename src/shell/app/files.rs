@@ -14,8 +14,8 @@ impl EntityApp {
     /// after the model decided — a share `read` (native peer, real directory)
     /// or the content-closure walk (browser peer, hash-addressed offer). The
     /// window, the row and the button are identical for both.
-    pub(super) fn handle_pull_file(&self, pid: String, target: String, plan: crate::action::PullPlan, keep: bool) {
-        use crate::action::PullPlan;
+    pub(super) fn handle_pull_file(&self, pid: String, target: String, plan: crate::shell::action::PullPlan, keep: bool) {
+        use crate::shell::action::PullPlan;
         // The Pull card's own report of THIS press (B-13): the button disables
         // while it runs and a failure lands next to it, not only in the Results
         // pane at the bottom of the window.
@@ -23,7 +23,7 @@ impl EntityApp {
         report.start();
         let keep_to = keep.then(|| self.peer_manager.dispatch_handle(&pid)).flatten();
         if keep && keep_to.is_none() {
-            let why = crate::file_offer::not_routed_message(&pid);
+            let why = crate::domain::files::file_offer::not_routed_message(&pid);
             self.writers.event_log.log(format!("✗ keep → {why}"));
             report.failed(&why);
             return;
@@ -35,13 +35,13 @@ impl EntityApp {
             }
             PullPlan::Offer { blob_hex, filename } => {
                 let log = self.writers.event_log.clone();
-                log.log(format!("↓ pulling {} from {}...", filename, crate::views::short_pid(&target)));
+                log.log(format!("↓ pulling {} from {}...", filename, crate::shell::views::short_pid(&target)));
                 let Some(dispatch) = self.peer_manager.dispatch_handle(&pid) else {
                     log.log(format!("✗ pull {filename} → local peer {pid} is not routed"));
-                    report.failed(&crate::file_offer::not_routed_message(&pid));
+                    report.failed(&crate::domain::files::file_offer::not_routed_message(&pid));
                     return;
                 };
-                let blob = match crate::file_offer::hash_from_id(&blob_hex) {
+                let blob = match crate::domain::files::file_offer::hash_from_id(&blob_hex) {
                     Ok(h) => h,
                     Err(e) => {
                         log.log(format!("✗ pull {filename} → unreadable content id: {e}"));
@@ -74,7 +74,7 @@ impl EntityApp {
                 let progress = std::cell::RefCell::new(progress);
                 wasm_bindgen_futures::spawn_local(async move {
                     let on_progress = |held, total| (progress.borrow_mut())(held, total);
-                    match crate::file_offer::pull_offer_with(&dispatch, &target, &blob, on_progress)
+                    match crate::domain::files::file_offer::pull_offer_with(&dispatch, &target, &blob, on_progress)
                         .await
                     {
                         Ok(bytes) => finish(filename, bytes),
@@ -107,7 +107,7 @@ impl EntityApp {
         }
     }
 
-    /// Publish a file this device is willing to serve (`crate::file_offer`).
+    /// Publish a file this device is willing to serve (`crate::domain::files::file_offer`).
     ///
     /// No target: an offer is made to *whoever may read us*, not pushed at one
     /// peer — which is why this handler names no `entity://` URI and does not
@@ -131,21 +131,21 @@ impl EntityApp {
         // dirties the prefix this window watches) — a FAILURE would not, which
         // is exactly the case that must be visible. Same lesson, same shape as
         // `handle_connect_peer`.
-        let watchers: Vec<crate::window_watch::DirtyFlag> = self
+        let watchers: Vec<crate::adapters::entity::window_watch::DirtyFlag> = self
             .window_manager
             .windows
             .iter()
             .filter(|w| w.open && shows_own_files(w.view.type_name()))
             .map(|w| w.view.watch().flag())
             .collect();
-        let wake = move |flags: &[crate::window_watch::DirtyFlag]| {
+        let wake = move |flags: &[crate::adapters::entity::window_watch::DirtyFlag]| {
             for f in flags {
                 f.mark();
             }
         };
 
         let Some(dispatch) = self.peer_manager.dispatch_handle(&pid) else {
-            let why = crate::file_offer::not_routed_message(&pid);
+            let why = crate::domain::files::file_offer::not_routed_message(&pid);
             log.log(format!("✗ offer {filename} → local peer {pid} is not routed"));
             attempt.set_failed(&filename, &why);
             wake(&watchers);
@@ -160,7 +160,7 @@ impl EntityApp {
             "↑ offering {} ({}, ~{} chunks)…",
             filename,
             crate::base::bytes::human_bytes(len),
-            crate::file_offer::chunk_estimate(len)
+            crate::domain::files::file_offer::chunk_estimate(len)
         ));
         // The generalized row is a plain write, so it rides the same spawned
         // task — no deferral needed. Its grant is authored by
@@ -176,10 +176,10 @@ impl EntityApp {
     /// and runs the ordinary offer path, with **no app source** on the offer: an
     /// offer naming an app is one `kept_files::TakeBack` takes back, because by
     /// construction nobody chose it.
-    pub(super) fn handle_offer_kept_file(&self, pid: String, file_id: String, filename: String, store: crate::user_files::PrivateStore) {
+    pub(super) fn handle_offer_kept_file(&self, pid: String, file_id: String, filename: String, store: crate::domain::files::user_files::PrivateStore) {
         let log = self.writers.event_log.clone();
         let attempt = self.attempts.offer.clone();
-        let watchers: Vec<crate::window_watch::DirtyFlag> = self
+        let watchers: Vec<crate::adapters::entity::window_watch::DirtyFlag> = self
             .window_manager
             .windows
             .iter()
@@ -194,9 +194,9 @@ impl EntityApp {
             }
         };
         let Some(dispatch) = self.peer_manager.dispatch_handle(&pid) else {
-            return fail(crate::file_offer::not_routed_message(&pid));
+            return fail(crate::domain::files::file_offer::not_routed_message(&pid));
         };
-        let blob = match crate::file_offer::hash_from_id(&file_id) {
+        let blob = match crate::domain::files::file_offer::hash_from_id(&file_id) {
             Ok(h) => h,
             Err(e) => return fail(e),
         };
@@ -209,12 +209,12 @@ impl EntityApp {
             // Each of the store's namespaces in turn (`B-187`, never empty); the
             // first one's error is the one reported.
             let namespaces = store.namespaces();
-            let mut read = crate::file_offer::read_own_in(&dispatch, &namespaces[0], &blob).await;
+            let mut read = crate::domain::files::file_offer::read_own_in(&dispatch, &namespaces[0], &blob).await;
             for ns in &namespaces[1..] {
                 if read.is_ok() {
                     break;
                 }
-                if let Ok(bytes) = crate::file_offer::read_own_in(&dispatch, ns, &blob).await {
+                if let Ok(bytes) = crate::domain::files::file_offer::read_own_in(&dispatch, ns, &blob).await {
                     read = Ok(bytes);
                 }
             }
@@ -246,7 +246,7 @@ impl EntityApp {
         // All three removals — the manifest, the generalized share row, and the
         // offer-LIST share if this was the last offer. One expression, in
         // `file_offer`, because the Sharing window reaches the same rule.
-        crate::file_offer::withdraw_offer_fully(&self.peer_manager, &writer, &pid, &offer_id);
+        crate::domain::files::file_offer::withdraw_offer_fully(&self.peer_manager, &writer, &pid, &offer_id);
         log.log(format!(
             "✓ stopped offering {filename} (already-shared content ids still resolve)"
         ));
@@ -258,20 +258,20 @@ impl EntityApp {
     /// the reason `handle_offer_file` gives: on a phone the Results pane is not
     /// where anyone is looking. Success is the download itself.
     ///
-    /// `kept`: the file is one an app kept privately (`crate::kept_files`), read
+    /// `kept`: the file is one an app kept privately (`crate::domain::files::kept_files`), read
     /// from that store; otherwise one of our offers.
     /// `store`: the private store holding the bytes, or `None` for an offer.
-    pub(super) fn handle_save_own_offer(&self, pid: String, offer_id: String, filename: String, store: Option<crate::user_files::PrivateStore>) {
+    pub(super) fn handle_save_own_offer(&self, pid: String, offer_id: String, filename: String, store: Option<crate::domain::files::user_files::PrivateStore>) {
         let log = self.writers.event_log.clone();
         let attempt = self.attempts.offer.clone();
-        let watchers: Vec<crate::window_watch::DirtyFlag> = self
+        let watchers: Vec<crate::adapters::entity::window_watch::DirtyFlag> = self
             .window_manager
             .windows
             .iter()
             .filter(|w| w.open && shows_own_files(w.view.type_name()))
             .map(|w| w.view.watch().flag())
             .collect();
-        let wake = move |flags: &[crate::window_watch::DirtyFlag]| {
+        let wake = move |flags: &[crate::adapters::entity::window_watch::DirtyFlag]| {
             for f in flags {
                 f.mark();
             }
@@ -285,10 +285,10 @@ impl EntityApp {
             wake(&watchers);
         };
         let Some(dispatch) = self.peer_manager.dispatch_handle(&pid) else {
-            fail(crate::file_offer::not_routed_message(&pid));
+            fail(crate::domain::files::file_offer::not_routed_message(&pid));
             return;
         };
-        let blob = match crate::file_offer::hash_from_id(&offer_id) {
+        let blob = match crate::domain::files::file_offer::hash_from_id(&offer_id) {
             Ok(h) => h,
             Err(e) => {
                 fail(e);
@@ -302,11 +302,11 @@ impl EntityApp {
             // whole in wasm (`B-153` P3b-2).
             // Each of the store's namespaces in turn (`B-187`): a folder's own,
             // then the legacy one. A walk that fails writes no download.
-            let namespaces = store.map_or_else(|| vec![crate::file_offer::NAMESPACE.to_string()], |s| s.namespaces());
+            let namespaces = store.map_or_else(|| vec![crate::domain::files::file_offer::NAMESPACE.to_string()], |s| s.namespaces());
             let mut outcome = Err(String::new());
             for (i, ns) in namespaces.iter().enumerate() {
                 let tried =
-                    crate::file_offer::save_to_device(&dispatch, crate::file_offer::Holder::Local, ns, &blob, &filename, |_, _| {})
+                    crate::domain::files::file_offer::save_to_device(&dispatch, crate::domain::files::file_offer::Holder::Local, ns, &blob, &filename, |_, _| {})
                         .await;
                 if tried.is_ok() || i == 0 {
                     outcome = tried;
@@ -338,7 +338,7 @@ impl EntityApp {
     /// the outcome differently.
     pub(super) fn pull_finisher(
         &self,
-        keep_to: Option<crate::dispatch_handle::DispatchHandle>,
+        keep_to: Option<crate::adapters::entity::dispatch_handle::DispatchHandle>,
         report: Option<PullReport>,
     ) -> impl Fn(String, Vec<u8>) + 'static {
         let log = self.writers.event_log.clone();
@@ -354,9 +354,9 @@ impl EntityApp {
                         // `user-file`. Same name again is a new version of it.
                         let kept = async {
                             let label = crate::i18n::t("files.place_hub", &[]);
-                            let root = crate::person_files::ensure_root_folder(&dispatch, &label).await?;
-                            let rel = crate::user_files::clean_name(&filename);
-                            crate::person_files::place_bytes(&dispatch, &root, &rel, &bytes, None, None, None).await
+                            let root = crate::domain::files::person_files::ensure_root_folder(&dispatch, &label).await?;
+                            let rel = crate::domain::files::user_files::clean_name(&filename);
+                            crate::domain::files::person_files::place_bytes(&dispatch, &root, &rel, &bytes, None, None, None).await
                         };
                         match kept.await {
                             Ok(_) => {
@@ -370,7 +370,7 @@ impl EntityApp {
                         }
                     });
                 }
-                None => match crate::ops::download::save_bytes(&filename, &bytes) {
+                None => match crate::adapters::entity::ops::download::save_bytes(&filename, &bytes) {
                     Ok(()) => {
                         log.log(format!("✓ saved {filename} ({n} bytes)"));
                         report.iter().for_each(PullReport::done);
@@ -404,7 +404,7 @@ impl EntityApp {
         // Dispatch liveness is the kernel's: a transport error on this execute
         // demotes the peer to `suspect` in the read-model (the app no longer
         // guesses reachability from the outcome).
-        let fut = crate::ops::execute(&self.peer_manager, crate::ops::ExecuteRequest {
+        let fut = crate::adapters::entity::ops::execute(&self.peer_manager, crate::adapters::entity::ops::ExecuteRequest {
             peer_id: pid,
             handler_uri,
             operation: "read".into(),
@@ -422,7 +422,7 @@ impl EntityApp {
                         report.iter().for_each(|r| r.failed(&resp.summary));
                         return;
                     }
-                    match crate::ops::download::materialize(&resp.result) {
+                    match crate::adapters::entity::ops::download::materialize(&resp.result) {
                         Ok(bytes) => finish(filename, bytes),
                         Err(e) => {
                             log.log(format!("✗ save {} → {}", filename, e));
@@ -441,7 +441,7 @@ impl EntityApp {
     /// Push `bytes` up to `handler_uri` as `local/files:write` on `path`.
     /// The handler chunks the bytes and writes the file to the peer's
     /// disk (DOMAIN-LOCAL-FILES §4.3) — the phone→desktop upload. WASM-only.
-    pub(super) fn handle_upload_file(&self, pid: String, handler_uri: String, path: String, bytes: Vec<u8>, window_id: crate::window::WindowId) {
+    pub(super) fn handle_upload_file(&self, pid: String, handler_uri: String, path: String, bytes: Vec<u8>, window_id: crate::shell::windowing::window::WindowId) {
         let log = self.writers.event_log.clone();
         let len = bytes.len();
         log.log(format!("↑ uploading {} ({} bytes)...", path, len));
@@ -469,9 +469,9 @@ impl EntityApp {
             }
         };
 
-        let write_fut = crate::ops::execute(
+        let write_fut = crate::adapters::entity::ops::execute(
             &self.peer_manager,
-            crate::ops::ExecuteRequest {
+            crate::adapters::entity::ops::ExecuteRequest {
                 peer_id: pid.clone(),
                 handler_uri: handler_uri.clone(),
                 operation: "write".into(),
@@ -485,9 +485,9 @@ impl EntityApp {
         // not actually forwarded/persisted) this 404s — turning an ambiguous
         // "says OK but no file" into a definitive signal. Built eagerly (the
         // future is `'static` and dispatches at await time), awaited after.
-        let verify_fut = crate::ops::execute(
+        let verify_fut = crate::adapters::entity::ops::execute(
             &self.peer_manager,
-            crate::ops::ExecuteRequest {
+            crate::adapters::entity::ops::ExecuteRequest {
                 peer_id: pid,
                 handler_uri,
                 operation: "read".into(),
@@ -505,7 +505,7 @@ impl EntityApp {
                     // S5 write-refresh: the file just landed — re-list the share
                     // so it shows up without the user hitting Refresh.
                     if let Some((sink, repaint)) = &refresh_handle {
-                        sink.borrow_mut().push(crate::action::Action::WindowEvent {
+                        sink.borrow_mut().push(crate::shell::action::Action::WindowEvent {
                             window_id,
                             event: "ft_refresh".into(),
                             value: String::new(),
@@ -557,8 +557,8 @@ impl EntityApp {
 #[cfg(target_arch = "wasm32")]
 #[derive(Clone)]
 pub(super) struct PullReport {
-    attempt: crate::pull_attempt::PullAttempt,
-    watchers: Vec<crate::window_watch::DirtyFlag>,
+    attempt: crate::adapters::runtime::pull_attempt::PullAttempt,
+    watchers: Vec<crate::adapters::entity::window_watch::DirtyFlag>,
     target: String,
     filename: String,
 }
@@ -602,21 +602,21 @@ fn shows_own_files(type_name: &str) -> bool {
 #[cfg(target_arch = "wasm32")]
 #[allow(clippy::too_many_arguments)]
 async fn offer_and_publish(
-    dispatch: crate::dispatch_handle::DispatchHandle,
-    share_writer: Option<crate::writer_handle::WriterHandle>,
+    dispatch: crate::adapters::entity::dispatch_handle::DispatchHandle,
+    share_writer: Option<crate::adapters::entity::writer_handle::WriterHandle>,
     share_pid: String,
     filename: String,
     bytes: Vec<u8>,
     log: EventLogWriter,
-    attempt: crate::offer_attempt::OfferAttempt,
-    watchers: Vec<crate::window_watch::DirtyFlag>,
+    attempt: crate::adapters::runtime::offer_attempt::OfferAttempt,
+    watchers: Vec<crate::adapters::entity::window_watch::DirtyFlag>,
 ) {
-    let wake = |flags: &[crate::window_watch::DirtyFlag]| {
+    let wake = |flags: &[crate::adapters::entity::window_watch::DirtyFlag]| {
         for f in flags {
             f.mark();
         }
     };
-    match crate::file_offer::offer_file(&dispatch, &filename, &bytes).await {
+    match crate::domain::files::file_offer::offer_file(&dispatch, &filename, &bytes).await {
         Ok(offer) => {
             log.log(format!(
                 "✓ offering {} ({}) — id {}",
@@ -628,8 +628,8 @@ async fn offer_and_publish(
             wake(&watchers);
             if let Some(writer) = share_writer {
                 // Both share rows, the offer's and the offer LIST's (`B-102`).
-                let now = crate::share::now_epoch_ms();
-                for e in crate::file_offer::publish_offer_shares(&writer, &share_pid, &offer, now) {
+                let now = crate::domain::share::now_epoch_ms();
+                for e in crate::domain::files::file_offer::publish_offer_shares(&writer, &share_pid, &offer, now) {
                     tracing::warn!(error = %e, "offer share publish failed");
                 }
             }

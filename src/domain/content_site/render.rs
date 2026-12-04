@@ -88,7 +88,7 @@ impl PageRender {
 /// **Do not "simplify" this to return a bare `String`** — the type is the
 /// enforcement point.
 pub fn render_page(format: &str, body: &str) -> PageRender {
-    if format == crate::site_format::HTML_PAGE_FORMAT {
+    if format == crate::base::site_format::HTML_PAGE_FORMAT {
         PageRender::Document(body.to_string())
     } else {
         PageRender::Markup(markdown_to_html(body))

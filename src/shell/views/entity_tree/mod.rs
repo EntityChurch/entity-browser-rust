@@ -9,7 +9,7 @@
 //! - This **window** is a thin controller — translates `Action`s into
 //!   model method calls and asks the model to persist after state-
 //!   changing actions.
-//! - The **DOM renderer** (`crate::dom::entity_tree`) consumes the
+//! - The **DOM renderer** (`crate::shell::dom::entity_tree`) consumes the
 //!   pure output and never touches `Peers`.
 //!
 //! Per-window state lives in the tree at
@@ -24,18 +24,18 @@ pub mod model;
 pub mod output;
 pub mod tree;
 
-use crate::selection::{clear_entity_selection, publish_entity_selection};
+use crate::shell::windowing::selection::{clear_entity_selection, publish_entity_selection};
 
 #[allow(unused_imports)]
-use crate::action::Action;
+use crate::shell::action::Action;
 #[allow(unused_imports)]
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 #[allow(unused_imports)]
-use crate::window::{WindowId, WindowType, WindowView};
+use crate::shell::windowing::window::{WindowId, WindowType, WindowView};
 
 use model::EntityTreeModel;
 
-use crate::window_watch::WindowWatch;
+use crate::adapters::entity::window_watch::WindowWatch;
 
 /// An Entity Tree window instance.
 pub struct EntityTreeWindow {
@@ -64,7 +64,7 @@ impl EntityTreeWindow {
         WindowType {
             name: TYPE_NAME,
             description: "Navigate entity tree, inspect content and metadata", // i18n-ignore — dead_code
-            scope: crate::window::WindowScope::Peer,
+            scope: crate::shell::windowing::window::WindowScope::Peer,
             create: |id, peer_id, pm| {
                 let mut window = EntityTreeWindow::new(id, peer_id.to_string());
                 window.model.initialize(pm);
@@ -166,10 +166,10 @@ impl WindowView for EntityTreeWindow {
         &self,
         container: &web_sys::Element,
         peers: &Peers,
-        ctx: &crate::dom::DomCtx,
+        ctx: &crate::shell::dom::DomCtx,
     ) {
         let output = self.model.render_output(peers);
-        crate::dom::entity_tree::render(container, &output, ctx);
+        crate::shell::dom::entity_tree::render(container, &output, ctx);
     }
 }
 
@@ -246,7 +246,7 @@ mod tests {
             .get_entity(&pid, &panel_path)
             .expect("per-panel selection slot should exist after Navigate");
         assert_eq!(panel_entity.entity_type, "app/state/selection");
-        let panel_sel = crate::selection::Selection::from_entity(&panel_entity);
+        let panel_sel = crate::shell::windowing::selection::Selection::from_entity(&panel_entity);
         assert_eq!(panel_sel.path, target);
         assert_eq!(panel_sel.type_.as_deref(), Some("entity"));
 
@@ -258,7 +258,7 @@ mod tests {
         let app_entity = peers
             .get_entity(&pid, &app_path)
             .expect("app-aggregate selection slot should exist after Navigate");
-        let app_sel = crate::selection::Selection::from_entity(&app_entity);
+        let app_sel = crate::shell::windowing::selection::Selection::from_entity(&app_entity);
         assert_eq!(app_sel.path, target);
     }
 

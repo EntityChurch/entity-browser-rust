@@ -11,21 +11,21 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 
 use super::output::{
     AppServerView, AuthRow, AuthorizationsView, BackendStatusView, SystemOverviewOutput,
 };
 
-pub use crate::peer_display::SYSTEM_BACKEND_LABEL;
+pub use crate::adapters::desktop::peer_display::SYSTEM_BACKEND_LABEL;
 
 /// Tree prefix B shares its filesystem root at. Shown in the status panel so
 /// the operator knows where shared files live in B's namespace.
 ///
 /// ⭐ **Re-exported, not defined** — one app-side home for the value
-/// ([`crate::local_files::SHARE_PREFIX`], `B-75` increment 1). See the note
+/// ([`crate::domain::files::local_files::SHARE_PREFIX`], `B-75` increment 1). See the note
 /// there about the backend's own third copy.
-pub use crate::local_files::SHARE_PREFIX;
+pub use crate::domain::files::local_files::SHARE_PREFIX;
 
 /// Log levels the window's control offers, coarsest → finest — must match
 /// `src-tauri`'s `backend_log::LEVELS`. `off` silences the backend.
@@ -36,7 +36,7 @@ pub const LEVELS: &[&str] = &["off", "error", "warn", "info", "debug", "trace"];
 const MAX_LINES: usize = 2000;
 
 // ⛔ The two backend-auth cadences moved to
-// `crate::device_authorizations::PendingDevices` with the decision that read
+// `crate::adapters::desktop::device_authorizations::PendingDevices` with the decision that read
 // them (`B-107` step 3). Deleted rather than left here unused: a constant whose
 // consumer is gone reads like a cadence this window still owns.
 
@@ -113,18 +113,18 @@ impl SystemOverviewModel {
     pub fn render_output(
         &self,
         peers: &Peers,
-        dials: &crate::dial_markers::DialMarkers,
+        dials: &crate::adapters::connectivity::dial_markers::DialMarkers,
     ) -> SystemOverviewOutput {
         let inner = self.inner.lock().unwrap();
 
         // B = the peer-registry record classified System + Native (same
         // structural test the Peers roster / System Overview cards use — no
         // magic label string, no IPC).
-        let modes = crate::persistence::peer_modes();
-        let native = crate::peer_registry::read_registry(peers).into_iter().find(|r| {
-            let d = crate::peer_display::PeerDescriptor::describe(peers, &r.peer_id, &modes);
-            d.role == crate::peer_display::PeerRole::System
-                && d.runtime == crate::peer_display::PeerRuntime::Native
+        let modes = crate::adapters::storage::persistence::peer_modes();
+        let native = crate::adapters::storage::peer_registry::read_registry(peers).into_iter().find(|r| {
+            let d = crate::adapters::desktop::peer_display::PeerDescriptor::describe(peers, &r.peer_id, &modes);
+            d.role == crate::adapters::desktop::peer_display::PeerRole::System
+                && d.runtime == crate::adapters::desktop::peer_display::PeerRuntime::Native
         });
 
         // Live S↔B link, in the one §4c vocabulary — the KERNEL liveness
@@ -135,13 +135,13 @@ impl SystemOverviewModel {
         // the mirror missed); `dialing` still reads "Connecting…" during the boot
         // dial gap, before the kernel writes any status.
         let display = native.as_ref().map(|r| {
-            crate::peer_liveness::conn_display(
-                crate::peer_liveness::liveness_of(peers, &r.peer_id),
+            crate::adapters::connectivity::peer_liveness::conn_display(
+                crate::adapters::connectivity::peer_liveness::liveness_of(peers, &r.peer_id),
                 dials.hint(&r.peer_id),
             )
         });
-        let connected = display == Some(crate::peer_liveness::ConnDisplay::Connected);
-        let dialing = display == Some(crate::peer_liveness::ConnDisplay::Dialing);
+        let connected = display == Some(crate::adapters::connectivity::peer_liveness::ConnDisplay::Connected);
+        let dialing = display == Some(crate::adapters::connectivity::peer_liveness::ConnDisplay::Dialing);
 
         // The backend reports inbound devices by identity-hash HEX (its session
         // key space), not the app's base58 PeerID — which is why the rows read as
@@ -151,11 +151,11 @@ impl SystemOverviewModel {
             let mut m = std::collections::HashMap::new();
             let mut candidates = peers.peer_ids();
             candidates.push(peers.system_peer_id().to_string());
-            for c in crate::connections::read_connections(peers) {
+            for c in crate::adapters::connectivity::connections::read_connections(peers) {
                 candidates.push(c.remote_pid);
             }
             for pid in candidates {
-                if let Some(hex) = crate::peer_auth::identity_hash_hex(&pid) {
+                if let Some(hex) = crate::adapters::desktop::peer_auth::identity_hash_hex(&pid) {
                     m.entry(hex).or_insert(pid);
                 }
             }
@@ -175,7 +175,7 @@ impl SystemOverviewModel {
             );
             match peers
                 .get_entity(sys_pid, &path)
-                .map(|e| crate::backend_auth::BackendAuthObservation::from_entity(&e))
+                .map(|e| crate::adapters::desktop::backend_auth::BackendAuthObservation::from_entity(&e))
             {
                 Some(o) => AuthorizationsView {
                     backend_pid: r.peer_id.clone(),
@@ -190,7 +190,7 @@ impl SystemOverviewModel {
                         .authorized()
                         .map(|row| {
                             let mut view = to_auth_row(row, &hex_to_pid);
-                            view.profile = crate::connections::read_authz(peers, sys_pid, &row.peer_id);
+                            view.profile = crate::adapters::connectivity::connections::read_authz(peers, sys_pid, &row.peer_id);
                             view
                         })
                         .collect(),
@@ -274,7 +274,7 @@ impl SystemOverviewModel {
         self.inner.lock().unwrap().level = level.to_string();
         let level = level.to_string();
         wasm_bindgen_futures::spawn_local(async move {
-            let _ = crate::tauri_ipc::set_backend_log_level(&level).await;
+            let _ = crate::adapters::desktop::tauri_ipc::set_backend_log_level(&level).await;
         });
     }
 
@@ -289,11 +289,11 @@ impl SystemOverviewModel {
     /// poll picks up the real state within its cadence, and the response is
     /// folded in here as soon as it lands so the common case is not a wait.
     #[cfg(target_arch = "wasm32")]
-    pub fn set_signaling_node(&self, peer_id: &str, enabled: bool, dirty: crate::window_watch::DirtyFlag) {
+    pub fn set_signaling_node(&self, peer_id: &str, enabled: bool, dirty: crate::adapters::entity::window_watch::DirtyFlag) {
         let peer_id = peer_id.to_string();
         let inner = std::sync::Arc::downgrade(&self.inner);
         wasm_bindgen_futures::spawn_local(async move {
-            let result = crate::tauri_ipc::set_backend_signaling_node(&peer_id, enabled).await;
+            let result = crate::adapters::desktop::tauri_ipc::set_backend_signaling_node(&peer_id, enabled).await;
             let Some(inner) = inner.upgrade() else { return };
             let Ok(mut inner) = inner.lock() else { return };
             match result {
@@ -328,12 +328,12 @@ impl SystemOverviewModel {
         &self,
         peer_id: &str,
         enabled: bool,
-        dirty: crate::window_watch::DirtyFlag,
+        dirty: crate::adapters::entity::window_watch::DirtyFlag,
     ) {
         let peer_id = peer_id.to_string();
         let inner = std::sync::Arc::downgrade(&self.inner);
         wasm_bindgen_futures::spawn_local(async move {
-            let result = crate::tauri_ipc::set_backend_app_server(&peer_id, enabled).await;
+            let result = crate::adapters::desktop::tauri_ipc::set_backend_app_server(&peer_id, enabled).await;
             let Some(inner) = inner.upgrade() else { return };
             let Ok(mut inner) = inner.lock() else { return };
             match result {
@@ -361,11 +361,11 @@ impl SystemOverviewModel {
     /// real answer arrives on the next poll. Painting an address here would be
     /// inventing one.
     #[cfg(target_arch = "wasm32")]
-    pub fn set_port_mapping(&self, peer_id: &str, enabled: bool, dirty: crate::window_watch::DirtyFlag) {
+    pub fn set_port_mapping(&self, peer_id: &str, enabled: bool, dirty: crate::adapters::entity::window_watch::DirtyFlag) {
         let peer_id = peer_id.to_string();
         let inner = std::sync::Arc::downgrade(&self.inner);
         wasm_bindgen_futures::spawn_local(async move {
-            let result = crate::tauri_ipc::set_backend_port_mapping(&peer_id, enabled).await;
+            let result = crate::adapters::desktop::tauri_ipc::set_backend_port_mapping(&peer_id, enabled).await;
             let Some(inner) = inner.upgrade() else { return };
             let Ok(mut inner) = inner.lock() else { return };
             match result {
@@ -396,7 +396,7 @@ impl SystemOverviewModel {
     // `B-107`'s enforced default that is a device refused in silence.
     //
     // The cadence (and `last_auth_refresh_ms` with it) now lives in
-    // `crate::device_authorizations::PendingDevices`, driven by the app's update
+    // `crate::adapters::desktop::device_authorizations::PendingDevices`, driven by the app's update
     // pass. ⚠ **Do not add a second one here**: two throttles over one read is
     // twice the remote reads and a cadence nobody can predict.
 
@@ -416,20 +416,20 @@ impl SystemOverviewModel {
     /// window closes and drops the model, the next `upgrade` fails and the loop
     /// exits — no leak, no dangling timer.
     #[cfg(target_arch = "wasm32")]
-    pub fn start_polling(&self, dirty: crate::window_watch::DirtyFlag) {
-        if !crate::tauri_ipc::is_tauri() {
+    pub fn start_polling(&self, dirty: crate::adapters::entity::window_watch::DirtyFlag) {
+        if !crate::adapters::desktop::tauri_ipc::is_tauri() {
             return; // browser: no backend to poll; the window shows a desktop-only note.
         }
         let weak = Arc::downgrade(&self.inner);
         wasm_bindgen_futures::spawn_local(async move {
             // The share path is fixed for the process — fetch it once up front.
-            if let Ok(Some(path)) = crate::tauri_ipc::system_backend_share_path().await {
+            if let Ok(Some(path)) = crate::adapters::desktop::tauri_ipc::system_backend_share_path().await {
                 if let Some(inner_arc) = weak.upgrade() {
                     inner_arc.lock().unwrap().share_path = Some(path);
                 }
             }
             // Seed the level control with the backend's current level.
-            if let Ok(level) = crate::tauri_ipc::get_backend_log_level().await {
+            if let Ok(level) = crate::adapters::desktop::tauri_ipc::get_backend_log_level().await {
                 if !level.is_empty() {
                     if let Some(inner_arc) = weak.upgrade() {
                         inner_arc.lock().unwrap().level = level;
@@ -449,15 +449,15 @@ impl SystemOverviewModel {
 
                 tick = tick.wrapping_add(1);
                 let cursor = inner_arc.lock().unwrap().cursor;
-                let list = crate::tauri_ipc::list_backend_peers().await.ok();
-                let tail = crate::tauri_ipc::backend_log_tail(cursor).await.ok();
+                let list = crate::adapters::desktop::tauri_ipc::list_backend_peers().await.ok();
+                let tail = crate::adapters::desktop::tauri_ipc::backend_log_tail(cursor).await.ok();
                 // Polled in the same tick as everything else rather than on its
                 // own timer. Its `node_peer_id` half is changed by the
                 // *rendezvous* toggle — a different control — so folding in the
                 // app-server toggle's own response is not sufficient: the row
                 // would keep saying "visitors must add a connector by hand"
                 // after the user had just fixed precisely that.
-                let app_server = crate::tauri_ipc::app_server_status().await.ok();
+                let app_server = crate::adapters::desktop::tauri_ipc::app_server_status().await.ok();
 
                 let mut changed = false;
                 {
@@ -525,11 +525,11 @@ impl SystemOverviewModel {
 /// resolve it (a known device), so the operator sees a peer, not a raw key.
 /// Falls back to a short hex for a device we don't otherwise know.
 fn to_auth_row(
-    row: &crate::peer_auth::PeerAuthRow,
+    row: &crate::adapters::desktop::peer_auth::PeerAuthRow,
     hex_to_pid: &std::collections::HashMap<String, String>,
 ) -> AuthRow {
     let display = match hex_to_pid.get(&row.peer_id) {
-        Some(pid) => crate::views::short_pid(pid),
+        Some(pid) => crate::shell::views::short_pid(pid),
         None if row.peer_id.len() > 14 => format!("{}…", &row.peer_id[..14]),
         None => row.peer_id.clone(),
     };
@@ -544,7 +544,7 @@ fn to_auth_row(
 /// `render_output` compiles natively (always `false` off-wasm).
 #[cfg(target_arch = "wasm32")]
 fn is_tauri_runtime() -> bool {
-    crate::tauri_ipc::is_tauri()
+    crate::adapters::desktop::tauri_ipc::is_tauri()
 }
 #[cfg(not(target_arch = "wasm32"))]
 fn is_tauri_runtime() -> bool {
@@ -582,7 +582,7 @@ mod tests {
             Some(SYSTEM_BACKEND_LABEL.to_string()),
             vec!["ws://127.0.0.1:4042".to_string()],
         );
-        let mut reg = crate::peer_registry::PeerRegistry::new(peers);
+        let mut reg = crate::adapters::storage::peer_registry::PeerRegistry::new(peers);
         reg.sync(peers);
     }
 
@@ -590,7 +590,7 @@ mod tests {
     fn empty_model_reports_not_fetched_and_disconnected() {
         let peers = Peers::new_direct();
         let model = SystemOverviewModel::new();
-        let out = model.render_output(&peers, &crate::dial_markers::DialMarkers::new());
+        let out = model.render_output(&peers, &crate::adapters::connectivity::dial_markers::DialMarkers::new());
         assert!(out.backend.is_none());
         assert!(!out.fetched);
         assert!(!out.connected);
@@ -607,7 +607,7 @@ mod tests {
         // "Connecting…") without claiming `connected` — the honest boot state.
         let mut peers = Peers::new_direct();
         register_native_backend(&mut peers, "REMOTE_B");
-        let dials = crate::dial_markers::DialMarkers::new();
+        let dials = crate::adapters::connectivity::dial_markers::DialMarkers::new();
         dials.set_dialing("REMOTE_B");
 
         let out = SystemOverviewModel::new().render_output(&peers, &dials);
@@ -623,7 +623,7 @@ mod tests {
         // so this app-owned "gave up" fact comes from the in-memory marker.
         let mut peers = Peers::new_direct();
         register_native_backend(&mut peers, "REMOTE_B");
-        let dials = crate::dial_markers::DialMarkers::new();
+        let dials = crate::adapters::connectivity::dial_markers::DialMarkers::new();
         dials.set_failed("REMOTE_B");
 
         let out = SystemOverviewModel::new().render_output(&peers, &dials);
@@ -639,7 +639,7 @@ mod tests {
         register_native_backend(&mut peers, "REMOTE_B");
         let model = SystemOverviewModel::new();
 
-        let auth = model.render_output(&peers, &crate::dial_markers::DialMarkers::new()).authorizations.expect("backend → auth surface");
+        let auth = model.render_output(&peers, &crate::adapters::connectivity::dial_markers::DialMarkers::new()).authorizations.expect("backend → auth surface");
         assert_eq!(auth.backend_pid, "REMOTE_B");
         assert_eq!(auth.manager_pid, peers.system_peer_id());
         assert!(!auth.checked, "no observation yet → prompts a Check access");
@@ -648,8 +648,8 @@ mod tests {
 
     #[test]
     fn observation_mirror_projects_into_pending_and_authorized_rows() {
-        use crate::backend_auth::{BackendAuthObservation, BackendAuthWriter};
-        use crate::peer_auth::{AuthState, PeerAuthRow};
+        use crate::adapters::desktop::backend_auth::{BackendAuthObservation, BackendAuthWriter};
+        use crate::adapters::desktop::peer_auth::{AuthState, PeerAuthRow};
 
         let mut peers = Peers::new_direct();
         register_native_backend(&mut peers, "REMOTE_B");
@@ -663,7 +663,7 @@ mod tests {
         ));
 
         let model = SystemOverviewModel::new();
-        let auth = model.render_output(&peers, &crate::dial_markers::DialMarkers::new()).authorizations.unwrap();
+        let auth = model.render_output(&peers, &crate::adapters::connectivity::dial_markers::DialMarkers::new()).authorizations.unwrap();
 
         assert!(auth.checked, "mirror present → checked");
         assert_eq!(auth.error, None);
@@ -675,17 +675,17 @@ mod tests {
 
     #[test]
     fn auth_row_display_resolves_known_hex_to_peer_id() {
-        use crate::peer_auth::{AuthState, PeerAuthRow};
+        use crate::adapters::desktop::peer_auth::{AuthState, PeerAuthRow};
 
         // A real peer id and the identity-hash hex the backend keys sessions by.
         let pid = entity_crypto::Keypair::from_seed([5u8; 32]).peer_id().to_string();
-        let hex = crate::peer_auth::identity_hash_hex(&pid).expect("hex for a valid peer id");
+        let hex = crate::adapters::desktop::peer_auth::identity_hash_hex(&pid).expect("hex for a valid peer id");
         let mut map = std::collections::HashMap::new();
         map.insert(hex.clone(), pid.clone());
 
         // A known device resolves to its peer id (not the raw hex key).
         let known = to_auth_row(&PeerAuthRow { peer_id: hex, state: AuthState::Authorized }, &map);
-        assert_eq!(known.display, crate::views::short_pid(&pid));
+        assert_eq!(known.display, crate::shell::views::short_pid(&pid));
 
         // An unknown device still shows a compact hex, never a full blob.
         let unknown = to_auth_row(
@@ -698,9 +698,9 @@ mod tests {
 
     #[test]
     fn authorized_row_carries_its_granted_profile() {
-        use crate::backend_auth::{BackendAuthObservation, BackendAuthWriter};
-        use crate::connections::ConnectionsWriter;
-        use crate::peer_auth::{AuthState, PeerAuthRow};
+        use crate::adapters::desktop::backend_auth::{BackendAuthObservation, BackendAuthWriter};
+        use crate::adapters::connectivity::connections::ConnectionsWriter;
+        use crate::adapters::desktop::peer_auth::{AuthState, PeerAuthRow};
 
         let mut peers = Peers::new_direct();
         register_native_backend(&mut peers, "REMOTE_B");
@@ -713,7 +713,7 @@ mod tests {
         ConnectionsWriter::new(&peers).set_authorized("device777", "file-transfer-rw");
 
         let auth = SystemOverviewModel::new()
-            .render_output(&peers, &crate::dial_markers::DialMarkers::new())
+            .render_output(&peers, &crate::adapters::connectivity::dial_markers::DialMarkers::new())
             .authorizations
             .expect("backend → auth surface");
         assert_eq!(auth.authorized.len(), 1);
@@ -726,7 +726,7 @@ mod tests {
 
     #[test]
     fn observation_read_failure_surfaces_error() {
-        use crate::backend_auth::{BackendAuthObservation, BackendAuthWriter};
+        use crate::adapters::desktop::backend_auth::{BackendAuthObservation, BackendAuthWriter};
 
         let mut peers = Peers::new_direct();
         register_native_backend(&mut peers, "REMOTE_B");
@@ -734,7 +734,7 @@ mod tests {
             .record(&BackendAuthObservation::failed("REMOTE_B", "no manager capability"));
 
         let model = SystemOverviewModel::new();
-        let auth = model.render_output(&peers, &crate::dial_markers::DialMarkers::new()).authorizations.unwrap();
+        let auth = model.render_output(&peers, &crate::adapters::connectivity::dial_markers::DialMarkers::new()).authorizations.unwrap();
 
         assert!(auth.checked);
         assert_eq!(auth.error.as_deref(), Some("no manager capability"));

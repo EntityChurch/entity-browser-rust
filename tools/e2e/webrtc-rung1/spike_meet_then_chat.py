@@ -87,7 +87,7 @@ import json, os, re, subprocess, sys, time, urllib.request
 
 MODE = os.environ.get("MODE", "direct").strip().lower()
 # Skip step 3's reload and require the seam to arm in-session instead — the
-# regression gate for `src/adapters/late_establish.rs`. See step 3.
+# regression gate for `src/adapters/connectivity/late_establish.rs`. See step 3.
 NO_RELOAD = os.environ.get("NO_RELOAD", "").strip() in ("1", "true", "yes")
 # **FIND_PEERS=1 — the one-button path.** Both browsers type the node's address
 # into Peer Connections and press *Find peers here*, and nothing else: no Shell
@@ -808,7 +808,7 @@ def freeze_frames(base, sid, secs, label):
     return got
 
 
-# `wake: frames resumed after a gap` — `src/adapters/wake_probe.rs`, the `Resumed` arm.
+# `wake: frames resumed after a gap` — `src/adapters/connectivity/wake_probe.rs`, the `Resumed` arm.
 # Matched on the stem rather than the whole sentence so a copy edit does not
 # silently turn this witness off; `gap_ms` is read as a NUMBER for the same
 # reason the ICE assertions are format-agnostic (the field reaches
@@ -965,7 +965,7 @@ def main():
         # ── 3. the establisher arrives — with or WITHOUT a reload ────────────
         #
         # `NO_RELOAD=1` is the regression gate for late arming
-        # (`src/adapters/late_establish.rs`). Until 2026-09-07 the seam was a constructor
+        # (`src/adapters/connectivity/late_establish.rs`). Until 2026-09-07 the seam was a constructor
         # argument, so a node chosen mid-session could not reach the running
         # peer and this step HAD to reload; a fresh profile therefore spent its
         # whole first session findable and unreachable, which reached the

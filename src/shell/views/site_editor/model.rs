@@ -17,9 +17,9 @@ use std::sync::{Arc, Mutex};
 use entity_entity::Entity;
 use entity_hash::Hash;
 
-use crate::content_site::{discovery, humanize, paths, NavItem, SiteManifest, SitePage};
-use crate::peers::{Peers, Rewrite};
-use crate::views::entity_tree::tree::{
+use crate::domain::content_site::{discovery, humanize, paths, NavItem, SiteManifest, SitePage};
+use crate::adapters::entity::peers::{Peers, Rewrite};
+use crate::shell::views::entity_tree::tree::{
     flatten_visible, insert_folder, insert_or_update, restore_expanded, TreeNode,
 };
 
@@ -133,13 +133,13 @@ fn ancestor_slugs(slug: &str) -> Vec<String> {
     out
 }
 
-/// [`SiteEditorModel`]'s notice line as a [`crate::monitor::save_ack::NoticeSlot`].
+/// [`SiteEditorModel`]'s notice line as a [`crate::shell::monitor::save_ack::NoticeSlot`].
 struct SiteNotice {
     inner: Arc<Mutex<Inner>>,
-    dirty: Option<crate::window_watch::DirtyFlag>,
+    dirty: Option<crate::adapters::entity::window_watch::DirtyFlag>,
 }
 
-impl crate::monitor::save_ack::NoticeSlot for SiteNotice {
+impl crate::shell::monitor::save_ack::NoticeSlot for SiteNotice {
     fn key(&self) -> usize {
         Arc::as_ptr(&self.inner) as *const () as usize
     }
@@ -159,29 +159,29 @@ impl crate::monitor::save_ack::NoticeSlot for SiteNotice {
 pub struct SiteEditorModel {
     inner: Arc<Mutex<Inner>>,
     /// The selected page's body, when it is large and had to be read from disk.
-    warm: crate::writer_handle::WarmClosures,
+    warm: crate::adapters::entity::writer_handle::WarmClosures,
     /// Dirties the owning window when a warmed page lands.
-    on_ready: std::cell::RefCell<Option<crate::window_watch::DirtyFlag>>,
+    on_ready: std::cell::RefCell<Option<crate::adapters::entity::window_watch::DirtyFlag>>,
 }
 
 impl SiteEditorModel {
     pub fn new() -> Self {
         Self {
             inner: Arc::new(Mutex::new(Inner::default())),
-            warm: crate::writer_handle::WarmClosures::new(),
+            warm: crate::adapters::entity::writer_handle::WarmClosures::new(),
             on_ready: std::cell::RefCell::new(None),
         }
     }
 
-    pub fn set_on_ready(&self, flag: crate::window_watch::DirtyFlag) {
+    pub fn set_on_ready(&self, flag: crate::adapters::entity::window_watch::DirtyFlag) {
         *self.on_ready.borrow_mut() = Some(flag);
     }
 
     /// The page at `path` for the editor: read now, or warmed off the render
     /// (`read_for_render`) — and whether it is still loading or could not be read.
-    fn page_for_edit(&self, peers: &Peers, peer_id: &str, path: &str) -> crate::writer_handle::ForRender {
+    fn page_for_edit(&self, peers: &Peers, peer_id: &str, path: &str) -> crate::adapters::entity::writer_handle::ForRender {
         let flag = self.on_ready.borrow().clone();
-        crate::writer_handle::read_for_render(peers, peer_id, path, &self.warm, move || {
+        crate::adapters::entity::writer_handle::read_for_render(peers, peer_id, path, &self.warm, move || {
             if let Some(f) = flag {
                 f.mark();
             }
@@ -237,7 +237,7 @@ impl SiteEditorModel {
             inner.pending_folders.clear();
         }
         // ⛔ *Created* once both writes are on disk (`DESIGN-2026-11-16-b` §1b, §13).
-        crate::monitor::save_ack::acknowledge(
+        crate::shell::monitor::save_ack::acknowledge(
             mark.again(),
             crate::i18n::t("siteeditor.site_created", &[("site_id", site_id)]),
             self.notice_slot(),
@@ -378,13 +378,13 @@ impl SiteEditorModel {
         // frontmatter and supersede a page the person has not seen (`B-153`).
         // Say so and wait.
         let existing = match self.page_for_edit(peers, peer_id, &path) {
-            crate::writer_handle::ForRender::Ready(e) => Some(e),
-            crate::writer_handle::ForRender::Absent => None,
-            crate::writer_handle::ForRender::Loading => {
+            crate::adapters::entity::writer_handle::ForRender::Ready(e) => Some(e),
+            crate::adapters::entity::writer_handle::ForRender::Absent => None,
+            crate::adapters::entity::writer_handle::ForRender::Loading => {
                 self.set_notice(crate::i18n::t("state.loading", &[]), true);
                 return;
             }
-            crate::writer_handle::ForRender::Unreadable => {
+            crate::adapters::entity::writer_handle::ForRender::Unreadable => {
                 self.set_notice(crate::i18n::t("state.unreadable", &[]), true);
                 return;
             }
@@ -412,7 +412,7 @@ impl SiteEditorModel {
         // browser nav in sync (a no-op when the derived nav is unchanged).
         self.rebuild_nav(peers, peer_id, &site, &[Pending { slug: &page, page: Some(&saved) }]);
         // ⛔ *Saved* once it is on disk, not once it is queued (`DESIGN-2026-11-16-b` §1b).
-        crate::monitor::save_ack::acknowledge(
+        crate::shell::monitor::save_ack::acknowledge(
             mark.again(),
             crate::i18n::t("siteeditor.page_saved", &[("page", &page)]),
             self.notice_slot(),
@@ -462,7 +462,7 @@ impl SiteEditorModel {
             inner.cursor_is_page = true;
             inner.selected_page = Some(slug.clone());
         }
-        crate::monitor::save_ack::acknowledge(
+        crate::shell::monitor::save_ack::acknowledge(
             mark.again(),
             crate::i18n::t("siteeditor.page_added", &[("slug", &slug)]),
             self.notice_slot(),
@@ -495,7 +495,7 @@ impl SiteEditorModel {
                 inner.selected_page = root;
             }
         }
-        crate::monitor::save_ack::acknowledge(
+        crate::shell::monitor::save_ack::acknowledge(
             mark.again(),
             crate::i18n::t("siteeditor.page_deleted", &[("slug", slug)]),
             self.notice_slot(),
@@ -564,7 +564,7 @@ impl SiteEditorModel {
                 inner.selected_page = None;
             }
         }
-        crate::monitor::save_ack::acknowledge(
+        crate::shell::monitor::save_ack::acknowledge(
             mark.again(),
             crate::i18n::t("siteeditor.site_deleted", &[("site_id", site_id)]),
             self.notice_slot(),
@@ -612,15 +612,15 @@ impl SiteEditorModel {
         }
         let from_path = paths::page_path(peer_id, &site, from);
         let entity = match self.page_for_edit(peers, peer_id, &from_path) {
-            crate::writer_handle::ForRender::Ready(e) => e,
+            crate::adapters::entity::writer_handle::ForRender::Ready(e) => e,
             // Held, still being read from disk: not "no page" — try again.
-            crate::writer_handle::ForRender::Loading => {
+            crate::adapters::entity::writer_handle::ForRender::Loading => {
                 return self.set_notice(crate::i18n::t("state.loading", &[]), true)
             }
-            crate::writer_handle::ForRender::Unreadable => {
+            crate::adapters::entity::writer_handle::ForRender::Unreadable => {
                 return self.set_notice(crate::i18n::t("state.unreadable", &[]), true)
             }
-            crate::writer_handle::ForRender::Absent => {
+            crate::adapters::entity::writer_handle::ForRender::Absent => {
                 return self.set_notice(crate::i18n::t("siteeditor.no_page_to_move", &[("from", from)]), true)
             }
         };
@@ -644,12 +644,12 @@ impl SiteEditorModel {
             (Some(writer), Some(dispatch)) => {
                 let old_hash = peers.entity_hash(peer_id, &from_path);
                 let (to_path, from_path) = (to_path.clone(), from_path.clone());
-                crate::writer_handle::fence::spawn_tracked(async move {
+                crate::adapters::entity::writer_handle::fence::spawn_tracked(async move {
                     // ⛔ A create at the target (`B-184`): a page that landed there
                     // since the check above is never written over, and then nothing
                     // moves — the original stays where it was.
                     let create = move |now: Option<&Entity>| now.is_none().then(|| entity.clone());
-                    match crate::peers::rewrite_awaited(writer.clone(), to_path, create).await {
+                    match crate::adapters::entity::peers::rewrite_awaited(writer.clone(), to_path, create).await {
                         Rewrite::Wrote | Rewrite::Sent => {}
                         Rewrite::Left => {
                             tracing::warn!("site editor: a page landed at the target first; nothing was moved");
@@ -690,7 +690,7 @@ impl SiteEditorModel {
                 inner.cursor_is_page = true;
             }
         }
-        crate::monitor::save_ack::acknowledge(
+        crate::shell::monitor::save_ack::acknowledge(
             mark.again(),
             crate::i18n::t("siteeditor.page_moved", &[("from", from), ("to", &to)]),
             self.notice_slot(),
@@ -764,8 +764,8 @@ impl SiteEditorModel {
                 let selected_page = inner.selected_page.clone();
                 let page_path = selected_page.as_ref().map(|p| paths::page_path(peer_id, site, p));
                 let read = page_path.as_ref().map(|p| self.page_for_edit(peers, peer_id, p));
-                let page_loading = matches!(read, Some(crate::writer_handle::ForRender::Loading));
-                let page_unreadable = matches!(read, Some(crate::writer_handle::ForRender::Unreadable));
+                let page_loading = matches!(read, Some(crate::adapters::entity::writer_handle::ForRender::Loading));
+                let page_unreadable = matches!(read, Some(crate::adapters::entity::writer_handle::ForRender::Unreadable));
                 let page = read.and_then(|r| r.entity()).map(|e| SitePage::from_entity(&e));
                 let page_title = page.as_ref().map(|p| p.title().to_string()).unwrap_or_default();
                 let page_body = page.map(|p| p.body).unwrap_or_default();
@@ -999,7 +999,7 @@ fn reclaim_path(peers: &Peers, peer_id: &str, path: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::views::site_editor::validate::SiteHealth;
+    use crate::shell::views::site_editor::validate::SiteHealth;
 
     #[test]
     fn lists_owned_sites_present_in_my_store() {
@@ -1103,7 +1103,7 @@ mod tests {
         theirs.params.insert("root".to_string(), "home".to_string());
         let other = peers.writer_handle_for(&me).unwrap();
         let theirs = theirs.to_entity();
-        let raced = crate::peers::race::between_read_and_write(move |path| other.put(path.to_string(), theirs));
+        let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| other.put(path.to_string(), theirs));
 
         let about = SitePage::markdown("About", "hi").to_entity();
         m.rebuild_nav(&peers, &me, "s", &[Pending { slug: "about", page: Some(&about) }]);
@@ -1127,7 +1127,7 @@ mod tests {
         let theirs = SitePage::markdown("Theirs", "their words").to_entity();
         let other = peers.writer_handle_for(&me).unwrap();
         let landed = theirs.clone();
-        let raced = crate::peers::race::between_read_and_write(move |path| other.put(path.to_string(), landed));
+        let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| other.put(path.to_string(), landed));
 
         m.add_page(&peers, &me, "about");
 
@@ -1150,7 +1150,7 @@ mod tests {
         let theirs = SitePage::markdown("Theirs", "their words").to_entity();
         let other = peers.writer_handle_for(&me).unwrap();
         let landed = theirs.clone();
-        let raced = crate::peers::race::between_read_and_write(move |path| other.put(path.to_string(), landed));
+        let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| other.put(path.to_string(), landed));
 
         m.rename_page(&peers, &me, "draft", "final");
 
@@ -1296,9 +1296,9 @@ mod tests {
 
     // Find the visible row at a given slug, if present.
     fn row<'a>(
-        rows: &'a [crate::views::entity_tree::tree::VisibleRow],
+        rows: &'a [crate::shell::views::entity_tree::tree::VisibleRow],
         path: &str,
-    ) -> Option<&'a crate::views::entity_tree::tree::VisibleRow> {
+    ) -> Option<&'a crate::shell::views::entity_tree::tree::VisibleRow> {
         rows.iter().find(|r| r.path == path)
     }
 
@@ -1617,7 +1617,7 @@ mod tests {
     /// Site model reads the SAME tree and renders it — no shared code.
     #[test]
     fn created_site_renders_through_the_content_site_model() {
-        use crate::views::content_site::model::ContentSiteModel;
+        use crate::shell::views::content_site::model::ContentSiteModel;
 
         let peers = Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
@@ -1641,7 +1641,7 @@ mod tests {
     /// the three changes.
     #[test]
     fn a_page_added_saved_or_renamed_reaches_the_nav_while_its_write_is_not_seen() {
-        use crate::writer_handle::deferred::spawn_after;
+        use crate::adapters::entity::writer_handle::deferred::spawn_after;
         let peers = Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
         let m = SiteEditorModel::new();

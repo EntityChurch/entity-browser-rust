@@ -17,7 +17,7 @@
 //! ## ⭐ What is comparable here is NOT what was comparable for a site, and
 //! getting that wrong costs a session
 //!
-//! [`crate::content_site::gpin4_joint_fixture`]'s whole comparand is
+//! [`crate::domain::content_site::gpin4_joint_fixture`]'s whole comparand is
 //! **peer-independent**: a site's keys are site-relative and a site entity's
 //! body carries no peer id, so the README can say *"the peer id and the keypair
 //! do not matter"*. **Neither sentence survives here**, and both failures are
@@ -72,13 +72,13 @@ use entity_ecf::{text, uinteger};
 use entity_hash::Hash;
 use entity_store::MemoryContentStore;
 
-use crate::content_site::signed_root::RootProjector;
-use crate::embed::{EmbedData, EmbedNode, EmbedPayload};
-use crate::entity_ref::{Anchor, EntityRef, Hint, HintTag};
-use crate::feed::{
+use crate::domain::content_site::signed_root::RootProjector;
+use crate::base::embed::{EmbedData, EmbedNode, EmbedPayload};
+use crate::base::entity_ref::{Anchor, EntityRef, Hint, HintTag};
+use crate::domain::feed::{
     entry_key, index_head_key, index_page_key, signature_key, FeedEntry, Reply,
 };
-use crate::feed_publish::{plan_index, signature_entity, PagedEntry};
+use crate::domain::feed::feed_publish::{plan_index, signature_entity, PagedEntry};
 
 fn fixture_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/feed-joint")
@@ -422,7 +422,7 @@ fn describe(a: &Authored, c: &Computed) -> serde_json::Value {
             "signature": sig_hash.to_hex(),
         })).collect::<Vec<_>>(),
         "entry_keys_are_ours": {
-            "prefix": crate::feed::entry_prefix(),
+            "prefix": crate::domain::feed::entry_prefix(),
             "why": "APP-CONVENTION-FEED §2 makes the cross-impl contract the TYPE TAG, not the \
                     path, so where an entry lives is a local choice and a second seat is not \
                     expected to match this. Compare `entries[].entry` by hash, in order. The \

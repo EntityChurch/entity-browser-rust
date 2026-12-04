@@ -4,7 +4,7 @@
 //! writes `/entity-deployment.json`, can name them (`PLAN-2026-11-20-a` P4).
 
 /// The bundled demo site id — the default `home_site` content. Seeded by
-/// [`ensure_demo_site`](crate::content_site::demo_content::ensure_demo_site). This
+/// [`ensure_demo_site`](crate::domain::content_site::demo_content::ensure_demo_site). This
 /// is the *content* id, not a boot-path pointer: the app reaches it through
 /// `home_site`, never a hard-coded constant.
 pub const DEMO_SITE_ID: &str = "demo";

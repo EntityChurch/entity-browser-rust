@@ -2,7 +2,7 @@
 //!
 //! These structs describe what to show, not how to show it. The model
 //! layer (`model.rs`) produces these from peer state; renderers
-//! (`crate::dom::knowledge_base`) consume them to build DOM (or, in
+//! (`crate::shell::dom::knowledge_base`) consume them to build DOM (or, in
 //! the future, terminal output, etc.).
 //!
 //! No peer access, no rendering logic, no event handling — just data.

@@ -73,7 +73,7 @@
 //!
 //! §4: *"**[MUST NOT]** A producer **that emits the atom at all** MUST NOT emit
 //! `entity://` in a link position."* We emit `entity://{peer}/sites/{id}/` in
-//! link positions today ([`crate::content_site::location`], the static export,
+//! link positions today ([`crate::domain::content_site::location`], the static export,
 //! the content-site output) and we emit no atom, so we are conformant now. **The
 //! moment a type carrying an `entity-ref` ships — which is what phase 2a is
 //! for — that clause engages and those emissions become non-conformant.** The
@@ -137,7 +137,7 @@
 use entity_ecf::{bytes as ecf_bytes, text, Value};
 use entity_hash::Hash;
 
-use crate::percent;
+use crate::base::percent;
 
 /// The scheme, with its authority marker. §3.1.
 pub const SCHEME: &str = "entity+ref://";
@@ -681,7 +681,7 @@ fn hash_to_param(h: &Hash) -> String {
 /// module's atom grammar.
 ///
 /// **A wrapper rather than a second parser.** The tree binds several things at
-/// a hex address — a feed entry at [`crate::feed::entry_key`], a detached
+/// a hex address — a feed entry at [`crate::domain::feed::entry_key`], a detached
 /// signature at the invariant pointer — so reading one back is not unique to a
 /// reference atom, and a second hex loop is the drift C15 names in the one place
 /// where getting it wrong produces an address that silently names nothing.
@@ -1249,13 +1249,13 @@ mod tests {
     /// **`REF-V9` — the arm that catches over-application of `REF-V8`.**
     /// §3.4's relative form is directory-relative, so `..` is meaningful and
     /// expected there. The refusal lives on the absolute-form parser and
-    /// nowhere near [`crate::content_site::location::classify_link`], which is
+    /// nowhere near [`crate::domain::content_site::location::classify_link`], which is
     /// this repo's single home for relative resolution — so an ordinary correct
     /// link is untouched. Asserted here so a later author cannot "tidy" the
     /// refusal upward into the classifier.
     #[test]
     fn a_relative_link_containing_dot_dot_is_not_this_modules_business() {
-        use crate::content_site::location::{classify_link, LinkTarget, Location};
+        use crate::domain::content_site::location::{classify_link, LinkTarget, Location};
         let current = Location {
             peer_id: Some(PEER.into()),
             site_id: "lab".into(),

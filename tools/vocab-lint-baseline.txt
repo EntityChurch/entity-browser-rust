@@ -130,7 +130,7 @@
 #
 # app/feed/mirror — FIFTH ROW, 2026-09-11, and it is the one the prior paragraph
 #   said was waiting on the byte-fidelity republication path. That path is built
-#   (`src/domain/feed_mirror.rs`), so the type is: the family now reads 6 declared /
+#   (`src/domain/feed/feed_mirror.rs`), so the type is: the family now reads 6 declared /
 #   5 implemented, and `collection` is the only one left.
 #
 #   Honest and NOT debt we chose, on the same terms as its four siblings: arch

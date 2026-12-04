@@ -228,7 +228,7 @@ dropdown change
   before peers exist, so the chosen theme/appearance paints on frame one
   (no dark flash). Boot calls `install_root(boot_choice())` +
   `install_site_root(site_appearance_boot_choice())` in
-  `main.rs start()` **before** the first DOM render / fast-paint.
+  `start()` (`src/shell/app/start.rs`) **before** the first DOM render / fast-paint.
 - **The `<style>` element** — the live page recolor.
 
 `SettingsState` (`views/settings/model.rs`) round-trips both fields in

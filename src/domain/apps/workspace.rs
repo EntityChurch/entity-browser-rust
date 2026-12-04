@@ -4,7 +4,7 @@
 //! `DESIGN-2026-09-13-FILES-ACROSS-THE-APP-BOUNDARY` §3 names four roles for a
 //! file crossing the app boundary. Two already exist: **state** (the `state`
 //! message, one opaque value) and **handoff** (`x-file`, one file out to the
-//! person's files). [`crate::apps::assets`] is the **resource** role, read-only
+//! person's files). [`crate::domain::apps::assets`] is the **resource** role, read-only
 //! and owned by a publisher. This is the fourth, **workspace**: files the
 //! *person* makes inside an app, read and written one at a time, and still there
 //! next launch.
@@ -17,7 +17,7 @@
 //!   **saves** a batch of changed and removed paths ([`MSG_SAVE`]).
 //!
 //! Paths are relative to the app's workspace and validated exactly like an
-//! asset key ([`crate::apps::assets::valid_key`]): no absolute path, no `..`,
+//! asset key ([`crate::domain::apps::assets::valid_key`]): no absolute path, no `..`,
 //! no empty segment, no control character. The host never learns that
 //! `.bash_history` is a shell's history.
 //!
@@ -59,7 +59,7 @@
 //! ## Stated bounds
 //!
 //! - **Direct/IDB arm only.** The Worker/OPFS proxy has no content verb (see
-//!   [`crate::writer_handle::WriterHandle::content_put_kept`]), so on `?worker=1`
+//!   [`crate::adapters::entity::writer_handle::WriterHandle::content_put_kept`]), so on `?worker=1`
 //!   every operation answers `unavailable` rather than an empty workspace.
 //! - **Overwritten and removed files leave their blobs behind.** Reclaiming a
 //!   blob safely needs to know no other file shares it, and the binding-safe
@@ -74,7 +74,7 @@ use entity_entity::Entity;
 use entity_hash::Hash;
 use entity_store::{ContentStore, MemoryContentStore};
 
-use crate::apps::assets::{self, AssetEntry};
+use crate::domain::apps::assets::{self, AssetEntry};
 
 /// The catalog key an app sets to `true` to get a workspace.
 pub const MANIFEST_KEY: &str = "x-workspace";
@@ -199,7 +199,7 @@ impl WorkFile {
 // ---------------------------------------------------------------------------
 
 /// The store a workspace is kept in. A trait so every rule below is gated
-/// natively; the player implements it over [`crate::writer_handle::WriterHandle`].
+/// natively; the player implements it over [`crate::adapters::entity::writer_handle::WriterHandle`].
 /// What [`WorkStore::content_put`] answers: `Ok` once the store keeps the entity.
 pub type ContentPut<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + 'a>>;
 
@@ -220,12 +220,12 @@ pub trait WorkStore {
     fn content_get(&self, hash: &Hash) -> Option<Entity>;
 }
 
-impl WorkStore for crate::writer_handle::WriterHandle {
+impl WorkStore for crate::adapters::entity::writer_handle::WriterHandle {
     fn usable(&self) -> Result<(), String> {
         match self {
-            crate::writer_handle::WriterHandle::Direct(_) => Ok(()),
+            crate::adapters::entity::writer_handle::WriterHandle::Direct(_) => Ok(()),
             #[cfg(target_arch = "wasm32")]
-            crate::writer_handle::WriterHandle::Worker { .. } => {
+            crate::adapters::entity::writer_handle::WriterHandle::Worker { .. } => {
                 Err("this storage mode cannot hold working files (worker mode has no content store)".into())
             }
         }
@@ -233,9 +233,9 @@ impl WorkStore for crate::writer_handle::WriterHandle {
     fn get(&self, path: &str) -> Option<Entity> {
         match self {
             // B-161: the binding from the index, the body through the SDK's copy.
-            crate::writer_handle::WriterHandle::Direct(ctx) => ctx.store().get(path),
+            crate::adapters::entity::writer_handle::WriterHandle::Direct(ctx) => ctx.store().get(path),
             #[cfg(target_arch = "wasm32")]
-            crate::writer_handle::WriterHandle::Worker { .. } => None,
+            crate::adapters::entity::writer_handle::WriterHandle::Worker { .. } => None,
         }
     }
     fn has(&self, path: &str) -> bool {
@@ -243,30 +243,30 @@ impl WorkStore for crate::writer_handle::WriterHandle {
             // Bound and its body held (`StoreAccess::has`) — a body on disk is
             // held; only a binding whose blob is missing outright differs from
             // the index's own `has`.
-            crate::writer_handle::WriterHandle::Direct(ctx) => ctx.store().has(path),
+            crate::adapters::entity::writer_handle::WriterHandle::Direct(ctx) => ctx.store().has(path),
             #[cfg(target_arch = "wasm32")]
-            crate::writer_handle::WriterHandle::Worker { .. } => false,
+            crate::adapters::entity::writer_handle::WriterHandle::Worker { .. } => false,
         }
     }
     fn list(&self, prefix: &str) -> Vec<String> {
         match self {
-            crate::writer_handle::WriterHandle::Direct(ctx) => ctx.store().list(prefix).into_iter().map(|e| e.path).collect(),
+            crate::adapters::entity::writer_handle::WriterHandle::Direct(ctx) => ctx.store().list(prefix).into_iter().map(|e| e.path).collect(),
             #[cfg(target_arch = "wasm32")]
-            crate::writer_handle::WriterHandle::Worker { .. } => Vec::new(),
+            crate::adapters::entity::writer_handle::WriterHandle::Worker { .. } => Vec::new(),
         }
     }
     fn put(&self, path: &str, entity: Entity) {
-        crate::writer_handle::WriterHandle::put(self, path.to_string(), entity)
+        crate::adapters::entity::writer_handle::WriterHandle::put(self, path.to_string(), entity)
     }
     fn remove(&self, path: &str) {
-        crate::writer_handle::WriterHandle::remove(self, path.to_string())
+        crate::adapters::entity::writer_handle::WriterHandle::remove(self, path.to_string())
     }
     fn content_put(&self, entity: Entity) -> ContentPut<'_> {
-        Box::pin(crate::writer_handle::WriterHandle::content_put_kept(self, entity))
+        Box::pin(crate::adapters::entity::writer_handle::WriterHandle::content_put_kept(self, entity))
     }
     #[cfg(not(target_arch = "wasm32"))]
     fn content_get(&self, hash: &Hash) -> Option<Entity> {
-        crate::writer_handle::WriterHandle::content_get(self, hash)
+        crate::adapters::entity::writer_handle::WriterHandle::content_get(self, hash)
     }
 }
 
@@ -393,7 +393,7 @@ pub fn read(store: &dyn WorkStore, prefix: &str, path: &str) -> Result<Vec<u8>, 
 /// with `load` first (`WriterHandle::load_closure`), so a large chunk kept on
 /// disk rather than in memory is read, not refused as *not held*.
 pub async fn read_loaded(
-    writer: &crate::writer_handle::WriterHandle,
+    writer: &crate::adapters::entity::writer_handle::WriterHandle,
     prefix: &str,
     path: &str,
 ) -> Result<Vec<u8>, Refusal> {
@@ -562,7 +562,7 @@ async fn save_one(store: &dyn WorkStore, prefix: &str, p: &PutFile) -> Result<St
 
 #[cfg(test)]
 mod tests {
-    use crate::feed_read::block_on;
+    use crate::domain::feed::feed_read::block_on;
     use super::*;
     use std::cell::RefCell;
     use std::collections::BTreeMap;

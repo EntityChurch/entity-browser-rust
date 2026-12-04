@@ -110,7 +110,7 @@ impl EntityApp {
                         // D9 §2.B: per-panel selection slot is window-scoped;
                         // remove it on close. The app-aggregate slot stays
                         // (other open panels may still hold it).
-                        crate::selection::clear_panel_selection_on_close(
+                        crate::shell::windowing::selection::clear_panel_selection_on_close(
                             &self.peer_manager,
                             &pid,
                             *id,
@@ -127,7 +127,7 @@ impl EntityApp {
                     if self.maximized_window == Some(*id) {
                         self.maximized_window = None;
                     }
-                    crate::window_size::forget_window(*id);
+                    crate::shell::windowing::window_size::forget_window(*id);
                     self.window_manager.close(*id);
                 }
                 Action::OpenWindow { type_name } => {
@@ -155,7 +155,7 @@ impl EntityApp {
                     }
                 }
                 Action::RevealInEntityTree { path } => {
-                    let type_name = crate::views::entity_tree::TYPE_NAME;
+                    let type_name = crate::shell::views::entity_tree::TYPE_NAME;
                     let pid = self.peer_manager.primary_peer_id().to_string();
                     let id = match self.window_manager.find_open(type_name, &pid) {
                         Some(existing) => {
@@ -192,23 +192,23 @@ impl EntityApp {
                 }
                 Action::SetWindowSize(id, pref) => {
                     let Some(win) = self.window_manager.get(*id) else {
-                        crate::window_size::clear_live(*id);
+                        crate::shell::windowing::window_size::clear_live(*id);
                         continue;
                     };
-                    let key = crate::window_size::size_key(
+                    let key = crate::shell::windowing::window_size::size_key(
                         win.view.type_name(),
                         win.view.running_app_key().as_deref(),
                     );
-                    let map = crate::window_size::set_pref(&key, *pref);
+                    let map = crate::shell::windowing::window_size::set_pref(&key, *pref);
                     // The grip kept its live size until now, so no frame drew the old one.
-                    crate::window_size::clear_live(*id);
+                    crate::shell::windowing::window_size::clear_live(*id);
                     let pid = self.peer_manager.primary_peer_id().to_string();
                     let path = crate::app_paths::settings_path(
                         crate::app_paths::APP_ID,
                         &pid,
-                        crate::window_size::SIZES_SUFFIX,
+                        crate::shell::windowing::window_size::SIZES_SUFFIX,
                     );
-                    self.peer_manager.seed_write(&pid, path, crate::window_size::encode(&map));
+                    self.peer_manager.seed_write(&pid, path, crate::shell::windowing::window_size::encode(&map));
                     tracing::info!(window_id = id, key = %key, pref = ?pref, "window size remembered");
                 }
                 // The row's axis. ⚠ The same entity and the same path as the
@@ -216,22 +216,22 @@ impl EntityApp {
                 // writers cannot disagree about where a window's size lives.
                 Action::SetWindowWidth(id, px) => {
                     let Some(win) = self.window_manager.get(*id) else {
-                        crate::window_size::clear_live_width(*id);
+                        crate::shell::windowing::window_size::clear_live_width(*id);
                         continue;
                     };
-                    let key = crate::window_size::size_key(
+                    let key = crate::shell::windowing::window_size::size_key(
                         win.view.type_name(),
                         win.view.running_app_key().as_deref(),
                     );
-                    let map = crate::window_size::set_width(&key, *px);
-                    crate::window_size::clear_live_width(*id);
+                    let map = crate::shell::windowing::window_size::set_width(&key, *px);
+                    crate::shell::windowing::window_size::clear_live_width(*id);
                     let pid = self.peer_manager.primary_peer_id().to_string();
                     let path = crate::app_paths::settings_path(
                         crate::app_paths::APP_ID,
                         &pid,
-                        crate::window_size::SIZES_SUFFIX,
+                        crate::shell::windowing::window_size::SIZES_SUFFIX,
                     );
-                    self.peer_manager.seed_write(&pid, path, crate::window_size::encode(&map));
+                    self.peer_manager.seed_write(&pid, path, crate::shell::windowing::window_size::encode(&map));
                     tracing::info!(window_id = id, key = %key, width = ?px, "window width remembered");
                 }
                 Action::SetTilePreset(preset) => {
@@ -241,7 +241,7 @@ impl EntityApp {
                     // to the primary peer instead would store a value nothing
                     // ever reads back.
                     let sys = self.peer_manager.system_peer_id().to_string();
-                    crate::views::settings::model::set_tile_preset(
+                    crate::shell::views::settings::model::set_tile_preset(
                         &self.peer_manager,
                         &sys,
                         preset.key(),
@@ -330,7 +330,7 @@ impl EntityApp {
                     // INTO the site if they want — without it, the lock would
                     // refuse the toggle in both directions.
                     if !self.site.chrome_override()
-                        && crate::session_config::read(&self.peer_manager, &pid)
+                        && crate::shell::session_config::read(&self.peer_manager, &pid)
                             .site_mode
                             .locked
                     {
@@ -354,7 +354,7 @@ impl EntityApp {
                     // wrong. `SiteSurface::apply` at frame end reflects it.
                     let visible = self.site.showing_site();
                     let active =
-                        crate::session_config::set_active(&self.peer_manager, &pid, !visible);
+                        crate::shell::session_config::set_active(&self.peer_manager, &pid, !visible);
                     tracing::info!(active, "Action::ToggleSiteMode");
                 }
                 Action::SiteOverlayNavigate { target } => {
@@ -399,7 +399,7 @@ impl EntityApp {
                     // for it forever, dispatching a probe every ~30s at
                     // somebody they told us to forget. Same rule as the route
                     // above, one direction over: teardown travels with it.
-                    let dropped = crate::reach_keeper::global().forget_remote(remote_pid);
+                    let dropped = crate::adapters::connectivity::reach_keeper::global().forget_remote(remote_pid);
                     tracing::debug!(remote_pid = %remote_pid, intents = dropped, "withdrawing reach intent");
                     // Drop any in-memory dial transient — a forgotten peer must
                     // not linger as "Connecting…"/Offline in the link chip.
@@ -430,23 +430,23 @@ impl EntityApp {
                         self.writers.event_log
                             .log(crate::i18n::t("peercreate.log", &[("reason", &reason)]));
                         #[cfg(target_arch = "wasm32")]
-                        crate::storage_durability::show_action_refused_banner(&reason);
+                        crate::adapters::storage::storage_durability::show_action_refused_banner(&reason);
                     } else {
                         match mode {
-                            crate::peer_mode::PeerMode::Frontend => {
+                            crate::base::peer_mode::PeerMode::Frontend => {
                                 // Hosted on the primary SDK. Direct primary:
                                 // synchronous. Worker primary: async round-trip.
                                 #[cfg(target_arch = "wasm32")]
                                 self.create_frontend_peer(label.clone());
                             }
-                            crate::peer_mode::PeerMode::FrontendIdb => {
+                            crate::base::peer_mode::PeerMode::FrontendIdb => {
                                 // Durable this-tab peer: async IDB build off the
                                 // frame loop, then inserted on a later frame.
                                 #[cfg(target_arch = "wasm32")]
                                 self.create_frontend_idb_peer(label.clone());
                             }
-                            crate::peer_mode::PeerMode::BackendMemory
-                            | crate::peer_mode::PeerMode::BackendOpfs => {
+                            crate::base::peer_mode::PeerMode::BackendMemory
+                            | crate::base::peer_mode::PeerMode::BackendOpfs => {
                                 #[cfg(target_arch = "wasm32")]
                                 {
                                     self.handle_create_worker_peer_in_new_sdk(
@@ -509,9 +509,9 @@ impl EntityApp {
                         self.window_manager.close(*id);
                     }
                     // Check if this is a backend peer — needs Tauri IPC to stop it.
-                    let is_backend = crate::peer_display::PeerDisplay::classify(
+                    let is_backend = crate::adapters::desktop::peer_display::PeerDisplay::classify(
                         &self.peer_manager, peer_id,
-                    ) == crate::peer_display::PeerDisplay::Remote;
+                    ) == crate::adapters::desktop::peer_display::PeerDisplay::Remote;
                     if is_backend {
                         self.handle_delete_backend_peer(peer_id.clone());
                     }
@@ -549,23 +549,23 @@ impl EntityApp {
                     #[cfg(target_arch = "wasm32")]
                     {
                         let tauri_ipc_backend =
-                            is_backend && crate::tauri_ipc::is_tauri();
+                            is_backend && crate::adapters::desktop::tauri_ipc::is_tauri();
                         if !tauri_ipc_backend {
-                            let deleted_mode = crate::persistence::load_all_peer_entries()
+                            let deleted_mode = crate::adapters::storage::persistence::load_all_peer_entries()
                                 .iter()
                                 .find(|e| e.persisted.keypair.peer_id().to_string() == *peer_id)
                                 .map(|e| e.mode);
-                            if deleted_mode == Some(crate::peer_mode::PeerMode::BackendOpfs) {
-                                crate::persistence::mark_opfs_for_cleanup(peer_id);
+                            if deleted_mode == Some(crate::base::peer_mode::PeerMode::BackendOpfs) {
+                                crate::adapters::storage::persistence::mark_opfs_for_cleanup(peer_id);
                             }
                             // A durable this-tab (frontend-idb) peer owns its own
                             // entity-peer-{id} IndexedDB database — tombstone it for
                             // boot-time destruction so a deleted peer doesn't orphan
                             // its store (D9: add → paired remove).
-                            if deleted_mode == Some(crate::peer_mode::PeerMode::FrontendIdb) {
-                                crate::persistence::mark_idb_for_cleanup(peer_id);
+                            if deleted_mode == Some(crate::base::peer_mode::PeerMode::FrontendIdb) {
+                                crate::adapters::storage::persistence::mark_idb_for_cleanup(peer_id);
                             }
-                            crate::persistence::delete_peer(peer_id);
+                            crate::adapters::storage::persistence::delete_peer(peer_id);
                             // Roster dual-write (Brick 3): remove from the
                             // authoritative roster on the SYSTEM peer,
                             // synchronously + unconditionally ahead of the async
@@ -576,7 +576,7 @@ impl EntityApp {
                             // backends are never in the roster (not set-A
                             // writers), so this stays inside `!tauri_ipc_backend`.
                             if let Some(h) = self.peer_manager.writer_handle() {
-                                crate::roster::remove_entry(
+                                crate::shell::windowing::roster::remove_entry(
                                     &h,
                                     self.peer_manager.system_peer_id(),
                                     peer_id,
@@ -594,7 +594,7 @@ impl EntityApp {
                     #[cfg(not(target_arch = "wasm32"))]
                     {
                         if !is_backend {
-                            crate::persistence::delete_peer(peer_id);
+                            crate::adapters::storage::persistence::delete_peer(peer_id);
                         }
                     }
 
@@ -607,7 +607,7 @@ impl EntityApp {
                     // this keeps the durable state honest (handoff §4).
                     {
                         let system_pid = self.peer_manager.system_peer_id().to_string();
-                        if crate::session_config::repair_for_deleted_peer(
+                        if crate::shell::session_config::repair_for_deleted_peer(
                             &self.peer_manager,
                             &system_pid,
                             peer_id,
@@ -806,7 +806,7 @@ impl EntityApp {
         let op_for_log = operation.clone();
         // `ops::execute` self-heals a remote 403 / dead pooled connection
         // (evict + reconnect + retry once) — every dispatch chokepoints there.
-        let fut = crate::ops::execute(&self.peer_manager, crate::ops::ExecuteRequest {
+        let fut = crate::adapters::entity::ops::execute(&self.peer_manager, crate::adapters::entity::ops::ExecuteRequest {
             peer_id: pid,
             handler_uri,
             operation,

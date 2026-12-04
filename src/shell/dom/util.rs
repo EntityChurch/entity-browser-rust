@@ -7,7 +7,7 @@ use wasm_bindgen::closure::Closure;
 use wasm_bindgen::JsCast;
 use web_sys::{Document, Element};
 
-pub use crate::window::ClosureVec;
+pub use crate::shell::windowing::window::ClosureVec;
 
 /// Context for DOM event handlers in window views.
 ///
@@ -34,9 +34,9 @@ pub type DraftsMap = Rc<RefCell<std::collections::HashMap<String, String>>>;
 
 #[derive(Clone)]
 pub struct DomCtx {
-    pub window_id: crate::window::WindowId,
-    pub actions: Rc<RefCell<Vec<crate::action::Action>>>,
-    pub repaint: crate::window::RepaintFn,
+    pub window_id: crate::shell::windowing::window::WindowId,
+    pub actions: Rc<RefCell<Vec<crate::shell::action::Action>>>,
+    pub repaint: crate::shell::windowing::window::RepaintFn,
     pub closures: ClosureVec,
     /// In-flight input drafts for this window section. New
     /// `tracked_input`/`tracked_textarea` helpers read+write this so
@@ -47,16 +47,16 @@ pub struct DomCtx {
     /// App-owned in-memory dial transients (a dial in flight / a dial that gave
     /// up before ever connecting) — the kernel liveness surface does not model
     /// these, so the display models read them from here at render time rather
-    /// than from a tree store (`crate::dial_markers`). A cheap Arc-clone handle:
+    /// than from a tree store (`crate::adapters::connectivity::dial_markers`). A cheap Arc-clone handle:
     /// one owner (the app), read here, never a per-window copy.
-    pub dial_markers: crate::dial_markers::DialMarkers,
-    /// Outcome of the last manual Connect press (`crate::connect_attempt`) —
+    pub dial_markers: crate::adapters::connectivity::dial_markers::DialMarkers,
+    /// Outcome of the last manual Connect press (`crate::adapters::runtime::connect_attempt`) —
     /// the surface that stops `Action::ConnectPeer` from completing silently.
     /// Same ownership shape as `dial_markers`: one app-owned handle, read at
     /// render. Distinct from it because a manual connect is keyed by the
     /// *address* typed, which has no peer id until the handshake lands.
-    pub connect_attempt: crate::connect_attempt::ConnectAttempt,
-    /// Outcome of the last file offered (`crate::offer_attempt`) — the surface
+    pub connect_attempt: crate::adapters::runtime::connect_attempt::ConnectAttempt,
+    /// Outcome of the last file offered (`crate::adapters::runtime::offer_attempt`) — the surface
     /// that stops `Action::OfferFile` from completing silently. Same ownership
     /// shape as the two above: one app-owned handle, read at render.
     ///
@@ -64,10 +64,10 @@ pub struct DomCtx {
     /// file picker and the `array_buffer()` read both sit between the tap and
     /// the action, so a refusal on size or a failed read has no action to ride
     /// and would otherwise be invisible to the app entirely.
-    pub offer_attempt: crate::offer_attempt::OfferAttempt,
-    /// Outcome of the last Pull (`crate::pull_attempt`) — same ownership shape
+    pub offer_attempt: crate::adapters::runtime::offer_attempt::OfferAttempt,
+    /// Outcome of the last Pull (`crate::adapters::runtime::pull_attempt`) — same ownership shape
     /// as `offer_attempt`, written only from the app side.
-    pub pull_attempt: crate::pull_attempt::PullAttempt,
+    pub pull_attempt: crate::adapters::runtime::pull_attempt::PullAttempt,
     /// Would a reload change the §6.5 signaling node this session rendezvous
     /// through? A plain fact rather than a handle, because unlike the two above
     /// it is *derived* per frame (boot-time provisioning vs what a fresh resolve
@@ -89,7 +89,7 @@ impl DomCtx {
         let ev: String = event.into();
         let val: String = value.into();
         listen(el, dom_event, move |_| {
-            actions.borrow_mut().push(crate::action::Action::WindowEvent {
+            actions.borrow_mut().push(crate::shell::action::Action::WindowEvent {
                 window_id: wid,
                 event: ev.clone(),
                 value: val.clone(),
@@ -111,7 +111,7 @@ impl DomCtx {
                 .dyn_ref::<web_sys::HtmlSelectElement>()
                 .map(|s| s.value())
                 .unwrap_or_default();
-            actions.borrow_mut().push(crate::action::Action::WindowEvent {
+            actions.borrow_mut().push(crate::shell::action::Action::WindowEvent {
                 window_id: wid,
                 event: ev.clone(),
                 value: val,
@@ -121,7 +121,7 @@ impl DomCtx {
     }
 
     /// Attach a handler that pushes a specific action.
-    pub fn on_action(&self, el: &Element, dom_event: &str, action: crate::action::Action) {
+    pub fn on_action(&self, el: &Element, dom_event: &str, action: crate::shell::action::Action) {
         let actions = self.actions.clone();
         let rp = self.repaint.clone();
         listen(el, dom_event, move |_| {
@@ -665,7 +665,7 @@ pub fn set_mode_class(mode_class: &str, mode_label: &str) {
 /// a tier the bar cannot hold.
 pub fn status_bar_cells() -> usize {
     let Some(host) = get_element_by_id("mode-display") else { return 0 };
-    crate::status_bar::cells_available(host.client_width() as f64)
+    crate::shell::status_bar::cells_available(host.client_width() as f64)
 }
 
 /// Set only the `#app-container` mode class (`mode-dom` chrome /
@@ -712,13 +712,13 @@ pub fn set_site_toggle(show: bool, active: bool) {
 }
 
 /// Wire the always-on status-bar toggle (light DOM, outside the shadow
-/// root) to push [`Action::ToggleSiteMode`](crate::action::Action) into
+/// root) to push [`Action::ToggleSiteMode`](crate::shell::action::Action) into
 /// the shared action sink (drained each frame). The closure is kept
 /// alive in `closures` (owned by the app for the page lifetime) per the
 /// two-heap discipline (D12) — never `forget()`.
 pub fn wire_site_toggle(
-    sink: Rc<RefCell<Vec<crate::action::Action>>>,
-    repaint: crate::window::RepaintFn,
+    sink: Rc<RefCell<Vec<crate::shell::action::Action>>>,
+    repaint: crate::shell::windowing::window::RepaintFn,
     closures: &ClosureVec,
 ) {
     let Some(btn) = get_element_by_id("site-toggle") else {
@@ -728,7 +728,7 @@ pub fn wire_site_toggle(
         &btn,
         "click",
         move |_| {
-            sink.borrow_mut().push(crate::action::Action::ToggleSiteMode);
+            sink.borrow_mut().push(crate::shell::action::Action::ToggleSiteMode);
             repaint();
         },
         closures,

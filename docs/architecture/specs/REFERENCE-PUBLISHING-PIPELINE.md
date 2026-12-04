@@ -51,7 +51,7 @@ real one.**
 | the authority | **the tree** | **the tree** — this is a snapshot *of* it |
 
 **The tree road is publishing.** Writing an `app/feed/entry` into your own tree
-*is* posting; `src/domain/feed_compose.rs`'s four verbs do exactly that and reach no
+*is* posting; `src/domain/feed/feed_compose.rs`'s four verbs do exactly that and reach no
 out-dir. The static road is an **additional, operational** act: it freezes a
 version others can pull while you are asleep, offline, behind a NAT, or simply
 not running. It does not make the content public — it makes it *available
@@ -252,7 +252,7 @@ identically and is what blocks *"the desktop app posts"*.
 
 ### 0.2a ⭐ The fourth axis is a MIRROR, and it IS a row — what it cost to make it one
 
-`APP-CONVENTION-FEED` §6's gatherer is `src/domain/feed_mirror.rs`, the verb is
+`APP-CONVENTION-FEED` §6's gatherer is `src/domain/feed/feed_mirror.rs`, the verb is
 `publish --gather=<peer_id>@<dir>`, and the row is
 `publish_axes::MirrorAxis`. **This section used to say a mirror is NOT a
 row**, and listed three questions to answer first. All three are answered
@@ -421,8 +421,8 @@ python3 -m http.server 8081 --directory dist
 | `--bare-root` | render a **single** site at the domain root (the no-JS SSG opt-out; `Layout::BareRoot`) |
 | `--site=<id>` | publish only this site out of the set |
 | `--ingest-apps=<dir>` | ingest an app set (entity-apps `dist/`) alongside the sites. `--ingest-games=<dir>` is an accepted alias |
-| `--ingest-feed=<dir>` | ingest a directory of authored posts (`*.md` with a `+++` TOML block carrying **`created_at`**) as the peer's `APP-CONVENTION-FEED` archive — the **third publish axis**. The date is required and never taken from the file's mtime, which `git clone` rewrites; see `src/domain/feed_ingest.rs` |
-| `--gather=<peer_id>@<dir>` | *(repeatable)* read that author's feed out of the tree they published at `<dir>` and carry it into this publish as an `APP-CONVENTION-FEED` §6 **mirror** — the **fourth publish axis**. ⚠ **A DIRECTORY, not an origin**: this tree has no native HTTP client, so the topology it serves is publishers sharing one hosting scope (`src/domain/feed_gather.rs` leads with the bound). One author per flag, because §6.0.1 derives one address per subject and two gathers of one author would write both at one key |
+| `--ingest-feed=<dir>` | ingest a directory of authored posts (`*.md` with a `+++` TOML block carrying **`created_at`**) as the peer's `APP-CONVENTION-FEED` archive — the **third publish axis**. The date is required and never taken from the file's mtime, which `git clone` rewrites; see `src/domain/feed/feed_ingest.rs` |
+| `--gather=<peer_id>@<dir>` | *(repeatable)* read that author's feed out of the tree they published at `<dir>` and carry it into this publish as an `APP-CONVENTION-FEED` §6 **mirror** — the **fourth publish axis**. ⚠ **A DIRECTORY, not an origin**: this tree has no native HTTP client, so the topology it serves is publishers sharing one hosting scope (`src/domain/feed/feed_gather.rs` leads with the bound). One author per flag, because §6.0.1 derives one address per subject and two gathers of one author would write both at one key |
 | **`--plan`** | resolve the source and report **what would change, writing nothing**. Has its own exit-code contract (`run_plan`) |
 | **`--verify`** | prove an **already-published** tree resolves — every pointer, every body hashing to its address, the whole closure walkable (`run_verify`). **For a registry use `registry --verify`, not this** — different durable identity |
 | `--allow-out-of-set-links` | downgrade an out-of-set `site:`/`entity://` target from a build **failure** to a warning. `--strict-links` is **accepted and ignored** — it asks for today's default, and other repos' pipelines still pass it |

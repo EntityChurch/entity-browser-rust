@@ -5,7 +5,7 @@
 //! `tree_listing` pass bucketed by top-level segment. The origin disk
 //! estimate is fetched asynchronously by the window and threaded in here.
 
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 
 use super::output::{BackendStoreView, EstimateUnavailable, OriginEstimate, PeerStorage, PlaceUsage, PrefixCount, StorageOutput};
 
@@ -88,8 +88,8 @@ fn build_peer(peers: &Peers, pid: &str, sizes: &mut std::collections::HashMap<en
             b.1 += bytes;
         }
     }
-    let rows = crate::file_kinds::list(peers, pid);
-    let files = crate::file_kinds::Place::ALL
+    let rows = crate::domain::files::file_kinds::list(peers, pid);
+    let files = crate::domain::files::file_kinds::Place::ALL
         .iter()
         .filter_map(|place| {
             let here: Vec<_> = rows.iter().filter(|r| r.place() == *place).collect();
@@ -146,7 +146,7 @@ mod tests {
         peers.seed_write(
             &pid,
             crate::app_paths::app_save_path(crate::app_paths::APP_ID, &pid, "war-0123456789abcdef"),
-            crate::apps::format::AppSave::new("{\"pile\":3}").to_entity(),
+            crate::domain::apps::format::AppSave::new("{\"pile\":3}").to_entity(),
         );
 
         let out = StorageModel::new().render_output(&peers, None, None);
@@ -167,7 +167,7 @@ mod tests {
         let app = me.buckets.iter().find(|b| b.label == "app").expect("app bucket");
         assert!(app.bytes >= 3, "the app bucket carries its entities' bytes: {}", app.bytes);
         assert!(me.live_bytes >= app.bytes);
-        let saves = me.files.iter().find(|f| f.place == crate::file_kinds::Place::Saves).expect("saves listed");
+        let saves = me.files.iter().find(|f| f.place == crate::domain::files::file_kinds::Place::Saves).expect("saves listed");
         assert_eq!(saves.files, 1);
         // Content store holds at least as many blobs as live paths.
         assert!(me.content_blobs >= 1);

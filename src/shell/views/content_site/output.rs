@@ -6,7 +6,7 @@
 //! the current location (`peer` / `site_id` / `current_page`) for the renderer
 //! to classify in-page links relative to where we are.
 
-use crate::content_site::PageRender;
+use crate::domain::content_site::PageRender;
 
 /// One nav-menu entry, with whether it points at the current page.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -49,9 +49,9 @@ pub struct Crumb {
 /// One row in the site-aware window's **directory rail** — a site my store
 /// holds, owned or cached, with its provenance + the preferences that drive
 /// the row's affordances. Assembled by the model from the derived site index
-/// ([`crate::content_site::discovery::read_site_index`]) + the provenance
-/// ledger ([`crate::content_site::cache::read_provenance`]) + the app-tier
-/// preferences ([`crate::content_site::prefs::read_prefs`]).
+/// ([`crate::domain::content_site::discovery::read_site_index`]) + the provenance
+/// ledger ([`crate::domain::content_site::cache::read_provenance`]) + the app-tier
+/// preferences ([`crate::domain::content_site::prefs::read_prefs`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SiteEntry {
     /// The owning peer (always concrete — the path partition; for an owned

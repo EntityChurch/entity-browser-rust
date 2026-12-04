@@ -4,7 +4,7 @@
 //! ([`SiteDirectory`]) — alongside the existing single-site browse view. It is
 //! a **window-only** surface: the immersive Site Mode overlay deliberately has
 //! no directory rail (it shows one site), so this lives here, not in the shared
-//! [`crate::dom::content_site`] renderer (which both hosts use untouched).
+//! [`crate::shell::dom::content_site`] renderer (which both hosts use untouched).
 //!
 //! Each row opens its site ([`Action::SiteOpen`]) and carries a bookmark toggle
 //! ([`Action::SiteBookmarkToggle`]); cached rows show a provenance subline. The
@@ -13,15 +13,15 @@
 
 use web_sys::Element;
 
-use crate::action::Action;
-use crate::dom::{util, DomCtx};
-use crate::views::content_site::output::{RailFilter, SiteDirectory, SiteEntry};
-use crate::window::WindowId;
+use crate::shell::action::Action;
+use crate::shell::dom::{util, DomCtx};
+use crate::shell::views::content_site::output::{RailFilter, SiteDirectory, SiteEntry};
+use crate::shell::windowing::window::WindowId;
 
 /// Build the directory rail for `window_id` into `rail` from `dir`.
 /// `.cs-rail` is a fixed side column on desktop; on mobile it stacks above the
 /// content and collapses behind the "Sites" toggle (the responsive CSS is
-/// injected — root-scoped — by [`crate::dom::content_site::render`], which the
+/// injected — root-scoped — by [`crate::shell::dom::content_site::render`], which the
 /// window always calls for the content pane). The toggle is `display:none` on
 /// desktop, so the list always shows there.
 pub fn render(rail: &Element, dir: &SiteDirectory, ctx: &DomCtx, window_id: WindowId) {
@@ -314,7 +314,7 @@ fn verification_label(entry: &SiteEntry) -> String {
         Some(0) => crate::i18n::t("sitedir.sub_verify_failed", &[]),
         Some(published_at_ms) => crate::i18n::t(
             "sitedir.sub_verified_as_of",
-            &[("date", &crate::views::format_day(published_at_ms))],
+            &[("date", &crate::shell::views::format_day(published_at_ms))],
         ),
     }
 }
@@ -322,12 +322,12 @@ fn verification_label(entry: &SiteEntry) -> String {
 /// Pull the host out of an origin string (`https://labs.example/x` →
 /// `labs.example`) for a compact provenance label. `None` if empty.
 ///
-/// ⭐ **One expression now** — [`crate::content_site::origins::origin_host`].
+/// ⭐ **One expression now** — [`crate::domain::content_site::origins::origin_host`].
 /// This copy split on `/` alone and the feed's split on `/?#`, so the two
 /// disagreed about an origin carrying a query; the shared one takes the
 /// stricter reading.
 fn host_of(origin: &str) -> Option<String> {
-    crate::content_site::origins::origin_host(origin)
+    crate::domain::content_site::origins::origin_host(origin)
 }
 
 /// The peer id the prefs/provenance ledgers key by for this entry. Owned sites

@@ -1,5 +1,5 @@
 //! Entity Tree window DOM renderer — pure consumer of
-//! [`EntityTreeOutput`](crate::views::entity_tree::output::EntityTreeOutput).
+//! [`EntityTreeOutput`](crate::shell::views::entity_tree::output::EntityTreeOutput).
 //!
 //! Builds three side-by-side panels (`<nav>` tree, `<main>` document,
 //! `<aside>` inspector). Tree panel renders a flat list of [`TreeRow`]
@@ -9,9 +9,9 @@
 
 use wasm_bindgen::JsCast;
 
-use crate::action::Action;
-use crate::dom::util::{self, DomCtx};
-use crate::views::entity_tree::output::{
+use crate::shell::action::Action;
+use crate::shell::dom::util::{self, DomCtx};
+use crate::shell::views::entity_tree::output::{
     DocumentBody, DocumentView, EntityTreeOutput, InspectorView, TreeRow,
 };
 
@@ -110,7 +110,7 @@ fn render_tree_panel(container: &Element, output: &EntityTreeOutput, ctx: &DomCt
             let data_path = n.get_attribute("data-path");
             if data_action.is_some() || data_path.is_some() {
                 let has_children = n.get_attribute("data-has-children").is_some();
-                to_push = crate::tree_click::click_actions(
+                to_push = crate::shell::windowing::tree_click::click_actions(
                     wid,
                     data_action.as_deref(),
                     data_path.as_deref(),
@@ -257,7 +257,7 @@ fn render_document_panel(container: &Element, view: &DocumentView, ctx: &DomCtx)
             let h1 = util::create_element("h1");
             util::set_text(&h1, path);
             util::append(container, &h1);
-            util::append(container, &crate::dom::components::error(&crate::i18n::t("state.unreadable", &[])));
+            util::append(container, &crate::shell::dom::components::error(&crate::i18n::t("state.unreadable", &[])));
         }
         DocumentView::Entity {
             path,
@@ -291,15 +291,15 @@ fn render_document_panel(container: &Element, view: &DocumentView, ctx: &DomCtx)
             // type it came from, so the file still says what it was once it has
             // left the tree. A reading copy — the exchange format back in is the
             // entity archive, not this.
-            let save = crate::dom::components::button_el(
+            let save = crate::shell::dom::components::button_el(
                 &crate::i18n::t("entitytree.save_text", &[]),
-                crate::dom::components::ButtonKind::Small,
+                crate::shell::dom::components::ButtonKind::Small,
             );
             util::set_attr(&save, "data-field", "entitytree-save-text");
             let file = format!("{}.txt", path.rsplit('/').find(|s| !s.is_empty()).unwrap_or("entity")); // i18n-ignore — a file name
             let contents = format!("{path}\n{entity_type}\n\n{text}\n"); // i18n-ignore — file contents, not UI
             ctx.listen(&save, "click", move |_| {
-                if let Err(why) = crate::ops::download::save_bytes(&file, contents.as_bytes()) {
+                if let Err(why) = crate::adapters::entity::ops::download::save_bytes(&file, contents.as_bytes()) {
                     web_sys::console::error_1(&format!("save entity as text: {why}").into());
                 }
             });
@@ -334,7 +334,7 @@ fn render_inspector_panel(container: &Element, view: &InspectorView) {
             util::append(container, &p);
         }
         InspectorView::Unreadable { .. } => {
-            util::append(container, &crate::dom::components::error(&crate::i18n::t("state.unreadable", &[])));
+            util::append(container, &crate::shell::dom::components::error(&crate::i18n::t("state.unreadable", &[])));
         }
         InspectorView::Entity {
             fields,

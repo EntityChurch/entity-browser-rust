@@ -13,14 +13,14 @@ pub mod model;
 pub mod output;
 
 #[allow(unused_imports)]
-use crate::action::Action;
+use crate::shell::action::Action;
 #[allow(unused_imports)]
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 #[allow(unused_imports)]
-use crate::window::{WindowId, WindowType, WindowView};
+use crate::shell::windowing::window::{WindowId, WindowType, WindowView};
 
-use crate::content_site::paths;
-use crate::window_watch::WindowWatch;
+use crate::domain::content_site::paths;
+use crate::adapters::entity::window_watch::WindowWatch;
 use model::ContentSiteModel;
 
 /// The bundled demo site id (seeded on first window open). Canonical home
@@ -36,7 +36,7 @@ pub struct ContentSiteWindow {
     model: ContentSiteModel,
     watch: WindowWatch,
     /// Pointer assets' closures, read ahead of the render (B-153 P2c).
-    warm: crate::writer_handle::WarmClosures,
+    warm: crate::adapters::entity::writer_handle::WarmClosures,
 }
 
 impl ContentSiteWindow {
@@ -47,7 +47,7 @@ impl ContentSiteWindow {
             peer_id,
             model,
             watch: WindowWatch::new(),
-            warm: crate::writer_handle::WarmClosures::new(),
+            warm: crate::adapters::entity::writer_handle::WarmClosures::new(),
         }
     }
 
@@ -55,7 +55,7 @@ impl ContentSiteWindow {
         WindowType {
             name: "Site Browser", // i18n-ignore — identity key; display via window.site_browser
             description: "Browse content-addressed sites (Site Mode)", // i18n-ignore — dead_code
-            scope: crate::window::WindowScope::Peer,
+            scope: crate::shell::windowing::window::WindowScope::Peer,
             create: |id, peer_id, pm| {
                 let mut window = ContentSiteWindow::new(id, peer_id.to_string());
                 window.model.initialize(pm);
@@ -112,7 +112,7 @@ impl ContentSiteWindow {
                 pm.watch_prefix(
                     &mut window.watch,
                     &window.peer_id,
-                    crate::content_site::cache::provenance_prefix(&window.peer_id),
+                    crate::domain::content_site::cache::provenance_prefix(&window.peer_id),
                 );
                 pm.watch_prefix(
                     &mut window.watch,
@@ -140,7 +140,7 @@ impl ContentSiteWindow {
                 // `ensure_foreign_watches` does (handoff §3 follow-up #2 accepts
                 // the same "re-open catches it" bound for the Settings picker).
                 for (foreign, _origin) in
-                    crate::content_site::origins::list_origins(pm, &window.peer_id)
+                    crate::domain::content_site::origins::list_origins(pm, &window.peer_id)
                 {
                     pm.watch_prefix(
                         &mut window.watch,
@@ -151,7 +151,7 @@ impl ContentSiteWindow {
                 // Kick a fire-and-forget index refresh so the rail populates
                 // (the type-query → index entity → index-path subscription →
                 // re-render bridge; same as the Settings picker).
-                crate::content_site::discovery::refresh_site_index(pm, &window.peer_id);
+                crate::domain::content_site::discovery::refresh_site_index(pm, &window.peer_id);
 
                 Box::new(window)
             },
@@ -220,14 +220,14 @@ impl WindowView for ContentSiteWindow {
     /// and this window opens as it otherwise would. Reporting that honestly is
     /// what keeps the Registry Browser's remaining guess visible instead of
     /// dressing it as a hit.
-    fn aim(&mut self, target: &crate::entity_ref::EntityRef, peers: &Peers) -> crate::window::Aim {
-        use crate::window::Aim;
+    fn aim(&mut self, target: &crate::base::entity_ref::EntityRef, peers: &Peers) -> crate::shell::windowing::window::Aim {
+        use crate::shell::windowing::window::Aim;
         let Some(payload) =
-            crate::open_target::payload(target, crate::open_target::SITES_SEGMENT)
+            crate::domain::open_target::payload(target, crate::domain::open_target::SITES_SEGMENT)
         else {
             return Aim::NotMine;
         };
-        match crate::content_site::location::Location::from_target_payload(target.peer(), payload) {
+        match crate::domain::content_site::location::Location::from_target_payload(target.peer(), payload) {
             Some(loc) => {
                 self.model.open_page(
                     loc.peer_id.as_deref().unwrap_or(""),
@@ -264,7 +264,7 @@ impl WindowView for ContentSiteWindow {
                 // In-memory view change (no tree write) → no subscription would
                 // fire; mark dirty so the rail rebuilds with the new filter.
                 self.model
-                    .set_rail_filter(crate::views::content_site::output::RailFilter::parse(filter));
+                    .set_rail_filter(crate::shell::views::content_site::output::RailFilter::parse(filter));
                 self.watch.mark_dirty();
             }
             _ => {}
@@ -276,9 +276,9 @@ impl WindowView for ContentSiteWindow {
         &self,
         container: &web_sys::Element,
         peers: &Peers,
-        ctx: &crate::dom::DomCtx,
+        ctx: &crate::shell::dom::DomCtx,
     ) {
-        use crate::dom::util;
+        use crate::shell::dom::util;
         // Hand the async (HTTP-poll) resolver a repaint handle so a remote
         // fetch completion redraws this window. It must ALSO mark this window
         // dirty, not merely request a frame: a frame only rebuilds DIRTY
@@ -312,7 +312,7 @@ impl WindowView for ContentSiteWindow {
         let row = util::create_element_with_class("div", "cs-window-row");
 
         let rail = util::create_element("nav");
-        crate::dom::site_directory::render(&rail, &directory, ctx, self.window_id);
+        crate::shell::dom::site_directory::render(&rail, &directory, ctx, self.window_id);
         util::append(&row, &rail);
 
         let content = util::create_element("div");
@@ -322,12 +322,12 @@ impl WindowView for ContentSiteWindow {
         let flag = self.watch.flag();
         let ready: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(move || flag.mark());
         let resolve_asset =
-            crate::dom::content_site::make_asset_resolver(peers, &self.peer_id, &output, &self.warm, ready);
-        crate::dom::content_site::render(
+            crate::shell::dom::content_site::make_asset_resolver(peers, &self.peer_id, &output, &self.warm, ready);
+        crate::shell::dom::content_site::render(
             &content,
             &output,
             ctx,
-            crate::dom::content_site::SiteNavHost::Window(self.window_id),
+            crate::shell::dom::content_site::SiteNavHost::Window(self.window_id),
             &resolve_asset,
         );
         // What stays loaded is what this page shows.
@@ -339,16 +339,16 @@ impl WindowView for ContentSiteWindow {
 
 /// Seed the bundled demo site into `peer_id`'s tree if it isn't there yet.
 ///
-/// **Lives in [`crate::content_site::demo_content`]**, with the page bodies it writes — a demo
+/// **Lives in [`crate::domain::content_site::demo_content`]**, with the page bodies it writes — a demo
 /// site's manifest title, nav labels and page titles are that site's
 /// content, authored by whoever published it, and the app does not
 /// translate the pages it renders. See that module's header.
-pub use crate::content_site::demo_content::ensure_demo_site;
+pub use crate::domain::content_site::demo_content::ensure_demo_site;
 
 #[cfg(test)]
 mod aim_tests {
     use super::*;
-    use crate::window::Aim;
+    use crate::shell::windowing::window::Aim;
 
     fn peer_id(seed: u8) -> String {
         let kp = entity_crypto::Keypair::from_seed([seed; 32]);
@@ -368,7 +368,7 @@ mod aim_tests {
         let me = peers.primary_peer_id().to_string();
         let publisher = peer_id(21);
         let mut w = window(&peers);
-        let target = crate::open_target::site(&publisher, "demo", "about");
+        let target = crate::domain::open_target::site(&publisher, "demo", "about");
         assert_eq!(w.aim(&target, &peers), Aim::Aimed);
         let state = w.model.state_snapshot();
         assert_eq!(state.peer.as_deref(), Some(publisher.as_str()));
@@ -388,7 +388,7 @@ mod aim_tests {
         let peers = Peers::new_direct();
         let mut w = window(&peers);
         let before = w.model.state_snapshot();
-        let target = crate::open_target::site_directory(&peer_id(22));
+        let target = crate::domain::open_target::site_directory(&peer_id(22));
         assert!(matches!(w.aim(&target, &peers), Aim::Unusable(_)));
         assert_eq!(w.model.state_snapshot(), before, "an unusable aim must move nothing");
     }
@@ -399,7 +399,7 @@ mod aim_tests {
         let peers = Peers::new_direct();
         let mut w = window(&peers);
         let before = w.model.state_snapshot();
-        assert_eq!(w.aim(&crate::open_target::feed(&peer_id(23)), &peers), Aim::NotMine);
+        assert_eq!(w.aim(&crate::domain::open_target::feed(&peer_id(23)), &peers), Aim::NotMine);
         assert_eq!(w.model.state_snapshot(), before);
     }
 
@@ -412,7 +412,7 @@ mod aim_tests {
         let peers = Peers::new_direct();
         let publisher = peer_id(24);
         let mut w = window(&peers);
-        let asset = crate::entity_ref::EntityRef::live(
+        let asset = crate::base::entity_ref::EntityRef::live(
             &publisher,
             "/sites/demo/assets/figure-1.png",
         );

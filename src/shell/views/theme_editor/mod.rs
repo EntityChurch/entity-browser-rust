@@ -5,22 +5,22 @@
 //!   per-window state entity; the themes themselves live in the runtime
 //!   registry (`theme_tokens`) + the tree (`user_themes`).
 //! - This **window** translates `Action`s into model calls.
-//! - The **DOM renderer** (`crate::dom::theme_editor`) consumes a pure
+//! - The **DOM renderer** (`crate::shell::dom::theme_editor`) consumes a pure
 //!   [`ThemeEditorOutput`](model::ThemeEditorOutput); edit buffers live in
 //!   DOM inputs, read back at preview/save time.
 
 pub mod model;
 
 #[allow(unused_imports)]
-use crate::action::Action;
+use crate::shell::action::Action;
 #[allow(unused_imports)]
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 #[allow(unused_imports)]
-use crate::window::{WindowId, WindowType, WindowView};
+use crate::shell::windowing::window::{WindowId, WindowType, WindowView};
 
 use model::ThemeEditorModel;
 
-use crate::window_watch::WindowWatch;
+use crate::adapters::entity::window_watch::WindowWatch;
 
 pub struct ThemeEditorWindow {
     #[allow(dead_code)]
@@ -42,7 +42,7 @@ impl ThemeEditorWindow {
         WindowType {
             name: "Theme Editor", // i18n-ignore — identity key; display via window.theme_editor
             description: "Create and edit user-defined color themes", // i18n-ignore — dead_code
-            scope: crate::window::WindowScope::System,
+            scope: crate::shell::windowing::window::WindowScope::System,
             create: |id, peer_id, pm| {
                 let mut window = ThemeEditorWindow::new(id, peer_id.to_string());
                 // Re-render on: our own state transitions (editing/status/
@@ -64,7 +64,7 @@ impl ThemeEditorWindow {
                     crate::app_paths::settings_path(
                         crate::app_paths::APP_ID,
                         &window.peer_id,
-                        crate::views::settings::model::SETTINGS_PATH,
+                        crate::shell::views::settings::model::SETTINGS_PATH,
                     ),
                 );
                 Box::new(window)
@@ -104,9 +104,9 @@ impl WindowView for ThemeEditorWindow {
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn render_dom(&self, container: &web_sys::Element, peers: &Peers, ctx: &crate::dom::DomCtx) {
+    fn render_dom(&self, container: &web_sys::Element, peers: &Peers, ctx: &crate::shell::dom::DomCtx) {
         let output = self.model.render_output(peers);
-        crate::dom::theme_editor::render(container, &output, ctx);
+        crate::shell::dom::theme_editor::render(container, &output, ctx);
     }
 }
 
@@ -134,13 +134,13 @@ mod tests {
             &peers,
         );
         flush().await;
-        assert!(crate::theme_tokens::registered("window-made").is_some());
+        assert!(crate::base::theme_tokens::registered("window-made").is_some());
 
         view.handle_action(
             &Action::WindowEvent { window_id: 1, event: "delete_theme".into(), value: String::new() },
             &peers,
         );
         flush().await;
-        assert!(crate::theme_tokens::registered("window-made").is_none());
+        assert!(crate::base::theme_tokens::registered("window-made").is_none());
     }
 }

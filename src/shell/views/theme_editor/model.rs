@@ -12,10 +12,10 @@ use std::cell::RefCell;
 
 use entity_entity::Entity;
 
-use crate::peers::Peers;
-use crate::theme_tokens::{self, UserThemeSpec};
-use crate::user_themes;
-use crate::window::WindowId;
+use crate::adapters::entity::peers::Peers;
+use crate::base::theme_tokens::{self, UserThemeSpec};
+use crate::shell::user_themes;
+use crate::shell::windowing::window::WindowId;
 
 /// Separator for multi-field packed action values (the repo convention).
 pub const FIELD_SEP: char = '\x1f';
@@ -36,7 +36,7 @@ pub struct ThemeEditorState {
 
 /// Entity type of this window's persisted state. Window ids are reused across
 /// a reload, so a foreign type's state can sit at this path — see
-/// [`crate::views::entity_tree::model::STATE_TYPE`] for the full reason.
+/// [`crate::shell::views::entity_tree::model::STATE_TYPE`] for the full reason.
 ///
 /// Note the hyphen: this one predates the underscore convention the other
 /// seven use, and the wire form is what is already on disk — do not "fix" it.
@@ -172,9 +172,9 @@ pub struct ThemeEditorModel {
     /// about**: drawn only while that status is still the one shown
     /// (`DESIGN-2026-11-16-b` §1b). In memory, never in the tree state — a
     /// status rewrite would bump the revision and reset the drafts.
-    saved: RefCell<Option<(String, crate::monitor::save_ack::Tracked)>>,
+    saved: RefCell<Option<(String, crate::shell::monitor::save_ack::Tracked)>>,
     /// Marks the window dirty when a save reaches the disk.
-    wake: RefCell<Option<crate::window_watch::DirtyFlag>>,
+    wake: RefCell<Option<crate::adapters::entity::window_watch::DirtyFlag>>,
 }
 
 impl ThemeEditorModel {
@@ -183,7 +183,7 @@ impl ThemeEditorModel {
     }
 
     /// What marks the window dirty when a save reaches the disk.
-    pub fn set_wake(&self, wake: crate::window_watch::DirtyFlag) {
+    pub fn set_wake(&self, wake: crate::adapters::entity::window_watch::DirtyFlag) {
         *self.wake.borrow_mut() = Some(wake);
     }
 
@@ -193,7 +193,7 @@ impl ThemeEditorModel {
         if let Some(put) = write {
             match self.wake.borrow().clone() {
                 Some(wake) => {
-                    let t = crate::monitor::save_ack::track_saved(put, wake);
+                    let t = crate::shell::monitor::save_ack::track_saved(put, wake);
                     *self.saved.borrow_mut() = Some((status, t));
                 }
                 None => wasm_bindgen_futures::spawn_local(async move {
@@ -331,12 +331,12 @@ impl ThemeEditorModel {
         let path = crate::app_paths::settings_path(
             crate::app_paths::APP_ID,
             &self.peer_id,
-            crate::views::settings::model::SETTINGS_PATH,
+            crate::shell::views::settings::model::SETTINGS_PATH,
         );
         peers
             .get_entity(&self.peer_id, &path)
             .map(|e| {
-                let s = crate::views::settings::model::SettingsState::from_entity(&e);
+                let s = crate::shell::views::settings::model::SettingsState::from_entity(&e);
                 s.theme == name || s.site_appearance == name
             })
             .unwrap_or(false)
@@ -501,7 +501,7 @@ mod tests {
         model.create_theme("light\x1fpaper", &pm);
         flush().await;
 
-        let settings = crate::views::settings::model::SettingsModel::new(2, pid.clone());
+        let settings = crate::shell::views::settings::model::SettingsModel::new(2, pid.clone());
         settings.ensure_state(&pm);
         settings.set_theme("paper", &pm);
         flush().await;

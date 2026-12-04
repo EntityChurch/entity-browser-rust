@@ -30,7 +30,7 @@
 //! catch-all over every shape of *belief* — so a home the user had deliberately
 //! chosen fell into the last arm and was reported as a stale routing fact, with
 //! advice the boot path specifically prevents. The fix is not another arm: the
-//! check now takes [`crate::session_config::HomeDecision`], the same value boot
+//! check now takes [`crate::shell::session_config::HomeDecision`], the same value boot
 //! acts on, so the surface **reports the decision rather than re-deriving it**
 //! (AP48's transferable half, applied at the input instead of the output).
 //!
@@ -108,9 +108,9 @@
 //! of only through a browser. The impure half (reading the durable config,
 //! reading the deployment document) lives in the window.
 
-use crate::deployment_config::DocumentRead;
+use crate::shell::deployment_config::DocumentRead;
 use crate::i18n::t;
-use crate::refresh_ledger::{RefreshOutcome, Snapshot};
+use crate::adapters::runtime::refresh_ledger::{RefreshOutcome, Snapshot};
 
 /// Which question a finding answers. The numbering is the design's (§7.2), kept
 /// so a finding can be traced back to the incident that earned it.
@@ -295,8 +295,8 @@ impl Verdict {
     /// rule becomes visible: the three verdicts that establish nothing all land
     /// on `Unknown`, never on `Clear`.
     #[cfg(target_arch = "wasm32")]
-    pub fn tone(&self) -> crate::dom::components::HealthTone {
-        use crate::dom::components::HealthTone;
+    pub fn tone(&self) -> crate::shell::dom::components::HealthTone {
+        use crate::shell::dom::components::HealthTone;
         match self {
             Verdict::Diverges => HealthTone::Attention,
             Verdict::Undetermined | Verdict::SourceSilent | Verdict::NothingToCheck => {
@@ -469,7 +469,7 @@ impl Remedy {
                 // bumps a counter that any open launcher picks up in `tick`;
                 // with none open the bump is real and nothing acts on it, which
                 // is a different outcome and must read as one.
-                let (generation, listeners) = crate::refresh_ledger::request_retry();
+                let (generation, listeners) = crate::adapters::runtime::refresh_ledger::request_retry();
                 let outcome = if listeners == 0 {
                     RemedyOutcome::NobodyListening
                 } else {
@@ -559,7 +559,7 @@ pub struct Finding {
 /// `believed` is `None` when this profile has no home publisher recorded.
 ///
 /// `home` is the decision boot itself makes
-/// ([`session_config::decide_home`](crate::session_config::decide_home)) — not
+/// ([`session_config::decide_home`](crate::shell::session_config::decide_home)) — not
 /// a second opinion. A check that re-derived *"is this divergence a fault?"*
 /// would be free to disagree with the code that acts on it, and did: it told a
 /// user who had chosen their own home that their profile was pointed at a
@@ -567,7 +567,7 @@ pub struct Finding {
 /// `boot_load` was deliberately not repairing anything.
 pub fn check_domain_identity(
     believed: Option<&str>,
-    home: crate::session_config::HomeDecision,
+    home: crate::shell::session_config::HomeDecision,
     doc: &DocumentRead,
 ) -> Finding {
     let declared: Option<&str> = match doc {
@@ -659,8 +659,8 @@ pub fn check_domain_identity(
             Some(d),
         ) if matches!(
             home,
-            crate::session_config::HomeDecision::KeptUserChoice
-                | crate::session_config::HomeDecision::LocalHome
+            crate::shell::session_config::HomeDecision::KeptUserChoice
+                | crate::shell::session_config::HomeDecision::LocalHome
         ) =>
         {
             (
@@ -786,7 +786,7 @@ pub fn check_fetch_failure_by_peer(ledger: &Snapshot) -> Finding {
 /// doing and will not fix itself by waiting, and an unreachable one usually
 /// will.
 pub fn check_catalog_completeness(ledger: &Snapshot) -> Finding {
-    let failed: Vec<&crate::refresh_ledger::RefreshRecord> =
+    let failed: Vec<&crate::adapters::runtime::refresh_ledger::RefreshRecord> =
         ledger.records.iter().filter(|r| !r.outcome.is_current()).collect();
 
     if failed.is_empty() {
@@ -881,7 +881,7 @@ pub fn overall(findings: &[Finding]) -> Verdict {
 /// reconstructed from a log the user can hand over.
 pub fn run_checks(
     believed_home_peer: Option<&str>,
-    home: crate::session_config::HomeDecision,
+    home: crate::shell::session_config::HomeDecision,
     doc: &DocumentRead,
     ledger: &Snapshot,
 ) -> Vec<Finding> {
@@ -917,8 +917,8 @@ pub fn run_checks(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::deployment_config::{DeploymentConfig, DocumentRead};
-    use crate::refresh_ledger::{RefreshOutcome, RefreshRecord, Snapshot};
+    use crate::shell::deployment_config::{DeploymentConfig, DocumentRead};
+    use crate::adapters::runtime::refresh_ledger::{RefreshOutcome, RefreshRecord, Snapshot};
 
     fn served(home_peer: Option<&str>) -> DocumentRead {
         let json = match home_peer {
@@ -948,8 +948,8 @@ mod tests {
     /// now contradicts — i.e. incident A. Named rather than inlined so the
     /// check-1 tests below read as *"this is a re-key"* and the one test that
     /// uses a different decision stands out.
-    const SEEDED: crate::session_config::HomeDecision =
-        crate::session_config::HomeDecision::AdoptDeclared;
+    const SEEDED: crate::shell::session_config::HomeDecision =
+        crate::shell::session_config::HomeDecision::AdoptDeclared;
 
     // ── Check 1 ──────────────────────────────────────────────────────────────
 
@@ -963,7 +963,7 @@ mod tests {
 
     #[test]
     fn a_profile_pointed_at_the_current_publisher_agrees() {
-        let f = check_domain_identity(Some("peerA"), crate::session_config::HomeDecision::Unchanged, &served(Some("peerA")));
+        let f = check_domain_identity(Some("peerA"), crate::shell::session_config::HomeDecision::Unchanged, &served(Some("peerA")));
         assert_eq!(f.verdict, Verdict::Agrees);
     }
 
@@ -1050,9 +1050,9 @@ mod tests {
 
     #[test]
     fn a_profile_with_no_recorded_publisher_has_nothing_to_check() {
-        let f = check_domain_identity(None, crate::session_config::HomeDecision::FirstContact, &served(Some("peerA")));
+        let f = check_domain_identity(None, crate::shell::session_config::HomeDecision::FirstContact, &served(Some("peerA")));
         assert_eq!(f.verdict, Verdict::NothingToCheck);
-        let f = check_domain_identity(Some(""), crate::session_config::HomeDecision::FirstContact, &served(Some("peerA")));
+        let f = check_domain_identity(Some(""), crate::shell::session_config::HomeDecision::FirstContact, &served(Some("peerA")));
         assert_eq!(f.verdict, Verdict::NothingToCheck, "an empty id is not a belief");
     }
 
@@ -1227,7 +1227,7 @@ mod tests {
     /// the decision, so it is impossible for this to pass by accident.
     #[test]
     fn a_home_its_owner_chose_is_not_reported_as_a_stale_routing_fact() {
-        use crate::session_config::HomeDecision;
+        use crate::shell::session_config::HomeDecision;
         for decision in [HomeDecision::KeptUserChoice, HomeDecision::LocalHome] {
             let f = check_domain_identity(Some("peerMINE"), decision, &served(Some("peerDOMAIN")));
             assert_eq!(f.verdict, Verdict::UserOwned, "{decision:?}");
@@ -1328,14 +1328,14 @@ mod tests {
     /// that answers later.
     #[test]
     fn the_retry_remedy_moves_the_signal_and_reports_only_what_it_did() {
-        crate::refresh_ledger::reset_for_test();
+        crate::adapters::runtime::refresh_ledger::reset_for_test();
         // A launcher is open — otherwise the honest answer is the one below.
-        let _launcher = crate::refresh_ledger::RetryHolder::new();
-        let before = crate::refresh_ledger::retry_generation();
+        let _launcher = crate::adapters::runtime::refresh_ledger::RetryHolder::new();
+        let before = crate::adapters::runtime::refresh_ledger::retry_generation();
         let outcome = Remedy::RetryFailedRefreshes.apply();
         assert_eq!(outcome, RemedyOutcome::Requested);
         assert!(
-            crate::refresh_ledger::retry_generation() > before,
+            crate::adapters::runtime::refresh_ledger::retry_generation() > before,
             "the remedy reported success without moving the signal any launcher watches — \
              that is a placebo button on a diagnostic screen"
         );
@@ -1350,7 +1350,7 @@ mod tests {
     /// test above is whether a holder exists.
     #[test]
     fn a_retry_with_no_launcher_open_says_nothing_happened_rather_than_asked() {
-        crate::refresh_ledger::reset_for_test();
+        crate::adapters::runtime::refresh_ledger::reset_for_test();
         let outcome = Remedy::RetryFailedRefreshes.apply();
         assert_eq!(outcome, RemedyOutcome::NobodyListening);
         assert!(
@@ -1482,7 +1482,7 @@ mod tests {
         // The whole ordinary-healthy shape: three checks, nothing reportable.
         let findings = run_checks(
             None,
-            crate::session_config::HomeDecision::Unchanged,
+            crate::shell::session_config::HomeDecision::Unchanged,
             &DocumentRead::NoDocument { status: 404 },
             &ledger(vec![], 0),
         );
@@ -1556,7 +1556,7 @@ mod tests {
         use std::collections::BTreeSet;
         let findings = run_checks(
             Some("a"),
-            crate::session_config::HomeDecision::Unchanged,
+            crate::shell::session_config::HomeDecision::Unchanged,
             &served(Some("a")),
             &ledger(vec![], 0),
         );
@@ -1625,33 +1625,33 @@ mod tests {
     /// stay unvalidated until a real incident.
     #[test]
     fn the_incident_b_loop_closes_detect_offer_act_and_clear() {
-        crate::refresh_ledger::reset_for_test();
+        crate::adapters::runtime::refresh_ledger::reset_for_test();
 
         // One set loaded, one did not — the grid looks complete.
-        crate::refresh_ledger::record("pubA", "the apps catalog", RefreshOutcome::Current);
-        crate::refresh_ledger::record(
+        crate::adapters::runtime::refresh_ledger::record("pubA", "the apps catalog", RefreshOutcome::Current);
+        crate::adapters::runtime::refresh_ledger::record(
             "pubA",
             "the games catalog",
             RefreshOutcome::Unreachable("gave up after 5 attempts".into()),
         );
 
-        let f = check_catalog_completeness(&crate::refresh_ledger::snapshot());
+        let f = check_catalog_completeness(&crate::adapters::runtime::refresh_ledger::snapshot());
         assert_eq!(f.verdict, Verdict::Diverges, "the incomplete load was not detected");
         let remedy = f.remedy.expect("the finding must offer the repair");
 
         // The launcher that reported the failure is still open — which is the
         // whole situation this remedy exists for.
-        let _launcher = crate::refresh_ledger::RetryHolder::new();
-        let before = crate::refresh_ledger::retry_generation();
+        let _launcher = crate::adapters::runtime::refresh_ledger::RetryHolder::new();
+        let before = crate::adapters::runtime::refresh_ledger::retry_generation();
         assert_eq!(remedy.apply(), RemedyOutcome::Requested);
         assert!(
-            crate::refresh_ledger::retry_generation() > before,
+            crate::adapters::runtime::refresh_ledger::retry_generation() > before,
             "the repair did not move the signal the launcher watches"
         );
 
         // The launcher retries and this time it works.
-        crate::refresh_ledger::record("pubA", "the games catalog", RefreshOutcome::Current);
-        let after = check_catalog_completeness(&crate::refresh_ledger::snapshot());
+        crate::adapters::runtime::refresh_ledger::record("pubA", "the games catalog", RefreshOutcome::Current);
+        let after = check_catalog_completeness(&crate::adapters::runtime::refresh_ledger::snapshot());
         assert_eq!(
             after.verdict,
             Verdict::Agrees,

@@ -16,7 +16,7 @@
 //!   * **`home_site`** — the site the overlay shows by default (where a `Site`
 //!     boot lands, what the chrome toggle opens). The *current* location the
 //!     user browsed to persists separately on the overlay
-//!     ([`ContentSiteState`](crate::views::content_site::model)); this is the
+//!     ([`ContentSiteState`](crate::shell::views::content_site::model)); this is the
 //!     **default** the force-default loader resets to (§4-C).
 //!   * **`site_mode`** — the overlay posture: is it available, is the toggle
 //!     shown, is it locked (lockdown is a **held seam** — the field is stored
@@ -30,7 +30,7 @@
 //! Config (`boot_surface` / `home_site` / `site_mode`) is durable
 //! and **preserved** across a warm boot — re-seeding a default over persisted
 //! config was the original clobber bug. The owned boot-load step
-//! ([`EntityApp::boot_load`](crate::app::EntityApp::boot_load)) reads the
+//! ([`EntityApp::boot_load`](crate::shell::app::EntityApp::boot_load)) reads the
 //! durable entity, preserves the config, derives `active`, and writes it back
 //! awaited + cache-reflected.
 //!
@@ -40,7 +40,7 @@
 
 use entity_entity::Entity;
 
-use crate::peers::{Peers, Rewrite};
+use crate::adapters::entity::peers::{Peers, Rewrite};
 
 /// Settings stem (under `app/{app-id}/settings/`) for the session entity.
 const SETTINGS_STEM: &str = "session";
@@ -72,7 +72,7 @@ pub enum BootSurface {
     /// to a base surface (C1a). The `(peer, type)` is the durable identifier;
     /// the ephemeral window id is re-spawned at boot.
     ///
-    /// `target` is **what that window is aimed at** ([`crate::open_target`]) and
+    /// `target` is **what that window is aimed at** ([`crate::domain::open_target`]) and
     /// it closes the gap `DESIGN-2026-09-12-BROWSING-WITHOUT-PRIVILEGING-A-CONVENTION`
     /// §2 names: a deployment could boot the Feed window and not say *whose
     /// feed*, because this variant carried `(peer, type)` and no address. Note
@@ -88,7 +88,7 @@ pub enum BootSurface {
     Window {
         peer_id: String,
         window_type: String,
-        target: Option<crate::entity_ref::EntityRef>,
+        target: Option<crate::base::entity_ref::EntityRef>,
     },
 }
 
@@ -127,7 +127,7 @@ impl BootSurface {
 /// Build a [`BootSurface`] from the `(kind, peer_id, window_type, target)`
 /// strings — the shared **surface vocabulary** (`chrome` / `site` / `window`)
 /// spoken by the build-time default ([`boot_default`]), the per-domain
-/// deployment config ([`crate::deployment_config`]), and the settings surface. An
+/// deployment config ([`crate::shell::deployment_config`]), and the settings surface. An
 /// empty `peer_id` on a `window` = "the system peer, resolved at boot". An
 /// unknown / absent kind falls back to `Chrome` (garbage-tolerant, like
 /// `from_entity`), and an unreadable `target` falls back to *no target* rather
@@ -144,7 +144,7 @@ pub fn boot_surface_from(
         "window" => BootSurface::Window {
             peer_id: peer_id.to_string(),
             window_type: window_type.to_string(),
-            target: crate::open_target::parse(target),
+            target: crate::domain::open_target::parse(target),
         },
         _ => BootSurface::Chrome,
     }
@@ -241,7 +241,7 @@ impl HomeSource {
 /// **D25, third instance** — *a refreshable value carries who set it; a
 /// heuristic on the value is not provenance.* The two it was ratified on are one
 /// field over each: `content_site::origins` (`source: deployment | user`,
-/// [`Adoption::KeptUserOverride`](crate::content_site::origins::Adoption)) and
+/// [`Adoption::KeptUserOverride`](crate::domain::content_site::origins::Adoption)) and
 /// [`HomeSource`] above. This is deliberately their shape, including the
 /// unmarked-reads-as-theirs default below, and the vocabulary is theirs too.
 ///
@@ -569,7 +569,7 @@ pub struct SessionConfig {
     /// HTTP into `#site-layer` while the peer boots. Default on; user-flippable
     /// kill switch (mirrored to localStorage so the pre-peer boot path, which
     /// can't read this durable tree config, can honor it — see
-    /// [`crate::boot_fast_paint`]). Only has effect for a remote-home,
+    /// [`crate::shell::boot_fast_paint`]). Only has effect for a remote-home,
     /// boots-into-site deployment; inert otherwise.
     pub fast_paint: bool,
     /// **Capability** posture (MAP §5 dimension B / §10 item 1b): may the user
@@ -619,7 +619,7 @@ pub use crate::base::deployment::RegistryPin;
 /// The resolver ceiling this session will honor, mirrored out of the durable
 /// [`SessionConfig`] for the paths that cannot reach one.
 ///
-/// Same shape and same reason as [`crate::boot_fast_paint`]'s localStorage
+/// Same shape and same reason as [`crate::shell::boot_fast_paint`]'s localStorage
 /// mirror: the shell's `name` verb resolves inside a `spawn_task` and holds no
 /// config handle, and threading one through every future call site is how a
 /// security half ends up applied on some paths and not others. Set once at boot
@@ -1006,7 +1006,7 @@ impl SessionConfig {
             Some("window") => BootSurface::Window {
                 peer_id: boot_peer,
                 window_type: boot_window,
-                target: crate::open_target::parse(&boot_target),
+                target: crate::domain::open_target::parse(&boot_target),
             },
             _ => cfg.boot_surface,
         };
@@ -1023,7 +1023,7 @@ impl SessionConfig {
             _ => ("", ""),
         };
         let boot_target = match &self.boot_surface {
-            BootSurface::Window { target, .. } => crate::open_target::write(target.as_ref()),
+            BootSurface::Window { target, .. } => crate::domain::open_target::write(target.as_ref()),
             _ => String::new(),
         };
         let data = entity_ecf::to_ecf(&entity_ecf::cbor_map! {
@@ -1336,7 +1336,7 @@ pub fn toggle_show_toggle(peers: &Peers, peer_id: &str) {
 
 /// Toggle Phase-1 fast paint (cut 2c). Writes the durable config; the caller
 /// (the wasm settings surface) also refreshes the pre-peer localStorage mirror
-/// via [`crate::boot_fast_paint::write_enabled_mirror`] so the next reload's
+/// via [`crate::shell::boot_fast_paint::write_enabled_mirror`] so the next reload's
 /// pre-peer boot honors the change immediately. Returns the new value, or
 /// `None` when the config is not read yet and nothing was toggled.
 pub fn toggle_fast_paint(peers: &Peers, peer_id: &str) -> Option<bool> {
@@ -1374,7 +1374,7 @@ mod tests {
     /// surface, the home site and every posture override.
     #[tokio::test]
     async fn a_mutator_never_writes_the_defaults_over_a_config_still_being_read() {
-        let store = std::sync::Arc::new(crate::writer_handle::tests::WaitsOnceStore::default());
+        let store = std::sync::Arc::new(crate::adapters::entity::writer_handle::tests::WaitsOnceStore::default());
         let (peers, pid) = Peers::new_direct_over_store(store.clone());
         let chosen = SessionConfig { boot_surface: BootSurface::Site, fast_paint: false, ..SessionConfig::default() };
         let entity = chosen.to_entity();
@@ -1418,7 +1418,7 @@ mod tests {
             boot_surface: BootSurface::Window {
                 peer_id: "peer-ten".into(),
                 window_type: "Shell".into(),
-                target: Some(crate::open_target::feed("PUBLISHER")),
+                target: Some(crate::domain::open_target::feed("PUBLISHER")),
             },
             home_site: SiteRef {
                 peer_id: "labs-peer".into(),
@@ -1474,7 +1474,7 @@ mod tests {
     /// perfectly, with every native test green.
     #[test]
     fn a_seeded_registry_pin_survives_a_warm_boot_and_reaches_the_mirror() {
-        use crate::deployment_config::DeploymentConfig;
+        use crate::shell::deployment_config::DeploymentConfig;
 
         // Cold boot: the deployment doc, applied over the build default.
         let deployment = DeploymentConfig::parse(
@@ -1673,7 +1673,7 @@ mod tests {
             BootSurface::Window {
                 peer_id: String::new(),
                 window_type: "Feed".into(),
-                target: Some(crate::open_target::feed("PUB")),
+                target: Some(crate::domain::open_target::feed("PUB")),
             }
         );
         // …and the two are distinguishable in the D13 line, which is the only
@@ -1741,7 +1741,7 @@ mod tests {
         // must be a real registered window type, or boot_load silently falls
         // back to chrome (app.rs "names an unknown window type; staying in
         // chrome"). The const pins it so a registry rename can't break it.
-        let registered: Vec<&str> = crate::window_registry::standard_window_type_meta()
+        let registered: Vec<&str> = crate::shell::windowing::window_registry::standard_window_type_meta()
             .into_iter()
             .map(|(name, _scope)| name)
             .collect();
@@ -2165,7 +2165,7 @@ mod tests {
         let pid = peers.primary_peer_id().to_string();
         write(&peers, &pid, &SessionConfig::default());
         let other = peers.writer_handle_for(&pid).unwrap();
-        let raced = crate::peers::race::between_read_and_write(move |path| {
+        let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| {
             let theirs = SessionConfig { boot_surface: BootSurface::Site, ..SessionConfig::default() };
             other.put(path.to_string(), theirs.to_entity());
         });
@@ -2184,7 +2184,7 @@ mod tests {
         let pid = peers.primary_peer_id().to_string();
         write(&peers, &pid, &SessionConfig::default());
         let other = peers.writer_handle_for(&pid).unwrap();
-        let raced = crate::peers::race::between_read_and_write(move |path| {
+        let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| {
             let mut theirs = SessionConfig::default();
             theirs.site_mode.show_toggle = false;
             other.put(path.to_string(), theirs.to_entity());

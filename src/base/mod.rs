@@ -16,8 +16,8 @@ pub mod deployment;
 pub mod ids;
 pub mod webrtc;
 
-// Moved from the crate root, comments and all (`PLAN-2026-11-20-a` P5). `main.rs`
-// re-exports each (`pub(crate) use base::x`), so every `crate::x` path still names it.
+// Moved from the crate root, comments and all (`PLAN-2026-11-20-a` P5), and named through the
+// part since §3b Q4 (`crate::base::ids`) but `i18n` and `app_paths`, which `main.rs` re-exports for good.
 pub mod app_paths;
 pub mod archive;
 pub mod ansi;

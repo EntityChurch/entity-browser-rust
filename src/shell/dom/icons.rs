@@ -11,8 +11,8 @@
 //! and follows the theme. The markup is a fixed string from this file — nothing
 //! a person or a peer wrote is ever interpolated into it.
 
-use crate::dom::util;
-use crate::file_types::Group;
+use crate::shell::dom::util;
+use crate::base::file_types::Group;
 use web_sys::Element;
 
 const PAGE: &str = r#"<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>"#;

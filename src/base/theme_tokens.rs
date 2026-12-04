@@ -811,7 +811,7 @@ pub const THEMES: &[Theme] = &[
 // registry; the old allocation stays (same bound). DESIGN-USER-THEMES §1.
 //
 // The registry is a rebuildable PROJECTION of the tree entities under
-// `app/entity-browser/themes/` (`crate::user_themes` owns persistence + the
+// `app/entity-browser/themes/` (`crate::shell::user_themes` owns persistence + the
 // boot subscription) — never a second source of truth.
 
 /// An owned theme definition, as edited/persisted. Registration leaks it
@@ -912,7 +912,7 @@ pub fn register_user_theme(spec: UserThemeSpec) -> Result<(), String> {
 }
 
 /// Remove a user theme from the registry (the tree entity is the caller's
-/// job — `crate::user_themes`). Returns whether it was present. Built-ins
+/// job — `crate::shell::user_themes`). Returns whether it was present. Built-ins
 /// are not removable.
 pub fn unregister_user_theme(name: &str) -> bool {
     USER_THEMES.with(|u| {
@@ -1370,7 +1370,7 @@ pub fn install_site_root(_mode: &str) {}
 
 /// Persist the chosen site-appearance mode to the localStorage boot mirror AND
 /// recolor the live overlay (rewrite `#site-theme-vars`). The durable tree
-/// write is the caller's job ([`crate::views::settings`]); this is the
+/// write is the caller's job ([`crate::shell::views::settings`]); this is the
 /// appearance side. Mirrors [`apply_and_persist`].
 #[cfg(target_arch = "wasm32")]
 pub fn apply_site_appearance(mode: &str) {
@@ -1393,7 +1393,7 @@ pub fn apply_site_appearance(_mode: &str) {}
 
 /// Re-derive and re-install BOTH appearance surfaces from the persisted
 /// choices against the now-current registry, rewriting the CSS paint-hint
-/// mirrors. Called by the user-theme registry sync (`crate::user_themes`)
+/// mirrors. Called by the user-theme registry sync (`crate::shell::user_themes`)
 /// after every membership/value change: an edited theme recolors live
 /// surfaces, a stale boot mirror self-heals, and a theme deleted elsewhere
 /// falls back to dark instead of a ghost palette. Idempotent and cheap

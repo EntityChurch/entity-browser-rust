@@ -16,7 +16,7 @@ impl EntityApp {
     /// The index has been written, read and acted on since it landed — but for
     /// three things only, and *put the windows back* was never one of them:
     /// claims (so a re-opened window addresses its own state), an id floor, and
-    /// an exact sweep ([`crate::window_index`]). The record of what had been
+    /// an exact sweep ([`crate::shell::windowing::window_index`]). The record of what had been
     /// open sat in the tree, correct and complete, while a reload came back to
     /// an empty surface. The operator found it: *"my windows and apps and all
     /// just disappear on refreshes … I thought we had some of that persist in
@@ -28,10 +28,10 @@ impl EntityApp {
     /// # Why this needs no new durable shape
     ///
     /// Every piece it stands on already exists and is already gated: the entry
-    /// carries `(id, type_name, peer_id)`; [`crate::window::WindowManager::spawn_at`]
+    /// carries `(id, type_name, peer_id)`; [`crate::shell::windowing::window::WindowManager::spawn_at`]
     /// makes the re-opened pair **claim its own id**, so `window_state_path`
     /// lands on its own state; and the view hydrates through
-    /// [`crate::window_hydration`], which is also what brings a mounted app back
+    /// [`crate::shell::windowing::window_hydration`], which is also what brings a mounted app back
     /// (the `selected` naming it lives on that same per-window entity). **No new
     /// entity, no new path, no new key.** The expensive half — keying durable
     /// identity `(type_name, peer_id)` rather than by `WindowId`, because ids
@@ -61,7 +61,7 @@ impl EntityApp {
     ///    test singleton windows use.
     pub(super) fn restore_windows(
         &mut self,
-        entries: Vec<crate::window_index::WindowIndexEntry>,
+        entries: Vec<crate::shell::windowing::window_index::WindowIndexEntry>,
         system_pid: &str,
         enabled: bool,
     ) {
@@ -87,7 +87,7 @@ impl EntityApp {
             .filter(|w| w.open)
             .map(|w| {
                 (
-                    crate::window::canonical_window_type(w.view.type_name()).to_string(),
+                    crate::shell::windowing::window::canonical_window_type(w.view.type_name()).to_string(),
                     w.view.peer_id().to_string(),
                 )
             })
@@ -96,7 +96,7 @@ impl EntityApp {
         // This half is wasm-only, so anything decided here is unreachable from
         // `make test` and would report green without running (AP61). What is
         // left here is execution: spawn, log, and surface the refusal.
-        let plan = crate::window_index::plan_restore(crate::window_index::RestoreAsk {
+        let plan = crate::shell::windowing::window_index::plan_restore(crate::shell::windowing::window_index::RestoreAsk {
             entries: &entries,
             enabled,
             hosted: &hosted,
@@ -107,11 +107,11 @@ impl EntityApp {
         let mut refused_unhosted: Vec<String> = Vec::new();
         for action in &plan {
             match action {
-                crate::window_index::RestoreAction::SkipAlreadyOpen { .. } => skipped_open += 1,
-                crate::window_index::RestoreAction::RefuseUnhosted { type_name } => {
+                crate::shell::windowing::window_index::RestoreAction::SkipAlreadyOpen { .. } => skipped_open += 1,
+                crate::shell::windowing::window_index::RestoreAction::RefuseUnhosted { type_name } => {
                     refused_unhosted.push(type_name.clone())
                 }
-                crate::window_index::RestoreAction::Reopen {
+                crate::shell::windowing::window_index::RestoreAction::Reopen {
                     recorded_id,
                     type_name,
                     peer_id,
@@ -157,7 +157,7 @@ impl EntityApp {
                 types = ?refused_unhosted,
                 "window restore: refused — bound peer not hosted on this device"
             );
-            crate::diagnostics::note(detail);
+            crate::adapters::browser::diagnostics::note(detail);
         }
         tracing::info!(
             restored,
@@ -189,7 +189,7 @@ impl EntityApp {
         let path = crate::app_paths::settings_path(
             crate::app_paths::APP_ID,
             &sys,
-            crate::views::settings::model::SETTINGS_PATH,
+            crate::shell::views::settings::model::SETTINGS_PATH,
         );
         let read = self.peer_manager.get_entity_async(&sys, &path).await;
         tracing::info!(
@@ -201,7 +201,7 @@ impl EntityApp {
             "window restore: preference read"
         );
         match read {
-            Ok(Some(e)) => crate::views::settings::model::SettingsState::from_entity(&e).restore_windows,
+            Ok(Some(e)) => crate::shell::views::settings::model::SettingsState::from_entity(&e).restore_windows,
             // Nothing chosen: the default, which is on.
             Ok(None) => true,
             Err(e) => {
@@ -222,10 +222,10 @@ impl EntityApp {
     /// propagates through the config write, not through this call.
     pub(super) fn apply_window_surface(
         &mut self,
-        effective_surface: &crate::session_config::BootSurface,
+        effective_surface: &crate::shell::session_config::BootSurface,
         system_pid: &str,
     ) {
-        if let crate::session_config::BootSurface::Window { peer_id, window_type, target } =
+        if let crate::shell::session_config::BootSurface::Window { peer_id, window_type, target } =
             &effective_surface
         {
             // Resolve the bound peer: empty `peer_id` = the system peer
@@ -279,7 +279,7 @@ impl EntityApp {
                 // Event Log is this codebase's in-app sink for exactly that
                 // (`diagnostics`), and it is tree-backed, so the record
                 // outlives the boot that produced it.
-                crate::diagnostics::note(detail);
+                crate::adapters::browser::diagnostics::note(detail);
             } else {
                 // Spawn the window on its peer and promote it to the full-
                 // viewport surface via the SAME maximize path used at runtime
@@ -305,7 +305,7 @@ impl EntityApp {
                             // publisher. Both, because a deployment that boots
                             // the Feed window at nobody and one that boots it at
                             // a publisher are the same line otherwise.
-                            aimed_at = %crate::open_target::write(target.as_ref()),
+                            aimed_at = %crate::domain::open_target::write(target.as_ref()),
                             "boot_load: booted into maximized window surface"
                         );
                     }
@@ -320,17 +320,17 @@ impl EntityApp {
     }
 
     /// **Open what the steps name** — `startup`'s or a link's, already read
-    /// by [`crate::open_link::expand`]; `carrier` says which, for the log.
+    /// by [`crate::domain::open_link::expand`]; `carrier` says which, for the log.
     ///
     /// ⛔ **A window already open is re-aimed, not stacked on** (`SpawnWindow`'s
     /// *an aim is a navigation*): a link stays in the address bar, so a reload
     /// of `?open=app:x` must not add an Apps window per reload. One open window
     /// per `open`, so a link that opens two still gets two.
-    pub(super) fn apply_open_links(&mut self, links: Vec<crate::open_link::OpenLink>, system_pid: &str, carrier: &'static str) {
-        let mut reusable: Vec<(&'static str, Vec<crate::window::WindowId>)> = Vec::new();
+    pub(super) fn apply_open_links(&mut self, links: Vec<crate::domain::open_link::OpenLink>, system_pid: &str, carrier: &'static str) {
+        let mut reusable: Vec<(&'static str, Vec<crate::shell::windowing::window::WindowId>)> = Vec::new();
         for link in links {
             match link {
-                crate::open_link::OpenLink::Window { window_type, target } => {
+                crate::domain::open_link::OpenLink::Window { window_type, target } => {
                     if !reusable.iter().any(|(t, _)| *t == window_type) {
                         reusable.push((window_type, self.window_manager.open_of(window_type, system_pid)));
                     }
@@ -348,15 +348,15 @@ impl EntityApp {
                     tracing::info!(
                         carrier,
                         window_type,
-                        aimed_at = %crate::open_target::write(Some(&target)),
+                        aimed_at = %crate::domain::open_target::write(Some(&target)),
                         window_id = ?id,
                         reused,
                         "boot_load: a step opened a window"
                     );
                 }
-                crate::open_link::OpenLink::Refused { value, why } => {
+                crate::domain::open_link::OpenLink::Refused { value, why } => {
                     tracing::warn!(carrier, %value, why, "boot_load: a step names nothing this build can open; skipped");
-                    crate::diagnostics::note(format!(
+                    crate::adapters::browser::diagnostics::note(format!(
                         "A {carrier} step asked to open {value:?}, and nothing was opened for it: {why}." // i18n-ignore — diagnostics sink
                     ));
                 }
@@ -370,7 +370,7 @@ impl EntityApp {
     /// when the entity is absent.
     pub(super) fn singleton_windows_enabled(&self) -> bool {
         let sys = self.peer_manager.system_peer_id();
-        crate::views::settings::model::read_state_for(&self.peer_manager, sys).singleton_windows
+        crate::shell::views::settings::model::read_state_for(&self.peer_manager, sys).singleton_windows
     }
 
     /// The window arrangement in force: the stored preference from the same
@@ -381,12 +381,12 @@ impl EntityApp {
     /// preference is read per spawn — a toggle takes effect at once — and
     /// because the narrowing input (viewport width) changes with no tree write
     /// at all, so a cache keyed on the entity would miss a window resize.
-    pub(super) fn windowing_mode(&self) -> crate::windowing_mode::WindowingMode {
+    pub(super) fn windowing_mode(&self) -> crate::shell::windowing::windowing_mode::WindowingMode {
         let sys = self.peer_manager.system_peer_id();
-        let stored = crate::windowing_mode::WindowingMode::from_key(
-            &crate::views::settings::model::read_state_for(&self.peer_manager, sys).windowing_mode,
+        let stored = crate::shell::windowing::windowing_mode::WindowingMode::from_key(
+            &crate::shell::views::settings::model::read_state_for(&self.peer_manager, sys).windowing_mode,
         );
-        crate::windowing_mode::effective_now(stored)
+        crate::shell::windowing::windowing_mode::effective_now(stored)
     }
 
     /// The tiled mode's named arrangement, from the same settings entity.
@@ -395,24 +395,24 @@ impl EntityApp {
     /// mode** — the renderer only applies it when tiling is in force, but
     /// reading it unconditionally keeps one code path and costs the same tree
     /// read the mode already does.
-    pub(super) fn tile_preset(&self) -> crate::tiling::TilePreset {
+    pub(super) fn tile_preset(&self) -> crate::shell::windowing::tiling::TilePreset {
         let sys = self.peer_manager.system_peer_id();
-        crate::tiling::TilePreset::from_key(
-            &crate::views::settings::model::read_state_for(&self.peer_manager, sys).tile_preset,
+        crate::shell::windowing::tiling::TilePreset::from_key(
+            &crate::shell::views::settings::model::read_state_for(&self.peer_manager, sys).tile_preset,
         )
     }
 
     /// Where a new window appears, from the same settings entity
-    /// (`crate::window_order`).
+    /// (`crate::shell::windowing::window_order`).
     ///
     /// ⚠ **The SYSTEM peer, like the two above.** The settings entity is one
     /// per profile and the system peer is where it lives; reading it from the
     /// primary peer would return the default on every boot and the preference
     /// would look like it never saved.
-    pub(super) fn new_window_at(&self) -> crate::window_order::NewWindowAt {
+    pub(super) fn new_window_at(&self) -> crate::shell::windowing::window_order::NewWindowAt {
         let sys = self.peer_manager.system_peer_id();
-        crate::window_order::NewWindowAt::from_key(
-            &crate::views::settings::model::read_state_for(&self.peer_manager, sys).new_window_at,
+        crate::shell::windowing::window_order::NewWindowAt::from_key(
+            &crate::shell::views::settings::model::read_state_for(&self.peer_manager, sys).new_window_at,
         )
     }
 

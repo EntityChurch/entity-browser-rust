@@ -1,14 +1,14 @@
 //! Execute Console DOM renderer — pure consumer of
-//! [`ExecuteConsoleOutput`](crate::views::execute_console::output::ExecuteConsoleOutput).
+//! [`ExecuteConsoleOutput`](crate::shell::views::execute_console::output::ExecuteConsoleOutput).
 
 use wasm_bindgen::JsCast;
 
-use crate::action::Action;
-use crate::dom::components;
-use crate::dom::event_log;
-use crate::dom::theme;
-use crate::dom::util::{self, DomCtx};
-use crate::views::execute_console::output::{ExecuteConsoleOutput, ExecuteMode};
+use crate::shell::action::Action;
+use crate::shell::dom::components;
+use crate::shell::dom::event_log;
+use crate::shell::dom::theme;
+use crate::shell::dom::util::{self, DomCtx};
+use crate::shell::views::execute_console::output::{ExecuteConsoleOutput, ExecuteMode};
 
 use web_sys::Element;
 

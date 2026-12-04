@@ -3471,7 +3471,7 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
     phase_gate!(client, "2f.2");
     // -- Phase 2f.2: browser-native diagnostics capture ----------------
     //
-    // Regression guard for sprint #4 (src/adapters/diagnostics.rs). An uncaught
+    // Regression guard for sprint #4 (src/adapters/browser/diagnostics.rs). An uncaught
     // browser-level error must be captured and routed to the in-app sink
     // (`note` → tracing target `browser_diagnostics` + the Event Log),
     // not lost to the console users never open. We dispatch a synthetic
@@ -3492,7 +3492,7 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
         diag_log
             .iter()
             .any(|l| l.contains("E2E_DIAG_PROBE") && l.contains("uncaught")),
-        "the window 'error' listener (src/adapters/diagnostics.rs) should capture the \
+        "the window 'error' listener (src/adapters/browser/diagnostics.rs) should capture the \
          dispatched error and route it through `note` (prefixed 'uncaught …'). \
          Not found in captured log."
     );
@@ -9759,7 +9759,10 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
         "Could not respawn Knowledge Base window after reload. Palette \
          may not have rendered yet, or the spawn button label changed."
     );
-    sleep(Duration::from_millis(1200)).await;
+    // Polled below, not `sleep(1200)` and one read (2026-11-23). Polled, the article appears 1.2-1.6 s
+    // after the spawn on both sides of the start() move (1236-1366 ms before, 1316-1602 after), so a
+    // fixed 1200 ms raced it: 0 of 4 red before the move, 3 of 5 after (the GOTCHAS shape). The elapsed
+    // time is printed, so a slow hydration is a number, not a red.
 
     // The persistence assertion: the article saved in Phase 6 must survive the
     // reload in the freshly-hydrated OPFS tree.
@@ -9782,8 +9785,9 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
     // strictly stronger evidence of that than a row in a list. Accept either,
     // and report which — a run that silently changed which arm satisfied it is
     // worth seeing in the log.
-    let kb_article_persisted_v = client
-        .execute(
+    let kb_wait = Instant::now();
+    let kb_article_persisted_v = poll_json(
+        &client,
             r#"
             const layer = document.getElementById('dom-layer');
             const root = layer.shadowRoot || layer;
@@ -9811,9 +9815,11 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
             }
             return { found: false, reason: 'no-kb-section' };
             "#,
-            vec![],
-        )
-        .await?;
+        ASYNC_ROUND_TRIP_BUDGET,
+        |v| v.get("found").and_then(|b| b.as_bool()).unwrap_or(false),
+    )
+    .await?;
+    println!("  kb article found after:  {} ms", kb_wait.elapsed().as_millis());
     let kb_article_persisted = kb_article_persisted_v
         .get("found")
         .and_then(|v| v.as_bool())
@@ -13737,11 +13743,12 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
         )
         .await?;
     assert_eq!(created.as_str(), Some("created"), "Phase 26.8: create controls missing");
-    sleep(Duration::from_millis(700)).await;
 
-    let editor_state = client
-        .execute(
-            r#"
+    // Polled, not `sleep(700)` and one read: the create is a dispatched write and its status
+    // re-render, and on a loaded box 700 ms left it at "Saving…" (red once in three, 2026-11-23).
+    let editor_state = poll_json(
+        &client,
+        r#"
             const layer = document.getElementById('dom-layer');
             const root = layer.shadowRoot || layer;
             const status = root.querySelector("[data-field='theme-editor-status']");
@@ -13753,9 +13760,13 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
                 has_bg_row: !!bg,
             };
             "#,
-            vec![],
-        )
-        .await?;
+        ASYNC_ROUND_TRIP_BUDGET,
+        |v| {
+            v.get("status").and_then(|s| s.as_str()).is_some_and(|s| s.contains("Created"))
+                && v.get("has_bg_row").and_then(|b| b.as_bool()).unwrap_or(false)
+        },
+    )
+    .await?;
     let ed_status = editor_state.get("status").and_then(|v| v.as_str()).unwrap_or("");
     assert!(
         ed_status.contains("Created"),
@@ -14554,7 +14565,7 @@ async fn banner_text(client: &Client) -> Result<String, Box<dyn std::error::Erro
 /// `localStorage`, same OPFS, same Web Lock namespace — which is exactly the
 /// real multi-tab scenario. We drive it directly.
 ///
-/// `src/adapters/multitab.rs` is a Web Locks leader election keyed on the primary
+/// `src/adapters/browser/multitab.rs` is a Web Locks leader election keyed on the primary
 /// peer_id, and it only has a peer_id to key on once one is *persisted* —
 /// i.e. for a returning user (the case that matters for "did it save my
 /// work"). So we reproduce that: boot tab 1, reload it (now it's a returning
@@ -14574,7 +14585,7 @@ async fn second_tab_detects_secondary_and_warns() -> Result<(), Box<dyn std::err
     // Tab 1, first boot on a fresh profile: generates + persists the primary
     // Frontend peer. (No lock yet — there was no persisted peer_id to key on
     // at the mode decision; this is the fresh-profile edge documented in
-    // src/adapters/multitab.rs.)
+    // src/adapters/browser/multitab.rs.)
     client.goto(&url).await?;
     sleep(Duration::from_millis(3000)).await;
 
@@ -14979,7 +14990,7 @@ async fn frontend_idb_peer_lifecycle() -> Result<(), Box<dyn std::error::Error>>
 
 /// Frozen-frame watchdog (stabilization sprint #3).
 ///
-/// The watchdog (`src/adapters/watchdog.rs`) runs a tiny off-main-thread worker that
+/// The watchdog (`src/adapters/browser/watchdog.rs`) runs a tiny off-main-thread worker that
 /// watches the rAF heartbeat; if the UI stops rendering past a threshold it
 /// reports the freeze into the in-app diagnostics sink (#4) + offers a clean
 /// reload. We prove it does something real: boot with a low threshold
@@ -15040,7 +15051,7 @@ async fn watchdog_detects_a_stalled_frame() -> Result<(), Box<dyn std::error::Er
         banner.as_bool(),
         Some(true),
         "after a ~4s main-thread stall the watchdog should surface the reload \
-         banner (src/adapters/watchdog.rs). It did not appear."
+         banner (src/adapters/browser/watchdog.rs). It did not appear."
     );
 
     let log = capture_log(&client).await?;
@@ -15651,7 +15662,7 @@ async fn selecting_a_connector_says_it_needs_a_reload(
 
 /// L1 System Recovery console (`?systemrecovery=1`). The read-only "BIOS"
 /// inventory must render — and the WASM app must NOT boot (recovery owns the
-/// page; `main.rs::start()` bails on the param). This is the gate against the
+/// page; `shell::app::start::start()` bails on the param). This is the gate against the
 /// console silently regressing back to "inert query param" (where it lived
 /// earlier — referenced only in docs, never wired).
 #[tokio::test(flavor = "current_thread")]
@@ -22675,7 +22686,7 @@ async fn the_system_monitor_counts_a_stall_and_closes_a_window() -> Result<(), B
     // rendered a row with no numbers in it. *A capability with one producer
     // reads, from inside, as a capability the surface has.*
     //
-    // ⚠ And the fix that looks obvious is unbuildable: `src/domain/program_host/` reads
+    // ⚠ And the fix that looks obvious is unbuildable: `src/domain/apps/program_host/` reads
     // as in-process and is not. A Programs window delivers
     // `index.html?app-host={key}` through the same `dom::games::render_player`
     // an app uses, so the tick loop is a separate WASM instance in a separate
@@ -30394,7 +30405,7 @@ async fn a_default_profile_can_post_to_its_own_tree_and_the_post_survives_a_relo
 /// on the same origin.
 ///
 /// **The mechanism.** Two tabs at one origin contend for one profile, and the
-/// Web-Lock election (`src/adapters/multitab.rs`) makes the loser **ephemeral on
+/// Web-Lock election (`src/adapters/browser/multitab.rs`) makes the loser **ephemeral on
 /// purpose** — it must not open the shared IndexedDB database. That arm built
 /// its primary with `Peers::new_direct()`, whose keypair is generated **inside
 /// the SDK constructor** and handed back to nobody, so the tab ran as a real,
@@ -33280,7 +33291,7 @@ async fn running_out_of_memory_is_a_reported_death_not_a_frozen_screen(
 /// across an await that never resolves, and no product affordance creates one —
 /// that is a deliberately broken bundle and a different rig, **recorded as owed
 /// in BACKLOG B-16 rather than implied here.** The counting and the threshold
-/// are gated natively (`src/adapters/frame_wedge.rs`, eight tests, ten falsifiers), and
+/// are gated natively (`src/adapters/browser/frame_wedge.rs`, eight tests, ten falsifiers), and
 /// the Rust↔shell name seam by `tests/shell_boot_failure_census.rs` — the hook
 /// is called by string through `Reflect::get`, which fails silently. The call
 /// below is synthetic and everything downstream of it is the production path.

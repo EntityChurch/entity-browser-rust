@@ -20,7 +20,7 @@
 //! ## ⭐ Why this is pure, and native
 //!
 //! Every sentence a person reads here is composed in this module and gated by
-//! `make test` on the native target. The renderer (`crate::dom::app_detail`) is
+//! `make test` on the native target. The renderer (`crate::shell::dom::app_detail`) is
 //! wasm-only, so a value decided there is a value **no gate reads** — `AP79`'s
 //! shape, and the same reason `apps::sources::PublisherLine::text` lives beside
 //! its decision rather than in the DOM.
@@ -30,7 +30,7 @@
 //!
 //! The deployed catalog shape cannot declare `wasm` or `worker` (§5.1 has no
 //! words for them there), so the host *widens* it at the call site —
-//! [`Requires::legacy_catalog_cutover`](crate::app_reach::Requires::legacy_catalog_cutover),
+//! [`Requires::legacy_catalog_cutover`](crate::domain::apps::app_reach::Requires::legacy_catalog_cutover),
 //! the one dated exception to R5 in this crate. A detail view that printed
 //! `entry.requires` would therefore tell a person *"nothing beyond plain
 //! scripts"* about an app the host is about to hand `'wasm-unsafe-eval'` to —
@@ -41,11 +41,11 @@
 //! they are the same value by construction (R5), and when a consent surface
 //! lands (`B-58`, §2.5's `granted`) this is the field it reads.
 
-use crate::app_reach::{Reach, Requires};
-use crate::apps::launcher::{AppPin, LauncherApp};
-use crate::apps::release::PayloadKind;
-use crate::apps::sources::{display_fingerprint, publisher_line, AppRoute, PublisherLine};
-use crate::apps::view::ReleaseView;
+use crate::domain::apps::app_reach::{Reach, Requires};
+use crate::domain::apps::launcher::{AppPin, LauncherApp};
+use crate::domain::apps::release::PayloadKind;
+use crate::domain::apps::sources::{display_fingerprint, publisher_line, AppRoute, PublisherLine};
+use crate::domain::apps::view::ReleaseView;
 
 /// One line of the detail view: a label, the sentence a person reads, and a
 /// stable word for a gate.
@@ -168,7 +168,7 @@ fn what_facts(input: &DetailInput) -> Vec<DetailFact> {
             other => DetailFact::raw("apps.f_kind", "kind-other", other.as_str().to_string()),
         },
         (None, AppPin::Deployed(entry, _)) => {
-            if crate::apps::paths::is_l5_app(entry.app_type.as_deref()) {
+            if crate::domain::apps::paths::is_l5_app(entry.app_type.as_deref()) {
                 DetailFact::t("apps.f_kind", "kind-peer", "apps.v_kind_peer")
             } else {
                 DetailFact::t("apps.f_kind", "kind-web", "apps.v_kind_web")
@@ -231,7 +231,7 @@ fn whence_facts(input: &DetailInput) -> Vec<DetailFact> {
         .as_deref()
         .map(str::trim)
         .filter(|o| !o.is_empty())
-        .and_then(crate::content_site::origins::origin_host)
+        .and_then(crate::domain::content_site::origins::origin_host)
     {
         // ⚠ **`origin-host`, not `origin`** — the publisher row above already
         // carries `PublisherLine`'s own word, one arm of which IS `origin`, and
@@ -357,8 +357,8 @@ fn asked_facts(input: &DetailInput) -> Vec<DetailFact> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app_reach::Origins;
-    use crate::apps::format::AppEntry;
+    use crate::domain::apps::app_reach::Origins;
+    use crate::domain::apps::format::AppEntry;
     use entity_hash::Hash;
 
     const ME: &str = "2KMine";
@@ -368,21 +368,21 @@ mod tests {
     /// pre-`AP-16` arm, where the host grants more than anybody declared and
     /// this surface's whole reason for existing still applies.
     fn deployed(entry: AppEntry) -> LauncherApp {
-        deployed_from(entry, crate::app_reach::CatalogVocabulary::PreCodeCapabilities)
+        deployed_from(entry, crate::domain::apps::app_reach::CatalogVocabulary::PreCodeCapabilities)
     }
 
     /// A deployed app from a catalog that **does** declare them — the normal
     /// case since 2026-11-04, where granted and declared are the same value.
     fn deployed_declaring(entry: AppEntry) -> LauncherApp {
-        deployed_from(entry, crate::app_reach::CatalogVocabulary::DeclaresCodeCapabilities)
+        deployed_from(entry, crate::domain::apps::app_reach::CatalogVocabulary::DeclaresCodeCapabilities)
     }
 
     fn deployed_from(
         entry: AppEntry,
-        vocabulary: crate::app_reach::CatalogVocabulary,
+        vocabulary: crate::domain::apps::app_reach::CatalogVocabulary,
     ) -> LauncherApp {
         LauncherApp {
-            set: crate::apps::paths::APPS_SET,
+            set: crate::domain::apps::paths::APPS_SET,
             id: entry.id.clone(),
             publisher: THEM.into(),
             origin: Some("https://acme.example".into()),
@@ -435,7 +435,7 @@ mod tests {
         assert_eq!(
             value,
             Requires::NONE
-                .granted_for_deployed(crate::app_reach::CatalogVocabulary::PreCodeCapabilities)
+                .granted_for_deployed(crate::domain::apps::app_reach::CatalogVocabulary::PreCodeCapabilities)
                 .to_entries()
                 .join(" \u{b7} "),
         );
@@ -553,9 +553,9 @@ mod tests {
     /// a person can match it against a publisher's catalog.
     #[test]
     fn a_release_that_is_not_held_says_so_in_every_row_it_would_have_filled() {
-        let hash = Hash::compute(crate::apps::release::APP_RELEASE_TYPE, b"absent");
+        let hash = Hash::compute(crate::domain::apps::release::APP_RELEASE_TYPE, b"absent");
         let app = LauncherApp {
-            set: crate::apps::paths::APPS_SET,
+            set: crate::domain::apps::paths::APPS_SET,
             id: "sfx-lab".into(),
             publisher: THEM.into(),
             origin: None,

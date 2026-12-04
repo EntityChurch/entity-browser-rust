@@ -2,10 +2,10 @@
 //! call sites** (RFC 3986 §2.1).
 //!
 //! This exists because the second caller was about to be written. The first is
-//! [`crate::session_config`]'s query reader, whose policy on a malformed escape
+//! [`crate::shell::session_config`]'s query reader, whose policy on a malformed escape
 //! is *"hand the resolver the original bytes"* — deliberate, documented there,
 //! and **fail-closed for something a person typed into a URL bar**. The second
-//! is [`crate::entity_ref`]'s reference parser, whose policy is the opposite:
+//! is [`crate::base::entity_ref`]'s reference parser, whose policy is the opposite:
 //! `APP-CONVENTION-REFERENCE` **`REF-R20`** requires an unparseable reference to
 //! be *refused* rather than tolerantly re-anchored, because *"a tolerant
 //! re-anchoring scan produces a well-formed wrong location and cannot report
@@ -92,7 +92,7 @@ pub fn decode(s: &str) -> Result<Cow<'_, str>, PercentError> {
 
 /// Decode `%XX` escapes, **yielding the original on a malformed one**.
 ///
-/// This is [`crate::session_config`]'s policy and the reason it is spelled out
+/// This is [`crate::shell::session_config`]'s policy and the reason it is spelled out
 /// rather than inlined: that reader feeds a fail-closed resolver, and handing
 /// it undecodable bytes is a better outcome than a panic on a URL somebody
 /// typed. **Do not reach for this in a parser that owes a refusal** — see the

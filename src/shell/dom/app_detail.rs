@@ -5,7 +5,7 @@
 //! like every other structural choice there, so a reload puts you back.
 //!
 //! ⚠ **Nothing is decided here.** Every sentence comes from
-//! [`crate::apps::detail`], which is native and gated — this file places
+//! [`crate::domain::apps::detail`], which is native and gated — this file places
 //! elements. The one thing it owns is `data-fact`, the diagnostic attribute a
 //! browser gate reads, which is the stable word rather than the translated
 //! sentence beside it.
@@ -18,12 +18,12 @@
 
 use web_sys::Element;
 
-use crate::apps::detail::{AppDetail, DetailFact};
-use crate::dom::components::{self, ButtonKind};
-use crate::dom::theme;
-use crate::dom::util;
-use crate::dom::DomCtx;
-use crate::views::games::{DETAIL_EVENT, SAVES_PANEL_EVENT, SELECT_EVENT};
+use crate::domain::apps::detail::{AppDetail, DetailFact};
+use crate::shell::dom::components::{self, ButtonKind};
+use crate::shell::dom::theme;
+use crate::shell::dom::util;
+use crate::shell::dom::DomCtx;
+use crate::shell::views::games::{DETAIL_EVENT, SAVES_PANEL_EVENT, SELECT_EVENT};
 
 /// What the window resolved for the view.
 pub struct DetailView<'a> {
@@ -39,7 +39,7 @@ pub struct DetailView<'a> {
     /// from inside a stranger's catalog invites reading the two as one thing
     /// (the same rule the grid's `saves_entry` follows).
     pub offer_saves: bool,
-    /// ⭐ **The link that opens this app** (`B-134`, `crate::open_link`) —
+    /// ⭐ **The link that opens this app** (`B-134`, `crate::domain::open_link`) —
     /// operator: *"it's hard to share a direct link to an app"*. `None` when
     /// the page has no address to build it from.
     pub link: Option<String>,
@@ -50,7 +50,7 @@ pub struct DetailView<'a> {
 }
 
 /// The install section of the detail view — composed by the window from
-/// [`crate::apps::adoption::standing`] and R13's disposition.
+/// [`crate::domain::apps::adoption::standing`] and R13's disposition.
 pub struct InstallView {
     /// One sentence: where this app stands for this person.
     pub standing: String,
@@ -218,7 +218,7 @@ fn install_section(ctx: &DomCtx, v: &InstallView) -> Element {
     let row = util::create_element("div");
     util::set_attr(&row, "style", theme::ROW_START);
     if let Some(label) = &v.take {
-        let b = components::button_value(ctx, label, ButtonKind::Primary, crate::views::games::TAKE_EVENT, &v.selection);
+        let b = components::button_value(ctx, label, ButtonKind::Primary, crate::shell::views::games::TAKE_EVENT, &v.selection);
         util::set_attr(&b, "data-control", "take");
         util::append(&row, &b);
     }
@@ -227,7 +227,7 @@ fn install_section(ctx: &DomCtx, v: &InstallView) -> Element {
             ctx,
             &crate::i18n::t("apps.uninstall", &[]),
             ButtonKind::Secondary,
-            crate::views::games::UNINSTALL_EVENT,
+            crate::shell::views::games::UNINSTALL_EVENT,
             &v.selection,
         );
         util::set_attr(&b, "data-control", "uninstall");

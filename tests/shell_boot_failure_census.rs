@@ -313,8 +313,8 @@ fn the_service_worker_update_check_waits_for_the_bundle_to_settle() {
 #[test]
 fn the_wedge_reporter_is_wired_across_the_rust_shell_seam() {
     let src = shell_code();
-    let rust = std::fs::read_to_string("src/adapters/frame_wedge.rs")
-        .unwrap_or_else(|e| panic!("census could not read src/adapters/frame_wedge.rs: {e}"));
+    let rust = std::fs::read_to_string("src/adapters/browser/frame_wedge.rs")
+        .unwrap_or_else(|e| panic!("census could not read src/adapters/browser/frame_wedge.rs: {e}"));
 
     for hook in ["__ENTITY_REPORT_WEDGE__", "__ENTITY_WEDGE_RECOVERED__"] {
         assert!(
@@ -325,7 +325,7 @@ fn the_wedge_reporter_is_wired_across_the_rust_shell_seam() {
         );
         assert!(
             rust.contains(hook),
-            "`src/adapters/frame_wedge.rs` no longer names `{hook}`, so the shell's reporter has no \
+            "`src/adapters/browser/frame_wedge.rs` no longer names `{hook}`, so the shell's reporter has no \
              caller. index.html still defines it, which is the shape that reads as wired"
         );
     }

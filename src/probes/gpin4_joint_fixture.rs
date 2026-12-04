@@ -70,7 +70,7 @@ use std::path::PathBuf;
 use entity_hash::Hash;
 use entity_store::MemoryContentStore;
 
-use crate::site_format::{NavItem, SiteManifest, SitePage};
+use crate::base::site_format::{NavItem, SiteManifest, SitePage};
 
 fn fixture_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gpin4-joint")
@@ -328,7 +328,7 @@ fn an_absent_optional_is_not_an_empty_one() {
 ///
 /// `entity-workbench-go` wrote *"we would rather take your directory layout than
 /// propose one"*, and this is that layout: `tests/fixtures/gpin4-joint/source/`,
-/// the content-team `render/` contract [`crate::content_site::ingest`] already consumes
+/// the content-team `render/` contract [`crate::domain::content_site::ingest`] already consumes
 /// — a specified, deterministic emit shape rather than one invented for a gate.
 ///
 /// **What this pins is OUR answer, not the agreed one.** `EXPECTED-INGEST.json`
@@ -359,9 +359,9 @@ fn an_absent_optional_is_not_an_empty_one() {
 /// full root nobody can currently compare against.
 mod source_ingest {
     use super::*;
-    use crate::asset_store;
-    use crate::site_format::SitePage;
-    use crate::content_site::ingest;
+    use crate::adapters::storage::asset_store;
+    use crate::base::site_format::SitePage;
+    use crate::domain::content_site::ingest;
     use entity_store::ContentStore;
     use std::sync::Arc;
 
@@ -439,11 +439,11 @@ mod source_ingest {
                 // did while the path was all-inline, pins nothing a second
                 // implementation could disagree with.
                 "payload": match &a.payload {
-                    crate::site_format::AssetPayload::Inline(b) => serde_json::json!({
+                    crate::base::site_format::AssetPayload::Inline(b) => serde_json::json!({
                         "tag": "inline",
                         "bytes": b.len(),
                     }),
-                    crate::site_format::AssetPayload::Pointer(h) => serde_json::json!({
+                    crate::base::site_format::AssetPayload::Pointer(h) => serde_json::json!({
                         "tag": "pointer",
                         "blob": h.to_hex(),
                     }),
@@ -451,16 +451,16 @@ mod source_ingest {
                     // ingest failed to encode an asset it just read off disk,
                     // and pinning that as an expected value would publish the
                     // failure to the other seat as if it were a decision.
-                    crate::site_format::AssetPayload::Unsupported { tag } => panic!(
+                    crate::base::site_format::AssetPayload::Unsupported { tag } => panic!(
                         "the ingest produced a `{tag}` payload for {name} — our own stager emits \
                          only inline and pointer, so this cannot be a fixture value"
                     ),
-                    crate::site_format::AssetPayload::InvalidForType { tag } => panic!(
+                    crate::base::site_format::AssetPayload::InvalidForType { tag } => panic!(
                         "the ingest produced a `{tag}` payload for {name} — SITE §4 forbids it on \
                          an app/site-asset, so emitting one would publish a schema violation to \
                          the other seat as a fixture value"
                     ),
-                    crate::site_format::AssetPayload::Unreadable => panic!(
+                    crate::base::site_format::AssetPayload::Unreadable => panic!(
                         "the ingest produced an unreadable payload for {name} — that is a defect \
                          here, not a fixture value"
                     ),
@@ -585,7 +585,7 @@ mod source_ingest {
             .expect("the fixture asset is on disk")
             .len() as usize;
         assert!(
-            source_len > crate::site_format::INLINE_PAYLOAD_MAX,
+            source_len > crate::base::site_format::INLINE_PAYLOAD_MAX,
             "the fixture's asset must clear the 16 KiB ceiling or this test measures nothing: \
              {name} is {source_len} bytes"
         );
@@ -609,7 +609,7 @@ mod source_ingest {
         let recipe_blob = entity_content::create_blob_fastcdc(
             &recipe,
             &raw,
-            crate::site_format::CANONICAL_CHUNK_SIZE,
+            crate::base::site_format::CANONICAL_CHUNK_SIZE,
         )
         .expect("the canonical chunker runs");
         assert_eq!(

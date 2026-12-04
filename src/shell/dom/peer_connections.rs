@@ -1,5 +1,5 @@
 //! Peer Connections DOM renderer — pure consumer of
-//! [`PeerConnectionsOutput`](crate::views::peer_connections::output::PeerConnectionsOutput).
+//! [`PeerConnectionsOutput`](crate::shell::views::peer_connections::output::PeerConnectionsOutput).
 //!
 //! Structured per REFERENCE-UI-DESIGN: one job per group, bounded cards (S2),
 //! repeated records as tables (S7), one authorization vocabulary via the shared
@@ -8,12 +8,12 @@
 
 use wasm_bindgen::JsCast;
 
-use crate::action::Action;
-use crate::dom::components::{self, ConnState};
-use crate::dom::theme;
-use crate::dom::util::{self, DomCtx};
-use crate::views::peer_connections::model::generate_qr_svg;
-use crate::views::peer_connections::output::PeerConnectionsOutput;
+use crate::shell::action::Action;
+use crate::shell::dom::components::{self, ConnState};
+use crate::shell::dom::theme;
+use crate::shell::dom::util::{self, DomCtx};
+use crate::shell::views::peer_connections::model::generate_qr_svg;
+use crate::shell::views::peer_connections::output::PeerConnectionsOutput;
 
 use web_sys::Element;
 
@@ -24,7 +24,7 @@ const ADDRESS_FIELD: &str = "address";
 ///
 /// The address is the only required one. The peer-id used to sit at the top of
 /// this form as a mandatory Base58 string; it is
-/// [`ConnectorDraft::expect_peer_id`](crate::connectors::ConnectorDraft), an
+/// [`ConnectorDraft::expect_peer_id`](crate::adapters::connectivity::connectors::ConnectorDraft), an
 /// optional pin, and it lives behind Advanced with the rest of what most people
 /// never fill in.
 const CONNECTOR_ADDR_FIELD: &str = "connector_addr";
@@ -114,7 +114,7 @@ fn render_bound_header(parent: &Element, output: &PeerConnectionsOutput, ctx: &D
 /// looking. Pressing Connect and being told nothing is indistinguishable from a
 /// dead button (D13).
 fn render_connect_outcome(card: &Element, output: &PeerConnectionsOutput) {
-    use crate::connect_attempt::ConnectOutcome;
+    use crate::adapters::runtime::connect_attempt::ConnectOutcome;
     let Some((addr, outcome)) = &output.last_attempt else {
         return;
     };
@@ -138,7 +138,7 @@ fn render_connect_outcome(card: &Element, output: &PeerConnectionsOutput) {
 
 /// Where the last *Find peers here* press has got to, beside the button.
 fn render_find_outcome(card: &Element, output: &PeerConnectionsOutput) {
-    use crate::views::peer_connections::model::FindPeers;
+    use crate::shell::views::peer_connections::model::FindPeers;
     let Some(find) = &output.find else {
         return;
     };
@@ -213,7 +213,7 @@ fn render_known_devices(parent: &Element, output: &PeerConnectionsOutput, ctx: &
         let action_cell = {
             let wrap = util::create_element("div");
             wrap.set_attribute("style", "display:flex;gap:6px").ok();
-            if !kp.addr.is_empty() && kp.status != crate::peer_liveness::ConnDisplay::Connected {
+            if !kp.addr.is_empty() && kp.status != crate::adapters::connectivity::peer_liveness::ConnDisplay::Connected {
                 let btn = components::button_action(
                     ctx,
                     &crate::i18n::t("peers.reconnect", &[]),
@@ -407,7 +407,7 @@ fn render_scan_qr(card: &Element, ctx: &DomCtx) {
         ctx.listen(&scan_details, "toggle", move |_| {
             if !*init_ref.borrow() {
                 *init_ref.borrow_mut() = true;
-                crate::dom::scanner::create_scanner(
+                crate::shell::dom::scanner::create_scanner(
                     &container_ref,
                     on_scan.clone(),
                     active.clone(),
@@ -461,7 +461,7 @@ fn render_pairing_qr(parent: &Element, output: &PeerConnectionsOutput, ctx: &Dom
 /// The localized word for a running meet's mode, plus its input when there is
 /// one to show. The mode arrives as the protocol's English tag (`tag` /
 /// `secret` / `lobby`) precisely so this can be a locale's own word instead.
-fn meet_mode_label(status: &crate::views::peer_connections::output::MeetStatusRow) -> String {
+fn meet_mode_label(status: &crate::shell::views::peer_connections::output::MeetStatusRow) -> String {
     let key = match status.mode_name.as_str() {
         "secret" => "peerconn.meet_mode_secret",
         "lobby" => "peerconn.meet_mode_lobby",
@@ -481,8 +481,8 @@ fn meet_mode_label(status: &crate::views::peer_connections::output::MeetStatusRo
 /// and nothing else. **`NotSearching` renders empty rather than "0"**: the
 /// caller only reaches here while searching, and a zero is a countdown to
 /// nothing, which is the shape this whole line exists to remove.
-fn meet_time_left(left: crate::views::peer_connections::output::TimeLeft) -> String {
-    use crate::views::peer_connections::output::TimeLeft;
+fn meet_time_left(left: crate::shell::views::peer_connections::output::TimeLeft) -> String {
+    use crate::shell::views::peer_connections::output::TimeLeft;
     match left {
         TimeLeft::Minutes(n) => crate::i18n::t("peerconn.meet_time_minutes", &[("n", &n.to_string())]),
         TimeLeft::UnderAMinute => crate::i18n::t("peerconn.meet_time_under_minute", &[]),
@@ -491,7 +491,7 @@ fn meet_time_left(left: crate::views::peer_connections::output::TimeLeft) -> Str
 }
 
 /// **Meet at a name** — the `lobby` / `tag` / `secret` modes
-/// (`crate::rendezvous`), the localized surface over the `meet` shell verb.
+/// (`crate::adapters::connectivity::rendezvous`), the localized surface over the `meet` shell verb.
 ///
 /// One bounded card (S2), the results a table (S7), shared atoms (S8). The
 /// section reports its own state throughout — searching, the reason it stopped,
@@ -745,7 +745,7 @@ fn render_meet(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomCtx) {
 /// is in force.
 ///
 /// Same four operations as the `connector` shell verb (add / use / rm / check),
-/// driving the same [`crate::connectors`] functions: one model, two surfaces.
+/// driving the same [`crate::adapters::connectivity::connectors`] functions: one model, two surfaces.
 /// The rows are a table (S7 — repeated records), the whole thing one bounded
 /// card (S2), and the actions are the shared button atoms (S8).
 ///
@@ -781,7 +781,7 @@ fn render_connectors(parent: &Element, output: &PeerConnectionsOutput, ctx: &Dom
             "",
         ]);
         for c in &output.connectors {
-            use crate::views::peer_connections::output::ConnectorSource;
+            use crate::shell::views::peer_connections::output::ConnectorSource;
             let from_link = c.source == ConnectorSource::Session;
 
             // `●` marks the selection — the same glyph `connector ls` prints,
@@ -914,7 +914,7 @@ fn render_connectors(parent: &Element, output: &PeerConnectionsOutput, ctx: &Dom
 ///
 /// So: **Address**, and a **Label** if you want one. The peer-id moved behind
 /// Advanced and changed meaning (see
-/// [`ConnectorDraft`](crate::connectors::ConnectorDraft)) — it is now an
+/// [`ConnectorDraft`](crate::adapters::connectivity::connectors::ConnectorDraft)) — it is now an
 /// expectation checked against the dial, which is a thing worth having and a
 /// thing the old required field never did.
 ///

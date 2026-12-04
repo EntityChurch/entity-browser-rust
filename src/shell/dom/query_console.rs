@@ -1,19 +1,19 @@
 //! Query Console DOM renderer — pure consumer of
-//! [`QueryConsoleOutput`](crate::views::query_console::output::QueryConsoleOutput).
+//! [`QueryConsoleOutput`](crate::shell::views::query_console::output::QueryConsoleOutput).
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use wasm_bindgen::JsCast;
 
-use crate::action::Action;
-use crate::dom::components;
-use crate::dom::event_log;
-use crate::dom::theme;
-use crate::dom::util::{self, DomCtx};
-use crate::views::query_console::model::build_expression_from_fields;
-use crate::views::query_console::output::{QueryConsoleOutput, QueryFields};
-use crate::window::WindowId;
+use crate::shell::action::Action;
+use crate::shell::dom::components;
+use crate::shell::dom::event_log;
+use crate::shell::dom::theme;
+use crate::shell::dom::util::{self, DomCtx};
+use crate::shell::views::query_console::model::build_expression_from_fields;
+use crate::shell::views::query_console::output::{QueryConsoleOutput, QueryFields};
+use crate::shell::windowing::window::WindowId;
 
 use web_sys::Element;
 

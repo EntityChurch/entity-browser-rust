@@ -221,7 +221,7 @@ Each layer-crossing: the **currency** (data shape that crosses), the **seam**
 |---|---|---|---|
 | **A. DOM → app** | `Action` enum | `DomCtx` → `process_actions` (`src/shell/action.rs`, `src/shell/app/mod.rs`) | wrong-peer routing; sync-vs-async action dispatch |
 | **B. WASM ↔ JS** | `JsValue` / CBOR / `Closure` | wasm-bindgen | `Closure::forget` leak (AP1); stale DOM handle; relying on JS GC for Rust drop |
-| **C. main ↔ Worker** | `postMessage` + `MessagePort` + transferables | `xworker_broker` / `WebTransport::with_control_port` (`src/adapters/peers.rs`) | port lifecycle (D14); init-message race; unregister-on-delete (AP9) |
+| **C. main ↔ Worker** | `postMessage` + `MessagePort` + transferables | `xworker_broker` / `WebTransport::with_control_port` (`src/adapters/entity/peers.rs`) | port lifecycle (D14); init-message race; unregister-on-delete (AP9) |
 | **D. app ↔ kernel** | L0 sync `store()` / L1 dispatched `get/put` | `PeerContext` (`Peers::peer_context*`) | L0 security opt-out (D2); **defaults-to-primary peer-scoping (AP2)**; spec drift (AP6) |
 | **E. arm split** | Direct (main thread) vs Worker (process) | `Sdk::Direct` / `Sdk::Worker` (`peers.rs:378-394`) | **Direct-only API on Worker arm → panic → freeze (AP3/AP4)** |
 | **F. app ↔ store** | CBOR entity → OPFS/IDB/in-mem | `persistence.rs`, OPFS tombstone path | offline-wipe (AP8); WebKitGTK OPFS-gap; orphan accumulation (D9) |
@@ -275,7 +275,7 @@ every other section justifies one line.
     clone; `SharedArrayBuffer` / WASM threads are off the table.** Enabling them
     needs COOP/COEP headers, which forfeit cross-origin embedding (third-party
     iframes/scripts) — a decision we have *not* made (verified: no SAB, no
-    COOP/COEP — `src/adapters/capabilities.rs`). So lean/batch the wire; don't design for
+    COOP/COEP — `src/adapters/browser/capabilities.rs`). So lean/batch the wire; don't design for
     shared memory. [D14]
 13. **Never cache a JS-held WASM memory view (`Uint8Array` over
     `memory.buffer`) across an allocating call.** A `Vec`/`String` growth can
@@ -289,7 +289,7 @@ every other section justifies one line.
     The sync access handle is exclusive per file; **Web Locks does not lock OPFS
     files** — same-origin single-writer coordination is *ours*. Two tabs share
     one keypair → one peer_id → one OPFS root, so the second tab must be detected
-    and held off (the multi-tab guard, `src/adapters/multitab.rs`, is the enforcement
+    and held off (the multi-tab guard, `src/adapters/browser/multitab.rs`, is the enforcement
     point — a Web Locks leader election keyed on the peer_id). The IndexedDB
     default needs the same guard for a different reason: the database would
     accept two writers, but each tab holds the index in memory, so a second

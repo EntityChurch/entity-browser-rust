@@ -24,7 +24,7 @@
 //!   (free — no eval) and never re-created; only each row's value `<pre>` is
 //!   patched in place on refresh.
 //! - **Change detection** reuses the store's own content hash
-//!   ([`entity_store::LocationEntry::hash`], via [`crate::peers::Peers`]'s
+//!   ([`entity_store::LocationEntry::hash`], via [`crate::adapters::entity::peers::Peers`]'s
 //!   `tree_listing`) instead of re-hashing the decoded preview — exact and
 //!   free (the tree_listing walk already computed it).
 
@@ -38,11 +38,11 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::Element;
 
-use crate::dom::util;
-use crate::peers::Peers;
-use crate::program_host::descriptor::ProgramDescriptor;
-use crate::program_host::host;
-use crate::program_host::sexpr::{self, HashResolver};
+use crate::shell::dom::util;
+use crate::adapters::entity::peers::Peers;
+use crate::domain::apps::program_host::descriptor::ProgramDescriptor;
+use crate::domain::apps::program_host::host;
+use crate::domain::apps::program_host::sexpr::{self, HashResolver};
 
 /// Debug-panel styling, appended alongside [`super::onscreen::CONTROLS_CSS`].
 /// `.ah-debug` is hidden by default (`data-mode="hidden"`, same show/hide
@@ -216,7 +216,7 @@ fn build_row(
 // resolved to the entity it names and recursively rendered in turn.
 //
 // [`build_hash_index`] does that resolution the only way available here (no
-// hash-indexed store API on `Peers` — see `src/adapters/peers.rs`): walk the whole
+// hash-indexed store API on `Peers` — see `src/adapters/entity/peers.rs`): walk the whole
 // program namespace once via `tree_listing` (already the same call
 // [`refresh`] makes for the static-bundle listing) and index every entity's
 // own content hash → its path, so a hash-ref found inside a decoded node can
@@ -240,7 +240,7 @@ fn build_hash_index(peers: &Peers, peer_id: &str, ns: &str) -> BTreeMap<String, 
 }
 
 // The pure compute-IR → s-expression renderer, the CBOR pretty-printer, and
-// the CBOR helpers moved to `crate::program_host::sexpr` so `make test` can
+// the CBOR helpers moved to `crate::domain::apps::program_host::sexpr` so `make test` can
 // cover the node→Lisp mapping natively (this module is wasm-only). This file
 // keeps only the `Peers`-backed glue: the hash index, the resolver, and the
 // DOM panel. See that module + `AUDIT-L5-COMPUTE-HOST-FOUNDATION-2026-08-01` #3.

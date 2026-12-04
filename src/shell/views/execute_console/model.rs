@@ -10,10 +10,10 @@ use std::sync::{Arc, Mutex};
 use entity_entity::Entity;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 
-use crate::views::{EventCategory, EventEntry};
-use crate::window::WindowId;
+use crate::shell::views::{EventCategory, EventEntry};
+use crate::shell::windowing::window::WindowId;
 
 use super::output::{
     ExecuteConsoleOutput, ExecuteMode, GuidedView, HandlerOption, OperationOption, PeerOption,
@@ -47,7 +47,7 @@ impl Default for ExecuteState {
 
 /// Entity type of this window's persisted state. Window ids are reused across
 /// a reload, so a foreign type's state can sit at this path — see
-/// [`crate::views::entity_tree::model::STATE_TYPE`] for the full reason.
+/// [`crate::shell::views::entity_tree::model::STATE_TYPE`] for the full reason.
 pub const STATE_TYPE: &str = "app/state/execute_console";
 
 impl ExecuteState {
@@ -157,7 +157,7 @@ pub struct ExecuteConsoleModel {
     /// codepath is uniform.
     handlers: Arc<Mutex<Vec<entity_sdk::HandlerInfo>>>,
     handlers_for_peer: Arc<Mutex<Option<String>>>,
-    event_log: crate::event_log_cache::EventLogCache,
+    event_log: crate::shell::event_log_cache::EventLogCache,
 }
 
 impl ExecuteConsoleModel {
@@ -168,14 +168,14 @@ impl ExecuteConsoleModel {
             inner: Arc::new(Mutex::new(ExecuteState::default())),
             handlers: Arc::new(Mutex::new(Vec::new())),
             handlers_for_peer: Arc::new(Mutex::new(None)),
-            event_log: crate::event_log_cache::EventLogCache::new(),
+            event_log: crate::shell::event_log_cache::EventLogCache::new(),
             hydrated: Arc::new(AtomicBool::new(false)),
         }
     }
 
     /// Borrow the event-log cache so the factory can install the
     /// per-event subscription on it.
-    pub fn event_log_cache(&self) -> &crate::event_log_cache::EventLogCache {
+    pub fn event_log_cache(&self) -> &crate::shell::event_log_cache::EventLogCache {
         &self.event_log
     }
 
@@ -190,7 +190,7 @@ impl ExecuteConsoleModel {
     }
 
     /// AP41's correction, through the shared machinery
-    /// (`crate::window_hydration`), which owns the three traps.
+    /// (`crate::shell::windowing::window_hydration`), which owns the three traps.
     ///
     /// **Assign, not merge:** every field of `ExecuteState` appears in `to_entity`, so a
     /// decoded state is a complete state and there is no session-only half to
@@ -199,10 +199,10 @@ impl ExecuteConsoleModel {
     fn hydration_job(
         &self,
         peers: &Peers,
-    ) -> Option<impl std::future::Future<Output = crate::window::Hydration> + 'static> {
+    ) -> Option<impl std::future::Future<Output = crate::shell::windowing::window::Hydration> + 'static> {
         let inner = self.inner.clone();
         let w = self.inner.clone();
-        crate::window_hydration::durable_hydration_job(
+        crate::shell::windowing::window_hydration::durable_hydration_job(
             peers,
             &self.peer_id,
             self.state_path(peers),
@@ -214,10 +214,10 @@ impl ExecuteConsoleModel {
     }
 
     #[cfg(test)]
-    pub async fn hydrate_durable(&self, peers: &Peers) -> crate::window::Hydration {
+    pub async fn hydrate_durable(&self, peers: &Peers) -> crate::shell::windowing::window::Hydration {
         match self.hydration_job(peers) {
             Some(job) => job.await,
-            None => crate::window::Hydration::AlreadyResolved,
+            None => crate::shell::windowing::window::Hydration::AlreadyResolved,
         }
     }
 
@@ -225,7 +225,7 @@ impl ExecuteConsoleModel {
     /// window factory runs inside the synchronous frame loop and cannot await.
     #[cfg(target_arch = "wasm32")]
     pub fn spawn_hydrate_durable(&self, peers: &Peers) {
-        crate::window_hydration::spawn_hydration(self.hydration_job(peers));
+        crate::shell::windowing::window_hydration::spawn_hydration(self.hydration_job(peers));
     }
 
     /// Refresh the cached handler list for the currently-active peer.
@@ -235,7 +235,7 @@ impl ExecuteConsoleModel {
     /// the same peer is already in flight, this still spawns another;
     /// the last write wins (which is fine for handler lists since
     /// they're slow-changing).
-    pub fn refresh_handlers(&self, peers: &Peers, dirty: crate::window_watch::DirtyFlag) {
+    pub fn refresh_handlers(&self, peers: &Peers, dirty: crate::adapters::entity::window_watch::DirtyFlag) {
         let pid = self.inner.lock().unwrap().active_peer_id(&self.peer_id).to_string();
         let fut = peers.discover_handlers_async(&pid);
         let handlers_slot = self.handlers.clone();
@@ -350,17 +350,17 @@ impl ExecuteConsoleModel {
             value: "local".into(),
             label: crate::i18n::t(
                 "executeconsole.local",
-                &[("peer", &crate::views::display_name(peers, &self.peer_id))],
+                &[("peer", &crate::shell::views::display_name(peers, &self.peer_id))],
             ),
             selected: state.selected_peer == "local",
         }];
-        let connected: Vec<String> = crate::connections::read_connected(peers);
+        let connected: Vec<String> = crate::adapters::connectivity::connections::read_connected(peers);
         for rpid in &connected {
             peer_options.push(PeerOption {
                 value: rpid.clone(),
                 label: crate::i18n::t(
                     "label.remote_option",
-                    &[("name", &crate::views::display_name(peers, rpid))],
+                    &[("name", &crate::shell::views::display_name(peers, rpid))],
                 ),
                 selected: state.selected_peer == *rpid,
             });

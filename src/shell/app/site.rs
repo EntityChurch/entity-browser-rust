@@ -10,7 +10,7 @@
 #[cfg(target_arch = "wasm32")]
 use super::EntityApp;
 #[cfg(target_arch = "wasm32")]
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 
 /// The Site Mode surface's state.
 #[cfg(target_arch = "wasm32")]
@@ -19,7 +19,7 @@ pub(super) struct SiteSurface {
     /// outside the shadow root). Kept alive for the page lifetime —
     /// dropping the app drops these (D12). Wired once at boot; never read
     /// again (the field IS the keep-alive, hence the `_`).
-    _toggle_closures: crate::window::ClosureVec,
+    _toggle_closures: crate::shell::windowing::window::ClosureVec,
     /// Last session config applied to the DOM, so [`SiteSurface::apply`]
     /// only touches the container class / toggle when it actually
     /// changed (cheap idempotent guard against per-frame churn).
@@ -29,12 +29,12 @@ pub(super) struct SiteSurface {
     /// converges on the next frame. It records what the DOM SHOWS, which is the
     /// one thing `ToggleSiteMode` must negate (the visible surface, not the
     /// stored flag a `?site=` override desyncs from it).
-    last_state: Option<crate::session_config::SessionConfig>,
+    last_state: Option<crate::shell::session_config::SessionConfig>,
     /// The Site Mode overlay surface — renders the active content site
     /// into `#site-layer` while the overlay is active. `Some` whenever
     /// the DOM renderer initialized. Distinct from any Content Site
     /// *window*: app-level nav state, reuses the same renderer.
-    pub(super) overlay: Option<crate::dom::site_overlay::SiteOverlay>,
+    pub(super) overlay: Option<crate::shell::dom::site_overlay::SiteOverlay>,
     /// Set when a `?site=` deep link booted us straight into the site overlay
     /// ([F3]). Forces the overlay on for THIS session without touching the
     /// durable config (ephemeral, like the `?boot_window=` maximize override) —
@@ -76,8 +76,8 @@ impl SiteSurface {
     /// `toggle_closures` keep the status-bar toggle wired by
     /// `dom::util::wire_site_toggle`; `overlay` is `None` without a DOM.
     pub(super) fn new(
-        toggle_closures: crate::window::ClosureVec,
-        overlay: Option<crate::dom::site_overlay::SiteOverlay>,
+        toggle_closures: crate::shell::windowing::window::ClosureVec,
+        overlay: Option<crate::shell::dom::site_overlay::SiteOverlay>,
     ) -> Self {
         Self {
             _toggle_closures: toggle_closures,
@@ -121,8 +121,8 @@ impl EntityApp {
     /// to date** — written into MY store at the natural
     /// `/{foreign}/sites/{site}/manifest` cached-foreign address + a provenance
     /// record, exactly like the resolver's on-navigate write-through
-    /// ([`crate::content_site::resolver`] `persist_to_cache`), but eagerly and
-    /// for ALL sites. This is what lets [`crate::content_site::discovery::scan_local_sites`]
+    /// ([`crate::domain::content_site::resolver`] `persist_to_cache`), but eagerly and
+    /// for ALL sites. This is what lets [`crate::domain::content_site::discovery::scan_local_sites`]
     /// enumerate a freshly-published peer's whole site set so the directory rail
     /// shows every site up front. Manifest-only (lightweight); page bodies fetch
     /// lazily on first visit. Borrows nothing across the await — grabs a
@@ -134,7 +134,7 @@ impl EntityApp {
     /// The sync snapshot taken up front used to be a **presence set**, and a
     /// site in it was skipped outright — so a returning profile's directory rail
     /// showed whatever titles it first saw, for the life of the profile, while
-    /// its sibling [`crate::content_site::discovery::warm_peer_sites`] refetched
+    /// its sibling [`crate::domain::content_site::discovery::warm_peer_sites`] refetched
     /// every manifest unconditionally. Two functions that each other's comments
     /// call siblings, disagreeing about when a copy is current.
     ///
@@ -145,8 +145,8 @@ impl EntityApp {
     /// page bodies were never affected — `resolve_closure_via` is a pure-network
     /// two-hop — so what went stale was the directory listing, not the content.
     pub(super) fn precache_origin_sites(&self, me: &str) {
-        use crate::content_site::foreign_cache::{self, Currency, ForeignArtifact};
-        use crate::content_site::{cache, discovery, http_poll, origins};
+        use crate::domain::content_site::foreign_cache::{self, Currency, ForeignArtifact};
+        use crate::domain::content_site::{cache, discovery, http_poll, origins};
 
         let origins_list = origins::list_origins(&self.peer_manager, me);
         // What we currently hold, as PINS rather than as a presence set — see
@@ -248,7 +248,7 @@ impl SiteSurface {
     /// fight. This stays site-only.
     pub(super) fn apply(&mut self, peers: &Peers) {
         let pid = peers.system_peer_id().to_string();
-        let mut cfg = crate::session_config::read(peers, &pid);
+        let mut cfg = crate::shell::session_config::read(peers, &pid);
         // A `?site=` deep link ([F3]) forces the overlay on for this session,
         // without persisting — OR it into the per-frame `active` read.
         if self.deeplink_active {
@@ -266,12 +266,12 @@ impl SiteSurface {
             // The escape forces the CHROME surface for this per-frame read, so
             // the toggle-visibility gate below re-exposes the toggle even for a
             // Window/Site deployment (the operator explicitly asked for chrome).
-            cfg.boot_surface = crate::session_config::BootSurface::Chrome;
+            cfg.boot_surface = crate::shell::session_config::BootSurface::Chrome;
         }
         if self.last_state.as_ref() == Some(&cfg) {
             return;
         }
-        crate::dom::util::set_container_mode(if cfg.active {
+        crate::shell::dom::util::set_container_mode(if cfg.active {
             "mode-site"
         } else {
             "mode-dom"
@@ -283,8 +283,8 @@ impl SiteSurface {
         // only when the toggle is exposed AND a site is actually available
         // (no site configured ⇒ inert, so it can't drop you into an empty
         // surface).
-        crate::dom::util::set_status_bar_visible(!cfg.active);
-        crate::dom::util::set_site_toggle(cfg.status_toggle_visible(), cfg.active);
+        crate::shell::dom::util::set_status_bar_visible(!cfg.active);
+        crate::shell::dom::util::set_site_toggle(cfg.status_toggle_visible(), cfg.active);
         self.last_state = Some(cfg);
     }
 }

@@ -4,7 +4,7 @@
 //! editor UI state (selection, current directory, collapse/preview toggles). No
 //! behaviour, so they unit-test without WASM.
 
-use crate::views::entity_tree::tree::VisibleRow;
+use crate::shell::views::entity_tree::tree::VisibleRow;
 
 /// A one-line status message after an action (create / save / validation error).
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1,5 +1,5 @@
 //! File Transfer DOM renderer — pure consumer of
-//! [`FileTransferOutput`](crate::views::file_transfer::output::FileTransferOutput).
+//! [`FileTransferOutput`](crate::shell::views::file_transfer::output::FileTransferOutput).
 //!
 //! List/Pull both dispatch through the shared `Action::Execute` path
 //! (Action → handle_execute → ops::execute → event log), so results land in
@@ -9,12 +9,12 @@
 
 use wasm_bindgen::JsCast;
 
-use crate::action::Action;
-use crate::dom::components::{self, AuthState};
-use crate::dom::event_log;
-use crate::dom::theme;
-use crate::dom::util::{self, DomCtx};
-use crate::views::file_transfer::output::{FileRow, FileTransferOutput, TargetAccess};
+use crate::shell::action::Action;
+use crate::shell::dom::components::{self, AuthState};
+use crate::shell::dom::event_log;
+use crate::shell::dom::theme;
+use crate::shell::dom::util::{self, DomCtx};
+use crate::shell::views::file_transfer::output::{FileRow, FileTransferOutput, TargetAccess};
 
 use web_sys::Element;
 
@@ -349,7 +349,7 @@ fn render_tree_row(list: &Element, row: &FileRow, ctx: &DomCtx) {
 }
 
 /// Pull the currently-selected file — to this device's downloads, or into My
-/// files (`crate::user_files`), which keeps it privately in this browser. Both
+/// files (`crate::domain::files::user_files`), which keeps it privately in this browser. Both
 /// inert (dimmed, no handler) when nothing is selected, and while a pull is
 /// running (B-13): there is one report slot, so a second press would overwrite
 /// the only report of the first.
@@ -405,7 +405,7 @@ fn render_pull_selected(parent: &Element, output: &FileTransferOutput, ctx: &Dom
 /// **Success renders nothing** — the download, or the new My files row, is the
 /// feedback, as on the offer card.
 fn render_pull_status(parent: &Element, output: &FileTransferOutput, ctx: &DomCtx) {
-    use crate::pull_attempt::PullOutcome;
+    use crate::adapters::runtime::pull_attempt::PullOutcome;
     let Some(rec) = ctx.pull_attempt.read() else { return };
     if rec.target != output.selected_target {
         return;
@@ -473,7 +473,7 @@ fn picker_shell(
     kind: components::ButtonKind,
     field: &str,
     pick: Pick,
-) -> (Element, crate::offer_attempt::OfferAttempt, std::rc::Rc<dyn Fn()>) {
+) -> (Element, crate::adapters::runtime::offer_attempt::OfferAttempt, std::rc::Rc<dyn Fn()>) {
     // Visually hidden, not `display:none` — the why (and the measured limit of
     // the why) is on `components::hidden_file_input`.
     let input = components::hidden_file_input(&format!("{field}-input"));
@@ -562,8 +562,8 @@ fn picker_shell(
         let asked_at = asked_at.clone();
         ctx.listen(&input, "cancel", move |_| {
             let elapsed = js_sys::Date::now() - asked_at.get();
-            if asked_at.get() > 0.0 && elapsed < crate::file_offer::PICKER_AUTO_DISMISS_MS {
-                let why = crate::file_offer::picker_auto_dismissed_message(elapsed);
+            if asked_at.get() > 0.0 && elapsed < crate::domain::files::file_offer::PICKER_AUTO_DISMISS_MS {
+                let why = crate::domain::files::file_offer::picker_auto_dismissed_message(elapsed);
                 web_sys::console::error_1(&format!("file picker auto-dismissed: {why}").into());
                 attempt.set_failed("", &why);
                 wake();
@@ -656,7 +656,7 @@ pub(crate) fn file_picker_with(
         // nothing. `File.size` is free and needs no read.
         let size = file.size() as u64;
         if size > crate::base::bytes::MAX_OFFER_BYTES {
-            attempt.set_failed(&filename, &crate::file_offer::too_large_message(&filename, size));
+            attempt.set_failed(&filename, &crate::domain::files::file_offer::too_large_message(&filename, size));
             wake();
             continue;
         }
@@ -713,7 +713,7 @@ fn render_upload_controls(parent: &Element, output: &FileTransferOutput, ctx: &D
             }
             actions.borrow_mut().push(Action::UploadFile {
                 peer_id: peer_id.clone(),
-                handler_uri: crate::local_files::handler_uri(&target),
+                handler_uri: crate::domain::files::local_files::handler_uri(&target),
                 path: format!("{}{}", prefix, filename),
                 bytes,
                 window_id,
@@ -864,7 +864,7 @@ fn render_offer_controls(parent: &Element, output: &FileTransferOutput, ctx: &Do
     util::append(parent, &card);
 }
 
-/// Files apps kept **privately** (`crate::kept_files`) live in File Manager now,
+/// Files apps kept **privately** (`crate::domain::files::kept_files`) live in File Manager now,
 /// one home for this device's own files; this card only says how many there are
 /// and opens it. Nothing renders when there are none.
 fn render_kept_files(parent: &Element, output: &FileTransferOutput, ctx: &DomCtx) {
@@ -885,7 +885,7 @@ fn render_kept_files(parent: &Element, output: &FileTransferOutput, ctx: &DomCtx
 fn open_files_button(ctx: &DomCtx, label_key: &str, field: &str) -> Element {
     let b = components::button_el(&crate::i18n::t(label_key, &[]), components::ButtonKind::Secondary);
     b.set_attribute("data-field", field).ok();
-    ctx.on_action(&b, "click", Action::OpenWindow { type_name: crate::views::files::TYPE_NAME });
+    ctx.on_action(&b, "click", Action::OpenWindow { type_name: crate::shell::views::files::TYPE_NAME });
     b
 }
 
@@ -904,7 +904,7 @@ fn open_files_button(ctx: &DomCtx, label_key: &str, field: &str) -> Element {
 /// success line above a list containing the same file is noise, and worse, it
 /// would survive a withdrawal and contradict the list it sits on.
 pub(crate) fn render_offer_status(parent: &Element, ctx: &DomCtx) {
-    use crate::offer_attempt::OfferOutcome;
+    use crate::adapters::runtime::offer_attempt::OfferOutcome;
     let Some((filename, outcome)) = ctx.offer_attempt.read() else { return };
     let el = match outcome {
         // The catalog's own "Loading…" plus the file, because on a slow read

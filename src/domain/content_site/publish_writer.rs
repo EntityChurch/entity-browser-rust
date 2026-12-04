@@ -27,7 +27,7 @@ use std::path::Path;
 
 use entity_entity::Entity;
 
-use crate::site_format::{SiteAsset, SiteManifest, SitePage};
+use crate::base::site_format::{SiteAsset, SiteManifest, SitePage};
 use super::read::OwnedSite;
 use super::signed_root::RootProjector;
 
@@ -208,7 +208,7 @@ fn write_pages_list(
 /// signature per release, and §2.4's one catalog over the lot
 /// (`PROPOSAL-APP-CONVENTION-APPLICATION` §2.1 / §2.3 / §2.4 / §3 / R13).
 ///
-/// This is what [`crate::publish_axes::AppsAxis`] projects after `B-62`
+/// This is what [`crate::domain::publish_axes::AppsAxis`] projects after `B-62`
 /// increment 6c; [`emit_app_set`] below is the shape it replaces and lives on
 /// only for the deployed-tree fixtures.
 ///
@@ -218,7 +218,7 @@ fn write_pages_list(
 /// tree with no signer. **This emitter cannot**, because R13 needs
 /// [`RootProjector::sign_detached`]: a release published without its signature
 /// reads back as `ExchangeDisposition::ListableOnly` at every consumer
-/// (`crate::apps::foreign`), which is *we could not attribute this* — so an
+/// (`crate::domain::apps::foreign`), which is *we could not attribute this* — so an
 /// emitter that merely skipped the signature when handed `None` would produce an
 /// **unattributable publication** and report success. The type refuses instead.
 ///
@@ -234,9 +234,9 @@ fn write_pages_list(
 pub fn emit_application(
     dir: &Path,
     peer_id: &str,
-    minted: &[crate::apps::mint::MintedApp],
-    catalog: &crate::apps::catalog::AppCatalog,
-    dataset_files: &[crate::apps::assets::IngestedBundle],
+    minted: &[crate::domain::apps::mint::MintedApp],
+    catalog: &crate::domain::apps::catalog::AppCatalog,
+    dataset_files: &[crate::domain::apps::assets::IngestedBundle],
     prefix: &str,
     root: &mut RootProjector,
 ) -> Result<usize, String> {
@@ -248,7 +248,7 @@ pub fn emit_application(
     //    them under a tree key as well would publish the same bytes twice and
     //    make the content address stop being the dedup. Same door, same reason,
     //    as an oversized site figure's blob.
-    for entity in crate::apps::mint::content_closure(minted) {
+    for entity in crate::domain::apps::mint::content_closure(minted) {
         root.put_only(&entity);
     }
     // 2. The dataset FILES. ⚠ Not in the mint's closure on purpose — they are
@@ -264,7 +264,7 @@ pub fn emit_application(
     //    `peer_id` — R7's first structural answer, so there is no call here
     //    that could file a held app under ours.
     for app in minted {
-        let key = crate::apps::catalog::release_key(&app.release, &app.entity.content_hash);
+        let key = crate::domain::apps::catalog::release_key(&app.release, &app.entity.content_hash);
         write_entity(&base, peer_id, &key, &app.entity, Some(root))
             .map_err(|e| format!("release {}: {e}", app.release.id))?;
         // 4. R13's detached signature, at the KERNEL's invariant pointer —
@@ -274,8 +274,8 @@ pub fn emit_application(
         //    emitter `FEED-R2` already uses: same projector, same identity hash,
         //    same pointer, a different target. A second expression of *how this
         //    system signs one entity* is what C15 exists to stop.
-        let sig = crate::content_site::signed_root::signature_entity(root, &app.entity.content_hash)?;
-        let sig_key = crate::feed::signature_key(peer_id, &app.entity.content_hash);
+        let sig = crate::domain::content_site::signed_root::signature_entity(root, &app.entity.content_hash)?;
+        let sig_key = crate::domain::feed::signature_key(peer_id, &app.entity.content_hash);
         write_entity(&base, peer_id, &sig_key, &sig, Some(root))
             .map_err(|e| format!("release {} signature: {e}", app.release.id))?;
     }
@@ -283,7 +283,7 @@ pub fn emit_application(
     write_entity(
         &base,
         peer_id,
-        &crate::apps::catalog::catalog_key(peer_id),
+        &crate::domain::apps::catalog::catalog_key(peer_id),
         &catalog.to_entity(),
         Some(root),
     )
@@ -310,9 +310,9 @@ pub fn emit_app_set(
     dir: &Path,
     peer_id: &str,
     set: &str,
-    catalog: &crate::apps::format::AppCatalog,
-    bundles: &[(String, crate::apps::format::AppBundle)],
-    assets: &[crate::apps::assets::IngestedBundle],
+    catalog: &crate::domain::apps::format::AppCatalog,
+    bundles: &[(String, crate::domain::apps::format::AppBundle)],
+    assets: &[crate::domain::apps::assets::IngestedBundle],
     prefix: &str,
     mut root: Option<&mut RootProjector>,
 ) -> std::io::Result<usize> {
@@ -335,7 +335,7 @@ pub fn emit_app_set(
     }
     // Asset bundles: the index is the one tree-keyed entity per bundle, and the
     // files behind it are hash-addressed content — `put_only`, for the reason
-    // the site-asset closure above gives. See `crate::apps::assets`.
+    // the site-asset closure above gives. See `crate::domain::apps::assets`.
     for b in assets {
         for entity in &b.content {
             match root.as_deref_mut() {
@@ -438,10 +438,10 @@ pub(crate) fn write_hash_pointer(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::site_format::NavItem;
-    use crate::content_site::http_poll::{BinSource, Freshness, PollError};
-    use crate::content_site::resolver::resolve_closure_via;
-    use crate::content_site::location::Location;
+    use crate::base::site_format::NavItem;
+    use crate::domain::content_site::http_poll::{BinSource, Freshness, PollError};
+    use crate::domain::content_site::resolver::resolve_closure_via;
+    use crate::domain::content_site::location::Location;
     use std::future::Future;
     use std::path::PathBuf;
     use std::pin::Pin;
@@ -462,7 +462,7 @@ mod tests {
         ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, PollError>>>> {
             let rel = url.strip_prefix(&self.origin).unwrap_or(&url).trim_start_matches('/');
             let path = self.root.join(rel);
-            let r = fs::read(&path).map_err(|e| crate::content_site::http_poll::poll_error_for_io(rel, &e));
+            let r = fs::read(&path).map_err(|e| crate::domain::content_site::http_poll::poll_error_for_io(rel, &e));
             Box::pin(std::future::ready(r))
         }
     }
@@ -524,7 +524,7 @@ mod tests {
                 SitePage::markdown("Guide: Intro", "# Guide\n\nA nested remote page."),
             ),
         ];
-        emit_site(dir, crate::app::REMOTE_FIXTURE_PEER, "labs", &manifest, &pages, &[], &[], None)
+        emit_site(dir, crate::shell::app::REMOTE_FIXTURE_PEER, "labs", &manifest, &pages, &[], &[], None)
             .unwrap();
         eprintln!("emitted e2e fixture → {}", dir.display());
     }
@@ -569,8 +569,8 @@ mod tests {
 
     #[test]
     fn emit_app_set_produces_resolvable_bundles() {
-        use crate::apps::format::{AppBundle, AppCatalog, AppEntry};
-        use crate::content_site::http_poll::{fetch_app_bundle, fetch_app_catalog};
+        use crate::domain::apps::format::{AppBundle, AppCatalog, AppEntry};
+        use crate::domain::content_site::http_poll::{fetch_app_bundle, fetch_app_catalog};
 
         let dir = std::env::temp_dir().join("entity-browser-publish-apps-bin-test");
         let _ = fs::remove_dir_all(&dir);
@@ -612,10 +612,10 @@ mod tests {
     /// unchanged republish does not.
     #[test]
     fn an_app_asset_bundle_publishes_and_fetches_back_by_key() {
-        use crate::apps::assets::{read_bundle_dir, resolve_entry, AssetIndex, IngestedBundle};
-        use crate::apps::format::{AppBundle, AppCatalog, AppEntry};
-        use crate::content_site::foreign_cache::{ensure_content, ensure_current, held_hash, Currency, ForeignArtifact};
-        use crate::peers::Peers;
+        use crate::domain::apps::assets::{read_bundle_dir, resolve_entry, AssetIndex, IngestedBundle};
+        use crate::domain::apps::format::{AppBundle, AppCatalog, AppEntry};
+        use crate::domain::content_site::foreign_cache::{ensure_content, ensure_current, held_hash, Currency, ForeignArtifact};
+        use crate::adapters::entity::peers::Peers;
 
         let root = std::env::temp_dir().join(format!("entity-browser-app-assets-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -689,7 +689,7 @@ mod tests {
 
     #[test]
     fn emits_asset_blobs_that_fetch_back_through_the_consumer() {
-        use crate::content_site::http_poll::fetch_asset;
+        use crate::domain::content_site::http_poll::fetch_asset;
         let dir = std::env::temp_dir().join("entity-browser-publish-assets-test");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -730,7 +730,7 @@ mod tests {
 
     #[test]
     fn emits_pages_list_that_fetches_back_as_the_slug_set() {
-        use crate::content_site::http_poll::fetch_pages_list;
+        use crate::domain::content_site::http_poll::fetch_pages_list;
 
         let dir = std::env::temp_dir().join("entity-browser-pages-list-test");
         let _ = fs::remove_dir_all(&dir);
@@ -759,7 +759,7 @@ mod tests {
 
     #[test]
     fn emits_sites_list_that_fetches_back_and_manifests_precache() {
-        use crate::content_site::http_poll::{fetch_manifest, fetch_sites_list};
+        use crate::domain::content_site::http_poll::{fetch_manifest, fetch_sites_list};
 
         let dir = std::env::temp_dir().join("entity-browser-sites-list-test");
         let _ = fs::remove_dir_all(&dir);

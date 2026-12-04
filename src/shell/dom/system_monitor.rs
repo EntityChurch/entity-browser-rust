@@ -1,5 +1,5 @@
 //! System Monitor DOM renderer — pure consumer of
-//! [`MonitorOutput`](crate::views::system_monitor::output::MonitorOutput).
+//! [`MonitorOutput`](crate::shell::views::system_monitor::output::MonitorOutput).
 //!
 //! Text mode (`DESIGN-2026-09-14-c` §3): bordered panes, braille graphs, block
 //! meters, all from theme tokens. Each graph is `aria-hidden` with its figure
@@ -14,16 +14,16 @@
 //! this app explains and the part it does not, and an app window says *not
 //! reporting* rather than *idle* when the app has not told us.
 
-use crate::action::Action;
-use crate::dom::components::{self, ButtonKind};
-use crate::dom::theme;
-use crate::dom::util::{self, DomCtx};
-use crate::monitor::graph::{braille_axis, byte_scale, bytes, meter, Ring};
-use crate::monitor::sampler::WindowHistory;
-use crate::monitor::{app_load, feel, load, Feel, Load};
-use crate::views::storage::output::EstimateUnavailable;
-use crate::views::system_monitor::output::{other_work, Engine, MonitorOutput, OtherWork, Source};
-use crate::views::system_monitor::ABOUT_EVENT;
+use crate::shell::action::Action;
+use crate::shell::dom::components::{self, ButtonKind};
+use crate::shell::dom::theme;
+use crate::shell::dom::util::{self, DomCtx};
+use crate::shell::monitor::graph::{braille_axis, byte_scale, bytes, meter, Ring};
+use crate::shell::monitor::sampler::WindowHistory;
+use crate::shell::monitor::{app_load, feel, load, Feel, Load};
+use crate::shell::views::storage::output::EstimateUnavailable;
+use crate::shell::views::system_monitor::output::{other_work, Engine, MonitorOutput, OtherWork, Source};
+use crate::shell::views::system_monitor::ABOUT_EVENT;
 
 use web_sys::Element;
 
@@ -169,7 +169,7 @@ fn cpu_pane(out: &MonitorOutput) -> Element {
     let h = &out.history;
     let p = pane(&t("monitor.cpu", &[]), "monitor-cpu");
 
-    let verdict = feel(&h.frozen.tail(crate::monitor::LOAD_WINDOW_S));
+    let verdict = feel(&h.frozen.tail(crate::shell::monitor::LOAD_WINDOW_S));
     let (key, style, word) = match verdict {
         Feel::Smooth => ("monitor.feel_smooth", theme::MONITOR_FEEL_OK, "smooth"),
         Feel::Sluggish => ("monitor.feel_sluggish", theme::MONITOR_FEEL_WARN, "sluggish"),
@@ -202,8 +202,8 @@ fn cpu_pane(out: &MonitorOutput) -> Element {
     // Judged on the last few seconds, not the last one, so the note does not
     // flicker in and out with every GC.
     let recent_other = {
-        let f = h.frozen.tail(crate::monitor::LOAD_WINDOW_S);
-        let d = h.frozen_drawing.tail(crate::monitor::LOAD_WINDOW_S);
+        let f = h.frozen.tail(crate::shell::monitor::LOAD_WINDOW_S);
+        let d = h.frozen_drawing.tail(crate::shell::monitor::LOAD_WINDOW_S);
         if f.is_empty() { 0.0 } else { f.iter().zip(d.iter()).map(|(f, d)| (f - d).max(0.0)).sum::<f64>() / f.len() as f64 }
     };
     match other_work(engine, recent_other, &running) {
@@ -255,7 +255,7 @@ fn memory_graph(ring: &Ring, warn: bool) -> Element {
 
 /// The background worker's own heap and its stores (the Worker arm, `B-153` P2d-2):
 /// the page's figures above include neither.
-fn worker_lines(p: &Element, w: &crate::monitor::save::WorkerMemory) {
+fn worker_lines(p: &Element, w: &crate::shell::monitor::save::WorkerMemory) {
     line(
         p,
         &t("monitor.worker_wasm", &[("bytes", &bytes(w.wasm_bytes as f64))]),
@@ -298,11 +298,11 @@ fn worker_lines(p: &Element, w: &crate::monitor::save::WorkerMemory) {
 /// banner decides on.
 fn store_lines(
     p: &Element,
-    save: Option<&crate::monitor::save::SaveHealth>,
-    worker: Option<&crate::monitor::save::WorkerMemory>,
+    save: Option<&crate::shell::monitor::save::SaveHealth>,
+    worker: Option<&crate::shell::monitor::save::WorkerMemory>,
     unsaved: &Ring,
 ) {
-    use crate::monitor::save::SaveVerdict;
+    use crate::shell::monitor::save::SaveVerdict;
     if let Some(w) = worker {
         worker_lines(p, w);
     }
@@ -471,7 +471,7 @@ fn storage_pane(out: &MonitorOutput) -> Element {
 /// A row's figure for sorting: how much of the last few seconds it held,
 /// counting what the app says it did as well as what drawing it cost.
 fn weight(w: &WindowHistory) -> f64 {
-    let n = crate::monitor::LOAD_WINDOW_S;
+    let n = crate::shell::monitor::LOAD_WINDOW_S;
     let drawing = w.render.tail(n).iter().sum::<f64>();
     let app = if w.app_reporting() { w.app_busy.tail(n).iter().sum::<f64>() } else { 0.0 };
     drawing.max(app)
@@ -523,7 +523,7 @@ fn windows_pane(out: &MonitorOutput, ctx: &DomCtx) -> Element {
 
         // ── drawing: what this app spent redrawing the window
         let series = w.render.tail(ROW_GRAPH_CELLS * 2);
-        let drawing_verdict = load(&w.render.tail(crate::monitor::LOAD_WINDOW_S));
+        let drawing_verdict = load(&w.render.tail(crate::shell::monitor::LOAD_WINDOW_S));
         let drawing = util::create_element("div");
         util::append(&drawing, &meter_el(&braille_axis(&series, w.render.max().max(50.0), ROW_GRAPH_CELLS, 1), drawing_verdict == Load::Busy));
         let ms = w.render.last().unwrap_or(0.0);
@@ -541,7 +541,7 @@ fn windows_pane(out: &MonitorOutput, ctx: &DomCtx) -> Element {
                 "none"
             }
             Some(_) if w.app_reporting() => {
-                let verdict = app_load(&w.app_busy.tail(crate::monitor::LOAD_WINDOW_S));
+                let verdict = app_load(&w.app_busy.tail(crate::shell::monitor::LOAD_WINDOW_S));
                 util::append(&app_cell, &meter_el(&braille_axis(&w.app_busy.tail(ROW_GRAPH_CELLS * 2), 1000.0, ROW_GRAPH_CELLS, 1), verdict == Load::Busy));
                 let busy = w.app_busy.last().unwrap_or(0.0);
                 let (akey, aword) = load_word(verdict);

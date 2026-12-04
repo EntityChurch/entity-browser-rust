@@ -3,9 +3,9 @@
 //!
 //! ## The hole this closes, in one paragraph
 //!
-//! [`crate::share::ShareSync::sync`]'s native arm is a **no-op** (`EntityApp`
+//! [`crate::domain::share::ShareSync::sync`]'s native arm is a **no-op** (`EntityApp`
 //! is wasm-only, so natively there is no frame loop to spawn onto).
-//! [`crate::share::ShareSync::sync_awaited`] runs the same pass natively over a
+//! [`crate::domain::share::ShareSync::sync_awaited`] runs the same pass natively over a
 //! memory transport — and the arm that **ships** was still unmeasured by anybody:
 //!
 //! 1. ⛔ **a browser**, on either arm;
@@ -20,8 +20,8 @@
 //!
 //! | step | why not something simpler |
 //! |---|---|
-//! | publish [`crate::share::Share::offer_list`] through [`crate::share::publish_share`] | the *product's* constructor and the *product's* write. A probe that hand-built a `Share` would prove a reader works against a grant the product may not produce — `feed_peer::share_feed_with`'s warning |
-//! | run [`crate::share::ShareSync::sync_awaited`] | the same `plan` the frame loop's pass uses, awaited so the probe can report the `configure` status instead of dropping the future |
+//! | publish [`crate::domain::share::Share::offer_list`] through [`crate::domain::share::publish_share`] | the *product's* constructor and the *product's* write. A probe that hand-built a `Share` would prove a reader works against a grant the product may not produce — `feed_peer::share_feed_with`'s warning |
+//! | run [`crate::domain::share::ShareSync::sync_awaited`] | the same `plan` the frame loop's pass uses, awaited so the probe can report the `configure` status instead of dropping the future |
 //! | read `/{pid}/system/capability/policy/{key}` by **dispatch** | ⛔ **not a store read.** `ctx.store()`/`get_entity` on the Worker arm is the cache mirror, and nothing subscribes the policy prefix — so a sync read would report *absent* for an entry that exists. The dispatched `system/tree:get` is arm-agnostic, which is the whole point of the measurement |
 //! | withdraw, reconcile again, read again | **revocation is the half that fails silently.** A key whose last share went must be written **empty**; if the pass skipped it, the old entry would still grant access to a thing that is no longer shared, and every "it works" reading above would still pass |
 //!
@@ -41,7 +41,7 @@
 use entity_entity::Entity;
 use entity_handler::ExecuteOptions;
 
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 
 // `ExecuteOptions` is named in the arm-zero dispatch below.
 
@@ -151,8 +151,8 @@ async fn get_by_dispatch(peers: &Peers, peer_id: &str, path: &str) -> (u32, Opti
             peer_id,
             "system/tree".into(),
             "get".into(),
-            crate::remote_read::empty_params(),
-            crate::remote_read::resource_opts(path),
+            crate::adapters::entity::remote_read::empty_params(),
+            crate::adapters::entity::remote_read::resource_opts(path),
         )
         .await
     {
@@ -263,9 +263,9 @@ pub async fn run(peers: &Peers, peer_id: &str) -> ShareProbeReport {
         report.notes.push("no writer handle for our own peer — nothing was written".into());
         return report;
     };
-    let share = crate::share::Share::offer_list(peer_id, crate::share::now_epoch_ms());
+    let share = crate::domain::share::Share::offer_list(peer_id, crate::domain::share::now_epoch_ms());
     let share_id = share.id();
-    match crate::share::publish_share(&writer, peer_id, &share) {
+    match crate::domain::share::publish_share(&writer, peer_id, &share) {
         Ok(()) => report.notes.push(format!(
             "published the offer-list share at …/shares/{share_id} (target {})",
             crate::app_paths::offers_prefix(crate::app_paths::APP_ID, peer_id)
@@ -282,7 +282,7 @@ pub async fn run(peers: &Peers, peer_id: &str) -> ShareProbeReport {
     // arm's cache mirror, so the first pass is expected to write: there is no
     // seeding to converge with. The loop stays, and the report still says how
     // many passes it took — a second pass being needed is now a finding.
-    let mut sync = crate::share::ShareSync::new(peers, peer_id);
+    let mut sync = crate::domain::share::ShareSync::new(peers, peer_id);
     for attempt in 1..=3u32 {
         let wrote = sync.sync_awaited(peers).await.wrote;
         if !wrote.is_empty() {
@@ -293,7 +293,7 @@ pub async fn run(peers: &Peers, peer_id: &str) -> ShareProbeReport {
         report
             .notes
             .push(format!("reconcile pass {attempt} wrote nothing"));
-        crate::dispatch_handle::delay_ms(250).await;
+        crate::adapters::entity::dispatch_handle::delay_ms(250).await;
     }
 
     // ── 3. Read the policy entry back BY DISPATCH.
@@ -328,7 +328,7 @@ pub async fn run(peers: &Peers, peer_id: &str) -> ShareProbeReport {
     }
 
     // ── 4. Withdraw, reconcile, read again. Revocation is an EMPTY entry.
-    crate::share::withdraw_share(&writer, peer_id, &share_id);
+    crate::domain::share::withdraw_share(&writer, peer_id, &share_id);
     report.notes.push("withdrew the offer-list share".into());
     for attempt in 1..=3u32 {
         let wrote = sync.sync_awaited(peers).await.wrote;
@@ -341,7 +341,7 @@ pub async fn run(peers: &Peers, peer_id: &str) -> ShareProbeReport {
         report
             .notes
             .push(format!("revocation pass {attempt} wrote nothing"));
-        crate::dispatch_handle::delay_ms(250).await;
+        crate::adapters::entity::dispatch_handle::delay_ms(250).await;
     }
     let (status_after, entity_after) = get_by_dispatch(peers, peer_id, &policy_path).await;
     report.read_status_after = status_after;

@@ -89,7 +89,7 @@
 //! other case, and it is not a failure: the state is kept and the person can
 //! say.
 
-use crate::apps::release::AppRelease;
+use crate::domain::apps::release::AppRelease;
 
 /// R12's key segment: `{id}-{h}`.
 ///
@@ -291,7 +291,7 @@ mod tests {
     /// the release hash — an update must reach the same saves.
     #[test]
     fn two_versions_of_one_app_key_to_the_same_state() {
-        use crate::apps::release::PayloadKind;
+        use crate::domain::apps::release::PayloadKind;
         use entity_hash::Hash;
         let base = AppRelease {
             publisher: "zPeerPublisher".into(),
@@ -309,7 +309,7 @@ mod tests {
             requires_words: Vec::new(),
             payload: Hash::compute("system/content/blob", b"v1"),
             datasets: Vec::new(),
-            requests: crate::apps::requests::AppRequests::NOTHING,
+            requests: crate::domain::apps::requests::AppRequests::NOTHING,
             saves_format: None,
         };
         let updated = AppRelease {

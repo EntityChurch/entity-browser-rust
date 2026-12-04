@@ -10,7 +10,7 @@
 //!
 //! The **selection** (whose feed the panel is showing) and the **notice** (what
 //! the last Follow press said) live in this struct and are not persisted. Who
-//! you *follow* is durable and app-scoped ([`crate::feed_follows`]); which of
+//! you *follow* is durable and app-scoped ([`crate::domain::feed::feed_follows`]); which of
 //! them you happen to be looking at is not a fact about the profile, and a
 //! notice that survived a reload would be a stale answer to a question nobody
 //! asked twice.
@@ -21,18 +21,18 @@
 //!
 //! ## The follow list is read per render (AP41)
 //!
-//! [`crate::feed_follows::list`] is a synchronous `tree_listing`, so it answers
+//! [`crate::domain::feed::feed_follows::list`] is a synchronous `tree_listing`, so it answers
 //! from the per-prefix mirror. **Never cached here.** The window subscribes the
 //! follows prefix, so a write marks it dirty and the next frame re-reads — the
 //! `SettingsModel` shape, read-per-call and self-healing.
 
-use crate::feed_follows::{self, FollowOutcome};
-use crate::feed_gatherers::{self, AddOutcome};
-use crate::feed_fetch::{FeedPoller, FeedState};
-use crate::feed_read::{Attribution, Unattributed};
-use crate::feed_route::{self, Resolution};
-use crate::peers::Peers;
-use crate::window::WindowId;
+use crate::domain::feed::feed_follows::{self, FollowOutcome};
+use crate::domain::feed::feed_gatherers::{self, AddOutcome};
+use crate::domain::feed::feed_fetch::{FeedPoller, FeedState};
+use crate::domain::feed::feed_read::{Attribution, Unattributed};
+use crate::domain::feed::feed_route::{self, Resolution};
+use crate::adapters::entity::peers::Peers;
+use crate::shell::windowing::window::WindowId;
 
 use super::output::{
     ComposeNotice, EntryRow, FeedOutput, FeedPanel, FollowRow, GathererRow, Notice, OwnPostRow, Via,
@@ -71,14 +71,14 @@ pub struct FeedModel {
     /// The write behind [`Self::notice`] / [`Self::compose_notice`], **paired
     /// with the notice it is about**: drawn only while that notice is still the
     /// one shown, so a later notice is never covered by an earlier save.
-    notice_saved: Option<(Notice, crate::monitor::save_ack::Tracked)>,
-    compose_saved: Option<(ComposeNotice, crate::monitor::save_ack::Tracked)>,
+    notice_saved: Option<(Notice, crate::shell::monitor::save_ack::Tracked)>,
+    compose_saved: Option<(ComposeNotice, crate::shell::monitor::save_ack::Tracked)>,
     /// Marks the window dirty when a save reaches the disk.
-    wake: Option<crate::window_watch::DirtyFlag>,
+    wake: Option<crate::adapters::entity::window_watch::DirtyFlag>,
 }
 
 impl FeedModel {
-    pub fn new(window_id: WindowId, repaint: crate::content_site::resolver::RepaintCell) -> Self {
+    pub fn new(window_id: WindowId, repaint: crate::domain::content_site::resolver::RepaintCell) -> Self {
         Self {
             window_id,
             poller: FeedPoller::new(repaint),
@@ -94,23 +94,23 @@ impl FeedModel {
     }
 
     /// What marks the window dirty when a save reaches the disk.
-    pub fn set_wake(&mut self, wake: crate::window_watch::DirtyFlag) {
+    pub fn set_wake(&mut self, wake: crate::adapters::entity::window_watch::DirtyFlag) {
         self.wake = Some(wake);
     }
 
     /// Follow what was queued since `mark` to the disk (`DESIGN-2026-11-16-b`
     /// §1b). `mark` is taken BEFORE the writes (`save_ack::Written`).
-    fn saved(&self, mark: crate::monitor::save_ack::Written) -> crate::monitor::save_ack::Tracked {
+    fn saved(&self, mark: crate::shell::monitor::save_ack::Written) -> crate::shell::monitor::save_ack::Tracked {
         match &self.wake {
-            Some(w) => crate::monitor::save_ack::track(mark.again(), w.clone()),
-            None => crate::monitor::save_ack::Tracked::on_disk(),
+            Some(w) => crate::shell::monitor::save_ack::track(mark.again(), w.clone()),
+            None => crate::shell::monitor::save_ack::Tracked::on_disk(),
         }
     }
 
     /// The notice to draw: *Saving…* / *Not saved yet* in place of one whose
     /// write is not on disk.
     fn shown_notice(&self) -> Option<Notice> {
-        use crate::monitor::save_ack::Progress;
+        use crate::shell::monitor::save_ack::Progress;
         match (self.notice, &self.notice_saved) {
             (Some(n), Some((about, t))) if n == *about => Some(match t.now() {
                 Progress::OnDisk | Progress::Failed(_) => n,
@@ -122,7 +122,7 @@ impl FeedModel {
     }
 
     fn shown_compose_notice(&self) -> Option<ComposeNotice> {
-        use crate::monitor::save_ack::Progress;
+        use crate::shell::monitor::save_ack::Progress;
         match (self.compose_notice, &self.compose_saved) {
             (Some(n), Some((about, t))) if n == *about => Some(match t.now() {
                 Progress::OnDisk | Progress::Failed(_) => n,
@@ -139,9 +139,9 @@ impl FeedModel {
     }
 
     /// Hand the poller the repaint handle the render path owns — see
-    /// [`crate::feed_fetch::FeedPoller::set_repaint`] for why an unfilled cell
+    /// [`crate::domain::feed::feed_fetch::FeedPoller::set_repaint`] for why an unfilled cell
     /// is a feed that loads forever.
-    pub fn set_repaint(&self, repaint: crate::window::RepaintFn) {
+    pub fn set_repaint(&self, repaint: crate::shell::windowing::window::RepaintFn) {
         self.poller.set_repaint(repaint);
     }
 
@@ -306,7 +306,7 @@ impl FeedModel {
     /// both.
     ///
     /// This is the whole publish on the live road — no origin, no root, no
-    /// network. See [`crate::feed_compose`] for why that is the act and not a
+    /// network. See [`crate::domain::feed::feed_compose`] for why that is the act and not a
     /// reduced version of one.
     ///
     /// ⚠ **The poller is NOT forgotten here, deliberately**, which is the
@@ -318,7 +318,7 @@ impl FeedModel {
     /// was reading. Your own posts do not come from the poller at all; they are
     /// read from the tree each render.
     pub fn post(&mut self, peers: &Peers, our_peer_id: &str, typed: &str, now: u64) {
-        let signer = crate::feed_compose::authoring_keypair(our_peer_id);
+        let signer = crate::domain::feed::feed_compose::authoring_keypair(our_peer_id);
         self.post_signed_by(peers, our_peer_id, signer.as_ref(), typed, now);
     }
 
@@ -348,7 +348,7 @@ impl FeedModel {
             self.compose_notice = Some(ComposeNotice::NotOurPeer);
             return;
         };
-        let entry = crate::feed::FeedEntry::new(
+        let entry = crate::domain::feed::FeedEntry::new(
             our_peer_id,
             now,
             // ⭐ **Markdown, which is what makes a feed entry and a site page
@@ -359,19 +359,19 @@ impl FeedModel {
             // the right degradation: unrendered markdown is still readable
             // prose, which is EMBED §8's anti-graveyard rule getting the easy
             // case for free.
-            crate::embed::EmbedNode::new(
-                crate::feed_body::MARKDOWN_MEDIA_TYPE,
-                crate::embed::EmbedData::new(
-                    crate::embed::EmbedPayload::Inline(text.as_bytes().to_vec()),
+            crate::base::embed::EmbedNode::new(
+                crate::domain::feed::feed_body::MARKDOWN_MEDIA_TYPE,
+                crate::base::embed::EmbedData::new(
+                    crate::base::embed::EmbedPayload::Inline(text.as_bytes().to_vec()),
                     text,
                 ),
             ),
         );
-        match crate::feed_compose::plan_add_entry(signer, &entry) {
+        match crate::domain::feed::feed_compose::plan_add_entry(signer, &entry) {
             Ok(minted) => match peers.writer_handle_for(our_peer_id) {
                 Some(writer) => {
                     let mark = peers.written_so_far(our_peer_id);
-                    crate::feed_compose::apply(&writer, our_peer_id, &minted.plan);
+                    crate::domain::feed::feed_compose::apply(&writer, our_peer_id, &minted.plan);
                     // ⭐⭐ `B-110`: the first post is the moment this profile
                     // has a feed, so it is where the disclosure default is
                     // applied — a public share of the feed prefix, which is
@@ -379,7 +379,7 @@ impl FeedModel {
                     // under enforcement. **Once**: a person who has turned the
                     // feed private is not overruled by writing a post
                     // (`feed_disclosure`'s module note).
-                    crate::feed_disclosure::apply_default(peers, &writer, our_peer_id, now);
+                    crate::domain::feed::feed_disclosure::apply_default(peers, &writer, our_peer_id, now);
                     self.compose_notice = Some(ComposeNotice::Posted);
                     self.compose_saved = Some((ComposeNotice::Posted, self.saved(mark)));
                 }
@@ -398,21 +398,21 @@ impl FeedModel {
     /// ⛔ **The notice is `FEED-R21`'s sentence and there is no success variant
     /// beside it.** §7.5 makes presenting removal as deletion a MUST NOT and
     /// puts the honest wording at the moment of the action. The verb hands that
-    /// sentence back ([`crate::feed_compose::RemovalMeaning`]) so a surface
+    /// sentence back ([`crate::domain::feed::feed_compose::RemovalMeaning`]) so a surface
     /// cannot take the plan without it.
     ///
     /// A malformed hash is refused rather than ignored: unbinding a key built
     /// from a hash we could not parse would remove nothing and report success.
     pub fn remove_post(&mut self, peers: &Peers, our_peer_id: &str, hash_hex: &str) {
-        let Some(hash) = crate::entity_ref::hash_from_hex(hash_hex) else {
+        let Some(hash) = crate::base::entity_ref::hash_from_hex(hash_hex) else {
             self.compose_notice = Some(ComposeNotice::Refused);
             return;
         };
-        let (plan, meaning) = crate::feed_compose::plan_remove_entry(our_peer_id, &hash);
+        let (plan, meaning) = crate::domain::feed::feed_compose::plan_remove_entry(our_peer_id, &hash);
         match peers.writer_handle_for(our_peer_id) {
             Some(writer) => {
                 let mark = peers.written_so_far(our_peer_id);
-                crate::feed_compose::apply(&writer, our_peer_id, &plan);
+                crate::domain::feed::feed_compose::apply(&writer, our_peer_id, &plan);
                 let _ = meaning;
                 self.compose_notice = Some(ComposeNotice::Removed);
                 self.compose_saved = Some((ComposeNotice::Removed, self.saved(mark)));
@@ -468,7 +468,7 @@ impl FeedModel {
         // same answer at twice the cost, and two call sites that could drift
         // about which peers are routed.
         let origins: std::collections::BTreeMap<String, String> =
-            crate::content_site::origins::list_origins(peers, our_peer_id)
+            crate::domain::content_site::origins::list_origins(peers, our_peer_id)
                 .into_iter()
                 .collect();
 
@@ -486,7 +486,7 @@ impl FeedModel {
         // the head of the panel can never disagree about the same publisher.
         let label_for = |peer: &str| {
             let (petname, via) = named.get(peer).copied().unwrap_or((None, None));
-            crate::views::feed::output::peer_label(
+            crate::shell::views::feed::output::peer_label(
                 petname,
                 via,
                 origins.get(peer).map(String::as_str),
@@ -509,9 +509,9 @@ impl FeedModel {
         // a retired publisher is resolved rather than offered.
         let followed: std::collections::BTreeSet<&str> =
             follows.iter().map(|f| f.peer_id.as_str()).collect();
-        let mut known: Vec<crate::views::feed::output::KnownRow> = origins
+        let mut known: Vec<crate::shell::views::feed::output::KnownRow> = origins
             .keys()
-            .map(|peer_id| crate::views::feed::output::KnownRow {
+            .map(|peer_id| crate::shell::views::feed::output::KnownRow {
                 followed: followed.contains(peer_id.as_str()),
                 selected: selected.as_deref() == Some(peer_id.as_str()),
                 own: *peer_id == our_peer_id,
@@ -543,15 +543,15 @@ impl FeedModel {
         // the head draws read the same call.
         let selected_origin = selected
             .as_ref()
-            .and_then(|a| crate::content_site::origins::get_origin(peers, our_peer_id, a));
+            .and_then(|a| crate::domain::content_site::origins::get_origin(peers, our_peer_id, a));
 
-        let selection = selected.as_ref().map(|peer_id| crate::views::feed::output::Selection {
+        let selection = selected.as_ref().map(|peer_id| crate::shell::views::feed::output::Selection {
             followed: followed.contains(peer_id.as_str()),
             own: peer_id == our_peer_id,
             // The label reads the resolved origin too, so a superseded
             // publisher is labelled by where their successor is served rather
             // than falling back to *"we have no word for them"*.
-            label: crate::views::feed::output::peer_label(
+            label: crate::shell::views::feed::output::peer_label(
                 named.get(peer_id.as_str()).and_then(|(l, _)| *l),
                 named.get(peer_id.as_str()).and_then(|(_, v)| *v),
                 selected_origin.as_deref(),
@@ -576,7 +576,7 @@ impl FeedModel {
                 // called once, above, and shared with the head — see
                 // `selected_origin`.
                 let connected =
-                    crate::peer_liveness::liveness_of(peers, author).is_connected();
+                    crate::adapters::connectivity::peer_liveness::liveness_of(peers, author).is_connected();
                 let origin = selected_origin.clone();
                 // **The mirror legs, from a list somebody typed.** This was
                 // an empty slice with a note saying §6 gives a reader no way to
@@ -613,7 +613,7 @@ impl FeedModel {
         let gatherers: Vec<GathererRow> = feed_gatherers::list(peers, our_peer_id)
             .into_iter()
             .map(|g| GathererRow {
-                routed: crate::content_site::origins::get_origin(peers, our_peer_id, &g.peer_id)
+                routed: crate::domain::content_site::origins::get_origin(peers, our_peer_id, &g.peer_id)
                     .is_some(),
                 peer_id: g.peer_id,
             })
@@ -630,7 +630,7 @@ impl FeedModel {
         // listing: `read_owned_feed` collects into a hash-keyed `BTreeSet`, so
         // its order is by content hash — arbitrary, and stable enough to look
         // deliberate.
-        let mut own_posts: Vec<OwnPostRow> = crate::feed_compose::own_posts(peers, our_peer_id)
+        let mut own_posts: Vec<OwnPostRow> = crate::domain::feed::feed_compose::own_posts(peers, our_peer_id)
             .into_iter()
             .map(|post| {
                 let hex = post.hash.to_hex();
@@ -645,7 +645,7 @@ impl FeedModel {
                     // `BlobMiss::SourceCannot` says exactly. It is unreachable
                     // today because the composer mints inline only; the day it
                     // chunks, this line is the one that has to grow a resolver.
-                    body: crate::feed_body::decide(&post.entry.body),
+                    body: crate::domain::feed::feed_body::decide(&post.entry.body),
                     created_at: post.entry.created_at,
                 }
             })
@@ -676,24 +676,24 @@ impl FeedModel {
             // Read per render, not captured: a profile can gain the key for a
             // peer between frames, and a composer that decided once would stay
             // switched off for the session.
-            author_key: crate::feed_compose::authoring_key(our_peer_id),
+            author_key: crate::domain::feed::feed_compose::authoring_key(our_peer_id),
             caveat_dismissed: self.caveat_dismissed,
             // ⭐ `B-110` — derived from the share set every render, for
             // `author_key`'s reason twice over: the Sharing window can withdraw
             // the share from under this one, and a toggle that decided once
             // would go on claiming the feed is public after somebody took it
             // back.
-            feed_public: crate::feed_disclosure::is_public(peers, our_peer_id),
+            feed_public: crate::domain::feed::feed_disclosure::is_public(peers, our_peer_id),
         }
     }
 
     /// ⭐ **Say who may read my feed** (`B-110`) — publish or withdraw the
     /// public share of the feed prefix. The grant follows through
-    /// `share::ShareSync`; see [`crate::feed_disclosure`].
+    /// `share::ShareSync`; see [`crate::domain::feed::feed_disclosure`].
     pub fn set_feed_public(&mut self, peers: &Peers, our_peer_id: &str, public: bool, now: u64) {
         match peers.writer_handle_for(our_peer_id) {
             Some(writer) => {
-                crate::feed_disclosure::set_public(&writer, our_peer_id, public, now);
+                crate::domain::feed::feed_disclosure::set_public(&writer, our_peer_id, public, now);
                 // The toggle renders from the share set, so there is no local
                 // bit to flip — the next render reads the answer.
             }
@@ -710,7 +710,7 @@ impl FeedModel {
 /// about us and a statement about them, and rendering the first as the second
 /// tells somebody a publisher has written nothing on the strength of a check we
 /// never made.
-fn panel_for(resolution: &Resolution<crate::feed_read::ReadEntry>) -> FeedPanel {
+fn panel_for(resolution: &Resolution<crate::domain::feed::feed_read::ReadEntry>) -> FeedPanel {
     match resolution {
         Resolution::Served { leg, entries } => FeedPanel::Entries {
             via: via_of(leg),
@@ -731,7 +731,7 @@ fn panel_for(resolution: &Resolution<crate::feed_read::ReadEntry>) -> FeedPanel 
             detail: attempts
                 .iter()
                 .filter_map(|a| match &a.outcome {
-                    crate::feed_route::AttemptOutcome::Failed(d) => Some(format!("{}: {d}", a.leg)),
+                    crate::domain::feed::feed_route::AttemptOutcome::Failed(d) => Some(format!("{}: {d}", a.leg)),
                     _ => None,
                 })
                 .collect::<Vec<_>>()
@@ -756,7 +756,7 @@ fn via_of(leg: &feed_route::Leg) -> Via {
 }
 
 /// One entry as the renderer needs it.
-fn entry_row(read: &crate::feed_read::ReadEntry) -> EntryRow {
+fn entry_row(read: &crate::domain::feed::feed_read::ReadEntry) -> EntryRow {
     let hex = read.hash.to_hex();
     EntryRow {
         id_short: hex.chars().take(12).collect(),
@@ -764,7 +764,7 @@ fn entry_row(read: &crate::feed_read::ReadEntry) -> EntryRow {
         // The blob the async read resolved, not a second lookup: a pointer body
         // is the only path to a post over EMBED §3's 16 KiB inline ceiling, and
         // the render pass this feeds is synchronous.
-        body: crate::feed_body::decide_with(&read.entry.body, &read.body_blob),
+        body: crate::domain::feed::feed_body::decide_with(&read.entry.body, &read.body_blob),
         created_at: read.entry.created_at,
         attributed: read.attribution.may_name_the_author(),
         attribution_key: attribution_key(&read.attribution),
@@ -843,9 +843,9 @@ mod tests {
     fn no_posts() -> FeedState {
         FeedState::Done {
             resolution: Resolution::NoPosts {
-                attempts: vec![crate::feed_route::Attempt {
+                attempts: vec![crate::domain::feed::feed_route::Attempt {
                     leg: "published",
-                    outcome: crate::feed_route::AttemptOutcome::Empty,
+                    outcome: crate::domain::feed::feed_route::AttemptOutcome::Empty,
                 }],
             },
             retry_at_ms: None,
@@ -863,7 +863,7 @@ mod tests {
     /// panel cannot ask anybody anything until the deployment knows where they
     /// are.
     fn route(peers: &Peers, me: &str, them: &str) {
-        crate::content_site::origins::set_origin(peers, me, them, "http://publisher.example");
+        crate::domain::content_site::origins::set_origin(peers, me, them, "http://publisher.example");
     }
 
     // -- the composer -----------------------------------------------------
@@ -928,8 +928,8 @@ mod tests {
 
         let out = m.render_output(&peers, &me, CLOCK);
         let hash_hex = out.own_posts[0].hash_hex.clone();
-        let hash = crate::entity_ref::hash_from_hex(&hash_hex).unwrap();
-        let sig_path = format!("/{me}/{}", crate::feed::signature_key(&me, &hash));
+        let hash = crate::base::entity_ref::hash_from_hex(&hash_hex).unwrap();
+        let sig_path = format!("/{me}/{}", crate::domain::feed::signature_key(&me, &hash));
         assert!(peers.get_entity(&me, &sig_path).is_some(), "signed on the way in");
 
         m.remove_post(&peers, &me, &hash_hex);
@@ -1128,9 +1128,9 @@ mod tests {
             &them,
             FeedState::Done {
                 resolution: Resolution::Failed {
-                    attempts: vec![crate::feed_route::Attempt {
+                    attempts: vec![crate::domain::feed::feed_route::Attempt {
                         leg: "published",
-                        outcome: crate::feed_route::AttemptOutcome::Failed("no route".into()),
+                        outcome: crate::domain::feed::feed_route::AttemptOutcome::Failed("no route".into()),
                     }],
                 },
                 retry_at_ms: Some(f64::MAX),
@@ -1180,7 +1180,7 @@ mod tests {
     /// check, and `Stranger → Followed → Stranger` is what a person does.
     #[test]
     fn the_publisher_on_screen_carries_whether_you_follow_them_and_it_flips() {
-        use crate::views::feed::output::{relation, Relation};
+        use crate::shell::views::feed::output::{relation, Relation};
         let (mut m, peers, me) = model();
         let them = peer_id(71);
         route(&peers, &me, &them);
@@ -1212,7 +1212,7 @@ mod tests {
     /// refusal itself), so a button there could only ever produce a notice.
     #[test]
     fn reading_your_own_feed_offers_no_follow_control() {
-        use crate::views::feed::output::{relation, Relation};
+        use crate::shell::views::feed::output::{relation, Relation};
         let (mut m, peers, me) = model();
 
         m.select(&me);
@@ -1332,9 +1332,9 @@ mod tests {
     /// than one a renderer has to remember.
     #[test]
     fn a_mirror_names_the_gatherer_on_the_via_line_and_never_on_an_entry() {
-        use crate::embed::{EmbedData, EmbedNode, EmbedPayload};
-        use crate::feed::FeedEntry;
-        use crate::feed_read::{Obtained, ReadEntry};
+        use crate::base::embed::{EmbedData, EmbedNode, EmbedPayload};
+        use crate::domain::feed::FeedEntry;
+        use crate::domain::feed::feed_read::{Obtained, ReadEntry};
 
         let (mut m, peers, me) = model();
         let author = peer_id(63);
@@ -1362,7 +1362,7 @@ mod tests {
                         entry,
                         attribution: Attribution::Signed,
                         obtained: Obtained { entity, signature: None },
-                        body_blob: crate::feed_body::BodyBlob::Inline,
+                        body_blob: crate::domain::feed::feed_body::BodyBlob::Inline,
                     }],
                 },
                 retry_at_ms: None,
@@ -1513,9 +1513,9 @@ mod tests {
     /// §2.2.1 makes the hash the entry's identity.
     #[test]
     fn an_entry_row_shows_the_authored_fallback_and_the_entrys_own_hash() {
-        use crate::embed::{EmbedData, EmbedNode, EmbedPayload};
-        use crate::feed::FeedEntry;
-        use crate::feed_read::{Obtained, ReadEntry};
+        use crate::base::embed::{EmbedData, EmbedNode, EmbedPayload};
+        use crate::domain::feed::FeedEntry;
+        use crate::domain::feed::feed_read::{Obtained, ReadEntry};
 
         let body = EmbedNode::new(
             "text/plain",
@@ -1529,7 +1529,7 @@ mod tests {
             entry,
             attribution: Attribution::Unattributed(Unattributed::NoSignature),
             obtained: Obtained { entity, signature: None },
-            body_blob: crate::feed_body::BodyBlob::Inline,
+            body_blob: crate::domain::feed::feed_body::BodyBlob::Inline,
         });
 
         assert_eq!(row.text, "hello");
@@ -1544,7 +1544,7 @@ mod tests {
 
     /// Declare `them` as this deployment's home publisher.
     fn home(peers: &Peers, me: &str, them: &str) {
-        crate::session_config::set_home_site(peers, me, them, "demo");
+        crate::shell::session_config::set_home_site(peers, me, them, "demo");
     }
 
     /// **Every publisher this profile can reach is offered, and each row says
@@ -1683,7 +1683,7 @@ mod tests {
     /// opens somewhere else has to say so here.
     #[test]
     fn the_window_opens_on_the_reading_pane_and_never_on_a_form() {
-        use crate::views::feed::output::FeedTab;
+        use crate::shell::views::feed::output::FeedTab;
         let (mut model, peers, me) = model();
         assert_eq!(model.render_output(&peers, &me, CLOCK).tab, FeedTab::Read);
         model.set_tab("yours");
@@ -1708,7 +1708,7 @@ mod tests {
     /// pins the opposite for the opposite act, and the pair is the statement.
     #[test]
     fn reading_somebody_opens_the_reading_pane_and_back_returns_to_the_list() {
-        use crate::views::feed::output::FeedTab;
+        use crate::shell::views::feed::output::FeedTab;
         let (mut m, peers, me) = model();
         let them = peer_id(81);
         route(&peers, &me, &them);
@@ -1749,7 +1749,7 @@ mod tests {
     /// which is the half `following_someone_selects_them_…` already pins.
     #[test]
     fn following_somebody_from_the_sources_pane_leaves_you_in_it() {
-        use crate::views::feed::output::FeedTab;
+        use crate::shell::views::feed::output::FeedTab;
         let (mut m, peers, me) = model();
         let them = peer_id(82);
 
@@ -1784,7 +1784,7 @@ mod tests {
         m.follow_via(&peers, &me, &them, Some("billslab.com"), NOW_MS);
 
         let out = m.render_output(&peers, &me, CLOCK);
-        let want = crate::views::feed::output::PeerLabel::Via("billslab.com".into());
+        let want = crate::shell::views::feed::output::PeerLabel::Via("billslab.com".into());
         assert_eq!(out.selected.as_ref().unwrap().label, want, "the panel head");
         assert_eq!(out.follows[0].label, want, "the follow row");
         assert_eq!(
@@ -1812,13 +1812,13 @@ mod tests {
         m.set_label(&peers, &me, &format!("{them}\u{1f}Bill"));
         assert_eq!(
             m.render_output(&peers, &me, CLOCK).follows[0].label,
-            crate::views::feed::output::PeerLabel::Petname("Bill".into())
+            crate::shell::views::feed::output::PeerLabel::Petname("Bill".into())
         );
 
         m.set_label(&peers, &me, &format!("{them}\u{1f}"));
         assert_eq!(
             m.render_output(&peers, &me, CLOCK).follows[0].label,
-            crate::views::feed::output::PeerLabel::Via("billslab.com".into()),
+            crate::shell::views::feed::output::PeerLabel::Via("billslab.com".into()),
             "clearing an alias falls back; it does not blank the row"
         );
     }
@@ -1853,7 +1853,7 @@ mod tests {
         let out = m.render_output(&peers, &me, CLOCK);
         assert_eq!(
             out.known.iter().find(|k| k.peer_id == them).unwrap().label,
-            crate::views::feed::output::PeerLabel::Origin("publisher.example".into())
+            crate::shell::views::feed::output::PeerLabel::Origin("publisher.example".into())
         );
     }
 
@@ -1872,11 +1872,11 @@ mod tests {
         let (mut m, peers, me) = model();
         let them = peer_id(64);
         // `""` — same-origin, recorded, which is what `--bind=NAME=PEER@/` writes.
-        crate::content_site::origins::set_origin(&peers, &me, &them, "");
+        crate::domain::content_site::origins::set_origin(&peers, &me, &them, "");
         let out = m.render_output(&peers, &me, CLOCK);
         assert_eq!(
             out.known.iter().find(|k| k.peer_id == them).unwrap().label,
-            crate::views::feed::output::PeerLabel::Unnamed
+            crate::shell::views::feed::output::PeerLabel::Unnamed
         );
 
         // …and naming them is the remedy that is actually available.
@@ -1884,7 +1884,7 @@ mod tests {
         m.set_label(&peers, &me, &format!("{them}\u{1f}The church"));
         assert_eq!(
             m.render_output(&peers, &me, CLOCK).follows[0].label,
-            crate::views::feed::output::PeerLabel::Petname("The church".into())
+            crate::shell::views::feed::output::PeerLabel::Petname("The church".into())
         );
     }
 

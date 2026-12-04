@@ -7,14 +7,14 @@
 
 #[cfg(target_arch = "wasm32")]
 
-use crate::action::Action;
-use crate::event_log_writer::EventLogWriter;
-use crate::peer_registry::PeerRegistry;
-use crate::peers::Peers;
+use crate::shell::action::Action;
+use crate::adapters::storage::event_log_writer::EventLogWriter;
+use crate::adapters::storage::peer_registry::PeerRegistry;
+use crate::adapters::entity::peers::Peers;
 // The window-type roster (the `…Window` factories) is now owned by
-// `crate::window_registry` — the single source both the registrar and the
+// `crate::shell::windowing::window_registry` — the single source both the registrar and the
 // settings startup-surface control read.
-use crate::window::WindowManager;
+use crate::shell::windowing::window::WindowManager;
 
 // The owner groups `app.rs` is being cut into (P6), each an `impl EntityApp`
 // block in a child module, so the struct's fields stay private.
@@ -28,6 +28,9 @@ mod files;
 mod authorization;
 mod actions;
 mod writers;
+// `start()`, the browser's boot entry, out of main.rs (plan §3b Q4).
+#[cfg(target_arch = "wasm32")]
+pub(crate) mod start;
 #[cfg(target_arch = "wasm32")]
 use writers::{Attempts, Writers};
 
@@ -41,7 +44,7 @@ use writers::{Attempts, Writers};
 /// sites/labs/...`. A readable id renders fine over the in-memory fetch cache
 /// (reads don't validate) but `tree.put` rejects it — which silently defeated
 /// durable caching. The boot-hook origin/overlay + the fixture emit
-/// ([`crate::content_site::publish_writer`]) all key off this one constant.
+/// ([`crate::domain::content_site::publish_writer`]) all key off this one constant.
 pub const REMOTE_FIXTURE_PEER: &str = "2KFAQwKL6XzdwLkoHkxZ9WE7kvBtS59piFA2AkdBBiQUt5";
 
 #[cfg(target_arch = "wasm32")]
@@ -82,7 +85,7 @@ fn site_deeplink_override() -> Option<(String, String, String)> {
         .trim_start_matches('?')
         .split('&')
         .find_map(|part| part.strip_prefix("site="))?;
-    crate::content_site::paths::parse_site_query(value)
+    crate::domain::content_site::paths::parse_site_query(value)
 }
 
 /// Auto-connect bookkeeping for the canonical system backend peer (Phase 1c,
@@ -101,7 +104,7 @@ struct SystemBackendConnect {
     /// The ensured backend (id + ws addr). `None` until the boot IPC returns;
     /// armed until the first `maintain-peer` succeeds, then cleared (the
     /// extension maintains from there — the app does not re-dial).
-    target: Option<crate::tauri_ipc::BackendPeerInfo>,
+    target: Option<crate::adapters::desktop::tauri_ipc::BackendPeerInfo>,
     /// First-establish attempts issued so far — the cap guards a backend that
     /// never comes up (D13: give up loudly, don't spin forever) and surfaces the
     /// honest Offline marker, then slow-retries.
@@ -166,26 +169,26 @@ pub struct EntityApp {
     /// User-theme registry sync: app-lifetime watch on the themes prefix;
     /// `sync()` per frame is one atomic check unless the prefix changed
     /// (then it reconciles the runtime theme registry from the tree).
-    user_themes: crate::user_themes::UserThemes,
+    user_themes: crate::shell::user_themes::UserThemes,
     /// Share-policy reconcile: app-lifetime watch on the shares prefix;
     /// `sync()` per frame is one atomic check unless the prefix changed (then
     /// it re-authors the `system/capability` policy entries the current share
     /// set implies). A reconcile rather than a write-at-publish because the
     /// union rule needs the COMPLETE set and the Worker mirror seeds
     /// asynchronously — see `share::ShareSync`.
-    share_sync: crate::share::ShareSync,
+    share_sync: crate::domain::share::ShareSync,
     /// ⭐ The person's files serve their own bytes to whoever may read their path
-    /// (`B-189`, `crate::person_files::handler`): registered at boot for the peer whose
+    /// (`B-189`, `crate::domain::files::person_files::handler`): registered at boot for the peer whose
     /// shares this app publishes, and held for the app's life — dropping it
     /// unregisters. `None` until the registration lands, and on the Worker arm.
     _files_handler: std::rc::Rc<std::cell::RefCell<Option<entity_sdk::register_handler::RegisteredHandler>>>,
     /// Takes back any offer an app's file became (an earlier build offered app
-    /// files to peers; `crate::kept_files`). Per-frame, one atomic check.
-    kept_take_back: crate::kept_files::TakeBack,
+    /// files to peers; `crate::domain::files::kept_files`). Per-frame, one atomic check.
+    kept_take_back: crate::domain::files::kept_files::TakeBack,
     /// ⭐⭐ Syncs every folder this peer keeps from another, on a timer, whatever
-    /// window is open (`B-122`, `crate::folder_sync`). System peer only: a
+    /// window is open (`B-122`, `crate::domain::files::folder_sync`). System peer only: a
     /// folder kept by another local peer syncs on keep and on *Sync now*.
-    kept_sync: crate::folder_sync::KeptSync,
+    kept_sync: crate::domain::files::folder_sync::KeptSync,
     /// ⭐⭐ **Is a device waiting to be authorized** (`B-107` step 3).
     ///
     /// App-lifetime, because the question has to be asked whatever window is
@@ -193,25 +196,25 @@ pub struct EntityApp {
     /// the enforced desktop default a refused device was invisible until
     /// somebody happened to open a window the cold boot does not open. Holds its
     /// own watch on the backend-auth prefix (`D27`).
-    device_auth: crate::device_authorizations::PendingDevices,
+    device_auth: crate::adapters::desktop::device_authorizations::PendingDevices,
     /// `B-153`: is saving working? Asked app-wide, shown as a live banner.
-    save_watch: crate::storage_durability::SaveWatch,
+    save_watch: crate::adapters::storage::storage_durability::SaveWatch,
     /// Connector-registry sync: app-lifetime watch on the connectors prefix +
     /// the selection. `sync()` per frame is one atomic check unless either
     /// changed (then it refreshes the pre-peer localStorage mirror the next
     /// boot provisions from). The watch is also what feeds the Worker-arm cache
     /// mirror for this prefix — without it `read_connectors` is silently empty.
-    connectors: crate::connectors::ConnectorRegistry,
+    connectors: crate::adapters::connectivity::connectors::ConnectorRegistry,
     /// Session-lived inspect sink on the system peer feeding the app-tier
-    /// access log (`crate::access_log_store`) with local dispatches. Installed
+    /// access log (`crate::adapters::storage::access_log_store`) with local dispatches. Installed
     /// once at boot — app-global, not per-window — so the Access Log window is a
     /// pure reader and multiple windows can't double-record. `Drop` detaches it
     /// at app teardown. (The outbound-remote half is captured in `ops::execute`.)
     #[cfg(target_arch = "wasm32")]
     #[allow(dead_code)]
-    access_log_sink: Option<crate::inspect_router::PeersInspectSinkHandle>,
+    access_log_sink: Option<crate::adapters::entity::inspect_router::PeersInspectSinkHandle>,
     #[cfg(target_arch = "wasm32")]
-    dom: Option<crate::dom::DomRenderer>,
+    dom: Option<crate::shell::dom::DomRenderer>,
     /// Connectivity: the WebRTC slot and what armed it, the system backend's
     /// auto-connect, and `maintain-peer` pacing (`app/connectivity.rs`).
     #[cfg(target_arch = "wasm32")]
@@ -233,7 +236,7 @@ pub struct EntityApp {
     /// window on its target peer); a runtime maximize sets it live. The
     /// *(peer, type)* pair is the durable identifier — the ephemeral window id
     /// isn't persisted (re-spawned each boot).
-    maximized_window: Option<crate::window::WindowId>,
+    maximized_window: Option<crate::shell::windowing::window::WindowId>,
     /// Last bytes persisted to the window index, as the **witness** the
     /// per-frame writer compares against (AP44: prefer a witness over a
     /// notification — a "tell me when a window opens" hook is one call site
@@ -269,7 +272,7 @@ pub struct EntityApp {
     /// glance: `settings/session` is subscribed by `SiteOverlay` at boot, and
     /// the two differ by one string constant (`session_config::SETTINGS_STEM`
     /// vs `views::settings::model::SETTINGS_PATH`).
-    app_settings_watch: crate::window_watch::WindowWatch,
+    app_settings_watch: crate::adapters::entity::window_watch::WindowWatch,
     /// Whether THIS tab's primary tree is durable — `true` only on the two
     /// durable `BootStorageStatus` arms (`DurableDirectIdb` / `DurableWorker`),
     /// `false` on the three ephemeral ones (ephemeral Direct, Worker→Direct
@@ -333,13 +336,13 @@ fn main_thread_log_param() -> Option<String> {
 /// the "primary" (`frontend[0]`) stays stable across reloads.
 #[cfg(target_arch = "wasm32")]
 fn partition_entries(
-    entries: Vec<crate::persistence::PersistedPeerEntry>,
+    entries: Vec<crate::adapters::storage::persistence::PersistedPeerEntry>,
 ) -> (
-    Vec<crate::persistence::PersistedPeerEntry>,
-    Vec<crate::persistence::PersistedPeerEntry>,
-    Vec<crate::persistence::PersistedPeerEntry>,
+    Vec<crate::adapters::storage::persistence::PersistedPeerEntry>,
+    Vec<crate::adapters::storage::persistence::PersistedPeerEntry>,
+    Vec<crate::adapters::storage::persistence::PersistedPeerEntry>,
 ) {
-    use crate::peer_mode::PeerMode;
+    use crate::base::peer_mode::PeerMode;
     let mut frontend = Vec::new();
     let mut frontend_idb = Vec::new();
     let mut backend = Vec::new();
@@ -358,10 +361,10 @@ fn partition_entries(
 /// The native type is testable; this thin, branch-free mapping is the only
 /// place the wire type is named on the app side.
 ///
-/// [`WebRtcProvisioning`]: crate::session_config::WebRtcProvisioning
+/// [`WebRtcProvisioning`]: crate::shell::session_config::WebRtcProvisioning
 #[cfg(target_arch = "wasm32")]
 fn provisioning_to_wire(
-    p: &crate::session_config::WebRtcProvisioning,
+    p: &crate::shell::session_config::WebRtcProvisioning,
 ) -> entity_wasm_worker_protocol::WireWebRtcConfig {
     use entity_wasm_worker_protocol::{WireIceServer, WireWebRtcConfig};
     WireWebRtcConfig {
@@ -397,7 +400,7 @@ fn webrtc_init_config() -> Option<entity_wasm_worker_protocol::WireWebRtcConfig>
     // provisioning sites call it, because the two arms sourcing the node
     // differently is exactly how one ends up rendezvousing somewhere the other
     // never looks.
-    let p = crate::connectors::resolve_provisioning(&webrtc_url_query())?;
+    let p = crate::adapters::connectivity::connectors::resolve_provisioning(&webrtc_url_query())?;
     tracing::info!(
         node_peer_id = %p.node_peer_id,
         node_addr = %p.node_addr,
@@ -457,7 +460,7 @@ const DEFAULT_WEBRTC_MAX_DEADLINE_MS: u64 = 15_000;
 /// point of the A-series — where WebRTC was previously unreachable.
 ///
 /// **Fails closed**: no provisioned signaling node, no establisher. The install
-/// decision itself is [`crate::session_config::webrtc_install_primary`] — a
+/// decision itself is [`crate::shell::session_config::webrtc_install_primary`] — a
 /// resolved node *is* the decision, so this installs on any build that knows a
 /// connector (the user's durable selection included), not only on one compiled
 /// with an enable knob. `seed` re-derives the carrier identity (the peer's own
@@ -473,9 +476,9 @@ fn build_direct_webrtc_establisher(
     // Resolve FIRST, then decide — the decision is a function of what resolved.
     // (The old order asked a separate enable knob before looking, which is how a
     // build with a perfectly good connector selected installed nothing.)
-    let resolved = crate::connectors::resolve_provisioning(&webrtc_url_query());
-    let url_override = crate::session_config::webrtc_enable_from_query(&webrtc_url_query());
-    let install = crate::session_config::webrtc_install_primary(resolved.is_some(), url_override);
+    let resolved = crate::adapters::connectivity::connectors::resolve_provisioning(&webrtc_url_query());
+    let url_override = crate::shell::session_config::webrtc_enable_from_query(&webrtc_url_query());
+    let install = crate::shell::session_config::webrtc_install_primary(resolved.is_some(), url_override);
     // The two ways not to install, told apart, because they are different
     // situations for whoever reads the log (D13): nothing to rendezvous through,
     // versus a node we were explicitly told to ignore.
@@ -555,7 +558,7 @@ fn build_direct_webrtc_establisher(
         // sentence "that peer is not connected", which is why rows 2 and 5–8 of
         // the NAT analysis are all indistinguishable from a closed laptop.
         .with_ice_observer(std::sync::Arc::new(
-            crate::reachability::EstablisherObserver::new(reflectors_configured),
+            crate::adapters::connectivity::reachability::EstablisherObserver::new(reflectors_configured),
         )),
     ) as std::sync::Arc<dyn entity_peer::live_establish::LiveEstablish>))
 }
@@ -574,12 +577,12 @@ fn build_direct_webrtc_establisher(
 /// [`webrtc_init_config`] deployment-wide.
 #[cfg(target_arch = "wasm32")]
 fn spawn_worker_sdk_for_peer_into(
-    pending: crate::inbox::Inbox<PendingSdkAttachment>,
+    pending: crate::base::inbox::Inbox<PendingSdkAttachment>,
     event_log: Option<EventLogWriter>,
     peer_id: String,
     keypair_seed: Vec<u8>,
     label: Option<String>,
-    mode: crate::peer_mode::PeerMode,
+    mode: crate::base::peer_mode::PeerMode,
     webrtc_enabled: bool,
 ) {
     use entity_wasm_worker_protocol::{InitParams, PersistedPeer as WirePersistedPeer};
@@ -612,7 +615,7 @@ fn spawn_worker_sdk_for_peer_into(
         webrtc,
     };
 
-    let peer_mirror = vec![crate::peers_worker::PeerInfo {
+    let peer_mirror = vec![crate::adapters::entity::peers_worker::PeerInfo {
         peer_id: peer_id.clone(),
         metadata: entity_sdk::PeerMetadata {
             label: label.clone(),
@@ -696,7 +699,7 @@ fn spawn_worker_sdk_for_peer_into(
                 let is_opfs_gap = err_str.contains("OPFS unavailable") // i18n-ignore — Debug-format match key
                     || err_str.contains("storage.getDirectory");
                 if is_opfs_gap {
-                    crate::persistence::delete_peer(&peer_id_for_log);
+                    crate::adapters::storage::persistence::delete_peer(&peer_id_for_log);
                     if let Some(log) = event_log {
                         log.log(format!(
                             "Cannot create backend (opfs) peer: this runtime \
@@ -717,8 +720,8 @@ fn spawn_worker_sdk_for_peer_into(
 /// worker spawn so backend workers start in parallel with boot.
 #[cfg(target_arch = "wasm32")]
 fn respawn_persisted_backend_peer_into(
-    pending: crate::inbox::Inbox<PendingSdkAttachment>,
-    entry: crate::persistence::PersistedPeerEntry,
+    pending: crate::base::inbox::Inbox<PendingSdkAttachment>,
+    entry: crate::adapters::storage::persistence::PersistedPeerEntry,
 ) {
     let peer_id = entry.persisted.keypair.peer_id().to_string();
     let seed = entry.persisted.keypair.secret_key_bytes().to_vec();
@@ -746,9 +749,9 @@ fn respawn_persisted_backend_peer_into(
 struct PendingSdkAttachment {
     proxy: entity_wasm_worker_proxy::WorkerProxy<entity_wasm_worker_proxy::WebTransport>,
     primary_in_sdk: String,
-    peer_mirror: Vec<crate::peers_worker::PeerInfo>,
+    peer_mirror: Vec<crate::adapters::entity::peers_worker::PeerInfo>,
     label: Option<String>,
-    mode: crate::peer_mode::PeerMode,
+    mode: crate::base::peer_mode::PeerMode,
     /// Main-thread end of the cross-Worker control channel. `Some` for
     /// Workers spawned via `with_control_port` — the drain registers
     /// this with `EntityApp::xworker_broker` once the Worker SDK is
@@ -793,7 +796,7 @@ pub struct BootPlan {
     cfg_path: String,
     /// The config as phase 1 resolved it: the persisted one, or the build
     /// default. Phase 2 applies the deployment document over this.
-    cfg: crate::session_config::SessionConfig,
+    cfg: crate::shell::session_config::SessionConfig,
     /// Whether NO durable session config pre-existed this boot.
     config_was_absent: bool,
     /// The previous session's windows, as the durable index listed them —
@@ -812,7 +815,7 @@ pub struct BootPlan {
     ///
     /// **Empty** when the index could not be vouched for (AP30 corollary (a)) —
     /// a boot that did not get an answer does not act on one.
-    restorable: Vec<crate::window_index::WindowIndexEntry>,
+    restorable: Vec<crate::shell::windowing::window_index::WindowIndexEntry>,
 }
 
 /// `setTimeout`-backed async sleep for the inbound access-log poll loop (no
@@ -860,7 +863,7 @@ async fn access_log_poll_sleep_ms(ms: i32) {
 #[cfg(target_arch = "wasm32")]
 fn ephemeral_primary() -> Peers {
     let keypair = entity_crypto::Keypair::generate();
-    crate::persistence::remember_ephemeral_identity(&keypair);
+    crate::adapters::storage::persistence::remember_ephemeral_identity(&keypair);
     tracing::info!(
         peer_id = %keypair.peer_id(),
         "ephemeral primary: this session runs on a temporary identity that is \
@@ -895,24 +898,24 @@ impl EntityApp {
     pub async fn new_wasm(use_idb: bool) -> (Self, bool, BootPlan) {
         // Drain any pending OPFS tombstones before any worker spawn —
         // post-spawn the sync access handles would block removeEntry.
-        crate::opfs_cleanup::run_at_boot().await;
+        crate::adapters::storage::opfs_cleanup::run_at_boot().await;
         // Drop any deleted frontend-idb peer's IndexedDB database now, before it
         // could be reopened (it won't be — it's off the roster), so the delete
         // is race-free.
-        crate::idb_cleanup::run_at_boot().await;
+        crate::adapters::storage::idb_cleanup::run_at_boot().await;
 
         // Set A (`entity_peers`) is now the **key VAULT** (id → keypair) +
         // the cold-boot / pre-migration spawn fallback. The authoritative
         // spawn set is the ROSTER on the always-available main-thread system
         // peer (read after construction below).
-        let a_entries = crate::persistence::load_all_peer_entries();
+        let a_entries = crate::adapters::storage::persistence::load_all_peer_entries();
         // The keypair fact `boot_load` classifies from off a durable substrate
         // is "did set A hold a Frontend" — NEVER the roster (an empty-but-warm
         // roster would misclassify as cold → clobber). On a durable substrate
         // `boot_load` classifies from the session-config read instead.
         let a_has_frontend = a_entries
             .iter()
-            .any(|e| matches!(e.mode, crate::peer_mode::PeerMode::Frontend));
+            .any(|e| matches!(e.mode, crate::base::peer_mode::PeerMode::Frontend));
 
         // Build the primary = the persistent **system peer**. With `use_idb`,
         // it is IDB-durable on the stable system seed (main thread, always
@@ -925,10 +928,10 @@ impl EntityApp {
         // re-read: `system_seed()` generates one when nothing is persisted, so a
         // second call on an ephemeral profile would hand back a *different*
         // identity and the carrier would sign as a peer nobody has met.
-        let mut late_slot: Option<std::sync::Arc<crate::late_establish::LateEstablisher>> = None;
+        let mut late_slot: Option<std::sync::Arc<crate::adapters::connectivity::late_establish::LateEstablisher>> = None;
         let mut webrtc_seed: Option<[u8; 32]> = None;
         let (mut peer_manager, idb_active) = if use_idb {
-            let (seed, _was_persisted) = crate::persistence::system_seed();
+            let (seed, _was_persisted) = crate::adapters::storage::persistence::system_seed();
             let keypair = entity_crypto::Keypair::from_seed(seed);
             // MIGRATION INVARIANT (MAP §8, danger site #1 — the scariest one):
             // the seed→peer-id derivation names the IndexedDB database below.
@@ -936,7 +939,7 @@ impl EntityApp {
             // renames `entity-peer-{id}` and ORPHANS every user's durable tree
             // (the BUG-A class). Never change identity derivation without a
             // data migration that re-keys the old database.
-            let db_name = crate::peers::idb_name(&keypair.peer_id().to_string());
+            let db_name = crate::adapters::entity::peers::idb_name(&keypair.peer_id().to_string());
             // Direct-arm §6.5. The seam must be captured before the peer's
             // `PeerShared` clones, so it is a constructor argument — and that
             // used to mean the establisher was decided entirely at boot, from a
@@ -951,7 +954,7 @@ impl EntityApp {
             // `NotAttempted`, which §10.3 documents as equivalent to no seam at
             // all, so an unprovisioned boot is unchanged. See the module docs.
             let self_peer_id = keypair.peer_id().to_string();
-            let late = std::sync::Arc::new(crate::late_establish::LateEstablisher::new());
+            let late = std::sync::Arc::new(crate::adapters::connectivity::late_establish::LateEstablisher::new());
             if let Some((node, inner)) = build_direct_webrtc_establisher(seed, &self_peer_id) {
                 late.arm(&node, inner);
             }
@@ -995,13 +998,13 @@ impl EntityApp {
         // backfill in `boot_load` populates it for next boot). A roster entry
         // with no vault key is a failed/orphan identity: skipped + logged loud
         // (surfaced as a "stopped" row by the Peers window), never spawned.
-        let spawn_entries: Vec<crate::persistence::PersistedPeerEntry> = {
+        let spawn_entries: Vec<crate::adapters::storage::persistence::PersistedPeerEntry> = {
             // ⛔ Awaited (B-161): since core step 5 (e) the roster bodies are on
             // disk after a boot, and a synchronous read skipped every one not
             // read yet — each then looked vault-only and was re-shadowed below
             // with the VAULT's mode over the roster's.
             let roster = if idb_active {
-                crate::roster::read_roster_async(&peer_manager).await
+                crate::shell::windowing::roster::read_roster_async(&peer_manager).await
             } else {
                 Vec::new()
             };
@@ -1009,7 +1012,7 @@ impl EntityApp {
                 a_entries
             } else {
                 let sys = peer_manager.system_peer_id().to_string();
-                let mut vault: std::collections::HashMap<String, crate::persistence::PersistedPeerEntry> =
+                let mut vault: std::collections::HashMap<String, crate::adapters::storage::persistence::PersistedPeerEntry> =
                     a_entries
                         .into_iter()
                         .map(|e| (e.persisted.keypair.peer_id().to_string(), e))
@@ -1045,10 +1048,10 @@ impl EntityApp {
                     for (_id, entry) in vault {
                         let pid = entry.persisted.keypair.peer_id().to_string();
                         if let Some(h) = handle.as_ref() {
-                            crate::roster::put_entry(
+                            crate::shell::windowing::roster::put_entry(
                                 h,
                                 &sys,
-                                &crate::roster::RosterEntry {
+                                &crate::shell::windowing::roster::RosterEntry {
                                     peer_id: pid.clone(),
                                     mode: entry.mode,
                                     label: entry.persisted.label.clone(),
@@ -1070,7 +1073,7 @@ impl EntityApp {
 
         // Queue backend-peer worker spawns (each gets its own OPFS worker —
         // heavy data stays on OPFS by design; only the system peer is IDB).
-        let pending: crate::inbox::Inbox<PendingSdkAttachment> = crate::inbox::Inbox::new();
+        let pending: crate::base::inbox::Inbox<PendingSdkAttachment> = crate::base::inbox::Inbox::new();
         for entry in backend {
             respawn_persisted_backend_peer_into(pending.clone(), entry);
         }
@@ -1130,16 +1133,16 @@ impl EntityApp {
 
         // Drain any pending OPFS tombstones before any worker spawn —
         // post-spawn the sync access handles would block removeEntry.
-        crate::opfs_cleanup::run_at_boot().await;
+        crate::adapters::storage::opfs_cleanup::run_at_boot().await;
         // Drop any deleted frontend-idb peer's IndexedDB database now, before it
         // could be reopened (it won't be — it's off the roster), so the delete
         // is race-free.
-        crate::idb_cleanup::run_at_boot().await;
+        crate::adapters::storage::idb_cleanup::run_at_boot().await;
 
         // Stage 2C: load all entries, partition by mode. Frontend-mode
         // peers go into the boot worker's SDK (primary + additional).
         // Backend* peers each get their own worker, spawned post-build.
-        let entries = crate::persistence::load_all_peer_entries();
+        let entries = crate::adapters::storage::persistence::load_all_peer_entries();
         let (mut frontend, frontend_idb, backend) = partition_entries(entries);
         // NAMED DEFERRED HOLE (design arm-matrix): a durable this-tab (idb) peer
         // is a main-thread Direct/IDB construct; the Worker-primary posture has
@@ -1167,20 +1170,20 @@ impl EntityApp {
             // first run instead of failing.
             let keypair = entity_crypto::Keypair::generate();
             let peer_id = keypair.peer_id().to_string();
-            crate::persistence::save_peer_with_mode(
+            crate::adapters::storage::persistence::save_peer_with_mode(
                 &peer_id,
                 &keypair,
                 None,
-                crate::peer_mode::PeerMode::Frontend,
+                crate::base::peer_mode::PeerMode::Frontend,
             );
             tracing::info!(peer_id = %peer_id, "worker bootstrap: generated and persisted fresh primary peer");
-            frontend.push(crate::persistence::PersistedPeerEntry {
+            frontend.push(crate::adapters::storage::persistence::PersistedPeerEntry {
                 persisted: entity_sdk::PersistedPeer {
                     keypair,
                     label: None,
                     sqlite_path: None,
                 },
-                mode: crate::peer_mode::PeerMode::Frontend,
+                mode: crate::base::peer_mode::PeerMode::Frontend,
             });
         }
         let mut persisted: Vec<entity_sdk::PersistedPeer> =
@@ -1195,7 +1198,7 @@ impl EntityApp {
         // worker's Ready handshake. The pending queue lives across
         // `build_wasm_app` and gets drained on each frame after the app
         // is constructed.
-        let pending: crate::inbox::Inbox<PendingSdkAttachment> = crate::inbox::Inbox::new();
+        let pending: crate::base::inbox::Inbox<PendingSdkAttachment> = crate::base::inbox::Inbox::new();
         for entry in backend {
             respawn_persisted_backend_peer_into(pending.clone(), entry);
         }
@@ -1203,7 +1206,7 @@ impl EntityApp {
         // Build the peer-info mirror used by main-thread palette /
         // peer-selector reads. Mirrors what the worker's SDK will hold
         // after Init.
-        let mut peer_mirror = vec![crate::peers_worker::PeerInfo {
+        let mut peer_mirror = vec![crate::adapters::entity::peers_worker::PeerInfo {
             peer_id: primary.keypair.peer_id().to_string(),
             metadata: entity_sdk::PeerMetadata {
                 label: primary.label.clone(),
@@ -1213,7 +1216,7 @@ impl EntityApp {
             local: true,
         }];
         for p in &persisted {
-            peer_mirror.push(crate::peers_worker::PeerInfo {
+            peer_mirror.push(crate::adapters::entity::peers_worker::PeerInfo {
                 peer_id: p.keypair.peer_id().to_string(),
                 metadata: entity_sdk::PeerMetadata {
                     label: p.label.clone(),
@@ -1241,9 +1244,9 @@ impl EntityApp {
         // installs is no longer a second knob: a provisioned node is the decision
         // (`webrtc_install_primary`). Same expression as the Direct arm, so the
         // two arms cannot disagree about whether this session speaks WebRTC.
-        let primary_webrtc_enabled = crate::session_config::webrtc_install_primary(
+        let primary_webrtc_enabled = crate::shell::session_config::webrtc_install_primary(
             webrtc.is_some(),
-            crate::session_config::webrtc_enable_from_query(&webrtc_url_query()),
+            crate::shell::session_config::webrtc_enable_from_query(&webrtc_url_query()),
         );
 
         // PROTOCOL_VERSION=7: `opfs_root: Option<String>`
@@ -1312,7 +1315,7 @@ impl EntityApp {
         // property, not a remembered one (D13). Never silent either way.
         if primary_webrtc_enabled {
             let installed = proxy.capabilities().map(|c| c.webrtc_peers).unwrap_or_default();
-            let missing = crate::session_config::webrtc_install_shortfall(
+            let missing = crate::shell::session_config::webrtc_install_shortfall(
                 std::slice::from_ref(&primary_peer_id),
                 &installed,
             );
@@ -1328,7 +1331,7 @@ impl EntityApp {
             }
         }
 
-        let store = crate::peers_worker::WorkerPeerStore::new(proxy, primary_peer_id, peer_mirror);
+        let store = crate::adapters::entity::peers_worker::WorkerPeerStore::new(proxy, primary_peer_id, peer_mirror);
         let peers = Peers::new_worker(store);
         let mut app = Self::build_wasm_app_with_boot_control(peers, pending, Some(port_main));
         // Worker arm: the OPFS journal is flush-on-write durable, always.
@@ -1347,7 +1350,7 @@ impl EntityApp {
     #[cfg(target_arch = "wasm32")]
     fn build_wasm_app(
         peer_manager: Peers,
-        pending_sdk_attachments: crate::inbox::Inbox<PendingSdkAttachment>,
+        pending_sdk_attachments: crate::base::inbox::Inbox<PendingSdkAttachment>,
     ) -> Self {
         Self::build_wasm_app_with_boot_control(peer_manager, pending_sdk_attachments, None)
     }
@@ -1360,7 +1363,7 @@ impl EntityApp {
     #[cfg(target_arch = "wasm32")]
     fn build_wasm_app_with_boot_control(
         peer_manager: Peers,
-        pending_sdk_attachments: crate::inbox::Inbox<PendingSdkAttachment>,
+        pending_sdk_attachments: crate::base::inbox::Inbox<PendingSdkAttachment>,
         boot_control_port: Option<web_sys::MessagePort>,
     ) -> Self {
         // Seed the system peer's knowledge base with the embedded docs.
@@ -1368,13 +1371,13 @@ impl EntityApp {
         // fingerprint-gated fire-and-forget dispatch_write. Runs in
         // both modes so the browser/mobile (Worker) build shows docs,
         // not just Tauri (Direct).
-        crate::views::knowledge_base::ingest::ingest_embedded_docs(&peer_manager);
+        crate::shell::views::knowledge_base::ingest::ingest_embedded_docs(&peer_manager);
 
         let mut window_manager = WindowManager::new();
         // Single source of the roster (drift-guarded) — the settings
         // startup-surface control reads the same list via
         // `window_registry::standard_window_type_meta`.
-        for window_type in crate::window_registry::standard_window_types() {
+        for window_type in crate::shell::windowing::window_registry::standard_window_types() {
             window_manager.register_type(window_type);
         }
 
@@ -1389,9 +1392,9 @@ impl EntityApp {
         // Repaint is a no-op — the rAF loop runs every frame.
         // DOM event handlers still call this to signal "something changed"
         // which could be used for smart skipping in the future.
-        let repaint_fn: crate::window::RepaintFn = std::rc::Rc::new(|| {});
+        let repaint_fn: crate::shell::windowing::window::RepaintFn = std::rc::Rc::new(|| {});
 
-        let dom = crate::dom::DomRenderer::new(repaint_fn);
+        let dom = crate::shell::dom::DomRenderer::new(repaint_fn);
         if dom.is_none() {
             tracing::error!("DomRenderer failed to initialize — DOM panels will be empty");
         }
@@ -1415,7 +1418,7 @@ impl EntityApp {
 
         tracing::info!("EntityApp initialized (WASM, DOM-only)");
 
-        let pending_backend_peers = crate::inbox::Inbox::new();
+        let pending_backend_peers = crate::base::inbox::Inbox::new();
         let system_backend_connect =
             std::rc::Rc::new(std::cell::RefCell::new(SystemBackendConnect::default()));
         let writers = Writers::new(&peer_manager);
@@ -1427,18 +1430,18 @@ impl EntityApp {
         // User-theme registry: subscribe the themes prefix now (Worker arm:
         // the observe is what feeds the cache mirror) — the watch starts
         // dirty, so the first frame's sync performs the boot load.
-        let user_themes = crate::user_themes::UserThemes::new(&peer_manager);
+        let user_themes = crate::shell::user_themes::UserThemes::new(&peer_manager);
         let share_sync = {
             let pid = peer_manager.system_peer_id().to_string();
-            crate::share::ShareSync::new(&peer_manager, &pid)
+            crate::domain::share::ShareSync::new(&peer_manager, &pid)
         };
         let files_handler = std::rc::Rc::new(std::cell::RefCell::new(None));
-        if let Some(crate::writer_handle::WriterHandle::Direct(ctx)) =
+        if let Some(crate::adapters::entity::writer_handle::WriterHandle::Direct(ctx)) =
             peer_manager.writer_handle_for(peer_manager.system_peer_id())
         {
             let (slot, pid) = (files_handler.clone(), peer_manager.system_peer_id().to_string());
             wasm_bindgen_futures::spawn_local(async move {
-                match crate::person_files::handler::install_on(&ctx, &pid).await {
+                match crate::domain::files::person_files::handler::install_on(&ctx, &pid).await {
                     Ok(handle) => *slot.borrow_mut() = Some(handle),
                     Err(e) => tracing::warn!(error = %e, "files: the handler did not register — shared folders serve no bytes"),
                 }
@@ -1446,16 +1449,16 @@ impl EntityApp {
         }
         let kept_take_back = {
             let pid = peer_manager.system_peer_id().to_string();
-            crate::kept_files::TakeBack::new(&peer_manager, &pid)
+            crate::domain::files::kept_files::TakeBack::new(&peer_manager, &pid)
         };
         let kept_sync = {
             let pid = peer_manager.system_peer_id().to_string();
-            crate::folder_sync::KeptSync::new(&peer_manager, &pid)
+            crate::domain::files::folder_sync::KeptSync::new(&peer_manager, &pid)
         };
         // Subscribe the backend-auth prefix at boot, so the pending count is
         // readable before any window asks for it (`B-107` step 3, `D27`).
-        let device_auth = crate::device_authorizations::PendingDevices::new(&peer_manager);
-        let connectors = crate::connectors::ConnectorRegistry::new(&peer_manager);
+        let device_auth = crate::adapters::desktop::device_authorizations::PendingDevices::new(&peer_manager);
+        let connectors = crate::adapters::connectivity::connectors::ConnectorRegistry::new(&peer_manager);
         // Capture what this session booted with, BEFORE any frame can run —
         // `ConnectorRegistry::sync` rewrites the mirror from the tree on its
         // first dirty frame, so asking later would read the live selection and
@@ -1465,15 +1468,15 @@ impl EntityApp {
         // One call that both returns and records — `readiness::collect` reads
         // the recorded half, and a second resolve taken later would be "what a
         // reload would use", not "what we booted with".
-        let webrtc_booted = crate::connectors::capture_booted(&webrtc_url_query());
+        let webrtc_booted = crate::adapters::connectivity::connectors::capture_booted(&webrtc_url_query());
 
         // If running in Tauri, fetch persisted backend peers so they
         // appear in the Peers window on startup (as stopped).
-        if crate::tauri_ipc::is_tauri() {
+        if crate::adapters::desktop::tauri_ipc::is_tauri() {
             let pending = pending_backend_peers.clone();
             let log = writers.event_log.clone();
             wasm_bindgen_futures::spawn_local(async move {
-                match crate::tauri_ipc::list_backend_peers().await {
+                match crate::adapters::desktop::tauri_ipc::list_backend_peers().await {
                     Ok(peers) => {
                         tracing::info!(count = peers.len(), "loaded persisted backend peers");
                         pending.extend(peers);
@@ -1496,7 +1499,7 @@ impl EntityApp {
             let log = writers.event_log.clone();
             let manager_pid = peer_manager.system_peer_id().to_string();
             wasm_bindgen_futures::spawn_local(async move {
-                match crate::tauri_ipc::ensure_system_backend(&manager_pid).await {
+                match crate::adapters::desktop::tauri_ipc::ensure_system_backend(&manager_pid).await {
                     Ok(info) => {
                         tracing::info!(
                             peer_id = %info.peer_id,
@@ -1576,15 +1579,15 @@ impl EntityApp {
         // subscription covers boot_load's config write even after the
         // future system/primary split.
         let system_pid = peer_manager.system_peer_id().to_string();
-        let toggle_closures = crate::window::new_closure_vec();
+        let toggle_closures = crate::shell::windowing::window::new_closure_vec();
         let mut site_overlay = None;
         if let Some(ref dom) = dom {
-            crate::dom::util::wire_site_toggle(
+            crate::shell::dom::util::wire_site_toggle(
                 dom.action_sink(),
                 dom.repaint_handle(),
                 &toggle_closures,
             );
-            site_overlay = Some(crate::dom::site_overlay::SiteOverlay::new(
+            site_overlay = Some(crate::shell::dom::site_overlay::SiteOverlay::new(
                 &system_pid,
                 &peer_manager,
             ));
@@ -1600,8 +1603,8 @@ impl EntityApp {
             let actor = peer_manager.system_peer_id().to_string();
             let actor_for_cb = actor.clone();
             match peer_manager.install_inspect_sink(&actor, move |fact| {
-                if let Some(entry) = crate::access_log_store::dispatch_to_entry(&actor_for_cb, fact) {
-                    crate::access_log_store::global().record(entry);
+                if let Some(entry) = crate::adapters::storage::access_log_store::dispatch_to_entry(&actor_for_cb, fact) {
+                    crate::adapters::storage::access_log_store::global().record(entry);
                 }
             }) {
                 Ok(handle) => Some(handle),
@@ -1617,24 +1620,24 @@ impl EntityApp {
         // fold each row into the same app-global store, tagged Inbound. Session-
         // lived, cursor-persistent (no dupes across window opens); store.record
         // wakes the Access Log window. No-op in the browser (no native backend).
-        if crate::tauri_ipc::is_tauri() {
+        if crate::adapters::desktop::tauri_ipc::is_tauri() {
             wasm_bindgen_futures::spawn_local(async move {
                 let mut cursor = 0u64;
                 loop {
-                    if let Ok(tail) = crate::tauri_ipc::backend_access_log_tail(cursor).await {
+                    if let Ok(tail) = crate::adapters::desktop::tauri_ipc::backend_access_log_tail(cursor).await {
                         cursor = tail.cursor;
                         for r in tail.records {
                             let (target_peer, handler) =
-                                crate::access_log_store::parse_target(&r.target_uri);
-                            crate::access_log_store::global().record(
-                                crate::access_log_store::AccessEntry {
-                                    direction: crate::access_log_store::AccessDirection::Inbound,
+                                crate::adapters::storage::access_log_store::parse_target(&r.target_uri);
+                            crate::adapters::storage::access_log_store::global().record(
+                                crate::adapters::storage::access_log_store::AccessEntry {
+                                    direction: crate::adapters::storage::access_log_store::AccessDirection::Inbound,
                                     actor: r.caller,
                                     target_peer,
                                     handler,
                                     operation: r.operation,
                                     resource: None,
-                                    outcome: crate::access_log_store::classify(r.status),
+                                    outcome: crate::adapters::storage::access_log_store::classify(r.status),
                                     detail: format!("status {}", r.status),
                                 },
                             );
@@ -1678,7 +1681,7 @@ impl EntityApp {
             site: site::SiteSurface::new(toggle_closures, site_overlay),
             maximized_window: None,
             window_index_witness: None,
-            app_settings_watch: crate::window_watch::WindowWatch::new(),
+            app_settings_watch: crate::adapters::entity::window_watch::WindowWatch::new(),
             // Safe default: refuse creation until boot_load proves durability.
             // The window between construction and boot_load (no rAF frame runs
             // yet, so no create action can fire) makes this purely defensive.
@@ -1698,7 +1701,7 @@ impl EntityApp {
         // now (`wake_probe`). Cheap on every ordinary frame: one clock read and
         // an integer compare.
         #[cfg(target_arch = "wasm32")]
-        crate::wake_probe::note_frame(&self.peer_manager);
+        crate::adapters::connectivity::wake_probe::note_frame(&self.peer_manager);
         // Start kernel extension engines for any local peer that doesn't have
         // them yet. FIRST in the frame: `drain_system_backend_connect` below
         // EXECUTEs `maintain-peer` on S's own `system/network`, which 500s
@@ -1732,7 +1735,7 @@ impl EntityApp {
         // counterpart tries: measured at 52 offers deposited against 0 collects.
         // Chat hides this because both sides poll each other; nothing else does.
         // Costs one enum comparison per intent once the peer is connected.
-        crate::reach_keeper::global().pump(&self.peer_manager);
+        crate::adapters::connectivity::reach_keeper::global().pump(&self.peer_manager);
 
         // Per-frame window tick — lets a window make progress every frame,
         // independent of the dirty-gated render (e.g. Chat draining its delivery
@@ -1792,8 +1795,8 @@ impl EntityApp {
                 // the normal frame-loop dispatch.
                 let (sink, repaint) = (dom.action_sink(), dom.repaint_handle());
                 let on_review: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(move || {
-                    sink.borrow_mut().push(crate::action::Action::OpenWindow {
-                        type_name: crate::views::system_overview::TYPE_NAME,
+                    sink.borrow_mut().push(crate::shell::action::Action::OpenWindow {
+                        type_name: crate::shell::views::system_overview::TYPE_NAME,
                     });
                     repaint();
                 });
@@ -1825,7 +1828,7 @@ impl EntityApp {
 
         // **Arm the §6.5 seam if a rendezvous node has appeared since boot.**
         // This is what makes the ordinary flow — open the app, add a connector,
-        // meet someone — work without a reload. See `crate::late_establish`.
+        // meet someone — work without a reload. See `crate::adapters::connectivity::late_establish`.
         #[cfg(target_arch = "wasm32")]
         let _ = self.arm_webrtc_if_provisioned();
 
@@ -1844,9 +1847,9 @@ impl EntityApp {
         // required. It also still appears when a selection is REMOVED: the slot
         // is never disarmed mid-session, so that change really does wait.
         #[cfg(target_arch = "wasm32")]
-        let provisioning_drifted = crate::connectors::provisioning_drifted(
+        let provisioning_drifted = crate::adapters::connectivity::connectors::provisioning_drifted(
             self.connectivity.applied(),
-            crate::connectors::resolve_provisioning_quietly(&webrtc_url_query())
+            crate::adapters::connectivity::connectors::resolve_provisioning_quietly(&webrtc_url_query())
                 .map(|(p, _)| p)
                 .as_ref(),
         );

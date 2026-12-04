@@ -44,7 +44,7 @@
 //! # One expression, not a fourth
 //!
 //! *"Read a build id out of a shell"* already had three expressions —
-//! [`crate::build_id::parse_bundle_hash`] (over a string), `sw.js`'s
+//! [`crate::adapters::browser::build_id::parse_bundle_hash`] (over a string), `sw.js`'s
 //! `BUNDLE_HASH` regex, and `tools/build-stamp.sh`. This module adds **none**:
 //! it calls `parse_bundle_hash` on the fetched document. A fourth spelling is
 //! how that rule starts disagreeing with itself, which is the review finding
@@ -177,7 +177,7 @@ pub fn decide(running: Option<&str>, read: &OriginRead, canonical: bool) -> Upda
         OriginRead::Served(b) => b,
     };
 
-    let Some(available) = crate::build_id::parse_bundle_hash(body) else {
+    let Some(available) = crate::adapters::browser::build_id::parse_bundle_hash(body) else {
         return UpdateCheck::CouldNotCheck(Unknown::OriginUnidentifiable);
     };
 
@@ -340,8 +340,8 @@ fn maybe_check() {
 /// One check, end to end. Public so a caller can force one.
 #[cfg(target_arch = "wasm32")]
 pub async fn check_once() -> UpdateCheck {
-    let running = crate::build_id::current().bundle;
-    let read = match crate::net::fetch_text_bounded("/", DEADLINE_MS).await {
+    let running = crate::adapters::browser::build_id::current().bundle;
+    let read = match crate::adapters::browser::net::fetch_text_bounded("/", DEADLINE_MS).await {
         None => OriginRead::Unheard,
         Some(r) if !r.ok => OriginRead::NotOk(r.status),
         Some(r) => OriginRead::Served(r.text),

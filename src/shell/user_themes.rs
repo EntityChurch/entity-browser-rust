@@ -3,7 +3,7 @@
 //! Durable record: one entity per theme at
 //! `/{system}/app/entity-browser/themes/{name}` (`app_paths::user_theme_path`),
 //! written L1 (`dispatch_write`). The runtime registry in
-//! [`crate::theme_tokens`] is a rebuildable **projection** of this prefix —
+//! [`crate::base::theme_tokens`] is a rebuildable **projection** of this prefix —
 //! never a second source of truth (DESIGN-USER-THEMES §2).
 //!
 //! Reactivity: the app holds ONE [`UserThemes`] for its lifetime. Its
@@ -14,15 +14,15 @@
 //! on a real change it reconciles the registry (register new/changed,
 //! unregister deleted, warn-and-skip malformed — never panic in frame) and
 //! re-installs the live appearance surfaces via
-//! [`crate::theme_tokens::reinstall_current`] (an edited theme recolors
+//! [`crate::base::theme_tokens::reinstall_current`] (an edited theme recolors
 //! live; a stale boot paint-hint mirror self-heals).
 
 use entity_entity::Entity;
 
 use crate::app_paths;
-use crate::peers::Peers;
-use crate::theme_tokens::{self, UserThemeSpec};
-use crate::window_watch::WindowWatch;
+use crate::adapters::entity::peers::Peers;
+use crate::base::theme_tokens::{self, UserThemeSpec};
+use crate::adapters::entity::window_watch::WindowWatch;
 
 /// Entity type for a persisted user theme.
 pub const USER_THEME_TYPE: &str = "app/state/theme";
@@ -83,11 +83,11 @@ pub fn spec_from_entity(entity: &Entity) -> Option<UserThemeSpec> {
 }
 
 /// The durable half of a theme save or delete, still under way: on wasm the
-/// dispatched write, kept once it answers ([`crate::monitor::save_ack::track_saved`];
+/// dispatched write, kept once it answers ([`crate::shell::monitor::save_ack::track_saved`];
 /// `None` = not routed, written fire-and-forget). ⛔ It must be polled —
 /// nothing else drives it.
 #[cfg(target_arch = "wasm32")]
-pub type ThemeWrite = Option<crate::dispatch_handle::DispatchFuture<()>>;
+pub type ThemeWrite = Option<crate::adapters::entity::dispatch_handle::DispatchFuture<()>>;
 #[cfg(not(target_arch = "wasm32"))]
 pub type ThemeWrite = ();
 
@@ -137,19 +137,19 @@ pub fn delete_theme(peers: &Peers, name: &str) -> Result<ThemeWrite, String> {
     let settings_path = app_paths::settings_path(
         app_paths::APP_ID,
         &pid,
-        crate::views::settings::model::SETTINGS_PATH,
+        crate::shell::views::settings::model::SETTINGS_PATH,
     );
     // ⛔ B-161: the in-use guard needs the settings read; not read yet is a
     // refusal, never "not in use".
     let settings = match peers.read_for_write(&pid, &settings_path) {
-        crate::peers::WriteBase::Here(e) => Some(e),
-        crate::peers::WriteBase::Absent => None,
-        crate::peers::WriteBase::NotYet => {
+        crate::adapters::entity::peers::WriteBase::Here(e) => Some(e),
+        crate::adapters::entity::peers::WriteBase::Absent => None,
+        crate::adapters::entity::peers::WriteBase::NotYet => {
             return Err("the settings are still loading — try again in a moment".to_string());
         }
     };
     if let Some(entity) = settings {
-        let state = crate::views::settings::model::SettingsState::from_entity(&entity);
+        let state = crate::shell::views::settings::model::SettingsState::from_entity(&entity);
         if state.theme == name {
             return Err(format!("\"{name}\" is the current theme — switch themes first"));
         }
@@ -293,7 +293,7 @@ mod tests {
             name: name.into(),
             label: format!("Theme {name}"),
             scheme: "light".into(),
-            vars: crate::theme_tokens::DARK
+            vars: crate::base::theme_tokens::DARK
                 .vars
                 .iter()
                 .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -396,7 +396,7 @@ mod tests {
         flush().await;
 
         // Make it the current chrome theme via the settings model.
-        let model = crate::views::settings::model::SettingsModel::new(1, pid.clone());
+        let model = crate::shell::views::settings::model::SettingsModel::new(1, pid.clone());
         model.ensure_state(&pm);
         model.set_theme("indigo", &pm);
         flush().await;

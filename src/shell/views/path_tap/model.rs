@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex};
 
 use entity_sdk::InspectFact;
 
-use crate::views::path_tap::output::{DispatchRow, PathTapOutput};
-use crate::window::WindowId;
+use crate::shell::views::path_tap::output::{DispatchRow, PathTapOutput};
+use crate::shell::windowing::window::WindowId;
 
 /// Maximum dispatch rows retained. Older rows are dropped from the
 /// front on overflow. Sized for visual scan (a few seconds of busy

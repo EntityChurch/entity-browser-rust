@@ -5,14 +5,14 @@
 //! arguments (plan §3b Q2).
 //!
 //! ⚠ Three files, three jobs, near-identical names: **this one** is the frame's
-//! wiring and the bar's state; [`crate::status_bar`] (`shell/status_bar.rs`) is
+//! wiring and the bar's state; [`crate::shell::status_bar`] (`shell/status_bar.rs`) is
 //! the bar itself — segments, layout, hysteresis, wording — and pure;
 //! `dom/status_bar.rs` writes the cells.
 
 #[cfg(target_arch = "wasm32")]
 use super::EntityApp;
 #[cfg(target_arch = "wasm32")]
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 
 /// Is a settings re-read due? Once a second, and **on the very first frame**
 /// (`last == 0.0`), so a profile that switched the gauges off does not spend a
@@ -44,7 +44,7 @@ pub(super) struct Status {
     /// longer resets sampler history (the last-drop reset never fires). That is
     /// deliberate — the monitor now opens with history instead of a blank ring —
     /// and `a_held_status_bar_keeps_history_when_the_monitor_closes` names it.
-    gauge_hold: Option<crate::monitor::sampler::MonitorHold>,
+    gauge_hold: Option<crate::shell::monitor::sampler::MonitorHold>,
     /// **The previous frame's app ranking, by window id** — the state half of
     /// the status bar's hysteresis (`status_bar::rank_apps`, which is pure and
     /// takes this as an argument rather than hiding it in a `thread_local`).
@@ -52,7 +52,7 @@ pub(super) struct Status {
     /// The whole ranking is carried, not only the slots the bar shows, so an
     /// app sitting just outside the visible slots keeps its incumbency instead
     /// of re-entering as a newcomer every second.
-    app_order: Vec<crate::window::WindowId>,
+    app_order: Vec<crate::shell::windowing::window::WindowId>,
     /// When the status-gauge preference was last read, in `Date::now()` ms.
     /// **Our own clock** — see [`settings_recheck_due`] and the note at the
     /// call site for why it cannot be the sampler's.
@@ -84,7 +84,7 @@ impl Status {
             // taken at construction because the tree is not readable yet and
             // ON is the default, so a profile that switched it off spends at
             // most one second of sampling before the first read.
-            gauge_hold: Some(crate::monitor::sampler::hold()),
+            gauge_hold: Some(crate::shell::monitor::sampler::hold()),
             app_order: Vec::new(),
             settings_checked_ms: 0.0,
         }
@@ -93,7 +93,7 @@ impl Status {
     /// One frame of the bar: the summary, the gauges, the gauge switch.
     fn update(&mut self, peers: &Peers, windows: usize, saved: bool) {
         let peer_count = peers.peer_ids().len();
-        let summary = crate::status_bar::summary_text(windows, peer_count, saved);
+        let summary = crate::shell::status_bar::summary_text(windows, peer_count, saved);
 
         // ⚠ **Holding the sampler is not enough — something has to ROLL it.**
         // The hooks accumulate into a current-second bucket and `roll` is what
@@ -114,7 +114,7 @@ impl Status {
         // returns before touching anything, so this is free when the gauges are
         // off.
         let now = js_sys::Date::now();
-        crate::monitor::sampler::roll(now);
+        crate::shell::monitor::sampler::roll(now);
         // ⚠ **This clock is OURS, and the first cut used the sampler's.**
         // `roll` reports whether the second turned — which looked like the one
         // cheap signal already on this path, and is not: `with_active` returns
@@ -147,8 +147,8 @@ impl Status {
         // With no hold the sampler answers an empty history, `segments` omits
         // every gauge, and the bar degrades to the three counts — which is the
         // off-switch working rather than a special case to write.
-        let history = crate::monitor::sampler::history();
-        let metrics = crate::status_bar::Metrics::from_history(
+        let history = crate::shell::monitor::sampler::history();
+        let metrics = crate::shell::status_bar::Metrics::from_history(
             &history,
             windows,
             peer_count,
@@ -160,16 +160,16 @@ impl Status {
         // the second turns: a window closing between rolls must leave the
         // order, or a stale id keeps an incumbency nothing can spend.
         self.app_order = metrics.app_order();
-        let all = crate::status_bar::segments(&metrics);
-        let cells = crate::dom::util::status_bar_cells();
-        let shown = crate::status_bar::layout(&all, cells);
+        let all = crate::shell::status_bar::segments(&metrics);
+        let cells = crate::shell::dom::util::status_bar_cells();
+        let shown = crate::shell::status_bar::layout(&all, cells);
 
         // Write-on-change, per the WHOLE bar: a gauge moves once a second, so
         // keying on a cheap fingerprint keeps a still bar from touching the DOM
         // every frame (the property the old string compare had, kept).
         let fingerprint = format!("{cells}|{summary}|{shown:?}");
         if self.last_text.as_deref() != Some(fingerprint.as_str()) {
-            crate::dom::status_bar::render(&shown, &summary);
+            crate::shell::dom::status_bar::render(&shown, &summary);
             self.last_text = Some(fingerprint);
         }
     }
@@ -202,7 +202,7 @@ impl Status {
         let want = Self::gauges_enabled(peers);
         match (want, self.gauge_hold.is_some()) {
             (true, false) => {
-                self.gauge_hold = Some(crate::monitor::sampler::hold());
+                self.gauge_hold = Some(crate::shell::monitor::sampler::hold());
             }
             (false, true) => {
                 self.gauge_hold = None;
@@ -219,7 +219,7 @@ impl Status {
     /// which defaults to its own historical behaviour.
     pub(super) fn gauges_enabled(peers: &Peers) -> bool {
         let sys = peers.system_peer_id();
-        crate::views::settings::model::read_state_for(peers, sys).status_gauges
+        crate::shell::views::settings::model::read_state_for(peers, sys).status_gauges
     }
 }
 

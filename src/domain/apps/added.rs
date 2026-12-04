@@ -4,7 +4,7 @@
 //! The operator, 2026-11-12: *"similar to the way sites work, there will be
 //! some preloaded/setup for a particular domain and then they can browse
 //! registry and add others but we'll still want the unified views."* The
-//! preloaded half is the deployment's origins ([`crate::apps::sources`]'s
+//! preloaded half is the deployment's origins ([`crate::domain::apps::sources`]'s
 //! estate); this is the other half — **a record the person wrote by pressing
 //! *Add*.**
 //!
@@ -30,7 +30,7 @@
 //! display only — the same slot §2.4 gives a follow.
 
 use crate::app_paths::{self, APP_ID};
-use crate::peers::{Peers, Rewrite};
+use crate::adapters::entity::peers::{Peers, Rewrite};
 use entity_entity::Entity;
 
 /// Entity type of one added publisher — host-private (§2.6).
@@ -99,8 +99,8 @@ pub fn list(peers: &Peers, me: &str) -> Vec<AddedSource> {
     out.into_values().collect()
 }
 
-/// [`list`] as the set [`crate::apps::sources::sources_for_added`] reads.
-pub fn set(peers: &Peers, me: &str) -> crate::apps::sources::Added {
+/// [`list`] as the set [`crate::domain::apps::sources::sources_for_added`] reads.
+pub fn set(peers: &Peers, me: &str) -> crate::domain::apps::sources::Added {
     list(peers, me).into_iter().map(|s| s.publisher).collect()
 }
 
@@ -163,7 +163,7 @@ mod tests {
         let theirs = AddedSource { publisher: "2KPubA".into(), since: 1, via: Some("theirs.example".into()) };
         let landed = theirs.to_entity().unwrap();
         let other = peers.writer_handle_for(&me).unwrap();
-        let raced = crate::peers::race::between_read_and_write(move |path| other.put(path.to_string(), landed));
+        let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| other.put(path.to_string(), landed));
 
         let outcome = add(&peers, &me, "2KPubA", 7, Some("games.example"));
 
@@ -197,11 +197,11 @@ mod tests {
     fn the_estate_reads_the_record() {
         let peers = Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
-        crate::content_site::origins::set_origin(&peers, &me, "2KLooked", "https://looked.example");
-        crate::content_site::origins::set_origin(&peers, &me, "2KAddedPub", "https://added.example");
+        crate::domain::content_site::origins::set_origin(&peers, &me, "2KLooked", "https://looked.example");
+        crate::domain::content_site::origins::set_origin(&peers, &me, "2KAddedPub", "https://added.example");
         add(&peers, &me, "2KAddedPub", 1, None);
-        let rows = crate::content_site::origins::list_origins_marked(&peers, &me);
-        let estate = crate::apps::sources::sources_for_added(&rows, &me, &crate::apps::sources::AppScope::Estate, &set(&peers, &me));
+        let rows = crate::domain::content_site::origins::list_origins_marked(&peers, &me);
+        let estate = crate::domain::apps::sources::sources_for_added(&rows, &me, &crate::domain::apps::sources::AppScope::Estate, &set(&peers, &me));
         let listed: Vec<&str> = estate.iter().map(|(p, _)| p.as_str()).collect();
         assert!(
             estate.contains(&("2KAddedPub".to_string(), Some("https://added.example".to_string()))),

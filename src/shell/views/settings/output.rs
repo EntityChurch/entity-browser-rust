@@ -7,7 +7,7 @@
 
 #![allow(dead_code)]
 
-use crate::window::WindowId;
+use crate::shell::windowing::window::WindowId;
 
 /// Top-level output for one render pass of the Settings window.
 #[derive(Debug, Clone)]
@@ -39,7 +39,7 @@ pub struct SettingsOutput {
     /// Whether the status bar's live performance gauges are on.
     pub status_gauges: bool,
     /// "Memory for changes not yet saved" — the device's bound on unsaved bytes
-    /// ([`crate::persistence::unsaved_limit`]), pre-flagged `selected`. Not in
+    /// ([`crate::adapters::storage::persistence::unsaved_limit`]), pre-flagged `selected`. Not in
     /// the tree: a device setting, read before any peer opens.
     pub unsaved_limit: Vec<TargetOption>,
     /// The bound the store was opened with this load, as a label — what is in
@@ -54,7 +54,7 @@ pub struct SettingsOutput {
     /// broken.
     pub windowing_mode_overridden: Option<&'static str>,
     /// "Tile arrangement" options — how the **tiled** mode divides the surface
-    /// ([`crate::tiling::TilePreset`], pre-flagged `selected`). Shares
+    /// ([`crate::shell::windowing::tiling::TilePreset`], pre-flagged `selected`). Shares
     /// [`WindowingModeOption`] because it is the same shape and the same
     /// control; a second identical struct would be a name, not a type.
     pub tile_presets: Vec<WindowingModeOption>,
@@ -67,7 +67,7 @@ pub struct SettingsOutput {
     /// `== Tiled` told anybody in Desks that a live control was dormant.
     pub tile_presets_in_force: bool,
     /// "New windows appear" options — where a newly-opened window lands in
-    /// every list of windows ([`crate::window_order::NewWindowAt`], pre-flagged
+    /// every list of windows ([`crate::shell::windowing::window_order::NewWindowAt`], pre-flagged
     /// `selected`). Shares [`WindowingModeOption`] for the same reason
     /// `tile_presets` does: same shape, same control.
     ///
@@ -124,7 +124,7 @@ pub struct SiteAppearanceOption {
 }
 
 /// The "Site & Surface" settings section — a view onto the
-/// [`SessionConfig`](crate::session_config) spine (§5). The startup surface is a
+/// [`SessionConfig`](crate::shell::session_config) spine (§5). The startup surface is a
 /// **(peer, kind, target)** triple: which peer, what kind of surface (Chrome /
 /// Site / Window), and which target on that peer. One row, declarative — pick
 /// it, it's stored, boot honors it (handoff §5).

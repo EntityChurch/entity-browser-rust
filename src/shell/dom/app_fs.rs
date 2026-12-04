@@ -1,4 +1,4 @@
-//! The player's half of [`crate::app_fs`] — **the person's files, for an app**
+//! The player's half of [`crate::domain::apps::app_fs`] — **the person's files, for an app**
 //! (`x-fs`, entity-apps `HOST-FILES.md`): answer every verb, draw the picker
 //! over the app, and tell watches what changed.
 //!
@@ -24,15 +24,15 @@ use std::rc::Rc;
 
 use wasm_bindgen::{JsCast, JsValue};
 
-use crate::app_fs::{self, Grant, Kind, Mode, Reason, Snapshot};
-use crate::dispatch_handle::DispatchHandle;
-use crate::dom::components::{self, ButtonKind};
-use crate::dom::util;
+use crate::domain::apps::app_fs::{self, Grant, Kind, Mode, Reason, Snapshot};
+use crate::adapters::entity::dispatch_handle::DispatchHandle;
+use crate::shell::dom::components::{self, ButtonKind};
+use crate::shell::dom::util;
 use crate::i18n::t;
-use crate::person_files;
-use crate::writer_handle::WriterHandle;
+use crate::domain::files::person_files;
+use crate::adapters::entity::writer_handle::WriterHandle;
 
-pub use crate::app_fs::FsSource;
+pub use crate::domain::apps::app_fs::FsSource;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PickKind {
@@ -86,14 +86,14 @@ pub struct FsHost {
     writer: WriterHandle,
     dispatch: DispatchHandle,
     /// This peer's store, for "is the change on disk" (`DESIGN-2026-11-16-b` §1b).
-    disk: crate::monitor::save_ack::Written,
+    disk: crate::shell::monitor::save_ack::Written,
     frame: web_sys::HtmlIFrameElement,
     ui: PickerUi,
     pick: RefCell<Option<Pick>>,
     watches: RefCell<BTreeMap<String, Watch>>,
     /// The person's whole `files/` domain, subscribed for the frame's life —
     /// what a watch is told from.
-    files_watch: crate::window_watch::WindowWatch,
+    files_watch: crate::adapters::entity::window_watch::WindowWatch,
     queue: RefCell<VecDeque<(String, JsValue)>>,
     draining: Cell<bool>,
     /// `(folder, old, new)` for the moves since the last [`Self::poll`], so a
@@ -109,7 +109,7 @@ pub struct FsHost {
     /// file a range at a time pays for the chunks each range covers, not a walk
     /// from the start every time (`B-153` H8). Content-addressed, so never
     /// stale; bounded by [`MAX_RANGED_FILES`].
-    ranges: RefCell<BTreeMap<entity_hash::Hash, crate::file_offer::ChunkLengths>>,
+    ranges: RefCell<BTreeMap<entity_hash::Hash, crate::domain::files::file_offer::ChunkLengths>>,
 }
 
 /// Files whose chunk lengths a host remembers at once (a few bytes per chunk).
@@ -161,7 +161,7 @@ impl FsHost {
     /// route) — the app is then told nothing (§1 *absent*).
     pub fn mount(
         ctx: &util::DomCtx,
-        peers: &crate::peers::Peers,
+        peers: &crate::adapters::entity::peers::Peers,
         me: &str,
         source: FsSource,
         frame: &web_sys::HtmlIFrameElement,
@@ -173,7 +173,7 @@ impl FsHost {
             return None;
         }
         let dispatch = peers.dispatch_handle(me)?;
-        let mut files_watch = crate::window_watch::WindowWatch::new();
+        let mut files_watch = crate::adapters::entity::window_watch::WindowWatch::new();
         for prefix in person_files::watch_prefixes(me) {
             peers.watch_prefix(&mut files_watch, me, prefix);
         }
@@ -235,7 +235,7 @@ impl FsHost {
         let handle = self.tree_get(&path).and_then(|e| app_fs::open_request_handle(&e))?;
         self.taking.set(true);
         let this = self.clone();
-        crate::writer_handle::run_local(async move {
+        crate::adapters::entity::writer_handle::run_local(async move {
             if let Err(why) = this.dispatch.remove(path).await {
                 tracing::warn!(app = %this.source.app_key, %why, "app fs: an open request was not removed; it may be offered again");
             }
@@ -331,11 +331,11 @@ impl FsHost {
     // ── the tree, read synchronously ───────────────────────────────────────
 
     fn tree_get(&self, path: &str) -> Option<entity_entity::Entity> {
-        crate::apps::workspace::WorkStore::get(&self.writer, path)
+        crate::domain::apps::workspace::WorkStore::get(&self.writer, path)
     }
 
     fn tree_list(&self, prefix: &str) -> Vec<String> {
-        crate::apps::workspace::WorkStore::list(&self.writer, prefix)
+        crate::domain::apps::workspace::WorkStore::list(&self.writer, prefix)
     }
 
     fn grant(&self, handle: &str) -> Result<Grant, Reason> {
@@ -555,8 +555,8 @@ impl FsHost {
     }
 
     /// `done`, once what this peer has queued since `mark` is on disk.
-    async fn on_disk(&self, mark: crate::monitor::save_ack::Written, done: Result<js_sys::Object, Reason>) -> Result<js_sys::Object, Reason> {
-        use crate::monitor::save_ack::NotSaved;
+    async fn on_disk(&self, mark: crate::shell::monitor::save_ack::Written, done: Result<js_sys::Object, Reason>) -> Result<js_sys::Object, Reason> {
+        use crate::shell::monitor::save_ack::NotSaved;
         let fields = done?;
         // The detail is for the log, never the wire (`Reason::Unavailable`).
         mark.again().durable().await.map_err(|why| match why {
@@ -698,7 +698,7 @@ impl FsHost {
                     // file read up to 60 times only to learn it was there.
                     while !host.writer.closure_held_awaited(&record.content).await && tries < 60 {
                         tries += 1;
-                        crate::dom::programs::sleep_ms(1000).await;
+                        crate::shell::dom::programs::sleep_ms(1000).await;
                     }
                     if tries == 60 {
                         tracing::info!(watch = %id, "x-fs: a changed file's bytes did not arrive in 60 s; announcing anyway");
@@ -1000,7 +1000,7 @@ impl FsHost {
         self.close_pick();
         let (this, path) = (self.clone(), app_fs::grant_path(&self.me, &self.source.app_key, &grant.handle));
         let (app_key, kind_s, mode_s) = (self.source.app_key.clone(), kind.as_str(), grant.mode.as_str());
-        crate::writer_handle::run_local(async move {
+        crate::adapters::entity::writer_handle::run_local(async move {
             match this.dispatch.put(path, entity).await {
                 Ok(()) => {
                     set(&msg, "ok", &JsValue::TRUE);
@@ -1323,7 +1323,7 @@ async fn bytes_from(v: JsValue) -> Result<Vec<u8>, Reason> {
         admit(bytes.length() as f64)?;
         return Ok(bytes.to_vec());
     }
-    let bytes = crate::dom::games::bytes_of(&v).ok_or(Reason::BadRequest)?;
+    let bytes = crate::shell::dom::games::bytes_of(&v).ok_or(Reason::BadRequest)?;
     admit(bytes.length() as f64)?;
     Ok(bytes.to_vec())
 }

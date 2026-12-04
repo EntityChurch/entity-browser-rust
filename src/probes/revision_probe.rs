@@ -70,7 +70,7 @@
 use entity_entity::Entity;
 use entity_handler::ExecuteOptions;
 
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 
 /// The one throwaway prefix. Under our own app namespace and nowhere a person's
 /// data lives, so a probe that is interrupted leaves litter and nothing else.
@@ -790,7 +790,7 @@ pub fn reports_to_json(reports: &[ProbeReport]) -> String {
 #[cfg(test)]
 mod nested_config_tests {
     use super::*;
-    use crate::peers::Peers;
+    use crate::adapters::entity::peers::Peers;
 
     /// ⭐⭐⭐ **CAN TWO REVISION CONFIGS OVERLAP? — measured, because the answer
     /// decides whether *a repo inside a synced folder* is a design option or a

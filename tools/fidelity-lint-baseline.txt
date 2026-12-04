@@ -29,7 +29,7 @@ src/shell/views/games/mod.rs st deliberate-our-own-window-state
 # `B-178` step 5 moved a follow's amend (`via`, a petname) onto `Peers::rewrite`;
 # the old write was `seed_write`, which this gate does not count. A follow row
 # is the reader's private record (FEED §2.4): ours, and the amend IS an edit.
-src/domain/feed_follows.rs follow deliberate-our-own-follow-row
+src/domain/feed/feed_follows.rs follow deliberate-our-own-follow-row
 
 # -- The site editor: the rewrite IS the feature -------------------------------
 # `rebuild_nav` and the page-rename path decode our own site's manifest, change
@@ -55,7 +55,7 @@ src/shell/views/site_editor/model.rs sp deliberate-editing-our-own-site
 # site; the flagged binding is a different `file` earlier in the module. The
 # heuristic keys on the name, so this is a known false positive rather than an
 # unanswered question.
-src/domain/folder_sync.rs kept not-a-decode-constructed-fresh
+src/domain/files/folder_sync.rs kept not-a-decode-constructed-fresh
 
 # ⛔ RETIRED 2026-11-04 (`B-62` increment 6b). The row existed because
 # `ensure_demo_set` writes an authored `AppCatalog` while a DIFFERENT binding
@@ -64,3 +64,4 @@ src/domain/folder_sync.rs kept not-a-decode-constructed-fresh
 # `apps::launcher::read_launcher`, so that decode is no longer in this file and
 # the heuristic no longer fires. The baseline fails both ways on purpose, so the
 # row goes in the same commit as the change that retired it.
+src/domain/files/person_files.rs folder deliberate-our-own-folder-record

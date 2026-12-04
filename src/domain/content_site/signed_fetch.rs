@@ -370,7 +370,7 @@ impl SignedSession {
     /// ⭐ **It is the source's job, not the reader's.** A convention pins one
     /// address; what varies is the transport the bytes arrived over, and a live
     /// peer has no declared prefix at all. Putting the strip here keeps
-    /// [`crate::feed_read`] spelling §4.2's address the way §4.2 spells it.
+    /// [`crate::domain::feed::feed_read`] spelling §4.2's address the way §4.2 spells it.
     ///
     /// Costs one manifest fetch. Callers that resolve many keys should ask once
     /// and hold it for the walk — the prefix is a property of the root they are
@@ -537,7 +537,7 @@ impl SignedSession {
                 //
                 // Fifth appearance of one seam: "absent" and "corrupt/withheld"
                 // keep arriving as the same value.
-                if let Err(e) = crate::content_site::http_poll::verify_and_decode(&bytes, &want) {
+                if let Err(e) = crate::domain::content_site::http_poll::verify_and_decode(&bytes, &want) {
                     return Err(SignedFetchError::Verify(format!(
                         "content {}: {e:?} — the origin served bytes that do not hash to the \
                          address its own signed root committed to",
@@ -589,7 +589,7 @@ impl SignedSession {
     ) -> Result<Entity, SignedFetchError> {
         if let Ok(c) = self.state.content.lock() {
             if let Some(bytes) = c.get(hash) {
-                return crate::content_site::http_poll::verify_and_decode(bytes, hash).map_err(|e| {
+                return crate::domain::content_site::http_poll::verify_and_decode(bytes, hash).map_err(|e| {
                     SignedFetchError::Verify(format!("cached content {}: {e:?}", hash.to_hex()))
                 });
             }
@@ -599,7 +599,7 @@ impl SignedSession {
             .await
             .map_err(|e| declared_fetch_error(&hash.to_hex(), e))?;
         let entity =
-            crate::content_site::http_poll::verify_and_decode(&bytes, hash).map_err(|e| {
+            crate::domain::content_site::http_poll::verify_and_decode(&bytes, hash).map_err(|e| {
                 SignedFetchError::Verify(format!(
                     "referenced content {}: {e:?} — the origin served bytes that do not hash to \
                      the address its own published binding named",
@@ -808,7 +808,7 @@ impl SignedSession {
             read += 1;
             // Already hash-verified on the way into the cache; decoding here is
             // about STRUCTURE.
-            let entity = crate::content_site::http_poll::verify_and_decode(&bytes, &h)
+            let entity = crate::domain::content_site::http_poll::verify_and_decode(&bytes, &h)
                 .map_err(|e| SignedFetchError::Verify(format!("node {}: {e:?}", h.to_hex())))?;
             if entity.entity_type != entity_tree::trie::TYPE_TREE_SNAPSHOT_NODE {
                 // A leaf VALUE, not a node. Reached only when a bucket's value
@@ -896,7 +896,7 @@ impl SignedSession {
                 .get(self.pin.layout.content_url(&want), Freshness::Immutable)
                 .await
                 .map_err(|e| declared_fetch_error(&want.to_hex(), e))?;
-            if let Err(e) = crate::content_site::http_poll::verify_and_decode(&bytes, &want) {
+            if let Err(e) = crate::domain::content_site::http_poll::verify_and_decode(&bytes, &want) {
                 return Err(SignedFetchError::Verify(format!(
                     "content {}: {e:?} — the origin served bytes that do not hash to the address \
                      its own signed root committed to",
@@ -1019,11 +1019,11 @@ fn drain(set: &Arc<Mutex<BTreeSet<Hash>>>) -> Vec<Hash> {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
-    use crate::site_format::{NavItem, SiteManifest, SitePage};
-    use crate::content_site::http_poll::{content_url, PollError};
-    use crate::content_site::publish_writer::emit_owned_sites;
-    use crate::content_site::read::OwnedSite;
-    use crate::content_site::signed_root::RootProjector;
+    use crate::base::site_format::{NavItem, SiteManifest, SitePage};
+    use crate::domain::content_site::http_poll::{content_url, PollError};
+    use crate::domain::content_site::publish_writer::emit_owned_sites;
+    use crate::domain::content_site::read::OwnedSite;
+    use crate::domain::content_site::signed_root::RootProjector;
     use std::cell::RefCell;
     use std::future::Future;
     use std::path::{Path, PathBuf};
@@ -1083,7 +1083,7 @@ mod tests {
             }
             let rel = url.trim_start_matches('/');
             let r = std::fs::read(self.root.join(rel))
-                .map_err(|e| crate::content_site::http_poll::poll_error_for_io(rel, &e));
+                .map_err(|e| crate::domain::content_site::http_poll::poll_error_for_io(rel, &e));
             Box::pin(std::future::ready(r))
         }
     }

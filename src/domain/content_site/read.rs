@@ -23,9 +23,9 @@
 
 use std::collections::BTreeSet;
 
-use crate::site_format::{SiteAsset, SiteManifest, SitePage, SITE_ASSET_TYPE, SITE_PAGE_TYPE};
+use crate::base::site_format::{SiteAsset, SiteManifest, SitePage, SITE_ASSET_TYPE, SITE_PAGE_TYPE};
 use super::paths;
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 
 /// A whole site read off the tree — owned (vs the borrowing
 /// [`super::static_export::ExportSite`] the emitter consumes), because the
@@ -138,7 +138,7 @@ pub fn read_site(peers: &Peers, peer_id: &str, site_id: &str) -> Option<OwnedSit
     }
     for (name, asset) in &assets {
         let Some(blob) = asset.pointer() else { continue };
-        match crate::asset_store::blob_closure_via(&blob, |h| peers.content_by_hash(peer_id, h)) {
+        match crate::adapters::storage::asset_store::blob_closure_via(&blob, |h| peers.content_by_hash(peer_id, h)) {
             Ok(entities) => {
                 for e in entities {
                     if seen.insert(e.content_hash) {
@@ -180,8 +180,8 @@ pub fn read_all_sites(peers: &Peers, peer_id: &str) -> Vec<OwnedSite> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::site_format::NavItem;
-    use crate::views::content_site::{ensure_demo_site, DEMO_SITE_ID};
+    use crate::base::site_format::NavItem;
+    use crate::shell::views::content_site::{ensure_demo_site, DEMO_SITE_ID};
 
     /// The bundled deep demo site, seeded into a real tree, must read back
     /// whole: the manifest, every flat page, AND the nested guide pages

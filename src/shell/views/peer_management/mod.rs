@@ -11,15 +11,15 @@ pub const EV_TOGGLE_CREATE: &str = "peers_toggle_create";
 pub const EV_CLOSE_CREATE: &str = "peers_close_create";
 
 #[allow(unused_imports)]
-use crate::action::Action;
+use crate::shell::action::Action;
 #[allow(unused_imports)]
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 #[allow(unused_imports)]
-use crate::window::{WindowId, WindowType, WindowView};
+use crate::shell::windowing::window::{WindowId, WindowType, WindowView};
 
 use model::PeerManagementModel;
 
-use crate::window_watch::WindowWatch;
+use crate::adapters::entity::window_watch::WindowWatch;
 
 pub struct PeerManagementWindow {
     peer_id: String,
@@ -43,7 +43,7 @@ impl PeerManagementWindow {
         WindowType {
             name: "Peers", // i18n-ignore — identity key; display via window.peers
             description: "Manage local peers — create, delete, inspect", // i18n-ignore — dead_code, never rendered
-            scope: crate::window::WindowScope::System,
+            scope: crate::shell::windowing::window::WindowScope::System,
             create: |_id, peer_id, pm| {
                 let mut window = PeerManagementWindow::new(peer_id.to_string());
                 // The hosted-peer roster lives in the tree under the
@@ -101,9 +101,9 @@ impl WindowView for PeerManagementWindow {
         &self,
         container: &web_sys::Element,
         peers: &Peers,
-        ctx: &crate::dom::DomCtx,
+        ctx: &crate::shell::dom::DomCtx,
     ) {
         let output = self.model.render_output(peers);
-        crate::dom::peer_management::render(container, &output, ctx);
+        crate::shell::dom::peer_management::render(container, &output, ctx);
     }
 }

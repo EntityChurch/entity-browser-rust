@@ -20,13 +20,13 @@ use entity_entity::Entity;
 use super::output::{
     Crumb, NavLink, RailFilter, SectionLink, SiteDirectory, SiteEntry, SiteRenderOutput,
 };
-use crate::content_site::resolver::ResolvedPage;
-use crate::content_site::{
+use crate::domain::content_site::resolver::ResolvedPage;
+use crate::domain::content_site::{
     classify_link, humanize, render_page, resolve_target, ContentResolver, Location,
     MultiResolver, NavItem, RepaintCell, ResolveError, ResolveOutcome, SitePage,
 };
-use crate::peers::Peers;
-use crate::window::{RepaintFn, WindowId};
+use crate::adapters::entity::peers::Peers;
+use crate::shell::windowing::window::{RepaintFn, WindowId};
 
 /// Entity type for the window's persisted navigation state.
 ///
@@ -69,7 +69,7 @@ fn in_section(target_page: &str, current_page: &str) -> bool {
 /// using the SAME render output the live overlay produces — so the static
 /// paint and the live page are identical (no flash of a different version).
 pub fn output_from_resolved(
-    rp: &crate::content_site::resolver::ResolvedPage,
+    rp: &crate::domain::content_site::resolver::ResolvedPage,
     nav_base: &Location,
     can_go_back: bool,
     sidebar: Vec<SectionLink>,
@@ -107,7 +107,7 @@ pub fn output_from_resolved(
         home_target: String::new(),
         site_theme_css: site_theme_css(
             &rp.manifest,
-            &crate::theme_tokens::site_appearance_current(),
+            &crate::base::theme_tokens::site_appearance_current(),
         ),
     }
 }
@@ -124,11 +124,11 @@ pub fn output_from_resolved(
 /// `"system"` and strict modes the user's choice wins, and the container
 /// block must be ABSENT (it would override the inherited `:root` layer).
 fn site_theme_css(
-    manifest: &crate::content_site::SiteManifest,
+    manifest: &crate::domain::content_site::SiteManifest,
     mode: &str,
 ) -> Option<String> {
     let name = manifest.params.get("theme").filter(|s| !s.is_empty())?;
-    let block = crate::theme_tokens::site_container_block(name)?;
+    let block = crate::base::theme_tokens::site_container_block(name)?;
     (mode == "site").then_some(block)
 }
 
@@ -218,13 +218,13 @@ fn build_sidebar(
 }
 
 /// What an authoritative durable read established — **moved to
-/// [`crate::window::Hydration`]** when AP41's fix became a class-level hook
+/// [`crate::shell::windowing::window::Hydration`]** when AP41's fix became a class-level hook
 /// rather than this surface's private repair, and re-exported here so the
 /// existing call sites (and `SiteOverlay`) keep reading naturally.
 ///
 /// The five outcomes and the reason it is not a `bool` are documented at the
 /// definition.
-pub use crate::window::Hydration;
+pub use crate::shell::windowing::window::Hydration;
 
 /// Persisted per-window navigation state: which location we're viewing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -287,9 +287,9 @@ impl ContentSiteState {
                             // rather than requiring each to remember. A peer
                             // nothing superseded resolves to itself, so this is
                             // a no-op on every boot but the one after a re-key.
-                            // See `crate::peer_supersession` for why this is a
+                            // See `crate::adapters::storage::peer_supersession` for why this is a
                             // read-time resolve and not a stored-state sweep.
-                            out.peer = Some(crate::peer_supersession::resolve(s));
+                            out.peer = Some(crate::adapters::storage::peer_supersession::resolve(s));
                         }
                     }
                 }
@@ -337,7 +337,7 @@ struct Inner {
     /// never persisted to the tree.
     rail_filter: RailFilter,
     /// The site this surface points at by default — the configured `home_site`
-    /// ([`session_config`](crate::session_config)). Replaces the old hard-coded
+    /// ([`session_config`](crate::shell::session_config)). Replaces the old hard-coded
     /// `DEMO_SITE_ID` on the boot/default path: which-site is config, not a
     /// constant. (The *current* location the user browsed to persists in the
     /// nav state; this is only the default the state seeds to.)
@@ -410,7 +410,7 @@ impl ContentSiteModel {
     /// app-level (not per-window) path, because the overlay is a distinct
     /// surface, not a window.
     pub fn new_overlay(peer_id: String) -> Self {
-        let state_path = crate::session_config::overlay_location_path(&peer_id);
+        let state_path = crate::shell::session_config::overlay_location_path(&peer_id);
         Self::with_state_path(peer_id, state_path, None)
     }
 
@@ -418,12 +418,12 @@ impl ContentSiteModel {
         let repaint: RepaintCell = Rc::new(RefCell::new(None));
         // A window's page fetches are counted against it in the System Monitor;
         // the overlay is not a window and is not listed there.
-        let resolver = Box::new(MultiResolver::for_window(peer_id.clone(), repaint.clone(), crate::monitor::window_note(window)));
+        let resolver = Box::new(MultiResolver::for_window(peer_id.clone(), repaint.clone(), crate::shell::monitor::window_note(window)));
         let inner = Inner {
             // Hydrated from config in `initialize` / `hydrate_durable`; the demo
             // site is the build-default home, so this is a safe pre-hydration
             // fallback.
-            default_site_id: crate::session_config::DEMO_SITE_ID.to_string(),
+            default_site_id: crate::shell::session_config::DEMO_SITE_ID.to_string(),
             default_site_peer: None,
             ..Inner::default()
         };
@@ -448,7 +448,7 @@ impl ContentSiteModel {
     ///
     /// **Content seeding is no longer done here (boot-closure reframe).** The
     /// bundled demo is provisioned by the owned, awaited
-    /// [`boot_load`](crate::app::EntityApp::boot_load) step — gated on
+    /// [`boot_load`](crate::shell::app::EntityApp::boot_load) step — gated on
     /// `home_site` being the local demo — so construction has no synchronous
     /// tree-seed side-effect, and a non-demo / remote home site (a real
     /// content deployment) is never clobbered with the demo. Tests that want
@@ -472,7 +472,7 @@ impl ContentSiteModel {
         // Hydrate the default site from the session config's `home_site`
         // (which-site is config, not a constant). Defaults to the demo site
         // when config is absent (the `Full` build default).
-        let home = crate::session_config::read(peers, &self.peer_id).home_site;
+        let home = crate::shell::session_config::read(peers, &self.peer_id).home_site;
         {
             let mut inner = self.inner.lock().unwrap();
             inner.default_site_id = home.id;
@@ -560,7 +560,7 @@ impl ContentSiteModel {
             let mut inner = self.inner.lock().unwrap();
             match inner.state.peer.as_deref() {
                 Some(stored) if !stored.is_empty() => {
-                    let live = crate::peer_supersession::resolve(stored);
+                    let live = crate::adapters::storage::peer_supersession::resolve(stored);
                     if live == stored {
                         Hydration::AlreadyResolved
                     } else {
@@ -669,7 +669,7 @@ impl ContentSiteModel {
                 // other's log wording, which already cost the B-22 gate a red.
                 drop(inner);
                 let outcome = self.repoint_if_retired();
-                return Err(crate::window_hydration::report(
+                return Err(crate::shell::windowing::window_hydration::report(
                     "content_site",
                     &self.state_path,
                     outcome,
@@ -681,7 +681,7 @@ impl ContentSiteModel {
         // once boxed — creating a future does not start it, so this costs
         // nothing for the arm that returns above.
         let cfg_fut =
-            peers.get_entity_async(&self.peer_id, &crate::session_config::state_path(&self.peer_id));
+            peers.get_entity_async(&self.peer_id, &crate::shell::session_config::state_path(&self.peer_id));
         let state_fut = peers.get_entity_async(&self.peer_id, &self.state_path());
         let inner = self.inner.clone();
         let state_path = self.state_path.clone();
@@ -693,7 +693,7 @@ impl ContentSiteModel {
             // a warm Worker boot offering the *build* default in place of the
             // deployment's home.
             if let Ok(Some(e)) = cfg_fut.await {
-                let home = crate::session_config::SessionConfig::from_entity(&e).home_site;
+                let home = crate::shell::session_config::SessionConfig::from_entity(&e).home_site;
                 let mut inner = inner.lock().unwrap();
                 inner.default_site_id = home.id;
                 inner.default_site_peer = Some(home.peer_id).filter(|p| !p.is_empty());
@@ -705,7 +705,7 @@ impl ContentSiteModel {
                 // than this read; leave it alone. Deliberately NOT marked
                 // hydrated — the navigation is in memory and durable, so there
                 // is nothing left to adopt.
-                return crate::window_hydration::report(
+                return crate::shell::windowing::window_hydration::report(
                     "content_site",
                     &state_path,
                     Hydration::Superseded,
@@ -741,7 +741,7 @@ impl ContentSiteModel {
                         tracing::debug!(
                             path = %state_path,
                             peer = ?state.peer,
-                            supersessions = crate::peer_supersession::snapshot().len(),
+                            supersessions = crate::adapters::storage::peer_supersession::snapshot().len(),
                             "content_site: adopted the persisted peer unchanged — \
                              `supersessions` is the map the decode resolved against, so a \
                              STALE peer here with a non-zero map is a resolve that did not fire"
@@ -796,7 +796,7 @@ impl ContentSiteModel {
                     rp();
                 }
             }
-            crate::window_hydration::report("content_site", &state_path, outcome)
+            crate::shell::windowing::window_hydration::report("content_site", &state_path, outcome)
         })
     }
 
@@ -876,7 +876,7 @@ impl ContentSiteModel {
     }
 
     /// [`open_site`](Self::open_site) at a named page rather than the site root —
-    /// the entry point a [`crate::window::WindowView::aim`] uses, since an
+    /// the entry point a [`crate::shell::windowing::window::WindowView::aim`] uses, since an
     /// `open_target` address may name `{site}/pages/{page}` and arriving at the
     /// root would silently drop the half the caller cared about.
     ///
@@ -887,7 +887,7 @@ impl ContentSiteModel {
         // The provenance/prefs ledger keys by the concrete owning peer; an
         // owned site keys by my own id (`peer` empty → my bound peer).
         let key_peer = peer_id.clone().unwrap_or_else(|| self.peer_id.clone());
-        crate::content_site::prefs::update_prefs(
+        crate::domain::content_site::prefs::update_prefs(
             peers,
             &self.peer_id,
             &key_peer,
@@ -921,8 +921,8 @@ impl ContentSiteModel {
     /// is decided HERE, once. Flipping inside the write re-flips on the fresh
     /// read when another window wrote first (`B-178`), and two clicks that
     /// both meant *on* left it *off*.
-    fn shown_prefs(&self, peer: &str, site: &str, peers: &Peers) -> crate::content_site::prefs::SitePrefs {
-        crate::content_site::prefs::read_prefs(peers, &self.peer_id, &self.prefs_key_peer(peer), site)
+    fn shown_prefs(&self, peer: &str, site: &str, peers: &Peers) -> crate::domain::content_site::prefs::SitePrefs {
+        crate::domain::content_site::prefs::read_prefs(peers, &self.peer_id, &self.prefs_key_peer(peer), site)
     }
 
     fn prefs_key_peer(&self, peer: &str) -> String {
@@ -934,9 +934,9 @@ impl ContentSiteModel {
         peer: &str,
         site: &str,
         peers: &Peers,
-        set: impl Fn(&mut crate::content_site::prefs::SitePrefs) + 'static,
+        set: impl Fn(&mut crate::domain::content_site::prefs::SitePrefs) + 'static,
     ) {
-        crate::content_site::prefs::update_prefs(peers, &self.peer_id, &self.prefs_key_peer(peer), site, set);
+        crate::domain::content_site::prefs::update_prefs(peers, &self.peer_id, &self.prefs_key_peer(peer), site, set);
     }
 
     /// Assemble the directory rail: every site my store holds (the derived
@@ -946,7 +946,7 @@ impl ContentSiteModel {
     /// all sync L0 against MY store; on the Worker arm the window must observe
     /// the index / provenance / prefs prefixes (the factory subscribes them).
     pub fn site_directory(&self, peers: &Peers) -> SiteDirectory {
-        use crate::content_site::{cache, discovery, prefs};
+        use crate::domain::content_site::{cache, discovery, prefs};
         let me = &self.peer_id;
         let cur = self.current_location();
         let cur_peer = cur.peer_id.clone().unwrap_or_else(|| me.clone());
@@ -1164,7 +1164,7 @@ impl ContentSiteModel {
     /// session named this soft spot and left it; it closes here because
     /// `hydrate_durable` finally gives it something true to fall back to.)
     fn is_configured_home(&self, peers: &Peers, loc: &Location) -> bool {
-        let home = crate::session_config::read_opt(peers, &self.peer_id)
+        let home = crate::shell::session_config::read_opt(peers, &self.peer_id)
             .map(|cfg| (cfg.home_site.peer_id, cfg.home_site.id))
             .unwrap_or_else(|| {
                 let inner = self.inner.lock().unwrap();
@@ -1192,8 +1192,8 @@ impl ContentSiteModel {
     fn retired_successor(loc: &Location) -> Option<String> {
         loc.peer_id
             .as_deref()
-            .filter(|p| crate::peer_supersession::is_retired(p))
-            .map(crate::peer_supersession::resolve)
+            .filter(|p| crate::adapters::storage::peer_supersession::is_retired(p))
+            .map(crate::adapters::storage::peer_supersession::resolve)
     }
 
     fn error_output(&self, peers: &Peers, loc: &Location, err: ResolveError) -> SiteRenderOutput {
@@ -1212,7 +1212,7 @@ impl ContentSiteModel {
             | ResolveError::OriginUnreachable => {
                 use super::output::SiteAbsence;
                 let origin = loc.peer_id.as_deref().and_then(|p| {
-                    crate::content_site::origins::get_origin(peers, &self.peer_id, p)
+                    crate::domain::content_site::origins::get_origin(peers, &self.peer_id, p)
                 });
                 let answered = matches!(err, ResolveError::SiteWithdrawn);
                 // `ManifestMissing` is the arm that never asked anyone — the
@@ -1420,7 +1420,7 @@ impl ContentSiteModel {
             // Ours: a notice we composed for this render, never anything a
             // publisher served. Render-only — this `ResolvedPage` is built for
             // `output_from_resolved` and never reaches the cache write-through.
-            page: crate::obtained::Obtained::authored(SitePage::markdown(&title, notice)),
+            page: crate::base::obtained::Obtained::authored(SitePage::markdown(&title, notice)),
             assets: Vec::new(),
             content: Vec::new(),
         };
@@ -1437,9 +1437,9 @@ impl ContentSiteModel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::obtained::Obtained;
-    use crate::content_site::demo_content::DEMO_NOTES_SITE_ID;
-    use crate::views::content_site::DEMO_SITE_ID;
+    use crate::base::obtained::Obtained;
+    use crate::domain::content_site::demo_content::DEMO_NOTES_SITE_ID;
+    use crate::shell::views::content_site::DEMO_SITE_ID;
 
     fn pm() -> Peers {
         Peers::new_direct()
@@ -1449,7 +1449,7 @@ mod tests {
         let pid = peers.primary_peer_id().to_string();
         // Seeding is now owned by `boot_load` in production; seed explicitly
         // here so these unit tests have the demo content to render.
-        crate::views::content_site::ensure_demo_site(peers, &pid);
+        crate::shell::views::content_site::ensure_demo_site(peers, &pid);
         let mut m = ContentSiteModel::new(1, pid);
         m.initialize(peers);
         m
@@ -1473,7 +1473,7 @@ mod tests {
     async fn hydrate_adopts_the_persisted_location() {
         let peers = pm();
         let pid = peers.primary_peer_id().to_string();
-        crate::views::content_site::ensure_demo_site(&peers, &pid);
+        crate::shell::views::content_site::ensure_demo_site(&peers, &pid);
         let m = ContentSiteModel::new(7, pid.clone());
         // Deliberately NO `initialize` — this is the surface whose sync read
         // answered nothing, which on the Worker arm is every surface.
@@ -1501,7 +1501,7 @@ mod tests {
     async fn hydrate_with_nothing_persisted_keeps_the_default() {
         let peers = pm();
         let pid = peers.primary_peer_id().to_string();
-        crate::views::content_site::ensure_demo_site(&peers, &pid);
+        crate::shell::views::content_site::ensure_demo_site(&peers, &pid);
         let m = ContentSiteModel::new(8, pid.clone());
 
         assert_eq!(m.hydrate_durable(&peers).await, Hydration::NonePersisted);
@@ -1559,7 +1559,7 @@ mod tests {
     async fn a_stored_location_decoded_before_the_records_load_keeps_the_retired_peer() {
         let peers = pm();
         let pid = peers.primary_peer_id().to_string();
-        crate::views::content_site::ensure_demo_site(&peers, &pid);
+        crate::shell::views::content_site::ensure_demo_site(&peers, &pid);
 
         let mut m = ContentSiteModel::new(21, pid.clone());
         let persisted = ContentSiteState {
@@ -1575,7 +1575,7 @@ mod tests {
 
         // ── boot, in `boot_load`'s real order ────────────────────────────────
         // 1. No records installed yet — this is the state at `SiteOverlay::new`.
-        crate::peer_supersession::set_all(Default::default());
+        crate::adapters::storage::peer_supersession::set_all(Default::default());
         m.initialize(&peers);
         assert_eq!(
             m.state_snapshot().peer.as_deref(),
@@ -1587,11 +1587,11 @@ mod tests {
         );
 
         // 2. ...and only now does `peer_supersession::load` land.
-        crate::peer_supersession::set_all(
+        crate::adapters::storage::peer_supersession::set_all(
             [("RETIRED".to_string(), "LIVE".to_string())].into_iter().collect(),
         );
         assert_eq!(
-            crate::peer_supersession::resolve("RETIRED"),
+            crate::adapters::storage::peer_supersession::resolve("RETIRED"),
             "LIVE",
             "PRECONDITION: the record itself must be live — otherwise this test \
              would pass for the trivial reason that there was nothing to apply"
@@ -1627,7 +1627,7 @@ mod tests {
     async fn a_stored_location_decoded_after_the_records_load_resolves_to_the_live_peer() {
         let peers = pm();
         let pid = peers.primary_peer_id().to_string();
-        crate::views::content_site::ensure_demo_site(&peers, &pid);
+        crate::shell::views::content_site::ensure_demo_site(&peers, &pid);
 
         let mut m = ContentSiteModel::new(22, pid.clone());
         let persisted = ContentSiteState {
@@ -1637,7 +1637,7 @@ mod tests {
         };
         peers.seed_write(&pid, m.state_path(), persisted.to_entity());
 
-        crate::peer_supersession::set_all(
+        crate::adapters::storage::peer_supersession::set_all(
             [("RETIRED".to_string(), "LIVE".to_string())].into_iter().collect(),
         );
         m.initialize(&peers);
@@ -1673,7 +1673,7 @@ mod tests {
     async fn a_record_adopted_in_phase_2_repoints_a_surface_that_already_hydrated() {
         let peers = pm();
         let pid = peers.primary_peer_id().to_string();
-        crate::views::content_site::ensure_demo_site(&peers, &pid);
+        crate::shell::views::content_site::ensure_demo_site(&peers, &pid);
 
         let mut m = ContentSiteModel::new(31, pid.clone());
         let persisted = ContentSiteState {
@@ -1685,7 +1685,7 @@ mod tests {
 
         // 1+2. Phase 1: nothing is superseded yet — this boot has not read the
         // declaration. The surface hydrates and is RIGHT to keep `RETIRED`.
-        crate::peer_supersession::set_all(Default::default());
+        crate::adapters::storage::peer_supersession::set_all(Default::default());
         m.initialize(&peers);
         let hydrated = m.hydrate_durable(&peers).await;
         assert_eq!(
@@ -1696,7 +1696,7 @@ mod tests {
         );
 
         // 3. Phase 2: `adopt_declared` installs the record this boot discovered.
-        crate::peer_supersession::set_all(
+        crate::adapters::storage::peer_supersession::set_all(
             [("RETIRED".to_string(), "LIVE".to_string())].into_iter().collect(),
         );
 
@@ -1735,16 +1735,16 @@ mod tests {
     async fn repointing_after_a_phase_2_adoption_writes_nothing() {
         let peers = pm();
         let pid = peers.primary_peer_id().to_string();
-        crate::views::content_site::ensure_demo_site(&peers, &pid);
+        crate::shell::views::content_site::ensure_demo_site(&peers, &pid);
 
         let mut m = ContentSiteModel::new(32, pid.clone());
-        crate::peer_supersession::set_all(Default::default());
+        crate::adapters::storage::peer_supersession::set_all(Default::default());
         m.initialize(&peers);
         // No seeded state: the surface holds its default, so whatever appears
         // under the state path afterwards was written by the correction.
         assert!(peers.get_entity(&pid, &m.state_path()).is_none(), "precondition: nothing stored");
 
-        crate::peer_supersession::set_all(
+        crate::adapters::storage::peer_supersession::set_all(
             [("RETIRED".to_string(), "LIVE".to_string())].into_iter().collect(),
         );
         m.repoint_if_retired();
@@ -1765,7 +1765,7 @@ mod tests {
     async fn repointing_leaves_a_live_publisher_alone_and_is_idempotent() {
         let peers = pm();
         let pid = peers.primary_peer_id().to_string();
-        crate::views::content_site::ensure_demo_site(&peers, &pid);
+        crate::shell::views::content_site::ensure_demo_site(&peers, &pid);
 
         let mut m = ContentSiteModel::new(33, pid.clone());
         let persisted = ContentSiteState {
@@ -1774,7 +1774,7 @@ mod tests {
             page: "chapter-2".into(),
         };
         peers.seed_write(&pid, m.state_path(), persisted.to_entity());
-        crate::peer_supersession::set_all(
+        crate::adapters::storage::peer_supersession::set_all(
             [("RETIRED".to_string(), "LIVE".to_string())].into_iter().collect(),
         );
         m.initialize(&peers);
@@ -1802,7 +1802,7 @@ mod tests {
     async fn a_navigation_during_the_read_is_not_clobbered() {
         let peers = pm();
         let pid = peers.primary_peer_id().to_string();
-        crate::views::content_site::ensure_demo_site(&peers, &pid);
+        crate::shell::views::content_site::ensure_demo_site(&peers, &pid);
         let m = ContentSiteModel::new(9, pid.clone());
         let stale = ContentSiteState {
             peer: None,
@@ -1834,7 +1834,7 @@ mod tests {
     async fn a_surface_the_sync_read_hydrated_does_no_round_trip() {
         let peers = pm();
         let pid = peers.primary_peer_id().to_string();
-        crate::views::content_site::ensure_demo_site(&peers, &pid);
+        crate::shell::views::content_site::ensure_demo_site(&peers, &pid);
         let mut m = ContentSiteModel::new(10, pid.clone());
         // Persist FIRST (synchronously on Direct), so `initialize`'s sync read
         // is the one that answers — which is the whole Direct-arm story.
@@ -1932,8 +1932,8 @@ mod tests {
 
     /// Seed a deep `docs` site into the primary peer's tree (Direct L0).
     async fn seed_deep_docs_site(peers: &Peers) -> String {
-        use crate::content_site::paths;
-        use crate::content_site::{NavItem, SiteManifest, SitePage};
+        use crate::domain::content_site::paths;
+        use crate::domain::content_site::{NavItem, SiteManifest, SitePage};
         let pid = peers.primary_peer_id().to_string();
         let ctx = peers.test_seed_ctx(&pid);
 
@@ -1984,8 +1984,8 @@ mod tests {
         // The fast-paint contract: a render output assembled from a resolved
         // closure alone, no peer / no sidebar — identical shape to what the
         // live overlay produces for the same page.
-        use crate::content_site::resolver::ResolvedPage;
-        use crate::content_site::{Location, NavItem, SiteManifest, SitePage};
+        use crate::domain::content_site::resolver::ResolvedPage;
+        use crate::domain::content_site::{Location, NavItem, SiteManifest, SitePage};
         let manifest = SiteManifest::new(
             "labs",
             "Bill's Labs",
@@ -2023,8 +2023,8 @@ mod tests {
         // If this ever produced `Markup`, the DOM layer would `set_inner_html`
         // an untrusted document into our own origin — so the assertion is on
         // the VARIANT, not on the bytes (which are equal either way for prose).
-        use crate::content_site::resolver::ResolvedPage;
-        use crate::content_site::{Location, PageRender, SiteManifest, SitePage};
+        use crate::domain::content_site::resolver::ResolvedPage;
+        use crate::domain::content_site::{Location, PageRender, SiteManifest, SitePage};
         let doc = "<!DOCTYPE html><html><head><title>Doc</title></head>\
                    <body><h1>Paper</h1><script>alert(1)</script></body></html>";
         let rp = ResolvedPage {
@@ -2055,21 +2055,21 @@ mod tests {
         // must actually BE one — it is what e2e Phase 19-doc drives, and a demo
         // page that silently degraded to markdown would make that gate assert
         // against escaped text while still passing its own weaker checks.
-        use crate::content_site::PageRender;
-        let peers = crate::peers::Peers::new_direct();
+        use crate::domain::content_site::PageRender;
+        let peers = crate::adapters::entity::peers::Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
         super::super::ensure_demo_site(&peers, &pid);
-        let site = crate::content_site::read::read_site(&peers, &pid, super::super::DEMO_SITE_ID)
+        let site = crate::domain::content_site::read::read_site(&peers, &pid, super::super::DEMO_SITE_ID)
             .expect("demo site reads");
         let (_, page) = site
             .pages
             .iter()
             .find(|(slug, _)| slug == "document")
             .expect("the demo site seeds a `document` page");
-        assert_eq!(page.format, crate::site_format::HTML_PAGE_FORMAT);
+        assert_eq!(page.format, crate::base::site_format::HTML_PAGE_FORMAT);
         assert!(
             matches!(
-                crate::content_site::render_page(&page.format, &page.body),
+                crate::domain::content_site::render_page(&page.format, &page.body),
                 PageRender::Document(_)
             ),
             "the demo document page must render as a Document"
@@ -2087,7 +2087,7 @@ mod tests {
         // The mode gate is load-bearing for "the user's override always
         // wins" — a container block present in strict mode would defeat the
         // `:root` override (see SiteRenderOutput::site_theme_css).
-        use crate::content_site::SiteManifest;
+        use crate::domain::content_site::SiteManifest;
         let mut m = SiteManifest::new("labs", "Labs", "index", vec![]);
 
         // No theme declared → nothing, in every mode.
@@ -2097,7 +2097,7 @@ mod tests {
         // A registered theme applies in "site" mode with that theme's values…
         m.params.insert("theme".into(), "light".into());
         let block = site_theme_css(&m, "site").expect("declared registered theme applies");
-        let light_bg = crate::theme_tokens::site_token_value(&crate::theme_tokens::LIGHT, "--site-bg");
+        let light_bg = crate::base::theme_tokens::site_token_value(&crate::base::theme_tokens::LIGHT, "--site-bg");
         assert!(block.contains(&format!("--site-bg:{light_bg};")), "light palette: {block}");
         assert!(!block.contains("var("), "frozen literals only: {block}");
         // …and yields to the user's choice in every other mode.
@@ -2111,8 +2111,8 @@ mod tests {
 
         // The production entry point: native site_appearance_current() is
         // "site", so a resolved themed page carries the block on its output.
-        use crate::content_site::resolver::ResolvedPage;
-        use crate::content_site::{Location, SitePage};
+        use crate::domain::content_site::resolver::ResolvedPage;
+        use crate::domain::content_site::{Location, SitePage};
         m.params.insert("theme".into(), "light".into());
         let rp = ResolvedPage {
             location: Location {
@@ -2261,8 +2261,8 @@ mod tests {
         // "Loading…" that, on an origin-less reload, would otherwise never
         // complete. Pairs with the resolver's grace-driver (the wasm side that
         // bounds the underlying resolve to Unreachable→shell).
-        use crate::content_site::paths;
-        use crate::content_site::{NavItem, SiteManifest};
+        use crate::domain::content_site::paths;
+        use crate::domain::content_site::{NavItem, SiteManifest};
 
         let peers = pm();
         let me = peers.primary_peer_id().to_string();
@@ -2286,7 +2286,7 @@ mod tests {
             )
             .await
             .expect("seed write");
-        crate::content_site::origins::set_origin(&peers, &me, &foreign, "http://labs.example");
+        crate::domain::content_site::origins::set_origin(&peers, &me, &foreign, "http://labs.example");
 
         let mut m = ContentSiteModel::new_overlay(me.clone());
         m.initialize(&peers);
@@ -2389,7 +2389,7 @@ mod tests {
     /// MY store, the P1 write-through shape) + its provenance ledger, and return
     /// the foreign peer-id. Mirrors what `persist_to_cache` lands.
     fn seed_cached_foreign_site(peers: &Peers, me: &str) -> String {
-        use crate::content_site::{cache, paths, SiteManifest, SitePage};
+        use crate::domain::content_site::{cache, paths, SiteManifest, SitePage};
         let foreign = Peers::new_direct().primary_peer_id().to_string();
         peers.seed_write(
             me,
@@ -2417,11 +2417,11 @@ mod tests {
 
     /// Materialize the derived site index for a set of refs (the rail reads the
     /// index, not the live async query — the refresh→index→subscription bridge).
-    fn seed_index(peers: &Peers, me: &str, refs: &[crate::content_site::discovery::SiteRef]) {
+    fn seed_index(peers: &Peers, me: &str, refs: &[crate::domain::content_site::discovery::SiteRef]) {
         peers.seed_write(
             me,
             crate::app_paths::site_index_path(crate::app_paths::APP_ID, me),
-            crate::content_site::discovery::site_index_entity(refs),
+            crate::domain::content_site::discovery::site_index_entity(refs),
         );
     }
 
@@ -2463,7 +2463,7 @@ mod tests {
 
     #[test]
     fn site_directory_assembles_owned_and_cached_rows() {
-        use crate::content_site::discovery::SiteRef;
+        use crate::domain::content_site::discovery::SiteRef;
         let peers = pm();
         let m = model(&peers); // owned demo, current = demo/index
         let me = peers.primary_peer_id().to_string();
@@ -2501,7 +2501,7 @@ mod tests {
 
     #[test]
     fn site_directory_view_filter_narrows_to_owned_or_external() {
-        use crate::content_site::discovery::SiteRef;
+        use crate::domain::content_site::discovery::SiteRef;
         let peers = pm();
         let m = model(&peers); // owned demo
         let me = peers.primary_peer_id().to_string();
@@ -2544,7 +2544,7 @@ mod tests {
 
     #[test]
     fn open_cached_site_switches_location_counts_visit_and_resolves() {
-        use crate::content_site::prefs;
+        use crate::domain::content_site::prefs;
         let peers = pm();
         let m = model(&peers);
         let me = peers.primary_peer_id().to_string();
@@ -2585,7 +2585,7 @@ mod tests {
         let foreign = "2KSomebodyElsesPublisherIdentity";
         // The deep-link shape: an origin registered for a peer whose site we
         // hold nothing for.
-        crate::content_site::origins::set_origin(&peers, &me, foreign, "https://ours.example");
+        crate::domain::content_site::origins::set_origin(&peers, &me, foreign, "https://ours.example");
         let loc = Location {
             peer_id: Some(foreign.to_string()),
             site_id: "theirs".into(),
@@ -2613,7 +2613,7 @@ mod tests {
 
     #[test]
     fn open_owned_site_clears_peer_dimension() {
-        use crate::content_site::prefs;
+        use crate::domain::content_site::prefs;
         let peers = pm();
         let m = model(&peers);
         let me = peers.primary_peer_id().to_string();
@@ -2629,7 +2629,7 @@ mod tests {
 
     #[test]
     fn toggle_bookmark_flips_and_persists() {
-        use crate::content_site::prefs;
+        use crate::domain::content_site::prefs;
         let peers = pm();
         let m = model(&peers);
         let me = peers.primary_peer_id().to_string();
@@ -2646,12 +2646,12 @@ mod tests {
     /// from what this window showed.
     #[test]
     fn a_bookmark_clicked_on_in_two_windows_at_once_stays_on() {
-        use crate::content_site::prefs;
+        use crate::domain::content_site::prefs;
         let peers = pm();
         let m = model(&peers);
         let me = peers.primary_peer_id().to_string();
         let other = peers.writer_handle_for(&me).unwrap();
-        let raced = crate::peers::race::between_read_and_write(move |path| {
+        let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| {
             other.put(path.to_string(), prefs::SitePrefs { bookmarked: true, ..Default::default() }.to_entity());
         });
         m.toggle_bookmark("", DEMO_SITE_ID, &peers);
@@ -2661,7 +2661,7 @@ mod tests {
 
     #[test]
     fn shell_output_renders_chrome_for_offline_cached_page() {
-        use crate::content_site::{paths, SiteManifest};
+        use crate::domain::content_site::{paths, SiteManifest};
         let peers = pm();
         let m = model(&peers);
         let me = peers.primary_peer_id().to_string();
@@ -2769,7 +2769,7 @@ mod tests {
         let m = model(&peers);
         // The async index has not been refreshed in this unit context...
         assert!(
-            crate::content_site::discovery::read_site_index(&peers, &me).is_empty(),
+            crate::domain::content_site::discovery::read_site_index(&peers, &me).is_empty(),
             "precondition: the derived index is unmaterialized"
         );
         // ...yet the rail shows the seeded demo site via the direct scan.
@@ -2804,7 +2804,7 @@ mod tests {
     /// in **my** store, selector = me) with no gate at all.
     #[test]
     fn the_rail_reads_my_store_so_a_foreign_bound_window_sees_nothing() {
-        use crate::content_site::{origins, paths, SiteManifest};
+        use crate::domain::content_site::{origins, paths, SiteManifest};
         let peers = pm();
         let me = peers.primary_peer_id().to_string();
         let foreign = Peers::new_direct().primary_peer_id().to_string();

@@ -24,7 +24,7 @@
 //! directional-axis positions (`up`/`down`/`left`/`right`), and a fixed key row
 //! (Space, then Z/X/C…) → the declared actions in bit order. The program owns
 //! name↔bit (its `scene.keymap`, parsed into control bindings by
-//! [`controls`](crate::program_host::controls)); composing that with this fixed
+//! [`controls`](crate::domain::apps::program_host::controls)); composing that with this fixed
 //! convention yields key → bit without the host ever naming an app control. This
 //! retired the old host-owned `KEY_ACTIONS` guess (no more `Space = fire` baked
 //! in — Space is just action[0]'s position). The convention is provisional
@@ -44,12 +44,12 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 use web_sys::KeyboardEvent;
 
-use crate::peers::Peers;
-use crate::program_host::controls::{self, ControlBinding, Role, AXIS_DOWN, AXIS_LEFT, AXIS_RIGHT, AXIS_UP};
-use crate::program_host::descriptor::{ProgramPort, SHAPE_DIRECTION, SHAPE_KEY_SET};
-use crate::program_host::host;
-use crate::program_host::input::InputTarget;
-use crate::program_host::shapes::{DIR_DOWN, DIR_LEFT, DIR_RIGHT, DIR_UP};
+use crate::adapters::entity::peers::Peers;
+use crate::domain::apps::program_host::controls::{self, ControlBinding, Role, AXIS_DOWN, AXIS_LEFT, AXIS_RIGHT, AXIS_UP};
+use crate::domain::apps::program_host::descriptor::{ProgramPort, SHAPE_DIRECTION, SHAPE_KEY_SET};
+use crate::domain::apps::program_host::host;
+use crate::domain::apps::program_host::input::InputTarget;
+use crate::domain::apps::program_host::shapes::{DIR_DOWN, DIR_LEFT, DIR_RIGHT, DIR_UP};
 
 use super::onscreen::{self, ActionFace, MomentaryGuard};
 

@@ -36,14 +36,14 @@
 pub mod output;
 
 #[allow(unused_imports)]
-use crate::action::Action;
+use crate::shell::action::Action;
 #[allow(unused_imports)]
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 #[allow(unused_imports)]
-use crate::window::{WindowId, WindowScope, WindowType, WindowView};
+use crate::shell::windowing::window::{WindowId, WindowScope, WindowType, WindowView};
 
-use crate::share::{Audience, Share, ShareTarget};
-use crate::window_watch::WindowWatch;
+use crate::domain::share::{Audience, Share, ShareTarget};
+use crate::adapters::entity::window_watch::WindowWatch;
 use output::{AudienceView, PeerView, ShareKind, ShareRow, SharingOutput};
 
 use std::cell::RefCell;
@@ -64,17 +64,17 @@ pub struct SharingWindow {
     /// (`B-50`'s lesson in the other direction: this is not a user *choice*).
     notice: Rc<RefCell<Option<String>>>,
     /// A take-back being answered from the tree (`B-176` item 4).
-    share_ack: RefCell<Option<crate::monitor::save_ack::ShareAck>>,
+    share_ack: RefCell<Option<crate::shell::monitor::save_ack::ShareAck>>,
 }
 
 /// [`SharingWindow`]'s notice line, where a take-back is answered once the
 /// permission has changed (`B-176` item 4).
 struct SharingSlot {
     notice: Rc<RefCell<Option<String>>>,
-    dirty: crate::window_watch::DirtyFlag,
+    dirty: crate::adapters::entity::window_watch::DirtyFlag,
 }
 
-impl crate::monitor::save_ack::NoticeSlot for SharingSlot {
+impl crate::shell::monitor::save_ack::NoticeSlot for SharingSlot {
     fn key(&self) -> usize {
         Rc::as_ptr(&self.notice) as *const () as usize
     }
@@ -116,7 +116,7 @@ impl SharingWindow {
                     crate::app_paths::shares_prefix(crate::app_paths::APP_ID, peer_id),
                 );
                 // What a take-back's answer is read from (`ShareAck`).
-                for prefix in crate::share::status_watch_prefixes(peer_id) {
+                for prefix in crate::domain::share::status_watch_prefixes(peer_id) {
                     pm.watch_prefix(&mut window.watch, peer_id, prefix);
                 }
                 Box::new(window)
@@ -169,7 +169,7 @@ impl SharingWindow {
     #[allow(dead_code)] // called from the WASM render path
     pub fn render_output(&self, peers: &Peers) -> SharingOutput {
         SharingOutput {
-            rows: Self::rows_of(crate::share::read_own_shares(peers, &self.peer_id), &self.peer_id),
+            rows: Self::rows_of(crate::domain::share::read_own_shares(peers, &self.peer_id), &self.peer_id),
             notice: self.notice.borrow().clone(),
         }
     }
@@ -187,10 +187,10 @@ impl SharingWindow {
             *self.notice.borrow_mut() = Some(crate::i18n::t("sharing.err_unrouted", &[]));
             return;
         };
-        let shares = crate::share::read_own_shares(peers, &self.peer_id);
+        let shares = crate::domain::share::read_own_shares(peers, &self.peer_id);
         // Which policy keys the take-back narrows: what the answer is read from.
         let taken = shares.iter().find(|s| s.id() == share_id);
-        let keys = taken.map(|s| crate::share::policy_keys(&s.audience)).unwrap_or_default();
+        let keys = taken.map(|s| crate::domain::share::policy_keys(&s.audience)).unwrap_or_default();
         let publication = taken.is_some_and(|s| matches!(s.audience, Audience::Public));
         let rows = Self::rows_of(shares, &self.peer_id);
         let Some(row) = rows.iter().find(|r| r.id == share_id) else {
@@ -204,15 +204,15 @@ impl SharingWindow {
         let written = peers.written_so_far(&self.peer_id);
         match row.kind {
             ShareKind::File => {
-                crate::file_offer::withdraw_offer_fully(peers, &writer, &self.peer_id, share_id)
+                crate::domain::files::file_offer::withdraw_offer_fully(peers, &writer, &self.peer_id, share_id)
             }
-            _ => crate::share::withdraw_share(&writer, &self.peer_id, share_id),
+            _ => crate::domain::share::withdraw_share(&writer, &self.peer_id, share_id),
         }
         // ⛔ Said from the tree, never on the row (`B-176` item 4): until every
         // revoke has answered a connected grantee still reads, so the line is
         // at most *no new access* until then. The render follows it.
         let row_path = crate::app_paths::share_path(crate::app_paths::APP_ID, &self.peer_id, share_id);
-        *self.share_ack.borrow_mut() = Some(crate::monitor::save_ack::ShareAck::new(
+        *self.share_ack.borrow_mut() = Some(crate::shell::monitor::save_ack::ShareAck::new(
             &self.peer_id,
             row_path,
             keys,
@@ -245,8 +245,8 @@ pub fn classify(share: &Share, owner: &str) -> ShareKind {
         return ShareKind::Conversation;
     }
     // One expression of the feed's coordinate, shared with the share that
-    // authors it (`crate::share::Share::feed`, `B-110`).
-    if prefix.starts_with(&crate::feed::feed_prefix(owner)) {
+    // authors it (`crate::domain::share::Share::feed`, `B-110`).
+    if prefix.starts_with(&crate::domain::feed::feed_prefix(owner)) {
         return ShareKind::Feed;
     }
     if prefix.starts_with(&format!("/{owner}/sites/")) {
@@ -276,7 +276,7 @@ fn audience_of(audience: &Audience) -> AudienceView {
             members
                 .iter()
                 .map(|m| PeerView {
-                    label: crate::views::short_pid(&m.grantee),
+                    label: crate::shell::views::short_pid(&m.grantee),
                     peer_id: m.grantee.clone(),
                 })
                 .collect(),
@@ -315,7 +315,7 @@ impl WindowView for SharingWindow {
         &self,
         container: &web_sys::Element,
         peers: &Peers,
-        ctx: &crate::dom::DomCtx,
+        ctx: &crate::shell::dom::DomCtx,
     ) {
         let finished = self.share_ack.borrow().as_ref().is_some_and(|ack| {
             ack.follow(peers, SharingSlot { notice: self.notice.clone(), dirty: self.watch.flag() })
@@ -324,14 +324,14 @@ impl WindowView for SharingWindow {
             *self.share_ack.borrow_mut() = None;
         }
         let output = self.render_output(peers);
-        crate::dom::sharing::render(container, &output, ctx);
+        crate::shell::dom::sharing::render(container, &output, ctx);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::share::{Audience, AudienceMember, ShareTarget};
+    use crate::domain::share::{Audience, AudienceMember, ShareTarget};
     use entity_hash::Hash;
 
     const ME: &str = "MEPID";
@@ -361,7 +361,7 @@ mod tests {
         let cases: Vec<(String, ShareKind)> = vec![
             (crate::app_paths::offers_prefix(app, ME), ShareKind::OfferList),
             (
-                crate::views::chat::model::conversation_messages_prefix(ME, "ROOM"),
+                crate::shell::views::chat::model::conversation_messages_prefix(ME, "ROOM"),
                 ShareKind::Conversation,
             ),
             (format!("/{ME}/app/feed/"), ShareKind::Feed),
@@ -409,9 +409,9 @@ mod tests {
         assert!(rows[0].may_watch, "a share carries a watch (A-130)");
         assert!(rows[0].may_notify, "and a named peer may deliver to us (K-25)");
         // The authoring side agrees — same two facts, one rule.
-        let entries = crate::share::policy_entries(&[to_peer], ME, &[]);
+        let entries = crate::domain::share::policy_entries(&[to_peer], ME, &[]);
         let (_, grants) = &entries[0];
-        assert!(grants.contains(&crate::share::delivery_callback_grant()));
+        assert!(grants.contains(&crate::domain::share::delivery_callback_grant()));
 
         let public = prefix_share(&format!("/{ME}/app/feed/"), Audience::Public);
         let rows = SharingWindow::rows_of(vec![public.clone()], ME);
@@ -420,9 +420,9 @@ mod tests {
             !rows[0].may_notify,
             "⛔ a publication is polled by anyone and followed by nobody"
         );
-        let entries = crate::share::policy_entries(&[public], ME, &[]);
+        let entries = crate::domain::share::policy_entries(&[public], ME, &[]);
         let (_, grants) = &entries[0];
-        assert!(!grants.contains(&crate::share::delivery_callback_grant()));
+        assert!(!grants.contains(&crate::domain::share::delivery_callback_grant()));
     }
 
     #[test]

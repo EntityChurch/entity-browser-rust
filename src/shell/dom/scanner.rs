@@ -7,9 +7,9 @@ use wasm_bindgen::closure::Closure;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 
-use crate::dom::theme;
-use crate::dom::util;
-use crate::window::ClosureVec;
+use crate::shell::dom::theme;
+use crate::shell::dom::util;
+use crate::shell::windowing::window::ClosureVec;
 
 fn has_barcode_detector() -> bool {
     js_sys::Reflect::get(

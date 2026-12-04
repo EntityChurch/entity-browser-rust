@@ -5,9 +5,9 @@
 use wasm_bindgen::JsCast;
 use web_sys::{Element, HtmlInputElement, KeyboardEvent};
 
-use crate::action::Action;
-use crate::dom::util::{self, DomCtx};
-use crate::views::chat::output::ChatOutput;
+use crate::shell::action::Action;
+use crate::shell::dom::util::{self, DomCtx};
+use crate::shell::views::chat::output::ChatOutput;
 
 pub fn render(container: &Element, output: &ChatOutput, ctx: &DomCtx) {
     util::clear_children(container);
@@ -47,12 +47,12 @@ pub fn render(container: &Element, output: &ChatOutput, ctx: &DomCtx) {
 /// conversation with its history.
 fn render_leave(parent: &Element, ctx: &DomCtx) {
     let bar = util::create_element("div");
-    bar.set_attribute("style", crate::dom::theme::ROW_END).ok();
+    bar.set_attribute("style", crate::shell::dom::theme::ROW_END).ok();
 
-    let btn = crate::dom::components::button_action(
+    let btn = crate::shell::dom::components::button_action(
         ctx,
         &crate::i18n::t("chat.leave", &[]),
-        crate::dom::components::ButtonKind::Small,
+        crate::shell::dom::components::ButtonKind::Small,
         Action::ChatLeave { window_id: ctx.window_id },
     );
     // The hook a harness presses to prove the window can be re-pointed at a
@@ -91,10 +91,10 @@ fn render_start_picker(parent: &Element, output: &ChatOutput, ctx: &DomCtx) {
 
         let window_id = ctx.window_id;
         for peer in &output.startable {
-            let btn = crate::dom::components::button_action(
+            let btn = crate::shell::dom::components::button_action(
                 ctx,
                 &peer.name,
-                crate::dom::components::ButtonKind::Small,
+                crate::shell::dom::components::ButtonKind::Small,
                 Action::ChatStartWith {
                     window_id,
                     peer_id: peer.peer_id.clone(),
@@ -119,7 +119,7 @@ fn render_start_picker(parent: &Element, output: &ChatOutput, ctx: &DomCtx) {
 fn render_start_by_id(parent: &Element, ctx: &DomCtx) {
     let field_id = "chat-start-peer";
     let placeholder = crate::i18n::t("chat.start_by_id_placeholder", &[]);
-    let input = crate::dom::components::text_input(ctx, field_id, "", &placeholder);
+    let input = crate::shell::dom::components::text_input(ctx, field_id, "", &placeholder);
     input
         .set_attribute("data-field", "chat-start-peer")
         .ok();
@@ -222,9 +222,9 @@ fn render_reachability(parent: &Element, output: &ChatOutput) {
         // `Unknown` has no chip by design — paired, but no current signal. A
         // quiet dash is the honest paint; "Connecting" would be a guess and
         // "Offline" would be a claim the kernel never made.
-        match crate::dom::components::ConnState::from_display(who.status) {
+        match crate::shell::dom::components::ConnState::from_display(who.status) {
             Some(state) => {
-                util::append(&cell, &crate::dom::components::conn_chip(state));
+                util::append(&cell, &crate::shell::dom::components::conn_chip(state));
             }
             None => {
                 let dash = util::create_element_with_class("span", "chat-reach-unknown");
@@ -242,7 +242,7 @@ fn render_reachability(parent: &Element, output: &ChatOutput) {
     if output.no_establisher {
         util::append(
             &row,
-            &crate::dom::components::notice(&crate::i18n::t("chat.no_establisher", &[])),
+            &crate::shell::dom::components::notice(&crate::i18n::t("chat.no_establisher", &[])),
         );
     }
 
@@ -252,7 +252,7 @@ fn render_reachability(parent: &Element, output: &ChatOutput) {
     // needs a relay" and "your friend is offline" stop arriving as one sentence.
     if let Some(advice) = output.reachability_advice {
         if let Some(key) = reachability_message_key(advice) {
-            util::append(&row, &crate::dom::components::notice(&crate::i18n::t(key, &[])));
+            util::append(&row, &crate::shell::dom::components::notice(&crate::i18n::t(key, &[])));
         }
     }
 
@@ -266,8 +266,8 @@ fn render_reachability(parent: &Element, output: &ChatOutput) {
 /// classifier: `Unknown` and `Connected` have nothing to add to a state the
 /// kernel already published, and a surface that invented a sentence for them
 /// would be crying wolf during ordinary establishment.
-fn reachability_message_key(v: crate::reachability::Reachability) -> Option<&'static str> {
-    use crate::reachability::Reachability as R;
+fn reachability_message_key(v: crate::adapters::connectivity::reachability::Reachability) -> Option<&'static str> {
+    use crate::adapters::connectivity::reachability::Reachability as R;
     match v {
         R::Unknown | R::Connected => None,
         R::NoCounterpart => Some("chat.reach_no_counterpart"),
@@ -337,7 +337,7 @@ fn render_compose(parent: &Element, ctx: &DomCtx) {
     // rebuilds.
     let field_id = "chat-input";
     let placeholder = crate::i18n::t("chat.placeholder", &[]);
-    let input = crate::dom::components::text_input(ctx, field_id, "", &placeholder);
+    let input = crate::shell::dom::components::text_input(ctx, field_id, "", &placeholder);
     input.set_attribute("data-field", "chat-compose").ok();
 
     let window_id = ctx.window_id;

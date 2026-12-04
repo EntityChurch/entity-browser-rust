@@ -15,13 +15,13 @@ pub mod model;
 pub mod output;
 
 #[allow(unused_imports)]
-use crate::action::Action;
+use crate::shell::action::Action;
 #[allow(unused_imports)]
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 #[allow(unused_imports)]
-use crate::window::{WindowId, WindowType, WindowView};
+use crate::shell::windowing::window::{WindowId, WindowType, WindowView};
 
-use crate::window_watch::WindowWatch;
+use crate::adapters::entity::window_watch::WindowWatch;
 use delivery::ChatDelivery;
 use model::ChatModel;
 
@@ -80,13 +80,13 @@ impl ChatWindow {
         // re-handshake. That is a product behaviour, not a test artefact —
         // `B-104`.
         if let Some(writer) = peers.writer_handle_for(&self.peer_id) {
-            let share = crate::share::Share::conversation(
+            let share = crate::domain::share::Share::conversation(
                 &self.peer_id,
                 &conversation_id,
                 other,
-                crate::share::now_epoch_ms(),
+                crate::domain::share::now_epoch_ms(),
             );
-            if let Err(e) = crate::share::publish_share(&writer, &self.peer_id, &share) {
+            if let Err(e) = crate::domain::share::publish_share(&writer, &self.peer_id, &share) {
                 tracing::warn!(error = %e, "conversation share publish failed");
             }
         }
@@ -145,7 +145,7 @@ impl ChatWindow {
     pub fn render_output(
         &self,
         peers: &Peers,
-        dials: &crate::dial_markers::DialMarkers,
+        dials: &crate::adapters::connectivity::dial_markers::DialMarkers,
     ) -> output::ChatOutput {
         self.model.render_output(peers, dials)
     }
@@ -154,7 +154,7 @@ impl ChatWindow {
         WindowType {
             name: "Chat", // i18n-ignore — identity key; display via window.chat
             description: "Conversational messaging over the app/chat convention", // i18n-ignore — dead_code
-            scope: crate::window::WindowScope::Peer,
+            scope: crate::shell::windowing::window::WindowScope::Peer,
             create: |id, peer_id, pm| {
                 let mut window = ChatWindow::new(id, peer_id.to_string());
                 // Subscribe EACH participant's message prefix (§1.4 union), all
@@ -204,7 +204,7 @@ impl ChatWindow {
                 // render from. Every surface that shows connection state owes
                 // this call; the reasons it is load-bearing (and silent when
                 // missed) live on the helper.
-                crate::peer_liveness::watch_all_vantages(pm, &mut window.watch);
+                crate::adapters::connectivity::peer_liveness::watch_all_vantages(pm, &mut window.watch);
                 Box::new(window)
             },
         }
@@ -281,10 +281,10 @@ impl WindowView for ChatWindow {
         &self,
         container: &web_sys::Element,
         peers: &Peers,
-        ctx: &crate::dom::DomCtx,
+        ctx: &crate::shell::dom::DomCtx,
     ) {
         let output = self.render_output(peers, &ctx.dial_markers);
-        crate::dom::chat::render(container, &output, ctx);
+        crate::shell::dom::chat::render(container, &output, ctx);
     }
 }
 
@@ -350,7 +350,7 @@ mod window_tests {
         let pid = peers.primary_peer_id().to_string();
         // A real 46-char id — the tree handler validates the leading segment.
         let other = Peers::new_direct().primary_peer_id().to_string();
-        let dials = crate::dial_markers::DialMarkers::new();
+        let dials = crate::adapters::connectivity::dial_markers::DialMarkers::new();
 
         let mut win = ChatWindow::new(7, pid.clone());
         win.bind_and_subscribe(&peers, &other).await;
@@ -383,7 +383,7 @@ mod window_tests {
         let pid = peers.primary_peer_id().to_string();
         let alice = Peers::new_direct().primary_peer_id().to_string();
         let bob = Peers::new_direct().primary_peer_id().to_string();
-        let dials = crate::dial_markers::DialMarkers::new();
+        let dials = crate::adapters::connectivity::dial_markers::DialMarkers::new();
 
         let mut win = ChatWindow::new(7, pid.clone());
         win.bind_and_subscribe(&peers, &alice).await;

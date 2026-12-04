@@ -83,9 +83,9 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
-use crate::content_site::http_poll::{BinSource, Freshness, PollError};
-use crate::content_site::publish_layout::{ContentLayout, PublishLayout};
-use crate::content_site::signed_fetch::{PinnedPublisher, SignedFetchError, SignedSession};
+use crate::domain::content_site::http_poll::{BinSource, Freshness, PollError};
+use crate::domain::content_site::publish_layout::{ContentLayout, PublishLayout};
+use crate::domain::content_site::signed_fetch::{PinnedPublisher, SignedFetchError, SignedSession};
 
 /// **Their whole published corpus**, as their own startup contract prints it:
 /// key (peer-relative to the declared `system/` prefix), authored body, and the

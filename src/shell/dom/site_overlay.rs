@@ -19,19 +19,19 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use crate::action::Action;
-use crate::dom::content_site::SiteNavHost;
-use crate::dom::{util, DomCtx};
-use crate::peers::Peers;
-use crate::views::content_site::model::ContentSiteModel;
-use crate::views::content_site::output::SiteRenderOutput;
-use crate::window::{new_closure_vec, ClosureVec, RepaintFn};
-use crate::window_watch::WindowWatch;
+use crate::shell::action::Action;
+use crate::shell::dom::content_site::SiteNavHost;
+use crate::shell::dom::{util, DomCtx};
+use crate::adapters::entity::peers::Peers;
+use crate::shell::views::content_site::model::ContentSiteModel;
+use crate::shell::views::content_site::output::SiteRenderOutput;
+use crate::shell::windowing::window::{new_closure_vec, ClosureVec, RepaintFn};
+use crate::adapters::entity::window_watch::WindowWatch;
 
 /// Sentinel window id for the overlay's `DomCtx` — the overlay is not a
 /// window, and its renderer never reads `window_id` (nav routes via
 /// [`SiteNavHost::Overlay`], not the window id).
-const OVERLAY_CTX_WINDOW_ID: crate::window::WindowId = 0;
+const OVERLAY_CTX_WINDOW_ID: crate::shell::windowing::window::WindowId = 0;
 
 /// Drives the Site Mode overlay surface.
 pub struct SiteOverlay {
@@ -63,7 +63,7 @@ pub struct SiteOverlay {
     /// Pointer assets' closures, read ahead of the render (B-153 P2c), and how
     /// many had landed at the last rebuild: a landing is a reason to rebuild
     /// though the output is unchanged.
-    warm: crate::writer_handle::WarmClosures,
+    warm: crate::adapters::entity::writer_handle::WarmClosures,
     last_warm_landed: u64,
     /// `entity_sdk::body_copy::generation` at the last rebuild: a body a render
     /// read as *loading* has landed since (B-161). The window loop forces its
@@ -96,14 +96,14 @@ impl SiteOverlay {
         //     reflects the toggle write;
         //   - the site content prefix → the page/manifest resolve.
         let mut watch = WindowWatch::new();
-        peers.watch_prefix(&mut watch, peer_id, crate::session_config::state_path(peer_id));
+        peers.watch_prefix(&mut watch, peer_id, crate::shell::session_config::state_path(peer_id));
         // ALL sites under the peer — which-site is config (`home_site`), and
         // the Worker-arm cache mirror only feeds subscribed prefixes, so we
         // can't depend on the configured site id being known/cached here.
         peers.watch_prefix(
             &mut watch,
             peer_id,
-            crate::content_site::paths::sites_prefix(peer_id),
+            crate::domain::content_site::paths::sites_prefix(peer_id),
         );
         // The site-origin registry (peer_id → http origin) is read per
         // frame by the MultiResolver when a Location names a remote peer;
@@ -121,7 +121,7 @@ impl SiteOverlay {
         peers.watch_prefix(
             &mut watch,
             peer_id,
-            crate::content_site::cache::provenance_prefix(peer_id),
+            crate::domain::content_site::cache::provenance_prefix(peer_id),
         );
         // Foreign cached content lives at `/{P}/sites/` for each peer P we hold
         // a route to (you can only have cached a peer you have an origin for).
@@ -129,11 +129,11 @@ impl SiteOverlay {
         // picks up any that warm in later — a fresh Worker boot's cache mirror
         // may not have the origins registry yet at construction.
         let mut foreign_watched = HashSet::new();
-        for (foreign, _origin) in crate::content_site::origins::list_origins(peers, peer_id) {
+        for (foreign, _origin) in crate::domain::content_site::origins::list_origins(peers, peer_id) {
             peers.watch_prefix(
                 &mut watch,
                 peer_id,
-                crate::content_site::paths::sites_prefix(&foreign),
+                crate::domain::content_site::paths::sites_prefix(&foreign),
             );
             foreign_watched.insert(foreign);
         }
@@ -147,7 +147,7 @@ impl SiteOverlay {
             drafts: Rc::new(RefCell::new(std::collections::HashMap::new())),
             last_output: None,
             last_can_exit: None,
-            warm: crate::writer_handle::WarmClosures::new(),
+            warm: crate::adapters::entity::writer_handle::WarmClosures::new(),
             last_warm_landed: 0,
             last_body_copy_generation: 0,
         }
@@ -159,12 +159,12 @@ impl SiteOverlay {
     /// a route that warms *after* construction — the common fresh-boot case —
     /// still gets observed, and a newly-followed cross-peer link is covered.
     fn ensure_foreign_watches(&mut self, peers: &Peers) {
-        for (foreign, _origin) in crate::content_site::origins::list_origins(peers, &self.peer_id) {
+        for (foreign, _origin) in crate::domain::content_site::origins::list_origins(peers, &self.peer_id) {
             if self.foreign_watched.insert(foreign.clone()) {
                 peers.watch_prefix(
                     &mut self.watch,
                     &self.peer_id,
-                    crate::content_site::paths::sites_prefix(&foreign),
+                    crate::domain::content_site::paths::sites_prefix(&foreign),
                 );
             }
         }
@@ -188,7 +188,7 @@ impl SiteOverlay {
     /// The overlay is the surface the stranded reader is actually looking at —
     /// it is not a window, so `WindowManager::repoint_after_supersession` cannot
     /// reach it and `boot_load` asks it separately.
-    pub fn repoint_if_retired(&self) -> crate::views::content_site::model::Hydration {
+    pub fn repoint_if_retired(&self) -> crate::shell::views::content_site::model::Hydration {
         self.model.repoint_if_retired()
     }
 
@@ -205,7 +205,7 @@ impl SiteOverlay {
     pub async fn hydrate_durable(
         &self,
         peers: &Peers,
-    ) -> crate::views::content_site::model::Hydration {
+    ) -> crate::shell::views::content_site::model::Hydration {
         self.model.hydrate_durable(peers).await
     }
 
@@ -236,7 +236,7 @@ impl SiteOverlay {
         // and the user can't strand themselves in chrome (BUG-1). Read per frame
         // (cheap L0 store read; `SiteSurface::apply` already reads the same config
         // each frame).
-        let cfg = crate::session_config::read(peers, &self.peer_id);
+        let cfg = crate::shell::session_config::read(peers, &self.peer_id);
         let can_exit = cfg.site_mode.exposes_toggle();
         if self.last_output.as_ref() == Some(&output)
             && self.last_can_exit == Some(can_exit)
@@ -257,19 +257,19 @@ impl SiteOverlay {
             drafts: self.drafts.clone(),
             // The site overlay renders content-site windows only — no
             // peer/system link chip, so no dial transients to project.
-            dial_markers: crate::dial_markers::DialMarkers::default(),
+            dial_markers: crate::adapters::connectivity::dial_markers::DialMarkers::default(),
             // No connect surface on this path — a default (empty) slot.
-            connect_attempt: crate::connect_attempt::ConnectAttempt::default(),
-            offer_attempt: crate::offer_attempt::OfferAttempt::default(),
-            pull_attempt: crate::pull_attempt::PullAttempt::default(),
+            connect_attempt: crate::adapters::runtime::connect_attempt::ConnectAttempt::default(),
+            offer_attempt: crate::adapters::runtime::offer_attempt::OfferAttempt::default(),
+            pull_attempt: crate::adapters::runtime::pull_attempt::PullAttempt::default(),
             // Site surface only — no connector card, so nothing reads this.
             provisioning_drifted: false,
         };
         let wake = ctx.repaint.clone();
         let ready: Rc<dyn Fn()> = Rc::new(move || wake());
         let resolve_asset =
-            crate::dom::content_site::make_asset_resolver(peers, &self.peer_id, &output, &self.warm, ready);
-        crate::dom::content_site::render(
+            crate::shell::dom::content_site::make_asset_resolver(peers, &self.peer_id, &output, &self.warm, ready);
+        crate::shell::dom::content_site::render(
             &layer,
             &output,
             &ctx,

@@ -13,7 +13,7 @@ pub struct PathTapOutput {
     /// Cumulative per-variant fact counter — visible in the renderer
     /// diagnostic strip so users can see "facts are arriving but no
     /// dispatches" vs "nothing at all is arriving."
-    pub counts: crate::views::path_tap::model::VariantCounts,
+    pub counts: crate::shell::views::path_tap::model::VariantCounts,
     /// Recent dispatch facts, newest-first, capped at the ring
     /// capacity. Each row is one `InspectFact::Dispatch` exit event.
     pub rows: Vec<DispatchRow>,

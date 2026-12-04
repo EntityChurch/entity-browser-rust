@@ -3,7 +3,7 @@
 //! Every figure carries where it came from ([`Source`]), because the window's
 //! second job is to teach what a browser tab can and cannot know about itself.
 
-use crate::monitor::sampler::History;
+use crate::shell::monitor::sampler::History;
 
 /// Where a figure came from. Rendered beside the figure, in words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,17 +69,17 @@ pub struct Probes {
     /// Bytes our code holds right now (the allocator's own count), and the
     /// ceiling the binary was linked with (`B-153`).
     pub wasm_in_use: Option<f64>,
-    /// The most ever in use at once since load ([`crate::monitor::alloc::peak_in_use_bytes`]).
+    /// The most ever in use at once since load ([`crate::shell::monitor::alloc::peak_in_use_bytes`]).
     pub wasm_peak_in_use: Option<f64>,
     pub wasm_ceiling: Option<f64>,
     /// The app-wide save watcher's last snapshot (`storage_durability`).
-    pub save: Option<crate::monitor::save::SaveHealth>,
+    pub save: Option<crate::shell::monitor::save::SaveHealth>,
     /// The background worker's heap and stores (the Worker arm).
-    pub worker_memory: Option<crate::monitor::save::WorkerMemory>,
+    pub worker_memory: Option<crate::shell::monitor::save::WorkerMemory>,
     pub js_heap: Option<JsHeap>,
     /// `None` while the first probe is out; then the figures, or why there are
     /// none — never "loading" forever (field report 2026-09-14).
-    pub storage: Option<Result<StorageFigures, crate::views::storage::output::EstimateUnavailable>>,
+    pub storage: Option<Result<StorageFigures, crate::shell::views::storage::output::EstimateUnavailable>>,
     /// The latest `PressureObserver` "cpu" state, if one arrived.
     pub pressure: Option<String>,
 }
@@ -121,7 +121,7 @@ pub struct MonitorOutput {
     pub history: History,
     pub probes: Probes,
     /// The monitor's own window id — its row says so.
-    pub own_window: crate::window::WindowId,
+    pub own_window: crate::shell::windowing::window::WindowId,
     pub about_open: bool,
 }
 

@@ -7,7 +7,7 @@
 //! > with the apps."*
 //!
 //! The site rail answers it with a **My / All / External** filter and a
-//! provenance subline per row (`crate::dom::site_directory`). Apps had nothing:
+//! provenance subline per row (`crate::shell::dom::site_directory`). Apps had nothing:
 //! *what do I have and how did it get here* was recomputed from the origins
 //! registry on every render, so nothing could say **why** a publisher's apps
 //! were in somebody's launcher — which is `DESIGN-2026-11-05-b` §2's stage 4,
@@ -23,7 +23,7 @@
 //!
 //! ⭐ **Add and Remove are about the PUBLISHER, not an app** (`B-133`, §2.6's
 //! *sources*): an address the person looked up can be added to their list, and
-//! one they added can be taken out — `crate::apps::added`'s record, the one
+//! one they added can be taken out — `crate::domain::apps::added`'s record, the one
 //! thing these two presses write. A publisher the site carries has neither:
 //! the deployer decided that, and it is not the person's to undo here.
 //!
@@ -36,17 +36,17 @@
 
 use web_sys::Element;
 
-use crate::apps::sources::SourceRow;
-use crate::dom::components::{self, ButtonKind};
-use crate::dom::theme;
-use crate::dom::util;
-use crate::dom::DomCtx;
-use crate::views::games::{SOURCES_PANEL_EVENT, SUBJECT_EVENT};
+use crate::domain::apps::sources::SourceRow;
+use crate::shell::dom::components::{self, ButtonKind};
+use crate::shell::dom::theme;
+use crate::shell::dom::util;
+use crate::shell::dom::DomCtx;
+use crate::shell::views::games::{SOURCES_PANEL_EVENT, SUBJECT_EVENT};
 
 /// What the window resolved for this view.
 pub struct SourcesView<'a> {
     /// Every publisher this profile has something to say about, already ordered
-    /// (`crate::apps::sources::source_rows`): this profile, then the estate,
+    /// (`crate::domain::apps::sources::source_rows`): this profile, then the estate,
     /// then the addresses the person went and got.
     pub rows: &'a [SourceRow],
     /// This profile's own peer id — the row that gets the *This profile*
@@ -137,9 +137,9 @@ fn source_row(ctx: &DomCtx, row: &SourceRow, me: &str) -> Element {
     }
 
     let list_verb = match row.route {
-        crate::apps::sources::AppRoute::Added => Some(("apps.remove_source", crate::views::games::REMOVE_SOURCE_EVENT)),
-        crate::apps::sources::AppRoute::Person | crate::apps::sources::AppRoute::NoRoute => {
-            Some(("apps.add_source", crate::views::games::ADD_SOURCE_EVENT))
+        crate::domain::apps::sources::AppRoute::Added => Some(("apps.remove_source", crate::shell::views::games::REMOVE_SOURCE_EVENT)),
+        crate::domain::apps::sources::AppRoute::Person | crate::domain::apps::sources::AppRoute::NoRoute => {
+            Some(("apps.add_source", crate::shell::views::games::ADD_SOURCE_EVENT))
         }
         _ => None,
     };

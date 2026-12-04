@@ -2,7 +2,7 @@
 
 #![allow(dead_code)]
 
-use crate::window::WindowId;
+use crate::shell::windowing::window::WindowId;
 
 #[derive(Debug, Clone)]
 pub struct ChainTraceOutput {
@@ -24,7 +24,7 @@ pub struct ChainTraceOutput {
 }
 
 /// One entry in the trace — either a continuation or an error marker.
-/// Renderer consults [`crate::render_policy::RenderPolicy`] to decide
+/// Renderer consults [`crate::base::render_policy::RenderPolicy`] to decide
 /// what to surface in the body cell.
 #[derive(Debug, Clone)]
 pub struct TraceEntry {

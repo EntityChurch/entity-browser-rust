@@ -32,7 +32,7 @@
 //! cache seeds, so we detect from `navigator`/localStorage directly).
 
 /// A registered locale: a stable id, a human label for the Settings picker,
-/// and its layout direction. The twin of [`crate::theme_tokens::Theme`].
+/// and its layout direction. The twin of [`crate::base::theme_tokens::Theme`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Locale {
     /// BCP-47 language id, persisted in `SettingsState.language` (e.g. `"en"`).
@@ -133,7 +133,7 @@ pub fn resolve(id: &str) -> &'static Locale {
 /// localStorage key mirroring the chosen locale id. The tree
 /// (`SettingsState.language`) is the durable record, but it isn't readable
 /// until peers boot; this mirror lets [`boot_choice`] pick the locale
-/// synchronously at first paint. Twin of [`crate::theme_tokens::THEME_LS_KEY`].
+/// synchronously at first paint. Twin of [`crate::base::theme_tokens::THEME_LS_KEY`].
 pub const LANG_LS_KEY: &str = "entity_language";
 
 #[cfg(target_arch = "wasm32")]
@@ -185,7 +185,7 @@ pub fn detect() -> String {
 
 /// The locale to install at boot: the localStorage mirror if it names a known
 /// locale, else the `navigator.language` [`detect`]ion, else [`DEFAULT`].
-/// Twin of [`crate::theme_tokens::boot_choice`].
+/// Twin of [`crate::base::theme_tokens::boot_choice`].
 #[cfg(target_arch = "wasm32")]
 pub fn boot_choice() -> String {
     ls_get(LANG_LS_KEY)
@@ -199,7 +199,7 @@ pub fn boot_choice() -> String {
     DEFAULT.to_string()
 }
 
-/// Apply a locale, the twin of [`crate::theme_tokens::apply_and_persist`]:
+/// Apply a locale, the twin of [`crate::base::theme_tokens::apply_and_persist`]:
 ///
 /// 1. set the process-active locale (what [`t`] resolves against),
 /// 2. bump [`locale_generation`] so the frame loop force-rebuilds every open
@@ -521,7 +521,7 @@ pub const EN: &[(&str, Message)] = &[
     ("tooltip.fit_screen", Message::Simple("Size this window so the app's whole screen shows at this width")),
     ("tooltip.window_size_grip", Message::Simple("Drag to change this window's height. Double-click for its default height.")),
     // The same sentence on the other axis — the scrolling row's grip
-    // (`crate::windowing_mode::Layout::Row`). ⚠ Two strings and not one with a
+    // (`crate::shell::windowing::windowing_mode::Layout::Row`). ⚠ Two strings and not one with a
     // substituted noun: *height* and *width* decline differently in several of
     // the thirty locales, and a slot would make the translator guess which.
     ("tooltip.window_width_grip", Message::Simple("Drag to change this window's width. Double-click for its default width.")),
@@ -1491,7 +1491,7 @@ pub const EN: &[(&str, Message)] = &[
         "taskbar.start_title",
         Message::Simple("Open the menu to start a window"),
     ),
-    // -- Window arrangement (`crate::windowing_mode`) --
+    // -- Window arrangement (`crate::shell::windowing::windowing_mode`) --
     ("settings.windowing_mode", Message::Simple("Window arrangement")),
     (
         "settings.windowing_mode.hint",
@@ -1576,7 +1576,7 @@ pub const EN: &[(&str, Message)] = &[
         "settings.windowing_mode.narrow_override",
         Message::Simple("This screen is too narrow — using {mode} instead."),
     ),
-    // -- The tiled arrangement (`crate::tiling`) --
+    // -- The tiled arrangement (`crate::shell::windowing::tiling`) --
     ("settings.tile_preset", Message::Simple("Tile arrangement")),
     (
         "settings.tile_preset.hint",
@@ -1586,7 +1586,7 @@ pub const EN: &[(&str, Message)] = &[
         "settings.tile_preset.hint_dormant",
         Message::Simple("Used by the tiled arrangement. Stored now, applied when you switch to it."),
     ),
-    // ⭐ Where a new window appears (`crate::window_order`). The label names
+    // ⭐ Where a new window appears (`crate::shell::windowing::window_order`). The label names
     // the question; the two options name the SURFACES they move, because the
     // whole point of the preference is that it moves all of them together —
     // five of them used to disagree with nothing on screen saying so.
@@ -1612,7 +1612,7 @@ pub const EN: &[(&str, Message)] = &[
         "taskbar.parked_title",
         Message::Simple("{title} — open, but not on screen. Click to put it in the selected slot."),
     ),
-    // -- Slots and splitting (`crate::parcel`, `crate::desk`) --
+    // -- Slots and splitting (`crate::shell::windowing::parcel`, `crate::shell::windowing::desk`) --
     // The operator's own words: "you've got slots and parceling up". `slot`
     // and `occupant` had zero identifier collisions when grepped; `desk` is
     // not used on screen yet, so none of these say it.
@@ -1625,7 +1625,7 @@ pub const EN: &[(&str, Message)] = &[
     // divided — tmux's horizontal/vertical naming is its own documented source
     // of confusion (RESEARCH-2026-10-25-a §4).
     ("parcel.split.title", Message::Simple("Split this slot — pick a side")),
-    // The resize handle (`crate::parcel::Boundary`). One sentence, because it
+    // The resize handle (`crate::shell::windowing::parcel::Boundary`). One sentence, because it
     // has to say BOTH ways in — a pointer and a keyboard — and the handle is
     // 10 px of transparent box with no room for a second line.
     (
@@ -1636,7 +1636,7 @@ pub const EN: &[(&str, Message)] = &[
     ("parcel.split.right", Message::Simple("New slot on the right")),
     ("parcel.split.up", Message::Simple("New slot above")),
     ("parcel.split.down", Message::Simple("New slot below")),
-    // -- The desk strip (`crate::desks`) --
+    // -- The desk strip (`crate::shell::windowing::desks`) --
     // ⛔ **`parcel.reset` / `parcel.reset_title` were removed here**, and not
     // as tidying: `Reset layout` was the visible half of the clean↔authored bit
     // (B-40). With no generator there is nothing to reset — the arrangement
@@ -1843,7 +1843,7 @@ pub const EN: &[(&str, Message)] = &[
              connect to you. Switch this window to your main peer.",
         ),
     ),
-    // --- Why the network could not carry it (`crate::reachability`) ---
+    // --- Why the network could not carry it (`crate::adapters::connectivity::reachability`) ---
     //
     // Three rules these strings obey, from the design's §3.3:
     //   - never name a specific NAT type — we can observe our own candidate
@@ -1971,7 +1971,7 @@ pub const EN: &[(&str, Message)] = &[
     ("apps.maturity.labs", Message::Simple("Labs")),
     ("apps.maturity.debug", Message::Simple("Debug")),
     ("apps.show_debug", Message::Simple("Debug apps")),
-    // -- digging into ONE app (`B-77`(2), `crate::apps::detail`) --
+    // -- digging into ONE app (`B-77`(2), `crate::domain::apps::detail`) --
     //
     // ⭐ Translators: these are the facts a person reads **after** choosing to
     // look closer — the card itself says only what the app is and who published
@@ -2119,7 +2119,7 @@ pub const EN: &[(&str, Message)] = &[
         Message::Simple("Connect to a peer first."),
     ),
     ("saves.err_offer", Message::Simple("Could not offer it: {why}")),
-    // The Apps player's file verbs (`x-files`, crate::app_files). The button
+    // The Apps player's file verbs (`x-files`, crate::domain::apps::app_files). The button
     // reuses `filetransfer.send_file`: one English string, one key.
     ("apps.file.requested", Message::Simple("This app is asking for a file")),
     ("apps.file.sent", Message::Simple("Sent {name} to the app")),
@@ -3124,7 +3124,7 @@ pub const EN: &[(&str, Message)] = &[
         Message::Simple("{node} serves {endpoint} · lobby {lobby}"),
     ),
     // Meet at a name — the lobby/tag/secret rendezvous modes
-    // (`crate::rendezvous`), the localized surface over the `meet` shell verb.
+    // (`crate::adapters::connectivity::rendezvous`), the localized surface over the `meet` shell verb.
     ("peerconn.meet", Message::Simple("Meet at a name")),
     // Both halves matter and neither is decoration: what rendezvous *is*
     // (introduction, never the data path, never authorization), and what a name
@@ -4666,7 +4666,7 @@ mod tests {
     fn every_registered_window_has_a_title_key() {
         // Parity guard: adding a window without a `window.<slug>` en key would
         // silently fall back to the verbatim name (untranslatable). Catch it.
-        for wt in crate::window_registry::standard_window_types() {
+        for wt in crate::shell::windowing::window_registry::standard_window_types() {
             let key = format!("window.{}", window_slug(wt.name));
             assert!(
                 en_map().contains_key(key.as_str()),
@@ -4764,7 +4764,7 @@ mod tests {
         // the key exists and is "referenced" by the `format!("window.{}")`
         // lookup, so it looks live from every angle except this one.
         let registered: std::collections::HashSet<String> =
-            crate::window_registry::standard_window_types()
+            crate::shell::windowing::window_registry::standard_window_types()
                 .iter()
                 .map(|wt| window_slug(wt.name))
                 .collect();
@@ -4799,7 +4799,7 @@ mod tests {
     fn every_windowing_mode_has_a_label_and_a_description_and_no_key_is_orphaned() {
         let present: std::collections::HashSet<&str> = EN.iter().map(|(k, _)| *k).collect();
         let mut wanted = std::collections::HashSet::new();
-        for m in crate::windowing_mode::WindowingMode::ALL {
+        for m in crate::shell::windowing::windowing_mode::WindowingMode::ALL {
             for key in [m.label_key(), m.description_key()] {
                 assert!(present.contains(key), "{m:?}: EN has no '{key}'");
                 assert!(wanted.insert(key), "two modes share the key '{key}'");

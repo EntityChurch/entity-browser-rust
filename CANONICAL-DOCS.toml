@@ -254,7 +254,7 @@ group = "App references"
 [[doc]]
 path  = "docs/architecture/specs/TERMINOLOGY-AND-WINDOWS.md"
 title = "Terminology & window taxonomy"
-blurb = "The single source of truth for what the two system peers are called and for where a window or feature belongs. Cited from src/shell/window.rs and the System Overview / Access Log views; if a UI string disagrees with it, the string is wrong."
+blurb = "The single source of truth for what the two system peers are called and for where a window or feature belongs. Cited from src/shell/windowing/window.rs and the System Overview / Access Log views; if a UI string disagrees with it, the string is wrong."
 group = "App references"
 
 [[doc]]

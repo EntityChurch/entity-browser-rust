@@ -11,12 +11,12 @@
 
 use web_sys::Element;
 
-use crate::apps::saves::{BackupRow, SaveRow};
-use crate::dom::components::{self, ButtonKind};
-use crate::dom::theme;
-use crate::dom::util;
-use crate::dom::DomCtx;
-use crate::views::games::{
+use crate::domain::apps::saves::{BackupRow, SaveRow};
+use crate::shell::dom::components::{self, ButtonKind};
+use crate::shell::dom::theme;
+use crate::shell::dom::util;
+use crate::shell::dom::DomCtx;
+use crate::shell::views::games::{
     SAVES_BACKUP_EVENT, SAVES_DOWNLOAD_EVENT, SAVES_DROP_EVENT, SAVES_FOCUS_EVENT,
     SAVES_IMPORT_EVENT, SAVES_PANEL_EVENT, SAVES_PICKED_EVENT, SAVES_RESTORE_EVENT,
     SAVES_SCAN_EVENT, SAVES_SEND_EVENT, SAVES_TARGET_EVENT,
@@ -43,7 +43,7 @@ pub struct SavesView<'a> {
     /// Heads the back button — the launcher's own title.
     pub back_label: &'a str,
     /// Where a picked save file waits for the window (`SavesUi::picked`).
-    pub saves_ui: std::rc::Rc<std::cell::RefCell<crate::views::games::SavesUi>>,
+    pub saves_ui: std::rc::Rc<std::cell::RefCell<crate::shell::views::games::SavesUi>>,
 }
 
 /// Render the panel into `container`.
@@ -243,7 +243,7 @@ fn file_card(ctx: &DomCtx, view: &SavesView) -> Element {
     let window_id = ctx.window_id;
     let attempt = ctx.offer_attempt.clone();
     let ui = view.saves_ui.clone();
-    crate::dom::file_transfer::file_picker(
+    crate::shell::dom::file_transfer::file_picker(
         &row,
         ctx,
         &crate::i18n::t("files.import_save", &[]),
@@ -254,7 +254,7 @@ fn file_card(ctx: &DomCtx, view: &SavesView) -> Element {
             // on, and let the panel's own status line take over.
             attempt.clear();
             ui.borrow_mut().picked = Some((name, bytes));
-            actions.borrow_mut().push(crate::action::Action::WindowEvent {
+            actions.borrow_mut().push(crate::shell::action::Action::WindowEvent {
                 window_id,
                 event: SAVES_PICKED_EVENT.into(),
                 value: String::new(),

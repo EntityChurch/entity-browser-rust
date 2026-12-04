@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex};
 
 use entity_entity::Entity;
 
-use crate::peers::{ChangeOp, Peers};
+use crate::adapters::entity::peers::{ChangeOp, Peers};
 
 /// Local-mirror cache. Cheap to clone (Arc).
 #[derive(Clone, Default, Debug)]
@@ -340,8 +340,8 @@ mod tests {
 
     #[tokio::test]
     async fn substrate_written_marker_flows_into_cache_via_subscription() {
-        use crate::peers::Peers;
-        use crate::window_watch::WindowWatch;
+        use crate::adapters::entity::peers::Peers;
+        use crate::adapters::entity::window_watch::WindowWatch;
         use entity_ecf::{cbor_map, text, to_ecf};
         use entity_entity::Entity;
 
@@ -404,8 +404,8 @@ mod tests {
         // Defends against the `feedback_audit_peer_scoping` class of
         // bugs (defaults-to-primary). A marker bound on one peer must
         // not appear in queries against a different peer_id.
-        use crate::peers::Peers;
-        use crate::window_watch::WindowWatch;
+        use crate::adapters::entity::peers::Peers;
+        use crate::adapters::entity::window_watch::WindowWatch;
         use entity_ecf::{text, to_ecf};
         use entity_entity::Entity;
 

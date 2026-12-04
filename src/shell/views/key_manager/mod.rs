@@ -8,15 +8,15 @@ pub mod model;
 pub mod output;
 
 #[allow(unused_imports)]
-use crate::action::Action;
+use crate::shell::action::Action;
 #[allow(unused_imports)]
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 #[allow(unused_imports)]
-use crate::window::{WindowId, WindowType, WindowView};
+use crate::shell::windowing::window::{WindowId, WindowType, WindowView};
 
 use model::KeyManagerModel;
 
-use crate::window_watch::WindowWatch;
+use crate::adapters::entity::window_watch::WindowWatch;
 
 pub struct KeyManagerWindow {
     peer_id: String,
@@ -40,7 +40,7 @@ impl KeyManagerWindow {
         WindowType {
             name: "Key Manager", // i18n-ignore — identity key; display via window.key_manager
             description: "Hosted-peer public identities and roles", // i18n-ignore — dead_code
-            scope: crate::window::WindowScope::System,
+            scope: crate::shell::windowing::window::WindowScope::System,
             create: |_id, peer_id, pm| {
                 let mut window = KeyManagerWindow::new(peer_id.to_string());
                 // Public identities live in the tree-backed registry on
@@ -86,9 +86,9 @@ impl WindowView for KeyManagerWindow {
         &self,
         container: &web_sys::Element,
         peers: &Peers,
-        _ctx: &crate::dom::DomCtx,
+        _ctx: &crate::shell::dom::DomCtx,
     ) {
         let output = self.model.render_output(peers);
-        crate::dom::key_manager::render(container, &output);
+        crate::shell::dom::key_manager::render(container, &output);
     }
 }

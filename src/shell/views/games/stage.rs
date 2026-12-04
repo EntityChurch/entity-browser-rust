@@ -94,7 +94,7 @@ pub enum LauncherKind {
     /// The Apps window on the person's own list.
     OwnList,
     /// The Apps window showing a publisher's catalog
-    /// ([`crate::apps::sources::AppScope::Publisher`]).
+    /// ([`crate::domain::apps::sources::AppScope::Publisher`]).
     Browsing,
     /// The Entity Native launcher — built-in programs, this build's own.
     BuiltIn,

@@ -34,12 +34,12 @@ pub(super) struct Connectivity {
     /// against this. It is the fact of what the live slot was armed from, and it
     /// cannot move onto `LateEstablisher`: on the Worker arm there is no slot and
     /// this must stay the boot capture.
-    webrtc_applied: Option<crate::session_config::WebRtcProvisioning>,
+    webrtc_applied: Option<crate::shell::session_config::WebRtcProvisioning>,
     /// The §6.5 seam slot installed at boot, kept so a rendezvous node chosen
     /// **during** this session can be armed into the running peer.
     ///
-    /// This is the field that removes the reload. See `crate::late_establish`.
-    late_establisher: Option<std::sync::Arc<crate::late_establish::LateEstablisher>>,
+    /// This is the field that removes the reload. See `crate::adapters::connectivity::late_establish`.
+    late_establisher: Option<std::sync::Arc<crate::adapters::connectivity::late_establish::LateEstablisher>>,
     /// The system seed, kept so [`EntityApp::arm_webrtc_if_provisioned`] can rebuild
     /// the carrier identity. Kept rather than re-read: `system_seed()` mints one
     /// when nothing is persisted, so a second call on an ephemeral profile would
@@ -57,7 +57,7 @@ pub(super) struct Connectivity {
     /// (`ensure_system_backend`) from an async context, consumed by
     /// `drain_system_backend_connect` each frame. A shared cell for the
     /// async fill: `Rc<RefCell>`, since every filler is a `spawn_local` on this
-    /// thread (`MODEL-BROWSER-WASM-RUNTIME` invariant 12, as for `crate::inbox`). `DESIGN-SYSTEM-BACKEND-PEER.md` §10.
+    /// thread (`MODEL-BROWSER-WASM-RUNTIME` invariant 12, as for `crate::base::inbox`). `DESIGN-SYSTEM-BACKEND-PEER.md` §10.
     system_backend_connect: std::rc::Rc<std::cell::RefCell<super::SystemBackendConnect>>,
     /// `maintain-peer` state per window-bound `(local_pid, remote_pid)` pair —
     /// see [`EntityApp::sync_maintained_peers`].
@@ -77,7 +77,7 @@ pub(super) struct Connectivity {
 #[cfg(target_arch = "wasm32")]
 impl Connectivity {
     pub(super) fn new(
-        webrtc_applied: Option<crate::session_config::WebRtcProvisioning>,
+        webrtc_applied: Option<crate::shell::session_config::WebRtcProvisioning>,
         system_backend_connect: std::rc::Rc<std::cell::RefCell<super::SystemBackendConnect>>,
     ) -> Self {
         Self {
@@ -94,7 +94,7 @@ impl Connectivity {
     /// `new_wasm`. Both stay `None` on the Worker arm and the ephemeral fallback.
     pub(super) fn install_slot(
         &mut self,
-        slot: Option<std::sync::Arc<crate::late_establish::LateEstablisher>>,
+        slot: Option<std::sync::Arc<crate::adapters::connectivity::late_establish::LateEstablisher>>,
         seed: Option<[u8; 32]>,
     ) {
         self.late_establisher = slot;
@@ -103,7 +103,7 @@ impl Connectivity {
 
     /// What the live slot was last armed from (the boot capture where there is
     /// no slot). The reload notice compares against this.
-    pub(super) fn applied(&self) -> Option<&crate::session_config::WebRtcProvisioning> {
+    pub(super) fn applied(&self) -> Option<&crate::shell::session_config::WebRtcProvisioning> {
         self.webrtc_applied.as_ref()
     }
 }
@@ -114,7 +114,7 @@ impl EntityApp {
     /// the slot is not already pointed at it.
     ///
     /// **This is the call that removes the reload.** The seam is a constructor
-    /// argument, so before `crate::late_establish` a node chosen after boot could
+    /// argument, so before `crate::adapters::connectivity::late_establish` a node chosen after boot could
     /// not reach the running peer: the session found peers and could never be
     /// connected back to, which is what made a fresh profile look like broken
     /// chat. Now the slot is always installed and this fills it.
@@ -137,7 +137,7 @@ impl EntityApp {
     /// otherwise outrank every later choice for the life of the tab.
     pub(super) fn arm_webrtc_if_provisioned(&mut self) -> LateArm {
         let resolved_with_source =
-            crate::connectors::resolve_provisioning_quietly(&webrtc_url_query());
+            crate::adapters::connectivity::connectors::resolve_provisioning_quietly(&webrtc_url_query());
         let resolved = resolved_with_source.clone().map(|(p, _)| p);
         let outcome = decide_late_arm(
             self.connectivity.late_establisher.is_some() && self.connectivity.webrtc_seed.is_some(),
@@ -155,7 +155,7 @@ impl EntityApp {
         // stops the next frame deciding the same thing again, and what the
         // reload notice compares against.
         self.connectivity.webrtc_applied = resolved.clone();
-        crate::connectors::record_applied(resolved_with_source.clone());
+        crate::adapters::connectivity::connectors::record_applied(resolved_with_source.clone());
         let primary = self.peer_manager.primary_peer_id().to_string();
         // Rebuild through the SAME builder boot uses, so there is one expression
         // of what an establisher is made of (carrier, ICE, policy, observer).
@@ -186,23 +186,23 @@ impl EntityApp {
         // named the wrong layer. Silent in the steady state, because
         // `Arm::Unchanged` is where every frame after the first lands (AP43).
         match &armed {
-            crate::late_establish::Arm::Armed => tracing::info!(
+            crate::adapters::connectivity::late_establish::Arm::Armed => tracing::info!(
                 node_peer_id = %built_node,
                 "webrtc: armed the §6.5 establisher from a node chosen after \
                  boot — this session is now reachable, no reload needed"
             ),
-            crate::late_establish::Arm::Rearmed { from } if from == &built_node => tracing::info!(
+            crate::adapters::connectivity::late_establish::Arm::Rearmed { from } if from == &built_node => tracing::info!(
                 node_peer_id = %built_node,
                 "webrtc: rebuilt the §6.5 establisher for the same rendezvous node — \
                  its reflectors or relay changed; no reload needed"
             ),
-            crate::late_establish::Arm::Rearmed { from } => tracing::info!(
+            crate::adapters::connectivity::late_establish::Arm::Rearmed { from } => tracing::info!(
                 node_peer_id = %built_node,
                 previous = %from,
                 "webrtc: re-pointed the §6.5 establisher at a different rendezvous \
                  node — no reload needed"
             ),
-            crate::late_establish::Arm::Unchanged => {}
+            crate::adapters::connectivity::late_establish::Arm::Unchanged => {}
         }
         outcome
     }
@@ -246,14 +246,14 @@ impl EntityApp {
         // Flags are taken from the *currently open* Peer Connections windows
         // before the dial and marked as the outcome changes. A window opened
         // later needs no flag — it renders from scratch and reads the slot.
-        let watchers: Vec<crate::window_watch::DirtyFlag> = self
+        let watchers: Vec<crate::adapters::entity::window_watch::DirtyFlag> = self
             .window_manager
             .windows
             .iter()
             .filter(|w| w.open && w.view.type_name() == "Peer Connections") // i18n-ignore — stable type identifier, not UI text
             .map(|w| w.view.watch().flag())
             .collect();
-        let wake = move |flags: &[crate::window_watch::DirtyFlag]| {
+        let wake = move |flags: &[crate::adapters::entity::window_watch::DirtyFlag]| {
             for f in flags {
                 f.mark();
             }
@@ -270,7 +270,7 @@ impl EntityApp {
         // REPLACES the dead row instead of piling up a new one (the "four dead
         // peers" bug).
         #[cfg(target_arch = "wasm32")]
-        let same_addr_pids: Vec<String> = crate::connections::read_connections(&self.peer_manager)
+        let same_addr_pids: Vec<String> = crate::adapters::connectivity::connections::read_connections(&self.peer_manager)
             .into_iter()
             .filter(|c| c.addr == addr)
             .map(|c| c.remote_pid)
@@ -394,7 +394,7 @@ impl EntityApp {
                 match execute_fn(uri, "get".into(), params, opts).await {
                     Ok(result) => log.log(format!(
                         "Remote types: {}",
-                        crate::format::format_handler_result(&result)
+                        crate::base::format::format_handler_result(&result)
                     )),
                     Err(e) => log.log(format!("Type fetch failed: {}", e)),
                 }
@@ -526,7 +526,7 @@ impl EntityApp {
         // §1). Reached only when `ready` is non-empty, so the extra per-row
         // read costs nothing in the steady state where every pair is `done`.
         let addressed: std::collections::HashMap<String, String> =
-            crate::connections::read_connections(&self.peer_manager)
+            crate::adapters::connectivity::connections::read_connections(&self.peer_manager)
                 .into_iter()
                 .filter(|r| !r.addr.is_empty())
                 .map(|r| (r.remote_pid, r.addr))
@@ -804,27 +804,27 @@ impl EntityApp {
         // against the existing row and may take the selection, and a row or a
         // selection still on disk read as absent was overwritten. Runs every
         // frame, so waiting costs one frame per pass, not the adoption.
-        if crate::connectors::add_context(&self.peer_manager, self.peer_manager.system_peer_id()).is_err() {
+        if crate::adapters::connectivity::connectors::add_context(&self.peer_manager, self.peer_manager.system_peer_id()).is_err() {
             return;
         }
         self.connectivity.url_rendezvous_adopted = true;
-        let Some(p) = crate::session_config::webrtc_provisioning_from_query(&webrtc_url_query())
+        let Some(p) = crate::shell::session_config::webrtc_provisioning_from_query(&webrtc_url_query())
         else {
             return;
         };
         let sys = self.peer_manager.system_peer_id().to_string();
-        let existing = crate::connectors::read_connectors(&self.peer_manager, &sys)
+        let existing = crate::adapters::connectivity::connectors::read_connectors(&self.peer_manager, &sys)
             .into_iter()
             .find(|c| c.node_peer_id == p.node_peer_id);
         let default_label = crate::i18n::t("connector.served_this_page", &[]);
-        match crate::connectors::plan_self_adoption(
+        match crate::adapters::connectivity::connectors::plan_self_adoption(
             existing.as_ref().map(|c| (c.node_addr.as_str(), c.label.as_str())),
             &p.node_addr,
             &default_label,
         ) {
-            crate::connectors::AdoptPlan::Unchanged => {}
-            crate::connectors::AdoptPlan::Write { label } => {
-                let row = crate::connectors::Connector {
+            crate::adapters::connectivity::connectors::AdoptPlan::Unchanged => {}
+            crate::adapters::connectivity::connectors::AdoptPlan::Write { label } => {
+                let row = crate::adapters::connectivity::connectors::Connector {
                     node_peer_id: p.node_peer_id.clone(),
                     node_addr: p.node_addr.clone(),
                     label,
@@ -842,7 +842,7 @@ impl EntityApp {
                     relay_username: String::new(),
                     relay_credential: String::new(),
                 };
-                match crate::connectors::add_connector(&self.peer_manager, &sys, &row) {
+                match crate::adapters::connectivity::connectors::add_connector(&self.peer_manager, &sys, &row) {
                     Ok(outcome) => tracing::info!(
                         node = %p.node_peer_id, addr = %p.node_addr,
                         selected = outcome.selected, repointed = existing.is_some(),
@@ -863,7 +863,7 @@ impl EntityApp {
         // The disagreement, said out loud. A selection pointing elsewhere is
         // legitimate and we keep it — but a person who loaded this page
         // expecting its node is owed the reason it is not the one in force.
-        if let Some(sel) = crate::connectors::selected_connector(&self.peer_manager, &sys) {
+        if let Some(sel) = crate::adapters::connectivity::connectors::selected_connector(&self.peer_manager, &sys) {
             if sel.node_peer_id != p.node_peer_id {
                 tracing::info!(
                     served_by = %p.node_peer_id,
@@ -914,7 +914,7 @@ impl EntityApp {
     /// now, and `arm_webrtc_if_provisioned` applies a row chosen mid-session
     /// without a reload, so the row written here takes effect on the frame after
     /// it lands and `meet` follows it. See `connectors::node_in_force`.
-    pub(super) fn adopt_backend_rendezvous(&mut self, info: &crate::tauri_ipc::BackendPeerInfo) {
+    pub(super) fn adopt_backend_rendezvous(&mut self, info: &crate::adapters::desktop::tauri_ipc::BackendPeerInfo) {
         if !info.signaling_node {
             return;
         }
@@ -927,7 +927,7 @@ impl EntityApp {
         // ⛔ B-161: not until the registry is read (the label kept below and
         // the selection the add may take are read from it). Back on the queue,
         // so the next frame's drain tries again; re-registering is idempotent.
-        if crate::connectors::add_context(&self.peer_manager, &sys).is_err() {
+        if crate::adapters::connectivity::connectors::add_context(&self.peer_manager, &sys).is_err() {
             self.hosting.pending_backend_peers.push(info.clone());
             return;
         }
@@ -949,17 +949,17 @@ impl EntityApp {
         //
         // The decision itself is `connectors::plan_self_adoption`, where a
         // native test can read it — this method is wasm-only.
-        let existing = crate::connectors::read_connectors(&self.peer_manager, &sys)
+        let existing = crate::adapters::connectivity::connectors::read_connectors(&self.peer_manager, &sys)
             .into_iter()
             .find(|c| c.node_peer_id == info.peer_id);
         let default_label = crate::i18n::t("connector.this_desktop", &[]);
-        let label = match crate::connectors::plan_self_adoption(
+        let label = match crate::adapters::connectivity::connectors::plan_self_adoption(
             existing.as_ref().map(|c| (c.node_addr.as_str(), c.label.as_str())),
             addr,
             &default_label,
         ) {
-            crate::connectors::AdoptPlan::Unchanged => return,
-            crate::connectors::AdoptPlan::Write { label } => label,
+            crate::adapters::connectivity::connectors::AdoptPlan::Unchanged => return,
+            crate::adapters::connectivity::connectors::AdoptPlan::Write { label } => label,
         };
         if let Some(prev) = &existing {
             tracing::info!(
@@ -967,7 +967,7 @@ impl EntityApp {
                 "this desktop's rendezvous moved — repointing its connector row"
             );
         }
-        let row = crate::connectors::Connector {
+        let row = crate::adapters::connectivity::connectors::Connector {
             node_peer_id: info.peer_id.clone(),
             node_addr: addr.to_string(),
             label,
@@ -982,7 +982,7 @@ impl EntityApp {
             relay_username: String::new(),
             relay_credential: String::new(),
         };
-        match crate::connectors::add_connector(&self.peer_manager, &sys, &row) {
+        match crate::adapters::connectivity::connectors::add_connector(&self.peer_manager, &sys, &row) {
             Ok(outcome) => {
                 tracing::info!(
                     node = %info.peer_id, %addr, selected = outcome.selected,
@@ -1039,8 +1039,8 @@ pub enum LateArm {
 /// same node in that case.
 pub fn decide_late_arm(
     has_slot: bool,
-    applied: Option<&crate::session_config::WebRtcProvisioning>,
-    resolved: Option<&crate::session_config::WebRtcProvisioning>,
+    applied: Option<&crate::shell::session_config::WebRtcProvisioning>,
+    resolved: Option<&crate::shell::session_config::WebRtcProvisioning>,
 ) -> LateArm {
     if !has_slot {
         return LateArm::NoSlot;
@@ -1082,14 +1082,14 @@ pub fn decide_late_arm(
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 fn maintain_candidates(
     bindings: &[(String, Vec<String>)],
-    engines: &std::collections::HashMap<String, crate::peers::EnginesStart>,
+    engines: &std::collections::HashMap<String, crate::adapters::entity::peers::EnginesStart>,
 ) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     for (local, remotes) in bindings {
         if local.is_empty() {
             continue;
         }
-        if engines.get(local) != Some(&crate::peers::EnginesStart::Started) {
+        if engines.get(local) != Some(&crate::adapters::entity::peers::EnginesStart::Started) {
             continue;
         }
         for remote in remotes {
@@ -1147,7 +1147,7 @@ fn release_request_entity(peer_id: &str, reason: &str) -> entity_entity::Entity 
 #[cfg(test)]
 mod maintain_candidates_tests {
     use super::maintain_candidates;
-    use crate::peers::EnginesStart;
+    use crate::adapters::entity::peers::EnginesStart;
     use std::collections::HashMap;
 
     fn engines(pairs: &[(&str, EnginesStart)]) -> HashMap<String, EnginesStart> {
@@ -1326,7 +1326,7 @@ mod release_candidates_tests {
 ///
 /// Native because `decide_late_arm` is pure; the wiring that consumes it is
 /// behind `cfg(wasm32)` and reads the URL and localStorage, which is exactly why
-/// the decision was split out. `crate::late_establish` gates the slot itself.
+/// the decision was split out. `crate::adapters::connectivity::late_establish` gates the slot itself.
 #[cfg(test)]
 mod late_arm_tests {
     use super::*;

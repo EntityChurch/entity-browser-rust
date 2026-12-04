@@ -63,10 +63,10 @@ use std::sync::Arc;
 use entity_entity::Entity;
 use entity_store::{ContentStore, MemoryContentStore};
 
-use crate::site_format::{media_type_for_path, NavItem, SiteAsset, SiteManifest, SitePage};
+use crate::base::site_format::{media_type_for_path, NavItem, SiteAsset, SiteManifest, SitePage};
 use super::{embed, paths};
-use crate::asset_store;
-use crate::peers::Peers;
+use crate::adapters::storage::asset_store;
+use crate::adapters::entity::peers::Peers;
 
 /// Ingest one or more sites from `path` into `peer_id`'s tree.
 ///
@@ -221,7 +221,7 @@ fn ingest_site_dir(peers: &Peers, peer_id: &str, dir: &Path) -> Result<String, S
     // whose blob is not yet held is resolvable by nothing, and the read-back
     // in `read_owned_site` happens in the same pass.
     for entity in &site.content {
-        crate::feed_read::block_on(peers.seed_content_kept(peer_id, entity.clone()))?;
+        crate::domain::feed::feed_read::block_on(peers.seed_content_kept(peer_id, entity.clone()))?;
     }
     // Assets before pages, so a body's embed ref has its bytes present in the
     // same ingest.
@@ -703,7 +703,7 @@ mod tests {
         // the params bag must carry it unchanged…
         assert_eq!(site.manifest.params.get("theme").map(String::as_str), Some("lab"));
         // …and the registry consumer must reject it (no silent dark restyle).
-        assert_eq!(crate::theme_tokens::site_container_block("lab"), None);
+        assert_eq!(crate::base::theme_tokens::site_container_block("lab"), None);
 
         let slugs: Vec<&str> = site.pages.iter().map(|(s, _)| s.as_str()).collect();
         assert!(slugs.contains(&"index"));
@@ -776,7 +776,7 @@ mod tests {
         assert_eq!(png.1.media_type, "image/png");
 
         // The embed refs match the staged asset names (after the assets/ prefix).
-        let refs = crate::content_site::embed::embed_refs(&index.1.body);
+        let refs = crate::domain::content_site::embed::embed_refs(&index.1.body);
         assert!(refs.contains(&"assets/figures/landscape.svg".to_string()), "refs: {refs:?}");
         assert!(refs.contains(&"assets/figures/topology.png".to_string()));
     }
@@ -801,7 +801,7 @@ mod tests {
         ingest_path(&peers, &pid, dir).expect("ingest");
         let site = super::super::read::read_site(&peers, &pid, "lit").expect("reads back");
         assert_eq!(site.manifest.params.get("theme").map(String::as_str), Some("light"));
-        let block = crate::theme_tokens::site_container_block("light")
+        let block = crate::base::theme_tokens::site_container_block("light")
             .expect("registered name resolves");
         assert!(block.contains("--site-bg:"), "container block: {block}");
     }

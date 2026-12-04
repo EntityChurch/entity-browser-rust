@@ -1,5 +1,5 @@
 //! Access Log DOM renderer — pure consumer of
-//! [`AccessLogOutput`](crate::views::access_log::output::AccessLogOutput).
+//! [`AccessLogOutput`](crate::shell::views::access_log::output::AccessLogOutput).
 //!
 //! A legible table of recent operations: Peer · Actor · Target · Operation ·
 //! Result. The **Peer** column + dropdown answer "whose access log is this" —
@@ -9,11 +9,11 @@
 //! colors. The visible half of the capability-audit direction
 //! (`RESEARCH-CAPABILITY-MANAGEMENT-UX §4 Step 1`).
 
-use crate::dom::components;
-use crate::dom::theme;
-use crate::dom::util::{self, DomCtx};
-use crate::theme_tokens;
-use crate::views::access_log::output::{
+use crate::shell::dom::components;
+use crate::shell::dom::theme;
+use crate::shell::dom::util::{self, DomCtx};
+use crate::base::theme_tokens;
+use crate::shell::views::access_log::output::{
     subject_key, AccessDirection, AccessEntry, AccessLogOutput, AccessOutcome, AccessView,
     CapabilityMapOutput, DirectionFilter, ObservedGrant, PeerCapabilities,
 };
@@ -316,7 +316,7 @@ fn controls_bar(output: &AccessLogOutput, ctx: &DomCtx) -> Element {
 fn compact_select(data_field: &str) -> Element {
     // The shared unwired select atom, inline-sized (width:auto last-wins) so
     // the filter row stays compact; options are appended by the caller.
-    let select = crate::dom::components::select_el(&[], "");
+    let select = crate::shell::dom::components::select_el(&[], "");
     select
         .set_attribute("style", &format!("{};width:auto", theme::SELECT))
         .ok();

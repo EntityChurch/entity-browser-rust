@@ -4,15 +4,15 @@ pub mod model;
 pub mod output;
 
 #[allow(unused_imports)]
-use crate::action::Action;
+use crate::shell::action::Action;
 #[allow(unused_imports)]
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 #[allow(unused_imports)]
-use crate::window::{WindowId, WindowType, WindowView};
+use crate::shell::windowing::window::{WindowId, WindowType, WindowView};
 
 use model::EventLogModel;
 
-use crate::window_watch::WindowWatch;
+use crate::adapters::entity::window_watch::WindowWatch;
 
 pub struct EventLogWindow {
     // Used only on the WASM render path; native sees it as unused.
@@ -45,7 +45,7 @@ impl EventLogWindow {
         WindowType {
             name: "Event Log", // i18n-ignore — identity key; display via window.event_log
             description: "Connection events, execute results, and errors", // i18n-ignore — dead_code
-            scope: crate::window::WindowScope::System,
+            scope: crate::shell::windowing::window::WindowScope::System,
             create: |_id, peer_id, pm| {
                 let mut window = EventLogWindow::new(peer_id);
                 // Stage C: per-event subscription drives
@@ -58,7 +58,7 @@ impl EventLogWindow {
                     &mut window.watch,
                     &pid,
                     prefix,
-                    move |op| crate::event_log_cache::apply_change(&inner, op),
+                    move |op| crate::shell::event_log_cache::apply_change(&inner, op),
                 );
                 Box::new(window)
             },
@@ -93,9 +93,9 @@ impl WindowView for EventLogWindow {
         &self,
         container: &web_sys::Element,
         peers: &Peers,
-        ctx: &crate::dom::DomCtx,
+        ctx: &crate::shell::dom::DomCtx,
     ) {
         let output = self.model.render_output(peers);
-        crate::dom::event_log::render(container, &output, ctx);
+        crate::shell::dom::event_log::render(container, &output, ctx);
     }
 }

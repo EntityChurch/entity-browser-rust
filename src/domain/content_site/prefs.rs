@@ -34,7 +34,7 @@
 use entity_entity::Entity;
 
 use crate::app_paths::{self, APP_ID};
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 
 /// Entity type for an app-tier site preferences record.
 const PREFS_TYPE: &str = "app/state/site_cache_prefs";
@@ -227,7 +227,7 @@ mod tests {
         let me = peers.primary_peer_id().to_string();
         write_prefs(&peers, &me, "BOB", "blog", &SitePrefs { visit_count: 3, ..Default::default() });
         let other = peers.writer_handle_for(&me).unwrap();
-        let raced = crate::peers::race::between_read_and_write(move |path| {
+        let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| {
             other.put(path.to_string(), SitePrefs { visit_count: 3, bookmarked: true, ..Default::default() }.to_entity());
         });
         update_prefs(&peers, &me, "BOB", "blog", |p| p.keep_offline = true);

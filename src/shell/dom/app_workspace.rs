@@ -1,4 +1,4 @@
-//! The player's half of [`crate::apps::workspace`]: answer an app's
+//! The player's half of [`crate::domain::apps::workspace`]: answer an app's
 //! `x-work-list`, `x-work-get` and `x-work-save`.
 //!
 //! i18n-ignore-file — every string here is a refusal DETAIL that travels to the
@@ -15,15 +15,15 @@ use std::rc::Rc;
 
 use wasm_bindgen::JsValue;
 
-use crate::apps::workspace::{self, PutFile, Refusal, WorkStore, WorkspaceSource};
-use crate::peers::Peers;
-use crate::writer_handle::WriterHandle;
+use crate::domain::apps::workspace::{self, PutFile, Refusal, WorkStore, WorkspaceSource};
+use crate::adapters::entity::peers::Peers;
+use crate::adapters::entity::writer_handle::WriterHandle;
 
 pub struct WorkspaceHost {
     source: WorkspaceSource,
     writer: WriterHandle,
     /// This peer's store, for "is the save on disk" (`DESIGN-2026-11-16-b` §1b).
-    disk: crate::monitor::save_ack::Written,
+    disk: crate::shell::monitor::save_ack::Written,
     frame: web_sys::HtmlIFrameElement,
 }
 
@@ -176,7 +176,7 @@ impl WorkspaceHost {
             // nothing is held: `reason: "unavailable"`, §10's existing code.
             let disk = mark.again();
             if report.saved + report.removed > 0 && !disk.on_disk() {
-                use crate::monitor::save_ack::NotSaved;
+                use crate::shell::monitor::save_ack::NotSaved;
                 match disk.durable().await {
                     Ok(()) => {}
                     Err(NotSaved::NotYet(why)) => {
@@ -237,7 +237,7 @@ fn parse_save(data: &JsValue) -> Result<(Vec<PutFile>, Vec<String>, workspace::E
             let mode = field(&item, "mode").and_then(|v| v.as_f64()).ok_or_else(|| bad("a `put` entry has no mode"))?;
             let mtime = field(&item, "mtime").and_then(|v| v.as_f64()).unwrap_or(0.0);
             let bytes = field(&item, "data")
-                .and_then(|v| crate::dom::games::bytes_of(&v))
+                .and_then(|v| crate::shell::dom::games::bytes_of(&v))
                 .ok_or_else(|| bad("a `put` entry has no data"))?;
             if !(0.0..=u32::MAX as f64).contains(&mode) || mode.fract() != 0.0 {
                 return Err(Refusal::BadMode);

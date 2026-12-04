@@ -5,14 +5,14 @@
 //! [`EMBEDDED_PROGRAMS`]) and runs the selected one **behind the L5 /
 //! entity-apps boundary**: a sandboxed iframe booting browser-rust in stripped
 //! `?app-host={key}` mode, whose inner peer runs the generic compute host
-//! ([`crate::app_host::run_program`]). Compute never runs on the system peer —
+//! ([`crate::shell::app_host::run_program`]). Compute never runs on the system peer —
 //! the reframe §6-step-4 correction / discipline **D21**. This window is a
 //! *launcher*, not a host: the program's clock, input capture, and display all
 //! live inside the payload, behind the boundary.
 //!
-//! It reuses the entity-apps player wholesale ([`crate::dom::games::render_grid`]
-//! / [`crate::dom::games::render_player`] with [`AppDelivery::Src`]) — a slimmer
-//! sibling of the Apps window ([`crate::views::games::AppWindow`]), sourced from
+//! It reuses the entity-apps player wholesale ([`crate::shell::dom::games::render_grid`]
+//! / [`crate::shell::dom::games::render_player`] with [`AppDelivery::Src`]) — a slimmer
+//! sibling of the Apps window ([`crate::shell::views::games::AppWindow`]), sourced from
 //! the built-in program registry rather than a published-app catalog. Which
 //! program is open is per-window view-state (survives rebuild/reload); the
 //! honest-refusal gate now lives in the host (`run_program` renders a visible
@@ -23,15 +23,15 @@
 //! programs running in local peers will surface later.
 
 #[allow(unused_imports)]
-use crate::action::Action;
+use crate::shell::action::Action;
 #[allow(unused_imports)]
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 #[allow(unused_imports)]
-use crate::window::{WindowId, WindowType, WindowView};
+use crate::shell::windowing::window::{WindowId, WindowType, WindowView};
 
 /// Entity type for **this** window's view-state.
 ///
-/// It shares [`crate::views::games::AppViewState`]'s shape with the Apps
+/// It shares [`crate::shell::views::games::AppViewState`]'s shape with the Apps
 /// window but is deliberately a **different type**, because both persist at
 /// `window_state_path` and a window id is reused across a reload: with one
 /// shared type, a Programs window inheriting an Apps window's id would decode
@@ -45,12 +45,12 @@ use crate::window::{WindowId, WindowType, WindowView};
 /// the alternative was leaving two windows sharing a reused key.
 pub const PROGRAMS_VIEW_TYPE: &str = "app/state/programs_view";
 
-use crate::program_host::bundle::EMBEDDED_PROGRAMS;
+use crate::domain::apps::program_host::bundle::EMBEDDED_PROGRAMS;
 
 /// The save-path / grid key for built-in programs — distinct from the `games`
 /// and `apps` sets even though programs persist no save-state yet.
 pub const PROGRAMS_SET: &str = "programs";
-use crate::window_watch::WindowWatch;
+use crate::adapters::entity::window_watch::WindowWatch;
 
 pub struct ProgramsWindow {
     pub window_id: WindowId,
@@ -58,10 +58,10 @@ pub struct ProgramsWindow {
     watch: WindowWatch,
     /// The L5 player's host `message` listener for the current frame, owned for
     /// its lifetime and removed on rebuild / drop so listeners don't stack
-    /// (mirrors [`crate::views::games::AppWindow`]). `None` while the launcher
+    /// (mirrors [`crate::shell::views::games::AppWindow`]). `None` while the launcher
     /// grid is showing.
     #[cfg(target_arch = "wasm32")]
-    listener: std::cell::RefCell<Option<crate::dom::games::HostListener>>,
+    listener: std::cell::RefCell<Option<crate::shell::dom::games::HostListener>>,
     /// The program mounted in this window, by name (see `AppWindow::running`).
     running: std::cell::RefCell<Option<String>>,
 }
@@ -82,7 +82,7 @@ impl ProgramsWindow {
         WindowType {
             name: "Programs", // i18n-ignore — identity key; display via window.programs
             description: "Launch transferable compute programs (EXTENSION-COMPUTE) behind the app boundary", // i18n-ignore — dead_code
-            scope: crate::window::WindowScope::Peer,
+            scope: crate::shell::windowing::window::WindowScope::Peer,
             create: |id, peer_id, pm| {
                 let mut window = ProgramsWindow::new(id, peer_id.to_string());
                 // Subscribe this window's own view-state path — `selected`
@@ -135,8 +135,8 @@ impl WindowView for ProgramsWindow {
         // `dom::games::SELECT_EVENT` (value = program key, or "" to return to
         // the grid) — window-scoped, so it never collides with an Apps window.
         if let Action::WindowEvent { event, value, .. } = action {
-            if event == crate::views::games::SELECT_EVENT {
-                let st = crate::views::games::AppViewState {
+            if event == crate::shell::views::games::SELECT_EVENT {
+                let st = crate::shell::views::games::AppViewState {
                     selected: value.clone(),
                     ..Default::default()
                 };
@@ -155,19 +155,19 @@ impl WindowView for ProgramsWindow {
         &self,
         container: &web_sys::Element,
         peers: &Peers,
-        ctx: &crate::dom::DomCtx,
+        ctx: &crate::shell::dom::DomCtx,
     ) {
         self.running.replace(None);
         // Drop any stale player listener before (re)building the section.
         if let Some(old) = self.listener.borrow_mut().take() {
-            crate::dom::games::remove_listener(&old);
+            crate::shell::dom::games::remove_listener(&old);
         }
 
         let title = crate::i18n::window_title("Programs"); // i18n-ignore — lookup key
         let selected = peers
             .get_entity(&self.peer_id, &self.state_path())
             .map(|e| {
-                crate::views::games::AppViewState::from_entity_as(&e, PROGRAMS_VIEW_TYPE).selected
+                crate::shell::views::games::AppViewState::from_entity_as(&e, PROGRAMS_VIEW_TYPE).selected
             })
             .unwrap_or_default();
 
@@ -177,7 +177,7 @@ impl WindowView for ProgramsWindow {
         // The shared grid emits `"{set}/{id}"` since the Apps window started
         // hosting both app-sets; here the set is always [`PROGRAMS_SET`], and a
         // bare key persisted before that change still resolves.
-        let selected_key = crate::views::games::parse_selection(&selected)
+        let selected_key = crate::shell::views::games::parse_selection(&selected)
             .map(|(_, id)| id)
             .unwrap_or("");
         let program = EMBEDDED_PROGRAMS.iter().find(|p| p.key == selected_key);
@@ -185,9 +185,9 @@ impl WindowView for ProgramsWindow {
             // ⚠ Display cards, not catalog entries: a built-in program has no
             // catalog and no release, and the grid takes the display slice
             // either arm produces (`dom::games::GridCard`).
-            let cards: Vec<crate::dom::games::GridCard> = EMBEDDED_PROGRAMS
+            let cards: Vec<crate::shell::dom::games::GridCard> = EMBEDDED_PROGRAMS
                 .iter()
-                .map(|p| crate::dom::games::GridCard {
+                .map(|p| crate::shell::dom::games::GridCard {
                     set: PROGRAMS_SET,
                     id: p.key.to_string(),
                     // A built-in program has no publisher — it is this build's
@@ -208,10 +208,10 @@ impl WindowView for ProgramsWindow {
             // No chips: the built-in program registry is one flat list, and a
             // filter row over a single category is chrome pretending to be a
             // control (the same rule `apps::category::chips_for` enforces).
-            crate::dom::games::render_grid(
+            crate::shell::dom::games::render_grid(
                 container,
                 ctx,
-                &crate::dom::games::GridView {
+                &crate::shell::dom::games::GridView {
                     entries: &cards,
                     // No chips: the built-in program registry is one flat list,
                     // and a filter row over a single category is chrome
@@ -224,8 +224,8 @@ impl WindowView for ProgramsWindow {
                     // built-in program is this build's own, so it has no
                     // publisher, no origin, no route and no release. One fact
                     // decides all three (`stage::launcher_chrome`).
-                    chrome: crate::views::games::stage::launcher_chrome(
-                        crate::views::games::stage::LauncherKind::BuiltIn,
+                    chrome: crate::shell::views::games::stage::launcher_chrome(
+                        crate::shell::views::games::stage::LauncherKind::BuiltIn,
                     ),
                     title: &title,
                     empty_msg: &empty,
@@ -253,7 +253,7 @@ impl WindowView for ProgramsWindow {
         // iframe at `index.html?app-host={key}`. Compute runs in the payload's
         // inner peer, never here (D21). Programs are emit-only today, so there
         // is no save-state to seed (`init_state` empty).
-        let cfg = crate::dom::games::GamesHostConfig {
+        let cfg = crate::shell::dom::games::GamesHostConfig {
             peer_id: self.peer_id.clone(),
             // Keys the save path; `programs` keeps it distinct from the games /
             // apps sets even though programs don't persist save-state yet.
@@ -271,18 +271,18 @@ impl WindowView for ProgramsWindow {
             // an HTTP header, not a `<meta>` we can inject (see the delivery
             // match in `dom::games`). A compute program has no reach anyway:
             // §7 gives `compute-program` no network except host-provided ports.
-            reach: crate::app_reach::Reach::DENY,
+            reach: crate::domain::apps::app_reach::Reach::DENY,
             // Ignored for the same reason, and `NONE` is also the right value
             // on the merits: a built-in compute program is our own payload and
             // declares no code capability — `x-eval` is a THIRD-PARTY app's
             // declaration, and nothing here reads one.
-            requires: crate::app_reach::Requires::NONE,
+            requires: crate::domain::apps::app_reach::Requires::NONE,
             // Ignored for `Src` delivery too (there is no `<meta>` to pin
             // anything in), and `Declared` is the right value on the merits:
             // a built-in program is not a legacy catalog entry, so none of the
             // dated cutover applies to it.
-            script_posture: crate::app_reach::ScriptPosture::Declared,
-            delivery: crate::dom::games::AppDelivery::Src(format!(
+            script_posture: crate::domain::apps::app_reach::ScriptPosture::Declared,
+            delivery: crate::shell::dom::games::AppDelivery::Src(format!(
                 "index.html?app-host={}",
                 program.key
             )),
@@ -295,10 +295,10 @@ impl WindowView for ProgramsWindow {
             fs: None,
             // Programs report no running-app key, so the window's size key is
             // its type — the one the renderer computes for it.
-            size_key: crate::window_size::size_key("Programs", None), // i18n-ignore — stable type identifier
+            size_key: crate::shell::windowing::window_size::size_key("Programs", None), // i18n-ignore — stable type identifier
         };
         self.running.replace(Some(cfg.game_name.clone()));
-        let listener = crate::dom::games::render_player(container, peers, ctx, &cfg);
+        let listener = crate::shell::dom::games::render_player(container, peers, ctx, &cfg);
         *self.listener.borrow_mut() = listener;
     }
 }
@@ -307,7 +307,7 @@ impl WindowView for ProgramsWindow {
 impl Drop for ProgramsWindow {
     fn drop(&mut self) {
         if let Some(l) = self.listener.borrow_mut().take() {
-            crate::dom::games::remove_listener(&l);
+            crate::shell::dom::games::remove_listener(&l);
         }
     }
 }
@@ -315,8 +315,8 @@ impl Drop for ProgramsWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::program_host::bundle::Bundle;
-    use crate::program_host::descriptor::{
+    use crate::domain::apps::program_host::bundle::Bundle;
+    use crate::domain::apps::program_host::descriptor::{
         ProgramDescriptor, SHAPE_DIRECTION, SHAPE_DISPLAY_LIST, SHAPE_KEY_SET, SHAPE_TEXT,
     };
 
@@ -324,7 +324,7 @@ mod tests {
     fn window_type_is_peer_scoped() {
         let t = ProgramsWindow::window_type();
         assert_eq!(t.name, "Programs");
-        assert!(matches!(t.scope, crate::window::WindowScope::Peer));
+        assert!(matches!(t.scope, crate::shell::windowing::window::WindowScope::Peer));
     }
 
     /// Every embedded POC program admits against the shape set the L5 host

@@ -2,7 +2,7 @@
 //! (`PROPOSAL-APP-CONVENTION-APPLICATION` **DRAFT 3** §2.4), the §3 paths it
 //! lives at, and the two refusals that make a holder not a distributor.
 //!
-//! `B-62` increment 2. Increment 1 ([`crate::apps::release`]) gave a reader a
+//! `B-62` increment 2. Increment 1 ([`crate::domain::apps::release`]) gave a reader a
 //! release it can verify; **nothing could find one.** This is the entity that
 //! lists them, the path convention that locates them, and the reader that
 //! accepts the shape our own deployment still publishes.
@@ -48,7 +48,7 @@
 //! ⭐ **And the third answer, which is the one that actually holds today:** this
 //! repo has no path from the content store to the published tree at all.
 //! `AppsAxis` projects from an **authored source directory**
-//! (`publish --ingest-apps` → `crate::apps::ingest`), so a cached foreign app
+//! (`publish --ingest-apps` → `crate::domain::apps::ingest`), so a cached foreign app
 //! is not republishable by construction — stated to arch on 2026-10-20 as a
 //! correction to our own earlier claim. The two above are what keep that true
 //! once a reader for somebody else's catalog exists.
@@ -77,9 +77,9 @@
 use entity_entity::Entity;
 use entity_hash::Hash;
 
-use crate::apps::release::is_app_id;
+use crate::domain::apps::release::is_app_id;
 #[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
-use crate::apps::release::AppRelease;
+use crate::domain::apps::release::AppRelease;
 
 /// Catalog entity type — a publisher's current list (§2.4).
 pub const APP_APPLICATION_CATALOG_TYPE: &str = "app/application/catalog";
@@ -134,7 +134,7 @@ pub fn release_path(release: &AppRelease, hash: &Hash) -> String {
 /// The **peer-relative key** half of [`catalog_path`] — `app/application/catalog`.
 ///
 /// ⚠ **Derived from the path builder, never restated**, like
-/// [`crate::feed::signature_key`]: a publish writes peer-relative keys
+/// [`crate::domain::feed::signature_key`]: a publish writes peer-relative keys
 /// (`publish_writer::write_entity` joins the peer segment itself) while a tree
 /// read takes a qualified path, so this convention necessarily has two
 /// spellings and only one of them may be authored. C15.
@@ -170,7 +170,7 @@ fn strip_peer(path: &str, peer: &str) -> String {
 /// prefix, so a §2 path this window reads and does not watch reads **empty**
 /// after a reload — and the symptom is *"it works when I try it"*, because
 /// another window's subscription covered it. The deployed pair is
-/// [`crate::apps::paths::launcher_watch_prefixes`]; this is its §2 twin, and
+/// [`crate::domain::apps::paths::launcher_watch_prefixes`]; this is its §2 twin, and
 /// ⏳ both live for exactly as long as [`DUAL_READ_UNTIL`].
 ///
 /// ⚠ **Per publisher, not per set** — §2.4's catalog is one per publisher and
@@ -206,7 +206,7 @@ pub struct CatalogEntry {
     /// had to fetch every release to show a line of text. DRAFT 3 added it.
     pub description: Option<String>,
     /// APPLICATION DRAFT 7 am. 1's `tags` display copy (`B-146`), read by
-    /// [`crate::apps::facets`]. Empty when the entry carries none, and then
+    /// [`crate::domain::apps::facets`]. Empty when the entry carries none, and then
     /// **absent on the wire** — a catalog without tags keeps its bytes.
     pub tags: Vec<String>,
 }
@@ -437,7 +437,7 @@ impl AppCatalog {
                 }
                 if !e.tags.is_empty() {
                     ef.push((
-                        Value::Text(crate::apps::format::TAGS_KEY.into()),
+                        Value::Text(crate::domain::apps::format::TAGS_KEY.into()),
                         Value::Array(e.tags.iter().map(text).collect()),
                     ));
                 }
@@ -457,7 +457,7 @@ pub enum CatalogRead {
     Application(AppCatalog),
     /// ⏳ `app/app-catalog`, the shape the deployed corpus and every returning
     /// profile still carry. **Read, never written** — see [`DUAL_READ_UNTIL`].
-    Legacy(crate::apps::format::AppCatalog),
+    Legacy(crate::domain::apps::format::AppCatalog),
 }
 
 /// ⏳ **The dual read, and the ONE place the legacy shape is accepted.**
@@ -475,8 +475,8 @@ pub fn read_catalog_entity(entity: &Entity) -> Result<CatalogRead, CatalogError>
         APP_APPLICATION_CATALOG_TYPE => {
             AppCatalog::from_entity(entity).map(CatalogRead::Application)
         }
-        crate::apps::format::APP_CATALOG_TYPE => Ok(CatalogRead::Legacy(
-            crate::apps::format::AppCatalog::from_entity(entity),
+        crate::domain::apps::format::APP_CATALOG_TYPE => Ok(CatalogRead::Legacy(
+            crate::domain::apps::format::AppCatalog::from_entity(entity),
         )),
         other => Err(CatalogError::NotThisShape(other.to_string())),
     }
@@ -519,8 +519,8 @@ fn decode_entry(item: &ciborium::Value) -> Result<CatalogEntry, DroppedEntry> {
         description: text("description"),
         // `B-146`: must-ignore when absent; a malformed list is no tags, never
         // a dropped entry (tags decide nothing that runs).
-        tags: get(crate::apps::format::TAGS_KEY)
-            .map(crate::apps::format::decode_tags)
+        tags: get(crate::domain::apps::format::TAGS_KEY)
+            .map(crate::domain::apps::format::decode_tags)
             .unwrap_or_default(),
     })
 }
@@ -542,11 +542,11 @@ mod tests {
             glyph: Some("★".into()),
             icon: None,
             preferred_size: None,
-            payload_kind: crate::apps::release::PayloadKind::WebDocument,
+            payload_kind: crate::domain::apps::release::PayloadKind::WebDocument,
             requires_words: Vec::new(),
             payload: Hash::compute("system/content/blob", b"payload"),
             datasets: Vec::new(),
-            requests: crate::apps::requests::AppRequests::NOTHING,
+            requests: crate::domain::apps::requests::AppRequests::NOTHING,
             saves_format: None,
         }
     }
@@ -763,8 +763,8 @@ mod tests {
         assert!(matches!(read_catalog_entity(&new), Ok(CatalogRead::Application(_))));
 
         // The deployed shape, built by the module that owns it.
-        let legacy = crate::apps::format::AppCatalog {
-            entries: vec![crate::apps::format::AppEntry {
+        let legacy = crate::domain::apps::format::AppCatalog {
+            entries: vec![crate::domain::apps::format::AppEntry {
                 id: "calc".into(),
                 name: "Calculator".into(),
                 ..Default::default()

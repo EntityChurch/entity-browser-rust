@@ -1,6 +1,6 @@
 //! What the Files renderer draws — plain data, no DOM.
 
-use crate::file_kinds::{FileRef, FileRow, Place};
+use crate::domain::files::file_kinds::{FileRef, FileRow, Place};
 
 /// The last thing a press did, beside the list it acted on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,7 +28,7 @@ pub struct FilesOutput {
     /// ⭐ **The folder the person is looking at** (`B-83`) — its sub-folders and
     /// the files directly in it, already sorted.
     ///
-    /// Derived from `rows` by [`crate::file_tree::folder_of`], so it cannot
+    /// Derived from `rows` by [`crate::domain::files::file_tree::folder_of`], so it cannot
     /// disagree with them. For a place with no stored nesting this is the root
     /// with every file directly in it, which renders exactly as the flat list
     /// did.
@@ -36,7 +36,7 @@ pub struct FilesOutput {
     /// ⚠ **Test-only since `f720ae73` (`B-131`):** the window draws [`Self::browse`], which is built from
     /// this; the tests keep checking the derivation here.
     #[cfg(test)]
-    pub folder: crate::file_tree::Folder,
+    pub folder: crate::domain::files::file_tree::Folder,
     /// Where in the place that folder is — `""` for its root. The breadcrumb's
     /// input, and **session-only** (see `FilesWindow::cwd`).
     pub cwd: String,
@@ -94,10 +94,10 @@ pub struct KeptView {
     /// What to call the peer it follows.
     pub from_name: String,
     /// The last recorded sync; `None` before the first one lands.
-    pub status: Option<crate::folder_sync::Status>,
+    pub status: Option<crate::domain::files::folder_sync::Status>,
     pub syncing: bool,
     /// Files changed on both peers, waiting for the person.
-    pub conflicts: Vec<crate::folder_sync::Conflict>,
+    pub conflicts: Vec<crate::domain::files::folder_sync::Conflict>,
     /// The one conflict being compared, if the person asked (`B-136`).
     pub compare: Option<CompareView>,
 }
@@ -112,7 +112,7 @@ pub struct CompareView {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CompareLoad {
     Loading,
-    Ready(crate::folder_sync::Comparison),
+    Ready(crate::domain::files::folder_sync::Comparison),
     Failed(String),
 }
 
@@ -209,7 +209,7 @@ impl Entry {
     pub fn removable(&self) -> bool {
         match self {
             Entry::Folder { .. } | Entry::Dir { .. } => true,
-            Entry::File(f) => f.actions().contains(&crate::file_kinds::FileAction::Remove),
+            Entry::File(f) => f.actions().contains(&crate::domain::files::file_kinds::FileAction::Remove),
         }
     }
 }
@@ -221,7 +221,7 @@ pub struct Item {
     /// which is a path in that app's storage and nothing the person owns.
     pub entry: Option<Entry>,
     pub name: String,
-    pub group: crate::file_types::Group,
+    pub group: crate::base::file_types::Group,
     /// Bytes — a folder's total, a file's own.
     pub size: u64,
     /// Files at or below a folder; `None` for a file.
@@ -270,7 +270,7 @@ pub struct OpenChoice {
     /// Where to open it: the app's release, for the Apps window to launch.
     /// `None` when the app is already running here — the running app is handed
     /// the file and nothing new opens (§8).
-    pub launch: Option<crate::entity_ref::EntityRef>,
+    pub launch: Option<crate::base::entity_ref::EntityRef>,
 }
 
 /// The view's controls, beside [`FilesOutput`]'s data.
@@ -283,7 +283,7 @@ pub struct Browse {
     /// Is this the person's own files — where folders are made and files moved?
     pub editable: bool,
     pub search: String,
-    pub find: Option<crate::file_types::Find>,
+    pub find: Option<crate::base::file_types::Find>,
     pub form: Option<Form>,
     /// The choices for an open [`Form::OpenWith`].
     pub open_with: Option<OpenWith>,

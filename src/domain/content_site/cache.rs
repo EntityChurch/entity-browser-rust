@@ -42,7 +42,7 @@
 use entity_entity::Entity;
 use entity_hash::Hash;
 
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 
 /// Entity type for a provenance record (substrate-tier bookkeeping; the
 /// `system/cache/` *path* is what makes it SDK-tier, not the type label).
@@ -200,7 +200,7 @@ mod tests {
 
     #[test]
     fn manifest_hash_is_the_content_hash() {
-        use crate::content_site::SiteManifest;
+        use crate::domain::content_site::SiteManifest;
         let m = SiteManifest::new("blog", "Bob's Blog", "index", vec![]).to_entity();
         let h = manifest_hash_hex(&m);
         // Stable + equals a direct compute over (type, data).

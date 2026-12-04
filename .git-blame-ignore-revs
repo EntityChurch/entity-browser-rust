@@ -1,0 +1,23 @@
+# Mechanical commits `git blame` should look through: git config blame.ignoreRevsFile .git-blame-ignore-revs
+# Each one changes spelling and nothing else, proved in its message (part-map's site count, the test-name set, every lint's output).
+
+# plan §3b Q4: crate::x -> crate::<part>::x, one commit per part (2026-11-23)
+e968e792cfb457a8b1ffec3adfad6b74d994a4c4
+232c1900563b978fbba2971665039fd9e05841f0
+82bc5492be6db47c56a27d9086b1dd1b565634aa
+c02ca0c3ef9c814c98d104efac9d6ab7971042d5
+d1c30c63ade19fd9eca6d51aaca4034a8e19ffb2
+
+# plan §3b Q4, second level: modules moved into group directories, paths respelled (2026-11-23).
+# 79b8a7b6 also completes 05db96e3 and bac07902 (citations outside src/ left unstaged).
+a8aba5df8ef25592f0941b4550d17a31dbd14f6c
+6ab78c36471ba0b878072eaae4fb9efd1b76e687
+05db96e3faa88e452bfa3b10fb3a1d2d69edce69
+bac07902f9475054cde62b493a92a08518ef92f3
+79b8a7b6b1f74d34d54939883e4800e5cd250e09
+b0a2f1c9534cc8151f32abd58faeea9f8b24603d
+cf0feb715188c50eb4f13bcb8bcb64a13c3cccbf
+366e5498c956ef4928cfe396ffbd19a9ac2a6e30
+0e6014277957a9ad4b9104a1a59e872e70638f65
+be8d4a0d4a6b11abed18f0c36ca31f3848b57be6
+0a8f268545c8813c82d1c5c559a63564a9f13aca

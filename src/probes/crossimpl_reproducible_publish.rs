@@ -136,7 +136,7 @@ fn their_store() -> MemoryContentStore {
                 // `verify_and_decode` re-hashes the body and refuses a mismatch,
                 // so a shard whose name and contents disagree fails here rather
                 // than becoming a silently wrong operand three assertions later.
-                let ent = crate::content_site::http_poll::verify_and_decode(&bytes, &expected)
+                let ent = crate::domain::content_site::http_poll::verify_and_decode(&bytes, &expected)
                     .unwrap_or_else(|e| panic!("fixture blob {named} does not verify: {e:?}"));
                 store.put(ent).expect("store a fixture blob");
                 loaded += 1;
@@ -157,7 +157,7 @@ async fn their_signed_root(store: &MemoryContentStore) -> (Entity, Hash, String,
     // A `.bin` leaf is the bare 2-key `system/hash` pointer, not the 3-key wire
     // entity — `crack_pointer` is the reader the product uses for the same hop.
     let head_hash =
-        crate::content_site::http_poll::crack_pointer(&ptr).expect("their published-root pointer cracks");
+        crate::domain::content_site::http_poll::crack_pointer(&ptr).expect("their published-root pointer cracks");
     let manifest = store
         .load(&head_hash)
         .await

@@ -8,9 +8,9 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::peers::Peers;
-use crate::views::{EventCategory, EventEntry};
-use crate::window::WindowId;
+use crate::adapters::entity::peers::Peers;
+use crate::shell::views::{EventCategory, EventEntry};
+use crate::shell::windowing::window::WindowId;
 
 use super::browse::{FsBrowseCache, FsChild};
 use super::output::{FileTransferOutput, OwnOffer, TargetAccess, TargetOption};
@@ -20,7 +20,7 @@ use super::output::{FileTransferOutput, OwnOffer, TargetAccess, TargetOption};
 /// ⭐ **Re-exported, not defined** (`B-75` increment 1): the app-side value was
 /// in **two** modules with the same literal — here and
 /// `views::system_overview::model` — which is the shape that lets one move and
-/// the other not. Both now name [`crate::local_files::SHARE_PREFIX`].
+/// the other not. Both now name [`crate::domain::files::local_files::SHARE_PREFIX`].
 ///
 /// ⚠ **The backend's own `SHARE_PREFIX` is still a separate declaration**, in a
 /// workspace-excluded crate that cannot import this one, and it is the
@@ -30,7 +30,7 @@ use super::output::{FileTransferOutput, OwnOffer, TargetAccess, TargetOption};
 /// one, and the grant scope in `src-tauri/src/manager_grant.rs` that
 /// *authorizes* the read, and refuses when they differ. Absence of any of the
 /// three is a failure too, not a pass (`AP77`).
-pub use crate::local_files::SHARE_PREFIX;
+pub use crate::domain::files::local_files::SHARE_PREFIX;
 
 /// Default file to pull — the backend seeds this so a fresh pairing always
 /// has something to transfer.
@@ -48,7 +48,7 @@ fn classify_target_access(messages: &[String], target: &str) -> Option<bool> {
     if target.is_empty() {
         return None;
     }
-    let needle = crate::local_files::handler_uri(target);
+    let needle = crate::domain::files::local_files::handler_uri(target);
     for msg in messages.iter().rev() {
         if !msg.contains(&needle) {
             continue;
@@ -84,7 +84,7 @@ fn classify_target_access(messages: &[String], target: &str) -> Option<bool> {
 /// model — it is a **decoder**, of somebody else's record, and it had drifted
 /// into being the sixth.
 ///
-/// ⇒ the decode is now [`crate::local_files::read_directory_body`] and what is
+/// ⇒ the decode is now [`crate::domain::files::local_files::read_directory_body`] and what is
 /// left here is the **mapping**, which is genuinely this surface's business:
 /// stripping the share prefix and deciding what an `FsChild` is.
 ///
@@ -92,7 +92,7 @@ fn classify_target_access(messages: &[String], target: &str) -> Option<bool> {
 /// listing, and an unaddressable row is dropped (both rules now live in the
 /// decoder, with their own gates).
 pub(crate) fn decode_listing(data: &[u8]) -> Vec<FsChild> {
-    let Ok(dir) = crate::local_files::read_directory_body(data) else {
+    let Ok(dir) = crate::domain::files::local_files::read_directory_body(data) else {
         return Vec::new();
     };
     dir.children
@@ -113,10 +113,10 @@ pub(crate) fn decode_listing(data: &[u8]) -> Vec<FsChild> {
 /// Every device this profile has connected to, with whether it is reachable
 /// now, reachable ones first (stable within each group).
 fn known_targets(peers: &Peers) -> Vec<(String, bool)> {
-    let mut known: Vec<(String, bool)> = crate::connections::read_connections(peers)
+    let mut known: Vec<(String, bool)> = crate::adapters::connectivity::connections::read_connections(peers)
         .into_iter()
         .map(|p| {
-            let reachable = crate::peer_liveness::liveness_of(peers, &p.remote_pid).is_connected();
+            let reachable = crate::adapters::connectivity::peer_liveness::liveness_of(peers, &p.remote_pid).is_connected();
             (p.remote_pid, reachable)
         })
         .collect();
@@ -160,7 +160,7 @@ pub struct FileTransferModel {
     window_id: WindowId,
     peer_id: String,
     inner: Arc<Mutex<FileTransferState>>,
-    event_log: crate::event_log_cache::EventLogCache,
+    event_log: crate::shell::event_log_cache::EventLogCache,
     /// Lazy remote-FS browse cache — the share rendered as a tree.
     browse: FsBrowseCache,
 }
@@ -174,7 +174,7 @@ impl FileTransferModel {
                 selected_target: String::new(),
                 filename: DEFAULT_FILENAME.to_string(),
             })),
-            event_log: crate::event_log_cache::EventLogCache::new(),
+            event_log: crate::shell::event_log_cache::EventLogCache::new(),
             browse: FsBrowseCache::new(),
         }
     }
@@ -196,7 +196,7 @@ impl FileTransferModel {
 
     /// Borrow the event-log cache so the factory can install the per-event
     /// subscription that feeds the results pane.
-    pub fn event_log_cache(&self) -> &crate::event_log_cache::EventLogCache {
+    pub fn event_log_cache(&self) -> &crate::shell::event_log_cache::EventLogCache {
         &self.event_log
     }
 
@@ -216,7 +216,7 @@ impl FileTransferModel {
     pub fn render_output(
         &self,
         peers: &Peers,
-        dials: &crate::dial_markers::DialMarkers,
+        dials: &crate::adapters::connectivity::dial_markers::DialMarkers,
     ) -> FileTransferOutput {
         let state = self.inner.lock().unwrap().clone();
 
@@ -224,7 +224,7 @@ impl FileTransferModel {
         // `authorized` status from the `authz` mirror — File Transfer consumes
         // this to show the authorize affordance (§2.1). Keyed by Base58
         // `remote_pid`, reconciled to the hex-keyed mirror in read_connections.
-        let connected = crate::connections::read_connections(peers);
+        let connected = crate::adapters::connectivity::connections::read_connections(peers);
         let known = known_targets(peers);
         let effective_target = pick_target(&state.selected_target, &known);
 
@@ -237,7 +237,7 @@ impl FileTransferModel {
             .map(|(pid, reachable)| {
                 let name = crate::i18n::t(
                     "label.remote_option",
-                    &[("name", &crate::views::display_name(peers, pid))],
+                    &[("name", &crate::shell::views::display_name(peers, pid))],
                 );
                 TargetOption {
                     value: pid.clone(),
@@ -287,8 +287,8 @@ impl FileTransferModel {
         // only where the kernel is silent. Deliberately NOT folded into
         // `access`: a target can be authorized and offline, or reachable and
         // refused, and collapsing the two loses whichever one the user needs.
-        let target_reach = crate::peer_liveness::conn_display(
-            crate::peer_liveness::liveness_of(peers, &effective_target),
+        let target_reach = crate::adapters::connectivity::peer_liveness::conn_display(
+            crate::adapters::connectivity::peer_liveness::liveness_of(peers, &effective_target),
             dials.hint(&effective_target),
         );
 
@@ -329,7 +329,7 @@ impl FileTransferModel {
             // the remote shape and would retry against ourselves). The window
             // subscribes the prefix, which is what makes this readable on the
             // Worker arm at all.
-            own_offers: crate::file_offer::read_own_offers(peers, &self.peer_id)
+            own_offers: crate::domain::files::file_offer::read_own_offers(peers, &self.peer_id)
                 .into_iter()
                 .map(|o| OwnOffer {
                     id: o.id(),
@@ -338,7 +338,7 @@ impl FileTransferModel {
                     source: o.source.map(|s| s.name),
                 })
                 .collect(),
-            kept_files: crate::kept_files::read_kept(peers, &self.peer_id)
+            kept_files: crate::domain::files::kept_files::read_kept(peers, &self.peer_id)
                 .into_iter()
                 .map(|o| OwnOffer {
                     id: o.id(),

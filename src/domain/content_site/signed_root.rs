@@ -519,7 +519,7 @@ pub fn trie_closure(store: &dyn ContentStore, root: Hash) -> Result<BTreeSet<Has
 /// is refused rather than dropped half done.
 fn run_to_end<F: std::future::Future>(fut: F) -> Result<F::Output, String> {
     if tokio::runtime::Handle::try_current().is_ok() {
-        return crate::writer_handle::poll_now(fut)
+        return crate::adapters::entity::writer_handle::poll_now(fut)
             .ok_or_else(|| "publishing would wait: publish runs over a native store".to_string());
     }
     tokio::runtime::Builder::new_current_thread()
@@ -533,7 +533,7 @@ fn run_to_end<F: std::future::Future>(fut: F) -> Result<F::Output, String> {
 /// would make it wait is refused rather than read as *not held*, and a held
 /// entity that cannot be read is an error.
 fn load_now(store: &dyn ContentStore, hash: &Hash) -> Result<Option<Entity>, String> {
-    crate::writer_handle::poll_now(store.load(hash))
+    crate::adapters::entity::writer_handle::poll_now(store.load(hash))
         .ok_or_else(|| format!("reading {} would wait: publish runs over a native store", hash.to_hex()))?
         .map_err(|e| format!("{} could not be read: {e}", hash.to_hex()))
 }
@@ -624,7 +624,7 @@ pub fn http_poll_profile(peer_id: &str, origin: &str) -> entity_ecf::Value {
             "tree_listing_suffix" => entity_ecf::Value::Text(".list".into()),
             "manifest_url_prefix" => entity_ecf::Value::Text(format!(
                 "{origin}/{peer_id}/{}",
-                crate::content_site::paths::PUBLISHED_ROOT_REL
+                crate::domain::content_site::paths::PUBLISHED_ROOT_REL
             )),
         },
         // **What we are asserting**, as distinct from where to fetch it. The
@@ -635,7 +635,7 @@ pub fn http_poll_profile(peer_id: &str, origin: &str) -> entity_ecf::Value {
         // `signed_pointer` obliges us to ship the trie closure (Amendment 10) —
         // which `RootProjector::finish` does, so we are entitled to say it.
         "signed_pointer" => entity_ecf::Value::Text(
-            crate::content_site::paths::PUBLISHED_ROOT_REL.to_string(),
+            crate::domain::content_site::paths::PUBLISHED_ROOT_REL.to_string(),
         ),
         "supported_ops" => entity_ecf::Value::Array(vec![
             entity_ecf::Value::Text("TREE_GET".into()),
@@ -725,7 +725,7 @@ pub fn signature_entity(root: &RootProjector, entry_hash: &Hash) -> Result<Entit
 /// convention: it is read from the profile's `manifest_url_prefix`, and
 /// `{origin}/manifest` is as conformant as ours. So this fetcher reads
 /// `{base}/transport-profile` when the publisher emitted one
-/// ([`crate::content_site::publish_layout`]), and falls back to the convention
+/// ([`crate::domain::content_site::publish_layout`]), and falls back to the convention
 /// only when there is none.
 ///
 /// The fallback is not a shortcut kept for comfort — it is the **absence of a
@@ -836,9 +836,9 @@ impl entity_peer::published_root::ContentFetcher for DirFetcher {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::site_format::{NavItem, SiteManifest, SitePage};
-    use crate::content_site::publish_writer::emit_owned_sites;
-    use crate::content_site::read::OwnedSite;
+    use crate::base::site_format::{NavItem, SiteManifest, SitePage};
+    use crate::domain::content_site::publish_writer::emit_owned_sites;
+    use crate::domain::content_site::read::OwnedSite;
     use entity_peer::published_root::PublishedRootClient;
 
     const SEED: [u8; 32] = [0x5a; 32];
@@ -1054,7 +1054,7 @@ mod tests {
             .path()
             .join(&peer_id)
             .join(format!("system/signature/{}.bin", report.head_hex));
-        let sig_hash = crate::content_site::http_poll::crack_pointer(&fs::read(&sig_ptr).unwrap())
+        let sig_hash = crate::domain::content_site::http_poll::crack_pointer(&fs::read(&sig_ptr).unwrap())
             .expect("the signature pointer decodes");
         keep.insert(sig_hash.to_hex());
 

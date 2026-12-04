@@ -7,9 +7,9 @@
 //! is still consulted for the two non-per-peer footer facts
 //! (`sdk_count`, Tauri availability).
 
-use crate::peer_display::{PeerDescriptor, PeerDisplay, PeerRole, PeerRuntime};
-use crate::peer_registry::read_registry;
-use crate::peers::Peers;
+use crate::adapters::desktop::peer_display::{PeerDescriptor, PeerDisplay, PeerRole, PeerRuntime};
+use crate::adapters::storage::peer_registry::read_registry;
+use crate::adapters::entity::peers::Peers;
 
 use super::output::{AddressDisplay, BackendButton, CreateOption, PeerManagementOutput, PeerRow};
 
@@ -50,7 +50,7 @@ impl PeerManagementModel {
         let mut rows = Vec::with_capacity(recs.len());
 
         // Authoritative persisted-mode map — the storage facet for user peers.
-        let modes = crate::persistence::peer_modes();
+        let modes = crate::adapters::storage::persistence::peer_modes();
 
         for r in &recs {
             let kind = PeerDisplay::from_tag(&r.display);
@@ -97,7 +97,7 @@ impl PeerManagementModel {
 
             rows.push(PeerRow {
                 peer_id: r.peer_id.clone(),
-                short_pid: crate::views::short_pid(&r.peer_id),
+                short_pid: crate::shell::views::short_pid(&r.peer_id),
                 kind,
                 descriptor,
                 label: r.label.clone(),
@@ -113,7 +113,7 @@ impl PeerManagementModel {
         // disables peer creation. Read from the system peer's session config
         // (the posture spine) — the same durable source the action guard
         // checks, so UI and guard never disagree.
-        let show_peer_create = crate::session_config::read(peers, peers.system_peer_id())
+        let show_peer_create = crate::shell::session_config::read(peers, peers.system_peer_id())
             .peer_creation_enabled;
 
         PeerManagementOutput {
@@ -184,7 +184,7 @@ fn build_create_options(direct: bool) -> Vec<CreateOption> {
 /// (unit tests) both false, so only the always-available main-thread mode shows.
 #[cfg(target_arch = "wasm32")]
 fn probe_caps() -> (bool, bool) {
-    let c = crate::capabilities::Capabilities::detect();
+    let c = crate::adapters::browser::capabilities::Capabilities::detect();
     (c.worker_constructor, c.opfs)
 }
 #[cfg(not(target_arch = "wasm32"))]
@@ -194,7 +194,7 @@ fn probe_caps() -> (bool, bool) {
 
 #[cfg(target_arch = "wasm32")]
 fn tauri_available() -> bool {
-    crate::tauri_ipc::is_tauri()
+    crate::adapters::desktop::tauri_ipc::is_tauri()
 }
 
 #[cfg(not(target_arch = "wasm32"))]

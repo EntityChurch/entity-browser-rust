@@ -17,13 +17,13 @@ pub mod model;
 pub mod output;
 
 #[allow(unused_imports)]
-use crate::action::Action;
+use crate::shell::action::Action;
 #[allow(unused_imports)]
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 #[allow(unused_imports)]
-use crate::window::{WindowId, WindowType, WindowView};
+use crate::shell::windowing::window::{WindowId, WindowType, WindowView};
 
-use crate::window_watch::WindowWatch;
+use crate::adapters::entity::window_watch::WindowWatch;
 use model::ChainTraceModel;
 
 pub struct ChainTraceWindow {
@@ -49,7 +49,7 @@ impl ChainTraceWindow {
         WindowType {
             name: "Chain Trace", // i18n-ignore — identity key; display via window.chain_trace
             description: "Inspect: walk a continuation chain by chain_id", // i18n-ignore — dead_code
-            scope: crate::window::WindowScope::Peer,
+            scope: crate::shell::windowing::window::WindowScope::Peer,
             create: |id, peer_id, pm| {
                 let mut window = ChainTraceWindow::new(id, peer_id.to_string());
                 window.model.initialize(pm);
@@ -78,14 +78,14 @@ impl ChainTraceWindow {
                     &mut window.watch,
                     &window.peer_id,
                     continuation_prefix,
-                    move |op| crate::chain_trace_cache::apply_continuation_change(&cont_inner, op),
+                    move |op| crate::shell::chain_trace_cache::apply_continuation_change(&cont_inner, op),
                 );
                 let marker_inner = window.model.cache().inner_arc();
                 pm.observe_with_events(
                     &mut window.watch,
                     &window.peer_id,
                     chain_errors_prefix,
-                    move |op| crate::chain_trace_cache::apply_marker_change(&marker_inner, op),
+                    move |op| crate::shell::chain_trace_cache::apply_marker_change(&marker_inner, op),
                 );
 
                 Box::new(window)
@@ -135,10 +135,10 @@ impl WindowView for ChainTraceWindow {
         &self,
         container: &web_sys::Element,
         peers: &Peers,
-        ctx: &crate::dom::DomCtx,
+        ctx: &crate::shell::dom::DomCtx,
     ) {
         let output = self.model.render_output(peers);
-        crate::dom::chain_trace::render(container, &output, ctx);
+        crate::shell::dom::chain_trace::render(container, &output, ctx);
     }
 }
 
@@ -150,7 +150,7 @@ mod tests {
     fn window_type_is_peer_scoped() {
         let wt = ChainTraceWindow::window_type();
         assert_eq!(wt.name, "Chain Trace");
-        assert!(matches!(wt.scope, crate::window::WindowScope::Peer));
+        assert!(matches!(wt.scope, crate::shell::windowing::window::WindowScope::Peer));
     }
 
     #[tokio::test]
@@ -186,7 +186,7 @@ mod tests {
         let state_path = crate::app_paths::window_state_path(crate::app_paths::APP_ID, pid, 1);
         let entity = peers.get_entity(pid, &state_path).unwrap();
         assert_eq!(
-            crate::views::chain_trace::model::ChainTraceState::from_entity(&entity).chain_id,
+            crate::shell::views::chain_trace::model::ChainTraceState::from_entity(&entity).chain_id,
             "CHAIN_X",
         );
     }

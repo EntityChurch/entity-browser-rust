@@ -26,8 +26,8 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
-use crate::event_log_writer::decode_event_message;
-use crate::peers::{ChangeOp, Peers};
+use crate::adapters::storage::event_log_writer::decode_event_message;
+use crate::adapters::entity::peers::{ChangeOp, Peers};
 
 /// Local mirror of the event log. Cheap to clone (Arc).
 #[derive(Clone, Default, Debug)]
@@ -142,7 +142,7 @@ pub fn apply_change(inner: &Mutex<Inner>, op: ChangeOp) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::event_log_writer::EventLogWriter;
+    use crate::adapters::storage::event_log_writer::EventLogWriter;
 
     #[tokio::test]
     async fn cache_populates_via_subscription() {
@@ -154,7 +154,7 @@ mod tests {
 
         let cache = EventLogCache::new();
         let inner = cache.inner_arc();
-        let mut watch = crate::window_watch::WindowWatch::new();
+        let mut watch = crate::adapters::entity::window_watch::WindowWatch::new();
         let pid = pm.primary_peer_id().to_string();
         let prefix = crate::app_paths::event_log_prefix(crate::app_paths::APP_ID, &pid);
         pm.observe_with_events(&mut watch, &pid, prefix, move |op| {
@@ -173,7 +173,7 @@ mod tests {
         let pm = Peers::new_direct();
         let cache = EventLogCache::new();
         let inner = cache.inner_arc();
-        let mut watch = crate::window_watch::WindowWatch::new();
+        let mut watch = crate::adapters::entity::window_watch::WindowWatch::new();
         let pid = pm.primary_peer_id().to_string();
         let prefix = crate::app_paths::event_log_prefix(crate::app_paths::APP_ID, &pid);
         pm.observe_with_events(&mut watch, &pid, prefix, move |op| {
@@ -204,7 +204,7 @@ mod tests {
         let pid = pm.primary_peer_id().to_string();
         let prefix = crate::app_paths::event_log_prefix(crate::app_paths::APP_ID, &pid);
         let ctx = pm.writer_handle_for(&pid).expect("a direct peer has a writer");
-        let crate::writer_handle::WriterHandle::Direct(ctx) = ctx;
+        let crate::adapters::entity::writer_handle::WriterHandle::Direct(ctx) = ctx;
         assert_eq!(ctx.store().list(&prefix).len(), 3, "fixture: three entries");
 
         writer.clear();

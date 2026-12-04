@@ -24,8 +24,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 
-use crate::dispatch_handle::DispatchHandle;
-use crate::person_files::{self, FileRecord, PullVersioning};
+use crate::adapters::entity::dispatch_handle::DispatchHandle;
+use crate::domain::files::person_files::{self, FileRecord, PullVersioning};
 
 /// A piece of a file's bytes, read when the ingest asks for it.
 pub type ReadFuture = Pin<Box<dyn Future<Output = Result<Vec<u8>, String>>>>;
@@ -153,7 +153,7 @@ pub(crate) fn growable_bytes() -> u64 {
     }
     #[cfg(target_arch = "wasm32")]
     {
-        crate::monitor::alloc::growable_bytes() as u64
+        crate::shell::monitor::alloc::growable_bytes() as u64
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -262,7 +262,7 @@ pub async fn run(dispatch: DispatchHandle, batch: std::rc::Rc<Batch>, root_label
 
         let placed: Result<(), String> = async {
             if size > crate::base::bytes::MAX_OFFER_BYTES {
-                return Err(crate::file_offer::too_large_message(&name, size));
+                return Err(crate::domain::files::file_offer::too_large_message(&name, size));
             }
             if let Some(why) = no_room_for(&name, size, growable_bytes()) {
                 // ⛔ `B-153` H5: the refusal says *reload*, and a reload discards
@@ -317,7 +317,7 @@ pub async fn run(dispatch: DispatchHandle, batch: std::rc::Rc<Batch>, root_label
         // dispatch can resolve without ever yielding to the event loop, so
         // without this a thousand small files run as one long task: no paint,
         // no input, and the audio stops.
-        crate::dispatch_handle::delay_ms(0).await;
+        crate::adapters::entity::dispatch_handle::delay_ms(0).await;
     }
     for held in versioning.into_values().flatten() {
         held.resume(&dispatch).await;
@@ -353,7 +353,7 @@ pub fn summary(p: &Progress) -> (bool, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::peers::Peers;
+    use crate::adapters::entity::peers::Peers;
     use std::rc::Rc;
 
     /// `B-153`: a file this tab cannot hold is refused before it is read, by name,
@@ -509,7 +509,7 @@ mod tests {
         let why = first(batch).await.first_failure.map(|(_, w)| w).unwrap_or_default();
         assert!(why.contains("Reload the page"), "everything is saved: a reload is safe advice: {why}");
 
-        let full = crate::dispatch_handle::keep_test::fail_with("the disk is full");
+        let full = crate::adapters::entity::dispatch_handle::keep_test::fail_with("the disk is full");
         let batch = Rc::new(Batch::default());
         batch.enqueue(jobs(1, &made.id));
         let why = first(batch).await.first_failure.map(|(_, w)| w).unwrap_or_default();

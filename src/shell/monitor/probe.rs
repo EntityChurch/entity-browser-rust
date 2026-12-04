@@ -13,7 +13,7 @@ use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
-use crate::views::system_monitor::output::{Engine, EngineFacts, JsHeap};
+use crate::shell::views::system_monitor::output::{Engine, EngineFacts, JsHeap};
 
 fn get(target: &JsValue, key: &str) -> Option<JsValue> {
     js_sys::Reflect::get(target, &JsValue::from_str(key))
@@ -110,7 +110,7 @@ impl Drop for PressureWatch {
 
 /// Start observing CPU pressure into `slot`, waking `dirty` on each change.
 /// `None` where the API does not exist or refuses.
-pub fn watch_pressure(slot: Rc<RefCell<Option<String>>>, dirty: crate::window_watch::DirtyFlag) -> Option<PressureWatch> {
+pub fn watch_pressure(slot: Rc<RefCell<Option<String>>>, dirty: crate::adapters::entity::window_watch::DirtyFlag) -> Option<PressureWatch> {
     let ctor = global("PressureObserver")?.dyn_into::<js_sys::Function>().ok()?;
     let callback = Closure::wrap(Box::new(move |records: JsValue| {
         let records = js_sys::Array::from(&records);

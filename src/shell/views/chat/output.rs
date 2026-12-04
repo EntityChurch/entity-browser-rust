@@ -22,7 +22,7 @@ pub struct ChatOutput {
     /// chip there would invent a relationship the user never created.
     ///
     /// The status is the kernel read-model resolved through
-    /// [`conn_display`](crate::peer_liveness::conn_display) — the same
+    /// [`conn_display`](crate::adapters::connectivity::peer_liveness::conn_display) — the same
     /// vocabulary and the same authority Peer Connections renders (S4: one
     /// status, one home). Chat does **not** derive liveness of its own; a
     /// second opinion here would be the `connection_health` mirror disease in a
@@ -40,7 +40,7 @@ pub struct ChatOutput {
     /// the kind users learn to ignore.
     pub no_establisher: bool,
     /// *Why* nothing here is reachable, when our own ICE agent's gathered
-    /// candidates can say (`crate::reachability`). `None` renders nothing.
+    /// candidates can say (`crate::adapters::connectivity::reachability`). `None` renders nothing.
     ///
     /// Subordinate to the state above, never a replacement for it: the chips
     /// keep saying **whether**, this adds **why**, and it is the difference
@@ -51,7 +51,7 @@ pub struct ChatOutput {
     /// naturally exclusive with it: no establisher means no negotiation ever
     /// ran, so there is no verdict to carry. That is asserted rather than
     /// assumed (`no_establisher_and_a_network_verdict_are_never_both_shown`).
-    pub reachability_advice: Option<crate::reachability::Reachability>,
+    pub reachability_advice: Option<crate::adapters::connectivity::reachability::Reachability>,
 }
 
 /// One other participant's reachability, as the header paints it.
@@ -62,7 +62,7 @@ pub struct ParticipantReach {
     pub label: String,
     /// Kernel-authoritative status, dial-hint layered in only where the kernel
     /// is silent. `Unknown` renders as a quiet dash, never a guess.
-    pub status: crate::peer_liveness::ConnDisplay,
+    pub status: crate::adapters::connectivity::peer_liveness::ConnDisplay,
 }
 
 /// A connected peer offered in the start-a-chat picker.

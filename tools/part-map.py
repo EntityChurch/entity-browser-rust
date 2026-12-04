@@ -42,9 +42,13 @@ item living in the wrong module (`window::WindowId` is base vocabulary in the
 shell), not a real dependency; the fix is to move the item.
 """
 import collections
+import functools
 import os
 import re
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from rustlex import strip, strip_probe_gated, strip_tests  # noqa: E402  (the lexer is shared, plan §3b Q3)
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 SRC = os.path.join(ROOT, "src")
@@ -102,117 +106,43 @@ RANK = {name: r for r, (name, _) in enumerate(PARTS) if name != "probes"}
 PART = {m: name for name, mods in PARTS for m in mods.split()}
 
 
-def strip(src):
-    """Remove comments, strings and char literals; keep everything else."""
-    out, i, n = [], 0, len(src)
-    while i < n:
-        c = src[i]
-        if src.startswith("//", i):
-            j = src.find("\n", i)
-            i = n if j < 0 else j
-            continue
-        if src.startswith("/*", i):
-            d, i = 1, i + 2
-            while i < n and d:
-                if src.startswith("/*", i):
-                    d, i = d + 1, i + 2
-                elif src.startswith("*/", i):
-                    d, i = d - 1, i + 2
-                else:
-                    i += 1
-            continue
-        boundary = i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")
-        m = re.match(r'b?r(#*)"', src[i:i + 40])
-        if m and boundary:
-            close = '"' + m.group(1)
-            j = src.find(close, i + m.end())
-            i = n if j < 0 else j + len(close)
-            out.append('""')
-            continue
-        if c == '"' or (src.startswith('b"', i) and boundary):
-            i += 2 if c == "b" else 1
-            while i < n and src[i] != '"':
-                i += 2 if src[i] == "\\" else 1
-            i += 1
-            out.append('""')
-            continue
-        if c == "'":
-            m = re.match(r"'(\\.[^']*|[^'\\])'", src[i:i + 12])
-            if m:
-                out.append("''")
-                i += m.end()
-                continue
-        out.append(c)
-        i += 1
-    return "".join(out)
-
-
-TEST_MOD = re.compile(r"#\[cfg\((?:test|all\(test[^]]*|any\(test[^]]*)\)\]\s*(?:pub(?:\(crate\))?\s+)?mod\s+\w+\s*\{")
-
-
-def strip_tests(src):
-    out, i = [], 0
-    while True:
-        m = TEST_MOD.search(src, i)
-        if not m:
-            out.append(src[i:])
-            return "".join(out)
-        out.append(src[i:m.start()])
-        j, depth = m.end(), 1
-        while depth and j < len(src):
-            depth += {"{": 1, "}": -1}.get(src[j], 0)
-            j += 1
-        i = j
-
-
-PROBES_CFG = re.compile(r'#\[cfg\((?![^\]]*not\()[^\]]*feature\s*=\s*"probes"[^\]]*\)\]')
-
-
-def strip_probe_gated(raw):
-    """Drop each statement or item a `feature = "probes"` cfg gates.
-
-    Runs on the RAW source (the feature's name is a string `strip` erases),
-    marking each gated span; the span runs to the first `;` at depth 0, or
-    through the first balanced `{...}` (and an `else` block after it)."""
-    out, i = [], 0
-    while True:
-        m = PROBES_CFG.search(raw, i)
-        if not m:
-            out.append(raw[i:])
-            return "".join(out)
-        out.append(raw[i:m.start()])
-        j, depth, n = m.end(), 0, len(raw)
-        while j < n:
-            c = raw[j]
-            if c in "([":
-                depth += 1
-            elif c in ")]":
-                depth -= 1
-            elif c == ";" and depth == 0:
-                j += 1
-                break
-            elif c == "{" and depth == 0:
-                d = 0
-                while j < n:
-                    d += {"{": 1, "}": -1}.get(raw[j], 0)
-                    j += 1
-                    if d == 0:
-                        break
-                rest = raw[j:].lstrip()
-                if rest.startswith("else"):
-                    j = raw.index("else", j)
-                    continue
-                break
-            j += 1
-        i = j
-
-
 # A part's own directory (P5). A module moved into one keeps its own name as its unit —
 # `adapters/peers.rs` is `peers`, as it was at the root — so the map, the ledger keys and the
 # cycle report keep their resolution; without this the whole directory read as ONE unit and the
 # adapters' 7-cycle vanished from the report unfixed (2026-11-22 (h)). A module that was born
 # inside one (`base/ids.rs`) takes the directory's part unless the map names it.
 PART_DIRS = {"base", "adapters", "domain", "shell", "probes"}
+
+# A part's second level (plan §3b Q4): a directory that GROUPS modules and is transparent to a unit's
+# name, as a part's own directory is: `domain/feed/feed_body.rs` is `feed_body`, `domain/feed/mod.rs` is
+# `feed`, and `crate::domain::feed::feed_body::X` names `feed_body`. Without this, moving 15 `feed_*`
+# files into `feed/` makes them ONE unit and their cycles leave the report unfixed (the P5 lesson,
+# 2026-11-22 (h)). Declared here, one line per group, in the commit that makes the directory.
+# A group is every module in its directory (`None`, read from disk), or, for a module that was
+# already a directory and ABSORBED siblings, only the absorbed: `apps`' own submodules stay in the
+# `apps` unit as before, and `app_reach` keeps its name.
+GROUPS = {
+    "domain": {"feed": None, "files": None,
+               "apps": {"app_reach", "app_sandbox", "app_fs", "app_files", "script_pin", "program_host"}},
+    "shell": {"windowing": None, "cli": {"build_slots"}},
+    "adapters": {"entity": None, "browser": None, "desktop": None, "connectivity": None, "storage": None, "boot": None, "runtime": None},
+}
+
+
+@functools.lru_cache(maxsize=None)
+def group_members(part, group):
+    """The modules a group makes transparent: the declared set, or its files' stems and subdirectories."""
+    declared = GROUPS.get(part, {}).get(group)
+    if declared is not None:
+        return frozenset(declared)
+    d = os.path.join(SRC, part, group)
+    if not os.path.isdir(d):
+        return frozenset()
+    return frozenset(f[:-3] if f.endswith(".rs") else f for f in os.listdir(d)
+                     if f != "mod.rs" and (f.endswith(".rs") or os.path.isdir(os.path.join(d, f))))
+# The crates under us: the SDK and kernel (`entity_*`), the browser (`web_sys`, `js_sys`, `wasm_bindgen*`, `gloo*`)
+# and the desktop (`tauri*`). Read by `--sinkable` only.
+SUBSTRATE = re.compile(r"\b(?:entity_\w+|web_sys|js_sys|wasm_bindgen\w*|gloo\w*|tauri\w*)::")
 
 
 def unit_of(rel):
@@ -222,7 +152,9 @@ def unit_of(rel):
     if parts[-1] == "mod":
         parts = parts[:-1]
     if parts[0] in PART_DIRS and len(parts) > 1:
-        parts = parts[1:]
+        part, parts = parts[0], parts[1:]
+        if len(parts) > 1 and parts[0] in GROUPS.get(part, {}) and parts[1] in group_members(part, parts[0]):
+            parts = parts[1:]
     if parts[0] in SPLIT and len(parts) > 1:
         return "::".join(parts[:2])
     return parts[0]
@@ -231,7 +163,9 @@ def unit_of(rel):
 def target_of(path):
     parts = path.split("::")
     if parts[0] in PART_DIRS and len(parts) > 1:
-        parts = parts[1:]
+        part, parts = parts[0], parts[1:]
+        if len(parts) > 1 and parts[0] in GROUPS.get(part, {}) and parts[1] in group_members(part, parts[0]):
+            parts = parts[1:]
     return "::".join(parts[:2]) if parts[0] in SPLIT and len(parts) > 1 else parts[0]
 
 
@@ -398,6 +332,46 @@ def ledger_of(symbols):
     return collections.Counter({f"{a} -> crate::{path}": n for (a, _b, path), n in wrong_way(symbols).items()})
 
 
+def sinkable(units, edges):
+    """Report only (`REVIEW-2026-11-23-b` §2.4): `--check` fails a module filed too LOW, and nothing sees
+    one filed too HIGH — every edge it has points at least one part below its own, so the part it is in
+    is not one it needs. The highest part is where an unsure author files things. Which of these should
+    move is judgement (a module may be where it is for what it MEANS); look at this once per part move."""
+    uses, users = collections.defaultdict(set), collections.defaultdict(set)
+    for a, b in edges:
+        uses[a].add(PART[b])
+        users[b].add(PART[a])
+    # An edge is OURS; what makes an adapter an adapter is the SUBSTRATE it wraps, which is not an edge.
+    # So each row says whether the module names it, and one that names none of it is a pure model.
+    substrate = set()
+    for d, _, fs in os.walk(SRC):
+        for f in fs:
+            if f.endswith(".rs"):
+                body = strip_tests(strip(open(os.path.join(d, f), encoding="utf-8").read()))
+                if SUBSTRATE.search(body):
+                    substrate.add(unit_of(os.path.relpath(os.path.join(d, f), SRC)))
+    # `main.rs` is the crate root, where `build_slots::run` is a crate path with no `crate::`: not an
+    # edge (the site count stays what Q4 holds), so named here as a user and nowhere else.
+    root = strip_tests(strip(open(os.path.join(SRC, "main.rs"), encoding="utf-8").read()))
+    for u in units:
+        if "::" not in u and re.search(r"(?<![\w:])" + u + r"::", root):
+            users[u].add("main.rs")
+    rows = []
+    for u in sorted(units):
+        if RANK.get(PART[u], 0) == 0 or u in PART_DIRS or u == "bin":
+            continue  # base cannot sink; probes sit beside the order; a part's own root is not filed
+        top = max((RANK[p] for p in uses[u] if p in RANK), default=-1)
+        if top < RANK[PART[u]]:
+            need = next((p for p, r in RANK.items() if r == top), "nothing of ours")
+            frm = sorted(users[u], key=lambda p: RANK.get(p, len(RANK)))
+            rows.append((u, PART[u], need, "yes" if u in substrate else "-", frm))
+    print(f"part-map --sinkable: {len(rows)} module(s) whose every edge of ours points below their own part")
+    print(f"  {'module':<26} {'filed in':<9} {'highest it uses':<16} {'substrate':<10} used from")
+    for u, part, need, sub, frm in sorted(rows, key=lambda r: (-RANK[r[1]], r[3], r[0])):
+        print(f"  {u:<26} {part:<9} {need:<16} {sub:<10} {', '.join(frm) or 'nothing (a leaf, or test-only)'}")
+    return 0
+
+
 def read_baseline():
     out = collections.Counter()
     for line in open(BASELINE, encoding="utf-8"):
@@ -443,8 +417,12 @@ def main():
             print(f"  {key}: ledger {a}, now {b}  <- {why}")
         return 1
 
+    if "--sinkable" in sys.argv:
+        return sinkable(units, edges)
+
     print(f"units {len(units)}, edges {len(edges)} pairs / {sum(edges.values())} sites")
-    print("units per part:", dict(collections.Counter(PART[u] for u in units)))
+    per = collections.Counter(PART[u] for u in units)  # in part order: a set-ordered dict does not diff
+    print("units per part:", {p: per[p] for p, _ in PARTS if p in per})
     print("cycles today:", ", ".join(f"{len(s)} units" for s in sorted(sccs(units, edges), key=len, reverse=True)))
     wrong = wrong_way(edges)
     by = collections.Counter()

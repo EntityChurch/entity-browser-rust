@@ -22,7 +22,7 @@
 //! prior layout. Changing this format without a version bump + migration is a
 //! data-loss change, not an edit.
 
-use crate::peer_mode::PeerMode;
+use crate::base::peer_mode::PeerMode;
 
 /// Current vault schema version, written as the leading `v{N}` marker.
 pub const VAULT_VERSION: u32 = 1;

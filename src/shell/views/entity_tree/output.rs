@@ -2,7 +2,7 @@
 //!
 //! These structs describe what to show, not how to show it. The model
 //! (`model.rs`) materializes these from its local mirror; renderers
-//! (`crate::dom::entity_tree`) consume them to build DOM (or, in the
+//! (`crate::shell::dom::entity_tree`) consume them to build DOM (or, in the
 //! future, terminal output, etc.).
 //!
 //! No peer access, no rendering logic, no event handling — just data.

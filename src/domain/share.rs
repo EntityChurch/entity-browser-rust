@@ -59,7 +59,7 @@
 //! this module fails to author is a capability nobody has, so a feature that
 //! "worked" before the flip and does not now is this module not being called
 //! (`B-102` was exactly that, and `B-110` was — closed 2026-11-10 by
-//! [`Share::feed`] and [`crate::feed_disclosure`], which is the act that was
+//! [`Share::feed`] and [`crate::domain::feed::feed_disclosure`], which is the act that was
 //! missing rather than a mechanism that was).
 //!
 //! ## Namespace — the TYPE converges, the PATH does not (Q2, ruled)
@@ -152,7 +152,7 @@ use entity_ecf::{bytes as ecf_bytes, integer, text, to_ecf, uinteger, Value};
 use entity_entity::Entity;
 use entity_hash::Hash;
 
-use crate::file_offer::{FileOffer, NAMESPACE};
+use crate::domain::files::file_offer::{FileOffer, NAMESPACE};
 
 /// `app/share/record` — a share **with** an audience (§2.2).
 ///
@@ -364,7 +364,7 @@ pub struct Share {
     ///
     /// **Not persisted** — see the module doc. A decode always yields `None`;
     /// it survives only in a `Share` built in-process from a
-    /// [`crate::file_offer::FileOffer`].
+    /// [`crate::domain::files::file_offer::FileOffer`].
     pub size: Option<u64>,
     /// The peer that published it.
     ///
@@ -404,7 +404,7 @@ pub struct Share {
     /// subject is REVISION's version DAG (`A-139`).
     pub versions: bool,
     /// ⭐ **This folder is the sharer's kept copy of `peer`'s folder `folder`** —
-    /// the second direction of a sync (`crate::folder_sync`'s *follow back*).
+    /// the second direction of a sync (`crate::domain::files::folder_sync`'s *follow back*).
     ///
     /// A follower that keeps a folder shares its copy back to the owner, and
     /// this field is how the owner knows which of **its** folders the copy is
@@ -428,7 +428,7 @@ pub struct Share {
     /// with open conflicts travels exactly like a settled one: a follower
     /// fast-forwards onto the placeholder and is never told. Until arch rules on
     /// how a version says so, the sharer says it here and a follower holds its
-    /// pull while it is set ([`crate::folder_sync::sync`]).
+    /// pull while it is set ([`crate::domain::files::folder_sync::sync`]).
     ///
     /// ⚠ **Provisional, like [`Self::copy_of`].** Emitted only when `true`;
     /// absent or anything but `true` decodes to `false` — the hold is a courtesy
@@ -567,7 +567,7 @@ impl Share {
         // at all.** Its bytes are read through the folder — the files handler's
         // `get-request` on the same prefix the tree half grants — so the grant
         // on the path is the whole of the authority and knowing a hash grants
-        // nothing (`crate::person_files::handler`). `None` here; the entry is added below.
+        // nothing (`crate::domain::files::person_files::handler`). `None` here; the entry is added below.
         //
         // ⛔ **`B-188`: and a subject that keeps no bytes grants none.** A
         // conversation, the feed and a site have no byte of their own in any
@@ -580,7 +580,7 @@ impl Share {
                 Some(self.grant_entry("system/content", vec![ns.clone(), format!("{ns}/*")]))
             }
             (ShareTarget::Prefix(p), None) if person_folder_id(p, owner).is_some() => {
-                Some(crate::person_files::handler::read_grant(p))
+                Some(crate::domain::files::person_files::handler::read_grant(p))
             }
             (ShareTarget::Prefix(_), None) => None,
             (ShareTarget::Blob(_), None) => unreachable!("a blob share's bytes are always a namespace's"),
@@ -684,7 +684,7 @@ impl Share {
             ShareTarget::Blob(_) => Some(NAMESPACE.to_string()),
             ShareTarget::Prefix(p) => match person_folder_id(p, owner) {
                 // ⭐ One of the person's folders: **none.** Its bytes are read
-                // through the folder (`crate::person_files::handler`, `B-189`).
+                // through the folder (`crate::domain::files::person_files::handler`, `B-189`).
                 Some(_) => None,
                 // The offer LIST: its bytes are the offers'.
                 None if p.as_str() == crate::app_paths::offers_prefix(crate::app_paths::APP_ID, owner) => {
@@ -783,7 +783,7 @@ impl Share {
     /// A blob share's grants name [`crate::app_paths::share_path`] and
     /// [`crate::app_paths::shares_prefix`] — where the *share manifest* lives.
     /// An offer's manifest lives at [`crate::app_paths::offers_prefix`], and
-    /// [`crate::file_offer::list_offers`] lists **that**. Two prefixes, one
+    /// [`crate::domain::files::file_offer::list_offers`] lists **that**. Two prefixes, one
     /// share: so every per-file share authored by the offer path grants a
     /// counterpart read of a row it has no way to discover, and
     /// `list_offers` against us answered **403** under enforcement.
@@ -797,7 +797,7 @@ impl Share {
     /// One `Prefix` share covers both halves a puller needs: `{offers_prefix}*`
     /// authorizes the listing *and* every manifest under it, and the
     /// `system/content` entry covers the chunk walk (offers and shares already
-    /// share one namespace — [`crate::file_offer::NAMESPACE`]).
+    /// share one namespace — [`crate::domain::files::file_offer::NAMESPACE`]).
     ///
     /// ⚠ **The narrowing this leaves on the table, named so it is not lost:**
     /// an offer has no audience, so there is no per-peer offer list to grant
@@ -885,7 +885,7 @@ impl Share {
     ) -> Self {
         Share {
             title: label.to_string(),
-            target: ShareTarget::Prefix(crate::person_files::folder_prefix(owner, folder_id)),
+            target: ShareTarget::Prefix(crate::domain::files::person_files::folder_prefix(owner, folder_id)),
             audience: Audience::Direct(members),
             note: None,
             created_at,
@@ -1002,7 +1002,7 @@ impl Share {
     /// default safe at all.
     ///
     /// ⛔ **The default is applied ONCE**, and a person who turns it off is not
-    /// overruled on the next post — [`crate::feed_disclosure`] owns that, and
+    /// overruled on the next post — [`crate::domain::feed::feed_disclosure`] owns that, and
     /// *is my feed public* is derived from the share set rather than stored a
     /// second time.
     ///
@@ -1016,7 +1016,7 @@ impl Share {
             // counterpart whose locale is not ours. A surface that wants to
             // translate it recognises the TARGET, which is the fact.
             title: "My feed".to_string(),
-            target: ShareTarget::Prefix(crate::feed::feed_prefix(owner)),
+            target: ShareTarget::Prefix(crate::domain::feed::feed_prefix(owner)),
             audience: Audience::Public,
             note: None,
             created_at,
@@ -1648,7 +1648,7 @@ fn union_delivery_callback(by_key: &mut std::collections::BTreeMap<String, Vec<G
 }
 
 /// Build the `configure`-op params entity for one policy key. Same body shape
-/// as [`crate::backend_auth::build_authorize_params`] — a `grants` array plus
+/// as [`crate::adapters::desktop::backend_auth::build_authorize_params`] — a `grants` array plus
 /// the `peer_pattern` the writer keys by — but authored on **our own** tree
 /// rather than a backend's, which is the half buildout item 22 says is missing.
 pub fn build_configure_params(
@@ -1794,14 +1794,14 @@ pub fn now_epoch_ms() -> u64 {
 /// only for subscribed prefixes. The monolith cannot catch a missing
 /// subscription (every window is open and two subscribe the whole tree), so a
 /// surface reading this owes a lone-window test.
-pub fn read_own_shares(peers: &crate::peers::Peers, peer_id: &str) -> Vec<Share> {
+pub fn read_own_shares(peers: &crate::adapters::entity::peers::Peers, peer_id: &str) -> Vec<Share> {
     read_own_shares_settled_or_not(peers, peer_id).0
 }
 
 /// The share set from the mirror: a share held and not read yet is left out
 /// (`B-161`), so this is for render, never for authoring — [`reconcile_pass`]
 /// reads by dispatch.
-fn read_own_shares_settled_or_not(peers: &crate::peers::Peers, peer_id: &str) -> (Vec<Share>, bool) {
+fn read_own_shares_settled_or_not(peers: &crate::adapters::entity::peers::Peers, peer_id: &str) -> (Vec<Share>, bool) {
     let prefix = crate::app_paths::shares_prefix(crate::app_paths::APP_ID, peer_id);
     let mut settled = true;
     let mut out: Vec<Share> = peers
@@ -1813,9 +1813,9 @@ fn read_own_shares_settled_or_not(peers: &crate::peers::Peers, peer_id: &str) ->
                 return None; // one level; defensive — it never nests today
             }
             let entity = match peers.read_for_write(peer_id, &entry.path) {
-                crate::peers::WriteBase::Here(e) => e,
-                crate::peers::WriteBase::Absent => return None, // unbound since the listing
-                crate::peers::WriteBase::NotYet => {
+                crate::adapters::entity::peers::WriteBase::Here(e) => e,
+                crate::adapters::entity::peers::WriteBase::Absent => return None, // unbound since the listing
+                crate::adapters::entity::peers::WriteBase::NotYet => {
                     settled = false;
                     return None;
                 }
@@ -1858,7 +1858,7 @@ fn read_own_shares_settled_or_not(peers: &crate::peers::Peers, peer_id: &str) ->
 /// reverted (it read a possibly-unseeded Worker mirror and authored a union
 /// computed from nothing). Publishing is a write; authoring is a reconcile.
 pub fn publish_share(
-    writer: &crate::writer_handle::WriterHandle,
+    writer: &crate::adapters::entity::writer_handle::WriterHandle,
     peer_id: &str,
     share: &Share,
 ) -> Result<(), String> {
@@ -1886,7 +1886,7 @@ pub fn publish_share(
 /// holding the content id can still fetch it (buildout item 21). The surface
 /// must keep saying "stop sharing", never "delete".
 pub fn withdraw_share(
-    writer: &crate::writer_handle::WriterHandle,
+    writer: &crate::adapters::entity::writer_handle::WriterHandle,
     peer_id: &str,
     share_id: &str,
 ) {
@@ -2272,7 +2272,7 @@ impl WithdrawalNotice {
 /// the surface changed: read first, because on the Worker arm a mirror that
 /// has not seeded lists no shares at all, and a status built on that empty
 /// list would say *access ended* before anything happened (`B-177`).
-pub fn change_status(peers: &crate::peers::Peers, owner: &str, row: &str, keys: &[String]) -> Vec<KeyStatus> {
+pub fn change_status(peers: &crate::adapters::entity::peers::Peers, owner: &str, row: &str, keys: &[String]) -> Vec<KeyStatus> {
     use entity_sdk::body_copy::HeldRead;
     let loading = || keys.iter().map(|_| KeyStatus::Loading).collect();
     if matches!(peers.entity_read(owner, row), HeldRead::Loading | HeldRead::Unreadable) {
@@ -2335,15 +2335,15 @@ pub fn decode_policy_entry_grants(entity: &Entity) -> Result<Vec<GrantEntry>, St
 
 /// `system/tree:get` on our own peer, by dispatch. `Ok(None)` is a 404.
 async fn get_local(
-    dispatch: &crate::dispatch_handle::DispatchHandle,
+    dispatch: &crate::adapters::entity::dispatch_handle::DispatchHandle,
     path: &str,
 ) -> Result<Option<Entity>, String> {
     let r = dispatch
         .execute(
             "system/tree".into(),
             "get".into(),
-            crate::remote_read::empty_params(),
-            crate::remote_read::resource_opts(path),
+            crate::adapters::entity::remote_read::empty_params(),
+            crate::adapters::entity::remote_read::resource_opts(path),
         )
         .await?;
     match r.status {
@@ -2357,7 +2357,7 @@ async fn get_local(
 /// the listing (strict — [`entity_sdk::decode_tree_listing`]), then each body.
 /// `Err` if any read fails; a child unbound since the listing is skipped.
 async fn read_prefix(
-    dispatch: &crate::dispatch_handle::DispatchHandle,
+    dispatch: &crate::adapters::entity::dispatch_handle::DispatchHandle,
     prefix: &str,
 ) -> Result<Vec<(String, Entity)>, String> {
     let Some(listing) = get_local(dispatch, prefix).await? else {
@@ -2376,7 +2376,7 @@ async fn read_prefix(
 
 /// The complete share set by dispatch, and whether every row was established.
 async fn read_shares_awaited(
-    dispatch: &crate::dispatch_handle::DispatchHandle,
+    dispatch: &crate::adapters::entity::dispatch_handle::DispatchHandle,
     owner: &str,
 ) -> Result<(Vec<Share>, bool), String> {
     let prefix = crate::app_paths::shares_prefix(crate::app_paths::APP_ID, owner);
@@ -2398,7 +2398,7 @@ async fn read_shares_awaited(
 }
 
 async fn read_ledger_awaited(
-    dispatch: &crate::dispatch_handle::DispatchHandle,
+    dispatch: &crate::adapters::entity::dispatch_handle::DispatchHandle,
     owner: &str,
 ) -> Result<std::collections::BTreeMap<String, LedgerRecord>, String> {
     let prefix = crate::app_paths::share_policy_ledger_prefix(crate::app_paths::APP_ID, owner);
@@ -2414,7 +2414,7 @@ async fn read_ledger_awaited(
 /// pass plans — what a write would remove is read from here (`BR-20d-1`). An
 /// entry that cannot be read or decoded is `Loading`, and its key gets no step.
 async fn read_entries_awaited(
-    dispatch: &crate::dispatch_handle::DispatchHandle,
+    dispatch: &crate::adapters::entity::dispatch_handle::DispatchHandle,
     owner: &str,
     keys: &[String],
 ) -> std::collections::BTreeMap<String, Fact<Vec<GrantEntry>>> {
@@ -2449,7 +2449,7 @@ fn token_is_under_key(token: &entity_capability::CapabilityToken, key: &str) -> 
 /// Revoke every live issued token under `key` that carries `withdrawn`
 /// authority `kept` does not give. The count revoked, or the first failure.
 async fn revoke_withdrawn(
-    dispatch: &crate::dispatch_handle::DispatchHandle,
+    dispatch: &crate::adapters::entity::dispatch_handle::DispatchHandle,
     owner: &str,
     key: &str,
     withdrawn: &[GrantEntry],
@@ -2492,7 +2492,7 @@ async fn revoke_withdrawn(
 /// ledger (settled, or gone if the key grants nothing). Each step is
 /// idempotent, so resuming from any of them is the same as running it whole.
 async fn apply_step(
-    dispatch: &crate::dispatch_handle::DispatchHandle,
+    dispatch: &crate::adapters::entity::dispatch_handle::DispatchHandle,
     owner: &str,
     step: &KeyStep,
     last_error: Option<String>,
@@ -2535,9 +2535,9 @@ async fn apply_step(
 /// The folder id of a `files/{id}/` share target **of `owner`'s**, or `None`
 /// for any other prefix.
 pub fn person_folder_id<'a>(prefix: &'a str, owner: &str) -> Option<&'a str> {
-    let rest = prefix.strip_prefix(&crate::person_files::domain_prefix(owner))?;
+    let rest = prefix.strip_prefix(&crate::domain::files::person_files::domain_prefix(owner))?;
     let id = rest.split('/').next().filter(|id| !id.is_empty())?;
-    crate::person_files::valid_folder_id(id).then_some(id)
+    crate::domain::files::person_files::valid_folder_id(id).then_some(id)
 }
 
 /// ⭐ **One reconcile pass**, awaited: read the shares and the ledger, plan,
@@ -2545,7 +2545,7 @@ pub fn person_folder_id<'a>(prefix: &'a str, owner: &str) -> Option<&'a str> {
 /// from; a step that fails is in [`PassOutcome::failed`] and does not stop the
 /// others.
 pub async fn reconcile_pass(
-    dispatch: &crate::dispatch_handle::DispatchHandle,
+    dispatch: &crate::adapters::entity::dispatch_handle::DispatchHandle,
     owner: &str,
 ) -> Result<PassOutcome, String> {
     let (shares, established) = read_shares_awaited(dispatch, owner).await?;
@@ -2602,7 +2602,7 @@ pub async fn reconcile_pass(
 /// **Scope, stated:** one peer — the one whose shares this app publishes. A
 /// second local peer publishing its own shares would need its own instance.
 pub struct ShareSync {
-    watch: crate::window_watch::WindowWatch,
+    watch: crate::adapters::entity::window_watch::WindowWatch,
     peer_id: String,
     /// A pass is in flight; the frame loop does not start a second one.
     running: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -2612,8 +2612,8 @@ impl ShareSync {
     /// Subscribe the shares prefix and the ledger. The watch starts dirty, so
     /// the first [`sync`](Self::sync) performs the boot pass — which is what
     /// finishes a withdrawal a crash interrupted.
-    pub fn new(peers: &crate::peers::Peers, peer_id: &str) -> Self {
-        let mut watch = crate::window_watch::WindowWatch::new();
+    pub fn new(peers: &crate::adapters::entity::peers::Peers, peer_id: &str) -> Self {
+        let mut watch = crate::adapters::entity::window_watch::WindowWatch::new();
         let app = crate::app_paths::APP_ID;
         peers.watch_prefix(&mut watch, peer_id, crate::app_paths::shares_prefix(app, peer_id));
         peers.watch_prefix(&mut watch, peer_id, crate::app_paths::share_policy_ledger_prefix(app, peer_id));
@@ -2629,7 +2629,7 @@ impl ShareSync {
     /// retried after a pause, so a transient failure does not leave a
     /// withdrawal half done until the next change.
     #[cfg(target_arch = "wasm32")]
-    pub fn sync(&mut self, peers: &crate::peers::Peers) {
+    pub fn sync(&mut self, peers: &crate::adapters::entity::peers::Peers) {
         use std::sync::atomic::Ordering;
         if self.running.load(Ordering::Acquire) || !self.watch.take_dirty() {
             return;
@@ -2652,7 +2652,7 @@ impl ShareSync {
                 }
             };
             if !settled {
-                crate::dispatch_handle::delay_ms(5_000).await;
+                crate::adapters::entity::dispatch_handle::delay_ms(5_000).await;
                 again.mark();
             }
             running.store(false, Ordering::Release);
@@ -2662,14 +2662,14 @@ impl ShareSync {
     /// Native: there is no frame loop to spawn onto (`EntityApp` is wasm-only).
     /// A caller with an executor runs [`sync_awaited`](Self::sync_awaited).
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn sync(&mut self, _peers: &crate::peers::Peers) {}
+    pub fn sync(&mut self, _peers: &crate::adapters::entity::peers::Peers) {}
 
     /// ⭐ **The awaited pass**, for a spawned flow or a gate: the product's own
     /// path, so a gate measures what ships instead of a hand-rolled policy.
     /// Runs a pass whether or not the watch is dirty, and consumes the flag.
     ///
     /// ⚠ **Not for the frame loop** — `DispatchHandle`'s rule.
-    pub async fn sync_awaited(&mut self, peers: &crate::peers::Peers) -> PassOutcome {
+    pub async fn sync_awaited(&mut self, peers: &crate::adapters::entity::peers::Peers) -> PassOutcome {
         let _ = self.watch.take_dirty();
         let Some(dispatch) = peers.dispatch_handle(&self.peer_id) else {
             return PassOutcome {
@@ -2698,8 +2698,8 @@ mod tests {
     /// entry carries one share's grants.
     #[tokio::test]
     async fn the_policy_is_never_authored_from_a_share_set_still_being_read() {
-        let store = std::sync::Arc::new(crate::writer_handle::tests::WaitsOnceStore::default());
-        let (peers, pid) = crate::peers::Peers::new_direct_over_store(store.clone());
+        let store = std::sync::Arc::new(crate::adapters::entity::writer_handle::tests::WaitsOnceStore::default());
+        let (peers, pid) = crate::adapters::entity::peers::Peers::new_direct_over_store(store.clone());
         // A real PeerID: the pass dispatches `configure`, which refuses a key
         // that is not one.
         let reader = entity_crypto::Keypair::generate().peer_id().to_string();
@@ -3420,9 +3420,9 @@ mod tests {
             "system/subscription",
         ]);
         // A folder's bytes are the files handler's, which the peer advertises
-        // once `crate::person_files::handler::install` has registered it.
-        let with_files = advertised_like_the_kernel(&["system/tree", crate::person_files::handler::PATTERN, "system/subscription"]);
-        let folder = Share::folder("MEPID", &crate::person_files::mint_folder_id(), "F", Vec::new(), 1);
+        // once `crate::domain::files::person_files::handler::install` has registered it.
+        let with_files = advertised_like_the_kernel(&["system/tree", crate::domain::files::person_files::handler::PATTERN, "system/subscription"]);
+        let folder = Share::folder("MEPID", &crate::domain::files::person_files::mint_folder_id(), "F", Vec::new(), 1);
         for g in folder.grants("MEPID") {
             assert!(entity_capability::advertisement_covers(&with_files, &g, "MEPID"), "dropped: {g:?}");
         }
@@ -3474,10 +3474,10 @@ mod tests {
             "fetch-entities",
             "get-request", // the bytes of a file at a path this share lets you get (`B-189`)
         ];
-        // ⛔ F-6's gate (`crate::person_files::handler`'s module doc): **a folder share
+        // ⛔ F-6's gate (`crate::domain::files::person_files::handler`'s module doc): **a folder share
         // takes no write.** The files handler trusts the record bound at a path;
         // a share that let its reader bind one could name another folder's blob.
-        let folder = Share::folder("MEPID", &crate::person_files::mint_folder_id(), "F", Vec::new(), 1).with_versions(true);
+        let folder = Share::folder("MEPID", &crate::domain::files::person_files::mint_folder_id(), "F", Vec::new(), 1).with_versions(true);
         for g in folder.grants("MEPID") {
             for op in &g.operations.include {
                 assert!(READS.contains(&op.as_str()), "a FOLDER share granted {op:?} on {:?}", g.handlers.include);
@@ -4200,8 +4200,8 @@ mod tests {
 #[cfg(test)]
 mod withdrawal_tests {
     use super::*;
-    use crate::peers::memory_transport_tests::spawn_peer_on_registry;
-    use crate::person_files::{create_folder, place_bytes, read_peer_folder};
+    use crate::adapters::entity::peers::memory_transport_tests::spawn_peer_on_registry;
+    use crate::domain::files::person_files::{create_folder, place_bytes, read_peer_folder};
     use entity_peer::transport::MemoryTransportRegistry;
     use std::time::Duration;
 
@@ -4209,7 +4209,7 @@ mod withdrawal_tests {
 
     /// One pass of the product's reconcile, which must settle. One is enough:
     /// it reads by dispatch, so there is no mirror to wait for.
-    async fn reconcile(sync: &mut ShareSync, peers: &crate::peers::Peers) -> Vec<(String, u32)> {
+    async fn reconcile(sync: &mut ShareSync, peers: &crate::adapters::entity::peers::Peers) -> Vec<(String, u32)> {
         let outcome = sync.sync_awaited(peers).await;
         assert!(outcome.settled(), "the pass did not settle: {outcome:?}");
         for (key, status) in &outcome.wrote {
@@ -4219,9 +4219,9 @@ mod withdrawal_tests {
     }
 
     struct Pair {
-        owner: crate::peers::Peers,
+        owner: crate::adapters::entity::peers::Peers,
         pid_owner: String,
-        reader: crate::peers::Peers,
+        reader: crate::adapters::entity::peers::Peers,
         pid_reader: String,
         handles: Vec<tokio::task::JoinHandle<()>>,
     }
@@ -4447,20 +4447,20 @@ mod withdrawal_tests {
         let p = Pair::new().await;
         let dispatch = p.owner.dispatch_handle(&p.pid_owner).expect("the owner is routed");
         let writer = p.owner.writer_handle_for(&p.pid_owner).expect("a writer");
-        let offer = crate::file_offer::offer_file(&dispatch, "private.txt", b"no longer offered")
+        let offer = crate::domain::files::file_offer::offer_file(&dispatch, "private.txt", b"no longer offered")
             .await
             .expect("an offer");
-        assert!(crate::file_offer::publish_offer_shares(&writer, &p.pid_owner, &offer, NOW).is_empty());
+        assert!(crate::domain::files::file_offer::publish_offer_shares(&writer, &p.pid_owner, &offer, NOW).is_empty());
         publish_share(&writer, &p.pid_owner, &Share::feed(&p.pid_owner, NOW)).expect("the feed share encodes");
         let mut sync = ShareSync::new(&p.owner, &p.pid_owner);
         reconcile(&mut sync, &p.owner).await;
         p.dial().await;
 
         let reader = p.reader.dispatch_handle(&p.pid_reader).expect("the reader is routed");
-        let pull = || crate::file_offer::pull_offer(&reader, &p.pid_owner, &offer.blob);
+        let pull = || crate::domain::files::file_offer::pull_offer(&reader, &p.pid_owner, &offer.blob);
         assert_eq!(pull().await.as_deref(), Ok(&b"no longer offered"[..]), "control: an offered file is read");
 
-        crate::file_offer::withdraw_offer_fully(&p.owner, &writer, &p.pid_owner, &offer.id());
+        crate::domain::files::file_offer::withdraw_offer_fully(&p.owner, &writer, &p.pid_owner, &offer.id());
         reconcile(&mut sync, &p.owner).await;
         p.renew().await;
         let after = pull().await;

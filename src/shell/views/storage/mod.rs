@@ -20,13 +20,13 @@ pub mod model;
 pub mod output;
 
 #[allow(unused_imports)]
-use crate::action::Action;
+use crate::shell::action::Action;
 #[allow(unused_imports)]
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 #[allow(unused_imports)]
-use crate::window::{WindowId, WindowType, WindowView};
+use crate::shell::windowing::window::{WindowId, WindowType, WindowView};
 
-use crate::window_watch::WindowWatch;
+use crate::adapters::entity::window_watch::WindowWatch;
 use model::StorageModel;
 
 #[cfg(target_arch = "wasm32")]
@@ -81,7 +81,7 @@ impl StorageWindow {
         WindowType {
             name: "Storage", // i18n-ignore — identity key; display via window.storage
             description: "Per-peer content-store / tree usage and disk estimate", // i18n-ignore — dead_code
-            scope: crate::window::WindowScope::System,
+            scope: crate::shell::windowing::window::WindowScope::System,
             create: |_id, peer_id, pm| {
                 let mut window = StorageWindow::new(peer_id.to_string());
                 // Subscription-driven like every other window (the dirty flag
@@ -158,7 +158,7 @@ impl WindowView for StorageWindow {
         &self,
         container: &web_sys::Element,
         peers: &Peers,
-        ctx: &crate::dom::DomCtx,
+        ctx: &crate::shell::dom::DomCtx,
     ) {
         // Kick a one-shot origin-estimate probe if one is pending. On resolve
         // it stashes the value and flips the watch dirty so the next frame
@@ -176,11 +176,11 @@ impl WindowView for StorageWindow {
         // invoke no-ops/errs harmlessly in a browser). Same stash-then-mark
         // pattern as the estimate — the store lives in the native process, so
         // it has no tree signal to subscribe to.
-        if self.needs_backend_stats.replace(false) && crate::tauri_ipc::is_tauri() {
+        if self.needs_backend_stats.replace(false) && crate::adapters::desktop::tauri_ipc::is_tauri() {
             let slot = self.backend_stats.clone();
             let flag = self.watch.flag();
             wasm_bindgen_futures::spawn_local(async move {
-                if let Ok(Some(s)) = crate::tauri_ipc::system_backend_store_stats().await {
+                if let Ok(Some(s)) = crate::adapters::desktop::tauri_ipc::system_backend_store_stats().await {
                     *slot.borrow_mut() = Some(BackendStoreView {
                         short_id: s.peer_id.chars().take(12).collect(),
                         running: s.running,
@@ -196,7 +196,7 @@ impl WindowView for StorageWindow {
         let estimate = *self.estimate.borrow();
         let backend = self.backend_stats.borrow().clone();
         let output = self.model.render_output(peers, estimate, backend);
-        crate::dom::storage::render(container, &output, ctx);
+        crate::shell::dom::storage::render(container, &output, ctx);
     }
 }
 
@@ -267,6 +267,6 @@ mod tests {
     fn window_type_is_system_scoped() {
         let t = StorageWindow::window_type();
         assert_eq!(t.name, "Storage");
-        assert!(matches!(t.scope, crate::window::WindowScope::System));
+        assert!(matches!(t.scope, crate::shell::windowing::window::WindowScope::System));
     }
 }

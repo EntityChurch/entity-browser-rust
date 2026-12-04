@@ -53,6 +53,24 @@
 //! - [`category`] — the fold from published fine categories to the launcher's
 //!   filter chips.
 
+// An app's declared network reach and the per-frame content-security policy
+// derived from what was granted — the enforcement half of
+// `PROPOSAL-APP-CONVENTION-APPLICATION` §7, and a DIFFERENT mechanism from the
+// sandbox tokens beside it (`sandbox` does not govern outbound `fetch`).
+pub mod app_reach;
+pub mod app_sandbox;
+// The payload's own scripts, by hash — the conformant `script-src` floor of
+// `PROPOSAL-APP-CONVENTION-APPLICATION` DRAFT 3 amendment 1. Separate from
+// `app_reach` because it is a fact about the HTML tokenizer, validated against
+// the publisher's own lockdown policies, not a fact about a grant.
+pub mod script_pin;
+// A file crossing an app sandbox, host side: the `x-file` verb pair, opt-in per
+// app via the catalog's `x-files`, landing as a `file_offer`. A local extension
+// until entity-apps rules on the contract (ROUTING-2026-09-11-q).
+pub mod app_files;
+pub mod app_fs;
+pub mod program_host;
+
 // The catalog/bundle formats and the `/{peer}/apps/{set}/…` path helpers are the
 // foundation for the ingester + catalog grid (next phase); some are not yet
 // referenced by the de-risk slice (which loads a single bundled fixture).

@@ -4,7 +4,7 @@
 //!
 //! `B-62` increment 5. ⭐ **An adapter over a working subsystem, not a new
 //! one**, and the distinction is `AP74`'s refinement — earned here, by writing
-//! the gap down wrong. [`crate::apps::assets`] has served app data since
+//! the gap down wrong. [`crate::domain::apps::assets`] has served app data since
 //! September: five apps in the corpus read bundled datasets through it
 //! (`alpine`, `kolibri`, `tinycore` — the VMs, whose guest images *are* asset
 //! bundles — plus `eterm` and `world-radio`), the serving half is
@@ -24,7 +24,7 @@
 //! | how a republish reaches a reader | the publisher moves the pointer | the publisher mints a **new release** |
 //!
 //! ⛔ **So a dataset index gets no `ForeignArtifact` variant**, for the reason
-//! [`crate::apps::foreign`] gives about a release: a currency check on an
+//! [`crate::domain::apps::foreign`] gives about a release: a currency check on an
 //! immutable artifact is not merely wasted, *it teaches the next reader that the
 //! path is mutable.* It is fetched by hash (`foreign_cache::ensure_content`'s
 //! road) and checked against the hash the release named, which is APP-3's
@@ -41,7 +41,7 @@
 //! ## ⚠ A dataset name is NARROWER than a bundle name — measured
 //!
 //! §2.3's `dataset-name` is `[a-z0-9]+(-[a-z0-9]+)*` (§2.1's `app-id` regexp);
-//! [`crate::apps::assets::valid_bundle_name`] also allows `.` and `_`. So the
+//! [`crate::domain::apps::assets::valid_bundle_name`] also allows `.` and `_`. So the
 //! conversion is **total for today's corpus and partial in principle**: all
 //! **13** bundle names across the 5 declaring apps are valid dataset names
 //! (measured against `entity-apps` `d263c2f9`, and gated by
@@ -53,7 +53,7 @@
 //! ## ⛔ Two key rules, and the index decodes under §2.3's
 //!
 //! §2.3's `key` rule is *"`/`-separated; no empty, `.` or `..` segment; no
-//! leading `/`"*. [`crate::apps::assets::valid_key`] is **stricter** — it also
+//! leading `/`"*. [`crate::domain::apps::assets::valid_key`] is **stricter** — it also
 //! refuses a backslash, a control character, and anything over
 //! [`MAX_SERVED_KEY_BYTES`]. Decoding a publisher's index under the strict rule
 //! would refuse **the whole dataset** over one odd key (this module is
@@ -82,7 +82,7 @@
 //!   repeating `bytes` into it, which would understate the decision §2.3 says
 //!   `raw_bytes` exists for a person to make.
 //! - ⛔ **`B-60` / `A-99` are not decided here** — blobs are staged with
-//!   whatever [`crate::apps::assets::stage_bytes`] already uses.
+//!   whatever [`crate::domain::apps::assets::stage_bytes`] already uses.
 
 use std::collections::BTreeMap;
 #[cfg(not(target_arch = "wasm32"))]
@@ -95,18 +95,18 @@ use entity_ecf::{integer, text, to_ecf, Value};
 use entity_entity::Entity;
 use entity_hash::Hash;
 
-use crate::apps::assets::{AssetEntry, AssetIndex};
+use crate::domain::apps::assets::{AssetEntry, AssetIndex};
 
 /// The index entity type (§2.3). ⚠ Not `app/app-asset-index`, which is the
-/// deployed one [`crate::apps::assets`] reads and keeps reading until
-/// [`crate::apps::catalog::DUAL_READ_UNTIL`].
+/// deployed one [`crate::domain::apps::assets`] reads and keeps reading until
+/// [`crate::domain::apps::catalog::DUAL_READ_UNTIL`].
 pub const DATASET_INDEX_TYPE: &str = "app/application/dataset-index";
 
 /// The longest key **this host serves**, re-exported from the deployed
 /// contract so the two cannot drift. §2.3 bounds no key; this is a host
 /// resource bound and it belongs at the serving edge (module doc).
 #[cfg(test)]
-pub const MAX_SERVED_KEY_BYTES: usize = crate::apps::assets::MAX_KEY_BYTES;
+pub const MAX_SERVED_KEY_BYTES: usize = crate::domain::apps::assets::MAX_KEY_BYTES;
 
 // ---------------------------------------------------------------------------
 // Names and keys
@@ -115,17 +115,17 @@ pub const MAX_SERVED_KEY_BYTES: usize = crate::apps::assets::MAX_KEY_BYTES;
 /// §2.3's `dataset-name` — `[a-z0-9]+(-[a-z0-9]+)*`.
 ///
 /// **The same regexp as §2.1's `app-id`, so it is the same predicate**
-/// ([`crate::apps::release::is_app_id`]) rather than a second spelling of one
-/// rule. ⚠ Narrower than [`crate::apps::assets::valid_bundle_name`] — see the
+/// ([`crate::domain::apps::release::is_app_id`]) rather than a second spelling of one
+/// rule. ⚠ Narrower than [`crate::domain::apps::assets::valid_bundle_name`] — see the
 /// module doc.
 pub fn valid_dataset_name(name: &str) -> bool {
-    crate::apps::release::is_app_id(name)
+    crate::domain::apps::release::is_app_id(name)
 }
 
 /// §2.3's `key`: `/`-separated, no empty / `.` / `..` segment, no leading `/`.
 ///
 /// ⚠ **Exactly the convention's rule and no more** — the module doc says why
-/// this is not [`crate::apps::assets::valid_key`]. The empty string fails on
+/// this is not [`crate::domain::apps::assets::valid_key`]. The empty string fails on
 /// the empty-segment clause, so it needs no case of its own.
 pub fn valid_dataset_key(key: &str) -> bool {
     !key.starts_with('/') && key.split('/').all(|seg| !seg.is_empty() && seg != "." && seg != "..")
@@ -190,7 +190,7 @@ pub struct Dataset {
 
 /// Why a dataset declaration was refused. **Every variant is a publisher
 /// error**, and R9 is explicit that a reader refuses the release over it — so
-/// these travel up as a [`crate::apps::release::ReleaseError`].
+/// these travel up as a [`crate::domain::apps::release::ReleaseError`].
 ///
 /// ⛔ **This is the opposite fail direction from §6's `requests`**, which drops
 /// an entry it cannot read and lets the app run with less. The asymmetry is the
@@ -363,8 +363,8 @@ pub struct IndexEntry {
 
 impl IndexEntry {
     /// The deployed entry shape, so **the serving decisions are reused and not
-    /// reimplemented**: [`crate::apps::assets::missing_content`] and
-    /// [`crate::apps::assets::resolve_entry`] — which is where the length check
+    /// reimplemented**: [`crate::domain::apps::assets::missing_content`] and
+    /// [`crate::domain::apps::assets::resolve_entry`] — which is where the length check
     /// that catches a publisher's corrupt blob lives — work unchanged on a
     /// §2.3 index. (`R13`'s move in increment 4a, one plane over.)
     ///
@@ -376,7 +376,7 @@ impl IndexEntry {
 }
 
 /// Why an index entity could not be read. Separate from
-/// [`crate::apps::assets::IndexError`] because the message names the type it
+/// [`crate::domain::apps::assets::IndexError`] because the message names the type it
 /// expected, and one shared variant would name the wrong one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IndexError {
@@ -511,7 +511,7 @@ impl DatasetIndex {
     }
 
     /// Decode an index page. **All or nothing**, for
-    /// [`crate::apps::assets::AssetIndex::from_entity`]'s reason: a short index
+    /// [`crate::domain::apps::assets::AssetIndex::from_entity`]'s reason: a short index
     /// answers *"not found"* for a key the publisher shipped.
     pub fn from_entity(entity: &Entity) -> Result<Self, IndexError> {
         if entity.entity_type != DATASET_INDEX_TYPE {
@@ -578,7 +578,7 @@ impl DatasetIndex {
 /// One deployed asset bundle as §2.3 declares it: the `dataset` for the
 /// release, and the index **entity** whose hash it names.
 ///
-/// The entity is a **return value** for [`crate::apps::assets`]' reason
+/// The entity is a **return value** for [`crate::domain::apps::assets`]' reason
 /// (`AP44`): the minter must put it in the content namespace the catalog
 /// declares (§3), and a function that only computed the hash would leave that
 /// to whoever remembered.
@@ -662,7 +662,7 @@ pub struct BundleBinding {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::apps::assets;
+    use crate::domain::apps::assets;
     use entity_store::{ContentStore, MemoryContentStore};
     use std::sync::Arc;
 
@@ -1032,7 +1032,7 @@ mod tests {
     /// release off it.
     #[test]
     fn a_pinned_index_needs_no_currency_trigger_and_no_foreign_artifact_names_one() {
-        use crate::content_site::foreign_cache::ForeignArtifact;
+        use crate::domain::content_site::foreign_cache::ForeignArtifact;
 
         let pinned = IndexBinding::Pinned(some_hash());
         assert!(!pinned.needs_currency_check());

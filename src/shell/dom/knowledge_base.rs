@@ -23,11 +23,11 @@
 use wasm_bindgen::JsCast;
 use web_sys::Element;
 
-use crate::dom::{components, theme, util, DomCtx};
-use crate::views::knowledge_base::output::{
+use crate::shell::dom::{components, theme, util, DomCtx};
+use crate::shell::views::knowledge_base::output::{
     DraftInitial, KbTreeRow, KnowledgeBaseOutput, ViewMode,
 };
-use crate::views::knowledge_base::SAVE_FIELD_SEP;
+use crate::shell::views::knowledge_base::SAVE_FIELD_SEP;
 
 /// Build the Knowledge Base window content into `container`.
 pub fn render(container: &Element, output: &KnowledgeBaseOutput, ctx: &DomCtx) {
@@ -363,7 +363,7 @@ fn render_draft_form(parent: &Element, draft: &DraftInitial, ctx: &DomCtx) {
             let title = read_field_value(&parent_ref, "title");
             let content = read_field_value(&parent_ref, "content");
             let packed = format!("{}{}{}", title, SAVE_FIELD_SEP, content);
-            actions.borrow_mut().push(crate::action::Action::WindowEvent {
+            actions.borrow_mut().push(crate::shell::action::Action::WindowEvent {
                 window_id: wid,
                 event: "save".into(),
                 value: packed,

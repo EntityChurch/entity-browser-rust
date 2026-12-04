@@ -45,7 +45,7 @@ use std::path::PathBuf;
 use entity_entity::Entity;
 use entity_hash::Hash;
 
-use crate::share::{
+use crate::domain::share::{
     decode_share, share_entity, Audience, AudienceMember, AudienceOrigin, Share, ShareTarget,
 };
 

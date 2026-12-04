@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Is the per-frame network policy actually ENFORCED? Measured in a real engine.
 
-`src/domain/app_reach.rs` derives a content-security policy and injects it into the app
+`src/domain/apps/app_reach.rs` derives a content-security policy and injects it into the app
 frame, and `make test` gates the derivation. **A derivation is not an
 enforcement.** Whether an engine honours a `<meta http-equiv>` policy inside a
 *sandboxed, opaque-origin `srcdoc`* frame — the one delivery every third-party
@@ -43,7 +43,7 @@ script**, computed by `script_hashes()` from the exact text the frame will
 carry. Three consequences for anyone reading a run:
 
 - `inline-script ran` is no longer a formality. It is the arm that says a real
-  engine accepts the digests this host computes (`src/domain/script_pin.rs`, validated
+  engine accepts the digests this host computes (`src/domain/apps/script_pin.rs`, validated
   against `entity-apps`' own `build.py` lockdown over 225 hashes).
 - **If the `script-src` splice is ever missed, every arm in that scenario reads
   `missing`** — the pinned file carries `script-src 'none'`, deliberately, so a
@@ -909,7 +909,7 @@ SCENARIOS = [
         # ⭐⭐ THE SHELL WE SHIP, not a hypothetical page policy. S3 asked
         # whether inheritance happens with a policy invented for the question;
         # the answer was yes, and the paragraph recording it in
-        # `src/domain/app_reach.rs` then said *"our page emits none today"* on the
+        # `src/domain/apps/app_reach.rs` then said *"our page emits none today"* on the
         # strength of a grep of `index.html`. The DESKTOP delivery has sent one
         # the whole time, from `src-tauri/tauri.conf.json`, where no grep for a
         # page CSP in the SPA was ever going to find it — so the prediction had
@@ -1178,7 +1178,7 @@ def browser_page_policy():
     ⚠ **Read, never copied** — the same rule as [`shell_page_policy`]: a
     scenario carrying its own copy of the subject proves the copy. That rule
     earned itself on this exact question, in the S6 comment above: a paragraph
-    in `src/domain/app_reach.rs` said *"our page emits none today"* on the strength of
+    in `src/domain/apps/app_reach.rs` said *"our page emits none today"* on the strength of
     a grep of this file, and the DESKTOP had been sending one the whole time.
 
     **An absent tag returns `""`, and that is a measurement rather than a
@@ -1271,7 +1271,7 @@ SCRIPT_DENY = "script-src 'none';"
 def script_hashes(html):
     """The `'sha256-…'` sources for every inline `<script>` in `html`.
 
-    **The same rule as `src/domain/script_pin.rs`**, re-implemented here because a
+    **The same rule as `src/domain/apps/script_pin.rs`**, re-implemented here because a
     probe cannot call into Rust — raw text up to `</script`, read with the
     stdlib tokenizer so a comment is a comment, LF-normalised, sorted and
     deduplicated. `entity-apps`' `build.py` is a third implementation of it, and

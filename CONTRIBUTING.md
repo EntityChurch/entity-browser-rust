@@ -16,7 +16,7 @@ Start with **`docs/architecture/guides/DEVELOPER-GUIDE.md`**. Its *File
 Organization* section maps every area of `src/`, and two things there will save
 you time if you read them before writing anything:
 
-- a **window is two halves** — `src/views/<name>/` decides, `src/dom/<name>.rs`
+- a **window is two halves** — `src/shell/views/<name>/` decides, `src/shell/dom/<name>.rs`
   renders and decides nothing. Add one, add both. The guide has a walkthrough.
 - the files directly under `src/` are grouped by **filename prefix**
   (`feed_*`, `peer_*`, `window_*`, …) rather than by directory. For new code,

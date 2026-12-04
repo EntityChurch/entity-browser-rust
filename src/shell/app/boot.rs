@@ -17,7 +17,7 @@ impl EntityApp {
     /// boot was unowned).
     ///
     /// Sequence:
-    ///   1. Resolve the [`SessionConfig`](crate::session_config) spine against
+    ///   1. Resolve the [`SessionConfig`](crate::shell::session_config) spine against
     ///      the **durable** tree: preserve the persisted config (`profile` /
     ///      `boot_surface` / `home_site` / posture — the clobber-safe part) and
     ///      derive the runtime surface (`active`) from `boot_surface`, then
@@ -44,7 +44,7 @@ impl EntityApp {
     /// classify `Cold`), so the caller threads the real bit here.
     ///
     /// `had_persisted_keypair`: whether a Frontend keypair existed before this
-    /// boot. It decides the [`BootClass`](crate::boot::BootClass) only off a
+    /// boot. It decides the [`BootClass`](crate::adapters::boot::BootClass) only off a
     /// durable substrate; on one, the class is decided by the session-config
     /// read below, which is why it is classified here and not by the caller.
     ///
@@ -93,17 +93,17 @@ impl EntityApp {
         // unwatched roster prefix as silently empty → re-backfill every boot).
         // Runs after primary construction, so it captures the cold-boot fresh
         // primary already written to set A during construction (app.rs ~516).
-        crate::boot_progress::step("peer roster"); // i18n-ignore — the pre-app boot surface is English by construction (index.html has no i18n); see boot_progress
-        let roster_migrated_before = crate::persistence::roster_migration_done(&system_pid);
+        crate::adapters::boot::boot_progress::step("peer roster"); // i18n-ignore — the pre-app boot surface is English by construction (index.html has no i18n); see boot_progress
+        let roster_migrated_before = crate::adapters::storage::persistence::roster_migration_done(&system_pid);
         if durable_substrate && !roster_migrated_before {
-            let entries = crate::persistence::load_all_peer_entries();
+            let entries = crate::adapters::storage::persistence::load_all_peer_entries();
             if let Some(handle) = self.peer_manager.writer_handle() {
                 for e in &entries {
                     let peer_id = e.persisted.keypair.peer_id().to_string();
-                    crate::roster::put_entry(
+                    crate::shell::windowing::roster::put_entry(
                         &handle,
                         &system_pid,
-                        &crate::roster::RosterEntry {
+                        &crate::shell::windowing::roster::RosterEntry {
                             peer_id,
                             mode: e.mode,
                             label: e.persisted.label.clone(),
@@ -119,7 +119,7 @@ impl EntityApp {
                     None => true,
                 };
                 if flushed {
-                    crate::persistence::mark_roster_migration_done(&system_pid);
+                    crate::adapters::storage::persistence::mark_roster_migration_done(&system_pid);
                     tracing::info!(count = entries.len(), "roster backfill: shadowed set A into the roster");
                 } else {
                     tracing::warn!(count = entries.len(), "roster backfill: checkpoint failed; will retry next boot");
@@ -139,9 +139,9 @@ impl EntityApp {
         // read could race them and report a false DRIFT. After a reload the
         // OPFS/IDB roster is replayed before this runs — no race.
         if durable_substrate && roster_migrated_before {
-            let roster = crate::roster::read_roster_async(&self.peer_manager).await;
-            let spawn_list = crate::roster::spawn_list_derived();
-            let report = crate::roster::reconcile_report(&roster, &spawn_list);
+            let roster = crate::shell::windowing::roster::read_roster_async(&self.peer_manager).await;
+            let spawn_list = crate::shell::windowing::roster::spawn_list_derived();
+            let report = crate::shell::windowing::roster::reconcile_report(&roster, &spawn_list);
             if report.is_clean() {
                 tracing::info!(
                     roster = roster.len(),
@@ -177,18 +177,18 @@ impl EntityApp {
                 // DRIFT. Checkpoint-flush on the IDB arm (Worker = flush-on-write).
                 if let Some(handle) = self.peer_manager.writer_handle() {
                     if !report.missing_from_roster.is_empty() {
-                        let entries = crate::persistence::load_all_peer_entries();
-                        let by_id: std::collections::HashMap<String, &crate::persistence::PersistedPeerEntry> =
+                        let entries = crate::adapters::storage::persistence::load_all_peer_entries();
+                        let by_id: std::collections::HashMap<String, &crate::adapters::storage::persistence::PersistedPeerEntry> =
                             entries
                                 .iter()
                                 .map(|e| (e.persisted.keypair.peer_id().to_string(), e))
                                 .collect();
                         for id in &report.missing_from_roster {
                             if let Some(e) = by_id.get(id) {
-                                crate::roster::put_entry(
+                                crate::shell::windowing::roster::put_entry(
                                     &handle,
                                     &system_pid,
-                                    &crate::roster::RosterEntry {
+                                    &crate::shell::windowing::roster::RosterEntry {
                                         peer_id: id.clone(),
                                         mode: e.mode,
                                         label: e.persisted.label.clone(),
@@ -198,7 +198,7 @@ impl EntityApp {
                         }
                     }
                     for id in &report.extra_in_roster {
-                        crate::roster::remove_entry(&handle, &system_pid, id);
+                        crate::shell::windowing::roster::remove_entry(&handle, &system_pid, id);
                     }
                     if let Some(keep) = self.peer_manager.keep_unscoped() {
                         let _ = keep.await;
@@ -235,10 +235,10 @@ impl EntityApp {
         // the windows back* was not one of them, so a reload came back empty
         // while the record of what had been open sat in the tree, correct and
         // unread (`AUDIT-2026-10-29-b` §4).
-        let mut restorable: Vec<crate::window_index::WindowIndexEntry> = Vec::new();
+        let mut restorable: Vec<crate::shell::windowing::window_index::WindowIndexEntry> = Vec::new();
         {
-            crate::boot_progress::step("window index"); // i18n-ignore — the pre-app boot surface is English by construction (index.html has no i18n); see boot_progress
-            let resolution = crate::window_index::resolve_at_boot(
+            crate::adapters::boot::boot_progress::step("window index"); // i18n-ignore — the pre-app boot surface is English by construction (index.html has no i18n); see boot_progress
+            let resolution = crate::shell::windowing::window_index::resolve_at_boot(
                 &self.peer_manager,
                 &primary_pid,
                 crate::app_paths::APP_ID,
@@ -260,7 +260,7 @@ impl EntityApp {
                 // to include "does not renumber the workspace").
                 self.window_manager.raise_id_floor(resolution.floor);
             }
-            crate::window_index::report(
+            crate::shell::windowing::window_index::report(
                 &crate::app_paths::window_index_path(crate::app_paths::APP_ID, &primary_pid),
                 resolution.outcome,
                 self.window_manager.peek_next_id(),
@@ -276,18 +276,18 @@ impl EntityApp {
             let path = crate::app_paths::settings_path(
                 crate::app_paths::APP_ID,
                 &primary_pid,
-                crate::window_size::SIZES_SUFFIX,
+                crate::shell::windowing::window_size::SIZES_SUFFIX,
             );
             match self.peer_manager.get_entity_async(&primary_pid, &path).await {
-                Ok(Some(e)) => match crate::window_size::decode(&e) {
+                Ok(Some(e)) => match crate::shell::windowing::window_size::decode(&e) {
                     Some(map) => {
                         tracing::info!(sizes = map.len(), "window sizes: restored");
-                        crate::window_size::install_loaded(map);
+                        crate::shell::windowing::window_size::install_loaded(map);
                     }
                     None => tracing::warn!(path = %path, "window sizes: unreadable entity, using defaults"),
                 },
                 Ok(None) => {
-                    crate::window_size::install_loaded(Default::default());
+                    crate::shell::windowing::window_size::install_loaded(Default::default());
                 }
                 Err(e) => tracing::warn!(error = %e, "window sizes: could not read, using defaults"),
             }
@@ -321,7 +321,7 @@ impl EntityApp {
             let path = crate::app_paths::settings_path(
                 crate::app_paths::APP_ID,
                 &sys,
-                crate::views::settings::model::SETTINGS_PATH,
+                crate::shell::views::settings::model::SETTINGS_PATH,
             );
             self.peer_manager
                 .watch_prefix(&mut self.app_settings_watch, &sys, path.clone());
@@ -353,8 +353,8 @@ impl EntityApp {
         // scoping (nothing else in phase 1 can see `durable`, `deployment` and
         // friends) while letting the `BootPlan` be built from them below.
         let (cfg_path, cfg, config_was_absent) = {
-            crate::boot_progress::step("session config"); // i18n-ignore — the pre-app boot surface is English by construction (index.html has no i18n); see boot_progress
-            let cfg_path = crate::session_config::state_path(&system_pid);
+            crate::adapters::boot::boot_progress::step("session config"); // i18n-ignore — the pre-app boot surface is English by construction (index.html has no i18n); see boot_progress
+            let cfg_path = crate::shell::session_config::state_path(&system_pid);
             let durable = self
                 .peer_manager
                 .get_entity_async(&system_pid, &cfg_path)
@@ -395,16 +395,16 @@ impl EntityApp {
             // persisted config (which always won anyway), or the build-time
             // default. Phase 2 applies the document over it.
             let mut cfg = match durable {
-                Some(e) => crate::session_config::SessionConfig::from_entity(&e),
-                None => crate::session_config::boot_default(),
+                Some(e) => crate::shell::session_config::SessionConfig::from_entity(&e),
+                None => crate::shell::session_config::boot_default(),
             };
             // Retired publishers, loaded BEFORE anything hydrates persisted
             // navigation state. Ordering is the whole contract: a surface that
             // decodes its stored location before this lands would resolve
             // against an empty map and keep the dead peer for the life of that
             // session. See `peer_supersession`.
-            crate::boot_progress::step("publisher records"); // i18n-ignore — the pre-app boot surface is English by construction (index.html has no i18n); see boot_progress
-            crate::peer_supersession::load(&self.peer_manager, &system_pid).await;
+            crate::adapters::boot::boot_progress::step("publisher records"); // i18n-ignore — the pre-app boot surface is English by construction (index.html has no i18n); see boot_progress
+            crate::adapters::storage::peer_supersession::load(&self.peer_manager, &system_pid).await;
             // DERIVE the runtime surface from the durable `boot_surface` — boot
             // lands where config says, not wherever a previous session's toggle
             // last left it. Everything else on the entity (boot_surface,
@@ -475,7 +475,7 @@ impl EntityApp {
             // reads BEFORE the peer exists; refreshing it here self-heals it for
             // the next boot from whatever the persisted config now says (the
             // settings toggle also writes it immediately for this-reload effect).
-            crate::boot_fast_paint::write_enabled_mirror(cfg.fast_paint);
+            crate::shell::boot_fast_paint::write_enabled_mirror(cfg.fast_paint);
 
             // Same move for the §6a resolver ceiling: mirror the durable value
             // where a resolution can read it. The shell's `name` verb runs in a
@@ -483,14 +483,14 @@ impl EntityApp {
             // where a handle happened to be threaded is the half-reachable-gate
             // shape. Set from the RESOLVED config, so a deployment's value and a
             // returning profile's persisted one land identically.
-            crate::session_config::set_active_resolver_ceiling(cfg.name_resolver_max_ttl_ms);
+            crate::shell::session_config::set_active_resolver_ceiling(cfg.name_resolver_max_ttl_ms);
 
             // And the §7.4 registry pin, by the same mechanism and for the same
             // reason. Setting it from the RESOLVED config is the load-bearing
             // half: a warm boot never re-fetches `/entity-deployment.json`, so a
             // pin installed at fetch time would be present on a cold boot and
             // absent on every one after it — a default that works once [AP22].
-            crate::session_config::set_active_registry_pin(cfg.name_registry_pin.clone());
+            crate::shell::session_config::set_active_registry_pin(cfg.name_registry_pin.clone());
 
             // The USER's pin, restored from its localStorage mirror. It only
             // ever outranks the deployment's — never replaces it — so restoring
@@ -499,7 +499,7 @@ impl EntityApp {
             // registry and reloaded must not be silently moved back onto the
             // deployment's, which is what a pin scoped to one window did.
             #[cfg(target_arch = "wasm32")]
-            crate::session_config::restore_user_registry_pin();
+            crate::shell::session_config::restore_user_registry_pin();
 
             // **The §4-B surface spawn is NOT here, and that is a finding.** It
             // was, for one run: phase 1 looked like the right home for "what the
@@ -521,7 +521,7 @@ impl EntityApp {
             (cfg_path, cfg, config_was_absent)
         };
 
-        let boot_class = crate::boot::BootClass::classify(
+        let boot_class = crate::adapters::boot::BootClass::classify(
             durable_substrate,
             config_was_absent,
             had_persisted_keypair,
@@ -563,9 +563,9 @@ impl EntityApp {
     /// guard that made that true is documented as costing a second full D23
     /// deadline when it was missing (G1: 3244 ms → 6195 ms); hoisting keeps the
     /// property structurally instead of by a guard someone has to preserve.
-    pub async fn boot_document_read() -> crate::deployment_config::DocumentRead {
-        crate::boot_progress::step("deployment document"); // i18n-ignore — the pre-app boot surface is English by construction (index.html has no i18n); see boot_progress
-        crate::deployment_config::read_document().await
+    pub async fn boot_document_read() -> crate::shell::deployment_config::DocumentRead {
+        crate::adapters::boot::boot_progress::step("deployment document"); // i18n-ignore — the pre-app boot surface is English by construction (index.html has no i18n); see boot_progress
+        crate::shell::deployment_config::read_document().await
     }
 
     /// **Phase 2 of the boot — everything that depends on the per-domain
@@ -589,7 +589,7 @@ impl EntityApp {
     /// surface changes (chrome → the deployment's site) and the overlay re-points
     /// once the home is known. **That was real, and it was an artifact of taking
     /// the boot surface down at the rAF arm — not of the ordering.** The two are
-    /// separate signals now ([`crate::boot_progress`]): the frame loop goes live
+    /// separate signals now ([`crate::adapters::boot::boot_progress`]): the frame loop goes live
     /// early, which is the entire anti-brick property, and the boot surface comes
     /// down when *this* function hands the page over. The user sees the same
     /// single transition they always did. There is no trade left to price, so
@@ -610,7 +610,7 @@ impl EntityApp {
     pub async fn boot_phase2(
         &mut self,
         plan: BootPlan,
-        read: crate::deployment_config::DocumentRead,
+        read: crate::shell::deployment_config::DocumentRead,
     ) {
         const SEED_TIMEOUT_MS: u32 = 5_000;
         let BootPlan {
@@ -772,7 +772,7 @@ impl EntityApp {
                     .as_ref()
                     .and_then(|dc| dc.home_site.as_ref().map(|h| h.peer_id.as_str()))
                     .filter(|p| !p.is_empty());
-                let decision = crate::session_config::decide_home(&cfg, &system_pid, declared);
+                let decision = crate::shell::session_config::decide_home(&cfg, &system_pid, declared);
                 match decision {
                     // **The first contact that failed, run late.** Not a re-key:
                     // nothing was ever adopted, so there is no divergence and no
@@ -785,7 +785,7 @@ impl EntityApp {
                     // Applied over the CURRENT config, never over
                     // `boot_default()`: `apply_to` only sets fields the document
                     // actually declares, so anything it is silent about survives.
-                    crate::session_config::HomeDecision::FirstContact => {
+                    crate::shell::session_config::HomeDecision::FirstContact => {
                         if let Some(dc) = &deployment {
                             tracing::warn!(
                                 new_peer = ?declared,
@@ -800,7 +800,7 @@ impl EntityApp {
                     // The home came from a deployment and the deployment now
                     // names someone else. This is incident A, and adopting is
                     // correct **because the value was theirs**.
-                    crate::session_config::HomeDecision::AdoptDeclared => {
+                    crate::shell::session_config::HomeDecision::AdoptDeclared => {
                         if let (Some(dc), Some(new_peer)) = (&deployment, declared) {
                             tracing::warn!(
                                 stale_peer = %stale_peer,
@@ -817,7 +817,7 @@ impl EntityApp {
                             if let Some(home) = dc.home_site.clone() {
                                 cfg.home_site = home;
                                 cfg.home_site_source =
-                                    crate::session_config::HomeSource::Deployment;
+                                    crate::shell::session_config::HomeSource::Deployment;
                             }
                             // NOTE: the pin used to be adopted HERE, and that was
                             // the defect. It is a routing fact, so it is
@@ -838,7 +838,7 @@ impl EntityApp {
                             // left to detect. An in-memory-only record would
                             // repair whatever happened to be open and nothing
                             // else, ever again.
-                            crate::peer_supersession::persist(
+                            crate::adapters::storage::peer_supersession::persist(
                                 &self.peer_manager,
                                 &system_pid,
                                 &stale_peer,
@@ -862,7 +862,7 @@ impl EntityApp {
                     // is what the health check reads: without it, "we kept your
                     // choice" and "there was nothing to decide" are the same
                     // silence.
-                    crate::session_config::HomeDecision::KeptUserChoice => {
+                    crate::shell::session_config::HomeDecision::KeptUserChoice => {
                         tracing::info!(
                             chosen_peer = %stale_peer,
                             declared_peer = ?declared,
@@ -878,7 +878,7 @@ impl EntityApp {
                     // / `not served`. Nothing it declares about the HOME is
                     // touched: that is this profile's own setting, and adopting
                     // it here is the rejected fix, not the fix.
-                    crate::session_config::HomeDecision::LocalHome => {
+                    crate::shell::session_config::HomeDecision::LocalHome => {
                         tracing::debug!(
                             home_site = %cfg.home_site.id,
                             document = doc_outcome,
@@ -888,7 +888,7 @@ impl EntityApp {
                              and is not adopted from it"
                         );
                     }
-                    crate::session_config::HomeDecision::Unchanged => {}
+                    crate::shell::session_config::HomeDecision::Unchanged => {}
                 }
             }
             // REFRESH the remaining deployer-owned ROUTING knobs from the
@@ -972,7 +972,7 @@ impl EntityApp {
                          deployment's value is the one they want"
                     );
                 }
-                use crate::session_config::{decide_routing_refresh, RoutingRefresh};
+                use crate::shell::session_config::{decide_routing_refresh, RoutingRefresh};
                 // The pin. `cfg.name_registry_pin` is only ever the DEPLOYMENT's
                 // seed — a user's pin lives in the localStorage mirror and wins
                 // at every read via `pinned_registry()` — so refreshing this
@@ -1062,13 +1062,13 @@ impl EntityApp {
                 // Adoption before revalidation — the ordering in note 1, which
                 // the declared set is subject to exactly as the inferred home
                 // re-key is.
-                crate::peer_supersession::adopt_declared(
+                crate::adapters::storage::peer_supersession::adopt_declared(
                     &self.peer_manager,
                     &system_pid,
                     &dc.superseded,
                 )
                 .await;
-                crate::peer_supersession::revalidate(
+                crate::adapters::storage::peer_supersession::revalidate(
                     &self.peer_manager,
                     &system_pid,
                     dc.affirmed_home(),
@@ -1091,7 +1091,7 @@ impl EntityApp {
             // records this boot actually settled on. A boot where nothing moved
             // logs nothing (AP54).
             {
-                let (before, after, resolved) = crate::content_site::origins::supersession_effect(
+                let (before, after, resolved) = crate::domain::content_site::origins::supersession_effect(
                     &self.peer_manager,
                     &system_pid,
                 );
@@ -1148,13 +1148,13 @@ impl EntityApp {
                     .overlay
                     .as_ref()
                     .map(|o| o.repoint_if_retired())
-                    .unwrap_or(crate::views::content_site::model::Hydration::AlreadyResolved);
+                    .unwrap_or(crate::shell::views::content_site::model::Hydration::AlreadyResolved);
                 let windows_asked = self.window_manager.repoint_after_supersession();
                 // Reported only when something actually moved (AP54): a boot
                 // where no publisher was retired is the overwhelming majority
                 // and must stay silent, or the line is noise that teaches the
                 // next reader to skip it.
-                if overlay_moved == crate::views::content_site::model::Hydration::Repointed {
+                if overlay_moved == crate::shell::views::content_site::model::Hydration::Repointed {
                     tracing::info!(
                         windows_asked,
                         "peer-supersession: the overlay was parked on a publisher this boot \
@@ -1203,10 +1203,10 @@ impl EntityApp {
             // branches on it — it exists to be reported, and it is rewritten
             // every boot, which is what keeps it a mirror rather than a second
             // source of truth (AP17/AP30).
-            crate::boot_diagnostics::write_routing_mirror(
+            crate::adapters::boot::boot_diagnostics::write_routing_mirror(
                 &cfg.home_site.peer_id,
                 &cfg.home_site.id,
-                &crate::peer_supersession::snapshot(),
+                &crate::adapters::storage::peer_supersession::snapshot(),
             );
             // Same move for the §6a resolver ceiling: mirror the durable value
             // where a resolution can read it. The shell's `name` verb runs in a
@@ -1214,14 +1214,14 @@ impl EntityApp {
             // where a handle happened to be threaded is the half-reachable-gate
             // shape. Set from the RESOLVED config, so a deployment's value and a
             // returning profile's persisted one land identically.
-            crate::session_config::set_active_resolver_ceiling(cfg.name_resolver_max_ttl_ms);
+            crate::shell::session_config::set_active_resolver_ceiling(cfg.name_resolver_max_ttl_ms);
 
             // And the §7.4 registry pin, by the same mechanism and for the same
             // reason. Setting it from the RESOLVED config is the load-bearing
             // half: a warm boot never re-fetches `/entity-deployment.json`, so a
             // pin installed at fetch time would be present on a cold boot and
             // absent on every one after it — a default that works once [AP22].
-            crate::session_config::set_active_registry_pin(cfg.name_registry_pin.clone());
+            crate::shell::session_config::set_active_registry_pin(cfg.name_registry_pin.clone());
 
             // NOTE: the old "(1.2.5) Warm-boot origin RECONCILE" stood here. It
             // is **retired, not moved** — superseded by the (R1) routing
@@ -1251,7 +1251,7 @@ impl EntityApp {
             if let Some(dc) = &deployment {
                 // Four of these at a 5 s seed timeout each is the bulk of the
                 // bounded worst case the boot audit measures (§2).
-                crate::boot_progress::step("content origins"); // i18n-ignore — the pre-app boot surface is English by construction (index.html has no i18n); see boot_progress
+                crate::adapters::boot::boot_progress::step("content origins"); // i18n-ignore — the pre-app boot surface is English by construction (index.html has no i18n); see boot_progress
                 // Collect the resolved (peer, origin) pairs as we register them,
                 // to hand to the site-discovery warm-up below — sourced here
                 // rather than read back via `list_origins` because the Worker-arm
@@ -1262,7 +1262,7 @@ impl EntityApp {
                     // Expand `""`/`self` to the SPA's own origin (the portable
                     // same-origin CDN case — the registry treats an empty origin
                     // as unregistered, so we store the concrete URL).
-                    let Some(resolved) = crate::deployment_config::expand_origin(origin) else {
+                    let Some(resolved) = crate::shell::deployment_config::expand_origin(origin) else {
                         tracing::warn!(
                             target_peer = %target_peer,
                             "boot_load: deployment-config origin is same-origin but \
@@ -1281,7 +1281,7 @@ impl EntityApp {
                     // which is the only thing that can actually deliver the
                     // stated rationale (AP30 / D24, one layer down from the
                     // record shape).
-                    match crate::content_site::origins::adopt_deployment_origin(
+                    match crate::domain::content_site::origins::adopt_deployment_origin(
                         &self.peer_manager,
                         &system_pid,
                         target_peer,
@@ -1341,7 +1341,7 @@ impl EntityApp {
                 // home the user chose (D25) may name a peer this document does
                 // not host, and taking its origin away is strictly worse than
                 // leaving a row a later document can correct.
-                crate::content_site::origins::unname_withdrawn_origins(
+                crate::domain::content_site::origins::unname_withdrawn_origins(
                     &self.peer_manager,
                     &system_pid,
                     &dc.origins,
@@ -1355,7 +1355,7 @@ impl EntityApp {
                 // on FIRST paint instead of only after a manual navigate. The
                 // origin registration above records *where* a peer is; this
                 // enumerates *what* it hosts (fire-and-forget; manifest-pinned).
-                crate::content_site::discovery::warm_peer_sites(
+                crate::domain::content_site::discovery::warm_peer_sites(
                     &self.peer_manager,
                     &system_pid,
                     warm_targets,
@@ -1377,7 +1377,7 @@ impl EntityApp {
             // offline read work. So the writers come to the readers instead.
             // Runs after the adopt loop, so the source is final before it is
             // copied. See `origins::mirror_to_all_local_peers` for the bound.
-            crate::content_site::origins::mirror_to_all_local_peers(&self.peer_manager).await;
+            crate::domain::content_site::origins::mirror_to_all_local_peers(&self.peer_manager).await;
             // (1.4) Provision the home site — thin-lens, not eager warehouse
             // (boot-closure reframe). The bundled demo is seeded
             // ONLY when `home_site` is the LOCAL demo (empty/system peer +
@@ -1391,13 +1391,13 @@ impl EntityApp {
             // deployment's home site actually is (D5 — boot deps are owned and
             // sequenced, not a construction side-effect; D9 — we seed only what
             // we chose to). Idempotent (gated on the manifest), arm-aware.
-            crate::boot_progress::step("home site"); // i18n-ignore — the pre-app boot surface is English by construction (index.html has no i18n); see boot_progress
+            crate::adapters::boot::boot_progress::step("home site"); // i18n-ignore — the pre-app boot surface is English by construction (index.html has no i18n); see boot_progress
             let home_peer = cfg.home_site.peer_id.clone();
             let home_id = cfg.home_site.id.clone();
             let home_loc = cfg.home_site.loc.clone();
             let home_is_local = home_peer.is_empty() || home_peer == system_pid;
-            if home_is_local && home_id == crate::views::content_site::DEMO_SITE_ID {
-                crate::views::content_site::ensure_demo_site(&self.peer_manager, &system_pid);
+            if home_is_local && home_id == crate::shell::views::content_site::DEMO_SITE_ID {
+                crate::shell::views::content_site::ensure_demo_site(&self.peer_manager, &system_pid);
                 tracing::info!(
                     home_site = %home_id,
                     "boot_load: provisioned bundled demo home site (local offline floor)"
@@ -1439,13 +1439,13 @@ impl EntityApp {
                         home_peer = %home_peer,
                         "boot_load: remote home origin came from the deployment config"
                     );
-                } else if let Some(origin) = crate::session_config::home_origin_default() {
+                } else if let Some(origin) = crate::shell::session_config::home_origin_default() {
                     match self
                         .peer_manager
                         .put_if_absent(
                             &system_pid,
-                            crate::content_site::origins::origin_path(&system_pid, &home_peer),
-                            crate::content_site::origins::origin_entity(&origin),
+                            crate::domain::content_site::origins::origin_path(&system_pid, &home_peer),
+                            crate::domain::content_site::origins::origin_entity(&origin),
                             SEED_TIMEOUT_MS,
                         )
                         .await
@@ -1481,7 +1481,7 @@ impl EntityApp {
                         .peer_manager
                         .get_entity_async(
                             &system_pid,
-                            &crate::content_site::origins::origin_path(&system_pid, &home_peer),
+                            &crate::domain::content_site::origins::origin_path(&system_pid, &home_peer),
                         )
                         .await
                         .ok()
@@ -1574,7 +1574,7 @@ impl EntityApp {
                     // `?window=` is a developer override for the SURFACE, not
                     // for an address — the query grammar is `{peer}:{type}` and
                     // widening it to carry a URI is a separate decision.
-                    crate::session_config::BootSurface::Window {
+                    crate::shell::session_config::BootSurface::Window {
                         peer_id,
                         window_type,
                         target: None,
@@ -1605,7 +1605,7 @@ impl EntityApp {
             self.restore_windows(restorable, &system_pid, enabled);
 
             // ⭐ **Steps — the deployment's `startup`, then a link's `?open=` /
-            // `?layout=`** (`B-134`, `crate::open_link`, design §4). After the
+            // `?layout=`** (`B-134`, `crate::domain::open_link`, design §4). After the
             // restore, so the window a link names is the last one opened and the
             // one in front. A link is ephemeral like `?site=`: read here, written
             // nowhere. `layouts` are the document's, read live, never stored.
@@ -1616,12 +1616,12 @@ impl EntityApp {
             let layouts = document.as_ref().map_or(&no_layouts, |d| &d.layouts);
             if first_visit {
                 if let Some(startup) = document.as_ref().map(|d| &d.startup).filter(|s| !s.is_empty()) {
-                    let links = crate::open_link::expand(startup, layouts, &system_pid);
+                    let links = crate::domain::open_link::expand(startup, layouts, &system_pid);
                     self.apply_open_links(links, &system_pid, "startup");
                 }
             }
             let search = web_sys::window().and_then(|w| w.location().search().ok()).unwrap_or_default();
-            let links = crate::open_link::expand(&crate::open_link::steps_from_query(&search), layouts, &system_pid);
+            let links = crate::domain::open_link::expand(&crate::domain::open_link::steps_from_query(&search), layouts, &system_pid);
             self.apply_open_links(links, &system_pid, "link");
         }
         // (1.5) Deep-link override: `?site={peer}/{site}/{page}` boots straight
@@ -1634,7 +1634,7 @@ impl EntityApp {
         // peer's id; a real peer-id routes through the resolver (origins/HTTP-poll).
         if let Some((peer, site, page)) = site_deeplink_override() {
             let is_self =
-                peer == crate::content_site::paths::SELF_PEER || peer.is_empty();
+                peer == crate::domain::content_site::paths::SELF_PEER || peer.is_empty();
             let target_peer = if is_self { system_pid.clone() } else { peer };
             // A real (non-`self`) peer-id deep link addresses content published
             // same-origin at `/{peer}/sites/…` (the static→live round-trip from a
@@ -1646,13 +1646,13 @@ impl EntityApp {
             // rather than a local read that 404s as "No site manifest". Mirrors the
             // §1.3 deployment-config origin registration above.
             if !is_self {
-                if let Some(resolved) = crate::deployment_config::expand_origin("") {
+                if let Some(resolved) = crate::shell::deployment_config::expand_origin("") {
                     match self
                         .peer_manager
                         .put_if_absent(
                             &system_pid,
-                            crate::content_site::origins::origin_path(&system_pid, &target_peer),
-                            crate::content_site::origins::origin_entity(&resolved),
+                            crate::domain::content_site::origins::origin_path(&system_pid, &target_peer),
+                            crate::domain::content_site::origins::origin_entity(&resolved),
                             SEED_TIMEOUT_MS,
                         )
                         .await
@@ -1693,8 +1693,8 @@ impl EntityApp {
                 .peer_manager
                 .put_if_absent(
                     &primary_pid,
-                    crate::content_site::origins::origin_path(&primary_pid, REMOTE_FIXTURE_PEER),
-                    crate::content_site::origins::origin_entity("/remote-fixture"),
+                    crate::domain::content_site::origins::origin_path(&primary_pid, REMOTE_FIXTURE_PEER),
+                    crate::domain::content_site::origins::origin_entity("/remote-fixture"),
                     SEED_TIMEOUT_MS,
                 )
                 .await
@@ -1723,9 +1723,9 @@ impl EntityApp {
         // ordinary boot pays for it. A probe of the storage layer has to run
         // where the storage layer is up and nothing else is competing for it.
         #[cfg(all(target_arch = "wasm32", feature = "probes"))]
-        if crate::revision_probe::requested() {
-            let reports = crate::revision_probe::run(&self.peer_manager, &primary_pid).await;
-            crate::revision_probe::publish(&reports);
+        if crate::probes::revision_probe::requested() {
+            let reports = crate::probes::revision_probe::run(&self.peer_manager, &primary_pid).await;
+            crate::probes::revision_probe::publish(&reports);
         }
 
         // (2c) `?share_probe` — `B-105`. Does a share actually author a
@@ -1742,25 +1742,25 @@ impl EntityApp {
         // the Worker arm's cache mirror seeds, which only exists while the
         // storage layer is coming up.
         #[cfg(all(target_arch = "wasm32", feature = "probes"))]
-        if crate::share_probe::requested() {
-            let report = crate::share_probe::run(&self.peer_manager, &primary_pid).await;
-            crate::share_probe::publish(&report);
+        if crate::probes::share_probe::requested() {
+            let report = crate::probes::share_probe::run(&self.peer_manager, &primary_pid).await;
+            crate::probes::share_probe::publish(&report);
         }
 
         // (2c') `?same_pass_probe` — `B-178` step 5's measurement. Awaited, as
         // the share probe is: it waits on IndexedDB's commit and nothing else.
         #[cfg(all(target_arch = "wasm32", feature = "probes"))]
-        crate::same_pass_probe::run_if_requested(&self.peer_manager, &primary_pid).await;
+        crate::probes::same_pass_probe::run_if_requested(&self.peer_manager, &primary_pid).await;
 
         // (2d) `?commit_probe` — core-rust `K-47`'s wire falsifier. ⛔ **Spawned,
         // unlike the two above** (`D23`): it dials a network peer and then waits
         // on the gate's signals, so awaiting it here would hold the boot path on
         // the network. See `commit_probe`'s module doc.
         #[cfg(all(target_arch = "wasm32", feature = "probes"))]
-        if let Some((address, subscriber)) = crate::commit_probe::requested() {
+        if let Some((address, subscriber)) = crate::probes::commit_probe::requested() {
             if let Some(handle) = self.peer_manager.dispatch_handle(&primary_pid) {
                 let connect = self.peer_manager.connect_peer(&primary_pid, address);
-                wasm_bindgen_futures::spawn_local(crate::commit_probe::run(
+                wasm_bindgen_futures::spawn_local(crate::probes::commit_probe::run(
                     handle,
                     primary_pid.clone(),
                     connect,

@@ -4,20 +4,20 @@
 //! filesystem, browsed one directory at a time via remote `list` ops. This
 //! cache holds the fetched listings + the ephemeral tree state (which folders
 //! are open, which file is selected) so the window can render a hierarchical
-//! tree — reusing the shared [`crate::views::entity_tree::tree`] machinery
+//! tree — reusing the shared [`crate::shell::views::entity_tree::tree`] machinery
 //! (the same `TreeNode`/`VisibleRow` the Entity Tree and Site Creator use),
 //! just with a remote FS data source instead of the local entity tree.
 //!
 //! Cloneable (`Arc<Mutex<_>>`) so an async `list` task can hold a clone and
 //! write results back after it resolves, then flip the window's [`DirtyFlag`]
-//! (mirrors the [`crate::event_log_cache`] pattern). State is deliberately
+//! (mirrors the [`crate::shell::event_log_cache`] pattern). State is deliberately
 //! **ephemeral** — a transient view of remote FS state, not persisted (no tree
 //! pollution); it rebuilds on demand and resets when the target changes.
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex};
 
-use crate::views::entity_tree::tree::{
+use crate::shell::views::entity_tree::tree::{
     flatten_visible, insert_folder, insert_or_update, restore_expanded, TreeNode,
 };
 
@@ -373,7 +373,7 @@ impl FsBrowseCache {
 
     /// [`apply_offers`](Self::apply_offers) for a request that is still current.
     /// `false` for a stale answer, and otherwise whether anything changed.
-    pub fn apply_offers_for(&self, ticket: &OffersTicket, offers: Vec<crate::file_offer::FileOffer>) -> bool {
+    pub fn apply_offers_for(&self, ticket: &OffersTicket, offers: Vec<crate::domain::files::file_offer::FileOffer>) -> bool {
         {
             let mut inner = self.inner.lock().unwrap();
             if !Self::offers_ticket_is_current(&inner, ticket) {
@@ -480,7 +480,7 @@ impl FsBrowseCache {
     /// repaired the state silently, and the window sat on the "Browse shared
     /// files" button with a perfectly good listing behind it — for every Refresh
     /// after the first, forever.
-    pub fn apply_offers(&self, offers: Vec<crate::file_offer::FileOffer>) -> bool {
+    pub fn apply_offers(&self, offers: Vec<crate::domain::files::file_offer::FileOffer>) -> bool {
         let mut inner = self.inner.lock().unwrap();
         let mut changed = false;
         if !offers.is_empty() {
@@ -554,8 +554,8 @@ impl FsBrowseCache {
     /// **How to fetch the selected file** — the model boundary the whole
     /// transparency argument rests on. One `match` here, and every surface
     /// above it (the row, the button, the DOM, the action) is peer-kind-blind.
-    pub fn selected_pull(&self) -> Option<crate::action::PullPlan> {
-        use crate::action::PullPlan;
+    pub fn selected_pull(&self) -> Option<crate::shell::action::PullPlan> {
+        use crate::shell::action::PullPlan;
         let inner = self.inner.lock().unwrap();
         let sel = inner.selected.as_ref()?;
         let node = inner.nodes.get(sel).filter(|n| !n.is_dir)?;
@@ -932,9 +932,9 @@ mod tests {
         assert!(names.iter().any(|n| n == "offered.bin"), "the offer survives: {names:?}");
     }
 
-    pub(super) fn offer(name: &str, bytes: &[u8]) -> crate::file_offer::FileOffer {
-        let (blob, _) = crate::file_offer::chunk_bytes(bytes).unwrap();
-        crate::file_offer::FileOffer {
+    pub(super) fn offer(name: &str, bytes: &[u8]) -> crate::domain::files::file_offer::FileOffer {
+        let (blob, _) = crate::domain::files::file_offer::chunk_bytes(bytes).unwrap();
+        crate::domain::files::file_offer::FileOffer {
             name: name.to_string(),
             size: bytes.len() as u64,
             blob: blob.content_hash,
@@ -969,7 +969,7 @@ mod tests {
 
     #[test]
     fn the_pull_plan_is_where_the_two_kinds_of_peer_diverge() {
-        use crate::action::PullPlan;
+        use crate::shell::action::PullPlan;
         let c = FsBrowseCache::new();
         c.apply_listing("", vec![child("doc.txt", false)]);
         let off = offer("photo.jpg", b"not really a jpeg");
@@ -1043,9 +1043,9 @@ mod tests {
         // into a hash to fetch. If those two ever disagree the Pull button
         // silently stops working, so pin the pair here.
         let off = offer("x.bin", b"round trip");
-        assert_eq!(crate::file_offer::hash_from_id(&off.id()).unwrap(), off.blob);
-        assert!(crate::file_offer::hash_from_id("not-hex").is_err());
-        assert!(crate::file_offer::hash_from_id("abc").is_err(), "odd length is not hex");
+        assert_eq!(crate::domain::files::file_offer::hash_from_id(&off.id()).unwrap(), off.blob);
+        assert!(crate::domain::files::file_offer::hash_from_id("not-hex").is_err());
+        assert!(crate::domain::files::file_offer::hash_from_id("abc").is_err(), "odd length is not hex");
     }
 }
 

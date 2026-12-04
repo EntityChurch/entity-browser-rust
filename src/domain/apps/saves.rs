@@ -23,7 +23,7 @@
 //! **A save crossing to another peer carries what it is.** [`SaveBundle`] wraps
 //! the opaque state with the R12 key it belongs to, so the receiving side
 //! files it against the right app instead of trusting a filename. The bytes
-//! ride the ordinary file-offer path ([`crate::file_offer`]) — pull, never
+//! ride the ordinary file-offer path ([`crate::domain::files::file_offer`]) — pull, never
 //! push: a stranger does not write into your tree.
 
 use entity_entity::Entity;
@@ -31,7 +31,7 @@ use entity_hash::Hash;
 
 use super::format::{AppSave, APP_SAVE_TYPE};
 use crate::app_paths::{self, APP_ID};
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 
 /// Entity type for a save packaged for another peer. Distinct from
 /// [`APP_SAVE_TYPE`] on purpose: a bundle is a *transfer* envelope, and a
@@ -217,7 +217,7 @@ impl SaveBundle {
         Entity::new(SAVE_BUNDLE_TYPE, data).unwrap()
     }
 
-    /// The bytes to hand to [`crate::file_offer::offer_file`].
+    /// The bytes to hand to [`crate::domain::files::file_offer::offer_file`].
     pub fn to_bytes(&self) -> Vec<u8> {
         self.to_entity().data
     }
@@ -282,14 +282,14 @@ pub enum BackupOutcome {
 }
 
 /// Snapshot one app's live save under `now_ms`. `copied` runs once the copy
-/// is written (see [`crate::writer_handle::copy_entity`]) — only for `BackedUp`.
+/// is written (see [`crate::adapters::entity::writer_handle::copy_entity`]) — only for `BackedUp`.
 pub fn backup_live(
     peers: &Peers,
-    writer: &crate::writer_handle::WriterHandle,
+    writer: &crate::adapters::entity::writer_handle::WriterHandle,
     peer_id: &str,
     key: &str,
     now_ms: u64,
-    copied: impl FnOnce(crate::writer_handle::Copied) + 'static,
+    copied: impl FnOnce(crate::adapters::entity::writer_handle::Copied) + 'static,
 ) -> BackupOutcome {
     let live = app_paths::app_save_path(APP_ID, peer_id, key);
     if !peers.has_entity(peer_id, &live) {
@@ -299,7 +299,7 @@ pub fn backup_live(
         return BackupOutcome::Unchanged;
     }
     // Copied with an await: a large save is on disk (`B-153`).
-    crate::writer_handle::copy_entity(writer, live, app_paths::app_backup_path(APP_ID, peer_id, key, now_ms), copied);
+    crate::adapters::entity::writer_handle::copy_entity(writer, live, app_paths::app_backup_path(APP_ID, peer_id, key, now_ms), copied);
     BackupOutcome::BackedUp
 }
 
@@ -308,17 +308,17 @@ pub fn backup_live(
 /// `copied` as for [`backup_live`].
 pub fn restore_backup(
     peers: &Peers,
-    writer: &crate::writer_handle::WriterHandle,
+    writer: &crate::adapters::entity::writer_handle::WriterHandle,
     peer_id: &str,
     key: &str,
     stamp: u64,
-    copied: impl FnOnce(crate::writer_handle::Copied) + 'static,
+    copied: impl FnOnce(crate::adapters::entity::writer_handle::Copied) + 'static,
 ) -> bool {
     let from = app_paths::app_backup_path(APP_ID, peer_id, key, stamp);
     if !peers.has_entity(peer_id, &from) {
         return false;
     }
-    crate::writer_handle::copy_entity(writer, from, app_paths::app_save_path(APP_ID, peer_id, key), copied);
+    crate::adapters::entity::writer_handle::copy_entity(writer, from, app_paths::app_save_path(APP_ID, peer_id, key), copied);
     true
 }
 
@@ -327,7 +327,7 @@ pub fn restore_backup(
 /// keeps the blob alive.
 pub fn drop_backup(
     peers: &Peers,
-    writer: &crate::writer_handle::WriterHandle,
+    writer: &crate::adapters::entity::writer_handle::WriterHandle,
     peer_id: &str,
     key: &str,
     stamp: u64,
@@ -373,7 +373,7 @@ pub enum ImportOutcome {
 /// is [`ImportOutcome::Unattributed`].
 ///
 /// `written` runs with the outcome once the import is written (queued — say
-/// *imported* through [`crate::monitor::save_ack`], once it is on disk), and
+/// *imported* through [`crate::shell::monitor::save_ack`], once it is on disk), and
 /// may run before this returns; never for `Unattributed`, which is returned.
 /// ⛔ **`written`'s outcome is the answer**: the returned `ImportedReplacing` is
 /// what was attempted, and `written` may yet say
@@ -382,7 +382,7 @@ pub enum ImportOutcome {
 /// and a put made beside it replaced the save before it was copied.
 pub fn import_bundle(
     peers: &Peers,
-    writer: &crate::writer_handle::WriterHandle,
+    writer: &crate::adapters::entity::writer_handle::WriterHandle,
     peer_id: &str,
     bundle: &SaveBundle,
     publishers_of_id: &[String],
@@ -401,7 +401,7 @@ pub fn import_bundle(
     let replaced = peers.has_entity(peer_id, &live);
     let outcome = if replaced { ImportOutcome::ImportedReplacing } else { ImportOutcome::Imported };
     type Pending<W> = std::rc::Rc<
-        std::cell::RefCell<Option<(crate::writer_handle::WriterHandle, String, entity_entity::Entity, W)>>,
+        std::cell::RefCell<Option<(crate::adapters::entity::writer_handle::WriterHandle, String, entity_entity::Entity, W)>>,
     >;
     // Settled once: by the put (after the backup's copy, when there is one),
     // or by a refusal that writes nothing.
@@ -427,10 +427,10 @@ pub fn import_bundle(
             settle(
                 &after_copy,
                 match copied {
-                    crate::writer_handle::Copied::Done => attempted,
+                    crate::adapters::entity::writer_handle::Copied::Done => attempted,
                     // Nothing there by the time it was read: nothing is replaced.
-                    crate::writer_handle::Copied::Nothing => ImportOutcome::Imported,
-                    crate::writer_handle::Copied::Unreadable => ImportOutcome::NotImportedUnreadable,
+                    crate::adapters::entity::writer_handle::Copied::Nothing => ImportOutcome::Imported,
+                    crate::adapters::entity::writer_handle::Copied::Unreadable => ImportOutcome::NotImportedUnreadable,
                 },
             )
         }) == BackupOutcome::BackedUp;
@@ -448,7 +448,7 @@ pub fn import_bundle(
 /// is what a person importing it later wants to know; a live save's is `now_ms`.
 /// `app_name` is advisory (see [`SaveBundle::app_name`]).
 pub async fn bundle_at(
-    writer: &crate::writer_handle::WriterHandle,
+    writer: &crate::adapters::entity::writer_handle::WriterHandle,
     peer_id: &str,
     key: &str,
     stamp: Option<u64>,
@@ -520,7 +520,7 @@ impl FileImport {
 #[allow(clippy::too_many_arguments)] // `import_bundle`'s facts, plus the file's
 pub fn import_file(
     peers: &Peers,
-    writer: &crate::writer_handle::WriterHandle,
+    writer: &crate::adapters::entity::writer_handle::WriterHandle,
     peer_id: &str,
     file_name: &str,
     bytes: &[u8],
@@ -547,7 +547,7 @@ pub fn import_file(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::apps::identity::state_key_segment;
+    use crate::domain::apps::identity::state_key_segment;
 
     const PUB_A: &str = "2KPublisherAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
     const PUB_B: &str = "2KPublisherBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
@@ -580,7 +580,7 @@ mod tests {
             saved_at_ms: 1,
         };
         let done = std::rc::Rc::new(std::cell::Cell::new(false));
-        let outcome = crate::writer_handle::deferred::spawn_after(|| {
+        let outcome = crate::adapters::entity::writer_handle::deferred::spawn_after(|| {
             let d = done.clone();
             import_bundle(&peers, &writer, &pid, &bundle, &[], 2_000, move |_| d.set(true))
         });
@@ -640,7 +640,7 @@ mod tests {
     /// would destroy the only copy while saying it was backed up.
     #[tokio::test]
     async fn an_unreadable_save_is_not_no_save_and_an_import_will_not_replace_it() {
-        use crate::writer_handle::Copied;
+        use crate::adapters::entity::writer_handle::Copied;
         let store = std::sync::Arc::new(entity_store::testing::ColdBodiesStore::new());
         let (peers, pid) = Peers::new_direct_over_store(store.clone());
         let writer = peers.writer_handle_for(&pid).expect("writer");

@@ -46,14 +46,14 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 use web_sys::MessageEvent;
 
-use crate::dom::programs::{display_list_driver, now_ms, sleep_ms, text_driver, with_timeout};
-use crate::peers::Peers;
-use crate::program_host::bundle::{digest_hex, Bundle, EMBEDDED_PROGRAMS};
-use crate::program_host::descriptor::{
+use crate::shell::dom::programs::{display_list_driver, now_ms, sleep_ms, text_driver, with_timeout};
+use crate::adapters::entity::peers::Peers;
+use crate::domain::apps::program_host::bundle::{digest_hex, Bundle, EMBEDDED_PROGRAMS};
+use crate::domain::apps::program_host::descriptor::{
     scene_text, scene_u64, ProgramDescriptor, SHAPE_DISPLAY_LIST, SHAPE_TEXT,
 };
-use crate::program_host::host;
-use crate::program_host::shapes;
+use crate::domain::apps::program_host::host;
+use crate::domain::apps::program_host::shapes;
 
 /// The display shapes this host drives. Combined with
 /// [`input::SUPPORTED_INPUT_SHAPES`] to form the admission capability set — a
@@ -78,7 +78,7 @@ thread_local! {
 
 /// Boot the stripped app-host for the named program and return once the ③α client
 /// is armed. Any later work (state emission) is driven by callbacks the client
-/// installs. Errors bubble to the caller (`main::start`), which logs them.
+/// installs. Errors bubble to the caller (`shell::app::start::start`), which logs them.
 pub async fn run(program: &str) -> Result<(), JsValue> {
     tracing::info!(program, "app-host: stripped boot");
 
@@ -620,8 +620,8 @@ fn render_frame(
                 // Defence in depth — admission (`desc.admit`) already gated the
                 // display shape to the supported set, so this is unreachable in
                 // practice; a loud diagnostic marker, never a silent blank (D13).
-                let el = crate::dom::util::create_element("div");
-                crate::dom::util::set_text(
+                let el = crate::shell::dom::util::create_element("div");
+                crate::shell::dom::util::set_text(
                     &el,
                     // i18n-ignore — diagnostic; unreachable past admission.
                     &format!("app-host: no driver for display shape {other:?}"),
@@ -663,7 +663,7 @@ struct HostControls {
 /// programs and (via the bridge) across frontends. The buttons only set
 /// shared flags; the tick loop, which owns the peer, does the work.
 fn build_host_controls() -> HostControls {
-    use crate::dom::util;
+    use crate::shell::dom::util;
     let paused = Rc::new(Cell::new(false));
     let reset = Rc::new(Cell::new(false));
     let step = Rc::new(Cell::new(false));
@@ -734,7 +734,7 @@ fn build_host_controls() -> HostControls {
 /// the `.ah-chip` styling with the input-source chips so the whole chrome reads as
 /// one control language.
 fn chip(glyph: &str, aria: &str, data_attr: &str) -> web_sys::Element {
-    use crate::dom::util;
+    use crate::shell::dom::util;
     let b = util::create_element("button");
     util::set_attr(&b, "type", "button");
     util::set_attr(&b, "class", "ah-chip");
@@ -847,11 +847,11 @@ fn post_to_host(msg_type: &str, state: Option<&js_sys::Object>) {
 }
 
 /// Post `x-stats` — *how much of the shared main thread this payload used, over
-/// what span* ([`crate::monitor::MSG_STATS`]).
+/// what span* ([`crate::shell::monitor::MSG_STATS`]).
 ///
 /// # A compute program runs in an IFRAME, so no host-side hook can see its cost
 ///
-/// `src/domain/program_host/` looks in-process and is not: a Programs window delivers
+/// `src/domain/apps/program_host/` looks in-process and is not: a Programs window delivers
 /// `index.html?app-host={key}` through the same `dom::games::render_player` an
 /// app uses, so the tick loop is a **separate WASM instance in a separate
 /// document**, with its own `monitor::sampler` thread-local that nothing reads.
@@ -878,7 +878,7 @@ fn post_stats_to_host(busy_ms: f64, span_ms: f64) {
         let _ = js_sys::Reflect::set(&out, &JsValue::from_str(k), v);
     };
     set("source", &JsValue::from_str(APP_SOURCE));
-    set("type", &JsValue::from_str(crate::monitor::MSG_STATS));
+    set("type", &JsValue::from_str(crate::shell::monitor::MSG_STATS));
     set("busy_ms", &JsValue::from_f64(busy_ms));
     set("span_ms", &JsValue::from_f64(span_ms));
     let _ = parent.post_message(&out, "*");

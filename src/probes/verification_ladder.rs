@@ -10,7 +10,7 @@
 //!
 //! ## The one property the whole thing turns on
 //!
-//! [`crate::feed_read::attribute`] takes **no store, no index and no source**.
+//! [`crate::domain::feed::feed_read::attribute`] takes **no store, no index and no source**.
 //! It derives the author's public key from the author's *peer id* and rebuilds
 //! the expected signer identity hash locally, so rung 1 costs **two bodies and
 //! a string** and reaches back to no origin at all. That is not an
@@ -19,7 +19,7 @@
 //! delete the publisher's entire tree before it verifies anything.
 //!
 //! Root-anchored evidence cannot do this, and the reason is structural rather
-//! than a matter of cost: [`crate::content_site::signed_fetch::SignedSession`]
+//! than a matter of cost: [`crate::domain::content_site::signed_fetch::SignedSession`]
 //! resolves a **key against a source**, re-fetching the manifest every time so
 //! the `seq` floor stays meaningful. There is no verb anywhere in the cohort
 //! that takes *(entity, root, path)* and answers *"is this in that root"* —
@@ -50,12 +50,12 @@ use std::path::Path;
 use entity_entity::Entity;
 use entity_hash::Hash;
 
-use crate::content_site::http_poll::{crack_pointer, verify_and_decode};
-use crate::content_site::signed_root::RootProjector;
-use crate::embed::{EmbedData, EmbedNode, EmbedPayload};
-use crate::feed::{entry_key, signature_key, FeedEntry};
-use crate::feed_publish::publish_feed;
-use crate::feed_read::{attribute, Attribution, Unattributed};
+use crate::domain::content_site::http_poll::{crack_pointer, verify_and_decode};
+use crate::domain::content_site::signed_root::RootProjector;
+use crate::base::embed::{EmbedData, EmbedNode, EmbedPayload};
+use crate::domain::feed::{entry_key, signature_key, FeedEntry};
+use crate::domain::feed::feed_publish::publish_feed;
+use crate::domain::feed::feed_read::{attribute, Attribution, Unattributed};
 
 const NOW: u64 = 1_757_000_000_000;
 
@@ -246,9 +246,9 @@ fn a_feed_publish_mints_one_signature_per_entry_and_one_over_the_root() {
 /// omission, and the only place that is visible is what landed on disk.
 #[test]
 fn a_site_page_was_never_given_a_signature_to_carry() {
-    use crate::site_format::{NavItem, SiteManifest, SitePage};
-    use crate::content_site::publish_writer::emit_owned_sites;
-    use crate::content_site::read::OwnedSite;
+    use crate::base::site_format::{NavItem, SiteManifest, SitePage};
+    use crate::domain::content_site::publish_writer::emit_owned_sites;
+    use crate::domain::content_site::read::OwnedSite;
 
     let dir = tempfile::tempdir().unwrap();
     let mut root = RootProjector::new(identity()).unwrap();
@@ -311,11 +311,11 @@ fn a_site_page_was_never_given_a_signature_to_carry() {
 /// no claim about *now*.
 #[test]
 fn a_carried_snapshot_is_refused_once_the_author_publishes_again() {
-    use crate::content_site::publish_layout::PublishLayout;
-    use crate::content_site::signed_fetch::{PinnedPublisher, SignedFetchError, SignedSession};
-    use crate::feed::index_head_key;
-    use crate::feed_gather::DirOrigin;
-    use crate::feed_read::block_on;
+    use crate::domain::content_site::publish_layout::PublishLayout;
+    use crate::domain::content_site::signed_fetch::{PinnedPublisher, SignedFetchError, SignedSession};
+    use crate::domain::feed::index_head_key;
+    use crate::domain::feed::feed_gather::DirOrigin;
+    use crate::domain::feed::feed_read::block_on;
 
     let carried = tempfile::tempdir().unwrap();
     let current = tempfile::tempdir().unwrap();

@@ -74,7 +74,7 @@ pub fn format_day(ms: u64) -> String {
 /// instead of by comparing hash prefixes. The label is the
 /// already-system-backed `PeerMetadata.label` — not a UI-only shadow.
 #[allow(dead_code)]
-pub fn display_name(peers: &crate::peers::Peers, pid: &str) -> String {
+pub fn display_name(peers: &crate::adapters::entity::peers::Peers, pid: &str) -> String {
     peers
         .peer_metadata(pid)
         .and_then(|m| m.label)

@@ -27,10 +27,10 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use crate::site_format::{NavItem, SiteManifest, SitePage};
+use crate::base::site_format::{NavItem, SiteManifest, SitePage};
 use super::paths::SITE_URL_PREFIX;
 use super::{paths, read, static_export};
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 
 /// Default output directory when none is given on the command line. Lives
 /// under `dist/` (git-ignored), served by `make serve` / any static server.
@@ -104,7 +104,7 @@ const INFO_SITE_ID: &str = "entity-info";
 ///   deployment did not supply — is a different surface entirely.
 /// - `--startup=STEPS` (with `--deployment-config`) — what a visitor's **first**
 ///   visit opens, spelled as a link's query: `open=app:sudoku&layout=reading`
-///   (`B-134`; [`crate::open_link`]). Replaces the domain's `startup`; a
+///   (`B-134`; [`crate::domain::open_link`]). Replaces the domain's `startup`; a
 ///   publish without the flag keeps it (to drop it, edit the document).
 /// - `--layout=NAME=STEPS` (repeatable, with `--deployment-config`) — a named
 ///   step list a `?layout=NAME` link applies. `NAME` is `[a-z0-9-]`; merged by
@@ -264,7 +264,7 @@ pub fn run(args: &[String]) -> ExitCode {
     // `--ingest-feed=<dir>` is the third axis's front door: a directory of
     // authored posts (`*.md` with a `+++` TOML block carrying `created_at`),
     // ingested into the tree and then read back out of it like the other two.
-    // See `crate::feed_ingest` — the date is required, not taken from the
+    // See `crate::domain::feed::feed_ingest` — the date is required, not taken from the
     // filesystem, because mtime makes a publish irreproducible.
     let ingest_feed: Option<PathBuf> = args
         .iter()
@@ -399,7 +399,7 @@ pub fn run(args: &[String]) -> ExitCode {
             );
             return ExitCode::FAILURE;
         }
-        match crate::open_target::parse(&config_window_target) {
+        match crate::domain::open_target::parse(&config_window_target) {
             None => {
                 eprintln!(
                     "publish --window-target={config_window_target:?}: not a readable entity \
@@ -408,10 +408,10 @@ pub fn run(args: &[String]) -> ExitCode {
                 );
                 return ExitCode::FAILURE;
             }
-            Some(address) => match crate::open_target::route(&address) {
-                crate::open_target::Routing::Viewer(w)
+            Some(address) => match crate::domain::open_target::route(&address) {
+                crate::domain::open_target::Routing::Viewer(w)
                     if crate::base::deployment::canonical_window_type(&config_window_type) == w => {}
-                crate::open_target::Routing::Viewer(w) => {
+                crate::domain::open_target::Routing::Viewer(w) => {
                     eprintln!(
                         "publish --window-target={config_window_target:?}: that address opens \
                          in {w:?}, but --window-type={config_window_type:?}. A window cannot \
@@ -490,7 +490,7 @@ pub fn run(args: &[String]) -> ExitCode {
         eprintln!(
             "publish --gather: a mirror is bound at {}… under the gatherer, and \
              --bare-root manages no {{peer}}/ projection to bind it in — drop one.",
-            crate::feed::mirror_prefix()
+            crate::domain::feed::mirror_prefix()
         );
         return ExitCode::FAILURE;
     }
@@ -570,7 +570,7 @@ pub fn run(args: &[String]) -> ExitCode {
     };
 
     let carries_nothing =
-        crate::publish_axes::axes(&peer_id, &sites, &app_sets, feed.as_ref(), &mirrors)
+        crate::domain::publish_axes::axes(&peer_id, &sites, &app_sets, feed.as_ref(), &mirrors)
             .iter()
             .all(|a| a.incoming() == 0);
     if sites.is_empty() && (site_shaped || carries_nothing) {
@@ -597,7 +597,7 @@ pub fn run(args: &[String]) -> ExitCode {
     //
     // - **`home_site` is omitted** — see [`emit_deployment_config`]. Measured
     //   rather than assumed: with no `home_site` the document affirms no peer
-    //   ([`crate::deployment_config::DeploymentConfig::affirmed_home`] returns
+    //   ([`crate::shell::deployment_config::DeploymentConfig::affirmed_home`] returns
     //   `""`), `stale_against_declared` filters the empty peer out, an empty
     //   `current` drops nothing, and `decide_home` answers `Unchanged`. So a
     //   site-free domain is inert for every returning profile rather than
@@ -842,15 +842,15 @@ struct DeployConfigSpec {
     /// **`--startup=STEPS` — what a first visit opens** ([`parse_step_flags`],
     /// `B-134`). `None` = the flag was not given: the domain's existing
     /// `startup` stays.
-    startup: Option<Vec<crate::open_link::Step>>,
+    startup: Option<Vec<crate::domain::open_link::Step>>,
     /// **`--layout=NAME=STEPS`, repeatable — named step lists**, merged by
     /// name onto the domain's `layouts`.
-    layouts: std::collections::BTreeMap<String, Vec<crate::open_link::Step>>,
+    layouts: std::collections::BTreeMap<String, Vec<crate::domain::open_link::Step>>,
 }
 
 /// **`--startup=STEPS` and `--layout=NAME=STEPS`, read and refused here** —
 /// `STEPS` is a link's query spelling (`open=app:a&layout=b`,
-/// [`crate::open_link::steps_from_query`]), so a deployer writes the same
+/// [`crate::domain::open_link::steps_from_query`]), so a deployer writes the same
 /// thing they would share.
 ///
 /// Refuses, before anything is written: an empty step list, a layout name
@@ -860,10 +860,10 @@ struct DeployConfigSpec {
 /// A `layout` step naming a layout is checked at emit, against the merged
 /// document, because another publish may have declared it.
 /// `--startup`'s steps, and each `--layout`'s by name.
-type StepFlags = (Option<Vec<crate::open_link::Step>>, std::collections::BTreeMap<String, Vec<crate::open_link::Step>>);
+type StepFlags = (Option<Vec<crate::domain::open_link::Step>>, std::collections::BTreeMap<String, Vec<crate::domain::open_link::Step>>);
 
 fn parse_step_flags(startup: Option<&str>, layouts: &[String]) -> Result<StepFlags, String> {
-    use crate::open_link::{one, steps_from_query, OpenLink, Step};
+    use crate::domain::open_link::{one, steps_from_query, OpenLink, Step};
     let read = |what: &str, raw: &str| -> Result<Vec<Step>, String> {
         let steps = steps_from_query(raw);
         if steps.is_empty() {
@@ -903,8 +903,8 @@ fn parse_step_flags(startup: Option<&str>, layouts: &[String]) -> Result<StepFla
 }
 
 /// Steps as the document carries them: `[{"open": "…"}, {"layout": "…"}]`.
-fn steps_json(steps: &[crate::open_link::Step]) -> serde_json::Value {
-    use crate::open_link::{Step, LAYOUT_PARAM, OPEN_PARAM};
+fn steps_json(steps: &[crate::domain::open_link::Step]) -> serde_json::Value {
+    use crate::domain::open_link::{Step, LAYOUT_PARAM, OPEN_PARAM};
     serde_json::Value::Array(
         steps
             .iter()
@@ -986,7 +986,7 @@ fn parse_registered_origins(
                  possibly-disagreeing answers to \"where are my bytes\" in one document"
             ));
         }
-        if crate::content_site::signed_fetch::PinnedPublisher::from_peer_id(origin, peer_id)
+        if crate::domain::content_site::signed_fetch::PinnedPublisher::from_peer_id(origin, peer_id)
             .is_none()
         {
             return Err(format!(
@@ -1088,7 +1088,7 @@ fn parse_gathers(raw: &[String]) -> Result<Vec<(String, PathBuf)>, String> {
 fn resolve_gathers(
     gatherer: &str,
     specs: &[(String, PathBuf)],
-) -> Result<Vec<crate::feed_mirror::MirrorPlan>, String> {
+) -> Result<Vec<crate::domain::feed::feed_mirror::MirrorPlan>, String> {
     let mut out = Vec::with_capacity(specs.len());
     for (author, dir) in specs {
         // Gathering yourself is not a mirror — it is the feed axis. The record
@@ -1100,11 +1100,11 @@ fn resolve_gathers(
                  --ingest-feed publishes your own"
             ));
         }
-        let plan = crate::feed_read::block_on(crate::feed_gather::gather_timeline(
+        let plan = crate::domain::feed::feed_read::block_on(crate::domain::feed::feed_gather::gather_timeline(
             dir,
             author,
             gatherer,
-            crate::feed_gather::DEFAULT_GATHER_LIMIT,
+            crate::domain::feed::feed_gather::DEFAULT_GATHER_LIMIT,
         ))
         .map_err(|e| e.to_string())?;
         eprintln!(
@@ -1221,7 +1221,7 @@ fn parse_registry_pin(raw: &str) -> Result<crate::base::deployment::RegistryPin,
     // is why nothing is fetched to learn who the registry is. Building the
     // pin here is the same call the consumer makes, so the two cannot disagree
     // about what a usable pin looks like.
-    if crate::content_site::signed_fetch::PinnedPublisher::from_peer_id(origin, peer_id).is_none() {
+    if crate::domain::content_site::signed_fetch::PinnedPublisher::from_peer_id(origin, peer_id).is_none() {
         return Err(format!(
             "{peer_id} is not a canonical-form peer-id — it carries no public key, so a \
              consumer cannot pin it (the SHA-256 legacy form needs an out-of-band key, and \
@@ -1246,7 +1246,7 @@ fn parse_registry_pin(raw: &str) -> Result<crate::base::deployment::RegistryPin,
 /// site's pages) and external links leave the system. Section headers (empty
 /// target) are skipped; `children` are walked recursively.
 fn dangling_nav_targets(site: &read::OwnedSite) -> Vec<(String, String)> {
-    use crate::content_site::{classify_link, LinkTarget, Location};
+    use crate::domain::content_site::{classify_link, LinkTarget, Location};
     let root = Location { peer_id: None, site_id: site.site_id.clone(), page: String::new() };
     let has_page = |page: &str| {
         // An empty in-site slug (`/`) means the manifest's declared root page.
@@ -1254,7 +1254,7 @@ fn dangling_nav_targets(site: &read::OwnedSite) -> Vec<(String, String)> {
         site.pages.iter().any(|(s, _)| s == slug)
     };
     let mut dangling = Vec::new();
-    let mut stack: Vec<&crate::content_site::NavItem> = site.manifest.nav.iter().collect();
+    let mut stack: Vec<&crate::domain::content_site::NavItem> = site.manifest.nav.iter().collect();
     while let Some(item) = stack.pop() {
         stack.extend(item.children.iter());
         if item.target.is_empty() {
@@ -1527,7 +1527,7 @@ fn holds_any_bin(dir: &Path) -> bool {
 fn projected_mirrors(out_dir: &Path, peer_id: &str, prefix: &str) -> usize {
     let root = paths::prefixed_root(out_dir, prefix)
         .join(peer_id)
-        .join(crate::feed::mirror_prefix());
+        .join(crate::domain::feed::mirror_prefix());
     std::fs::read_dir(&root)
         .map(|d| {
             d.flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".bin")).count()
@@ -1552,7 +1552,7 @@ fn projected_mirrors(out_dir: &Path, peer_id: &str, prefix: &str) -> usize {
 fn projected_feed_posts(out_dir: &Path, peer_id: &str, prefix: &str) -> usize {
     let root = paths::prefixed_root(out_dir, prefix)
         .join(peer_id)
-        .join(crate::feed::entry_prefix());
+        .join(crate::domain::feed::entry_prefix());
     std::fs::read_dir(&root)
         .map(|d| {
             d.flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".bin")).count()
@@ -1589,7 +1589,7 @@ fn projected_feed_posts(out_dir: &Path, peer_id: &str, prefix: &str) -> usize {
 fn projected_app_sets(out_dir: &Path, peer_id: &str, prefix: &str) -> Vec<(String, usize)> {
     let root = paths::prefixed_root(out_dir, prefix)
         .join(peer_id)
-        .join(crate::apps::catalog::APPLICATION_SUBPATH)
+        .join(crate::domain::apps::catalog::APPLICATION_SUBPATH)
         .join("releases");
     let Ok(entries) = std::fs::read_dir(&root) else {
         return Vec::new();
@@ -1622,7 +1622,7 @@ fn projected_app_sets(out_dir: &Path, peer_id: &str, prefix: &str) -> Vec<(Strin
 /// set as part of the key would report it as removed-and-added.
 fn dropped_app_sets<'a>(
     existing: &'a [(String, usize)],
-    incoming: &crate::apps::ingest::IngestedSets,
+    incoming: &crate::domain::apps::ingest::IngestedSets,
 ) -> Vec<&'a (String, usize)> {
     existing
         .iter()
@@ -1707,7 +1707,7 @@ fn warn_replaced_sites(existing: &[String], incoming: &[read::OwnedSite]) -> usi
 /// publish it predicts is worse than no plan.
 fn warn_replaced_app_sets(
     existing: &[(String, usize)],
-    incoming: &crate::apps::ingest::IngestedSets,
+    incoming: &crate::domain::apps::ingest::IngestedSets,
 ) -> usize {
     let dropped = dropped_app_sets(existing, incoming);
     if dropped.is_empty() {
@@ -2003,7 +2003,7 @@ pub(crate) fn run_verify(
              consumer has to trust whoever serves it. (Not a defect; an --html-only or \
              pre-B14 publish is a legitimate state.)",
             peer_id,
-            crate::content_site::signed_root::PUBLISHED_ROOT_REL,
+            crate::domain::content_site::signed_root::PUBLISHED_ROOT_REL,
         ),
         SignedRootCheck::Verified { root_hex, seq, closure, missing } => {
             eprintln!(
@@ -2166,7 +2166,7 @@ fn verify_signed_root(
     publisher_key: &entity_crypto::Keypair,
     referenced: &mut std::collections::BTreeSet<std::path::PathBuf>,
 ) -> SignedRootCheck {
-    use crate::content_site::signed_root::{DirFetcher, PUBLISHED_ROOT_REL};
+    use crate::domain::content_site::signed_root::{DirFetcher, PUBLISHED_ROOT_REL};
     use entity_peer::published_root::{ContentFetcher, PublishedRootClient};
 
     let manifest_path = base.join(peer_id).join(PUBLISHED_ROOT_REL);
@@ -2268,8 +2268,8 @@ fn verify_signed_root(
         // published tree that is broken and says it is clean — and it is worse
         // for an asset than for an interior node, because the page still
         // renders and only the image is gone.
-        if entity.entity_type == crate::site_format::SITE_ASSET_TYPE {
-            let asset = crate::site_format::SiteAsset::from_entity(&entity);
+        if entity.entity_type == crate::base::site_format::SITE_ASSET_TYPE {
+            let asset = crate::base::site_format::SiteAsset::from_entity(&entity);
             if let Some(blob) = asset.pointer() {
                 if fetcher.content(&blob).is_ok() {
                     queue.push(blob);
@@ -2292,8 +2292,8 @@ fn verify_signed_root(
         // here is the worst of the three: the app launches, its index resolves,
         // and the first key it asks for comes back `unavailable` from inside a
         // running program, nowhere near the publish that dropped it.
-        if entity.entity_type == crate::apps::assets::INDEX_TYPE {
-            match crate::apps::assets::AssetIndex::from_entity(&entity) {
+        if entity.entity_type == crate::domain::apps::assets::INDEX_TYPE {
+            match crate::domain::apps::assets::AssetIndex::from_entity(&entity) {
                 Ok(index) => {
                     for blob in index.blobs() {
                         if fetcher.content(&blob).is_ok() {
@@ -2362,11 +2362,11 @@ fn verify_signed_root(
         // §6.0a moved `entries` off the head onto key-addressed pages, and the
         // absence that move created is a head naming a page nothing serves —
         // which no scan can see, for the reason this whole section exists.
-        if entity.entity_type == crate::feed::FEED_MIRROR_TYPE {
-            match crate::feed::FeedMirror::from_entity(&entity, peer_id) {
+        if entity.entity_type == crate::domain::feed::FEED_MIRROR_TYPE {
+            match crate::domain::feed::FeedMirror::from_entity(&entity, peer_id) {
                 Ok(record) => {
                     let subject =
-                        crate::feed::MirrorSubject::from_reference(&record.subject);
+                        crate::domain::feed::MirrorSubject::from_reference(&record.subject);
                     for page in record.oldest..=record.current {
                         let key = subject.page_key(page);
                         let pointer = base.join(peer_id).join(format!("{key}.bin"));
@@ -2391,16 +2391,16 @@ fn verify_signed_root(
             continue;
         }
 
-        if entity.entity_type == crate::feed::FEED_MIRROR_PAGE_TYPE {
+        if entity.entity_type == crate::domain::feed::FEED_MIRROR_PAGE_TYPE {
             // The page number is recoverable from the key we read it at, and
             // `MirrorPage::from_entity` checks the body agrees — but this sweep
             // walks by hash and does not carry the key, so the page is decoded
             // against its own declared number. The key/body agreement is gated
             // where a reader learns the key: `read_mirror`.
-            match crate::feed::MirrorPage::from_entity(&entity, None) {
+            match crate::domain::feed::MirrorPage::from_entity(&entity, None) {
                 Ok(record) => {
                     for reference in &record.entries {
-                        let crate::entity_ref::EntityRef::Pinned { peer: author, hash, .. } =
+                        let crate::base::entity_ref::EntityRef::Pinned { peer: author, hash, .. } =
                             reference
                         else {
                             // `from_entity` already refuses a non-pin in
@@ -2430,7 +2430,7 @@ fn verify_signed_root(
                         // author, which is the half outside this sweep's root.
                         let pointer = base
                             .join(author)
-                            .join(format!("{}.bin", crate::feed::entry_key(hash)));
+                            .join(format!("{}.bin", crate::domain::feed::entry_key(hash)));
                         if !pointer.exists()
                             && missing_hashes.insert(format!("{}@{author}", hash.to_hex()))
                         {
@@ -2442,7 +2442,7 @@ fn verify_signed_root(
                                 hash.to_hex(),
                                 h.to_hex(),
                                 author,
-                                crate::feed::entry_key(hash)
+                                crate::domain::feed::entry_key(hash)
                             );
                         }
                         // **The author's detached signature, if they published
@@ -2460,7 +2460,7 @@ fn verify_signed_root(
                         // everything else here gets.
                         let sig_pointer = base
                             .join(author)
-                            .join(format!("{}.bin", crate::feed::signature_key(author, hash)));
+                            .join(format!("{}.bin", crate::domain::feed::signature_key(author, hash)));
                         if let Ok(raw) = std::fs::read(&sig_pointer) {
                             if let Ok(sig_hash) = super::http_poll::crack_pointer(&raw) {
                                 queue.push(sig_hash);
@@ -2479,16 +2479,16 @@ fn verify_signed_root(
             continue;
         }
 
-        if entity.entity_type == crate::feed::FEED_ENTRY_TYPE {
+        if entity.entity_type == crate::domain::feed::FEED_ENTRY_TYPE {
             // **Whose entry is this?** Ours by default, and a carried one
             // belongs to the author the mirror record named. `FEED-R1` refuses
             // an entry whose `author` is not the namespace it was read in, so
             // passing `peer_id` for a gathered entry would report a decode
             // failure about an entry that is exactly right.
             let author = carried_author.get(&h.to_hex()).map(String::as_str).unwrap_or(peer_id);
-            match crate::feed::FeedEntry::from_entity(&entity, author) {
+            match crate::domain::feed::FeedEntry::from_entity(&entity, author) {
                 Ok(feed_entry) => {
-                    for blob in crate::feed_tree::body_blob_hashes(&feed_entry.body) {
+                    for blob in crate::domain::feed::feed_tree::body_blob_hashes(&feed_entry.body) {
                         if fetcher.content(&blob).is_ok() {
                             queue.push(blob);
                         } else if missing_hashes.insert(blob.to_hex()) {
@@ -2535,8 +2535,8 @@ fn verify_signed_root(
         // is unique here is the two hashes the *release* names, which no scan
         // can see as absent — a 33-byte window finds a hash that is present and
         // has nothing to say about one that is not.
-        if entity.entity_type == crate::apps::release::APP_RELEASE_TYPE {
-            match crate::apps::release::AppRelease::from_entity(&entity) {
+        if entity.entity_type == crate::domain::apps::release::APP_RELEASE_TYPE {
+            match crate::domain::apps::release::AppRelease::from_entity(&entity) {
                 Ok(release) => {
                     // Leg 1 — the payload (R3).
                     if fetcher.content(&release.payload).is_ok() {
@@ -2610,8 +2610,8 @@ fn verify_signed_root(
         // profile's tree still holds that shape until
         // `apps::catalog::DUAL_READ_UNTIL`), so for now there are two, and the
         // old one goes in the same commit as the dual read.
-        if entity.entity_type == crate::apps::datasets::DATASET_INDEX_TYPE {
-            match crate::apps::datasets::DatasetIndex::from_entity(&entity) {
+        if entity.entity_type == crate::domain::apps::datasets::DATASET_INDEX_TYPE {
+            match crate::domain::apps::datasets::DatasetIndex::from_entity(&entity) {
                 Ok(index) => {
                     for blob in index.blobs() {
                         if fetcher.content(&blob).is_ok() {
@@ -2660,7 +2660,7 @@ fn verify_signed_root(
         // pointer to a chunk list nobody can follow, and the window scan
         // reports it as clean.
         if entity.entity_type == entity_types::TYPE_CONTENT_BLOB {
-            match crate::asset_store::chunk_hashes_of(&entity) {
+            match crate::adapters::storage::asset_store::chunk_hashes_of(&entity) {
                 Ok(chunks) => {
                     for c in chunks {
                         if fetcher.content(&c).is_ok() {
@@ -2797,20 +2797,20 @@ fn collect_files(dir: &Path, ext: &str, out: &mut Vec<std::path::PathBuf>) {
 /// fixtures that produce them.
 pub(crate) const PROJECTED_TYPES_WITH_A_VERIFY_ARM: &[&str] = &[
     // A site asset declares its blob (content-site §4's pointer `[MUST]`).
-    crate::site_format::SITE_ASSET_TYPE,
+    crate::base::site_format::SITE_ASSET_TYPE,
     // ⏳ The DEPLOYED asset index. Deleted with the dual read
     // (`apps::catalog::DUAL_READ_UNTIL`) — a returning profile's tree still
     // holds this shape, and `--verify` runs over trees we did not write.
-    crate::apps::assets::INDEX_TYPE,
+    crate::domain::apps::assets::INDEX_TYPE,
     // §2.3's dataset index — the rename above, and the reason for this list.
-    crate::apps::datasets::DATASET_INDEX_TYPE,
+    crate::domain::apps::datasets::DATASET_INDEX_TYPE,
     // §2.1's release: its payload (R3) and each dataset it pins.
-    crate::apps::release::APP_RELEASE_TYPE,
+    crate::domain::apps::release::APP_RELEASE_TYPE,
     // A feed entry declares its body's blob.
-    crate::feed::FEED_ENTRY_TYPE,
+    crate::domain::feed::FEED_ENTRY_TYPE,
     // §6's mirror head declares a page RANGE; its pages declare `(peer, hash)`.
-    crate::feed::FEED_MIRROR_TYPE,
-    crate::feed::FEED_MIRROR_PAGE_TYPE,
+    crate::domain::feed::FEED_MIRROR_TYPE,
+    crate::domain::feed::FEED_MIRROR_PAGE_TYPE,
 ];
 
 /// The other half of the census: **types a publish projects that carry no
@@ -2824,19 +2824,19 @@ pub(crate) const PROJECTED_TYPES_WITH_A_VERIFY_ARM: &[&str] = &[
 pub(crate) const PROJECTED_TYPES_THAT_DECLARE_NO_CLOSURE: &[&str] = &[
     // Sites: a manifest names pages by KEY, not by hash; a page's body is
     // inline or is a site-asset reference (and the asset has the arm).
-    crate::site_format::SITE_MANIFEST_TYPE,
-    crate::site_format::SITE_PAGE_TYPE,
+    crate::base::site_format::SITE_MANIFEST_TYPE,
+    crate::base::site_format::SITE_PAGE_TYPE,
     // Apps, both shapes. ⚠ A catalog names releases **by hash** — and the
     // release pointers are `.bin` keys the pointer sweep already resolves, so
     // the catalog's own closure is checked there rather than here. ⏳ The
     // deployed catalog + bundle go with the dual read.
-    crate::apps::catalog::APP_APPLICATION_CATALOG_TYPE,
-    crate::apps::format::APP_CATALOG_TYPE,
-    crate::apps::format::APP_BUNDLE_TYPE,
+    crate::domain::apps::catalog::APP_APPLICATION_CATALOG_TYPE,
+    crate::domain::apps::format::APP_CATALOG_TYPE,
+    crate::domain::apps::format::APP_BUNDLE_TYPE,
     // The feed's index: head and pages name entries by key, and `read_feed`
     // walks them — a hole there is a *reader* finding, not an unreachable blob.
-    crate::feed::FEED_INDEX_HEAD_TYPE,
-    crate::feed::FEED_INDEX_PAGE_TYPE,
+    crate::domain::feed::FEED_INDEX_HEAD_TYPE,
+    crate::domain::feed::FEED_INDEX_PAGE_TYPE,
     // ⭐ **A detached signature (R13 / `FEED-R2`) — and this row needed a
     // decision rather than a glance.** It carries a `target` hash, so it *looks*
     // like a declaring type. It is not: the target is a BACK-reference to an
@@ -2899,9 +2899,9 @@ fn run_plan(
     sites: &[read::OwnedSite],
     prefix: &str,
     bare_root: bool,
-    app_sets: &crate::apps::ingest::IngestedSets,
-    feed: Option<&crate::feed_tree::OwnedFeed>,
-    mirrors: &[crate::feed_mirror::MirrorPlan],
+    app_sets: &crate::domain::apps::ingest::IngestedSets,
+    feed: Option<&crate::domain::feed::feed_tree::OwnedFeed>,
+    mirrors: &[crate::domain::feed::feed_mirror::MirrorPlan],
     emit_bin: bool,
 ) -> ExitCode {
     // Bare-root renders ONE site at the domain root and owns no `sites/{peer}/`
@@ -3069,7 +3069,7 @@ fn run_plan(
                  clean covers {peer_id}/{}/** too — re-run with --ingest-apps=<dir> to carry \
                  them.",
                 app_removed.len(),
-                crate::apps::catalog::APPLICATION_SUBPATH
+                crate::domain::apps::catalog::APPLICATION_SUBPATH
             );
         }
         if feed_removed > 0 {
@@ -3085,7 +3085,7 @@ fn run_plan(
                  carry them. (The entries themselves stay: they are bound under their own \
                  authors, which this clean does not reach — what goes is the record that \
                  says the view exists.)",
-                crate::feed::mirror_prefix()
+                crate::domain::feed::mirror_prefix()
             );
         }
         eprintln!("publish --plan: (exit {PLAN_DESTRUCTIVE_EXIT})");
@@ -3102,9 +3102,9 @@ fn run_projection(
     live_base: Option<&str>,
     emit_bin: bool,
     deploy_spec: Option<DeployConfigSpec>,
-    app_sets: &crate::apps::ingest::IngestedSets,
-    feed: Option<&crate::feed_tree::OwnedFeed>,
-    mirrors: &[crate::feed_mirror::MirrorPlan],
+    app_sets: &crate::domain::apps::ingest::IngestedSets,
+    feed: Option<&crate::domain::feed::feed_tree::OwnedFeed>,
+    mirrors: &[crate::domain::feed::feed_mirror::MirrorPlan],
     publisher_key: entity_crypto::Keypair,
     strict_links: bool,
     // `--published-at=<ms>`, or `None` for the wall clock — see
@@ -3141,7 +3141,7 @@ fn run_projection(
     // Read it FIRST and carry it across, or every republish emits `seq 0` and a
     // consumer's rollback floor can never see a rollback (it did, for the whole
     // arc: two different trees, same key, both zero).
-    let carried_head = match crate::content_site::signed_root::read_prior_head(&base, peer_id) {
+    let carried_head = match crate::domain::content_site::signed_root::read_prior_head(&base, peer_id) {
         Ok(h) => h,
         Err(e) => {
             eprintln!("publish: {e}");
@@ -3264,7 +3264,7 @@ fn run_projection(
         // projector is fed by `write_entity` itself (the choke point), so a
         // future emitter that adds a subgraph gets committed to for free rather
         // than silently publishing content outside the root.
-        let mut root = match crate::content_site::signed_root::RootProjector::new(publisher_key)
+        let mut root = match crate::domain::content_site::signed_root::RootProjector::new(publisher_key)
             .map(|p| p.with_published_at(published_at))
         {
             Ok(p) => p,
@@ -3280,7 +3280,7 @@ fn run_projection(
                 return ExitCode::FAILURE;
             }
         }
-        // **Every axis, through the one list** (`crate::publish_axes`). This
+        // **Every axis, through the one list** (`crate::domain::publish_axes`). This
         // used to be `emit_owned_sites(sites)` followed by an inline
         // `for set in app_sets` loop — the hardcoded two-convention enumeration
         // `AGENTS.md` records as the defect, where a third L5 convention cost an
@@ -3292,7 +3292,7 @@ fn run_projection(
         // An axis with nothing to publish is not an error — most publishers use
         // one convention — so a `None` report line is silence, not a skip that
         // needs explaining.
-        for axis in crate::publish_axes::axes(peer_id, sites, app_sets, feed, mirrors) {
+        for axis in crate::domain::publish_axes::axes(peer_id, sites, app_sets, feed, mirrors) {
             match axis.project(out_dir, peer_id, prefix, &mut root) {
                 Ok(Some(line)) => println!("  {line}"),
                 Ok(None) => {}
@@ -3315,7 +3315,7 @@ fn run_projection(
                 r.keys,
                 r.trie_nodes,
                 peer_id,
-                crate::content_site::signed_root::PUBLISHED_ROOT_REL,
+                crate::domain::content_site::signed_root::PUBLISHED_ROOT_REL,
             ),
             Err(e) => {
                 eprintln!("publish: signed root failed: {e}");
@@ -3329,7 +3329,7 @@ fn run_projection(
         // and must fall back to our convention, which §6.5.3 v1.8 forbids.
         let profile_origin = deploy_origin(live_base, prefix);
         if let Err(e) =
-            crate::content_site::signed_root::write_transport_profile(&base, peer_id, &profile_origin)
+            crate::domain::content_site::signed_root::write_transport_profile(&base, peer_id, &profile_origin)
         {
             eprintln!("publish: transport profile emit failed: {e}");
             return ExitCode::FAILURE;
@@ -3337,7 +3337,7 @@ fn run_projection(
         println!(
             "  transport profile: {} → {}",
             if profile_origin.is_empty() { "(same-origin)" } else { &profile_origin },
-            crate::content_site::signed_root::TRANSPORT_PROFILE_REL,
+            crate::domain::content_site::signed_root::TRANSPORT_PROFILE_REL,
         );
     }
 
@@ -3587,18 +3587,18 @@ fn emit_deployment_config(
     // a `layout` naming one nobody declared is reported here, not discovered
     // by a visitor whose link opens nothing.
     if spec.startup.is_some() || !spec.layouts.is_empty() {
-        let (startup, layouts) = crate::open_link::deployment_links(&merged);
-        let mut carriers: Vec<(String, &Vec<crate::open_link::Step>)> = vec![("startup".into(), &startup)];
+        let (startup, layouts) = crate::domain::open_link::deployment_links(&merged);
+        let mut carriers: Vec<(String, &Vec<crate::domain::open_link::Step>)> = vec![("startup".into(), &startup)];
         carriers.extend(layouts.iter().map(|(n, s)| (format!("layout {n}"), s)));
         for (what, steps) in carriers {
             if steps.is_empty() {
                 continue;
             }
-            let links = crate::open_link::expand(steps, &layouts, "2KCheck");
-            let opens = links.iter().filter(|l| matches!(l, crate::open_link::OpenLink::Window { .. })).count();
+            let links = crate::domain::open_link::expand(steps, &layouts, "2KCheck");
+            let opens = links.iter().filter(|l| matches!(l, crate::domain::open_link::OpenLink::Window { .. })).count();
             println!("  deployment config: {what} opens {opens} window(s)");
             for l in &links {
-                if let crate::open_link::OpenLink::Refused { value, why } = l {
+                if let crate::domain::open_link::OpenLink::Refused { value, why } = l {
                     eprintln!("⚠️  publish --deployment-config: {what}: {value} opens nothing — {why}");
                 }
             }
@@ -3792,7 +3792,7 @@ fn published_at_arg(args: &[String]) -> Result<Option<u64>, String> {
 
 fn explicit_publish_seed(args: &[String]) -> Result<Option<[u8; 32]>, String> {
     if let Some(hex) = args.iter().find_map(|a| a.strip_prefix("--identity-seed=")) {
-        return crate::vault_codec::hex_to_seed(hex.trim())
+        return crate::base::vault_codec::hex_to_seed(hex.trim())
             .map(Some)
             .ok_or_else(|| {
                 format!(
@@ -3808,14 +3808,14 @@ fn explicit_publish_seed(args: &[String]) -> Result<Option<[u8; 32]>, String> {
 }
 
 /// Resolve the publisher keypair for this invocation. Default → the **durable
-/// publisher identity** ([`crate::persistence::publisher_keypair`], load-or-
+/// publisher identity** ([`crate::adapters::storage::persistence::publisher_keypair`], load-or-
 /// generate under `{ENTITY_DATA_DIR}/publish/`), so a real deployment publishes
 /// under one stable peer-id across runs. `--identity-seed` / `--demo-identity`
 /// override it with an explicit seed (see [`explicit_publish_seed`]).
 fn resolve_publish_keypair(args: &[String]) -> Result<entity_crypto::Keypair, String> {
     match explicit_publish_seed(args)? {
         Some(seed) => Ok(entity_crypto::Keypair::from_seed(seed)),
-        None => Ok(crate::persistence::publisher_keypair()),
+        None => Ok(crate::adapters::storage::persistence::publisher_keypair()),
     }
 }
 
@@ -3826,24 +3826,24 @@ fn resolve_publish_keypair(args: &[String]) -> Result<entity_crypto::Keypair, St
 pub(crate) fn resolve_registry_keypair(args: &[String]) -> Result<entity_crypto::Keypair, String> {
     match explicit_publish_seed(args)? {
         Some(seed) => Ok(entity_crypto::Keypair::from_seed(seed)),
-        None => Ok(crate::persistence::registry_keypair()),
+        None => Ok(crate::adapters::storage::persistence::registry_keypair()),
     }
 }
 
 /// Everything a publish reads out of the tree — one member per axis in
-/// [`crate::publish_axes::axes`].
+/// [`crate::domain::publish_axes::axes`].
 ///
 /// A struct rather than a tuple since the third axis landed: a fourth would
 /// make it a five-tuple, and the members are not interchangeable.
 pub(crate) struct PublishSource {
     pub peer_id: String,
     pub sites: Vec<read::OwnedSite>,
-    pub app_sets: crate::apps::ingest::IngestedSets,
+    pub app_sets: crate::domain::apps::ingest::IngestedSets,
     /// `None` when this peer has authored no posts — which is *not* an empty
-    /// feed. See [`crate::feed_tree`]'s module doc: publishing an empty head on
+    /// feed. See [`crate::domain::feed::feed_tree`]'s module doc: publishing an empty head on
     /// behalf of every site publisher who never used the convention would be
     /// making a claim for them.
-    pub feed: Option<crate::feed_tree::OwnedFeed>,
+    pub feed: Option<crate::domain::feed::feed_tree::OwnedFeed>,
 }
 
 /// Where a publish's **sites** come from — the first content axis, and the only
@@ -4027,10 +4027,10 @@ fn resolve_publish_source(
     // survive the trip, and it says so at its own definition.
     let dist_sets = match ingest_apps {
         Some(dir) => {
-            let sets = crate::apps::ingest::read_dist(dir)?;
+            let sets = crate::domain::apps::ingest::read_dist(dir)?;
             let n: usize = sets.values().map(|i| i.bundles.len()).sum();
             for (set, ing) in &sets {
-                crate::apps::ingest::write_set_into(&peers, &peer_id, set, ing)?;
+                crate::domain::apps::ingest::write_set_into(&peers, &peer_id, set, ing)?;
             }
             eprintln!("publish --ingest-apps: ingested {n} app(s) from {}", dir.display());
             Some(sets)
@@ -4041,7 +4041,7 @@ fn resolve_publish_source(
     // a source there is nothing to read, and a publish that invented an empty
     // feed would claim every site publisher has one.
     if let Some(dir) = ingest_feed {
-        let got = crate::feed_ingest::ingest_path(&peers, &peer_id, dir)?;
+        let got = crate::domain::feed::feed_ingest::ingest_path(&peers, &peer_id, dir)?;
         eprintln!(
             "publish --ingest-feed: ingested {} post(s) from {}",
             got.posts,
@@ -4062,14 +4062,14 @@ fn resolve_publish_source(
     // the publish by name — see `AppsAxis::project`.
     let app_sets = match dist_sets {
         Some(sets) => sets,
-        None => crate::apps::read::read_all_app_sets(&peers, &peer_id),
+        None => crate::domain::apps::read::read_all_app_sets(&peers, &peer_id),
     };
-    let feed = crate::feed_tree::read_owned_feed(&peers, &peer_id);
+    let feed = crate::domain::feed::feed_tree::read_owned_feed(&peers, &peer_id);
     Ok(PublishSource { peer_id, sites, app_sets, feed })
 }
 
 /// Seed the demo **set** into `peer_id`'s tree: the bundled deep `demo` site
-/// ([`crate::views::content_site::ensure_demo_site`]) plus a second
+/// ([`crate::shell::views::content_site::ensure_demo_site`]) plus a second
 /// `entity-info` site that cross-links into it. Shared by the publish
 /// command and the `emit_live_tree_demo` test so both seed identically.
 /// Uses the arm-aware [`Peers::seed_write`] router. ⚠ The same-pass read in
@@ -4077,7 +4077,7 @@ fn resolve_publish_source(
 /// answers a dispatched write in its first poll; a browser would not
 /// (`B-178` step 5: kept before seen).
 pub fn seed_demo_site_set(peers: &Peers, peer_id: &str) {
-    crate::content_site::demo_content::ensure_demo_site(peers, peer_id);
+    crate::domain::content_site::demo_content::ensure_demo_site(peers, peer_id);
 
     let info = SiteManifest::new(
         INFO_SITE_ID,
@@ -4166,7 +4166,7 @@ fn report_bare_root(out_dir: &Path, site: &read::OwnedSite, pages: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::content_site::http_poll;
+    use crate::domain::content_site::http_poll;
 
     /// ⭐ **Stage one app's SOURCE manifest in a fixture `dist/`** — the half
     /// `index.json` has never carried.
@@ -4233,7 +4233,7 @@ mod tests {
         // `dist/`) or serve them off an origin, and an app-less publish ships
         // nothing rather than fake demo placeholders. (The baked war/calculator
         // fixtures are now an e2e-only `demo-apps` gate, never published.)
-        use crate::apps::paths::{APPS_SET, GAMES_SET};
+        use crate::domain::apps::paths::{APPS_SET, GAMES_SET};
         assert!(!app_sets.contains_key(GAMES_SET), "no games without --ingest-apps");
         assert!(!app_sets.contains_key(APPS_SET), "no apps without --ingest-apps");
 
@@ -4292,7 +4292,7 @@ mod tests {
     /// `children` are walked.
     #[test]
     fn dangling_nav_targets_flags_only_unresolved_in_site_links() {
-        use crate::content_site::{NavItem, SiteManifest, SitePage};
+        use crate::domain::content_site::{NavItem, SiteManifest, SitePage};
         let manifest = SiteManifest::new(
             "s",
             "S",
@@ -4346,7 +4346,7 @@ mod tests {
     /// noise the operator learns to ignore.
     #[test]
     fn a_site_left_out_of_a_publish_is_named_as_about_to_be_removed() {
-        use crate::content_site::{SiteManifest, SitePage};
+        use crate::domain::content_site::{SiteManifest, SitePage};
         let site = |id: &str| read::OwnedSite {
             peer_id: "P".into(),
             site_id: id.into(),
@@ -4455,12 +4455,12 @@ mod tests {
     /// root** — the manifest, the root signature and the trie walk, not a file
     /// read. `Err("Absent")` is what an un-named key answers.
     fn resolve_signed(out_dir: &Path, peer_id: &str, key: &str) -> Result<(), String> {
-        let pin = crate::content_site::signed_fetch::PinnedPublisher::from_peer_id("", peer_id)
+        let pin = crate::domain::content_site::signed_fetch::PinnedPublisher::from_peer_id("", peer_id)
             .expect("a canonical peer-id carries its key");
-        let session = crate::content_site::signed_fetch::SignedSession::new(pin);
-        let src = crate::feed_publish::tests::Origin(out_dir.to_path_buf());
+        let session = crate::domain::content_site::signed_fetch::SignedSession::new(pin);
+        let src = crate::domain::feed::feed_publish::tests::Origin(out_dir.to_path_buf());
         let k = key.to_string();
-        crate::feed_read::block_on(async move {
+        crate::domain::feed::feed_read::block_on(async move {
             session.resolve(&src, &k).await.map(|_| ()).map_err(|e| format!("{e:?}"))
         })
     }
@@ -4476,7 +4476,7 @@ mod tests {
     /// This is the statement about what does: **one publish, one projector,
     /// three axes, and every one of them still named.** The site manifest and
     /// the feed head are asserted through the same signed root in the same
-    /// tree — which is the property `crate::publish_axes` exists to make
+    /// tree — which is the property `crate::domain::publish_axes` exists to make
     /// structural rather than remembered.
     ///
     /// Falsified — republishing the feed under its own `RootProjector` after
@@ -4504,12 +4504,12 @@ mod tests {
         let pid = entity_crypto::Keypair::from_seed(DEMO_PUBLISH_SEED).peer_id().to_string();
         // The feed arrived…
         assert_eq!(
-            resolve_signed(&out, &pid, crate::feed::index_head_key()),
+            resolve_signed(&out, &pid, crate::domain::feed::index_head_key()),
             Ok(()),
             "the §4.2 head resolves through the signed root"
         );
         assert_eq!(
-            resolve_signed(&out, &pid, &crate::feed::index_page_key(0)),
+            resolve_signed(&out, &pid, &crate::domain::feed::index_page_key(0)),
             Ok(()),
             "and so does page 0"
         );
@@ -4571,19 +4571,19 @@ mod tests {
         assert_eq!(code, ExitCode::SUCCESS);
 
         let pid = entity_crypto::Keypair::from_seed(DEMO_PUBLISH_SEED).peer_id().to_string();
-        let pin = crate::content_site::signed_fetch::PinnedPublisher::from_peer_id("", &pid)
+        let pin = crate::domain::content_site::signed_fetch::PinnedPublisher::from_peer_id("", &pid)
             .expect("a canonical peer-id carries its key");
-        let session = crate::content_site::signed_fetch::SignedSession::new(pin);
-        let src = crate::feed_gather::DirOrigin(out.clone());
+        let session = crate::domain::content_site::signed_fetch::SignedSession::new(pin);
+        let src = crate::domain::feed::feed_gather::DirOrigin(out.clone());
         // Bounded, and the bound REPORTS — a truncated enumeration would let a
         // reader conclude a publisher carries less than they do, which is the
         // same wrong answer as guessing with extra steps.
-        let found = crate::feed_read::block_on(async {
+        let found = crate::domain::feed::feed_read::block_on(async {
             session
                 .enumerate_bounded(
                     &src,
                     "",
-                    crate::content_site::signed_fetch::DEFAULT_ENUMERATION_BUDGET,
+                    crate::domain::content_site::signed_fetch::DEFAULT_ENUMERATION_BUDGET,
                 )
                 .await
         })
@@ -4616,7 +4616,7 @@ mod tests {
         // the head is what a reader needs to START, so a tree whose entries are
         // named and whose index is not is a feed nobody can open.
         assert!(
-            found.keys.iter().any(|k| k == crate::feed::index_head_key()),
+            found.keys.iter().any(|k| k == crate::domain::feed::index_head_key()),
             "the enumeration names feed keys but not the §4.2 index head, so a reader who \
              found this feed still has no way in: {feed:?}"
         );
@@ -4632,7 +4632,7 @@ mod tests {
     const AUTHOR_SEED: [u8; 32] = *b"the-author-this-gatherer-mirrors";
 
     fn author_seed_arg() -> String {
-        format!("--identity-seed={}", crate::vault_codec::seed_to_hex(&AUTHOR_SEED))
+        format!("--identity-seed={}", crate::base::vault_codec::seed_to_hex(&AUTHOR_SEED))
     }
 
     fn author_peer_id() -> String {
@@ -4653,7 +4653,7 @@ mod tests {
                 posts.join("post-long.md"),
                 format!(
                     "+++\ncreated_at = 2026-09-30T09:00:00Z\ntitle = \"Long\"\n+++\n{}\n",
-                    "x".repeat(crate::embed::INLINE_PAYLOAD_MAX + 1)
+                    "x".repeat(crate::base::embed::INLINE_PAYLOAD_MAX + 1)
                 ),
             )
             .unwrap();
@@ -4678,7 +4678,7 @@ mod tests {
     /// **record through B's signed root, carried bodies by key and hash** — and
     /// gets A's posts back, attributed to A.
     ///
-    /// The read goes through [`crate::feed_fetch::OriginMirrorSource`], which is
+    /// The read goes through [`crate::domain::feed::feed_fetch::OriginMirrorSource`], which is
     /// the production type, for the reason `ROUTING-2026-09-12-c` §3 stated
     /// before this existed: ***a map keyed by `(peer, key)` verifies nothing***.
     /// Such a double answers both legs identically and would leave the whole
@@ -4723,14 +4723,14 @@ mod tests {
         );
 
         // …and the read, as a stranger performs it.
-        let subject = crate::feed::MirrorSubject::timeline(&author);
-        let src = crate::feed_fetch::OriginMirrorSource::new(
+        let subject = crate::domain::feed::MirrorSubject::timeline(&author);
+        let src = crate::domain::feed::feed_fetch::OriginMirrorSource::new(
             "",
             &gatherer,
-            std::rc::Rc::new(crate::feed_gather::DirOrigin(out.clone())),
+            std::rc::Rc::new(crate::domain::feed::feed_gather::DirOrigin(out.clone())),
         )
         .expect("the gatherer's peer id carries its key");
-        let rows = crate::feed_read::block_on(crate::feed_mirror::read_mirror(
+        let rows = crate::domain::feed::feed_read::block_on(crate::domain::feed::feed_mirror::read_mirror(
             &src, &gatherer, &subject, 100,
         ))
         .expect("the mirror reads back off the published origin");
@@ -4740,7 +4740,7 @@ mod tests {
             assert_eq!(row.entry.author, author, "attribution followed the carrier");
             assert_eq!(
                 row.attribution,
-                crate::feed_read::Attribution::Signed,
+                crate::domain::feed::feed_read::Attribution::Signed,
                 "an entry that travelled through a stranger lost its authorship — the \
                  author's detached signature did not survive the republish"
             );
@@ -4898,7 +4898,7 @@ mod tests {
         // One carried ENTRY pointer, and the blob behind it.
         let entry_pointer = {
             let mut v = Vec::new();
-            collect_files(&out.join(&author).join(crate::feed::entry_prefix()), "bin", &mut v);
+            collect_files(&out.join(&author).join(crate::domain::feed::entry_prefix()), "bin", &mut v);
             v.sort();
             v.into_iter().next().expect("the gather carried an entry")
         };
@@ -4945,15 +4945,15 @@ mod tests {
         let long_blob = {
             let mut found = None;
             let mut pointers = Vec::new();
-            collect_files(&out.join(&author).join(crate::feed::entry_prefix()), "bin", &mut pointers);
+            collect_files(&out.join(&author).join(crate::domain::feed::entry_prefix()), "bin", &mut pointers);
             for p in pointers {
                 let h = http_poll::crack_pointer(&std::fs::read(&p).unwrap()).unwrap();
                 let blob =
                     out.join(http_poll::content_url("", &h).trim_start_matches('/'));
                 let entity =
                     http_poll::verify_and_decode(&std::fs::read(&blob).unwrap(), &h).unwrap();
-                let entry = crate::feed::FeedEntry::from_entity(&entity, &author).unwrap();
-                if let Some(b) = crate::feed_tree::body_blob_hashes(&entry.body).first() {
+                let entry = crate::domain::feed::FeedEntry::from_entity(&entity, &author).unwrap();
+                if let Some(b) = crate::domain::feed::feed_tree::body_blob_hashes(&entry.body).first() {
                     found = Some(out.join(http_poll::content_url("", b).trim_start_matches('/')));
                     break;
                 }
@@ -5027,7 +5027,7 @@ mod tests {
         );
 
         let pid = entity_crypto::Keypair::from_seed(DEMO_PUBLISH_SEED).peer_id().to_string();
-        let head = format!("{}.bin", crate::feed::index_head_key());
+        let head = format!("{}.bin", crate::domain::feed::index_head_key());
         assert!(
             out.join("scope").join(&pid).join(&head).exists(),
             "the feed head is under the hosting prefix"
@@ -5228,7 +5228,7 @@ mod tests {
         );
         // Reachable through the signed root, not merely present on disk.
         assert!(
-            resolve_signed(&out, &pid, crate::feed::index_head_key()).is_ok(),
+            resolve_signed(&out, &pid, crate::domain::feed::index_head_key()).is_ok(),
             "the feed index resolves through this publish's own signed root"
         );
 
@@ -5297,10 +5297,10 @@ mod tests {
         assert_eq!(doc["surface"], "chrome");
         // …and the consumer agrees it affirms nobody, which is what keeps a
         // site-free domain from clearing a returning profile's records.
-        let parsed = crate::deployment_config::DeploymentConfig::parse(&doc.to_string()).unwrap();
+        let parsed = crate::shell::deployment_config::DeploymentConfig::parse(&doc.to_string()).unwrap();
         assert_eq!(parsed.affirmed_home(), "", "no home_site affirms no peer");
         assert!(
-            crate::peer_supersession::stale_against_declared(
+            crate::adapters::storage::peer_supersession::stale_against_declared(
                 &[("OLD".to_string(), "NEW".to_string())].into_iter().collect(),
                 parsed.affirmed_home(),
                 &parsed.superseded,
@@ -5313,7 +5313,7 @@ mod tests {
         // A window that names what it opens at is coherent with no sites, and is
         // the reason the arm is worth having.
         let aimed = tmp.join("aimed");
-        let address = crate::open_target::feed("2KPUBLISHEREXAMPLE").to_uri().unwrap();
+        let address = crate::domain::open_target::feed("2KPUBLISHEREXAMPLE").to_uri().unwrap();
         assert_eq!(
             call(
                 &aimed,
@@ -5447,7 +5447,7 @@ mod tests {
         std::fs::create_dir_all(&posts).unwrap();
 
         // Over the ceiling and non-uniform, so the chunker really splits it.
-        let long: String = (0..(crate::embed::INLINE_PAYLOAD_MAX as u32 + 4_000))
+        let long: String = (0..(crate::base::embed::INLINE_PAYLOAD_MAX as u32 + 4_000))
             .map(|i| char::from(b'a' + ((i.wrapping_mul(2_654_435_761) >> 11) % 26) as u8))
             .collect();
         std::fs::write(
@@ -5462,14 +5462,14 @@ mod tests {
         // publish also carries would make ambiguous.
         let scratch: std::sync::Arc<dyn entity_store::ContentStore> =
             std::sync::Arc::new(entity_store::MemoryContentStore::new());
-        let staged = crate::asset_store::stage(
+        let staged = crate::adapters::storage::asset_store::stage(
             "text/markdown",
             long.as_bytes().to_vec(),
             &scratch,
         )
         .unwrap();
         let blob_hash = staged.asset.pointer().expect("an oversized body chunks");
-        let chunk_hash = crate::asset_store::chunk_hashes_of(&staged.content[0])
+        let chunk_hash = crate::adapters::storage::asset_store::chunk_hashes_of(&staged.content[0])
             .unwrap()
             .first()
             .copied()
@@ -5691,9 +5691,9 @@ mod tests {
     /// three outcomes are distinguishable.
     #[test]
     fn a_published_release_reads_back_from_the_tree_and_is_attributable_under_r13() {
-        use crate::apps::catalog::AppCatalog as ApplicationCatalog;
-        use crate::apps::foreign::{ExchangeDisposition, ReleaseRef};
-        use crate::feed_read::Unattributed;
+        use crate::domain::apps::catalog::AppCatalog as ApplicationCatalog;
+        use crate::domain::apps::foreign::{ExchangeDisposition, ReleaseRef};
+        use crate::domain::feed::feed_read::Unattributed;
         use http_poll::{content_url, crack_pointer, verify_and_decode};
 
         const HTML: &str = "<!doctype html><title>flip</title><body>flipped</body>";
@@ -5767,12 +5767,12 @@ mod tests {
 
         // 1. §2.4's catalog, at §3's path.
         let catalog = ApplicationCatalog::from_entity(&at_key(
-            &crate::apps::catalog::catalog_key(&pid),
+            &crate::domain::apps::catalog::catalog_key(&pid),
         ))
         .expect("the published catalog decodes");
         assert_eq!(
             catalog.content_namespace,
-            crate::apps::mint::content_namespace_for(&pid),
+            crate::domain::apps::mint::content_namespace_for(&pid),
             "§2.4's content_namespace names where the blobs a listed release pins are bound"
         );
         assert_eq!(catalog.entries.len(), 1, "one app in, one app listed");
@@ -5788,7 +5788,7 @@ mod tests {
         assert_eq!(release.version, "3.1.4", "§2.1's required version, from the source manifest");
 
         // 3. The payload, out of CONTENT (R3) and verified (APP-3).
-        let bytes = crate::apps::release::resolve_payload(&release, by_hash)
+        let bytes = crate::domain::apps::release::resolve_payload(&release, by_hash)
             .expect("the payload resolves out of the published content store");
         assert_eq!(String::from_utf8_lossy(&bytes), HTML);
 
@@ -5796,18 +5796,18 @@ mod tests {
         //    currency check exists for it to need.
         assert_eq!(release.datasets.len(), 1);
         let index_hash = release.datasets[0].index.expect("a publisher dataset carries an index");
-        let index = crate::apps::datasets::DatasetIndex::from_entity(
+        let index = crate::domain::apps::datasets::DatasetIndex::from_entity(
             &by_hash(&index_hash).expect("the dataset index is published by hash"),
         )
         .expect("it decodes");
         let file = index.find("hello.txt");
-        let crate::apps::datasets::KeyLookup::Found(found) = file else {
+        let crate::domain::apps::datasets::KeyLookup::Found(found) = file else {
             panic!("the dataset's one key must be on its one page: {file:?}");
         };
         assert!(by_hash(&found.blob).is_some(), "the dataset's file blob is published");
 
         // 5. ⭐ R13 — and this is the assertion the whole increment is for.
-        let sig_key = crate::feed::signature_key(&pid, &rref.hash);
+        let sig_key = crate::domain::feed::signature_key(&pid, &rref.hash);
         let signature = at_key(&sig_key);
         assert_eq!(
             ExchangeDisposition::of(&release, &rref.hash, Some(&signature)),
@@ -5935,7 +5935,7 @@ mod tests {
         let mut seen: BTreeSet<String> = BTreeSet::new();
         for path in &blobs {
             let bytes = std::fs::read(path).unwrap();
-            let hash = crate::entity_ref::hash_from_hex(
+            let hash = crate::base::entity_ref::hash_from_hex(
                 path.file_name().unwrap().to_str().unwrap(),
             )
             .expect("every content filename is its own hash");
@@ -6001,8 +6001,8 @@ mod tests {
         // §2.3 dataset index — because those are the rows whose silence this
         // whole gate is a response to.
         for must in [
-            crate::apps::release::APP_RELEASE_TYPE,
-            crate::apps::datasets::DATASET_INDEX_TYPE,
+            crate::domain::apps::release::APP_RELEASE_TYPE,
+            crate::domain::apps::datasets::DATASET_INDEX_TYPE,
         ] {
             assert!(
                 seen.contains(must),
@@ -6032,7 +6032,7 @@ mod tests {
     /// address"*, exit 0.
     #[test]
     fn a_release_declares_its_payload_so_verify_fails_when_it_is_missing() {
-        use crate::apps::catalog::AppCatalog as ApplicationCatalog;
+        use crate::domain::apps::catalog::AppCatalog as ApplicationCatalog;
         use http_poll::{content_url, crack_pointer, verify_and_decode};
 
         let tmp = std::env::temp_dir()
@@ -6080,12 +6080,12 @@ mod tests {
             verify_and_decode(&body, &hash).unwrap()
         };
         let catalog =
-            ApplicationCatalog::from_entity(&at_key(&crate::apps::catalog::catalog_key(&pid)))
+            ApplicationCatalog::from_entity(&at_key(&crate::domain::apps::catalog::catalog_key(&pid)))
                 .unwrap();
         let rref =
-            crate::apps::foreign::ReleaseRef::from_entry(&pid, &catalog.entries[0]);
+            crate::domain::apps::foreign::ReleaseRef::from_entry(&pid, &catalog.entries[0]);
         let release =
-            crate::apps::release::AppRelease::from_entity(&at_key(&rref.tree_key())).unwrap();
+            crate::domain::apps::release::AppRelease::from_entity(&at_key(&rref.tree_key())).unwrap();
 
         let payload_path = out.join(content_url("", &release.payload).trim_start_matches('/'));
         let held = std::fs::read(&payload_path).expect("the payload is published");
@@ -6125,7 +6125,7 @@ mod tests {
         // Seed an apps projection by hand — the shape a previous publish left.
         let releases = tmp
             .join(&pid)
-            .join(crate::apps::catalog::APPLICATION_SUBPATH)
+            .join(crate::domain::apps::catalog::APPLICATION_SUBPATH)
             .join("releases")
             .join("war");
         std::fs::create_dir_all(&releases).unwrap();
@@ -6831,7 +6831,7 @@ mod tests {
         .unwrap();
         // Over the ceiling, and non-uniform: a constant buffer would make
         // every chunker agree by accident.
-        let big: Vec<u8> = (0..(crate::site_format::INLINE_PAYLOAD_MAX as u32 + 4_000))
+        let big: Vec<u8> = (0..(crate::base::site_format::INLINE_PAYLOAD_MAX as u32 + 4_000))
             .map(|i| (i.wrapping_mul(2_654_435_761) >> 11) as u8)
             .collect();
         std::fs::write(src.join("assets/figures/big.png"), &big).unwrap();
@@ -7029,8 +7029,8 @@ mod tests {
     /// so a missing artifact cannot read as a broken tree.
     #[test]
     fn a_publish_advertises_its_own_endpoint_and_a_consumer_enters_through_it() {
-        use crate::content_site::publish_layout::PublishLayout;
-        use crate::content_site::signed_root::{DirFetcher, TRANSPORT_PROFILE_REL};
+        use crate::domain::content_site::publish_layout::PublishLayout;
+        use crate::domain::content_site::signed_root::{DirFetcher, TRANSPORT_PROFILE_REL};
         use entity_peer::published_root::PublishedRootClient;
 
         let tmp =
@@ -7079,7 +7079,7 @@ mod tests {
     /// disappears — they share one predicate, and this pins that they do.
     #[test]
     fn the_plan_and_the_warning_share_one_definition_of_what_disappears() {
-        use crate::content_site::{SiteManifest, SitePage};
+        use crate::domain::content_site::{SiteManifest, SitePage};
         let site = |id: &str| read::OwnedSite {
             peer_id: "P".into(),
             site_id: id.into(),
@@ -7160,7 +7160,7 @@ mod tests {
 
         // A round-tripped hex seed parses back to the exact bytes.
         let custom = *b"per-site-publisher-identity-0001";
-        let hex = crate::vault_codec::seed_to_hex(&custom);
+        let hex = crate::base::vault_codec::seed_to_hex(&custom);
         let arg = vec![format!("--identity-seed={hex}")];
         assert_eq!(explicit_publish_seed(&arg).unwrap(), Some(custom));
 
@@ -7298,7 +7298,7 @@ mod tests {
     /// a flaky suite, in the wrong file.
     fn emit_rekey_fixture(seed: [u8; 32], surface_args: &[&str]) {
         let out = std::env::var("ENTITY_REKEY_OUT").unwrap_or_else(|_| "dist".to_string());
-        let hex = crate::vault_codec::seed_to_hex(&seed);
+        let hex = crate::base::vault_codec::seed_to_hex(&seed);
         // `--set-home` is REQUIRED here and is not a workaround: the `_after`
         // publish puts a *different* identity into a tree whose document already
         // names the `_before` peer as home, and a re-key is precisely the
@@ -7387,7 +7387,7 @@ mod tests {
         // fetches from it, and that is the point.
         let author_out = tmp.join("author");
         let posts = posts_dir(&tmp, 3);
-        let author_hex = crate::vault_codec::seed_to_hex(&GATHERED_AUTHOR_SEED);
+        let author_hex = crate::base::vault_codec::seed_to_hex(&GATHERED_AUTHOR_SEED);
         assert_eq!(
             run(&[
                 "publish".into(),
@@ -7403,7 +7403,7 @@ mod tests {
 
         // B's tree — site, mirror and the document that tells a browser where B
         // is. One run, one projector, one root (`publish_axes`).
-        let gatherer_hex = crate::vault_codec::seed_to_hex(&GATHERER_SEED);
+        let gatherer_hex = crate::base::vault_codec::seed_to_hex(&GATHERER_SEED);
         assert_eq!(
             run(&[
                 "publish".into(),
@@ -7524,7 +7524,7 @@ mod tests {
         )
         .unwrap();
 
-        let hex = crate::vault_codec::seed_to_hex(&PUBLISHED_FEED_SEED);
+        let hex = crate::base::vault_codec::seed_to_hex(&PUBLISHED_FEED_SEED);
         assert_eq!(
             run(&[
                 "publish".into(),
@@ -7631,8 +7631,8 @@ mod tests {
     #[ignore = "e2e fixture generator; run by the e2e harness via --ignored"]
     fn emit_stranded_location_fixture_before() {
         let out = std::env::var("ENTITY_REKEY_OUT").unwrap_or_else(|_| "dist".to_string());
-        let home_hex = crate::vault_codec::seed_to_hex(&STRANDED_HOME_SEED);
-        let parked_hex = crate::vault_codec::seed_to_hex(&STRANDED_PARKED_SEED);
+        let home_hex = crate::base::vault_codec::seed_to_hex(&STRANDED_HOME_SEED);
+        let parked_hex = crate::base::vault_codec::seed_to_hex(&STRANDED_PARKED_SEED);
 
         // H: the home, the document, and the overlay surface.
         let _ = run(&[
@@ -7689,7 +7689,7 @@ mod tests {
     #[ignore = "e2e fixture generator; run by the e2e harness via --ignored"]
     fn emit_stranded_location_fixture_after() {
         let out = std::env::var("ENTITY_REKEY_OUT").unwrap_or_else(|_| "dist".to_string());
-        let successor_hex = crate::vault_codec::seed_to_hex(&STRANDED_SUCCESSOR_SEED);
+        let successor_hex = crate::base::vault_codec::seed_to_hex(&STRANDED_SUCCESSOR_SEED);
         let retired = stranded_peer(STRANDED_PARKED_SEED);
         let successor = stranded_peer(STRANDED_SUCCESSOR_SEED);
         assert_ne!(retired, successor, "stranded fixture: A and B must differ");
@@ -7712,7 +7712,7 @@ mod tests {
         ]);
         // …and H re-emits the document declaring the succession. H, not B: the
         // document is H's, and re-emitting it under B would move the home.
-        let home_hex = crate::vault_codec::seed_to_hex(&STRANDED_HOME_SEED);
+        let home_hex = crate::base::vault_codec::seed_to_hex(&STRANDED_HOME_SEED);
         let _ = run(&[
             "publish".to_string(),
             "--demo-sites".to_string(),
@@ -7756,7 +7756,7 @@ mod tests {
     /// `--surface=chrome` so the launcher's `+ Apps` button exists to click.
     fn emit_rekey_apps_fixture(seed: [u8; 32], app_id: &str, app_name: &str) {
         let out = std::env::var("ENTITY_REKEY_OUT").unwrap_or_else(|_| "dist".to_string());
-        let hex = crate::vault_codec::seed_to_hex(&seed);
+        let hex = crate::base::vault_codec::seed_to_hex(&seed);
         let apps_dist = std::env::temp_dir().join(format!("entity-rekey-apps-{app_id}"));
         let _ = std::fs::remove_dir_all(&apps_dist);
         std::fs::create_dir_all(&apps_dist).unwrap();
@@ -7879,7 +7879,7 @@ mod tests {
         )
         .expect("write the landing page");
 
-        let hex = crate::vault_codec::seed_to_hex(&REKEY_SEED_BEFORE);
+        let hex = crate::base::vault_codec::seed_to_hex(&REKEY_SEED_BEFORE);
         let _ = run(&[
             "publish".to_string(),
             out.clone(),
@@ -7971,7 +7971,7 @@ mod tests {
         let out = std::env::var("ENTITY_REKEY_OUT").unwrap_or_else(|_| "dist".to_string());
 
         // An entity-apps `dist/`: `index.json` (the catalog) + one
-        // `<id>.html` self-contained bundle. See `crate::apps::ingest::read_dist`.
+        // `<id>.html` self-contained bundle. See `crate::domain::apps::ingest::read_dist`.
         let apps_dist = std::env::temp_dir().join(format!("entity-app-republish-{marker}"));
         let _ = std::fs::remove_dir_all(&apps_dist);
         std::fs::create_dir_all(&apps_dist).expect("stage the apps dist dir");
@@ -8001,7 +8001,7 @@ mod tests {
         // field that disagreed with the bytes.
         stage_source_manifest(&apps_dist, APP_REPUBLISH_ID, &format!("1.0.0-{marker}"));
 
-        let hex = crate::vault_codec::seed_to_hex(&APP_REPUBLISH_SEED);
+        let hex = crate::base::vault_codec::seed_to_hex(&APP_REPUBLISH_SEED);
         let _ = run(&[
             "publish".to_string(),
             "--demo-sites".to_string(),
@@ -8030,7 +8030,7 @@ mod tests {
         let out_root = std::path::Path::new(&out);
         let releases = out_root
             .join(&peer)
-            .join(crate::apps::catalog::APPLICATION_SUBPATH)
+            .join(crate::domain::apps::catalog::APPLICATION_SUBPATH)
             .join("releases")
             .join(APP_REPUBLISH_ID);
         let pointers: Vec<String> = std::fs::read_dir(&releases)
@@ -8050,7 +8050,7 @@ mod tests {
         );
         let catalog = out_root
             .join(&peer)
-            .join(crate::apps::catalog::APPLICATION_SUBPATH)
+            .join(crate::domain::apps::catalog::APPLICATION_SUBPATH)
             .join("catalog.bin");
         assert!(
             catalog.is_file(),
@@ -8121,7 +8121,7 @@ mod tests {
             .expect("write the landing page");
         }
 
-        let hex = crate::vault_codec::seed_to_hex(&MANIFEST_REPUBLISH_SEED);
+        let hex = crate::base::vault_codec::seed_to_hex(&MANIFEST_REPUBLISH_SEED);
         let _ = run(&[
             "publish".to_string(),
             out.clone(),
@@ -8229,12 +8229,12 @@ mod tests {
     }
 
     /// Cut 2b producer↔consumer: the `--deployment-config` JSON `publish`
-    /// emits must parse back through the SPA's [`crate::deployment_config`]
+    /// emits must parse back through the SPA's [`crate::shell::deployment_config`]
     /// reader with the home/origin/posture intact (round-trip safety — the file
     /// is the contract between the two halves).
     #[test]
     fn deployment_config_emit_round_trips_through_consumer() {
-        use crate::deployment_config::DeploymentConfig;
+        use crate::shell::deployment_config::DeploymentConfig;
 
         let dir = tempfile::tempdir().unwrap();
         let PublishSource { peer_id, sites, app_sets: _games, .. } =
@@ -8281,8 +8281,8 @@ mod tests {
 
         // And it applies cleanly over a default (chrome) build config — proving a
         // generic bundle would adopt the locked-site posture + this home.
-        let applied = cfg.apply_to(crate::session_config::SessionConfig::default());
-        assert_eq!(applied.boot_surface, crate::session_config::BootSurface::Site);
+        let applied = cfg.apply_to(crate::shell::session_config::SessionConfig::default());
+        assert_eq!(applied.boot_surface, crate::shell::session_config::BootSurface::Site);
         assert_eq!(applied.home_site.peer_id, peer_id);
         assert!(!applied.site_mode.show_toggle);
         assert!(!applied.peer_creation_enabled);
@@ -8321,7 +8321,7 @@ mod tests {
     /// instead of asserting it.
     #[test]
     fn a_deployment_registers_foreign_publishers_and_refuses_every_bad_shape() {
-        use crate::deployment_config::DeploymentConfig;
+        use crate::shell::deployment_config::DeploymentConfig;
 
         let pid = |b: u8| entity_crypto::Keypair::from_seed([b; 32]).peer_id().as_str().to_string();
         let (editors, weather, art) = (pid(0xE1), pid(0xE2), pid(0xE3));
@@ -8464,8 +8464,8 @@ mod tests {
     /// `startup` replaces, `layouts` merges by name across publishes.
     #[test]
     fn startup_and_layouts_are_refused_emitted_and_merged() {
-        use crate::deployment_config::DeploymentConfig;
-        use crate::open_link::Step;
+        use crate::shell::deployment_config::DeploymentConfig;
+        use crate::domain::open_link::Step;
         let (startup, layouts) = parse_step_flags(
             Some("open=app:sudoku&layout=reading"),
             &["reading=open=entity%2Bref%3A%2F%2F2KPub%2Fsites%2Fblog&open=app:radio".to_string()],
@@ -8522,7 +8522,7 @@ mod tests {
     /// split out only so the test's own long doc stays attached to the `#[test]`
     /// above rather than drifting onto whatever is declared next.
     fn registry_pin_emitter_to_consumer() {
-        use crate::deployment_config::DeploymentConfig;
+        use crate::shell::deployment_config::DeploymentConfig;
 
         // A real canonical-form peer-id — the same derivation a registry emit
         // prints, so this is the string an operator would actually paste.
@@ -8592,7 +8592,7 @@ mod tests {
             .expect("emitted config parses");
         assert_eq!(cfg.name_registry_pin.as_ref(), Some(&pin), "the pin must survive the emit");
         // …and all the way onto the durable spine a warm boot reads.
-        let applied = cfg.apply_to(crate::session_config::SessionConfig::default());
+        let applied = cfg.apply_to(crate::shell::session_config::SessionConfig::default());
         assert_eq!(applied.name_registry_pin, Some(pin));
 
         // (d) No pin asked for, no key emitted — a deployment that seeds nothing
@@ -8624,7 +8624,7 @@ mod tests {
     /// config must therefore expose no toggle.
     #[test]
     fn window_emit_disables_the_overlay_toggle() {
-        use crate::deployment_config::DeploymentConfig;
+        use crate::shell::deployment_config::DeploymentConfig;
 
         let dir = tempfile::tempdir().unwrap();
         let PublishSource { peer_id, sites, app_sets: _games, .. } =
@@ -8658,9 +8658,9 @@ mod tests {
 
         // Applied over a default build config: the surface is the window, and the
         // overlay exposes NO toggle (the bug: a stray View Site button).
-        let applied = cfg.apply_to(crate::session_config::SessionConfig::default());
+        let applied = cfg.apply_to(crate::shell::session_config::SessionConfig::default());
         assert!(
-            matches!(applied.boot_surface, crate::session_config::BootSurface::Window { .. }),
+            matches!(applied.boot_surface, crate::shell::session_config::BootSurface::Window { .. }),
             "boots into the Site Browser window"
         );
         assert!(
@@ -8680,7 +8680,7 @@ mod tests {
     /// a test of the emitter alone would pass with the parser ignoring the key.
     #[test]
     fn a_deployment_can_name_which_feed_its_startup_window_opens_at() {
-        use crate::deployment_config::DeploymentConfig;
+        use crate::shell::deployment_config::DeploymentConfig;
 
         let dir = tempfile::tempdir().unwrap();
         let PublishSource { peer_id, sites, .. } = resolve_publish_source(
@@ -8690,7 +8690,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let address = crate::open_target::feed("2KPUBLISHEREXAMPLE").to_uri().unwrap();
+        let address = crate::domain::open_target::feed("2KPUBLISHEREXAMPLE").to_uri().unwrap();
         let spec = DeployConfigSpec {
             surface: "window".to_string(),
             window_type: "Feed".to_string(),
@@ -8710,8 +8710,8 @@ mod tests {
         let cfg = DeploymentConfig::parse(&raw).unwrap();
         assert_eq!(cfg.window_target.as_deref(), Some(address.as_str()));
 
-        let applied = cfg.apply_to(crate::session_config::SessionConfig::default());
-        let crate::session_config::BootSurface::Window { window_type, target, .. } =
+        let applied = cfg.apply_to(crate::shell::session_config::SessionConfig::default());
+        let crate::shell::session_config::BootSurface::Window { window_type, target, .. } =
             &applied.boot_surface
         else {
             panic!("expected a window surface, got {:?}", applied.boot_surface)
@@ -8725,8 +8725,8 @@ mod tests {
         // And the routing agrees with the declared window type, which is what the
         // CLI refuses a contradiction of.
         assert_eq!(
-            crate::open_target::route(target.as_ref().unwrap()),
-            crate::open_target::Routing::Viewer("Feed")
+            crate::domain::open_target::route(target.as_ref().unwrap()),
+            crate::domain::open_target::Routing::Viewer("Feed")
         );
     }
 
@@ -8736,7 +8736,7 @@ mod tests {
     /// makes the absent case unexpressible.
     #[test]
     fn a_deployment_that_names_no_target_carries_no_target_key() {
-        use crate::deployment_config::DeploymentConfig;
+        use crate::shell::deployment_config::DeploymentConfig;
 
         let dir = tempfile::tempdir().unwrap();
         let PublishSource { peer_id, sites, .. } = resolve_publish_source(

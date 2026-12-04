@@ -4,15 +4,15 @@ pub mod model;
 pub mod output;
 
 #[allow(unused_imports)]
-use crate::action::Action;
+use crate::shell::action::Action;
 #[allow(unused_imports)]
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 #[allow(unused_imports)]
-use crate::window::{WindowId, WindowType, WindowView};
+use crate::shell::windowing::window::{WindowId, WindowType, WindowView};
 
 use model::QueryConsoleModel;
 
-use crate::window_watch::WindowWatch;
+use crate::adapters::entity::window_watch::WindowWatch;
 
 pub struct QueryConsoleWindow {
     window_id: WindowId,
@@ -36,7 +36,7 @@ impl QueryConsoleWindow {
         WindowType {
             name: "Query Console", // i18n-ignore — identity key; display via window.query_console
             description: "Find and count entities by type, path, and reference filters", // i18n-ignore — dead_code
-            scope: crate::window::WindowScope::Peer,
+            scope: crate::shell::windowing::window::WindowScope::Peer,
             create: |id, peer_id, pm| {
                 let mut window = QueryConsoleWindow::new(id, peer_id.to_string());
                 window.model.initialize(pm);
@@ -56,7 +56,7 @@ impl QueryConsoleWindow {
                     &mut window.watch,
                     &sys_pid,
                     crate::app_paths::event_log_prefix(crate::app_paths::APP_ID, &sys_pid),
-                    move |op| crate::event_log_cache::apply_change(&inner, op),
+                    move |op| crate::shell::event_log_cache::apply_change(&inner, op),
                 );
                 Box::new(window)
             },
@@ -116,10 +116,10 @@ impl WindowView for QueryConsoleWindow {
         &self,
         container: &web_sys::Element,
         peers: &Peers,
-        ctx: &crate::dom::DomCtx,
+        ctx: &crate::shell::dom::DomCtx,
     ) {
         let output = self.model.render_output(peers);
-        crate::dom::query_console::render(container, &output, ctx);
+        crate::shell::dom::query_console::render(container, &output, ctx);
     }
 }
 

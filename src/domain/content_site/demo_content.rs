@@ -224,9 +224,9 @@ fn markdown_to_html(md: &str) -> String {
 Back to [Home](./index).
 "#;
 
-use crate::site_format::{SiteAsset, SITE_MANIFEST_TYPE};
-use crate::content_site::{paths, NavItem, SiteManifest, SitePage};
-use crate::peers::Peers;
+use crate::base::site_format::{SiteAsset, SITE_MANIFEST_TYPE};
+use crate::domain::content_site::{paths, NavItem, SiteManifest, SitePage};
+use crate::adapters::entity::peers::Peers;
 use crate::base::deployment::DEMO_SITE_ID;
 
 /// The companion demo site — a second owned site on the SAME peer that the
@@ -444,7 +444,7 @@ mod tests {
         let pid = peers.primary_peer_id().to_string();
         let theirs = SiteManifest::new(DEMO_SITE_ID, "My site", "index", vec![]).to_entity();
         let (other, mine) = (peers.writer_handle_for(&pid).unwrap(), theirs.clone());
-        let raced = crate::peers::race::between_read_and_write(move |path| other.put(path.to_string(), mine));
+        let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| other.put(path.to_string(), mine));
         ensure_demo_site(&peers, &pid);
         assert!(raced.fired(), "the seed is not bound to what it read");
         assert_eq!(peers.get_entity(&pid, &paths::manifest_path(&pid, DEMO_SITE_ID)), Some(theirs), "the seed wrote over the person's manifest");

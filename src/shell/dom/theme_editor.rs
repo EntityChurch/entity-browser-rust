@@ -1,5 +1,5 @@
 //! Theme Editor DOM renderer — pure consumer of
-//! [`ThemeEditorOutput`](crate::views::theme_editor::model::ThemeEditorOutput).
+//! [`ThemeEditorOutput`](crate::shell::views::theme_editor::model::ThemeEditorOutput).
 //!
 //! Edit buffers live HERE, in the DOM (`data-token` inputs), not in the
 //! tree — a per-keystroke tree write would rebuild the section and destroy
@@ -17,11 +17,11 @@
 use wasm_bindgen::JsCast;
 use web_sys::Element;
 
-use crate::dom::components::{self, ButtonKind};
-use crate::dom::theme;
-use crate::dom::util::{self, DomCtx};
-use crate::theme_tokens;
-use crate::views::theme_editor::model::{EditingTheme, ThemeEditorOutput};
+use crate::shell::dom::components::{self, ButtonKind};
+use crate::shell::dom::theme;
+use crate::shell::dom::util::{self, DomCtx};
+use crate::base::theme_tokens;
+use crate::shell::views::theme_editor::model::{EditingTheme, ThemeEditorOutput};
 
 const SEP: &str = "\x1f";
 
@@ -119,7 +119,7 @@ fn render_picker(parent: &Element, output: &ThemeEditorOutput, ctx: &DomCtx) {
             // No empty-name early-out: the model's validation reports
             // "theme name is empty" through the status line (D13 — a
             // click that does nothing is a silent no-op).
-            actions.borrow_mut().push(crate::action::Action::WindowEvent {
+            actions.borrow_mut().push(crate::shell::action::Action::WindowEvent {
                 window_id,
                 event: "create_theme".into(),
                 value: format!("{base}{SEP}{name}"),
@@ -259,7 +259,7 @@ fn render_editor(parent: &Element, editing: &EditingTheme, output: &ThemeEditorO
             for (token, value) in token_values(&card_ref) {
                 parts.push(format!("{token}={value}"));
             }
-            actions.borrow_mut().push(crate::action::Action::WindowEvent {
+            actions.borrow_mut().push(crate::shell::action::Action::WindowEvent {
                 window_id,
                 event: "save_theme".into(),
                 value: parts.join(SEP),

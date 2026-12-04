@@ -11,11 +11,11 @@ use std::sync::{Arc, Mutex};
 
 use entity_sdk::InspectFact;
 
-use crate::views::content_stream::output::{
+use crate::shell::views::content_stream::output::{
     BindingKind, BindingRow, ContentStreamOutput,
 };
-use crate::views::path_tap::model::VariantCounts;
-use crate::window::WindowId;
+use crate::shell::views::path_tap::model::VariantCounts;
+use crate::shell::windowing::window::WindowId;
 
 pub const RING_CAP: usize = 200;
 

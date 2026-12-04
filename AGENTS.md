@@ -209,38 +209,29 @@ new area file, not for an appendix here.
 - **Reuse before abstraction:** parameterize/filter an existing view before
   extracting a shared component.
 
-## Project structure (key `src/`; a module sits in its part's dir — `tools/part-map.py`)
+## Project structure
 
-- `peers.rs` — app-layer `Peers` multi-SDK router (`Direct(PeerManager) |
-  Worker(WorkerPeerStore)`); per-peer ops route via `sdk_for(peer_id)`.
-- `window_registry.rs` — single source for the window roster (`standard_window_types`).
-- `app_paths.rs` — path conventions (`window_state_path`, `settings_path`);
-  namespace `app/entity-browser/...`.
-- `persistence.rs` — app-side persistence I/O (`load_persisted`, primary SDK).
-- `storage_durability.rs` — ephemeral-fallback "not saved" banner logic.
-- `writer_handle.rs` — `WriterHandle`, the arm-branching abstraction for app-tier writers.
-- `dispatch_handle.rs` — `DispatchHandle`, its awaited twin for multi-step spawned flows.
-- `reach_keeper.rs` — standing intent to be reachable to a met peer; the §6.5 mutual-attempt half.
-- `file_offer.rs` — the browser as the **serving** side of a file transfer
-  (`system/content` + an offer manifest); shell verbs `offer`/`offers`/`pull`.
-- ⭐ `person_files.rs` — **the person's files at the convention's address** (`APP-CONVENTION-FILES`:
+Five parts, `base` · `adapters` · `domain` · `shell` · `probes`; a module uses its own part or a lower
+one (`tools/part-map.py --check`). **What each holds and where new code goes:
+`PROJECT-ARCHITECTURE.md` §Module structure**; the files a session opens first:
+`DEVELOPER-GUIDE.md` §Inside `src/`. Below, only the modules with a rule to know first.
+
+- ⭐ `domain/files/person_files.rs` — **the person's files at the convention's address** (`APP-CONVENTION-FILES`:
   `files/{id}/` + `.folder`, `B-106`). The records, the id, F-2/F-3/F-4/F-8. Written BESIDE the two
   below; nothing is migrated yet.
-- ⭐ `folder_sync.rs` — **keep a shared folder on this peer** (`B-122`): `pull` + a byte pass; *kept* only off the bytes.
-- `file_kinds.rs` + `user_files.rs` + `kept_files.rs` — the File Manager's legacy model. **Its
+- ⭐ `domain/files/folder_sync.rs` — **keep a shared folder on this peer** (`B-122`): `pull` + a byte pass; *kept* only off the bytes.
+- `domain/files/{file_kinds,user_files,kept_files}.rs` — the File Manager's legacy model. **Its
   *private* vs *shared* is a second permission system (AP57)** — three types with one body, three
   content namespaces, sharing by copy — being unwound onto grants (`B-9`, `AUDIT-2026-09-14-d-…`).
   Do not add a type, a namespace or a prefix to decide who may read a file.
-- `feed_disclosure.rs` — *is my feed public* (`B-110`): derived from the share set, never a second
+- `domain/feed/feed_disclosure.rs` — *is my feed public* (`B-110`): derived from the share set, never a second
   boolean, with a one-shot marker so a default cannot overrule the person.
-- `device_authorizations.rs` — *is a device waiting to be authorized* (`B-107`, `AP92`): app-wide,
+- `adapters/desktop/device_authorizations.rs` — *is a device waiting to be authorized* (`B-107`, `AP92`): app-wide,
   not a window's render, with its own subscription.
-- ⛔ `boot_diagnostics.rs` (the routing mirror, `entity_routing_mirror`) and `frame_wedge.rs` (the
+- ⛔ `adapters/boot/boot_diagnostics.rs` (the routing mirror, `entity_routing_mirror`) and `adapters/browser/frame_wedge.rs` (the
   `FRAME SKIP` reporter) — **two contracts with the L1 recovery console in `index.html` that no
   compiler checks. Grep both files together before touching either.** Each module's own doc carries
   why it exists and what the BIOS can and cannot decode.
-- `parcel.rs` + `desk.rs` — the windowing model: slots, and who is in them. Pure.
-- `window_watch.rs`, `dom/theme.rs`, `theme_tokens.rs`, `session_config.rs`.
 - `src-tauri/` — Tauri desktop backend. `tools/e2e/` + `tests/e2e_worker.rs` — Worker E2E.
 - `docs/architecture/{specs,guides,reviews}/`, `docs/plans/`, `docs/archive/`
   (read `docs/archive/INDEX.md` for swept history, not a session diary).

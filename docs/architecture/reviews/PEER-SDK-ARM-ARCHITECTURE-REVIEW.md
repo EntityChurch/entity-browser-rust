@@ -20,7 +20,7 @@ non-emergency refactor — not a rewrite.
 ## 1. The model as it actually is (canonical — supersedes prose docs)
 
 The only previously-accurate description lived in code
-(`src/adapters/peers.rs:1189-1204`). Stating it here as the reference:
+(`src/adapters/entity/peers.rs:1189-1204`). Stating it here as the reference:
 
 - `Peers` = `{ sdks: Vec<Sdk>, peer_routes: HashMap<peer_id, idx>,
   primary_peer_id }`. `Sdk = Direct(PeerManager) | Worker(WorkerPeerStore)`
@@ -172,7 +172,7 @@ public surface should never make a caller name an arm. Target shape:
 5. Twin-routing symmetry + `delete_peer_worker` route pruning +
    `detach_worker_sdk` + transactional persistence-delete ordering.
 
-Effort: focused multi-file refactor of `src/adapters/peers.rs` + the handful
+Effort: focused multi-file refactor of `src/adapters/entity/peers.rs` + the handful
 of `app.rs` caller sites. **Not an emergency** (only the delete path
 was reachable and it's fixed) — but it should land before any
 feature exposes local non-primary peer targeting, because at that

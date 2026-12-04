@@ -1,14 +1,14 @@
 //! **What the launcher shows, read off either shape** — `B-62` increment 6b,
 //! second half, and the first step in this arc a person can see.
 //!
-//! [`crate::apps::view`] reads *one app a person already picked*. This module
+//! [`crate::domain::apps::view`] reads *one app a person already picked*. This module
 //! answers the question in front of it: **which apps are there at all**, over a
 //! profile that may hold the deployed `app/app-catalog` per set
-//! ([`crate::apps::format`]), §2.4's one catalog per publisher
-//! ([`crate::apps::catalog`]), or — for the whole of the cutover — **both**.
+//! ([`crate::domain::apps::format`]), §2.4's one catalog per publisher
+//! ([`crate::domain::apps::catalog`]), or — for the whole of the cutover — **both**.
 //!
 //! ⚠ Deliberately pure and native-gated: no DOM, no fetch, no spawn. The window
-//! sequences it (`crate::views::games`); every decision about *what the list is*
+//! sequences it (`crate::shell::views::games`); every decision about *what the list is*
 //! is here, where `make test` reaches it.
 //!
 //! ## ⭐ One list, and the new shape wins where both describe the same app
@@ -26,7 +26,7 @@
 //! right-hand column is **empty**, and nothing noticed until a reader needed it:
 //!
 //! - the publisher's `type` (`canvas-game` · `tool` · `calendar`) is what
-//!   [`crate::apps::paths::set_for_type`] splits on, and §8 sends `type` to
+//!   [`crate::domain::apps::paths::set_for_type`] splits on, and §8 sends `type` to
 //!   `category` **(presentation)** + `payload_kind` **(runtime)**. The mint
 //!   leaves `category` as the publisher's own word (`puzzle`, `audio`, …) and
 //!   sends `type` to `payload_kind` alone — where `canvas-game` and `tool` are
@@ -51,7 +51,7 @@
 //!
 //! ## ⭐⭐ Several publishers, one list — and R1 arrives with it (`B-76`)
 //!
-//! The list spans **every** registered publisher ([`crate::views::games::app_sources`]),
+//! The list spans **every** registered publisher ([`crate::shell::views::games::app_sources`]),
 //! because the publisher travels with the app and a deployment that registers
 //! three origins has three publishers' apps to show. Everything here was built
 //! for that; what the fan-out newly makes *reachable* is **R1**:
@@ -75,17 +75,17 @@
 //!
 //! ## What this module does NOT decide
 //!
-//! Whether an app can run (that is [`crate::apps::view`] and R4), what is
+//! Whether an app can run (that is [`crate::domain::apps::view`] and R4), what is
 //! granted (§2.5, unbuilt), or what to fetch (the window's, because a fetch is
 //! a spawn). ⚠ And **no payload bytes reach this model** — a launcher that
 //! resolved payloads to list apps would reassemble every app on every open.
 
 use entity_hash::Hash;
 
-use crate::apps::catalog::{self, AppCatalog as ApplicationCatalog, CatalogEntry, EntryError};
-use crate::apps::format::{AppCatalog as DeployedCatalog, AppEntry};
-use crate::apps::paths;
-use crate::peers::Peers;
+use crate::domain::apps::catalog::{self, AppCatalog as ApplicationCatalog, CatalogEntry, EntryError};
+use crate::domain::apps::format::{AppCatalog as DeployedCatalog, AppEntry};
+use crate::domain::apps::paths;
+use crate::adapters::entity::peers::Peers;
 
 /// Where one set's apps are published from — the window's half of the read,
 /// passed in so this module stays free of origin resolution.
@@ -93,7 +93,7 @@ use crate::peers::Peers;
 pub struct SetOrigin {
     pub set: &'static str,
     /// One publisher this set's apps may come from
-    /// (`crate::views::games::app_sources`, which emits one row per publisher).
+    /// (`crate::shell::views::games::app_sources`, which emits one row per publisher).
     pub apps_peer: String,
     /// Its origin, when it is not this profile's own tree.
     pub origin: Option<String>,
@@ -114,13 +114,13 @@ pub enum AppPin {
     /// the entry alone cannot answer the question it decides: an absent `x-wasm`
     /// means *the publisher said no* in a catalog that speaks the key and *the
     /// shape could not say it* in one that does not, and those grant different
-    /// policies ([`crate::app_reach::Requires::granted_for_deployed`], `B-82`).
+    /// policies ([`crate::domain::apps::app_reach::Requires::granted_for_deployed`], `B-82`).
     /// It rides here rather than on [`LauncherApp`] because it is meaningless on
     /// the [`Self::Release`] arm — a release declares `requires` outright.
-    Deployed(Box<AppEntry>, crate::app_reach::CatalogVocabulary),
+    Deployed(Box<AppEntry>, crate::domain::apps::app_reach::CatalogVocabulary),
     /// §2.4: the **authoritative** release hash (R3). Nothing else from the
     /// catalog entry decides anything — the display copies here are display
-    /// copies, and `crate::apps::view::read_app` reads the declarations off the
+    /// copies, and `crate::domain::apps::view::read_app` reads the declarations off the
     /// release this names.
     Release(Hash),
 }
@@ -179,7 +179,7 @@ pub struct LauncherApp {
     pub icon: Option<String>,
     pub category: Option<String>,
     /// The display copy of the app's `tags` (`B-146`) — what
-    /// [`crate::apps::facets`] reads for the category facet, the maturity
+    /// [`crate::domain::apps::facets`] reads for the category facet, the maturity
     /// marker and the search box. Empty when the publisher wrote none.
     pub tags: Vec<String>,
     pub pin: AppPin,
@@ -187,10 +187,10 @@ pub struct LauncherApp {
 
 impl LauncherApp {
     /// The category value the chips fold: a `category:` tag first, then the
-    /// `category` field ([`crate::apps::facets::category_of`]).
+    /// `category` field ([`crate::domain::apps::facets::category_of`]).
     #[cfg(test)]
     pub fn chip_category(&self) -> Option<&str> {
-        crate::apps::facets::category_of(&self.tags, self.category.as_deref())
+        crate::domain::apps::facets::category_of(&self.tags, self.category.as_deref())
     }
 }
 
@@ -199,14 +199,14 @@ impl LauncherApp {
     /// workspace and window size hang off (`S-1`). A function of `{publisher,
     /// id}` only: never the set, never the release.
     pub fn state_key(&self) -> String {
-        crate::apps::identity::state_key_segment(&self.publisher, &self.id)
+        crate::domain::apps::identity::state_key_segment(&self.publisher, &self.id)
     }
 
     /// `"{set}/{id}@{publisher}"` — **what names ONE app when several
     /// publishers are listed** (R1: *two publishers' apps with the same `id`
     /// are different apps*).
     ///
-    /// ⚠ **`@` because an app id cannot contain one** ([`crate::apps::release::is_app_id`]
+    /// ⚠ **`@` because an app id cannot contain one** ([`crate::domain::apps::release::is_app_id`]
     /// is `[a-z0-9-]`) and neither can a Base58 peer-id, so the split is exact.
     /// R12's `{id}-{h}` form is **not** reused here on purpose: `-` is legal
     /// inside an id (`world-weather`, `tiny-core-linux`), so that form is
@@ -228,7 +228,7 @@ impl LauncherApp {
 /// selection vocabulary is spelled.**
 ///
 /// ⚠ It exists as a free function because the *writer* is `dom::games`, which
-/// renders a display slice ([`crate::dom::games::GridCard`]) and not a
+/// renders a display slice ([`crate::shell::dom::games::GridCard`]) and not a
 /// `LauncherApp`. Spelling the format string there instead would be a contract
 /// between two files that no compiler maintains — this crate has two of those
 /// already (the routing mirror, the frame wedge), each carrying a note telling
@@ -430,7 +430,7 @@ pub fn read_launcher(peers: &Peers, me: &str, sources: &[SetOrigin]) -> Launcher
     // ⭐⭐ **Read every deployed catalog FIRST, because the one bit the player
     // needs is not answerable from the catalog in front of it** (`B-82`).
     //
-    // [`crate::app_reach::CatalogVocabulary`] asks *can this producer's build
+    // [`crate::domain::apps::app_reach::CatalogVocabulary`] asks *can this producer's build
     // say `wasm` and `worker` at all* — and a deployed catalog is keyed by
     // **(publisher, set)** while the answer is a property of the **publisher's
     // build**. At `entity-apps` `fc6b7f343` all six declarers are
@@ -454,7 +454,7 @@ pub fn read_launcher(peers: &Peers, me: &str, sources: &[SetOrigin]) -> Launcher
         }
     }
     let vocabulary_of = |publisher: &str| {
-        crate::app_reach::CatalogVocabulary::of(
+        crate::domain::apps::app_reach::CatalogVocabulary::of(
             catalogs
                 .iter()
                 .filter(|(s, _)| s.apps_peer == publisher)
@@ -578,8 +578,8 @@ fn application_app(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::apps::format::{AppBundle, AppSize};
-    use crate::apps::mint::{mint_set, SourceDeclarations};
+    use crate::domain::apps::format::{AppBundle, AppSize};
+    use crate::domain::apps::mint::{mint_set, SourceDeclarations};
     use std::collections::BTreeMap;
 
     fn entry(id: &str, name: &str) -> AppEntry {
@@ -637,7 +637,7 @@ mod tests {
         publisher: &str,
         entries: Vec<AppEntry>,
     ) {
-        let mut ing = crate::apps::ingest::IngestedApps::default();
+        let mut ing = crate::domain::apps::ingest::IngestedApps::default();
         let mut decls = BTreeMap::new();
         for e in entries {
             ing.bundles.push((e.id.clone(), AppBundle::new("<!doctype html><title>a</title>")));
@@ -650,8 +650,8 @@ mod tests {
         let (minted, cat, refusals) =
             mint_set(publisher, Some("Us".into()), &ing, &decls).expect("no R7 violation");
         assert!(refusals.is_empty(), "{refusals:?}");
-        for e in crate::apps::mint::content_closure(&minted) {
-            crate::feed_read::block_on(peers.seed_content_kept(holder, e)).expect("kept");
+        for e in crate::domain::apps::mint::content_closure(&minted) {
+            crate::domain::feed::feed_read::block_on(peers.seed_content_kept(holder, e)).expect("kept");
         }
         for app in &minted {
             peers.seed_write(holder, app.release_path(), app.entity.clone());

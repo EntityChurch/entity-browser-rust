@@ -23,10 +23,10 @@ use std::sync::{Arc, Mutex};
 use entity_entity::Entity;
 use entity_hash::Hash;
 
-use crate::peers::{ChangeOp, Peers};
-use crate::selection::Selection;
-use crate::selection_source::{selection_contract, SelectionSource};
-use crate::window::WindowId;
+use crate::adapters::entity::peers::{ChangeOp, Peers};
+use crate::shell::windowing::selection::Selection;
+use crate::shell::windowing::selection_source::{selection_contract, SelectionSource};
+use crate::shell::windowing::window::WindowId;
 
 use super::output::{
     DocumentBody, DocumentView, EntityTreeOutput, InspectorView, TreeFooter, TreeRow,
@@ -264,9 +264,9 @@ pub struct EntityTreeModel {
     /// A large selected entity, read off the render (`entity_for_render`): on
     /// the Direct arm its body is on disk, and a synchronous read of it is
     /// `None` (`B-153`). Released once the selection holds its own copy.
-    warm: crate::writer_handle::WarmClosures,
+    warm: crate::adapters::entity::writer_handle::WarmClosures,
     /// Dirties the owning window when a warmed entity lands.
-    on_ready: std::cell::RefCell<Option<crate::window_watch::DirtyFlag>>,
+    on_ready: std::cell::RefCell<Option<crate::adapters::entity::window_watch::DirtyFlag>>,
 }
 
 impl std::fmt::Debug for EntityTreeModel {
@@ -285,12 +285,12 @@ impl EntityTreeModel {
             peer_id,
             inner: Arc::new(Mutex::new(EntityTreeInner::new())),
             hydrated: Arc::new(AtomicBool::new(false)),
-            warm: crate::writer_handle::WarmClosures::new(),
+            warm: crate::adapters::entity::writer_handle::WarmClosures::new(),
             on_ready: std::cell::RefCell::new(None),
         }
     }
 
-    pub fn set_on_ready(&self, flag: crate::window_watch::DirtyFlag) {
+    pub fn set_on_ready(&self, flag: crate::adapters::entity::window_watch::DirtyFlag) {
         *self.on_ready.borrow_mut() = Some(flag);
     }
 
@@ -299,14 +299,14 @@ impl EntityTreeModel {
     /// large body on the Direct arm is on disk, so it is warmed and the window
     /// redrawn when it lands — and a read that FAILED is said, not waited on.
     fn read_selected(&self, peers: &Peers, path: &str) -> (Option<Entity>, bool, bool) {
-        use crate::writer_handle::ForRender;
+        use crate::adapters::entity::writer_handle::ForRender;
         // Whatever is not this path's is not on screen any more — including a
         // failure, so going back to a path that failed reads it again.
         let current = peers.entity_hash(&self.peer_id, path);
         self.warm.retain(|h| Some(*h) == current);
         let inner = self.inner.clone();
         let flag = self.on_ready.borrow().clone();
-        let read = crate::writer_handle::read_for_render(peers, &self.peer_id, path, &self.warm, move || {
+        let read = crate::adapters::entity::writer_handle::read_for_render(peers, &self.peer_id, path, &self.warm, move || {
             if let Ok(mut g) = inner.lock() {
                 g.selected_dirty = true;
             }
@@ -395,14 +395,14 @@ impl EntityTreeModel {
     }
 
     /// AP41's correction, through the shared machinery
-    /// (`crate::window_hydration`), which owns the three traps.
+    /// (`crate::shell::windowing::window_hydration`), which owns the three traps.
     fn hydration_job(
         &self,
         peers: &Peers,
-    ) -> Option<impl std::future::Future<Output = crate::window::Hydration> + 'static> {
+    ) -> Option<impl std::future::Future<Output = crate::shell::windowing::window::Hydration> + 'static> {
         let inner = self.inner.clone();
         let w = self.inner.clone();
-        crate::window_hydration::durable_hydration_job(
+        crate::shell::windowing::window_hydration::durable_hydration_job(
             peers,
             &self.peer_id,
             self.state_path(),
@@ -414,10 +414,10 @@ impl EntityTreeModel {
     }
 
     #[cfg(test)]
-    pub async fn hydrate_durable(&self, peers: &Peers) -> crate::window::Hydration {
+    pub async fn hydrate_durable(&self, peers: &Peers) -> crate::shell::windowing::window::Hydration {
         match self.hydration_job(peers) {
             Some(job) => job.await,
-            None => crate::window::Hydration::AlreadyResolved,
+            None => crate::shell::windowing::window::Hydration::AlreadyResolved,
         }
     }
 
@@ -425,7 +425,7 @@ impl EntityTreeModel {
     /// window factory runs inside the synchronous frame loop and cannot await.
     #[cfg(target_arch = "wasm32")]
     pub fn spawn_hydrate_durable(&self, peers: &Peers) {
-        crate::window_hydration::spawn_hydration(self.hydration_job(peers));
+        crate::shell::windowing::window_hydration::spawn_hydration(self.hydration_job(peers));
     }
 
     fn state_path(&self) -> String {
@@ -651,7 +651,7 @@ impl EntityTreeModel {
     /// recovery from Worker `ChangeEvent::Lagged` overflow.
     fn refresh_mirror(&self, peers: &Peers) {
         #[cfg(feature = "measurement")]
-        crate::frame_counters::bump_tree_listing();
+        crate::base::frame_counters::bump_tree_listing();
         let entries = peers.tree_listing(&self.peer_id, "");
         let mut inner = self.inner.lock().unwrap();
 
@@ -802,7 +802,7 @@ impl EntityTreeModel {
         let inspector = build_inspector_view(current_path.as_deref(), selected_entity_clone.as_ref(), waiting);
 
         EntityTreeOutput {
-            peer_label: crate::views::display_name(peers, &self.peer_id),
+            peer_label: crate::shell::views::display_name(peers, &self.peer_id),
             current_path,
             rows,
             footer,
@@ -951,10 +951,10 @@ fn build_document_view(current_path: Option<&str>, entity: Option<&Entity>, wait
                 .or_else(|| value.get("content").and_then(|v| v.as_str()).map(String::from));
             match text {
                 Some(t) => DocumentBody::Text(t),
-                None => DocumentBody::Formatted(crate::format::format_entity_data(&entity.data)),
+                None => DocumentBody::Formatted(crate::base::format::format_entity_data(&entity.data)),
             }
         }
-        Err(_) => DocumentBody::Formatted(crate::format::format_entity_data(&entity.data)),
+        Err(_) => DocumentBody::Formatted(crate::base::format::format_entity_data(&entity.data)),
     };
 
     DocumentView::Entity {
@@ -1035,7 +1035,7 @@ mod tests {
 
     // ---- AP41: the two decisions that are THIS model's, not the shared ----
     //
-    // The four-outcome decision table lives once, in `crate::window_hydration`.
+    // The four-outcome decision table lives once, in `crate::shell::windowing::window_hydration`.
     // What is specific here is that `EntityTreeInner` mixes persisted fields
     // with heavy session-only state, so the adopt has to merge — and that the
     // witness has to be narrower than the persisted form. Both are tested,
@@ -1073,7 +1073,7 @@ mod tests {
 
         assert_eq!(
             m.hydrate_durable(&peers).await,
-            crate::window::Hydration::Adopted
+            crate::shell::windowing::window::Hydration::Adopted
         );
 
         let inner = m.inner.lock().unwrap();
@@ -1118,7 +1118,7 @@ mod tests {
 
         assert_eq!(
             job.await,
-            crate::window::Hydration::Adopted,
+            crate::shell::windowing::window::Hydration::Adopted,
             "a tree event is not a user change — hydration must still land"
         );
         assert_eq!(
@@ -1144,7 +1144,7 @@ mod tests {
         let job = m.hydration_job(&peers).expect("job");
         m.inner.lock().unwrap().search = "what-the-user-just-typed".into();
 
-        assert_eq!(job.await, crate::window::Hydration::Superseded);
+        assert_eq!(job.await, crate::shell::windowing::window::Hydration::Superseded);
         assert_eq!(
             m.inner.lock().unwrap().search,
             "what-the-user-just-typed",
@@ -1162,7 +1162,7 @@ mod tests {
         cold.make_cold(big.content_hash);
         let path = format!("/{pid}/app/test/big");
         // Awaited: a seed is kept before it is seen (`B-178` step 5).
-        crate::feed_read::block_on(peers.put_and_wait(&pid, &path, big.clone(), 0)).expect("the fixture is kept");
+        crate::domain::feed::feed_read::block_on(peers.put_and_wait(&pid, &path, big.clone(), 0)).expect("the fixture is kept");
         let model = EntityTreeModel::new(1, pid.clone());
         model.navigate(&path);
         // B-161: native stores answer the awaited load at once, so the first
@@ -1189,7 +1189,7 @@ mod tests {
         store.make_unreadable(big.content_hash);
         let path = format!("/{pid}/app/test/big");
         // Awaited: a seed is kept before it is seen (`B-178` step 5).
-        crate::feed_read::block_on(peers.put_and_wait(&pid, &path, big, 0)).expect("the fixture is kept");
+        crate::domain::feed::feed_read::block_on(peers.put_and_wait(&pid, &path, big, 0)).expect("the fixture is kept");
         let model = EntityTreeModel::new(1, pid.clone());
         model.navigate(&path);
         for _ in 0..3 {
@@ -1341,7 +1341,7 @@ mod tests {
     /// consistent state.
     async fn subscribe_and_seed(model: &EntityTreeModel, peers: &Peers) {
         let inner = model.inner_arc();
-        let mut watch = crate::window_watch::WindowWatch::new();
+        let mut watch = crate::adapters::entity::window_watch::WindowWatch::new();
         peers.observe_with_events(
             &mut watch,
             &model.peer_id,
@@ -1600,7 +1600,7 @@ mod tests {
         let path = crate::app_paths::window_state_path(crate::app_paths::APP_ID, &pid, 1);
 
         // Last session's window 1 was a Knowledge Base, open at the reload.
-        let kb = crate::views::knowledge_base::model::KnowledgeBaseState {
+        let kb = crate::shell::views::knowledge_base::model::KnowledgeBaseState {
             expanded_paths: vec!["guides".into(), "guides/testing".into()],
             ..Default::default()
         };

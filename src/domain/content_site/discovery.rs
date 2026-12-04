@@ -23,7 +23,7 @@
 use std::collections::BTreeMap;
 
 use super::paths;
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 
 /// One immediate child under a pages prefix — what a sidebar / tree-nav /
 /// the offline-sync walk consumes. Body-free: we know the name and
@@ -180,7 +180,7 @@ pub fn scan_local_sites(peers: &Peers, me: &str) -> Vec<SiteRef> {
     for site in sites_under(peers, me, me) {
         out.insert(SiteRef { peer: me.to_string(), site, owned: true });
     }
-    for (foreign, _origin) in crate::content_site::origins::list_origins(peers, me) {
+    for (foreign, _origin) in crate::domain::content_site::origins::list_origins(peers, me) {
         for site in sites_under(peers, me, &foreign) {
             out.insert(SiteRef { peer: foreign.clone(), site, owned: false });
         }
@@ -201,7 +201,7 @@ pub struct SiteRef {
 
 /// Enumerate EVERY site my store holds — owned and cached alike — the
 /// universal-tree-native way: ask the query engine for every
-/// [`SITE_MANIFEST_TYPE`](crate::site_format::SITE_MANIFEST_TYPE)
+/// [`SITE_MANIFEST_TYPE`](crate::base::site_format::SITE_MANIFEST_TYPE)
 /// entity across the whole keyspace, then read the owning peer + site id off
 /// each match's path ([`paths::parse_manifest_path`]). The tree is one keyspace
 /// partitioned by peer, so we search by **type** and let the path say whose site
@@ -422,7 +422,7 @@ fn warm_site_writes(
     manifest: &entity_entity::Entity,
     now_ms: u64,
 ) -> [(String, entity_entity::Entity); 2] {
-    use crate::content_site::cache;
+    use crate::domain::content_site::cache;
     [
         (paths::manifest_path(peer, site), manifest.clone()),
         (
@@ -445,7 +445,7 @@ fn warm_site_writes(
 /// `(peer, origin)` this fetches the peer's `sites.list` and each site's
 /// manifest over HTTP and writes the manifests **through into MY store** at
 /// their natural `/{peer}/sites/{site}/manifest` path — the same manifest-pinned
-/// write-through the browse resolver does ([`crate::content_site::resolver`]
+/// write-through the browse resolver does ([`crate::domain::content_site::resolver`]
 /// `persist_to_cache`), so [`scan_local_sites`] surfaces them immediately and
 /// each write fires the `sites/{peer}/` subscription the rail/overlay observes.
 ///
@@ -479,15 +479,15 @@ fn warm_site_writes(
 /// an input whose writer is a spawned task touching no watcher the reader holds.
 ///
 /// It is also the record the rail's subline reads to say *which host served
-/// this*, and [`crate::app::EntityApp::precache_origin_sites`] — the boot-time
+/// this*, and [`crate::shell::app::EntityApp::precache_origin_sites`] — the boot-time
 /// sibling of this function — has always written both. Writing one and not the
 /// other was the asymmetry, not a deliberate economy.
 ///
-/// [`origins::list_origins`]: crate::content_site::origins::list_origins
+/// [`origins::list_origins`]: crate::domain::content_site::origins::list_origins
 #[cfg(target_arch = "wasm32")]
 pub fn warm_peer_sites(peers: &Peers, me: &str, targets: Vec<(String, String)>) {
-    use crate::content_site::foreign_cache::{self, Currency, ForeignArtifact};
-    use crate::content_site::http_poll::{fetch_sites_list, FetchBinSource};
+    use crate::domain::content_site::foreign_cache::{self, Currency, ForeignArtifact};
+    use crate::domain::content_site::http_poll::{fetch_sites_list, FetchBinSource};
     // Don't warm MY own peer (its sites are owned/local, not fetched over HTTP).
     let targets: Vec<(String, String)> =
         targets.into_iter().filter(|(peer, _)| peer != me).collect();
@@ -572,13 +572,13 @@ pub fn warm_peer_sites(peers: &Peers, me: &str, targets: Vec<(String, String)>) 
                     }
                     Currency::Unchanged => {
                         current += 1;
-                        let prov = crate::content_site::cache::CacheProvenance {
+                        let prov = crate::domain::content_site::cache::CacheProvenance {
                             last_reconciled: js_sys::Date::now() as u64,
                             pinned_root_hash: pin.hex().unwrap_or_default(),
                             source_transport: origin.clone(),
                         };
                         writer.put(
-                            crate::content_site::cache::provenance_path(&me, &peer, site),
+                            crate::domain::content_site::cache::provenance_path(&me, &peer, site),
                             prov.to_entity(),
                         );
                     }
@@ -611,7 +611,7 @@ pub fn warm_peer_sites(_peers: &Peers, _me: &str, _targets: Vec<(String, String)
 fn manifest_type_query() -> entity_entity::Entity {
     let data = entity_ecf::to_ecf(&entity_ecf::Value::Map(vec![(
         entity_ecf::Value::Text("type_filter".into()),
-        entity_ecf::text(crate::site_format::SITE_MANIFEST_TYPE),
+        entity_ecf::text(crate::base::site_format::SITE_MANIFEST_TYPE),
     )]));
     entity_entity::Entity::new("system/query/expression", data)
         .expect("static manifest-type query expression encodes")
@@ -620,8 +620,8 @@ fn manifest_type_query() -> entity_entity::Entity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::site_format::SiteManifest;
-    use crate::views::content_site::{ensure_demo_site, DEMO_SITE_ID};
+    use crate::base::site_format::SiteManifest;
+    use crate::shell::views::content_site::{ensure_demo_site, DEMO_SITE_ID};
 
     /// Validate lazy one-level `.list` discovery against the deep demo
     /// site (the design's §12 validation): list a level, body-free, and
@@ -711,7 +711,7 @@ mod tests {
     /// Read every page slug of the demo site (the data a static `pages.list`
     /// would carry) via the recursive reader.
     fn read_demo_slugs(peers: &Peers, pid: &str) -> Vec<String> {
-        crate::content_site::read::read_site(peers, pid, DEMO_SITE_ID)
+        crate::domain::content_site::read::read_site(peers, pid, DEMO_SITE_ID)
             .expect("demo reads")
             .pages
             .into_iter()
@@ -822,7 +822,7 @@ mod tests {
             paths::manifest_path(&foreign, "labs"),
             SiteManifest::new("labs", "Labs", "index", vec![]).to_entity(),
         );
-        crate::content_site::origins::set_origin(&peers, &me, &foreign, "http://labs.example");
+        crate::domain::content_site::origins::set_origin(&peers, &me, &foreign, "http://labs.example");
 
         // The async index has NOT been refreshed → the derived read is empty.
         assert!(read_site_index(&peers, &me).is_empty(), "index empty without a refresh");
@@ -856,7 +856,7 @@ mod tests {
             paths::manifest_path(&foreign, "labs"),
             SiteManifest::new("labs", "Labs", "index", vec![]).to_entity(),
         );
-        crate::content_site::origins::set_origin(&peers, &me, &foreign, "http://labs.example");
+        crate::domain::content_site::origins::set_origin(&peers, &me, &foreign, "http://labs.example");
 
         // No index refresh → the query-derived index is empty.
         assert!(read_site_index(&peers, &me).is_empty());
@@ -903,7 +903,7 @@ mod tests {
     /// restore the bug.
     #[test]
     fn warming_a_site_writes_the_record_every_site_browser_is_watching() {
-        use crate::content_site::{cache, SiteManifest};
+        use crate::domain::content_site::{cache, SiteManifest};
         let me = "2KME";
         let foreign = "2KTHEM";
         let manifest = SiteManifest::new("labs", "Bill's Labs", "index", vec![]).to_entity();

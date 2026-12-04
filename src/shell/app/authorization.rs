@@ -31,13 +31,13 @@ impl EntityApp {
     fn backend_auth_prev(
         &self,
         backend_pid: &str,
-    ) -> Option<crate::backend_auth::BackendAuthObservation> {
+    ) -> Option<crate::adapters::desktop::backend_auth::BackendAuthObservation> {
         let sys = self.peer_manager.system_peer_id().to_string();
         let path =
             crate::app_paths::backend_auth_entry_path(crate::app_paths::APP_ID, &sys, backend_pid);
         self.peer_manager
             .get_entity(&sys, &path)
-            .map(|e| crate::backend_auth::BackendAuthObservation::from_entity(&e))
+            .map(|e| crate::adapters::desktop::backend_auth::BackendAuthObservation::from_entity(&e))
     }
 
     /// Build the two `'static` remote-read futures for a backend-auth refresh:
@@ -51,22 +51,22 @@ impl EntityApp {
         local_pid: &str,
         backend_pid: &str,
     ) -> (
-        std::pin::Pin<Box<dyn std::future::Future<Output = Result<crate::ops::ExecuteResponse, String>>>>,
-        std::pin::Pin<Box<dyn std::future::Future<Output = Result<crate::ops::ExecuteResponse, String>>>>,
+        std::pin::Pin<Box<dyn std::future::Future<Output = Result<crate::adapters::entity::ops::ExecuteResponse, String>>>>,
+        std::pin::Pin<Box<dyn std::future::Future<Output = Result<crate::adapters::entity::ops::ExecuteResponse, String>>>>,
     ) {
-        let session_fut = crate::ops::execute(
+        let session_fut = crate::adapters::entity::ops::execute(
             &self.peer_manager,
-            crate::ops::ExecuteRequest {
+            crate::adapters::entity::ops::ExecuteRequest {
                 peer_id: local_pid.to_string(),
                 handler_uri: format!("entity://{}/system/tree", backend_pid),
                 operation: "get".into(),
                 params: None,
-                resource: Some(crate::peer_auth::SESSION_PREFIX.into()),
+                resource: Some(crate::adapters::desktop::peer_auth::SESSION_PREFIX.into()),
             },
         );
-        let policy_fut = crate::ops::execute(
+        let policy_fut = crate::adapters::entity::ops::execute(
             &self.peer_manager,
-            crate::ops::ExecuteRequest {
+            crate::adapters::entity::ops::ExecuteRequest {
                 peer_id: local_pid.to_string(),
                 handler_uri: format!("entity://{}/system/tree", backend_pid),
                 operation: "get".into(),
@@ -96,11 +96,11 @@ impl EntityApp {
         let writer = self.writers.backend_auth.clone();
         let system_pid = self.peer_manager.system_peer_id().to_string();
 
-        let Some(prof) = crate::backend_auth::GrantProfile::from_token(&profile) else {
+        let Some(prof) = crate::adapters::desktop::backend_auth::GrantProfile::from_token(&profile) else {
             log.log(format!("✗ authorize {} → unknown grant profile '{}'", target_pid, profile));
             return;
         };
-        let params = match crate::backend_auth::build_authorize_params(&backend_pid, &target_pid, prof) {
+        let params = match crate::adapters::desktop::backend_auth::build_authorize_params(&backend_pid, &target_pid, prof) {
             Ok(p) => p,
             Err(e) => {
                 log.log(format!("✗ authorize {} → {}", target_pid, e));
@@ -115,9 +115,9 @@ impl EntityApp {
             profile
         ));
 
-        let configure_fut = crate::ops::execute(
+        let configure_fut = crate::adapters::entity::ops::execute(
             &self.peer_manager,
-            crate::ops::ExecuteRequest {
+            crate::adapters::entity::ops::ExecuteRequest {
                 peer_id: local_pid.clone(),
                 handler_uri: format!("entity://{}/system/capability", backend_pid),
                 operation: "configure".into(),
@@ -172,12 +172,12 @@ impl EntityApp {
 #[cfg(target_arch = "wasm32")]
 async fn derive_and_record_backend_auth(
     session_fut: std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<crate::ops::ExecuteResponse, String>>>,
+        Box<dyn std::future::Future<Output = Result<crate::adapters::entity::ops::ExecuteResponse, String>>>,
     >,
     policy_fut: std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<crate::ops::ExecuteResponse, String>>>,
+        Box<dyn std::future::Future<Output = Result<crate::adapters::entity::ops::ExecuteResponse, String>>>,
     >,
-    writer: crate::backend_auth::BackendAuthWriter,
+    writer: crate::adapters::desktop::backend_auth::BackendAuthWriter,
     log: EventLogWriter,
     system_pid: String,
     backend_pid: String,
@@ -185,11 +185,11 @@ async fn derive_and_record_backend_auth(
     // dedupe: an identical result (same rows, or the same failure) is neither
     // re-logged nor re-written — so the reactive periodic refresh is silent when
     // nothing changed, and a persistently-dead link logs its error once.
-    prev: Option<crate::backend_auth::BackendAuthObservation>,
+    prev: Option<crate::adapters::desktop::backend_auth::BackendAuthObservation>,
 ) {
     let session_keys = match session_fut.await {
         Ok(resp) if resp.result.status == entity_handler::STATUS_OK => {
-            crate::backend_auth::parse_listing_keys(&resp.result.result)
+            crate::adapters::desktop::backend_auth::parse_listing_keys(&resp.result.result)
         }
         Ok(resp) => {
             return record_auth_failure(
@@ -212,7 +212,7 @@ async fn derive_and_record_backend_auth(
     };
     let policy_keys = match policy_fut.await {
         Ok(resp) if resp.result.status == entity_handler::STATUS_OK => {
-            crate::backend_auth::parse_listing_keys(&resp.result.result)
+            crate::adapters::desktop::backend_auth::parse_listing_keys(&resp.result.result)
         }
         Ok(resp) => {
             return record_auth_failure(
@@ -244,15 +244,15 @@ async fn derive_and_record_backend_auth(
     exclude.insert(system_pid);
     exclude.insert(backend_pid.clone());
     let authorized: std::collections::BTreeSet<String> = policy_keys.into_iter().collect();
-    let rows = crate::peer_auth::classify(&session_keys, &authorized, &exclude);
+    let rows = crate::adapters::desktop::peer_auth::classify(&session_keys, &authorized, &exclude);
     let pending = rows
         .iter()
-        .filter(|r| r.state == crate::peer_auth::AuthState::Pending)
+        .filter(|r| r.state == crate::adapters::desktop::peer_auth::AuthState::Pending)
         .count();
     // The read reached B and came back — B is live. Liveness is the kernel's:
     // the dispatch that just succeeded keeps `system/peer/status = connected`,
     // and a failed one would have demoted it to `suspect` — no app write here.
-    let obs = crate::backend_auth::BackendAuthObservation::ok(&backend_pid, rows);
+    let obs = crate::adapters::desktop::backend_auth::BackendAuthObservation::ok(&backend_pid, rows);
     // Dedupe: unchanged since the last read → stay silent (no event-log line, no
     // mirror rewrite → no needless repaint). Keeps the reactive periodic refresh
     // quiet when nothing's new.
@@ -274,17 +274,17 @@ async fn derive_and_record_backend_auth(
 /// the event log gets a line.
 #[cfg(target_arch = "wasm32")]
 fn record_auth_failure(
-    writer: &crate::backend_auth::BackendAuthWriter,
+    writer: &crate::adapters::desktop::backend_auth::BackendAuthWriter,
     log: &EventLogWriter,
     backend_pid: &str,
     detail: String,
-    prev: &Option<crate::backend_auth::BackendAuthObservation>,
+    prev: &Option<crate::adapters::desktop::backend_auth::BackendAuthObservation>,
 ) {
     // The probe couldn't reach/read B; the failed dispatch demoted the peer to
     // `suspect` in the kernel read-model (`demote_peer_on_transport_error`) — no
     // app-side liveness write needed.
     let msg = format!("cannot read backend authorizations — {}", detail); // i18n-ignore — auth-failure diagnostic detail (dev log surface)
-    let obs = crate::backend_auth::BackendAuthObservation::failed(backend_pid, msg);
+    let obs = crate::adapters::desktop::backend_auth::BackendAuthObservation::failed(backend_pid, msg);
     // Dedupe: the same failure is already recorded → don't re-log or re-write
     // (so a persistently-stale link logs its error once, not every refresh tick).
     if prev.as_ref() == Some(&obs) {

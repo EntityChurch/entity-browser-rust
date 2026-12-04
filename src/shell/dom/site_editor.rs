@@ -1,5 +1,5 @@
 //! Site Editor window DOM renderer — pure consumer of
-//! [`SiteEditorOutput`](crate::views::site_editor::output::SiteEditorOutput).
+//! [`SiteEditorOutput`](crate::shell::views::site_editor::output::SiteEditorOutput).
 //!
 //! Layout: a collapsible "Your sites" list (each row a ✓/⚠ render-health glyph
 //! + the site name) and a "New site" create card (its own expander), then (when
@@ -14,13 +14,13 @@
 use wasm_bindgen::JsCast;
 use web_sys::Element;
 
-use crate::action::Action;
-use crate::dom::components;
-use crate::dom::theme;
-use crate::dom::util::{self, DomCtx};
-use crate::views::entity_tree::tree::VisibleRow;
-use crate::views::site_editor::output::{SelectedSite, SiteEditorOutput, SiteListItem};
-use crate::views::site_editor::{
+use crate::shell::action::Action;
+use crate::shell::dom::components;
+use crate::shell::dom::theme;
+use crate::shell::dom::util::{self, DomCtx};
+use crate::shell::views::entity_tree::tree::VisibleRow;
+use crate::shell::views::site_editor::output::{SelectedSite, SiteEditorOutput, SiteListItem};
+use crate::shell::views::site_editor::{
     EV_ADD_DIR, EV_ADD_PAGE, EV_CD, EV_CREATE, EV_DELETE_PAGE, EV_DELETE_SITE, EV_RENAME_PAGE,
     EV_SAVE_PAGE, EV_SELECT_PAGE, EV_SELECT_SITE, EV_TOGGLE_CREATE, EV_TOGGLE_NODE,
     EV_TOGGLE_PAGES, EV_TOGGLE_PREVIEW, EV_TOGGLE_SITES,
@@ -118,7 +118,7 @@ pub fn render(container: &Element, output: &SiteEditorOutput, ctx: &DomCtx) {
 
 fn notice_block(text: &str, is_error: bool) -> Element {
     let el = util::create_element("div");
-    let color = if is_error { crate::theme_tokens::STATUS_ERR } else { crate::theme_tokens::STATUS_OK };
+    let color = if is_error { crate::base::theme_tokens::STATUS_ERR } else { crate::base::theme_tokens::STATUS_OK };
     el.set_attribute(
         "style",
         &format!("font-size:12px;margin:6px 0;padding:6px 8px;border-radius:4px;border:1px solid {color};color:{color}"),
@@ -155,9 +155,9 @@ fn site_row(site: &SiteListItem, selected: bool, ctx: &DomCtx) -> Element {
     // Health glyph: ✓ renders / ⚠ won't (tooltip carries the reason).
     let health = util::create_element("span");
     let (glyph, color, tip) = if site.renderable {
-        ("\u{2713}", crate::theme_tokens::STATUS_OK, crate::i18n::t("siteeditor.renders_ok", &[]))
+        ("\u{2713}", crate::base::theme_tokens::STATUS_OK, crate::i18n::t("siteeditor.renders_ok", &[]))
     } else {
-        ("\u{26a0}", crate::theme_tokens::STATUS_WARN, crate::i18n::t("siteeditor.wont_render", &[("reason", &site.reason)]))
+        ("\u{26a0}", crate::base::theme_tokens::STATUS_WARN, crate::i18n::t("siteeditor.wont_render", &[("reason", &site.reason)]))
     };
     health.set_attribute("style", &format!("flex:0 0 16px;text-align:center;font-size:14px;color:{color}")).ok();
     health.set_attribute("title", &tip).ok();
@@ -364,7 +364,7 @@ fn render_node(list: &Element, node: &VisibleRow, sel: &SelectedSite, ctx: &DomC
         let dot = util::create_element("span");
         dot.set_attribute(
             "style",
-            &format!("color:{};font-weight:700;margin-inline-start:5px", crate::theme_tokens::STATUS_ERR),
+            &format!("color:{};font-weight:700;margin-inline-start:5px", crate::base::theme_tokens::STATUS_ERR),
         )
         .ok();
         util::set_text(&dot, "\u{25cf}");
@@ -447,7 +447,7 @@ fn page_editor(
         "style",
         &format!(
             "font-weight:600;color:{};{}",
-            crate::theme_tokens::STATUS_ERR,
+            crate::base::theme_tokens::STATUS_ERR,
             if dirty { "" } else { "display:none" }
         ),
     )
@@ -469,7 +469,7 @@ fn page_editor(
     {
         let marker = dirty_marker.clone();
         ctx.listen(&title_input, "input", move |_| {
-            marker.set_attribute("style", &format!("font-weight:600;color:{}", crate::theme_tokens::STATUS_ERR)).ok();
+            marker.set_attribute("style", &format!("font-weight:600;color:{}", crate::base::theme_tokens::STATUS_ERR)).ok();
         });
     }
 
@@ -495,16 +495,16 @@ fn page_editor(
         util::set_text(
             &doc_style,
             DOC_CSS.get_or_init(|| {
-                crate::content_site::doc_css::doc_css(
+                crate::domain::content_site::doc_css::doc_css(
                     ".cs-doc",
-                    crate::content_site::doc_css::PaletteMode::Live,
+                    crate::domain::content_site::doc_css::PaletteMode::Live,
                 )
             }),
         );
         util::append(&prev_pane, &doc_style);
         let preview = util::create_element_with_class("div", "cs-doc");
         preview.set_attribute("style", PREVIEW).ok();
-        preview.set_inner_html(&crate::content_site::markdown_to_html(&buffer));
+        preview.set_inner_html(&crate::domain::content_site::markdown_to_html(&buffer));
         util::append(&prev_pane, &preview);
         util::append(&cols, &prev_pane);
         util::append(&block, &cols);
@@ -520,15 +520,15 @@ fn page_editor(
                 .and_then(|t| t.dyn_into::<web_sys::HtmlTextAreaElement>().ok())
                 .map(|t| t.value())
                 .unwrap_or_default();
-            preview_ref.set_inner_html(&crate::content_site::markdown_to_html(&val));
-            marker.set_attribute("style", &format!("font-weight:600;color:{}", crate::theme_tokens::STATUS_ERR)).ok();
+            preview_ref.set_inner_html(&crate::domain::content_site::markdown_to_html(&val));
+            marker.set_attribute("style", &format!("font-weight:600;color:{}", crate::base::theme_tokens::STATUS_ERR)).ok();
         });
     } else {
         // Focus mode — just the textarea, full width.
         let textarea = util::tracked_textarea(&block, ctx, &field, body, TEXTAREA);
         let marker = dirty_marker.clone();
         ctx.listen(&textarea, "input", move |_| {
-            marker.set_attribute("style", &format!("font-weight:600;color:{}", crate::theme_tokens::STATUS_ERR)).ok();
+            marker.set_attribute("style", &format!("font-weight:600;color:{}", crate::base::theme_tokens::STATUS_ERR)).ok();
         });
     }
 

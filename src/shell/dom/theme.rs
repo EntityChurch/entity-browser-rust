@@ -334,7 +334,7 @@ pub const WINDOW_APP_LABEL: &str = "color:var(--text-dim,#888);font-size:12px;ma
     white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:0 1 auto";
 
 /// ⭐ **An app card's provenance footnote** — *who published this*, under the
-/// description (`crate::apps::sources::PublisherLine`).
+/// description (`crate::domain::apps::sources::PublisherLine`).
 ///
 /// Dimmer and smaller than the description for the reason the operator gave
 /// when they asked for it: *"most people just want the software, they don't
@@ -349,7 +349,7 @@ pub const APP_CARD_SOURCE: &str = "font-size:11px;color:var(--text-muted,#9aa3b2
     white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0";
 
 /// ⭐ **An app card's maturity marker** — `maturity:labs` / `maturity:debug`
-/// (`B-146`, `crate::apps::facets::Maturity`). A small outlined pill beside the
+/// (`B-146`, `crate::domain::apps::facets::Maturity`). A small outlined pill beside the
 /// name, in the warning tone: it says *this is not finished*, and it must not
 /// compete with the name for the card.
 pub const APP_CARD_MATURITY: &str = "flex:0 0 auto;font-size:10px;font-weight:600;\
@@ -374,7 +374,7 @@ pub const APP_CARD_HOLDER: &str =
 pub const APP_CARD_FOOT: &str = "display:flex;justify-content:flex-end;min-width:0";
 
 /// One fact about one app: a dim fixed-width label and the sentence beside it
-/// (`crate::apps::detail`). The same `label: value` shape System Overview uses
+/// (`crate::domain::apps::detail`). The same `label: value` shape System Overview uses
 /// — a detail view is a list of facts, and inventing a second look for it is
 /// how two surfaces that mean the same thing end up different.
 pub const FACT_ROW: &str = "display:flex;flex-wrap:wrap;gap:8px;margin:3px 0;font-size:13px";

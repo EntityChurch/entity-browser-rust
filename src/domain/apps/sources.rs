@@ -7,7 +7,7 @@
 //! `list_origins(peers, me)` minus my own peer and **nothing else** — so an
 //! origin registered by **pressing one button after resolving one name**
 //! (`views::registry_browser::model::register_route`, which writes
-//! [`SOURCE_USER`](crate::content_site::origins::SOURCE_USER)) was read exactly
+//! [`SOURCE_USER`](crate::domain::content_site::origins::SOURCE_USER)) was read exactly
 //! like an origin the **deployer** declared. One resolve, one press, and a
 //! stranger's entire app catalog was in somebody's launcher permanently, with
 //! nothing saying so and no way to take it out.
@@ -41,7 +41,7 @@
 //! native target, including the ones a browser would have to be pointed at a
 //! four-publisher federation to produce (`AP79`).
 
-use crate::content_site::origins::SOURCE_USER;
+use crate::domain::content_site::origins::SOURCE_USER;
 
 /// What an apps surface is looking at.
 ///
@@ -93,7 +93,7 @@ impl AppScope {
 
 /// **Which publishers to read, and where each is fetched from.**
 ///
-/// `rows` is [`crate::content_site::origins::list_origins_marked`]'s
+/// `rows` is [`crate::domain::content_site::origins::list_origins_marked`]'s
 /// `(peer, origin, source)` — supersession already resolved, the mark carried
 /// with the row (see that function for why it is not looked up per peer).
 ///
@@ -121,7 +121,7 @@ pub fn sources_for(
     sources_for_added(rows, me, scope, &Added::new())
 }
 
-/// The publishers a person **added** to their own list (`crate::apps::added`,
+/// The publishers a person **added** to their own list (`crate::domain::apps::added`,
 /// §2.6's *sources*) — by peer id.
 pub type Added = std::collections::BTreeSet<String>;
 
@@ -480,7 +480,7 @@ pub enum PublisherLine {
 
 impl PublisherLine {
     /// A stable word per arm, for a diagnostic attribute and for a gate to
-    /// assert on — the job [`crate::publication_probe::Publishes::word`] does
+    /// assert on — the job [`crate::domain::publication_probe::Publishes::word`] does
     /// one surface over. A fifth arm cannot quietly reuse one.
     pub fn word(&self) -> &'static str {
         match self {
@@ -515,7 +515,7 @@ impl PublisherLine {
 /// ⛔ **Do not truncate it to make a card narrower.** `A-115` is what that
 /// costs; the shortening belongs in the CSS, never in the value.
 pub fn display_fingerprint(publisher: &str) -> String {
-    crate::apps::identity::publisher_digest(publisher)
+    crate::domain::apps::identity::publisher_digest(publisher)
 }
 
 /// **The bare identifier a heading uses for a publisher** — the host we fetch
@@ -533,7 +533,7 @@ pub fn publisher_heading(publisher: &str, origin: Option<&str>) -> String {
     origin
         .map(str::trim)
         .filter(|o| !o.is_empty())
-        .and_then(crate::content_site::origins::origin_host)
+        .and_then(crate::domain::content_site::origins::origin_host)
         .unwrap_or_else(|| display_fingerprint(publisher))
 }
 
@@ -543,7 +543,7 @@ pub fn publisher_line(publisher: &str, origin: Option<&str>, me: &str) -> Publis
     let host = origin
         .map(str::trim)
         .filter(|o| !o.is_empty())
-        .and_then(crate::content_site::origins::origin_host);
+        .and_then(crate::domain::content_site::origins::origin_host);
     match host {
         Some(host) => PublisherLine::Origin(host),
         // ⚠ The order matters: a peer that IS us but carries an origin is read
@@ -589,7 +589,7 @@ pub fn publisher_chips<'a>(
 
 /// The publisher filter as drawn: `chosen` when the row offers it, else `""`
 /// (all) — a publisher who left the list must not leave an empty grid nobody
-/// can explain ([`crate::apps::category::effective`]'s rule, one row down).
+/// can explain ([`crate::domain::apps::category::effective`]'s rule, one row down).
 pub fn effective_publisher<'a>(chips: &[PublisherChip], chosen: &'a str) -> &'a str {
     if !chosen.is_empty() && chips.iter().any(|c| c.publisher == chosen) {
         chosen
@@ -662,7 +662,7 @@ pub fn publisher_lines<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::content_site::origins::SOURCE_DEPLOYMENT;
+    use crate::domain::content_site::origins::SOURCE_DEPLOYMENT;
 
     const ME: &str = "2KMine";
 
@@ -1096,7 +1096,7 @@ mod tests {
     #[test]
     fn the_display_fingerprint_shows_all_64_bits_of_r12s_digest() {
         let fp = display_fingerprint("2KOurs");
-        let r12 = crate::apps::identity::publisher_digest("2KOurs");
+        let r12 = crate::domain::apps::identity::publisher_digest("2KOurs");
         assert_eq!(r12.len(), 16, "R12's `h` is 8 bytes = 16 hex characters");
         assert_eq!(
             fp.len(),

@@ -1,6 +1,6 @@
 //! Renderer-neutral output for the **Sharing** window — *who can see this?*
 //!
-//! One row per share this peer has published ([`crate::share::read_own_shares`]),
+//! One row per share this peer has published ([`crate::domain::share::read_own_shares`]),
 //! projected into the four things a person asks about a grant: **what** it is,
 //! **who** holds it, **what they may do** with it, and **how to take it back.**
 //!

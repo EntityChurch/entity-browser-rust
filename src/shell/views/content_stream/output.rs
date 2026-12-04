@@ -3,7 +3,7 @@
 #[derive(Debug, Clone)]
 pub struct ContentStreamOutput {
     pub routing_active: bool,
-    pub counts: crate::views::path_tap::model::VariantCounts,
+    pub counts: crate::shell::views::path_tap::model::VariantCounts,
     pub rows: Vec<BindingRow>,
 }
 

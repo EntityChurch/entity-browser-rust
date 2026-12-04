@@ -32,11 +32,11 @@ use super::http_poll::{
     fetch_asset, fetch_blob_closure, fetch_entity_two_hop, fetch_pages_list, manifest_bin_url, page_bin_url,
     BinSource, PollError,
 };
-use crate::site_format::{SiteManifest, SitePage};
+use crate::base::site_format::{SiteManifest, SitePage};
 use super::location::Location;
 use super::paths;
-use crate::obtained::Obtained;
-use crate::peers::Peers;
+use crate::base::obtained::Obtained;
+use crate::adapters::entity::peers::Peers;
 use crate::base::ids::RepaintFn;
 
 /// A fully-resolved page ready to render: the page itself plus the
@@ -47,7 +47,7 @@ use crate::base::ids::RepaintFn;
 /// renderer wants and additionally carries the publisher's own entity when the
 /// value came over the wire, so [`MultiResolver::persist_to_cache`] can store
 /// *their* bytes rather than our re-encoding of the fields we happen to model.
-/// See [`crate::obtained`] for what the re-encode was measured to cost — the
+/// See [`crate::base::obtained`] for what the re-encode was measured to cost — the
 /// short version is that it moves the entity's address, and the address is what
 /// D24's currency check compares.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,13 +58,13 @@ pub struct ResolvedPage {
     pub page: Obtained<SitePage>,
     /// The page's embed assets `(name, asset)` — the closure the HTTP arm
     /// fetched alongside the page so they can be written through to MY store
-    /// (where [`crate::dom::content_site::make_asset_resolver`] finds them).
+    /// (where [`crate::shell::dom::content_site::make_asset_resolver`] finds them).
     /// **Empty for local/cached resolves**: those assets already live in the
     /// store (ingest / a prior write-through), so the renderer reads them
     /// directly — only the remote HTTP arm carries bytes here. Excluded from
     /// nothing (it's part of `Eq`), but it's transient: written through once
     /// then the durable store is the source of truth.
-    pub assets: Vec<(String, Obtained<crate::site_format::SiteAsset>)>,
+    pub assets: Vec<(String, Obtained<crate::base::site_format::SiteAsset>)>,
     /// The `system/content` blob + chunk entities behind any **pointer**
     /// asset in [`Self::assets`], fetched over the same origin.
     ///
@@ -318,7 +318,7 @@ pub struct MultiResolver {
     /// [`Self::schedule_grace_repaint`]). The same cell the `http` arm holds.
     repaint: RepaintCell,
     /// Pages over the large-body line, read from disk off the render (`B-153`).
-    warm: crate::writer_handle::WarmClosures,
+    warm: crate::adapters::entity::writer_handle::WarmClosures,
 }
 
 impl MultiResolver {
@@ -337,7 +337,7 @@ impl MultiResolver {
             persisted: RefCell::new(HashSet::new()),
             manifest_persisted: RefCell::new(HashSet::new()),
             repaint,
-            warm: crate::writer_handle::WarmClosures::new(),
+            warm: crate::adapters::entity::writer_handle::WarmClosures::new(),
         }
     }
 
@@ -346,12 +346,12 @@ impl MultiResolver {
     /// read (answer `Pending`; the repaint fires when it lands), or unreadable
     /// (answer [`ResolveError::PageUnreadable`], never an endless `Pending`).
     fn page_reader<'a>(&'a self, peers: &'a Peers) -> (impl Fn(&str, &str) -> Option<Entity> + 'a, Rc<std::cell::Cell<PageWait>>) {
-        use crate::writer_handle::ForRender;
+        use crate::adapters::entity::writer_handle::ForRender;
         let wait = Rc::new(std::cell::Cell::new(PageWait::No));
         let flag = wait.clone();
         let read = move |pid: &str, path: &str| {
             let repaint = self.repaint.clone();
-            match crate::writer_handle::read_for_render(peers, pid, path, &self.warm, move || {
+            match crate::adapters::entity::writer_handle::read_for_render(peers, pid, path, &self.warm, move || {
                 if let Some(rp) = repaint.borrow().clone() {
                     rp();
                 }
@@ -423,7 +423,7 @@ impl MultiResolver {
     /// `/{foreign}/sites/{S}/...` in my store (§2, byte-faithful — **which it
     /// genuinely is as of 2026-09-16 and was not before**: this comment said so
     /// while the three writes below re-encoded from the decoded struct. See
-    /// [`crate::obtained`]), with the
+    /// [`crate::base::obtained`]), with the
     /// **manifest** always persisted (the mutable ref + the enumerable anchor —
     /// it keeps a visited site in `list_all_sites` + navigable across reloads)
     /// and the **page body persisted only when the site is "kept offline"**
@@ -497,7 +497,7 @@ impl MultiResolver {
         // Embed assets the page pulls in (its closure, fetched by the HTTP arm).
         // Written through ALWAYS — not gated on keep_offline — because the
         // renderer resolves `<img>` from the durable store
-        // ([`crate::dom::content_site::make_asset_resolver`]), so a
+        // ([`crate::shell::dom::content_site::make_asset_resolver`]), so a
         // manifest-pinned site must still have its visible images present to
         // render this frame. Site-subgraph-bound at the foreign's natural
         // `/{foreign}/sites/{site}/assets/{name}` path (in MY store);
@@ -551,7 +551,7 @@ impl MultiResolver {
             Some(writer) => {
                 let content = rp.content.clone();
                 let site = site.clone();
-                crate::writer_handle::run_local(async move {
+                crate::adapters::entity::writer_handle::run_local(async move {
                     for entity in content {
                         if let Err(why) = writer.content_put_kept(entity).await {
                             tracing::warn!(site = %site, %why, "site cache: a content entity was not kept — \
@@ -1026,7 +1026,7 @@ pub async fn resolve_closure_via(
     // ⭐ **The publisher's entity travels with the decoded view.** This is the
     // one arm that holds somebody else's bytes, and until 2026-09-16 it decoded
     // them and dropped them three stack frames before the cache write-through
-    // re-encoded from the struct. See [`crate::obtained`] for the measurement.
+    // re-encoded from the struct. See [`crate::base::obtained`] for the measurement.
     let manifest = Obtained::decoded_from(manifest_ent, SiteManifest::from_entity);
 
     let page_slug = if loc.page.is_empty() { manifest.root().to_string() } else { loc.page.clone() };
@@ -1065,7 +1065,7 @@ pub async fn resolve_closure_via(
         // and nothing here reads or writes a store, so there is no staleness to model. Counted in the
         // lint's baseline since it moved out of `http_poll`, which the lint exempts.
         if let Ok(ent) = fetch_asset(src, origin, &pid, &loc.site_id, &name).await {
-            let asset = Obtained::decoded_from(ent, crate::site_format::SiteAsset::from_entity);
+            let asset = Obtained::decoded_from(ent, crate::base::site_format::SiteAsset::from_entity);
             if asset.from_legacy_encoding {
                 // Reported at the FETCH, once per asset, never in the render
                 // loop — a papers page has twenty figures and would emit
@@ -1118,7 +1118,7 @@ pub async fn resolve_closure_via(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::site_format::{NavItem, SiteAsset, SiteManifest, SitePage};
+    use crate::base::site_format::{NavItem, SiteAsset, SiteManifest, SitePage};
 
     /// Seed a minimal site (manifest + two pages) into a peer's tree via
     /// L0 store puts, then return the peer id.
@@ -1289,7 +1289,7 @@ mod tests {
         let peers = Peers::new_direct();
         let our = peers.primary_peer_id().to_string();
         // A remote peer with a registered origin.
-        crate::content_site::origins::set_origin(&peers, &our, "PEERB", "http://labs.example");
+        crate::domain::content_site::origins::set_origin(&peers, &our, "PEERB", "http://labs.example");
         let mr = MultiResolver::new(our, repaint_cell());
 
         let loc = Location { peer_id: Some("PEERB".into()), site_id: "labs".into(), page: String::new() };
@@ -1402,7 +1402,7 @@ mod tests {
         let peers = Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
         let foreign = Peers::new_direct().primary_peer_id().to_string();
-        crate::content_site::origins::set_origin(&peers, &me, &foreign, "http://labs.example");
+        crate::domain::content_site::origins::set_origin(&peers, &me, &foreign, "http://labs.example");
         let mr = MultiResolver::new(me.clone(), repaint_cell());
         let loc = drive_labs_fetch(&mr, &peers, &foreign);
 
@@ -1414,7 +1414,7 @@ mod tests {
             peers.get_entity(&me, &paths::page_path(&foreign, "labs", "index")).is_none(),
             "page body NOT written by default — ephemeral, re-fetched on demand"
         );
-        let prov = crate::content_site::cache::read_provenance(&peers, &me, &foreign, "labs")
+        let prov = crate::domain::content_site::cache::read_provenance(&peers, &me, &foreign, "labs")
             .expect("provenance recorded with the always-on manifest write");
         assert_eq!(prov.source_transport, "http://labs.example");
         assert!(!prov.pinned_root_hash.is_empty(), "manifest hash pinned");
@@ -1433,7 +1433,7 @@ mod tests {
         );
     }
 
-    // -- Byte fidelity of the write-through (see `crate::obtained`) -----------
+    // -- Byte fidelity of the write-through (see `crate::base::obtained`) -----------
 
     /// Build a site manifest entity **by hand**, the way a conformant publisher
     /// that is not us would emit it.
@@ -1471,7 +1471,7 @@ mod tests {
         let peers = Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
         let foreign = Peers::new_direct().primary_peer_id().to_string();
-        crate::content_site::origins::set_origin(&peers, &me, &foreign, "http://labs.example");
+        crate::domain::content_site::origins::set_origin(&peers, &me, &foreign, "http://labs.example");
         let mr = MultiResolver::new(me.clone(), repaint_cell());
 
         let loc =
@@ -1608,14 +1608,14 @@ mod tests {
     /// neither module's own tests could see the disagreement.
     #[test]
     fn a_browsed_site_is_current_when_the_sweep_asks_about_it() {
-        use crate::content_site::foreign_cache::{ensure_current, held_hash, Currency, ForeignArtifact};
-        use crate::content_site::http_poll::fixture::{FixtureBinSource, PublishedFixture};
+        use crate::domain::content_site::foreign_cache::{ensure_current, held_hash, Currency, ForeignArtifact};
+        use crate::domain::content_site::http_poll::fixture::{FixtureBinSource, PublishedFixture};
 
         let peers = Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
         let foreign = Peers::new_direct().primary_peer_id().to_string();
         let origin = "http://labs.example";
-        crate::content_site::origins::set_origin(&peers, &me, &foreign, origin);
+        crate::domain::content_site::origins::set_origin(&peers, &me, &foreign, origin);
 
         // The publisher's manifest — built by hand, carrying a field we do not
         // model, so our encoder cannot reproduce it. A fixture from
@@ -1666,7 +1666,7 @@ mod tests {
         );
         let held = held_hash(&peers, &me, &what);
 
-        let verdict = crate::feed_read::block_on(ensure_current(
+        let verdict = crate::domain::feed::feed_read::block_on(ensure_current(
             &src,
             &peers.writer_handle_for(&me).expect("writer"),
             held,
@@ -1689,9 +1689,9 @@ mod tests {
         let peers = Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
         let foreign = Peers::new_direct().primary_peer_id().to_string();
-        crate::content_site::origins::set_origin(&peers, &me, &foreign, "http://labs.example");
+        crate::domain::content_site::origins::set_origin(&peers, &me, &foreign, "http://labs.example");
         // Keep BEFORE browsing → the page body is written on fetch.
-        crate::content_site::prefs::update_prefs(&peers, &me, &foreign, "labs", |p| {
+        crate::domain::content_site::prefs::update_prefs(&peers, &me, &foreign, "labs", |p| {
             p.keep_offline = true
         });
 
@@ -1720,7 +1720,7 @@ mod tests {
         let peers = Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
         let foreign = Peers::new_direct().primary_peer_id().to_string();
-        crate::content_site::origins::set_origin(&peers, &me, &foreign, "http://labs.example");
+        crate::domain::content_site::origins::set_origin(&peers, &me, &foreign, "http://labs.example");
         let mr = MultiResolver::new(me.clone(), repaint_cell());
         let loc = Location { peer_id: Some(foreign.clone()), site_id: "labs".into(), page: String::new() };
         mr.http.seed(
@@ -1763,7 +1763,7 @@ mod tests {
         let peers = Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
         let foreign = Peers::new_direct().primary_peer_id().to_string();
-        crate::content_site::origins::set_origin(&peers, &me, &foreign, "http://labs.example");
+        crate::domain::content_site::origins::set_origin(&peers, &me, &foreign, "http://labs.example");
         let mr = MultiResolver::new(me.clone(), repaint_cell());
         let loc = Location { peer_id: Some(foreign.clone()), site_id: "labs".into(), page: String::new() };
         mr.http.seed(
@@ -1795,7 +1795,7 @@ mod tests {
         let peers = Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
         let foreign = "bills-labs-peer".to_string(); // NOT 46-char Base58
-        crate::content_site::origins::set_origin(&peers, &me, &foreign, "http://labs.example");
+        crate::domain::content_site::origins::set_origin(&peers, &me, &foreign, "http://labs.example");
         let mr = MultiResolver::new(me.clone(), repaint_cell());
         let loc = Location { peer_id: Some(foreign.clone()), site_id: "labs".into(), page: String::new() };
         mr.http.seed(
@@ -1821,7 +1821,7 @@ mod tests {
         // Provenance (within MY valid namespace) is skipped too — the persist
         // short-circuited before any write.
         assert!(
-            crate::content_site::cache::read_provenance(&peers, &me, &foreign, "labs").is_none(),
+            crate::domain::content_site::cache::read_provenance(&peers, &me, &foreign, "labs").is_none(),
             "provenance skipped along with the content write"
         );
         // Guarded: marked persisted so the skip doesn't re-fire each frame.
@@ -1843,7 +1843,7 @@ mod tests {
     fn multi_resolver_remote_list_children_uses_fetched_pages_list() {
         let peers = Peers::new_direct();
         let our = peers.primary_peer_id().to_string();
-        crate::content_site::origins::set_origin(&peers, &our, "PEERB", "http://labs.example");
+        crate::domain::content_site::origins::set_origin(&peers, &our, "PEERB", "http://labs.example");
         let mr = MultiResolver::new(our, repaint_cell());
         let loc = Location { peer_id: Some("PEERB".into()), site_id: "labs".into(), page: String::new() };
 

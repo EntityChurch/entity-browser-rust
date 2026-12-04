@@ -11,15 +11,15 @@ pub mod model;
 pub mod output;
 
 #[allow(unused_imports)]
-use crate::action::Action;
+use crate::shell::action::Action;
 #[allow(unused_imports)]
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 #[allow(unused_imports)]
-use crate::window::{WindowId, WindowType, WindowView};
+use crate::shell::windowing::window::{WindowId, WindowType, WindowView};
 
 use model::FileTransferModel;
 
-use crate::window_watch::WindowWatch;
+use crate::adapters::entity::window_watch::WindowWatch;
 
 pub struct FileTransferWindow {
     window_id: WindowId,
@@ -60,11 +60,11 @@ impl FileTransferWindow {
         } else {
             format!("{}{}/", model::SHARE_PREFIX, relpath)
         };
-        let fut = crate::ops::execute(
+        let fut = crate::adapters::entity::ops::execute(
             peers,
-            crate::ops::ExecuteRequest {
+            crate::adapters::entity::ops::ExecuteRequest {
                 peer_id: self.peer_id.clone(),
-                handler_uri: crate::local_files::handler_uri(target),
+                handler_uri: crate::domain::files::local_files::handler_uri(target),
                 operation: "list".into(),
                 params: None,
                 resource: Some(resource),
@@ -76,7 +76,7 @@ impl FileTransferWindow {
         {
             let (cache, dirty) = (cache.clone(), dirty.clone());
             wasm_bindgen_futures::spawn_local(async move {
-                crate::dom::programs::sleep_ms(browse::LOAD_DEADLINE_MS as i32 + 50).await;
+                crate::shell::dom::programs::sleep_ms(browse::LOAD_DEADLINE_MS as i32 + 50).await;
                 if cache.expire_stale(js_sys::Date::now()) {
                     dirty.mark();
                 }
@@ -146,14 +146,14 @@ impl FileTransferWindow {
         // serving side has to be attempting too, or nothing establishes
         // (`reach_keeper`). Registering here covers the case the Shell verbs
         // do not: a window opened on a peer we merely remember.
-        crate::reach_keeper::global().want(&self.peer_id, target);
+        crate::adapters::connectivity::reach_keeper::global().want(&self.peer_id, target);
         let cache = self.model.browse().clone();
         let ticket = cache.begin_offers();
         let dirty = self.watch.flag();
         let target = target.to_string();
         let renew = peers.renew_peer(&self.peer_id, &target);
         wasm_bindgen_futures::spawn_local(async move {
-            match crate::file_offer::list_offers_renewing(&dispatch, &target, renew).await {
+            match crate::domain::files::file_offer::list_offers_renewing(&dispatch, &target, renew).await {
                 // An EMPTY answer is applied too, and that is the point: a peer
                 // that withdrew an offer answers with a shorter list, and a
                 // cache that only merges would keep showing the file it just
@@ -188,7 +188,7 @@ impl FileTransferWindow {
         WindowType {
             name: "File Transfer", // i18n-ignore — identity key; display via window.file_transfer
             description: "Move files between this device and a paired peer", // i18n-ignore — dead_code
-            scope: crate::window::WindowScope::System,
+            scope: crate::shell::windowing::window::WindowScope::System,
             create: |id, peer_id, pm| {
                 let mut window = FileTransferWindow::new(id, peer_id.to_string());
                 let sys_pid = pm.system_peer_id().to_string();
@@ -199,7 +199,7 @@ impl FileTransferWindow {
                     &mut window.watch,
                     &sys_pid,
                     crate::app_paths::event_log_prefix(crate::app_paths::APP_ID, &sys_pid),
-                    move |op| crate::event_log_cache::apply_change(&event_log_inner, op),
+                    move |op| crate::shell::event_log_cache::apply_change(&event_log_inner, op),
                 );
                 // Wake the target selector when connections change.
                 pm.watch_prefix(
@@ -216,7 +216,7 @@ impl FileTransferWindow {
                 pm.watch_prefix(
                     &mut window.watch,
                     &sys_pid,
-                    crate::transport_profiles::routes_prefix(&sys_pid),
+                    crate::adapters::connectivity::transport_profiles::routes_prefix(&sys_pid),
                 );
                 // read_connections joins the sibling authz mirror; watch it too
                 // so the Worker-arm get_entity cache is seeded for the join and
@@ -250,7 +250,7 @@ impl FileTransferWindow {
                     crate::app_paths::offers_prefix(crate::app_paths::APP_ID, &own_pid),
                 );
                 // Files apps kept privately, one prefix per app set.
-                for set in crate::apps::paths::APP_SETS {
+                for set in crate::domain::apps::paths::APP_SETS {
                     pm.watch_prefix(
                         &mut window.watch,
                         &own_pid,
@@ -261,7 +261,7 @@ impl FileTransferWindow {
                 // registry above answers "do we know this peer"; only the kernel
                 // liveness surface answers "can we reach it right now", and the
                 // two are independent.
-                crate::peer_liveness::watch_all_vantages(pm, &mut window.watch);
+                crate::adapters::connectivity::peer_liveness::watch_all_vantages(pm, &mut window.watch);
                 Box::new(window)
             },
         }
@@ -335,7 +335,7 @@ impl WindowView for FileTransferWindow {
         &self,
         container: &web_sys::Element,
         peers: &Peers,
-        ctx: &crate::dom::DomCtx,
+        ctx: &crate::shell::dom::DomCtx,
     ) {
         // Auto-load the share root the first time a target resolves (ROADMAP
         // 3d / S5) — no manual "Browse" click. Settle the cache's target first
@@ -347,7 +347,7 @@ impl WindowView for FileTransferWindow {
             let browse = self.model.browse();
             browse.sync_target(&target);
             browse.expire_stale(js_sys::Date::now());
-            let reachable = crate::peer_liveness::liveness_of(peers, &target).is_connected();
+            let reachable = crate::adapters::connectivity::peer_liveness::liveness_of(peers, &target).is_connected();
             if browse.note_reachable(reachable) {
                 // Back after a drop: what was listed (or the error) is from
                 // before. This window used to load a peer once and never again.
@@ -360,6 +360,6 @@ impl WindowView for FileTransferWindow {
             }
         }
         let output = self.model.render_output(peers, &ctx.dial_markers);
-        crate::dom::file_transfer::render(container, &output, ctx);
+        crate::shell::dom::file_transfer::render(container, &output, ctx);
     }
 }

@@ -21,7 +21,7 @@
 //!
 //! ⛔ **Where it lives is pinned** (§2.5, §10 Q3 closed in DRAFT 5):
 //! `adoptions/{id}-{h}` in the person's space, `{id}-{h}` R12's key segment
-//! ([`crate::apps::identity::state_key_segment`]). Not under `app/entity-browser/`
+//! ([`crate::domain::apps::identity::state_key_segment`]). Not under `app/entity-browser/`
 //! — this is a convention path, so a second host on the same identity finds it
 //! — and **[MUST NOT]** be app-writable: the record will carry `granted`, and
 //! an app that could write its own adoption could widen its own authority (R6).
@@ -41,7 +41,7 @@
 //!
 //! ## `granted` is absent, and that is R5, not a gap in R6
 //!
-//! No request is wired to a provider yet (`crate::apps::requests`' module doc:
+//! No request is wired to a provider yet (`crate::domain::apps::requests`' module doc:
 //! *"a declaration read as a grant is R5 inverted"*), so there is nothing the
 //! person granted to record. An absent `granted` grants nothing. ⚠ When the
 //! grant store lands, `granted` is written here and **an update never widens
@@ -50,9 +50,9 @@
 //!
 //! `taken_at` orders nothing (§2.5 [MUST NOT]): display only.
 
-use crate::apps::foreign::ExchangeDisposition;
-use crate::entity_ref::EntityRef;
-use crate::peers::Peers;
+use crate::domain::apps::foreign::ExchangeDisposition;
+use crate::base::entity_ref::EntityRef;
+use crate::adapters::entity::peers::Peers;
 use entity_entity::Entity;
 use entity_hash::Hash;
 
@@ -71,7 +71,7 @@ pub fn adoptions_prefix(me: &str) -> String {
 /// `"/{me}/adoptions/{id}-{h}"` — R12's segment, a function of `{publisher, id}`
 /// only, never the release.
 pub fn adoption_path(me: &str, publisher: &str, id: &str) -> String {
-    format!("{}{}", adoptions_prefix(me), crate::apps::identity::state_key_segment(publisher, id))
+    format!("{}{}", adoptions_prefix(me), crate::domain::apps::identity::state_key_segment(publisher, id))
 }
 
 /// One app a person installed.
@@ -129,7 +129,7 @@ impl Adoption {
             None => return Err(AdoptionError::Malformed("no app")),
         };
         let id = get("id").and_then(|v| v.as_text()).ok_or(AdoptionError::Malformed("no id"))?.to_string();
-        if !crate::apps::release::is_app_id(&id) {
+        if !crate::domain::apps::release::is_app_id(&id) {
             return Err(AdoptionError::Malformed("id is not an app id"));
         }
         let taken_at = get("taken_at").and_then(|v| v.as_integer()).and_then(|i| u64::try_from(i).ok());
@@ -150,7 +150,7 @@ pub fn list(peers: &Peers, me: &str) -> Vec<Adoption> {
             continue;
         }
         let Some(a) = peers.get_entity(me, &entry.path).and_then(|e| Adoption::from_entity(&e).ok()) else { continue };
-        if crate::apps::identity::state_key_segment(&a.publisher, &a.id) == key {
+        if crate::domain::apps::identity::state_key_segment(&a.publisher, &a.id) == key {
             out.insert(key.to_string(), a);
         }
     }
@@ -191,7 +191,7 @@ pub fn adopt(
     if !disposition.may_adopt() {
         return Err(AdoptRefusal::Unattributed);
     }
-    if !crate::apps::release::is_app_id(id) {
+    if !crate::domain::apps::release::is_app_id(id) {
         return Err(AdoptRefusal::NotAnAppId);
     }
     // ⛔ B-178: over what was read, so a grant another host wrote meanwhile
@@ -207,7 +207,7 @@ pub fn adopt(
         Some(record.to_entity())
     });
     match written {
-        crate::peers::Rewrite::NotYet => Err(AdoptRefusal::NotReadYet),
+        crate::adapters::entity::peers::Rewrite::NotYet => Err(AdoptRefusal::NotReadYet),
         _ => Ok(()),
     }
 }
@@ -322,7 +322,7 @@ pub fn held_replaces<'a>(peers: &'a Peers, me: &'a str, publisher: &str, id: &st
     let publisher = publisher.to_string();
     let id = id.to_string();
     move |h: &Hash| {
-        let rref = crate::apps::foreign::ReleaseRef { publisher: publisher.clone(), id: id.clone(), hash: *h };
+        let rref = crate::domain::apps::foreign::ReleaseRef { publisher: publisher.clone(), id: id.clone(), hash: *h };
         let entity = peers.get_entity(me, &rref.tree_path())?;
         rref.verify(&entity).ok().map(|r| r.replaces)
     }
@@ -337,10 +337,10 @@ pub fn held_replaces<'a>(peers: &'a Peers, me: &'a str, publisher: &str, id: &st
 /// `launcher.apps` to be rewritten; listing it from the release alone is the
 /// next increment.
 pub fn pin_taken(
-    launcher: &mut crate::apps::launcher::Launcher,
+    launcher: &mut crate::domain::apps::launcher::Launcher,
     adoptions: &[Adoption],
 ) -> std::collections::BTreeMap<String, Hash> {
-    use crate::apps::launcher::AppPin;
+    use crate::domain::apps::launcher::AppPin;
     let mut listed = std::collections::BTreeMap::new();
     for app in &mut launcher.apps {
         let AppPin::Release(now) = app.pin else { continue };
@@ -355,7 +355,7 @@ pub fn pin_taken(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::feed_read::Unattributed;
+    use crate::domain::feed::feed_read::Unattributed;
 
     fn h(b: u8) -> Hash {
         Hash::compute("test/x", &[b])
@@ -380,7 +380,7 @@ mod tests {
     #[test]
     fn it_lives_at_r12s_key_under_adoptions() {
         let p = adoption_path("2KMe", "2KPub", "sudoku");
-        assert_eq!(p, format!("/2KMe/adoptions/{}", crate::apps::identity::state_key_segment("2KPub", "sudoku")));
+        assert_eq!(p, format!("/2KMe/adoptions/{}", crate::domain::apps::identity::state_key_segment("2KPub", "sudoku")));
         assert!(!p.contains("/app/"), "not under app/ — not app-writable, not published");
     }
 
@@ -391,7 +391,7 @@ mod tests {
     #[test]
     fn an_apps_own_writes_never_reach_the_adoption_record() {
         use crate::app_paths::{app_backup_path, app_save_path, APP_ID};
-        let key = crate::apps::identity::state_key_segment("2KPub", "sudoku");
+        let key = crate::domain::apps::identity::state_key_segment("2KPub", "sudoku");
         let record = adoption_path("2KMe", "2KPub", "sudoku");
         for p in [app_save_path(APP_ID, "2KMe", &key), app_backup_path(APP_ID, "2KMe", &key, 1)] {
             assert!(!p.starts_with(&adoptions_prefix("2KMe")), "{p}");
@@ -437,7 +437,7 @@ mod tests {
         let mut theirs = get(&peers, &me, &pubr, "sudoku").unwrap();
         theirs.extra.push((ciborium::Value::Text("granted".into()), ciborium::Value::Map(vec![])));
         let other = peers.writer_handle_for(&me).unwrap();
-        let raced = crate::peers::race::between_read_and_write(move |path| other.put(path.to_string(), theirs.to_entity()));
+        let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| other.put(path.to_string(), theirs.to_entity()));
         adopt(&peers, &me, &pubr, "sudoku", h(2), &ExchangeDisposition::Attributed, 9).unwrap();
         assert!(raced.fired(), "the adoption's write is not bound to what it read");
         let after = get(&peers, &me, &pubr, "sudoku").unwrap();
@@ -449,7 +449,7 @@ mod tests {
     /// not touched (R1).
     #[test]
     fn the_launcher_runs_what_was_taken() {
-        use crate::apps::launcher::{AppPin, Launcher, LauncherApp};
+        use crate::domain::apps::launcher::{AppPin, Launcher, LauncherApp};
         let app = |publisher: &str, pin: Hash| LauncherApp {
             set: "apps",
             id: "x".into(),

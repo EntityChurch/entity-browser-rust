@@ -68,7 +68,7 @@ render-mode toggle.
 - **Shadow DOM** isolates per-window styles; chrome colors theme via CSS custom
   properties (`src/base/theme_tokens.rs`), content sites via a `--site-*` overlay.
 - **Reactivity is subscription-driven** (not snapshot/hash polling, removed in
-  Phase 4). Each window owns a `WindowWatch` (`src/adapters/window_watch.rs`) that wraps
+  Phase 4). Each window owns a `WindowWatch` (`src/adapters/entity/window_watch.rs`) that wraps
   the SDK's L0 `ctx.store().subscribe(prefix, callback)` primitive; tree writes
   flip a per-window dirty flag and the renderer rebuilds only dirty sections.
 
@@ -77,7 +77,7 @@ for the action/runtime flow.
 
 ## Peers: the multi-SDK `Peers` router
 
-The app-layer peer type is **`Peers`** (`src/adapters/peers.rs`), **not** a single
+The app-layer peer type is **`Peers`** (`src/adapters/entity/peers.rs`), **not** a single
 `PeerManager`. `Peers` holds `sdks: Vec<Sdk>` + `peer_routes: HashMap<peer_id,
 idx>`, where `Sdk = Direct(PeerManager) | Worker(WorkerPeerStore)`:
 
@@ -120,21 +120,16 @@ in the tree, written by small helper modules (`event_log_writer`, `connections`,
 render loops and bootstrapping. Every `store()` call is a visible opt-out from
 the security boundary.
 
-## Windows (19 types)
+## Windows
 
-The roster is **one source** — `src/shell/window_registry.rs` (`standard_window_types`),
-drift-guarded and read by both the registrar and the startup-surface settings
-control. Each `WindowType` carries a `WindowScope` (System | Peer); the command
-palette and boot-target picker filter by it.
+The roster is **one source** — `standard_window_types` in `src/shell/windowing/window_registry.rs`,
+drift-guarded and read by both the registrar and the startup-surface settings control. That function
+is the list; this page does not keep a copy. Each `WindowType` carries a `WindowScope` (System | Peer);
+the command palette and boot-target picker filter by it.
 
-Entity Tree · Games · Apps · Knowledge Base · Key Manager · Peer Connections ·
-Execute Console · Query Console · Settings · Event Log · Peer Management · Shell ·
-Chain Trace · Path Tap · Wire Recorder · Content Stream · Content Site · Storage ·
-Site Editor.
-
-Two of these — **Games** and **Apps** — are one generic `AppWindow` over two app
-sets (the embedded-HTML-apps platform). **Content Site** + **Site Editor** are the
-content-site surface; **Storage** is a read-only storage inventory.
+A window is a model under `src/shell/views/<window>/` (native-testable), a renderer in
+`src/shell/dom/<window>.rs` (WASM-only), and its action arms in `src/shell/app/actions.rs`. The
+Apps window is one generic `AppWindow` over an app set (the embedded-HTML-apps platform).
 
 ## Deployment modes
 
@@ -154,7 +149,7 @@ not what is stored. The store contract is in `IMPLEMENTATION-ARCHITECTURE.md`
 - **Worker + OPFS is opt-in via `?worker=1`** (heavy data peers / testing). It
   runs on the same store core, with OPFS sync access handles (Worker-only) as the
   medium, and keeps the same contract.
-- **Storage honesty** (`src/storage_durability.rs`): arms are `DurableWorker`,
+- **Storage honesty** (`src/adapters/storage/storage_durability/`): arms are `DurableWorker`,
   `DurableDirectIdb` (default), `EphemeralDirect`, `DowngradedToDirect`, and
   `SecondaryTabEphemeral` (a single Web-Lock leader keyed on the system-seed id
   holds the durable store; multi-tab secondaries stay in-memory **on purpose** to
@@ -199,26 +194,38 @@ deps still imported by view/app code: `entity-ecf`, `entity-peer`, `entity-crypt
 `entity-store`, `entity-types`, plus the `bindings/{shell, wasm-worker-proxy,
 wasm-worker-protocol, wasm-worker-host}` crates. No `eframe`/`egui`/`accesskit`.
 
-## Module structure (top level)
+## Module structure
 
-```
-src/
-  main.rs            Native entry (publish CLI home + deprecation stub) / WASM boot
-  app.rs             EntityApp: action dispatch, async handlers, frame loop
-  boot.rs boot_fast_paint.rs   Owned boot_load, BootClass, Phase-1 fast paint
-  session_config.rs deployment_config.rs   Session-config spine + per-domain config
-  peers.rs peers_worker.rs     Peers multi-SDK router + Worker-SDK proxy adapter
-  roster.rs peer_registry.rs persistence.rs vault_codec.rs   Peer identity / roster / persistence
-  storage_durability.rs multitab.rs   Durability honesty + multi-tab leader election
-  window.rs window_registry.rs window_watch.rs   Window trait/manager/roster + subscriptions
-  app_paths.rs selection*.rs   App namespace paths + selection model
-  *_writer.rs *_cache.rs writer_handle.rs   Tree-backed app-tier writers/readers
-  theme_tokens.rs render_policy.rs watchdog.rs diagnostics.rs   Theming, frame policy, watchdog
-  bin/entity-worker.rs   Dedicated Worker SDK host (WASM, built by Trunk)
-  views/   19 windows, each its own model/output/render module
-  dom/     DomRenderer (Shadow DOM, per-window dirty rebuild), theme, scanner, helpers
-src-tauri/   Tauri desktop shell (separate Cargo project; native backend peers via IPC)
-```
+The crate is five **parts**, lowest first. A module may use its own part or a lower one, and no part
+uses `probes`. Rust cannot express a direction between modules, so `tools/part-map.py --check` holds
+it in `make lint` (`--sinkable` lists modules filed higher than anything they use).
+
+| part | what it is | its groups |
+|---|---|---|
+| `base` | vocabulary below everything: ids, app paths, i18n, formatting, theme tokens, the site wire format. Uses nothing of ours | — |
+| `adapters` | our code over the substrates, below the conventions and with no DOM | `entity/` (`Peers` and its two arms, the writers, subscriptions) · `browser/` · `desktop/` (Tauri) · `connectivity/` · `storage/` · `boot/` · `runtime/` (the app's own in-memory outcome state) |
+| `domain` | the conventions as this host keeps them: sharing, files, the feed, apps, content sites | `feed/` · `files/` · `apps/` · `content_site/` |
+| `shell` | windows, the DOM and the app | `app/` (`EntityApp`, split by owner; `start.rs` is the boot) · `windowing/` · `views/` (window models) · `dom/` (renderers) · `cli/` (the native CLI) · `app_host/` · `monitor/` |
+| `probes` | diagnostics and cross-implementation fixtures, behind `test` or the `probes` feature | — |
+
+`src/main.rs` is the module list and the two entry points: the native `main` (the CLI,
+`shell::cli`) and the WASM `start` (`shell::app::start`). `src/bin/entity-worker.rs` is the dedicated
+Worker SDK host. `src-tauri/` is the desktop shell, a separate Cargo project.
+
+Code names an item through its part — `crate::adapters::entity::peers::Peers` — so a `use` line says
+which way its edge goes. Two names are also re-exported at the crate root because they are vocabulary:
+`crate::i18n` and `crate::app_paths`.
+
+**Where new code goes:**
+- a window: its model in `shell/views/<window>/`, its renderer in `shell/dom/<window>.rs`, and its type
+  in `standard_window_types`;
+- a record, codec or rule of a convention: `domain`, in its group;
+- a seam over the SDK, the browser or Tauri, with no DOM: `adapters`, in the group of the substrate it
+  names (an SDK wrapper itself belongs in the SDK, `entity-core-rust`'s `bindings/`);
+- a name or helper more than one part needs, which uses nothing of ours: `base`;
+- a test or measurement instrument: `probes`, behind its feature.
+
+Then run `python3 tools/part-map.py --check`.
 
 ## Forward direction (still-valid concepts)
 

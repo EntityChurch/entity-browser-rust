@@ -3,7 +3,7 @@
 //!
 //! This is the SECOND input source (the first is [`super::input`]'s keyboard).
 //! It translates pointer events into the SAME program-blind
-//! [`InputTarget`](crate::program_host::input::InputTarget) the keyboard drives;
+//! [`InputTarget`](crate::domain::apps::program_host::input::InputTarget) the keyboard drives;
 //! both share one `Rc<InputTarget>`, so they contribute to ONE state (one
 //! held-key mask / one latest direction) — a second source, not a second code
 //! path (proven natively by `key_set_shared_mask_accumulates`).
@@ -46,10 +46,10 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::Element;
 
-use crate::dom::util;
-use crate::program_host::controls::{AXIS_DOWN, AXIS_LEFT, AXIS_RIGHT, AXIS_UP};
-use crate::program_host::input::InputTarget;
-use crate::program_host::shapes::{DIR_DOWN, DIR_LEFT, DIR_RIGHT, DIR_UP};
+use crate::shell::dom::util;
+use crate::domain::apps::program_host::controls::{AXIS_DOWN, AXIS_LEFT, AXIS_RIGHT, AXIS_UP};
+use crate::domain::apps::program_host::input::InputTarget;
+use crate::domain::apps::program_host::shapes::{DIR_DOWN, DIR_LEFT, DIR_RIGHT, DIR_UP};
 
 /// The control-panel stylesheet — the on-screen input pad's overlay layout,
 /// responsive sizing, and auto/toggle visibility policy, PLUS the host-owned

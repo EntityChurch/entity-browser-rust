@@ -32,7 +32,7 @@ There is **no native UI**: the only render path is DOM (WASM).
 
 ## Architecture in one screen
 
-- **`Peers` (`src/adapters/peers.rs`)** is the app-layer peer entry point — a
+- **`Peers` (`src/adapters/entity/peers.rs`)** is the app-layer peer entry point — a
   multi-SDK router, **not** a single `PeerManager`. It holds
   `sdks: Vec<Sdk>` (`Sdk = Direct(PeerManager) | Worker(WorkerPeerStore)`)
   + a `peer_id → slot` route map. Per-peer ops route via the target
@@ -40,7 +40,7 @@ There is **no native UI**: the only render path is DOM (WASM).
   normal. The SDK tier itself (`EntitySDK`, `PeerContext`,
   `PeerManager`, subscriptions) lives in the external `entity-sdk`
   crate, not this repo.
-- **`WindowManager` (`src/shell/window.rs`)** holds `Vec<WindowInstance>`;
+- **`WindowManager` (`src/shell/windowing/window.rs`)** holds `Vec<WindowInstance>`;
   each has an id and a `Box<dyn WindowView>`.
 - **`EntityApp` (`src/shell/app/mod.rs`)** is wasm-only. `frame()` runs on rAF:
   drains DOM events → `Action` values → `process_actions()` (sync
@@ -51,7 +51,7 @@ There is **no native UI**: the only render path is DOM (WASM).
   `{peer_id}/app/entity-browser/...` (see `src/base/app_paths.rs`;
   always pass the `app_paths::APP_ID` constant).
 - **Reactivity is subscription-driven, not snapshot/hash.** Each
-  window owns a `WindowWatch` (`src/adapters/window_watch.rs`). On creation it
+  window owns a `WindowWatch` (`src/adapters/entity/window_watch.rs`). On creation it
   subscribes to the tree paths its render reads; a tree write flips
   the window's dirty flag; the DOM renderer rebuilds only dirty
   sections. (The old generation/snapshot mechanism was removed in
@@ -177,12 +177,14 @@ type if the module pattern there does so).
 
 ### 3. Register the window type
 
-`src/shell/app/mod.rs`, in `build_wasm_app` (the only constructor — there is no
-native `build()` anymore):
+Add it to `standard_window_types` in `src/shell/windowing/window_registry.rs`:
 
 ```rust
-window_manager.register_type(MyWindow::window_type());
+MyWindow::window_type(),
 ```
+
+That list is the one source: `build_wasm_app` (`src/shell/app/mod.rs`) registers exactly
+its entries, and the settings UI reads their metadata from the same list.
 
 ### What you implement vs. get for free
 
@@ -295,40 +297,34 @@ part of it. Knowing which you are in matters before you change anything:
 | | |
 |---|---|
 | `src/` | the application — both binaries, and the great majority of the code |
-| `src/main.rs` → `entity-browser` | on `wasm32`, the browser/WebView frontend. On native it is **not** the UI: it is the headless home of the `publish` command line, and `EntityApp` is never instantiated |
+| `src/main.rs` → `entity-browser` | on `wasm32`, the browser/WebView frontend (`shell::app::start`). On native it is **not** the UI: it is the command line (`shell::cli`: `publish`, `registry`, `builds`), and `EntityApp` is never instantiated |
 | `src/bin/entity-worker.rs` → `entity-worker` | the Worker-arm binary, produced on `wasm32` builds and spawned by the main thread |
 | `src-tauri/` | the desktop backend (Rust over IPC). A **separate, workspace-excluded package** with its own test suite — a total from `make test` says nothing about it |
 | `index.html` | not just a shell. It carries the pre-WASM boot path and the recovery console in plain inline JavaScript, which no compiler checks |
 
 ### Inside `src/`
 
+Five **parts**, lowest first — `base`, `adapters`, `domain`, `shell`, `probes` — each a directory,
+and a module may use only its own part or a lower one (`tools/part-map.py --check`, in `make lint`).
+The table of what each part holds, its groups, and **where new code goes** is
+`PROJECT-ARCHITECTURE.md` §Module structure; it is kept there and nowhere else.
+
+The landmarks you will open first:
+
 ```
 src/
-  main.rs              entry: wasm_bindgen start, or the native `publish` verb
-  app.rs               EntityApp (wasm-only): dispatch, async handlers, frame loop
-  action.rs            the Action enum — every user intent
-  peers.rs             Peers: multi-SDK router (Direct|Worker), per-peer routing
-  peers_worker.rs      the Worker-arm store
-  app_paths.rs         app/{APP_ID}/... path helpers — the app's namespace
-  window.rs            WindowView trait, WindowType, WindowManager
-  window_watch.rs      WindowWatch (subscription-driven dirty flag)
-
-  views/<name>/        ONE DIRECTORY PER WINDOW: mod.rs + model.rs + output.rs
-  dom/                 the DOM renderer — mod.rs (shadow DOM, palette, sections),
-                       one builder per window, components.rs (the UI atoms),
-                       theme.rs + style.rs (tokens), util.rs (DomCtx), icons.rs
-  domain/content_site/        publishing and reading content sites: the signed root and
-                       trust chain, asset/blob storage, ingest, static export,
-                       name resolution
-  apps/                the embedded-program catalog: ingest, releases, saves,
-                       datasets, sources, the launcher
-  program_host/        the host for declaratively described programs
-  app_host/            the host for embedded HTML/JS apps (iframe tiers, input)
-  monitor/             sampling and graphing what this tab is spending time on
-  ops/                 thin wrappers over substrate operations
-  persistence/         keeping the identity seed durable beside persistence.rs
-                       (a strict IndexedDB copy written before the peer is built)
-  bin/                 the Worker binary
+  main.rs                         the module list and the two entry points
+  adapters/entity/peers.rs        Peers: multi-SDK router (Direct|Worker), per-peer routing
+  adapters/entity/window_watch.rs WindowWatch (subscription-driven dirty flag)
+  base/app_paths.rs               app/{APP_ID}/... path helpers — the app's namespace
+  shell/action.rs                 the Action enum — every user intent
+  shell/app/                      EntityApp (wasm-only), one file per owner; start.rs is the boot
+  shell/windowing/                WindowView, WindowType, WindowManager, the roster, the desk
+  shell/views/<name>/             ONE DIRECTORY PER WINDOW: mod.rs + model.rs + output.rs
+  shell/dom/                      the DOM renderer: one builder per window, components.rs (the
+                                  UI atoms), theme.rs + style.rs (tokens), util.rs (DomCtx)
+  shell/cli/                      the native command line
+  bin/entity-worker.rs            the Worker binary
 ```
 
 ### The one contract to know before adding a window
@@ -343,17 +339,14 @@ usually the rule itself and a renderer has no business making it.
 Every window directory has exactly one matching DOM builder. If you add one,
 add both. §"How to Add a New Window Type" above walks it through.
 
-### Conventions in the top level of `src/`
+### Conventions inside a part
 
-The files directly under `src/` are grouped by **filename prefix** rather than
-by directory — `feed_*`, `peer_*`, `window_*`, `app_*`, `file_*`, `boot_*`,
-`build_*`, and the `*_probe` / `*_attempt` / `*_policy` suffix families. Each
-module carries its own doc comment explaining what it owns and what it
+A family of modules is a **directory** inside its part — `domain/feed/`, `domain/files/`,
+`shell/windowing/`, `adapters/connectivity/` — never a filename prefix at a part's top level. A
+module keeps its name when it moves into one, so `feed_body` is `crate::domain::feed::feed_body`.
+Code names an item through its part; only `crate::i18n` and `crate::app_paths` are also re-exported
+at the crate root. Each module carries its own doc comment saying what it owns and what it
 deliberately does not.
-
-**For new code, prefer a directory over a new prefix.** A prefix family that
-has grown past a few files is a module waiting to be spelled as one, and the
-existing families are larger than they should be.
 
 ### What is NOT here
 
@@ -362,8 +355,8 @@ and the subscription primitives — is **not in this repo.** It is the
 `entity-sdk` crate at `../entity-core-rust/bindings/sdk/`, shared with other
 consumers of the same substrate. Don't add SDK-tier code here, and don't bake
 this application's conventions (its path namespaces, its persistence
-locations, its renderer types) into the SDK; those stay in `app_paths.rs` and
-`persistence.rs`.
+locations, its renderer types) into the SDK; those stay in `base/app_paths.rs` and
+`adapters/storage/persistence.rs`.
 
 ## Testing
 

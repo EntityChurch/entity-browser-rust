@@ -3,11 +3,11 @@
 //! `Peers` + the registry + session config, so it tracks the tree reactively
 //! (the window watches the registry + config prefixes).
 
-use crate::peer_display::{PeerDescriptor, PeerRole, PeerRuntime};
-use crate::peer_registry::read_registry;
-use crate::peers::Peers;
-use crate::session_config::{self, BootSurface};
-use crate::views::short_pid;
+use crate::adapters::desktop::peer_display::{PeerDescriptor, PeerRole, PeerRuntime};
+use crate::adapters::storage::peer_registry::read_registry;
+use crate::adapters::entity::peers::Peers;
+use crate::shell::session_config::{self, BootSurface};
+use crate::shell::views::short_pid;
 
 use super::output::{SystemPeersOutput, SystemPeerCard};
 
@@ -22,7 +22,7 @@ impl SystemPeersModel {
     #[allow(dead_code)] // called from the WASM render path
     pub fn render_output(&self, peers: &Peers) -> SystemPeersOutput {
         let sys = peers.system_peer_id().to_string();
-        let modes = crate::persistence::peer_modes();
+        let modes = crate::adapters::storage::persistence::peer_modes();
 
         // The in-app system peer — the boot/primary peer. No listen address.
         let in_app = SystemPeerCard {
@@ -81,7 +81,7 @@ fn describe_boot_surface(surface: &BootSurface, home_site_id: &str) -> String {
             }
         }
         BootSurface::Window { window_type, .. } => {
-            let label = crate::window::window_display_name(crate::window::canonical_window_type(
+            let label = crate::shell::windowing::window::window_display_name(crate::shell::windowing::window::canonical_window_type(
                 window_type,
             ));
             crate::i18n::t("boot_surface.window", &[("label", &label)])

@@ -42,7 +42,7 @@ impl Location {
         Self { peer_id: None, site_id: site_id.into(), page: String::new() }
     }
 
-    /// Decode an [`crate::open_target`] payload — the part of an address beneath
+    /// Decode an [`crate::domain::open_target`] payload — the part of an address beneath
     /// the `sites` segment — into a location on `peer`.
     ///
     /// `{site}` → the site root · `{site}/pages/{slug}` → that page. **`None` for

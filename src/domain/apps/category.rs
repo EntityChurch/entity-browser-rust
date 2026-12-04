@@ -109,7 +109,7 @@ pub struct Chip {
 ///
 /// ⚠ **Takes `(set, category)` rather than a catalog entry**, because the fold
 /// depends on exactly those two values and they are all §2.4's catalog entry
-/// carries ([`crate::apps::launcher`]). Keyed to the deployed `AppEntry` this
+/// carries ([`crate::domain::apps::launcher`]). Keyed to the deployed `AppEntry` this
 /// function would have had to be written twice during the cutover.
 pub fn chips_for<'a, I>(entries: I) -> Vec<Chip>
 where
@@ -296,7 +296,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::apps::format::AppEntry;
+    use crate::domain::apps::format::AppEntry;
 
     fn entry(id: &str, category: Option<&str>) -> AppEntry {
         AppEntry {
@@ -660,7 +660,7 @@ mod tests {
     /// the chip key a returning profile persisted, stay where they are.
     #[test]
     fn a_category_tag_decides_the_chip_and_the_field_is_the_fallback() {
-        use crate::apps::facets::category_of;
+        use crate::domain::apps::facets::category_of;
         let none: Vec<String> = Vec::new();
         let tagged = vec!["category:games".to_string(), "cards".to_string()];
         // The fallback: untagged entries fold as before.

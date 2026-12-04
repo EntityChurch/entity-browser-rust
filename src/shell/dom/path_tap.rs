@@ -1,10 +1,10 @@
 //! Path Tap DOM renderer — pure consumer of
-//! [`PathTapOutput`](crate::views::path_tap::output::PathTapOutput).
+//! [`PathTapOutput`](crate::shell::views::path_tap::output::PathTapOutput).
 
-use crate::dom::components;
-use crate::dom::theme;
-use crate::dom::util::{self, DomCtx};
-use crate::views::path_tap::output::{DispatchRow, PathTapOutput};
+use crate::shell::dom::components;
+use crate::shell::dom::theme;
+use crate::shell::dom::util::{self, DomCtx};
+use crate::shell::views::path_tap::output::{DispatchRow, PathTapOutput};
 
 use web_sys::Element;
 

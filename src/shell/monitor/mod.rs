@@ -17,7 +17,7 @@ pub mod graph;
 #[cfg(target_arch = "wasm32")]
 pub mod probe;
 pub mod sampler;
-pub use crate::storage_durability::save;
+pub use crate::adapters::storage::storage_durability::save;
 pub mod save_ack;
 
 /// App → host: *here is what I did since my last report* — `busy_ms` of work
@@ -40,7 +40,7 @@ pub mod save_ack;
 /// mechanism.
 pub const MSG_STATS: &str = "x-stats";
 
-pub use crate::content_site::http_poll::{CountingSource, FetchNote};
+pub use crate::domain::content_site::http_poll::{CountingSource, FetchNote};
 
 /// The [`FetchNote`] that counts a [`CountingSource`]'s bytes against `window`
 /// in the System Monitor (BACKLOG B-6); `None` for a fetch no window owns.

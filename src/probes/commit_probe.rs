@@ -39,7 +39,7 @@
 
 use entity_entity::Entity;
 
-use crate::dispatch_handle::DispatchHandle;
+use crate::adapters::entity::dispatch_handle::DispatchHandle;
 
 /// The leaf the control write lands at.
 pub const PROBE_OK: &str = "ok";
@@ -67,11 +67,11 @@ pub fn probe_entity(n: u64) -> Entity {
 /// (`feed_peer::share_feed_with`). The subscriber's `connect:renew` picks it up
 /// either way, but authoring first keeps one road.
 pub async fn share_prefix_with(handle: &DispatchHandle, owner: &str, grantee: &str) -> Result<(), String> {
-    let now = crate::share::now_epoch_ms();
-    let share = crate::share::Share {
+    let now = crate::domain::share::now_epoch_ms();
+    let share = crate::domain::share::Share {
         title: "commit probe".into(),
-        target: crate::share::ShareTarget::Prefix(probe_prefix(owner)),
-        audience: crate::share::Audience::peer(grantee.to_string(), now),
+        target: crate::domain::share::ShareTarget::Prefix(probe_prefix(owner)),
+        audience: crate::domain::share::Audience::peer(grantee.to_string(), now),
         note: None,
         created_at: now,
         size: None,
@@ -80,8 +80,8 @@ pub async fn share_prefix_with(handle: &DispatchHandle, owner: &str, grantee: &s
         copy_of: None,
         unsettled: false,
     };
-    for (key, grants) in crate::share::policy_entries(&[share], owner, &[]) {
-        let params = crate::share::build_configure_params(&key, &grants).map_err(|e| e.to_string())?;
+    for (key, grants) in crate::domain::share::policy_entries(&[share], owner, &[]) {
+        let params = crate::domain::share::build_configure_params(&key, &grants).map_err(|e| e.to_string())?;
         let result = handle
             .execute("system/capability".into(), "configure".into(), params, Default::default())
             .await?;
@@ -113,7 +113,7 @@ pub fn requested() -> Option<(String, String)> {
     let param = |key: &str| {
         search.trim_start_matches('?').split('&').find_map(|pair| {
             let mut parts = pair.splitn(2, '=');
-            (parts.next() == Some(key)).then(|| crate::percent::decode_lenient(parts.next().unwrap_or("")).into_owned())
+            (parts.next() == Some(key)).then(|| crate::base::percent::decode_lenient(parts.next().unwrap_or("")).into_owned())
         })
     };
     Some((param("commit_probe")?, param("commit_probe_peer")?))
@@ -145,7 +145,7 @@ async fn await_signal(n: f64, secs: u32) -> bool {
         if go_signal() >= n {
             return true;
         }
-        crate::dispatch_handle::delay_ms(100).await;
+        crate::adapters::entity::dispatch_handle::delay_ms(100).await;
     }
     false
 }
@@ -160,7 +160,7 @@ async fn await_signal(n: f64, secs: u32) -> bool {
 pub async fn run(
     handle: DispatchHandle,
     peer_id: String,
-    connect: crate::peers::ConnectPeerFuture<'static>,
+    connect: crate::adapters::entity::peers::ConnectPeerFuture<'static>,
     subscriber: String,
 ) {
     let peer_id = peer_id.as_str();
@@ -245,7 +245,7 @@ async fn command_loop(handle: &DispatchHandle, peer_id: &str, mut report: serde_
     publish(&report);
     let mut done = 0u64;
     loop {
-        crate::dispatch_handle::delay_ms(50).await;
+        crate::adapters::entity::dispatch_handle::delay_ms(50).await;
         let Some(cmd) = posted_command() else { continue };
         let seq = cmd["seq"].as_u64().unwrap_or(0);
         if seq <= done {
@@ -278,8 +278,8 @@ pub async fn run_command(handle: &DispatchHandle, peer_id: &str, cmd: &serde_jso
                     .execute(
                         "system/tree".into(),
                         "get".into(),
-                        crate::remote_read::empty_params(),
-                        crate::remote_read::resource_opts(&path),
+                        crate::adapters::entity::remote_read::empty_params(),
+                        crate::adapters::entity::remote_read::resource_opts(&path),
                     )
                     .await,
             )
@@ -363,7 +363,7 @@ mod tests {
     async fn a_dialled_subscriber_hears_a_write_under_a_prefix_shared_with_it() {
         let registry = MemoryTransportRegistry::new();
         let (publisher, pid_a, _a_server) =
-            crate::peers::memory_transport_tests::spawn_peer_on_registry(registry.clone());
+            crate::adapters::entity::peers::memory_transport_tests::spawn_peer_on_registry(registry.clone());
 
         // The subscriber: the e2e's native peer, configured the same way.
         let sub = entity_sdk::PeerContextBuilder::new()
@@ -423,7 +423,7 @@ mod tests {
     async fn a_revoked_token_is_refused_and_a_renewed_one_is_not() {
         let registry = MemoryTransportRegistry::new();
         let (publisher, pid_a, _a_server) =
-            crate::peers::memory_transport_tests::spawn_peer_on_registry(registry.clone());
+            crate::adapters::entity::peers::memory_transport_tests::spawn_peer_on_registry(registry.clone());
         let sub = entity_sdk::PeerContextBuilder::new()
             .generate_keypair()
             .config(PeerConfig { debug_open_grants: true, ..PeerConfig::default() })
@@ -448,8 +448,8 @@ mod tests {
             let fut = sub.execute(
                 format!("entity://{pid_a}/system/tree"),
                 "get",
-                crate::remote_read::empty_params(),
-                crate::remote_read::resource_opts(&path),
+                crate::adapters::entity::remote_read::empty_params(),
+                crate::adapters::entity::remote_read::resource_opts(&path),
             );
             async move {
                 match fut.await {

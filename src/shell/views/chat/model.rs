@@ -22,7 +22,7 @@ use std::collections::HashSet;
 
 use entity_entity::Entity;
 
-use crate::peers::Peers;
+use crate::adapters::entity::peers::Peers;
 
 /// The chat message entity type, per the convention (`app/chat/message`).
 pub const MESSAGE_TYPE: &str = "app/chat/message";
@@ -789,7 +789,7 @@ impl ChatModel {
     pub fn render_output(
         &self,
         peers: &Peers,
-        dials: &crate::dial_markers::DialMarkers,
+        dials: &crate::adapters::connectivity::dial_markers::DialMarkers,
     ) -> super::output::ChatOutput {
         use super::output::{ChatMessageView, ChatOutput, ParticipantReach, StartablePeer};
         let me = self.peer_id.as_str();
@@ -798,7 +798,7 @@ impl ChatModel {
             .into_iter()
             .map(|m| ChatMessageView {
                 mine: m.author == me,
-                author_label: crate::views::display_name(peers, &m.author),
+                author_label: crate::shell::views::display_name(peers, &m.author),
                 author: m.author,
                 body: m.body,
                 sent_at: m.sent_at,
@@ -810,11 +810,11 @@ impl ChatModel {
         let startable = if bound {
             Vec::new()
         } else {
-            crate::connections::read_connections(peers)
+            crate::adapters::connectivity::connections::read_connections(peers)
                 .into_iter()
                 .filter(|c| can_participate_in_chat(peers, &c.remote_pid))
                 .map(|c| StartablePeer {
-                    name: crate::views::display_name(peers, &c.remote_pid),
+                    name: crate::shell::views::display_name(peers, &c.remote_pid),
                     peer_id: c.remote_pid,
                 })
                 .collect()
@@ -834,9 +834,9 @@ impl ChatModel {
                 .iter()
                 .filter(|p| p.as_str() != me)
                 .map(|p| ParticipantReach {
-                    label: crate::views::display_name(peers, p),
-                    status: crate::peer_liveness::conn_display(
-                        crate::peer_liveness::liveness_of(peers, p),
+                    label: crate::shell::views::display_name(peers, p),
+                    status: crate::adapters::connectivity::peer_liveness::conn_display(
+                        crate::adapters::connectivity::peer_liveness::liveness_of(peers, p),
                         dials.hint(p),
                     ),
                     peer_id: p.clone(),
@@ -853,7 +853,7 @@ impl ChatModel {
         // and that is the id a counterpart came away with from a `meet`.
         let nothing_reachable = !reachability
             .iter()
-            .any(|r| r.status == crate::peer_liveness::ConnDisplay::Connected);
+            .any(|r| r.status == crate::adapters::connectivity::peer_liveness::ConnDisplay::Connected);
         let no_establisher = bound && nothing_reachable && !peers.peer_has_webrtc(me);
 
         // Why, when our own ICE agent can say. Same relevance rule as the line
@@ -863,12 +863,12 @@ impl ChatModel {
         // unreachable note. `verdict_for` is `Unknown` (non-advisory) for any
         // peer whose negotiation has not actually failed, so the guard against
         // speaking mid-establishment lives in the classifier, not here.
-        let reachability_advice = crate::reachability::advice_for_conversation(
+        let reachability_advice = crate::adapters::connectivity::reachability::advice_for_conversation(
             bound,
             nothing_reachable,
             reachability
                 .iter()
-                .map(|r| crate::reachability::verdict_for(&r.peer_id)),
+                .map(|r| crate::adapters::connectivity::reachability::verdict_for(&r.peer_id)),
         );
 
         ChatOutput {
@@ -1184,7 +1184,7 @@ mod tests {
         model.send(&peers, "hi");
         flush_writes().await;
 
-        let out = model.render_output(&peers, &crate::dial_markers::DialMarkers::new());
+        let out = model.render_output(&peers, &crate::adapters::connectivity::dial_markers::DialMarkers::new());
         assert_eq!(out.conversation_id, DEFAULT_CONVERSATION);
         assert_eq!(out.messages.len(), 1);
         assert!(out.messages[0].mine, "our own message is flagged mine");
@@ -1228,7 +1228,7 @@ mod tests {
 
         flush_writes().await;
 
-        let out = model.render_output(&peers, &crate::dial_markers::DialMarkers::new());
+        let out = model.render_output(&peers, &crate::adapters::connectivity::dial_markers::DialMarkers::new());
         assert_eq!(out.messages.len(), 2, "both participants' messages appear");
         let mine: Vec<&str> = out
             .messages
@@ -1268,7 +1268,7 @@ mod tests {
         assert!(model.send(&peers, "just me"));
         flush_writes().await;
 
-        let out = model.render_output(&peers, &crate::dial_markers::DialMarkers::new());
+        let out = model.render_output(&peers, &crate::adapters::connectivity::dial_markers::DialMarkers::new());
         assert_eq!(
             out.messages.len(),
             1,
@@ -1299,7 +1299,7 @@ mod tests {
         peers.dispatch_write(&me, path, entity);
         flush_writes().await;
 
-        let out = model.render_output(&peers, &crate::dial_markers::DialMarkers::new());
+        let out = model.render_output(&peers, &crate::adapters::connectivity::dial_markers::DialMarkers::new());
         assert_eq!(out.messages.len(), 1);
         assert_eq!(
             out.messages[0].author, other,
@@ -1336,7 +1336,7 @@ mod tests {
         }
         flush_writes().await;
 
-        let out = model.render_output(&peers, &crate::dial_markers::DialMarkers::new());
+        let out = model.render_output(&peers, &crate::adapters::connectivity::dial_markers::DialMarkers::new());
         assert_eq!(out.messages.len(), 3, "all three authors' messages appear");
         let mine: Vec<&str> = out
             .messages

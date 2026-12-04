@@ -9,7 +9,7 @@
 
 #![allow(dead_code)]
 
-use crate::window::WindowId;
+use crate::shell::windowing::window::WindowId;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FeedOutput {
@@ -52,7 +52,7 @@ pub struct FeedOutput {
     ///
     /// Drives whether the composer is offered at all — and **carries the reason
     /// rather than a bool**, because the two refusals are different facts with
-    /// different remedies (see [`crate::feed_compose::AuthorKey`]). It was a
+    /// different remedies (see [`crate::domain::feed::feed_compose::AuthorKey`]). It was a
     /// `bool` until 2026-09-17, which is how a second tab was told its own
     /// profile did not hold its own key.
     ///
@@ -60,7 +60,7 @@ pub struct FeedOutput {
     /// ([`Self::can_author`]) so a future reason to disable the composer cannot
     /// silently start rendering as available — `AppServerView::is_serving`'s
     /// bug, one surface over.
-    pub author_key: crate::feed_compose::AuthorKey,
+    pub author_key: crate::domain::feed::feed_compose::AuthorKey,
     /// Whether this session has acknowledged the caveat. Session-only; see the
     /// model's field for why it is not carried across tabs.
     pub caveat_dismissed: bool,
@@ -68,7 +68,7 @@ pub struct FeedOutput {
     /// read it (`B-110`).
     ///
     /// **Derived from the share set every render, never stored twice**
-    /// (`crate::feed_disclosure::is_public`). The Sharing window can withdraw
+    /// (`crate::domain::feed::feed_disclosure::is_public`). The Sharing window can withdraw
     /// the same share, so a bit held here would start disagreeing with the only
     /// record of the fact — `AP82`.
     pub feed_public: bool,
@@ -109,13 +109,13 @@ impl FeedOutput {
     /// [`Self::can_author`]'s answer; what it says is this one's.
     pub fn compose_note(&self) -> Option<ComposeNote> {
         match self.author_key {
-            crate::feed_compose::AuthorKey::Held => None,
-            crate::feed_compose::AuthorKey::NotOurs => Some(ComposeNote {
+            crate::domain::feed::feed_compose::AuthorKey::Held => None,
+            crate::domain::feed::feed_compose::AuthorKey::NotOurs => Some(ComposeNote {
                 key: "feed.compose.not_our_peer",
                 // i18n-ignore — a wire token read by gates, never rendered
                 reason: "not-ours",
             }),
-            crate::feed_compose::AuthorKey::SessionOnly => Some(ComposeNote {
+            crate::domain::feed::feed_compose::AuthorKey::SessionOnly => Some(ComposeNote {
                 key: "feed.compose.session_identity",
                 // i18n-ignore — ditto
                 reason: "session-identity",
@@ -271,7 +271,7 @@ impl Selection {
     /// *"This site's publisher"*, for the deployment's own peer. That is a
     /// routing fact about how this profile can reach them and it said nothing
     /// about the feed on screen, while reading as a status the publisher holds;
-    /// see [`crate::views::feed::model::FeedModel::effective_selection`] for the
+    /// see [`crate::shell::views::feed::model::FeedModel::effective_selection`] for the
     /// whole of why no publisher is privileged on this surface any more.
     ///
     /// ⛔ **The generic arm reuses the browse table's column key rather than
@@ -402,12 +402,12 @@ pub fn peer_label(
 /// The host (and port) out of an origin URL — `https://billslab.com/x` →
 /// `billslab.com`.
 ///
-/// ⭐ **Moved to [`crate::content_site::origins::origin_host`]** once the apps
+/// ⭐ **Moved to [`crate::domain::content_site::origins::origin_host`]** once the apps
 /// grid became the third surface wanting it; this spelling stayed as the one
 /// the feed's own gates name. See that function for why
 /// `crossimpl_go_live::host_of` is not a fourth caller.
 fn origin_host(origin: &str) -> Option<String> {
-    crate::content_site::origins::origin_host(origin)
+    crate::domain::content_site::origins::origin_host(origin)
 }
 
 /// ⭐ **Which follow control a surface may offer for one publisher — three
@@ -633,11 +633,11 @@ pub struct EntryRow {
     /// precisely what both call sites did until 2026-09-16.
     pub text: String,
     /// ⭐ **What a person actually reads** — EMBED §6's ladder, decided by
-    /// [`crate::feed_body::decide`].
-    pub body: crate::feed_body::BodyRender,
+    /// [`crate::domain::feed::feed_body::decide`].
+    pub body: crate::domain::feed::feed_body::BodyRender,
     pub created_at: u64,
     /// Whether a renderer may name the author. Mirrors
-    /// [`Attribution::may_name_the_author`](crate::feed_read::Attribution::may_name_the_author)
+    /// [`Attribution::may_name_the_author`](crate::domain::feed::feed_read::Attribution::may_name_the_author)
     /// and is **spelled positively** for its reason.
     pub attributed: bool,
     /// Catalog key for the attribution verdict — one of `feed.attr.*`.
@@ -656,7 +656,7 @@ pub struct Notice(pub &'static str);
 /// a question about evidence. Your own post in your own tree does not raise that
 /// question, and giving it an `attributed: true` field would be a claim
 /// manufactured by the renderer rather than checked by
-/// [`crate::feed_read::attribute`]. What it carries instead is what a *removal*
+/// [`crate::domain::feed::feed_read::attribute`]. What it carries instead is what a *removal*
 /// needs: the full hash, because §7.3's unbinding is by address and a shortened
 /// one does not name a binding.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -671,7 +671,7 @@ pub struct OwnPostRow {
     /// What a person reads. Your own post goes through the **same** ladder a
     /// stranger's does — one code path, which is `SYSTEM-DATA-EXCHANGE` §1.1's
     /// rule applied where it is cheapest to get wrong.
-    pub body: crate::feed_body::BodyRender,
+    pub body: crate::domain::feed::feed_body::BodyRender,
     pub created_at: u64,
 }
 
@@ -681,7 +681,7 @@ pub struct OwnPostRow {
 /// `FEED-R21` is a MUST NOT — *a conformant application MUST NOT present
 /// removal as deletion* — and §7.5 puts the sentence *"at the moment of the
 /// action rather than in a help page"*. So the removal outcome carries
-/// [`crate::feed_compose::RemovalMeaning::COPY_KEY`] and nothing else: there is
+/// [`crate::domain::feed::feed_compose::RemovalMeaning::COPY_KEY`] and nothing else: there is
 /// no cheerful variant for it to be confused with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ComposeNotice {
@@ -714,7 +714,7 @@ impl ComposeNotice {
             ComposeNotice::Empty => "feed.compose.empty",
             ComposeNotice::NotOurPeer => "feed.compose.not_our_peer",
             ComposeNotice::Refused => "feed.compose.refused",
-            ComposeNotice::Removed => crate::feed_compose::RemovalMeaning::COPY_KEY,
+            ComposeNotice::Removed => crate::domain::feed::feed_compose::RemovalMeaning::COPY_KEY,
             ComposeNotice::Saving => "save.saving",
             ComposeNotice::NotSavedYet => "save.not_yet",
         }
@@ -857,7 +857,7 @@ mod tests {
     /// as the key itself.
     #[test]
     fn a_stranger_is_refused_a_temporary_identity_is_warned_and_our_own_is_neither() {
-        use crate::feed_compose::AuthorKey;
+        use crate::domain::feed::feed_compose::AuthorKey;
         let out = |k: AuthorKey| FeedOutput {
             window_id: 1,
             follows: Vec::new(),
@@ -932,7 +932,7 @@ mod tests {
     /// would re-pin the defect this change removed.
     #[test]
     fn a_withheld_composer_always_says_why() {
-        use crate::feed_compose::AuthorKey;
+        use crate::domain::feed::feed_compose::AuthorKey;
         for k in [AuthorKey::Held, AuthorKey::SessionOnly, AuthorKey::NotOurs] {
             let out = FeedOutput {
                 window_id: 1,
@@ -973,7 +973,7 @@ mod tests {
     /// here rather than shipping a silent refusal.
     #[test]
     fn dismissing_reaches_the_caveat_and_never_the_refusal() {
-        use crate::feed_compose::AuthorKey;
+        use crate::domain::feed::feed_compose::AuthorKey;
         let out = |k: AuthorKey, dismissed: bool| FeedOutput {
             window_id: 1,
             follows: Vec::new(),
@@ -1173,7 +1173,7 @@ mod tests {
             own_posts: Vec::new(),
             compose_notice: None,
             tab: FeedTab::Read,
-            author_key: crate::feed_compose::AuthorKey::NotOurs,
+            author_key: crate::domain::feed::feed_compose::AuthorKey::NotOurs,
             caveat_dismissed: false,
             feed_public: false,
         };

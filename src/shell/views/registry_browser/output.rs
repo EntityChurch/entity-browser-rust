@@ -74,13 +74,13 @@ pub struct ResolvedName {
 /// window that shipped bound to the publisher and rendered an empty rail.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Open {
-    /// Identity key from `window_registry`, chosen by [`crate::open_target`].
+    /// Identity key from `window_registry`, chosen by [`crate::domain::open_target`].
     pub window_type: &'static str,
     /// The peer whose **store** the window reads — mine.
     pub bind_peer: String,
     /// The **subject**: what the window is opened at.
-    pub target: crate::entity_ref::EntityRef,
-    /// Catalog key for the control's caption — [`crate::open_target::Viewer`]'s,
+    pub target: crate::base::entity_ref::EntityRef,
+    /// Catalog key for the control's caption — [`crate::domain::open_target::Viewer`]'s,
     /// because the act differs per viewer and one of them writes a durable
     /// follow. See that field's doc.
     pub open_key: &'static str,
@@ -99,7 +99,7 @@ pub enum Phase<T> {
 
 impl<T> Phase<T> {
     /// A stable word per state, for a diagnostic attribute and for a gate to
-    /// assert on — the same job [`crate::publication_probe::Publishes::word`]
+    /// assert on — the same job [`crate::domain::publication_probe::Publishes::word`]
     /// does one level down.
     ///
     /// ⭐ **Earned by `B-28`.** That gate reported an empty *Open* roster and
@@ -136,14 +136,14 @@ impl<T> Phase<T> {
 /// A resolve establishes *who* and *where*. It cannot establish *what*: a
 /// `system/registry/binding` carries `name`, `target_peer_id` and `transports`
 /// and nothing about the publisher's content, so `open_target` below picked
-/// `sites` and said so in its own doc. [`crate::publication_probe`] asks the
+/// `sites` and said so in its own doc. [`crate::domain::publication_probe`] asks the
 /// publisher's signed root instead, and the answer it produces includes a
 /// **verified negative** — something no registry field could supply.
 ///
 /// `Phase` for the same reason the listing is: *nothing asked yet* and *asked,
 /// and they publish nothing* are different states, and rendering them alike is
 /// how a reader concludes a publisher is empty.
-pub type Publications = Vec<crate::publication_probe::Finding>;
+pub type Publications = Vec<crate::domain::publication_probe::Finding>;
 
 /// One *Open* per convention the publisher **demonstrably** carries.
 ///
@@ -154,7 +154,7 @@ pub type Publications = Vec<crate::publication_probe::Finding>;
 /// origin and says nothing about what that peer publishes … the day a binding
 /// can say 'I publish a feed' this is the line that changes."* The line changed
 /// — not because a binding learned to say it, but because the publisher can be
-/// asked directly ([`crate::publication_probe`]).
+/// asked directly ([`crate::domain::publication_probe`]).
 ///
 /// # The bound peer is MINE, not the publisher's — and getting that backwards
 /// emptied the window
@@ -184,7 +184,7 @@ pub type Publications = Vec<crate::publication_probe::Finding>;
 /// about a publisher with an archive. Only [`Publishes::Yes`] licenses a
 /// button; the other seven outcomes are rendered as what they are.
 ///
-/// [`Publishes::Yes`]: crate::publication_probe::Publishes::Yes
+/// [`Publishes::Yes`]: crate::domain::publication_probe::Publishes::Yes
 pub fn opens(
     published: &Publications,
     resolved: &Phase<ResolvedName>,
@@ -207,11 +207,11 @@ pub fn opens(
         .iter()
         .filter(|f| f.outcome.is_offerable())
         .filter_map(|f| {
-            let viewer = crate::open_target::viewers().iter().find(|v| v.window_type == f.window_type)?;
+            let viewer = crate::domain::open_target::viewers().iter().find(|v| v.window_type == f.window_type)?;
             Some(Open {
                 window_type: viewer.window_type,
                 bind_peer: local_peer.to_string(),
-                target: crate::open_target::directory(&target.peer_id, viewer),
+                target: crate::domain::open_target::directory(&target.peer_id, viewer),
                 open_key: viewer.open_key,
             })
         })
@@ -258,7 +258,7 @@ pub struct RegistryBrowserOutput {
 #[cfg(test)]
 mod open_target_tests {
     use super::*;
-    use crate::publication_probe::{Finding, Publishes, Unknown};
+    use crate::domain::publication_probe::{Finding, Publishes, Unknown};
 
     fn resolved(origin: Option<&str>) -> ResolvedName {
         ResolvedName {
@@ -284,10 +284,10 @@ mod open_target_tests {
     #[test]
     fn the_subject_is_the_publisher_and_the_binding_is_mine() {
         let r = resolved(Some("https://billslab.com"));
-        let found = vec![finding(crate::open_target::SITE_BROWSER, Publishes::Yes { units: Some(1) })];
+        let found = vec![finding(crate::domain::open_target::SITE_BROWSER, Publishes::Yes { units: Some(1) })];
         let got = opens(&found, &Phase::Done(r.clone()), "2KMYLOCALPEER");
         let got = got.first().expect("a demonstrated convention is offered");
-        assert_eq!(got.window_type, crate::open_target::SITE_BROWSER);
+        assert_eq!(got.window_type, crate::domain::open_target::SITE_BROWSER);
         assert_eq!(got.bind_peer, "2KMYLOCALPEER");
         assert_eq!(got.target.peer(), r.peer_id, "the target names the publisher");
         assert_ne!(
@@ -296,8 +296,8 @@ mod open_target_tests {
              that id, so every read in the window is empty"
         );
         assert_eq!(
-            crate::open_target::route(&got.target),
-            crate::open_target::Routing::Viewer(crate::open_target::SITE_BROWSER),
+            crate::domain::open_target::route(&got.target),
+            crate::domain::open_target::Routing::Viewer(crate::domain::open_target::SITE_BROWSER),
             "the window type must come from the table, not from a literal here"
         );
     }
@@ -307,7 +307,7 @@ mod open_target_tests {
     /// reason [`opens`] takes the `Phase` rather than the resolved name.
     #[test]
     fn an_unresolved_phase_opens_nothing() {
-        let found = vec![finding(crate::open_target::FEED, Publishes::Yes { units: None })];
+        let found = vec![finding(crate::domain::open_target::FEED, Publishes::Yes { units: None })];
         assert!(opens(&found, &Phase::Idle, "2KMYLOCALPEER").is_empty());
         assert!(opens(&found, &Phase::Running, "2KMYLOCALPEER").is_empty());
         assert!(opens(&found, &Phase::Failed("no such name".into()), "2KMYLOCALPEER").is_empty());
@@ -316,7 +316,7 @@ mod open_target_tests {
     // -- what the probe replaced the guess with ----------------------------
 
     fn finding(window_type: &'static str, outcome: Publishes) -> Finding {
-        let v = crate::open_target::viewers()
+        let v = crate::domain::open_target::viewers()
             .iter()
             .find(|v| v.window_type == window_type)
             .expect("a fixture naming a viewer the table does not have measures nothing");
@@ -338,12 +338,12 @@ mod open_target_tests {
     fn a_feed_only_publisher_is_offered_a_feed_and_not_a_site_browser() {
         let r = resolved(Some("https://billslab.com"));
         let found = vec![
-            finding(crate::open_target::SITE_BROWSER, Publishes::No),
-            finding(crate::open_target::FEED, Publishes::Yes { units: None }),
+            finding(crate::domain::open_target::SITE_BROWSER, Publishes::No),
+            finding(crate::domain::open_target::FEED, Publishes::Yes { units: None }),
         ];
         let got = opens(&found, &Phase::Done(r.clone()), "2KMYLOCALPEER");
         assert_eq!(got.len(), 1, "exactly one convention was demonstrated: {got:?}");
-        assert_eq!(got[0].window_type, crate::open_target::FEED);
+        assert_eq!(got[0].window_type, crate::domain::open_target::FEED);
         assert_eq!(got[0].target.peer(), r.peer_id, "the subject is the publisher");
         assert_eq!(got[0].bind_peer, "2KMYLOCALPEER", "the binding is my store");
     }
@@ -355,13 +355,13 @@ mod open_target_tests {
     fn a_publisher_carrying_both_is_offered_both() {
         let r = resolved(Some("https://billslab.com"));
         let found = vec![
-            finding(crate::open_target::SITE_BROWSER, Publishes::Yes { units: Some(2) }),
-            finding(crate::open_target::FEED, Publishes::Yes { units: None }),
+            finding(crate::domain::open_target::SITE_BROWSER, Publishes::Yes { units: Some(2) }),
+            finding(crate::domain::open_target::FEED, Publishes::Yes { units: None }),
         ];
         let got = opens(&found, &Phase::Done(r.clone()), "2KMYLOCALPEER");
         assert_eq!(
             got.iter().map(|o| o.window_type).collect::<Vec<_>>(),
-            vec![crate::open_target::SITE_BROWSER, crate::open_target::FEED],
+            vec![crate::domain::open_target::SITE_BROWSER, crate::domain::open_target::FEED],
         );
     }
 
@@ -380,13 +380,13 @@ mod open_target_tests {
     #[test]
     fn a_publisher_carrying_apps_is_offered_a_browse_of_them() {
         let r = resolved(Some("https://billslab.com"));
-        let found = vec![finding(crate::open_target::APPS, Publishes::Yes { units: None })];
+        let found = vec![finding(crate::domain::open_target::APPS, Publishes::Yes { units: None })];
         let got = opens(&found, &Phase::Done(r.clone()), "2KMYLOCALPEER");
         let got = got.first().expect("a demonstrated convention is offered");
-        assert_eq!(got.window_type, crate::open_target::APPS);
+        assert_eq!(got.window_type, crate::domain::open_target::APPS);
         assert_eq!(
-            crate::open_target::route(&got.target),
-            crate::open_target::Routing::Viewer(crate::open_target::APPS),
+            crate::domain::open_target::route(&got.target),
+            crate::domain::open_target::Routing::Viewer(crate::domain::open_target::APPS),
             "the window type must come from the table, not from a literal here"
         );
         assert_eq!(got.target.peer(), r.peer_id, "the subject is the publisher");
@@ -409,14 +409,14 @@ mod open_target_tests {
     #[test]
     fn a_publisher_carrying_every_convention_is_offered_every_one() {
         let r = resolved(Some("https://billslab.com"));
-        let found: Vec<Finding> = crate::open_target::viewers()
+        let found: Vec<Finding> = crate::domain::open_target::viewers()
             .iter()
             .map(|v| finding(v.window_type, Publishes::Yes { units: None }))
             .collect();
         let got = opens(&found, &Phase::Done(r), "2KMYLOCALPEER");
         assert_eq!(
             got.iter().map(|o| o.window_type).collect::<Vec<_>>(),
-            crate::open_target::viewers().iter().map(|v| v.window_type).collect::<Vec<_>>(),
+            crate::domain::open_target::viewers().iter().map(|v| v.window_type).collect::<Vec<_>>(),
             "every demonstrated convention, in the table's order"
         );
         // Every control is distinct, which is what keeps three buttons from
@@ -442,7 +442,7 @@ mod open_target_tests {
             Publishes::Unknown(Unknown::OurFloor("seq rollback".into())),
             Publishes::Unknown(Unknown::Exhausted),
         ] {
-            let found = vec![finding(crate::open_target::SITE_BROWSER, outcome.clone())];
+            let found = vec![finding(crate::domain::open_target::SITE_BROWSER, outcome.clone())];
             assert!(
                 opens(&found, &Phase::Done(r.clone()), "2KMYLOCALPEER").is_empty(),
                 "`{}` is not a demonstration that there is anything to open",
@@ -455,7 +455,7 @@ mod open_target_tests {
     /// exist. The guard is on the decision, not on the acquisition.
     #[test]
     fn a_publisher_with_no_origin_is_offered_nothing_whatever_the_findings_say() {
-        let found = vec![finding(crate::open_target::FEED, Publishes::Yes { units: None })];
+        let found = vec![finding(crate::domain::open_target::FEED, Publishes::Yes { units: None })];
         assert!(opens(&found, &Phase::Done(resolved(None)), "2KMYLOCALPEER").is_empty());
     }
 
