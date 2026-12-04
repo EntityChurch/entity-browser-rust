@@ -11,6 +11,9 @@
 # somebody else — because it drops what we do not model and moves the address.
 
 # -- Our own durable state, deliberately modified then written back ------------
+# A window's own state through the typed wrapper (`window_state::WindowState::update`): decoded,
+# changed by the window, re-encoded. The window is the only author of its state record.
+src/shell/windowing/window_state.rs state deliberate-a-window-edits-its-own-state
 # The session config at /{me}/…: read, one field derived from another
 # (`cfg.active = cfg.active_from_boot_surface()`), written back. We author it,
 # so our encoding is canonical for it.

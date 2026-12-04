@@ -14,7 +14,7 @@ src/adapters/connectivity/connectors.rs add_context gate-refuses-while-loading
 src/domain/files/person_files.rs root_folder_id_for_write guard-root-pointer-decides-a-folder-delete
 # A render read: the share list and whether it is settled. Writes nothing; it
 # borrows read_for_write for `NotYet`, which a render read folds into absent.
-src/domain/share.rs read_own_shares_settled_or_not render-wants-notyet
+src/domain/share/publish.rs read_own_shares_settled_or_not render-wants-notyet
 # The in-use check: the settings decide whether a theme delete is refused. The
 # delete is of the theme, not the settings.
 src/shell/user_themes.rs delete_theme guard-settings-decide-a-theme-delete

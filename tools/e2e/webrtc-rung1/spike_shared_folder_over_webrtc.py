@@ -33,6 +33,20 @@ Then folder sync, `B-123`'s table in the order a person meets it (`B-122`):
  13. A goes away. B syncs: *kept, not current* — and B still saves the file,
      which reads ONLY B's own store.
 
+Or, with `SHARE_WITHDRAW` set, after 7 the WITHDRAWAL instead (`B-164`'s browser gate,
+via `make e2e-webrtc-share-withdrawal`):
+
+ W1. A adds a second file; B re-opens the folder and lists it on the token it holds.
+ W2. A presses *Stop sharing* for B, and is told it stopped. With
+     `SHARE_WITHDRAW=reload`, A's page is reloaded straight after the press, so
+     the reconcile's pass is cut and the next boot's pass must finish it. With
+     `SHARE_WITHDRAW=hidden`, A's app tab goes to the background straight after
+     the press (a regression row, not the duty clock's gate: see SYNC_HIDDEN).
+ W3. B saves the second file from the listing it already has, on the token it
+     already holds: refused (`system/capability:revoke`, not the token's 1 h ttl).
+     Skipped under `reload`: A's reload ends the connection and its token with it.
+ W4. B asks again (`connect:renew`): A answers, and the folder is not listed.
+
 Preconditions and runner: `rung1_repro.sh`, via `make e2e-webrtc-shared-folder`.
 """
 import os, sys, time
@@ -55,6 +69,26 @@ MANY = int(os.environ.get("MANY_FILES", "0") or 0)
 UPLOAD_ONLY = os.environ.get("UPLOAD_ONLY", "") not in ("", "0")
 # B-123 "owner reloads / connection drops mid-sync": 1 runs phases 12c–12d.
 MID_SYNC = os.environ.get("MID_SYNC", "") not in ("", "0")
+# B-164: "" runs the sync phases; "1" the withdrawal; "reload" the withdrawal
+# with A's page reloaded straight after the press.
+WITHDRAW = os.environ.get("SHARE_WITHDRAW", "").strip()
+# "reload-control": the same reload with NO press — does B reach A again at all?
+# "hidden": A's tab goes to the background straight after the press. ⚠ NOT a
+# duty-clock gate — measured: with the clock unarmed it still passes, because
+# the frame after the press spawns the pass before the tab hides, and a spawned
+# pass runs to completion without frames. It is a regression row (a withdrawal
+# pressed just before a tab switch still ends access). The clock's gate is
+# SYNC_HIDDEN, below: work that STARTS while the tab is hidden.
+if WITHDRAW not in ("", "0", "1", "reload", "reload-control", "hidden"):
+    sys.exit(f"SHARE_WITHDRAW={WITHDRAW!r}: expected 1, reload, reload-control or hidden")
+WITHDRAW = "" if WITHDRAW == "0" else WITHDRAW
+# ⭐ SYNC_HIDDEN=1: after B keeps A's folder (9), B's app tab goes to the
+# background and A adds a file; B must PULL it while hidden. Only the duty
+# clock (`domain::peer_duties`) can start that sync: requestAnimationFrame does
+# not run in a hidden tab, and a sync is started by a tick, not by the doorbell.
+# Falsify: unarm the clock (`start.rs`); no pull lands before B is visible.
+SYNC_HIDDEN = os.environ.get("SYNC_HIDDEN", "").strip() not in ("", "0")
+LATE = "after.bin"
 # Several files just under the 16 MiB ceiling, picked at once: one alone syncs in
 # under a second on the rig's link, and the cut then lands AFTER the sync
 # (measured 2026-11-13), which tests nothing.
@@ -325,6 +359,8 @@ def main():
         checks["B saved the file (its bytes came from A)"] = bool(said) and NAME in said and "fail" not in said.lower()
         if not all(checks.values()):
             return report(checks, sa, sb)
+        if WITHDRAW:
+            return withdraw_phases(checks, sa, sb, pa, pb, folder_id)
         return sync_phases(checks, sa, sb, pa, pb, folder_id)
     finally:
         for base, sid in ((A_BASE, sa), (B_BASE, sb)):
@@ -764,6 +800,8 @@ def sync_phases(checks, sa, sb, pa, pb, folder_id):
     current = poll(lambda: kept_state(B_BASE, sb) == "current" and exists(B_BASE, sb, row_sel(NAME)), 60)
     print(f"  kept-state={kept_state(B_BASE, sb)!r}  {NAME} listed={exists(B_BASE, sb, row_sel(NAME))}")
     checks["B's folder is kept and current, with A's file in it"] = bool(current)
+    if SYNC_HIDDEN:
+        return sync_hidden_phase(checks, sa, sb)
 
     # ── 10. A adds a file; B syncs ───────────────────────────────────
     print(f"\n── 10. A adds {NOTE}; B syncs ──────────────────")
@@ -912,7 +950,210 @@ def sync_phases(checks, sa, sb, pa, pb, folder_id):
     return report(checks, None, sb)  # A's session was deleted above
 
 
+def sync_hidden_phase(checks, sa, sb):
+    print(f"\n── 10h. B's tab goes to the background; A adds {NOTE}; B must pull it while hidden ─")
+    # A marker the moment B is visible again: `visibilitychange` fires before
+    # the first animation frame, so a pull logged BEFORE it ran while hidden.
+    ex(B_BASE, sb, "if(!window.__spike_vis){window.__spike_vis=1;document.addEventListener('visibilitychange',"
+                   "()=>{if(!document.hidden)(window.__entity_browser_log_push||(e=>window.__entity_browser_log.push(e)))({level:'mark',args:['SPIKE: B visible again']});});}"
+                   "return 1;")
+    start = ex(B_BASE, sb, "return (window.__entity_browser_log_dropped||0)+(window.__entity_browser_log||[]).length;")
+    b_app = meet.rq(B_BASE, "GET", f"/session/{sb}/window")["value"]
+    b_blank = meet.rq(B_BASE, "POST", f"/session/{sb}/window/new", {"type": "tab"})["value"]["handle"]
+    meet.rq(B_BASE, "POST", f"/session/{sb}/window", {"handle": b_blank})
+    checks["B's app tab went to the background"] = ex(B_BASE, sb, "return document.hidden;") is False
+    add_file(A_BASE, sa, NOTE, 1000, "A")
+    poll(lambda: exists(A_BASE, sa, row_sel(NOTE)), 60)
+    time.sleep(75)  # the doorbell, then the 30 s timer as the fallback, twice over
+    meet.rq(B_BASE, "DELETE", f"/session/{sb}/window")
+    meet.rq(B_BASE, "POST", f"/session/{sb}/window", {"handle": b_app})
+    dropped = ex(B_BASE, sb, "return window.__entity_browser_log_dropped||0;")
+    lines = meet.log_lines(B_BASE, sb)
+    mark = next((i for i, l in enumerate(lines) if "SPIKE: B visible again" in l), None)
+    # The ring keeps the first 2000 entries and the last 8000 (`index.html`); a
+    # window whose start was dropped would read pre-hide lines as hidden ones.
+    checks["the hidden window is still whole in B's log ring"] = start - dropped >= 2000 or dropped == 0
+    window = lines[max(0, start - dropped):mark] if mark is not None else []
+    pulls = [l for l in window if "folder-sync: pulled" in l and "already_in_sync" not in l]
+    print(f"  marker found: {mark is not None}   pulls while hidden: {len(pulls)}")
+    for l in pulls[:3]:
+        print(f"    {l[:220]}")
+    checks["the visible-again marker is in B's log (the window can be read)"] = mark is not None
+    checks["B pulled A's new file while its tab was hidden (the duty clock)"] = bool(pulls)
+    arrived = poll(lambda: exists(B_BASE, sb, row_sel(NOTE)), 60)
+    checks[f"{NOTE} is on B"] = bool(arrived)
+    return report(checks, sa, sb)
+
+
+def withdraw_phases(checks, sa, sb, pa, pb, folder_id):
+    want = f'[data-field="files-shared-folder"][data-shared-folder="{pa}|{folder_id}"]'
+    refused_sel = '[data-field="files-shared-refused"]'
+    late_row = f'[data-field="files-shared-file"][data-file-name="{LATE}"]'
+    with_b = f'[data-field="files-shared-with-row"][data-peer="{pb}"]'
+
+    # ── W1. A adds a second file; B lists it on the token it holds ──────
+    print(f"\n── W1. A adds {LATE}; B re-opens the folder ─────")
+    add_file(A_BASE, sa, LATE, 3000, "A")
+    poll(lambda: exists(A_BASE, sa, row_sel(LATE)), 60)
+
+    def relisted():
+        if exists(B_BASE, sb, late_row):
+            return True
+        click(B_BASE, sb, '[data-field="files-shared-back"]')
+        if poll(lambda: exists(B_BASE, sb, want), 10, every=0.5):
+            click(B_BASE, sb, want)
+            poll(lambda: exists(B_BASE, sb, late_row) or exists(B_BASE, sb, refused_sel), 20)
+        return exists(B_BASE, sb, late_row)
+    listed = poll(relisted, 90, every=3)
+    print(f"  {LATE} listed on B: {bool(listed)}")
+    checks[f"B lists {LATE} on the token it holds (the control)"] = bool(listed)
+    if not listed:
+        return report(checks, sa, sb)
+
+    # ── W2. A stops sharing with B ───────────────────────────────────
+    print(f"\n── W2. A: Stop sharing with B{' — then reload at once' if WITHDRAW == 'reload' else ''} ─")
+    control = WITHDRAW == "reload-control"
+    pressed = "not pressed (control)" if control else click(A_BASE, sa, with_b + ' [data-field="files-stop-sharing"]')
+    print(f"  pressed: {pressed}")
+    if WITHDRAW == "reload":
+        # The premise is *the press is kept, the reconcile's pass is cut*. A
+        # write is seen once kept (Direct on IndexedDB, Worker), so B leaving
+        # A's list IS the press kept; reloading before it measures a click the
+        # store never had (D26). Measured: a reload 0 ms after the click lost
+        # the press and A still shared with B.
+        kept = poll(lambda: exists(A_BASE, sa, '[data-field="files-folder-sharing"]')
+                    and not exists(A_BASE, sa, with_b), 60)
+        print(f"  the press is kept (B left A's list) before the reload: {bool(kept)}")
+        checks["the press is kept before A reloads"] = bool(kept)
+    if WITHDRAW in ("reload", "reload-control"):
+        meet.goto(A_BASE, sa)
+        booted = meet.wait_boot(A_BASE, sa, "A")
+        open_files(A_BASE, sa, "A")
+        click(A_BASE, sa, '[data-chip="my-files"]')
+        poll(lambda: click(A_BASE, sa, f'[data-field="files-folder"][data-folder-path="{folder_id}"]') == "clicked", 30)
+        checks["A came back after the reload"] = bool(booted)
+    elif WITHDRAW == "hidden":
+        # A new tab in A's browser, focused: A's app tab is now hidden and its
+        # requestAnimationFrame stops. A stays there until W3 has its answer.
+        a_app = meet.rq(A_BASE, "GET", f"/session/{sa}/window")["value"]
+        a_blank = meet.rq(A_BASE, "POST", f"/session/{sa}/window/new", {"type": "tab"})["value"]["handle"]
+        meet.rq(A_BASE, "POST", f"/session/{sa}/window", {"handle": a_blank})
+        hidden = ex(A_BASE, sa, "return document.hidden;")  # the blank tab: visible
+        print(f"  A's app tab is in the background (the blank tab hidden={hidden!r})")
+        checks["A's app tab went to the background"] = hidden is False
+    else:
+        # `share.access_ended`, drawn by `ShareAck` only once the revoke landed
+        # (`WithdrawalNotice::complete`); *no new access* is the step before it.
+        said = poll(lambda: (lambda n: n if n and "access ended" in n else None)(notice(A_BASE, sa)), 60)
+        print(f"  A's notice: {said!r}  (last seen: {notice(A_BASE, sa)!r})")
+        checks["A is told access ended (the revoke landed)"] = bool(said)
+    if control:
+        print("\n── W4 (control). B: Ask again — A answers, the folder is still there ─")
+        click(B_BASE, sb, '[data-field="files-shared-back"]')
+
+        def still_listed():
+            if exists(B_BASE, sb, want):
+                return True
+            if not exists(B_BASE, sb, '[data-field="files-shared-asking"]'):
+                click(B_BASE, sb, '[data-field="files-shared-refresh"]')
+            return False
+        back = poll(still_listed, 180, every=3)
+        print(f"  B finds the folder after A's reload: {bool(back)}  "
+              f"asking={text(B_BASE, sb, '[data-field=' + chr(34) + 'files-shared-asking' + chr(34) + ']')!r}")
+        checks["(control) with no withdrawal, B reaches A after A's reload and still finds the folder"] = bool(back)
+        return report(checks, sa, sb)
+    def a_lists_b_no_more():
+        gone = poll(lambda: exists(A_BASE, sa, '[data-field="files-folder-sharing"]')
+                    and not exists(A_BASE, sa, with_b), 60)
+        print(f"  B gone from A's 'can see this folder': {bool(gone)}")
+        checks["A's folder no longer lists B"] = bool(gone)
+    if WITHDRAW != "hidden":  # A's page is not the focused one until after W3
+        a_lists_b_no_more()
+
+    # ── W3. B saves from the listing it has, on the token it holds ───────
+    if WITHDRAW != "reload":
+        print(f"\n── W3. B: save {LATE} on the token it holds ────")
+
+        def refused(said):
+            low = (said or "").lower()
+            return (bool(said) and "saved" not in low.split(":")[0]
+                    and any(k in low for k in ("403", "denied", "refused", "not shared", "not-shared", "hasn")))
+
+        def save_once():
+            click(B_BASE, sb, f'[data-field="files-shared-save"][data-file-name="{LATE}"]')
+            return poll(lambda: (lambda n: n if n and LATE in n else None)(notice(B_BASE, sb)), 90)
+        said = save_once()
+        if WITHDRAW == "hidden":
+            # Nothing on A's page can be read while it is hidden, so W2 could not
+            # wait for *access ended*: B's first save races the revoke. B asks
+            # again until refused, for a bound — only A's duty clock can end it
+            # while A is in the background (with it unarmed, nothing does until
+            # A comes back).
+            deadline = time.time() + 90
+            while not refused(said) and time.time() < deadline:
+                time.sleep(3)
+                said = save_once()
+        print(f"  B's notice: {said!r}")
+        checks["B's read on the token it already holds is refused (revoked, not left to its ttl)"] = refused(said)
+        if WITHDRAW == "hidden":
+            meet.rq(A_BASE, "DELETE", f"/session/{sa}/window")  # the blank tab
+            meet.rq(A_BASE, "POST", f"/session/{sa}/window", {"handle": a_app})
+            said = poll(lambda: (lambda n: n if n and "access ended" in n else None)(notice(A_BASE, sa)), 30)
+            print(f"  back on A's app tab; A's notice: {said!r}  (last seen: {notice(A_BASE, sa)!r})")
+            checks["(hidden) A is told access ended, on coming back"] = bool(said and "access ended" in said)
+            a_lists_b_no_more()
+
+    # ── W4. B asks again: A answers, and the folder is gone ─────────────
+    if WITHDRAW == "reload":
+        # A rebooted with no share naming B, so nothing on A listens for B any
+        # more (measured: 52 unanswered offers from B, A silent). The meet is
+        # the only thing that introduces them again; without it W4 would prove
+        # *A is unreachable*, not *A refuses*.
+        print("\n── W3'. A meets B again (the reload ended the meet) ─")
+        meet.open_shell(A_BASE, sa, "A")
+        meet.run_until(A_BASE, sa, f"meet tag {meet.TAG}", meet.shell_says(A_BASE, sa, "meeting at"), tries=10)
+        remet = poll(lambda: pb in meet.met_ids(A_BASE, sa), 60)
+        print(f"  A met B again: {bool(remet)}")
+        checks["A meets B again after its reload"] = bool(remet)
+    print("\n── W4. B: Ask again — A answers, nothing shared ─")
+    click(B_BASE, sb, '[data-field="files-shared-back"]')
+
+    def answered_without_it():
+        if exists(B_BASE, sb, '[data-field="files-shared-asking"]'):
+            return None
+        if exists(B_BASE, sb, want):
+            click(B_BASE, sb, '[data-field="files-shared-refresh"]')
+            return None
+        if exists(B_BASE, sb, '[data-field="files-shared-away"]'):
+            click(B_BASE, sb, '[data-field="files-shared-refresh"]')
+            return None
+        return text(B_BASE, sb, '[data-field="files-shared-nothing"]') or None
+    nothing = poll(answered_without_it, 180, every=3)
+    away = text(B_BASE, sb, '[data-field="files-shared-away"]')
+    print(f"  B's list: nothing-line={nothing!r}  folder listed={exists(B_BASE, sb, want)}  away={away!r}")
+    if not nothing:
+        for f in ("files-shared-asking", "files-shared-away", "files-shared-faulted", "files-shared-refused",
+                  "files-shared-no-devices", "files-shared-row", "files-shared-opening"):
+            print(f"    B {f}: {text(B_BASE, sb, '[data-field=' + chr(34) + f + chr(34) + ']')!r:.200}")
+        keep = ("renew", "reach", "connect", "dial", "refus", "shared-with-me", "403", "establish")
+        for side, base, sid in (("A", A_BASE, sa), ("B", B_BASE, sb)):
+            for l in [l for l in meet.log_lines(base, sid) if any(k in l for k in keep)][-15:]:
+                print(f"    {side}: {l[:260]}")
+    checks["after a renew, A answers B and the folder is not listed"] = bool(nothing) and not exists(B_BASE, sb, want)
+    return report(checks, sa, sb)
+
+
 def report(checks, sa, sb):
+    # SPIKE_LOG_DIR=<dir>: each side's whole page log, one JSON line each, for a
+    # trace the filtered tails below cannot carry (a boot line, an arm decision).
+    log_dir = os.environ.get("SPIKE_LOG_DIR", "").strip()
+    if log_dir:
+        os.makedirs(log_dir, exist_ok=True)
+        for base, sid, lbl in ((A_BASE, sa, "A"), (B_BASE, sb, "B")):
+            if sid is not None:
+                with open(os.path.join(log_dir, f"{lbl}.jsonl"), "w") as fh:
+                    fh.write("\n".join(meet.log_lines(base, sid)) + "\n")
+        print(f"\n  page logs → {log_dir}/{{A,B}}.jsonl")
     print("\n── shared-folder-over-webrtc gate ────────────")
     for k, v in checks.items():
         print(f"   {'✅' if v else '❌'}  {k}")

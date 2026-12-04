@@ -728,6 +728,16 @@ pub async fn start() -> Result<(), JsValue> {
     // `boot_progress`'s module note.
     crate::adapters::boot::boot_progress::frame_loop_live();
 
+    // ⭐ **The duty clock** (`domain::peer_duties`). `frame()` runs the peer's
+    // duties too, but `requestAnimationFrame` does not fire in a hidden tab or a
+    // minimized window, and before this nothing else did: a withdrawal pressed
+    // just before a tab switch did not finish, and a kept folder in a background
+    // tab never synced. An interval is throttled there (≥ 1 s, and further in a
+    // long-hidden tab) but not stopped. A borrow it cannot take is a frame or a
+    // boot step holding the app — skipped quietly; the frame loop owns the
+    // wedge report.
+    arm_duty_clock(app.clone());
+
     let boot_ms = perf_now() - wasm_start_ms;
     tracing::info!(
         boot_phase = "rafloop_armed",
@@ -887,4 +897,34 @@ fn perf_mark_age(name: &str) -> Option<f64> {
         .ok()?
         .as_f64()?;
     Some(perf.now() - start)
+}
+
+/// How often the duty clock runs the peer's duties. Each duty is one atomic check unless something
+/// is due, and a visible tab also runs them every frame.
+#[cfg(target_arch = "wasm32")]
+const DUTY_CLOCK_MS: i32 = 1_000;
+
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    /// The duty clock's callback, held for the session (never `Closure::forget`).
+    static DUTY_CLOCK: std::cell::RefCell<Option<Closure<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Arm [`DUTY_CLOCK_MS`]'s interval over [`EntityApp::run_peer_duties`](crate::shell::app::EntityApp::run_peer_duties).
+#[cfg(target_arch = "wasm32")]
+fn arm_duty_clock(app: std::rc::Rc<std::cell::RefCell<crate::shell::app::EntityApp>>) {
+    let Some(win) = web_sys::window() else { return };
+    let tick = Closure::wrap(Box::new(move || {
+        if let Ok(mut app) = app.try_borrow_mut() {
+            app.run_peer_duties();
+        }
+    }) as Box<dyn FnMut()>);
+    if win
+        .set_interval_with_callback_and_timeout_and_arguments_0(tick.as_ref().unchecked_ref(), DUTY_CLOCK_MS)
+        .is_err()
+    {
+        tracing::warn!("peer duties: the duty clock could not be armed — they run only while a frame does");
+        return;
+    }
+    DUTY_CLOCK.with(|c| *c.borrow_mut() = Some(tick));
 }

@@ -16,6 +16,8 @@ pub mod window_index;
 pub mod window_order;
 pub mod window_registry;
 pub mod window_size;
+// A window's state in the tree, typed: render read, seed, watch, and every write a `Peers::rewrite`.
+pub mod window_state;
 pub mod windowing_mode;
 // The tiled arrangement's pure half — `windowing_mode` decides WHICH
 // arrangement, this decides what one looks like. Both native-tested; nothing in

@@ -170,25 +170,17 @@ pub struct EntityApp {
     /// `sync()` per frame is one atomic check unless the prefix changed
     /// (then it reconciles the runtime theme registry from the tree).
     user_themes: crate::shell::user_themes::UserThemes,
-    /// Share-policy reconcile: app-lifetime watch on the shares prefix;
-    /// `sync()` per frame is one atomic check unless the prefix changed (then
-    /// it re-authors the `system/capability` policy entries the current share
-    /// set implies). A reconcile rather than a write-at-publish because the
-    /// union rule needs the COMPLETE set and the Worker mirror seeds
-    /// asynchronously — see `share::ShareSync`.
-    share_sync: crate::domain::share::ShareSync,
+    /// ⭐⭐ **What this peer keeps doing whatever is drawn** — the share-policy reconcile (which
+    /// finishes a withdrawal), the app-file take-back and the kept-folder sync
+    /// (`crate::domain::peer_duties`). Ticked by the frame AND by its own clock
+    /// (`start.rs`, [`run_peer_duties`](Self::run_peer_duties)), because `frame()` runs on
+    /// `requestAnimationFrame` and a hidden tab runs none.
+    duties: crate::domain::peer_duties::PeerDuties,
     /// ⭐ The person's files serve their own bytes to whoever may read their path
     /// (`B-189`, `crate::domain::files::person_files::handler`): registered at boot for the peer whose
     /// shares this app publishes, and held for the app's life — dropping it
     /// unregisters. `None` until the registration lands, and on the Worker arm.
     _files_handler: std::rc::Rc<std::cell::RefCell<Option<entity_sdk::register_handler::RegisteredHandler>>>,
-    /// Takes back any offer an app's file became (an earlier build offered app
-    /// files to peers; `crate::domain::files::kept_files`). Per-frame, one atomic check.
-    kept_take_back: crate::domain::files::kept_files::TakeBack,
-    /// ⭐⭐ Syncs every folder this peer keeps from another, on a timer, whatever
-    /// window is open (`B-122`, `crate::domain::files::folder_sync`). System peer only: a
-    /// folder kept by another local peer syncs on keep and on *Sync now*.
-    kept_sync: crate::domain::files::folder_sync::KeptSync,
     /// ⭐⭐ **Is a device waiting to be authorized** (`B-107` step 3).
     ///
     /// App-lifetime, because the question has to be asked whatever window is
@@ -1436,9 +1428,9 @@ impl EntityApp {
         // the observe is what feeds the cache mirror) — the watch starts
         // dirty, so the first frame's sync performs the boot load.
         let user_themes = crate::shell::user_themes::UserThemes::new(&peer_manager);
-        let share_sync = {
+        let duties = {
             let pid = peer_manager.system_peer_id().to_string();
-            crate::domain::share::ShareSync::new(&peer_manager, &pid)
+            crate::domain::peer_duties::PeerDuties::new(&peer_manager, &pid)
         };
         let files_handler = std::rc::Rc::new(std::cell::RefCell::new(None));
         if let Some(crate::adapters::entity::writer_handle::WriterHandle::Direct(ctx)) =
@@ -1455,14 +1447,6 @@ impl EntityApp {
             // The Worker registers it itself, on Init (`InitParams.handlers`).
             tracing::info!("files: the system peer is Worker-hosted — the Worker registers the files handler");
         }
-        let kept_take_back = {
-            let pid = peer_manager.system_peer_id().to_string();
-            crate::domain::files::kept_files::TakeBack::new(&peer_manager, &pid)
-        };
-        let kept_sync = {
-            let pid = peer_manager.system_peer_id().to_string();
-            crate::domain::files::folder_sync::KeptSync::new(&peer_manager, &pid)
-        };
         // Subscribe the backend-auth prefix at boot, so the pending count is
         // readable before any window asks for it (`B-107` step 3, `D27`).
         let device_auth = crate::adapters::desktop::device_authorizations::PendingDevices::new(&peer_manager);
@@ -1663,10 +1647,8 @@ impl EntityApp {
             attempts,
             peer_registry,
             user_themes,
-            share_sync,
+            duties,
             _files_handler: files_handler,
-            kept_take_back,
-            kept_sync,
             device_auth,
             save_watch: Default::default(),
             connectors,
@@ -1696,6 +1678,13 @@ impl EntityApp {
             can_persist: false,
             status: status::Status::new(),
         }
+    }
+
+    /// ⭐ **The peer's duties, run off the frame** (`crate::domain::peer_duties`). Called by
+    /// [`frame`](Self::frame) and by `start.rs`'s duty clock, which keeps running in a hidden tab
+    /// where `requestAnimationFrame` does not. Cheap when nothing is due.
+    pub fn run_peer_duties(&mut self) {
+        self.duties.tick(&self.peer_manager);
     }
 
     /// Run one frame — drain actions, render DOM. Called from rAF loop.
@@ -1775,13 +1764,12 @@ impl EntityApp {
         // With this call below the render it fails deterministically.
         // AUDIT-THEME-DELETE-STALE-DROPDOWN-2026-08-13 §8 F1.
         self.user_themes.sync(&self.peer_manager);
-        // Re-author share policy, and finish any withdrawal, when the shares
-        // prefix or the reconcile's ledger changed. Its position is NOT
-        // load-bearing — it spawns a pass that reads by dispatch and writes
-        // policy, and touches no render input (`B-164`).
-        self.share_sync.sync(&self.peer_manager);
-        self.kept_take_back.sync(&self.peer_manager);
-        self.kept_sync.tick(&self.peer_manager);
+        // The peer's duties (`domain::peer_duties`): share policy and any
+        // withdrawal, the take-back, kept-folder sync. Its position is NOT
+        // load-bearing — each spawns a pass that reads by dispatch and touches
+        // no render input (`B-164`). The duty clock in `start.rs` calls the
+        // same method while no frame runs.
+        self.run_peer_duties();
         // ⭐⭐ **`B-107` step 3 — ask whether a device is waiting, whatever window
         // is open.** This used to be a push from System Overview's `render_dom`,
         // which made the one surface that could tell a person about a refused

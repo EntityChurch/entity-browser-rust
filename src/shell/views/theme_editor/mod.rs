@@ -47,7 +47,7 @@ impl ThemeEditorWindow {
                 let mut window = ThemeEditorWindow::new(id, peer_id.to_string());
                 // Re-render on: our own state transitions (editing/status/
                 // revision) …
-                pm.watch_prefix(&mut window.watch, &window.peer_id, window.model.state_path());
+                window.model.state().watch(pm, &mut window.watch);
                 // … any theme change (another editor window, another tab,
                 // the boot sync landing) — the dropdowns and rows read the
                 // registry, which is synced from this prefix …

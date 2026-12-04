@@ -81,7 +81,7 @@ PARTS = [
      "domain "  # the part's own directory (P5)
      "content_site "  # and every file under it, born in `domain/` (the publisher and the readers)
      "open_link open_target script_pin "
-     "share feed_disclosure "
+     "share feed_disclosure peer_duties "
      "publication_probe "  # *what does this peer publish*, read off its signed root: a product
                            # read the Registry Browser ships, ungated; "probe" is the network sense
      "person_files folder_sync file_kinds file_tree user_files kept_files local_files file_offer app_files "

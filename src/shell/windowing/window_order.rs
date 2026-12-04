@@ -234,4 +234,46 @@ mod tests {
         let needle = format!("data-neworder=\"{}\"", NewWindowAt::Last.key());
         assert!(css.contains(&needle), "no stylesheet rule selects `{needle}`");
     }
+
+    /// ⛔ **D18's enforcement point, the window-order instance** (AP62): one stored value, one pure
+    /// function, **one caller per frame** handing the result to every surface. A second caller is a
+    /// second decider — the shape that let six surfaces list the same windows two ways. So `present`
+    /// has exactly one call in shipped code (`DomRenderer`'s frame, `dom/mod.rs`) and every surface
+    /// draws from what it returned.
+    ///
+    /// Falsify: call `window_order::present(` anywhere else under `src/` outside a test.
+    #[test]
+    fn present_has_one_caller_per_frame_d18() {
+        let mut calls = Vec::new();
+        let mut stack = vec![std::path::PathBuf::from("src")];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).expect("read src") {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") && !path.ends_with("window_order.rs") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    // Shipped code only: stop at the file's first `#[cfg(test)]` MODULE (not its first
+                    // `#[cfg(test)]`, which a test-only item above shipped code would hide it behind).
+                    let lines: Vec<&str> = text.lines().collect();
+                    let end = (0..lines.len())
+                        .find(|&i| {
+                            lines[i].trim() == "#[cfg(test)]"
+                                && lines.get(i + 1).is_some_and(|n| {
+                                    let n = n.trim_start();
+                                    n.starts_with("mod ") || n.starts_with("pub mod ") || n.starts_with("pub(crate) mod ")
+                                })
+                        })
+                        .unwrap_or(lines.len());
+                    for (n, line) in lines[..end].iter().enumerate() {
+                        if !line.trim_start().starts_with("//") && line.contains("window_order::present(") {
+                            calls.push(format!("{}:{}", path.display(), n + 1));
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(calls.len(), 1, "D18/AP62: `present` is the one decider and has one caller, the frame's: {calls:?}");
+        assert!(calls[0].contains("dom/mod.rs"), "the one caller moved — say where in this test: {calls:?}");
+    }
 }

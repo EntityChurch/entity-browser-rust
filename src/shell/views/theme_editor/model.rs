@@ -43,17 +43,18 @@ pub struct ThemeEditorState {
 pub const STATE_TYPE: &str = "app/state/theme-editor";
 
 impl ThemeEditorState {
+    #[cfg(test)] // the round-trip gate; the window reads through `WindowState`
     pub fn from_entity(entity: &Entity) -> Self {
         if entity.entity_type != STATE_TYPE {
             return Self::default();
         }
-        let value: ciborium::Value = match ciborium::from_reader(entity.data.as_slice()) {
-            Ok(v) => v,
-            Err(_) => return Self::default(),
-        };
-        let Some(map) = value.as_map() else {
-            return Self::default();
-        };
+        Self::decode(entity).unwrap_or_default()
+    }
+
+    /// `None` when the body is not a map: ours, but it does not decode.
+    fn decode(entity: &Entity) -> Option<Self> {
+        let value: ciborium::Value = ciborium::from_reader(entity.data.as_slice()).ok()?;
+        let map = value.as_map()?;
         let mut state = Self::default();
         for (k, v) in map {
             match k.as_text() {
@@ -75,7 +76,7 @@ impl ThemeEditorState {
                 _ => {}
             }
         }
-        state
+        Some(state)
     }
 
     pub fn to_entity(&self) -> Entity {
@@ -85,6 +86,16 @@ impl ThemeEditorState {
             "revision" => ciborium::Value::Integer(self.revision.into())
         });
         Entity::new(STATE_TYPE, data).unwrap()
+    }
+}
+
+impl crate::shell::windowing::window_state::StateRecord for ThemeEditorState {
+    const ENTITY_TYPE: &'static str = STATE_TYPE;
+    fn to_entity(&self) -> Entity {
+        ThemeEditorState::to_entity(self)
+    }
+    fn from_entity(entity: &Entity) -> Option<Self> {
+        Self::decode(entity)
     }
 }
 
@@ -205,29 +216,27 @@ impl ThemeEditorModel {
         let _ = (status, write);
     }
 
-    pub fn state_path(&self) -> String {
-        crate::app_paths::window_state_path(crate::app_paths::APP_ID, &self.peer_id, self.window_id)
+    /// This window's state in the tree (`window_state::WindowState`): the render reads it, and every
+    /// change is a read-modify-write bound to what was read.
+    pub fn state(&self) -> crate::shell::windowing::window_state::WindowState<ThemeEditorState> {
+        crate::shell::windowing::window_state::WindowState::for_window(&self.peer_id, self.window_id)
     }
 
     fn read_state(&self, peers: &Peers) -> ThemeEditorState {
-        peers
-            .get_entity(&self.peer_id, &self.state_path())
-            .map(|e| ThemeEditorState::from_entity(&e))
-            .unwrap_or_default()
-    }
-
-    fn write_state(&self, peers: &Peers, state: &ThemeEditorState) {
-        peers.dispatch_write(&self.peer_id, self.state_path(), state.to_entity());
+        self.state().read_or_default(peers)
     }
 
     /// Transition to a new (editing, status) pair, bumping the revision so
     /// the renderer re-initializes the draft inputs.
+    ///
+    /// ⛔ Over what is in the tree NOW, never over a read taken earlier: this was a sync read (a
+    /// default on a body not read yet after a reload, AP96) and an unbound write.
     fn transition(&self, peers: &Peers, editing: String, status: String) {
-        let mut state = self.read_state(peers);
-        state.editing = editing;
-        state.status = status;
-        state.revision += 1;
-        self.write_state(peers, &state);
+        self.state().update(peers, move |state| {
+            state.editing = editing.clone();
+            state.status = status.clone();
+            state.revision += 1;
+        });
     }
 
     // -- Actions --

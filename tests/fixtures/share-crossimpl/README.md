@@ -8,7 +8,7 @@ which is how the **site** convergence was measured. `entity-workbench-go` asked 
 > spellings, which catches a rename on **our** side and cannot catch one on theirs — and theirs does
 > the same in the mirror.
 
-`src/domain/share.rs` has thirty-two gates and **every fixture in every one of them is authored by the
+`src/domain/share/` has thirty-two gates and **every fixture in every one of them is authored by the
 encoder under test.** *A test population you generated cannot contain the shape you are missing.*
 The only cure is bytes crossing the boundary.
 

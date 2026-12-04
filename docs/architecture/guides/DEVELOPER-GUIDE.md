@@ -84,6 +84,18 @@ together in `peers.rs`). Disambiguate by scheme → owning doc:
 
 ## How to Add a New Window Type
 
+⭐ **Start with `make new-window NAME=snake_name [TITLE="Title Case"]`.** It writes the view, its
+model and its renderer, and registers all of it: the module lists, `standard_window_types`, a menu
+group, the roster count, the title in the i18n catalog, and the hydration census row. The state it
+writes is a `StateRecord` behind `WindowState` (`src/shell/windowing/window_state.rs`). Render reads
+are type-checked, and every change is `WindowState::update`, a read-modify-write over
+`Peers::rewrite`. So the safe shape is the one you start from. Then translate the title (the i18n
+gates in `make lint` name the 30 overlays), run `make test`, `make lint` and `make wasm`, and close
+the window against S1–S8. `make new-window-check` proves the scaffold itself still passes all three.
+
+The rest of this section is what the scaffold writes, and what a window that keeps a session cache
+(the Query Console shape, below) does instead.
+
 Views live in `src/shell/views/<name>/` as a module (`mod.rs`, `model.rs`,
 `output.rs`). Model the new one on an existing view —
 `src/shell/views/query_console/` is a good canonical reference.

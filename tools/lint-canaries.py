@@ -117,6 +117,9 @@ CANARIES = {
     "./tools/ecf-lint.sh": [
         ("a non-canonical encoder", [("new", "src/adapters/" + C, "fn lint_canary() { let _ = ciborium::into_writer(&1, Vec::new()); }\n")], None),
     ],
+    "python3 tools/new-window.py --check": [
+        ("an anchor the scaffold edits, moved", [("replace", "src/shell/views/mod.rs", "pub mod theme_editor;\n", "pub mod theme_editor; // moved\n")], "views_mod"),
+    ],
     "python3 tools/fidelity-lint.py": [
         ("a decoded view written back", [("new", "src/domain/content_site/" + C, FIDELITY)], C),
         # In a real file, after its early test-only helper (line 230) and before its test module

@@ -1123,8 +1123,57 @@ pub fn select_connector(peers: &Peers, peer_id: &str, node_peer_id: &str) -> Res
 ///
 /// Resolves through [`resolve_webrtc_provisioning`] so the both-halves-required
 /// rule lives in exactly one place.
+#[cfg(test)] // the gates' sync read; the product reads by dispatch (`provisioning_from_registry_awaited`, B-192)
 pub fn provisioning_from_registry(peers: &Peers, peer_id: &str) -> Option<WebRtcProvisioning> {
-    let c = selected_connector(peers, peer_id)?;
+    provisioning_from_connector(&selected_connector(peers, peer_id)?)
+}
+
+/// ⛔ **[`provisioning_from_registry`] read BY DISPATCH** (`B-192`): the selection, then the row it
+/// names, each a `system/tree:get` that awaits a cold body. `Ok(None)` is an ESTABLISHED *nothing
+/// selected* (no selection, or it names no row); `Err` is *could not tell*, and a caller acts on
+/// neither answer then (the D27 amendment, AP96).
+///
+/// Why: [`ConnectorRegistry::sync`] used the sync read, which answers `None` for a body not yet read
+/// after a boot, and wrote that `None` to the boot mirror — so every boot erased the mirror the
+/// next boot provisions from, and every second reload came up with no rendezvous at all.
+pub async fn provisioning_from_registry_awaited(
+    dispatch: &crate::adapters::entity::dispatch_handle::DispatchHandle,
+    peer_id: &str,
+) -> Result<Option<WebRtcProvisioning>, String> {
+    let get = |path: String| async move {
+        let r = dispatch
+            .execute(
+                "system/tree".into(),
+                "get".into(),
+                crate::adapters::entity::remote_read::empty_params(),
+                crate::adapters::entity::remote_read::resource_opts(&path),
+            )
+            .await?;
+        match r.status {
+            200..=299 => Ok(Some(r.result)),
+            404 => Ok(None),
+            s => Err(format!("get {path}: status {s}")),
+        }
+    };
+    let Some(selection) = get(app_paths::connector_selection_path(app_paths::APP_ID, peer_id)).await? else {
+        return Ok(None);
+    };
+    let Some(chosen) = selection_from_entity(&selection) else {
+        return Ok(None);
+    };
+    let Some(row) = get(app_paths::connector_path(app_paths::APP_ID, peer_id, &chosen)).await? else {
+        tracing::warn!(
+            selected = %chosen,
+            "connectors: selection names a node that is not in the registry — \
+             treating as unselected rather than silently using another"
+        );
+        return Ok(None);
+    };
+    Ok(connector_from_entity(&row).and_then(|c| provisioning_from_connector(&c)))
+}
+
+/// A registry row as provisioning — the both-halves rule, the §4.5.1 merge and the relay parse.
+fn provisioning_from_connector(c: &Connector) -> Option<WebRtcProvisioning> {
     // §4.5.1: what the node advertised is ADDITIONAL to what the user typed.
     let ice = merge_reflectors(&c.ice, &c.ice_advertised);
     // Degrade LOUDLY, never silently — the same split `ice` already uses. A bad
@@ -1790,6 +1839,8 @@ pub fn provisioning_drifted(
 pub struct ConnectorRegistry {
     watch: crate::adapters::entity::window_watch::WindowWatch,
     peer_id: String,
+    /// A reconcile is in flight; the frame does not start a second.
+    running: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
 impl ConnectorRegistry {
@@ -1810,22 +1861,50 @@ impl ConnectorRegistry {
             &peer_id,
             app_paths::connector_selection_path(app_paths::APP_ID, &peer_id),
         );
-        Self { watch, peer_id }
+        Self { watch, peer_id, running: Default::default() }
     }
 
     /// Reconcile the mirror from the tree when the registry or the selection
     /// changed. Cheap no-op otherwise.
+    ///
+    /// ⛔ **Read by dispatch, and written only from an answer** (`B-192`): the
+    /// mirror is what the NEXT boot provisions from, so clearing it on a read
+    /// that could not see the selection strands that boot with no rendezvous.
+    /// A failed read leaves the mirror as it is and retries.
+    #[cfg(target_arch = "wasm32")]
     pub fn sync(&mut self, peers: &Peers) {
-        if !self.watch.take_dirty() {
+        if self.running.get() || !self.watch.take_dirty() {
             return;
         }
-        let resolved = provisioning_from_registry(peers, &self.peer_id);
-        #[cfg(target_arch = "wasm32")]
-        write_selection_mirror(resolved.as_ref());
-        tracing::debug!(
-            selected = resolved.as_ref().map(|p| p.node_peer_id.as_str()).unwrap_or("(none)"),
-            "connectors: mirror reconciled from the durable registry"
-        );
+        let Some(dispatch) = peers.dispatch_handle(&self.peer_id) else {
+            self.watch.mark_dirty();
+            return;
+        };
+        self.running.set(true);
+        let (running, again, peer_id) = (self.running.clone(), self.watch.flag(), self.peer_id.clone());
+        wasm_bindgen_futures::spawn_local(async move {
+            match provisioning_from_registry_awaited(&dispatch, &peer_id).await {
+                Ok(resolved) => {
+                    write_selection_mirror(resolved.as_ref());
+                    tracing::debug!(
+                        selected = resolved.as_ref().map(|p| p.node_peer_id.as_str()).unwrap_or("(none)"),
+                        "connectors: mirror reconciled from the durable registry"
+                    );
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "connectors: could not read the selection — the boot mirror is left as it is; retrying");
+                    crate::adapters::entity::dispatch_handle::delay_ms(2_000).await;
+                    again.mark();
+                }
+            }
+            running.set(false);
+        });
+    }
+
+    /// Native: there is no boot mirror off-wasm, so nothing to reconcile.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn sync(&mut self, _peers: &Peers) {
+        let _ = (self.watch.take_dirty(), &self.peer_id, &self.running);
     }
 }
 
@@ -2365,6 +2444,40 @@ pub(crate) mod tests {
         add_connector(&peers, &me, &conn("2KMine", "ws://mine:1")).unwrap();
         assert!(raced.fired(), "the add's writes are not bound to what it read");
         assert_eq!(selection_marker(&peers, &me).as_deref(), Some("2KTheirs"), "a first add took over a selection made meanwhile");
+    }
+
+    /// ⛔⛔ **`B-192`: the boot mirror is reconciled from what is ON DISK, not from what has been read.**
+    /// After a boot a body is held until something awaits it (core step 5 (e)), so the sync read of
+    /// the selection answers *nothing selected* for a selection that is there. `ConnectorRegistry::sync`
+    /// wrote that answer to the boot mirror, and the next boot came up with no rendezvous: measured in
+    /// two browsers (`make e2e-webrtc-share-withdrawal WITHDRAW=reload`), A's second reload logged
+    /// `no signaling node provisioned` and B could never reach it again.
+    ///
+    /// Falsify: resolve with `provisioning_from_registry` (the sync read); the cold selection is `None`.
+    #[tokio::test]
+    async fn a_selection_still_on_disk_is_read_as_selected_b192() {
+        let store = std::sync::Arc::new(crate::adapters::entity::writer_handle::tests::WaitsOnceStore::default());
+        let (peers, me) = Peers::new_direct_over_store(store.clone());
+        let row = conn("2KColdNode", "ws://cold:1");
+        let selection = selection_to_entity(&row.node_peer_id);
+        store.keep_on_medium(selection.content_hash);
+        peers.seed_write(&me, app_paths::connector_path(app_paths::APP_ID, &me, &row.node_peer_id), connector_to_entity(&row));
+        peers.seed_write(&me, app_paths::connector_selection_path(app_paths::APP_ID, &me), selection);
+        assert!(provisioning_from_registry(&peers, &me).is_none(), "fixture: the sync read does not see the cold selection");
+
+        let dispatch = peers.dispatch_handle(&me).unwrap();
+        let got = provisioning_from_registry_awaited(&dispatch, &me).await.expect("the read is answered");
+        assert_eq!(got.map(|p| p.node_peer_id), Some("2KColdNode".to_string()), "a selection on disk read as none");
+    }
+
+    /// The other half: with nothing selected the awaited read says so — `Ok(None)`, an answer the
+    /// mirror may be cleared on, not an error.
+    #[tokio::test]
+    async fn no_selection_is_an_established_none_b192() {
+        let peers = Peers::new_direct();
+        let me = peers.primary_peer_id().to_string();
+        let dispatch = peers.dispatch_handle(&me).unwrap();
+        assert_eq!(provisioning_from_registry_awaited(&dispatch, &me).await, Ok(None));
     }
 
     /// ⛔ **B-184 item 7, red first**: another window selects a second node

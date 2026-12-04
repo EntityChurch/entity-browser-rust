@@ -38,11 +38,10 @@ worked instances the framework was reconciled from** — D1–D11 there are the 
 D12–D16 here are ours, earned on our own bugs.
 - **Disciplines** (invariants — the *what*):
   `docs/architecture/specs/DISCIPLINE-REFRAME-BROWSER-SUBSTRATE.md` —
-  D1–D16 and D19–D21 ratified, plus **D23** boot-path network await · **D24** a durable copy of
-  foreign bytes is a cache · **D25** a refreshable value carries who set it (**early-promotion
-  terms** — removed if unearned within a release cycle) · **D26** a rig may not hand the product an
-  expired premise · **D27** a sync read of shared state is a read of a SUBSCRIPTION; candidates at
-  D17, D18, D22. ⛔ **These are NAMES. Every entry carries its own ratification terms, enforcement
+  D1–D16 and D18–D21 ratified (D17 retired), plus **D23** boot-path network await · **D24** a durable
+  copy of foreign bytes is a cache · **D25** a refreshable value carries who set it · **D26** a rig may
+  not hand the product an expired premise · **D27** a sync read of shared state is a read of a
+  SUBSCRIPTION; candidate at D22. ⛔ **These are NAMES. Every entry carries its own ratification terms, enforcement
   points and converse — read the entry, never this line**, and the converse is half of several of
   them (D27's: an uncovered read is **not** automatically a defect). The per-diff review
   questions (**nine + 5b, and candidate 10: NAME THE OPERATION this verb is**), anti-pattern

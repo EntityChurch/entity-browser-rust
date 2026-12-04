@@ -548,7 +548,8 @@ mod tests {
             ("files-handler/src/lib.rs", "the person's files — APP-CONVENTION-FILES F-2 (person_files::FILE_TYPE, re-exported from the files handler's package)"),
         ];
         const NOT_FILES: &[(&str, &str)] = &[
-            ("src/domain/share.rs", "a share POINTS AT a file or prefix; the file is its offer"),
+            ("src/domain/share/codec.rs", "a share POINTS AT a file or prefix; the file is its offer"),
+            ("src/domain/share/tests/mod.rs", "the share codec's own fixtures (what `codec.rs` writes)"),
             ("src/domain/apps/assets.rs", "an app bundle's asset index — publisher input, not the person's file"),
             ("src/domain/apps/datasets.rs", "§2.3's dataset index — the same publisher input one vocabulary over (R8: the publisher's bytes are refetchable; the person's are not)"),
             ("src/base/embed.rs", "an embed payload inside a site asset or feed entry"),

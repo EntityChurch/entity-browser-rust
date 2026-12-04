@@ -224,7 +224,11 @@ fn persisting_surfaces() -> BTreeSet<String> {
 /// Split out so it can be falsified directly; see [`code_only`] for the false
 /// positive that made the `code_only` call here load-bearing.
 fn persists(body: &str) -> bool {
-    code_only(body).contains("window_state_path")
+    let code = code_only(body);
+    // `WindowState::for_window` is `window_state_path` behind the typed wrapper
+    // (`shell::windowing::window_state`); keyed on one spelling, the census went
+    // blind to the first window that moved onto it (measured, theme_editor).
+    code.contains("window_state_path") || code.contains("WindowState::for_window")
 }
 
 #[test]
@@ -325,6 +329,13 @@ fn persist(&self) {
 }
 "#;
     assert!(persists(real), "and a surface that really writes one is still counted");
+
+    let typed = r#"
+fn state(&self) -> WindowState<MyState> {
+    crate::shell::windowing::window_state::WindowState::for_window(&self.peer_id, self.window_id)
+}
+"#;
+    assert!(persists(typed), "a surface on the typed wrapper persists per-window state too");
 
     // The mixed case is the one that decides the predicate is not just
     // "ignore anything after the first //": prose ABOVE real code must not

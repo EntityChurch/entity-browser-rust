@@ -10,6 +10,8 @@ pub mod content_site;
 pub mod apps;
 pub mod files;
 pub mod share;
+// What this peer keeps doing whatever is drawn: share policy, take-back, kept-folder sync.
+pub mod peer_duties;
 // `APP-CONVENTION-FEED` — the entry, the index and the subscription record.
 // Four of its six types; `collection` and `mirror` are not stage 1's.
 pub mod feed;

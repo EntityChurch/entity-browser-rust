@@ -1109,6 +1109,31 @@ app-exchange-vectors:
 # --tests` is its own run because the non-test and test builds warn differently.
 # A native-only artifact (an arm that exists only on wasm) gets a
 # `cfg_attr(not(target_arch = "wasm32"), allow(…))` with its reason, never a rewrite.
+# ⭐ A NEW WINDOW IN THE SAFE SHAPE (PLAN-2026-11-20-a §5c): the view, its model (a `StateRecord`
+# behind `WindowState`, every write a `Peers::rewrite`), its renderer, and every registration and
+# census row. `make new-window NAME=snake_name [TITLE="Title Case"]`. Translating the title is yours.
+.PHONY: new-window new-window-check
+new-window:
+	@python3 tools/new-window.py NAME=$(NAME) $(if $(TITLE),"TITLE=$(TITLE)",)
+
+# The scaffold's proof: a probe window, scaffolded into a throwaway COPY of HEAD beside this tree,
+# held to `make test`, `make lint` (its title given English stand-ins there, and only there) and
+# `make wasm`. A copy with its own `git init`, not a `git worktree`: in the build container a
+# worktree's `.git` names a host path that is not mounted, and every git-reading lint fails there
+# (measured: tree-hygiene exit 128, ref-lint "could not look"). Removed whatever the result.
+NW_CHECK_DIR := $(PARENT)/$(notdir $(CURDIR))-new-window-check
+new-window-check:
+	@rm -rf "$(NW_CHECK_DIR)" && mkdir -p "$(NW_CHECK_DIR)"
+	@git archive HEAD | tar -x -C "$(NW_CHECK_DIR)"
+	@cd "$(NW_CHECK_DIR)" && git init -q -b dev && git add -A && git -c user.name=new-window-check -c user.email=check@localhost commit -q -m "HEAD of $(notdir $(CURDIR))"
+	@rc=0; ( cd "$(NW_CHECK_DIR)" && python3 tools/new-window.py NAME=scaffold_probe \
+	   && python3 tools/new-window.py --stand-in-translations NAME=scaffold_probe \
+	   && git add -A && git -c user.name=new-window-check -c user.email=check@localhost commit -q -m "scaffold_probe" \
+	   && $(MAKE) --no-print-directory test && $(MAKE) --no-print-directory lint && $(MAKE) --no-print-directory wasm ) || rc=$$?; \
+	 rm -rf "$(NW_CHECK_DIR)"; \
+	 if [ $$rc -eq 0 ]; then echo ">>> new-window-check: PASS — a scaffolded window passes test, lint and wasm"; \
+	 else echo ">>> new-window-check: FAIL (rc=$$rc)"; fi; exit $$rc
+
 lint: image
 #
 # The linter tail is independent scripts, so it runs in parallel (tools/run-parallel.sh,
@@ -1120,7 +1145,8 @@ LINT_CHECKS := ./tools/ui-lint.sh ./tools/net-lint.sh ./tools/foreign-cache-lint
   "python3 tools/i18n_untranslated_check.py" "python3 tools/i18n_drift_check.py" \
   ./tools/agents-size-lint.sh ./tools/tree-hygiene.sh ./tools/structure-lint.sh "python3 tools/part-map.py --check" \
   "python3 tools/enforcement-lint.py" "python3 tools/src-path-lint.py" "python3 tools/doc-attr-lint.py" \
-  "python3 tools/memory-index-check.py" "python3 tools/ref-lint.py" "python3 tools/rustlex.py" "python3 tools/lint-canaries.py"
+  "python3 tools/memory-index-check.py" "python3 tools/ref-lint.py" "python3 tools/rustlex.py" "python3 tools/new-window.py --check" \
+  "python3 tools/lint-canaries.py"
 lint: image
 	$(call RUN,cargo clippy -- -D warnings && cargo clippy --tests -- -D warnings && cargo clippy --features e2e --tests -- -D warnings && ./tools/run-parallel.sh $(LINT_CHECKS))
 
@@ -2417,6 +2443,30 @@ endif
 	 bash tools/e2e/webrtc-rung1/rung1_repro.sh teardown >/dev/null 2>&1 || true; \
 	 echo; if [ $$rc -eq 0 ]; then echo ">>> e2e-webrtc-shared-folder: PASS"; \
 	 else echo ">>> e2e-webrtc-shared-folder: FAIL (rc=$$rc) — the checks table names the phase"; fi; \
+	 exit $$rc
+
+# B-164's BROWSER GATE: the shared-folder ladder to phase 7, then A stops sharing
+# and B's read on the token it ALREADY HOLDS is refused (a revoke, not the token's
+# 1 h ttl), then B's renew finds nothing. WITHDRAW=reload reloads A's page straight
+# after the press, so the next boot's pass has to finish the withdrawal; WITHDRAW=hidden
+# puts A's tab in the background after it (a regression row; the duty clock's gate is
+# `SYNC_HIDDEN=1 make e2e-webrtc-shared-folder`). Both arms:
+# MODE=direct (default) / MODE=worker. The native rows are `share::withdrawal_tests`.
+.PHONY: e2e-webrtc-share-withdrawal
+WITHDRAW ?= 1
+e2e-webrtc-share-withdrawal:
+	@command -v podman >/dev/null 2>&1 || { echo ">>> e2e-webrtc-share-withdrawal SKIPPED: podman not found on host"; exit 0; }
+ifneq ($(strip $(BUILD)),)
+	@$(MAKE) wasm
+endif
+	$(call require_fresh_dist,e2e-webrtc-share-withdrawal)
+	@echo ">>> e2e-webrtc-share-withdrawal: two browsers, a folder shared then withdrawn (WITHDRAW=$(WITHDRAW))"
+	@bash tools/e2e/webrtc-rung1/rung1_repro.sh teardown >/dev/null 2>&1 || true
+	@rc=0; SHARE_WITHDRAW=$(WITHDRAW) SPIKE=spike_shared_folder_over_webrtc.py SPIKE_ARGS="" \
+	   bash tools/e2e/webrtc-rung1/rung1_repro.sh || rc=$$?; \
+	 bash tools/e2e/webrtc-rung1/rung1_repro.sh teardown >/dev/null 2>&1 || true; \
+	 echo; if [ $$rc -eq 0 ]; then echo ">>> e2e-webrtc-share-withdrawal: PASS"; \
+	 else echo ">>> e2e-webrtc-share-withdrawal: FAIL (rc=$$rc) — the checks table names the phase"; fi; \
 	 exit $$rc
 
 # THE SAME TRANSFER FROM A COLD PROFILE — no reload, so nothing was ever read
