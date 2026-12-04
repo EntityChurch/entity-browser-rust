@@ -6,6 +6,19 @@
 #
 # A comment-only or blank file declares nothing.
 
+# ── 0.11.0 removes two working documents ──────────────────────────────────────
+# Both were notes written for the people working on this code day to day, and
+# neither read well to anyone else: long, and full of references to records that
+# are not published. They are still kept, unpublished.
+#
+# The discipline charter. Its rules are summarized where they are used: the
+# Feature and Audit procedures in `docs/architecture/specs/DOCTRINES-BROWSER-SUBSTRATE.md`,
+# and the platform model in `docs/architecture/specs/MODEL-BROWSER-WASM-RUNTIME.md`.
+docs/architecture/specs/DISCIPLINE-REFRAME-BROWSER-SUBSTRATE.md
+# The list of known pitfalls. It moved into the maintainers' own notes, which
+# are not published. The rules a contributor needs are in `AGENTS.md`.
+docs/architecture/guides/GOTCHAS.md
+
 # ── 0.10.0 removes nothing ────────────────────────────────────────────────────
 # Measured against the 0.9.0 tree rather than assumed: every one of the 739 files
 # published at 0.9.0 is still here, and every document that was in the reading

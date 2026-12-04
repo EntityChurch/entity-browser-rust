@@ -1251,7 +1251,7 @@ dependencies = [
 
 [[package]]
 name = "entity-browser-backend"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "dirs",
  "entity-browser-convention",
@@ -1276,11 +1276,11 @@ dependencies = [
 
 [[package]]
 name = "entity-browser-convention"
-version = "0.10.0"
+version = "0.11.0"
 
 [[package]]
 name = "entity-browser-dispatch"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "entity-capability",
  "entity-ecf",
@@ -1314,7 +1314,7 @@ dependencies = [
 
 [[package]]
 name = "entity-browser-files-host"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "ciborium",
  "entity-browser-convention",
@@ -1340,7 +1340,7 @@ dependencies = [
 
 [[package]]
 name = "entity-browser-tauri"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "ciborium",
  "dirs",

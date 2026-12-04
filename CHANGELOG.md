@@ -12,6 +12,15 @@ downloading the artifact.
 
 ## [Unreleased]
 
+## [0.11.0] — 2026-12-02
+
+### ⚠ Changed in ways that can break an existing profile or deployment
+
+A profile this version opens cannot be opened by 0.10.0 again, apps and games
+do not show the saves they made in 0.10.0, and a tree published by this
+version lists no apps in a 0.10.0 client. Each is explained in the two
+sections below. Nothing is deleted.
+
 ### ⚠ Upgrading from 0.10.0 is one way
 
 This release changes how your profile is saved in the browser, and **0.10.0
@@ -123,6 +132,21 @@ to go back.
   Later runs keep the
   revocation until the binding it revokes would have expired. A hash that was
   never published in that directory is refused, and nothing is written.
+
+### Known limits — folder sync
+
+- **One open conflict holds that direction for the whole folder** until you
+  resolve it.
+- **Nothing syncs while no tab of the app is open**, and the desktop app does
+  not sync folders yet.
+- **A file over 16 MiB never arrives**, so a folder holding one never reads as
+  fully kept.
+- **Deleting a file does not free its space** on the devices that held it.
+- **Each folder syncs from one other device**, not from all of them.
+- In the experimental `?worker=1` mode, a change is noticed by a timer every
+  30 seconds rather than at once.
+- A sync that never finishes gives up after 10 minutes. The cause of the rare
+  sync that never finishes has not been found.
 
 ### Changed
 
