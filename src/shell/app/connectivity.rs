@@ -291,11 +291,9 @@ impl EntityApp {
         let connect_future = self.peer_manager.connect_peer(&pid, addr.clone());
 
         #[cfg(target_arch = "wasm32")]
-        let proxy = self.peer_manager.worker_proxy_handle_for(&pid);
+        let dispatch = self.peer_manager.dispatch_handle(&pid);
         #[cfg(target_arch = "wasm32")]
-        let shared = self.peer_manager.direct_peer_shared(&pid);
-        #[cfg(target_arch = "wasm32")]
-        let pid_for_fetch = pid.clone();
+        let local_pid = pid.clone();
 
         #[cfg(target_arch = "wasm32")]
         wasm_bindgen_futures::spawn_local(async move {
@@ -353,51 +351,28 @@ impl EntityApp {
             )
             .unwrap();
 
-            // Worker primary: route the type fetch through the proxy's
-            // wire surface (avoids re-encoding through entity_handler
-            // back into wire). Direct primary: use the existing
-            // `make_execute_fn` flow with cloned shared state.
-            if let Some(proxy) = proxy {
-                let wire_params = match entity_wasm_worker_protocol::WireEntity::try_from(params) {
-                    Ok(w) => w,
-                    Err(e) => {
-                        log.log(format!("Type fetch param conversion failed: {}", e));
-                        return;
-                    }
-                };
-                let opts = entity_wasm_worker_protocol::WireExecuteOptions {
-                    resource_targets: vec!["system/type/".into()],
-                    resource_exclude: vec![],
-                };
-                match proxy.execute(pid_for_fetch, uri, "get".into(), wire_params, opts).await {
-                    Ok(result) => log.log(format!("Remote types: status {}", result.status)),
-                    Err(e) => log.log(format!("Type fetch failed: {:?}", e)),
-                }
+            // Dispatched through the peer's `DispatchHandle`, which answers both
+            // arms as the local peer itself. (The Direct arm used to hand-roll
+            // `make_execute_fn` over the kernel's shared state with no author, an
+            // anonymous dispatch at root; the Worker arm went through the proxy's
+            // wire surface. One road now.)
+            let opts = entity_handler::ExecuteOptions {
+                resource: Some(entity_capability::ResourceTarget {
+                    targets: vec!["system/type/".into()],
+                    exclude: vec![],
+                }),
+                ..Default::default()
+            };
+            let Some(dispatch) = dispatch else {
+                log.log(format!("Type fetch failed: no dispatch handle for {}", local_pid));
                 return;
-            }
-            if let Some(shared) = shared {
-                let opts = entity_handler::ExecuteOptions {
-                    resource: Some(entity_capability::ResourceTarget {
-                        targets: vec!["system/type/".into()],
-                        exclude: vec![],
-                    }),
-                    ..Default::default()
-                };
-                let execute_fn = entity_peer::connection::make_execute_fn(
-                    shared,
-                    None,
-                    std::collections::HashMap::new(),
-                    None,
-                    None,
-                entity_peer::connection::DispatchCeiling::PeerRoot,
-                );
-                match execute_fn(uri, "get".into(), params, opts).await {
-                    Ok(result) => log.log(format!(
-                        "Remote types: {}",
-                        crate::base::format::format_handler_result(&result)
-                    )),
-                    Err(e) => log.log(format!("Type fetch failed: {}", e)),
-                }
+            };
+            match dispatch.execute(uri, "get".into(), params, opts).await {
+                Ok(result) => log.log(format!(
+                    "Remote types: {}",
+                    crate::base::format::format_handler_result(&result)
+                )),
+                Err(e) => log.log(format!("Type fetch failed: {}", e)),
             }
         });
     }

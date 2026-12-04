@@ -365,7 +365,7 @@ pub fn emit_app_set(
 /// tree happened to hold. `write_pages_list` / `write_sites_lists` deliberately
 /// do NOT record: a `.list` is a derived index, not a tree entity, and is
 /// covered by transport-trust like any served path.
-pub(crate) fn write_entity(
+pub fn write_entity(
     dir: &Path,
     peer_id: &str,
     tree_subpath: &str,
@@ -416,7 +416,7 @@ pub(crate) fn write_content_blob(dir: &Path, ent: &Entity) -> std::io::Result<()
 /// index, B16). Deliberately separate from [`write_entity`]: emitting the body
 /// again under a second key would publish the same bytes twice and make the
 /// content address stop being the dedup.
-pub(crate) fn write_hash_pointer(
+pub fn write_hash_pointer(
     dir: &Path,
     peer_id: &str,
     tree_subpath: &str,

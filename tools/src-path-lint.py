@@ -17,7 +17,7 @@ character, and a glob or regex stops the path at its first metacharacter, so `sr
 checks `src/shell/dom/`.
 
 **And a module path in a string** (`"domain::content_site::publish::tests::emit_x"`, the spelling an
-`--exact` test filter uses): one whose first segment is a module `src/main.rs` declares, or any shaped like
+`--exact` test filter uses): one whose first segment is a module `src/lib.rs` declares, or any shaped like
 a test path (`…::tests…`), is resolved through the files — directories, the file, its `mod`s, the item.
 
 Under `src/`, **string literals only**: a path in one is a census's key (`file_kinds` names files by
@@ -63,11 +63,17 @@ PIECE = re.compile(r"""['"]([A-Za-z0-9_.-]+)['"]""")
 # test by the module that DEFINES it, so `--exact` with a moved module's path matches nothing. P5's
 # `content_site` move left four such fixture paths for 25 commits, 9 e2e tests red, and `make test` never
 # compiles that file (2026-11-23, `948c9a90`). A string is read as one when its first segment is a
-# module `src/main.rs` declares (derived below), and it is resolved through the FILES, never a re-export.
+# module `src/lib.rs` declares (derived below; the crate root since plan P8), and it is resolved through the
+# FILES, never a re-export.
 # A `format!` tail, `…::tests::{name}`, is resolved as far as its literal prefix.
 def top_mods():
-    with open(os.path.join(ROOT, "src", "main.rs"), encoding="utf-8") as fh:
-        return re.findall(r"^\s*(?:pub(?:\(crate\))?\s+)?mod\s+(\w+)\s*;", fh.read(), re.M)
+    with open(os.path.join(ROOT, "src", "lib.rs"), encoding="utf-8") as fh:
+        mods = re.findall(r"^\s*(?:pub(?:\(crate\))?\s+)?mod\s+(\w+)\s*;", fh.read(), re.M)
+    if not mods:
+        # The crate root moved once (P8) and this read went quiet with it: no module, no MODPATH match, a
+        # green run. Red instead.
+        sys.exit("src-path-lint: src/lib.rs declares no module, so no module path can be checked")
+    return mods
 
 
 TOP = top_mods()

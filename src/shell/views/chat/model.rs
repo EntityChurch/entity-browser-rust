@@ -1119,7 +1119,7 @@ mod tests {
     /// those.
     #[test]
     fn a_peer_with_a_listener_is_not_offered_as_a_chat_partner() {
-        let mut peers = Peers::new_direct();
+        let mut peers = crate::adapters::entity::peers::PeerHost::new(Peers::new_direct());
 
         // A peer we met: no local metadata at all. Browsers chat.
         assert!(

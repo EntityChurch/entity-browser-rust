@@ -927,6 +927,7 @@ saves.err_unreadable 10b72f1a6e2619a1 translated
 saves.file_heading 1d0b4d15155216c7 translated
 saves.file_hint eabbe18869604d1e translated
 saves.import 977b39ae2fa8188f translated
+saves.import_changed_meanwhile 2ccd245d4d43a22a translated
 saves.import_heading 283ce5cee0020cf6 translated
 saves.import_kept_unreadable 68284ea8c61544e2 translated
 saves.import_unattributed 93980c58db585672 stale

@@ -462,6 +462,7 @@
   "saves.err_no_save": "{app} har ingen lagrede data på denne peeren.",
   "saves.err_unreadable": "Lagringen av {app} er her, men den kunne ikke leses fra enhetens lagring.",
   "saves.import_kept_unreadable": "Ikke importert: Lagringen av {app} som allerede er her, kunne ikke leses, så den kunne ikke sikkerhetskopieres først. Ingenting ble endret.",
+  "saves.import_changed_meanwhile": "Ikke importert: Lagringen av {app} som er her, endret seg under importen, så ingenting ble erstattet. Importer på nytt for å erstatte den.",
   "saves.err_offer": "Kunne ikke tilby den: {why}",
   "saves.err_scan": "Kunne ikke spørre den peeren: {why}",
   "saves.import": "Importer",

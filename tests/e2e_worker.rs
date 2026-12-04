@@ -2922,11 +2922,7 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
         se_added_v.get("ok").and_then(|v| v.as_bool()).unwrap_or(false),
         "Could not drive Site Editor add-page. Detail: {se_added_v}"
     );
-    sleep(Duration::from_millis(1000)).await;
-
-    let se_after_add = client
-        .execute(
-            r#"
+    let se_after_add = poll_json(&client, r#"
             const layer = document.getElementById('dom-layer');
             const root = layer.shadowRoot || layer;
             for (const sec of root.querySelectorAll('section.window')) {
@@ -2935,9 +2931,7 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
                 return { has_about: chips.some(c => c.includes('about')) };
             }
             return { has_about: false };
-            "#,
-            vec![],
-        )
+            "#, ASYNC_ROUND_TRIP_BUDGET, |se_after_add| se_after_add.get("has_about").and_then(|v| v.as_bool()).unwrap_or(false))
         .await?;
     assert!(
         se_after_add.get("has_about").and_then(|v| v.as_bool()).unwrap_or(false),
@@ -4608,6 +4602,8 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
     // (b) Pause, let any in-flight tick settle, then confirm the clock is frozen.
     let paused = client.execute(&click_ctl("[data-host-pause]"), vec![]).await?;
     assert_eq!(paused.as_str(), Some("clicked"), "pause click failed: {paused:?}");
+    // A FIXED wait on purpose: the baseline must come after any tick already in flight, and
+    // `paused=1` is set on the click itself, so polling for it would return before that tick.
     sleep(Duration::from_millis(500)).await; // let the in-flight tick complete
     let baseline = client.execute(read_chrome, vec![]).await?;
     assert_eq!(
@@ -4616,6 +4612,7 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
         "The pause control must report data-host-paused=1. Got: {baseline:?}"
     );
     let seq_baseline = baseline.get("seq").and_then(|v| v.as_i64()).unwrap_or(0);
+    // A FIXED wait on purpose: this asserts that nothing moves during it.
     sleep(Duration::from_millis(1000)).await;
     let frozen = client.execute(read_chrome, vec![]).await?;
     let seq_frozen = frozen.get("seq").and_then(|v| v.as_i64()).unwrap_or(-1);
@@ -4629,8 +4626,10 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
     // past the frozen baseline); the caption is re-rendered and still well-formed.
     let reset_click = client.execute(&click_ctl("[data-host-reset]"), vec![]).await?;
     assert_eq!(reset_click.as_str(), Some("clicked"), "reset click failed: {reset_click:?}");
-    sleep(Duration::from_millis(600)).await;
-    let after_reset = client.execute(read_chrome, vec![]).await?;
+    let after_reset = poll_json(&client, read_chrome, ASYNC_ROUND_TRIP_BUDGET, |v| {
+        v.get("seq").and_then(|v| v.as_i64()).unwrap_or(-1) > seq_baseline
+    })
+    .await?;
     let seq_reset = after_reset.get("seq").and_then(|v| v.as_i64()).unwrap_or(-1);
     assert!(
         seq_reset > seq_baseline,
@@ -4682,8 +4681,17 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
     // the still-paused window so nothing else advances the clock.
     let redo_reset = client.execute(&click_ctl("[data-host-reset]"), vec![]).await?;
     assert_eq!(redo_reset.as_str(), Some("clicked"), "second reset click failed: {redo_reset:?}");
-    sleep(Duration::from_millis(400)).await;
-    let with_tree = client.execute(read_chrome, vec![]).await?;
+    // Polled for BOTH things the 400 ms sleep here used to wait for: the tree in the panel, and
+    // this reset's own emission (seq past the first reset). `seq_before_step` is read off this
+    // value, so a poll on the text alone returns before the reset's tick, and the STEP below then
+    // sees the reset's tick as its own and its real tick lands in the "seq must hold" window.
+    let with_tree = poll_json(&client, read_chrome, ASYNC_ROUND_TRIP_BUDGET, |v| {
+        let t = v.get("debug_text").and_then(|v| v.as_str()).unwrap_or("");
+        t.contains("entities under /")
+            && t.contains("app/life/state")
+            && v.get("seq").and_then(|v| v.as_i64()).unwrap_or(-1) > seq_reset
+    })
+    .await?;
     let tree = with_tree.get("debug_text").and_then(|v| v.as_str()).unwrap_or("");
     assert!(
         tree.contains("entities under /") && tree.contains("app/life/state"),
@@ -4706,6 +4714,7 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
         "STEP while paused must advance exactly one tick — the host's seq must climb past the \
          paused baseline. baseline={seq_before_step}, after step={seq_after_step}, {after_step:?}"
     );
+    // A FIXED wait on purpose: this asserts that nothing moves during it.
     sleep(Duration::from_millis(700)).await;
     let still_paused = client.execute(read_chrome, vec![]).await?;
     let seq_settled = still_paused.get("seq").and_then(|v| v.as_i64()).unwrap_or(-1);
@@ -6384,16 +6393,11 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
             vec![],
         )
         .await?;
-    sleep(Duration::from_millis(300)).await;
-    let es_idioma = client
-        .execute(
-            r#"
+    let es_idioma = poll_json(&client, r#"
             const layer = document.getElementById('dom-layer');
             const root = layer.shadowRoot || layer;
             return (root.textContent || '').includes('Idioma');
-            "#,
-            vec![],
-        )
+            "#, ASYNC_ROUND_TRIP_BUDGET, |es_idioma| es_idioma.as_bool() == Some(true))
         .await?;
     assert_eq!(
         es_idioma.as_bool(),
@@ -6504,10 +6508,9 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
             vec![],
         )
         .await?;
-    sleep(Duration::from_millis(300)).await;
-    let restored = client
-        .execute(
-            r#"
+    let restored = poll_json(
+        &client,
+        r#"
             const html = document.documentElement;
             const layer = document.getElementById('dom-layer');
             const root = layer.shadowRoot || layer;
@@ -6516,9 +6519,13 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
                 english: (root.textContent || '').includes('Language'),
             });
             "#,
-            vec![],
-        )
-        .await?;
+        ASYNC_ROUND_TRIP_BUDGET,
+        |v| {
+            let r = v.as_str().unwrap_or("");
+            r.contains("\"htmlDir\":\"ltr\"") && r.contains("\"english\":true")
+        },
+    )
+    .await?;
     let restored = restored.as_str().unwrap_or("").to_string();
     assert!(
         restored.contains("\"htmlDir\":\"ltr\"") && restored.contains("\"english\":true"),
@@ -6550,16 +6557,16 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
             vec![],
         )
         .await?;
-    sleep(Duration::from_millis(400)).await;
-    let site_vars = client
-        .execute(
-            r#"
+    let site_vars = poll_json(
+        &client,
+        r#"
             const el = document.getElementById('site-theme-vars');
             return el ? (el.textContent || '') : 'missing';
             "#,
-            vec![],
-        )
-        .await?;
+        ASYNC_ROUND_TRIP_BUDGET,
+        |v| v.as_str().unwrap_or("").contains("--site-bg:var(--overlay-bg)"),
+    )
+    .await?;
     let site_vars = site_vars.as_str().unwrap_or("").to_string();
     assert!(
         site_vars.contains("--site-bg:var(--overlay-bg)"),
@@ -12286,11 +12293,9 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
         Some("clicked"),
         "Phase 19: couldn't find the 'Field Notes' cross-site link on the demo index"
     );
-    sleep(Duration::from_millis(600)).await;
-
-    let cross = client
-        .execute(
-            r#"
+    let cross = poll_json(
+        &client,
+        r#"
             const c = document.getElementById('app-container');
             const sl = document.getElementById('site-layer');
             return {
@@ -12298,9 +12303,15 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
                 site_text: sl ? (sl.textContent || '').trim() : '',
             };
             "#,
-            vec![],
-        )
-        .await?;
+        ASYNC_ROUND_TRIP_BUDGET,
+        |v| {
+            let text = v.get("site_text").and_then(|t| t.as_str()).unwrap_or("");
+            v.get("container_class").and_then(|c| c.as_str()) == Some("mode-site")
+                && text.contains("Field Notes")
+                && text.contains("cross-site link")
+        },
+    )
+    .await?;
     assert_eq!(
         cross.get("container_class").and_then(|v| v.as_str()),
         Some("mode-site"),
@@ -12348,16 +12359,11 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
             vec![],
         )
         .await?;
-    sleep(Duration::from_millis(400)).await;
-    let strict_bg = client
-        .execute(
-            r#"
+    let strict_bg = poll_json(&client, r#"
             const sl = document.getElementById('site-layer');
             const w = sl ? sl.querySelector('div') : null;
             return w ? getComputedStyle(w).backgroundColor : 'no-wrapper';
-            "#,
-            vec![],
-        )
+            "#, ASYNC_ROUND_TRIP_BUDGET, |strict_bg| strict_bg.as_str() == Some("rgb(16, 16, 24)"))
         .await?;
     assert_eq!(
         strict_bg.as_str(),
@@ -12373,16 +12379,11 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
             vec![],
         )
         .await?;
-    sleep(Duration::from_millis(400)).await;
-    let restored_bg = client
-        .execute(
-            r#"
+    let restored_bg = poll_json(&client, r#"
             const sl = document.getElementById('site-layer');
             const w = sl ? sl.querySelector('div') : null;
             return w ? getComputedStyle(w).backgroundColor : 'no-wrapper';
-            "#,
-            vec![],
-        )
+            "#, ASYNC_ROUND_TRIP_BUDGET, |restored_bg| restored_bg.as_str() == Some("rgb(246, 246, 250)"))
         .await?;
     assert_eq!(
         restored_bg.as_str(),
@@ -12432,17 +12433,19 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
         Some("clicked"),
         "Phase 19: couldn't find the ⌂ Home button on the companion site"
     );
-    sleep(Duration::from_millis(600)).await;
-
-    let home_text = client
-        .execute(
-            r#"
+    let home_text = poll_json(
+        &client,
+        r#"
             const sl = document.getElementById('site-layer');
             return (sl ? (sl.textContent || '').trim() : '');
             "#,
-            vec![],
-        )
-        .await?;
+        ASYNC_ROUND_TRIP_BUDGET,
+        |v| {
+            let t = v.as_str().unwrap_or("");
+            t.contains("Welcome") && t.contains("Entity Demo Site")
+        },
+    )
+    .await?;
     let home_text = home_text.as_str().unwrap_or("");
     assert!(
         home_text.contains("Welcome") && home_text.contains("Entity Demo Site"),
@@ -12551,13 +12554,11 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
         )
         .await?;
     // Worker mode needs a couple of round-trips (toggle write → worker →
-    // Change → cache; demo seed → worker → Change → cache), so give it a
-    // beat longer than the Direct path.
-    sleep(Duration::from_millis(1500)).await;
-
-    let worker_site = client
-        .execute(
-            r#"
+    // Change → cache; demo seed → worker → Change → cache): polled until the
+    // mode AND the content are there, not slept on.
+    let worker_site = poll_json(
+        &client,
+        r#"
             const c = document.getElementById('app-container');
             const sl = document.getElementById('site-layer');
             return {
@@ -12566,9 +12567,15 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
                 site_text: sl ? (sl.textContent || '').trim() : '',
             };
             "#,
-            vec![],
-        )
-        .await?;
+        ASYNC_ROUND_TRIP_BUDGET,
+        |v| {
+            let text = v.get("site_text").and_then(|t| t.as_str()).unwrap_or("");
+            v.get("container_class").and_then(|c| c.as_str()) == Some("mode-site")
+                && text.contains("Entity Demo Site")
+                && text.contains("Welcome")
+        },
+    )
+    .await?;
     assert_eq!(
         worker_site.get("container_class").and_then(|v| v.as_str()),
         Some("mode-site"),
@@ -12623,8 +12630,11 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
     // Into the Guide section (guide/intro, 2-level).
     let g1 = client.execute(&click_nav("Guide"), vec![]).await?;
     assert_eq!(g1.as_str(), Some("clicked"), "Phase 20b: no 'Guide' nav link in the overlay");
-    sleep(Duration::from_millis(900)).await;
-    let intro = client.execute(read_deep, vec![]).await?;
+    let intro = poll_json(&client, read_deep, ASYNC_ROUND_TRIP_BUDGET, |v| {
+        v.get("text").and_then(|t| t.as_str()).unwrap_or("").contains("Guide: Intro")
+            && v.get("guide_bold").and_then(|b| b.as_bool()) == Some(true)
+    })
+    .await?;
     let intro_text = intro.get("text").and_then(|v| v.as_str()).unwrap_or("");
     assert!(
         intro_text.contains("Guide: Intro"),
@@ -12650,8 +12660,11 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
         )
         .await?;
     assert_eq!(deep_click.as_str(), Some("clicked"), "Phase 20b: no 'Internals' in-page link");
-    sleep(Duration::from_millis(900)).await;
-    let deep = client.execute(read_deep, vec![]).await?;
+    let deep = poll_json(&client, read_deep, ASYNC_ROUND_TRIP_BUDGET, |v| {
+        v.get("text").and_then(|t| t.as_str()).unwrap_or("").contains("Guide: Internals")
+            && v.get("guide_bold").and_then(|b| b.as_bool()) == Some(true)
+    })
+    .await?;
     let deep_text = deep.get("text").and_then(|v| v.as_str()).unwrap_or("");
     assert!(
         deep_text.contains("Guide: Internals"),
@@ -12719,12 +12732,7 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
         )
         .await?;
     assert_eq!(adv.as_str(), Some("clicked"), "Phase 20d: no 'Advanced' section in the sidebar");
-    sleep(Duration::from_millis(900)).await;
-    let adv_text = client
-        .execute(
-            r#"const sl = document.getElementById('site-layer'); return sl ? (sl.textContent || '').trim() : '';"#,
-            vec![],
-        )
+    let adv_text = poll_json(&client, r#"const sl = document.getElementById('site-layer'); return sl ? (sl.textContent || '').trim() : '';"#, ASYNC_ROUND_TRIP_BUDGET, |adv_text| adv_text.as_str().unwrap_or("").contains("Internals"))
         .await?;
     assert!(
         adv_text.as_str().unwrap_or("").contains("Internals"),
@@ -12778,8 +12786,8 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
     }
     // The true precondition: the manifest pointer must exist on disk for
     // the dist server to serve it.
-    // Must match `app::REMOTE_FIXTURE_PEER` (the bin crate has no lib target to
-    // import from). A REAL peer-id so the write-through cache can durably land
+    // Must match `app::REMOTE_FIXTURE_PEER` (the library does not export it; it
+    // exports by name, for a caller that needs it, plan P8). A REAL peer-id so the write-through cache can durably land
     // the foreign site (tree paths validate the peer-segment) — Phase 21b.
     // Bound once and reused, so the fixture path and the share-link assertion
     // below cannot drift apart if the fixture peer ever changes.
@@ -13915,17 +13923,16 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
         .await?;
     let theme_boot_ms = wait_for_boot(&client, 60_000).await?;
     println!("  phase 26.8 reload boot: {theme_boot_ms}ms");
-    sleep(Duration::from_millis(1500)).await;
-
-    let after_reload = client
-        .execute(
-            r#"
+    let after_reload = poll_json(
+        &client,
+        r#"
             const vars = document.getElementById('theme-vars');
             return vars ? vars.textContent : 'missing';
             "#,
-            vec![],
-        )
-        .await?;
+        ASYNC_ROUND_TRIP_BUDGET,
+        |v| v.as_str().unwrap_or("").contains("--bg:#123456;"),
+    )
+    .await?;
     let after_reload = after_reload.as_str().unwrap_or("").to_string();
     assert!(
         after_reload.contains("--bg:#123456;"),
@@ -14035,21 +14042,43 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
         Some("loaded"),
         "Phase 26.8: fresh editor must list the persisted theme in its loader"
     );
-    sleep(Duration::from_millis(500)).await;
-    let del_result = client
-        .execute(
-            r#"
-            const layer = document.getElementById('dom-layer');
-            const root = layer.shadowRoot || layer;
-            const del = root.querySelector("[data-field='theme-delete']");
-            if (!del) return 'no-delete';
-            if (del.disabled) return 'disabled';
-            del.click();
-            return 'clicked';
-            "#,
-            vec![],
-        )
-        .await?;
+    // ⛔ Poll for the STATE behind the button, then click once. Delete is
+    // disabled while `editing.in_use` (`dom/theme_editor.rs`), so it enables only
+    // after the restore to `light` above has landed and the editor re-rendered
+    // off it. The 500 ms this replaces lost that race on both 776b010 and
+    // e1d3e61 (1 of 3 and 3 of 4, headless, 2026-11-24). The poll only reads:
+    // a script that clicks must not be repeated.
+    let del_state = poll_json(
+        &client,
+        r#"
+        const layer = document.getElementById('dom-layer');
+        const root = layer.shadowRoot || layer;
+        const del = root.querySelector("[data-field='theme-delete']");
+        if (!del) return 'no-delete';
+        return del.disabled ? 'disabled' : 'enabled';
+        "#,
+        ASYNC_ROUND_TRIP_BUDGET,
+        |v| v.as_str() == Some("enabled"),
+    )
+    .await?;
+    let del_result = if del_state.as_str() == Some("enabled") {
+        client
+            .execute(
+                r#"
+                const layer = document.getElementById('dom-layer');
+                const root = layer.shadowRoot || layer;
+                const del = root.querySelector("[data-field='theme-delete']");
+                if (!del) return 'no-delete';
+                if (del.disabled) return 'disabled';
+                del.click();
+                return 'clicked';
+                "#,
+                vec![],
+            )
+            .await?
+    } else {
+        del_state
+    };
     assert_eq!(
         del_result.as_str(),
         Some("clicked"),
@@ -15038,9 +15067,14 @@ async fn watchdog_detects_a_stalled_frame() -> Result<(), Box<dyn std::error::Er
             vec![],
         )
         .await?;
-    // Let the main thread process the queued freeze report + paint a frame.
-    sleep(Duration::from_millis(1500)).await;
-
+    // The main thread processes the queued freeze report and paints: polled, not slept on.
+    poll_json(
+        &client,
+        r#"return document.getElementById('watchdog-banner') ? true : false;"#,
+        ASYNC_ROUND_TRIP_BUDGET,
+        |v| v.as_bool() == Some(true),
+    )
+    .await?;
     let banner = client
         .execute(
             r#"return document.getElementById('watchdog-banner') ? true : false;"#,
@@ -15674,8 +15708,20 @@ async fn system_recovery_renders_readonly_inventory_without_booting(
         http_server_port()
     );
     client.goto(&url).await?;
-    sleep(Duration::from_millis(2500)).await;
-
+    // Polled, not slept on: the console, and the inventory it enumerates asynchronously (IndexedDB),
+    // are both there. The reads below are unchanged and still assert each part.
+    poll_json(
+        &client,
+        r#"const r = document.getElementById('entity-recovery'); return r ? r.textContent : '';"#,
+        ASYNC_ROUND_TRIP_BUDGET,
+        |v| {
+            let t = v.as_str().unwrap_or("");
+            ["Storage Inventory", "IndexedDB", "localStorage", "no other writes and no other deletes"]
+                .iter()
+                .all(|n| t.contains(n))
+        },
+    )
+    .await?;
     // The BIOS screen rendered.
     let present = client
         .execute(
@@ -16386,7 +16432,7 @@ async fn default_idb_boots_into_remote_deployment_home(
 /// LOUDLY if it did not. A fixture that silently no-ops would leave the next
 /// boot reading a stale `dist/`, and the test would then measure the wrong
 /// thing while looking like it ran.
-/// A nested fixture run: the bin crate's libtest binary, a `filter` and its
+/// A nested fixture run: the app library's libtest binary, a `filter` and its
 /// libtest `flags`.
 ///
 /// ⛔ **From the snapshot `make e2e-worker` built BEFORE the run**
@@ -16409,7 +16455,7 @@ fn fixture_cmd(filter: &str, flags: &[&str]) -> Command {
                  `make e2e-worker` for a snapshot)"
             );
             let mut c = Command::new(env!("CARGO"));
-            c.args(["test", "--bin", "entity-browser", filter, "--"]).args(flags);
+            c.args(["test", "--lib", filter, "--"]).args(flags);
             c
         }
     }
@@ -18717,9 +18763,7 @@ async fn access_log_filter_scenario(
         );
 
         spawn_window_labeled(&client, "+ Access Log").await?;
-        sleep(Duration::from_millis(800)).await;
-
-        let fresh = client.execute(READ, vec![]).await?;
+        let fresh = poll_json(&client, READ, ASYNC_ROUND_TRIP_BUDGET, |v| v.as_str() == Some("all")).await?;
         assert_eq!(
             fresh.as_str(),
             Some("all"),

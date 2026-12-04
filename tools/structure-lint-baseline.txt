@@ -1,4 +1,4 @@
-src-root-modules 1
+src-root-modules 2
 src/adapters/boot/mod.rs dead=1 unused=0
 src/adapters/browser/frame_wedge.rs dead=1 unused=0
 src/adapters/connectivity/connections.rs dead=2 unused=0
@@ -78,7 +78,7 @@ src/domain/files/user_files.rs dead=2 unused=0
 src/domain/open_link.rs dead=1 unused=0
 src/domain/open_target.rs dead=5 unused=0
 src/domain/share.rs dead=1 unused=0
-src/main.rs dead=1 unused=1
+src/lib.rs dead=1 unused=1
 src/probes/commit_probe.rs dead=1 unused=0
 src/probes/same_pass_probe.rs dead=1 unused=0
 src/probes/share_probe.rs dead=1 unused=0

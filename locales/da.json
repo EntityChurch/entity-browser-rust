@@ -462,6 +462,7 @@
   "saves.err_no_save": "{app} har ingen gemte data på denne peer.",
   "saves.err_unreadable": "Gemningen af {app} er her, men den kunne ikke læses fra enhedens lager.",
   "saves.import_kept_unreadable": "Ikke importeret: Gemningen af {app}, der allerede er her, kunne ikke læses, så den kunne ikke sikkerhedskopieres først. Intet blev ændret.",
+  "saves.import_changed_meanwhile": "Ikke importeret: Gemningen af {app}, der er her, ændrede sig under importen, så intet blev erstattet. Importér igen for at erstatte den.",
   "saves.err_offer": "Kunne ikke tilbyde den: {why}",
   "saves.err_scan": "Kunne ikke spørge den peer: {why}",
   "saves.import": "Importér",

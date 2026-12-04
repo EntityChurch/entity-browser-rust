@@ -5,7 +5,7 @@ dist = "dist"
 no_default_features = true
 
 [watch]
-watch = ["src", "index.html"]
+watch = ["src", "worker", "index.html"]
 ignore = ["./src-tauri"]
 
 [serve]

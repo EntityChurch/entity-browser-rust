@@ -457,6 +457,7 @@
   "saves.err_no_save": "{app}에는 이 피어의 저장 데이터가 없습니다.",
   "saves.err_unreadable": "{app}의 저장 데이터가 여기 있지만 이 기기의 저장소에서 읽을 수 없었습니다.",
   "saves.import_kept_unreadable": "가져오지 않음: 여기 있는 {app} 저장 데이터를 읽을 수 없어 먼저 백업할 수 없었습니다. 아무것도 바뀌지 않았습니다.",
+  "saves.import_changed_meanwhile": "가져오지 않음: 가져오는 동안 여기 있는 {app} 저장 데이터가 바뀌어 아무것도 바꾸지 않았습니다. 바꾸려면 다시 가져오세요.",
   "saves.err_offer": "제공할 수 없습니다: {why}",
   "saves.err_scan": "그 피어에 물어볼 수 없습니다: {why}",
   "saves.import": "가져오기",

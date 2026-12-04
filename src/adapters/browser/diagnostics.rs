@@ -67,9 +67,9 @@ pub fn install_main_thread(writer: EventLogWriter) {
     tracing::info!("browser diagnostics: main-thread error/rejection capture installed");
 }
 
-// The worker runs as a separate bin crate (no shared lib), so its
+// The worker is its own package and shares no code with the app (plan P8), so its
 // `error`/`unhandledrejection` capture is a small inline routine in
-// `src/bin/entity-worker.rs` that routes to `tracing` (the worker has no
+// `worker/src/main.rs` that routes to `tracing` (the worker has no
 // Event Log writer; in-app forwarding over the wire is a noted follow-on,
 // out of this modest scope).
 

@@ -121,7 +121,7 @@ impl PeerManagementModel {
             sdk_count: peers.sdk_count(),
             rows,
             show_peer_create,
-            create_options: build_create_options(peers.primary_as_direct().is_some()),
+            create_options: build_create_options(peers.primary_is_direct()),
             create_open: self.create_open,
         }
     }

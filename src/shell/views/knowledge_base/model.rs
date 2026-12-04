@@ -458,7 +458,7 @@ impl KnowledgeBaseModel {
         // and this guard is compiled out on native entirely, so the
         // delete-to-empty unit tests keep their behaviour.
         #[cfg(target_arch = "wasm32")]
-        if entries.is_empty() && peers.primary_as_direct().is_none() {
+        if entries.is_empty() && !peers.primary_is_direct() {
             return;
         }
 

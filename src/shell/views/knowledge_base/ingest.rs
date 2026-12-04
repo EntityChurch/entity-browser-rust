@@ -114,7 +114,7 @@ pub fn ingest_embedded_docs(peers: &Peers) {
     // puts (`B-178` step 5), each awaited in turn, through `write_now` —
     // complete here on native, and on wasm the rest runs after the call —
     // idempotent via a per-path existence check.
-    if peers.primary_as_direct().is_some() {
+    if peers.primary_is_direct() {
         let writer = peers
             .writer_handle_for(&pid)
             .expect("knowledge_base ingest: primary present on Direct arm");
@@ -154,7 +154,7 @@ pub fn ingest_embedded_docs(peers: &Peers) {
     // `primary_as_direct().is_none()` ⇒ Worker; native is always
     // Direct so this block is also compile-gated to wasm.
     #[cfg(target_arch = "wasm32")]
-    if peers.primary_as_direct().is_none() {
+    if !peers.primary_is_direct() {
         let fp = corpus_fingerprint();
         if seed_fingerprint_matches(&fp) {
             tracing::info!(

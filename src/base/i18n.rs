@@ -2115,6 +2115,10 @@ pub const EN: &[(&str, Message)] = &[
         Message::Simple("Not imported: the {app} save already here could not be read, so it could not be backed up first. Nothing was changed."),
     ),
     (
+        "saves.import_changed_meanwhile",
+        Message::Simple("Not imported: the {app} save here changed during the import, so nothing was replaced. Import again to replace it."),
+    ),
+    (
         "saves.err_no_peer",
         Message::Simple("Connect to a peer first."),
     ),

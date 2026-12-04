@@ -22,15 +22,17 @@
 //!
 //! ## The finding this exists to pin
 //!
-//! Our publisher today (`src/domain/content_site/publish_writer.rs`) emits a hand-built
-//! `path → hash` **pointer mirror** plus the authored bodies, and **no HAMT trie
+//! Before B14 our publisher (`src/domain/content_site/publish_writer.rs`) emitted
+//! a `path → hash` **pointer mirror** plus the authored bodies, and **no HAMT trie
 //! nodes at all**. `the_signed_root_is_unwalkable_without_the_trie_nodes` is that
 //! layout, and it fails — silently, as `Ok(None)`, indistinguishable from "this
 //! page does not exist". That is the whole content of B14: the projection has to
-//! grow the trie closure, not just gain a manifest file.
+//! grow the trie closure, not just gain a manifest file. `signed_root.rs` does now.
 //!
-//! The harness lives in `tests/common/mod.rs`; `registry_static_resolve.rs`
-//! builds the naming layer on the same publisher.
+//! The harness lives in `tests/common/mod.rs` and publishes through our own
+//! emitter (`RootProjector` + `publish_writer`), so every origin below is the
+//! directory it wrote; `registry_static_resolve.rs` builds the naming layer on
+//! the same publisher.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -72,8 +74,8 @@ fn publish(seed: u8) -> common::Published {
     p.publish()
 }
 
-/// Today's projection: authored bodies + the pointer mirror, no trie nodes.
-fn todays_projection(p: &common::Published) -> Origin {
+/// The pre-B14 projection: authored bodies + the pointer mirror, no trie nodes.
+fn without_trie_nodes(p: &common::Published) -> Origin {
     p.full.without_trie_nodes(&p.leaf_hashes)
 }
 
@@ -113,7 +115,7 @@ fn a_pinned_consumer_walks_a_signed_root_over_a_static_origin() {
 #[test]
 fn the_signed_root_is_unwalkable_without_the_trie_nodes() {
     let p = publish(8);
-    let c = p.client(RecordingFetcher::new(todays_projection(&p)));
+    let c = p.client(RecordingFetcher::new(without_trie_nodes(&p)));
 
     // The root itself still verifies — signing is not the missing half.
     c.fetch_root().expect("the signed root verifies; only the walk is broken");
@@ -153,7 +155,7 @@ fn the_walk_names_exactly_the_blobs_a_static_publish_must_project() {
 
     eprintln!(
         "B14 projection sizing: {} authored page(s) → {} blob(s) fetched by the walk \
-         ({} interior node(s) our publisher does not emit today)",
+         ({} interior node(s) the walk had to fetch beyond the leaves)",
         leaves,
         closure.len(),
         closure.len() - leaves
@@ -186,7 +188,16 @@ fn the_trie_closure_is_measured_at_publication_scale() {
     let p = publisher.publish();
 
     let total_blobs = p.full.blobs.len();
-    let interior = total_blobs - N;
+    // The publisher's own count of the closure members it bound to no key.
+    let interior = p.report.trie_nodes;
+    // …and the files on disk agree with it: every leaf, every interior node,
+    // the head and its signature, and nothing else.
+    assert_eq!(
+        total_blobs,
+        N + interior + 2,
+        "the directory holds the {N} leaves, the {interior} interior node(s) `finish` \
+         reported, the head and the signature"
+    );
 
     assert!(interior > 0, "a {N}-key HAMT has interior nodes");
     assert!(

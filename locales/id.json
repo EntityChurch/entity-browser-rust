@@ -457,6 +457,7 @@
   "saves.err_no_save": "{app} tidak punya simpanan di peer ini.",
   "saves.err_unreadable": "Simpanan {app} ada di sini, tetapi tidak dapat dibaca dari penyimpanan perangkat ini.",
   "saves.import_kept_unreadable": "Tidak diimpor: simpanan {app} yang sudah ada tidak dapat dibaca, jadi tidak bisa dicadangkan dulu. Tidak ada yang diubah.",
+  "saves.import_changed_meanwhile": "Tidak diimpor: simpanan {app} di sini berubah selama impor, jadi tidak ada yang diganti. Impor lagi untuk menggantinya.",
   "saves.err_offer": "Tidak bisa menawarkannya: {why}",
   "saves.err_scan": "Tidak bisa menanyai peer itu: {why}",
   "saves.import": "Impor",

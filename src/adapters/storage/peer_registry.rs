@@ -350,7 +350,7 @@ mod tests {
 
     #[test]
     fn sync_tracks_a_created_peer() {
-        let mut pm = Peers::new_direct();
+        let mut pm = crate::adapters::entity::peers::PeerHost::new(Peers::new_direct());
         let mut reg = PeerRegistry::new(&pm);
         reg.sync(&pm);
         assert_eq!(read_registry(&pm).len(), 1);

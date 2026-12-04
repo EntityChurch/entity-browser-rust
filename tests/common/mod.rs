@@ -1,11 +1,13 @@
-//! Shared harness for the static-publish tests: a peer that authors entities,
-//! signs a root over them, and **projects** the result as the files a bucket
-//! would serve.
+//! Shared harness for the static-publish tests: entities authored into **our
+//! publisher** (`RootProjector` + `publish_writer`, the lib's exports), the
+//! directory it writes, and that directory read back as the files a bucket
+//! would serve. It restates none of the projection: until 2026-11-24 it built
+//! its own trie and closure over a live peer, *"mirroring"* `publish`, so these
+//! tests walked a layout our publisher might not write.
 //!
 //! Used by `published_root_walk.rs` (does the trust chain compose?) and
 //! `registry_static_resolve.rs` (does it compose across a registry and two
-//! domains?). Native only; `entity-tree` / `entity-wire` are test-only
-//! dev-deps — see `Cargo.toml`.
+//! domains?). Native only.
 
 #![cfg(not(target_arch = "wasm32"))]
 #![allow(dead_code)] // each test crate uses a different subset
@@ -14,12 +16,16 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
+use std::path::{Path, PathBuf};
+
+use entity_browser_rust::{
+    crack_pointer, emit_registry, read_prior_head, write_entity, write_hash_pointer, BindingSpec,
+    DirFetcher, RootProjector, SignedRootReport, REGISTRY_DEFAULT_TTL_MS,
+};
 use entity_crypto::{KeyType, Keypair};
 use entity_entity::Entity;
-use entity_hash::{invariant_signature_path, Hash};
+use entity_hash::Hash;
 use entity_peer::published_root::{ContentFetcher, PublishedRootClient};
-use entity_peer::PeerBuilder;
-use entity_store::ContentStore;
 
 /// Drive one awaited read or write to completion from a synchronous test, on a
 /// runtime of its own. The stores here are in memory, so nothing pends for
@@ -55,9 +61,9 @@ pub struct Origin {
 }
 
 impl Origin {
-    /// Everything except the trie nodes — today's projection
-    /// (`domain/content_site/publish_writer.rs`): authored bodies plus the pointer
-    /// mirror, and nothing a signed root can be walked through.
+    /// The authored bodies and the pointer mirror, without the trie closure:
+    /// the projection before B14 (`publish_writer` alone), which nothing a
+    /// signed root can be walked through.
     pub fn without_trie_nodes(&self, leaves: &BTreeSet<Hash>) -> Origin {
         let mut o = self.clone();
         o.blobs.retain(|h, _| leaves.contains(h));
@@ -73,11 +79,14 @@ pub struct Published {
     pub peer_id: String,
     pub pubkey: Vec<u8>,
     pub key_type: KeyType,
-    /// The correct projection: authored leaves **and** the trie closure.
+    /// What our publisher wrote, read back off the directory: authored leaves,
+    /// the trie closure, the head, its signature and any hash-only body.
     pub full: Origin,
     /// Every authored leaf (not trie nodes) in this publish.
     pub leaf_hashes: BTreeSet<Hash>,
     pub seq: u64,
+    /// `RootProjector::finish`'s own account of what it committed to.
+    pub report: SignedRootReport,
 }
 
 impl Published {
@@ -91,29 +100,50 @@ impl Published {
     }
 }
 
-/// A live publisher. Kept alive across publishes so `seq` can advance — the
-/// state a one-shot helper cannot express.
+/// What a test bound at a key: a body, or a second key for a body already
+/// bound (the registry's by-name index).
+enum Bound {
+    Body(Entity),
+    Hash(Hash),
+}
+
+/// A publisher **over our own emitter**. A test authors into it; each
+/// [`Self::publish`] then does what `entity-browser publish` does with a
+/// directory (`content_site::publish`): read the prior head, clean, build a
+/// fresh [`RootProjector`] that continues the sequence, write every entity
+/// through `publish_writer`, and `finish`. The [`Origin`] a test hands a
+/// consumer is the directory read back, so the reader under test walks the
+/// bytes we ship, not a restatement of them.
 pub struct Publisher {
-    peer: entity_peer::Peer,
+    seed: u8,
+    /// The same identity the projector signs with, derived again from the seed
+    /// (`Keypair` is not `Clone`): what lets a test sign registry bindings with
+    /// the publishing key. The projector keeps its own copy private.
     keypair: Keypair,
     peer_id: String,
-    /// Peer-relative key → hash. The trie is built over exactly this, which is
-    /// the `tracking-config`-over-a-prefix shape rather than the whole store.
-    bindings: RefCell<BTreeMap<String, Hash>>,
+    /// The one directory every publish of this publisher goes to, so `seq` is
+    /// carried the way the CLI carries it: across a clean, from the files.
+    dir: tempfile::TempDir,
+    bindings: RefCell<BTreeMap<String, Bound>>,
+    /// Bodies reachable by hash only (`RootProjector::put_only`).
+    hash_only: RefCell<BTreeMap<Hash, Entity>>,
 }
 
 impl Publisher {
     pub fn new(seed: u8) -> Self {
-        // `Keypair` is not `Clone`, and the peer consumes one — so derive the
-        // same identity twice from the seed. Holding our own copy is what lets
-        // a test sign registry bindings with the publishing peer's key.
         let keypair = Keypair::from_seed([seed; 32]);
-        let peer = PeerBuilder::new()
-            .keypair(Keypair::from_seed([seed; 32]))
-            .build()
-            .expect("publisher peer builds");
-        let peer_id = peer.peer_id().to_string();
-        Self { peer, keypair, peer_id, bindings: RefCell::new(BTreeMap::new()) }
+        let peer_id = RootProjector::new(Keypair::from_seed([seed; 32]))
+            .expect("publisher projector builds")
+            .peer_id()
+            .to_string();
+        Self {
+            seed,
+            keypair,
+            peer_id,
+            dir: tempfile::tempdir().expect("a publish directory"),
+            bindings: RefCell::new(BTreeMap::new()),
+            hash_only: RefCell::new(BTreeMap::new()),
+        }
     }
 
     pub fn peer_id(&self) -> &str {
@@ -129,154 +159,230 @@ impl Publisher {
     /// `signer` field rather than from a path).
     pub fn put(&self, entity: Entity) -> Hash {
         let h = entity.content_hash;
-        self.peer.shared().content_store.put(entity).expect("content put");
+        self.hash_only.borrow_mut().insert(h, entity);
         h
     }
 
     /// Author an entity at a peer-relative key. The key is what a consumer
     /// passes to `PublishedRootClient::resolve`.
     pub fn bind(&self, rel_key: &str, entity: Entity) -> Hash {
-        let hash = self.put(entity);
-        self.bind_hash(rel_key, hash);
+        let hash = entity.content_hash;
+        self.bindings.borrow_mut().insert(rel_key.to_string(), Bound::Body(entity));
         hash
     }
 
-    /// Bind an already-stored hash at a peer-relative key.
+    /// Bind a hash already bound as a body under another key.
     pub fn bind_hash(&self, rel_key: &str, hash: Hash) {
-        self.peer
-            .shared()
-            .location_index
-            .set(&format!("/{}/{}", self.peer_id, rel_key), hash);
-        self.bindings.borrow_mut().insert(rel_key.to_string(), hash);
+        self.bindings.borrow_mut().insert(rel_key.to_string(), Bound::Hash(hash));
     }
 
-    /// Build a HAMT over everything bound so far, sign the root, and project
-    /// the result as static files. Mirrors what `entity-browser publish` does,
-    /// minus the disk write.
+    /// Publish everything authored so far into this publisher's directory and
+    /// read the result back.
     pub fn publish(&self) -> Published {
-        wait(self.publish_async())
-    }
-
-    async fn publish_async(&self) -> Published {
-        let shared = self.peer.shared();
-        let bindings = self.bindings.borrow().clone();
-
-        let root = entity_tree::trie::build_trie(shared.content_store.as_ref(), &bindings)
-            .expect("trie builds");
-
-        // Default prefix is the peer-qualified `/{peer_id}/`, which is what the
-        // keys above are relative to.
-        let head = self.peer.publish_root_async(root).await.expect("publishes a signed root");
-        assert_eq!(
-            self.peer.published_root_head_async().await.expect("the head pointer reads"),
-            Some(head),
-            "the head pointer must serve what we just published"
-        );
-
-        // `manifest` is the 3-key WIRE entity — `verify_signed_root` reads its
-        // `content_hash` — while content blobs are the 2-key bare hashable
-        // form, which is what our `content/` files already carry.
-        let manifest_entity = shared
-            .content_store
-            .load(&head)
-            .await
-            .expect("the head reads")
-            .expect("head is stored");
-        let manifest = entity_wire::encode_entity(&manifest_entity);
-        let seq = entity_types::PublishedRootData::from_entity(&manifest_entity)
-            .expect("head decodes as a published-root")
-            .seq;
-
-        let sig_path = invariant_signature_path(&self.peer_id, &head);
-        let signature = match shared.location_index.get(&sig_path) {
-            Some(h) => {
-                let e = shared
-                    .content_store
-                    .load(&h)
-                    .await
-                    .expect("the signature reads")
-                    .expect("signature entity is stored");
-                Some(entity_ecf::ecf_for_hash(&e.entity_type, &e.data))
+        let base = self.dir.path();
+        // Read before the clean, as `content_site::publish` does: the head is
+        // in what the clean deletes.
+        let prior = read_prior_head(base, &self.peer_id).expect("the prior head reads");
+        for entry in std::fs::read_dir(base).expect("the publish directory lists") {
+            let path = entry.expect("a directory entry").path();
+            if path.is_dir() {
+                std::fs::remove_dir_all(&path).expect("clean");
+            } else {
+                std::fs::remove_file(&path).expect("clean");
             }
-            None => None,
-        };
-        assert!(
-            signature.is_some(),
-            "publisher must bind a signature at the invariant path {sig_path}"
-        );
+        }
 
-        let bare = |h: Hash| {
-            let store = shared.content_store.clone();
-            async move {
-                let e = store.load(&h).await.expect("an in-memory store reads")?;
-                Some(entity_ecf::ecf_for_hash(&e.entity_type, &e.data))
-            }
-        };
-
-        let mut full = Origin {
-            manifest,
-            signature,
-            head_hex: head.to_hex(),
-            ..Default::default()
-        };
-
-        // The authored leaves, and the pointer mirror over them.
+        let mut root = RootProjector::new(Keypair::from_seed([self.seed; 32]))
+            .expect("publisher projector builds");
+        if let Some(prior) = &prior {
+            root.adopt_prior_head_bytes(prior).expect("the prior head is ours");
+        }
+        for entity in self.hash_only.borrow().values() {
+            root.put_only(entity);
+        }
+        let bindings = self.bindings.borrow();
         let mut leaf_hashes = BTreeSet::new();
-        for (key, h) in &bindings {
-            if let Some(bytes) = bare(*h).await {
-                leaf_hashes.insert(*h);
-                full.blobs.insert(*h, bytes);
-            }
-            full.pointers
-                .insert(format!("/{}/{}", self.peer_id, key), *h);
-        }
-
-        // The trie closure. These appear in NO location-index listing — they
-        // are reachable only by hash from the signed root, which is why a
-        // projector that enumerates bindings emits an unwalkable tree.
-        for h in trie_closure(shared.content_store.as_ref(), root).await {
-            if let Some(bytes) = bare(h).await {
-                full.blobs.insert(h, bytes);
+        // Bodies first, so a second key names a body the projector holds.
+        for (key, bound) in bindings.iter() {
+            if let Bound::Body(entity) = bound {
+                write_entity(base, &self.peer_id, key, entity, Some(&mut root))
+                    .expect("the body writes");
+                leaf_hashes.insert(entity.content_hash);
             }
         }
-
-        Published {
-            peer_id: self.peer_id.clone(),
-            pubkey: shared.keypair.public_key_bytes(),
-            key_type: shared.keypair.key_type(),
-            full,
-            leaf_hashes,
-            seq,
+        for (key, bound) in bindings.iter() {
+            if let Bound::Hash(hash) = bound {
+                write_hash_pointer(base, &self.peer_id, key, hash).expect("the pointer writes");
+                root.record_hash(&self.peer_id, key, *hash);
+                leaf_hashes.insert(*hash);
+            }
         }
+        let report = root.finish(base).expect("the signed root publishes");
+        let expected = bindings.iter().map(|(key, bound)| {
+            let want = match bound {
+                Bound::Body(e) => e.content_hash,
+                Bound::Hash(h) => *h,
+            };
+            (key.clone(), want)
+        });
+        let published = read_published(base, &self.keypair, report, leaf_hashes, expected);
+        assert_eq!(published.peer_id, self.peer_id, "the projector signs as this publisher");
+        published
     }
 }
 
-/// Transitive hash closure of a trie root, by walking node bodies for embedded
-/// 33-byte hashes. Deliberately structure-agnostic: a publisher must not need
-/// to know the HAMT's internal encoding to project it, and if that assumption
-/// is wrong this is where it shows.
-///
-/// Reads wait (`ContentStore::load`); these stores are in memory, so a read
-/// error is a broken test and panics rather than reading as *not held*.
-pub async fn trie_closure(store: &dyn ContentStore, root: Hash) -> BTreeSet<Hash> {
-    let mut seen = BTreeSet::new();
-    let mut queue = vec![root];
-    while let Some(h) = queue.pop() {
-        if !seen.insert(h) {
-            continue;
+/// A directory our publisher wrote, read back — after checking that it walks
+/// through the fetcher `publish --verify` uses, and that each `(key, hash)` in
+/// `expected` resolves from it to that hash.
+fn read_published(
+    base: &Path,
+    keypair: &Keypair,
+    report: SignedRootReport,
+    leaf_hashes: BTreeSet<Hash>,
+    expected: impl IntoIterator<Item = (String, Hash)>,
+) -> Published {
+    let peer_id = keypair.peer_id().to_string();
+    let full = Origin::read(base, &peer_id, &report.head_hex);
+    let seq = report.seq;
+    let published = Published {
+        peer_id: peer_id.clone(),
+        pubkey: keypair.public_key_bytes().to_vec(),
+        key_type: keypair.key_type(),
+        full,
+        leaf_hashes,
+        seq,
+        report,
+    };
+
+    let client = published.client(DirFetcher::new(base, &peer_id));
+    let root_seen = client.fetch_root().expect("the published directory verifies");
+    assert_eq!(root_seen.seq, published.seq, "the directory serves the head just published");
+    for (key, want) in expected {
+        let got = client
+            .resolve(&key)
+            .unwrap_or_else(|e| panic!("{key} resolves from the directory: {e}"))
+            .unwrap_or_else(|| panic!("{key} is in the published directory"));
+        assert_eq!(got.content_hash, want, "{key} resolves to what was bound");
+    }
+    published
+}
+
+// ---------------------------------------------------------------------------
+// A registry, through our registry emitter
+// ---------------------------------------------------------------------------
+
+/// A static registry exactly as `entity-browser registry` writes it.
+pub struct PublishedRegistry {
+    pub published: Published,
+    /// Normalized name → the hash of the binding issued for it.
+    pub bindings: BTreeMap<String, Hash>,
+}
+
+impl PublishedRegistry {
+    pub fn binding(&self, name: &str) -> Hash {
+        self.bindings[name]
+    }
+}
+
+/// Issue `name → peer-id` for each pair through `emit_registry`, with the
+/// default TTL and the wall clock (the resolver checks `issued_at + ttl`
+/// against `now_ms()`), each binding advertising `https://{name}` as its origin
+/// (arch D10: the emitter refuses a binding with none).
+pub fn publish_registry(seed: u8, names: &[(&str, &str)]) -> PublishedRegistry {
+    let dir = tempfile::tempdir().expect("a registry directory");
+    let specs: Vec<BindingSpec> = names
+        .iter()
+        .map(|(name, peer)| BindingSpec {
+            name: name.to_string(),
+            target_peer_id: peer.to_string(),
+            origin: Some(format!("https://{name}")),
+        })
+        .collect();
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("a clock after 1970")
+        .as_millis() as u64;
+    let report = emit_registry(
+        dir.path(),
+        Keypair::from_seed([seed; 32]),
+        &specs,
+        REGISTRY_DEFAULT_TTL_MS,
+        now_ms,
+    )
+    .expect("the registry emits");
+    let keypair = Keypair::from_seed([seed; 32]);
+    let rid = report.registry_peer_id.clone();
+    let bindings: BTreeMap<String, Hash> =
+        report.bindings.iter().map(|b| (b.name.clone(), b.binding_hash)).collect();
+    // Each by-name key resolves, from the signed root, to its binding.
+    let expected: Vec<(String, Hash)> = bindings
+        .iter()
+        .map(|(name, h)| {
+            let key = entity_registry::by_name_pointer_path(&rid, name);
+            let rel = key.strip_prefix(&format!("/{rid}/")).expect("peer-qualified").to_string();
+            (rel, *h)
+        })
+        .collect();
+    let leaves = bindings.values().copied().collect();
+    let published = read_published(dir.path(), &keypair, report.root, leaves, expected);
+    assert_eq!(published.peer_id, rid, "the registry is published under its own key");
+    PublishedRegistry { published, bindings }
+}
+
+impl Origin {
+    /// The files `RootProjector::finish` and `publish_writer` wrote under
+    /// `base` for `peer_id`, as an origin a test can serve or tamper with. The
+    /// manifest and signature come through [`DirFetcher`]; the blobs are
+    /// `content/{aa}/{bb}/{hex}`; the pointers are every `{peer_id}/….bin`.
+    fn read(base: &Path, peer_id: &str, head_hex: &str) -> Origin {
+        let fetcher = DirFetcher::new(base, peer_id);
+        let head = hash_from_hex(head_hex);
+        let mut origin = Origin {
+            manifest: fetcher.manifest().expect("the manifest reads"),
+            signature: fetcher.signature_for(&head).expect("the signature reads"),
+            head_hex: head_hex.to_string(),
+            ..Default::default()
+        };
+        for path in files_under(&base.join("content")) {
+            let name = path.file_name().and_then(|n| n.to_str()).expect("a hex file name");
+            let hash = hash_from_hex(name);
+            origin.blobs.insert(hash, std::fs::read(&path).expect("a blob reads"));
         }
-        let Some(entity) = store.load(&h).await.expect("an in-memory store reads") else { continue };
-        for w in entity.data.windows(33) {
-            if let Ok(candidate) = Hash::from_bytes(w) {
-                if !seen.contains(&candidate)
-                    && store.load(&candidate).await.expect("an in-memory store reads").is_some()
-                {
-                    queue.push(candidate);
-                }
+        let peer_root = base.join(peer_id);
+        for path in files_under(&peer_root) {
+            let rel = path.strip_prefix(&peer_root).expect("under the peer root");
+            let Some(key) = rel.to_str().and_then(|r| r.strip_suffix(".bin")) else { continue };
+            let bytes = std::fs::read(&path).expect("a pointer reads");
+            let hash = crack_pointer(&bytes).expect("a .bin is a system/hash pointer");
+            origin.pointers.insert(format!("/{peer_id}/{key}"), hash);
+        }
+        origin
+    }
+}
+
+fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else { continue };
+        for entry in entries {
+            let path = entry.expect("a directory entry").path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                out.push(path);
             }
         }
     }
-    seen
+    out
+}
+
+fn hash_from_hex(hex: &str) -> Hash {
+    let bytes: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("hex"))
+        .collect();
+    Hash::from_bytes(&bytes).expect("a hash")
 }
 
 // ---------------------------------------------------------------------------

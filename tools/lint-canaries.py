@@ -153,6 +153,11 @@ CANARIES = {
     "python3 tools/i18n_drift_check.py": [
         ("EN reworded, locales not", [("replace", "src/base/i18n.rs", '("btn.cancel", Message::Simple("Cancel"))', '("btn.cancel", Message::Simple("Cancel it"))')], "btn.cancel"),
     ],
+    "python3 tools/memory-index-check.py": [
+        ("an entry its row does not count", [("append", "docs/agents/memory/testing-and-the-gates.md", "- **a canary entry.**\n")], "testing-and-the-gates.md"),
+        ("an area file with no row", [("new", "docs/agents/memory/lint-canary.md", "- **a canary entry.**\n")], "lint-canary.md"),
+        ("a total off its column", [("replace", "docs/agents/memory/INDEX.md", " entries**, the sum of the column", "0 entries**, the sum of the column")], "the total says"),
+    ],
     "./tools/agents-size-lint.sh": [
         ("AGENTS.md over its cap", [("append", "AGENTS.md", "x" * 2048 + "\n")], "AGENTS.md"),
     ],

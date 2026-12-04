@@ -462,6 +462,7 @@
   "saves.err_no_save": "{app} non ha salvataggi su questo peer.",
   "saves.err_unreadable": "Il salvataggio di {app} è qui, ma non è stato possibile leggerlo dalla memoria di questo dispositivo.",
   "saves.import_kept_unreadable": "Non importato: il salvataggio di {app} già presente non è leggibile, quindi non è stato possibile farne prima un backup. Nulla è cambiato.",
+  "saves.import_changed_meanwhile": "Non importato: il salvataggio di {app} presente qui è cambiato durante l’importazione, quindi non è stato sostituito nulla. Importa di nuovo per sostituirlo.",
   "saves.err_offer": "Impossibile offrirlo: {why}",
   "saves.err_scan": "Impossibile interrogare quel peer: {why}",
   "saves.import": "Importa",

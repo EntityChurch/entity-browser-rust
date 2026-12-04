@@ -499,6 +499,41 @@ impl WriterHandle {
         }
     }
 
+    /// **A remove bound to what was read** (`B-184`): it lands only while
+    /// `path` is still bound to `expected`; bound to anything else, or to
+    /// nothing, it answers [`Over::Moved`] and removes nothing. Use
+    /// [`crate::adapters::entity::peers::Peers::remove_if`], which re-reads and
+    /// asks again, rather than calling this directly.
+    ///
+    /// Direct: the dispatched `ctx.remove_cas` (`409` = [`Over::Moved`]).
+    /// Worker: `proxy.remove_cas`.
+    pub fn remove_over(&self, path: String, expected: entity_hash::Hash) -> OverFuture {
+        match self {
+            WriterHandle::Direct(ctx) => {
+                let fut = ctx.remove_cas(&path, expected);
+                Box::pin(async move {
+                    match fut.await {
+                        Ok(()) => Ok(Over::Bound),
+                        Err(entity_sdk::SdkError::Conflict { .. }) => Ok(Over::Moved),
+                        Err(e) => Err(format!("direct remove {path}: {e}")),
+                    }
+                })
+            }
+            #[cfg(target_arch = "wasm32")]
+            WriterHandle::Worker { proxy, peer_id } => {
+                let (proxy, pid) = (proxy.clone(), peer_id.clone());
+                Box::pin(async move {
+                    let expected = entity_wasm_worker_protocol::WireHash::from(expected);
+                    match proxy.remove_cas(pid, path.clone(), expected).await {
+                        Ok(None) => Ok(Over::Bound),
+                        Ok(Some(_moved)) => Ok(Over::Moved),
+                        Err(e) => Err(format!("worker remove {path}: {e:?}")),
+                    }
+                })
+            }
+        }
+    }
+
     /// Fire-and-forget remove at `path`. Same shape as `put`.
     pub fn remove(&self, path: String) {
         match self {
@@ -897,7 +932,9 @@ pub fn read_for_render(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Copied {
     /// Written (queued: [`crate::shell::monitor::save_ack`] says when it is on disk).
-    Done,
+    /// Carries the hash `from` was bound to when it was read: what was copied,
+    /// so a write that replaces `from` can bind on it (`B-184` item 6).
+    Done(entity_hash::Hash),
     /// Nothing was bound at `from`.
     Nothing,
     /// Something is bound at `from` and could not be read. Nothing was written.
@@ -914,8 +951,9 @@ pub fn copy_entity(writer: &WriterHandle, from: String, to: String, done: impl F
     run_local(async move {
         match writer.load_at(&from).await {
             Ok(Some(e)) => {
+                let copied = e.content_hash;
                 writer.put(to, e);
-                done(Copied::Done);
+                done(Copied::Done(copied));
             }
             Ok(None) => {
                 tracing::warn!(from = %from, "copy_entity: nothing to copy");
@@ -1373,7 +1411,7 @@ pub(crate) mod tests {
         // Awaited: a seed is kept before it is seen (`B-178` step 5).
         peers.put_and_wait(&pid, &from, big.clone(), 0).await.expect("the fixture is kept");
         assert_eq!(writer.load_at(&from).await.unwrap().unwrap().data, big.data);
-        copy_entity(&writer, from, to.clone(), |c| assert_eq!(c, Copied::Done));
+        copy_entity(&writer, from, to.clone(), |c| assert!(matches!(c, Copied::Done(_))));
         assert_eq!(peers.entity_hash(&pid, &to), Some(big.content_hash), "copied whole");
         assert!(writer.load_at(&format!("/{pid}/app/test/absent")).await.unwrap().is_none());
     }

@@ -1,6 +1,5 @@
 # Canonical docs (read since 2026-11-23). A path here is cited as NOT ours or as gone, on purpose.
 src/action_event.rs  # deleted 2026-11-22; STATUS.md, SPEC-AMBIGUITIES.md and the tree-refactor design cite it as history
-src/lib.rs  # SHELL.md's table of the upstream entity-shell crate (bindings/shell/src/), not this repo
 src/dispatcher.rs  # SHELL.md: the upstream entity-shell crate's file
 src/shell.rs  # SHELL.md: the upstream entity-shell crate's file
 src/binding.rs  # SHELL.md: the upstream entity-shell crate's file

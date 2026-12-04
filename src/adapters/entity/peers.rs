@@ -667,22 +667,6 @@ impl Sdk {
     // holds its own `PeerManager`. See the peer-arm escape-hatch
     // hardening review.
 
-    /// Returns shared peer runtime state for the Direct arm.
-    /// The Worker arm has no analogue (the worker host owns shared
-    /// state in its own context) and returns `None`. Treat as a
-    /// Direct-only escape hatch — `None` means either the peer is
-    /// unknown or it lives on a Worker SDK.
-    pub fn direct_peer_shared(
-        &self,
-        peer_id: &str,
-    ) -> Option<std::sync::Arc<entity_peer::PeerShared>> {
-        match self {
-            Sdk::Direct(pm) => pm.peer_shared(peer_id),
-            #[cfg(target_arch = "wasm32")]
-            Sdk::Worker(_) => None,
-        }
-    }
-
     /// Start this peer's kernel extension engines — the subscription **delivery**
     /// loop and the EXTENSION-NETWORK `PeerLink` bind.
     ///
@@ -699,7 +683,7 @@ impl Sdk {
         match self {
             Sdk::Direct(pm) => match pm.sdk().peer(peer_id) {
                 Some(ctx) => {
-                    ctx.peer().start_engines(&ctx.peer_shared());
+                    ctx.start_engines();
                     EnginesStart::Started
                 }
                 None => EnginesStart::Unknown,
@@ -768,17 +752,6 @@ impl Sdk {
             Sdk::Direct(pm) => pm.register_backend_peer(peer_id, label, listen_addresses),
             #[cfg(target_arch = "wasm32")]
             Sdk::Worker(_) => panic!("Peers::register_backend_peer not supported on Worker arm (use Request::RegisterBackendPeer)"),
-        }
-    }
-
-    /// Direct-only: access an underlying entity-peer instance. Panics on
-    /// Worker. Gated by `native-ws` to match PeerManager.
-    #[cfg(feature = "native-ws")]
-    pub fn peer(&self, peer_id: &str) -> Option<&entity_peer::Peer> {
-        match self {
-            Sdk::Direct(pm) => pm.peer(peer_id),
-            #[cfg(target_arch = "wasm32")]
-            Sdk::Worker(_) => panic!("Peers::peer not supported on Worker arm"),
         }
     }
 
@@ -1421,9 +1394,43 @@ pub(crate) mod race {
         }
     }
 
-    pub(super) fn fire(path: &str) {
+    pub(crate) fn fire(path: &str) {
         if let Some(f) = BETWEEN.with(|b| b.borrow_mut().take()) {
             f(path);
+        }
+    }
+}
+
+/// A bound write's future, polled once in the pass: a native store answers
+/// there. Otherwise it is spawned and answered [`Rewrite::Sent`], numbered
+/// before this returns so a save mark taken after the call waits for it
+/// (`writer_handle::fence`). `then` runs only on [`Rewrite::Wrote`].
+fn poll_or_spawn(
+    fut: std::pin::Pin<Box<dyn std::future::Future<Output = Rewrite>>>,
+    then: impl FnOnce() + 'static,
+) -> Rewrite {
+    let mut fut = Box::pin(async move {
+        let done = fut.await;
+        if done == Rewrite::Wrote {
+            then();
+        }
+        done
+    });
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    match std::future::Future::poll(fut.as_mut(), &mut cx) {
+        std::task::Poll::Ready(done) => done,
+        std::task::Poll::Pending => {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let id = crate::adapters::entity::writer_handle::fence::begin();
+                wasm_bindgen_futures::spawn_local(async move {
+                    let done = fut.await;
+                    crate::adapters::entity::writer_handle::fence::end(id, done != Rewrite::Refused);
+                });
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            tracing::error!("rewrite: a native store pended on a write; it was not completed");
+            Rewrite::Sent
         }
     }
 }
@@ -1453,16 +1460,48 @@ async fn rewrite_over<F>(
     writer: crate::adapters::entity::writer_handle::WriterHandle,
     path: String,
     derive: F,
-    mut entity: Entity,
-    mut expected: Option<entity_hash::Hash>,
+    entity: Entity,
+    expected: Option<entity_hash::Hash>,
 ) -> Rewrite
 where
     F: Fn(Option<&Entity>) -> Option<Entity>,
 {
+    let derive = move |now: Option<&Entity>| derive(now).map(Change::Put);
+    change_over(writer, path, derive, Change::Put(entity), expected).await
+}
+
+/// What a derive asks of the path it read: write over it, or remove it.
+enum Change {
+    Put(Entity),
+    /// Remove what was read. Only ever derived from a read that found
+    /// something, so it always carries a hash to bind on.
+    Remove,
+}
+
+/// ⭐ The one bound-write loop, for a put and a remove alike (`B-178`,
+/// `B-184`): write bound on `expected`; on [`Over::Moved`](crate::adapters::entity::writer_handle::Over::Moved)
+/// re-read awaited, derive again, retry, at most [`REWRITE_ATTEMPTS`].
+async fn change_over<F>(
+    writer: crate::adapters::entity::writer_handle::WriterHandle,
+    path: String,
+    derive: F,
+    mut change: Change,
+    mut expected: Option<entity_hash::Hash>,
+) -> Rewrite
+where
+    F: Fn(Option<&Entity>) -> Option<Change>,
+{
+    use crate::adapters::entity::writer_handle::Over;
     for attempt in 1..=REWRITE_ATTEMPTS {
-        match writer.put_over(path.clone(), entity, expected).await {
-            Ok(crate::adapters::entity::writer_handle::Over::Bound) => return Rewrite::Wrote,
-            Ok(crate::adapters::entity::writer_handle::Over::Moved) => {}
+        let over = match (change, expected) {
+            (Change::Put(entity), expected) => writer.put_over(path.clone(), entity, expected).await,
+            (Change::Remove, Some(read)) => writer.remove_over(path.clone(), read).await,
+            // Nothing was read, so there is nothing to remove.
+            (Change::Remove, None) => return Rewrite::Left,
+        };
+        match over {
+            Ok(Over::Bound) => return Rewrite::Wrote,
+            Ok(Over::Moved) => {}
             Err(e) => {
                 tracing::warn!(path = %path, error = %e, "rewrite: the write was refused");
                 return Rewrite::Refused;
@@ -1480,13 +1519,21 @@ where
             }
         };
         expected = now.as_ref().map(|e| e.content_hash);
-        entity = match derive(now.as_ref()) {
-            Some(e) => e,
+        change = match derive(now.as_ref()) {
+            Some(c) => c,
             None => return Rewrite::Left,
         };
     }
     tracing::warn!(path = %path, attempts = REWRITE_ATTEMPTS, "rewrite: the path kept moving; nothing is written");
     Rewrite::Refused
+}
+
+/// A removal's derive: remove what is there while `remove` says so of it.
+fn remove_when<P>(remove: P) -> impl Fn(Option<&Entity>) -> Option<Change>
+where
+    P: Fn(&Entity) -> bool,
+{
+    move |now| now.filter(|e| remove(e)).map(|_| Change::Remove)
 }
 
 /// A store's four answers as a write reads them (the Direct arm).
@@ -1574,6 +1621,139 @@ pub fn write_base_of_mirror(read: MirrorRead<Entity>, path: &str) -> WriteBase {
             WriteBase::NotYet
         }
         MirrorRead::NotSeeded | MirrorRead::Unreadable => WriteBase::NotYet,
+    }
+}
+
+/// ⛔ **The owner face of [`Peers`]: which peers exist, and how they are hosted.**
+///
+/// `Peers` is what every surface holds: reads, dispatched writes, `execute`, the
+/// peer-scoped connection verbs. The verbs that create, delete, attach or rewire a
+/// peer, and the Direct SDK itself, are on this type and nowhere else (their bodies
+/// are `Peers`' private methods, in this module). `EntityApp` holds the one
+/// `PeerHost` and lends `&Peers` (through `Deref`) to windows, views and the domain,
+/// so a surface **cannot** call an owner verb: a `&Peers` has no road back to its
+/// host. A window that needs one emits an `Action`, and the composition root
+/// (`shell/app/`) performs it, as `DeletePeer` always has.
+///
+/// Held only at the composition root: `escape_hatch_budget`'s
+/// `the_owner_face_is_held_only_at_the_composition_root` names every file that
+/// names this type in shipped code.
+pub struct PeerHost {
+    peers: Peers,
+}
+
+impl std::ops::Deref for PeerHost {
+    type Target = Peers;
+    fn deref(&self) -> &Peers {
+        &self.peers
+    }
+}
+
+impl PeerHost {
+    /// Take ownership of `peers` as the app's one host.
+    pub fn new(peers: Peers) -> Self {
+        Self { peers }
+    }
+
+    /// See `Peers::set_webrtc_peer`: record whether `peer_id` was armed with a
+    /// late establisher (reachability follows the arm).
+    pub fn set_webrtc_peer(&mut self, peer_id: &str, has_establisher: bool) -> bool {
+        self.peers.set_webrtc_peer(peer_id, has_establisher)
+    }
+
+    /// Start `peer_id`'s kernel engines (Direct arm; idempotent).
+    pub fn start_engines(&self, peer_id: &str) -> EnginesStart {
+        self.peers.start_engines(peer_id)
+    }
+
+    /// The **primary** Direct manager, `None` on Worker. A surface asks
+    /// [`Peers::primary_is_direct`] instead.
+    // Native callers are tests only; the app is wasm.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub fn primary_as_direct(&self) -> Option<&entity_sdk::PeerManager> {
+        self.peers.primary_as_direct()
+    }
+
+    /// L0 SDK access on the primary. Panics if the primary is not Direct.
+    pub fn sdk_primary(&self) -> &entity_sdk::EntitySDK {
+        self.peers.sdk_primary()
+    }
+
+    /// Mutable L0 SDK access on the primary. Panics on non-Direct.
+    pub fn sdk_mut_primary(&mut self) -> &mut entity_sdk::EntitySDK {
+        self.peers.sdk_mut_primary()
+    }
+
+    /// Register the persisted frontend peers on the primary.
+    pub fn load_persisted_primary(&mut self, persisted: Vec<entity_sdk::PersistedPeer>) {
+        self.peers.load_persisted_primary(persisted)
+    }
+
+    /// Create a new peer on the primary.
+    pub fn create_new_peer(&mut self, label: Option<String>) -> CreatePeerFuture<'static> {
+        self.peers.create_new_peer(label)
+    }
+
+    /// Route a peer already built over its own IndexedDB store.
+    #[cfg(target_arch = "wasm32")]
+    pub fn insert_built_idb_peer(
+        &mut self,
+        ctx: entity_sdk::PeerContext,
+        label: Option<String>,
+    ) -> Result<String, String> {
+        self.peers.insert_built_idb_peer(ctx, label)
+    }
+
+    /// Reopen a persisted this-tab (IndexedDB) peer from its seed.
+    #[cfg(target_arch = "wasm32")]
+    pub async fn replay_persisted_idb_peer(
+        &mut self,
+        keypair: entity_crypto::Keypair,
+        label: Option<String>,
+    ) -> Result<String, String> {
+        self.peers.replay_persisted_idb_peer(keypair, label).await
+    }
+
+    /// Delete `peer_id` from whichever SDK hosts it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn delete_peer(
+        &mut self,
+        peer_id: &str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, String>> + Send>> {
+        self.peers.delete_peer(peer_id)
+    }
+
+    /// Delete `peer_id` from whichever SDK hosts it.
+    #[cfg(target_arch = "wasm32")]
+    pub fn delete_peer(
+        &mut self,
+        peer_id: &str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, String>>>> {
+        self.peers.delete_peer(peer_id)
+    }
+
+    /// Register a backend-hosted peer on the primary.
+    // Native callers are tests only; the app is wasm.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub fn register_backend_peer_primary(
+        &mut self,
+        peer_id: String,
+        label: Option<String>,
+        listen_addresses: Vec<String>,
+    ) -> bool {
+        self.peers.register_backend_peer_primary(peer_id, label, listen_addresses)
+    }
+
+    /// Set (or clear) `peer_id`'s display label on whichever SDK hosts it,
+    /// keeping the rest of its metadata.
+    pub fn set_peer_label(&mut self, peer_id: &str, label: Option<String>) -> Result<(), String> {
+        self.peers.set_peer_label(peer_id, label)
+    }
+
+    /// Attach a Worker SDK as a further host.
+    #[cfg(target_arch = "wasm32")]
+    pub fn attach_worker_sdk(&mut self, store: WorkerPeerStore) -> usize {
+        self.peers.attach_worker_sdk(store)
     }
 }
 
@@ -1933,7 +2113,7 @@ impl Peers {
     ///
     /// Idempotent, and returns whether it changed anything, so a per-frame
     /// caller can drive it without producing an event on every frame (AP43).
-    pub fn set_webrtc_peer(&mut self, peer_id: &str, has_establisher: bool) -> bool {
+    fn set_webrtc_peer(&mut self, peer_id: &str, has_establisher: bool) -> bool {
         if has_establisher {
             self.webrtc_peers.insert(peer_id.to_string())
         } else {
@@ -2144,32 +2324,40 @@ impl Peers {
             return Rewrite::Refused;
         };
         let expected = read.map(|e| e.content_hash);
-        let mut fut = Box::pin(async move {
-            let done = rewrite_over(writer, path, derive, entity, expected).await;
-            if done == Rewrite::Wrote {
-                then();
-            }
-            done
-        });
-        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-        match std::future::Future::poll(fut.as_mut(), &mut cx) {
-            std::task::Poll::Ready(done) => done,
-            std::task::Poll::Pending => {
-                // Numbered before this returns, so a save mark taken after the
-                // call waits for it (`writer_handle::fence`).
-                #[cfg(target_arch = "wasm32")]
-                {
-                    let id = crate::adapters::entity::writer_handle::fence::begin();
-                    wasm_bindgen_futures::spawn_local(async move {
-                        let done = fut.await;
-                        crate::adapters::entity::writer_handle::fence::end(id, done != Rewrite::Refused);
-                    });
-                }
-                #[cfg(not(target_arch = "wasm32"))]
-                tracing::error!("rewrite: a native store pended on a write; it was not completed");
-                Rewrite::Sent
-            }
+        poll_or_spawn(Box::pin(rewrite_over(writer, path, derive, entity, expected)), then)
+    }
+
+    /// ⭐ **Remove what was read, while `remove` says so of it** (`B-184`) —
+    /// [`Self::rewrite`]'s twin for a removal. The remove binds on the hash
+    /// read (`remove_cas`), so a write that landed in between (another window's
+    /// choice, a sync) is never removed: the path is re-read awaited, `remove`
+    /// asked again of what is there now, at most [`REWRITE_ATTEMPTS`] times.
+    ///
+    /// [`Rewrite::Wrote`] = removed; [`Rewrite::Left`] = nothing there, or
+    /// `remove` said no. Held and not read is [`Rewrite::NotYet`]. On
+    /// IndexedDB and on Worker the answer is [`Rewrite::Sent`], as for
+    /// `rewrite`. ⛔ It binds ONE path, as `rewrite` does.
+    pub fn remove_if<P>(&self, peer_id: &str, path: impl Into<String>, remove: P) -> Rewrite
+    where
+        P: Fn(&Entity) -> bool + 'static,
+    {
+        let path = path.into();
+        let read = match self.read_for_write(peer_id, &path) {
+            WriteBase::Here(e) => e,
+            WriteBase::Absent => return Rewrite::Left,
+            WriteBase::NotYet => return Rewrite::NotYet,
+        };
+        if !remove(&read) {
+            return Rewrite::Left;
         }
+        #[cfg(test)]
+        race::fire(&path);
+        let Some(writer) = self.writer_handle_for(peer_id) else {
+            tracing::warn!(peer_id, path, "remove_if: no writer routes this peer; nothing is removed");
+            return Rewrite::Refused;
+        };
+        let fut = change_over(writer, path, remove_when(remove), Change::Remove, Some(read.content_hash));
+        poll_or_spawn(Box::pin(fut), || {})
     }
 
     /// *Is anything at this path* — ask this, never `get_entity(..).is_some()`,
@@ -2762,6 +2950,9 @@ impl Peers {
         result
     }
 
+    /// The Direct arm's kernel shared state for `peer_id` (tests only, as
+    /// [`Sdk::direct_peer_shared`]).
+    #[cfg(test)]
     pub fn direct_peer_shared(
         &self,
         peer_id: &str,
@@ -2774,7 +2965,7 @@ impl Peers {
     /// one-off. An unrouted peer is [`EnginesStart::Unknown`] (it may simply not
     /// be registered *yet*), which is why the caller must distinguish that from
     /// [`EnginesStart::NotApplicable`] rather than retrying both forever.
-    pub fn start_engines(&self, peer_id: &str) -> EnginesStart {
+    fn start_engines(&self, peer_id: &str) -> EnginesStart {
         match self.sdk_for(peer_id) {
             Ok(sdk) => sdk.start_engines(peer_id),
             Err(_) => EnginesStart::Unknown,
@@ -2793,7 +2984,8 @@ impl Peers {
             .expect("test_seed_ctx: tests must run on the Direct arm with a routed peer")
     }
 
-    #[cfg(feature = "native-ws")]
+    /// The Direct arm's kernel `Peer` (tests only: the SDK's kernel road).
+    #[cfg(all(test, feature = "native-ws"))]
     pub fn peer(&self, peer_id: &str) -> Option<&entity_peer::Peer> {
         self.sdk_for(peer_id).ok()?.peer(peer_id)
     }
@@ -2812,14 +3004,21 @@ impl Peers {
     /// Returns `Some(&PeerManager)` when the **primary** SDK is Direct,
     /// `None` when it's Worker. NOT a per-peer arm query — use the
     /// per-peer methods for that.
+    /// Whether the **primary** SDK is Direct (main-thread) rather than
+    /// Worker-hosted. The arm query a surface may ask; the Direct manager
+    /// itself is the owner's ([`PeerHost::primary_as_direct`]).
+    pub fn primary_is_direct(&self) -> bool {
+        self.primary_as_direct().is_some()
+    }
+
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    pub fn primary_as_direct(&self) -> Option<&entity_sdk::PeerManager> {
+    fn primary_as_direct(&self) -> Option<&entity_sdk::PeerManager> {
         self.primary_sdk().as_direct()
     }
 
     /// L0 SDK access on the **primary**. Panics if the primary's host
     /// is not Direct.
-    pub fn sdk_primary(&self) -> &entity_sdk::EntitySDK {
+    fn sdk_primary(&self) -> &entity_sdk::EntitySDK {
         self.primary_sdk().sdk()
     }
 
@@ -2850,14 +3049,14 @@ impl Peers {
     }
 
     /// Mutable L0 SDK access on the **primary**. Panics on non-Direct.
-    pub fn sdk_mut_primary(&mut self) -> &mut entity_sdk::EntitySDK {
+    fn sdk_mut_primary(&mut self) -> &mut entity_sdk::EntitySDK {
         self.primary_sdk_mut().sdk_mut()
     }
 
     /// Bootstrap-time persisted-peer load on the **primary** SDK.
     /// Refreshes peer_routes so newly loaded peers point at it.
     /// Panics on Worker primary.
-    pub fn load_persisted_primary(&mut self, persisted: Vec<entity_sdk::PersistedPeer>) {
+    fn load_persisted_primary(&mut self, persisted: Vec<entity_sdk::PersistedPeer>) {
         self.primary_sdk_mut().load_persisted(persisted);
         self.refresh_routes_for_sdk(0);
     }
@@ -2873,7 +3072,7 @@ impl Peers {
     /// synchronously); the Worker arm's mirror is maintained by the
     /// worker store.
     #[cfg(target_arch = "wasm32")]
-    pub fn create_new_peer(
+    fn create_new_peer(
         &mut self,
         label: Option<String>,
     ) -> CreatePeerFuture<'static> {
@@ -2966,7 +3165,7 @@ impl Peers {
     /// [`keep_unscoped`](Self::keep_unscoped) — this sync method cannot await;
     /// replay skips it (read-side rehydrate, no fresh write).
     #[cfg(target_arch = "wasm32")]
-    pub fn insert_built_idb_peer(
+    fn insert_built_idb_peer(
         &mut self,
         ctx: entity_sdk::PeerContext,
         label: Option<String>,
@@ -3010,7 +3209,7 @@ impl Peers {
     /// named deferred hole (the caller warns). Runs in `new_wasm`, which is
     /// async and owns `peer_manager`, so build + insert can be sequenced here.
     #[cfg(target_arch = "wasm32")]
-    pub async fn replay_persisted_idb_peer(
+    async fn replay_persisted_idb_peer(
         &mut self,
         keypair: entity_crypto::Keypair,
         label: Option<String>,
@@ -3036,7 +3235,7 @@ impl Peers {
 
     /// Native variant — only the Direct arm exists off-wasm.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn create_new_peer(
+    fn create_new_peer(
         &mut self,
         label: Option<String>,
     ) -> CreatePeerFuture<'static> {
@@ -3060,7 +3259,7 @@ impl Peers {
     /// `peer_id` is resolved through the multi-SDK router (`sdk_for`),
     /// so labeling a backend peer routes to its worker SDK, not the
     /// primary. Returns `Err` if the peer isn't routed.
-    pub fn set_peer_label(
+    fn set_peer_label(
         &mut self,
         peer_id: &str,
         label: Option<String>,
@@ -3108,7 +3307,7 @@ impl Peers {
     /// correct outcome. Unrouted peer → `Err`, never a silent
     /// slot-0 delete (the original delete bug class).
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn delete_peer(
+    fn delete_peer(
         &mut self,
         peer_id: &str,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, String>> + Send>> {
@@ -3128,7 +3327,7 @@ impl Peers {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub fn delete_peer(
+    fn delete_peer(
         &mut self,
         peer_id: &str,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, String>>>> {
@@ -3200,9 +3399,7 @@ impl Peers {
         };
         let writer = self.writer_handle_for(peer_id);
         let inner = match sdk {
-            Sdk::Direct(pm) => {
-                direct_connect_future(pm.peer_shared(peer_id), peer_id, address.clone())
-            }
+            Sdk::Direct(pm) => direct_connect_future(pm.peer_context(peer_id), peer_id, address.clone()),
             Sdk::Worker(w) => Box::pin(w.connect_peer(peer_id.to_string(), address.clone())),
         };
         publishing_transport_profile(inner, writer, peer_id.to_string(), address)
@@ -3220,7 +3417,7 @@ impl Peers {
         };
         let Sdk::Direct(pm) = sdk;
         let writer = self.writer_handle_for(peer_id);
-        let inner = direct_connect_future(pm.peer_shared(peer_id), peer_id, address.clone());
+        let inner = direct_connect_future(pm.peer_context(peer_id), peer_id, address.clone());
         publishing_transport_profile(inner, writer, peer_id.to_string(), address)
     }
 
@@ -3281,17 +3478,12 @@ impl Peers {
         };
         match sdk {
             Sdk::Direct(pm) => {
-                let Some(shared) = pm.peer_shared(peer_id) else {
-                    let m = format!("renew_peer: shared state for {peer_id} not found");
+                let Some(ctx) = pm.peer_context(peer_id) else {
+                    let m = format!("renew_peer: peer {peer_id} not found");
                     return Box::pin(async move { Err(m) });
                 };
-                let remote = remote.to_string();
-                Box::pin(async move {
-                    entity_peer::remote::renew_held_grant(&shared, &remote)
-                        .await
-                        .map(|h| h.to_hex())
-                        .map_err(|e| e.to_string())
-                })
+                let renew = ctx.renew(remote);
+                Box::pin(async move { renew.await.map(|h| h.to_hex()).map_err(|e| e.to_string()) })
             }
             #[cfg(target_arch = "wasm32")]
             Sdk::Worker(w) => Box::pin(w.renew_peer(peer_id.to_string(), remote.to_string())),
@@ -3426,16 +3618,7 @@ impl Peers {
             }
         };
         match sdk {
-            Sdk::Direct(pm) => {
-                let shared = pm.peer_shared(peer_id);
-                let remote = remote_peer_id.to_string();
-                Box::pin(async move {
-                    match shared {
-                        Some(s) => { s.remote.remove(&remote); Ok(()) }
-                        None => Err("disconnect_peer: no shared state".to_string()),
-                    }
-                })
-            }
+            Sdk::Direct(pm) => Box::pin(direct_disconnect(pm, peer_id, remote_peer_id)),
             Sdk::Worker(w) => Box::pin(w.disconnect_peer(peer_id.to_string(), remote_peer_id.to_string())),
         }
     }
@@ -3451,14 +3634,7 @@ impl Peers {
             }
         };
         let Sdk::Direct(pm) = sdk;
-        let shared = pm.peer_shared(peer_id);
-        let remote = remote_peer_id.to_string();
-        Box::pin(async move {
-            match shared {
-                Some(s) => { s.remote.remove(&remote); Ok(()) }
-                None => Err("disconnect_peer: no shared state".to_string()),
-            }
-        })
+        Box::pin(direct_disconnect(pm, peer_id, remote_peer_id))
     }
 
     /// Drop the pooled connection `peer_id → remote_peer_id` and re-dial it at
@@ -3488,7 +3664,7 @@ impl Peers {
     /// Direct SDK. Panics on Worker primary (use the worker's
     /// `Request::RegisterBackendPeer` instead).
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    pub fn register_backend_peer_primary(
+    fn register_backend_peer_primary(
         &mut self,
         peer_id: String,
         label: Option<String>,
@@ -3614,7 +3790,7 @@ impl Peers {
     /// `WorkerProxy::spawn`, then queues a pending attachment which
     /// the next frame drains and integrates via this method.
     #[cfg(target_arch = "wasm32")]
-    pub fn attach_worker_sdk(&mut self, store: WorkerPeerStore) -> usize {
+    fn attach_worker_sdk(&mut self, store: WorkerPeerStore) -> usize {
         let idx = self.sdks.len();
         let ids = store.peer_ids();
         self.sdks.push(Sdk::Worker(store));
@@ -3637,33 +3813,42 @@ impl Peers {
 /// place. The future is detached (owns its inputs) so callers
 /// `spawn_local`/`tokio::spawn` it without lifetime tangle.
 fn direct_connect_future(
-    shared: Option<std::sync::Arc<entity_peer::PeerShared>>,
+    ctx: Option<&entity_sdk::PeerContext>,
     peer_id: &str,
     address: String,
 ) -> ConnectPeerFuture<'static> {
-    let Some(shared) = shared else {
-        let m = format!("connect_peer: shared state for {peer_id} not found");
+    let Some(ctx) = ctx else {
+        let m = format!("connect_peer: peer {peer_id} not found");
         return Box::pin(async move { Err(m) });
     };
-    Box::pin(async move {
-        // Dial through the kernel's `connect_and_pool` — the SAME primitive
-        // `Peer::connect_to` runs — NOT a hand-rolled `perform_connect_with_dispatch`
-        // + `remote.insert`. That hand-roll (which this used to be) skipped the four
-        // post-handshake writes `connect_and_pool` does: the R6 held-session cap, the
-        // §3.13 `active` connection entity, the Amendment 12 §A3
-        // `system/peer/status=connected` write (the whole input to the `peer_liveness`
-        // read-model), and §5 keepalive. So the app's Direct arm produced NO kernel
-        // liveness surface for connections it established — the read-model was inert
-        // (`FINDING-2026-08-10-app-connect-bypasses-kernel-liveness`). `connect_and_pool`
-        // takes `&Arc<PeerShared>`, so there's no `&Peer`-across-await borrow to dodge;
-        // it keeps the reentry-dispatch (`Some(shared)`, for the pushes a listener-less
-        // browser peer can only receive over a connection IT dialed — chat delivery,
-        // subscription `receive`) and rebinds the endpoint (fresh dial wins — the
-        // insert-if-absent B3/B4/B5 footgun `reconnect_peer` worked around is gone).
-        let endpoint = entity_peer::remote::connect_and_pool(&shared, &address)
-            .await
-            .map_err(|e| format!("Connect to {address} failed: {e}"))?;
-        Ok(endpoint.remote_peer_id().to_string())
+    // `PeerContext::connect_to` dials through the kernel's `connect_and_pool` — the
+    // SAME primitive `Peer::connect_to` runs — NOT a hand-rolled
+    // `perform_connect_with_dispatch` + `remote.insert`. That hand-roll (which this
+    // used to be) skipped the four post-handshake writes `connect_and_pool` does: the
+    // R6 held-session cap, the §3.13 `active` connection entity, the Amendment 12 §A3
+    // `system/peer/status=connected` write (the whole input to the `peer_liveness`
+    // read-model), and §5 keepalive (`FINDING-2026-08-10-app-connect-bypasses-kernel-liveness`).
+    // It keeps the reentry dispatch, for the pushes a listener-less browser peer can
+    // only receive over a connection IT dialed (chat delivery, subscription
+    // `receive`), and rebinds the endpoint (fresh dial wins). Its future owns what it
+    // needs, so nothing is borrowed across the await.
+    let connect = ctx.connect_to(&address);
+    Box::pin(async move { connect.await.map_err(|e| format!("Connect to {address} failed: {e}")) })
+}
+
+/// The Direct arm of `disconnect_peer`: drop the pooled connection
+/// `peer_id → remote_peer_id` (`PeerContext::disconnect`, sync; absent = success).
+fn direct_disconnect(
+    pm: &entity_sdk::PeerManager,
+    peer_id: &str,
+    remote_peer_id: &str,
+) -> std::future::Ready<Result<(), String>> {
+    std::future::ready(match pm.peer_context(peer_id) {
+        Some(ctx) => {
+            ctx.disconnect(remote_peer_id);
+            Ok(())
+        }
+        None => Err(format!("disconnect_peer: peer {peer_id} not found")),
     })
 }
 
@@ -6526,9 +6711,10 @@ mod put_if_absent_tests {
 // say): is the browse failure a capability 403 (`Ok(status=403)`) or a
 // transport error over a dead pooled connection (`Err`)?
 //
-// Lives in-crate (not tests/) because the app crate is bin-only, so the
-// `Peers` router can't be imported from an external integration test —
-// same reason the memory-transport router test is here.
+// Lives in-crate (not tests/): written while the app crate was bin-only, when
+// the `Peers` router could not be imported from an integration test — the same
+// reason the memory-transport router test is here. Since plan P8 the app is a
+// library, which exports by name; neither test has moved.
 // =====================================================================
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod connect_browse_stale_repro {
@@ -6799,6 +6985,42 @@ mod connect_browse_stale_repro {
 /// `cache_get(path).map_or(NotHeld, Ready)`, so a covering subscription whose
 /// snapshot had not landed answered *absent* and `read_for_write` said
 /// `Absent` — a default written over the record the snapshot was delivering.
+/// ⛔ The SDK's kernel road, for tests only: `PeerManager::peer_shared` exists under
+/// the SDK's `kernel-access` feature, which only test builds enable (the
+/// dev-dependency in `Cargo.toml`). Shipped code uses `PeerContext`'s named verbs.
+#[cfg(test)]
+mod kernel_hatch {
+    use super::Sdk;
+
+    impl Sdk {
+        /// Returns shared peer runtime state for the Direct arm. The Worker arm
+        /// has no analogue (the worker host owns shared state in its own
+        /// context) and returns `None`: `None` means either the peer is unknown
+        /// or it lives on a Worker SDK.
+        pub fn direct_peer_shared(
+            &self,
+            peer_id: &str,
+        ) -> Option<std::sync::Arc<entity_peer::PeerShared>> {
+            match self {
+                Sdk::Direct(pm) => pm.peer_shared(peer_id),
+                #[cfg(target_arch = "wasm32")]
+                Sdk::Worker(_) => None,
+            }
+        }
+
+        /// Direct-only: access an underlying entity-peer instance. Panics on
+        /// Worker. Gated by `native-ws` to match PeerManager.
+        #[cfg(feature = "native-ws")]
+        pub fn peer(&self, peer_id: &str) -> Option<&entity_peer::Peer> {
+            match self {
+                Sdk::Direct(pm) => pm.peer(peer_id),
+                #[cfg(target_arch = "wasm32")]
+                Sdk::Worker(_) => panic!("Peers::peer not supported on Worker arm"),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod mirror_read_tests {
     use super::*;

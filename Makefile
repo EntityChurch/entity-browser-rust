@@ -1106,7 +1106,7 @@ app-exchange-vectors:
 #
 # Every clippy run is `-D warnings` (plan P3's floor, 2026-11-22): the warnings were
 # brought to zero first, so one is a red, not a line nobody reads. `cargo clippy
-# --tests` is its own run because the bin-only and test builds warn differently.
+# --tests` is its own run because the non-test and test builds warn differently.
 # A native-only artifact (an arm that exists only on wasm) gets a
 # `cfg_attr(not(target_arch = "wasm32"), allow(…))` with its reason, never a rewrite.
 lint: image
@@ -1120,7 +1120,7 @@ LINT_CHECKS := ./tools/ui-lint.sh ./tools/net-lint.sh ./tools/foreign-cache-lint
   "python3 tools/i18n_untranslated_check.py" "python3 tools/i18n_drift_check.py" \
   ./tools/agents-size-lint.sh ./tools/tree-hygiene.sh ./tools/structure-lint.sh "python3 tools/part-map.py --check" \
   "python3 tools/enforcement-lint.py" "python3 tools/src-path-lint.py" "python3 tools/doc-attr-lint.py" \
-  "python3 tools/rustlex.py" "python3 tools/lint-canaries.py"
+  "python3 tools/memory-index-check.py" "python3 tools/rustlex.py" "python3 tools/lint-canaries.py"
 lint: image
 	$(call RUN,cargo clippy -- -D warnings && cargo clippy --tests -- -D warnings && cargo clippy --features e2e --tests -- -D warnings && ./tools/run-parallel.sh $(LINT_CHECKS))
 

@@ -831,7 +831,7 @@ mod tests {
     /// link is fine. Metadata + the kernel read-model is what knows.
     #[test]
     fn a_reachable_backend_appears_even_with_an_empty_registry() {
-        let mut peers = Peers::new_direct();
+        let mut peers = crate::adapters::entity::peers::PeerHost::new(Peers::new_direct());
         let pid = peers.system_peer_id().to_string();
         let backend = "2KBackendNoRegistryRow".to_string();
         // A backend peer as the Tauri IPC path registers it: its own SDK (so it

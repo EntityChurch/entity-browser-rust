@@ -34,6 +34,24 @@ to go back.
   0.10.0 does not have the check.
 - This applies to the default storage. Going back to 0.10.0 has not been tested
   for the experimental `?worker=1` mode.
+- **Saves made by apps and games in 0.10.0 are not shown in this version.** An
+  app's saves, backups, working files and window size are now kept per app
+  *and per publisher*, so two publishers' apps with the same name no longer
+  share one save, and regrouping an app no longer moves it. Saves from 0.10.0
+  stay in your profile, but this version does not list or load them, and each
+  app's window opens at its default size the first time. A save you exported
+  from 0.10.0 can still be imported if you hold exactly one publisher's copy
+  of that app; otherwise the import is refused and nothing is written.
+
+### ⚠ For deployers: the published apps format changed
+
+- **`entity-browser publish` writes apps as signed releases with a catalog**
+  (`app/application/release`, `app/application/catalog`, and
+  `app/application/dataset-index`, renamed from `app/app-asset-index`),
+  instead of the 0.10.0 `{peer}/apps/` listing. This version still reads a
+  tree published by 0.10.0. A 0.10.0 client does not read the new format, so
+  it lists no apps from a tree published by this version: publish with this
+  version only once its client is what you serve.
 
 ### Changed
 

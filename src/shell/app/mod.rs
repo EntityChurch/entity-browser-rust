@@ -10,7 +10,7 @@
 use crate::shell::action::Action;
 use crate::adapters::storage::event_log_writer::EventLogWriter;
 use crate::adapters::storage::peer_registry::PeerRegistry;
-use crate::adapters::entity::peers::Peers;
+use crate::adapters::entity::peers::{PeerHost, Peers};
 // The window-type roster (the `…Window` factories) is now owned by
 // `crate::shell::windowing::window_registry` — the single source both the registrar and the
 // settings startup-surface control read.
@@ -153,7 +153,7 @@ struct MaintainEntry {
 /// (browser / Tauri WebView); the native binary is a deprecation stub.
 #[cfg(target_arch = "wasm32")]
 pub struct EntityApp {
-    peer_manager: Peers,
+    peer_manager: PeerHost,
     window_manager: WindowManager,
     /// The app-tier writers (`writers.rs`): event log, connections, backend auth.
     writers: Writers,
@@ -302,7 +302,7 @@ fn now_ms() -> Option<f64> {
 
 /// Build the worker loader URL with `?log=...` forwarded from the
 /// main-thread URL if present. Without this propagation
-/// `entity-worker.rs::init_worker_tracing` falls back to its default
+/// the worker's `init_worker_tracing` (`worker/src/main.rs`) falls back to its default
 /// (DEBUG/INFO by build profile), making worker-side `tracing::*`
 /// inherit the user's chosen verbosity transparently.
 #[cfg(target_arch = "wasm32")]
@@ -962,7 +962,8 @@ impl EntityApp {
             let seam: std::sync::Arc<dyn entity_peer::live_establish::LiveEstablish> =
                 late.clone();
             match Peers::new_direct_idb_with_establish(keypair, &db_name, Some(seam)).await {
-                Ok(mut pm) => {
+                Ok(pm) => {
+                    let mut pm = PeerHost::new(pm);
                     // **Reachability follows the ARM, not the slot existing.**
                     // The constructor no longer infers it: with a late slot
                     // always present, "a seam is installed" and "a node is
@@ -981,11 +982,11 @@ impl EntityApp {
                         "IDB-backed primary unavailable; falling back to ephemeral \
                          in-memory primary"
                     );
-                    (ephemeral_primary(), false)
+                    (PeerHost::new(ephemeral_primary()), false)
                 }
             }
         } else {
-            (ephemeral_primary(), false)
+            (PeerHost::new(ephemeral_primary()), false)
         };
 
 
@@ -1332,7 +1333,7 @@ impl EntityApp {
         }
 
         let store = crate::adapters::entity::peers_worker::WorkerPeerStore::new(proxy, primary_peer_id, peer_mirror);
-        let peers = Peers::new_worker(store);
+        let peers = PeerHost::new(Peers::new_worker(store));
         let mut app = Self::build_wasm_app_with_boot_control(peers, pending, Some(port_main));
         // Worker arm: the OPFS journal is flush-on-write durable, always.
         let plan = app.boot_load(had_persisted_keypair, true).await;
@@ -1349,7 +1350,7 @@ impl EntityApp {
     /// drain on the next frame.
     #[cfg(target_arch = "wasm32")]
     fn build_wasm_app(
-        peer_manager: Peers,
+        peer_manager: PeerHost,
         pending_sdk_attachments: crate::base::inbox::Inbox<PendingSdkAttachment>,
     ) -> Self {
         Self::build_wasm_app_with_boot_control(peer_manager, pending_sdk_attachments, None)
@@ -1362,7 +1363,7 @@ impl EntityApp {
     /// from sibling Workers. `None` is the legacy / Direct path.
     #[cfg(target_arch = "wasm32")]
     fn build_wasm_app_with_boot_control(
-        peer_manager: Peers,
+        peer_manager: PeerHost,
         pending_sdk_attachments: crate::base::inbox::Inbox<PendingSdkAttachment>,
         boot_control_port: Option<web_sys::MessagePort>,
     ) -> Self {

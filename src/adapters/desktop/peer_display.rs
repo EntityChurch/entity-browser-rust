@@ -310,7 +310,7 @@ impl PeerDescriptor {
         } else if is_system_peer {
             // The boot/system peer: IndexedDB on the Direct arm (the main-thread
             // default), OPFS on the Worker arm (`?worker=1` opt-in).
-            if peers.primary_as_direct().is_some() {
+            if peers.primary_is_direct() {
                 PeerStorage::IndexedDb
             } else {
                 PeerStorage::Opfs
@@ -382,7 +382,7 @@ mod tests {
 
     #[test]
     fn backend_peer_classifies_as_remote() {
-        let mut peers = make_peers();
+        let mut peers = crate::adapters::entity::peers::PeerHost::new(make_peers());
         let pid = "2KBackendDisplay123".to_string();
         peers.register_backend_peer_primary(pid.clone(), None, Vec::new());
         assert_eq!(PeerDisplay::classify(&peers, &pid), PeerDisplay::Remote);
@@ -403,7 +403,7 @@ mod tests {
 
     #[test]
     fn other_peers_are_user_deletable() {
-        let mut peers = make_peers();
+        let mut peers = crate::adapters::entity::peers::PeerHost::new(make_peers());
         let pid = "2KOtherPeerId999".to_string();
         peers.register_backend_peer_primary(pid.clone(), None, Vec::new());
         assert!(is_user_deletable(&peers, &pid));
@@ -428,7 +428,7 @@ mod tests {
     /// "backend (memory)" again — the fall-through bug the descriptor replaced.
     #[test]
     fn native_system_backend_describes_as_system_native() {
-        let mut peers = make_peers();
+        let mut peers = crate::adapters::entity::peers::PeerHost::new(make_peers());
         let pid = "2KNativeSystemBackend1".to_string();
         peers.register_backend_peer_primary(
             pid.clone(),
@@ -447,7 +447,7 @@ mod tests {
     /// runtime but a User role — Start/Stop-able, unlike the system one.
     #[test]
     fn user_native_backend_describes_as_user_native() {
-        let mut peers = make_peers();
+        let mut peers = crate::adapters::entity::peers::PeerHost::new(make_peers());
         let pid = "2KUserNativeBackend1".to_string();
         peers.register_backend_peer_primary(
             pid.clone(),

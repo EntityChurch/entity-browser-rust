@@ -354,6 +354,20 @@ impl Folder {
         Entity::new(FOLDER_TYPE, to_ecf(&Value::Map(fields))).map_err(|e| e.to_string())
     }
 
+    /// This record's `label` and `merge` written **over `read`, the record as it
+    /// is now**: every field this host does not know is kept. A field a newer
+    /// device added is that device's, and a rename or a rule change from here
+    /// must not drop it. `read` that is not a folder map is replaced whole.
+    pub fn over(&self, read: &Entity) -> Result<Entity, String> {
+        let Ok(Value::Map(mut fields)) = body_of(read, FOLDER_TYPE) else { return self.to_entity() };
+        fields.retain(|(k, _)| !matches!(k.as_text(), Some("label" | "merge")));
+        fields.push((text("label"), text(self.label.clone())));
+        if let Some(rule) = &self.merge {
+            fields.push((text("merge"), rule.to_value()));
+        }
+        Entity::new(FOLDER_TYPE, to_ecf(&Value::Map(fields))).map_err(|e| e.to_string())
+    }
+
     /// Decode a folder record. **The type is checked first** (F-8); a `label`
     /// that is absent or not a string is an error, never `""` — an empty label
     /// and *no record* are different answers, and F-1 lets a host show the id
@@ -1336,6 +1350,10 @@ impl PullVersioning {
 /// Rename a folder — **rewrites the label and nothing else** (F-1). Every
 /// attachment names the folder by its prefix, so a rename that moved the prefix
 /// would break each of them: the share, the app slot, the history, the mount.
+///
+/// ⛔ Over the record as it is when the write binds (`rewrite_awaited`): the
+/// rule (F-13) and any field a newer device added are kept, and a change that
+/// landed meanwhile is re-read, never overwritten.
 pub async fn relabel(dispatch: &DispatchHandle, folder_id: &str, label: &str) -> Result<(), String> {
     let label = label.trim();
     if label.is_empty() {
@@ -1344,31 +1362,50 @@ pub async fn relabel(dispatch: &DispatchHandle, folder_id: &str, label: &str) ->
     if !valid_folder_id(folder_id) {
         return Err(format!("not a folder id: {folder_id:?}"));
     }
-    let peer_id = dispatch.local_peer_id();
-    let path = folder_record_path(&peer_id, folder_id);
-    // F-13: the rule is the person's, and a rename does not touch it.
-    let merge = read_own_entity(dispatch, &path).await.ok().flatten().and_then(|e| Folder::from_entity(&e).ok()).and_then(|f| f.merge);
-    dispatch.put(path, Folder { label: label.to_string(), merge }.to_entity()?).await
+    let path = folder_record_path(&dispatch.local_peer_id(), folder_id);
+    let label = label.to_string();
+    let derive = move |now: Option<&Entity>| {
+        let Some(now) = now else { return Folder::labelled(label.clone()).to_entity().ok() };
+        // F-13: the rule is the person's, and a rename does not touch it.
+        let merge = Folder::from_entity(now).ok().and_then(|f| f.merge);
+        let renamed = Folder { label: label.clone(), merge };
+        (Folder::from_entity(now).ok().as_ref() != Some(&renamed)).then(|| renamed.over(now).ok()).flatten()
+    };
+    written(crate::adapters::entity::peers::rewrite_awaited(dispatch.writer(), path, derive).await)
 }
 
 /// ⭐ **Set or clear the folder's merge rule — the person's act, and only that**
 /// (F-13). `None` removes the field rather than writing the default. The record
 /// is under the folder's prefix, so the rule travels to every device with the
 /// next pull; until both records agree, pulls carry the disagreement rule.
+/// Written over the record as it is, as [`relabel`] is.
 pub async fn set_merge_rule(dispatch: &DispatchHandle, folder_id: &str, rule: Option<MergeRule>) -> Result<(), String> {
     if !valid_folder_id(folder_id) {
         return Err(format!("not a folder id: {folder_id:?}"));
     }
     let path = folder_record_path(&dispatch.local_peer_id(), folder_id);
-    let mut folder = read_own_entity(dispatch, &path)
+    read_own_entity(dispatch, &path)
         .await?
         .ok_or_else(|| "this folder has no record".to_string())
         .and_then(|e| Folder::from_entity(&e))?;
-    if folder.merge == rule {
-        return Ok(());
+    let derive = move |now: Option<&Entity>| {
+        let mut folder = Folder::from_entity(now?).ok()?;
+        if folder.merge == rule {
+            return None;
+        }
+        folder.merge = rule.clone();
+        folder.over(now?).ok()
+    };
+    written(crate::adapters::entity::peers::rewrite_awaited(dispatch.writer(), path, derive).await)
+}
+
+/// A person's act on the folder record, as its outcome: written, or already so.
+fn written(outcome: crate::adapters::entity::peers::Rewrite) -> Result<(), String> {
+    use crate::adapters::entity::peers::Rewrite;
+    match outcome {
+        Rewrite::Wrote | Rewrite::Left | Rewrite::Sent => Ok(()),
+        Rewrite::NotYet | Rewrite::Refused => Err("the folder record could not be written".into()),
     }
-    folder.merge = rule;
-    dispatch.put(path, folder.to_entity()?).await
 }
 
 /// **Place** bytes into a folder at `rel` — a file the person added from this
@@ -2807,6 +2844,32 @@ mod versioning_tests {
     /// ⭐ `S-2`: a root made through the product is one ordinary folder, the
     /// pointer names it, and a later session that has forgotten it finds the
     /// same one in the tree rather than minting a second.
+    /// ⛔ **A field a newer device added survives a rename and a rule change
+    /// from here** (plan §3b Q3's finding). Both used to decode the record into
+    /// the two fields this host knows and write that back, so the third field
+    /// was dropped on every device at the next pull.
+    #[tokio::test]
+    async fn a_rename_and_a_rule_change_keep_a_field_this_host_does_not_know() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let dispatch = peers.dispatch_handle(&pid).expect("routed");
+        let made = create_folder(&dispatch, "Photos").await.expect("made");
+        let path = folder_record_path(&pid, &made.id);
+        let newer = Entity::new(
+            FOLDER_TYPE,
+            to_ecf(&Value::Map(vec![(text("label"), text("Photos")), (text("x-colour"), text("teal"))])),
+        )
+        .unwrap();
+        dispatch.put(path.clone(), newer).await.expect("a newer device's record");
+        relabel(&dispatch, &made.id, "Holiday").await.expect("renamed");
+        set_merge_rule(&dispatch, &made.id, Some(MergeRule::choose())).await.expect("rule set");
+        let now = read_own_entity(&dispatch, &path).await.unwrap().expect("the record");
+        let body = body_of(&now, FOLDER_TYPE).unwrap();
+        assert_eq!(field(&body, "x-colour").and_then(|v| v.as_text()), Some("teal"), "a field this host does not know was dropped");
+        let folder = Folder::from_entity(&now).unwrap();
+        assert_eq!((folder.label.as_str(), folder.merge), ("Holiday", Some(MergeRule::choose())));
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn two_racing_drops_make_one_root_and_a_fresh_session_finds_it() {
         let peers = Peers::new_direct();

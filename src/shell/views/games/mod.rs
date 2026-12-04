@@ -1434,7 +1434,7 @@ impl AppWindow {
         let slot = self.saves_notice();
         let app = app.to_string();
         move |copied| match copied {
-            crate::adapters::entity::writer_handle::Copied::Done => crate::shell::monitor::save_ack::acknowledge(written.again(), saved, slot),
+            crate::adapters::entity::writer_handle::Copied::Done(_) => crate::shell::monitor::save_ack::acknowledge(written.again(), saved, slot),
             crate::adapters::entity::writer_handle::Copied::Nothing => crate::shell::monitor::save_ack::NoticeSlot::show(
                 &slot,
                 crate::i18n::t("saves.err_no_save", &[("app", &app)]),
@@ -1692,13 +1692,14 @@ impl AppWindow {
                 crate::domain::apps::saves::ImportOutcome::Imported => "saves.imported",
                 crate::domain::apps::saves::ImportOutcome::Unattributed => "saves.import_unattributed",
                 crate::domain::apps::saves::ImportOutcome::NotImportedUnreadable => "saves.import_kept_unreadable",
+                crate::domain::apps::saves::ImportOutcome::NotImportedChanged => "saves.import_changed_meanwhile",
             };
             crate::i18n::t(msg, &[("app", &app)])
         };
         let on_disk = self.imported_then_saved(peers, {
             let said = said.clone();
             move |o: crate::domain::apps::saves::ImportOutcome| {
-                let refused = o == crate::domain::apps::saves::ImportOutcome::NotImportedUnreadable;
+                let refused = o.refused();
                 (said(o), refused)
             }
         });

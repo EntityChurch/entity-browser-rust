@@ -1,8 +1,9 @@
 //! WASM worker binary hosting the entity-core peer for the entity-browser frontend.
 //!
-//! This is the `entity-worker` bin; Trunk builds it as a separate worker
+//! This is the `entity-worker` bin, in its own package (`worker/Cargo.toml`, whose
+//! manifest declares the peer's extension set); Trunk builds it as a separate worker
 //! bundle alongside the `entity-browser` app bundle from `index.html`
-//! (`<link data-trunk rel="rust" data-bin="entity-worker" data-type="worker">`),
+//! (`<link data-trunk rel="rust" href="worker/Cargo.toml" data-bin="entity-worker" data-type="worker">`),
 //! so a single `make wasm` produces both. The whole file is
 //! `#[cfg(target_arch = "wasm32")]` — it only compiles on the wasm32 target.
 //!
@@ -32,7 +33,7 @@ thread_local! {
 
 /// Sprint #4: capture uncaught errors + unhandled rejections in the worker
 /// context and route them to `tracing::error!` (forwarded to the main
-/// console). The worker is a separate bin crate with no shared lib and no
+/// console). The worker is its own package, sharing no code with the app, and has no
 /// Event Log writer, so this is a small inline routine — in-app forwarding
 /// of worker errors over the wire is a noted follow-on. Modest scope.
 #[cfg(target_arch = "wasm32")]

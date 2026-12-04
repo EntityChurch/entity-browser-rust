@@ -112,7 +112,7 @@ impl<'a> PeerBinding for PeersBinding<'a> {
     }
 
     fn primary_arm(&self) -> &'static str {
-        if self.peers.primary_as_direct().is_some() {
+        if self.peers.primary_is_direct() {
             "Direct" // i18n-ignore — SDK arm identifier, not UI text
         } else {
             "Worker" // i18n-ignore — SDK arm identifier, not UI text

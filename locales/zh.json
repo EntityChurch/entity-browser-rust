@@ -457,6 +457,7 @@
   "saves.err_no_save": "{app} 在此对等节点上没有存档。",
   "saves.err_unreadable": "{app} 的存档在这里，但无法从此设备的存储中读取。",
   "saves.import_kept_unreadable": "未导入：此处已有的 {app} 存档无法读取，因此无法先备份。没有做任何更改。",
+  "saves.import_changed_meanwhile": "未导入：导入期间此处的 {app} 存档已更改，因此没有替换任何内容。请再次导入以替换它。",
   "saves.err_offer": "无法提供：{why}",
   "saves.err_scan": "无法询问那个对等节点：{why}",
   "saves.import": "导入",

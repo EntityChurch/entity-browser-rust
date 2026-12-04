@@ -462,6 +462,7 @@
   "saves.err_no_save": "{app}:lla ei ole tallennusta tällä vertaisella.",
   "saves.err_unreadable": "Sovelluksen {app} tallennus on täällä, mutta sitä ei voitu lukea laitteen tallennustilasta.",
   "saves.import_kept_unreadable": "Ei tuotu: täällä jo olevaa sovelluksen {app} tallennusta ei voitu lukea, joten siitä ei voitu ensin tehdä varmuuskopiota. Mitään ei muutettu.",
+  "saves.import_changed_meanwhile": "Ei tuotu: täällä oleva sovelluksen {app} tallennus muuttui tuonnin aikana, joten mitään ei korvattu. Tuo uudelleen korvataksesi sen.",
   "saves.err_offer": "Tarjoaminen ei onnistunut: {why}",
   "saves.err_scan": "Vertaiselta kysyminen ei onnistunut: {why}",
   "saves.import": "Tuo",

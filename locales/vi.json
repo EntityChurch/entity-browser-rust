@@ -457,6 +457,7 @@
   "saves.err_no_save": "{app} không có bản lưu trên peer này.",
   "saves.err_unreadable": "Bản lưu của {app} có ở đây nhưng không đọc được từ bộ nhớ của thiết bị này.",
   "saves.import_kept_unreadable": "Chưa nhập: không đọc được bản lưu {app} đã có ở đây nên không thể sao lưu trước. Không có gì thay đổi.",
+  "saves.import_changed_meanwhile": "Chưa nhập: bản lưu {app} ở đây đã thay đổi trong lúc nhập, nên không có gì bị thay thế. Hãy nhập lại để thay thế nó.",
   "saves.err_offer": "Không thể chào bản lưu: {why}",
   "saves.err_scan": "Không thể hỏi peer đó: {why}",
   "saves.import": "Nhập",

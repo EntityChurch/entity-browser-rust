@@ -1,0 +1,44 @@
+# The Worker-arm binary: hosts the entity-core peer in a dedicated Web Worker for `?worker=1` and is spawned by
+# the main thread through `WorkerProxy::spawn`. Trunk builds it from `index.html` beside the app bundle.
+#
+# Its own package because it shares no code with the app (`plan PLAN-2026-11-20-a` P8): Cargo makes every bin
+# in a package depend on that package's lib, so inside `entity-browser-rust` it compiled the whole app library a
+# second time under different features on every debug and e2e build, and linked none of it. Profiles, the lockfile
+# and the target dir are the workspace root's.
+[package]
+name = "entity-browser-worker"
+version = "0.10.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Entity Browser — the Web Worker that hosts the peer on the Worker arm"
+publish = false
+
+[[bin]]
+name = "entity-worker"
+path = "src/main.rs"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+entity-wasm-worker-host = { path = "../../entity-core-rust/bindings/wasm-worker-host" }
+# ⛔ The Worker peer's extension set, declared here because the host asks for it here: its manifest says the
+# consumer *"enables the feature set they need via their own wasm binary's Cargo.toml"*. The host itself enables
+# inbox, continuation, subscription, clock, revision, query, history, compute and `wasm-persist` (OPFS); these are
+# the rest of what the app's Direct-arm peer runs, so a Worker-hosted peer answers the same operations. Each one
+# registers its handlers at peer build, under its feature, so a name missing here is an operation missing on
+# `?worker=1`, silently. Until P8 this list was nowhere: the worker sat in the app's package and inherited the
+# app's `entity-sdk` features through Cargo's unification. `wasm-idb-persist` is NOT here: the host opens OPFS,
+# never IndexedDB. Keep it in step with the app's `entity-sdk` list in `../Cargo.toml`.
+entity-sdk = { path = "../../entity-core-rust/bindings/sdk", default-features = false, features = [
+    "attestation", "quorum", "identity", "role", "handlers",
+    "type-system", "content", "local-files",
+] }
+# The two the app enables on `entity-peer` directly rather than through the SDK: the capability handler (grants)
+# and the registry (names).
+entity-peer = { path = "../../entity-core-rust/core/peer", default-features = false, features = [
+    "capability-handler", "registry",
+] }
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["EventTarget", "WorkerGlobalScope", "WorkerLocation"] }
+tracing = "0.1"
+tracing-wasm = "0.2"
+console_error_panic_hook = "0.1"

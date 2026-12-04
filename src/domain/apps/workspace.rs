@@ -202,6 +202,8 @@ impl WorkFile {
 /// natively; the player implements it over [`crate::adapters::entity::writer_handle::WriterHandle`].
 /// What [`WorkStore::content_put`] answers: `Ok` once the store keeps the entity.
 pub type ContentPut<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + 'a>>;
+/// What a bound write answers: `Ok(true)` landed, `Ok(false)` the path moved and nothing was written.
+pub type BoundWrite<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, String>> + 'a>>;
 
 pub trait WorkStore {
     /// `Err` when this store cannot hold a workspace at all (the Worker arm).
@@ -214,6 +216,11 @@ pub trait WorkStore {
     fn list(&self, prefix: &str) -> Vec<String>;
     fn put(&self, path: &str, entity: Entity);
     fn remove(&self, path: &str);
+    /// Put bound on what was read: lands only while `path` is bound to
+    /// `expected` (`None`: unbound). `Ok(false)` = it moved; nothing written (`B-184`).
+    fn put_over(&self, path: &str, entity: Entity, expected: Option<Hash>) -> BoundWrite<'_>;
+    /// Remove bound on what was read: only while `path` is bound to `expected`.
+    fn remove_over(&self, path: &str, expected: Hash) -> BoundWrite<'_>;
     /// Answered once the bytes are kept, so a save never binds a file whose bytes have not landed (`B-165`).
     fn content_put(&self, entity: Entity) -> ContentPut<'_>;
     #[cfg(not(target_arch = "wasm32"))]
@@ -260,6 +267,14 @@ impl WorkStore for crate::adapters::entity::writer_handle::WriterHandle {
     }
     fn remove(&self, path: &str) {
         crate::adapters::entity::writer_handle::WriterHandle::remove(self, path.to_string())
+    }
+    fn put_over(&self, path: &str, entity: Entity, expected: Option<Hash>) -> BoundWrite<'_> {
+        let fut = crate::adapters::entity::writer_handle::WriterHandle::put_over(self, path.to_string(), entity, expected);
+        Box::pin(async move { fut.await.map(|o| o == crate::adapters::entity::writer_handle::Over::Bound) })
+    }
+    fn remove_over(&self, path: &str, expected: Hash) -> BoundWrite<'_> {
+        let fut = crate::adapters::entity::writer_handle::WriterHandle::remove_over(self, path.to_string(), expected);
+        Box::pin(async move { fut.await.map(|o| o == crate::adapters::entity::writer_handle::Over::Bound) })
     }
     fn content_put(&self, entity: Entity) -> ContentPut<'_> {
         Box::pin(crate::adapters::entity::writer_handle::WriterHandle::content_put_kept(self, entity))
@@ -447,9 +462,10 @@ pub fn version_of(file: &WorkFile) -> String {
     file.blob.to_hex()
 }
 
-/// The version at `full` now, or `None` for no (readable) file.
-fn current_version(store: &dyn WorkStore, full: &str) -> Option<String> {
-    store.get(full).and_then(|e| WorkFile::from_entity(&e).ok()).map(|f| version_of(&f))
+/// What is bound at `full` now: the binding's hash (what a bound write binds
+/// on) and its version (`None` for a file that does not decode).
+fn current(store: &dyn WorkStore, full: &str) -> Option<(Hash, Option<String>)> {
+    store.get(full).map(|e| (e.content_hash, WorkFile::from_entity(&e).ok().map(|f| version_of(&f))))
 }
 
 /// Check a whole save before writing any of it. **Batch limits refuse the
@@ -488,6 +504,13 @@ pub async fn save(store: &dyn WorkStore, prefix: &str, put: &[PutFile], remove: 
 ///   has since removed is **not** a conflict: writing it back loses nothing.
 /// - a **remove** conflicts when the file changed. Removing a file that is
 ///   already gone is not.
+///
+/// ⛔ `B-184` item 5: an expected path's write is **bound on the binding the
+/// check read** (`put_over` / `remove_over`), so a write that lands between
+/// the check and this save's write is a [`Refusal::Conflict`], never
+/// overwritten. A remove with no expectation is sent whether or not the file
+/// reads as there: a file from the previous batch still being kept reads as
+/// absent, and skipping its remove dropped it silently.
 pub async fn save_expecting(
     store: &dyn WorkStore,
     prefix: &str,
@@ -499,19 +522,30 @@ pub async fn save_expecting(
     admit_save(put, remove)?;
     let mut report = SaveReport::default();
     for p in put {
-        if let (Some(expected), Ok(full)) = (expect.get(&p.path), tree_path(prefix, &p.path)) {
-            let now = current_version(store, &full);
-            let conflict = match (expected, &now) {
-                (Some(want), Some(have)) => want != have,
-                (None, Some(_)) => true,
-                (_, None) => false,
-            };
-            if conflict {
-                report.failed.push((p.path.clone(), Refusal::Conflict));
+        let full = match tree_path(prefix, &p.path) {
+            Ok(full) => full,
+            Err(r) => {
+                report.failed.push((p.path.clone(), r));
                 continue;
             }
-        }
-        match save_one(store, prefix, p).await {
+        };
+        let bound = match expect.get(&p.path) {
+            Some(expected) => {
+                let now = current(store, &full);
+                let conflict = match (expected, &now) {
+                    (Some(want), Some((_, have))) => have.as_ref() != Some(want),
+                    (None, Some(_)) => true,
+                    (_, None) => false,
+                };
+                if conflict {
+                    report.failed.push((p.path.clone(), Refusal::Conflict));
+                    continue;
+                }
+                Some(now.map(|(hash, _)| hash))
+            }
+            None => None,
+        };
+        match save_one(store, &full, p, bound).await {
             Ok(version) => {
                 report.saved += 1;
                 report.bytes += p.bytes.len() as u64;
@@ -521,27 +555,37 @@ pub async fn save_expecting(
         }
     }
     for path in remove {
-        match tree_path(prefix, path) {
-            Ok(full) => {
-                if let Some(Some(want)) = expect.get(path) {
-                    if current_version(store, &full).is_some_and(|have| &have != want) {
-                        report.failed.push((path.clone(), Refusal::Conflict));
-                        continue;
-                    }
-                }
-                if store.has(&full) {
-                    store.remove(&full);
-                    report.removed += 1;
-                }
+        let full = match tree_path(prefix, path) {
+            Ok(full) => full,
+            Err(r) => {
+                report.failed.push((path.clone(), r));
+                continue;
             }
-            Err(r) => report.failed.push((path.clone(), r)),
+        };
+        if let Some(Some(want)) = expect.get(path) {
+            let Some((hash, have)) = current(store, &full) else { continue };
+            if have.as_ref() != Some(want) {
+                report.failed.push((path.clone(), Refusal::Conflict));
+                continue;
+            }
+            match store.remove_over(&full, hash).await {
+                Ok(true) => report.removed += 1,
+                Ok(false) => report.failed.push((path.clone(), Refusal::Conflict)),
+                Err(e) => report.failed.push((path.clone(), Refusal::Unavailable(e))),
+            }
+            continue;
         }
+        if store.has(&full) {
+            report.removed += 1;
+        }
+        store.remove(&full);
     }
     Ok(report)
 }
 
-async fn save_one(store: &dyn WorkStore, prefix: &str, p: &PutFile) -> Result<String, Refusal> {
-    let full = tree_path(prefix, &p.path)?;
+/// Write one file at `full`. `bound`: `Some(read)` binds the write on what
+/// the check read (`None` inside = it read no file); `None` writes unbound.
+async fn save_one(store: &dyn WorkStore, full: &str, p: &PutFile, bound: Option<Option<Hash>>) -> Result<String, Refusal> {
     if p.mode > MAX_MODE {
         return Err(Refusal::BadMode);
     }
@@ -556,8 +600,16 @@ async fn save_one(store: &dyn WorkStore, prefix: &str, p: &PutFile) -> Result<St
         store.content_put(e).await.map_err(Refusal::Unavailable)?;
     }
     let file = WorkFile { size: entry.size, mode: p.mode, mtime: p.mtime, blob: entry.blob };
-    store.put(&full, file.to_entity());
-    Ok(version_of(&file))
+    let version = version_of(&file);
+    match bound {
+        None => store.put(full, file.to_entity()),
+        Some(expected) => match store.put_over(full, file.to_entity(), expected).await {
+            Ok(true) => {}
+            Ok(false) => return Err(Refusal::Conflict),
+            Err(e) => return Err(Refusal::Unavailable(e)),
+        },
+    }
+    Ok(version)
 }
 
 #[cfg(test)]
@@ -567,11 +619,23 @@ mod tests {
     use std::cell::RefCell;
     use std::collections::BTreeMap;
 
+    type Between = Box<dyn FnOnce(&mut BTreeMap<String, Entity>)>;
+
     #[derive(Default)]
     struct MemStore {
         tree: RefCell<BTreeMap<String, Entity>>,
         content: RefCell<BTreeMap<Hash, Entity>>,
         unusable: Option<String>,
+        /// Another window's write, run once between a check and its bound write.
+        between: RefCell<Option<Between>>,
+    }
+
+    impl MemStore {
+        fn race_between(&self) {
+            if let Some(f) = self.between.borrow_mut().take() {
+                f(&mut self.tree.borrow_mut());
+            }
+        }
     }
 
     impl WorkStore for MemStore {
@@ -592,6 +656,24 @@ mod tests {
         }
         fn remove(&self, path: &str) {
             self.tree.borrow_mut().remove(path);
+        }
+        fn put_over(&self, path: &str, entity: Entity, expected: Option<Hash>) -> BoundWrite<'_> {
+            self.race_between();
+            let mut tree = self.tree.borrow_mut();
+            let bound = tree.get(path).map(|e| e.content_hash) == expected;
+            if bound {
+                tree.insert(path.to_string(), entity);
+            }
+            Box::pin(async move { Ok(bound) })
+        }
+        fn remove_over(&self, path: &str, expected: Hash) -> BoundWrite<'_> {
+            self.race_between();
+            let mut tree = self.tree.borrow_mut();
+            let bound = tree.get(path).map(|e| e.content_hash) == Some(expected);
+            if bound {
+                tree.remove(path);
+            }
+            Box::pin(async move { Ok(bound) })
         }
         fn content_put(&self, entity: Entity) -> ContentPut<'_> {
             self.content.borrow_mut().insert(entity.content_hash, entity);
@@ -728,6 +810,49 @@ mod tests {
     }
 
     // ── two windows, one workspace (BACKLOG B-10) ──────────────────────────────
+
+    fn theirs() -> Entity {
+        WorkFile { size: 6, mode: 0o644, mtime: 7, blob: Hash::compute("test/blob", b"theirs") }.to_entity()
+    }
+
+    /// ⛔ **`B-184` item 5, red first**: another window saves the file between
+    /// this save's version check and its write. The check passed on v1 and the
+    /// blind put wrote over the other window's save.
+    #[test]
+    fn a_save_never_writes_over_a_file_saved_between_its_check_and_its_write() {
+        let s = MemStore::default();
+        let v1 = block_on(save(&s, P, &[file("notes.txt", 0o644, b"v1")], &[])).unwrap().versions[0].1.clone();
+        let full = format!("{P}notes.txt");
+        let (raced, at) = (std::rc::Rc::new(std::cell::Cell::new(false)), full.clone());
+        let mark = raced.clone();
+        *s.between.borrow_mut() = Some(Box::new(move |tree| {
+            mark.set(true);
+            tree.insert(at, theirs());
+        }));
+        let a = block_on(save_expecting(&s, P, &[file("notes.txt", 0o644, b"mine")], &[], &expect(&[("notes.txt", Some(&v1))]))).unwrap();
+        assert!(raced.get(), "the save's write is not bound to what its check read");
+        assert_eq!(a.failed.iter().map(|(p, r)| (p.as_str(), r.code())).collect::<Vec<_>>(), [("notes.txt", "conflict")]);
+        assert_eq!(s.get(&full), Some(theirs()), "a save wrote over a file saved meanwhile");
+    }
+
+    /// ⛔ **`B-184` item 5, red first**: the same race for a remove. The check
+    /// read v1 and the blind remove took away the other window's save.
+    #[test]
+    fn a_remove_never_takes_away_a_file_saved_between_its_check_and_its_remove() {
+        let s = MemStore::default();
+        let v1 = block_on(save(&s, P, &[file("keep.txt", 0o644, b"v1")], &[])).unwrap().versions[0].1.clone();
+        let full = format!("{P}keep.txt");
+        let (raced, at) = (std::rc::Rc::new(std::cell::Cell::new(false)), full.clone());
+        let mark = raced.clone();
+        *s.between.borrow_mut() = Some(Box::new(move |tree| {
+            mark.set(true);
+            tree.insert(at, theirs());
+        }));
+        let a = block_on(save_expecting(&s, P, &[], &["keep.txt".into()], &expect(&[("keep.txt", Some(&v1))]))).unwrap();
+        assert!(raced.get(), "the remove is not bound to what its check read");
+        assert_eq!((a.removed, a.failed.len()), (0, 1));
+        assert_eq!(s.get(&full), Some(theirs()), "a remove took away a file saved meanwhile");
+    }
 
     fn version_at(s: &MemStore, path: &str) -> Option<String> {
         list(s, P).unwrap().0.into_iter().find(|(p, _)| p == path).map(|(_, f)| version_of(&f))

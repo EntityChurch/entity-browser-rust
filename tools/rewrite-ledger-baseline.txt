@@ -43,6 +43,9 @@ src/adapters/connectivity/connectors.rs add_connector bound-rewrite-row-and-sele
 src/adapters/connectivity/connectors.rs add_connector_by_address bound-awaited-rewrite-row-selection
 src/shell/views/games/mod.rs ensure_demo_release bound-idempotent-demo-release-seed
 src/shell/views/games/mod.rs ensure_demo_set bound-idempotent-demo-set-seed
+# The version check's read is the hash each write binds on (`put_over` /
+# `remove_over`): a write meanwhile is a conflict, never overwritten (B-184 item 5).
+src/domain/apps/workspace.rs save_expecting bound-put-over-remove-over-on-the-check
 src/shell/views/knowledge_base/ingest.rs ingest_embedded_docs bound-idempotent-boot-doc-seed
 # answer: another party is answered only after the write is kept (`B-182`).
 src/shell/dom/app_fs.rs enqueue answer-awaits-disk-serial-queue
@@ -57,12 +60,14 @@ src/shell/views/games/mod.rs ensure_signature guard-release-gates-signature-fetc
 src/shell/views/games/mod.rs handle_action guard-launcher-gates-adopt-offer
 src/shell/views/site_editor/model.rs create_site guard-manifest-gates-site-create
 src/shell/views/site_editor/model.rs reclaim_path guard-hash-decides-blob-reclaim
+# The row decides whether a selection is refused; the refusal is visible and
+# retryable, and a row still being kept reads absent (B-184 item 7).
+src/adapters/connectivity/connectors.rs select_connector guard-row-gates-selection-refusal-retryable
 # The target check is the visible refusal; the move itself is a create at the
 # target (`rewrite_awaited`), and the manifest is `rewrite_manifest` (B-184 item 3).
 src/shell/views/site_editor/model.rs rename_page guard-target-check-move-is-a-create
-# ⛔ debt: a stale read decides a wrong write (B-184).
-src/domain/apps/saves.rs import_bundle debt-B-184-live-save-replaced-unbacked
-src/domain/apps/workspace.rs save_expecting debt-B-184-stale-version-decides-conflict
-src/adapters/connectivity/connectors.rs remove_connector debt-B-184-selection-decides-selection-remove
-src/adapters/connectivity/connectors.rs select_connector debt-B-184-registry-refuses-just-added
+# ⛔ debt: a stale read decides a wrong write (B-184). None left (2026-11-23 (d)).
+# The presence read picks *replacing* or not; the put binds on what the backup
+# copied (or CAS-creates), so a save that landed meanwhile refuses the import (item 6).
+src/domain/apps/saves.rs import_bundle bound-put-over-on-what-the-backup-copied
 src/shell/dom/app_fs.rs take_open answer-once-until-the-remove-is-answered

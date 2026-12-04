@@ -20,7 +20,7 @@
 // drain the buffer through that handler.
 
 // Worker→main log forwarding. The worker runs in its OWN JS realm with its own
-// console; `tracing_wasm` (entity-worker.rs) writes every worker-side
+// console; `tracing_wasm` (`worker/src/main.rs`) writes every worker-side
 // `tracing::*` line through `web_sys::console::*`, and this loader emits its
 // own `[entity-worker]` diagnostics — all to the WORKER console. The
 // main-thread capture in index.html only wraps the MAIN realm's console, so
@@ -69,7 +69,7 @@
 //
 // The knob is the one that already reaches this file: `app.rs::worker_loader_url`
 // forwards the main thread's `?log=` so worker-side `tracing::*` inherits the
-// chosen verbosity (`entity-worker.rs::log_level_from_worker_url`). Read the same
+// chosen verbosity (`log_level_from_worker_url`, `worker/src/main.rs`). Read the same
 // param with the same vocabulary, and emit per-message lines only at `trace` —
 // the level a person debugging a decode failure sets, and the one no ordinary
 // profile is on. ABSENT means off: the Rust side defaults absent to DEBUG or INFO

@@ -364,7 +364,7 @@ impl EntityApp {
     /// [`drain_pending_idb_peers`]. Direct posture only — refused loudly on a
     /// Worker primary (the UI also gates the option to Direct).
     pub(super) fn create_frontend_idb_peer(&self, label: Option<String>) {
-        if self.peer_manager.primary_as_direct().is_none() {
+        if !self.peer_manager.primary_is_direct() {
             let reason = "persistent this-tab peers require the Direct arm"; // i18n-ignore — internal arm invariant, dev log detail
             tracing::warn!(reason, "frontend-idb create refused");
             self.writers.event_log

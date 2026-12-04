@@ -467,6 +467,7 @@
   "saves.err_no_save": "{app} na tomto peerovi žádnou uloženou pozici nemá.",
   "saves.err_unreadable": "Uložená hra {app} tu je, ale z úložiště tohoto zařízení ji nelze přečíst.",
   "saves.import_kept_unreadable": "Neimportováno: uloženou hru {app}, která tu už je, nelze přečíst, takže ji nešlo nejdřív zálohovat. Nic se nezměnilo.",
+  "saves.import_changed_meanwhile": "Neimportováno: uložená hra {app}, která tu je, se během importu změnila, takže nic nebylo nahrazeno. Pro nahrazení importujte znovu.",
   "saves.err_offer": "Nepodařilo se to nabídnout: {why}",
   "saves.err_scan": "Nepodařilo se zeptat toho peera: {why}",
   "saves.import": "Importovat",

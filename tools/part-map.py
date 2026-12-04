@@ -95,7 +95,7 @@ PARTS = [
      "window window_hydration window_order windowing_mode desk desks parcel tiling status_bar action "
      "selection_source session_config deployment_config user_themes "
      "selection roster window_index window_size tree_click "  # windowing code: uses Peers and WindowId
-     "views dom window_registry boot_fast_paint app main bin app_host"),
+     "views dom window_registry boot_fast_paint app main lib app_host"),
     ("probes",
      "probes "  # the part's own directory (P5)
      "commit_probe same_pass_probe share_probe revision_probe crossimpl_feed share_crossimpl_fixture "
@@ -350,16 +350,18 @@ def sinkable(units, edges):
                 body = strip_tests(strip(open(os.path.join(d, f), encoding="utf-8").read()))
                 if SUBSTRATE.search(body):
                     substrate.add(unit_of(os.path.relpath(os.path.join(d, f), SRC)))
-    # `main.rs` is the crate root, where `build_slots::run` is a crate path with no `crate::`: not an
-    # edge (the site count stays what Q4 holds), so named here as a user and nowhere else.
-    root = strip_tests(strip(open(os.path.join(SRC, "main.rs"), encoding="utf-8").read()))
+    # `lib.rs` is the crate root (plan P8; `main.rs` is its user, through `entity_browser_rust::`), where
+    # `shell::cli::main` is a crate path with no `crate::`: not an edge (the site count stays what Q4 holds),
+    # so named here as a user and nowhere else.
+    root = strip_tests(strip(open(os.path.join(SRC, "lib.rs"), encoding="utf-8").read()))
     for u in units:
         if "::" not in u and re.search(r"(?<![\w:])" + u + r"::", root):
-            users[u].add("main.rs")
+            users[u].add("lib.rs")
     rows = []
     for u in sorted(units):
-        if RANK.get(PART[u], 0) == 0 or u in PART_DIRS or u == "bin":
-            continue  # base cannot sink; probes sit beside the order; a part's own root is not filed
+        if RANK.get(PART[u], 0) == 0 or u in PART_DIRS or u in ("lib", "main"):
+            continue  # base cannot sink; probes sit beside the order; a part's own root is not filed, nor the
+            # crate root and its binary, whose paths are crate paths with no `crate::` and so read as a leaf
         top = max((RANK[p] for p in uses[u] if p in RANK), default=-1)
         if top < RANK[PART[u]]:
             need = next((p for p, r in RANK.items() if r == top), "nothing of ours")

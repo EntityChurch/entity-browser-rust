@@ -293,7 +293,7 @@ Others are real functional gaps the user hits via UI actions.
 | `peer_context` in handle_count | `app.rs:694` | `Action::Count` — Query Console count | ✅ Parity-A |
 | `peer_context` in handle_execute | `app.rs:720` | `Action::Execute` — Execute Console run | ✅ Parity-A |
 | `peer_shared` in handle_start_listener | `app.rs:596` | also blocked by §3.3 native-ws | §3.3 |
-| `peer_shared` in handle_connect_peer | `app.rs:773` | outgoing remote-peer connect | ✅ Parity-D-narrow. Callers go through uniform `Peers::connect_peer` (no arm choice); only the post-connect type fetch still branches (proxy.execute for Worker, make_execute_fn for Direct). `Sdk::peer_shared` returns None on Worker arm instead of panicking. |
+| `peer_shared` in handle_connect_peer | `app.rs:773` | outgoing remote-peer connect | ✅ Parity-A. Callers go through uniform `Peers::connect_peer` (no arm choice), and the post-connect type fetch is one `DispatchHandle::execute` on both arms (2026-11-24; the Direct arm's hand-rolled `make_execute_fn` with no author is gone). `direct_peer_shared` is test-only. |
 | `discover_handlers` | `execute_console/model.rs:245` | Execute Console handler dropdown | ✅ Parity-A |
 | `sdk().peer_ids` / `peer_metadata` | `app.rs:90,314,896` | peer enumeration on bootstrap | Parity-C |
 | `peer_registry_signal.rs:45` `peer_shared` | peer-display registry bump | peer display name in palette | Parity-C |

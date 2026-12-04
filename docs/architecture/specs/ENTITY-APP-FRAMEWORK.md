@@ -147,8 +147,13 @@ means applications can — and do — reach into the store directly.
 explicit. `PeerContext` exposes L1 dispatched methods as the default
 (async, capability-checked) and L0 direct-store access only through
 `ctx.store()` — every such call is a visible opt-out. `PeerShared`
-fields remain reachable via the `peer()` / `peer_shared()` escape
-hatches, but those are named escape hatches, not the happy path.
+fields are reachable only via the `peer()` / `peer_shared()` escape
+hatches, and those exist outside the SDK only under its `kernel-access`
+Cargo feature, which a consumer enables in its own manifest. The verbs a
+host needs the kernel for are named methods on `PeerContext` instead
+(`start_engines`, `listen`, `serve`, `public_key_bytes`, `sign`,
+`connect_to`, `renew`, `disconnect`). This app enables the feature only
+for its tests and its `probes` build.
 
 ## Current State of This Project (entity-browser-rust)
 
@@ -386,7 +391,8 @@ Note what's exposed: the L1 dispatched methods are the default, and
 the sync L0 `store()` escape hatch is explicit (so every bypass is
 visible in code review). `content_store()`, `location_index()`,
 `shared()` are not on `PeerContext` — reaching them requires the
-named escape hatches `peer()` / `peer_shared()`.
+named escape hatches `peer()` / `peer_shared()`, behind the SDK's
+`kernel-access` feature.
 
 ### Current sync usage in this project
 

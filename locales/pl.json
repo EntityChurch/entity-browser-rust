@@ -467,6 +467,7 @@
   "saves.err_no_save": "{app} nie ma zapisu na tym peerze.",
   "saves.err_unreadable": "Zapis {app} jest tutaj, ale nie udało się go odczytać z pamięci tego urządzenia.",
   "saves.import_kept_unreadable": "Nie zaimportowano: istniejącego zapisu {app} nie udało się odczytać, więc nie można było najpierw zrobić kopii. Nic nie zmieniono.",
+  "saves.import_changed_meanwhile": "Nie zaimportowano: zapis {app}, który tu jest, zmienił się podczas importu, więc nic nie zostało zastąpione. Zaimportuj ponownie, aby go zastąpić.",
   "saves.err_offer": "Nie udało się udostępnić: {why}",
   "saves.err_scan": "Nie udało się zapytać tego peera: {why}",
   "saves.import": "Importuj",

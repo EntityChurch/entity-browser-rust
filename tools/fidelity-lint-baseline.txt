@@ -64,4 +64,7 @@ src/domain/files/folder_sync.rs kept not-a-decode-constructed-fresh
 # `apps::launcher::read_launcher`, so that decode is no longer in this file and
 # the heuristic no longer fires. The baseline fails both ways on purpose, so the
 # row goes in the same commit as the change that retired it.
-src/domain/files/person_files.rs folder deliberate-our-own-folder-record
+# ⛔ RETIRED 2026-11-23 (d): `person_files.rs folder` (`deliberate-our-own-folder-record`).
+# It was not deliberate-safe: `relabel` / `set_merge_rule` decoded the record into
+# `Folder` and wrote that back, dropping any field a newer device added. Both now
+# write `Folder::over(now)`, which keeps them, and the heuristic no longer fires.

@@ -157,7 +157,11 @@ done
 # the analyzer's `/target/` skip does not fire on a top-level `target/`, and a
 # symlinked seat is `.resolve()`d back to the real directory, residue and all.
 mkdir -p "$SHADOW/$SEAT" || skip "could not build the scratch seat"
+# Only paths that exist: `--cached` still lists a file deleted but not yet staged, `tar` then fails on it,
+# and the whole gate skipped GREEN on an ordinary mid-edit tree (2026-11-24, plan P8's `git mv` after a
+# stash; `lint-canaries` caught it, this lint's own output said SKIPPED and exit 0).
 if ! git -C "$HERE" ls-files --cached --others --exclude-standard -z \
+	| (cd "$HERE" && while IFS= read -r -d '' f; do [ -e "$f" ] && printf '%s\0' "$f"; done) \
 	| tar -C "$HERE" --null -T - -cf - 2>/dev/null \
 	| tar -C "$SHADOW/$SEAT" -xf - 2>/dev/null; then
 	skip "could not materialize this checkout as the seat"

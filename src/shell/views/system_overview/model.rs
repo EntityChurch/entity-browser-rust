@@ -576,7 +576,7 @@ mod tests {
     /// to the tree so `read_registry` reflects it. Replaces the old
     /// `set_backend_for_test` inner-injection: identity now comes from the
     /// registry, so the test drives the same source production does.
-    fn register_native_backend(peers: &mut Peers, pid: &str) {
+    fn register_native_backend(peers: &mut crate::adapters::entity::peers::PeerHost, pid: &str) {
         peers.register_backend_peer_primary(
             pid.to_string(),
             Some(SYSTEM_BACKEND_LABEL.to_string()),
@@ -605,7 +605,7 @@ mod tests {
         // dials, before the transport is up (the kernel writes no status yet).
         // render_output must surface that as `dialing` (→ the link chip reads
         // "Connecting…") without claiming `connected` — the honest boot state.
-        let mut peers = Peers::new_direct();
+        let mut peers = crate::adapters::entity::peers::PeerHost::new(Peers::new_direct());
         register_native_backend(&mut peers, "REMOTE_B");
         let dials = crate::adapters::connectivity::dial_markers::DialMarkers::new();
         dials.set_dialing("REMOTE_B");
@@ -621,7 +621,7 @@ mod tests {
         // dialing nor connected, so the chip drops to a genuine Offline (not a
         // perpetual "Connecting…"). The kernel is silent (we never handshook),
         // so this app-owned "gave up" fact comes from the in-memory marker.
-        let mut peers = Peers::new_direct();
+        let mut peers = crate::adapters::entity::peers::PeerHost::new(Peers::new_direct());
         register_native_backend(&mut peers, "REMOTE_B");
         let dials = crate::adapters::connectivity::dial_markers::DialMarkers::new();
         dials.set_failed("REMOTE_B");
@@ -635,7 +635,7 @@ mod tests {
 
     #[test]
     fn backend_without_observation_reads_unchecked() {
-        let mut peers = Peers::new_direct();
+        let mut peers = crate::adapters::entity::peers::PeerHost::new(Peers::new_direct());
         register_native_backend(&mut peers, "REMOTE_B");
         let model = SystemOverviewModel::new();
 
@@ -651,7 +651,7 @@ mod tests {
         use crate::adapters::desktop::backend_auth::{BackendAuthObservation, BackendAuthWriter};
         use crate::adapters::desktop::peer_auth::{AuthState, PeerAuthRow};
 
-        let mut peers = Peers::new_direct();
+        let mut peers = crate::adapters::entity::peers::PeerHost::new(Peers::new_direct());
         register_native_backend(&mut peers, "REMOTE_B");
         // The async remote read would write this mirror; do it directly here.
         BackendAuthWriter::new(&peers).record(&BackendAuthObservation::ok(
@@ -702,7 +702,7 @@ mod tests {
         use crate::adapters::connectivity::connections::ConnectionsWriter;
         use crate::adapters::desktop::peer_auth::{AuthState, PeerAuthRow};
 
-        let mut peers = Peers::new_direct();
+        let mut peers = crate::adapters::entity::peers::PeerHost::new(Peers::new_direct());
         register_native_backend(&mut peers, "REMOTE_B");
         // B reports one authorized device...
         BackendAuthWriter::new(&peers).record(&BackendAuthObservation::ok(
@@ -728,7 +728,7 @@ mod tests {
     fn observation_read_failure_surfaces_error() {
         use crate::adapters::desktop::backend_auth::{BackendAuthObservation, BackendAuthWriter};
 
-        let mut peers = Peers::new_direct();
+        let mut peers = crate::adapters::entity::peers::PeerHost::new(Peers::new_direct());
         register_native_backend(&mut peers, "REMOTE_B");
         BackendAuthWriter::new(&peers)
             .record(&BackendAuthObservation::failed("REMOTE_B", "no manager capability"));

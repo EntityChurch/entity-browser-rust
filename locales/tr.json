@@ -462,6 +462,7 @@
   "saves.err_no_save": "{app} bu peer üzerinde kayda sahip değil.",
   "saves.err_unreadable": "{app} kaydı burada, ancak bu cihazın depolama alanından okunamadı.",
   "saves.import_kept_unreadable": "İçe aktarılmadı: Burada zaten olan {app} kaydı okunamadı, bu yüzden önce yedeklenemedi. Hiçbir şey değişmedi.",
+  "saves.import_changed_meanwhile": "İçe aktarılmadı: Buradaki {app} kaydı içe aktarma sırasında değişti, bu yüzden hiçbir şey değiştirilmedi. Değiştirmek için yeniden içe aktarın.",
   "saves.err_offer": "Sunulamadı: {why}",
   "saves.err_scan": "O peer'e sorulamadı: {why}",
   "saves.import": "İçe aktar",

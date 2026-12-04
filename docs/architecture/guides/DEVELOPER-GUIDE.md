@@ -40,6 +40,14 @@ There is **no native UI**: the only render path is DOM (WASM).
   normal. The SDK tier itself (`EntitySDK`, `PeerContext`,
   `PeerManager`, subscriptions) lives in the external `entity-sdk`
   crate, not this repo.
+- **`PeerHost` (same file) is `Peers`' owner face**: the verbs that create,
+  delete, attach, rename or rewire a peer, and the Direct SDK itself. `EntityApp`
+  holds the one `PeerHost` and lends `&Peers` to everything else (it derefs), so a
+  window, view or domain function cannot call an owner verb: the compiler refuses
+  it. A window that needs one emits an `Action` (`DeletePeer`, `RenamePeer`,
+  `CreatePeer`) and `shell/app/` performs it. `escape_hatch_budget` names every
+  file that names `PeerHost`. To ask *"is the primary Direct?"*, a surface calls
+  `Peers::primary_is_direct()`.
 - **`WindowManager` (`src/shell/windowing/window.rs`)** holds `Vec<WindowInstance>`;
   each has an id and a `Box<dyn WindowView>`.
 - **`EntityApp` (`src/shell/app/mod.rs`)** is wasm-only. `frame()` runs on rAF:
@@ -291,14 +299,14 @@ it panicked on the Worker arm — see
 
 ### The code surfaces
 
-This is **one crate with two binaries**, plus two code surfaces that are not
-part of it. Knowing which you are in matters before you change anything:
+This is **one application crate (a library and its binary) and the Worker binary beside it**, plus two
+code surfaces that are not part of either. Knowing which you are in matters before you change anything:
 
 | | |
 |---|---|
-| `src/` | the application — both binaries, and the great majority of the code |
+| `src/` | the application: the library (`src/lib.rs`, every module) and its binary |
 | `src/main.rs` → `entity-browser` | on `wasm32`, the browser/WebView frontend (`shell::app::start`). On native it is **not** the UI: it is the command line (`shell::cli`: `publish`, `registry`, `builds`), and `EntityApp` is never instantiated |
-| `src/bin/entity-worker.rs` → `entity-worker` | the Worker-arm binary, produced on `wasm32` builds and spawned by the main thread |
+| `worker/` → `entity-worker` | the Worker-arm binary, produced on `wasm32` builds and spawned by the main thread. **Its own package**, sharing no code with the app; its manifest is where the Worker peer's extensions are declared, so a feature added to the app's `entity-sdk` list belongs there too |
 | `src-tauri/` | the desktop backend (Rust over IPC). A **separate, workspace-excluded package** with its own test suite — a total from `make test` says nothing about it |
 | `index.html` | not just a shell. It carries the pre-WASM boot path and the recovery console in plain inline JavaScript, which no compiler checks |
 
@@ -313,8 +321,10 @@ The landmarks you will open first:
 
 ```
 src/
-  main.rs                         the module list and the two entry points
-  adapters/entity/peers.rs        Peers: multi-SDK router (Direct|Worker), per-peer routing
+  lib.rs                          the crate root: the module list and the two entry points
+  main.rs                         the entity-browser binary, a user of the library
+  adapters/entity/peers.rs        Peers: multi-SDK router (Direct|Worker), per-peer routing;
+                                  PeerHost: its owner face, held by EntityApp only
   adapters/entity/window_watch.rs WindowWatch (subscription-driven dirty flag)
   base/app_paths.rs               app/{APP_ID}/... path helpers — the app's namespace
   shell/action.rs                 the Action enum — every user intent
@@ -324,7 +334,6 @@ src/
   shell/dom/                      the DOM renderer: one builder per window, components.rs (the
                                   UI atoms), theme.rs + style.rs (tokens), util.rs (DomCtx)
   shell/cli/                      the native command line
-  bin/entity-worker.rs            the Worker binary
 ```
 
 ### The one contract to know before adding a window

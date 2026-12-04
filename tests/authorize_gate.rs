@@ -402,8 +402,8 @@ const SEED_NAME: &str = "welcome.txt";
 const SEED_BODY: &[u8] = b"hello from the backend share";
 
 /// The **manager grant** as `src-tauri/src/manager_grant.rs` authors it, rebuilt
-/// here (the app crate is bin-only, so its modules can't be imported — the same
-/// reason `file_transfer_policy` is duplicated). The scopes are pinned to the
+/// here (`src-tauri` is a separate, workspace-excluded crate this suite cannot
+/// import — the same reason `file_transfer_policy` is duplicated). The scopes are pinned to the
 /// real seed by that module's own unit tests
 /// (`read_grant_covers_session_and_capability_subtrees`,
 /// `author_grant_targets_policy_prefix_via_configure`): `get` on B's

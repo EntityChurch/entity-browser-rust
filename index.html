@@ -257,7 +257,7 @@
     <!-- data-wasm-opt="z": wasm-opt -Oz (smallest). C8 shipping size pass.
          wasm-opt only runs on release builds; debug builds skip it. -->
     <link data-trunk rel="rust" data-wasm-opt="z" data-bin="entity-browser" />
-    <link data-trunk rel="rust" data-wasm-opt="z" data-bin="entity-worker" data-cargo-no-default-features data-type="worker" />
+    <link data-trunk rel="rust" data-wasm-opt="z" href="worker/Cargo.toml" data-bin="entity-worker" data-cargo-no-default-features data-type="worker" />
     <link data-trunk rel="copy-file" href="assets/entity-worker-loader.js" />
     <link data-trunk rel="copy-file" href="assets/sw.js" />
     <!-- The kill switch (C17). Shipped but NOT registered by anything: the

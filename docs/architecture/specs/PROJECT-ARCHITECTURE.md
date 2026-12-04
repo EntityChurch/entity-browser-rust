@@ -208,9 +208,16 @@ it in `make lint` (`--sinkable` lists modules filed higher than anything they us
 | `shell` | windows, the DOM and the app | `app/` (`EntityApp`, split by owner; `start.rs` is the boot) · `windowing/` · `views/` (window models) · `dom/` (renderers) · `cli/` (the native CLI) · `app_host/` · `monitor/` |
 | `probes` | diagnostics and cross-implementation fixtures, behind `test` or the `probes` feature | — |
 
-`src/main.rs` is the module list and the two entry points: the native `main` (the CLI,
-`shell::cli`) and the WASM `start` (`shell::app::start`). `src/bin/entity-worker.rs` is the dedicated
-Worker SDK host. `src-tauri/` is the desktop shell, a separate Cargo project.
+`src/lib.rs` is the crate root: the module list and the two entry points, the native `cli_main` (the
+CLI, `shell::cli`) and the WASM `start` (`shell::app::start`). The parts are private, and the library
+exports items by name, never a part: a `pub mod` there would stop rustc reporting any unused `pub` under
+it. `src/main.rs` is the `entity-browser` binary, a user of the library, so a file under `tests/` can be
+one too.
+
+`worker/` is the Worker-arm binary (`entity-worker`), a package of its own in the same workspace because it
+shares no code with the app: a binary inside the app's package would compile the app's library too. It
+declares the Worker peer's extension set in its manifest, and links with the app's memory limits
+(`build-support/wasm_memory.rs`). `src-tauri/` is the desktop shell, a separate Cargo project.
 
 Code names an item through its part — `crate::adapters::entity::peers::Peers` — so a `use` line says
 which way its edge goes. Two names are also re-exported at the crate root because they are vocabulary:

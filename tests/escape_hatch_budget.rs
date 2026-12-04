@@ -5,8 +5,8 @@
 //! durable-storage default). The `Peers` router (`get_entity`,
 //! `tree_listing`, `dispatch_write`, `put_and_wait`, `execute`, `query`,
 //! `count`) is the cross-arm surface every feature should use. A handful
-//! of **Direct-only L0 escape hatches** (`direct_peer_context`,
-//! `direct_peer_shared`) still exist for genuinely-Direct paths
+//! of **Direct-only L0 escape hatches** (`direct_peer_context`, and the
+//! test-only `direct_peer_shared`) still exist for genuinely-Direct paths
 //! (bootstrap, shell identity ops) — they are `Result`/`Option`-typed and
 //! log a break-glass warning when reached through on a Worker peer, but
 //! the durable defense is this: **the set of files allowed to reach for
@@ -36,14 +36,10 @@ const DIRECT_PEER_CONTEXT_ALLOWED: &[&str] = &[
 ];
 
 /// Files allowed to call `Peers::direct_peer_shared` (Direct-only
-/// `PeerShared`). All primary-bootstrap / engine-startup, `Option`-handled.
+/// `PeerShared`). The hatch is `#[cfg(test)]` since the SDK's kernel road
+/// became the `kernel-access` feature; what is left is tests.
 const DIRECT_PEER_SHARED_ALLOWED: &[&str] = &[
-    // `handle_connect_peer`'s post-connect remote type fetch, Direct arm only
-    // (Worker goes through the proxy): `make_execute_fn` at `PeerRoot`, which is
-    // P7's owner road. Moved here from app/mod.rs with the method (P6); the old
-    // reason, "engine startup + fetch wiring", had outlived the engine half.
-    "src/shell/app/connectivity.rs",
-    "src/shell/views/shell/model.rs",   // shell native ws-listen test/server path
+    "src/shell/views/shell/model.rs",   // shell native ws-listen tests (the hatch is `#[cfg(test)]` now)
 ];
 
 fn src_dir() -> PathBuf {
@@ -152,12 +148,11 @@ fn direct_peer_shared_callers_are_budgeted() {
 /// modules stripped) each file that does is named here with its reason; a new one turns this red.
 const KERNEL_REACH: &[&str] = &[".peer_shared(", ".shared()", "content_store.put(", "location_index."];
 const KERNEL_REACH_ALLOWED: &[&str] = &[
-    "src/adapters/entity/peers.rs",                    // the roads' home: boot starts the engines (`start_engines`)
     "src/domain/content_site/signed_root.rs", // native `publish` only: the publisher signs its own root on its own peer
     "src-tauri/src/lib.rs",            // the desktop node's boot starts its engines
 ];
 
-/// `body` with each top-level `#[cfg(test)] mod … { … }` block removed, so code after a test module is
+/// `body` with each top-level `#[cfg(test)]` / `#[cfg(all(test, …))]` `mod … { … }` block removed, so code after a test module is
 /// still read. rustfmt puts a top-level module's closing brace alone at column 0, which is the whole
 /// parser: no literal can fool it.
 fn shipped(rel: &str, body: &str) -> String {
@@ -166,7 +161,9 @@ fn shipped(rel: &str, body: &str) -> String {
     let mut i = 0;
     while i < lines.len() {
         let next = lines[i + 1..].iter().find(|l| !l.trim().is_empty()).copied().unwrap_or("");
-        let is_test_mod = lines[i] == "#[cfg(test)]"
+        // `#[cfg(test)]` or `#[cfg(all(test, …))]`: a test-only module either way (never `not(test)`).
+        let is_test_attr = lines[i] == "#[cfg(test)]" || lines[i].starts_with("#[cfg(all(test, ");
+        let is_test_mod = is_test_attr
             && ["mod ", "pub mod ", "pub(crate) mod "].iter().any(|p| next.starts_with(p))
             && next.trim_end().ends_with('{');
         if !is_test_mod {
@@ -227,4 +224,46 @@ fn the_kernel_is_reached_only_where_budgeted() {
          a one-line reason."
     );
     assert!(stale.is_empty(), "KERNEL_REACH_ALLOWED lists files that no longer reach the kernel: {stale:?} — prune them.");
+}
+
+/// ⛔ **P7 S4's enforcement point: the owner face is held only at the composition root.** The verbs that
+/// create, delete, attach or rewire a peer (and the Direct SDK itself) are on `PeerHost` only; a `&Peers`
+/// has no road back to it, so the compiler refuses an owner verb on what a window, view or domain
+/// function is handed. What the compiler cannot see is a surface that NAMES `PeerHost` and takes one as a
+/// parameter. Every shipped file that names it is listed here (test modules stripped); a new one is red.
+const OWNER_FACE: &str = "PeerHost";
+const OWNER_FACE_ALLOWED: &[&str] = &[
+    "src/adapters/entity/peers.rs", // its definition
+    "src/shell/app/mod.rs",         // `EntityApp` holds the one host; its constructors build it
+];
+
+#[test]
+fn the_owner_face_is_held_only_at_the_composition_root() {
+    let mut live = BTreeSet::new();
+    for (rel, body) in rust_sources() {
+        let code = shipped(&rel, &body);
+        let hit = code.lines().any(|line| {
+            let t = line.trim_start();
+            !(t.starts_with("//") || t.starts_with('*'))
+                && line.match_indices(OWNER_FACE).any(|(i, _)| {
+                    let before = line[..i].chars().next_back();
+                    let after = line[i + OWNER_FACE.len()..].chars().next();
+                    !before.is_some_and(|c| c.is_alphanumeric() || c == '_')
+                        && !after.is_some_and(|c| c.is_alphanumeric() || c == '_')
+                })
+        });
+        if hit {
+            live.insert(rel);
+        }
+    }
+    let allowed: BTreeSet<String> = OWNER_FACE_ALLOWED.iter().map(|s| s.to_string()).collect();
+    let unexpected: Vec<_> = live.difference(&allowed).cloned().collect();
+    let stale: Vec<_> = allowed.difference(&live).cloned().collect();
+    assert!(
+        unexpected.is_empty(),
+        "`{OWNER_FACE}` (the owner face of `Peers`) named in shipped code outside the composition root: \
+         {unexpected:?}\nA surface takes `&Peers`; an owner verb is an `Action` that `shell/app/` performs. \
+         If the file IS the composition root, add it to OWNER_FACE_ALLOWED WITH a one-line reason."
+    );
+    assert!(stale.is_empty(), "OWNER_FACE_ALLOWED lists files that no longer name `{OWNER_FACE}`: {stale:?} — prune them.");
 }

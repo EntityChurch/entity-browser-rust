@@ -462,6 +462,7 @@
   "saves.err_no_save": "{app} heeft niets opgeslagen op deze peer.",
   "saves.err_unreadable": "De opslag van {app} is hier, maar kon niet worden gelezen uit de opslag van dit apparaat.",
   "saves.import_kept_unreadable": "Niet geïmporteerd: de opslag van {app} die hier al is, kon niet worden gelezen en dus niet eerst worden geback-upt. Er is niets veranderd.",
+  "saves.import_changed_meanwhile": "Niet geïmporteerd: de opslag van {app} die hier staat, is tijdens het importeren gewijzigd, dus er is niets vervangen. Importeer opnieuw om hem te vervangen.",
   "saves.err_offer": "Kon het niet aanbieden: {why}",
   "saves.err_scan": "Kon die peer niet bevragen: {why}",
   "saves.import": "Importeren",

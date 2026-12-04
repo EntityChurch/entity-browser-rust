@@ -1080,26 +1080,38 @@ pub fn learn_node_reflectors(peers: &Peers, peer_id: &str, row: &Connector) {
 /// Remove a connector. Also clears the selection when it named this node — a
 /// selection pointing at a deleted row is exactly the dangling case above, and
 /// leaving it behind would keep warning on every read.
+///
+/// ⛔ `B-184` item 7: the selection is removed **bound to the selection it
+/// read** (`Peers::remove_if`). A blind remove after a read wiped a selection
+/// another window made meanwhile — of a different node, which this remove
+/// had no business clearing.
 pub fn remove_connector(peers: &Peers, peer_id: &str, node_peer_id: &str) {
     let path = app_paths::connector_path(app_paths::APP_ID, peer_id, node_peer_id);
     peers.dispatch_remove(peer_id, path);
     let sel_path = app_paths::connector_selection_path(app_paths::APP_ID, peer_id);
-    let selected_this = peers
-        .get_entity(peer_id, &sel_path)
-        .and_then(|e| selection_from_entity(&e))
-        .is_some_and(|s| s == node_peer_id);
-    if selected_this {
-        peers.dispatch_remove(peer_id, sel_path);
-    }
+    let node = node_peer_id.to_string();
+    peers.remove_if(peer_id, sel_path, move |e| selection_from_entity(e).is_some_and(|s| s == node));
 }
 
 /// Select a connector by node peer-id. Selecting a node that isn't in the
 /// registry is refused rather than written — a selection that resolves to
 /// nothing is indistinguishable from none, so it should fail where the user can
 /// see it.
+///
+/// ⚠ `B-184` item 7: the row is read for the refusal, and a row still being
+/// kept (an add a moment ago, on IndexedDB) reads as absent, so it is refused
+/// as unknown. That is a visible, retryable refusal and never a lost write; a
+/// row held and not read yet says *still loading* instead of *no connector*.
 pub fn select_connector(peers: &Peers, peer_id: &str, node_peer_id: &str) -> Result<(), String> {
-    if !read_connectors(peers, peer_id).iter().any(|c| c.node_peer_id == node_peer_id) {
-        return Err(format!("no connector with peer-id {node_peer_id} in the registry"));
+    let row = app_paths::connector_path(app_paths::APP_ID, peer_id, node_peer_id);
+    match peers.read_for_write(peer_id, &row) {
+        crate::adapters::entity::peers::WriteBase::Here(_) => {}
+        crate::adapters::entity::peers::WriteBase::NotYet => {
+            return Err("the connector registry is still loading".to_string()); // i18n-ignore — operator-surface refusal, same register as add_context's
+        }
+        crate::adapters::entity::peers::WriteBase::Absent => {
+            return Err(format!("no connector with peer-id {node_peer_id} in the registry"));
+        }
     }
     let path = app_paths::connector_selection_path(app_paths::APP_ID, peer_id);
     peers.dispatch_write(peer_id, path, selection_to_entity(node_peer_id));
@@ -2353,6 +2365,26 @@ pub(crate) mod tests {
         add_connector(&peers, &me, &conn("2KMine", "ws://mine:1")).unwrap();
         assert!(raced.fired(), "the add's writes are not bound to what it read");
         assert_eq!(selection_marker(&peers, &me).as_deref(), Some("2KTheirs"), "a first add took over a selection made meanwhile");
+    }
+
+    /// ⛔ **B-184 item 7, red first**: another window selects a second node
+    /// while this one removes the first. The remove read *the first is
+    /// selected* and cleared the selection blind, wiping the other choice.
+    #[tokio::test]
+    async fn removing_a_node_keeps_a_selection_made_meanwhile() {
+        let peers = Peers::new_direct();
+        let me = peers.primary_peer_id().to_string();
+        add_connector(&peers, &me, &conn("2KFirst", "ws://first:1")).unwrap();
+        add_connector(&peers, &me, &conn("2KSecond", "ws://second:1")).unwrap();
+        settle(|| read_connectors(&peers, &me).len() == 2).await;
+        assert_eq!(selection_marker(&peers, &me).as_deref(), Some("2KFirst"));
+        let other = peers.writer_handle_for(&me).unwrap();
+        let sel = app_paths::connector_selection_path(app_paths::APP_ID, &me);
+        let raced = crate::adapters::entity::peers::race::between_read_and_write(move |_| other.put(sel, selection_to_entity("2KSecond")));
+        remove_connector(&peers, &me, "2KFirst");
+        assert!(raced.fired(), "the selection's remove is not bound to what it read");
+        settle(|| read_connectors(&peers, &me).len() == 1).await;
+        assert_eq!(selection_marker(&peers, &me).as_deref(), Some("2KSecond"), "a remove wiped a selection made meanwhile");
     }
 
     /// ⛔ **B-178, red first**: an advertise answers after the person removed the

@@ -91,6 +91,19 @@ pub enum DispatchHandle {
 }
 
 impl DispatchHandle {
+    /// The same transport as a [`crate::adapters::entity::writer_handle::WriterHandle`], for a
+    /// write bound on what was read (`peers::rewrite_awaited`): a flow holding
+    /// this handle gets `rewrite`'s loop rather than a read and a blind put.
+    pub fn writer(&self) -> crate::adapters::entity::writer_handle::WriterHandle {
+        match self {
+            DispatchHandle::Direct(ctx) => crate::adapters::entity::writer_handle::WriterHandle::Direct(ctx.clone()),
+            #[cfg(target_arch = "wasm32")]
+            DispatchHandle::Worker { proxy, peer_id } => {
+                crate::adapters::entity::writer_handle::WriterHandle::Worker { proxy: proxy.clone(), peer_id: peer_id.clone() }
+            }
+        }
+    }
+
     /// The local peer these calls act as — the id a counterpart sees, and the
     /// peer whose pool, grants and routes the dispatch rides.
     pub fn local_peer_id(&self) -> String {

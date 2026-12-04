@@ -462,6 +462,7 @@
   "saves.err_no_save": "{app} no tiene guardado en este par.",
   "saves.err_unreadable": "La partida guardada de {app} está aquí, pero no se pudo leer del almacenamiento de este dispositivo.",
   "saves.import_kept_unreadable": "No importado: la partida de {app} que ya está aquí no se pudo leer, así que no se pudo copiar antes. No se cambió nada.",
+  "saves.import_changed_meanwhile": "No importado: la partida guardada de {app} que hay aquí cambió durante la importación, así que no se reemplazó nada. Vuelve a importar para reemplazarla.",
   "saves.err_offer": "No se pudo ofrecer: {why}",
   "saves.err_scan": "No se pudo consultar a ese par: {why}",
   "saves.import": "Importar",

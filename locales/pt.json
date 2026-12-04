@@ -462,6 +462,7 @@
   "saves.err_no_save": "{app} não tem salvamento neste par.",
   "saves.err_unreadable": "O salvamento de {app} está aqui, mas não pôde ser lido do armazenamento deste dispositivo.",
   "saves.import_kept_unreadable": "Não importado: o salvamento de {app} que já está aqui não pôde ser lido, então não foi possível fazer backup antes. Nada foi alterado.",
+  "saves.import_changed_meanwhile": "Não importado: o salvamento de {app} que está aqui mudou durante a importação, então nada foi substituído. Importe novamente para substituí-lo.",
   "saves.err_offer": "Não foi possível oferecer: {why}",
   "saves.err_scan": "Não foi possível consultar esse par: {why}",
   "saves.import": "Importar",

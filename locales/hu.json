@@ -462,6 +462,7 @@
   "saves.err_no_save": "{app} nem rendelkezik mentéssel ezen a peeren.",
   "saves.err_unreadable": "A(z) {app} mentése itt van, de nem sikerült beolvasni az eszköz tárhelyéről.",
   "saves.import_kept_unreadable": "Nincs importálva: a már itt lévő {app}-mentést nem sikerült beolvasni, így előbb biztonsági mentést sem lehetett róla készíteni. Semmi sem változott.",
+  "saves.import_changed_meanwhile": "Nem importálva: az itt lévő {app}-mentés az importálás közben megváltozott, ezért semmi sem lett lecserélve. A cseréhez importáld újra.",
   "saves.err_offer": "Nem sikerült felajánlani: {why}",
   "saves.err_scan": "Nem sikerült megkérdezni azt a peert: {why}",
   "saves.import": "Importálás",

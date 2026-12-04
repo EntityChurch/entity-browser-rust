@@ -1,4 +1,7 @@
 [workspace]
+# `worker/` is the Worker-arm binary, a package of its own because it shares no code with the app (its manifest
+# says why). `src-tauri` is the desktop backend, with its own lifecycle and suite.
+members = ["worker"]
 exclude = ["src-tauri"]
 
 [package]
@@ -8,16 +11,13 @@ edition = "2021"
 license = "Apache-2.0"
 description = "Entity Browser — web-sys DOM renderer for entity system data"
 
+# The app is a library (`src/lib.rs`, every module) and this binary is its user (plan P8).
+[lib]
+path = "src/lib.rs"
+
 [[bin]]
 name = "entity-browser"
 path = "src/main.rs"
-
-# Worker binary — produced on wasm32 builds, spawned by the main thread
-# via WorkerProxy::spawn. Stage 1B dropped its
-# required-features gate; the host dep is wasm32-conditional below.
-[[bin]]
-name = "entity-worker"
-path = "src/bin/entity-worker.rs"
 
 # Build-time only (never linked into the wasm runtime): build.rs parses the
 # locale JSON files under I18N_LOCALES_ROOT and codegens Rust literals, so the
@@ -245,7 +245,8 @@ demo-apps = []
 # `?commit_probe`). OFF by default and never in a release: `commit_probe`
 # dials an address and authors a capability grant outside `ShareSync`, from a
 # query string (`B-163`). `make e2e-worker` turns it ON (`E2E_FEATURES`).
-probes = []
+# `commit_probe` measures the kernel directly, so it takes the SDK's kernel road.
+probes = ["entity-sdk/kernel-access"]
 
 # Break-glass audit lamp for the Worker-arm subscription-leak class
 # (`feedback_worker_cache_get_needs_subscription`, bitten twice). When on,
@@ -259,6 +260,10 @@ probes = []
 audit-worker-reads = []
 
 [dev-dependencies]
+# Test-only: the SDK's kernel road (`PeerContext::{peer, peer_shared}`), which
+# unit tests and the e2e harness inspect directly. Shipped code uses the named
+# verbs (`start_engines`, `connect_to`, `renew`, `disconnect`, …).
+entity-sdk = { path = "../entity-core-rust/bindings/sdk", default-features = false, features = ["kernel-access"] }
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time", "process"] }
 tempfile = "3"
 # Test-only: enable the SQLite-backed tree so the cross-peer upload
@@ -277,13 +282,6 @@ entity-store = { path = "../entity-core-rust/core/store", features = ["testing"]
 # E2E browser tests — drives a Selenium-standalone-firefox container via
 # WebDriver. See tests/e2e_worker.rs and tools/e2e/README.md.
 fantoccini = "0.22"
-# Test-only: the 3-key wire codec, for the published-root walk spike
-# (`tests/published_root_walk.rs`). `entity-peer` uses it and re-exports it not
-# at all, and it is already compiled transitively, so this adds an edge for the
-# test build only. (`entity-tree` was here too until enumeration made it a
-# first-class dependency — it is in `[dependencies]` now, so a second entry
-# would only be a place for the two to drift.)
-entity-wire = { path = "../entity-core-rust/core/wire" }
 # Test-only: §4.0a's channel-binding names. The kernel's
 # `perform_connect_with_dispatch` grew a `channel: &str` sixth argument when all
 # three bindings started being served (`entity-core-rust` 33d6e88), and the four
@@ -335,15 +333,12 @@ toml = { version = "0.8", default-features = false, features = ["parse"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt", "ansi", "env-filter"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-# Worker-mode infrastructure. Always present on wasm32 — main bin
+# Worker-mode infrastructure. Always present on wasm32 — the app
 # carries the Worker arm of `Peers` and selects mode at runtime
-# (see src/adapters/browser/capabilities.rs + src/main.rs). The `host` crate is what
-# the entity-worker bin links against; only the bin uses it directly,
-# but listing it here keeps `cargo build --bin entity-worker` working
-# without any feature flag (Stage 1B).
+# (see src/adapters/browser/capabilities.rs). The `host` crate is the
+# other end, linked by the Worker binary only: `worker/Cargo.toml`.
 entity-wasm-worker-proxy = { path = "../entity-core-rust/bindings/wasm-worker-proxy" }
 entity-wasm-worker-protocol = { path = "../entity-core-rust/bindings/wasm-worker-protocol", features = ["conversions"] }
-entity-wasm-worker-host = { path = "../entity-core-rust/bindings/wasm-worker-host" }
 
 # Tokio with just the `sync` feature — runtime-agnostic channel
 # primitives (mpsc, etc.) used by the shell verb result-shape. No

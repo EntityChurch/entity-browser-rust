@@ -47,7 +47,7 @@
 #         allow(dead_code, unused_imports)           <- no `#[` on this line
 #     )]
 #
-# at `src/main.rs:5`, which blanks both lints for the whole native target. On a
+# at the top of `src/lib.rs` (the crate root since plan P8), which blanks both lints for the whole native target. On a
 # prefix-only match it is counted by NEITHER line, so a second one could be added
 # and this gate would stay green — a check reporting clean while switched off,
 # which is the failure mode this repo keeps paying for. Prose does not begin a

@@ -457,6 +457,7 @@
   "saves.err_no_save": "{app} にはこのピアでのセーブデータがありません。",
   "saves.err_unreadable": "{app} のセーブはここにありますが、このデバイスのストレージから読み込めませんでした。",
   "saves.import_kept_unreadable": "インポートしませんでした: ここにある {app} のセーブを読み込めず、先にバックアップできなかったためです。何も変更していません。",
+  "saves.import_changed_meanwhile": "インポートしませんでした: インポート中にここにある {app} のセーブが変更されたため、何も置き換えていません。置き換えるには、もう一度インポートしてください。",
   "saves.err_offer": "提供できませんでした: {why}",
   "saves.err_scan": "そのピアに問い合わせできませんでした: {why}",
   "saves.import": "インポート",

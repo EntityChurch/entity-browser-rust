@@ -467,6 +467,7 @@
   "saves.err_no_save": "{app} nu are nicio salvare pe acest peer.",
   "saves.err_unreadable": "Salvarea {app} este aici, dar nu a putut fi citită din stocarea acestui dispozitiv.",
   "saves.import_kept_unreadable": "Nu s-a importat: salvarea {app} existentă nu a putut fi citită, deci nu a putut fi copiată de rezervă mai întâi. Nu s-a schimbat nimic.",
+  "saves.import_changed_meanwhile": "Neimportat: salvarea {app} de aici s-a schimbat în timpul importului, așa că nu a fost înlocuit nimic. Importă din nou pentru a o înlocui.",
   "saves.err_offer": "Nu s-a putut oferi: {why}",
   "saves.err_scan": "Nu s-a putut întreba acel peer: {why}",
   "saves.import": "Importă",

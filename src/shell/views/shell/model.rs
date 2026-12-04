@@ -4050,7 +4050,7 @@ mod tests {
     async fn set_peer_label_round_trips_via_peers() {
         // Direct test of the Peers wrapper: rename the primary peer,
         // then verify peer_metadata().label reflects the change.
-        let mut peers = Peers::new_direct();
+        let mut peers = crate::adapters::entity::peers::PeerHost::new(Peers::new_direct());
         let pid = peers.primary_peer_id().to_string();
         peers.set_peer_label(&pid, Some("Renamed".into())).unwrap();
         let label = peers
@@ -4203,8 +4203,9 @@ mod tests {
         let registry = MemoryTransportRegistry::new();
 
         // Server-side peer: listens on memory://<server_pid>.
-        let server_peers =
-            Peers::new_direct_with_connector(std::sync::Arc::new(MemoryConnector::new(registry.clone())));
+        let server_peers = crate::adapters::entity::peers::PeerHost::new(Peers::new_direct_with_connector(std::sync::Arc::new(
+            MemoryConnector::new(registry.clone()),
+        )));
         let server_pid = server_peers.primary_peer_id().to_string();
         let server_shared = server_peers
             .direct_peer_shared(&server_pid)

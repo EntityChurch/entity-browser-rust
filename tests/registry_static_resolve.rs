@@ -86,9 +86,13 @@ fn domain(seed: u8, page_key: &str, text: &str) -> (Publisher, common::Published
     (p, published)
 }
 
-/// Author a registry binding for `name → target`, sign it with the registry's
-/// key, and bind body + by-name pointer + signature into the registry's tree.
-/// Same shapes the extension's own fixtures use.
+/// Author a registry binding for `name → target` BY HAND, sign it with the
+/// registry's key, and bind body + by-name pointer + signature into the
+/// registry's tree. **Used only where our emitter cannot go:** every honest
+/// registry above is `common::publish_registry` (`emit_registry` itself), and
+/// `emit_registry` issues no revocation, so the withheld-revocation test builds
+/// its registry here. Unlike the emitter, this issues no transports (arch D10),
+/// which nothing in that test reads.
 /// Milliseconds, not seconds — `resolve_one` checks `issued_at + ttl <= now_ms()`.
 const THIRTY_DAYS_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
@@ -236,21 +240,19 @@ fn a_pinned_registry_resolves_two_names_to_two_statically_published_domains() {
     let (_a, dom_a) = domain(21, PAGE_A, "the foundation home page");
     let (_b, dom_b) = domain(22, PAGE_B, "the protocol home page");
 
-    let registry = Publisher::new(20);
-    issue_binding(&registry, NAME_A, &dom_a.peer_id);
-    issue_binding(&registry, NAME_B, &dom_b.peer_id);
-    let reg = registry.publish();
+    let reg = common::publish_registry(20, &[(NAME_A, &dom_a.peer_id), (NAME_B, &dom_b.peer_id)]);
+    let rid = reg.published.peer_id.clone();
 
     let domains = [("a", &dom_a), ("b", &dom_b)];
 
     let (pid_a, bytes_a) =
-        resolve_and_fetch(&reg.full, registry.peer_id(), NAME_A, &domains, PAGE_A)
+        resolve_and_fetch(&reg.published.full, &rid, NAME_A, &domains, PAGE_A)
             .expect("foundation resolves and serves");
     assert_eq!(pid_a, dom_a.peer_id);
     assert_eq!(bytes_a, text_body("the foundation home page"));
 
     let (pid_b, bytes_b) =
-        resolve_and_fetch(&reg.full, registry.peer_id(), NAME_B, &domains, PAGE_B)
+        resolve_and_fetch(&reg.published.full, &rid, NAME_B, &domains, PAGE_B)
             .expect("protocol resolves and serves");
     assert_eq!(pid_b, dom_b.peer_id);
     assert_eq!(bytes_b, text_body("the protocol home page"));
@@ -258,7 +260,7 @@ fn a_pinned_registry_resolves_two_names_to_two_statically_published_domains() {
     assert_ne!(pid_a, pid_b, "two names, two distinct domains");
     eprintln!(
         "chain: registry {} → {} and {} (each with its own signed root)",
-        &registry.peer_id()[..8],
+        &rid[..8],
         &pid_a[..8],
         &pid_b[..8]
     );
@@ -273,10 +275,8 @@ fn each_domain_republishes_on_its_own_clock() {
     let (pub_a, v1_a) = domain(23, PAGE_A, "first draft");
     let (_b, v1_b) = domain(24, PAGE_B, "unrelated, untouched");
 
-    let registry = Publisher::new(25);
-    issue_binding(&registry, NAME_A, &v1_a.peer_id);
-    issue_binding(&registry, NAME_B, &v1_b.peer_id);
-    let reg = registry.publish();
+    let reg = common::publish_registry(25, &[(NAME_A, &v1_a.peer_id), (NAME_B, &v1_b.peer_id)]);
+    let rid = reg.published.peer_id.clone();
 
     // A edits a page and republishes. B does nothing.
     pub_a.bind(
@@ -292,7 +292,7 @@ fn each_domain_republishes_on_its_own_clock() {
     // The registry did not have to be touched: the name still points at the
     // same peer-id, and that peer-id now serves different content.
     let domains = [("a", &v2_a), ("b", &v1_b)];
-    let (pid, bytes) = resolve_and_fetch(&reg.full, registry.peer_id(), NAME_A, &domains, PAGE_A)
+    let (pid, bytes) = resolve_and_fetch(&reg.published.full, &rid, NAME_A, &domains, PAGE_A)
         .expect("resolves after the republish");
     assert_eq!(pid, v1_a.peer_id, "the peer-id is stable across a republish");
     assert_eq!(bytes, text_body("second draft"), "the new content is served");
@@ -362,11 +362,10 @@ fn a_static_registry_host_can_no_longer_swap_which_binding_a_name_resolves_to() 
     let (_a, dom_a) = domain(27, PAGE_A, "the real foundation");
     let (_b, dom_b) = domain(28, PAGE_B, "somewhere else entirely");
 
-    let registry = Publisher::new(29);
-    issue_binding(&registry, NAME_A, &dom_a.peer_id);
-    let binding_b = issue_binding(&registry, NAME_B, &dom_b.peer_id);
-    let reg = registry.publish();
-    let rid = registry.peer_id().to_string();
+    let registry = common::publish_registry(29, &[(NAME_A, &dom_a.peer_id), (NAME_B, &dom_b.peer_id)]);
+    let binding_b = registry.binding(NAME_B);
+    let reg = &registry.published;
+    let rid = reg.peer_id.clone();
 
     // A hostile (or merely compromised) static host repoints ONE pointer file.
     // It forges nothing: `binding_b` is a genuine, registry-signed binding.
@@ -433,10 +432,8 @@ fn a_binding_forged_with_the_hosts_own_key_is_rejected_the_swap_is_not() {
     let (_a, dom_a) = domain(33, PAGE_A, "real");
     let (_b, dom_b) = domain(34, PAGE_B, "other");
 
-    let registry = Publisher::new(35);
-    issue_binding(&registry, NAME_A, &dom_a.peer_id);
-    let reg = registry.publish();
-    let rid = registry.peer_id().to_string();
+    let reg = common::publish_registry(35, &[(NAME_A, &dom_a.peer_id)]).published;
+    let rid = reg.peer_id.clone();
 
     // A hostile host mints its OWN binding for NAME_A → domain B, signed with a
     // key it controls, and repoints both the by-name and signature pointers.
@@ -588,11 +585,10 @@ fn the_signed_binding_body_already_carries_the_name_that_would_catch_the_swap() 
     let (_a, dom_a) = domain(30, PAGE_A, "real");
     let (_b, dom_b) = domain(31, PAGE_B, "other");
 
-    let registry = Publisher::new(32);
-    issue_binding(&registry, NAME_A, &dom_a.peer_id);
-    let binding_b = issue_binding(&registry, NAME_B, &dom_b.peer_id);
-    let reg = registry.publish();
-    let rid = registry.peer_id().to_string();
+    let registry = common::publish_registry(32, &[(NAME_A, &dom_a.peer_id), (NAME_B, &dom_b.peer_id)]);
+    let binding_b = registry.binding(NAME_B);
+    let reg = &registry.published;
+    let rid = reg.peer_id.clone();
 
     let mut hostile = reg.full.clone();
     hostile

@@ -462,6 +462,7 @@
   "saves.err_no_save": "{app} n'a aucun enregistrement sur ce pair.",
   "saves.err_unreadable": "La sauvegarde de {app} est là, mais elle n’a pas pu être lue depuis le stockage de cet appareil.",
   "saves.import_kept_unreadable": "Non importé : la sauvegarde de {app} déjà présente n’a pas pu être lue, donc elle n’a pas pu être copiée d’abord. Rien n’a été modifié.",
+  "saves.import_changed_meanwhile": "Non importé : la sauvegarde de {app} présente ici a changé pendant l’import, donc rien n’a été remplacé. Importez de nouveau pour la remplacer.",
   "saves.err_offer": "Impossible de le proposer : {why}",
   "saves.err_scan": "Impossible d'interroger ce pair : {why}",
   "saves.import": "Importer",

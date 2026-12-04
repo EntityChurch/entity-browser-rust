@@ -462,6 +462,7 @@
   "saves.err_no_save": "{app} hat auf diesem Peer keinen Spielstand.",
   "saves.err_unreadable": "Der Spielstand von {app} ist da, konnte aber nicht aus dem Speicher dieses Geräts gelesen werden.",
   "saves.import_kept_unreadable": "Nicht importiert: Der vorhandene Spielstand von {app} konnte nicht gelesen und daher nicht zuerst gesichert werden. Nichts wurde geändert.",
+  "saves.import_changed_meanwhile": "Nicht importiert: Der vorhandene Spielstand von {app} hat sich während des Imports geändert, daher wurde nichts ersetzt. Importiere erneut, um ihn zu ersetzen.",
   "saves.err_offer": "Konnte es nicht anbieten: {why}",
   "saves.err_scan": "Konnte diesen Peer nicht fragen: {why}",
   "saves.import": "Importieren",
