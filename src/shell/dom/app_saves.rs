@@ -4,10 +4,11 @@
 //! body and its open/expanded state is persisted like every other structural
 //! choice in that window, so a reload puts you back where you were.
 //!
-//! Built entirely from `components::` atoms and `theme::` tokens — a save is
-//! ordinary tabular data and gets the app's ordinary table, buttons and cards.
-//! Nothing here needs a look of its own, and inventing one is how two surfaces
-//! that mean the same thing end up looking different.
+//! Built entirely from `components::` atoms and `theme::` tokens — a save is a
+//! file, so its list is the file listing (`components::file_list`) that My
+//! files draws the same saves with. Nothing here needs a look of its own, and
+//! inventing one is how two surfaces that mean the same thing end up looking
+//! different.
 
 use web_sys::Element;
 
@@ -94,63 +95,56 @@ fn saves_card(ctx: &DomCtx, view: &SavesView) -> Element {
         return card;
     }
 
-    let (table, body) = components::table(&[
+    let (table, body) = components::file_list(
         &crate::i18n::t("label.name", &[]),
-        &crate::i18n::t("saves.col_size", &[]),
-        "",
-    ]);
+        &[(&crate::i18n::t("saves.col_size", &[]), true), ("", false)],
+    );
     for (row, name, backup_count) in &view.saves {
         // R12's state key (`S-1`) — what every event on this row names.
         let key = row.key.clone();
         let expanded = view.focus == key;
 
-        let actions = util::create_element("div");
-        util::set_attr(&actions, "style", theme::ROW_END);
+        let actions = components::file_actions();
         util::append(
             &actions,
-            &components::button_value(
-                ctx,
-                &crate::i18n::t("saves.backup", &[]),
-                ButtonKind::Small,
-                SAVES_BACKUP_EVENT,
-                &key,
-            ),
+            &components::button_value(ctx, &crate::i18n::t("saves.backup", &[]), ButtonKind::Plain, SAVES_BACKUP_EVENT, &key),
         );
-        util::append(&actions, &download_button(ctx, &key));
+        util::append(&actions, &download_button(ctx, &key, ButtonKind::Plain));
         util::append(
             &actions,
-            &components::button_value(
-                ctx,
-                &crate::i18n::t("saves.send", &[]),
-                ButtonKind::Small,
-                SAVES_SEND_EVENT,
-                &key,
-            ),
+            &components::button_value(ctx, &crate::i18n::t("saves.send", &[]), ButtonKind::Plain, SAVES_SEND_EVENT, &key),
         );
         // Expanding is a toggle: pressing the open row's own button collapses
-        // it, so the list cannot get stuck open on a row you are done with.
-        util::append(
-            &actions,
-            &components::button_value(
-                ctx,
-                // This row's own count. It used to read `view.backups`, which
-                // holds only the EXPANDED row's backups, so every other row
-                // showed that row's number (found by the Saves panel e2e).
-                &crate::i18n::t("saves.backups", &[("n", &backup_count.to_string())]),
-                ButtonKind::Small,
-                SAVES_FOCUS_EVENT,
-                if expanded { "" } else { &key },
-            ),
+        // it, so the list cannot get stuck open on a row you are done with. It
+        // carries the row's count, so it stays in sight rather than with the
+        // acts that show on hover.
+        let backups = components::button_value(
+            ctx,
+            // This row's own count. It used to read `view.backups`, which
+            // holds only the EXPANDED row's backups, so every other row
+            // showed that row's number (found by the Saves panel e2e).
+            &crate::i18n::t("saves.backups", &[("n", &backup_count.to_string())]),
+            ButtonKind::Plain,
+            SAVES_FOCUS_EVENT,
+            if expanded { "" } else { &key },
         );
 
-        util::append(
-            &body,
-            &components::tr(vec![
-                components::td_text(name),
-                components::td_text(&crate::base::bytes::human_bytes(row.bytes as u64)),
-                components::td(&actions),
-            ]),
-        );
+        let tr = components::file_row(
+            ctx,
+            components::FileRow {
+                group: crate::base::file_types::Group::Archive,
+                name,
+                detail: None,
+                cells: vec![
+                    components::FileCell::Text { text: crate::base::bytes::human_bytes(row.bytes as u64), numeric: true },
+                    components::FileCell::El(backups),
+                ],
+                open: None,
+                actions: Some(actions),
+            },
+        )
+        .tr;
+        util::append(&body, &tr);
 
         if expanded {
             util::append(&body, &components::tr(vec![backups_cell(ctx, view, &key)]));
@@ -163,7 +157,7 @@ fn saves_card(ctx: &DomCtx, view: &SavesView) -> Element {
 /// The expanded row's backups, as a nested cell spanning the row.
 fn backups_cell(ctx: &DomCtx, view: &SavesView, key: &str) -> Element {
     let cell = util::create_element("td");
-    util::set_attr(&cell, "colspan", "3");
+    util::set_attr(&cell, "colspan", "4");
     util::set_attr(&cell, "style", theme::TD_NESTED);
     if view.backups.is_empty() {
         util::append(
@@ -197,7 +191,7 @@ fn backups_cell(ctx: &DomCtx, view: &SavesView, key: &str) -> Element {
                 &reference,
             ),
         );
-        util::append(&row, &download_button(ctx, &reference));
+        util::append(&row, &download_button(ctx, &reference, ButtonKind::Small));
         util::append(
             &row,
             &components::button_value(
@@ -215,11 +209,11 @@ fn backups_cell(ctx: &DomCtx, view: &SavesView, key: &str) -> Element {
 
 /// "Download save file" for a save (its state key) or a backup
 /// (`{key}/{stamp}`) — the same words the Files window uses for the same act.
-fn download_button(ctx: &DomCtx, reference: &str) -> Element {
+fn download_button(ctx: &DomCtx, reference: &str, kind: ButtonKind) -> Element {
     let b = components::button_value(
         ctx,
         &crate::i18n::t("files.download_save", &[]),
-        ButtonKind::Small,
+        kind,
         SAVES_DOWNLOAD_EVENT,
         reference,
     );

@@ -35,9 +35,11 @@ use entity_types::TYPE_CAP_POLICY_ENTRY;
 /// paths, and author per-peer grants via the capability handler.
 ///
 /// Grants (four dimensions must all match per grant, `core/capability` §5.4):
-/// - **read** — handler `system/tree`, op `get`, over B's session + capability
-///   subtrees (the `prefix/*` glob is subtree-recursive, so `capability/*`
-///   covers both `policy/*` and `pending/*`).
+/// - **read** — handler `system/tree`, op `get`, over B's session, liveness and
+///   capability subtrees (the `prefix/*` glob is subtree-recursive, so
+///   `capability/*` covers both `policy/*` and `pending/*`). ⭐ **`status/*` is
+///   who is connected NOW**; `session/*` is everyone who ever was, and the
+///   desktop's Requests read the second as the first until 11-30 (i).
 /// - **subscribe** — handler `system/subscription`, ops `subscribe`/`unsubscribe`
 ///   over the same subtrees (for the live surface; today's UI reads on refresh,
 ///   but the manager role owns this scope).
@@ -59,6 +61,7 @@ fn build_manager_grant_entity(backend_pid: &str, manager_pid: &str) -> Result<En
     let scoped = |p: &str| format!("/{}/{}", backend_pid, p);
     let observe = vec![
         scoped("system/peer/session/*"),
+        scoped("system/peer/status/*"),
         scoped("system/capability/*"),
     ];
 
@@ -241,15 +244,54 @@ pub async fn seed_manager_grant(ctx: &PeerContext, backend_pid: &str, manager_pi
             return;
         }
     };
-    let path = format!("/{}/system/capability/policy/{}", backend_pid, manager_pid);
+    // ⛔ **Under the HEX key, never the Base58 id** (11-30 (j)). The handshake
+    // looks the hex key up first and MOVES a Base58 entry there (V7 §3.6 v7.65,
+    // `lookup_capability_policy`), so a Base58 seed takes effect once — at the
+    // manager's first connection — and every later re-seed lands where the
+    // lookup never reaches. The operator's B held a pre-`B-33` grant under hex
+    // for weeks while every start logged *seeded*. Gate:
+    // `a_re_seed_replaces_the_grant_a_first_connection_canonicalized`.
+    let base58_path = format!("/{}/system/capability/policy/{}", backend_pid, manager_pid);
+    let path = match identity_hex(manager_pid) {
+        Some(hex) => format!("/{}/system/capability/policy/{}", backend_pid, hex),
+        None => {
+            log::warn!(
+                "manager id {} has no recoverable identity hex; seeding under the Base58 id, which a re-seed cannot replace",
+                short(manager_pid)
+            );
+            base58_path.clone()
+        }
+    };
     match ctx.store().put_async(&path, entity).await {
         Ok(_hash) => log::info!(
             "seeded manager grant for {} on backend {}",
             short(manager_pid),
             short(backend_pid)
         ),
-        Err(e) => log::warn!("failed to seed manager grant at {path}: {e}"),
+        Err(e) => {
+            log::warn!("failed to seed manager grant at {path}: {e}");
+            return;
+        }
     }
+    // A Base58 entry left by an earlier build is never read while the hex one
+    // exists; removing it keeps one entry per manager in the policy listing.
+    if path != base58_path {
+        if let Err(e) = ctx.store().remove_async(&base58_path).await {
+            log::warn!("could not remove the superseded manager grant at {base58_path}: {e}");
+        }
+    }
+}
+
+/// The kernel's policy key for a peer: `hex(peer_identity_hash(public key))`,
+/// recovered from a canonical Ed25519 Base58 id (the app's
+/// `peer_auth::identity_hash_hex`; this crate cannot depend on the app).
+fn identity_hex(peer_id_base58: &str) -> Option<String> {
+    let decoded = entity_crypto::PeerId::from(peer_id_base58).decode().ok()?;
+    if decoded.hash_type != entity_crypto::HASH_TYPE_IDENTITY {
+        return None;
+    }
+    let public_key: [u8; 32] = decoded.digest.try_into().ok()?;
+    Some(entity_crypto::peer_identity_hash(&public_key).ok()?.to_hex())
 }
 
 fn short(pid: &str) -> &str {

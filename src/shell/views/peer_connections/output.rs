@@ -52,7 +52,79 @@ pub struct PeerConnectionsOutput {
     /// Where the last *Find peers here* press has got to, or `None` before the
     /// first one. Rendered in the Connect card beside the button.
     pub find: Option<super::model::FindPeers>,
-    // (Device authorizations moved to the System Backend window, Direction A.)
+    /// ⭐ **Requests** (`REFERENCE-CONNECTIONS-UI` §5): connections to this
+    /// desktop that see nothing and that nobody has answered — the list the
+    /// banner counts (`device_authorizations::requests`). Empty off the desktop.
+    pub requests: Vec<RequestRow>,
+    /// The desktop could not be asked who is connected, in its own words. Shown
+    /// in place of the Requests, because an unreadable list is not an empty one.
+    pub requests_error: Option<String>,
+    /// The *name it* question, open on one peer (Q7 step 1).
+    pub name_form: Option<NameForm>,
+    /// After naming a peer in order to share with it: the next step, said once.
+    pub share_next: Option<ShareNext>,
+    /// Is Setup unfolded? Decided once per window, then only by the person
+    /// (`PeerConnectionsModel`'s folds).
+    pub setup_open: bool,
+    /// Setup's one line while folded: the meeting point in force.
+    pub setup_summary: Option<String>,
+    /// **Connected to this desktop before**: unanswered connections the desktop
+    /// is not connected to now (`device_authorizations::earlier`). Listed, never
+    /// counted. Empty off the desktop.
+    pub earlier: Vec<RequestRow>,
+    /// Is that list unfolded? Folded until the person presses it.
+    pub earlier_open: bool,
+}
+
+/// Which part of the list a known row sits in (`REFERENCE-CONNECTIONS-UI` §3).
+/// Never inferred from an address or timing: *this device* is only what the
+/// app knows for certain, and a *person* is only a name somebody gave (§2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RowGroup {
+    /// The desktop app's own peer, seen from its own window.
+    ThisDevice,
+    /// Named by the person: a **known peer**. Rows with the same name are one
+    /// person's. (Shown as *Known peers*, not *People*: a name says you know the
+    /// peer, not that it is a person — operator, 11-30 (i).)
+    Person(String),
+    /// Met, and not named yet.
+    NotNamed,
+}
+
+/// One Requests row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestRow {
+    /// The key the desktop reports the connection under; what Ignore records.
+    pub key: String,
+    /// Its peer id, once the desktop's session record has been read. Until then
+    /// the row cannot be named or shared with, and says it is checking.
+    pub remote_pid: Option<String>,
+    /// §2's label: kind and a short id. Never the full key.
+    pub label: String,
+}
+
+/// ⭐ **Name it first** (`REFERENCE-CONNECTIONS-UI` §10 Q7, step 1): the
+/// question asked before the first share to a peer nobody has named, and the
+/// form behind every row's *Name…*.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NameForm {
+    pub peer: String,
+    /// The short id, to compare with what the other screen shows.
+    pub short: String,
+    /// The name it has now, if any, as the field's starting value.
+    pub current: String,
+    /// Asked on the way to a share: naming is then required, and the next step
+    /// is the share.
+    pub then_share: bool,
+    /// The last press was refused because the name was empty.
+    pub refused: bool,
+}
+
+/// The step after naming a peer to share with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareNext {
+    pub peer: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone)]
@@ -61,7 +133,6 @@ pub struct BoundPeerInfo {
     /// connections are made *from* (`Action::ConnectPeer`). Not just
     /// `short_pid`, which is display-truncated.
     pub peer_id: String,
-    pub short_pid: String,
     pub kind: PeerDisplay,
 }
 
@@ -98,6 +169,17 @@ pub struct KnownPeer {
     /// would be a visible no-op. A dead button is the same disease as the silent
     /// Connect, so the renderer omits it rather than offering it.
     pub forgettable: bool,
+    /// The desktop app's own peer (B): native, so **no WebRTC** — it is
+    /// reached at its address and nowhere else. Said on the row, because the
+    /// operator could not tell (11-30 (f)), and a WebRTC-shaped failure to
+    /// reach it would otherwise read as a fault.
+    pub by_address_only: bool,
+    /// The name the person gave it, if any.
+    pub name: Option<String>,
+    /// Where on the list it sits.
+    pub group: RowGroup,
+    /// Connected to this desktop with nothing shared with it (§5's words).
+    pub sees_nothing: bool,
 }
 
 /// One row of the connector registry.

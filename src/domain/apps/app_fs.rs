@@ -855,6 +855,10 @@ pub struct Change {
     removes: Vec<Remove>,
     /// The apps' grants that follow a move (§3).
     grants: Vec<(String, Entity)>,
+    /// F-6's ledger entries a move across folders carries: a blob delivered
+    /// into the folder it left is delivered into the one it lands in. Written
+    /// before the creates, so a moved file is never bound short of it.
+    delivered: Vec<(String, Entity)>,
     /// A directory record a move leaves behind for its emptied parent, created
     /// if nothing is there. Losing that race is not a refusal.
     keep: Option<(String, Entity)>,
@@ -891,7 +895,10 @@ fn version_at<T: FsTree + ?Sized>(t: &T, path: &str) -> Option<String> {
 /// at all, the grants and the directory record are not written either: the
 /// change did not happen. If part of a directory moved, they are.
 pub async fn apply<T: FsTree + ?Sized>(t: &T, change: Change) -> Result<(), Reason> {
-    let Change { creates, removes, grants, keep } = change;
+    let Change { creates, removes, grants, delivered, keep } = change;
+    for (path, entity) in delivered {
+        t.put(path, entity);
+    }
     let mut landed = Vec::new();
     for (path, entity) in creates {
         let hash = entity.content_hash;
@@ -1046,6 +1053,16 @@ pub fn move_entry(
     let mut change = Change::default();
     for (old, new) in &plan {
         if let Some(entity) = t.get(&format!("{src_prefix}{old}")) {
+            if !same {
+                if let Ok(record) = FileRecord::from_entity(&entity) {
+                    use crate::domain::files::person_files::{delivered_entity, delivered_path};
+                    if t.get(&delivered_path(me, from_folder, &record.content)).is_some() {
+                        if let Ok(marker) = delivered_entity() {
+                            change.delivered.push((delivered_path(me, to_folder, &record.content), marker));
+                        }
+                    }
+                }
+            }
             let (old, new) = (format!("{src_prefix}{old}"), format!("{dst_prefix}{new}"));
             change.removes.push(Remove { path: old, expected: entity.content_hash, copy: Some(new.clone()) });
             change.creates.push((new, entity));
@@ -1064,6 +1081,56 @@ pub fn move_entry(
         }
     }
     Ok((plan, change))
+}
+
+/// ⭐ **A directory at a folder's top becomes a folder of its own**
+/// (`B-232` item 8): everything under `dir` in `from_folder` moves to the TOP
+/// of `to_folder`, which the caller has made (and labelled) first, and the
+/// directory's own record goes, so nothing is left behind where it was.
+///
+/// One [`Change`], so [`apply`]'s rules hold for the whole of it: it all
+/// lands or none of it does, and a file that changed since the press stays
+/// where it is (`B-198`). The records move, so every file keeps its version;
+/// an app's grant on the directory, or under it, follows to the new folder.
+///
+/// It is `move_entry` once per child because a move's destination is a path
+/// inside a folder and a folder's top is not one; and it keeps no record for
+/// the emptied directory, because the directory is what is going.
+pub fn lift_directory(t: &dyn FsTree, me: &str, from_folder: &str, dir: &str, to_folder: &str) -> Result<Change, Reason> {
+    if dir.is_empty() || dir.contains('/') || !valid_rel(dir) || from_folder == to_folder {
+        return Err(Reason::BadPath);
+    }
+    let src = folder_snapshot(t, me, from_folder)?;
+    match src.get(dir) {
+        Some(n) if n.kind == Kind::Folder => {}
+        Some(_) => return Err(Reason::NotFolder),
+        None => return Err(Reason::NotFound),
+    }
+    let mut children: Vec<&str> = src
+        .keys()
+        .filter_map(|k| under(k, dir).filter(|r| !r.is_empty()).map(|r| r.split('/').next().unwrap_or(r)))
+        .collect();
+    children.dedup();
+    let mut change = Change::default();
+    for child in children {
+        let (_, moved) = move_entry(t, me, from_folder, &format!("{dir}/{child}"), to_folder, child)?;
+        change.creates.extend(moved.creates);
+        change.removes.extend(moved.removes);
+        change.delivered.extend(moved.delivered);
+    }
+    let own = crate::domain::files::person_files::file_path(me, from_folder, dir);
+    if let Some(entity) = t.get(&own) {
+        change.removes.push(Remove { path: own, expected: entity.content_hash, copy: None });
+    }
+    for path in t.list(&all_grants_prefix(me)) {
+        let Some(g) = t.get(&path).and_then(|e| Grant::from_entity(&e).ok()) else { continue };
+        if let Some(next) = follow(&g, from_folder, dir, to_folder, "") {
+            if let Ok(entity) = next.to_entity() {
+                change.grants.push((path, entity));
+            }
+        }
+    }
+    Ok(change)
 }
 
 fn parent_is_file(snap: &Snapshot, at: &str) -> bool {
@@ -1437,6 +1504,21 @@ mod tests {
         assert_eq!(mv(&m, "f1", "trip", "f1", "trip/inner").await, Err(Reason::BadPath));
     }
 
+    /// ⛔ F-6: **a move across folders carries delivery only where there was
+    /// some.** A file whose bytes arrived in the folder it leaves still opens in
+    /// the one it lands in; one that never had any gains none by moving.
+    #[tokio::test]
+    async fn a_move_across_folders_carries_what_was_delivered_and_nothing_else() {
+        use crate::domain::files::person_files::{delivered_entity, delivered_path};
+        let m = mem(&[("f1", "a.txt"), ("f1", "b.txt"), ("f2", "keep.txt")]);
+        let (a, b) = (rec(b"a.txt"), rec(b"b.txt"));
+        m.put(delivered_path(ME, "f1", &a.content), delivered_entity().unwrap());
+        mv(&m, "f1", "a.txt", "f2", "a.txt").await.unwrap();
+        mv(&m, "f1", "b.txt", "f2", "b.txt").await.unwrap();
+        assert!(m.get(&delivered_path(ME, "f2", &a.content)).is_some(), "a delivered file lost its bytes by moving");
+        assert!(m.get(&delivered_path(ME, "f2", &b.content)).is_none(), "an undelivered file gained bytes by moving");
+    }
+
     #[tokio::test]
     async fn a_rename_in_place_writes_no_record_for_the_parent() {
         let m = mem(&[("f1", "trip/a.txt")]);
@@ -1477,6 +1559,35 @@ mod tests {
         m.put(notes.clone(), theirs.clone());
         assert_eq!(apply(&m, change).await, Err(Reason::Exists));
         assert_eq!(m.get(&notes), Some(theirs), "a directory record never goes over a file");
+    }
+
+    /// ⭐ `B-232` item 8: **a directory at the top becomes a folder of its
+    /// own** — its files at the new folder's top, its subdirectories with them,
+    /// nothing left where it was (no emptied-directory record), the rest of the
+    /// old folder untouched, every record the same record, and an app's grant
+    /// on the directory now on the whole new folder.
+    #[tokio::test]
+    async fn a_directory_at_the_top_becomes_a_folder_of_its_own_and_leaves_nothing_behind() {
+        let m = mem(&[("hub", "Pictures/a.jpg"), ("hub", "Pictures/2024/b.jpg"), ("hub", "notes.md"), ("pics", ".folder")]);
+        let dir_record = crate::domain::files::person_files::file_path(ME, "hub", "Pictures");
+        m.put(dir_record.clone(), crate::domain::files::person_files::directory_entity().unwrap());
+        let a = m.get(&crate::domain::files::person_files::file_path(ME, "hub", "Pictures/a.jpg")).unwrap();
+        let g = Grant { handle: "h9".into(), folder: "hub".into(), root: "Pictures".into(), kind: Kind::Folder, mode: Mode::Write, granted_at: 1 };
+        let gpath = grant_path(ME, "viewer-0123", "h9");
+        m.put(gpath.clone(), g.to_entity().unwrap());
+
+        apply(&m, lift_directory(&m, ME, "hub", "Pictures", "pics").unwrap()).await.unwrap();
+
+        assert_eq!(paths(&m, "hub"), vec!["notes.md"], "nothing left where it was, and the rest untouched");
+        assert_eq!(paths(&m, "pics"), vec![".folder", "2024/b.jpg", "a.jpg"]);
+        assert_eq!(m.get(&crate::domain::files::person_files::file_path(ME, "pics", "a.jpg")), Some(a), "the same record, so the same version");
+        let followed = Grant::from_entity(&m.get(&gpath).unwrap()).unwrap();
+        assert_eq!((followed.folder.as_str(), followed.root.as_str()), ("pics", ""), "the app's grant is on the whole new folder");
+
+        let m = mem(&[("hub", "notes.md"), ("pics", ".folder")]);
+        assert_eq!(lift_directory(&m, ME, "hub", "notes.md", "pics").err(), Some(Reason::NotFolder));
+        assert_eq!(lift_directory(&m, ME, "hub", "gone", "pics").err(), Some(Reason::NotFound));
+        assert_eq!(lift_directory(&m, ME, "hub", "a/b", "pics").err(), Some(Reason::BadPath), "only a directory at the top");
     }
 
     /// A directory move that meets a taken path part-way takes back what it

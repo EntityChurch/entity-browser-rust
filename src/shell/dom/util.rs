@@ -32,6 +32,32 @@ pub use crate::shell::windowing::window::ClosureVec;
 /// model.draft pattern.
 pub type DraftsMap = Rc<RefCell<std::collections::HashMap<String, String>>>;
 
+/// A native file chooser that is OPEN, keyed by the picker's `data-field`, and
+/// owned by the window section like [`DraftsMap`]: it survives a rebuild and is
+/// dropped when the window closes.
+///
+/// ⛔ **A chooser outlives its render.** The dialog (and Firefox's own *"Upload
+/// all N files?"* prompt after it) stays up for seconds, and any dirty mark in
+/// that time rebuilds the section — which removed the input and its `change`
+/// listener, so the choice landed on a dead element and the first press did
+/// nothing. So the input a press opens lives on `<body>` with its listeners
+/// here; the next press replaces it, `change`/`cancel` forgets it.
+pub type ChooserSlots = Rc<RefCell<std::collections::HashMap<String, Chooser>>>;
+
+/// One open chooser: its input, off the section, and the listeners on it.
+/// Dropping it takes both away.
+pub struct Chooser {
+    pub input: Element,
+    pub listeners: ClosureVec,
+}
+
+impl Drop for Chooser {
+    fn drop(&mut self) {
+        self.listeners.borrow_mut().clear();
+        self.input.remove();
+    }
+}
+
 #[derive(Clone)]
 pub struct DomCtx {
     pub window_id: crate::shell::windowing::window::WindowId,
@@ -44,6 +70,8 @@ pub struct DomCtx {
     /// fires, async result lands). Untouched by traditional manual
     /// inputs; opt-in via the helpers.
     pub drafts: DraftsMap,
+    /// Open native file choosers ([`ChooserSlots`]) — same lifetime as `drafts`.
+    pub choosers: ChooserSlots,
     /// App-owned in-memory dial transients (a dial in flight / a dial that gave
     /// up before ever connecting) — the kernel liveness surface does not model
     /// these, so the display models read them from here at render time rather
@@ -148,8 +176,31 @@ pub fn listen(
     let closure = Closure::wrap(Box::new(handler) as Box<dyn Fn(web_sys::Event)>);
     el.add_event_listener_with_callback(event, closure.as_ref().unchecked_ref())
         .ok();
-    // Owned, so a section's rebuild frees it (`ClosureVec`, B-148).
-    closures.borrow_mut().push(Box::new(closure));
+    // Owned, so a section's rebuild frees it (`ClosureVec`, B-148) — and taken
+    // off its element first ([`Listener`]).
+    closures.borrow_mut().push(Box::new(Listener { target: el.clone().into(), event: event.to_string(), closure }));
+}
+
+/// ⛔ **A listener whose closure is freed comes off its element first.** A
+/// section's rebuild drops its `ClosureVec` and removes its DOM in the same
+/// step, which was held to be enough (`memory/peers-arms-and-storage`, the
+/// 11-14 entry). It is not: an event already QUEUED as a task — `toggle` on a
+/// `<details>`, `load`/`error` on an image — is still dispatched to the removed
+/// element, and its listener then throws *closure invoked recursively or after
+/// being dropped*. Caught at boot by the hand run's H0 (11-29 (e), 2 boots in
+/// 4). The listener list is read at dispatch, so removing it here is the fix
+/// whatever the timing.
+struct Listener {
+    target: web_sys::EventTarget,
+    event: String,
+    closure: Closure<dyn Fn(web_sys::Event)>,
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        // Runs before the fields drop, so the closure is still alive here.
+        let _ = self.target.remove_event_listener_with_callback(&self.event, self.closure.as_ref().unchecked_ref());
+    }
 }
 
 pub fn document() -> Document {
@@ -753,6 +804,34 @@ pub fn wire_site_toggle(
 /// The fallback is the raw number: a locale implementation that answers with an
 /// empty string leaves the value on screen rather than a blank where a date was
 /// promised.
+/// ⭐ [`local_datetime`], short: the time alone today (*14:02*), and the day
+/// with it otherwise (*28 Nov, 14:02*) — for a status line, where a full date
+/// and seconds bury the sentence. The platform formats it, in the person's
+/// locale and zone, by the same rule as [`local_datetime`].
+pub fn local_when(stamp_ms: u64) -> String {
+    let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(stamp_ms as f64));
+    let today = js_sys::Date::new_0();
+    let same_day = d.get_full_year() == today.get_full_year()
+        && d.get_month() == today.get_month()
+        && d.get_date() == today.get_date();
+    let options = js_sys::Object::new();
+    let set = |k: &str, v: &str| {
+        let _ = js_sys::Reflect::set(&options, &k.into(), &v.into());
+    };
+    set("hour", "numeric"); // i18n-ignore — an Intl option, not copy
+    set("minute", "2-digit"); // i18n-ignore — an Intl option, not copy
+    if !same_day {
+        set("month", "short"); // i18n-ignore — an Intl option, not copy
+        set("day", "numeric"); // i18n-ignore — an Intl option, not copy
+    }
+    let s: String = d.to_locale_string("default", &options).into();
+    if s.is_empty() {
+        local_datetime(stamp_ms)
+    } else {
+        s
+    }
+}
+
 pub fn local_datetime(stamp_ms: u64) -> String {
     let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(stamp_ms as f64));
     let s: String = d.to_locale_string("default", &js_sys::Object::new()).into();

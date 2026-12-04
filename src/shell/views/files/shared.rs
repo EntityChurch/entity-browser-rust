@@ -7,13 +7,15 @@
 //! is its own, **session-only** (it is a cache of another party's answers, not
 //! a fact about the profile), and every load carries its three outcomes apart.
 //!
-//! ⚠ **Opening is view only**: a file's bytes are read from the owner, now.
-//! *Keep on this peer* is the one act that copies — F-11's pull plus the byte
-//! pass, in [`crate::domain::files::folder_sync`] — and *kept* is said only off its answer.
+//! ⚠ **Opening is view only**: a file's bytes are read from the owner, now, one
+//! level and one page at a time (`B-226`). Two acts keep anything, one per role:
+//! *Add to my files* (*Can edit*) — F-11's pull plus the byte pass, in
+//! [`crate::domain::files::folder_sync`], and *kept* is said only off its answer;
+//! *Save a copy to my files* (*Can view*) — a new folder of ours, frozen.
 
 use std::collections::BTreeMap;
 
-use crate::domain::files::person_files::{PeerFolderListing, SharedFolder};
+use crate::domain::files::person_files::{PeerLevel, SharedFolder};
 use crate::adapters::entity::remote_read::RemoteReadError;
 
 /// Show *Shared with me* and ask every known peer again (`value` ignored).
@@ -21,11 +23,21 @@ pub const SHARED_EVENT: &str = "files_shared";
 /// Open one shared folder (`value` = `"{owner}|{folder_id}"`), or go back to
 /// the list (`value` = `""`).
 pub const SHARED_OPEN_EVENT: &str = "files_shared_open";
+/// Go to one level of the open shared folder (`value` = the path inside it,
+/// `""` = its top) — one level per open, never the whole tree (`B-226`).
+pub const SHARED_DIR_EVENT: &str = "files_shared_dir";
+/// Show another page of the open level (`value` = the page, from 0).
+pub const SHARED_PAGE_EVENT: &str = "files_shared_page";
 /// Save one file of the open shared folder to this device (`value` = its path
 /// inside the folder).
 pub const SHARED_SAVE_EVENT: &str = "files_shared_save";
-/// ⭐ Keep the open shared folder on this peer (`value` = `"{owner}|{folder_id}"`).
+/// ⭐ *Add to my files* — join the open shared folder on this peer, for a
+/// *Can edit* share (`value` = `"{owner}|{folder_id}"`).
 pub const KEEP_EVENT: &str = "files_keep";
+/// ⭐ *Save a copy to my files* — a new folder of ours holding what the open
+/// shared folder holds now, frozen (`value` = `"{owner}|{folder_id}"`). A
+/// *Can view* share's one way to keep anything.
+pub const SAVE_COPY_EVENT: &str = "files_save_copy";
 /// Sync one kept folder now (`value` = our folder id).
 pub const SYNC_NOW_EVENT: &str = "files_sync_now";
 /// Sync one kept folder now **past the other peer's open conflict**, once
@@ -75,8 +87,24 @@ pub struct SharedState {
     pub showing: bool,
     /// Every peer asked, and what each said.
     pub owners: BTreeMap<String, Load<Vec<SharedFolder>>>,
-    /// The folder opened from the list, and its listing.
-    pub open: Option<(SharedFolder, Load<PeerFolderListing>)>,
+    /// The folder opened from the list, and where in it the person is.
+    pub open: Option<OpenShared>,
+}
+
+/// One open shared folder: the level showing and the page of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenShared {
+    pub folder: SharedFolder,
+    /// The path inside the folder (`""` = its top).
+    pub dir: String,
+    pub page: usize,
+    pub level: Load<PeerLevel>,
+}
+
+impl OpenShared {
+    pub fn at(folder: SharedFolder, dir: &str, page: usize) -> Self {
+        OpenShared { folder, dir: dir.to_string(), page, level: Load::Loading }
+    }
 }
 
 impl SharedState {
@@ -95,13 +123,13 @@ impl SharedState {
         self.folders().find(|f| f.owner == owner && f.folder_id == id).cloned()
     }
 
-    /// Record an open folder's listing — **only if that folder is still the one
-    /// open**. A slow answer for a folder the person has since left must not
-    /// draw under the name of the one they are looking at.
-    pub fn land_listing(&mut self, owner: &str, folder_id: &str, listing: Load<PeerFolderListing>) {
-        if let Some((f, slot)) = self.open.as_mut() {
-            if f.owner == owner && f.folder_id == folder_id {
-                *slot = listing;
+    /// Record a level's answer — **only if that folder, level and page are still
+    /// the ones open**. A slow answer for a place the person has since left must
+    /// not draw under the name of the one they are looking at.
+    pub fn land_level(&mut self, owner: &str, folder_id: &str, dir: &str, page: usize, level: Load<PeerLevel>) {
+        if let Some(open) = self.open.as_mut() {
+            if open.folder.owner == owner && open.folder.folder_id == folder_id && open.dir == dir && open.page == page {
+                open.level = level;
             }
         }
     }
@@ -112,8 +140,8 @@ impl SharedState {
 pub struct SharedOutput {
     /// `(peer id, what to call them, what they said)`, in peer-id order.
     pub owners: Vec<(String, String, Load<Vec<SharedFolder>>)>,
-    /// `(the folder, what to call its owner, its listing)`.
-    pub open: Option<(SharedFolder, String, Load<PeerFolderListing>)>,
+    /// The open folder, and what to call its owner.
+    pub open: Option<(OpenShared, String)>,
     /// ⭐ The open folder is already kept here, as this folder of ours.
     pub open_kept_as: Option<String>,
 }
@@ -122,7 +150,7 @@ impl SharedOutput {
     pub fn from_state(state: &SharedState, name: impl Fn(&str) -> String) -> Self {
         SharedOutput {
             owners: state.owners.iter().map(|(pid, load)| (pid.clone(), name(pid), load.clone())).collect(),
-            open: state.open.as_ref().map(|(f, l)| (f.clone(), name(&f.owner), l.clone())),
+            open: state.open.as_ref().map(|o| (o.clone(), name(&o.folder.owner))),
             open_kept_as: None,
         }
     }
@@ -177,13 +205,19 @@ mod tests {
         assert_eq!(s.find("alice"), None);
     }
 
-    /// ⛔ The race the guard exists for: open A, open B, A's slow listing lands.
+    /// ⛔ The race the guard exists for: open A, open B, A's slow listing lands —
+    /// and the same one level down: open `trip`, go back up, `trip` lands.
     #[test]
-    fn a_late_listing_for_a_folder_already_left_is_dropped() {
-        let mut s = SharedState { open: Some((folder("alice", "f2", "Work"), Load::Loading)), ..SharedState::default() };
-        s.land_listing("alice", "f1", Load::Ready(PeerFolderListing::default()));
-        assert_eq!(s.open.as_ref().map(|(_, l)| l.clone()), Some(Load::Loading));
-        s.land_listing("alice", "f2", Load::Ready(PeerFolderListing::default()));
-        assert!(matches!(s.open.as_ref().map(|(_, l)| l), Some(Load::Ready(_))));
+    fn a_late_level_for_a_place_already_left_is_dropped() {
+        let mut s = SharedState { open: Some(OpenShared::at(folder("alice", "f2", "Work"), "", 0)), ..SharedState::default() };
+        let level = |s: &SharedState| s.open.as_ref().map(|o| o.level.clone());
+        s.land_level("alice", "f1", "", 0, Load::Ready(PeerLevel::default()));
+        assert_eq!(level(&s), Some(Load::Loading), "another folder's answer");
+        s.land_level("alice", "f2", "trip", 0, Load::Ready(PeerLevel::default()));
+        assert_eq!(level(&s), Some(Load::Loading), "a level the person has left");
+        s.land_level("alice", "f2", "", 1, Load::Ready(PeerLevel::default()));
+        assert_eq!(level(&s), Some(Load::Loading), "a page the person has left");
+        s.land_level("alice", "f2", "", 0, Load::Ready(PeerLevel::default()));
+        assert!(matches!(level(&s), Some(Load::Ready(_))));
     }
 }

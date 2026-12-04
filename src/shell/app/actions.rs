@@ -374,9 +374,9 @@ impl EntityApp {
                         overlay.back(&self.peer_manager);
                     }
                 }
-                Action::ConnectPeer { peer_id, addr } => {
-                    tracing::info!(peer_id = %peer_id, addr = %addr, "Action::ConnectPeer received");
-                    self.handle_connect_peer(peer_id.clone(), addr.clone());
+                Action::ConnectPeer { peer_id, addr, expect } => {
+                    tracing::info!(peer_id = %peer_id, addr = %addr, expect = ?expect, "Action::ConnectPeer received");
+                    self.handle_connect_peer(peer_id.clone(), addr.clone(), expect.clone());
                 }
                 Action::ForgetConnection { remote_pid } => {
                     tracing::info!(remote_pid = %remote_pid, "Action::ForgetConnection");
@@ -707,10 +707,6 @@ impl EntityApp {
                 Action::Count { peer_id, expression } => {
                     tracing::info!(peer = %peer_id, expr_type = %expression.entity_type, "Action::Count");
                     self.handle_count(peer_id.clone(), expression.clone());
-                }
-                Action::AuthorizePeer { local_peer_id, backend_pid, target_pid, profile } => {
-                    tracing::info!(local = %local_peer_id, backend = %backend_pid, target = %target_pid, profile = %profile, "Action::AuthorizePeer");
-                    self.handle_authorize_peer(local_peer_id.clone(), backend_pid.clone(), target_pid.clone(), profile.clone());
                 }
             }
         }

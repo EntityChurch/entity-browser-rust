@@ -30,6 +30,10 @@ pub mod folder_sync;
 // member pulls from every other) on `pull_folder` and the share alone (`HANDOFF-2026-11-27-r`).
 #[cfg(test)]
 mod three_members_tests;
+// A measurement, `#[ignore]`d: the store by type under two-member sync
+// (workbench-go `-30-a`'s question, asked of core-rust).
+#[cfg(test)]
+mod accumulation_probe_tests;
 pub mod file_kinds;
 // ⭐ The directory noun over the five places (`B-83`) — pure, derived, and the
 // thing `dom::files` renders instead of a flat row list. Folders live INSIDE a

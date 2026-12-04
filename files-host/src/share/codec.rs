@@ -114,6 +114,11 @@ pub fn audience_entry_value(member: &AudienceMember) -> Value {
         data.push((text("via"), text(via.as_token())));
     }
     data.push((text("added_at"), uinteger(member.added_at)));
+    // *Can edit* (11-29 (b)): emitted ONLY when true, like the record's own
+    // `versions` — absent is *Can view*, and every fixture without it keeps its bytes.
+    if member.versions {
+        data.push((text("versions"), Value::Bool(true)));
+    }
     Value::Map(vec![
         (text("type"), text(AUDIENCE_ENTRY_TYPE)),
         (text("data"), Value::Map(data)),
@@ -156,10 +161,14 @@ pub(super) fn decode_audience_entry(v: &Value) -> Result<AudienceMember, ShareDe
         .and_then(|v| v.as_integer())
         .and_then(|i| u64::try_from(i128::from(i)).ok())
         .unwrap_or(0);
+    // Anything but the boolean `true` is *Can view*: the one direction a
+    // malformed value must never take is *grant the versions*.
+    let versions = field(data, "versions").and_then(|v| v.as_bool()).unwrap_or(false);
     Ok(AudienceMember {
         grantee,
         via,
         added_at,
+        versions,
     })
 }
 
@@ -192,7 +201,11 @@ pub fn share_entity(share: &Share) -> Result<Entity, String> {
     // F-12: emitted ONLY when the person granted it. Absent is the fail-closed
     // reading (a live view), and an emitted `false` would collapse *they said
     // no* into *we cannot tell* — see the field's own doc.
-    if share.versions {
+    //
+    // ⭐ Since 11-29 (b) the role is each member's, and this is the projection
+    // *every member can edit*: a reader that knows only the record-level field
+    // reads a mixed share as a live view for all, which is fail-closed.
+    if share.all_versions() {
         fields.push((text("versions"), Value::Bool(true)));
     }
     if share.unsettled {
@@ -278,6 +291,14 @@ pub fn decode_share(entity: &Entity, publisher: &str) -> Result<Share, ShareDeco
     // boolean `true`: a stranger's tree is untrusted input, and the one
     // direction a malformed value must never take is *grant the versions*.
     let versions = field("versions").and_then(|v| v.as_bool()).unwrap_or(false);
+    // ⭐ A record-level `true` is *every member can edit* — what it meant before
+    // the role moved onto the member (11-29 (b)), and what we emit it for now.
+    let audience = match audience {
+        Audience::Direct(members) if versions => {
+            Audience::Direct(members.into_iter().map(|m| m.with_versions(true)).collect())
+        }
+        other => other,
+    };
     let unsettled = field("unsettled").and_then(|v| v.as_bool()).unwrap_or(false);
 
     Ok(Share {
@@ -289,7 +310,6 @@ pub fn decode_share(entity: &Entity, publisher: &str) -> Result<Share, ShareDeco
         // Never on the wire. See the struct's field docs.
         size: None,
         from: publisher.to_string(),
-        versions,
         unsettled,
     })
 }

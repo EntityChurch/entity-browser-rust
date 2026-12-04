@@ -48,7 +48,14 @@ pub const CONNECTION_TYPE: &str = "app/entity-browser/connection";
 
 /// Entity type name for the per-peer authorization mirror
 /// (`DESIGN-AUTHORIZE-GATE-INCREMENT-3 §4`).
+#[cfg(test)]
 pub const AUTHZ_TYPE: &str = "app/entity-browser/authz";
+
+/// Entity type name for the person's name for a peer (`B-232` item 7).
+pub const PEER_NAME_TYPE: &str = "app/entity-browser/peer-name";
+
+/// Entity type for a connection the person chose to Ignore.
+pub const PEER_IGNORED_TYPE: &str = "app/entity-browser/peer-ignored";
 
 /// A remembered remote peer — the enriched connection record
 /// (`DESIGN-CROSS-DEVICE-FILE-TRANSFER §13.2`). Presence in the registry
@@ -120,10 +127,34 @@ impl ConnectionsWriter {
     /// record, so a later reconnect (`add`) can never clobber it. Idempotent on
     /// the path; a re-authorize overwrites the profile. A local mirror of the
     /// authoritative policy grant on the exposing peer.
+    /// Test-only since the authorize writer retired: seeds a record as it wrote one.
+    #[cfg(test)]
     pub fn set_authorized(&self, remote_pid: &str, profile: &str) {
         let Some(handle) = &self.handle else { return };
         let path = app_paths::authz_entry_path(app_paths::APP_ID, &self.system_peer_id, remote_pid);
         handle.put(path, make_authz_entity(profile));
+    }
+
+    /// ⭐ **Name a peer** (`B-232` item 7): what the person calls them, trimmed.
+    /// An empty name forgets it, so the peer reads by its short id again. A
+    /// sibling entity, so a reconnect (`add`) never clobbers it.
+    pub fn set_name(&self, remote_pid: &str, name: &str) {
+        let Some(handle) = &self.handle else { return };
+        let path = app_paths::peer_name_path(app_paths::APP_ID, &self.system_peer_id, remote_pid);
+        match name.trim() {
+            "" => handle.remove(path),
+            name => handle.put(path, make_name_entity(name)),
+        }
+    }
+
+    /// ⭐ **Ignore a connection** (`REFERENCE-CONNECTIONS-UI` §5): its Requests
+    /// row is hidden for good. `key` is the identity-hash hex the desktop
+    /// reports the connection under. Grants and refuses nothing.
+    pub fn ignore(&self, key: &str) {
+        let Some(handle) = &self.handle else { return };
+        let path = app_paths::ignored_peer_path(app_paths::APP_ID, &self.system_peer_id, key);
+        let data = to_ecf(&cbor_map! { "at" => integer(now_epoch_ms() as i64) });
+        handle.put(path, Entity::new(PEER_IGNORED_TYPE, data).expect("peer-ignored entity construction is infallible"));
     }
 
     /// Clear a peer's authorization mirror (revoke). No-op if not present.
@@ -142,6 +173,37 @@ fn make_connection_entity(last_seen: u64) -> Entity {
     Entity::new(CONNECTION_TYPE, data).expect("connection entity construction is infallible")
 }
 
+fn make_name_entity(name: &str) -> Entity {
+    let data = to_ecf(&cbor_map! {
+        "name" => text(name)
+    });
+    Entity::new(PEER_NAME_TYPE, data).expect("peer-name entity construction is infallible")
+}
+
+/// Has the person ignored the connection filed under `key`? ⚠ Worker arm: watch
+/// [`app_paths::ignored_peers_prefix`] on the system peer, or this reads `false`
+/// and an ignored request comes back until the cache seeds.
+pub fn is_ignored(peers: &Peers, key: &str) -> bool {
+    let sys = peers.system_peer_id();
+    peers.get_entity(sys, &app_paths::ignored_peer_path(app_paths::APP_ID, sys, key)).is_some_and(|e| e.entity_type == PEER_IGNORED_TYPE)
+}
+
+/// What the person calls `remote`, if they have named it (`B-232` item 7).
+///
+/// ⚠ Worker arm: a surface that shows names must watch
+/// [`app_paths::peer_names_prefix`] on the system peer, or it reads the cache
+/// cold and shows a short id — a degrade, never a wrong name.
+pub fn read_name(peers: &Peers, remote: &str) -> Option<String> {
+    let sys = peers.system_peer_id();
+    let entity = peers.get_entity(sys, &app_paths::peer_name_path(app_paths::APP_ID, sys, remote))?;
+    let value = ciborium::from_reader::<ciborium::Value, _>(entity.data.as_slice()).ok()?;
+    value.as_map()?.iter().find_map(|(k, v)| match (k.as_text(), v) {
+        (Some("name"), ciborium::Value::Text(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        _ => None,
+    })
+}
+
+#[cfg(test)]
 fn make_authz_entity(profile: &str) -> Entity {
     let data = to_ecf(&cbor_map! {
         "profile" => text(profile)

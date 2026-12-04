@@ -1,4 +1,8 @@
-//! Peer Connections window — connect, QR pairing, peer status.
+//! **Connections** (`REFERENCE-CONNECTIONS-UI` §3) — one list of the peers you
+//! have met, in groups (Requests · This device · Known peers · Not named yet · Connected to this desktop before), with
+//! Connect, Meet and the folded Setup beneath. The type key stays
+//! `"Peer Connections"`, because saved layouts name it; the title is the
+//! catalog's.
 
 pub mod model;
 pub mod output;
@@ -13,6 +17,10 @@ use crate::shell::windowing::window::{WindowId, WindowType, WindowView};
 use model::{FindPeers, PeerConnectionsModel};
 
 use crate::adapters::entity::window_watch::WindowWatch;
+
+/// The window's identity key — kept from before the rename, because saved
+/// layouts name it. Display goes through `window.peer_connections`.
+pub const TYPE_NAME: &str = "Peer Connections"; // i18n-ignore — identity key
 
 pub struct PeerConnectionsWindow {
     window_id: WindowId,
@@ -100,6 +108,18 @@ impl PeerConnectionsWindow {
                 // — the authoritative read-model. See the helper for why the
                 // subscription is load-bearing and why it is every vantage.
                 crate::adapters::connectivity::peer_liveness::watch_all_vantages(pm, &mut window.watch);
+                // ⛔ D27 — the Requests and the labels read three more prefixes on
+                // the system peer: the desktop's mirror of who is connected, the
+                // names the person gave, and who they ignored. Unwatched, the
+                // Worker arm reads each cold: no requests, short ids for named
+                // peers, and an ignored request back on screen.
+                for prefix in [
+                    crate::app_paths::backend_auth_prefix(crate::app_paths::APP_ID, &sys_pid),
+                    crate::app_paths::peer_names_prefix(crate::app_paths::APP_ID, &sys_pid),
+                    crate::app_paths::ignored_peers_prefix(crate::app_paths::APP_ID, &sys_pid),
+                ] {
+                    pm.watch_prefix(&mut window.watch, &sys_pid, prefix);
+                }
                 Box::new(window)
             },
         }
@@ -467,6 +487,50 @@ impl WindowView for PeerConnectionsWindow {
                     // public `tag` bucket is guessable by design, so anyone
                     // posting in one would otherwise write rows into this
                     // registry. Discovery reports; the user decides who to keep.
+                    // ⭐ The list's own acts (`REFERENCE-CONNECTIONS-UI` §3, §5,
+                    // Q7). None of them grants anything: a name is the person's
+                    // word for a peer, Ignore hides a request, and Share… only
+                    // leads to the one place a share is made.
+                    "name_open" => {
+                        self.model.ask_name(value, false);
+                        self.watch.mark_dirty();
+                        false
+                    }
+                    "share_open" => {
+                        self.model.share(peers, value);
+                        self.watch.mark_dirty();
+                        false
+                    }
+                    "name_save" => {
+                        self.model.save_name(peers, value);
+                        self.watch.mark_dirty();
+                        false
+                    }
+                    "name_cancel" => {
+                        self.model.close_name();
+                        self.watch.mark_dirty();
+                        false
+                    }
+                    "setup_toggle" => {
+                        self.model.toggle_setup();
+                        self.watch.mark_dirty();
+                        false
+                    }
+                    "earlier_toggle" => {
+                        self.model.toggle_earlier();
+                        self.watch.mark_dirty();
+                        false
+                    }
+                    "share_next_close" => {
+                        self.model.close_share_next();
+                        self.watch.mark_dirty();
+                        false
+                    }
+                    "ignore" => {
+                        crate::adapters::connectivity::connections::ConnectionsWriter::new(peers).ignore(value);
+                        self.watch.mark_dirty();
+                        false
+                    }
                     "meet_remember" => {
                         crate::adapters::connectivity::connections::ConnectionsWriter::new(peers).add(value);
                         self.watch.mark_dirty();

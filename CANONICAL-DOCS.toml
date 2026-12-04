@@ -421,6 +421,10 @@ path     = "docs/architecture/specs/REFERENCE-SUBSTRATE-COMPOSITIONS.md"
 internal = true
 
 [[living]]
+path     = "docs/architecture/specs/REFERENCE-CONNECTIONS-UI.md"
+internal = true
+
+[[living]]
 path     = "docs/architecture/specs/MODEL-NATIVE-HOST-RUNTIME.md"
 internal = true
 

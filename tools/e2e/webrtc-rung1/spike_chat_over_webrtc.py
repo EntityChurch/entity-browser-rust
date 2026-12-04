@@ -136,17 +136,20 @@ return '(no-chat-window)';
 OPEN_PEERS = r"""
 const l=document.getElementById('dom-layer');const r=l.shadowRoot||l;
 for(const b of r.querySelectorAll('button.spawn-btn')){
-  if(b.textContent.trim()==='+ Peer Connections'){b.click();return 'clicked';}}
+  if(b.getAttribute('data-window-type')==='Peer Connections'){b.click();return 'clicked';}}
 return 'no-peers-btn';
 """
 
 CLICK_CHECK = r"""
 const l=document.getElementById('dom-layer');const r=l.shadowRoot||l;
 for(const sec of r.querySelectorAll('section.window')){
-  const h=sec.querySelector('header h3');
-  if(h&&h.textContent.trim()==='Peer Connections'){
+  if(sec.getAttribute('data-window-type')==='Peer Connections'){
     for(const b of sec.querySelectorAll('button')){
       if(b.textContent.trim()==='Check'){b.click();return 'clicked';}}
+    // The rendezvous table is inside Setup, folded once a node is in force
+    // (REFERENCE-CONNECTIONS-UI §3): unfold it, and the caller presses again.
+    const fold=sec.querySelector('[data-field="setup-toggle"]');
+    if(fold){fold.click();return 'opened-setup';}
     return 'no-check-button';
   }
 }
@@ -158,8 +161,7 @@ return 'no-peers-window';
 CHECK_NOTICE = r"""
 const l=document.getElementById('dom-layer');const r=l.shadowRoot||l;
 for(const sec of r.querySelectorAll('section.window')){
-  const h=sec.querySelector('header h3');
-  if(h&&h.textContent.trim()==='Peer Connections'){
+  if(sec.getAttribute('data-window-type')==='Peer Connections'){
     const hits=[];
     for(const p of sec.querySelectorAll('p,div,span')){
       const s=(p.textContent||'').trim();
@@ -285,7 +287,11 @@ def main():
         # ── the node in force answers its own Check ──────────────────────────
         print("\nopen Peer Connections on A:", ex(A_BASE, sa, OPEN_PEERS))
         time.sleep(2)
-        print("  click Check:", ex(A_BASE, sa, CLICK_CHECK))
+        clicked = ex(A_BASE, sa, CLICK_CHECK)
+        if clicked == "opened-setup":
+            time.sleep(1)
+            clicked = ex(A_BASE, sa, CLICK_CHECK)
+        print("  click Check:", clicked)
         notice = ""
         for i in range(25):
             time.sleep(1)

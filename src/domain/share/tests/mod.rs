@@ -57,7 +57,6 @@ fn file_share() -> Share {
         created_at: CREATED,
         size: Some(4096),
         from: ME.to_string(),
-        versions: false, // F-12: the person's act; default NO
         unsettled: false,
     }
 }
@@ -72,7 +71,6 @@ fn site_share() -> Share {
         created_at: CREATED,
         size: None,
         from: ME.to_string(),
-        versions: false, // F-12: the person's act; default NO
         unsettled: false,
     }
 }
@@ -484,6 +482,7 @@ fn a_records_audience_authorizes_every_member_separately() {
             grantee: "CAROL".to_string(),
             via: Some(AudienceOrigin::Group),
             added_at: ADDED,
+            versions: false,
         },
     ]);
     let back = decode_share(&share_entity(&share).expect("encode"), ME).expect("decode");
@@ -777,8 +776,9 @@ fn a_grant_is_read_only_and_the_set_names_every_handler_it_needs() {
     // ⛔ F-6's gate (`crate::domain::files::person_files::handler`'s module doc): **a folder share
     // takes no write.** The files handler trusts the record bound at a path;
     // a share that let its reader bind one could name another folder's blob.
-    let folder = Share::folder("MEPID", &crate::domain::files::person_files::mint_folder_id(), "F", Vec::new(), 1).with_versions(true);
-    for g in folder.grants("MEPID") {
+    let folder = Share::folder("MEPID", &crate::domain::files::person_files::mint_folder_id(), "F", Vec::new(), 1);
+    // *Can edit*'s grant is the widest a folder member holds.
+    for g in folder.grants_for("MEPID", true) {
         for op in &g.operations.include {
             assert!(READS.contains(&op.as_str()), "a FOLDER share granted {op:?} on {:?}", g.handlers.include);
         }
@@ -822,18 +822,18 @@ fn the_head_watch_is_granted_with_versions_and_only_with_them() {
     let id = crate::domain::files::person_files::mint_folder_id();
     let prefix = crate::domain::files::person_files::folder_prefix("MEPID", &id);
     let head = crate::domain::files::person_files::revision_head_path("MEPID", &prefix);
-    let watched = |s: &Share| -> Vec<String> {
-        s.grants("MEPID")
+    let share = Share::folder("MEPID", &id, "F", Vec::new(), 1);
+    let watched = |versions: bool| -> Vec<String> {
+        share
+            .grants_for("MEPID", versions)
             .into_iter()
             .filter(|g| g.handlers.include == vec!["system/subscription".to_string()])
             .flat_map(|g| g.resources.include)
             .collect()
     };
-    let plain = Share::folder("MEPID", &id, "F", Vec::new(), 1);
-    let with = plain.with_versions(true);
-    assert!(watched(&with).contains(&head), "a versioned share must grant the head watch {head}: {:?}", watched(&with));
-    assert!(!watched(&plain).contains(&head), "an unversioned share granted the head watch: {:?}", watched(&plain));
-    for r in watched(&with) {
+    assert!(watched(true).contains(&head), "a member who can edit must be granted the head watch {head}: {:?}", watched(true));
+    assert!(!watched(false).contains(&head), "a member who can view was granted the head watch: {:?}", watched(false));
+    for r in watched(true) {
         assert!(r == head || !r.contains("system/revision"), "the head watch is the one revision path, never a wildcard: {r}");
     }
 }
@@ -1488,4 +1488,74 @@ fn a_prefix_share_keys_by_a_stable_slug() {
     assert_eq!(a, b, "re-sharing the same prefix must land on the same row");
     assert!(!a.contains('/'), "the id must be one safe path segment: {a}");
     assert_eq!(a, "mepid-sites-blog");
+}
+
+/// ⭐⭐ **The role is each member's, on the wire** (11-29 (b)): an entry carries
+/// `versions: true` for *Can edit* and nothing for *Can view*, a mixed share
+/// emits no record-level `versions` (so a reader that knows only that field
+/// reads everyone as a live view — fail-closed), and an all-edit share still
+/// emits it.
+#[test]
+fn a_role_is_each_members_and_round_trips() {
+    let id = crate::domain::files::person_files::mint_folder_id();
+    let mixed = Share::folder(
+        ME,
+        &id,
+        "Notes",
+        vec![AudienceMember::direct("ALICE", ADDED), AudienceMember::direct("BOB", ADDED).with_versions(true)],
+        CREATED,
+    );
+    let entity = share_entity(&mixed).expect("encode");
+    let body: entity_ecf::Value = ciborium::from_reader(entity.data.as_slice()).expect("cbor");
+    let top = |k: &str| body.as_map().unwrap().iter().any(|(key, _)| key.as_text() == Some(k));
+    assert!(!top("versions"), "a mixed share must not claim every member can edit");
+    let back = decode_share(&entity, ME).expect("decode");
+    assert_eq!(back.audience, mixed.audience, "each member's role survives the wire");
+    assert!(back.versions_for("BOB") && !back.versions_for("ALICE"));
+
+    let all = mixed.with_versions(true);
+    let entity = share_entity(&all).expect("encode");
+    let body: entity_ecf::Value = ciborium::from_reader(entity.data.as_slice()).expect("cbor");
+    assert!(body.as_map().unwrap().iter().any(|(k, _)| k.as_text() == Some("versions")), "all can edit: the record says so too");
+    assert_eq!(decode_share(&entity, ME).expect("decode").audience, all.audience);
+
+    // A view-only share's bytes are what they were before roles existed.
+    let viewing = mixed.with_versions(false);
+    let plain = Share::folder(ME, &id, "Notes", vec![AudienceMember::direct("ALICE", ADDED), AudienceMember::direct("BOB", ADDED)], CREATED);
+    assert_eq!(share_entity(&viewing).unwrap().data, share_entity(&plain).unwrap().data);
+}
+
+/// A record written before roles — record-level `versions: true`, no entry
+/// carrying one — is read as what it meant: **every** member can edit.
+#[test]
+fn a_record_level_versions_is_every_member_can_edit() {
+    let id = crate::domain::files::person_files::mint_folder_id();
+    let both = Share::folder(ME, &id, "Notes", vec![AudienceMember::direct("ALICE", ADDED), AudienceMember::direct("BOB", ADDED)], CREATED);
+    let entity = share_entity(&both).expect("encode");
+    let mut body: entity_ecf::Value = ciborium::from_reader(entity.data.as_slice()).expect("cbor");
+    if let entity_ecf::Value::Map(m) = &mut body {
+        m.push((entity_ecf::text("versions"), entity_ecf::Value::Bool(true)));
+    }
+    let legacy = entity_entity::Entity::new(&entity.entity_type, entity_ecf::to_ecf(&body)).expect("entity");
+    let back = decode_share(&legacy, ME).expect("decode");
+    assert!(back.versions_for("ALICE") && back.versions_for("BOB"), "{back:?}");
+}
+
+/// The grant each member holds follows **their** role, and nobody else's.
+#[test]
+fn each_member_is_granted_their_own_role() {
+    let id = crate::domain::files::person_files::mint_folder_id();
+    let mixed = Share::folder(
+        ME,
+        &id,
+        "Notes",
+        vec![AudienceMember::direct("ALICE", ADDED), AudienceMember::direct("BOB", ADDED).with_versions(true)],
+        CREATED,
+    );
+    let entries = policy_entries(&[mixed], ME, &[]);
+    let revision = |key: &str| {
+        entries.iter().find(|(k, _)| k == key).is_some_and(|(_, g)| g.iter().any(|g| g.handlers.include == ["system/revision"]))
+    };
+    assert!(revision("BOB"), "Bob can edit: {entries:?}");
+    assert!(!revision("ALICE"), "⛔ Alice can view and was granted the versions: {entries:?}");
 }

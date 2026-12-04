@@ -173,7 +173,7 @@ def main():
         if not offered:
             return report(checks)
         sf.click(BASE, sid, '[data-field="files-shared-keep"]')
-        said = sf.poll(lambda: (lambda n: n if n and "Keeping" not in n else None)(sf.notice(BASE, sid)), 120)
+        said = sf.poll(lambda: (lambda n: n if n and "Adding" not in n else None)(sf.notice(BASE, sid)), 120)
         print(f"  notice: {said!r}")
         checks["keeping it says up to date"] = bool(said) and "up to date" in said
         sf.click(BASE, sid, '[data-chip="my-files"]')

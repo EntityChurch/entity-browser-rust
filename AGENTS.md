@@ -120,7 +120,7 @@ make preview SCENARIO=federated  # a whole deployment, served + checked (B-132)
 
 ⭐ **`make help` for the rest** — release/`dist`, `site`, the `e2e-webrtc-*` legs, `csp-probe`,
 `noscript-check`, `crossimpl-*`, `registry`, `federation`, `pair-serve`, and the knobs each takes.
-**The Makefile is the only complete list** (`grep -E '^[a-z][a-z0-9_-]*:' Makefile` ⇒ 97 targets,
+**The Makefile is the only complete list** (`grep -E '^[a-z][a-z0-9_-]*:' Makefile` ⇒ 125 targets,
 against `make help`'s ~40 — hand-maintained, drifts, `AP77`). ⛔ **Not `guides/TOOLS.md`** (`B-115`:
 declared *"every make target"*, covered none of nine checked). ⚠ Some e2e targets exit
 **2 = INCONCLUSIVE**, not a pass, and `crossimpl-wb-feed-live` needs `XI_CORE_GO_REF` pinned —
@@ -164,7 +164,7 @@ verbatim and the dates are unchanged.
 | `deployment-ownership-and-succession` | touch `/entity-deployment.json`, a home site, an origin registry, or a re-key |
 | `windows-state-and-hydration` | add or change a window, touch the frame loop, call a fallible web API, persist window state, or read the tree from a new surface or at construction |
 | `peers-arms-and-storage` | write across the Direct/Worker split, thread a `peer_id`, **author or read a cross-peer GRANT**, or encode an entity's `data` |
-| `connectivity-webrtc-and-liveness` | touch signaling, ICE, transport profiles, pairing, the desktop node, keepalive or liveness; show connection state |
+| `connectivity-webrtc-and-liveness` | touch signaling, ICE, transport profiles, pairing, the desktop node, keepalive or liveness. **A connections screen: `REFERENCE-CONNECTIONS-UI` first** |
 | `desktop-tauri` | change the desktop shell, its app server, or a service default |
 | `containers-and-the-host` | change a `make` target's containerization, a serve path, or a host requirement |
 | `publishing-and-the-axes` | change `publish`, an axis, the clean, `--verify`, a signed root, the trust chain, or name resolution |

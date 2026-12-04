@@ -26,9 +26,11 @@ Then folder sync, `B-123`'s table in the order a person meets it (`B-122`):
   9. B asks again, opens the folder, presses *Keep on this peer*: the notice
      says up to date, and the folder is in B's My files, kept, current.
  10. A adds a file; B presses *Sync now*; it arrives.
- 11. Both change that text file while apart: B sees ONE conflict; while it
-     is open A keeps its own edit (`B-135` §2, open); *Compare* shows both
-     versions line by line; B keeps BOTH; both files reach A (`B-136`).
+ 11. Both change that text file while apart: ONE conflict, on whichever side
+     pulled first (usually B, not always — the step finds it); while it is
+     open the other side keeps its own edit (`B-135` §2, open); *Compare*
+     shows both versions line by line; that side keeps BOTH; both files reach
+     the other (`B-136`).
  12. A deletes the first file; B syncs; it is gone on B (K-31).
  13. A goes away. B syncs: *kept, not current* — and B still saves the file,
      which reads ONLY B's own store.
@@ -53,6 +55,7 @@ import os, sys, time
 
 import spike_meet_then_chat as meet
 import spike_file_over_webrtc as filespike  # download prefs, click helper
+import hand_run  # B-227 slice 4: HAND_RUN=1 (`make hand-run`); inert otherwise
 
 A_BASE, B_BASE = meet.A_BASE, meet.B_BASE
 ex = meet.ex
@@ -235,6 +238,12 @@ PICK_TARGET = _files() + (
     "if(![...s.options].some(o=>o.value===pid))return 'not-offered:'+[...s.options].map(o=>o.value).join(',');"
     "s.value=pid;s.dispatchEvent(new Event('change'));return 'picked';")
 
+# ⭐ A person's role, on their own row (11-29 (b)): *Can edit* is `edit|{pid}`.
+PICK_ROLE = _files() + (
+    "if(!w)return 'no-window';const [pid,role]=arguments;"
+    "const s=w.querySelector('[data-field=\"files-shared-with-row\"][data-peer=\"'+pid+'\"] select[data-field=\"files-share-role\"]');"
+    "if(!s)return 'no-select';s.value=role+'|'+pid;s.dispatchEvent(new Event('change'));return 'picked';")
+
 
 def main():
     node_peer = sys.argv[1]
@@ -257,6 +266,11 @@ def main():
         meet.goto(B_BASE, sb)
         if not (meet.wait_boot(A_BASE, sa, "A") and meet.wait_boot(B_BASE, sb, "B")):
             return 1
+        if hand_run.ON:
+            time.sleep(5)  # the boot's own background reads, not a frame
+            hand_run.h0_boot_log(checks, sa, sb)
+            if hand_run.STOP == "boot":
+                return report(checks, sa, sb)
         meet.open_shell(A_BASE, sa, "A")
         meet.open_shell(B_BASE, sb, "B")
         pa = meet.bound_peer_id(A_BASE, sa, "A")
@@ -324,6 +338,7 @@ def main():
         shared = poll(lambda: exists(A_BASE, sa, f'[data-field="files-shared-with-row"][data-peer="{pb}"]'), 30)
         print(f"  A's folder lists B as shared-with: {bool(shared)}")
         checks["A's folder says it is shared with B"] = bool(shared)
+        hand_run.shot(A_BASE, sa, "A-folder-shared-with-B", '[data-field="files-folder-sharing"]')
 
         # ── 5. B asks again, on the SAME connection ──────────────────────
         print("\n── 5. B: Ask again (connect:renew under it) ───")
@@ -349,6 +364,7 @@ def main():
                        for l in meet.log_lines(B_BASE, sb))
         print(f"  B reached A over: {'the connection A dialled (accepted)' if accepted else 'a connection B dialled'}")
         checks["it is listed under the label A gave it"] = bool(got) and FOLDER in text(B_BASE, sb, want)
+        hand_run.shot(B_BASE, sb, "B-shared-with-me", '[data-field="files-shared"]')
         if not got:
             return report(checks, sa, sb)
 
@@ -361,6 +377,7 @@ def main():
         checks["B sees the file inside the shared folder"] = bool(listed)
         checks["the live note says the files are on A"] = bool(
             text(B_BASE, sb, '[data-field="files-shared-live-note"]'))
+        hand_run.shot(B_BASE, sb, "B-shared-folder-open")
 
         # ── 7. B saves it — bytes from A ─────────────────────────────────
         print("\n── 7. B: Save to device ───────────────────────")
@@ -759,12 +776,12 @@ def mid_sync_phases(checks, sa, sb, folder_id, kept_id):
 
 
 def sync_phases(checks, sa, sb, pa, pb, folder_id):
-    # ── 8. A allows syncing, after B connected ───────────────────────
-    print("\n── 8. A: Let them keep it in sync ─────────────")
-    click(A_BASE, sa, '[data-field="files-share-sync-toggle"]')
-    on = poll(lambda: exists(A_BASE, sa, '[data-field="files-share-sync"][data-syncable="on"]'), 30)
-    print(f"  A's folder says syncing is allowed: {bool(on)}  notice={notice(A_BASE, sa)!r}")
-    checks["A allowed syncing after B connected"] = bool(on)
+    # ── 8. A gives B Can edit, after B connected ─────────────────────
+    print("\n── 8. A: B can edit ───────────────────────────")
+    ex(A_BASE, sa, PICK_ROLE, [pb, "edit"])
+    on = poll(lambda: exists(A_BASE, sa, f'[data-field="files-shared-with-row"][data-peer="{pb}"][data-role="edit"]'), 30)
+    print(f"  A's folder says B can edit: {bool(on)}  notice={notice(A_BASE, sa)!r}")
+    checks["A gave B Can edit after B connected"] = bool(on)
     if not on:
         return report(checks, sa, sb)
 
@@ -795,7 +812,7 @@ def sync_phases(checks, sa, sb, pa, pb, folder_id):
         print(f"    live-only line: {live_only!r}")
         return report(checks, sa, sb)
     click(B_BASE, sb, '[data-field="files-shared-keep"]')
-    said = poll(lambda: (lambda n: n if n and "Keeping" not in n else None)(notice(B_BASE, sb)), 120)
+    said = poll(lambda: (lambda n: n if n and "Adding" not in n else None)(notice(B_BASE, sb)), 120)
     print(f"  notice: {said!r}")
     checks["keeping it says up to date (bytes held, pull landed)"] = bool(said) and "up to date" in said
     if not checks["keeping it says up to date (bytes held, pull landed)"]:
@@ -813,6 +830,8 @@ def sync_phases(checks, sa, sb, pa, pb, folder_id):
     current = poll(lambda: kept_state(B_BASE, sb) == "current" and exists(B_BASE, sb, row_sel(NAME)), 60)
     print(f"  kept-state={kept_state(B_BASE, sb)!r}  {NAME} listed={exists(B_BASE, sb, row_sel(NAME))}")
     checks["B's folder is kept and current, with A's file in it"] = bool(current)
+    if hand_run.ON and current:
+        hand_run.run(checks, sa, sb, pa, pb, kept_id)
     if SYNC_HIDDEN:
         return sync_hidden_phase(checks, sa, sb)
     if SOAK_ROUNDS:
@@ -845,59 +864,78 @@ def sync_phases(checks, sa, sb, pa, pb, folder_id):
     edit_both(sa, sb, NOTE, 5000, 3000)
     time.sleep(3)
     conflict = f'[data-field="files-conflict"][data-file-name="{NOTE}"]'
-    raised = sync_until(B_BASE, sb, lambda: exists(B_BASE, sb, conflict), label="conflict on B")
-    n_conf = ex(B_BASE, sb, q('[data-field="files-kept"]') + "return e?e.getAttribute('data-conflicts'):null;")
-    print(f"  conflicts on B: {n_conf}  row text={text(B_BASE, sb, conflict)!r}")
-    checks["an edit on both sides surfaces as ONE conflict on B"] = raised and n_conf == "1"
+    # ⛔ The conflict surfaces on WHICHEVER SIDE PULLS FIRST — that is the
+    # product, not a flake (`memory/testing-and-the-gates`, the `edit_both`
+    # entry). This step bet on B for months and won every recorded run; on
+    # 11-29 A's doorbell pull got there first, B was correctly held behind A's
+    # open conflict, and three checks went red on a rig premise (`D26`). So
+    # find the side, then settle it THERE; the other side is the one waiting.
+    sides = {"A": (A_BASE, sa, "4.9 KB"), "B": (B_BASE, sb, "2.9 KB")}
+    t0 = time.time()
+    where = None
+    while time.time() - t0 < 90 and not where:
+        where = next((k for k, (b, s_) in (("B", (B_BASE, sb)), ("A", (A_BASE, sa))) if exists(b, s_, conflict)), None)
+        if not where:
+            click(B_BASE, sb, '[data-field="files-sync-now"]')
+            time.sleep(3)
+    raised = bool(where)
+    print(f"  conflict surfaced on: {where or 'NEITHER'} after {time.time() - t0:.1f}s")
+    X, Y = (where, "B" if where == "A" else "A") if where else ("B", "A")
+    xb, xs, _ = sides[X]
+    yb, ys, y_own = sides[Y]
+    n_conf = ex(xb, xs, q('[data-field="files-kept"]') + "return e?e.getAttribute('data-conflicts'):null;")
+    print(f"  conflicts on {X}: {n_conf}  row text={text(xb, xs, conflict)!r}")
+    checks["an edit on both sides surfaces as ONE conflict, on the side that pulled first"] = raised and n_conf == "1"
     if not raised:
         # No conflict is one of two very different things: the edits were
         # ordered (one side synced the other's before editing — no loss), or
         # one was silently overwritten (a release blocker). Say which.
+        stalled(B_BASE, sb)
         for side, base, sid in (("A", A_BASE, sa), ("B", B_BASE, sb)):
             print(f"  {side}'s {NOTE} row: {text(base, sid, row_sel(NOTE))!r}")
             keep = ("folder-sync: pulled", "folder-sync: following", "files: placed")
             for l in [l for l in meet.log_lines(base, sid) if any(k in l for k in keep) and "already_in_sync" not in l][-12:]:
                 print(f"    {side} @edit: {l[:900]}")
     if raised:
-        # ⛔ While B's conflict is OPEN, A syncs from B. B's head is now the
-        # kernel's merge version, holding B's side of the conflicted file as
-        # its provisional content; a person does not pick in 3 s, and A's
-        # follow-back runs every 30 s. A must still have A's own edit after it.
-        a_size = lambda: text(A_BASE, sa, row_sel(NOTE)) or ""
-        flipped = sync_until(A_BASE, sa, lambda: "4.9 KB" not in a_size(), budget=40,
-                             label=f"A's {NOTE} replaced while B's conflict is open")
-        print(f"  A's {NOTE} with B's conflict open: {a_size()!r:.60}")
-        checks["while B's conflict is open, A keeps its own edit"] = not flipped
-        # B-136 §3: not by luck of hash order — A's follow-back is HELD on B's
-        # share-back `unsettled` mark, and A's card says what it is waiting on.
-        a_state = kept_state(A_BASE, sa)
-        a_line = text(A_BASE, sa, '[data-field="files-kept-status"]')
-        print(f"  A's kept card with B's conflict open: state={a_state!r}  status={a_line!r:.120}")
-        checks["A is told it is waiting on B's conflict (B-136 §3)"] = a_state == "waiting"
-        # B-136 §5: the wait has an escape on A and a name on B. The escape is
+        # ⛔ While X's conflict is OPEN, Y syncs from X. X's head is now the
+        # kernel's merge version, holding X's side of the conflicted file as
+        # its provisional content; a person does not pick in 3 s, and Y's
+        # follow-back runs every 30 s. Y must still have Y's own edit after it.
+        y_size = lambda: text(yb, ys, row_sel(NOTE)) or ""
+        flipped = sync_until(yb, ys, lambda: y_own not in y_size(), budget=40,
+                             label=f"{Y}'s {NOTE} replaced while {X}'s conflict is open")
+        print(f"  {Y}'s {NOTE} with {X}'s conflict open: {y_size()!r:.60}")
+        checks["while one side's conflict is open, the other keeps its own edit"] = not flipped
+        # B-136 §3: not by luck of hash order — Y's follow-back is HELD on X's
+        # `unsettled` mark, and Y's card says what it is waiting on.
+        y_state = kept_state(yb, ys)
+        y_line = text(yb, ys, '[data-field="files-kept-status"]')
+        print(f"  {Y}'s kept card with {X}'s conflict open: state={y_state!r}  status={y_line!r:.120}")
+        checks["the other side is told it is waiting on the conflict (B-136 §3)"] = y_state == "waiting"
+        # B-136 §5: the wait has an escape on Y and a name on X. The escape is
         # only LOOKED for here (pressing it would end the hold this step
         # proves); what it does is gated natively (`Hold::TakeAnyway`).
-        a_take = exists(A_BASE, sa, '[data-field="files-take-anyway"]')
-        b_holds = text(B_BASE, sb, '[data-field="files-conflict-holds"]')
-        print(f"  A offers take-anyway={bool(a_take)}  B told who waits={b_holds!r:.100}")
-        checks["A can take B's version anyway; B is told A waits (B-136 §5)"] = bool(a_take) and bool(b_holds)
+        y_take = exists(yb, ys, '[data-field="files-take-anyway"]')
+        x_holds = text(xb, xs, '[data-field="files-conflict-holds"]')
+        print(f"  {Y} offers take-anyway={bool(y_take)}  {X} told who waits={x_holds!r:.100}")
+        checks["the waiting side can take the other's version anyway; the other is told (B-136 §5)"] = bool(y_take) and bool(x_holds)
         # ⭐ B-136: compare, then keep BOTH — nothing is overwritten.
-        click(B_BASE, sb, conflict + ' [data-field="files-conflict-compare"]')
+        click(xb, xs, conflict + ' [data-field="files-conflict-compare"]')
         diff = '[data-field="files-compare-diff"]'
-        shown = poll(lambda: (lambda t: t if t and "◀" in t and "▶" in t else None)(text(B_BASE, sb, diff)), 60)
-        panel = text(B_BASE, sb, '[data-field="files-compare"]')
+        shown = poll(lambda: (lambda t: t if t and "◀" in t and "▶" in t else None)(text(xb, xs, diff)), 60)
+        panel = text(xb, xs, '[data-field="files-compare"]')
         print(f"  compare: panel={panel!r:.160}")
         checks["Compare shows both versions line by line (B-136)"] = bool(shown)
-        click(B_BASE, sb, conflict + ' [data-field="files-conflict-both"]')
-        gone = poll(lambda: not exists(B_BASE, sb, conflict), 60)
-        both_b = poll(lambda: exists(B_BASE, sb, row_sel(NOTE)) and exists(B_BASE, sb, row_sel(COPY)), 30)
-        print(f"  after keeping both: conflict gone={bool(gone)}  {COPY} on B={bool(both_b)}  notice={notice(B_BASE, sb)!r}")
-        checks["Keep both settles the conflict and keeps both files on B"] = bool(gone) and bool(both_b) \
-            and "Couldn" not in (notice(B_BASE, sb) or "")
-        # A's follow-back runs on A's own timer (30 s); two rounds of budget.
-        both_a = poll(lambda: exists(A_BASE, sa, row_sel(NOTE)) and exists(A_BASE, sa, row_sel(COPY)), 150, every=3)
-        print(f"  on A: {NOTE}={text(A_BASE, sa, row_sel(NOTE))!r:.60}  {COPY}={text(A_BASE, sa, row_sel(COPY))!r:.60}")
-        checks["both versions reach A (Keep both travels)"] = bool(both_a)
+        click(xb, xs, conflict + ' [data-field="files-conflict-both"]')
+        gone = poll(lambda: not exists(xb, xs, conflict), 60)
+        both_x = poll(lambda: exists(xb, xs, row_sel(NOTE)) and exists(xb, xs, row_sel(COPY)), 30)
+        print(f"  after keeping both: conflict gone={bool(gone)}  {COPY} on {X}={bool(both_x)}  notice={notice(xb, xs)!r}")
+        checks["Keep both settles the conflict and keeps both files where it was raised"] = bool(gone) and bool(both_x) \
+            and "Couldn" not in (notice(xb, xs) or "")
+        # The other side's follow-back runs on its own timer (30 s); two rounds of budget.
+        both_y = poll(lambda: exists(yb, ys, row_sel(NOTE)) and exists(yb, ys, row_sel(COPY)), 150, every=3)
+        print(f"  on {Y}: {NOTE}={text(yb, ys, row_sel(NOTE))!r:.60}  {COPY}={text(yb, ys, row_sel(COPY))!r:.60}")
+        checks["both versions reach the other side (Keep both travels)"] = bool(both_y)
 
     # ── 12. A deletes the first file ─────────────────────────────────
     print(f"\n── 12. A deletes {NAME} ────────────────────────")
@@ -906,7 +944,11 @@ def sync_phases(checks, sa, sb, pa, pb, folder_id):
     poll(lambda: click(A_BASE, sa, '[data-field="files-delete-confirm"]') == "clicked", 10)
     removed_a = poll(lambda: not exists(A_BASE, sa, row_sel(NAME)), 30)
     print(f"  gone on A: {bool(removed_a)}")
-    travelled = sync_until(B_BASE, sb, lambda: not exists(B_BASE, sb, row_sel(NAME)), label=f"{NAME} gone on B")
+    # ⛔ An absence is only evidence where the thing could be seen: B's kept
+    # card must be open, or a window on any other screen passes this
+    # (11-29 (e): it did, with B parked in Shared with me).
+    travelled = sync_until(B_BASE, sb, lambda: exists(B_BASE, sb, '[data-field="files-kept"]')
+                           and not exists(B_BASE, sb, row_sel(NAME)), label=f"{NAME} gone on B")
     checks["a delete on A travels to B (K-31)"] = bool(removed_a) and travelled
 
     # ── 12b. B adds a file; it comes back to A (two-way) ─────────────
@@ -941,6 +983,10 @@ def sync_phases(checks, sa, sb, pa, pb, folder_id):
     status_line = text(B_BASE, sb, '[data-field="files-kept-status"]')
     print(f"  status line: {status_line!r}")
     checks["with A gone, B's folder is kept-not-current (never 'up to date')"] = away
+    if hand_run.ON:
+        checks["with A gone, B's line reads 'Couldn't reach … since <time>' (slice 3)"] = hand_run.says_since(
+            status_line, "Couldn't reach")
+        hand_run.shot(B_BASE, sb, "B-with-A-gone", '[data-field="files-kept"]')
     click(B_BASE, sb, row_sel(NOTE) + ' [data-field="files-save"]')
     # A successful save draws nothing; a failed one draws `ft-offer-status`.
     # So wait for either the success log line or a visible failure.
@@ -1249,6 +1295,7 @@ def withdraw_phases(checks, sa, sb, pa, pb, folder_id):
 
 
 def report(checks, sa, sb):
+    checks.update(hand_run.LATE)
     # SPIKE_LOG_DIR=<dir>: each side's whole page log, one JSON line each, for a
     # trace the filtered tails below cannot carry (a boot line, an arm decision).
     log_dir = os.environ.get("SPIKE_LOG_DIR", "").strip()

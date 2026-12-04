@@ -108,6 +108,11 @@ pub const READING_COLUMN: &str = "max-width:720px";
 pub const SELECT: &str = "display:block;width:100%;background:var(--input-bg,#0e0e1e);\
     color:var(--text,#e0e0e0);border:1px solid var(--border-strong,#444);padding:4px 8px;\
     font-size:12px;border-radius:3px;box-sizing:border-box;margin:2px 0 6px 0";
+/// [`SELECT`] sized to its options, for a choice that sits in a row beside
+/// other things (a person's role on their row) rather than filling a form line.
+pub const SELECT_INLINE: &str = "display:inline-block;width:auto;background:var(--input-bg,#0e0e1e);\
+    color:var(--text,#e0e0e0);border:1px solid var(--border-strong,#444);padding:2px 6px;\
+    font-size:12px;border-radius:3px;box-sizing:border-box;margin:0";
 
 /// Primary action button (green).
 pub const BTN_PRIMARY: &str = "background:var(--btn-primary-bg,#2a4a2e);\

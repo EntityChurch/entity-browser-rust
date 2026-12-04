@@ -294,15 +294,42 @@ pub async fn read_entity_once(
 /// does not decode is [`RemoteReadError::Malformed`], never an empty list. The
 /// one decode for every listing read here — local or remote, files or feed.
 pub fn listing_keys(listing: &Entity, prefix: &str) -> Result<Vec<String>, RemoteReadError> {
-    let mut keys: Vec<String> = entity_sdk::decode_tree_listing(listing)
+    Ok(listing_children(listing, prefix)?.into_iter().map(|c| c.name).collect())
+}
+
+/// One child of a `system/tree` listing, with the two facts the listing
+/// already carries about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListingChild {
+    /// The child's own segment, relative to the listed prefix.
+    pub name: String,
+    /// Something is bound at exactly this path (the listing's `hash`).
+    pub bound: bool,
+    /// Something is bound under this path.
+    pub has_children: bool,
+}
+
+/// [`listing_keys`], keeping what the listing says about each child — so a
+/// reader can tell a directory from a record **without a round trip per
+/// child** (`B-226`). A name listed twice keeps both facts.
+pub fn listing_children(listing: &Entity, prefix: &str) -> Result<Vec<ListingChild>, RemoteReadError> {
+    let mut out: Vec<ListingChild> = Vec::new();
+    for e in entity_sdk::decode_tree_listing(listing)
         .map_err(|e| RemoteReadError::Malformed { path: prefix.to_string(), detail: e.to_string() })?
-        .into_iter()
-        .map(|e| e.name)
-        .filter(|n| !n.is_empty())
-        .collect();
-    keys.sort();
-    keys.dedup();
-    Ok(keys)
+    {
+        if e.name.is_empty() {
+            continue;
+        }
+        match out.iter_mut().find(|c| c.name == e.name) {
+            Some(c) => {
+                c.bound |= e.hash.is_some();
+                c.has_children |= e.has_children;
+            }
+            None => out.push(ListingChild { name: e.name, bound: e.hash.is_some(), has_children: e.has_children }),
+        }
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
 }
 
 /// List the immediate child key **names** bound under `prefix` in `peer`'s tree.
@@ -334,6 +361,29 @@ pub async fn list_keys_at(
 
     match classify(result.status, prefix) {
         ReadOutcome::Served => listing_keys(&result.result, prefix),
+        ReadOutcome::Absent => Ok(Vec::new()),
+        ReadOutcome::Refused(e) => Err(e),
+    }
+}
+
+/// [`list_keys_at`], keeping each child's two facts ([`listing_children`]).
+pub async fn list_children_at(
+    dispatch: &DispatchHandle,
+    peer: &str,
+    prefix: &str,
+) -> Result<Vec<ListingChild>, RemoteReadError> {
+    debug_assert!(prefix.ends_with('/'), "a listing prefix needs its trailing slash");
+    let result = remote_execute(
+        dispatch,
+        format!("entity://{peer}/system/tree"),
+        "get".to_string(),
+        empty_params(),
+        resource_opts(prefix),
+    )
+    .await
+    .map_err(|detail| RemoteReadError::Unreachable { detail })?;
+    match classify(result.status, prefix) {
+        ReadOutcome::Served => listing_children(&result.result, prefix),
         ReadOutcome::Absent => Ok(Vec::new()),
         ReadOutcome::Refused(e) => Err(e),
     }

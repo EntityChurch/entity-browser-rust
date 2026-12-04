@@ -93,6 +93,10 @@ pub struct KeptView {
     pub folder_id: String,
     /// What to call the peers it follows, every member joined.
     pub from_name: String,
+    /// Was it made here? Then the person's act is *Stop sharing* — with
+    /// everyone, viewers too — not *Leave*, which is for a folder somebody
+    /// shared with them (11-29).
+    pub made_here: bool,
     /// ⭐ Each member's last recorded sync, one per member this peer pulls from
     /// (`B-216` item 2): the folder is current with one and away from another,
     /// and only a line per member can say which.
@@ -116,16 +120,40 @@ pub struct MemberSync {
 impl MemberSync {
     /// The one word a line, and a gate, says about this member.
     pub fn state(&self) -> &'static str {
-        match &self.status {
-            None => "none",
-            // Held before the folder ever landed is still waiting, not missing,
-            // when every file it lists is here.
-            Some(s) if s.waiting && s.missing.is_empty() => "waiting",
-            Some(s) if !s.kept => "missing",
-            // Reached, and nothing to pull: not a network fault (`B-214`).
-            Some(s) if !s.current && s.unversioned => "unversioned",
-            Some(s) if !s.current => "away",
-            Some(_) => "current",
+        // ⛔ `Status::state`, the word `since` is carried on — one function.
+        self.status.as_ref().map_or("none", |s| s.state())
+    }
+
+    /// ⭐ **What this member's row says about syncing** (`B-232` item 5): the
+    /// row already names them, so the line does not. `when` formats a wall-clock
+    /// ms in the person's locale — the platform's on the page, a fake under test.
+    ///
+    /// Only *current* and *away* carry a time: they are the two states a person
+    /// asks *since when* about, and [`Status::since`] answers both truthfully.
+    /// ⛔ *Files not here yet* is the FOLDER's fact, whoever reported it, so a
+    /// row never says it: [`KeptView::folder_line`] does, once.
+    pub fn sentence(&self, when: &dyn Fn(u64) -> String) -> String {
+        let t = crate::i18n::t;
+        let Some(s) = &self.status else { return t("files.sync_row_none", &[]) };
+        match (self.state(), s.since) {
+            ("waiting", _) => t("files.sync_row_waiting", &[]),
+            // Never *in sync*: the records came over and some bytes did not.
+            // Which ones is the folder's line.
+            // ⛔ *Missing* with nothing missing is a folder that has not landed
+            // from them yet, every file here: not *files to come*.
+            ("missing", _) if s.missing.is_empty() => t("files.sync_row_none", &[]),
+            ("missing", _) => t("files.sync_row_missing", &[]),
+            ("unversioned", _) => t("files.sync_row_unversioned", &[]),
+            // ⛔ Reached and answered is never *couldn't reach* (W1). These
+            // carry no time: what a person asks of them is *why*, and the
+            // reason is on the line's hover.
+            ("refused", _) => t("files.sync_row_refused", &[]),
+            ("gone", _) => t("files.sync_row_gone", &[]),
+            ("failed", _) => t("files.sync_row_failed", &[]),
+            ("away", Some(at)) => t("files.sync_row_away_since", &[("when", &when(at))]),
+            ("away", None) => t("files.sync_row_away", &[]),
+            (_, Some(at)) => t("files.sync_row_current_since", &[("when", &when(at))]),
+            (_, None) => t("files.sync_row_current", &[]),
         }
     }
 }
@@ -134,12 +162,103 @@ impl KeptView {
     /// The folder's one word, from its members'. ⛔ **`missing` and `waiting`
     /// win**: bytes not on this peer, or a member holding us, is the folder's
     /// fact whoever reported it. Then **`current` if any member is**: what is
-    /// here is level with someone. Then `unversioned`, a member that answered
-    /// with nothing to pull; `away` only when no member answered.
+    /// here is level with someone. Then the members that ANSWERED without
+    /// bringing us level — `unversioned`, `refused`, `gone`, `failed` — and
+    /// `away` only when no member answered.
     pub fn state(&self) -> &'static str {
         let states: Vec<&str> = self.members.iter().map(MemberSync::state).collect();
-        ["missing", "waiting", "current", "unversioned", "away"].into_iter().find(|s| states.contains(s)).unwrap_or("none")
+        ["missing", "waiting", "current", "unversioned", "refused", "gone", "failed", "away"].into_iter().find(|s| states.contains(s)).unwrap_or("none")
     }
+
+    /// ⭐ **The folder's own line, said once above its people** (`B-232` item 5):
+    /// which files are not on this peer yet, or that every one is. ⛔ *Every
+    /// file is on this peer* only off a status that ran the byte pass, which is
+    /// what the old per-member sentences claimed it for (current, away,
+    /// waiting); before any sync, or against a member with versions off, it
+    /// says nothing.
+    pub fn folder_line(&self) -> Option<String> {
+        let t = crate::i18n::t;
+        match self.state() {
+            "missing" => {
+                // Only a status that names a file not here says so: one that
+                // has not landed yet with every file here names none, and
+                // *Not here yet:* followed by nothing is what it drew (11-30).
+                let s = self.members.iter().filter_map(|m| m.status.as_ref()).find(|s| s.state() == "missing" && !s.missing.is_empty())?;
+                Some(t(
+                    "files.kept_status_missing",
+                    &[
+                        ("held", &s.held.to_string()),
+                        ("files", &s.files.to_string()),
+                        ("names", &s.missing.join(", ")), // i18n-ignore — a separator between file paths
+                    ],
+                ))
+            }
+            "current" | "away" | "waiting" | "refused" | "gone" | "failed" => Some(t("files.sync_all_here", &[])),
+            _ => None,
+        }
+    }
+}
+
+/// ⭐⭐ **One row per person** (`B-232` item 5): who they are to this folder,
+/// how syncing with them stands, and the one act — joined from the SHARE SET
+/// (who can see it, `FolderSharing`) and the MEMBER RECORDS (who it syncs with,
+/// `KeptView`). Each is still the only record of its fact (`AP82`); this is one
+/// surface over both, so a person is never listed twice in two vocabularies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Person {
+    pub peer: String,
+    pub name: String,
+    pub relation: Relation,
+    /// ⭐ Has the person named them (`B-232` item 7)? An unnamed person reads
+    /// as a short id, and their row asks to be named.
+    pub named: bool,
+    /// Their sync line's source: a member this peer pulls from. `None` for a
+    /// *Can view* person (they do not sync) and for a folder nobody syncs.
+    pub sync: Option<MemberSync>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Relation {
+    /// They shared this folder with us. Their act is *Leave*.
+    SharedBy,
+    /// We shared it with them, with this role. Their act is *Stop sharing*.
+    SharedWith { can_edit: bool },
+    /// A member we sync with whom neither record above names — said rather than
+    /// dropped, because a sync with nobody on the list would be unexplained.
+    Member,
+}
+
+/// A name is a name when it is not the short id `display_name` falls back to.
+fn is_named(peer: &str, name: &str) -> bool {
+    name != crate::base::ids::short_pid(peer)
+}
+
+/// The rows, in the order a person reads them: who shared it with us, then
+/// everyone it is shared with in authored order, then any other member.
+pub fn people(sharing: &FolderSharing, kept: Option<&KeptView>) -> Vec<Person> {
+    let mut members: Vec<MemberSync> = kept.map(|k| k.members.clone()).unwrap_or_default();
+    let mut take = |peer: &str| members.iter().position(|m| m.peer_id == peer).map(|i| members.remove(i));
+    let mut out = Vec::new();
+    if let Some((peer, name)) = &sharing.shared_by {
+        out.push(Person { peer: peer.clone(), name: name.clone(), named: is_named(peer, name), relation: Relation::SharedBy, sync: take(peer) });
+    }
+    for p in &sharing.shared_with {
+        out.push(Person {
+            peer: p.peer.clone(),
+            name: p.name.clone(),
+            named: is_named(&p.peer, &p.name),
+            relation: Relation::SharedWith { can_edit: p.can_edit },
+            sync: take(&p.peer),
+        });
+    }
+    out.extend(members.into_iter().map(|m| Person {
+        peer: m.peer_id.clone(),
+        name: m.name.clone(),
+        named: is_named(&m.peer_id, &m.name),
+        relation: Relation::Member,
+        sync: Some(m),
+    }));
+    out
 }
 
 /// A conflict being compared, and what reading both versions found.
@@ -169,9 +288,14 @@ pub struct FolderSharing {
     pub folder_id: String,
     /// What a person calls it.
     pub label: String,
-    /// `(peer id, what to call them)` for everyone the folder is shared with,
-    /// in authored order.
-    pub shared_with: Vec<(String, String)>,
+    /// `(peer id, what to call them)` of whoever shared this folder with us —
+    /// `None` for a folder made here. ⛔ **Never in `shared_with`**: our share
+    /// back to them is how two-way sync works, not a grant the person gave,
+    /// so it gets no role picker and no *Stop sharing* (11-29).
+    pub shared_by: Option<(String, String)>,
+    /// Everyone the folder is shared with, in authored order, **each with
+    /// their own role** (11-29 (b)).
+    pub shared_with: Vec<SharedWith>,
     /// `(peer id, what to call them)` for every peer this profile knows and has
     /// **not** shared it with — the picker's options.
     ///
@@ -181,9 +305,31 @@ pub struct FolderSharing {
     pub candidates: Vec<(String, String)>,
     /// Which candidate the picker is pointing at.
     pub selected: String,
-    /// ⭐ May the people it is shared with **keep it in sync** — F-12's versions
-    /// grant, on the one share record, so it is one answer for the whole list.
-    pub syncable: bool,
+    /// ⭐ Will the picker invite as *Can edit*? *Can view* otherwise.
+    pub invite_edit: bool,
+    /// ⭐⭐ The folder is the Files Hub itself: sharing it shares everything at
+    /// its top, so an invitation is asked first (11-30).
+    pub is_root: bool,
+    /// Where in the folder the person is: `""` at its top. Below the top the
+    /// panel names the folder sharing is set on and offers no act — a
+    /// directory is shared only with its whole folder (F-1).
+    pub within: String,
+    /// Files in the folder, every level — what a share of it hands over.
+    pub files: usize,
+    /// An invitation to the whole Files Hub waiting for its yes:
+    /// `(their name, Can edit)`.
+    pub confirm: Option<(String, bool)>,
+}
+
+/// One person a folder is shared with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedWith {
+    pub peer: String,
+    /// What to call them.
+    pub name: String,
+    /// ⭐ *Can edit* — F-12's versions grant, **theirs**: they may add it to their
+    /// files and keep it in sync both ways. `false` is *Can view*.
+    pub can_edit: bool,
 }
 
 /// ⭐ **What a row IS, for the acts the person's files permit** (`B-131`):
@@ -286,6 +432,9 @@ pub enum Form {
     /// ⭐ `B-148`: *this is N files, X — upload them?* Asked before a big batch
     /// starts; the files wait in the window until the answer.
     ConfirmUpload { files: usize, bytes: u64 },
+    /// ⭐ `B-232` item 7: *what do you call them?* — the person's own name for
+    /// a peer, asked from that peer's row.
+    NamePeer { peer: String, shown: String },
 }
 
 /// The *Open with…* list for the file the form names — computed each render,
@@ -344,10 +493,10 @@ mod kept_state_tests {
         MemberSync { peer_id: peer.into(), name: peer.into(), status }
     }
     fn kept(members: Vec<MemberSync>) -> KeptView {
-        KeptView { folder_id: "f".into(), from_name: String::new(), members, syncing: false, conflicts: vec![], compare: None }
+        KeptView { folder_id: "f".into(), from_name: String::new(), made_here: false, members, syncing: false, conflicts: vec![], compare: None }
     }
     const CURRENT: Status =
-        Status { kept: true, current: true, landed: true, files: 1, held: 1, missing: vec![], why: None, waiting: false, unversioned: false };
+        Status { kept: true, current: true, landed: true, files: 1, held: 1, missing: vec![], why: None, waiting: false, unversioned: false, since: None, failure: None };
 
     /// ⭐ `B-216` item 2: one member away and one current is a folder level with
     /// someone, and the away member keeps its own word on its own line.
@@ -377,6 +526,170 @@ mod kept_state_tests {
         let away = Status { current: false, ..CURRENT };
         assert_eq!(kept(vec![member("x", Some(off.clone())), member("y", Some(away))]).state(), "unversioned");
         assert_eq!(kept(vec![member("x", Some(off)), member("y", Some(CURRENT))]).state(), "current");
+    }
+
+    /// ⭐ `B-227` slice 3: **`since` is when the state began**, so it survives
+    /// a sync that changed the counts or the reason but not the word a person
+    /// reads, and resets on one that changed the word.
+    #[test]
+    fn since_is_kept_while_the_state_lasts_and_reset_when_it_changes() {
+        const T0: u64 = 1_764_000_000_000;
+        let first = CURRENT.carried_from(None, T0);
+        assert_eq!(first.since, Some(T0), "nothing before: the state began now");
+
+        // Still current, one more file: the same state, the same since.
+        let grown = Status { files: 2, held: 2, ..CURRENT }.carried_from(Some(&first), T0 + 30_000);
+        assert_eq!(grown.since, Some(T0));
+        assert_ne!(grown, first, "the counts still write");
+
+        // Away, then away for a different reason: since is the FIRST failure.
+        let away = Status { current: false, why: Some("timed out".into()), ..CURRENT }.carried_from(Some(&grown), T0 + 60_000);
+        assert_eq!(away.since, Some(T0 + 60_000), "a different word resets it");
+        let again = Status { current: false, why: Some("refused".into()), ..CURRENT }.carried_from(Some(&away), T0 + 90_000);
+        assert_eq!(again.since, Some(T0 + 60_000));
+
+        // ⛔ A record from before the field keeps no time until its state ends:
+        // the state began at a moment nobody recorded, and now is not it.
+        let legacy = Status { since: None, ..CURRENT };
+        assert_eq!(CURRENT.carried_from(Some(&legacy), T0).since, None);
+        assert_eq!(Status { current: false, ..CURRENT }.carried_from(Some(&legacy), T0).since, Some(T0));
+    }
+
+    /// The two sentences a person asks *since when* about carry the time;
+    /// none of the others invents one.
+    #[test]
+    fn in_sync_and_unreachable_say_since_when_and_nothing_else_does() {
+        let plain = |s: String| s.replace(['\u{2068}', '\u{2069}'], "");
+        let when = |ms: u64| format!("T{ms}");
+        let at = |status: Status| MemberSync { peer_id: "p".into(), name: "Ana".into(), status: Some(status) };
+        let current = Status { since: Some(7), ..CURRENT };
+        // The row names them, so the line does not (`B-232` item 5).
+        assert_eq!(plain(at(current.clone()).sentence(&when)), "In sync since T7");
+        let away = Status { current: false, ..current.clone() };
+        assert_eq!(plain(at(away).sentence(&when)), "Couldn\u{2019}t reach them since T7");
+        // No since: the same sentence, no time.
+        assert_eq!(plain(at(CURRENT).sentence(&when)), "In sync");
+        for other in [
+            Status { kept: false, held: 0, missing: vec!["a.md".into()], ..current.clone() },
+            Status { waiting: true, ..current.clone() },
+            Status { current: false, unversioned: true, ..current },
+        ] {
+            let said = plain(at(other).sentence(&when));
+            assert!(!said.contains("T7"), "only current and away carry a time: {said}");
+            assert!(!said.starts_with("In sync"), "a member with files not here, holding us, or versions off is not in sync: {said}");
+        }
+        assert_eq!(plain(member("x", None).sentence(&when)), "Not synced yet");
+    }
+
+    /// ⭐ `AUDIT-2026-11-30-c` W1: **each pull outcome gets its own sentence, and
+    /// *couldn't reach* is said only when nothing answered.** The reasons are
+    /// the shapes `revision:pull` actually reports (`person_files::pull_folder`
+    /// over core-rust's `remote_fetch_failed`), and the kind survives the tree.
+    #[test]
+    fn couldnt_reach_is_said_only_when_nothing_answered() {
+        use crate::domain::files::{folder_sync::Failure, person_files::PullOutcome};
+        let plain = |s: String| s.replace(['\u{2068}', '\u{2069}'], "");
+        let refused = |why: &str| PullOutcome::Refused(why.into());
+        let cases = [
+            (refused("status 502 remote_fetch_failed: revision/fetch on 2Kab: status=403 capability_denied"), Some(Failure::Refused), "refused"),
+            (refused("status 403 capability_denied: not granted"), Some(Failure::Refused), "refused"),
+            (refused("status 502 remote_fetch_failed: revision/fetch on 2Kab: establishment deadline passed"), Some(Failure::Unreachable), "away"),
+            (refused("timed out (gave up after 10 attempts — no path to the peer was established; …)"), Some(Failure::Unreachable), "away"),
+            (refused("status 502 remote_fetch_failed: decode remote fetch envelope: eof"), Some(Failure::Failed), "failed"),
+            (refused("no device to pull from"), Some(Failure::Failed), "failed"),
+            (PullOutcome::RemoteEmpty, Some(Failure::Gone), "gone"),
+            (PullOutcome::NothingToBringOver { status: "already_in_sync".into() }, None, "current"),
+        ];
+        for (pull, kind, word) in cases {
+            assert_eq!(Failure::of(&pull, false), kind, "{pull:?}");
+            let status = Status { current: kind.is_none(), failure: kind, since: Some(7), ..CURRENT };
+            let back = Status::from_entity(&status.to_entity().unwrap()).unwrap();
+            assert_eq!(back, status, "the kind did not survive the tree");
+            let row = MemberSync { peer_id: "p".into(), name: "Ana".into(), status: Some(back) };
+            assert_eq!(row.state(), word, "{pull:?}");
+            let said = plain(row.sentence(&|_| "T".into()));
+            assert_eq!(said.contains("reach them"), word == "away", "{word}: {said}");
+        }
+        // Versions off is still its own word, not *gone*.
+        assert_eq!(Failure::of(&PullOutcome::RemoteEmpty, true), None);
+        // ⛔ A record from before the field still reads as it did.
+        assert_eq!(member("x", Some(Status { current: false, ..CURRENT })).state(), "away");
+    }
+
+    /// ⭐ *Every file is on this peer* and *not here yet* are the folder's, said
+    /// once, never on a row — and never before a sync has run.
+    #[test]
+    fn the_folders_line_says_what_is_here_once_and_nothing_before_a_sync() {
+        let missing = Status { kept: false, held: 1, files: 2, missing: vec!["b.md".into()], ..CURRENT };
+        let v = kept(vec![member("x", Some(CURRENT)), member("y", Some(missing))]);
+        let line = v.folder_line().expect("a missing file is said");
+        assert!(line.contains("b.md") && line.contains('1') && line.contains('2'), "{line}");
+        assert_eq!(kept(vec![member("x", Some(CURRENT))]).folder_line().as_deref(), Some("Every file is on this peer."));
+        assert_eq!(kept(vec![member("x", None)]).folder_line(), None, "before any sync it claims nothing");
+        // ⛔ Not landed from them yet, every file here: no *Not here yet:* with
+        // nothing after it, and the row does not say files are to come.
+        let unlanded = Status { kept: false, landed: false, current: false, held: 1, files: 1, missing: vec![], ..CURRENT };
+        let v = kept(vec![member("x", Some(unlanded))]);
+        assert_eq!(v.folder_line(), None);
+        assert_eq!(v.members[0].sentence(&|_| String::new()), "Not synced yet");
+        let off = Status { current: false, unversioned: true, ..CURRENT };
+        assert_eq!(kept(vec![member("x", Some(off))]).folder_line(), None);
+    }
+
+    /// ⭐⭐ `B-232` item 5: **one row per person**, from both records. The person
+    /// who shared it comes first, then the people it is shared with in authored
+    /// order, each carrying their own sync; a member neither record names is
+    /// still listed; and nobody is listed twice.
+    #[test]
+    fn one_row_per_person_joins_who_can_see_it_with_who_it_syncs_with() {
+        use super::{people, FolderSharing, Relation, SharedWith};
+        let sharing = FolderSharing {
+            folder_id: "f".into(),
+            label: "Pictures".into(),
+            shared_by: Some(("ana".into(), "Ana".into())),
+            shared_with: vec![
+                SharedWith { peer: "bo".into(), name: "Bo".into(), can_edit: true },
+                SharedWith { peer: "cy".into(), name: "Cy".into(), can_edit: false },
+            ],
+            candidates: vec![],
+            selected: String::new(),
+            invite_edit: false,
+            is_root: false,
+            within: String::new(),
+            files: 3,
+            confirm: None,
+        };
+        let away = Status { current: false, ..CURRENT };
+        let k = kept(vec![member("bo", Some(away)), member("dee", Some(CURRENT)), member("ana", Some(CURRENT))]);
+        let rows = people(&sharing, Some(&k));
+        let shape: Vec<(&str, Relation, Option<&str>)> =
+            rows.iter().map(|p| (p.peer.as_str(), p.relation, p.sync.as_ref().map(MemberSync::state))).collect();
+        assert_eq!(
+            shape,
+            [
+                ("ana", Relation::SharedBy, Some("current")),
+                ("bo", Relation::SharedWith { can_edit: true }, Some("away")),
+                ("cy", Relation::SharedWith { can_edit: false }, None),
+                ("dee", Relation::Member, Some("current")),
+            ]
+        );
+        // Ana, Bo and Cy are named; `dee`'s only name is its own id.
+        assert_eq!(rows.iter().map(|p| p.named).collect::<Vec<_>>(), [true, true, true, false]);
+        let short = crate::base::ids::short_pid("ana");
+        let unnamed = FolderSharing { shared_by: Some(("ana".into(), short)), ..sharing.clone() };
+        assert!(!people(&unnamed, None)[0].named, "a short id is not a name, so the row asks for one");
+        // Not synced at all: the same people, no sync lines.
+        assert!(people(&sharing, None).iter().all(|p| p.sync.is_none()));
+        assert_eq!(people(&sharing, None).len(), 3);
+    }
+
+    #[test]
+    fn since_survives_the_record_and_a_record_without_it_reads_none() {
+        let with = Status { since: Some(1_764_000_000_000), ..CURRENT };
+        let back = Status::from_entity(&with.to_entity().expect("encodes")).expect("decodes");
+        assert_eq!(back, with);
+        let back = Status::from_entity(&CURRENT.to_entity().expect("encodes")).expect("decodes");
+        assert_eq!(back.since, None, "absent on the wire, absent on the read");
     }
 
     #[test]

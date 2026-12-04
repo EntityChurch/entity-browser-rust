@@ -1,5 +1,7 @@
 //! Backend device authorization (P6): refreshing the pending/authorized rows a
-//! backend reports, authorizing a peer, and recording what each read found.
+//! backend reports, and recording what each read found. ⛔ **Authorizing is
+//! retired** (`REFERENCE-CONNECTIONS-UI` §5): its grant and folder Share wrote one
+//! policy entry and erased each other; a person's entry is the share pass's alone.
 //! An `impl EntityApp` block in a child module (`PLAN-2026-11-20-a` P6), so the
 //! fields stay private.
 
@@ -15,9 +17,57 @@ impl EntityApp {
     pub(super) fn handle_refresh_backend_auth(&self, local_pid: String, backend_pid: String) {
         let (session_fut, policy_fut) = self.backend_auth_read_futures(&local_pid, &backend_pid);
         let prev = self.backend_auth_prev(&backend_pid);
+        let tree_get = |resource: String| {
+            crate::adapters::entity::ops::execute(
+                &self.peer_manager,
+                crate::adapters::entity::ops::ExecuteRequest {
+                    peer_id: local_pid.clone(),
+                    handler_uri: format!("entity://{}/system/tree", backend_pid),
+                    operation: "get".into(),
+                    params: None,
+                    resource: Some(resource),
+                },
+            )
+        };
+        // Who is connected NOW: the kernel's liveness records, listed every
+        // refresh, and each one read again only when its hash changed
+        // (`peer_auth::carry_liveness`). The session listing above is everyone
+        // who ever connected (`peer_auth::SESSION_PREFIX`).
+        let status_fut = tree_get(crate::adapters::desktop::peer_auth::STATUS_PREFIX.into());
+        let status_reads = prev
+            .as_ref()
+            .map(|o| crate::adapters::desktop::peer_auth::to_reread(&o.rows, WHO_READS_PER_REFRESH))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(hex, seen)| {
+                let fut = tree_get(format!("{}{}", crate::adapters::desktop::peer_auth::STATUS_PREFIX, hex));
+                (hex, seen, fut)
+            })
+            .collect();
+        // Who connected, for the rows the last read could not name yet: one
+        // session record each, read once (`peer_auth::carry_peer_ids`). Built
+        // here, from the last observation, because the futures need `Peers` and
+        // the task does not hold it — so a new peer's id lands one refresh
+        // after its row, and a Requests row says *checking who* until then.
+        let who_futs = prev
+            .as_ref()
+            .map(|o| {
+                let mut rows = o.rows.clone();
+                crate::adapters::desktop::peer_auth::carry_peer_ids(&mut rows, &o.rows, &[], WHO_READS_PER_REFRESH)
+            })
+            .unwrap_or_default()
+            .into_iter()
+            .map(|hex| {
+                let fut = tree_get(format!("{}{}", crate::adapters::desktop::peer_auth::SESSION_PREFIX, hex));
+                (hex, fut)
+            })
+            .collect();
         wasm_bindgen_futures::spawn_local(derive_and_record_backend_auth(
             session_fut,
             policy_fut,
+            who_futs,
+            status_fut,
+            status_reads,
             self.writers.backend_auth.clone(),
             self.writers.event_log.clone(),
             self.peer_manager.system_peer_id().to_string(),
@@ -76,91 +126,12 @@ impl EntityApp {
         );
         (session_fut, policy_fut)
     }
-
-    /// Authorize `target_pid` on backend B under a grant `profile`
-    /// (`§2.2`, `§3 Step 3.3`). Authors `policy/{target}` on B via the
-    /// capability `configure` op (over S's manager cap), mirrors the profile
-    /// to the S-side `authz` entity, and re-reads the surface so the peer moves
-    /// pending → authorized. The grant applies on the target's **next
-    /// handshake** (the design's fresh-reconnect constraint, §3 Step 4) — this
-    /// authors it; making the peer re-handshake is the reconnect affordance.
-    pub(super) fn handle_authorize_peer(
-        &self,
-        local_pid: String,
-        backend_pid: String,
-        target_pid: String,
-        profile: String,
-    ) {
-        let log = self.writers.event_log.clone();
-        let connections = self.writers.connections.clone();
-        let writer = self.writers.backend_auth.clone();
-        let system_pid = self.peer_manager.system_peer_id().to_string();
-
-        let Some(prof) = crate::adapters::desktop::backend_auth::GrantProfile::from_token(&profile) else {
-            log.log(format!("✗ authorize {} → unknown grant profile '{}'", target_pid, profile));
-            return;
-        };
-        let params = match crate::adapters::desktop::backend_auth::build_authorize_params(&backend_pid, &target_pid, prof) {
-            Ok(p) => p,
-            Err(e) => {
-                log.log(format!("✗ authorize {} → {}", target_pid, e));
-                return;
-            }
-        };
-
-        log.log(format!(
-            "authorizing {} on {} as '{}'...",
-            &target_pid[..12.min(target_pid.len())],
-            &backend_pid[..12.min(backend_pid.len())],
-            profile
-        ));
-
-        let configure_fut = crate::adapters::entity::ops::execute(
-            &self.peer_manager,
-            crate::adapters::entity::ops::ExecuteRequest {
-                peer_id: local_pid.clone(),
-                handler_uri: format!("entity://{}/system/capability", backend_pid),
-                operation: "configure".into(),
-                params: Some(params),
-                resource: None,
-            },
-        );
-        // Built ahead (dispatch at await time) so the post-authorize refresh
-        // runs in the same task once the grant has landed — no self needed.
-        let (session_fut, policy_fut) = self.backend_auth_read_futures(&local_pid, &backend_pid);
-        let refresh_log = log.clone();
-        let prev = self.backend_auth_prev(&backend_pid);
-
-        wasm_bindgen_futures::spawn_local(async move {
-            match configure_fut.await {
-                Ok(resp) if resp.result.status == entity_handler::STATUS_OK => {
-                    log.log(format!("✓ authorized {} on backend as '{}'", target_pid, profile));
-                    // Mirror the decision locally (§4). Keyed by the target as
-                    // B reports it (hex); the base58↔hex reconciliation for the
-                    // app-side connection join is a step-5 item.
-                    connections.set_authorized(&target_pid, &profile);
-                    // Re-read so the row reclassifies pending → authorized.
-                    derive_and_record_backend_auth(
-                        session_fut,
-                        policy_fut,
-                        writer,
-                        refresh_log,
-                        system_pid,
-                        backend_pid,
-                        prev,
-                    )
-                    .await;
-                }
-                Ok(resp) => {
-                    log.log(format!("✗ authorize {} REJECTED → {}", target_pid, resp.summary));
-                }
-                Err(e) => {
-                    log.log(format!("✗ authorize {} FAILED → {}", target_pid, e));
-                }
-            }
-        });
-    }
 }
+
+/// At most this many session records are read per refresh, so a burst of new
+/// connections is named over a few refreshes instead of one large fan-out.
+#[cfg(target_arch = "wasm32")]
+const WHO_READS_PER_REFRESH: usize = 4;
 
 /// Shared derive-and-record task for the backend-auth observability surface
 /// (`DESIGN-AUTHORIZE-GATE-INCREMENT-3 §3 Step 3`). Awaits the two prebuilt
@@ -177,6 +148,21 @@ async fn derive_and_record_backend_auth(
     policy_fut: std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<crate::adapters::entity::ops::ExecuteResponse, String>>>,
     >,
+    // `(hex key, read of B's session record under it)` for rows still unnamed.
+    who_futs: Vec<(
+        String,
+        std::pin::Pin<Box<dyn std::future::Future<Output = Result<crate::adapters::entity::ops::ExecuteResponse, String>>>>,
+    )>,
+    // The listing of B's liveness records, and `(hex, hash seen, read)` for the
+    // ones that changed since they were read.
+    status_fut: std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<crate::adapters::entity::ops::ExecuteResponse, String>>>,
+    >,
+    status_reads: Vec<(
+        String,
+        String,
+        std::pin::Pin<Box<dyn std::future::Future<Output = Result<crate::adapters::entity::ops::ExecuteResponse, String>>>>,
+    )>,
     writer: crate::adapters::desktop::backend_auth::BackendAuthWriter,
     log: EventLogWriter,
     system_pid: String,
@@ -266,11 +252,63 @@ async fn derive_and_record_backend_auth(
     exclude.insert(system_pid);
     exclude.insert(backend_pid.clone());
     let authorized: std::collections::BTreeSet<String> = policy_keys.into_iter().collect();
-    let rows = crate::adapters::desktop::peer_auth::classify(&session_keys, &authorized, &exclude);
+    let mut rows = crate::adapters::desktop::peer_auth::classify(&session_keys, &authorized, &exclude);
+    // A record that cannot be read or does not agree with its key leaves the row
+    // unnamed, and it is asked again next refresh. Never an error: the row is
+    // still true, and it is the Share it offers that waits on the id.
+    let mut learned = Vec::new();
+    for (hex, fut) in who_futs {
+        match fut.await {
+            Ok(resp) if resp.result.status == entity_handler::STATUS_OK => {
+                match crate::adapters::desktop::peer_auth::peer_id_from_session(&resp.result.result, &hex) {
+                    Some(pid) => learned.push((hex, pid)),
+                    None => tracing::debug!(%hex, "auth-refresh: session record named no peer that hashes to its key"),
+                }
+            }
+            Ok(resp) => tracing::debug!(%hex, status = resp.result.status, "auth-refresh: session record unreadable"),
+            Err(e) => tracing::debug!(%hex, error = %e, "auth-refresh: session record unreadable"),
+        }
+    }
+    let prev_rows = prev.as_ref().map(|o| o.rows.clone()).unwrap_or_default();
+    crate::adapters::desktop::peer_auth::carry_peer_ids(&mut rows, &prev_rows, &learned, WHO_READS_PER_REFRESH);
+    // Connected now. ⚠ A liveness listing that cannot be had is NOT *nobody is
+    // connected*: that would empty the Requests while somebody waits (a desktop
+    // whose B predates the grant that names `status/*`). It falls back to what
+    // the list said before liveness was read — every unanswered connection is a
+    // request — and says so in the log.
+    let listed = match status_fut.await {
+        Ok(resp) if resp.result.status == entity_handler::STATUS_OK => {
+            crate::adapters::desktop::backend_auth::parse_listing_hashes(&resp.result.result)
+        }
+        Ok(resp) => Err(format!("status {}", resp.result.status)), // i18n-ignore — dev log detail
+        Err(e) => Err(e),
+    };
+    match listed {
+        Ok(listed) => {
+            let mut learned_live = Vec::new();
+            for (hex, seen, fut) in status_reads {
+                match fut.await {
+                    Ok(resp) if resp.result.status == entity_handler::STATUS_OK => {
+                        learned_live.push((hex, seen, crate::adapters::desktop::peer_auth::live_from_status(&resp.result.result)));
+                    }
+                    // Unread: keeps its last answer and is asked again.
+                    _ => tracing::debug!(%hex, "auth-refresh: liveness record unreadable"),
+                }
+            }
+            crate::adapters::desktop::peer_auth::carry_liveness(&mut rows, &prev_rows, &listed, &learned_live);
+        }
+        Err(why) => {
+            tracing::debug!(%why, "auth-refresh: no liveness listing; every unanswered connection counts as live");
+            for r in rows.iter_mut() {
+                r.live = true;
+            }
+        }
+    }
     let pending = rows
         .iter()
         .filter(|r| r.state == crate::adapters::desktop::peer_auth::AuthState::Pending)
         .count();
+    let live = rows.iter().filter(|r| r.live).count();
     // The read reached B and came back — B is live. Liveness is the kernel's:
     // the dispatch that just succeeded keeps `system/peer/status = connected`,
     // and a failed one would have demoted it to `suspect` — no app write here.
@@ -282,9 +320,10 @@ async fn derive_and_record_backend_auth(
         return;
     }
     log.log(format!(
-        "✓ auth-refresh {} → {} connected, {} authorized, {} pending",
+        "✓ auth-refresh {} → {} known, {} connected now, {} authorized, {} pending",
         backend_pid,
         session_keys.len(),
+        live,
         authorized.len(),
         pending
     ));

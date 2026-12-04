@@ -11,6 +11,7 @@ use crate::shell::action::Action;
 use crate::shell::dom::components::{self, ButtonKind};
 use crate::shell::dom::theme;
 use crate::shell::dom::util::{self, DomCtx};
+use crate::base::file_types::Group;
 use crate::domain::files::file_kinds::{FileAction, FileRef, FileRow, Place};
 use crate::domain::files::user_files::PrivateStore;
 use crate::shell::views::files::output::{FilesNotice, FilesOutput};
@@ -135,20 +136,12 @@ pub fn render(container: &Element, output: &FilesOutput, ctx: &DomCtx, inbox: In
     // ⭐⭐ The open folder's own facts — who follows it, who can see it — below
     // the list, as a file manager's *Get info* pane is: they are about the
     // folder, not one of the things in it.
-    if let Some(kept) = &output.kept {
-        util::append(&main, &render_kept(kept, ctx));
+    if let Some(sharing) = &output.folder_sharing {
+        util::append(&main, &render_folder_sharing(sharing, output.kept.as_ref(), ctx));
     }
     if let Some(keep_both) = &output.keep_both {
         util::append(&main, &render_keep_both(keep_both, ctx));
     }
-    if let Some(sharing) = &output.folder_sharing {
-        util::append(&main, &render_folder_sharing(sharing, ctx));
-    }
-
-    let note = util::create_element("p");
-    note.set_attribute("style", theme::HINT).ok();
-    util::set_text(&note, &crate::i18n::t("files.private_note", &[]));
-    util::append(&main, &note);
 
     util::append(container, &wrapper);
 
@@ -349,7 +342,10 @@ fn lazy(name: String, file: web_sys::File) -> files::upload::Pending {
                 wasm_bindgen_futures::JsFuture::from(piece.array_buffer())
                     .await
                     .map(|buf| js_sys::Uint8Array::new(&buf).to_vec())
-                    .map_err(|e| format!("{e:?}"))
+                    .map_err(|e| {
+                        let name = js_sys::Reflect::get(&e, &"name".into()).ok().and_then(|v| v.as_string());
+                        files::upload::read_refusal(name.as_deref(), &util::describe_js_error(&e))
+                    })
             })
         }),
     }
@@ -456,6 +452,14 @@ fn render_form(
             &crate::i18n::t("btn.create", &[]),
             "files-new-folder-create",
             files::NEW_FOLDER_EVENT,
+        ),
+        Form::NamePeer { peer, shown } => named(
+            &format!("files-name-peer-{peer}"),
+            &crate::i18n::t("files.name_person_ask", &[("name", shown)]),
+            "",
+            &crate::i18n::t("btn.save", &[]),
+            "files-name-peer-save",
+            files::NAME_PEER_EVENT,
         ),
         Form::Rename { entry, name } => named(
             &format!("files-rename-{}", entry.encode()),
@@ -637,35 +641,16 @@ fn render_import(parent: &Element, ctx: &DomCtx, inbox: Inbox) {
     util::append(parent, &row);
 }
 
-/// The glyph the Shared-with-me list still uses for a folder.
-const FOLDER_GLYPH: &str = "\u{1f4c1}";
-
 /// Where in the place we are: the place, then each folder, each walking back to
 /// that level; the last is where we are, a label rather than a control.
 fn render_crumbs(output: &FilesOutput, ctx: &DomCtx) -> Element {
-    let row = util::create_element_with_class("nav", "fm-crumbs");
+    let steps: Vec<(&str, &str, &str)> =
+        output.browse.crumbs.iter().map(|(path, shown)| (shown.as_str(), files::FOLDER_EVENT, path.as_str())).collect();
+    let (row, links) = components::file_crumbs(ctx, &steps);
     row.set_attribute("data-field", "files-crumbs").ok();
-    let crumbs = &output.browse.crumbs;
-    for (i, (path, shown)) in crumbs.iter().enumerate() {
-        if i > 0 {
-            let sep = util::create_element_with_class("span", "fm-crumb-sep");
-            sep.set_attribute("aria-hidden", "true").ok();
-            util::set_text(&sep, "\u{203a}"); // i18n-ignore — a path separator, not prose
-            util::append(&row, &sep);
-        }
-        if i + 1 == crumbs.len() {
-            let here = util::create_element_with_class("span", "fm-crumb-here");
-            here.set_attribute("data-field", "files-crumb-here").ok();
-            here.set_attribute("aria-current", "location").ok();
-            util::set_text(&here, shown);
-            util::append(&row, &here);
-        } else {
-            let b = components::button_el(shown, ButtonKind::Plain);
-            b.set_attribute("data-field", "files-crumb").ok();
-            b.set_attribute("data-crumb-path", path).ok();
-            ctx.on_window_event(&b, "click", files::FOLDER_EVENT, path);
-            util::append(&row, &b);
-        }
+    for (b, (_, _, path)) in links.iter().zip(&steps) {
+        b.set_attribute("data-field", "files-crumb").ok();
+        b.set_attribute("data-crumb-path", path).ok();
     }
     row
 }
@@ -681,17 +666,46 @@ fn render_crumbs(output: &FilesOutput, ctx: &DomCtx) -> Element {
 /// granted).
 fn render_folder_sharing(
     sharing: &crate::shell::views::files::output::FolderSharing,
+    kept: Option<&crate::shell::views::files::output::KeptView>,
     ctx: &DomCtx,
 ) -> Element {
     // `components::card` — the ONE way this repo draws "a group of related
     // controls" (S2), so this panel cannot float between the other cards with
     // its own border.
-    let box_el = components::card("");
+    // ⭐⭐ **It names what it shares** (11-30): the operator shared their whole
+    // Files Hub from a panel that never said which folder it was about.
+    let count = crate::i18n::t_plural("files.items", sharing.files as i64, &[("n", &sharing.files.to_string())]);
+    let box_el = components::card(&crate::i18n::t("files.sharing_title", &[("folder", &sharing.label), ("count", &count)]));
     let _ = box_el.set_attribute("data-field", "files-folder-sharing");
     let _ = box_el.set_attribute("data-folder-id", &sharing.folder_id);
     let _ = box_el.set_attribute("data-shared-count", &sharing.shared_with.len().to_string());
+    let _ = box_el.set_attribute("data-root", if sharing.is_root { "true" } else { "false" });
+    // Below the folder's top: what it is shared with, and the way to the top,
+    // where the acts are. No act here — a directory is shared only with its
+    // whole folder (F-1).
+    let manage = sharing.within.is_empty();
+    if !manage {
+        let dir = sharing.within.rsplit('/').next().unwrap_or(&sharing.within);
+        let line = components::hint_line(&crate::i18n::t("files.sharing_inside", &[("dir", dir), ("folder", &sharing.label)]));
+        let _ = line.set_attribute("data-field", "files-sharing-inside");
+        util::append(&box_el, &line);
+        let top = if sharing.is_root { "" } else { sharing.folder_id.as_str() };
+        let go = components::button_el(&crate::i18n::t("files.sharing_manage", &[("folder", &sharing.label)]), ButtonKind::Small);
+        let _ = go.set_attribute("data-field", "files-sharing-manage");
+        ctx.on_window_event(&go, "click", files::FOLDER_EVENT, top);
+        util::append(&box_el, &go);
+    }
 
-    if sharing.shared_with.is_empty() {
+    if let Some(kept) = kept {
+        util::append(&box_el, &render_sync_head(kept, ctx));
+    }
+
+    // ⭐⭐ **One row per person** (`B-232` item 5): who they are to this
+    // folder, how syncing with them stands, and the one act — the sharing
+    // panel's rows and the old sync card's lines were the same people twice.
+    let people = crate::shell::views::files::output::people(sharing, kept);
+    if people.is_empty() {
+        // ⛔ Never *private*: a claim about this device, the thing we know.
         let line = util::create_element("p");
         line.set_attribute("style", theme::HINT).ok();
         let _ = line.set_attribute("data-field", "files-shared-with-nobody");
@@ -700,53 +714,49 @@ fn render_folder_sharing(
     } else {
         let head = util::create_element("p");
         head.set_attribute("style", theme::HINT).ok();
-        util::set_text(&head, &crate::i18n::t("files.shared_with", &[]));
+        util::set_text(&head, &crate::i18n::t("files.people", &[]));
         util::append(&box_el, &head);
-        for (pid, name) in &sharing.shared_with {
-            let row = util::create_element("div");
-            row.set_attribute("style", theme::ROW_INLINE).ok();
-            let _ = row.set_attribute("data-field", "files-shared-with-row");
-            let _ = row.set_attribute("data-peer", pid);
-            let who = util::create_element("span");
-            util::set_text(&who, name);
-            util::append(&row, &who);
-            // *Stop sharing* — the same word the Sharing window uses for the
-            // same act on the same record, because they are one act.
-            let stop = components::button_el(
-                &crate::i18n::t("sharing.stop_sharing", &[]),
-                ButtonKind::Destructive,
-            );
-            let _ = stop.set_attribute("data-field", "files-stop-sharing");
-            ctx.on_window_event(&stop, "click", files::SHARE_FOLDER_EVENT, &format!("drop|{pid}"));
-            util::append(&row, &stop);
-            util::append(&box_el, &row);
+        for person in &people {
+            util::append(&box_el, &render_person(person, sharing, kept, manage, ctx));
         }
     }
-
-    // ⭐ F-12's versions grant: *may they keep it in sync*. One answer for the
-    // whole list (it is on the one share record), so it is drawn once, and only
-    // once somebody is on the list to be allowed.
-    if !sharing.shared_with.is_empty() {
-        let row = util::create_element("div");
-        row.set_attribute("style", theme::ROW_INLINE).ok();
-        let _ = row.set_attribute("data-field", "files-share-sync");
-        let _ = row.set_attribute("data-syncable", if sharing.syncable { "on" } else { "off" });
-        let line = util::create_element("span");
-        line.set_attribute("style", theme::HINT).ok();
-        let (said, press, value) = if sharing.syncable {
-            ("files.sync_on_note", "files.sync_toggle_off", "sync|off")
-        } else {
-            ("files.sync_off_note", "files.sync_toggle_on", "sync|on")
-        };
-        util::set_text(&line, &crate::i18n::t(said, &[]));
-        util::append(&row, &line);
-        let toggle = components::button_el(&crate::i18n::t(press, &[]), ButtonKind::Small);
-        let _ = toggle.set_attribute("data-field", "files-share-sync-toggle");
-        ctx.on_window_event(&toggle, "click", files::SHARE_FOLDER_EVENT, value);
-        util::append(&row, &toggle);
-        util::append(&box_el, &row);
+    if let Some(kept) = kept {
+        render_conflicts(&box_el, kept, ctx);
     }
 
+    if !manage {
+        return box_el;
+    }
+    // What the two roles mean, said once, where the roles are chosen.
+    let roles = util::create_element("p");
+    roles.set_attribute("style", theme::HINT).ok();
+    let _ = roles.set_attribute("data-field", "files-share-roles-note");
+    util::set_text(&roles, &crate::i18n::t("files.roles_note", &[]));
+    util::append(&box_el, &roles);
+
+    // ⭐⭐ Sharing the whole Files Hub is asked first, saying what it hands
+    // over and how to share less (11-30).
+    if let Some((name, edit)) = &sharing.confirm {
+        let ask = components::notice(&crate::i18n::t(
+            "files.share_hub_confirm",
+            &[("folder", &sharing.label), ("count", &count), ("name", name)],
+        ));
+        let _ = ask.set_attribute("data-field", "files-share-hub-confirm");
+        let _ = ask.set_attribute("data-role", if *edit { "edit" } else { "view" });
+        util::append(&box_el, &ask);
+        let row = util::create_element("div");
+        row.set_attribute("style", theme::ROW_INLINE).ok();
+        let yes = components::button_el(&crate::i18n::t("files.share_hub_yes", &[("folder", &sharing.label)]), ButtonKind::Primary);
+        let _ = yes.set_attribute("data-field", "files-share-hub-yes");
+        ctx.on_window_event(&yes, "click", files::SHARE_FOLDER_EVENT, "confirm");
+        util::append(&row, &yes);
+        let no = components::button_el(&crate::i18n::t("btn.cancel", &[]), ButtonKind::Small);
+        let _ = no.set_attribute("data-field", "files-share-hub-cancel");
+        ctx.on_window_event(&no, "click", files::SHARE_FOLDER_EVENT, "cancel");
+        util::append(&row, &no);
+        util::append(&box_el, &row);
+        return box_el;
+    }
     // The act. No candidates means nobody to offer it to, and a picker with no
     // options plus a button that cannot work is the dead-control disease.
     if !sharing.candidates.is_empty() {
@@ -757,6 +767,16 @@ fn render_folder_sharing(
         let picker = components::select(ctx, &options, &sharing.selected, files::SHARE_TARGET_EVENT);
         let _ = picker.set_attribute("data-field", "files-share-target");
         util::append(&row, &components::field(&crate::i18n::t("files.share_with", &[]), "", &picker));
+        // ⭐ The invitation carries its role (11-29 (b)) — *Can view* unless picked.
+        let (view_t, edit_t) = (crate::i18n::t("files.role_view", &[]), crate::i18n::t("files.role_edit", &[]));
+        let role = components::select(
+            ctx,
+            &[("view", view_t.as_str()), ("edit", edit_t.as_str())],
+            if sharing.invite_edit { "edit" } else { "view" },
+            files::SHARE_ROLE_EVENT,
+        );
+        let _ = role.set_attribute("data-field", "files-share-invite-role");
+        util::append(&row, &role);
         let share = components::button_el(&crate::i18n::t("files.share_folder", &[]), ButtonKind::Primary);
         let _ = share.set_attribute("data-field", "files-share-folder");
         // ⚠ The value carries the peer the picker is pointing at **as rendered**
@@ -766,7 +786,7 @@ fn render_folder_sharing(
             &share,
             "click",
             files::SHARE_FOLDER_EVENT,
-            &format!("add|{}", sharing.selected),
+            &format!("{}|{}", if sharing.invite_edit { "add-edit" } else { "add" }, sharing.selected),
         );
         util::append(&row, &share);
         util::append(&box_el, &row);
@@ -774,25 +794,133 @@ fn render_folder_sharing(
     box_el
 }
 
-/// ⭐⭐ **A kept folder** (`B-122`): whose it follows, what the last sync found,
-/// *Sync now*, and every file changed on both peers with its two choices.
+/// One person's row: their name, who they are to this folder, their sync
+/// line, and the one act (`B-232` item 5).
 ///
-/// ⛔ The status line says *on this peer* only off the byte pass
-/// ([`crate::domain::files::folder_sync::Status::kept`]); a pull that ran is never enough.
-fn render_kept(kept: &crate::shell::views::files::output::KeptView, ctx: &DomCtx) -> Element {
+/// The row's `data-field` says what they are to the folder, so a probe asks
+/// for the row it means: `files-shared-by`, `files-shared-with-row` (with
+/// `data-role`), or `files-member-row`.
+fn render_person(
+    person: &crate::shell::views::files::output::Person,
+    sharing: &crate::shell::views::files::output::FolderSharing,
+    kept: Option<&crate::shell::views::files::output::KeptView>,
+    manage: bool,
+    ctx: &DomCtx,
+) -> Element {
+    use crate::shell::views::files::output::Relation;
     let t = crate::i18n::t;
-    let card = components::card("");
-    let _ = card.set_attribute("data-field", "files-kept");
-    let _ = card.set_attribute("data-folder-id", &kept.folder_id);
-    let state = kept.state();
-    let _ = card.set_attribute("data-kept-state", state);
-    let _ = card.set_attribute("data-conflicts", &kept.conflicts.len().to_string());
-
+    let pid = &person.peer;
     let row = util::create_element("div");
     row.set_attribute("style", theme::ROW_INLINE).ok();
-    let head = util::create_element("span");
-    util::set_text(&head, &t("files.kept_from", &[("name", &kept.from_name)]));
-    util::append(&row, &head);
+    let field = match person.relation {
+        Relation::SharedBy => "files-shared-by",
+        Relation::SharedWith { .. } => "files-shared-with-row",
+        Relation::Member => "files-member-row",
+    };
+    let _ = row.set_attribute("data-field", field);
+    let _ = row.set_attribute("data-peer", pid);
+    let who = util::create_element("span");
+    util::set_text(&who, &person.name);
+    util::append(&row, &who);
+    // ⭐ `B-232` item 7: somebody who reads as a short id asks to be named —
+    // the person's own name for them, kept on this device.
+    if !person.named {
+        let name = components::button_el(&t("files.name_person", &[]), ButtonKind::Small);
+        let _ = name.set_attribute("data-field", "files-name-person");
+        ctx.on_window_event(&name, "click", files::FORM_EVENT, &format!("name|{pid}"));
+        util::append(&row, &name);
+    }
+
+    match person.relation {
+        Relation::SharedBy => {
+            let rel = util::create_element("span");
+            rel.set_attribute("style", theme::HINT).ok();
+            util::set_text(&rel, &t("files.shared_with_you", &[]));
+            util::append(&row, &rel);
+        }
+        Relation::SharedWith { can_edit } => {
+            let _ = row.set_attribute("data-role", if can_edit { "edit" } else { "view" });
+            if manage {
+                // ⭐⭐ **Their role, on their row** (11-29 (b)): one person's *Can
+                // edit* is F-12's versions grant to them and nobody else. The
+                // option value carries the verb and the peer, so the change acts
+                // on the row it is in.
+                let (view, edit) = (format!("view|{pid}"), format!("edit|{pid}"));
+                let (view_t, edit_t) = (t("files.role_view", &[]), t("files.role_edit", &[]));
+                let role = components::select_inline(
+                    ctx,
+                    &[(view.as_str(), view_t.as_str()), (edit.as_str(), edit_t.as_str())],
+                    if can_edit { &edit } else { &view },
+                    files::SHARE_FOLDER_EVENT,
+                );
+                let _ = role.set_attribute("data-field", "files-share-role");
+                util::append(&row, &role);
+            } else {
+                let role = util::create_element("span");
+                util::set_text(&role, &t(if can_edit { "files.role_edit" } else { "files.role_view" }, &[]));
+                util::append(&row, &role);
+            }
+        }
+        Relation::Member => {}
+    }
+
+    if let Some(m) = &person.sync {
+        let line = util::create_element("span");
+        line.set_attribute("style", theme::HINT).ok();
+        line.set_attribute("data-field", "files-kept-status").ok();
+        line.set_attribute("data-member", &m.peer_id).ok();
+        line.set_attribute("data-kept-state", m.state()).ok();
+        util::set_text(&line, &m.sentence(&util::local_when));
+        // The engine's own reason, for whoever asks — `F3` without putting a
+        // transport error in the sentence a person reads.
+        if let Some(why) = m.status.as_ref().and_then(|s| s.why.as_deref()) {
+            line.set_attribute("title", why).ok();
+        }
+        util::append(&row, &line);
+    }
+
+    // The one act. *Leave* is the folder somebody shared with you, and the
+    // files stay; *Stop sharing* is the same word the Sharing window uses for
+    // the same act on the same record, because they are one act.
+    match person.relation {
+        Relation::SharedBy if kept.is_some() => {
+            let leave = components::button_el(&t("files.leave", &[]), ButtonKind::Small);
+            let _ = leave.set_attribute("data-field", "files-stop-keeping");
+            ctx.on_window_event(&leave, "click", files::shared::STOP_KEEP_EVENT, &sharing.folder_id);
+            util::append(&row, &leave);
+        }
+        Relation::SharedWith { .. } if manage => {
+            let stop = components::button_el(&t("sharing.stop_sharing", &[]), ButtonKind::Destructive);
+            let _ = stop.set_attribute("data-field", "files-stop-sharing");
+            ctx.on_window_event(&stop, "click", files::SHARE_FOLDER_EVENT, &format!("drop|{pid}"));
+            util::append(&row, &stop);
+        }
+        _ => {}
+    }
+    row
+}
+
+/// ⭐⭐ **A synced folder's own line** (`B-122`): what is on this peer, *Sync
+/// now*, and — for a folder made here — ending every member's access at once.
+/// The per-person lines are on the people's rows.
+///
+/// ⛔ *Every file is on this peer* only off the byte pass
+/// ([`crate::domain::files::folder_sync::Status::kept`]); a pull that ran is never enough.
+fn render_sync_head(kept: &crate::shell::views::files::output::KeptView, ctx: &DomCtx) -> Element {
+    let t = crate::i18n::t;
+    let row = util::create_element("div");
+    row.set_attribute("style", theme::ROW_INLINE).ok();
+    let _ = row.set_attribute("data-field", "files-kept");
+    let _ = row.set_attribute("data-folder-id", &kept.folder_id);
+    let _ = row.set_attribute("data-kept-state", kept.state());
+    let _ = row.set_attribute("data-conflicts", &kept.conflicts.len().to_string());
+    if let Some(said) = kept.folder_line() {
+        let line = util::create_element("span");
+        line.set_attribute("style", theme::HINT).ok();
+        line.set_attribute("data-field", "files-kept-folder-line").ok();
+        util::set_text(&line, &said);
+        util::append(&row, &line);
+    }
     let now = components::button_el(
         &t(if kept.syncing { "files.syncing" } else { "files.sync_now" }, &[]),
         ButtonKind::Small,
@@ -803,62 +931,37 @@ fn render_kept(kept: &crate::shell::views::files::output::KeptView, ctx: &DomCtx
     }
     ctx.on_window_event(&now, "click", files::shared::SYNC_NOW_EVENT, &kept.folder_id);
     util::append(&row, &now);
-    let stop = components::button_el(&t("files.stop_keeping", &[]), ButtonKind::Small);
-    let _ = stop.set_attribute("data-field", "files-stop-keeping");
-    ctx.on_window_event(&stop, "click", files::shared::STOP_KEEP_EVENT, &kept.folder_id);
-    util::append(&row, &stop);
-    util::append(&card, &row);
-
-    // ⭐ A line per member (`B-216` item 2), each naming its own; a sentence two
-    // members would both say (the bytes not here) is said once.
-    let mut said: Vec<String> = Vec::new();
-    for m in &kept.members {
-        let status = match &m.status {
-            None => t("files.kept_status_none", &[]),
-            Some(_) if m.state() == "waiting" => t("files.kept_status_waiting", &[("name", &m.name)]),
-            Some(s) if m.state() == "missing" => t(
-                "files.kept_status_missing",
-                &[
-                    ("held", &s.held.to_string()),
-                    ("files", &s.files.to_string()),
-                    ("names", &s.missing.join(", ")), // i18n-ignore — a separator between file paths
-                ],
-            ),
-            Some(_) if m.state() == "unversioned" => t("files.kept_status_unversioned", &[("name", &m.name)]),
-            Some(_) if m.state() == "away" => t("files.kept_status_away", &[("name", &m.name)]),
-            Some(_) => t("files.kept_status_current", &[("name", &m.name)]),
-        };
-        if said.contains(&status) {
-            continue;
-        }
-        let line = components::hint_line(&status);
-        line.set_attribute("data-field", "files-kept-status").ok();
-        line.set_attribute("data-member", &m.peer_id).ok();
-        line.set_attribute("data-kept-state", m.state()).ok();
-        // The engine's own reason, for whoever asks — `F3` without putting a
-        // transport error in the sentence a person reads.
-        if let Some(why) = m.status.as_ref().and_then(|s| s.why.as_deref()) {
-            line.set_attribute("title", why).ok();
-        }
-        util::append(&card, &line);
-        said.push(status);
+    // A folder made here: stopping ends everyone's access, viewers too (11-29),
+    // and it says so. The files stay.
+    if kept.made_here {
+        let stop = components::button_el(&t("files.stop_sharing_everyone", &[]), ButtonKind::Small);
+        let _ = stop.set_attribute("data-field", "files-stop-keeping");
+        ctx.on_window_event(&stop, "click", files::shared::STOP_KEEP_EVENT, &kept.folder_id);
+        util::append(&row, &stop);
     }
+    row
+}
+
+/// Files changed on both peers, each with its choices, and the escape from a
+/// member holding us (`B-136` §5).
+fn render_conflicts(card: &Element, kept: &crate::shell::views::files::output::KeptView, ctx: &DomCtx) {
+    let t = crate::i18n::t;
     // ⭐ B-136 §5: the hold is unbounded while they are online and do not act,
     // so the person waiting gets an escape — one sync past the mark.
-    if state == "waiting" {
+    if kept.state() == "waiting" {
         let take = components::button_el(&t("files.take_anyway", &[("name", &kept.from_name)]), ButtonKind::Small);
         let _ = take.set_attribute("data-field", "files-take-anyway");
         if kept.syncing {
             let _ = take.set_attribute("disabled", "");
         }
         ctx.on_window_event(&take, "click", files::shared::TAKE_ANYWAY_EVENT, &kept.folder_id);
-        util::append(&card, &take);
+        util::append(card, &take);
     }
     // ⭐ …and the person with the conflict is told someone is waiting on it.
     if !kept.conflicts.is_empty() {
         let holds = components::hint_line(&t("files.conflict_holds_them", &[("name", &kept.from_name)]));
         holds.set_attribute("data-field", "files-conflict-holds").ok();
-        util::append(&card, &holds);
+        util::append(card, &holds);
     }
 
     for c in &kept.conflicts {
@@ -893,12 +996,11 @@ fn render_kept(kept: &crate::shell::views::files::output::KeptView, ctx: &DomCtx
             );
             util::append(&row, &b);
         }
-        util::append(&card, &row);
+        util::append(card, &row);
         if let Some(view) = comparing {
-            util::append(&card, &render_compare(view, &kept.from_name, None));
+            util::append(card, &render_compare(view, &kept.from_name, None));
         }
     }
-    card
 }
 
 /// ⭐ **A synced folder's *keep both* rule** (`B-136` §2, F-13): what happens
@@ -1037,88 +1139,58 @@ fn render_compare(view: &files::output::CompareView, from_name: &str, sides: Opt
 /// The list: Name · Kind · Size · actions, folders first. Folder rows and file
 /// rows keep the hooks the gates read (`files-folder-row`, `files-row`).
 fn render_list(output: &FilesOutput, ctx: &DomCtx) -> Element {
-    let table = util::create_element_with_class("table", "fm-list");
-    let thead = util::create_element("thead");
-    let htr = util::create_element("tr");
-    for (key, class) in [("files.col_name", ""), ("files.col_kind", "fm-kind"), ("filetransfer.col_size", "fm-num"), ("", "")] {
-        let th = util::create_element("th");
-        if !class.is_empty() {
-            th.set_attribute("class", class).ok();
-        }
-        if !key.is_empty() {
-            util::set_text(&th, &crate::i18n::t(key, &[]));
-        }
-        util::append(&htr, &th);
-    }
-    util::append(&thead, &htr);
-    util::append(&table, &thead);
-    let tbody = util::create_element("tbody");
+    let (table, tbody) = components::file_list(
+        &crate::i18n::t("files.col_name", &[]),
+        &[(&crate::i18n::t("files.col_kind", &[]), false), (&crate::i18n::t("filetransfer.col_size", &[]), true)],
+    );
     for item in &output.browse.items {
         util::append(&tbody, &render_item(item, output, ctx));
     }
-    util::append(&table, &tbody);
     table
 }
 
 fn render_item(item: &crate::shell::views::files::output::Item, output: &FilesOutput, ctx: &DomCtx) -> Element {
-    let tr = util::create_element("tr");
-    let name_td = util::create_element("td");
-    let name = util::create_element_with_class("div", "fm-name");
-    let text = util::create_element_with_class("span", "fm-name-text");
-    let title = util::create_element("span");
-    util::set_text(&title, &item.name);
-    util::append(&text, &title);
-    if let Some(d) = &item.detail {
-        let el = util::create_element_with_class("span", "fm-detail");
-        util::set_text(&el, d);
-        util::append(&text, &el);
-    }
-    match &item.open_path {
-        Some(path) => {
-            let open = components::button_el("", ButtonKind::Plain);
+    let size = match item.count {
+        Some(n) => crate::i18n::t_plural("files.items", n as i64, &[("n", &n.to_string())]),
+        None => crate::base::bytes::human_bytes(item.size),
+    };
+    let row = components::file_row(
+        ctx,
+        components::FileRow {
+            group: item.group,
+            name: &item.name,
+            detail: item.detail.as_deref(),
+            cells: vec![
+                components::FileCell::Text { text: crate::i18n::t(item.group.label_key(), &[]), numeric: false },
+                components::FileCell::Text { text: size, numeric: true },
+            ],
+            open: item.open_path.as_deref().map(|path| (files::FOLDER_EVENT, path)),
+            actions: Some(render_actions(item, output, ctx)),
+        },
+    );
+    let tr = row.tr;
+    match (&item.open_path, &row.open) {
+        (Some(path), Some(open)) => {
             open.set_attribute("data-field", "files-folder").ok();
             open.set_attribute("data-folder-path", path).ok();
-            util::append(&open, &crate::shell::dom::icons::file_icon(item.group));
-            util::append(&open, &text);
-            ctx.on_window_event(&open, "click", files::FOLDER_EVENT, path);
-            util::append(&name, &open);
             tr.set_attribute("data-field", "files-folder-row").ok();
             tr.set_attribute("data-folder-path", path).ok();
         }
-        None => {
-            util::append(&name, &crate::shell::dom::icons::file_icon(item.group));
-            util::append(&name, &text);
+        _ => {
             tr.set_attribute("data-field", "files-row").ok();
             tr.set_attribute("data-file-name", &item.name).ok();
-            if let Some(row) = &item.row {
-                tr.set_attribute("data-file-ref", &row.file.encode()).ok();
+            if let Some(r) = &item.row {
+                tr.set_attribute("data-file-ref", &r.file.encode()).ok();
             }
         }
     }
-    util::append(&name_td, &name);
-    util::append(&tr, &name_td);
-
-    let kind = util::create_element_with_class("td", "fm-kind");
-    util::set_text(&kind, &crate::i18n::t(item.group.label_key(), &[]));
-    util::append(&tr, &kind);
-    let size = util::create_element_with_class("td", "fm-num");
-    let size_text = match item.count {
-        Some(n) => crate::i18n::t("files.items", &[("n", &n.to_string())]),
-        None => crate::base::bytes::human_bytes(item.size),
-    };
-    util::set_text(&size, &size_text);
-    util::append(&tr, &size);
-
-    let acts_td = util::create_element("td");
-    util::append(&acts_td, &render_actions(item, output, ctx));
-    util::append(&tr, &acts_td);
     tr
 }
 
 /// A row's acts: the common ones in sight (Download, Rename, Move, Delete),
 /// the rest under *More*.
 fn render_actions(item: &crate::shell::views::files::output::Item, output: &FilesOutput, ctx: &DomCtx) -> Element {
-    let acts = util::create_element_with_class("div", "fm-actions");
+    let acts = components::file_actions();
     let (more, more_body) = components::disclosure(&crate::i18n::t("files.more", &[]));
     more.set_attribute("data-field", "files-more").ok();
     // A menu in a row, laid out by `.fm-actions details` — not the stacked
@@ -1173,6 +1245,23 @@ fn render_actions(item: &crate::shell::views::files::output::Item, output: &File
             b.set_attribute("data-field", "files-move").ok();
             ctx.on_window_event(&b, "click", files::MOVE_EVENT, &format!("start|{encoded}"));
             util::append(&acts, &b);
+        }
+        // ⭐ `B-232` item 8: a directory at the Files Hub's own top can become a
+        // folder of its own, so it can be shared by itself. Under *More*: it is
+        // a one-time tidy, not an everyday act.
+        let at_hub_top = output.folder_sharing.as_ref().is_some_and(|s| s.is_root && s.within.is_empty());
+        if output.browse.editable && at_hub_top {
+            if let crate::shell::views::files::output::Entry::Dir { rel, .. } = entry {
+                if !rel.contains('/') {
+                    let b = components::button_el(&crate::i18n::t("files.lift_dir", &[]), ButtonKind::Plain);
+                    b.set_attribute("class", "btn-plain").ok();
+                    b.set_attribute("data-field", "files-lift-dir").ok();
+                    b.set_attribute("data-file-name", &item.name).ok();
+                    ctx.on_window_event(&b, "click", files::LIFT_EVENT, &encoded);
+                    util::append(&more_body, &b);
+                    has_more = true;
+                }
+            }
         }
         if entry.removable() {
             let b = components::button_el(&crate::i18n::t("btn.delete", &[]), ButtonKind::Plain);
@@ -1357,19 +1446,34 @@ fn render_shared_list(section: &Element, shared: &SharedOutput, ctx: &DomCtx) {
         .flatten()
         .collect();
     if !folders.is_empty() {
-        let (table, tbody) = components::table(&[
+        let (table, tbody) = components::file_list(
             &crate::i18n::t("files.col_folder", &[]),
-            &crate::i18n::t("files.col_from", &[]),
-        ]);
+            &[(&crate::i18n::t("files.col_from", &[]), false), (&crate::i18n::t("files.col_access", &[]), false)],
+        );
         for (owner_name, f) in folders {
-            let open = components::button_el(&format!("{FOLDER_GLYPH} {}", f.label), ButtonKind::Small); // i18n-ignore — a glyph and the folder's own name
-            open.set_attribute("data-field", "files-shared-folder").ok();
             let value = format!("{}|{}", f.owner, f.folder_id);
-            open.set_attribute("data-shared-folder", &value).ok();
-            ctx.on_window_event(&open, "click", files::shared::SHARED_OPEN_EVENT, &value);
-            let tr = components::tr(vec![components::td(&open), components::td_text(owner_name)]);
-            tr.set_attribute("data-field", "files-shared-row").ok();
-            util::append(&tbody, &tr);
+            let role = crate::i18n::t(if f.versions { "files.role_edit" } else { "files.role_view" }, &[]);
+            let row = components::file_row(
+                ctx,
+                components::FileRow {
+                    group: Group::Folder,
+                    name: &f.label,
+                    detail: None,
+                    cells: vec![
+                        components::FileCell::Text { text: owner_name.to_string(), numeric: false },
+                        components::FileCell::Text { text: role, numeric: false },
+                    ],
+                    open: Some((files::shared::SHARED_OPEN_EVENT, &value)),
+                    actions: None,
+                },
+            );
+            if let Some(open) = &row.open {
+                open.set_attribute("data-field", "files-shared-folder").ok();
+                open.set_attribute("data-shared-folder", &value).ok();
+            }
+            row.tr.set_attribute("data-field", "files-shared-row").ok();
+            row.tr.set_attribute("data-role", if f.versions { "edit" } else { "view" }).ok();
+            util::append(&tbody, &row.tr);
         }
         util::append(section, &table);
     }
@@ -1418,51 +1522,76 @@ fn render_shared_list(section: &Element, shared: &SharedOutput, ctx: &DomCtx) {
     }
 }
 
+/// One open shared folder: where in it, the role's act, then one page of one
+/// level — folders first, each opening the next level (`B-226`).
 fn render_shared_folder(
     section: &Element,
-    (folder, owner_name, listing): &(crate::domain::files::person_files::SharedFolder, String, Load<crate::domain::files::person_files::PeerFolderListing>),
+    (open, owner_name): &(files::shared::OpenShared, String),
     kept_as: Option<&str>,
     ctx: &DomCtx,
 ) {
-    let crumbs = util::create_element("div");
-    crumbs.set_attribute("style", theme::ROW_INLINE).ok();
+    let folder = &open.folder;
+    // Shared with me › Holiday, from Ana › trip › 2024 — the same trail, and
+    // the same Up, as a folder of your own.
+    let place = crate::i18n::t("files.place_shared_with_me", &[]);
+    let top = crate::i18n::t("files.shared_folder_from", &[("folder", &folder.label), ("name", owner_name)]);
+    let segments: Vec<&str> = open.dir.split('/').filter(|s| !s.is_empty()).collect();
+    let dirs: Vec<String> = (0..segments.len()).map(|n| segments[..=n].join("/")).collect();
+    let mut steps: Vec<(&str, &str, &str)> =
+        vec![(&place, files::shared::SHARED_OPEN_EVENT, ""), (&top, files::shared::SHARED_DIR_EVENT, "")];
+    for (seg, dir) in segments.iter().zip(&dirs) {
+        steps.push((seg, files::shared::SHARED_DIR_EVENT, dir));
+    }
+    let bar = util::create_element_with_class("div", "fm-toolbar");
+    let up = components::button_el("", ButtonKind::Plain);
+    up.set_attribute("data-field", "files-shared-up").ok();
+    up.set_attribute("title", &crate::i18n::t("files.up", &[])).ok();
+    up.set_attribute("aria-label", &crate::i18n::t("files.up", &[])).ok();
+    util::append(&up, &crate::shell::dom::icons::tool_icon(crate::shell::dom::icons::Tool::Up));
+    // One step back along the trail: the step before here.
+    let (_, up_event, up_value) = steps[steps.len() - 2];
+    ctx.on_window_event(&up, "click", up_event, up_value);
+    util::append(&bar, &up);
+    let (crumbs, links) = components::file_crumbs(ctx, &steps);
     crumbs.set_attribute("data-field", "files-crumbs").ok();
-    let back = components::button_el(&crate::i18n::t("files.place_shared_with_me", &[]), ButtonKind::Small);
-    back.set_attribute("data-field", "files-shared-back").ok();
-    ctx.on_window_event(&back, "click", files::shared::SHARED_OPEN_EVENT, "");
-    util::append(&crumbs, &back);
-    let here = util::create_element("span");
-    here.set_attribute("data-field", "files-crumb-here").ok();
-    util::set_text(&here, &crate::i18n::t("files.shared_folder_from", &[("folder", &folder.label), ("name", owner_name)]));
-    util::append(&crumbs, &here);
-    util::append(section, &crumbs);
+    for (n, b) in links.iter().enumerate() {
+        if n == 0 {
+            b.set_attribute("data-field", "files-shared-back").ok();
+        } else {
+            b.set_attribute("data-field", "files-shared-crumb").ok();
+            b.set_attribute("data-folder-path", steps[n].2).ok();
+        }
+    }
+    util::append(&bar, &crumbs);
+    util::append(section, &bar);
 
     let note = components::hint_line(&crate::i18n::t("files.shared_live_note", &[("name", owner_name)]));
     note.set_attribute("data-field", "files-shared-live-note").ok();
     util::append(section, &note);
 
-    // ⭐ *Keep on this peer* — or why it cannot be, or that it already is.
+    // ⭐ The role's act: *Can edit* adds it to my files (or already has);
+    // *Can view* saves a frozen copy.
+    let value = format!("{}|{}", folder.owner, folder.folder_id);
     if kept_as.is_some() {
-        let el = components::hint_line(&crate::i18n::t("files.kept_here", &[("place", &crate::i18n::t("files.place_hub", &[]))]));
+        let el = components::hint_line(&crate::i18n::t("files.added_here", &[("place", &crate::i18n::t("files.place_hub", &[]))]));
         el.set_attribute("data-field", "files-shared-kept").ok();
         util::append(section, &el);
     } else if folder.versions {
-        let keep = components::button_el(&crate::i18n::t("files.keep_here", &[]), ButtonKind::Primary);
-        keep.set_attribute("data-field", "files-shared-keep").ok();
-        ctx.on_window_event(
-            &keep,
-            "click",
-            files::shared::KEEP_EVENT,
-            &format!("{}|{}", folder.owner, folder.folder_id),
-        );
-        util::append(section, &keep);
+        let add = components::button_el(&crate::i18n::t("files.add_to_my_files", &[("place", &crate::i18n::t("files.place_hub", &[]))]), ButtonKind::Primary);
+        add.set_attribute("data-field", "files-shared-keep").ok();
+        ctx.on_window_event(&add, "click", files::shared::KEEP_EVENT, &value);
+        util::append(section, &add);
     } else {
-        let el = components::hint_line(&crate::i18n::t("files.keep_live_only", &[("name", owner_name)]));
+        let copy = components::button_el(&crate::i18n::t("files.save_copy", &[("place", &crate::i18n::t("files.place_hub", &[]))]), ButtonKind::Primary);
+        copy.set_attribute("data-field", "files-shared-save-copy").ok();
+        ctx.on_window_event(&copy, "click", files::shared::SAVE_COPY_EVENT, &value);
+        util::append(section, &copy);
+        let el = components::hint_line(&crate::i18n::t("files.save_copy_note", &[("name", owner_name)]));
         el.set_attribute("data-field", "files-shared-live-only").ok();
         util::append(section, &el);
     }
 
-    let listing = match listing {
+    let level = match &open.level {
         Load::Loading => {
             let el = components::loading(&crate::i18n::t("files.shared_opening", &[("name", owner_name)]));
             el.set_attribute("data-field", "files-shared-opening").ok();
@@ -1478,44 +1607,106 @@ fn render_shared_folder(
         }
         Load::Ready(l) => l,
     };
-    // ⛔ A capped walk is a SHORT listing, and it says so.
-    if listing.truncated {
-        let el = components::error(&crate::i18n::t("files.shared_truncated", &[]));
-        el.set_attribute("data-field", "files-shared-truncated").ok();
-        util::append(section, &el);
-    }
-    if !listing.unreadable.is_empty() {
+    if !level.unreadable.is_empty() {
         let el = components::error(&crate::i18n::t(
             "files.unreadable_rows",
-            &[("n", &listing.unreadable.len().to_string()), ("names", &listing.unreadable.join(", "))], // i18n-ignore — a separator between file paths
+            &[("n", &level.unreadable.len().to_string()), ("names", &level.unreadable.join(", "))], // i18n-ignore — a separator between file paths
         ));
         el.set_attribute("data-field", "files-unreadable").ok();
         util::append(section, &el);
     }
-    if listing.files.is_empty() {
+    if level.dirs.is_empty() && level.files.is_empty() {
         let el = components::empty(&crate::i18n::t("files.empty", &[]));
         el.set_attribute("data-field", "files-empty").ok();
         util::append(section, &el);
         return;
     }
-    let (table, tbody) = components::table(&[
-        &crate::i18n::t("filetransfer.col_file", &[]),
-        &crate::i18n::t("filetransfer.col_size", &[]),
-        "",
-    ]);
-    for file in &listing.files {
-        let save = components::button_el(&crate::i18n::t("filetransfer.save_to_device", &[]), ButtonKind::Small);
+    let leaf = |rel: &str| rel.rsplit('/').next().unwrap_or(rel).to_string();
+    let (table, tbody) = components::file_list(
+        &crate::i18n::t("files.col_name", &[]),
+        &[(&crate::i18n::t("files.col_kind", &[]), false), (&crate::i18n::t("filetransfer.col_size", &[]), true)],
+    );
+    for dir in &level.dirs {
+        let row = components::file_row(
+            ctx,
+            components::FileRow {
+                group: Group::Folder,
+                name: &leaf(dir),
+                detail: None,
+                cells: vec![
+                    components::FileCell::Text { text: crate::i18n::t(Group::Folder.label_key(), &[]), numeric: false },
+                    components::FileCell::Text { text: String::new(), numeric: true },
+                ],
+                open: Some((files::shared::SHARED_DIR_EVENT, dir)),
+                actions: None,
+            },
+        );
+        if let Some(open) = &row.open {
+            open.set_attribute("data-field", "files-shared-dir").ok();
+            open.set_attribute("data-folder-path", dir).ok();
+        }
+        row.tr.set_attribute("data-field", "files-shared-dir-row").ok();
+        row.tr.set_attribute("data-folder-path", dir).ok();
+        util::append(&tbody, &row.tr);
+    }
+    for file in &level.files {
+        let name = leaf(&file.rel);
+        let group = crate::base::file_types::group_of(&name);
+        let acts = components::file_actions();
+        let save = components::file_action(&crate::i18n::t("filetransfer.save_to_device", &[]));
         save.set_attribute("data-field", "files-shared-save").ok();
         save.set_attribute("data-file-name", &file.rel).ok();
         ctx.on_window_event(&save, "click", files::shared::SHARED_SAVE_EVENT, &file.rel);
-        let tr = components::tr(vec![
-            components::td_text(&file.rel),
-            components::td_text(&crate::base::bytes::human_bytes(file.record.size)),
-            components::td(&save),
-        ]);
-        tr.set_attribute("data-field", "files-shared-file").ok();
-        tr.set_attribute("data-file-name", &file.rel).ok();
-        util::append(&tbody, &tr);
+        util::append(&acts, &save);
+        let row = components::file_row(
+            ctx,
+            components::FileRow {
+                group,
+                name: &name,
+                detail: None,
+                cells: vec![
+                    components::FileCell::Text { text: crate::i18n::t(group.label_key(), &[]), numeric: false },
+                    components::FileCell::Text {
+                        text: crate::base::bytes::human_bytes(file.record.size),
+                        numeric: true,
+                    },
+                ],
+                open: None,
+                actions: Some(acts),
+            },
+        );
+        row.tr.set_attribute("data-field", "files-shared-file").ok();
+        row.tr.set_attribute("data-file-name", &file.rel).ok();
+        util::append(&tbody, &row.tr);
     }
     util::append(section, &table);
+
+    if level.pages > 1 {
+        let pager = util::create_element("div");
+        pager.set_attribute("style", theme::ROW_INLINE).ok();
+        pager.set_attribute("data-field", "files-shared-pager").ok();
+        if level.page > 0 {
+            let prev = components::button_el(&crate::i18n::t("files.page_prev", &[]), ButtonKind::Small);
+            prev.set_attribute("data-field", "files-shared-prev").ok();
+            ctx.on_window_event(&prev, "click", files::shared::SHARED_PAGE_EVENT, &(level.page - 1).to_string());
+            util::append(&pager, &prev);
+        }
+        let at = util::create_element("span");
+        at.set_attribute("data-field", "files-shared-page").ok();
+        util::set_text(
+            &at,
+            &crate::i18n::t(
+                "files.page_of",
+                &[("page", &(level.page + 1).to_string()), ("pages", &level.pages.to_string()), ("n", &level.total.to_string())],
+            ),
+        );
+        util::append(&pager, &at);
+        if level.page + 1 < level.pages {
+            let next = components::button_el(&crate::i18n::t("files.page_next", &[]), ButtonKind::Small);
+            next.set_attribute("data-field", "files-shared-next").ok();
+            ctx.on_window_event(&next, "click", files::shared::SHARED_PAGE_EVENT, &(level.page + 1).to_string());
+            util::append(&pager, &next);
+        }
+        util::append(section, &pager);
+    }
 }

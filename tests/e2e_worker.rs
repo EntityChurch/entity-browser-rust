@@ -15525,7 +15525,7 @@ async fn selecting_a_connector_says_it_needs_a_reload(
             const layer = document.getElementById('dom-layer');
             const root = layer.shadowRoot || layer;
             for (const b of root.querySelectorAll('button.spawn-btn')) {
-                if (b.textContent.trim() === '+ Peer Connections') { b.click(); return 'clicked'; }
+                if (b.getAttribute('data-window-type') === 'Peer Connections') { b.click(); return 'clicked'; }
             }
             return 'no-btn';
             "#,
@@ -15539,8 +15539,7 @@ async fn selecting_a_connector_says_it_needs_a_reload(
         const layer = document.getElementById('dom-layer');
         const root = layer.shadowRoot || layer;
         for (const sec of root.querySelectorAll('section.window')) {
-            const h = sec.querySelector('header h3');
-            if (h && h.textContent.trim() === 'Peer Connections') {
+            if (sec.querySelector('.peer-connections')) {
                 return (sec.textContent || '').trim();
             }
         }
@@ -15582,8 +15581,7 @@ async fn selecting_a_connector_says_it_needs_a_reload(
             const root = layer.shadowRoot || layer;
             let card = null;
             for (const sec of root.querySelectorAll('section.window')) {{
-                const h = sec.querySelector('header h3');
-                if (h && h.textContent.trim() === 'Peer Connections') card = sec;
+                if (sec.querySelector('.peer-connections')) card = sec;
             }}
             if (!card) return 'no-window';
             const set = (field, val) => {{
@@ -15637,8 +15635,7 @@ async fn selecting_a_connector_says_it_needs_a_reload(
         const root = layer.shadowRoot || layer;
         let card = null;
         for (const sec of root.querySelectorAll('section.window')) {
-            const h = sec.querySelector('header h3');
-            if (h && h.textContent.trim() === 'Peer Connections') card = sec;
+            if (sec.querySelector('.peer-connections')) card = sec;
         }
         if (!card) return -1;
         let n = 0;
@@ -15666,8 +15663,7 @@ async fn selecting_a_connector_says_it_needs_a_reload(
             const root = layer.shadowRoot || layer;
             let card = null;
             for (const sec of root.querySelectorAll('section.window')) {
-                const h = sec.querySelector('header h3');
-                if (h && h.textContent.trim() === 'Peer Connections') card = sec;
+                if (sec.querySelector('.peer-connections')) card = sec;
             }
             if (!card) return 'no-window';
             for (const b of card.querySelectorAll('button')) {
@@ -15870,6 +15866,28 @@ async fn click_spawn_btn(
         "#
     );
     let v = client.execute(&script, vec![]).await?;
+    Ok(v.as_str().unwrap_or("non-string").to_string())
+}
+
+/// Click the palette button that opens the window whose **identity key** is
+/// `type_name` (`data-window-type`). ⭐ Prefer this to [`click_spawn_btn`]: a
+/// caption is translated and renamed (*Peer Connections* → *Connections*,
+/// 11-30 (h)), and a key is neither.
+async fn click_spawn_type(client: &Client, type_name: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let v = client
+        .execute(
+            r#"
+            const layer = document.getElementById('dom-layer');
+            if (!layer) return 'no-dom-layer';
+            const root = layer.shadowRoot || layer;
+            for (const b of root.querySelectorAll('button.spawn-btn')) {
+                if (b.getAttribute('data-window-type') === arguments[0]) { b.click(); return 'clicked'; }
+            }
+            return 'no-btn';
+            "#,
+            vec![serde_json::json!(type_name)],
+        )
+        .await?;
     Ok(v.as_str().unwrap_or("non-string").to_string())
 }
 
@@ -23407,7 +23425,7 @@ async fn on_a_phone_a_windows_content_stays_inside_it() -> Result<(), Box<dyn st
     let url = format!("http://localhost:{}/?log=trace", http_server_port());
     client.goto(&url).await?;
     wait_for_boot(&client, BOOT_BUDGET_MS).await?;
-    assert_eq!(click_spawn_btn(&client, "+ Peer Connections").await?, "clicked", "couldn't open Peer Connections");
+    assert_eq!(click_spawn_type(&client, "Peer Connections").await?, "clicked", "couldn't open Connections");
 
     // No hyphen, dot or slash after the port: those are line-break opportunities,
     // and a token that can wrap anyway measures nothing (the first cut of this

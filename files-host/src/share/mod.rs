@@ -259,16 +259,46 @@ pub struct AudienceMember {
     pub via: Option<AudienceOrigin>,
     /// ms since epoch, authoring peer's clock.
     pub added_at: u64,
+    /// ⭐⭐ **Does THIS member follow the folder's versions** — the person's
+    /// *Can edit*, where `false` is *Can view* (`DESIGN-2026-11-29-a` §4(b), the
+    /// operator's 11-29 (b) ruling: two roles, chosen per person).
+    ///
+    /// F-12's versions grant is a disclosure (every retained past version,
+    /// deleted files included), so it is decided **per member** and derived per
+    /// member ([`policy_entries`]). It was one flag per share until 11-29 (b), and
+    /// one member joining to sync widened every other member to the versions
+    /// grant without anyone choosing it (`a_member_who_joins_to_edit_widens_nobody_else`).
+    ///
+    /// ⛔⛔ **A WIRE field, never a host flag** — F-12's third MUST: *"A host's
+    /// private flag is not an expression of it, because another peer cannot read
+    /// it."* One act of the person is one record, and [`policy_entries`]
+    /// **derives** the grant from it. ⚠ **`false` is fail-closed and ABSENT on
+    /// the wire**: a decoder that has never heard of it reads a live view rather
+    /// than inventing a versions grant.
+    ///
+    /// ⚠ **Provisional**, by the route the share-level field took (arch `A-131`,
+    /// *"name it provisionally, build it, and send us the shape"*; routed as
+    /// `history` in `ROUTING-2026-11-10-f`, renamed `versions` the same day).
+    /// `APP-CONVENTION-SHARE` has no per-entry role yet. The record's own
+    /// `versions` is now the projection *every member can edit*
+    /// ([`codec::share_entity`]).
+    pub versions: bool,
 }
 
 impl AudienceMember {
-    /// A directly-named member.
+    /// A directly-named member who **can view** — the fail-closed default.
     pub fn direct(grantee: impl Into<String>, added_at: u64) -> Self {
         AudienceMember {
             grantee: grantee.into(),
             via: Some(AudienceOrigin::Direct),
             added_at,
+            versions: false,
         }
+    }
+
+    /// The same member, with their role set: `true` is *Can edit*.
+    pub fn with_versions(self, versions: bool) -> Self {
+        AudienceMember { versions, ..self }
     }
 }
 
@@ -370,35 +400,6 @@ pub struct Share {
     /// self-declared claim about their own identity. [`decode_share`] takes it
     /// as an argument for exactly that reason.
     pub from: String,
-    /// ⭐⭐⭐ **Does this share carry the folder's VERSIONS?** — `FILES` DRAFT 3
-    /// **F-12**, and arch's `A-131` ruling (`ROUTING-2026-11-10-d`).
-    ///
-    /// Reading a folder is `system/tree` + `system/content` **plus the watch**;
-    /// **following its versions is a separate grant** — `system/revision`
-    /// `fetch` + `fetch-entities` on the prefix — because it discloses every
-    /// retained past version **including files the person deleted**, as deep as
-    /// the granter's retention goes (`H-1`). **Fetched versions cannot be
-    /// recalled.**
-    ///
-    /// ⛔⛔ **It is a WIRE field and not a host flag, and that is F-12's third
-    /// MUST, not our preference:** *"A host's private flag is not an expression
-    /// of it, because another peer cannot read it."* One act of the person is
-    /// one record, and [`Share::grants`] **derives** the policy entries from it.
-    ///
-    /// ⚠ **`false` is the fail-closed direction and is ABSENT on the wire.**
-    /// A decoder that has never heard of this field reads a share as a *live
-    /// view* (F-12's term) rather than inventing a versions grant — and a
-    /// `false` we emitted would make *the person said no* and *we cannot tell*
-    /// the same bytes, which F-12's disclosure sentence has to be able to
-    /// distinguish.
-    ///
-    /// ⚠ **Provisionally named.** `APP-CONVENTION-SHARE` 0.2.2 has no field for
-    /// this; arch asked us to *"name it provisionally, build it, and send us the
-    /// shape"*, and it becomes the share convention's amendment. Routed in
-    /// `ROUTING-2026-11-10-f` as `history`, **renamed to `versions` the same
-    /// day** — `EXTENSION-HISTORY` is a different extension and F-12's own
-    /// subject is REVISION's version DAG (`A-139`).
-    pub versions: bool,
     /// ⭐ **The sharer has conflicts open on this folder** — its head holds
     /// placeholders a person has not settled yet, so a follower must not take it
     /// as settled (`B-136` §3, arch `A-146`).
@@ -491,7 +492,19 @@ impl Share {
     /// legal again.** The half of `K-24` they did build is a `warn!` naming any
     /// entry the filter drops, which is what makes the failure mode visible;
     /// the drop itself is correct.
+    ///
+    /// # ⭐⭐ The grant of a member who CAN VIEW — and [`Self::grants_for`] for one who can edit
+    ///
+    /// The versions half is the member's role, not the share's (11-29 (b)), so
+    /// this is the read grant every member of the share holds. [`policy_entries`]
+    /// is the one place that asks per member.
     pub fn grants(&self, owner: &str) -> Vec<GrantEntry> {
+        self.grants_for(owner, false)
+    }
+
+    /// The grant of one member: [`Self::grants`], plus F-12's versions half when
+    /// `versions` — that member's *Can edit*.
+    pub fn grants_for(&self, owner: &str, versions: bool) -> Vec<GrantEntry> {
         // ── The TREE half: the manifest, the prefix it is discovered in, and
         //    (for a prefix share) the shared subtree itself.
         let mut tree = vec![
@@ -598,7 +611,7 @@ impl Share {
             ShareTarget::Prefix(p) => {
                 let p = if p.ends_with('/') { p.clone() } else { format!("{p}/") };
                 let mut watched = vec![format!("{p}*")];
-                if self.versions {
+                if versions {
                     watched.push(crate::person_files::revision_head_path(owner, &p));
                 }
                 watched
@@ -630,7 +643,7 @@ impl Share {
         // ⚠ A **blob** share has no version DAG to follow (a version is a
         // prefix's), so the field is inert for `ShareTarget::Blob` rather than
         // granting the peer's whole revision surface.
-        let versions = match (&self.target, self.versions) {
+        let versions = match (&self.target, versions) {
             (ShareTarget::Prefix(p), true) => {
                 let p = if p.ends_with('/') { p.clone() } else { format!("{p}/") };
                 Some(format!("{p}*"))
@@ -769,7 +782,6 @@ impl Share {
             created_at,
             size: Some(offer.size),
             from: offer.from.clone(),
-            versions: false, // F-12: the person's act; default NO
             unsettled: false,
         }
     }
@@ -822,8 +834,6 @@ impl Share {
             // A prefix share's size is not known without walking it (§2.2).
             size: None,
             from: owner.to_string(),
-            // F-12: the person's act, so the default is NO.
-            versions: false,
             unsettled: false,
         }
     }
@@ -890,14 +900,15 @@ impl Share {
             // A prefix share's size is not known without walking it (§2.2).
             size: None,
             from: owner.to_string(),
-            // F-12: the person's act, so the default is NO.
-            versions: false,
             unsettled: false,
         }
     }
 
-    /// ⭐ **F-12's choice, as the person made it** — does this share carry the
-    /// folder's versions?
+    /// ⭐ **F-12's choice for EVERY current member at once** — *Can edit* when
+    /// `true`, *Can view* when `false`. One person's role is
+    /// [`Self::with_member_versions`]; this is for a share whose members are all
+    /// the same person's own peers, and for fixtures. A member added later is
+    /// added as *Can view* ([`Self::with_member`]).
     ///
     /// ⛔ **A builder rather than a constructor argument, deliberately.** Every
     /// existing caller keeps the fail-closed default, so adding the capability
@@ -912,7 +923,49 @@ impl Share {
     /// sender chose. ⇒ **that caller is not written yet**, which is why this is
     /// a builder and not a policy, and why `B-103` still owns the row.
     pub fn with_versions(&self, versions: bool) -> Share {
-        Share { versions, ..self.clone() }
+        let audience = match &self.audience {
+            Audience::Direct(members) => {
+                Audience::Direct(members.iter().cloned().map(|m| m.with_versions(versions)).collect())
+            }
+            // A publication follows no version DAG (§2.5: pull-only, nobody to name).
+            Audience::Public => Audience::Public,
+        };
+        Share { audience, ..self.clone() }
+    }
+
+    /// ⭐⭐ **One person's role** — `true` is *Can edit* (F-12's versions grant),
+    /// `false` *Can view*. Nobody else's role moves. A grantee not on the share
+    /// is refused rather than added: who is on it is [`Self::with_member`]'s act.
+    pub fn with_member_versions(&self, grantee: &str, versions: bool) -> Result<Share, String> {
+        let Audience::Direct(members) = &self.audience else {
+            return Err("a publication has no members to give a role (§2.5)".into());
+        };
+        if !members.iter().any(|m| m.grantee == grantee) {
+            return Err(format!("{grantee} is not on this share")); // i18n-ignore — a diagnostic
+        }
+        let members = members
+            .iter()
+            .cloned()
+            .map(|m| if m.grantee == grantee { m.with_versions(versions) } else { m })
+            .collect();
+        Ok(Share { audience: Audience::Direct(members), ..self.clone() })
+    }
+
+    /// Can `grantee` follow this folder's versions — are they *Can edit*?
+    /// `false` for anyone not on it, and for every reader of a publication.
+    pub fn versions_for(&self, grantee: &str) -> bool {
+        match &self.audience {
+            Audience::Direct(members) => members.iter().any(|m| m.grantee == grantee && m.versions),
+            Audience::Public => false,
+        }
+    }
+
+    /// ⭐ **Every member can edit, and there is at least one** — the record's
+    /// share-level `versions` ([`codec::share_entity`]). A reader that knows only
+    /// that field reads a mixed share as *Can view* for all: the fail-closed
+    /// direction.
+    pub fn all_versions(&self) -> bool {
+        matches!(&self.audience, Audience::Direct(members) if !members.is_empty() && members.iter().all(|m| m.versions))
     }
 
     /// The same share, saying whether the sharer has conflicts open on it
@@ -1014,8 +1067,6 @@ impl Share {
             // A prefix share's size is not known without walking it (§2.2).
             size: None,
             from: owner.to_string(),
-            // F-12: the person's act, so the default is NO.
-            versions: false,
             unsettled: false,
         }
     }
@@ -1052,8 +1103,6 @@ impl Share {
             created_at,
             size: None,
             from: owner.to_string(),
-            // F-12: the person's act, so the default is NO.
-            versions: false,
             unsettled: false,
         }
     }

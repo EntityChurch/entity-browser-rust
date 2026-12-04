@@ -26,6 +26,8 @@
 //!    is `missing`.
 //! 3. Every requested hash is that blob or one of its chunks — else that hash
 //!    is `missing`.
+//! 4. ⛔ **The blob was delivered into THAT folder** ([`delivered_path`]) — else
+//!    every hash asked is `missing`, as not held.
 //!
 //! Held, admissible entities are `included`; the rest are `missing` (CONTENT
 //! §4.2). ⛔ **An inadmissible hash is answered exactly as a hash not held**
@@ -34,16 +36,19 @@
 //! so the answer never tells *not yours* from *not here*. Only *no file at
 //! that path* is `404`: the caller can read the path, so it discloses nothing.
 //!
-//! ⛔ **F-6 — the membership check trusts the record bound at the path**
-//! (LOCAL-FILES v1.6 §3.2 item 3 asks for the handler's OWN record instead).
-//! That holds while only this host binds under `files/`, with the bytes
-//! delivered: placement, `x-fs` through the host, and `pull` from a peer the
-//! person chose to sync with — see `person_files`' module doc, *F-6*. **The day
-//! a grant carries a write under `files/`, someone could bind a record naming
-//! another folder's blob and read it through this handler.** The gate is
-//! `share`'s `a_grant_is_read_only_and_the_set_names_every_handler_it_needs`,
-//! which allow-lists a folder share's operations; the lasting answer is writes
-//! through this handler (`B-189` S6).
+//! ⛔⛔ **F-6 — a folder serves only bytes delivered into it, and the record at
+//! the path is NOT that proof** (`APP-CONVENTION-FILES` F-6, A5-2: *"a host MAY
+//! instead admit by its own record of what it placed"*). Whoever bound the record
+//! chose the hash, and since two-way sync (2026-11-11) another party binds
+//! records here: a *Can edit* member's pull. Trusting the record served any blob
+//! this peer held, from any folder, to anyone the folder is shared with, and
+//! answered *does this peer hold that file* to whoever asked (2026-11-29, read
+//! from the code: a pulled record naming a hash held elsewhere was walked as
+//! *held* locally and served). ⇒ **Step 4 asks the host's own record**,
+//! [`delivered_path`], written only where the bytes arrived in that folder:
+//! placed by this peer, moved from a folder they were delivered into, or fetched
+//! from the member whose version named them. The lasting answer is still writes
+//! through this handler (`B-189` S6) or `EXTENSION-REVISION` §8.6a.
 //!
 //! ⚠ **Registered at boot, asynchronously** on the Direct arm (`shell/app`): a peer that
 //! authenticates in the moment before it lands has the byte grant dropped by the
@@ -113,6 +118,69 @@ pub fn read_grant(prefix: &str) -> GrantEntry {
     }
 }
 
+// ---------------------------------------------------------------------------
+// F-6 — the host's own record of what was delivered into each folder
+// ---------------------------------------------------------------------------
+
+/// `app/entity-browser/files-delivered` — one marker per `(folder, blob)`: this
+/// blob's bytes arrived in this folder (F-6, A5-2's *its own record*).
+///
+/// ⛔ **OUTSIDE `files/`, on purpose.** Inside a folder's prefix it would travel
+/// with every pull, and a member could write the proof with the record. No share
+/// grants it, so it is also never read by another peer: the list of a folder's
+/// blobs is the folder's to give, not this ledger's.
+const DELIVERED_TYPE: &str = "app/entity-browser/files-delivered";
+
+/// `/{pid}/app/entity-browser/files-delivered/` — the ledger.
+fn delivered_prefix(peer_id: &str) -> String {
+    format!("/{peer_id}/app/entity-browser/files-delivered/")
+}
+
+/// `…/files-delivered/{folder_id}/{blob}` — *`blob` was delivered into
+/// `folder_id` on this peer*.
+pub fn delivered_path(peer_id: &str, folder_id: &str, blob: &Hash) -> String {
+    format!("{}{folder_id}/{}", delivered_prefix(peer_id), blob.to_hex())
+}
+
+/// Marks the ledger as begun on this peer: every record bound before it was
+/// admitted once, by [`admit_what_is_bound`].
+pub fn ledger_begun_path(peer_id: &str) -> String {
+    format!("{}.begun", delivered_prefix(peer_id))
+}
+
+/// The marker's entity. Empty: the path is the whole fact.
+pub fn delivered_entity() -> Result<Entity, String> {
+    Entity::new(DELIVERED_TYPE, to_ecf(&Value::Map(Vec::new()))).map_err(|e| e.to_string())
+}
+
+/// The folder id of `/{peer_id}/files/{id}/…`, or `None`.
+pub fn folder_of<'a>(peer_id: &str, path: &'a str) -> Option<&'a str> {
+    let rest = path.strip_prefix('/')?.strip_prefix(peer_id)?.strip_prefix("/files/")?;
+    rest.split_once('/').map(|(id, _)| id).filter(|id| !id.is_empty())
+}
+
+/// ⚠ **Once per peer, the records bound before the ledger existed are admitted
+/// as delivered** — they were served on the record's word until today, and a
+/// ledger begun empty would take every share's bytes away at once. What this
+/// admits is exactly what was served before, so it closes nothing that was
+/// already bound and opens nothing new; everything bound after it goes through
+/// the ledger. Before the handler registers, so no answer reads it half-written.
+pub async fn admit_what_is_bound(peer: &PeerContext, peer_id: &str) -> Result<usize, String> {
+    let begun = ledger_begun_path(peer_id);
+    if peer.store().load(&begun).await.map_err(|e| e.to_string())?.is_some() {
+        return Ok(0);
+    }
+    let bound = peer.store().list_entities_async(&format!("/{peer_id}/files/")).await.map_err(|e| e.to_string())?;
+    let mut admitted = 0;
+    for (path, entity) in bound {
+        let (Some(folder), Ok(record)) = (folder_of(peer_id, &path), FileRecord::from_entity(&entity)) else { continue };
+        peer.store().put_async(&delivered_path(peer_id, folder, &record.content), delivered_entity()?).await.map_err(|e| e.to_string())?;
+        admitted += 1;
+    }
+    peer.store().put_async(&begun, delivered_entity()?).await.map_err(|e| e.to_string())?;
+    Ok(admitted)
+}
+
 /// `get-request` params: the blob the caller expects at the path, and the
 /// hashes it wants (the blob itself, its chunks).
 pub fn get_request_params(blob: &Hash, hashes: &[Hash]) -> Result<Entity, String> {
@@ -126,6 +194,11 @@ pub fn get_request_params(blob: &Hash, hashes: &[Hash]) -> Result<Entity, String
 /// Register the handler on a peer's own context, on either arm. **Hold the returned
 /// handle for the peer's lifetime** — dropping it unregisters.
 pub async fn install_on(ctx: &Arc<PeerContext>, peer_id: &str) -> Result<RegisteredHandler, String> {
+    match admit_what_is_bound(ctx, peer_id).await {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(records = n, "files: the delivery ledger begins — every record already bound is admitted once"),
+        Err(e) => return Err(format!("files handler: the delivery ledger did not begin: {e}")),
+    }
     let spec = HandlerSpec::new(
         PATTERN,
         "files",
@@ -143,6 +216,7 @@ fn body(peer: Weak<PeerContext>, local_pid: String) -> HandlerBody {
         let path = require_single_resource_path(ctx.resource_target.as_ref(), &local_pid, "app/files:get-request (the file's path)");
         let params = decode_params(&ctx.params);
         let peer = peer.upgrade();
+        let local_pid = local_pid.clone();
         Box::pin(async move {
             let path = match path {
                 Ok(p) => p,
@@ -158,14 +232,14 @@ fn body(peer: Weak<PeerContext>, local_pid: String) -> HandlerBody {
             let Some(peer) = peer else {
                 return Ok(refuse(STATUS_INTERNAL_ERROR, "internal_error", "the peer is gone"));
             };
-            Ok(serve(&peer, &path, &blob_hash, &hashes).await)
+            Ok(serve(&peer, &local_pid, &path, &blob_hash, &hashes).await)
         })
     })
 }
 
 /// Steps 1–3 of the module doc, then the answer. The peer's own store: the
 /// dispatcher checked the caller's grant on `path` before this body ran.
-async fn serve(peer: &PeerContext, path: &str, blob_hash: &Hash, hashes: &[Hash]) -> HandlerResult {
+async fn serve(peer: &PeerContext, local_pid: &str, path: &str, blob_hash: &Hash, hashes: &[Hash]) -> HandlerResult {
     let not_found = || refuse(STATUS_NOT_FOUND, "file_not_found", "no file at that path");
     let unreadable = |what: &str, e: &dyn std::fmt::Display| {
         refuse(STATUS_INTERNAL_ERROR, "storage_error", &format!("{what} is held and could not be read: {e}"))
@@ -182,8 +256,16 @@ async fn serve(peer: &PeerContext, path: &str, blob_hash: &Hash, hashes: &[Hash]
     };
 
     // 2. The blob is the one the record names — else nothing is admissible.
-    if record.content != *blob_hash {
-        return answer(Vec::new(), hashes.iter().map(|h| ecf_bytes(h.to_bytes())).collect(), HashMap::new());
+    // 4. ...and it was delivered into this folder (F-6). Answered exactly as a
+    //    blob not held, so the answer is no oracle for what is held elsewhere.
+    let delivered = match folder_of(local_pid, path) {
+        Some(folder) => peer.store().load(&delivered_path(local_pid, folder, blob_hash)).await.map(|e| e.is_some()),
+        None => Ok(false),
+    };
+    match delivered {
+        Ok(true) if record.content == *blob_hash => {}
+        Err(e) => return unreadable("the delivery record", &e),
+        _ => return answer(Vec::new(), hashes.iter().map(|h| ecf_bytes(h.to_bytes())).collect(), HashMap::new()),
     }
     let blob = match peer.store().load_by_hash(blob_hash).await {
         Ok(Some(b)) => b,

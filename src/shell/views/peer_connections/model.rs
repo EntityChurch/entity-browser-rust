@@ -16,7 +16,59 @@ use crate::adapters::entity::peers::Peers;
 use crate::adapters::desktop::peer_display::PeerDisplay;
 use crate::shell::windowing::window::WindowId;
 
-use super::output::{BackendPeer, BoundPeerInfo, KnownPeer, PeerConnectionsOutput};
+use super::output::{
+    BackendPeer, BoundPeerInfo, KnownPeer, NameForm, PeerConnectionsOutput, RequestRow, RowGroup, ShareNext,
+};
+
+/// §2's label, first that exists: the name the person gave → the label the
+/// peer declares → kind and a short id. ⛔ **Never the full key** (§7.1).
+pub fn row_label(name: Option<&str>, declared: Option<&str>, pid: &str) -> String {
+    let given = |s: Option<&str>| s.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    given(name)
+        .or_else(|| given(declared))
+        .unwrap_or_else(|| crate::i18n::t("peerconn.peer_short", &[("id", &crate::shell::views::short_pid(pid))]))
+}
+
+/// Which group a known row is in (§3). *This device* is never inferred: only
+/// the desktop app's own peer, inside the desktop.
+pub fn group_of(name: Option<&str>, own_desktop: bool) -> RowGroup {
+    if own_desktop {
+        return RowGroup::ThisDevice;
+    }
+    match name.map(str::trim).filter(|n| !n.is_empty()) {
+        Some(n) => RowGroup::Person(n.to_string()),
+        None => RowGroup::NotNamed,
+    }
+}
+
+/// What a *Save name* press does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameStep {
+    /// On the way to a share, an empty name is refused: the name is the
+    /// confirmation, and sharing with a peer nobody named is what Q7 closes.
+    Refuse,
+    /// Save it (an empty name, outside a share, forgets one).
+    Save { then_share: bool },
+}
+
+/// Decide a *Save name* press. Pure, so Q7's rule is gated natively.
+pub fn save_name_step(name: &str, then_share: bool) -> NameStep {
+    if then_share && name.trim().is_empty() {
+        NameStep::Refuse
+    } else {
+        NameStep::Save { then_share }
+    }
+}
+
+/// Inside the desktop app, where its own peer is *this device*.
+#[cfg(target_arch = "wasm32")]
+fn is_desktop() -> bool {
+    crate::adapters::desktop::tauri_ipc::is_tauri()
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn is_desktop() -> bool {
+    false
+}
 
 /// Persisted per-window state.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,6 +164,34 @@ pub struct PeerConnectionsModel {
     /// Where the last *Find peers here* press has got to. In memory, like the
     /// meet it starts.
     find: Arc<Mutex<Option<FindPeers>>>,
+    /// The *name it* question, when open. In memory: a question in progress.
+    name_form: Arc<Mutex<Option<NameAsk>>>,
+    /// The peer just named to be shared with, while its next step is shown.
+    share_next: Arc<Mutex<Option<String>>>,
+    /// What is folded. One slot for every fold, so a new one is a field here
+    /// and not a seventh `Arc<Mutex<…>>` on the model (11-30 (h) §5).
+    folds: Arc<Mutex<Folds>>,
+}
+
+/// The window's folds, in memory: a person's view of the window, gone on reload.
+#[derive(Debug, Default)]
+struct Folds {
+    /// Setup unfolded? `None` until the first render decides, from whether a
+    /// route works yet (`REFERENCE-CONNECTIONS-UI` §3: *expanded only until one
+    /// route works*). **Latched**: decided once, then only the person's press
+    /// changes it, so adding a node does not fold the form it was added from.
+    setup: Option<bool>,
+    /// *Connected to this desktop before* unfolded? Folded until pressed: they are
+    /// not waiting, and eight of them are what made the list confusing (11-30 (i)).
+    earlier: bool,
+}
+
+/// The open *name it* question, before it is projected for the renderer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NameAsk {
+    pub peer: String,
+    pub then_share: bool,
+    pub refused: bool,
 }
 
 /// **Where a *Find peers here* press has got to.**
@@ -133,6 +213,31 @@ pub enum FindPeers {
     Meeting { addr: String, node: String },
     /// Stopped, with the reason in the words of the step that failed.
     Failed { addr: String, reason: String },
+    /// **Shown, never stored:** the search this press started is over. Without
+    /// it the green *Looking for peers…* line outlived the two-minute meet, and
+    /// the operator pressed again every time to find out (11-30 (f)).
+    Ended { addr: String },
+    /// **Shown, never stored:** nothing was pressed this session, and a node is
+    /// in force, so others can already reach this peer through it. After a
+    /// reload this card used to say nothing at all, which read as *press again*.
+    Ready { addr: String },
+}
+
+/// What the *Find peers here* line shows, from the press's own state, the meet
+/// it started, and the node in force. Pure, so the two shown-only states are
+/// held by a native test.
+pub fn find_shown(
+    find: Option<FindPeers>,
+    meet: Option<&crate::shell::views::peer_connections::output::MeetStatusRow>,
+    in_force_addr: Option<&str>,
+) -> Option<FindPeers> {
+    match find {
+        Some(FindPeers::Meeting { addr, .. }) if !meet.is_some_and(|m| m.searching) => {
+            Some(FindPeers::Ended { addr })
+        }
+        None => in_force_addr.map(|a| FindPeers::Ready { addr: a.to_string() }),
+        other => other,
+    }
 }
 
 /// How many frames [`FindPeers::Switching`] waits for the selection to land
@@ -174,6 +279,9 @@ impl PeerConnectionsModel {
             meet: Arc::new(Mutex::new(None)),
             meet_notice: Arc::new(Mutex::new(None)),
             find: Arc::new(Mutex::new(None)),
+            name_form: Arc::new(Mutex::new(None)),
+            share_next: Arc::new(Mutex::new(None)),
+            folds: Arc::new(Mutex::new(Folds::default())),
             hydrated: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -294,7 +402,6 @@ impl PeerConnectionsModel {
         let kind = PeerDisplay::classify(peers, &self.peer_id);
         let bound_peer = BoundPeerInfo {
             peer_id: self.peer_id.clone(),
-            short_pid: crate::shell::views::display_name(peers, &self.peer_id),
             kind,
         };
 
@@ -327,6 +434,11 @@ impl PeerConnectionsModel {
                 addr: r.addr,
                 // A real registry entry — Forget drops it and the row goes.
                 forgettable: true,
+                // Set below, once the desktop's peers are known.
+                by_address_only: false,
+                name: None,
+                group: RowGroup::NotNamed,
+                sees_nothing: false,
             })
             .collect();
 
@@ -382,8 +494,75 @@ impl PeerConnectionsModel {
                 // Derived from live metadata, not the registry: there is nothing
                 // for Forget to remove, and the row would survive the click.
                 forgettable: false,
+                by_address_only: true,
+                name: None,
+                group: RowGroup::NotNamed,
+                sees_nothing: false,
             });
         }
+        // A registry row for the desktop's own peer is the same peer: native,
+        // reached at its address only (`Peers::peer_has_webrtc`'s note).
+        for kp in known_peers.iter_mut() {
+            if backend_peers.iter().any(|bp| bp.peer_id == kp.remote_pid) {
+                kp.by_address_only = true;
+            }
+        }
+
+        // ⭐ **The Requests, and who sees nothing** (`REFERENCE-CONNECTIONS-UI`
+        // §5), from each desktop backend's mirror. The Requests are the banner's
+        // own list (`device_authorizations::requests`), so the two cannot
+        // disagree (`AP83`); *sees nothing* is every pending row, named or not.
+        let sys = peers.system_peer_id().to_string();
+        let mut requests = Vec::new();
+        let mut earlier = Vec::new();
+        let mut requests_error = None;
+        let mut sees_nothing: Vec<String> = Vec::new();
+        for bp in &backend_peers {
+            let path = crate::app_paths::backend_auth_entry_path(crate::app_paths::APP_ID, &sys, &bp.peer_id);
+            let Some(obs) = peers
+                .get_entity(&sys, &path)
+                .map(|e| crate::adapters::desktop::backend_auth::BackendAuthObservation::from_entity(&e))
+            else {
+                continue;
+            };
+            if obs.error.is_some() {
+                requests_error = obs.error.clone();
+            }
+            sees_nothing.extend(obs.pending().filter_map(|r| r.remote_pid.clone()));
+            let as_row = |r: crate::adapters::desktop::peer_auth::PeerAuthRow| RequestRow {
+                label: r
+                    .remote_pid
+                    .as_deref()
+                    .map(|pid| row_label(None, None, pid))
+                    .unwrap_or_else(|| crate::i18n::t("peerconn.request_checking", &[])),
+                key: r.peer_id,
+                remote_pid: r.remote_pid,
+            };
+            requests.extend(crate::adapters::desktop::device_authorizations::requests(peers, &sys, &bp.peer_id).into_iter().map(as_row));
+            earlier.extend(crate::adapters::desktop::device_authorizations::earlier(peers, &sys, &bp.peer_id).into_iter().map(as_row));
+        }
+
+        // Labels and groups (§2, §3): the name you gave → the label it declares
+        // → kind and short id. The desktop app's own peer is *this device* only
+        // inside the desktop, the one place that is known for certain.
+        let desktop = is_desktop();
+        for kp in known_peers.iter_mut() {
+            kp.name = crate::adapters::connectivity::connections::read_name(peers, &kp.remote_pid);
+            let own_desktop = desktop && kp.by_address_only;
+            let declared = if own_desktop {
+                Some(crate::i18n::t("peerconn.desktop_app", &[]))
+            } else {
+                peers.peer_metadata(&kp.remote_pid).and_then(|m| m.label)
+            };
+            kp.display = row_label(kp.name.as_deref(), declared.as_deref(), &kp.remote_pid);
+            kp.group = group_of(kp.name.as_deref(), own_desktop);
+            kp.sees_nothing = sees_nothing.contains(&kp.remote_pid);
+        }
+        // A request is shown once, in Requests; a saved-but-unnamed row for the
+        // same peer would be the same peer twice.
+        known_peers.retain(|kp| {
+            !requests.iter().chain(earlier.iter()).any(|r| r.remote_pid.as_deref() == Some(kp.remote_pid.as_str()))
+        });
 
         // QR pairing advertises an address a phone / another device dials
         // to reach a peer *here*. The WebView frontend never binds a
@@ -463,6 +642,12 @@ impl PeerConnectionsModel {
             }
         };
 
+        // Read once, into locals: a guard taken inside the literal below lives to
+        // the end of the statement, and a second one would wait on it forever.
+        let (setup_open, earlier_open) = {
+            let mut folds = self.folds.lock().unwrap();
+            (*folds.setup.get_or_insert(in_force.is_none()), folds.earlier)
+        };
         PeerConnectionsOutput {
             window_id: self.window_id,
             bound_peer,
@@ -473,9 +658,95 @@ impl PeerConnectionsModel {
             connectors,
             connector_reload_pending,
             connector_notice: self.connector_notice.lock().unwrap().clone(),
+            find: find_shown(
+                self.find.lock().unwrap().clone(),
+                meet.status.as_ref(),
+                in_force.as_ref().map(|c| c.node_addr.as_str()),
+            ),
             meet,
-            find: self.find.lock().unwrap().clone(),
+            requests,
+            requests_error,
+            name_form: self.name_form.lock().unwrap().clone().map(|ask| NameForm {
+                short: crate::shell::views::short_pid(&ask.peer),
+                current: crate::adapters::connectivity::connections::read_name(peers, &ask.peer).unwrap_or_default(),
+                peer: ask.peer,
+                then_share: ask.then_share,
+                refused: ask.refused,
+            }),
+            setup_open,
+            earlier,
+            earlier_open,
+            setup_summary: in_force.as_ref().map(|c| c.node_addr.clone()),
+            share_next: self.share_next.lock().unwrap().clone().map(|peer| ShareNext {
+                name: crate::shell::views::display_name(peers, &peer),
+                peer,
+            }),
         }
+    }
+
+    // -- Name it, share, ignore (`REFERENCE-CONNECTIONS-UI` §5, Q7) --
+
+    /// Open the *name it* question on `peer`.
+    pub fn ask_name(&self, peer: &str, then_share: bool) {
+        *self.share_next.lock().unwrap() = None;
+        *self.name_form.lock().unwrap() = Some(NameAsk { peer: peer.to_string(), then_share, refused: false });
+    }
+
+    /// **Share… on a row.** A named peer goes straight to the next step; a peer
+    /// nobody has named is asked for a name first (Q7 step 1), because the
+    /// name is the person's confirmation of who they are sharing with.
+    pub fn share(&self, peers: &Peers, peer: &str) {
+        if crate::adapters::connectivity::connections::read_name(peers, peer).is_some() {
+            *self.name_form.lock().unwrap() = None;
+            *self.share_next.lock().unwrap() = Some(peer.to_string());
+        } else {
+            self.ask_name(peer, true);
+        }
+    }
+
+    /// Save the name the form collected. `value` is `"{peer}\x1f{name}"`, so a
+    /// press names the peer the form was drawn for.
+    pub fn save_name(&self, peers: &Peers, value: &str) {
+        let Some((peer, name)) = value.split_once('\u{1f}') else { return };
+        let then_share = self.name_form.lock().unwrap().as_ref().is_some_and(|a| a.peer == peer && a.then_share);
+        match save_name_step(name, then_share) {
+            NameStep::Refuse => {
+                if let Some(ask) = self.name_form.lock().unwrap().as_mut() {
+                    ask.refused = true;
+                }
+            }
+            NameStep::Save { then_share } => {
+                let w = crate::adapters::connectivity::connections::ConnectionsWriter::new(peers);
+                w.set_name(peer, name);
+                if then_share {
+                    // Saved, so Files offers them as someone to share with: its
+                    // list is the saved peers (`folder_sharing`'s candidates).
+                    w.add(peer);
+                    *self.share_next.lock().unwrap() = Some(peer.to_string());
+                }
+                *self.name_form.lock().unwrap() = None;
+            }
+        }
+    }
+
+    pub fn close_name(&self) {
+        *self.name_form.lock().unwrap() = None;
+    }
+
+    /// Fold or unfold Setup. A press before any render opens it.
+    pub fn toggle_setup(&self) {
+        let mut folds = self.folds.lock().unwrap();
+        folds.setup = Some(!folds.setup.unwrap_or(false));
+    }
+
+    /// Fold or unfold *Connected to this desktop before*.
+    pub fn toggle_earlier(&self) {
+        let mut folds = self.folds.lock().unwrap();
+        folds.earlier = !folds.earlier;
+    }
+
+    pub fn close_share_next(&self) {
+        *self.share_next.lock().unwrap() = None;
     }
 
     // -- Find peers here --
@@ -1437,3 +1708,138 @@ mod find_peers_tests {
         assert_eq!(find_step("2KNode", None, 0), FindStep::GiveUp);
     }
 }
+
+#[cfg(test)]
+mod find_shown_tests {
+    use super::{find_shown, FindPeers};
+    use crate::shell::views::peer_connections::output::{MeetStatusRow, TimeLeft};
+
+    fn meet(searching: bool) -> MeetStatusRow {
+        MeetStatusRow {
+            mode_name: "lobby".into(),
+            mode_input: String::new(),
+            searching,
+            error: None,
+            time_left: TimeLeft::from_remaining_ms(60_000, searching),
+            found: Vec::new(),
+        }
+    }
+
+    fn meeting() -> Option<FindPeers> {
+        Some(FindPeers::Meeting { addr: "ws://h:4041".into(), node: "n".into() })
+    }
+
+    /// The operator pressed *Find peers here* every time because the green
+    /// *Looking for peers…* line never went away (11-30 (f)). It is shown only
+    /// while the meet it started is still searching.
+    #[test]
+    fn looking_for_peers_is_shown_only_while_the_search_runs() {
+        assert_eq!(find_shown(meeting(), Some(&meet(true)), None), meeting());
+        assert_eq!(
+            find_shown(meeting(), Some(&meet(false)), None),
+            Some(FindPeers::Ended { addr: "ws://h:4041".into() })
+        );
+        assert_eq!(
+            find_shown(meeting(), None, None),
+            Some(FindPeers::Ended { addr: "ws://h:4041".into() }),
+            "a meet that is gone is not running"
+        );
+    }
+
+    /// After a reload nothing was pressed, and the node is still in force: the
+    /// card says so, instead of nothing (which read as *press again*).
+    #[test]
+    fn after_a_reload_the_card_says_nothing_needs_pressing() {
+        assert_eq!(
+            find_shown(None, None, Some("ws://h:4041")),
+            Some(FindPeers::Ready { addr: "ws://h:4041".into() })
+        );
+        assert_eq!(find_shown(None, None, None), None, "no node, nothing to say");
+    }
+}
+
+#[cfg(test)]
+mod connections_list_tests {
+    use super::*;
+
+    /// §2: the name you gave wins, then the declared label, then kind and a
+    /// short id. ⛔ **Never the full key**, and a blank name is no name.
+    #[test]
+    fn a_row_is_labelled_by_its_name_then_its_label_then_a_short_id_never_the_key() {
+        let pid = "2KabcdefghijklmnopqrstuvwxyzABCDEFGH";
+        assert_eq!(row_label(Some("Ana"), Some("Firefox tab"), pid), "Ana");
+        assert_eq!(row_label(Some("  "), Some("Firefox tab"), pid), "Firefox tab");
+        let short = row_label(None, None, pid);
+        assert!(!short.contains(pid), "the full peer id is on the row: {short}");
+        assert!(short.contains(&crate::shell::views::short_pid(pid)), "{short}");
+    }
+
+    /// §3: a group is never inferred. Only the desktop's own peer, inside the
+    /// desktop, is *this device*; a person is a name somebody gave.
+    #[test]
+    fn a_row_is_this_device_only_when_known_and_a_person_only_when_named() {
+        assert_eq!(group_of(Some("Ana"), true), RowGroup::ThisDevice);
+        assert_eq!(group_of(Some(" Ana "), false), RowGroup::Person("Ana".into()));
+        assert_eq!(group_of(Some(""), false), RowGroup::NotNamed);
+        assert_eq!(group_of(None, false), RowGroup::NotNamed);
+    }
+
+    /// ⭐⭐ **Q7 step 1: no share to a peer nobody has named.** On the way to a
+    /// share an empty name is refused; a plain rename may clear one.
+    #[test]
+    fn sharing_with_a_peer_nobody_named_asks_for_a_name_and_refuses_an_empty_one() {
+        assert_eq!(save_name_step("", true), NameStep::Refuse);
+        assert_eq!(save_name_step("   ", true), NameStep::Refuse);
+        assert_eq!(save_name_step("Ana", true), NameStep::Save { then_share: true });
+        assert_eq!(save_name_step("", false), NameStep::Save { then_share: false });
+    }
+
+    /// The window's own path through it: Share… on an unnamed peer opens the
+    /// question, not the share; naming it saves the peer (so Files lists them)
+    /// and moves on to the share; Share… on a named peer goes straight there.
+    #[tokio::test]
+    async fn share_on_an_unnamed_peer_names_it_saves_it_and_then_shares() {
+        let peers = Peers::new_direct();
+        let model = PeerConnectionsModel::new(1, peers.default_peer_id().to_string());
+        let pid = "2KAnaPeerId";
+
+        model.share(&peers, pid);
+        let ask = model.name_form.lock().unwrap().clone().expect("Share… on an unnamed peer must ask for a name");
+        assert!(ask.then_share);
+        assert!(model.share_next.lock().unwrap().is_none(), "it went to the share before the peer was named");
+
+        model.save_name(&peers, &format!("{pid}\u{1f} "));
+        assert!(model.name_form.lock().unwrap().as_ref().is_some_and(|a| a.refused), "an empty name was accepted");
+        assert!(model.share_next.lock().unwrap().is_none());
+
+        model.save_name(&peers, &format!("{pid}\u{1f}Ana"));
+        tokio::task::yield_now().await;
+        assert!(model.name_form.lock().unwrap().is_none());
+        assert_eq!(model.share_next.lock().unwrap().as_deref(), Some(pid));
+        assert_eq!(crate::adapters::connectivity::connections::read_name(&peers, pid).as_deref(), Some("Ana"));
+        assert!(
+            crate::adapters::connectivity::connections::read_connections(&peers).iter().any(|c| c.remote_pid == pid),
+            "the named peer is not saved, so Files would not offer them to share with"
+        );
+
+        model.close_share_next();
+        model.share(&peers, pid);
+        assert!(model.name_form.lock().unwrap().is_none(), "a named peer was asked for a name again");
+        assert_eq!(model.share_next.lock().unwrap().as_deref(), Some(pid));
+    }
+
+    /// ⭐ **One order everywhere**: the app-wide `display_name` puts the
+    /// person's name before the label a peer carries, as this window does, so
+    /// Chat, Files and Connections call the desktop's B the same thing.
+    #[tokio::test]
+    async fn the_name_you_gave_beats_the_label_a_peer_carries_everywhere() {
+        let mut peers = crate::adapters::entity::peers::PeerHost::new(Peers::new_direct());
+        peers.register_backend_peer_primary("2KDesk".to_string(), Some("system-backend".to_string()), vec!["ws://127.0.0.1:4042".to_string()]);
+        assert_eq!(crate::shell::views::display_name(&peers, "2KDesk"), "system-backend", "control: the carried label");
+        crate::adapters::connectivity::connections::ConnectionsWriter::new(&peers).set_name("2KDesk", "Home desktop");
+        tokio::task::yield_now().await;
+        assert_eq!(crate::shell::views::display_name(&peers, "2KDesk"), "Home desktop");
+        assert_eq!(row_label(Some("Home desktop"), Some("system-backend"), "2KDesk"), "Home desktop");
+    }
+}
+

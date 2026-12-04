@@ -1,5 +1,11 @@
-//! **A device waiting to be authorized is VISIBLE — wherever you are**
+//! **A device that connected and can see nothing is VISIBLE — wherever you are**
 //! (`B-107` step 3).
+//!
+//! ⭐ **2026-11-30 (e): there is no *authorize* any more** (`REFERENCE-CONNECTIONS-UI`
+//! §5). Its grant and folder Share wrote one policy entry and erased each other,
+//! so what a connected device can see is what you SHARE with it. *Pending* below
+//! now means *connected, and nothing shared with it*. The banner says that, and
+//! the history that follows is why the banner exists at all.
 //!
 //! ## The measurement this answers
 //!
@@ -43,8 +49,7 @@
 //!
 //! ## What this is not
 //!
-//! It is **not** the authorize act (that is `app.rs::handle_authorize_peer`) and
-//! not a second record of who is pending — it reads the one mirror
+//! It is **not** a grant (that is folder Share's) and not a second record of who is pending — it reads the one mirror
 //! `backend_auth` writes. And it is not the desktop's first run: a person still
 //! has to know what the decision means, which is `B-109`'s wizard.
 
@@ -62,20 +67,63 @@ const DISCOVER_MS: f64 = 5_000.0;
 /// The banner's element id — one banner, replaced in place.
 pub const BANNER_ID: &str = "device-auth-banner";
 
-/// How many devices are connected to `backend_pid` and waiting to be
-/// authorized, read from the mirror `backend_auth` writes.
+/// ⭐⭐ **The Requests: the one list the banner counts and Connections shows**
+/// (`REFERENCE-CONNECTIONS-UI` §5; `AP83`, *counts and shows must agree*).
 ///
-/// ⚠ **`0` covers two situations and that is correct here**: nobody is waiting,
-/// and we have not managed to look. Both mean *do not tell the person somebody
-/// is waiting* — the honest direction for a banner, and the error itself is
-/// already reported where it can be acted on (the Authorizations card's own
-/// `error` row).
-pub fn pending_count(peers: &Peers, system_pid: &str, backend_pid: &str) -> usize {
+/// A request is a connection to `backend_pid` that is **live now**, sees nothing
+/// yet, **and** that nobody has answered: not ignored, not named (a named peer is
+/// somebody you know, and lives under Known peers), and not one of this app's own
+/// peers (this tab's peer is never a request). The row's peer id is `None` until
+/// the desktop's session record has been read (`peer_auth::peer_id_from_session`).
+///
+/// ⛔ **Live, by the kernel's liveness record** (`peer_auth::STATUS_PREFIX`). B's
+/// session records are everyone who ever connected; read as requests, they put
+/// eight past connections on the operator's desktop (11-30 (i)). The ones that
+/// are not live are [`earlier`]'s.
+///
+/// ⚠ **Empty covers two situations and that is correct here**: nobody is waiting,
+/// and we have not managed to look. Both mean *do not tell the person somebody is
+/// waiting*: the honest direction for a banner. The read's own error is shown
+/// where it can be acted on.
+pub fn requests(peers: &Peers, system_pid: &str, backend_pid: &str) -> Vec<crate::adapters::desktop::peer_auth::PeerAuthRow> {
+    unanswered(peers, system_pid, backend_pid).into_iter().filter(|r| r.live).collect()
+}
+
+/// **Connected to this desktop before**: unanswered connections B is not
+/// connected to now. Not requests (nobody is waiting) and not counted by the
+/// banner, but still a peer a person may name, share with or ignore, so they are
+/// listed, folded, below the Requests.
+pub fn earlier(peers: &Peers, system_pid: &str, backend_pid: &str) -> Vec<crate::adapters::desktop::peer_auth::PeerAuthRow> {
+    unanswered(peers, system_pid, backend_pid).into_iter().filter(|r| !r.live).collect()
+}
+
+/// Connections to `backend_pid` that see nothing and nobody has answered.
+fn unanswered(peers: &Peers, system_pid: &str, backend_pid: &str) -> Vec<crate::adapters::desktop::peer_auth::PeerAuthRow> {
     let path = crate::app_paths::backend_auth_entry_path(crate::app_paths::APP_ID, system_pid, backend_pid);
-    peers
+    let Some(obs) = peers
         .get_entity(system_pid, &path)
-        .map(|e| crate::adapters::desktop::backend_auth::BackendAuthObservation::from_entity(&e).pending().count())
-        .unwrap_or(0)
+        .map(|e| crate::adapters::desktop::backend_auth::BackendAuthObservation::from_entity(&e))
+    else {
+        return Vec::new();
+    };
+    let ours = peers.peer_ids();
+    obs.pending()
+        .filter(|r| !crate::adapters::connectivity::connections::is_ignored(peers, &r.peer_id))
+        .filter(|r| match &r.remote_pid {
+            Some(pid) => {
+                pid != system_pid
+                    && !ours.iter().any(|p| p == pid)
+                    && crate::adapters::connectivity::connections::read_name(peers, pid).is_none()
+            }
+            None => true,
+        })
+        .cloned()
+        .collect()
+}
+
+/// How many [`requests`] there are: what the banner says.
+pub fn pending_count(peers: &Peers, system_pid: &str, backend_pid: &str) -> usize {
+    requests(peers, system_pid, backend_pid).len()
 }
 
 /// The app-lifetime watcher: who to ask, when to ask, and what the answer means
@@ -119,6 +167,10 @@ impl PendingDevices {
             &system_pid,
             crate::app_paths::backend_auth_prefix(crate::app_paths::APP_ID, &system_pid),
         );
+        // `requests` also reads who is named and who is ignored: an Ignore or a
+        // name has to take the banner down without a window open.
+        peers.watch_prefix(&mut watch, &system_pid, crate::app_paths::peer_names_prefix(crate::app_paths::APP_ID, &system_pid));
+        peers.watch_prefix(&mut watch, &system_pid, crate::app_paths::ignored_peers_prefix(crate::app_paths::APP_ID, &system_pid));
         Self {
             system_pid,
             backend_pid: std::rc::Rc::new(std::cell::RefCell::new(None)),
@@ -245,8 +297,8 @@ fn render_banner(
     );
     if let Ok(text) = doc.create_element("span") {
         text.set_text_content(Some(&crate::i18n::t(
-            "deviceauth.waiting",
-            &[("n", &pending.to_string())],
+            "deviceauth.connected",
+            &[],
         )));
         let _ = text.set_attribute("style", "flex:1;");
         let _ = banner.append_child(&text);
@@ -311,15 +363,15 @@ mod tests {
             &peers,
             &sys,
             vec![
-                PeerAuthRow { peer_id: "aa".into(), state: AuthState::Pending },
-                PeerAuthRow { peer_id: "bb".into(), state: AuthState::Authorized },
-                PeerAuthRow { peer_id: "cc".into(), state: AuthState::Pending },
+                PeerAuthRow { peer_id: "aa".into(), state: AuthState::Pending, live: true, ..Default::default() },
+                PeerAuthRow { peer_id: "bb".into(), state: AuthState::Authorized, live: true, ..Default::default() },
+                PeerAuthRow { peer_id: "cc".into(), state: AuthState::Pending, live: true, ..Default::default() },
             ],
         );
         assert_eq!(pending_count(&peers, &sys, BACKEND), 2, "authorized rows were counted as waiting");
 
         // Every device authorized ⇒ nothing to say.
-        seed(&peers, &sys, vec![PeerAuthRow { peer_id: "aa".into(), state: AuthState::Authorized }]);
+        seed(&peers, &sys, vec![PeerAuthRow { peer_id: "aa".into(), state: AuthState::Authorized, live: true, ..Default::default() }]);
         assert_eq!(pending_count(&peers, &sys, BACKEND), 0);
 
         // A failed read is a mirror with an error and no rows — and it is still
@@ -339,6 +391,60 @@ mod tests {
                 .unwrap(),
         );
         assert_eq!(pending_count(&peers, &sys, BACKEND), 0);
+    }
+
+    /// ⭐⭐ **Ignore, a name, and this app's own peer each take a row off the
+    /// Requests, and the banner's count with it** (`AP83`: the count and the list
+    /// are one function, so they cannot disagree).
+    #[tokio::test]
+    async fn ignored_named_and_own_peers_are_not_requests_and_not_counted() {
+        let peers = Peers::new_direct();
+        let sys = peers.system_peer_id().to_string();
+        let row = |hex: &str, pid: Option<&str>| PeerAuthRow {
+            peer_id: hex.into(),
+            state: AuthState::Pending,
+            remote_pid: pid.map(String::from),
+            live: true,
+            ..Default::default()
+        };
+        seed(
+            &peers,
+            &sys,
+            vec![
+                row("aa", Some("2KAna")),
+                row("bb", Some("2KBo")),
+                row("cc", None),
+                row("dd", Some(&sys)),
+                row("ee", Some("2KEve")),
+            ],
+        );
+        assert_eq!(pending_count(&peers, &sys, BACKEND), 4, "this app's own peer was a request");
+        let w = crate::adapters::connectivity::connections::ConnectionsWriter::new(&peers);
+        w.ignore("bb");
+        w.set_name("2KEve", "Eve");
+        tokio::task::yield_now().await;
+        let left: Vec<String> = requests(&peers, &sys, BACKEND).into_iter().map(|r| r.peer_id).collect();
+        assert_eq!(left, vec!["aa".to_string(), "cc".to_string()], "an ignored or a named peer is still a request");
+        assert_eq!(pending_count(&peers, &sys, BACKEND), left.len(), "the banner counts a different list from the one shown");
+    }
+
+    /// ⭐⭐ **A request is somebody connected NOW** (11-30 (i)). B's session
+    /// records are everyone who ever connected; the ones B is not connected to
+    /// are *earlier*, listed but never counted, so the banner says nobody is
+    /// waiting when nobody is.
+    #[tokio::test]
+    async fn only_a_live_connection_is_a_request_and_the_rest_are_earlier() {
+        let peers = Peers::new_direct();
+        let sys = peers.system_peer_id().to_string();
+        let row = |hex: &str, live: bool| PeerAuthRow { peer_id: hex.into(), live, ..Default::default() };
+        seed(&peers, &sys, vec![row("aa", true), row("bb", false), row("cc", false)]);
+        let keys = |rows: Vec<PeerAuthRow>| rows.into_iter().map(|r| r.peer_id).collect::<Vec<_>>();
+        assert_eq!(keys(requests(&peers, &sys, BACKEND)), ["aa"], "a past connection was a request");
+        assert_eq!(pending_count(&peers, &sys, BACKEND), 1, "the banner counted somebody who is not there");
+        assert_eq!(keys(earlier(&peers, &sys, BACKEND)), ["bb", "cc"], "a past connection vanished instead of moving down");
+        crate::adapters::connectivity::connections::ConnectionsWriter::new(&peers).ignore("bb");
+        tokio::task::yield_now().await;
+        assert_eq!(keys(earlier(&peers, &sys, BACKEND)), ["cc"], "Ignore does not reach an earlier connection");
     }
 
     /// ⛔ **D27, as a gate on the construction rather than on the symptom.** The

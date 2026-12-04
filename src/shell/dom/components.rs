@@ -181,6 +181,13 @@ pub fn select(ctx: &util::DomCtx, options: &[(&str, &str)], selected: &str, even
     sel
 }
 
+/// [`select`], sized to its options, for a choice inside a row.
+pub fn select_inline(ctx: &util::DomCtx, options: &[(&str, &str)], selected: &str, event: &str) -> Element {
+    let sel = select(ctx, options, selected, event);
+    sel.set_attribute("style", theme::SELECT_INLINE).ok();
+    sel
+}
+
 /// THE checkbox row: a `LABEL_CHOICE` label wrapping the box + text, firing
 /// `event` on change. `name` doubles as the `data-field` hook (the repo's
 /// submit-time-read + e2e convention) — always pass one.
@@ -384,7 +391,6 @@ impl ConnState {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum AuthState {
     Authorized,
-    Pending,
     NotAuthorized,
     Unverified,
 }
@@ -405,7 +411,6 @@ impl AuthState {
     fn parts(self) -> (&'static str, &'static str, &'static str) {
         match self {
             AuthState::Authorized => ("\u{2713}", "chip.authorized", "var(--status-ok,#4c4)"), // ✓
-            AuthState::Pending => ("\u{2022}", "chip.pending", "var(--text-dim,#888)"),         // •
             AuthState::NotAuthorized => ("\u{26d4}", "chip.not_authorized", "var(--status-err,#f66)"), // ⛔
             AuthState::Unverified => ("\u{2022}", "chip.not_verified", "var(--text-dim,#888)"), // •
         }
@@ -910,6 +915,155 @@ pub fn td(child: &Element) -> Element {
     .ok();
     util::append(&cell, child);
     cell
+}
+
+// --- The file listing ---------------------------------------------------------
+// ⭐⭐ **Every surface that lists files or folders draws them through these** —
+// My files and an app's place, Shared with me, saves, the files you offer. They
+// used to be four tables built four ways, and a person saw it: a hover and an
+// icon in one, a glyph and a bare row in the next (operator, 2026-11-30). One
+// shape: the kind's icon and the name (a folder's name opens it), the columns
+// the surface needs, then the row's acts, shown on the row pointed at.
+
+/// One column after the name: a short fact ([`FileCell::Text`], muted and
+/// unwrapped; `numeric` aligns it to the end) or a control ([`FileCell::El`]).
+pub enum FileCell {
+    Text { text: String, numeric: bool },
+    El(Element),
+}
+
+/// One row of a [`file_list`].
+pub struct FileRow<'a> {
+    pub group: crate::base::file_types::Group,
+    pub name: &'a str,
+    /// The second line under the name: where it came from, whose app it is.
+    pub detail: Option<&'a str>,
+    /// One per header between the name and the acts.
+    pub cells: Vec<FileCell>,
+    /// `(event, value)` the name raises when pressed — a folder opening.
+    pub open: Option<(&'a str, &'a str)>,
+    /// The acts, from [`file_actions`].
+    pub actions: Option<Element>,
+}
+
+/// What a caller hangs its `data-*` hooks on.
+pub struct FileRowEls {
+    pub tr: Element,
+    /// The name's button, when the row opens.
+    pub open: Option<Element>,
+}
+
+/// The listing: the name's header, then one `(header, numeric)` per
+/// [`FileCell`]; the acts' column is added. Returns `(table, tbody)` for
+/// [`file_row`]s.
+pub fn file_list(name: &str, columns: &[(&str, bool)]) -> (Element, Element) {
+    let table = util::create_element_with_class("table", "fm-list");
+    let thead = util::create_element("thead");
+    let htr = util::create_element("tr");
+    let th = util::create_element("th");
+    util::set_text(&th, name);
+    util::append(&htr, &th);
+    for (h, numeric) in columns {
+        let th = util::create_element_with_class("th", if *numeric { "fm-num" } else { "fm-kind" });
+        util::set_text(&th, h);
+        util::append(&htr, &th);
+    }
+    util::append(&htr, &util::create_element("th"));
+    util::append(&thead, &htr);
+    util::append(&table, &thead);
+    let tbody = util::create_element("tbody");
+    util::append(&table, &tbody);
+    (table, tbody)
+}
+
+/// The box a row's acts go in — plain buttons, revealed on the row pointed at
+/// or tabbed into (a touch screen has no hover, so there they stay).
+pub fn file_actions() -> Element {
+    util::create_element_with_class("div", "fm-actions")
+}
+
+/// A plain act for a [`file_actions`] box.
+pub fn file_action(label: &str) -> Element {
+    button_el(label, ButtonKind::Plain)
+}
+
+pub fn file_row(ctx: &util::DomCtx, row: FileRow<'_>) -> FileRowEls {
+    let tr = util::create_element("tr");
+    let name_td = util::create_element("td");
+    let name = util::create_element_with_class("div", "fm-name");
+    let text = util::create_element_with_class("span", "fm-name-text");
+    let title = util::create_element("span");
+    util::set_text(&title, row.name);
+    util::append(&text, &title);
+    if let Some(d) = row.detail {
+        let el = util::create_element_with_class("span", "fm-detail");
+        util::set_text(&el, d);
+        util::append(&text, &el);
+    }
+    let icon = crate::shell::dom::icons::file_icon(row.group);
+    let open = row.open.map(|(event, value)| {
+        let b = button_el("", ButtonKind::Plain);
+        util::append(&b, &icon);
+        util::append(&b, &text);
+        ctx.on_window_event(&b, "click", event, value);
+        util::append(&name, &b);
+        b
+    });
+    if open.is_none() {
+        util::append(&name, &icon);
+        util::append(&name, &text);
+    }
+    util::append(&name_td, &name);
+    util::append(&tr, &name_td);
+    for cell in row.cells {
+        match cell {
+            FileCell::Text { text, numeric } => {
+                let td = util::create_element_with_class("td", if numeric { "fm-num" } else { "fm-kind" });
+                util::set_text(&td, &text);
+                util::append(&tr, &td);
+            }
+            FileCell::El(el) => {
+                let td = util::create_element_with_class("td", "fm-kind");
+                util::append(&td, &el);
+                util::append(&tr, &td);
+            }
+        }
+    }
+    let acts_td = util::create_element("td");
+    if let Some(a) = row.actions {
+        util::append(&acts_td, &a);
+    }
+    util::append(&tr, &acts_td);
+    FileRowEls { tr, open }
+}
+
+/// Where in a listing you are: each step but the last goes back to it, the
+/// last is here. A step is `(label, event, value)`. Returns the trail and the
+/// steps' buttons, in order, for their hooks.
+pub fn file_crumbs(ctx: &util::DomCtx, steps: &[(&str, &str, &str)]) -> (Element, Vec<Element>) {
+    let row = util::create_element_with_class("nav", "fm-crumbs");
+    let mut links = Vec::new();
+    for (i, (label, event, value)) in steps.iter().enumerate() {
+        if i > 0 {
+            let sep = util::create_element_with_class("span", "fm-crumb-sep");
+            sep.set_attribute("aria-hidden", "true").ok();
+            util::set_text(&sep, "\u{203a}"); // i18n-ignore — a path separator, not prose
+            util::append(&row, &sep);
+        }
+        if i + 1 == steps.len() {
+            let here = util::create_element_with_class("span", "fm-crumb-here");
+            here.set_attribute("data-field", "files-crumb-here").ok();
+            here.set_attribute("aria-current", "location").ok();
+            util::set_text(&here, label);
+            util::append(&row, &here);
+        } else {
+            let b = button_el(label, ButtonKind::Plain);
+            ctx.on_window_event(&b, "click", event, value);
+            util::append(&row, &b);
+            links.push(b);
+        }
+    }
+    (row, links)
 }
 
 // --- Non-content states (S5) ------------------------------------------------

@@ -223,7 +223,7 @@ impl EntityApp {
     /// caller-facing arm choice; post-connect type-fetch is still
     /// arm-specific because the worker uses the wire-shape proxy
     /// directly (avoids re-encoding through `entity_handler`).
-    pub(super) fn handle_connect_peer(&self, peer_id: String, addr: String) {
+    pub(super) fn handle_connect_peer(&self, peer_id: String, addr: String, expect: Option<String>) {
         // C7/AP2: connect FROM the window's bound peer, not the primary.
         // A Peer-scoped Peer Connections window can be bound to a
         // non-primary peer; routing through the primary was a reachable
@@ -266,27 +266,32 @@ impl EntityApp {
 
         log.log(format!("Connecting to {}...", addr));
 
-        // Snapshot other remembered identities already recorded at THIS address.
-        // A network address hosts one peer at a time, so once the (possibly
-        // re-provisioned) backend answers with its current id, any *other* id at
-        // the same address is definitively stale — prune it so reconnecting
-        // REPLACES the dead row instead of piling up a new one (the "four dead
-        // peers" bug).
+        // Remembered identities already recorded at THIS address, and what the
+        // dial does about them: a typed Connect evicts them all and replaces
+        // the dead ones (a re-provisioned backend, the "four dead peers" bug);
+        // a Reconnect evicts only the row pressed and removes nothing (the
+        // operator's "the row disappears on one click", 11-30 (f)). The
+        // decision is `DialPlan`, pure and tested natively.
         #[cfg(target_arch = "wasm32")]
-        let same_addr_pids: Vec<String> = crate::adapters::connectivity::connections::read_connections(&self.peer_manager)
-            .into_iter()
-            .filter(|c| c.addr == addr)
-            .map(|c| c.remote_pid)
-            .collect();
+        let plan = crate::adapters::runtime::connect_attempt::DialPlan::new(
+            expect.as_deref(),
+            crate::adapters::connectivity::connections::read_connections(&self.peer_manager)
+                .into_iter()
+                .filter(|c| c.addr == addr)
+                .map(|c| c.remote_pid)
+                .collect(),
+        );
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = expect;
 
-        // Evict any pooled connection to a peer remembered at THIS address
-        // BEFORE reconnecting. `connect_peer` ends in an insert-if-absent pool
-        // insert, so without this a repeat Connect silently keeps the existing
-        // (often dead) connection — the "shows connected, but I must reconnect,
-        // and even that's inconsistent" bug (`BUGLOG-2026-07-14` B3/B4/B5). A
-        // fresh connect (no remembered pid here) evicts nothing and is unchanged.
+        // Evict BEFORE reconnecting. `connect_peer` ends in an insert-if-absent
+        // pool insert, so without this a repeat Connect silently keeps the
+        // existing (often dead) connection — the "shows connected, but I must
+        // reconnect, and even that's inconsistent" bug (`BUGLOG-2026-07-14`
+        // B3/B4/B5). A fresh connect (no remembered pid here) evicts nothing.
         #[cfg(target_arch = "wasm32")]
-        let evictions: Vec<_> = same_addr_pids
+        let evictions: Vec<_> = plan
+            .evict
             .iter()
             .map(|stale| self.peer_manager.disconnect_peer(&pid, stale))
             .collect();
@@ -323,16 +328,10 @@ impl EntityApp {
             // remembered + one-tap reconnectable (§13.2). `addr` was moved
             // in for exactly this.
             connections.add(&remote_pid);
-            // Prune stale identities that were remembered at this same address
-            // (a re-provisioned / wiped backend). The address just answered as
-            // `remote_pid`, so any other id here is dead — drop it so the
-            // known-devices list collapses to the one live row. (The pre-connect
-            // eviction already tore down its pooled connection, so the kernel
-            // read-model shows it disconnected; no app liveness write needed.)
-            for old in &same_addr_pids {
-                if old != &remote_pid {
-                    connections.remove(old);
-                }
+            // Drop the identities that did not answer, if this was a typed
+            // Connect; a Reconnect drops nothing (`DialPlan::prune`).
+            for old in plan.prune(&remote_pid) {
+                connections.remove(&old);
             }
             // Reactive liveness is the kernel's now: `connect_and_pool` wrote
             // `system/peer/status = connected` for this handshake, which the
@@ -343,7 +342,7 @@ impl EntityApp {
             // produced was filtered out of Known devices as infrastructure. The
             // filter is gone, but a connect must still name who answered — an
             // address can resolve to a peer whose row the user isn't watching.
-            attempt.set_connected(&addr, &remote_pid);
+            attempt.set_outcome(&addr, plan.outcome(&remote_pid));
             wake(&watchers);
 
             let uri = format!("entity://{}/system/tree", remote_pid);

@@ -295,17 +295,20 @@ BOOT = ("const l=document.getElementById('dom-layer');const r=l&&(l.shadowRoot||
         "return r&&r.querySelector('button.spawn-btn')?'booted':'no';")
 
 def spawn_script(label):
+    """Click the palette button for the window whose identity key (`data-window-type`)
+    or caption is `label`. The key first: a caption is renamed and translated
+    (*Peer Connections* -> *Connections*, 2026-11-30 (h)), a key is neither."""
     return ("const l=document.getElementById('dom-layer');const r=l.shadowRoot||l;"
             "for(const b of r.querySelectorAll('button.spawn-btn')){"
-            f"if(b.textContent.trim()==='+ {label}'){{b.click();return 'clicked';}}}}"
+            f"if(b.getAttribute('data-window-type')==='{label}'||b.textContent.trim()==='+ {label}'){{b.click();return 'clicked';}}}}"
             "return 'no-btn';")
 
 def _windows(title):
-    """Collect every open window titled `title` into `out`, in DOM order."""
+    """Collect every open window whose identity key or title is `title` into `out`, in DOM order."""
     return ("const l=document.getElementById('dom-layer');const r=l.shadowRoot||l;"
             "const out=[];for(const sec of r.querySelectorAll('section.window')){"
             "const h=sec.querySelector('header h3');"
-            f"if(h&&h.textContent.trim()==='{title}')out.push(sec);}}")
+            f"if(sec.getAttribute('data-window-type')==='{title}'||(h&&h.textContent.trim()==='{title}'))out.push(sec);}}")
 
 def field_text(title, field):
     """textContent of `[data-field]` in the LAST window titled `title`."""

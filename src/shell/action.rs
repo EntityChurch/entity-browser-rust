@@ -79,7 +79,9 @@ pub enum Action {
     /// routes through it), not the primary's. A Peer-scoped window can be
     /// bound to a non-primary peer, so defaulting to primary here was a
     /// reachable peer-scoping bug (AP2 / D15).
-    ConnectPeer { peer_id: String, addr: String },
+    /// `expect`: the peer a **Reconnect** was pressed on; `None` for a typed
+    /// Connect. See `connect_attempt::DialPlan` for why the two differ.
+    ConnectPeer { peer_id: String, addr: String, expect: Option<String> },
     /// Forget a remembered connection — drop its known-devices row so a stale /
     /// dead backend stops cluttering the list. `remote_pid` is the entry to
     /// remove from the connections registry (+ its health mirror).
@@ -192,18 +194,6 @@ pub enum Action {
         file_id: String,
         filename: String,
         store: crate::domain::files::user_files::PrivateStore,
-    },
-    /// Authorize a connected peer on a backend under a grant **profile**
-    /// (`§2.2`, `§3 Step 3.3`). Authors `system/capability/policy/{target}` on B
-    /// via the capability `configure` op (S's manager cap), then stamps the
-    /// S-side `authz` mirror and re-refreshes. The grant applies on the target's
-    /// **next handshake** (the design's fresh-reconnect constraint, §3 Step 4).
-    /// `target_pid` is keyed as B's session reports it (identity-hash hex).
-    AuthorizePeer {
-        local_peer_id: String,
-        backend_pid: String,
-        target_pid: String,
-        profile: String,
     },
 
     /// Run an L1 query via the typed `ctx.query()` helper

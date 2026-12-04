@@ -14,3 +14,4 @@ backend/src/signaling_node.rs:struct NodeMount
 dispatch/src/dispatch_handle.rs:struct Guard
 files-handler/src/lib.rs:const CONTENT_RESPONSE
 files-handler/src/lib.rs:const GET_REQUEST_TYPE
+files-host/src/person_files.rs:struct PeerFolderListing

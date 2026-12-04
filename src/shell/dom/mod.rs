@@ -108,6 +108,9 @@ struct WindowSectionState {
     /// Persists across section *rebuilds* (the whole point) so
     /// async-completion rebuilds don't clobber typing.
     drafts: util::DraftsMap,
+    /// Open file choosers — like `drafts`, kept across rebuilds
+    /// ([`util::ChooserSlots`]).
+    choosers: util::ChooserSlots,
 }
 
 /// Pixels between neighbouring tiles, and half that at the surface's edges.
@@ -1665,6 +1668,11 @@ impl DomRenderer {
     fn append_spawn_button(&self, parent: &Element, wtype: &WindowType, system_pid: &str) {
         let btn = util::create_element_with_class("button", "spawn-btn");
         util::set_text(&btn, &format!("+ {}", wtype.display_name()));
+        // The window's identity key, which a rename of its caption does not
+        // move. A gate finds the button by this, never by translated text
+        // (11-30 (h): *Peer Connections* → *Connections* reddened two gates
+        // that matched the caption).
+        btn.set_attribute("data-window-type", wtype.name).ok();
         let actions_rc = self.pending_actions.clone();
         let rp = self.repaint.clone();
         let name: &'static str = wtype.name;
@@ -2453,6 +2461,9 @@ impl DomRenderer {
                 if !pid.is_empty() {
                     util::set_attr(&section_el, "data-peer-id", pid);
                 }
+                // The window's identity key, as on its palette button: a gate
+                // finds a window by this, never by its translated title.
+                util::set_attr(&section_el, "data-window-type", win.view.type_name());
                 // Prepend (not append): newest window shows at the TOP of the
                 // stack, so a fresh spawn is immediately visible instead of
                 // pushed to the bottom of a scrolled window-area (and the
@@ -2475,6 +2486,7 @@ impl DomRenderer {
                         drafts: std::rc::Rc::new(std::cell::RefCell::new(
                             std::collections::HashMap::new(),
                         )),
+                        choosers: Default::default(),
                     },
                 );
             }
@@ -2673,6 +2685,7 @@ impl DomRenderer {
                 repaint,
                 closures: state.closures.clone(),
                 drafts: state.drafts.clone(),
+                choosers: state.choosers.clone(),
                 dial_markers: dial_markers.clone(),
                 connect_attempt: connect_attempt.clone(),
                 offer_attempt: offer_attempt.clone(),

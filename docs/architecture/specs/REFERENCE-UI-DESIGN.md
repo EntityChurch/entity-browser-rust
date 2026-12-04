@@ -117,6 +117,14 @@ as a separate word — they are just the three states above, said inconsistently
 File Transfer's access chip is a **read-only reflection** of Authorization, not
 its own vocabulary.
 
+⭐ **Superseded for connections by `REFERENCE-CONNECTIONS-UI.md`** (2026-11-30): the
+table above drifted into ten places and four derivations of *can't reach*. That
+reference holds the states (§4 Reach, §5 Admission, §6 Sync), the words (§8),
+and the one home (the Connections window). Two clauses S4 lacked, earned there:
+**a state's words belong to one lens** (a folder's sync line may not say
+*couldn't reach them* about someone who was reached and refused), and **no
+string names a window for a job it does not do.**
+
 ### S5 — Feedback, the write-refresh rule, and the four states
 - **Every action confirms in place** — a result line, a state change, or a
   toast; never silent.

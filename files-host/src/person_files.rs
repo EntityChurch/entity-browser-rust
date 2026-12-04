@@ -62,43 +62,38 @@
 //! | **F-5** a directory is inferred; a record holds an empty one | [`DIRECTORY_TYPE`], [`FolderListing::empty_directories`] |
 //! | **F-8** a reader checks the type before decoding, and one bad row costs that row | [`read_record`], [`read_folder`] |
 //!
-//! ## ⛔ F-6 — what we may NOT do yet, and the grep that discharges it
+//! ## ⛔ F-6 — a folder serves only bytes delivered into it
 //!
-//! F-6 (*a folder serves only bytes delivered into it*) is **ruled in direction
-//! and open in mechanism**: its mechanism is `EXTENSION-REVISION` §8.6a, which
-//! an independent review found defeatable through a binding primitive that
-//! binds a hash nobody supplied. Until that lands, a host building this
-//! convention MUST NOT serve a file's bytes on the strength of a record naming
-//! them alone **where the record could have been bound by another party**.
+//! F-6 is **ruled in direction and open in mechanism** (`EXTENSION-REVISION`
+//! §8.6a); `APP-CONVENTION-FILES` A5-2 lets a host *"admit by its own record of
+//! what it placed"*, and that is what this host does: **the ledger**
+//! ([`delivered_path`], outside `files/`, never synced, never granted).
 //!
-//! ⇒ **It does not bite here yet, and here is why, stated so it can be
-//! checked rather than believed.** A record under `files/` in this tree arrives
-//! one of two ways:
+//! ⛔ **What this paragraph said until 2026-11-29 was false.** It said a record
+//! another party bound (a *Can edit* member's pull, case 3 below) had its bytes
+//! *"only through `hold_from` from that peer"*. `file_offer::hold_into` read our
+//! own store FIRST, so a record naming a hash we held for another folder was
+//! walked as held, called kept, and served to everyone the folder is shared
+//! with. The gate it cited checked grants, and the write came in by a pull.
 //!
-//! 1. [`place_bytes`], whose caller supplies the bytes;
-//! 2. ⚠ **since 2026-11-11, a `pull` into a folder this peer keeps**
-//!    (`crate::folder_sync`), which binds the *owner's* records. Their bytes
-//!    are held only through `file_offer::hold_from`, which fetches them **from
-//!    that owner** and verifies them by reassembly before ingest, so a kept
-//!    record's bytes were delivered by the party whose folder it is. A record
-//!    whose bytes did not arrive stays unheld, and `folder_sync` says *not
-//!    kept* instead of serving it.
-//! 3. ⚠ **since 2026-11-11 (two-way), a `pull` into a folder of OUR OWN from
-//!    a peer's kept copy of it** (`folder_sync::follow_back_for`). Those
-//!    records were bound by **another party**, which is exactly F-6's case.
-//!    What holds it: the owner follows only a copy it itself let that peer
-//!    sync (its own share, read from its own tree, never the peer's claim
-//!    alone), and the bytes come only through `hold_from` **from that peer**,
-//!    verified by reassembly — so the party that bound a record delivered its
-//!    bytes, and is one the person chose to sync with. ⇒ *Sync it with them*
-//!    **is** write authority over the folder, and its copy says so.
+//! A blob is delivered into a folder — and [`mark_delivered`] is written — only:
+//! 1. by [`place_stream`] / [`place_bytes`], whose caller supplies the bytes;
+//! 2. by a move from a folder it was delivered into (`app_fs::move_entry`);
+//! 3. by `folder_sync::hold`, when the member whose version names it **served
+//!    its manifest at its own path** (`file_offer::hold_into`, `Holder::File`);
+//! 4. once, at the ledger's beginning, for every record already bound
+//!    (`entity_browser_files_handler::admit_what_is_bound`) — what was served
+//!    before is still served.
 //!
-//! And **no share this host authors takes writes**: `share::policy_entries`
-//! grants `fetch` / `fetch-entities`, never `put`, on a files prefix. The day
-//! either of those stops being true, this paragraph is false and
-//! [`read_bytes`] needs the delivery check. **The greps are `policy_entries` +
-//! `ShareTarget::Prefix`, and `hold_from`'s callers**; the row that owns it is
-//! `B-106`.
+//! **Read on every road:** the handler's `get-request` (its step 4), and our own
+//! surfaces through [`read_bytes`] / [`read_blob`] / [`read_range`]. An
+//! undelivered record is F-6's kind 2: listed, with no bytes.
+//!
+//! ⚠ **What it does not close:** the chunks a delivered manifest lists may still
+//! come from our store (`B-60`'s delta), so a member that holds a manifest
+//! without its chunks could have us supply them. Nothing in this host leaves a
+//! manifest without its chunks (`hold_into` keeps the manifest last); the
+//! lasting answer is still writes through the handler (`B-189` S6).
 //!
 //! ## Where the bytes live, and who may read them (`B-189`)
 //!
@@ -133,6 +128,8 @@ pub const FOLDER_TYPE: &str = "app/files/folder";
 /// `app/files/file` and F-2's record live in the files handler's package, which
 /// reads them on both arms (`entity_browser_files_handler`).
 pub use entity_browser_files_handler::{FileRecord, FILE_TYPE};
+/// F-6's ledger — the handler reads it, so it is defined there.
+pub use entity_browser_files_handler::{delivered_entity, delivered_path, folder_of};
 use entity_browser_files_handler::{body_of, field};
 
 /// `app/files/directory` — a record with no fields, bound at a directory's path
@@ -1134,6 +1131,9 @@ where
     }
     let peer_id = dispatch.local_peer_id();
     let blob = file_offer::ingest_stream(dispatch, NAMESPACE, size, read).await?;
+    // F-6: the caller supplied these bytes, so they are delivered into this
+    // folder — before the record, so the record is never served short of it.
+    mark_delivered(dispatch, folder_id, &blob.content_hash).await?;
     let record = FileRecord {
         content: blob.content_hash,
         size,
@@ -1256,6 +1256,30 @@ pub async fn list_keys(
     }
 }
 
+/// [`list_keys`], keeping what the listing says about each child — whether
+/// something is bound there and whether anything is under it (`B-226`).
+pub async fn list_children(
+    dispatch: &DispatchHandle,
+    peer: Option<&str>,
+    prefix: &str,
+) -> Result<Vec<entity_browser_dispatch::remote_read::ListingChild>, entity_browser_dispatch::remote_read::RemoteReadError> {
+    match peer {
+        Some(peer) => entity_browser_dispatch::remote_read::list_children_at(dispatch, peer, prefix).await,
+        None => {
+            use entity_browser_dispatch::remote_read::{classify, empty_params, resource_opts, ReadOutcome, RemoteReadError};
+            let result = dispatch
+                .execute("system/tree".to_string(), "get".to_string(), empty_params(), resource_opts(prefix))
+                .await
+                .map_err(|detail| RemoteReadError::Unreachable { detail })?;
+            match classify(result.status, prefix) {
+                ReadOutcome::Served => entity_browser_dispatch::remote_read::listing_children(&result.result, prefix),
+                ReadOutcome::Absent => Ok(Vec::new()),
+                ReadOutcome::Refused(e) => Err(e),
+            }
+        }
+    }
+}
+
 async fn walk_folder(
     dispatch: &DispatchHandle,
     peer: Option<&str>,
@@ -1277,47 +1301,189 @@ async fn walk_folder(
     // we commit against ourselves (`D23`'s class), so the two caps are explicit
     // and a listing that hit one **says so** rather than returning a short
     // answer that looks complete.
+    //
+    // ⭐ **The listing already says what each child is** (`EXTENSION-TREE`: `hash`
+    // = bound here, `has_children` = something under it, independently). So a
+    // record is read only where one is bound, and a prefix is listed only where
+    // something is under it — about one round trip per file, where reading every
+    // child and listing every child cost two (`B-226`).
     let mut queue = vec![(root.clone(), 0usize)];
     while let Some((prefix, depth)) = queue.pop() {
         if depth > MAX_PEER_FOLDER_DEPTH || out.files.len() >= MAX_PEER_FOLDER_ROWS {
             out.truncated = true;
             continue;
         }
-        for key in list_keys(dispatch, peer, &prefix).await? {
+        for child in list_children(dispatch, peer, &prefix).await? {
             // The listing answers a child's own segment; the path is ours to
             // build, from the prefix we asked about.
-            let path = format!("{prefix}{key}");
+            let path = format!("{prefix}{}", child.name);
             let Some(rel) = path.strip_prefix(&root) else { continue };
             if rel.is_empty() || rel == FOLDER_RECORD {
                 continue;
             }
-            // ⛔ F-8 one layer out: a row we cannot read costs that row. A
-            // refusal on the *listing* is fatal (above); a single unreadable
-            // record is not, and dropping the listing for it would hide every
-            // readable file.
-            let entity = tree_get(dispatch, peer, &path).await.ok().flatten();
-            match entity.as_ref().map(read_record) {
-                Some(Ok(Record::File(record))) => {
-                    out.files.push(FolderFile { rel: rel.to_string(), record })
+            if child.bound {
+                // ⛔ F-8 one layer out: a row we cannot read costs that row. A
+                // refusal on the *listing* is fatal (above); a single unreadable
+                // record is not, and dropping the listing for it would hide every
+                // readable file.
+                let entity = tree_get(dispatch, peer, &path).await.ok().flatten();
+                match entity.as_ref().map(read_record) {
+                    Some(Ok(Record::File(record))) => {
+                        out.files.push(FolderFile { rel: rel.to_string(), record })
+                    }
+                    Some(Ok(Record::Directory)) => out.empty_directories.push(rel.to_string()),
+                    Some(Ok(Record::Folder(_))) | Some(Err(_)) => {
+                        out.unreadable.push(rel.to_string());
+                    }
+                    None => {}
                 }
-                Some(Ok(Record::Directory)) => out.empty_directories.push(rel.to_string()),
-                Some(Ok(Record::Folder(_))) | Some(Err(_)) => {
-                    out.unreadable.push(rel.to_string());
-                }
-                // ⭐ **No entity at that exact path = an INFERRED directory**
-                // (F-5), which is the common case: `trip` exists because
-                // `trip/photo.bin` does. `EXTENSION-TREE` lets a path hold an
-                // entity *and* have children, so a file record is queued for a
-                // walk too rather than being assumed to be a leaf.
-                None => {}
             }
-            queue.push((format!("{path}/"), depth + 1));
+            // ⭐ **Not bound = an INFERRED directory** (F-5), the common case:
+            // `trip` exists because `trip/photo.bin` does. `EXTENSION-TREE` lets
+            // a path hold an entity *and* have children, so a bound record with
+            // children is walked too rather than assumed to be a leaf.
+            if child.has_children || !child.bound {
+                queue.push((format!("{path}/"), depth + 1));
+            }
         }
     }
     out.files.sort_by(|a, b| a.rel.cmp(&b.rel));
     out.empty_directories.sort();
     out.unreadable.sort();
     Ok(out)
+}
+
+/// ⭐ **Save a copy of another peer's folder into a new folder of ours** — *Save
+/// a copy to my files*, a *Can view* share's one way to keep anything (`B-227`
+/// slice 2). The label is theirs; the id is new, so the copy is **our** folder
+/// and never merges with theirs (A7-1). **Frozen**: no member record, no
+/// follow — a later change at the owner does not reach it.
+///
+/// ⛔ The walk's caps hold ([`MAX_PEER_FOLDER_ROWS`]): a capped walk is a short
+/// copy and the report says so. A file that cannot be read costs that file
+/// (over the size limit, refused, gone since the listing), never the copy.
+pub async fn copy_peer_folder(
+    dispatch: &DispatchHandle,
+    owner: &str,
+    folder_id: &str,
+    label: &str,
+) -> Result<FolderCopy, String> {
+    let listing = read_peer_folder(dispatch, owner, folder_id).await.map_err(|e| e.to_string())?;
+    let created = create_folder(dispatch, label).await?;
+    let me = dispatch.local_peer_id();
+    let mut out = FolderCopy { folder_id: created.id.clone(), truncated: listing.truncated, ..FolderCopy::default() };
+    for dir in &listing.empty_directories {
+        if let Err(why) = dispatch.put(file_path(&me, &created.id, dir), directory_entity()?).await {
+            out.failed.push((dir.clone(), why));
+        }
+    }
+    for file in &listing.files {
+        let bytes = match file_offer::admit_received(file.record.size) {
+            Ok(()) => file_offer::pull_file(dispatch, owner, &file_path(owner, folder_id, &file.rel), &file.record.content).await,
+            Err(why) => Err(why),
+        };
+        let placed = match bytes {
+            Ok(raw) => {
+                place_bytes(dispatch, &created.id, &file.rel, &raw, file.record.media_type.clone(), file.record.modified_at, None)
+                    .await
+            }
+            Err(why) => Err(why),
+        };
+        match placed {
+            Ok(_) => out.copied += 1,
+            Err(why) => out.failed.push((file.rel.clone(), why)),
+        }
+    }
+    out.unreadable = listing.unreadable.len();
+    Ok(out)
+}
+
+/// What [`copy_peer_folder`] made, and what it could not.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FolderCopy {
+    /// Our new folder.
+    pub folder_id: String,
+    pub copied: usize,
+    /// `(path inside the folder, why)` for every file or directory not copied.
+    pub failed: Vec<(String, String)>,
+    /// Rows in theirs that are not records of this convention, so not copied.
+    pub unreadable: usize,
+    /// ⚠ The walk hit a cap: the copy is SHORT.
+    pub truncated: bool,
+}
+
+/// How many rows one page of a level shows ([`read_peer_level`]).
+pub const LEVEL_PAGE: usize = 100;
+
+/// ⭐ **One level of another peer's folder, one page of it** — what *Shared with
+/// me* draws when a folder is opened (`B-226`). `dir` is the path inside the
+/// folder (`""` = its top), with no slashes at either end.
+///
+/// **One listing, then one record read per file on the page.** The listing says
+/// which children are folders (nothing bound, something under), so those cost
+/// nothing; the walk this replaces read the whole tree before drawing a row.
+/// The order is folders first, then by name — a page is a slice of that, so
+/// paging never reshuffles a row onto another page.
+pub async fn read_peer_level(
+    dispatch: &DispatchHandle,
+    peer: &str,
+    folder_id: &str,
+    dir: &str,
+    page: usize,
+) -> Result<PeerLevel, entity_browser_dispatch::remote_read::RemoteReadError> {
+    let root = folder_prefix(peer, folder_id);
+    let prefix = if dir.is_empty() { root.clone() } else { format!("{root}{dir}/") };
+    let mut children = list_children(dispatch, Some(peer), &prefix).await?;
+    children.retain(|c| !(dir.is_empty() && c.name == FOLDER_RECORD));
+    // Folders first: an unbound child is a folder by what the listing says, at
+    // no cost. A bound one is read to know, so it sorts with the records.
+    children.sort_by(|a, b| a.bound.cmp(&b.bound).then_with(|| a.name.cmp(&b.name)));
+    let pages = children.len().div_ceil(LEVEL_PAGE).max(1);
+    let page = page.min(pages - 1);
+    let rel_of = |name: &str| if dir.is_empty() { name.to_string() } else { format!("{dir}/{name}") };
+    let mut out = PeerLevel { dir: dir.to_string(), page, pages, total: children.len(), ..PeerLevel::default() };
+    for child in children.iter().skip(page * LEVEL_PAGE).take(LEVEL_PAGE) {
+        let rel = rel_of(&child.name);
+        if !child.bound {
+            out.dirs.push(rel);
+            continue;
+        }
+        // F-8: a record we cannot read costs its row, never the page.
+        let entity = tree_get(dispatch, Some(peer), &format!("{root}{rel}")).await.ok().flatten();
+        match entity.as_ref().map(read_record) {
+            Some(Ok(Record::File(record))) => out.files.push(FolderFile { rel: rel.clone(), record }),
+            Some(Ok(Record::Directory)) => {
+                out.dirs.push(rel);
+                continue;
+            }
+            _ if child.has_children => {}
+            _ => out.unreadable.push(rel.clone()),
+        }
+        // A record with something under it is a folder too (`EXTENSION-TREE`).
+        if child.has_children {
+            out.dirs.push(rel);
+        }
+    }
+    Ok(out)
+}
+
+/// One page of one level of another peer's folder ([`read_peer_level`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PeerLevel {
+    /// The path inside the folder this is the level of (`""` = its top).
+    pub dir: String,
+    /// Which page this is (from 0), and how many the level has (at least 1).
+    pub page: usize,
+    pub pages: usize,
+    /// Every row the level holds, on every page.
+    pub total: usize,
+    /// Folders on this page, as paths inside the shared folder.
+    pub dirs: Vec<String>,
+    /// Files on this page; `rel` is the path inside the shared folder.
+    pub files: Vec<FolderFile>,
+    /// Paths on this page that hold something which is not a record of this
+    /// convention (F-8).
+    pub unreadable: Vec<String>,
 }
 
 /// A folder another peer has shared with us, as **their share record** names it.
@@ -1330,7 +1496,8 @@ pub struct SharedFolder {
     /// The share's title, which [`crate::share::Share::folder`] sets to the
     /// folder's label. What the person who shared it calls it.
     pub label: String,
-    /// Does the share carry the folder's versions (F-12)?
+    /// Can **we** follow the folder's versions (F-12) — is our role on their
+    /// share *Can edit*? Read from our own entry; another member's role is theirs.
     pub versions: bool,
     /// The sharer has conflicts open on it ([`crate::share::Share::unsettled`]).
     pub unsettled: bool,
@@ -1375,7 +1542,7 @@ pub async fn folders_shared_with(
             owner: owner.to_string(),
             folder_id: folder_id.to_string(),
             label: share.title.clone(),
-            versions: share.versions,
+            versions: share.versions_for(me),
             unsettled: share.unsettled,
         });
     }
@@ -1443,12 +1610,33 @@ pub struct PeerFolderListing {
     pub truncated: bool,
 }
 
+/// ⭐ **F-6: `blob`'s bytes arrived in `folder_id` on this peer** — placed
+/// here, moved here from a folder they had arrived in, or fetched from the
+/// member whose version named them. Never written for a hash a record merely
+/// names (the handler's module doc).
+pub async fn mark_delivered(dispatch: &DispatchHandle, folder_id: &str, blob: &Hash) -> Result<(), String> {
+    dispatch.put(delivered_path(&dispatch.local_peer_id(), folder_id, blob), delivered_entity()?).await
+}
+
+/// Was `blob` delivered into `folder_id` here ([`mark_delivered`])? A read that
+/// fails reads *no*: the cost is a file shown without its bytes, never bytes
+/// served from another folder.
+pub async fn is_delivered(dispatch: &DispatchHandle, folder_id: &str, blob: &Hash) -> bool {
+    matches!(read_own_entity(dispatch, &delivered_path(&dispatch.local_peer_id(), folder_id, blob)).await, Ok(Some(_)))
+}
+
+/// The refusal a read of an undelivered record gives (F-6 kind 2: *listed, and
+/// has no bytes*).
+fn not_delivered(blob: &Hash) -> String {
+    format!("this file's contents never arrived in this folder ({})", blob.to_hex()) // i18n-ignore — a diagnostic
+}
+
 /// The bytes of a file in one of the person's folders. Local: no peer, no
 /// connection.
 ///
-/// ⛔ See the module note on **F-6**: this serves a record's bytes from our own
-/// store, which is sound only while every record under `files/` in this tree was
-/// bound by us. No share this host authors takes writes.
+/// ⛔ **F-6, for our own surfaces too**: only bytes delivered into `folder_id`
+/// ([`is_delivered`]). A record a member bound names a hash it chose, and our
+/// store may hold that hash for another folder.
 pub async fn read_bytes(dispatch: &DispatchHandle, folder_id: &str, record: &FileRecord) -> Result<Vec<u8>, String> {
     read_blob(dispatch, folder_id, &record.content).await
 }
@@ -1456,6 +1644,9 @@ pub async fn read_bytes(dispatch: &DispatchHandle, folder_id: &str, record: &Fil
 /// [`read_bytes`] by the blob hash alone — for a caller that carries the
 /// pointer and not the record (an export plan).
 pub async fn read_blob(dispatch: &DispatchHandle, folder_id: &str, blob: &Hash) -> Result<Vec<u8>, String> {
+    if !is_delivered(dispatch, folder_id, blob).await {
+        return Err(not_delivered(blob));
+    }
     let [first, then] = own_namespaces(folder_id);
     match file_offer::read_own_in(dispatch, &first, blob).await {
         Ok(bytes) => Ok(bytes),
@@ -1475,6 +1666,9 @@ pub async fn read_range(
     end: u64,
     known: &mut file_offer::ChunkLengths,
 ) -> Result<(Vec<u8>, u64), String> {
+    if !is_delivered(dispatch, folder_id, &record.content).await {
+        return Err(not_delivered(&record.content));
+    }
     let [first, then] = own_namespaces(folder_id);
     match file_offer::read_range_in(dispatch, &first, &record.content, start, end, known).await {
         Ok(read) => Ok(read),

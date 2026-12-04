@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use crate::adapters::entity::peers::Peers;
 
 use super::output::{
-    AppServerView, AuthRow, AuthorizationsView, BackendStatusView, NativePeerSwitch, SystemOverviewOutput,
+    AppServerView, BackendStatusView, NativePeerSwitch, SystemOverviewOutput,
 };
 
 pub use crate::adapters::desktop::peer_display::SYSTEM_BACKEND_LABEL;
@@ -148,68 +148,9 @@ impl SystemOverviewModel {
         let connected = display == Some(crate::adapters::connectivity::peer_liveness::ConnDisplay::Connected);
         let dialing = display == Some(crate::adapters::connectivity::peer_liveness::ConnDisplay::Dialing);
 
-        // The backend reports inbound devices by identity-hash HEX (its session
-        // key space), not the app's base58 PeerID — which is why the rows read as
-        // a raw key. Build a hex→base58 lookup from every peer we know (S itself,
-        // the roster, connected peers) so a known device shows as its peer id.
-        let hex_to_pid: std::collections::HashMap<String, String> = {
-            let mut m = std::collections::HashMap::new();
-            let mut candidates = peers.peer_ids();
-            candidates.push(peers.system_peer_id().to_string());
-            for c in crate::adapters::connectivity::connections::read_connections(peers) {
-                candidates.push(c.remote_pid);
-            }
-            for pid in candidates {
-                if let Some(hex) = crate::adapters::desktop::peer_auth::identity_hash_hex(&pid) {
-                    m.entry(hex).or_insert(pid);
-                }
-            }
-            m
-        };
-
-        // Inbound-device authorizations for the canonical backend: read the
-        // local mirror (written by the async RefreshBackendAuth read over the
-        // system peer's manager grant). The System Backend window binds to the
-        // system peer — the manager — so it is the right home for this surface.
-        let authorizations = native.as_ref().map(|r| {
-            let sys_pid = peers.system_peer_id();
-            let path = crate::app_paths::backend_auth_entry_path(
-                crate::app_paths::APP_ID,
-                sys_pid,
-                &r.peer_id,
-            );
-            match peers
-                .get_entity(sys_pid, &path)
-                .map(|e| crate::adapters::desktop::backend_auth::BackendAuthObservation::from_entity(&e))
-            {
-                Some(o) => AuthorizationsView {
-                    backend_pid: r.peer_id.clone(),
-                    manager_pid: sys_pid.to_string(),
-                    checked: true,
-                    error: o.error.clone(),
-                    pending: o.pending().map(|row| to_auth_row(row, &hex_to_pid)).collect(),
-                    // Authorized rows carry the granted profile (from the local
-                    // authz mirror) so the operator sees *what* each device can
-                    // do, not just that it's authorized.
-                    authorized: o
-                        .authorized()
-                        .map(|row| {
-                            let mut view = to_auth_row(row, &hex_to_pid);
-                            view.profile = crate::adapters::connectivity::connections::read_authz(peers, sys_pid, &row.peer_id);
-                            view
-                        })
-                        .collect(),
-                },
-                None => AuthorizationsView {
-                    backend_pid: r.peer_id.clone(),
-                    manager_pid: sys_pid.to_string(),
-                    checked: false,
-                    error: None,
-                    pending: Vec::new(),
-                    authorized: Vec::new(),
-                },
-            }
-        });
+        // Who is connected to B, and what each sees, is Connections' list
+        // (`REFERENCE-CONNECTIONS-UI` §3): this window only points there.
+        let has_connections = native.is_some();
 
         let backend_view = native.as_ref().map(|r| {
             let short = r.peer_id.chars().take(12).collect::<String>();
@@ -277,7 +218,7 @@ impl SystemOverviewModel {
             log_level: inner.level.clone(),
             log_lines: inner.lines.clone(),
             tauri: is_tauri_runtime(),
-            authorizations,
+            has_connections,
             app_server: inner.app_server.clone(),
         }
     }
@@ -583,27 +524,6 @@ impl SystemOverviewModel {
     }
 }
 
-/// Project a derived auth row into its render view. The device key is an
-/// identity-hash hex string (how the backend reports sessions) — keep it as the
-/// authorize target, but **display the base58 peer id** when `hex_to_pid` can
-/// resolve it (a known device), so the operator sees a peer, not a raw key.
-/// Falls back to a short hex for a device we don't otherwise know.
-fn to_auth_row(
-    row: &crate::adapters::desktop::peer_auth::PeerAuthRow,
-    hex_to_pid: &std::collections::HashMap<String, String>,
-) -> AuthRow {
-    let display = match hex_to_pid.get(&row.peer_id) {
-        Some(pid) => crate::shell::views::short_pid(pid),
-        None if row.peer_id.len() > 14 => format!("{}…", &row.peer_id[..14]),
-        None => row.peer_id.clone(),
-    };
-    AuthRow {
-        peer_id: row.peer_id.clone(),
-        display,
-        profile: None,
-    }
-}
-
 /// Whether we're in a Tauri WebView (backend IPC available). Split out so
 /// `render_output` compiles natively (always `false` off-wasm).
 #[cfg(target_arch = "wasm32")]
@@ -660,7 +580,7 @@ mod tests {
         assert!(!out.connected);
         assert!(out.log_lines.is_empty());
         assert_eq!(out.share_prefix, SHARE_PREFIX);
-        assert!(out.authorizations.is_none(), "no backend → no auth surface");
+        assert!(!out.has_connections, "no backend → nothing to point at");
     }
 
     #[test]
@@ -695,113 +615,15 @@ mod tests {
         assert!(!out.connected);
     }
 
-    // --- Device-authorization projection (moved here from peer_connections) ---
-
+    /// ⭐ **System Overview lists no connections of its own**
+    /// (`REFERENCE-CONNECTIONS-UI` §3, §9 row 2): with a backend it points at
+    /// Connections, whose Requests are the banner's list. Its old card read the
+    /// same mirror into a second table with its own words.
     #[test]
-    fn backend_without_observation_reads_unchecked() {
+    fn with_a_backend_system_overview_points_at_connections() {
         let mut peers = crate::adapters::entity::peers::PeerHost::new(Peers::new_direct());
         register_native_backend(&mut peers, "REMOTE_B");
-        let model = SystemOverviewModel::new();
-
-        let auth = model.render_output(&peers, &crate::adapters::connectivity::dial_markers::DialMarkers::new()).authorizations.expect("backend → auth surface");
-        assert_eq!(auth.backend_pid, "REMOTE_B");
-        assert_eq!(auth.manager_pid, peers.system_peer_id());
-        assert!(!auth.checked, "no observation yet → prompts a Check access");
-        assert!(auth.pending.is_empty() && auth.authorized.is_empty());
-    }
-
-    #[test]
-    fn observation_mirror_projects_into_pending_and_authorized_rows() {
-        use crate::adapters::desktop::backend_auth::{BackendAuthObservation, BackendAuthWriter};
-        use crate::adapters::desktop::peer_auth::{AuthState, PeerAuthRow};
-
-        let mut peers = crate::adapters::entity::peers::PeerHost::new(Peers::new_direct());
-        register_native_backend(&mut peers, "REMOTE_B");
-        // The async remote read would write this mirror; do it directly here.
-        BackendAuthWriter::new(&peers).record(&BackendAuthObservation::ok(
-            "REMOTE_B",
-            vec![
-                PeerAuthRow { peer_id: "aaaa1111".into(), state: AuthState::Pending },
-                PeerAuthRow { peer_id: "bbbb2222".into(), state: AuthState::Authorized },
-            ],
-        ));
-
-        let model = SystemOverviewModel::new();
-        let auth = model.render_output(&peers, &crate::adapters::connectivity::dial_markers::DialMarkers::new()).authorizations.unwrap();
-
-        assert!(auth.checked, "mirror present → checked");
-        assert_eq!(auth.error, None);
-        assert_eq!(auth.pending.len(), 1);
-        assert_eq!(auth.pending[0].peer_id, "aaaa1111", "authorize target keeps the full id");
-        assert_eq!(auth.authorized.len(), 1);
-        assert_eq!(auth.authorized[0].peer_id, "bbbb2222");
-    }
-
-    #[test]
-    fn auth_row_display_resolves_known_hex_to_peer_id() {
-        use crate::adapters::desktop::peer_auth::{AuthState, PeerAuthRow};
-
-        // A real peer id and the identity-hash hex the backend keys sessions by.
-        let pid = entity_crypto::Keypair::from_seed([5u8; 32]).peer_id().to_string();
-        let hex = crate::adapters::desktop::peer_auth::identity_hash_hex(&pid).expect("hex for a valid peer id");
-        let mut map = std::collections::HashMap::new();
-        map.insert(hex.clone(), pid.clone());
-
-        // A known device resolves to its peer id (not the raw hex key).
-        let known = to_auth_row(&PeerAuthRow { peer_id: hex, state: AuthState::Authorized }, &map);
-        assert_eq!(known.display, crate::shell::views::short_pid(&pid));
-
-        // An unknown device still shows a compact hex, never a full blob.
-        let unknown = to_auth_row(
-            &PeerAuthRow { peer_id: "deadbeefcafef00d99".into(), state: AuthState::Pending },
-            &map,
-        );
-        assert_eq!(unknown.display, "deadbeefcafef0…");
-        assert_eq!(unknown.peer_id, "deadbeefcafef00d99", "authorize target keeps the full hex key");
-    }
-
-    #[test]
-    fn authorized_row_carries_its_granted_profile() {
-        use crate::adapters::desktop::backend_auth::{BackendAuthObservation, BackendAuthWriter};
-        use crate::adapters::connectivity::connections::ConnectionsWriter;
-        use crate::adapters::desktop::peer_auth::{AuthState, PeerAuthRow};
-
-        let mut peers = crate::adapters::entity::peers::PeerHost::new(Peers::new_direct());
-        register_native_backend(&mut peers, "REMOTE_B");
-        // B reports one authorized device...
-        BackendAuthWriter::new(&peers).record(&BackendAuthObservation::ok(
-            "REMOTE_B",
-            vec![PeerAuthRow { peer_id: "device777".into(), state: AuthState::Authorized }],
-        ));
-        // ...and we recorded locally what profile it was granted.
-        ConnectionsWriter::new(&peers).set_authorized("device777", "file-transfer-rw");
-
-        let auth = SystemOverviewModel::new()
-            .render_output(&peers, &crate::adapters::connectivity::dial_markers::DialMarkers::new())
-            .authorizations
-            .expect("backend → auth surface");
-        assert_eq!(auth.authorized.len(), 1);
-        assert_eq!(
-            auth.authorized[0].profile.as_deref(),
-            Some("file-transfer-rw"),
-            "the authorized row surfaces the granted profile (legibility)"
-        );
-    }
-
-    #[test]
-    fn observation_read_failure_surfaces_error() {
-        use crate::adapters::desktop::backend_auth::{BackendAuthObservation, BackendAuthWriter};
-
-        let mut peers = crate::adapters::entity::peers::PeerHost::new(Peers::new_direct());
-        register_native_backend(&mut peers, "REMOTE_B");
-        BackendAuthWriter::new(&peers)
-            .record(&BackendAuthObservation::failed("REMOTE_B", "no manager capability"));
-
-        let model = SystemOverviewModel::new();
-        let auth = model.render_output(&peers, &crate::adapters::connectivity::dial_markers::DialMarkers::new()).authorizations.unwrap();
-
-        assert!(auth.checked);
-        assert_eq!(auth.error.as_deref(), Some("no manager capability"));
-        assert!(auth.pending.is_empty(), "an error must not read as pending rows");
+        let out = SystemOverviewModel::new().render_output(&peers, &crate::adapters::connectivity::dial_markers::DialMarkers::new());
+        assert!(out.has_connections);
     }
 }

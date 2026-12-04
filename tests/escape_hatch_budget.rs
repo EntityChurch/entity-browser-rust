@@ -46,6 +46,9 @@ const DIRECT_PEER_CONTEXT_ALLOWED: &[&str] = &[
 /// became the `kernel-access` feature; what is left is tests.
 const DIRECT_PEER_SHARED_ALLOWED: &[&str] = &[
     "src/shell/views/shell/model.rs",   // shell native ws-listen tests (the hatch is `#[cfg(test)]` now)
+    // An `#[ignore]`d native measurement reading the kernel store's entity count per
+    // round (no router op counts unbound entities); Direct-only by construction, never a product road.
+    "src/domain/files/accumulation_probe_tests.rs",
 ];
 
 fn src_dir() -> PathBuf {

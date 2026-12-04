@@ -59,6 +59,9 @@ impl ShareKind {
         match self {
             ShareKind::File => "sharing.stop_offering",
             ShareKind::OfferList => "sharing.stop_listing",
+            // The same words as the File Manager's, for the same act: a
+            // folder's share ends every member's access at once.
+            ShareKind::Folder => "files.stop_sharing_everyone",
             _ => "sharing.stop_sharing",
         }
     }
@@ -90,6 +93,15 @@ pub struct PeerView {
     /// The full peer id — shown in monospace, because it is the thing a person
     /// compares when it matters.
     pub peer_id: String,
+    /// ⭐ **Their role, for a folder** (`B-227` slice 3, `DESIGN-2026-11-29-a`
+    /// §4(f)): `Some(true)` *Can edit*, `Some(false)` *Can view* — read from
+    /// the member's own entry, the field the grants are derived from (`AP82`).
+    /// `None` for every other kind, which has no roles.
+    pub can_edit: Option<bool>,
+    /// ⭐ How syncing with them stands, for a folder member this peer syncs
+    /// with — the same line, in the same words, as their row in the File
+    /// Manager (`B-232` item 6). `None` for a viewer and for every other kind.
+    pub sync: Option<crate::shell::views::files::output::MemberSync>,
 }
 
 /// One row of the window.
@@ -103,6 +115,9 @@ pub struct ShareRow {
     /// blob. Always shown for [`ShareKind::Subtree`], available for the rest.
     pub target: String,
     pub audience: AudienceView,
+    /// The person's folder this share is of (`files/{id}/`) — the row's title
+    /// links to it, where each person's own acts are. `None` for other kinds.
+    pub folder: Option<String>,
     /// The share carries a `system/subscription` entry, so the holder may
     /// **watch** and not merely read (`A-130`).
     pub may_watch: bool,
@@ -112,6 +127,8 @@ pub struct ShareRow {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SharingOutput {
+    /// The peer whose shares these are — what a folder link opens on.
+    pub peer_id: String,
     pub rows: Vec<ShareRow>,
     /// Set after a take-back, so the surface says what happened rather than
     /// only showing a row disappear.

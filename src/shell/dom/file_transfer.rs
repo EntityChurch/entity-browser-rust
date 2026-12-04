@@ -72,7 +72,7 @@ pub fn render(container: &Element, output: &FileTransferOutput, ctx: &DomCtx) {
         if output.target_options.len() > 1 {
             render_target_selector(&peer_group, output, ctx);
         }
-        render_access(&peer_group, output, ctx);
+        render_access(&peer_group, output);
         util::append(&wrapper, &peer_group);
     }
 
@@ -183,24 +183,17 @@ fn render_target_selector(parent: &Element, output: &FileTransferOutput, ctx: &D
 /// shows only a quiet hint — File Transfer never manufactures a "not
 /// authorized" claim from an empty local mirror. It is a *consumer* of
 /// authorization; it never authors grants inline.
-fn render_access(parent: &Element, output: &FileTransferOutput, ctx: &DomCtx) {
+fn render_access(parent: &Element, output: &FileTransferOutput) {
     // The header chip is the single source of authorization *status* (S4). Here
     // we add only the actionable *path* when access is refused — no restatement.
     if matches!(output.access, TargetAccess::Denied) {
         let msg = util::create_element("p");
         msg.set_attribute("style", theme::NOTE).ok();
-        util::set_text(&msg, &crate::i18n::t("filetransfer.needs_auth", &[]));
+        util::set_text(&msg, &crate::i18n::t("filetransfer.not_shared", &[]));
         util::append(parent, &msg);
-
-        // Deep-link to the authority surface — focuses the singleton Peer
-        // Connections window (or spawns it) where the grant is made.
-        let btn = components::button_action(
-            ctx,
-            &crate::i18n::t("filetransfer.authorize_device", &[]),
-            components::ButtonKind::Primary,
-            Action::SpawnWindow { type_name: "Peer Connections", peer_id: None, target: None }, // i18n-ignore — identity key; registry lookup
-        );
-        util::append(parent, &btn);
+        // ⛔ No *Authorize this device* button: authorizing is retired
+        // (`REFERENCE-CONNECTIONS-UI` §5), and it sent people to a window that
+        // no longer had the button (§7 rule 6). The act that exists is theirs.
     }
 }
 
@@ -465,7 +458,15 @@ pub(crate) enum Pick {
 }
 
 /// The chooser's input and button, with the refusal and auto-dismiss reporting
-/// both choosers share. Returns the input, the offer slot and the wake.
+/// both choosers share. `on_change` reads a chosen input.
+///
+/// ⛔ **The input a press opens is not the one in the section.** A press makes
+/// a fresh one on `<body>` and parks it in `ctx.choosers`
+/// ([`util::ChooserSlots`]), because a section rebuild while the dialog is up
+/// detached the section's input and its listener — Firefox, *Upload folder* →
+/// its *"Upload all N files?"* prompt → nothing, and the second try worked.
+/// The section's `{field}-input` stays, as the harness's seam.
+#[allow(clippy::too_many_arguments)]
 fn picker_shell(
     parent: &Element,
     ctx: &DomCtx,
@@ -473,105 +474,146 @@ fn picker_shell(
     kind: components::ButtonKind,
     field: &str,
     pick: Pick,
-) -> (Element, crate::adapters::runtime::offer_attempt::OfferAttempt, std::rc::Rc<dyn Fn()>) {
+    attempt: crate::adapters::runtime::offer_attempt::OfferAttempt,
+    wake: std::rc::Rc<dyn Fn()>,
+    on_change: std::rc::Rc<dyn Fn(&web_sys::HtmlInputElement)>,
+) {
     // Visually hidden, not `display:none` — the why (and the measured limit of
     // the why) is on `components::hidden_file_input`.
-    let input = components::hidden_file_input(&format!("{field}-input"));
-    if pick != Pick::One {
-        input.set_attribute("multiple", "").ok();
-    }
-    if pick == Pick::Folder {
-        input.set_attribute("webkitdirectory", "").ok();
-    }
+    let chooser_input = move |data_field: &str| {
+        let input = components::hidden_file_input(data_field);
+        if pick != Pick::One {
+            input.set_attribute("multiple", "").ok();
+        }
+        if pick == Pick::Folder {
+            input.set_attribute("webkitdirectory", "").ok();
+        }
+        input
+    };
+    let input = chooser_input(&format!("{field}-input"));
     util::append(parent, &input);
+    {
+        let on_change = on_change.clone();
+        let input_ref = input.clone();
+        ctx.listen(&input, "change", move |_| {
+            if let Some(inp) = input_ref.dyn_ref::<web_sys::HtmlInputElement>() {
+                on_change(inp);
+            }
+        });
+    }
 
     let btn = components::button_el(label, kind);
     btn.set_attribute("data-field", field).ok();
     util::append(parent, &btn);
-
-    let attempt = ctx.offer_attempt.clone();
-    // Waking the window is a **dirty mark, not a repaint**. Sections rebuild
-    // only when their `WindowWatch` says so, and `offer_attempt` lives in
-    // memory precisely so it never becomes a tree entity — so no write fires
-    // and no subscription fires. A bare `repaint()` schedules a frame that then
-    // rebuilds nothing, which is the same silence one layer in. The window's
-    // action handler marks itself dirty for any event it receives, so this
-    // rides that; the app-side half of the same slot pokes the `DirtyFlag`
-    // directly, which the DOM has no handle on.
-    let rp = ctx.repaint.clone();
-    let actions = ctx.actions.clone();
-    let window_id = ctx.window_id;
-    let wake = move || {
-        actions.push(Action::WindowEvent {
-            window_id,
-            event: "ft_wake".into(),
-            value: String::new(),
-        });
-        rp();
-    };
-    let wake: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(wake);
 
     // **The button opens the chooser through `show_file_picker`, which reports.**
     // This used to be a bare `el.click()` on the hidden input — fire-and-forget,
     // so an engine that declines to open a chooser produced no dialog, no
     // `change`, no exception and nothing in the console. Reported from
     // Android/Firefox as a button that does nothing at all, on a build where the
-    // same button works on desktop. Registered *after* `wake` exists so a
-    // refusal can reach the status line: an error with nowhere to go is the
-    // silence this is replacing.
-    // When we last asked for a chooser. Shared with the `cancel` listener
-    // below, which needs the interval to tell a human dismissal from an
-    // engine that never showed anything.
-    let asked_at = std::rc::Rc::new(std::cell::Cell::new(0.0_f64));
-    {
-        let input_for_click = input.clone();
-        let attempt = attempt.clone();
-        let wake = wake.clone();
-        let asked_at = asked_at.clone();
-        ctx.listen(&btn, "click", move |_| {
-            let Ok(el) = input_for_click.clone().dyn_into::<web_sys::HtmlElement>() else {
-                return;
-            };
-            asked_at.set(js_sys::Date::now());
-            if let Err(reason) = util::show_file_picker(&el) {
-                // No filename yet — nothing was chosen. The slot renders the
-                // reason, which is the entire improvement over silence.
-                attempt.set_failed("", &reason);
-                web_sys::console::error_1(&format!("file picker refused: {reason}").into());
-                wake();
-            }
-        });
-    }
-
-    // **`cancel` was the missing half, and it is why this button was silent.**
-    // A chooser ends in `change` (a file) or `cancel` (none) — and the app
-    // listened only for `change`. So an engine that accepts `showPicker()` and
-    // then dismisses the chooser itself produced no dialog, no exception, no
-    // console entry and no status: nothing anywhere. Reported from Android as
-    // a button that does nothing, and it survived a `showPicker()` fix because
-    // nothing was ever *refused*; it was accepted and instantly withdrawn.
+    // same button works on desktop. A refusal reaches the status line through
+    // `wake`: an error with nowhere to go is the silence this is replacing.
     //
-    // A *slow* cancel is a person changing their mind and is deliberately
-    // silent — announcing it would put an error on the screen of everyone who
-    // ever backs out of a file dialog, which is the cry-wolf failure this repo
-    // keeps recording. The interval is the only discriminator the platform
-    // offers; nothing in the event says whether a chooser was painted.
-    {
-        let attempt = attempt.clone();
-        let wake = wake.clone();
-        let asked_at = asked_at.clone();
-        ctx.listen(&input, "cancel", move |_| {
-            let elapsed = js_sys::Date::now() - asked_at.get();
-            if asked_at.get() > 0.0 && elapsed < crate::domain::files::file_offer::PICKER_AUTO_DISMISS_MS {
-                let why = crate::domain::files::file_offer::picker_auto_dismissed_message(elapsed);
-                web_sys::console::error_1(&format!("file picker auto-dismissed: {why}").into());
-                attempt.set_failed("", &why);
-                wake();
+    // Weak, so a closed window's slots are not kept by a listener it left.
+    let slots = std::rc::Rc::downgrade(&ctx.choosers);
+    let field = field.to_string();
+    ctx.listen(&btn, "click", move |_| {
+        let Some(slots_rc) = slots.upgrade() else { return };
+        let Some(body) = util::document().body() else { return };
+        let input = chooser_input(&format!("{field}-chooser"));
+        util::append(&body, &input);
+        let listeners = crate::shell::windowing::window::new_closure_vec();
+        // When we asked. The `cancel` listener needs the interval to tell a
+        // human dismissal from an engine that never showed anything.
+        let asked_at = js_sys::Date::now();
+        // Forget this chooser once it has answered — on the next microtask,
+        // because dropping a listener from inside its own call is the
+        // *invoked after being dropped* throw. Only if it is still this one.
+        let forget = {
+            let (slots, field, input) = (slots.clone(), field.clone(), input.clone());
+            move || {
+                let (slots, field, input) = (slots.clone(), field.clone(), input.clone());
+                wasm_bindgen_futures::spawn_local(async move {
+                    let Some(slots) = slots.upgrade() else { return };
+                    let mut slots = slots.borrow_mut();
+                    if slots.get(&field).is_some_and(|c| c.input.is_same_node(Some(&input))) {
+                        slots.remove(&field);
+                    }
+                });
             }
-        });
-    }
+        };
+        {
+            let (on_change, forget, input_ref) = (on_change.clone(), forget.clone(), input.clone());
+            util::listen(&input, "change", move |_| {
+                if let Some(inp) = input_ref.dyn_ref::<web_sys::HtmlInputElement>() {
+                    on_change(inp);
+                }
+                forget();
+            }, &listeners);
+        }
 
-    (input, attempt, wake)
+        // **`cancel` was the missing half, and it is why this button was silent.**
+        // A chooser ends in `change` (a file) or `cancel` (none) — and the app
+        // listened only for `change`. So an engine that accepts `showPicker()` and
+        // then dismisses the chooser itself produced no dialog, no exception, no
+        // console entry and no status: nothing anywhere. Reported from Android as
+        // a button that does nothing, and it survived a `showPicker()` fix because
+        // nothing was ever *refused*; it was accepted and instantly withdrawn.
+        //
+        // A *slow* cancel is a person changing their mind and is deliberately
+        // silent — announcing it would put an error on the screen of everyone who
+        // ever backs out of a file dialog, which is the cry-wolf failure this repo
+        // keeps recording. The interval is the only discriminator the platform
+        // offers; nothing in the event says whether a chooser was painted.
+        {
+            let (attempt, wake, forget) = (attempt.clone(), wake.clone(), forget.clone());
+            util::listen(&input, "cancel", move |_| {
+                let elapsed = js_sys::Date::now() - asked_at;
+                if elapsed < crate::domain::files::file_offer::PICKER_AUTO_DISMISS_MS {
+                    let why = crate::domain::files::file_offer::picker_auto_dismissed_message(elapsed);
+                    web_sys::console::error_1(&format!("file picker auto-dismissed: {why}").into());
+                    attempt.set_failed("", &why);
+                    wake();
+                }
+                forget();
+            }, &listeners);
+        }
+        // Replaces (and so drops) the last press's chooser if it never answered.
+        slots_rc.borrow_mut().insert(field.clone(), util::Chooser { input: input.clone(), listeners });
+
+        let Ok(el) = input.dyn_into::<web_sys::HtmlElement>() else { return };
+        if let Err(reason) = util::show_file_picker(&el) {
+            // Nothing opened, so nothing will answer: forget it now.
+            slots_rc.borrow_mut().remove(&field);
+            // No filename yet — nothing was chosen. The slot renders the
+            // reason, which is the entire improvement over silence.
+            attempt.set_failed("", &reason);
+            web_sys::console::error_1(&format!("file picker refused: {reason}").into());
+            wake();
+        }
+    });
+}
+
+/// Waking the window is a **dirty mark, not a repaint**. Sections rebuild
+/// only when their `WindowWatch` says so, and `offer_attempt` lives in
+/// memory precisely so it never becomes a tree entity — so no write fires
+/// and no subscription fires. A bare `repaint()` schedules a frame that then
+/// rebuilds nothing, which is the same silence one layer in. The window's
+/// action handler marks itself dirty for any event it receives, so this
+/// rides that; the app-side half of the same slot pokes the `DirtyFlag`
+/// directly, which the DOM has no handle on.
+fn picker_wake(ctx: &DomCtx) -> std::rc::Rc<dyn Fn()> {
+    let rp = ctx.repaint.clone();
+    let actions = ctx.actions.clone();
+    let window_id = ctx.window_id;
+    std::rc::Rc::new(move || {
+        actions.push(Action::WindowEvent {
+            window_id,
+            event: "ft_wake".into(),
+            value: String::new(),
+        });
+        rp();
+    })
 }
 
 /// ⭐ `B-148` — choose several files or a whole folder and get their **handles**,
@@ -587,12 +629,7 @@ pub(crate) fn file_picker_handles(
     pick: Pick,
     on_files: impl Fn(Vec<(String, web_sys::File)>) + 'static,
 ) {
-    let (input, _attempt, _wake) = picker_shell(parent, ctx, label, kind, field, pick);
-    let input_ref = input.clone();
-    ctx.listen(&input, "change", move |_| {
-        let Ok(inp) = input_ref.clone().dyn_into::<web_sys::HtmlInputElement>() else {
-            return;
-        };
+    let on_change = move |inp: &web_sys::HtmlInputElement| {
         let Some(files) = inp.files() else { return };
         let picked: Vec<(String, web_sys::File)> = (0..files.length())
             .filter_map(|i| files.get(i))
@@ -614,7 +651,9 @@ pub(crate) fn file_picker_handles(
         if !picked.is_empty() {
             on_files(picked);
         }
-    });
+    };
+    let (attempt, wake) = (ctx.offer_attempt.clone(), picker_wake(ctx));
+    picker_shell(parent, ctx, label, kind, field, pick, attempt, wake, std::rc::Rc::new(on_change));
 }
 
 /// [`file_picker`], choosing several files or a whole folder. `on_file` is
@@ -628,13 +667,11 @@ pub(crate) fn file_picker_with(
     pick: Pick,
     on_file: impl Fn(String, Vec<u8>) + 'static,
 ) {
-    let (input, attempt, wake) = picker_shell(parent, ctx, label, kind, field, pick);
+    let (attempt, wake) = (ctx.offer_attempt.clone(), picker_wake(ctx));
     let on_file = std::rc::Rc::new(on_file);
-    let input_ref = input.clone();
-    ctx.listen(&input, "change", move |_| {
-        let Ok(inp) = input_ref.clone().dyn_into::<web_sys::HtmlInputElement>() else {
-            return;
-        };
+    let on_change = {
+        let (attempt, wake) = (attempt.clone(), wake.clone());
+        move |inp: &web_sys::HtmlInputElement| {
         let Some(files) = inp.files() else { return };
         let count = if pick == Pick::One { files.length().min(1) } else { files.length() };
         for i in 0..count {
@@ -691,7 +728,9 @@ pub(crate) fn file_picker_with(
         }
         // The same files chosen again must fire `change` again.
         inp.set_value("");
-    });
+        }
+    };
+    picker_shell(parent, ctx, label, kind, field, pick, attempt, wake, std::rc::Rc::new(on_change));
 }
 
 fn render_upload_controls(parent: &Element, output: &FileTransferOutput, ctx: &DomCtx) {
@@ -777,18 +816,14 @@ fn render_offer_controls(parent: &Element, output: &FileTransferOutput, ctx: &Do
     if output.own_offers.is_empty() {
         util::append(&card, &components::empty(&crate::i18n::t("filetransfer.offer_none", &[])));
     } else {
-        let (table, tbody) = components::table(&[
+        let (table, tbody) = components::file_list(
             &crate::i18n::t("filetransfer.col_file", &[]),
-            &crate::i18n::t("filetransfer.col_size", &[]),
-            "",
-        ]);
+            &[(&crate::i18n::t("filetransfer.col_size", &[]), true)],
+        );
         for offer in &output.own_offers {
             // Save to this device: how a file an app handed the host leaves a
             // phone. Same hook convention as the stop button below.
-            let save = components::button_el(
-                &crate::i18n::t("filetransfer.save_to_device", &[]),
-                components::ButtonKind::Small,
-            );
+            let save = components::file_action(&crate::i18n::t("filetransfer.save_to_device", &[]));
             save.set_attribute("data-field", "ft-save-offer").ok();
             save.set_attribute("data-offer-name", &offer.name).ok();
             {
@@ -806,10 +841,7 @@ fn render_offer_controls(parent: &Element, output: &FileTransferOutput, ctx: &Do
                     rp();
                 });
             }
-            let stop = components::button_el(
-                &crate::i18n::t("filetransfer.stop_offering", &[]),
-                components::ButtonKind::Small,
-            );
+            let stop = components::file_action(&crate::i18n::t("filetransfer.stop_offering", &[]));
             // The hook goes on the button that carries the handler, and it
             // carries the FILE's name: an offer's id is a content hash, so the
             // name is the only handle a person (or a harness) has.
@@ -832,26 +864,22 @@ fn render_offer_controls(parent: &Element, output: &FileTransferOutput, ctx: &Do
             // The file's name, and under it the app it came from when an app
             // handed it over — so app output does not read as something the
             // person offered by hand.
-            let name_cell = util::create_element("div");
-            let name_el = util::create_element("div");
-            util::set_text(&name_el, &offer.name);
-            util::append(&name_cell, &name_el);
-            if let Some(app) = &offer.source {
-                let from = util::create_element("div");
-                from.set_attribute("style", theme::HINT).ok();
-                from.set_attribute("data-field", "ft-offer-source").ok();
-                util::set_text(&from, &crate::i18n::t("filetransfer.from_app", &[("app", app)]));
-                util::append(&name_cell, &from);
-            }
-            let buttons = util::create_element("div");
-            buttons.set_attribute("style", theme::ROW_INLINE).ok();
+            let from = offer.source.as_ref().map(|app| crate::i18n::t("filetransfer.from_app", &[("app", app)]));
+            let buttons = components::file_actions();
             util::append(&buttons, &save);
             util::append(&buttons, &stop);
-            let row = components::tr(vec![
-                components::td(&name_cell),
-                components::td_text(&human_size(offer.size)),
-                components::td(&buttons),
-            ]);
+            let row = components::file_row(
+                ctx,
+                components::FileRow {
+                    group: crate::base::file_types::group_of(&offer.name),
+                    name: &offer.name,
+                    detail: from.as_deref(),
+                    cells: vec![components::FileCell::Text { text: human_size(offer.size), numeric: true }],
+                    open: None,
+                    actions: Some(buttons),
+                },
+            )
+            .tr;
             // Row-level hook too: a harness asserting "this file is offered"
             // should not have to find the button to see the row.
             row.set_attribute("data-field", "ft-offer-row").ok();

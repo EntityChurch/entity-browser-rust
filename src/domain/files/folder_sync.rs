@@ -33,6 +33,12 @@ pub fn members_of(peers: &crate::adapters::entity::peers::Peers, me: &str, folde
 }
 
 /// The prefix a surface subscribes so [`members`] answers on the Worker arm (`D27`).
+/// Who shared `folder_id` with this peer — `None` for one made here
+/// ([`entity_browser_files_host::members::origin_of`]).
+pub fn origin_of(peers: &crate::adapters::entity::peers::Peers, me: &str, folder_id: &str) -> Option<String> {
+    entity_browser_files_host::members::origin_of(&peers.folder_peer(me), me, folder_id)
+}
+
 pub fn members_prefix(peer_id: &str) -> String {
     entity_browser_files_host::members::members_prefix(peer_id)
 }
@@ -400,6 +406,91 @@ mod two_peer_tests {
         h_b.abort();
     }
 
+    /// ⭐⭐ `B-234` item 2, **measured 2026-11-30 (e)**: the *Device
+    /// authorizations* card's Authorize and folder **Share** both wrote
+    /// `system/capability/policy/{hex}` for the same person, and `configure`
+    /// REPLACES an entry. Driven on one owner, with the card's call exactly as
+    /// `handle_authorize_peer` sent it (`build_authorize_params`, the hex key it
+    /// reads off `session/*`):
+    ///
+    /// | after | the entry's handlers |
+    /// |---|---|
+    /// | Share | `app/files`, `system/revision`, `system/subscription`, `system/tree` |
+    /// | the card's Authorize | `local/files` only: **the share's grants gone** |
+    /// | the next share pass | the share's again: **the card's gone**, its tokens revoked |
+    ///
+    /// ⇒ **The share reconcile is the one writer of a person's policy entry**,
+    /// and owns it whole. That is what this gate holds. The card's writer was
+    /// retired for it (`REFERENCE-CONNECTIONS-UI` §5).
+    #[tokio::test]
+    async fn the_share_pass_owns_a_persons_policy_entry_whole() {
+        use entity_browser_files_host::share::{decode_policy_entry_grants, policy_entry_path};
+        let registry = MemoryTransportRegistry::new();
+        let (owner, pid_a, h_a) = spawn_peer_on_registry(registry.clone());
+        let (follower, pid_b, h_b) = spawn_peer_on_registry(registry.clone());
+        tokio::task::yield_now().await;
+        let dispatch_a = owner.dispatch_handle(&pid_a).expect("owner routed");
+        let id = "0123456789abcdef0123456789abcdef".to_string();
+        dispatch_a
+            .put(person_files::folder_record_path(&pid_a, &id), person_files::Folder::labelled("Holiday").to_entity().unwrap())
+            .await
+            .expect("A's folder record");
+        let writer_a = owner.writer_handle_for(&pid_a).expect("writer");
+        let share = crate::domain::share::Share::folder(
+            &pid_a,
+            &id,
+            "Holiday",
+            vec![crate::domain::share::AudienceMember::direct(&pid_b, NOW)],
+            NOW,
+        )
+        .with_versions(true);
+        let key = crate::domain::share::policy_key_for(&pid_b);
+        let mut reconcile = crate::domain::share::ShareSync::new(&owner, &pid_a);
+        crate::domain::share::publish_share(&writer_a, &pid_a, &share).expect("share encodes");
+        for _ in 0..4 {
+            if reconcile.sync_awaited(&owner).await.wrote.iter().any(|(k, _)| *k == key) {
+                break;
+            }
+            crate::adapters::entity::dispatch_handle::delay_ms(20).await;
+        }
+        let entry = || {
+            let e = owner.get_entity(&pid_a, &policy_entry_path(&pid_a, &key)).expect("an entry");
+            decode_policy_entry_grants(&e).expect("decodes")
+        };
+        let handlers = |g: &[entity_capability::GrantEntry]| -> Vec<String> {
+            let mut h: Vec<String> = g.iter().flat_map(|g| g.handlers.include.clone()).collect();
+            h.sort();
+            h.dedup();
+            h
+        };
+        let shared = entry();
+        eprintln!("[policy] after Share: {:?}", handlers(&shared));
+        assert!(handlers(&shared).iter().any(|h| h.contains("revision")), "fixture: the share wrote its grants");
+
+        // The card: Authorize, pull only, keyed as `session/*` keys it (hex).
+        let params = crate::adapters::desktop::backend_auth::build_authorize_params(
+            &pid_a,
+            &key,
+            crate::adapters::desktop::backend_auth::GrantProfile::FileTransfer,
+        )
+        .unwrap();
+        let r = dispatch_a.execute("system/capability".into(), "configure".into(), params, Default::default()).await.expect("configure ran");
+        assert!(r.status < 400, "configure refused: {}", r.status);
+        let after_card = entry();
+        eprintln!("[policy] after the card's Authorize: {:?}", handlers(&after_card));
+
+        // The next reconcile pass — the share set is unchanged.
+        reconcile.sync_awaited(&owner).await;
+        let after_pass = entry();
+        eprintln!("[policy] after the next share pass: {:?}", handlers(&after_pass));
+
+        assert!(!handlers(&after_card).iter().any(|h| h.contains("revision")), "configure no longer replaces? the measurement changed: {:?}", handlers(&after_card));
+        assert_eq!(after_pass, shared, "the share pass did not restore exactly what the shares ask for");
+        drop(follower);
+        h_a.abort();
+        h_b.abort();
+    }
+
     /// ⛔ `B-135` §4: the merge's `local` is the lower VERSION's side, so
     /// *keep mine* read off it kept the other peer's edit in 4 of 8 rounds.
     /// Content varies per round so both orders occur.
@@ -482,6 +573,89 @@ mod two_peer_tests {
     /// The road is the product's: B's [`join`] shares the folder back to A, and A
     /// pulls from B only because A's own act ([`add_member`]) wrote the record.
     /// Nothing B supplies makes A pull (A7-2).
+    /// ⛔⛔ **One member joining to edit widens NOBODY ELSE** (11-29 (b)).
+    ///
+    /// Until the role moved onto the member, [`add_member`] — the road both a
+    /// person's *Add to my files* and the `join` handler take — wrote
+    /// `.with_versions(true)` over the whole share: Ana, invited to view, was
+    /// handed F-12's versions grant (every retained past version, deleted files
+    /// included) the moment Bob joined, and nobody chose it. Control arm: the
+    /// shipped shape, applied to the same share, does widen Ana.
+    #[tokio::test]
+    async fn a_member_who_joins_to_edit_widens_nobody_else() {
+        let registry = MemoryTransportRegistry::new();
+        let (peers, me, _h) = spawn_peer_on_registry(registry.clone());
+        tokio::task::yield_now().await;
+        let dispatch = peers.dispatch_handle(&me).expect("routed");
+        let made = person_files::create_folder(&dispatch, "Notes").await.expect("a folder");
+        let (ana, bob) = ("2KAnaPeer", "2KBobPeer");
+        let viewing = crate::domain::share::Share::folder(&me, &made.id, "Notes", vec![crate::domain::share::AudienceMember::direct(ana, NOW)], NOW);
+        let writer = peers.writer_handle_for(&me).expect("writer");
+        crate::domain::share::publish_share(&writer, &me, &viewing).expect("share");
+        for _ in 0..20 {
+            if !crate::domain::share::read_own_shares(&peers, &me).is_empty() {
+                break;
+            }
+            crate::adapters::entity::dispatch_handle::delay_ms(10).await;
+        }
+
+        add_member(&dispatch, &made.id, bob, "Notes").await.expect("Bob joins to edit");
+
+        let share = crate::domain::share::read_own_shares(&peers, &me)
+            .into_iter()
+            .find(|s| s.id() == crate::domain::share::Share::folder_share_id(&me, &made.id))
+            .expect("the folder's share");
+        assert_eq!(share.grantees(), [ana, bob], "both are on it, in order");
+        assert!(share.versions_for(bob), "Bob joined to edit: {share:?}");
+        assert!(!share.versions_for(ana), "⛔ Ana was invited to VIEW and was widened to the versions grant: {share:?}");
+        let entries = crate::domain::share::policy_entries(std::slice::from_ref(&share), &me, &[]);
+        let revision = |key: &str| {
+            entries.iter().find(|(k, _)| k == key).is_some_and(|(_, g)| g.iter().any(|g| g.handlers.include == ["system/revision"]))
+        };
+        assert!(revision(bob) && !revision(ana), "the derived grants follow each member's role: {entries:?}");
+        // Control: the shape this replaced, over the same audience, widens Ana.
+        assert!(share.with_versions(true).versions_for(ana), "control arm: a share-wide flag reaches every member");
+    }
+
+    /// ⛔⛔ **A share that comes back round does not change who made the folder**
+    /// (11-30 (i), the operator's three-peer hand run). A makes a folder; it goes
+    /// round H and C; C's share of it reaches A, and A's person presses *Add*.
+    /// Joining is a second road to pull from; it must not record C as the one
+    /// who shared it with A, or A is shown *Leave* on its own folder and Stop no
+    /// longer withdraws A's share. Control arm: a folder NOT held here does
+    /// record who it came from.
+    #[tokio::test]
+    async fn joining_a_folder_already_held_here_keeps_its_origin() {
+        let registry = MemoryTransportRegistry::new();
+        let (peers, me, _h) = spawn_peer_on_registry(registry.clone());
+        tokio::task::yield_now().await;
+        let dispatch = peers.dispatch_handle(&me).expect("routed");
+        let made = person_files::create_folder(&dispatch, "Pictures").await.expect("a folder");
+        let carol = "2KCarolPeer";
+        let back = SharedFolder { owner: carol.into(), folder_id: made.id.clone(), label: "Pictures".into(), versions: true, unsettled: false };
+
+        entity_browser_files_host::members::join(&dispatch, &back).await.expect("the join runs");
+        assert_eq!(
+            entity_browser_files_host::members::origin_of_async(&dispatch, &made.id).await.expect("read"),
+            None,
+            "⛔ the folder made here now says Carol shared it with us"
+        );
+        assert_eq!(
+            entity_browser_files_host::members::members_of(&peers.folder_peer(&me), &me, &made.id),
+            [carol],
+            "the join still adds the second road to pull from"
+        );
+
+        // Control: a folder that is not here yet records who shared it.
+        let theirs = SharedFolder { owner: carol.into(), folder_id: person_files::mint_folder_id(), label: "Trip".into(), versions: true, unsettled: false };
+        entity_browser_files_host::members::join(&dispatch, &theirs).await.expect("the join runs");
+        assert_eq!(
+            entity_browser_files_host::members::origin_of_async(&dispatch, &theirs.folder_id).await.expect("read").as_deref(),
+            Some(carol),
+            "control arm: a joined folder records who shared it"
+        );
+    }
+
     #[tokio::test]
     async fn a_kept_folder_syncs_both_ways_and_settles() {
         let registry = MemoryTransportRegistry::new();
@@ -521,7 +695,7 @@ mod two_peer_tests {
         let fb = join(&dispatch_b, &shared).await.map(|()| shared.folder_id.clone()).expect("joined");
         let back = crate::domain::share::read_own_shares(&follower, &pid_b);
         assert!(
-            back.iter().any(|s| s.versions
+            back.iter().any(|s| s.versions_for(&pid_a)
                 && s.grantees() == [pid_a.as_str()]
                 && matches!(&s.target, crate::domain::share::ShareTarget::Prefix(p) if *p == person_files::folder_prefix(&pid_b, &made.id))),
             "joining did not share the folder back to A, versions on: {back:?}"
@@ -694,6 +868,7 @@ mod two_peer_tests {
         // at the path names — and understates its size, so only the manifest tells.
         let record = FileRecord { content: big.content_hash, size: 1, media_type: None, modified_at: None };
         w.dispatch_a.put(person_files::file_path(&w.pid_a, &w.folder_a, "big.bin"), record.to_entity().unwrap()).await.unwrap();
+        person_files::mark_delivered(&w.dispatch_a, &w.folder_a, &big.content_hash).await.unwrap();
         let writer_b = w.follower.writer_handle_for(&w.pid_b).unwrap();
         let _ = real;
         assert!(!writer_b.content_has(&chunk), "fixture: B does not hold the chunk yet");
@@ -717,6 +892,44 @@ mod two_peer_tests {
         let kept = w.pid_a.clone();
         let err = hold(&w.dispatch_b, std::slice::from_ref(&kept), &w.folder_b, "ghost.bin", &honest).await.expect_err("over the limit");
         assert!(err.contains("files up to 16.0 MB are supported"), "{err}");
+    }
+
+    /// ⛔⛔ **`FILES-BARE-HASH`, F-6's falsifier** (`APP-CONVENTION-FILES` §6): a
+    /// member binds, in the folder it syncs, a record naming the hash of a file
+    /// the owner holds in a folder that member cannot read. **The record is
+    /// listed, and has no bytes** — not kept at the owner, not read by the
+    /// owner's own surface, not served through the folder. Before the ledger,
+    /// the owner walked the hash locally, called it *held*, and served it
+    /// (2026-11-29). ⭐ The control: the same member's real edit, whose bytes it
+    /// sent, is kept, read and served.
+    #[tokio::test]
+    async fn a_record_naming_a_hash_its_writer_never_sent_is_listed_and_has_no_bytes() {
+        let w = two_way().await;
+        let secret = person_files::create_folder(&w.dispatch_a, "Private").await.expect("a private folder");
+        let raw = noise(5000, 0xf6);
+        let held = person_files::place_bytes(&w.dispatch_a, &secret.id, "diary.txt", &raw, None, None, None).await.expect("placed");
+        let writer_b = w.follower.writer_handle_for(&w.pid_b).unwrap();
+        assert!(!writer_b.content_has(&held.content), "fixture: B never held the private file");
+
+        // B, a member A pulls from, binds the bare hash in its copy, and a real file beside it.
+        w.dispatch_b.put(person_files::file_path(&w.pid_b, &w.folder_b, "stolen.txt"), held.to_entity().unwrap()).await.unwrap();
+        let real = person_files::place_bytes(&w.dispatch_b, &w.folder_b, "real.txt", b"B wrote this", None, None, None).await.expect("B adds");
+        let report = sync(&w.dispatch_a, &w.folder_a, &w.pid_b, w.owner.renew_peer(&w.pid_a, &w.pid_b)).await;
+
+        assert!(names(&w.owner, &w.pid_a, &w.folder_a).contains(&"stolen.txt".to_string()), "premise: the pull bound B's record at A: {report:?}");
+        assert!(report.missing.iter().any(|(rel, _)| rel == "stolen.txt"), "A called a record whose bytes B never sent kept: {report:?}");
+        assert_eq!(bytes_here(&w.dispatch_a, &w.owner, &w.pid_a, &w.folder_a, "stolen.txt").await, None, "A's own surface read another folder's bytes");
+        let served = person_files::read_peer_file_bytes(&w.dispatch_b, &w.pid_a, &w.folder_a, "stolen.txt", &held).await;
+        assert!(served.is_err(), "A served its private file through the shared folder");
+        assert!(!writer_b.content_has(&held.content), "a chunk of the private file reached B");
+
+        // Control: what B did send.
+        assert!(!report.missing.iter().any(|(rel, _)| rel == "real.txt"), "B's real edit was not kept: {report:?}");
+        assert_eq!(bytes_here(&w.dispatch_a, &w.owner, &w.pid_a, &w.folder_a, "real.txt").await.as_deref(), Some(b"B wrote this".as_slice()));
+        let back = person_files::read_peer_file_bytes(&w.dispatch_b, &w.pid_a, &w.folder_a, "real.txt", &real).await;
+        assert_eq!(back.as_deref().ok(), Some(b"B wrote this".as_slice()), "A did not serve what B delivered: {back:?}");
+        // And the private file is still A's to read where it was placed.
+        assert_eq!(bytes_here(&w.dispatch_a, &w.owner, &w.pid_a, &secret.id, "diary.txt").await.as_deref(), Some(raw.as_slice()));
     }
 
     /// ⭐ **`hold`'s moved-on fallback, both ways** (`A-23b-1`). Our record
@@ -1087,7 +1300,7 @@ mod two_peer_tests {
         let fb = join(&dispatch_b, &shared).await.map(|()| shared.folder_id.clone()).expect("joined");
         let back = crate::domain::share::read_own_shares(&follower, &pid_b);
         assert!(
-            back.iter().any(|s| s.versions
+            back.iter().any(|s| s.versions_for(&pid_a)
                 && s.grantees() == [pid_a.as_str()]
                 && matches!(&s.target, crate::domain::share::ShareTarget::Prefix(p) if *p == person_files::folder_prefix(&pid_b, &made.id))),
             "joining did not share the folder back to A, versions on: {back:?}"

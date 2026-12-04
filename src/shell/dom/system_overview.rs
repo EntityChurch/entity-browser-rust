@@ -1,14 +1,12 @@
 //! System Overview DOM renderer — pure consumer of
 //! [`SystemOverviewOutput`](crate::shell::views::system_overview::output::SystemOverviewOutput).
 
-use wasm_bindgen::JsCast;
-
 use crate::shell::action::Action;
-use crate::shell::dom::components::{self, AuthState, ConnState};
+use crate::shell::dom::components::{self, ConnState};
 use crate::shell::dom::theme;
 use crate::shell::dom::util::{self, DomCtx};
 use crate::shell::views::system_overview::output::{
-    AppServerView, AuthorizationsView, AuthRow, BackendStatusView, NativePeerSwitch, PairScope, SystemOverviewOutput,
+    AppServerView, BackendStatusView, NativePeerSwitch, PairScope, SystemOverviewOutput,
 };
 use crate::shell::views::system_peers::output::SystemPeersOutput;
 
@@ -147,8 +145,22 @@ pub fn render(
         }
     }
 
-    // --- Device authorizations card (inbound; Direction A home) ---
-    render_authorizations(&wrapper, output, ctx);
+    // Who is connected, and what each sees, is in Connections (§3): one line
+    // and the way there, never a second list.
+    if output.has_connections {
+        let row = util::create_element("div");
+        row.set_attribute("style", theme::BTN_ROW).ok();
+        util::append(&row, &components::hint_line(&crate::i18n::t("sysoverview.see_connections", &[])));
+        let open = components::button_action(
+            ctx,
+            &crate::i18n::t("sysoverview.open_connections", &[]),
+            components::ButtonKind::Secondary,
+            Action::OpenWindow { type_name: crate::shell::views::peer_connections::TYPE_NAME },
+        );
+        open.set_attribute("data-field", "open-connections").ok();
+        util::append(&row, &open);
+        util::append(&wrapper, &row);
+    }
 
     // Inbound access ("who reached into B's share") lives in the unified Access
     // Log window now (fed by the same backend poll, tagged ← Inbound) — one place
@@ -927,143 +939,6 @@ fn link_state(output: &SystemOverviewOutput) -> ConnState {
         return ConnState::Connected;
     }
     ConnState::Offline
-}
-
-/// Inbound-device authorizations for the canonical backend — the authority
-/// surface (moved here from Peer Connections, Direction A). A table (S7) of
-/// connected devices with the shared status chip (S4) and a per-device
-/// Authorize control. Refreshes **reactively** (auto-fired on a throttle by the
-/// window; see `mod.rs`) — no manual refresh button, per the subscription-first
-/// design.
-fn render_authorizations(parent: &Element, output: &SystemOverviewOutput, ctx: &DomCtx) {
-    let Some(auth) = &output.authorizations else {
-        return;
-    };
-    let card = components::card(&crate::i18n::t("sysoverview.device_auth", &[]));
-
-    if !output.connected {
-        util::append(
-            &card,
-            &components::empty(&crate::i18n::t("sysoverview.waiting_link", &[])),
-        );
-    } else if !auth.checked {
-        util::append(&card, &components::loading(&crate::i18n::t("sysoverview.checking_devices", &[])));
-    } else if let Some(err) = &auth.error {
-        // Clean, human presentation (operator ask): a plain headline + the raw
-        // reason kept as dim detail rather than dumped as the whole message.
-        util::append(
-            &card,
-            &components::error(&crate::i18n::t("sysoverview.devices_error", &[])),
-        );
-        let detail = util::create_element("p");
-        detail
-            .set_attribute("style", "color:var(--text-dim, #888);font-size:11px;margin:2px 0")
-            .ok();
-        util::set_text(&detail, err);
-        util::append(&card, &detail);
-    } else if auth.pending.is_empty() && auth.authorized.is_empty() {
-        util::append(&card, &components::empty(&crate::i18n::t("sysoverview.no_devices", &[])));
-    } else {
-        let (tbl, body) = components::table(&[
-            &crate::i18n::t("label.device", &[]),
-            &crate::i18n::t("label.status", &[]),
-            &crate::i18n::t("sysoverview.col_grant", &[]),
-            "",
-        ]);
-        for row in &auth.pending {
-            append_pending_row(&body, auth, row, ctx);
-        }
-        for row in &auth.authorized {
-            util::append(
-                &body,
-                &components::tr(vec![
-                    components::td_text(&row.display),
-                    components::td(&components::auth_chip(AuthState::Authorized)),
-                    components::td(&grant_cell(row.profile.as_deref())),
-                    components::td_text(""),
-                ]),
-            );
-        }
-        util::append(&card, &tbl);
-    }
-
-    util::append(parent, &card);
-}
-
-/// One pending-device row: status chip, a grant-profile picker, and Authorize.
-fn append_pending_row(body: &Element, auth: &AuthorizationsView, row: &AuthRow, ctx: &DomCtx) {
-    // Unwired select — the grant profile is read at Authorize-click time, so a
-    // change must NOT dispatch (a dispatch would rebuild the row and reset the
-    // pick).
-    // The option values are the profiles' own wire tokens, which
-    // `shell/app/authorization.rs` parses back with `GrantProfile::from_token`.
-    use crate::adapters::desktop::backend_auth::GrantProfile;
-    let select = components::select_el(
-        &[
-            (GrantProfile::FileTransfer.as_str(), &crate::i18n::t("sysoverview.profile_pull", &[])),
-            (GrantProfile::FileTransferRw.as_str(), &crate::i18n::t("sysoverview.profile_twoway", &[])),
-        ],
-        GrantProfile::FileTransfer.as_str(),
-    );
-
-    let authorize = components::button_el(&crate::i18n::t("btn.authorize", &[]), components::ButtonKind::Primary);
-    {
-        let actions = ctx.actions.clone();
-        let rp = ctx.repaint.clone();
-        let local = auth.manager_pid.clone();
-        let backend = auth.backend_pid.clone();
-        let target = row.peer_id.clone();
-        let select_ref = select.clone();
-        ctx.listen(&authorize, "click", move |_| {
-            let profile = select_ref
-                .clone()
-                .dyn_into::<web_sys::HtmlSelectElement>()
-                .map(|s| s.value())
-                .unwrap_or_else(|_| GrantProfile::FileTransfer.as_str().to_string());
-            actions.push(Action::AuthorizePeer {
-                local_peer_id: local.clone(),
-                backend_pid: backend.clone(),
-                target_pid: target.clone(),
-                profile,
-            });
-            rp();
-        });
-    }
-
-    util::append(
-        body,
-        &components::tr(vec![
-            components::td_text(&row.display),
-            components::td(&components::auth_chip(AuthState::Pending)),
-            components::td(&select),
-            components::td(&authorize),
-        ]),
-    );
-}
-
-/// The "Grant" cell for an authorized device — the legibility surface: *what*
-/// this device can do, not just that it's authorized. Shows the granted
-/// profile's human label with its plain-English scope as a hover tooltip. An
-/// unrecognized / unrecorded profile falls back to an honest "granted" with a
-/// note, rather than a misleading blank.
-fn grant_cell(profile: Option<&str>) -> Element {
-    let span = util::create_element("span");
-    span.set_attribute("style", "font-size:12px").ok();
-    match profile.and_then(crate::adapters::desktop::backend_auth::GrantProfile::from_token) {
-        Some(p) => {
-            util::set_text(&span, &crate::i18n::t(p.label(), &[]));
-            span.set_attribute("title", &crate::i18n::t(p.scope_summary(), &[])).ok();
-        }
-        None => {
-            util::set_text(&span, &crate::i18n::t("status.granted", &[]));
-            span.set_attribute(
-                "title",
-                &crate::i18n::t("sysoverview.grant_backend_hint", &[]),
-            )
-            .ok();
-        }
-    }
-    span
 }
 
 /// Color for the Status row, by scanning the lifecycle string.

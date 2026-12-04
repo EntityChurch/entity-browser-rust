@@ -118,6 +118,14 @@ impl SharingWindow {
                 for prefix in crate::domain::share::status_watch_prefixes(peer_id) {
                     pm.watch_prefix(&mut window.watch, peer_id, prefix);
                 }
+                // ⭐ `D27` for a folder member's sync line (`B-232` item 6): who
+                // this peer syncs each folder with, and what the last sync found.
+                pm.watch_prefix(&mut window.watch, peer_id, crate::domain::files::folder_sync::members_prefix(peer_id));
+                pm.watch_prefix(&mut window.watch, peer_id, crate::domain::files::folder_sync::status_prefix(peer_id));
+                // …and the names the person gave them (`B-232` item 7), on the
+                // system peer whichever peer this window is bound to.
+                let sys_pid = pm.system_peer_id().to_string();
+                pm.watch_prefix(&mut window.watch, &sys_pid, crate::app_paths::peer_names_prefix(crate::app_paths::APP_ID, &sys_pid));
                 Box::new(window)
             },
         }
@@ -126,6 +134,20 @@ impl SharingWindow {
     /// Project every published share into a row. Pure over `(shares, owner)` —
     /// the tree read is the caller's.
     pub fn rows_of(shares: Vec<Share>, owner: &str) -> Vec<ShareRow> {
+        Self::rows_named(shares, owner, &|pid| crate::shell::views::short_pid(pid), &|_, _| None)
+    }
+
+    /// [`Self::rows_of`], naming each person by `name` and reading a folder
+    /// member's sync from `sync(folder, peer)` — the page's are
+    /// `views::display_name` and the member records, so a person reads the
+    /// same name and the same line here as on their row in the File Manager
+    /// (`B-232` item 6).
+    pub fn rows_named(
+        shares: Vec<Share>,
+        owner: &str,
+        name: &dyn Fn(&str) -> String,
+        sync: &dyn Fn(&str, &str) -> Option<Option<crate::domain::files::folder_sync::Status>>,
+    ) -> Vec<ShareRow> {
         let mut rows: Vec<ShareRow> = shares
             .into_iter()
             .map(|share| {
@@ -134,7 +156,13 @@ impl SharingWindow {
                 let may_watch = grants
                     .iter()
                     .any(|g| g.handlers.include.iter().any(|h| h == "system/subscription"));
-                let audience = audience_of(&share.audience);
+                let folder = match (&share.target, kind) {
+                    (ShareTarget::Prefix(p), ShareKind::Folder) => {
+                        crate::domain::share::person_folder_id(p, owner).map(str::to_string)
+                    }
+                    _ => None,
+                };
+                let audience = audience_of(&share.audience, folder.as_deref(), name, sync);
                 ShareRow {
                     id: share.id(),
                     title: share.title.clone(),
@@ -144,6 +172,7 @@ impl SharingWindow {
                         ShareTarget::Prefix(p) => p.clone(),
                     },
                     audience,
+                    folder,
                     may_watch,
                     created_at: share.created_at,
                 }
@@ -158,8 +187,21 @@ impl SharingWindow {
     }
 
     pub fn render_output(&self, peers: &Peers) -> SharingOutput {
+        let me = self.peer_id.as_str();
+        let members = crate::domain::files::folder_sync::members(peers, me);
         SharingOutput {
-            rows: Self::rows_of(crate::domain::share::read_own_shares(peers, &self.peer_id), &self.peer_id),
+            peer_id: self.peer_id.clone(),
+            rows: Self::rows_named(
+                crate::domain::share::read_own_shares(peers, me),
+                me,
+                &|pid| crate::shell::views::display_name(peers, pid),
+                &|folder, pid| {
+                    members
+                        .iter()
+                        .any(|(f, r)| f == folder && r == pid)
+                        .then(|| crate::domain::files::folder_sync::status(peers, me, folder, pid))
+                },
+            ),
             notice: self.notice.borrow().clone(),
         }
     }
@@ -219,7 +261,7 @@ impl SharingWindow {
             &self.peer_id,
             row_path,
             keys,
-            true,
+            crate::shell::monitor::save_ack::ShareEffect::Withdraw,
             publication,
             row.title.clone(),
             String::new(),
@@ -271,16 +313,30 @@ pub fn classify(share: &Share, owner: &str) -> ShareKind {
     ShareKind::Subtree
 }
 
-fn audience_of(audience: &Audience) -> AudienceView {
+/// `folder`: the share is this folder's, so each member's role is shown, and a
+/// member this peer syncs with carries their sync line.
+fn audience_of(
+    audience: &Audience,
+    folder: Option<&str>,
+    name: &dyn Fn(&str) -> String,
+    sync: &dyn Fn(&str, &str) -> Option<Option<crate::domain::files::folder_sync::Status>>,
+) -> AudienceView {
     match audience {
         Audience::Public => AudienceView::Anyone,
         a if a.is_self_only() => AudienceView::NobodyYet,
         Audience::Direct(members) => AudienceView::Peers(
             members
                 .iter()
-                .map(|m| PeerView {
-                    label: crate::shell::views::short_pid(&m.grantee),
-                    peer_id: m.grantee.clone(),
+                .map(|m| {
+                    let label = name(&m.grantee);
+                    // `Some(None)`: a member record and no sync yet; `None`: no
+                    // member record, so this person does not sync with us.
+                    let sync = folder.and_then(|f| sync(f, &m.grantee)).map(|status| crate::shell::views::files::output::MemberSync {
+                        peer_id: m.grantee.clone(),
+                        name: label.clone(),
+                        status,
+                    });
+                    PeerView { label, peer_id: m.grantee.clone(), can_edit: folder.map(|_| m.versions), sync }
                 })
                 .collect(),
         ),
@@ -349,7 +405,6 @@ mod tests {
             created_at: T,
             size: None,
             from: ME.into(),
-            versions: false, // F-12: the person's act; default NO
             unsettled: false,
         }
     }
@@ -454,6 +509,25 @@ mod tests {
         serve_them.abort();
     }
 
+    /// ⭐ `B-227` slice 3: **the owner's ledger shows each person's role** —
+    /// two members of one folder, one of each, read from their own entries;
+    /// and a kind with no roles shows none.
+    #[test]
+    fn a_folder_row_names_each_persons_role_and_other_kinds_name_none() {
+        let mut edit = AudienceMember::direct("ANA", T);
+        edit.versions = true;
+        let folder = Share::folder(ME, "f0", "Trip", vec![edit.clone(), AudienceMember::direct("BOB", T)], T);
+        let rows = SharingWindow::rows_of(vec![folder], ME);
+        let AudienceView::Peers(peers) = &rows[0].audience else { panic!("a folder shared with two: {:?}", rows[0].audience) };
+        let roles: Vec<(&str, Option<bool>)> = peers.iter().map(|p| (p.peer_id.as_str(), p.can_edit)).collect();
+        assert_eq!(roles, vec![("ANA", Some(true)), ("BOB", Some(false))]);
+
+        let site = prefix_share(&format!("/{ME}/sites/blog/"), Audience::Direct(vec![edit]));
+        let rows = SharingWindow::rows_of(vec![site], ME);
+        let AudienceView::Peers(peers) = &rows[0].audience else { panic!() };
+        assert_eq!(peers[0].can_edit, None, "a site has no roles");
+    }
+
     /// The take-back label follows the ACT, not the mechanism: three verbs,
     /// because *stop offering a file*, *stop listing what I offer* and *stop
     /// sharing a thing* are three different sentences to a person.
@@ -462,5 +536,33 @@ mod tests {
         assert_eq!(ShareKind::File.take_back_key(), "sharing.stop_offering");
         assert_eq!(ShareKind::OfferList.take_back_key(), "sharing.stop_listing");
         assert_eq!(ShareKind::Conversation.take_back_key(), "sharing.stop_sharing");
+        // A folder's take-back ends every member's access: the File Manager's
+        // words for the same act (`B-232` item 6).
+        assert_eq!(ShareKind::Folder.take_back_key(), "files.stop_sharing_everyone");
+    }
+
+    /// ⭐ `B-232` item 6: **the same people, by the same names, with the same
+    /// sync line, as the File Manager's rows** — and the row knows its folder,
+    /// so its title can open it. A viewer has no sync line; a member with a
+    /// record and no sync yet says so.
+    #[test]
+    fn a_folder_row_names_people_carries_their_sync_and_knows_its_folder() {
+        let mut edit = AudienceMember::direct("ANA", T);
+        edit.versions = true;
+        let folder = Share::folder(ME, "f0", "Trip", vec![edit, AudienceMember::direct("BOB", T)], T);
+        let name = |pid: &str| match pid {
+            "ANA" => "Ana".to_string(),
+            other => other.to_lowercase(),
+        };
+        let sync = |f: &str, pid: &str| (f == "f0" && pid == "ANA").then_some(None);
+        let rows = SharingWindow::rows_named(vec![folder], ME, &name, &sync);
+        assert_eq!(rows[0].folder.as_deref(), Some("f0"));
+        let AudienceView::Peers(people) = &rows[0].audience else { panic!("{:?}", rows[0].audience) };
+        let seen: Vec<(&str, Option<&str>)> =
+            people.iter().map(|p| (p.label.as_str(), p.sync.as_ref().map(|m| m.state()))).collect();
+        assert_eq!(seen, vec![("Ana", Some("none")), ("bob", None)]);
+
+        let site = prefix_share(&format!("/{ME}/sites/blog/"), Audience::Public);
+        assert_eq!(SharingWindow::rows_named(vec![site], ME, &name, &sync)[0].folder, None);
     }
 }

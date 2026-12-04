@@ -45,6 +45,65 @@ pub enum ConnectOutcome {
     /// is then filtered from Known devices (the system backend), and this is
     /// the surface that keeps that case honest.
     Connected(String),
+    /// A **Reconnect** reached the address, and a different peer answered.
+    ///
+    /// The row the person pressed is a peer, and that peer is not at this
+    /// address any more (a re-keyed or wiped desktop, another program on the
+    /// port). Said, never acted on: the row stays, offline, for the person to
+    /// Forget. Deleting it was the operator's *"the row disappears on one
+    /// click"* (11-30 (f)).
+    SomeoneElse { expected: String, answered: String },
+}
+
+/// Which remembered peers a dial to `addr` evicts first, and which it drops
+/// once `answered` is known.
+///
+/// `expect` is the row a **Reconnect** was pressed on; a typed **Connect** has
+/// none. The two are different intents and the plan says so:
+///
+/// - **Reconnect** means *this peer, again*. It evicts that peer's pooled
+///   connection and nothing else (evicting every peer at the address also tore
+///   down a live desktop connection), and it **never removes a row**: a row is
+///   a peer, and a different answer is a different peer, reported as
+///   [`ConnectOutcome::SomeoneElse`].
+/// - **Connect** means *whoever is at this address*. It evicts every peer
+///   remembered there and drops the ones that did not answer, so a re-keyed
+///   backend replaces its dead rows instead of piling them up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(any(target_arch = "wasm32", test))] // the dial is wasm-only; its tests are native
+pub struct DialPlan {
+    pub evict: Vec<String>,
+    same_addr: Vec<String>,
+    expect: Option<String>,
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+impl DialPlan {
+    pub fn new(expect: Option<&str>, same_addr: Vec<String>) -> Self {
+        let evict = match expect {
+            Some(e) => vec![e.to_string()],
+            None => same_addr.clone(),
+        };
+        Self { evict, same_addr, expect: expect.map(str::to_string) }
+    }
+
+    /// The rows to drop now that `answered` answered.
+    pub fn prune(&self, answered: &str) -> Vec<String> {
+        if self.expect.is_some() {
+            return Vec::new();
+        }
+        self.same_addr.iter().filter(|p| p.as_str() != answered).cloned().collect()
+    }
+
+    /// The outcome to show once `answered` answered.
+    pub fn outcome(&self, answered: &str) -> ConnectOutcome {
+        match &self.expect {
+            Some(e) if e != answered => {
+                ConnectOutcome::SomeoneElse { expected: e.clone(), answered: answered.to_string() }
+            }
+            _ => ConnectOutcome::Connected(answered.to_string()),
+        }
+    }
 }
 
 /// Cheap-to-clone handle to the app's single last-manual-connect slot. Cloned
@@ -75,8 +134,14 @@ impl ConnectAttempt {
     }
 
     /// The dial to `addr` handshook with `remote` (a display name or peer id).
+    #[cfg(test)] // the dial sets a planned outcome (`set_outcome`)
     pub fn set_connected(&self, addr: &str, remote: &str) {
         self.set(addr, ConnectOutcome::Connected(remote.to_string()));
+    }
+
+    #[cfg(target_arch = "wasm32")] // the dial is wasm-only
+    pub fn set_outcome(&self, addr: &str, outcome: ConnectOutcome) {
+        self.set(addr, outcome);
     }
 
     fn set(&self, addr: &str, outcome: ConnectOutcome) {
@@ -104,6 +169,34 @@ impl ConnectAttempt {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The operator's *"the row disappears on one click"* (11-30 (f)): a
+    /// Reconnect on an old desktop identity reached the address, the current
+    /// desktop answered, and the pressed row was deleted. **Reconnect removes
+    /// nothing, evicts only the peer pressed, and says who answered.**
+    #[test]
+    fn reconnect_never_removes_the_row_it_was_pressed_on() {
+        let at_addr = vec!["old-desktop".to_string(), "desktop-now".to_string()];
+        let plan = DialPlan::new(Some("old-desktop"), at_addr);
+        assert_eq!(plan.evict, vec!["old-desktop".to_string()], "the live desktop is not torn down");
+        assert!(plan.prune("desktop-now").is_empty(), "the pressed row stays");
+        assert_eq!(
+            plan.outcome("desktop-now"),
+            ConnectOutcome::SomeoneElse { expected: "old-desktop".into(), answered: "desktop-now".into() }
+        );
+        assert_eq!(plan.outcome("old-desktop"), ConnectOutcome::Connected("old-desktop".into()));
+    }
+
+    /// A typed Connect is *whoever is at this address*: dead identities there
+    /// are replaced, not piled up (the "four dead peers" bug).
+    #[test]
+    fn a_typed_connect_replaces_the_dead_identities_at_its_address() {
+        let at_addr = vec!["dead-1".to_string(), "dead-2".to_string(), "live".to_string()];
+        let plan = DialPlan::new(None, at_addr.clone());
+        assert_eq!(plan.evict, at_addr);
+        assert_eq!(plan.prune("live"), vec!["dead-1".to_string(), "dead-2".to_string()]);
+        assert_eq!(plan.outcome("live"), ConnectOutcome::Connected("live".into()));
+    }
 
     #[test]
     fn nothing_attempted_reads_none() {

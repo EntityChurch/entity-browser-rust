@@ -58,6 +58,15 @@ use output::{FilesNotice, FilesOutput};
 
 pub const TYPE_NAME: &str = "Files"; // i18n-ignore — identity key; display via window.files
 
+/// Where the person's folders live under their peer (`APP-CONVENTION-FILES`
+/// F-1: `files/{id}/`) — what [`folder_target`] addresses and `aim` decodes.
+pub const FOLDER_SEGMENT: &str = "/files";
+
+/// The address that opens one of the person's folders in this window.
+pub fn folder_target(peer: &str, folder_id: &str) -> crate::base::entity_ref::EntityRef {
+    crate::base::entity_ref::EntityRef::live(peer, format!("{FOLDER_SEGMENT}/{folder_id}"))
+}
+
 /// Show a place (`value` = [`Place::key`]).
 pub const PLACE_EVENT: &str = "files_place";
 /// ⭐ Walk to a folder inside the current place (`value` = the `"/"`-joined path
@@ -90,6 +99,10 @@ pub const SHARE_FOLDER_EVENT: &str = "files_share_folder";
 /// Which peer the share picker is pointing at (`value` = the peer id). Session
 /// state: a picker's position is not a fact about the profile.
 pub const SHARE_TARGET_EVENT: &str = "files_share_target";
+/// ⭐ Which role the share picker will invite with (`value` = `view` | `edit`,
+/// 11-29 (b)). Session state, for [`SHARE_TARGET_EVENT`]'s reason. *Can view*
+/// until the person picks otherwise: the fail-closed default.
+pub const SHARE_ROLE_EVENT: &str = "files_share_role";
 /// Download every file in a place as one `.zip` (`value` = [`Place::key`]).
 pub const EXPORT_ZIP_EVENT: &str = "files_export_zip";
 /// ⭐ `B-131` — download one folder, everything under it, as a `.zip`
@@ -103,6 +116,12 @@ pub const FORM_EVENT: &str = "files_form";
 pub const OPEN_WITH_EVENT: &str = "files_open_with";
 /// Rename what the open rename form names (`value` = the new name).
 pub const RENAME_EVENT: &str = "files_rename";
+/// Make a directory at the Files Hub's top a folder of its own (`value` = the
+/// [`output::Entry::Dir`] as encoded). `B-232` item 8.
+pub const LIFT_EVENT: &str = "files_lift";
+/// Name the person the open *what do you call them?* form asks about
+/// (`value` = the name; empty forgets it). `B-232` item 7.
+pub const NAME_PEER_EVENT: &str = "files_name_peer";
 /// Delete what the open delete form names — the confirm press (`value` = the
 /// [`output::Entry`] as encoded, so a press acts on what was asked about).
 pub const DELETE_EVENT: &str = "files_delete";
@@ -281,6 +300,11 @@ pub struct FilesWindow {
     /// `cwd`'s reason: where a picker is pointing is navigation, not a choice
     /// about the profile.
     share_target: RefCell<String>,
+    /// ⭐ Does the share picker invite as *Can edit*? Session-only, as `share_target`.
+    share_edit: Cell<bool>,
+    /// ⭐⭐ An invitation to the WHOLE Files Hub, held for its yes (`add|pid`
+    /// or `add-edit|pid`). Session-only; any navigation drops it.
+    share_confirm: RefCell<Option<String>>,
     /// Did [`Self::initialize`]'s synchronous read actually answer? (AP41)
     hydrated: Arc<AtomicBool>,
     /// Shared with the async keep of an added file, which reports when it lands.
@@ -313,6 +337,10 @@ pub struct FilesWindow {
     /// Releases *Open with* has asked for this session (`{publisher}:{hex}`),
     /// so a render does not ask twice — the Apps window's `refreshed` rule.
     releases_asked: Rc<RefCell<std::collections::BTreeSet<String>>>,
+    /// The asked releases whose fetch ENDED without one — withheld, refused,
+    /// or out of retries. Not pending any more, or the note waits forever on
+    /// a catalog an earlier deployment left behind.
+    releases_failed: Rc<RefCell<std::collections::BTreeSet<String>>>,
     /// Kept folders whose engine conflicts this window has subscribed
     /// (`D27`). Subscription bookkeeping, not state: see
     /// [`FilesWindow::watch_kept_conflicts`].
@@ -322,6 +350,11 @@ pub struct FilesWindow {
     compare: Rc<RefCell<Option<(String, output::CompareView)>>>,
     /// When `tick` last looked for a newly kept folder (ms, wasm clock).
     kept_checked_at: f64,
+}
+
+/// One release, as *Open with* keys it: `{publisher}:{hex}`.
+fn release_key(app: &crate::domain::apps::launcher::LauncherApp, hash: &entity_hash::Hash) -> String {
+    format!("{}:{}", app.publisher, hash.to_hex())
 }
 
 /// Is the app with this R12 key running in this tab with its files hosted?
@@ -385,6 +418,8 @@ impl FilesWindow {
             settled: Cell::new(None),
             cwd: RefCell::new(String::new()),
             share_target: RefCell::new(String::new()),
+            share_edit: Cell::new(false),
+            share_confirm: RefCell::new(None),
             hydrated: Arc::new(AtomicBool::new(false)),
             notice: Rc::new(RefCell::new(None)),
             share_ack: Rc::new(RefCell::new(None)),
@@ -400,6 +435,7 @@ impl FilesWindow {
             search: RefCell::new(String::new()),
             find: Cell::new(None),
             releases_asked: Rc::new(RefCell::new(std::collections::BTreeSet::new())),
+            releases_failed: Rc::new(RefCell::new(std::collections::BTreeSet::new())),
             conflicts_watched: std::collections::BTreeSet::new(),
             compare: Rc::new(RefCell::new(None)),
             kept_checked_at: 0.0,
@@ -481,11 +517,15 @@ impl FilesWindow {
                     &sys_pid,
                     crate::app_paths::connections_prefix(crate::app_paths::APP_ID, &sys_pid),
                 );
+                // ⭐ `D27`: the names a person gave peers (`B-232` item 7), read by
+                // every row that names someone.
+                pm.watch_prefix(&mut window.watch, &sys_pid, crate::app_paths::peer_names_prefix(crate::app_paths::APP_ID, &sys_pid));
                 // ⭐ `D27` for the kept-folder panel: which folders this peer
                 // pulls from which members, what their last sync found, and the engine's
                 // open conflicts for each — and for a folder kept later, from
                 // `tick` and after every action (`watch_kept_conflicts`).
                 pm.watch_prefix(&mut window.watch, peer_id, crate::domain::files::folder_sync::members_prefix(peer_id));
+                pm.watch_prefix(&mut window.watch, peer_id, crate::app_paths::folder_origin_prefix(crate::app_paths::APP_ID, peer_id));
                 pm.watch_prefix(&mut window.watch, peer_id, crate::domain::files::folder_sync::status_prefix(peer_id));
                 // *Syncing…* is memory, not the tree (`is_syncing`).
                 crate::domain::files::folder_sync::watch_syncing(window.watch.flag());
@@ -649,19 +689,45 @@ impl FilesWindow {
         let open = (place == Place::MyFiles)
             .then(|| self.open_folder(&cwd, &folder_labels, root.as_deref()))
             .flatten();
-        let unreadable = open
-            .as_ref()
-            .map(|(id, _)| crate::domain::files::person_files::read_folder(peers, &self.peer_id, id).unreadable)
-            .unwrap_or_default();
-        let folder_sharing = open.as_ref().map(|(id, _)| self.folder_sharing(peers, id, &folder_labels));
+        let listing = open.as_ref().map(|(id, _)| crate::domain::files::person_files::read_folder(peers, &self.peer_id, id));
+        let unreadable = listing.as_ref().map(|l| l.unreadable.clone()).unwrap_or_default();
+        let folder_sharing = open.as_ref().map(|(id, within)| {
+            let mut s = self.folder_sharing(peers, id, &folder_labels);
+            s.is_root = root.as_deref() == Some(id.as_str());
+            s.within = within.trim_matches('/').to_string();
+            s.files = listing.as_ref().map(|l| l.files.len()).unwrap_or(0);
+            s
+        });
         let kept = crate::domain::files::folder_sync::members(peers, &self.peer_id);
+        // ⭐ *Syncs with Ana* under a folder this peer syncs with someone, so two
+        // folders labelled alike are told apart (`DESIGN-2026-11-29-a` §7). From
+        // the member records, which are symmetric ("no member is its origin"),
+        // so it names who it is synced with, never who made it — and ⛔ never
+        // *Shared with*: only a *Can edit* person has a member record, so that
+        // word left out every viewer (`AP83`, the 11-29 review).
+        let mut synced_with: Vec<(String, Vec<String>)> = Vec::new();
+        for (id, remote) in &kept {
+            let name = crate::shell::views::display_name(peers, remote);
+            match synced_with.iter_mut().find(|(f, _)| f == id) {
+                Some((_, names)) => names.push(name),
+                None => synced_with.push((id.clone(), vec![name])),
+            }
+        }
         let mut browse = self.browse(place, &rows, &folder, &cwd, &folder_labels, root.as_deref());
+        for item in browse.items.iter_mut().filter(|i| i.detail.is_none()) {
+            if let Some((_, names)) = synced_with.iter().find(|(id, _)| Some(id.as_str()) == item.open_path.as_deref()) {
+                item.detail = Some(crate::i18n::t("files.synced_with", &[("names", &names.join(", "))])); // i18n-ignore — a separator between names
+            }
+        }
         if let Some(output::Form::OpenWith { name, .. }) = &browse.form {
             browse.open_with = Some(self.open_with_choices(peers, name));
         }
-        let keep_both = open.as_ref().and_then(|(id, _)| {
+        // The folder's own facts — its sync, its keep-both rule — are at its
+        // top; below it the sharing panel says which folder they belong to.
+        let at_top = open.as_ref().is_some_and(|(_, within)| within.trim_matches('/').is_empty());
+        let keep_both = open.as_ref().filter(|_| at_top).and_then(|(id, _)| {
             let synced = kept.iter().any(|(kid, _)| kid == id)
-                || folder_sharing.as_ref().is_some_and(|s| s.syncable && !s.shared_with.is_empty());
+                || folder_sharing.as_ref().is_some_and(|s| s.shared_with.iter().any(|p| p.can_edit));
             synced.then(|| self.keep_both_view(peers, id))
         });
         FilesOutput {
@@ -685,13 +751,13 @@ impl FilesWindow {
                         shared::SharedOutput::from_state(&state, |pid| crate::shell::views::display_name(peers, pid));
                     // One id at every member: the folder is ours already when we
                     // pull it from them.
-                    out.open_kept_as = out.open.as_ref().and_then(|(f, _, _)| {
+                    out.open_kept_as = out.open.as_ref().map(|(o, _)| &o.folder).and_then(|f| {
                         kept.iter().any(|(id, remote)| *id == f.folder_id && *remote == f.owner).then(|| f.folder_id.clone())
                     });
                     out
                 })
             },
-            kept: open.as_ref().and_then(|(id, _)| {
+            kept: open.as_ref().filter(|_| at_top).and_then(|(id, _)| {
                 let members: Vec<output::MemberSync> = kept
                     .iter()
                     .filter(|(kid, _)| kid == id)
@@ -715,6 +781,7 @@ impl FilesWindow {
                 Some(output::KeptView {
                     folder_id: id.clone(),
                     from_name: members.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(", "),
+                    made_here: crate::domain::files::folder_sync::origin_of(peers, &self.peer_id, id).is_none(),
                     members,
                     syncing: crate::domain::files::folder_sync::is_syncing(id),
                     conflicts,
@@ -853,9 +920,20 @@ impl FilesWindow {
             .map(|(_, shown)| shown.clone())
             .unwrap_or_else(|| folder_id.to_string());
         let name = |pid: &str| (pid.to_string(), crate::shell::views::display_name(peers, pid));
-        let shared_with: Vec<(String, String)> = self
-            .folder_share(peers, folder_id)
-            .map(|s| s.grantees().iter().map(|g| name(g)).collect())
+        let share = self.folder_share(peers, folder_id);
+        let shared_by = crate::domain::files::folder_sync::origin_of(peers, &self.peer_id, folder_id).map(|pid| name(&pid));
+        let shared_with: Vec<output::SharedWith> = share
+            .as_ref()
+            .map(|s| {
+                s.grantees()
+                    .iter()
+                    .filter(|g| shared_by.as_ref().is_none_or(|(by, _)| by != *g))
+                    .map(|g| {
+                        let (peer, shown) = name(g);
+                        output::SharedWith { can_edit: s.versions_for(g), peer, name: shown }
+                    })
+                    .collect()
+            })
             .unwrap_or_default();
         // Everyone this profile has ever connected to, minus the ones already
         // on the list — by difference, so the two controls cannot offer the
@@ -863,7 +941,7 @@ impl FilesWindow {
         let candidates: Vec<(String, String)> = crate::adapters::connectivity::connections::read_connections(peers)
             .into_iter()
             .map(|c| c.remote_pid)
-            .filter(|pid| !shared_with.iter().any(|(id, _)| id == pid))
+            .filter(|pid| !shared_with.iter().any(|p| p.peer == *pid) && shared_by.as_ref().is_none_or(|(by, _)| by != pid))
             .map(|pid| name(&pid))
             .collect();
         let chosen = self.share_target.borrow().clone();
@@ -873,8 +951,24 @@ impl FilesWindow {
             .or_else(|| candidates.first())
             .map(|(pid, _)| pid.clone())
             .unwrap_or_default();
-        let syncable = self.folder_share(peers, folder_id).is_some_and(|s| s.versions);
-        output::FolderSharing { folder_id: folder_id.to_string(), label, shared_with, candidates, selected, syncable }
+        let invite_edit = self.share_edit.get();
+        let confirm = self.share_confirm.borrow().as_ref().and_then(|v| {
+            let (verb, pid) = v.split_once('|')?;
+            Some((name(pid).1, verb == "add-edit"))
+        });
+        output::FolderSharing {
+            folder_id: folder_id.to_string(),
+            label,
+            shared_by,
+            shared_with,
+            candidates,
+            selected,
+            invite_edit,
+            is_root: false,
+            within: String::new(),
+            files: 0,
+            confirm,
+        }
     }
 
     /// This folder's share record, if one has been authored — found by the id
@@ -1092,7 +1186,9 @@ impl FilesWindow {
             };
             match crate::domain::apps::view::read_app(peers, &self.peer_id, &app.publisher, &entry) {
                 Ok(v) => known.push((app, v.release.requests.opens.clone())),
-                Err(crate::domain::apps::view::ViewError::ReleaseMissing(_)) if app.origin.is_some() => {
+                Err(crate::domain::apps::view::ViewError::ReleaseMissing(_))
+                    if app.origin.is_some() && !self.releases_failed.borrow().contains(&release_key(app, &hash)) =>
+                {
                     pending += 1;
                     self.ask_release(peers, app, hash);
                 }
@@ -1121,22 +1217,24 @@ impl FilesWindow {
         output::OpenWith { ext, choices, pending }
     }
 
-    /// Fetch one release *Open with* needs, once per session.
+    /// Fetch one release *Open with* needs, once per window.
     #[cfg(target_arch = "wasm32")]
     fn ask_release(&self, peers: &Peers, app: &crate::domain::apps::launcher::LauncherApp, hash: entity_hash::Hash) {
         let Some(origin) = app.origin.clone() else { return };
-        let key = format!("{}:{}", app.publisher, hash.to_hex());
-        if !self.releases_asked.borrow_mut().insert(key) {
+        let key = release_key(app, &hash);
+        if !self.releases_asked.borrow_mut().insert(key.clone()) {
             return;
         }
         let Some(writer) = peers.writer_handle_for(&self.peer_id) else { return };
         let rref = crate::domain::apps::foreign::ReleaseRef { publisher: app.publisher.clone(), id: app.id.clone(), hash };
         let dirty = self.watch.flag();
         let window_id = self.window_id;
+        let failed = self.releases_failed.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            if crate::shell::views::games::fetch_release(&writer, &origin, &rref, Some(window_id)).await {
-                dirty.mark();
+            if !crate::shell::views::games::fetch_release(&writer, &origin, &rref, Some(window_id)).await {
+                failed.borrow_mut().insert(key);
             }
+            dirty.mark();
         });
     }
 
@@ -1216,6 +1314,13 @@ impl FilesWindow {
         } else {
             Some(output::Entry::Dir { folder: id, rel: rest })
         }
+    }
+
+    /// Is the window at the top of the Files Hub itself — where a share is
+    /// of everything at the top?
+    fn at_root_top(&self, peers: &Peers) -> bool {
+        let root = crate::domain::files::person_files::root_folder_id(peers, &self.peer_id);
+        matches!(self.here(peers), Some((id, within)) if Some(&id) == root.as_ref() && within.trim_matches('/').is_empty())
     }
 
     /// The person's folder and the path inside it that the window is showing.
@@ -1354,6 +1459,61 @@ impl FilesWindow {
     }
 
     /// ⭐ Put what was picked up down in the folder being shown.
+    /// ⭐ **A directory at the Files Hub's top becomes a folder of its own**
+    /// (`B-232` item 8) — one made before *Upload folder* did this itself (the
+    /// operator's *Pictures*), so it can be shared on its own. The folder is
+    /// made and labelled with the directory's name, then everything under the
+    /// directory moves to its top in one change (`app_fs::lift_directory`).
+    ///
+    /// ⚠ What the Hub's share covered, the new folder does not: it is shared
+    /// with nobody until the person shares it, and the notice says so.
+    fn lift_dir(&self, peers: &Peers, value: &str) {
+        let Some(output::Entry::Dir { folder, rel }) = output::Entry::decode(value) else { return };
+        let root = crate::domain::files::person_files::root_folder_id(peers, &self.peer_id);
+        if root.as_deref() != Some(folder.as_str()) || rel.contains('/') {
+            return; // only a directory at the Hub's own top; a hand-made event is ignored
+        }
+        let (Some(dispatch), Some(writer)) = (peers.dispatch_handle(&self.peer_id), peers.writer_handle_for(&self.peer_id)) else {
+            return self.say(FilesNotice::Error(crate::domain::files::file_offer::not_routed_message(&self.peer_id)));
+        };
+        // ⭐ A folder already called that takes it, as an upload's does
+        // (`add_target`): a second press, or a *Pictures* made since, is not a
+        // twin. A file of the same name there refuses the whole move.
+        let existing = crate::domain::files::person_files::list_folders(peers, &self.peer_id)
+            .into_iter()
+            .find(|f| f.label.as_deref() == Some(rel.as_str()) && Some(&f.id) != root.as_ref())
+            .map(|f| f.id);
+        let saying = self.saying(peers);
+        let me = self.peer_id.clone();
+        crate::adapters::entity::writer_handle::run_local(async move {
+            use crate::domain::apps::app_fs::FsTree;
+            let to = match existing {
+                Some(id) => id,
+                None => match crate::domain::files::person_files::create_folder(&dispatch, &rel).await {
+                    Ok(made) => made.id,
+                    Err(why) => return saying.say(FilesNotice::Error(crate::i18n::t("files.lift_failed", &[("name", &rel), ("why", &why)]))),
+                },
+            };
+            // The plan reads the mirror, which may not hold a new folder's
+            // record the moment its write returns.
+            let record = crate::domain::files::person_files::folder_record_path(&me, &to);
+            for _ in 0..50 {
+                if FsTree::get(&writer, &record).is_some() {
+                    break;
+                }
+                crate::adapters::entity::dispatch_handle::delay_ms(20).await;
+            }
+            let said = match crate::domain::apps::app_fs::lift_directory(&writer, &me, &folder, &rel, &to) {
+                Ok(change) => match crate::domain::apps::app_fs::apply(&writer, change).await {
+                    Ok(()) => FilesNotice::Info(crate::i18n::t("files.lifted", &[("name", &rel)])),
+                    Err(r) => FilesNotice::Error(reason_text(&r, &rel)),
+                },
+                Err(r) => FilesNotice::Error(reason_text(&r, &rel)),
+            };
+            saying.say(said);
+        });
+    }
+
     fn move_here(&self, peers: &Peers) {
         let Some(entry) = self.moving.borrow_mut().take() else { return };
         let Some((from, rel)) = entry.in_folder() else { return };
@@ -1756,14 +1916,19 @@ impl FilesWindow {
     fn share_folder(&self, peers: &Peers, value: &str) {
         let Some((verb, grantee)) = value.split_once('|') else { return };
         let (verb, grantee) = (verb.to_string(), grantee.to_string());
-        // `sync` carries `on`/`off` where the others carry a peer.
         if grantee.is_empty() {
             return;
         }
         let cwd = self.cwd.borrow().clone();
         let labels = crate::domain::files::person_files::display_labels(&crate::domain::files::person_files::list_folders(peers, &self.peer_id));
         let root = crate::domain::files::person_files::root_folder_id(peers, &self.peer_id);
-        let Some((folder_id, _)) = self.open_folder(&cwd, &labels, root.as_deref()) else { return };
+        // ⛔ Below a folder's top the panel offers no act: a directory is shared
+        // only with its whole folder, and a press from there would share that
+        // folder while the person looked at one directory of it.
+        let Some((folder_id, within)) = self.open_folder(&cwd, &labels, root.as_deref()) else { return };
+        if !within.trim_matches('/').is_empty() {
+            return;
+        }
         let label = labels
             .iter()
             .find(|(id, _)| *id == folder_id)
@@ -1787,7 +1952,7 @@ impl FilesWindow {
             // at the click spans the await, and a refusal of anybody else's put
             // during it would be told as this share's (audit (i)).
             let written = written.mark();
-            let (keys, withdraws) = folder_share_effect(&verb, &grantee, &existing, &peer_id);
+            let (keys, effect) = folder_share_effect(&verb, &grantee);
             let said = crate::shell::views::files::apply_folder_share(
                 &writer, &peer_id, &folder_id, &label, &verb, &grantee, existing, now,
             )
@@ -1801,7 +1966,7 @@ impl FilesWindow {
                         &peer_id,
                         path,
                         keys,
-                        withdraws,
+                        effect,
                         false,
                         label,
                         done,
@@ -1841,22 +2006,49 @@ impl FilesWindow {
         // showing, and a `cwd` from another place is not a folder of the
         // person's however much it looks like one — so it lands at the root.
         let root = crate::domain::files::person_files::root_folder_id(peers, &self.peer_id);
-        if self.showing_place(&file_kinds::list(peers, &self.peer_id)) != Place::MyFiles {
-            return match root {
-                Some(root) => AddTarget::Folder { folder: root, rel: leaf },
-                None => AddTarget::NewRoot { rel: leaf },
-            };
-        }
-        let cwd = self.cwd.borrow().clone();
-        let labels = crate::domain::files::person_files::display_labels(&crate::domain::files::person_files::list_folders(peers, &self.peer_id));
-        match self.open_folder(&cwd, &labels, root.as_deref()) {
+        let listed = crate::domain::files::person_files::list_folders(peers, &self.peer_id);
+        let at = if self.showing_place(&file_kinds::list(peers, &self.peer_id)) != Place::MyFiles {
+            root.clone().map(|r| (r, String::new()))
+        } else {
+            let labels = crate::domain::files::person_files::display_labels(&listed);
+            self.open_folder(&self.cwd.borrow(), &labels, root.as_deref())
+        };
+        match at {
+            // ⭐⭐ A directory picked or dropped at the TOP of the Files Hub is a
+            // folder of its own (F-1) — shareable by itself, never one more
+            // directory of the root that only shares with the whole hub (the
+            // operator's *Pictures*, 11-30). One already called that takes it;
+            // so does a directory the root already has, so an older upload is
+            // added to rather than shown twice.
+            Some((folder, within)) if Some(&folder) == root.as_ref() && within.trim_matches('/').is_empty() => {
+                match leaf.split_once('/') {
+                    Some((top, rest)) => {
+                        if let Some(f) = listed.iter().find(|f| f.label.as_deref() == Some(top) && Some(&f.id) != root.as_ref()) {
+                            return AddTarget::Folder { folder: f.id.clone(), rel: rest.to_string() };
+                        }
+                        let dir = format!("{}{top}/", crate::domain::files::person_files::folder_prefix(&self.peer_id, &folder));
+                        if !peers.tree_listing(&self.peer_id, &dir).is_empty() {
+                            return AddTarget::Folder { folder, rel: leaf };
+                        }
+                        AddTarget::NewFolder { label: top.to_string(), rel: rest.to_string() }
+                    }
+                    None => AddTarget::Folder { folder, rel: leaf },
+                }
+            }
             Some((folder, within)) => {
                 let within = within.trim_matches('/');
                 let rel = if within.is_empty() { leaf } else { format!("{within}/{leaf}") };
                 AddTarget::Folder { folder, rel }
             }
-            // No root yet, at the top of My files: the root is made on the way.
-            None => AddTarget::NewRoot { rel: leaf },
+            // No root yet, at the top of My files: the root is made on the way,
+            // and a directory is its own folder, as above.
+            None => match leaf.split_once('/') {
+                Some((top, rest)) => match listed.iter().find(|f| f.label.as_deref() == Some(top)) {
+                    Some(f) => AddTarget::Folder { folder: f.id.clone(), rel: rest.to_string() },
+                    None => AddTarget::NewFolder { label: top.to_string(), rel: rest.to_string() },
+                },
+                None => AddTarget::NewRoot { rel: leaf },
+            },
         }
     }
 
@@ -1897,6 +2089,7 @@ impl FilesWindow {
                 let dest = match self.add_target(peers, &p.name) {
                     AddTarget::Folder { folder, rel } => upload::Dest::Folder { folder, rel },
                     AddTarget::NewRoot { rel } => upload::Dest::Root { rel },
+                    AddTarget::NewFolder { label, rel } => upload::Dest::NewFolder { label, rel },
                 };
                 upload::Job { pending: p, dest }
             })
@@ -1974,7 +2167,41 @@ impl FilesWindow {
             return;
         }
         let Some(folder) = self.shared.borrow().find(value) else { return };
-        self.shared.borrow_mut().open = Some((folder.clone(), shared::Load::Loading));
+        self.shared.borrow_mut().open = Some(shared::OpenShared::at(folder, "", 0));
+        self.load_shared_level(peers);
+    }
+
+    /// Go to one level of the open shared folder (`""` = its top), page one.
+    fn shared_dir(&self, peers: &Peers, dir: &str) {
+        let dir = dir.trim_matches('/');
+        {
+            let mut state = self.shared.borrow_mut();
+            let Some(open) = state.open.as_mut() else { return };
+            *open = shared::OpenShared::at(open.folder.clone(), dir, 0);
+        }
+        self.load_shared_level(peers);
+    }
+
+    /// Another page of the open level.
+    fn shared_page(&self, peers: &Peers, value: &str) {
+        let Ok(page) = value.parse::<usize>() else { return };
+        {
+            let mut state = self.shared.borrow_mut();
+            let Some(open) = state.open.as_mut() else { return };
+            *open = shared::OpenShared::at(open.folder.clone(), &open.dir.clone(), page);
+        }
+        self.load_shared_level(peers);
+    }
+
+    /// Ask the owner for the open level's page — one listing and a record per
+    /// file on it ([`crate::domain::files::person_files::read_peer_level`]).
+    fn load_shared_level(&self, peers: &Peers) {
+        #[cfg_attr(not(target_arch = "wasm32"), allow(unused_variables))]
+        let Some((folder, dir, page)) =
+            self.shared.borrow().open.as_ref().map(|o| (o.folder.clone(), o.dir.clone(), o.page))
+        else {
+            return;
+        };
         let Some(_dispatch) = peers.dispatch_handle(&self.peer_id) else {
             self.say(FilesNotice::Error(crate::domain::files::file_offer::not_routed_message(&self.peer_id)));
             return;
@@ -1983,12 +2210,46 @@ impl FilesWindow {
         {
             let (state, flag) = (self.shared.clone(), self.watch.flag());
             wasm_bindgen_futures::spawn_local(async move {
-                let listing =
-                    crate::domain::files::person_files::read_peer_folder(&_dispatch, &folder.owner, &folder.folder_id).await;
-                state.borrow_mut().land_listing(&folder.owner, &folder.folder_id, listing.into());
+                let level = crate::domain::files::person_files::read_peer_level(
+                    &_dispatch,
+                    &folder.owner,
+                    &folder.folder_id,
+                    &dir,
+                    page,
+                )
+                .await;
+                state.borrow_mut().land_level(&folder.owner, &folder.folder_id, &dir, page, level.into());
                 flag.mark();
             });
         }
+    }
+
+    /// ⭐ *Save a copy to my files* — a new folder of ours, labelled as theirs is,
+    /// holding what theirs holds now. **Frozen**: nothing follows it after, which
+    /// is what *Can view* means; the notice says what was copied and what was not.
+    fn save_copy_shared(&self, peers: &Peers, value: &str) {
+        let Some(folder) = self.shared.borrow().find(value) else { return };
+        let Some(_dispatch) = peers.dispatch_handle(&self.peer_id) else {
+            self.say(FilesNotice::Error(crate::domain::files::file_offer::not_routed_message(&self.peer_id)));
+            return;
+        };
+        self.say(FilesNotice::Info(crate::i18n::t("files.copy_saving", &[("name", &folder.label)])));
+        #[cfg(target_arch = "wasm32")]
+        {
+            let saying = self.saying(peers);
+            wasm_bindgen_futures::spawn_local(async move {
+                let copied = crate::domain::files::person_files::copy_peer_folder(
+                    &_dispatch,
+                    &folder.owner,
+                    &folder.folder_id,
+                    &folder.label,
+                )
+                .await;
+                saying.say(copy_notice(&folder.label, copied));
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = folder;
     }
 
     /// Save one file of the open shared folder to this device — its bytes read
@@ -1997,8 +2258,10 @@ impl FilesWindow {
         #[cfg_attr(not(target_arch = "wasm32"), allow(unused_variables))]
         let (owner, folder_id, record) = {
             let state = self.shared.borrow();
-            let Some((folder, shared::Load::Ready(listing))) = state.open.as_ref() else { return };
-            let Some(file) = listing.files.iter().find(|f| f.rel == rel) else { return };
+            let Some(shared::OpenShared { folder, level: shared::Load::Ready(level), .. }) = state.open.as_ref() else {
+                return;
+            };
+            let Some(file) = level.files.iter().find(|f| f.rel == rel) else { return };
             (folder.owner.clone(), folder.folder_id.clone(), file.record.clone())
         };
         let Some(_dispatch) = peers.dispatch_handle(&self.peer_id) else {
@@ -2042,7 +2305,7 @@ impl FilesWindow {
         };
         let owner = crate::shell::views::display_name(peers, &folder.owner);
         let renew = peers.renew_peer(&self.peer_id, &folder.owner);
-        self.say(FilesNotice::Info(crate::i18n::t("files.keeping", &[("name", &folder.label)])));
+        self.say(FilesNotice::Info(crate::i18n::t("files.keeping", &[("name", &folder.label), ("place", &crate::i18n::t("files.place_hub", &[]))])));
         #[cfg(target_arch = "wasm32")]
         {
             let (saying, dispatch) = (self.saying(peers), _dispatch.clone());
@@ -2052,14 +2315,14 @@ impl FilesWindow {
                     Ok(()) => {
                         match crate::domain::files::folder_sync::sync_member_once(&dispatch, &folder.folder_id, &folder.owner, renew, Hold::Respect).await {
                             Some((r, status)) => sync_notice(&folder.label, &owner, &r, &status),
-                            None => FilesNotice::Info(crate::i18n::t("files.keeping", &[("name", &folder.label)])),
+                            None => FilesNotice::Info(crate::i18n::t("files.keeping", &[("name", &folder.label), ("place", &crate::i18n::t("files.place_hub", &[]))])),
                         }
                     }
                     Err(JoinRefused::LiveViewOnly) => {
-                        FilesNotice::Error(crate::i18n::t("files.keep_live_only", &[("name", &owner)]))
+                        FilesNotice::Error(crate::i18n::t("files.keep_live_only", &[("name", &owner), ("place", &crate::i18n::t("files.place_hub", &[]))]))
                     }
                     Err(JoinRefused::Failed(why)) => FilesNotice::Error(
-                        crate::i18n::t("files.keep_failed", &[("name", &folder.label), ("why", &why)]),
+                        crate::i18n::t("files.keep_failed", &[("name", &folder.label), ("place", &crate::i18n::t("files.place_hub", &[])), ("why", &why)]),
                     ),
                 };
                 saying.say(said);
@@ -2117,8 +2380,17 @@ impl FilesWindow {
     /// *Stop syncing*: every member record of the folder goes, and those peers
     /// leave our share of it ([`crate::domain::files::folder_sync::stop_syncing`]).
     /// The folder and its files stay.
+    ///
+    /// ⭐ **A folder made here: *Stop sharing*, with everyone** (11-29). The
+    /// member records cover only *Can edit* people, so this also withdraws the
+    /// share, and with it every viewer's grant (`ShareSync` revokes).
     fn stop_syncing(&self, peers: &Peers, folder_id: &str) {
         let remotes = crate::domain::files::folder_sync::members_of(peers, &self.peer_id, folder_id);
+        let share_path = crate::app_paths::share_path(
+            crate::app_paths::APP_ID,
+            &self.peer_id,
+            &crate::domain::share::Share::folder(&self.peer_id, folder_id, "", Vec::new(), 0).id(),
+        );
         let Some(_dispatch) = peers.dispatch_handle(&self.peer_id) else {
             self.say(FilesNotice::Error(crate::domain::files::file_offer::not_routed_message(&self.peer_id)));
             return;
@@ -2128,15 +2400,32 @@ impl FilesWindow {
             let (saying, id) = (self.saying(peers), folder_id.to_string());
             wasm_bindgen_futures::spawn_local(async move {
                 // Said once the stop is written, never at the click (`B-176`).
-                let said = match crate::domain::files::folder_sync::stop_syncing(&_dispatch, &remotes, &id).await {
-                    Ok(()) => FilesNotice::Info(crate::i18n::t("files.stopped_keeping", &[])),
+                // Awaited, never the synchronous read: *not read yet* must not
+                // turn *Leave* into ending everyone's access (`AP96`).
+                let made_here = match entity_browser_files_host::members::origin_of_async(&_dispatch, &id).await {
+                    Ok(origin) => origin.is_none(),
+                    Err(why) => return saying.say(FilesNotice::Error(why)),
+                };
+                let mut stopped = crate::domain::files::folder_sync::stop_syncing(&_dispatch, &remotes, &id).await;
+                if made_here && stopped.is_ok() {
+                    stopped = _dispatch.remove(share_path).await;
+                }
+                let label = crate::domain::files::person_files::read_own_entity(&_dispatch, &crate::domain::files::person_files::folder_record_path(&_dispatch.local_peer_id(), &id))
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|e| crate::domain::files::person_files::Folder::from_entity(&e).ok())
+                    .map_or_else(|| id.clone(), |f| f.label);
+                let said = match stopped {
+                    Ok(()) if made_here => FilesNotice::Info(crate::i18n::t("files.share_stopped", &[("name", &label)])),
+                    Ok(()) => FilesNotice::Info(crate::i18n::t("files.stopped_keeping", &[("place", &crate::i18n::t("files.place_hub", &[]))])),
                     Err(why) => FilesNotice::Error(why),
                 };
                 saying.say(said);
             });
         }
         #[cfg(not(target_arch = "wasm32"))]
-        let _ = remotes;
+        let _ = (remotes, share_path);
     }
 
     /// The conflict named by `"{folder_id}|{path}"`, with the members a side's
@@ -2311,6 +2600,11 @@ fn reason_text(r: &crate::domain::apps::app_fs::Reason, name: &str) -> String {
 }
 
 /// What one sync says, **kept only off the byte pass** (`B-122`).
+///
+/// ⛔ **A count comes from the population its branch tested** (`B-225`, `AP83`):
+/// the branch is chosen off `status`, so the count is `status.missing`, never the
+/// report's. And a sync that never reached the owner is *nothing has come over*,
+/// carrying `status.why` — not *files are missing*, which printed `0`.
 fn sync_notice(
     label: &str,
     owner: &str,
@@ -2324,14 +2618,51 @@ fn sync_notice(
     if status.waiting && status.missing.is_empty() {
         return FilesNotice::Info(t("files.sync_waiting", &[("name", label), ("owner", owner)]));
     }
-    match (status.kept, status.current) {
-        (true, true) => FilesNotice::Info(t("files.sync_current", &[("name", label), ("owner", owner)])),
-        (true, false) => FilesNotice::Info(t("files.sync_kept_not_current", &[("name", label), ("owner", owner)])),
-        (false, _) => FilesNotice::Error(t(
+    if status.unversioned && !status.kept {
+        return FilesNotice::Info(t("files.kept_status_unversioned", &[("name", owner)]));
+    }
+    let n = status.missing.len().to_string();
+    match (status.kept, status.current, &status.why) {
+        (true, true, _) => FilesNotice::Info(t("files.sync_current", &[("name", label), ("owner", owner)])),
+        (true, false, _) => FilesNotice::Info(t("files.sync_kept_not_current", &[("name", label), ("owner", owner)])),
+        (false, _, None) if !status.missing.is_empty() => FilesNotice::Error(t(
             "files.sync_missing",
-            &[("name", label), ("n", &r.missing.len().to_string()), ("owner", owner)],
+            &[("name", label), ("n", &n), ("owner", owner)],
+        )),
+        (false, _, Some(why)) if !status.missing.is_empty() => FilesNotice::Error(t(
+            "files.sync_missing_why",
+            &[("name", label), ("n", &n), ("why", why)],
+        )),
+        (false, _, why) if !status.landed => FilesNotice::Error(match why {
+            Some(why) => t("files.sync_not_landed", &[("name", label), ("owner", owner), ("why", why)]),
+            None => t("files.sync_not_landed_bare", &[("name", label), ("owner", owner)]),
+        }),
+        (false, _, why) => FilesNotice::Error(t(
+            "files.sync_incomplete",
+            &[("name", label), ("why", why.as_deref().unwrap_or("?"))],
         )),
     }
+}
+
+/// What *Save a copy to my files* says — what was copied, and **every reason a
+/// copy is short** (a cap, a file that could not be read), never a bare *saved*.
+fn copy_notice(label: &str, copied: Result<crate::domain::files::person_files::FolderCopy, String>) -> FilesNotice {
+    let t = crate::i18n::t;
+    let c = match copied {
+        Ok(c) => c,
+        Err(why) => return FilesNotice::Error(t("files.copy_failed", &[("name", label), ("why", &why)])),
+    };
+    let n = c.copied.to_string();
+    if let Some((_, why)) = c.failed.first() {
+        return FilesNotice::Error(t(
+            "files.copy_partial",
+            &[("name", label), ("n", &n), ("missing", &c.failed.len().to_string()), ("why", why)],
+        ));
+    }
+    if c.truncated || c.unreadable > 0 {
+        return FilesNotice::Error(t("files.copy_short", &[("name", label), ("n", &n)]));
+    }
+    FilesNotice::Info(t("files.copy_saved", &[("name", label), ("place", &t("files.place_hub", &[])), ("n", &n)]))
 }
 
 /// Where a picked or dropped file goes (`S-2`): one of the person's folders, or
@@ -2340,30 +2671,24 @@ fn sync_notice(
 enum AddTarget {
     Folder { folder: String, rel: String },
     NewRoot { rel: String },
+    /// A folder of the person's, made on the way and labelled — a directory
+    /// picked at the top of the Files Hub.
+    NewFolder { label: String, rel: String },
 }
 
 /// Which policy keys a folder-share press changes, and whether it takes
 /// anything away — what [`crate::domain::share::permission_landed`] waits on.
-/// *Add* and *drop* change the one grantee's key; *sync* changes every
-/// member's, and turning it off withdraws the versions grant.
-fn folder_share_effect(
-    verb: &str,
-    grantee: &str,
-    existing: &Result<Option<Entity>, String>,
-    peer_id: &str,
-) -> (Vec<String>, bool) {
-    match verb {
-        "sync" => {
-            let members = match existing {
-                Ok(Some(e)) => crate::domain::share::decode_share(e, peer_id)
-                    .map(|s| crate::domain::share::policy_keys(&s.audience))
-                    .unwrap_or_default(),
-                _ => Vec::new(),
-            };
-            (members, grantee == "off")
-        }
-        _ => (vec![crate::domain::share::policy_key_for(grantee)], verb == "drop"),
-    }
+/// Every verb changes the one grantee's key — a role is that member's
+/// (11-29 (b)). *Drop* ends their access; *view* narrows it (the versions
+/// grant goes, the folder stays open to them), which is told differently.
+fn folder_share_effect(verb: &str, grantee: &str) -> (Vec<String>, crate::shell::monitor::save_ack::ShareEffect) {
+    use crate::shell::monitor::save_ack::ShareEffect;
+    let effect = match verb {
+        "drop" => ShareEffect::Withdraw,
+        "view" => ShareEffect::Narrow,
+        _ => ShareEffect::Grant,
+    };
+    (vec![crate::domain::share::policy_key_for(grantee)], effect)
 }
 
 /// ⭐⭐ **The folder-share decision, as one function** — so `make test` gates it
@@ -2424,28 +2749,25 @@ pub(crate) async fn apply_folder_share(
         (Rewrite::Left, Ok(FolderShare::Publish(_))) => return failed(&crate::i18n::t("files.share_refused", &[])),
         (_, Ok(FolderShare::Publish(share))) => FilesNotice::Info(match verb {
             "drop" => crate::i18n::t("files.share_stopped", &[("name", label)]),
-            "sync" if share.versions => crate::i18n::t("files.sync_allowed", &[("name", label)]),
-            "sync" => crate::i18n::t("files.sync_disallowed", &[("name", label)]),
+            "edit" | "add-edit" if share.versions_for(grantee) => crate::i18n::t("files.role_edit_set", &[("name", label)]),
+            "view" => crate::i18n::t("files.role_view_set", &[("name", label)]),
             _ => crate::i18n::t("files.shared", &[("name", label)]),
         }),
     };
     // ⭐ **Sharing to sync IS joining, from this side** (`DESIGN-2026-11-27-s` §3 row 1):
-    // a share with versions on makes each of its peers a member this peer pulls the
-    // folder from, by this person's act and no other. The member records follow
-    // the share that was written: on with versions, off without, gone with the peer.
+    // a person who can edit is a member this peer pulls the folder from, by this
+    // person's act and no other. The member records follow the share that was
+    // written, **per person** (11-29 (b)): on for *Can edit*, off for *Can view*,
+    // gone with the peer.
     let member = |remote: &str| entity_browser_files_host::members::member_path(peer_id, folder_id, remote);
     match &decided {
-        Ok(FolderShare::Publish(share)) if share.versions => {
-            for remote in share.grantees() {
-                writer.put(member(remote), entity_browser_files_host::members::member_entity());
-            }
-            if verb == "drop" {
-                writer.remove(member(grantee));
-            }
-        }
         Ok(FolderShare::Publish(share)) => {
             for remote in share.grantees() {
-                writer.remove(member(remote));
+                if share.versions_for(remote) {
+                    writer.put(member(remote), entity_browser_files_host::members::member_entity());
+                } else {
+                    writer.remove(member(remote));
+                }
             }
             if verb == "drop" {
                 writer.remove(member(grantee));
@@ -2493,13 +2815,16 @@ fn folder_share_decision(
     let current_exists = current.is_some();
     let base = current.unwrap_or_else(|| crate::domain::share::Share::folder(peer_id, folder_id, label, Vec::new(), now));
     let updated = match verb {
+        // Invited as *Can view* — the fail-closed default — or as *Can edit*.
         "add" => base.with_member(grantee, now),
+        "add-edit" => base.with_member(grantee, now).and_then(|s| s.with_member_versions(grantee, true)),
         "drop" => base.without_member(grantee),
-        // ⭐ F-12's versions grant — *let them keep it in sync*. Only on a share
-        // that exists: a sync grant with nobody on it is a sentence nobody asked
-        // for, and the control is drawn only once somebody is.
-        "sync" if current_exists => Ok(base.with_versions(grantee == "on")),
-        "sync" => return Err(crate::i18n::t("files.sync_share_first", &[])),
+        // ⭐⭐ One person's role (11-29 (b)): F-12's versions grant is *Can edit*,
+        // and it is that member's, never the share's — nobody else's role moves.
+        // Only for someone already on it: a role for nobody is a sentence nobody
+        // asked for, and the control is drawn only on a member's row.
+        "edit" | "view" if current_exists => base.with_member_versions(grantee, verb == "edit"),
+        "edit" | "view" => return Err(crate::i18n::t("files.sync_share_first", &[])),
         other => return Err(format!("unknown share verb {other:?}")), // i18n-ignore — a hand-made event value, not a person's sentence
     }?;
     if verb == "drop" && updated.grantees().is_empty() {
@@ -2560,6 +2885,29 @@ impl WindowView for FilesWindow {
         crate::shell::windowing::window_hydration::spawn_hydration(self.hydration_job(_peers));
     }
 
+    /// ⭐ **Aimed at one of the person's folders** (`B-232` item 6): the Sharing
+    /// window's folder rows link here. `/files/{id}` on this window's peer opens
+    /// that folder in the Files Hub, through the same two events a person's
+    /// clicks raise, so an aimed open is an ordinary move.
+    fn aim(&mut self, target: &crate::base::entity_ref::EntityRef, peers: &Peers) -> crate::shell::windowing::window::Aim {
+        use crate::shell::windowing::window::Aim;
+        let Some(id) = crate::domain::open_target::payload(target, FOLDER_SEGMENT) else {
+            return Aim::NotMine;
+        };
+        let id = id.trim_end_matches('/');
+        if target.peer() != self.peer_id {
+            // An `Aim` detail is a D13 log field, never a label.
+            return Aim::Unusable("a folder of another peer; this window shows its own"); // i18n-ignore
+        }
+        if !crate::domain::files::person_files::valid_folder_id(id) {
+            return Aim::Unusable("names no folder id"); // i18n-ignore
+        }
+        for (event, value) in [(PLACE_EVENT, Place::MyFiles.key()), (FOLDER_EVENT, id)] {
+            self.handle_action(&Action::WindowEvent { window_id: 0, event: event.into(), value: value.into() }, peers);
+        }
+        Aim::Aimed
+    }
+
     /// Pick up a folder kept since the last look — by this window's *Keep*,
     /// or by a follow-back the background sync recorded — at most once a
     /// second, since this runs every frame.
@@ -2615,6 +2963,9 @@ impl WindowView for FilesWindow {
                 self.refresh_shared(peers);
             }
             shared::SHARED_OPEN_EVENT => self.open_shared(peers, value),
+            shared::SHARED_DIR_EVENT => self.shared_dir(peers, value),
+            shared::SHARED_PAGE_EVENT => self.shared_page(peers, value),
+            shared::SAVE_COPY_EVENT => self.save_copy_shared(peers, value),
             shared::SHARED_SAVE_EVENT => self.save_shared(peers, value),
             shared::KEEP_EVENT => self.keep_shared(peers, value),
             shared::SYNC_NOW_EVENT => self.sync_now(peers, value),
@@ -2630,6 +2981,8 @@ impl WindowView for FilesWindow {
             // a second check here would be a second answer to one question.
             FOLDER_EVENT => {
                 *self.cwd.borrow_mut() = value.clone();
+                self.share_edit.set(false); // another folder's invitation starts at *Can view*
+                self.share_confirm.borrow_mut().take();
                 // Opening a folder from a search result ends the search, as in
                 // every file manager.
                 self.search.borrow_mut().clear();
@@ -2683,6 +3036,11 @@ impl WindowView for FilesWindow {
                         let name = self.entry_name(peers, &entry);
                         output::Form::OpenWith { entry, name }
                     }),
+                    // ⭐ `B-232` item 7: name a person, from their row.
+                    Some(("name", pid)) if !pid.is_empty() => Some(output::Form::NamePeer {
+                        peer: pid.to_string(),
+                        shown: crate::shell::views::display_name(peers, pid),
+                    }),
                     _ => None,
                 };
                 // Closing the question about a big upload drops what it held.
@@ -2692,6 +3050,19 @@ impl WindowView for FilesWindow {
                 *self.form.borrow_mut() = form;
             }
             RENAME_EVENT => self.rename(peers, value),
+            LIFT_EVENT => self.lift_dir(peers, value),
+            NAME_PEER_EVENT => {
+                // The form names the peer, so a press names who was asked about.
+                let asked = match self.form.borrow().as_ref() {
+                    Some(output::Form::NamePeer { peer, .. }) => Some(peer.clone()),
+                    _ => None,
+                };
+                if let Some(peer) = asked {
+                    crate::adapters::connectivity::connections::ConnectionsWriter::new(peers).set_name(&peer, value);
+                    *self.form.borrow_mut() = None;
+                    self.watch.mark_dirty();
+                }
+            }
             OPEN_WITH_EVENT => self.open_with(peers, value),
             DELETE_EVENT => {
                 if let Some(entry) = output::Entry::decode(value) {
@@ -2712,7 +3083,31 @@ impl WindowView for FilesWindow {
                 self.find.set(if picked == self.find.get() { None } else { picked });
             }
             SHARE_TARGET_EVENT => *self.share_target.borrow_mut() = value.clone(),
-            SHARE_FOLDER_EVENT => self.share_folder(peers, value),
+            SHARE_ROLE_EVENT => self.share_edit.set(value == "edit"),
+            SHARE_FOLDER_EVENT => {
+                // ⭐⭐ Sharing the whole Files Hub is asked first (11-30): the
+                // operator's first test shared it while looking at *Pictures*.
+                let pressed = match value.as_str() {
+                    "cancel" => {
+                        self.share_confirm.borrow_mut().take();
+                        None
+                    }
+                    "confirm" => self.share_confirm.borrow_mut().take(),
+                    v if v.starts_with("add") && self.at_root_top(peers) => {
+                        *self.share_confirm.borrow_mut() = Some(v.to_string());
+                        None
+                    }
+                    v => Some(v.to_string()),
+                };
+                if let Some(value) = pressed {
+                    // ⛔ The invitation's role is for ONE invitation: the next
+                    // one starts at *Can view* again, the fail-closed default.
+                    if value.starts_with("add") {
+                        self.share_edit.set(false);
+                    }
+                    self.share_folder(peers, &value)
+                }
+            }
             EXPORT_FOLDER_EVENT => self.export_folder(peers, value),
             EXPORT_TAR_EVENT | EXPORT_ZIP_EVENT => {
                 if let Some(place) = Place::from_key(value) {
@@ -2751,9 +3146,108 @@ mod tests {
         Action::WindowEvent { window_id: 1, event: event.into(), value: value.into() }
     }
 
+    /// `B-225`, the hand run's sentence: a member whose owner was never reached
+    /// read *"files not on this peer yet: 0"*. The notice must say nothing came
+    /// over, name why, and print no count from a population it did not test.
+    #[test]
+    fn a_sync_that_never_reached_the_owner_says_so_and_names_why() {
+        use crate::domain::files::folder_sync::{Status, SyncReport};
+        use crate::domain::files::person_files::PullOutcome;
+        let report = |pull| SyncReport {
+            pull,
+            files: 0,
+            held: 0,
+            fetched_chunks: 0,
+            chunks: 0,
+            missing: Vec::new(),
+            conflicts: Vec::new(),
+            unlisted: None,
+            remote_unversioned: false,
+        };
+        let r = report(PullOutcome::Refused("connect to 2KBgg4xa timed out".into()));
+        let status = Status::after(&r, None);
+        assert!(!status.kept && !status.landed, "the precondition: {status:?}");
+        // The catalogue wraps each placeholder in bidi isolates; read the words.
+        let plain = |n: FilesNotice| match n {
+            FilesNotice::Error(s) => s.replace(['\u{2068}', '\u{2069}'], ""),
+            FilesNotice::Info(s) => panic!("an unreached owner is a failure, not: {s}"),
+        };
+        let said = plain(sync_notice("Docs", "2KBgg4xa", &r, &status));
+        assert!(said.contains("timed out"), "why is carried: {said}");
+        assert!(!said.contains(": 0"), "no count from another population: {said}");
+        assert!(said.contains("Nothing in Docs has come over"), "{said}");
+
+        // Landed once, missing bytes now: the count is the status's.
+        let landed = Status { landed: true, missing: vec!["a.md".into(), "b.md".into()], ..Default::default() };
+        let said = plain(sync_notice("Docs", "2KBgg4xa", &r, &landed));
+        assert!(said.contains(": 2."), "two missing, counted from the status: {said}");
+    }
+
     #[test]
     fn window_type_is_named_files() {
         assert_eq!(FilesWindow::window_type().name, "Files");
+    }
+
+    /// ⭐ `B-232` item 7: **a person named from their row is that name
+    /// everywhere `display_name` is read**, and an empty name forgets it. The
+    /// press names the peer the form asked about, not whatever is typed later.
+    #[tokio::test]
+    async fn naming_a_person_from_their_row_names_them_everywhere_and_empty_forgets() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let them = "12D3KooWThemThemThemThemThemThemThemThemThem";
+        let short = crate::shell::views::short_pid(them);
+        assert_eq!(crate::shell::views::display_name(&peers, them), short, "control: unnamed reads as a short id");
+        let mut w = FilesWindow::new(1, pid.clone());
+        let settle = |want: String| {
+            let peers = &peers;
+            async move {
+                for _ in 0..50 {
+                    if crate::shell::views::display_name(peers, them) == want {
+                        return true;
+                    }
+                    crate::adapters::entity::dispatch_handle::delay_ms(20).await;
+                }
+                false
+            }
+        };
+
+        w.handle_action(&event(FORM_EVENT, &format!("name|{them}")), &peers);
+        assert!(matches!(w.form.borrow().as_ref(), Some(output::Form::NamePeer { peer, shown }) if peer == them && *shown == short));
+        w.handle_action(&event(NAME_PEER_EVENT, "  Ana  "), &peers);
+        assert!(w.form.borrow().is_none(), "the form closes on a save");
+        assert!(settle("Ana".into()).await, "named, and trimmed: {}", crate::shell::views::display_name(&peers, them));
+
+        // A press with no form open names nobody.
+        w.handle_action(&event(NAME_PEER_EVENT, "Bo"), &peers);
+        assert!(settle("Ana".into()).await);
+
+        w.handle_action(&event(FORM_EVENT, &format!("name|{them}")), &peers);
+        w.handle_action(&event(NAME_PEER_EVENT, ""), &peers);
+        assert!(settle(short.clone()).await, "an empty name forgets it");
+    }
+
+    /// ⭐ `B-232` item 6: the Sharing window's folder link opens that folder
+    /// here — the place becomes the Files Hub and the folder is the one shown,
+    /// from wherever the window was. Another peer's folder and another kind of
+    /// address are refused, not half-honoured.
+    #[test]
+    fn aimed_at_a_folder_it_opens_that_folder_in_the_files_hub() {
+        use crate::shell::windowing::window::{Aim, WindowView};
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let mut w = FilesWindow::new(1, pid.clone());
+        w.handle_action(&event(PLACE_EVENT, Place::Workspace.key()), &peers);
+        w.handle_action(&event(FOLDER_EVENT, "src"), &peers);
+
+        assert_eq!(w.aim(&folder_target(&pid, "f0a1"), &peers), Aim::Aimed);
+        assert_eq!(w.chosen.lock().unwrap().chosen, Some(Place::MyFiles));
+        assert_eq!(*w.cwd.borrow(), "f0a1");
+
+        assert!(matches!(w.aim(&folder_target("SOMEONE-ELSE", "f0a1"), &peers), Aim::Unusable(_)));
+        assert!(matches!(w.aim(&folder_target(&pid, ".."), &peers), Aim::Unusable(_)));
+        assert_eq!(w.aim(&crate::domain::open_target::feed(&pid), &peers), Aim::NotMine);
+        assert_eq!(*w.cwd.borrow(), "f0a1", "a refused aim moves nothing");
     }
 
     /// The window's own half of the USB flow: a picked `.entitysave` lands as
@@ -3179,6 +3673,142 @@ mod tests {
         );
     }
 
+    /// ⭐⭐ **A directory picked at the top of the Files Hub is a folder of its
+    /// own** (11-30): the operator's *Pictures* became one more directory of the
+    /// hub, and the only share it had was the whole hub's.
+    #[tokio::test]
+    async fn an_older_directory_at_the_hubs_top_becomes_a_folder_of_its_own_on_request() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let root = seed_person_folder(&peers, &pid, "Files Hub", &[("Pictures/a.jpg", b"aa"), ("Pictures/2024/b.jpg", b"bb"), ("notes.md", b"nn")]);
+        seed_root_pointer(&peers, &pid, &root);
+        let mut w = FilesWindow::new(1, pid.clone());
+        w.handle_action(&event(PLACE_EVENT, Place::MyFiles.key()), &peers);
+        w.handle_action(&event(FOLDER_EVENT, ""), &peers);
+        let rels = |id: &str| {
+            let mut r: Vec<String> = crate::domain::files::person_files::read_folder(&peers, &pid, id).files.into_iter().map(|f| f.rel).collect();
+            r.sort();
+            r
+        };
+        let pictures = || {
+            crate::domain::files::person_files::list_folders(&peers, &pid)
+                .into_iter()
+                .find(|f| f.label.as_deref() == Some("Pictures") && f.id != root)
+                .map(|f| f.id)
+        };
+
+        // Not at the top of the hub, or not a top directory: nothing happens.
+        w.handle_action(&event(LIFT_EVENT, &output::Entry::Dir { folder: root.clone(), rel: "Pictures/2024".into() }.encode()), &peers);
+        crate::adapters::entity::dispatch_handle::delay_ms(100).await;
+        assert_eq!(pictures(), None, "a nested directory is not lifted");
+
+        w.handle_action(&event(LIFT_EVENT, &output::Entry::Dir { folder: root.clone(), rel: "Pictures".into() }.encode()), &peers);
+        let mut lifted = None;
+        for _ in 0..100 {
+            if let Some(id) = pictures().filter(|id| rels(id).len() == 2) {
+                lifted = Some(id);
+                break;
+            }
+            crate::adapters::entity::dispatch_handle::delay_ms(20).await;
+        }
+        let id = lifted.unwrap_or_else(|| panic!("no Pictures folder with both files; root holds {:?}", rels(&root)));
+        assert_eq!(rels(&id), ["2024/b.jpg", "a.jpg"], "its files at the new folder's top, the structure kept");
+        assert_eq!(rels(&root), ["notes.md"], "nothing left where it was");
+        assert!(
+            matches!(w.notice.borrow().clone(), Some(FilesNotice::Info(said)) if said.contains("isn\u{2019}t shared with anyone")),
+            "the notice says the new folder is shared with nobody: {:?}",
+            w.notice.borrow()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_directory_picked_at_the_top_of_the_hub_is_a_folder_of_its_own() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let mut w = FilesWindow::new(1, pid.clone());
+        w.handle_action(&event(PLACE_EVENT, Place::MyFiles.key()), &peers);
+
+        // No root yet: the directory is a new folder, a loose file makes the root.
+        assert_eq!(
+            w.add_target(&peers, "Pictures/2024/a.jpg"),
+            AddTarget::NewFolder { label: "Pictures".into(), rel: "2024/a.jpg".into() }
+        );
+        assert_eq!(w.add_target(&peers, "a.jpg"), AddTarget::NewRoot { rel: "a.jpg".into() });
+
+        // With a root, at its top: the same.
+        let root = seed_person_folder(&peers, &pid, "Files Hub", &[("scans/a.pdf", b"aa")]);
+        seed_root_pointer(&peers, &pid, &root);
+        w.handle_action(&event(FOLDER_EVENT, ""), &peers);
+        assert_eq!(
+            w.add_target(&peers, "Pictures/a.jpg"),
+            AddTarget::NewFolder { label: "Pictures".into(), rel: "a.jpg".into() }
+        );
+        assert_eq!(w.add_target(&peers, "a.jpg"), AddTarget::Folder { folder: root.clone(), rel: "a.jpg".into() });
+        // A folder already called that takes it — a second pick is not a twin.
+        let pictures = seed_person_folder(&peers, &pid, "Pictures", &[]);
+        assert_eq!(
+            w.add_target(&peers, "Pictures/b.jpg"),
+            AddTarget::Folder { folder: pictures.clone(), rel: "b.jpg".into() }
+        );
+        // …and so does a directory the hub already has: an older upload is
+        // added to, not shown twice.
+        assert_eq!(
+            w.add_target(&peers, "scans/b.pdf"),
+            AddTarget::Folder { folder: root.clone(), rel: "scans/b.pdf".into() }
+        );
+        // Inside a folder, a picked directory stays a directory of it.
+        w.handle_action(&event(FOLDER_EVENT, &pictures), &peers);
+        assert_eq!(
+            w.add_target(&peers, "Trip/c.jpg"),
+            AddTarget::Folder { folder: pictures.clone(), rel: "Trip/c.jpg".into() }
+        );
+    }
+
+    /// ⭐⭐ **The sharing panel says what it shares, offers nothing below a
+    /// folder's top, and asks before sharing the whole Files Hub** (11-30).
+    #[tokio::test]
+    async fn sharing_names_its_folder_and_the_whole_hub_is_asked_first() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let root = seed_person_folder(&peers, &pid, "Files Hub", &[("Pictures/a.jpg", b"aa"), ("b.txt", b"bb")]);
+        seed_root_pointer(&peers, &pid, &root);
+        let mut w = FilesWindow::new(1, pid.clone());
+        w.handle_action(&event(PLACE_EVENT, Place::MyFiles.key()), &peers);
+        w.handle_action(&event(FOLDER_EVENT, ""), &peers);
+
+        let s = w.output(&peers).folder_sharing.expect("the hub's panel");
+        assert!(s.is_root);
+        assert_eq!((s.label.as_str(), s.files, s.within.as_str()), ("Files Hub", 2, ""));
+
+        // An invitation at the top of the hub is held for a yes, not sent.
+        w.handle_action(&event(SHARE_ROLE_EVENT, "edit"), &peers);
+        w.handle_action(&event(SHARE_FOLDER_EVENT, "add-edit|2KPeerB"), &peers);
+        assert_eq!(w.share_confirm.borrow().as_deref(), Some("add-edit|2KPeerB"));
+        let s = w.output(&peers).folder_sharing.unwrap();
+        assert_eq!(s.confirm.as_ref().map(|(_, edit)| *edit), Some(true), "the question carries the role");
+        assert!(w.share_edit.get(), "the invitation's role waits with it");
+        w.handle_action(&event(SHARE_FOLDER_EVENT, "cancel"), &peers);
+        assert!(w.share_confirm.borrow().is_none());
+        assert!(w.output(&peers).folder_sharing.unwrap().confirm.is_none());
+        // Navigating away drops a question nobody answered.
+        w.handle_action(&event(SHARE_FOLDER_EVENT, "add|2KPeerB"), &peers);
+        w.handle_action(&event(FOLDER_EVENT, "Pictures"), &peers);
+        assert!(w.share_confirm.borrow().is_none());
+
+        // Below the top: the panel names the folder sharing is set on.
+        let s = w.output(&peers).folder_sharing.unwrap();
+        assert_eq!((s.label.as_str(), s.within.as_str()), ("Files Hub", "Pictures"));
+        assert!(w.output(&peers).kept.is_none());
+
+        // A folder of its own shares without the question.
+        let trip = seed_person_folder(&peers, &pid, "Trip", &[]);
+        w.handle_action(&event(FOLDER_EVENT, &trip), &peers);
+        let s = w.output(&peers).folder_sharing.unwrap();
+        assert!(!s.is_root);
+        w.handle_action(&event(SHARE_FOLDER_EVENT, "add|2KPeerB"), &peers);
+        assert!(w.share_confirm.borrow().is_none(), "a folder of its own is not asked about");
+    }
+
     fn seed_root_pointer(peers: &Peers, pid: &str, root: &str) {
         peers.seed_write(
             pid,
@@ -3374,6 +4004,142 @@ mod tests {
     /// the wrong state to land in from *stop sharing*. And the grant that
     /// follows is the reconcile's: a key whose last share went gets an **empty**
     /// entry, which is what revocation consists of.
+    /// ⭐⭐ **A role is one person's** (11-29 (b)): invite one to edit and one to
+    /// view, move one, and the other never moves; the member records — who this
+    /// peer pulls the folder from — follow each person's role, and the panel
+    /// shows each row's own.
+    /// ⛔ *Can edit* picked for one invitation is not the next one's default —
+    /// neither after it is sent nor in another folder. Red with either reset
+    /// removed (the 11-29 review: every later invitation started at *Can edit*).
+    #[test]
+    fn an_invitations_role_is_for_that_invitation_alone() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let mut w = FilesWindow::new(1, pid.clone());
+        w.handle_action(&event(SHARE_ROLE_EVENT, "edit"), &peers);
+        assert!(w.share_edit.get());
+        w.handle_action(&event(SHARE_FOLDER_EVENT, "add-edit|pB"), &peers);
+        assert!(!w.share_edit.get(), "sent: the next invitation is Can view");
+        w.handle_action(&event(SHARE_ROLE_EVENT, "edit"), &peers);
+        w.handle_action(&event(FOLDER_EVENT, &format!("/{pid}/files/other")), &peers);
+        assert!(!w.share_edit.get(), "another folder: Can view");
+        w.handle_action(&event(SHARE_ROLE_EVENT, "edit"), &peers);
+        w.handle_action(&event(SHARE_FOLDER_EVENT, "edit|pB"), &peers);
+        assert!(w.share_edit.get(), "a row's role change is not an invitation");
+    }
+
+    /// ⛔ *view* on a member is a NARROWING: told as the role, never as
+    /// *access ended* (`save_ack::ack_line` gates the sentences). Red with
+    /// `"view"` back among the withdrawals.
+    #[test]
+    fn each_share_verb_has_the_effect_it_is_told_as() {
+        use crate::shell::monitor::save_ack::ShareEffect;
+        for (verb, want) in [
+            ("drop", ShareEffect::Withdraw),
+            ("view", ShareEffect::Narrow),
+            ("edit", ShareEffect::Grant),
+            ("add", ShareEffect::Grant),
+            ("add-edit", ShareEffect::Grant),
+        ] {
+            let (keys, effect) = folder_share_effect(verb, "pB");
+            assert_eq!(effect, want, "{verb}");
+            assert_eq!(keys, [crate::domain::share::policy_key_for("pB")], "{verb}: one member's key");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_role_moves_one_person_and_their_member_record_follows() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let writer = peers.writer_handle_for(&pid).expect("a local writer");
+        let id = seed_person_folder(&peers, &pid, "Work", &[]);
+        let find = || {
+            crate::domain::share::read_own_shares(&peers, &pid)
+                .into_iter()
+                .find(|s| matches!(&s.target, crate::domain::share::ShareTarget::Prefix(p) if p.contains(&id)))
+        };
+        let member = |remote: &str| peers.get_entity(&pid, &entity_browser_files_host::members::member_path(&pid, &id, remote)).is_some();
+        let settle = || tokio::time::sleep(std::time::Duration::from_millis(20));
+
+        apply_folder_share(&writer, &pid, &id, "Work", "add-edit", "2KPeerA", Ok(None), 10).await;
+        settle().await;
+        let path = app_paths::share_path(APP_ID, &pid, &find().expect("a share").id());
+        apply_folder_share(&writer, &pid, &id, "Work", "add", "2KPeerB", Ok(peers.get_entity(&pid, &path)), 11).await;
+        settle().await;
+        let share = find().unwrap();
+        assert!(share.versions_for("2KPeerA") && !share.versions_for("2KPeerB"), "invited with their roles: {share:?}");
+        assert!(member("2KPeerA") && !member("2KPeerB"), "only the editor is pulled from");
+
+        let said = apply_folder_share(&writer, &pid, &id, "Work", "edit", "2KPeerB", Ok(peers.get_entity(&pid, &path)), 12).await;
+        assert!(matches!(&said, FilesNotice::Info(m) if *m == crate::i18n::t("files.role_edit_set", &[("name", "Work")])), "{said:?}");
+        settle().await;
+        apply_folder_share(&writer, &pid, &id, "Work", "view", "2KPeerA", Ok(peers.get_entity(&pid, &path)), 13).await;
+        settle().await;
+        let share = find().unwrap();
+        assert!(!share.versions_for("2KPeerA") && share.versions_for("2KPeerB"), "each moved alone: {share:?}");
+        assert!(!member("2KPeerA") && member("2KPeerB"), "the member records followed");
+
+        let mut w = FilesWindow::new(1, pid.clone());
+        w.handle_action(&event(PLACE_EVENT, Place::MyFiles.key()), &peers);
+        w.handle_action(&event(FOLDER_EVENT, &id), &peers);
+        let roles: Vec<(String, bool)> =
+            w.output(&peers).folder_sharing.expect("inside").shared_with.into_iter().map(|p| (p.peer, p.can_edit)).collect();
+        assert_eq!(roles, vec![("2KPeerA".to_string(), false), ("2KPeerB".to_string(), true)]);
+
+        // A role for someone not on it is refused, and writes nothing.
+        let said = apply_folder_share(&writer, &pid, &id, "Work", "edit", "2KPeerZ", Ok(peers.get_entity(&pid, &path)), 14).await;
+        assert!(matches!(said, FilesNotice::Error(_)), "{said:?}");
+    }
+
+    /// ⭐ **Whoever shared a folder with you is not someone you shared it with**
+    /// (11-29). Joining writes our share back to them, which is how two-way
+    /// sync works; the panel used to list them as *Can edit* with a role picker
+    /// and *Stop sharing*. Now they are *shared by*, offered no role, and the
+    /// card's act is *Leave*. ⛔ The control: a folder made here has no
+    /// *shared by*, and its act is *Stop sharing*.
+    #[tokio::test]
+    async fn the_person_who_shared_a_folder_with_you_is_shown_as_its_sharer() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let dispatch = peers.dispatch_handle(&pid).expect("routed");
+        // The product's order: the join comes first, and the folder arrives here on
+        // the first sync. (A folder already here when it is joined keeps the origin
+        // it has: `joining_a_folder_already_held_here_keeps_its_origin`.)
+        let theirs = crate::domain::files::person_files::mint_folder_id();
+        let shared = crate::domain::files::person_files::SharedFolder {
+            owner: "2KAna".into(),
+            folder_id: theirs.clone(),
+            label: "Trip".into(),
+            versions: true,
+            unsettled: false,
+        };
+        entity_browser_files_host::members::join(&dispatch, &shared).await.expect("joined");
+        peers.seed_write(
+            &pid,
+            crate::domain::files::person_files::folder_record_path(&pid, &theirs),
+            crate::domain::files::person_files::Folder::labelled("Trip").to_entity().unwrap(),
+        );
+        let ours = seed_person_folder(&peers, &pid, "Work", &[]);
+        let writer = peers.writer_handle_for(&pid).expect("a local writer");
+        apply_folder_share(&writer, &pid, &ours, "Work", "add-edit", "2KPeerA", Ok(None), 10).await;
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+        let mut w = FilesWindow::new(1, pid.clone());
+        w.handle_action(&event(PLACE_EVENT, Place::MyFiles.key()), &peers);
+        w.handle_action(&event(FOLDER_EVENT, &theirs), &peers);
+        let out = w.output(&peers);
+        let sharing = out.folder_sharing.expect("inside");
+        assert_eq!(sharing.shared_by.as_ref().map(|(p, _)| p.as_str()), Some("2KAna"));
+        assert!(sharing.shared_with.iter().all(|p| p.peer != "2KAna"), "the sharer is offered a role: {:?}", sharing.shared_with);
+        assert!(sharing.candidates.iter().all(|(p, _)| p != "2KAna"), "the sharer is offered as someone to share with");
+        assert!(!out.kept.expect("synced").made_here, "a joined folder offers Stop sharing, not Leave");
+
+        w.handle_action(&event(FOLDER_EVENT, &ours), &peers);
+        let out = w.output(&peers);
+        assert_eq!(out.folder_sharing.expect("inside").shared_by, None, "a folder made here has a sharer");
+        assert!(out.kept.expect("synced").made_here, "a folder made here offers Leave");
+    }
+
     #[tokio::test]
     async fn stopping_with_the_last_person_withdraws_the_whole_row() {
         let peers = Peers::new_direct();
@@ -3410,6 +4176,34 @@ mod tests {
     /// renderer — so *share with* and *stop sharing* cannot both name one peer.
     /// ⭐ *Shared with me* asks the same population the share picker offers,
     /// replaces the place while it shows, and a place press leaves it.
+    /// ⭐ Two folders labelled alike, one of them synced with someone: both are
+    /// listed, told apart, and only the synced one says who it is shared with
+    /// (`DESIGN-2026-11-29-a` §7, the operator's second concern).
+    #[tokio::test]
+    async fn a_synced_folder_says_who_it_is_shared_with_and_its_namesake_does_not() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let mine = seed_person_folder(&peers, &pid, "Notes", &[("a.md", b"mine")]);
+        let theirs = seed_person_folder(&peers, &pid, "Notes", &[("b.md", b"theirs")]);
+        peers.seed_write(
+            &pid,
+            entity_browser_files_host::members::member_path(&pid, &theirs, "2KPeerA"),
+            entity_browser_files_host::members::member_entity(),
+        );
+        let mut w = FilesWindow::new(1, pid.clone());
+        w.handle_action(&event(PLACE_EVENT, Place::MyFiles.key()), &peers);
+        let out = w.output(&peers);
+        let row = |id: &str| out.browse.items.iter().find(|i| i.open_path.as_deref() == Some(id)).cloned();
+        let (mine, theirs) = (row(&mine).expect("my Notes is listed"), row(&theirs).expect("the synced Notes is listed"));
+        assert_ne!(mine.name, theirs.name, "two folders labelled alike are told apart");
+        assert_eq!(mine.detail, None, "a folder nobody syncs says nothing about sharing");
+        assert!(
+            theirs.detail.as_deref().is_some_and(|d| d.starts_with("Syncs with ")),
+            "the synced one names who: {:?}",
+            theirs.detail
+        );
+    }
+
     #[tokio::test]
     async fn shared_with_me_asks_every_known_peer_and_a_place_press_leaves_it() {
         let peers = Peers::new_direct();
@@ -3460,7 +4254,7 @@ mod tests {
         apply_folder_share(&writer, &pid, &id, "Holiday", "add", "2KPeerA", Ok(None), 10).await;
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         let sharing = w.output(&peers).folder_sharing.expect("inside a folder");
-        assert_eq!(sharing.shared_with.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), ["2KPeerA"]);
+        assert_eq!(sharing.shared_with.iter().map(|p| p.peer.as_str()).collect::<Vec<_>>(), ["2KPeerA"]);
         assert_eq!(sharing.candidates.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), ["2KPeerB"]);
         assert_eq!(sharing.selected, "2KPeerB", "the picker points at somebody it can actually share with");
 

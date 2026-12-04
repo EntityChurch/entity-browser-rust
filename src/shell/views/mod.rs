@@ -68,17 +68,23 @@ pub fn format_day(ms: u64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-/// User-facing peer identity: the peer's metadata `label` (the alias
-/// set at create time) when present, else the truncated peer-id.
-/// This is what windows/panels show so a peer can be tracked by name
-/// instead of by comparing hash prefixes. The label is the
-/// already-system-backed `PeerMetadata.label` — not a UI-only shadow.
+/// User-facing peer identity, first that exists (`REFERENCE-CONNECTIONS-UI` §2):
+/// **what the person named them** (`B-232` item 7) → the peer's metadata
+/// `label` (the alias set at create time, or a label the peer carries) → the
+/// truncated peer id. Never a full key.
+///
+/// ⛔ The person's name comes first, and that order is the reference's: a
+/// remote peer with metadata (the desktop's B) and a name read as its metadata
+/// label everywhere but Connections, which said the name, until 11-30 (h).
 pub fn display_name(peers: &crate::adapters::entity::peers::Peers, pid: &str) -> String {
-    peers
-        .peer_metadata(pid)
-        .and_then(|m| m.label)
-        .map(|l| l.trim().to_string())
-        .filter(|l| !l.is_empty())
+    crate::adapters::connectivity::connections::read_name(peers, pid)
+        .or_else(|| {
+            peers
+                .peer_metadata(pid)
+                .and_then(|m| m.label)
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+        })
         .unwrap_or_else(|| short_pid(pid))
 }
 

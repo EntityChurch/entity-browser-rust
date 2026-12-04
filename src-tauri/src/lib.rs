@@ -69,8 +69,13 @@ impl app_server::Assets for EmbeddedAssets {
 /// The asset source, as one expression. Four call sites need it and
 /// `AP44`'s lesson is that a default consumed in four places must be **one
 /// expression**, not four that agree today.
+///
+/// ⛔ Wrapped in `ExactPaths` because the resolver answers an absent path with
+/// `index.html` (`B-231`): without it `/entity-deployment.json` came back `200`
+/// + the SPA and every desktop called its own descriptor malformed.
 fn assets(app: &tauri::AppHandle) -> Arc<dyn app_server::Assets> {
-    Arc::new(EmbeddedAssets(app.clone()))
+    let known: Vec<String> = app.asset_resolver().iter().map(|(k, _)| k.into_owned()).collect();
+    Arc::new(app_server::ExactPaths::new(EmbeddedAssets(app.clone()), known))
 }
 
 /// The host's own state. One `Arc` per process — see [`Backend`]'s doc for why

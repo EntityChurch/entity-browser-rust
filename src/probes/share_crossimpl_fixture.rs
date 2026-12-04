@@ -92,7 +92,6 @@ fn rows() -> Vec<(&'static str, &'static str, Share)> {
                 created_at: 1_757_462_400_000,
                 size: None,
                 from: PUBLISHER.into(),
-                versions: false, // F-12: the person's act; default NO
                 unsettled: false,
             },
         ),
@@ -110,7 +109,6 @@ fn rows() -> Vec<(&'static str, &'static str, Share)> {
                 created_at: 1_757_466_000_000,
                 size: None,
                 from: PUBLISHER.into(),
-                versions: false, // F-12: the person's act; default NO
                 unsettled: false,
             },
         ),
@@ -129,13 +127,13 @@ fn rows() -> Vec<(&'static str, &'static str, Share)> {
                         grantee: GRANTEE_B.into(),
                         via: Some(AudienceOrigin::Group),
                         added_at: 1_757_469_601_000,
+                        versions: false,
                     },
                 ]),
                 note: None,
                 created_at: 1_757_469_600_000,
                 size: None,
                 from: PUBLISHER.into(),
-                versions: false, // F-12: the person's act; default NO
                 unsettled: false,
             },
         ),
@@ -151,12 +149,12 @@ fn rows() -> Vec<(&'static str, &'static str, Share)> {
                     grantee: GRANTEE_B.into(),
                     via: None,
                     added_at: 1_757_473_200_000,
+                    versions: false,
                 }]),
                 note: None,
                 created_at: 1_757_473_200_000,
                 size: None,
                 from: PUBLISHER.into(),
-                versions: false, // F-12: the person's act; default NO
                 unsettled: false,
             },
         ),
@@ -174,7 +172,6 @@ fn rows() -> Vec<(&'static str, &'static str, Share)> {
                 created_at: 1_757_476_800_000,
                 size: None,
                 from: PUBLISHER.into(),
-                versions: false, // F-12: the person's act; default NO
                 unsettled: false,
             },
         ),

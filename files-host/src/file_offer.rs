@@ -1010,9 +1010,17 @@ pub async fn hold_into(
     let head: Arc<dyn ContentStore> = Arc::new(MemoryContentStore::new());
     let _ = fetch_into(dispatch, Holder::Local, &local_ns, &head, &[*blob]).await;
     let blob_was_held = head.has(blob);
-    if !blob_was_held {
-        fetch_into(dispatch, source, &remote_ns, &head, &[*blob]).await?;
-        if !head.has(blob) {
+    // ⛔ **F-6: through another peer's folder, the manifest comes from THEM,
+    // held here or not.** A record they bound names a hash they chose, and ours may be held
+    // for another folder: walking it locally answered *held* for bytes they
+    // never had (2026-11-29). Their serving the manifest at their path is the
+    // delivery — the chunks it lists may then come from here, as before (`B-60`).
+    // Only through a FOLDER (`Holder::File`): a rebind is this peer's own
+    // bytes, and an offer's namespace read binds into no folder.
+    if !blob_was_held || matches!(source, Holder::File { .. }) {
+        let into: Arc<dyn ContentStore> = if blob_was_held { Arc::new(MemoryContentStore::new()) } else { head.clone() };
+        fetch_into(dispatch, source, &remote_ns, &into, &[*blob]).await?;
+        if !into.has(blob) {
             return Err(format!("peer {remote_pid} {NOT_SERVED} ({})", blob.to_hex()));
         }
     }

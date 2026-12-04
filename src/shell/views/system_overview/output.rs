@@ -110,10 +110,10 @@ pub struct SystemOverviewOutput {
     /// Whether we're in the desktop app (backend visibility requires Tauri).
     /// `false` in a plain browser → the view shows a desktop-only note.
     pub tauri: bool,
-    /// Inbound devices connected to B and their authorization status — the
-    /// authority surface (moved here from Peer Connections, Direction A). `None`
-    /// until a backend is known.
-    pub authorizations: Option<AuthorizationsView>,
+    /// A backend is known, so there are connections to it to see — and they are
+    /// in **Connections**, which this window points at and does not repeat
+    /// (`REFERENCE-CONNECTIONS-UI` §3, §9 row 2).
+    pub has_connections: bool,
     /// Whether another device on this network can load the app from this
     /// desktop, and whether it arrives already knowing the rendezvous.
     pub app_server: AppServerView,
@@ -216,44 +216,6 @@ impl AppServerView {
     }
 }
 
-/// The canonical backend's inbound-device authorization surface — a render-ready
-/// projection of a `backend_auth::BackendAuthObservation`. Managing *who can do
-/// what on the backend* lives here (the backend owns the grant), not in the
-/// file-transfer app.
-#[derive(Clone, Debug)]
-pub struct AuthorizationsView {
-    /// The backend these devices are connected to (dispatch target for
-    /// refresh/authorize).
-    pub backend_pid: String,
-    /// The manager peer that dispatches the read/grant (the system peer, which
-    /// holds B's manager capability).
-    pub manager_pid: String,
-    /// Whether a mirror observation exists yet (a check/refresh has run). `false`
-    /// renders a "not checked" prompt rather than an empty list.
-    pub checked: bool,
-    /// A read failure, cleaned for display (`§5` — shown, never swallowed).
-    pub error: Option<String>,
-    /// Connected devices awaiting authorization — each an actionable row.
-    pub pending: Vec<AuthRow>,
-    /// Devices already authorized on the backend.
-    pub authorized: Vec<AuthRow>,
-}
-
-/// One inbound device in an [`AuthorizationsView`].
-#[derive(Clone, Debug, Default)]
-pub struct AuthRow {
-    /// Device id as the backend reports it (identity-hash hex) — the authorize
-    /// target key.
-    pub peer_id: String,
-    /// Short display form (truncated id).
-    pub display: String,
-    /// The granted profile token (`file-transfer` / `file-transfer-rw` /
-    /// `trusted`) for an **authorized** row, read back from the local `authz`
-    /// mirror so the operator can see *what* a device was granted — not just
-    /// that it was. `None` for a pending row (nothing granted yet) or when the
-    /// mirror has no record.
-    pub profile: Option<String>,
-}
 
 /// Which address a pairing line carries — the label the row renders, and the
 /// only thing that distinguishes two otherwise identical commands.

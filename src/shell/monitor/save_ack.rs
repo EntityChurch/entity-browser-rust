@@ -301,8 +301,8 @@ pub struct ShareAck {
     pub row: String,
     /// The policy keys it affects.
     pub keys: Vec<String>,
-    /// A withdrawal: said by [`crate::domain::share::WithdrawalNotice::claim`].
-    pub withdraws: bool,
+    /// What the change does to the audience, which decides what may be said.
+    pub effect: ShareEffect,
     /// An `app/share/publication` (unlisted, not *access ended*).
     pub publication: bool,
     pub name: String,
@@ -317,8 +317,8 @@ pub struct ShareAck {
 impl ShareAck {
     /// `written` must be `.again()` of the mark, taken right after the write.
     #[allow(clippy::too_many_arguments)] // each is a distinct fact the caller already holds; a params struct would be built once and destructured once
-    pub fn new(owner: &str, row: String, keys: Vec<String>, withdraws: bool, publication: bool, name: String, done: String, written: Written) -> Self {
-        Self { owner: owner.to_string(), row, keys, withdraws, publication, name, done, written, shown: Default::default() }
+    pub fn new(owner: &str, row: String, keys: Vec<String>, effect: ShareEffect, publication: bool, name: String, done: String, written: Written) -> Self {
+        Self { owner: owner.to_string(), row, keys, effect, publication, name, done, written, shown: Default::default() }
     }
 
     /// Draw the line from the tree. `true` = this ack is finished (answered,
@@ -328,12 +328,8 @@ impl ShareAck {
             return true; // somebody newer owns the line
         }
         let statuses = crate::domain::share::change_status(peers, &self.owner, &self.row, &self.keys);
-        let (line, error, landed) = match crate::domain::share::WithdrawalNotice::of(&statuses, self.publication) {
-            None => (crate::i18n::t("share.applying", &[("name", &self.name)]), false, false),
-            Some(n) if self.withdraws => (crate::domain::share_words::claim_words(&n.claim(), &self.name), n.failed.is_some(), n.complete()),
-            Some(n) if n.policy_written => (self.done.clone(), false, true),
-            Some(n) => (crate::domain::share_words::claim_words(&n.claim(), &self.name), n.failed.is_some(), false),
-        };
+        let notice = crate::domain::share::WithdrawalNotice::of(&statuses, self.publication);
+        let (line, error, landed) = ack_line(self.effect, notice.as_ref(), &self.name, &self.done);
         if landed {
             acknowledge(self.written.again(), line, slot);
             return true;
@@ -343,6 +339,44 @@ impl ShareAck {
         }
         *self.shown.borrow_mut() = Some(line);
         false
+    }
+}
+
+/// What a share change does to its audience — which decides the strongest
+/// thing its notice may say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShareEffect {
+    /// Someone gains access, or more of it: done once the policy carries it.
+    Grant,
+    /// ⛔ Someone keeps access but loses part of it (*Can edit* → *Can view*).
+    /// Done only once the dropped grant's tokens are revoked, like a
+    /// withdrawal — but never said as one: they can still open the folder, so
+    /// *access ended* would be false (`AP83`).
+    Narrow,
+    /// Someone's access ends: said by [`crate::domain::share::WithdrawalNotice::claim`].
+    Withdraw,
+}
+
+/// The line a [`ShareAck`] draws, as `(line, is_error, landed)`. Pure, so
+/// each effect's sentences are gated natively. `None`: a fact is not read yet.
+pub(crate) fn ack_line(
+    effect: ShareEffect,
+    notice: Option<&crate::domain::share::WithdrawalNotice>,
+    name: &str,
+    done: &str,
+) -> (String, bool, bool) {
+    use crate::domain::share_words::claim_words;
+    let applying = || crate::i18n::t("share.applying", &[("name", name)]);
+    let Some(n) = notice else { return (applying(), false, false) };
+    match effect {
+        ShareEffect::Withdraw => (claim_words(&n.claim(), name), n.failed.is_some(), n.complete()),
+        ShareEffect::Narrow if n.complete() => (done.to_string(), false, true),
+        ShareEffect::Narrow => match &n.failed {
+            Some(why) => (crate::i18n::t("share.not_applied", &[("name", name), ("why", why)]), true, false),
+            None => (applying(), false, false),
+        },
+        ShareEffect::Grant if n.policy_written => (done.to_string(), false, true),
+        ShareEffect::Grant => (claim_words(&n.claim(), name), n.failed.is_some(), false),
     }
 }
 
@@ -470,6 +504,43 @@ mod tests {
         fn show(&self, text: String, is_error: bool) {
             self.0.borrow_mut().push((text, is_error));
         }
+    }
+
+    /// ⛔ *Can edit* → *Can view* is a narrowing, not a withdrawal: the person
+    /// can still open the folder, so the owner is never told *access ended* or
+    /// *no new access* — only *changing*, then the role's own sentence once the
+    /// dropped grant is revoked. Red with `"view"` mapped back to `Withdraw`
+    /// (the review of 11-29: both withdrawal sentences were shown for a view).
+    #[test]
+    fn a_narrowing_says_the_role_never_that_access_ended() {
+        use crate::domain::share::WithdrawalNotice;
+        let at = |policy_written, revoked, failed: Option<&str>| WithdrawalNotice {
+            policy_written,
+            delivered_capability_revoked: revoked,
+            failed: failed.map(str::to_string),
+            ..Default::default()
+        };
+        let (written, done, failing) = (at(true, false, None), at(true, true, None), at(true, false, Some("offline")));
+        let ended = crate::i18n::t("share.access_ended", &[("name", "Work")]);
+        let no_new = crate::i18n::t("share.no_new_access", &[("name", "Work")]);
+        let applying = crate::i18n::t("share.applying", &[("name", "Work")]);
+        let role = "They can view Work now.";
+
+        let narrow = |n: Option<&WithdrawalNotice>| ack_line(ShareEffect::Narrow, n, "Work", role);
+        assert_eq!(narrow(None), (applying.clone(), false, false));
+        assert_eq!(narrow(Some(&written)), (applying.clone(), false, false), "not done until the revoke answers");
+        assert_eq!(narrow(Some(&done)), (role.to_string(), false, true));
+        let (line, error, landed) = narrow(Some(&failing));
+        assert!(error && !landed && line.contains("offline"), "{line}");
+        for n in [&written, &done, &failing] {
+            let line = narrow(Some(n)).0;
+            assert!(line != ended && line != no_new && !line.contains("no new access"), "{line}");
+        }
+
+        // The two neighbours are unchanged.
+        assert_eq!(ack_line(ShareEffect::Withdraw, Some(&done), "Work", role), (ended, false, true));
+        assert_eq!(ack_line(ShareEffect::Withdraw, Some(&written), "Work", role), (no_new, false, false));
+        assert_eq!(ack_line(ShareEffect::Grant, Some(&written), "Work", "Shared."), ("Shared.".to_string(), false, true));
     }
 
     /// ⛔ A refusal since the mark is the answer, whatever else commits — the

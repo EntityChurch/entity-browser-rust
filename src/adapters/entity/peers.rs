@@ -4003,18 +4003,34 @@ fn direct_connect_future(
 
 /// The Direct arm of `disconnect_peer`: drop the pooled connection
 /// `peer_id → remote_peer_id` (`PeerContext::disconnect`, sync; absent = success).
+///
+/// ⛔ **The eviction happens when the future is AWAITED, never when it is built.**
+/// It used to be a `std::future::ready(..)` that evicted at construction, and
+/// `ops::execute` BUILDS a `reconnect_peer` heal for every remote call and awaits
+/// it only on failure — so every remote dispatch evicted its own live connection.
+/// On wasm an evicted connection is never closed (the kernel's
+/// `RemoteConnection` reader-abort `Drop` is native-only), so the desktop's 1.5 s
+/// device-authorization read leaked one WebSocket per tick: **199 open sockets to
+/// B in five minutes, then the browser's ~200 cap refused every new one** — in
+/// Firefox, across every window, private included, until a full restart
+/// (2026-11-30). The Worker arm was already lazy; this makes the arms agree.
 fn direct_disconnect(
     pm: &entity_sdk::PeerManager,
     peer_id: &str,
     remote_peer_id: &str,
-) -> std::future::Ready<Result<(), String>> {
-    std::future::ready(match pm.peer_context(peer_id) {
-        Some(ctx) => {
-            ctx.disconnect(remote_peer_id);
-            Ok(())
+) -> impl std::future::Future<Output = Result<(), String>> + 'static {
+    let ctx = pm.peer_context_arc(peer_id);
+    let peer_id = peer_id.to_string();
+    let remote_peer_id = remote_peer_id.to_string();
+    async move {
+        match ctx {
+            Some(ctx) => {
+                ctx.disconnect(&remote_peer_id);
+                Ok(())
+            }
+            None => Err(format!("disconnect_peer: peer {peer_id} not found")),
         }
-        None => Err(format!("disconnect_peer: peer {peer_id} not found")),
-    })
+    }
 }
 
 /// Wrap a connect future so a **successful** dial publishes the durable
@@ -4871,6 +4887,39 @@ pub(crate) mod memory_transport_tests {
             !std::sync::Arc::ptr_eq(&e2, &e3),
             "reconnect_peer MUST replace the pooled connection"
         );
+    }
+
+    /// ⛔ **Building a reconnect is not doing one.** `ops::execute` builds a
+    /// `reconnect_peer` heal for EVERY remote call and awaits it only on failure.
+    /// While `direct_disconnect` evicted at construction, every remote dispatch
+    /// evicted its own live connection, and on wasm the evicted socket is never
+    /// closed: 199 leaked WebSockets to B in five minutes, then the browser's cap
+    /// refused every new one (2026-11-30). Built-and-dropped must leave the pool
+    /// exactly as it was.
+    #[tokio::test]
+    async fn an_unawaited_reconnect_leaves_the_pooled_connection_alone() {
+        let registry = MemoryTransportRegistry::new();
+        let (peers_a, pid_a, _ha) = spawn_peer_on_registry(registry.clone());
+        let (_peers_b, pid_b, _hb) = spawn_peer_on_registry(registry.clone());
+        tokio::task::yield_now().await;
+        let addr = format!("memory://{pid_b}");
+
+        peers_a.connect_peer(&pid_a, addr.clone()).await.expect("connect");
+        let shared_a = peers_a.direct_peer_shared(&pid_a).unwrap();
+        let pooled = shared_a.remote.get(&pid_b).expect("pooled after connect");
+
+        drop(peers_a.reconnect_peer(&pid_a, &pid_b, addr.clone()));
+        drop(peers_a.disconnect_peer(&pid_a, &pid_b));
+
+        let still = shared_a.remote.get(&pid_b).expect("an unawaited heal must not evict");
+        assert!(
+            std::sync::Arc::ptr_eq(&pooled, &still),
+            "the pooled connection must be the same object after a built-and-dropped reconnect"
+        );
+
+        // And awaiting the disconnect still evicts — the lazy form keeps the verb.
+        peers_a.disconnect_peer(&pid_a, &pid_b).await.expect("disconnect");
+        assert!(shared_a.remote.get(&pid_b).is_none(), "an awaited disconnect evicts");
     }
 
     /// `start_engines` is a **per-peer** router op, not a boot one-off for the

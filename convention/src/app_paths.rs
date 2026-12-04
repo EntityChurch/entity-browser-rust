@@ -460,6 +460,19 @@ pub fn folder_member_path(app_id: &str, peer_id: &str, folder_id: &str, remote_p
     format!("{}{}/{}", folder_members_prefix(app_id, peer_id), folder_id, remote_peer_id)
 }
 
+/// Where THIS peer's copy of `folder_id` came from: written when the person
+/// joins a folder someone shared, absent for a folder made here. Host-local,
+/// off the folder: the convention gives a folder no origin (A6-1), and this
+/// decides no label and no merge — only what the window says and offers.
+pub fn folder_origin_path(app_id: &str, peer_id: &str, folder_id: &str) -> String {
+    format!("{}{}", folder_origin_prefix(app_id, peer_id), folder_id)
+}
+
+/// Every [`folder_origin_path`] of a peer.
+pub fn folder_origin_prefix(app_id: &str, peer_id: &str) -> String {
+    format!("/{}/app/{}/folder-origin/", peer_id, app_id)
+}
+
 /// What the last sync of a kept folder found — **one record per (folder, member)**,
 /// written only when the answer changes. A cache of an observation, never a choice:
 /// losing it costs one sync. Per member because each member's run is its own
@@ -565,6 +578,34 @@ pub fn authz_prefix(app_id: &str, peer_id: &str) -> String {
 /// id. Written only by the authorize/revoke action, never by connect.
 pub fn authz_entry_path(app_id: &str, peer_id: &str, remote_pid: &str) -> String {
     format!("/{}/app/{}/authz/{}", peer_id, app_id, remote_pid)
+}
+
+/// Prefix for **what the person calls each peer** (`B-232` item 7): a
+/// petname, local and chosen by the person, never the peer's own claim. A
+/// sibling of the connections registry for `authz`'s reason — the connect
+/// path overwrites a connection row whole, and a name must survive it.
+pub fn peer_names_prefix(app_id: &str, peer_id: &str) -> String {
+    format!("/{}/app/{}/peer-names/", peer_id, app_id)
+}
+
+/// Path for the person's name for one peer, keyed by its peer id.
+pub fn peer_name_path(app_id: &str, peer_id: &str, remote_pid: &str) -> String {
+    format!("/{}/app/{}/peer-names/{}", peer_id, app_id, remote_pid)
+}
+
+/// Prefix for the connections the person chose to **Ignore**
+/// (`REFERENCE-CONNECTIONS-UI` §5): one entity per peer, keyed by the key the
+/// desktop reports a connection under (its identity-hash hex), so a Requests row
+/// can be ignored before anyone knows its peer id. Hidden for good; it grants
+/// and refuses nothing (a connected peer sees what is shared with it, and an
+/// ignored one is shared nothing).
+pub fn ignored_peers_prefix(app_id: &str, peer_id: &str) -> String {
+    format!("/{}/app/{}/peers-ignored/", peer_id, app_id)
+}
+
+/// Path for one ignored connection, keyed as [`ignored_peers_prefix`] says.
+pub fn ignored_peer_path(app_id: &str, peer_id: &str, key: &str) -> String {
+    format!("/{}/app/{}/peers-ignored/{}", peer_id, app_id, key)
 }
 
 /// Prefix for the **backend-auth observation mirror** — the local, watchable

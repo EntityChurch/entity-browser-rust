@@ -273,8 +273,44 @@ enum Reply {
 /// windowless binary's over a directory or its own `include_bytes!`. **This
 /// crate has no opinion about where the app's files are**, which is what lets
 /// one backend serve more than one shell.
+///
+/// ⛔ **`None` for a path the bundle does not hold — never a fallback** (`B-231`).
+/// A source that answers an absent path with `index.html` turns every 404 into
+/// `200 text/html`, and a reader that probes for an optional file
+/// (`/entity-deployment.json`) is told it is *malformed* when it is *absent*. A
+/// source that falls back by design is wrapped in [`ExactPaths`].
 pub trait Assets: Send + Sync {
     fn get(&self, path: &str) -> Option<(Vec<u8>, String)>;
+}
+
+/// An [`Assets`] that answers only the paths it was told the bundle holds.
+///
+/// Exists because Tauri's asset resolver falls back `p` → `p.html` →
+/// `p/index.html` → `index.html` (`tauri` 2.11 `AppManager::get_asset`) and
+/// reports nothing about which it served. `known` is the bundle's own key list,
+/// normalised to a leading `/`.
+pub struct ExactPaths<A> {
+    inner: A,
+    known: std::collections::HashSet<String>,
+}
+
+impl<A: Assets> ExactPaths<A> {
+    pub fn new(inner: A, known: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
+        let known = known
+            .into_iter()
+            .map(|k| format!("/{}", k.as_ref().trim_start_matches('/')))
+            .collect();
+        Self { inner, known }
+    }
+}
+
+impl<A: Assets> Assets for ExactPaths<A> {
+    fn get(&self, path: &str) -> Option<(Vec<u8>, String)> {
+        if !self.known.contains(path) {
+            return None;
+        }
+        self.inner.get(path)
+    }
 }
 
 fn route(assets: &dyn Assets, req: &Request, node: Option<&NodeHint>) -> Reply {
@@ -629,6 +665,32 @@ mod tests {
         let mut out = Vec::new();
         s.read_to_end(&mut out).expect("read");
         String::from_utf8_lossy(&out).into_owned()
+    }
+
+    /// Tauri's resolver in miniature: any path it does not hold is answered
+    /// with `index.html`.
+    struct FallbackAssets;
+
+    impl Assets for FallbackAssets {
+        fn get(&self, _path: &str) -> Option<(Vec<u8>, String)> {
+            Some((b"<!doctype html><title>Tori</title>".to_vec(), "text/html".into()))
+        }
+    }
+
+    /// `B-231`: an absent descriptor is a 404, not `200` + the SPA. Red without
+    /// the wrapper — the control arm below is the defect as shipped.
+    #[test]
+    fn an_absent_file_is_a_404_even_from_a_source_that_falls_back() {
+        let control = start(Arc::new(FallbackAssets), 0, || None).expect("bind");
+        let r = request(control.port(), "GET /entity-deployment.json HTTP/1.1");
+        assert!(r.starts_with("HTTP/1.1 200 "), "control: the bare resolver hides absence: {r}");
+
+        let exact = ExactPaths::new(FallbackAssets, ["index.html"]);
+        let server = start(Arc::new(exact), 0, || None).expect("bind");
+        let r = request(server.port(), "GET /entity-deployment.json HTTP/1.1");
+        assert!(r.starts_with("HTTP/1.1 404 "), "absent is absent: {r}");
+        let r = request(server.port(), "GET /?x=1 HTTP/1.1");
+        assert!(r.starts_with("HTTP/1.1 200 ") && r.contains("<title>Tori</title>"), "{r}");
     }
 
     /// The gate the pure tests cannot be: bind a real socket, speak real

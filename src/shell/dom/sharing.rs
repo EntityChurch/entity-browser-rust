@@ -11,6 +11,7 @@
 //! state here — *you have not shared anything* — so it renders as an explicit
 //! `empty`, never as a blank table.
 
+use crate::shell::action::Action;
 use crate::shell::dom::components::{self, ButtonKind};
 use crate::shell::dom::theme;
 use crate::shell::dom::util::{self, DomCtx};
@@ -56,17 +57,18 @@ pub fn render(container: &Element, output: &SharingOutput, ctx: &DomCtx) {
         ]);
         table.set_attribute("data-field", "sharing-table").ok();
         for row in &output.rows {
-            util::append(&tbody, &render_row(row, ctx));
+            util::append(&tbody, &render_row(row, &output.peer_id, ctx));
         }
         util::append(&wrapper, &table);
     }
 
     // The two revocation facts. Separate lines because they are separate
-    // claims, and a person acting on one is not acting on the other.
+    // claims, and a person acting on one is not acting on the other. ⛔ No
+    // third line pointing elsewhere: what a person can reach is set HERE and
+    // nowhere else (`REFERENCE-CONNECTIONS-UI` §5, the profiles retired).
     for (key, field) in [
         ("sharing.caveat_bytes", "sharing-caveat-bytes"),
         ("sharing.caveat_handshake", "sharing-caveat-handshake"),
-        ("sharing.caveat_elsewhere", "sharing-caveat-elsewhere"),
     ] {
         let line = components::hint_line(&crate::i18n::t(key, &[]));
         line.set_attribute("data-field", field).ok();
@@ -76,13 +78,36 @@ pub fn render(container: &Element, output: &SharingOutput, ctx: &DomCtx) {
     util::append(container, &wrapper);
 }
 
-fn render_row(row: &ShareRow, ctx: &DomCtx) -> Element {
+fn render_row(row: &ShareRow, owner: &str, ctx: &DomCtx) -> Element {
     // **What**: the kind, the title, and — for anything we have no word for —
     // the path itself. A surface that cannot name what it shares must not hide
     // it.
     let what = util::create_element("div");
-    let title = util::create_element("div");
-    util::set_text(&title, &row.title);
+    // ⭐ A folder's title opens it in the File Manager (`B-232` item 6), where
+    // each person's own acts are; the window opened is aimed, so pressing it
+    // twice re-points one window rather than stacking two.
+    let title = match &row.folder {
+        Some(folder) => {
+            let link = components::button_el(&row.title, ButtonKind::Plain);
+            link.set_attribute("data-field", "sharing-open-folder").ok();
+            link.set_attribute("data-folder-id", folder).ok();
+            ctx.on_action(
+                &link,
+                "click",
+                Action::SpawnWindow {
+                    type_name: crate::shell::views::files::TYPE_NAME,
+                    peer_id: Some(owner.to_string()),
+                    target: Some(crate::shell::views::files::folder_target(owner, folder)),
+                },
+            );
+            link
+        }
+        None => {
+            let el = util::create_element("div");
+            util::set_text(&el, &row.title);
+            el
+        }
+    };
     util::append(&what, &title);
     let kind_line = util::create_element("div");
     kind_line.set_attribute("style", theme::HINT).ok();
@@ -115,10 +140,31 @@ fn render_row(row: &ShareRow, ctx: &DomCtx) -> Element {
         AudienceView::Peers(peers) => {
             for p in peers {
                 let el = util::create_element("div");
-                el.set_attribute("style", theme::ID_CODE).ok();
+                el.set_attribute("data-field", "sharing-person").ok();
+                el.set_attribute("data-peer", &p.peer_id).ok();
+                // The id is for comparing, on hover; the row reads a name.
                 el.set_attribute("title", &p.peer_id).ok();
-                util::set_text(&el, &p.label);
+                match p.can_edit {
+                    // The same two words the Files window chooses them with.
+                    Some(edit) => {
+                        let role = crate::i18n::t(if edit { "files.role_edit" } else { "files.role_view" }, &[]);
+                        el.set_attribute("data-role", if edit { "edit" } else { "view" }).ok();
+                        util::set_text(&el, &crate::i18n::t("sharing.who_with_role", &[("name", &p.label), ("role", &role)]));
+                    }
+                    None => util::set_text(&el, &p.label),
+                }
                 util::append(&who, &el);
+                // Their sync line, the same words as their row in the File
+                // Manager (`B-232` item 6).
+                if let Some(m) = &p.sync {
+                    let line = util::create_element("div");
+                    line.set_attribute("style", theme::HINT).ok();
+                    line.set_attribute("data-field", "sharing-person-sync").ok();
+                    line.set_attribute("data-member", &m.peer_id).ok();
+                    line.set_attribute("data-kept-state", m.state()).ok();
+                    util::set_text(&line, &m.sentence(&util::local_when));
+                    util::append(&who, &line);
+                }
             }
         }
     }

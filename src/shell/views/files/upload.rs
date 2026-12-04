@@ -168,6 +168,9 @@ pub enum Dest {
     Folder { folder: String, rel: String },
     /// The person's root folder, made on the way if it does not exist yet.
     Root { rel: String },
+    /// A new folder of the person's with this label, made by the batch's first
+    /// file for it; the rest of the batch's files for that label follow it.
+    NewFolder { label: String, rel: String },
 }
 
 pub struct Job {
@@ -186,9 +189,9 @@ pub struct Progress {
     pub bytes_done: u64,
     /// The file being placed now.
     pub current: Option<String>,
-    /// The first refusal, `(name, why)`: one reason a person can act on, not a
-    /// list of a thousand.
-    pub first_failure: Option<(String, String)>,
+    /// Every refusal, `(name, why)`, in order (`B-228`). The summary gives the
+    /// first one's reason and names the rest, so *which other one* is answerable.
+    pub failures: Vec<(String, String)>,
     /// The person pressed *Stop*. What was placed stays placed.
     pub cancelled: bool,
 }
@@ -251,6 +254,8 @@ pub async fn run(dispatch: DispatchHandle, batch: std::rc::Rc<Batch>, root_label
     // once) at the end. `None`: that folder has no revision config, or the
     // suspend was refused, so it is written with versioning as it is.
     let mut versioning: BTreeMap<String, Option<PullVersioning>> = BTreeMap::new();
+    // The folders this batch made, by label: one per directory picked.
+    let mut made: BTreeMap<String, String> = BTreeMap::new();
     loop {
         if batch.progress.borrow().cancelled {
             batch.queue.borrow_mut().clear();
@@ -276,6 +281,14 @@ pub async fn run(dispatch: DispatchHandle, batch: std::rc::Rc<Batch>, root_label
             let (folder, rel) = match &dest {
                 Dest::Folder { folder, rel } => (folder.clone(), rel.clone()),
                 Dest::Root { rel } => (person_files::ensure_root_folder(&dispatch, &root_label).await?, rel.clone()),
+                Dest::NewFolder { label, rel } => match made.get(label) {
+                    Some(id) => (id.clone(), rel.clone()),
+                    None => {
+                        let id = person_files::create_folder(&dispatch, label).await?.id;
+                        made.insert(label.clone(), id.clone());
+                        (id, rel.clone())
+                    }
+                },
             };
             if !versioning.contains_key(&folder) {
                 let held = PullVersioning::suspend(&dispatch, &folder).await;
@@ -306,9 +319,7 @@ pub async fn run(dispatch: DispatchHandle, batch: std::rc::Rc<Batch>, root_label
                 }
                 Err(why) => {
                     p.failed += 1;
-                    if p.first_failure.is_none() {
-                        p.first_failure = Some((name, why));
-                    }
+                    p.failures.push((name, why));
                 }
             }
         }
@@ -338,15 +349,38 @@ pub fn summary(p: &Progress) -> (bool, String) {
     if p.cancelled {
         return (false, crate::i18n::t("files.upload_stopped", &[("done", &n(p.done)), ("total", &n(p.total))]));
     }
-    match &p.first_failure {
-        None => (true, crate::i18n::t("files.upload_done", &[("done", &n(p.done))])),
-        Some((name, why)) => (
-            false,
-            crate::i18n::t(
-                "files.upload_some_failed",
-                &[("done", &n(p.done)), ("failed", &n(p.failed)), ("name", name), ("why", why)],
-            ),
-        ),
+    let Some(((name, why), rest)) = p.failures.split_first() else {
+        return (true, crate::i18n::t("files.upload_done", &[("done", &n(p.done))]));
+    };
+    let mut said = crate::i18n::t(
+        "files.upload_some_failed",
+        &[("done", &n(p.done)), ("failed", &n(p.failed)), ("name", name), ("why", why)],
+    );
+    if !rest.is_empty() {
+        let shown: Vec<&str> = rest.iter().take(NAMED_FAILURES).map(|(n, _)| n.as_str()).collect();
+        let key = if rest.len() > NAMED_FAILURES { "files.upload_also_failed_more" } else { "files.upload_also_failed" };
+        let more = n(rest.len().saturating_sub(NAMED_FAILURES));
+        said.push(' ');
+        said.push_str(&crate::i18n::t(key, &[("names", &shown.join(", ")), ("more", &more)]));
+    }
+    (false, said)
+}
+
+/// How many of the other refused files the summary names before *and N more*.
+const NAMED_FAILURES: usize = 10;
+
+/// A browser's refusal to read a picked file, in the person's words (`B-228`).
+/// `name` is the `DOMException`'s, when it has one.
+///
+/// ⛔ **No retry, on purpose.** A picked `File` is a snapshot: once the file on
+/// disk changes or moves, every read of that handle fails the same way (File API,
+/// *snapshot state*). The one thing that works is picking it again, so that is
+/// what is said, rather than a raw `JsValue(AbortError: …)`.
+pub fn read_refusal(name: Option<&str>, detail: &str) -> String {
+    match name {
+        // i18n-ignore — `DOMException` names, matched, never shown
+        Some("AbortError" | "NotReadableError" | "NotFoundError") => crate::i18n::t("files.read_changed", &[]), // i18n-ignore
+        _ => crate::i18n::t("files.read_failed", &[("why", detail)]),
     }
 }
 
@@ -489,7 +523,11 @@ mod tests {
         batch.enqueue(all);
         let done = run(dispatch, batch, "Files Hub".into(), || {}).await;
         assert_eq!((done.done, done.failed), (3, 2));
-        assert_eq!(done.first_failure.as_ref().map(|(n, _)| n.as_str()), Some("broken.bin"));
+        let named: Vec<&str> = done.failures.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(named, ["broken.bin", "huge.iso"], "every refusal is kept, in order (B-228)");
+        let (_, said) = summary(&done);
+        let said = said.replace(['\u{2068}', '\u{2069}'], "");
+        assert!(said.contains("broken.bin") && said.contains("Also not added: huge.iso"), "{said}");
     }
 
     /// ⛔ `B-153` H5: **out of room, the refusal says *reload* only once nothing
@@ -506,13 +544,13 @@ mod tests {
 
         let batch = Rc::new(Batch::default());
         batch.enqueue(jobs(1, &made.id));
-        let why = first(batch).await.first_failure.map(|(_, w)| w).unwrap_or_default();
+        let why = first(batch).await.failures.into_iter().next().map(|(_, w)| w).unwrap_or_default();
         assert!(why.contains("Reload the page"), "everything is saved: a reload is safe advice: {why}");
 
         let full = crate::adapters::entity::dispatch_handle::keep_test::fail_with("the disk is full");
         let batch = Rc::new(Batch::default());
         batch.enqueue(jobs(1, &made.id));
-        let why = first(batch).await.first_failure.map(|(_, w)| w).unwrap_or_default();
+        let why = first(batch).await.failures.into_iter().next().map(|(_, w)| w).unwrap_or_default();
         drop(full);
         GROWABLE.with(|g| g.set(None));
         assert!(!why.contains("Reload the page"), "a reload would lose the unsaved files: {why}");
@@ -544,5 +582,18 @@ mod tests {
         let before = version_count(&dispatch, prefix.clone()).await;
         person_files::place_bytes(&dispatch, &made.id, "after.txt", b"after", None, None, None).await.expect("placed");
         assert!(version_count(&dispatch, prefix).await > before, "a write after the batch is versioned");
+    }
+
+    /// `B-228`: a file that changed on disk while it was read is said in words,
+    /// with what to do, and never as the platform's error.
+    #[test]
+    fn a_file_that_changed_while_read_says_pick_it_again() {
+        for name in ["AbortError", "NotReadableError", "NotFoundError"] {
+            let said = read_refusal(Some(name), "The operation was aborted.");
+            assert!(!said.contains(name) && !said.contains("JsValue"), "{said}");
+            assert!(said.contains("Pick it again"), "{said}");
+        }
+        let other = read_refusal(Some("SecurityError"), "denied");
+        assert!(other.contains("denied"), "an unknown refusal keeps its detail: {other}");
     }
 }

@@ -88,10 +88,18 @@ pub fn policy_entries(
         // One grant per member: a record naming three peers authorizes each of
         // them separately, which is §3's per-member-token model and not a
         // group identifier smuggled into a key.
-        for key in policy_keys(&share.audience) {
+        //
+        // ⭐⭐ **And each member's own ROLE** (11-29 (b)): the versions half is
+        // derived from that member's entry, so one member who can edit widens
+        // nobody else. A publication's readers can only view.
+        let keyed: Vec<(String, bool)> = match &share.audience {
+            Audience::Public => policy_keys(&share.audience).into_iter().map(|k| (k, false)).collect(),
+            Audience::Direct(members) => members.iter().map(|m| (policy_key_for(&m.grantee), m.versions)).collect(),
+        };
+        for (key, versions) in keyed {
             let grants = by_key.entry(key).or_default();
             // One copy of an entry two shares both derive (the signature half).
-            for g in share.grants(owner) {
+            for g in share.grants_for(owner, versions) {
                 if !grants.contains(&g) {
                     grants.push(g);
                 }

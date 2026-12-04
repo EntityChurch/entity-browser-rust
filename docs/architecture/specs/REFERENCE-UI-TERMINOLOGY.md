@@ -112,3 +112,68 @@ The audit surfaced these inconsistencies. Fix each as its string is routed throu
 
 - **Ellipsis normalized** across the `scanner.*` keys (`...` → `…`) in `EN` and all
   30 overlays — a shipped inconsistency (the rest of the catalog already used `…`).
+
+---
+
+## 6. Files — the words a person sees
+
+⭐ **Settled with the operator 2026-11-30, and deliberately provisional**. The vocabulary is still
+being researched, so each word is **one catalog key**. Changing a name is then a one-string edit,
+never a sweep. What is open is marked **open**, so nobody reads a placeholder as a decision.
+
+### 6.1 The window and its places
+
+| Word | Key | Means | Never |
+|---|---|---|---|
+| **File Manager** | `window.files` | The window. It *holds* places; it is not one. | the name of a place |
+| **Files Hub** | `files.place_hub` | The person's own files on this device: their top-level folder and the folders beside it. | *my files*, *your files* (other products use them, with other meanings) |
+| **Shared with me** | `files.place_shared_with_me` | Folders other peers have shared with this one, read from them live | — |
+| **Kept by apps** · **Saves** · **Working files** · **Offered** | `files.place_*` | The app-storage places (under *App storage* in the sidebar) | — |
+
+⛔ **A sentence that names the Files Hub takes it as `{place}`, filled from `files.place_hub`.** It
+is not written into the sentence (*"Add to {place}"*, *"Save a copy to {place}"*), so renaming the
+place renames every sentence. Pinned: `files.add_to_my_files`, `files.save_copy`,
+`files.added_here`, `files.keeping`, `files.keep_failed`, `files.keep_live_only`.
+*Their files* in `files.role_edit_set` is the **other** person's place and stays generic.
+
+### 6.2 Acts on a file
+
+| Word | Key | Where the bytes go |
+|---|---|---|
+| **Save to this device** | `filetransfer.save_to_device` | Out of the browser, onto the device's disk (the browser's download) |
+| **Add to {place}** | `files.add_to_my_files` | A *Can edit* shared folder joins the Files Hub, kept in sync both ways |
+| **Save a copy to {place}** | `files.save_copy` | A *Can view* folder is copied into the Files Hub, frozen |
+| **Download all (.zip)** · **Download save file** | `files.export_zip` · `files.download_save` | Out to the device, as one archive or one save file |
+
+**Open:** whether *Save to this device* becomes *Download*. Today the two words name the same
+destination. *Download* is used where the result is a packed file (zip, save file), and *Save to
+this device* where it is the file itself. A decision changes these keys together, never one.
+
+### 6.3 Sharing a folder
+
+| Word | Key | Means |
+|---|---|---|
+| **Share** | `files.share_folder` | Invite one person to a folder, with a role |
+| **Can view** · **Can edit** | `files.role_view` · `files.role_edit` | A role is one person's. *Can edit* syncs both ways; *Can view* reads live and can save a copy |
+| **Syncs with {names}** | `files.synced_with` | Under a folder in the list: the *Can edit* people it syncs with (never *Shared with*, which would include viewers) |
+| **People** | `files.people` | The sharing panel's list: **one row per person**, with who they are to the folder, their sync line and the one act (`B-232` item 5) |
+| **Shared it with you** | `files.shared_with_you` | The row of the person who shared this folder with you |
+| **In sync since {when}** · **Couldn’t reach them since {when}** | `files.sync_row_*` | A person's sync line, **on their row**, so it does not repeat their name. *Every file is on this peer* (`files.sync_all_here`) and *Not here yet* are the folder's facts, said once above the rows |
+| **Stop sharing** | `sharing.stop_sharing` | On one person's row: **that person's** access ends |
+| **Stop sharing with everyone** | `files.stop_sharing_everyone` | On a synced folder **you** made, and on a folder's row in the Sharing window: everyone's access ends at once, viewers too |
+| **Leave** | `files.leave` | On a folder **someone shared with you**: you stop syncing; the files stay in the Files Hub |
+| **{folder} · {n} items** | `files.sharing_title` | The sharing panel's title: **it always names the folder it shares** |
+| **Share {folder}** | `files.share_hub_yes` | The Files Hub itself is shared only after a yes. The question says it is *the files at its top*, because the folders beside them are shared one by one (`files.share_hub_confirm`) |
+| **Make it a folder of its own** | `files.lift_dir` | A directory at the Files Hub's top becomes a folder, so it can be shared by itself. It is then shared with **nobody** until shared, and says so (`files.lifted`) |
+| **Offer to peers** | `filetransfer.offer_to_peers` | One file, to every connected peer — **kept for now** beside folder sharing (operator, 11-30) |
+
+### 6.4 Open, and across products
+
+- **entity-apps names the same place differently** (*browser files*), and the two products run on
+  one system. A shared vocabulary is a later conversation with them. Until then this section is
+  ours and is not a contract.
+- A person is named by **their name** wherever one is known (`views::display_name`), never by a
+  peer id in a sentence. The Sharing window does too (`B-232` item 6), with the id on hover. A
+  person who reads as a short id has **Name them** (`files.name_person`) on their row: the name is
+  the person's own, *"Only you see this name"* (`files.name_person_ask`), and every surface that
+  calls `display_name` reads it (item 7).

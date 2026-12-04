@@ -71,6 +71,9 @@ other peer permission to call into this app.
   is not affected. The registry emitter commits revocations to that root.
 - **Files a static registry stops naming stay on disk** in its output directory. Its signed root
   does not cover them, so a resolver that checks the root ignores them.
+- **On the desktop, a device can still be listed as connected after it has gone,** if the desktop app
+  was closed without a clean shutdown. The record of who is connected is not reset when the desktop starts
+  again. Browser-to-browser connections are not affected.
 
 ## Device verification — carried from 2026-09-20, not re-checked since
 

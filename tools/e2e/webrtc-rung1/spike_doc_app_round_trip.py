@@ -221,10 +221,10 @@ def main():
         time.sleep(2)
         sf.click(A_BASE, sa, '[data-field="files-share-folder"]')
         shared = poll(lambda: sf.exists(A_BASE, sa, f'[data-field="files-shared-with-row"][data-peer="{pb}"]'), 30)
-        sf.click(A_BASE, sa, '[data-field="files-share-sync-toggle"]')
-        on = poll(lambda: sf.exists(A_BASE, sa, '[data-field="files-share-sync"][data-syncable="on"]'), 30)
+        ex(A_BASE, sa, sf.PICK_ROLE, [pb, "edit"])
+        on = poll(lambda: sf.exists(A_BASE, sa, f'[data-field="files-shared-with-row"][data-peer="{pb}"][data-role="edit"]'), 30)
         print(f"  B offered={bool(picked)} shared={bool(shared)} sync-on={bool(on)}")
-        checks["A shared it with B and let B keep it in sync"] = bool(picked and shared and on)
+        checks["A shared it with B, and B can edit"] = bool(picked and shared and on)
         if not all(checks.values()):
             return report(checks, sa, sb)
 
@@ -248,7 +248,7 @@ def main():
         offered = poll(keep_offered, 150, every=3)
         if offered:
             sf.click(B_BASE, sb, '[data-field="files-shared-keep"]')
-        said = offered and poll(lambda: (lambda n: n if n and "Keeping" not in n else None)(sf.notice(B_BASE, sb)), 120)
+        said = offered and poll(lambda: (lambda n: n if n and "Adding" not in n else None)(sf.notice(B_BASE, sb)), 120)
         print(f"  Keep offered={bool(offered)}  notice={said!r}")
         checks["B kept the folder (up to date)"] = bool(said) and "up to date" in said
         if not checks["B kept the folder (up to date)"]:

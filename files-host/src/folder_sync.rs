@@ -313,9 +313,9 @@ where
     let sweep = |files: Vec<(String, FileRecord)>| async move {
         byte_pass(&files, HOLD_GIVE_UP_MS, |rel, record, ask| async move {
             if ask {
-                hold_verified(dispatch, record.clone(), hold(dispatch, from, folder_id, &rel, &record)).await
+                hold_verified(dispatch, folder_id, record.clone(), hold(dispatch, from, folder_id, &rel, &record)).await
             } else {
-                held_here(dispatch, &record).await
+                held_here(dispatch, folder_id, &record).await
             }
         })
         .await
@@ -461,17 +461,21 @@ thread_local! {
     /// leave a manifest whose tail is not here. A walk is the only proof we have.
     /// It stays true: we never reclaim a kept file's bytes (`B-200`'s design limits),
     /// and a browser that evicts storage evicts the session's store with it.
-    static VERIFIED: std::cell::RefCell<std::collections::HashMap<(String, Hash), usize>> = Default::default();
+    ///
+    /// ⛔ **Keyed by FOLDER too** (F-6): a blob walked whole for one folder is
+    /// not thereby delivered into another, and a hit here asks nobody.
+    static VERIFIED: std::cell::RefCell<std::collections::HashMap<(String, String, Hash), usize>> = Default::default();
 }
 
 /// [`hold`], or nothing at all if this session already walked `record`'s blob
 /// whole here; a hold that succeeds is remembered.
 async fn hold_verified(
     dispatch: &DispatchHandle,
+    folder_id: &str,
     record: FileRecord,
     hold: impl std::future::Future<Output = Result<crate::file_offer::Held, String>>,
 ) -> Result<crate::file_offer::Held, String> {
-    let key = (dispatch.local_peer_id(), record.content);
+    let key = (dispatch.local_peer_id(), folder_id.to_string(), record.content);
     if let Some(total) = VERIFIED.with(|v| v.borrow().get(&key).copied()) {
         return Ok(crate::file_offer::Held { fetched: 0, total });
     }
@@ -480,13 +484,17 @@ async fn hold_verified(
     Ok(held)
 }
 
-/// Is `record`'s blob whole in our own store? Asks nobody else: the walk is a
-/// rebind from our namespace into itself, so a chunk not here is reported, never
-/// fetched. Remembered as [`hold_verified`] is.
-async fn held_here(dispatch: &DispatchHandle, record: &FileRecord) -> Result<crate::file_offer::Held, String> {
+/// Is `record`'s blob whole in our own store, **and delivered into this
+/// folder** (F-6)? Asks nobody else: the walk is a rebind from our namespace
+/// into itself, so a chunk not here is reported, never fetched. Remembered as
+/// [`hold_verified`] is.
+async fn held_here(dispatch: &DispatchHandle, folder_id: &str, record: &FileRecord) -> Result<crate::file_offer::Held, String> {
     use crate::file_offer::{hold_into, Holder};
     let ns = person_files::NAMESPACE;
-    hold_verified(dispatch, record.clone(), async {
+    if !person_files::is_delivered(dispatch, folder_id, &record.content).await {
+        return Err("its contents never arrived in this folder".into()); // i18n-ignore — a diagnostic
+    }
+    hold_verified(dispatch, folder_id, record.clone(), async {
         hold_into(dispatch, Holder::Local, ns, ns, &record.content)
             .await
             .map_err(|e| format!("its bytes are not here ({e})")) // i18n-ignore — a diagnostic
@@ -597,7 +605,16 @@ pub async fn hold(dispatch: &DispatchHandle, members: &[String], folder_id: &str
     // `hold_into` checks the manifest's own size too, which is the authority.
     crate::file_offer::admit_received(record.size)?;
     if members.is_empty() {
-        return held_here(dispatch, record).await;
+        return held_here(dispatch, folder_id, record).await;
+    }
+    // ⭐ **Delivered into this folder already** (F-6) — placed here, or fetched
+    // before — is our own walk, and asks nobody: the member need not hold it at
+    // this path (our own new file, a keep-both copy named here), and asking
+    // would only prove what the ledger already says.
+    if person_files::is_delivered(dispatch, folder_id, &record.content).await {
+        if let Ok(held) = held_here(dispatch, folder_id, record).await {
+            return Ok(held);
+        }
     }
     let mut last = String::new();
     for remote in members {
@@ -609,7 +626,15 @@ pub async fn hold(dispatch: &DispatchHandle, members: &[String], folder_id: &str
     Err(last)
 }
 
+/// [`hold_from_unmarked`], and on success **the bytes are delivered into
+/// `folder_id`** (F-6): the member whose version named them served them.
 async fn hold_from(dispatch: &DispatchHandle, remote: &str, folder_id: &str, rel: &str, record: &FileRecord) -> Result<crate::file_offer::Held, String> {
+    let held = hold_from_unmarked(dispatch, remote, folder_id, rel, record).await?;
+    person_files::mark_delivered(dispatch, folder_id, &record.content).await?;
+    Ok(held)
+}
+
+async fn hold_from_unmarked(dispatch: &DispatchHandle, remote: &str, folder_id: &str, rel: &str, record: &FileRecord) -> Result<crate::file_offer::Held, String> {
     use crate::file_offer::{hold_into, Holder};
     let path = person_files::file_path(remote, folder_id, rel);
     let source = Holder::File { peer: remote, path: &path, blob: record.content };
@@ -641,7 +666,8 @@ pub(crate) const STATUS_TYPE: &str = "app/entity-browser/folder-sync-status";
 
 /// [`SyncReport`], reduced to what a surface says. **Written only when it
 /// changes**, so a folder that stays current costs no write per sync — which is
-/// also why there is no timestamp in it.
+/// why its one time is [`Status::since`], when the state began, and never a
+/// *last checked* (one write per sync, every 30 s, per member).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Status {
     /// ⛔ **The only field a surface may say *kept* from**: the folder has
@@ -665,9 +691,119 @@ pub struct Status {
     /// versioned it, so it has nothing to pull (`B-214`). Not *away*: a person
     /// told *couldn't reach* would look for a network fault that is not there.
     pub unversioned: bool,
+    /// ⭐ **When this [`Status::state`] began**, ms since the epoch, this peer's
+    /// clock — carried forward while the state stays the same
+    /// ([`Status::carried_from`]), so *In sync with Ana since 14:02* and
+    /// *Couldn't reach Ana since 14:02* cost no write a sync that changed
+    /// nothing would not have made. *Since* is the truthful word: every sync
+    /// from then on found the same state, or it would have been reset.
+    ///
+    /// ⛔ `None` on a record from before the field, and **left `None` while that
+    /// state lasts**: the state began at some time we never recorded, and the
+    /// first sync after the upgrade is not it. A surface says the sentence
+    /// without a time rather than a time that is false.
+    pub since: Option<u64>,
+    /// ⭐ **Why the last pull did not bring us level, as a kind** (`AUDIT-2026-11-30-c`
+    /// W1): *couldn't reach them* was said about a member who was reached and
+    /// refused, and about one who no longer holds the folder. `None` when the pull
+    /// did not fail, and on a record from before the field — which still reads
+    /// *away*, as it always did, until the next sync rewrites it.
+    pub failure: Option<Failure>,
+}
+
+/// What kind of failure a pull's [`PullOutcome`] was — the one fact each
+/// not-level sentence is chosen by. ⛔ **[`Failure::Unreachable`] only on
+/// evidence that no answer came back**; an unknown failure is
+/// [`Failure::Failed`], whose sentence is true whatever the cause was (`D27`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    /// No answer: the dial or the remote fetch never landed.
+    Unreachable,
+    /// They answered, and did not grant this peer the folder (401/403).
+    Refused,
+    /// They answered that they have no such folder (`remote_empty`).
+    Gone,
+    /// Anything else, with its reason in [`Status::why`].
+    Failed,
+}
+
+impl Failure {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Failure::Unreachable => "unreachable",
+            Failure::Refused => "refused",
+            Failure::Gone => "gone",
+            Failure::Failed => "failed",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        [Failure::Unreachable, Failure::Refused, Failure::Gone, Failure::Failed].into_iter().find(|f| f.as_str() == s)
+    }
+
+    /// The kind of one pull's failure, or `None` when it did not fail.
+    pub fn of(pull: &PullOutcome, remote_unversioned: bool) -> Option<Self> {
+        match pull {
+            PullOutcome::Refused(why) => Some(Failure::of_reason(why)),
+            PullOutcome::RemoteEmpty if !remote_unversioned => Some(Failure::Gone),
+            _ => None,
+        }
+    }
+
+    /// ⚠ Read off the reason TEXT, because `revision:pull` reports every remote
+    /// failure as one `502 remote_fetch_failed` and only its message tells them
+    /// apart (`person_files::pull_folder`). The message is
+    /// `revision/fetch on {peer}: status={n} {code}` when the remote ANSWERED,
+    /// and `revision/fetch on {peer}: {error}` when the fetch never landed
+    /// (`entity-core-rust` `extensions/revision` `pull`).
+    fn of_reason(why: &str) -> Self {
+        let denied = ["status=401", "status=403", "status 401", "status 403"];
+        if denied.iter().any(|d| why.contains(d)) {
+            Failure::Refused
+        } else if entity_browser_dispatch::remote_read::is_unreachable(why)
+            || why.split_once("revision/fetch on ").is_some_and(|(_, rest)| !rest.contains("status="))
+        {
+            Failure::Unreachable
+        } else {
+            Failure::Failed
+        }
+    }
 }
 
 impl Status {
+    /// The one word a line, a gate and [`Status::since`] agree on. ⛔ The
+    /// carry and the renderer read the SAME function, so *since* cannot be kept
+    /// across a change a person would read as a different state.
+    pub fn state(&self) -> &'static str {
+        match self {
+            // Held before the folder ever landed is still waiting, not missing,
+            // when every file it lists is here.
+            s if s.waiting && s.missing.is_empty() => "waiting",
+            s if !s.kept => "missing",
+            // Reached, and nothing to pull: not a network fault (`B-214`).
+            s if !s.current && s.unversioned => "unversioned",
+            // ⛔ *Away* only when nothing answered — or on an old record that
+            // never said (W1).
+            s if !s.current => match s.failure {
+                Some(Failure::Refused) => "refused",
+                Some(Failure::Gone) => "gone",
+                Some(Failure::Failed) => "failed",
+                Some(Failure::Unreachable) | None => "away",
+            },
+            _ => "current",
+        }
+    }
+
+    /// This status, with [`Status::since`] carried from `before` when the state
+    /// is the same and set to `now` when it is not (or when nothing came before).
+    pub fn carried_from(self, before: Option<&Status>, now: u64) -> Self {
+        let since = match before {
+            Some(b) if b.state() == self.state() => b.since,
+            _ => Some(now),
+        };
+        Status { since, ..self }
+    }
+
     /// The status after `report`, given the one recorded before it.
     pub fn after(report: &SyncReport, before: Option<&Status>) -> Self {
         let landed = report.current() || before.is_some_and(|b| b.landed);
@@ -692,6 +828,8 @@ impl Status {
             why,
             waiting: matches!(report.pull, PullOutcome::Held(_)),
             unversioned: report.remote_unversioned,
+            since: None,
+            failure: Failure::of(&report.pull, report.remote_unversioned),
         }
     }
 
@@ -714,6 +852,12 @@ impl Status {
         }
         if self.unversioned {
             fields.push((text("unversioned"), Value::Bool(true)));
+        }
+        if let Some(since) = self.since {
+            fields.push((text("since"), integer(since as i64)));
+        }
+        if let Some(failure) = self.failure {
+            fields.push((text("failure"), text(failure.as_str())));
         }
         Entity::new(STATUS_TYPE, to_ecf(&Value::Map(fields))).map_err(|e| e.to_string())
     }
@@ -739,6 +883,8 @@ impl Status {
             why: get("why").and_then(|v| v.as_text().map(str::to_string)),
             waiting: get("waiting").and_then(|v| v.as_bool()).unwrap_or(false),
             unversioned: get("unversioned").and_then(|v| v.as_bool()).unwrap_or(false),
+            since: int("since"),
+            failure: get("failure").and_then(|v| v.as_text()).and_then(Failure::parse),
         })
     }
 }
@@ -1107,7 +1253,7 @@ async fn record(dispatch: &DispatchHandle, folder_id: &str, remote: &str, report
     );
     let before =
         person_files::read_own_entity(dispatch, &path).await.ok().flatten().and_then(|e| Status::from_entity(&e));
-    let status = Status::after(report, before.as_ref());
+    let status = Status::after(report, before.as_ref()).carried_from(before.as_ref(), crate::share::now_epoch_ms());
     if before.as_ref() != Some(&status) {
         if let Ok(entity) = status.to_entity() {
             if let Err(e) = dispatch.put(path, entity).await {

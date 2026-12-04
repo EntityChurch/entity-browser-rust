@@ -24,10 +24,10 @@
 //! Keying: session/policy keys are identity-hash **hex** (see
 //! `peer_auth`'s keying contract); this module treats keys as opaque strings.
 
-use entity_capability::{encode_grant_entry, GrantEntry, IdScope, PathScope};
+use entity_capability::{GrantEntry, IdScope, PathScope};
 use entity_ecf::{text, to_ecf, Value};
 use entity_entity::Entity;
-use entity_types::{TYPE_CAP_POLICY_ENTRY, TYPE_TREE_LISTING};
+use entity_types::TYPE_TREE_LISTING;
 
 use crate::adapters::desktop::peer_auth::{AuthState, PeerAuthRow};
 use crate::adapters::entity::peers::Peers;
@@ -74,6 +74,42 @@ pub fn parse_listing_keys(listing: &Entity) -> Result<Vec<String>, String> {
     Ok(keys)
 }
 
+/// The `(child key, entry hash)` pairs of a `system/tree` listing — what
+/// changed is what has a different hash (`core/tree`'s `listing_of` binds each
+/// direct child's content hash). Used on B's `status/*`, so a liveness record is
+/// read again only when it changed (`peer_auth::carry_liveness`). A child with
+/// no hash of its own (a directory) is skipped. Same `Err` contract as
+/// [`parse_listing_keys`].
+pub fn parse_listing_hashes(listing: &Entity) -> Result<Vec<(String, String)>, String> {
+    if listing.entity_type != TYPE_TREE_LISTING {
+        return Err(format!("not a tree listing ({})", listing.entity_type)); // i18n-ignore — auth-failure diagnostic detail (dev log surface)
+    }
+    let value: ciborium::Value =
+        ciborium::from_reader(listing.data.as_slice()).map_err(|e| format!("the listing did not decode ({e})"))?; // i18n-ignore — auth-failure diagnostic detail (dev log surface)
+    let entries = value
+        .as_map()
+        .and_then(|map| map.iter().find(|(k, _)| k.as_text() == Some("entries")))
+        .and_then(|(_, v)| v.as_map())
+        .ok_or_else(|| "the listing has no `entries` map".to_string())?; // i18n-ignore — auth-failure diagnostic detail (dev log surface)
+    let mut out: Vec<(String, String)> = entries
+        .iter()
+        .filter_map(|(k, v)| {
+            let key = k.as_text().filter(|s| !s.is_empty())?.to_string();
+            let hash = v.as_map()?.iter().find(|(f, _)| f.as_text() == Some("hash"))?.1.clone();
+            let hash = match hash {
+                ciborium::Value::Bytes(b) => b.iter().map(|x| format!("{x:02x}")).collect(),
+                ciborium::Value::Text(t) => t,
+                ciborium::Value::Null => return None,
+                other => format!("{other:?}"),
+            };
+            Some((key, hash))
+        })
+        .collect();
+    out.sort();
+    out.dedup_by(|a, b| a.0 == b.0);
+    Ok(out)
+}
+
 // ---------------------------------------------------------------------------
 // Grant profiles (§2.2)
 // ---------------------------------------------------------------------------
@@ -104,6 +140,8 @@ pub enum GrantProfile {
 
 impl GrantProfile {
     /// The stable wire/mirror token (matches the `authz` mirror profile string).
+    /// Test-only since the writer retired: a stored record is read by [`Self::from_token`].
+    #[cfg(test)]
     pub fn as_str(&self) -> &'static str {
         match self {
             GrantProfile::FileTransfer => "file-transfer",
@@ -214,6 +252,10 @@ impl GrantProfile {
 ///
 /// Body shape (matches `manager_grant` + `decode_policy_grants_at`): a `grants`
 /// array plus the `peer_pattern` the `configure` writer keys the entry by.
+/// ⛔ **Retired as a writer** (`REFERENCE-CONNECTIONS-UI` §5): kept, test-only,
+/// because `the_share_pass_owns_a_persons_policy_entry_whole` drives exactly
+/// this call to show why it had to go.
+#[cfg(test)]
 pub fn build_authorize_params(
     backend_pid: &str,
     target_pid: &str,
@@ -227,14 +269,14 @@ pub fn build_authorize_params(
     let arr: Vec<Value> = profile
         .grants(backend_pid)
         .iter()
-        .map(encode_grant_entry)
+        .map(entity_capability::encode_grant_entry)
         .collect::<Result<_, _>>()
         .map_err(|e| format!("grant encoding failed: {e}"))?; // i18n-ignore: internal error
     let data = to_ecf(&Value::Map(vec![
         (text("grants"), Value::Array(arr)),
         (text("peer_pattern"), text(target_pid)),
     ]));
-    Entity::new(TYPE_CAP_POLICY_ENTRY, data)
+    Entity::new(entity_types::TYPE_CAP_POLICY_ENTRY, data)
         .map_err(|e| format!("authorize params construction failed: {e}")) // i18n-ignore: internal error
 }
 
@@ -277,10 +319,21 @@ impl BackendAuthObservation {
             .rows
             .iter()
             .map(|r| {
-                Value::Map(vec![
+                let mut row = vec![
                     (text("peer"), text(&r.peer_id)),
                     (text("state"), text(state_token(&r.state))),
-                ])
+                ];
+                if let Some(pid) = &r.remote_pid {
+                    row.push((text("pid"), text(pid)));
+                }
+                row.push((text("live"), Value::Bool(r.live)));
+                if let Some(h) = &r.status_seen {
+                    row.push((text("ss"), text(h)));
+                }
+                if let Some(h) = &r.status_read {
+                    row.push((text("sr"), text(h)));
+                }
+                Value::Map(row)
             })
             .collect();
         let mut fields = vec![
@@ -340,7 +393,9 @@ impl BackendAuthObservation {
         self.rows.iter().filter(|r| r.state == AuthState::Pending)
     }
 
-    /// The authorized rows.
+    /// The authorized rows. Test-only since System Overview's device card went
+    /// (`REFERENCE-CONNECTIONS-UI` §9 row 2): nothing on screen lists them.
+    #[cfg(test)]
     pub fn authorized(&self) -> impl Iterator<Item = &PeerAuthRow> {
         self.rows.iter().filter(|r| r.state == AuthState::Authorized)
     }
@@ -357,10 +412,19 @@ fn decode_row(row: &ciborium::Value) -> Option<PeerAuthRow> {
     let map = row.as_map()?;
     let mut peer = None;
     let mut state = None;
+    let mut remote_pid = None;
+    // A mirror written before liveness was read says nothing about it: not live,
+    // until the next refresh (seconds) says otherwise.
+    let mut live = false;
+    let (mut status_seen, mut status_read) = (None, None);
     for (k, v) in map {
         match k.as_text() {
             Some("peer") => peer = v.as_text().map(|s| s.to_string()),
             Some("state") => state = v.as_text().map(|s| s.to_string()),
+            Some("pid") => remote_pid = v.as_text().filter(|s| !s.is_empty()).map(|s| s.to_string()),
+            Some("live") => live = v.as_bool().unwrap_or(false),
+            Some("ss") => status_seen = v.as_text().map(|s| s.to_string()),
+            Some("sr") => status_read = v.as_text().map(|s| s.to_string()),
             _ => {}
         }
     }
@@ -376,6 +440,10 @@ fn decode_row(row: &ciborium::Value) -> Option<PeerAuthRow> {
     Some(PeerAuthRow {
         peer_id: peer,
         state,
+        remote_pid,
+        live,
+        status_seen,
+        status_read,
     })
 }
 
@@ -453,6 +521,31 @@ mod tests {
         assert!(parse_listing_keys(&e).is_err(), "a wrong type read as 'no peers'");
         let e = Entity::new(TYPE_TREE_LISTING, to_ecf(&Value::Map(vec![]))).unwrap();
         assert!(parse_listing_keys(&e).is_err(), "a listing with no `entries` read as 'no peers'");
+    }
+
+    #[test]
+    fn a_listing_yields_each_entry_with_its_hash_and_skips_directories() {
+        let entry = |hash: Value| Value::Map(vec![(text("has_children"), Value::Bool(false)), (text("hash"), hash)]);
+        let data = to_ecf(&Value::Map(vec![
+            (text("count"), entity_ecf::integer(3)),
+            (
+                text("entries"),
+                Value::Map(vec![
+                    (text("BB"), entry(Value::Bytes(vec![0xab, 0x01]))),
+                    (text("AA"), entry(text("h-a"))),
+                    (text("DIR"), entry(Value::Null)),
+                ]),
+            ),
+            (text("offset"), entity_ecf::integer(0)),
+            (text("path"), text("system/peer/status/")),
+        ]));
+        let e = Entity::new(TYPE_TREE_LISTING, data).unwrap();
+        assert_eq!(
+            parse_listing_hashes(&e).unwrap(),
+            vec![("AA".to_string(), "h-a".to_string()), ("BB".to_string(), "ab01".to_string())]
+        );
+        let wrong = Entity::new("not/a-listing", to_ecf(&Value::Map(vec![]))).unwrap();
+        assert!(parse_listing_hashes(&wrong).is_err(), "a wrong type read as 'nobody connected'");
     }
 
     #[test]
@@ -571,7 +664,7 @@ mod tests {
     #[test]
     fn authorize_params_carry_grants_and_peer_pattern() {
         let e = build_authorize_params("BPID", "APID", GrantProfile::FileTransfer).unwrap();
-        assert_eq!(e.entity_type, TYPE_CAP_POLICY_ENTRY);
+        assert_eq!(e.entity_type, entity_types::TYPE_CAP_POLICY_ENTRY);
         let val: ciborium::Value = ciborium::from_reader(e.data.as_slice()).unwrap();
         let map = val.as_map().unwrap();
         let pat = map
@@ -596,10 +689,22 @@ mod tests {
                 PeerAuthRow {
                     peer_id: "AAAA".into(),
                     state: AuthState::Pending,
+                    // The peer id a Requests row is named and shared by
+                    // survives the mirror.
+                    remote_pid: Some("2KAna".into()),
+                    // …and so does whether it is connected now, with the hashes
+                    // that say when to read that again.
+                    live: true,
+                    status_seen: Some("h2".into()),
+                    status_read: Some("h1".into()),
                 },
                 PeerAuthRow {
                     peer_id: "BBBB".into(),
                     state: AuthState::Authorized,
+                    remote_pid: None,
+                    live: false,
+                    status_seen: None,
+                    status_read: None,
                 },
             ],
         );

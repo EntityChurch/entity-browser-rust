@@ -406,6 +406,7 @@ help:
 	@echo "    e2e-phases  list what T= and UNTIL= accept"
 	@echo "    e2e-webrtc  two-browser §6.5 WebRTC S5 gate (host podman; BUILD=1 rebuilds dist/)"
 	@echo "    e2e-webrtc-nat  NEGATIVE control: isolated networks, media must NOT cross (the ICE gap)"
+	@echo "    hand-run    the two-machine hand run, scripted: shared folder + boot log, unfocused window, frozen peer, deep tree; screenshots (RTC_SLOT=)"
 	@echo "  desktop (containerized display passthrough — Wayland/X11):"
 	@echo "    tauri-run            run the app; HOST_HOME=1 uses your real \$$HOME,"
 	@echo "                         SHARE_DIR=<dir> shares a host folder over local/files"
@@ -1217,6 +1218,19 @@ check: lint test test-tauri lint-tauri
 clean:
 	rm -rf dist/ dist-publish/ .tauri-home/ .cache/ src-tauri/target/release/bundle/ $(ARTIFACTS)/
 	-podman rmi $(IMAGE)
+
+# Every `CORE_RUST_REF=` campaign leaves its own cargo dir (`target-pin-<sha>`,
+# and `src-tauri/target-pin-<sha>` for the shell), 2–42 GB each, and nothing
+# removed them. 2026-11-30 (e): thirty of them filled the disk mid-build (19 MB
+# free) and a pinned run died on ENOSPC. They are caches: a pin rebuilds on demand.
+#   make pin-clean                 # every pinned build dir
+#   make pin-clean KEEP=7b1fc80    # all but the dirs for that pin
+pin-clean:
+	@for d in target-pin-* src-tauri/target-pin-*; do \
+	  [ -d "$$d" ] || continue; \
+	  case "$$d" in *target-pin-$(KEEP)*) [ -n "$(KEEP)" ] && { echo "keep  $$d"; continue; } ;; esac; \
+	  echo "rm    $$d"; rm -rf "$$d"; \
+	done; df -h . | tail -1
 
 # DEMO bakes the `demo-apps` fixtures (War, Calculator, and the L5 demos **Ping**
 # + **Life**) into the debug build so a plain `make serve` / `make tauri-run` can
@@ -2552,6 +2566,30 @@ endif
 	 bash tools/e2e/webrtc-rung1/rung1_repro.sh teardown >/dev/null 2>&1 || true; \
 	 echo; if [ $$rc -eq 0 ]; then echo ">>> e2e-webrtc-shared-folder: PASS"; \
 	 else echo ">>> e2e-webrtc-shared-folder: FAIL (rc=$$rc) — the checks table names the phase"; fi; \
+	 exit $$rc
+
+# ⭐ `B-227` slice 4 — THE HAND RUN, SCRIPTED (`DESIGN-2026-11-29-a` §5). The
+# shared-folder gate with `HAND_RUN=1`: the boot log read (H0), an edit arriving
+# with nobody pressing (H1), into an UNFOCUSED window (H2), B's whole browser
+# frozen past A's liveness deadline and thawed (H3, `podman pause` — the K-73
+# shape), and a 3-deep tree with a level over a page (H5). Every surface is
+# screenshot into HAND_RUN_DIR for the human pass, which is the one part of a
+# hand run no script replaces. ~25 min. `tools/e2e/webrtc-rung1/hand_run.py`.
+HAND_RUN_DIR ?= $(CURDIR)/artifacts/hand-runs/$(shell date +%Y-%m-%d-%H%M)
+.PHONY: hand-run
+hand-run:
+	@command -v podman >/dev/null 2>&1 || { echo ">>> hand-run SKIPPED: podman not found on host"; exit 0; }
+ifneq ($(strip $(BUILD)),)
+	@$(MAKE) wasm
+endif
+	$(call require_fresh_dist,hand-run)
+	@echo ">>> hand-run: the shared-folder gate + H0-H5 faults; screenshots -> $(HAND_RUN_DIR)"
+	@bash tools/e2e/webrtc-rung1/rung1_repro.sh teardown >/dev/null 2>&1 || true
+	@rc=0; HAND_RUN=1 HAND_RUN_DIR=$(HAND_RUN_DIR) SPIKE=spike_shared_folder_over_webrtc.py SPIKE_ARGS="" \
+	   bash tools/e2e/webrtc-rung1/rung1_repro.sh || rc=$$?; \
+	 bash tools/e2e/webrtc-rung1/rung1_repro.sh teardown >/dev/null 2>&1 || true; \
+	 echo; if [ $$rc -eq 0 ]; then echo ">>> hand-run: PASS — now read the screenshots in $(HAND_RUN_DIR)"; \
+	 else echo ">>> hand-run: FAIL (rc=$$rc) — the checks table names the phase; screenshots in $(HAND_RUN_DIR)"; fi; \
 	 exit $$rc
 
 # B-164's BROWSER GATE: the shared-folder ladder to phase 7, then A stops sharing

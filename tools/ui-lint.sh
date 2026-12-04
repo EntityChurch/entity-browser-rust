@@ -70,6 +70,18 @@ if [[ ! -f "$BASELINE" ]]; then
     exit 1
 fi
 
+# ⭐ The file listing is drawn in ONE place (`components::file_list` /
+# `file_row` / `file_crumbs`). Its classes anywhere else are a second listing
+# being hand-built — four surfaces once drew files four ways (operator,
+# 2026-11-30). A hard rule, not a count: there is no baseline to ratchet.
+listing=$(grep -rnE '"fm-(list|name|name-text|detail|actions|crumbs|crumb-here|crumb-sep)"' src/shell/dom src/shell/views --include='*.rs' \
+    | grep -vE '^src/shell/dom/(components|style)\.rs:' || true)
+if [[ -n "$listing" ]]; then
+    echo "$listing" >&2
+    echo "ui-lint: FAIL — a file listing built outside components::file_list (above). List files through it." >&2
+    exit 1
+fi
+
 current=$(report)
 if ! diff_out=$(diff -u "$BASELINE" <(printf '%s\n' "$current")); then
     echo "$diff_out" >&2

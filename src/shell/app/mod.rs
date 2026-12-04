@@ -1791,8 +1791,10 @@ impl EntityApp {
                 // the normal frame-loop dispatch.
                 let (sink, repaint) = (dom.action_sink(), dom.repaint_handle());
                 let on_review: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(move || {
+                    // Review opens Connections, where the Requests are
+                    // (`REFERENCE-CONNECTIONS-UI` §3): the banner counts them.
                     sink.push(crate::shell::action::Action::OpenWindow {
-                        type_name: crate::shell::views::system_overview::TYPE_NAME,
+                        type_name: crate::shell::views::peer_connections::TYPE_NAME,
                     });
                     repaint();
                 });

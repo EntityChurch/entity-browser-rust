@@ -396,7 +396,7 @@ mod two_peer_tests {
             .with_versions(with_versions);
             // ⭐ The record carries the choice, so the grant is DERIVED and not
             // a second decision — F-12's third MUST.
-            assert_eq!(share.versions, with_versions);
+            assert_eq!(share.versions_for(pid_reader.as_str()), with_versions);
             crate::domain::share::publish_share(&writer, pid_owner, &share).expect("the share encodes");
 
             let mut sync = crate::domain::share::ShareSync::new(owner, pid_owner);
@@ -507,6 +507,14 @@ mod two_peer_tests {
             }
             crate::adapters::entity::dispatch_handle::delay_ms(20).await;
         }
+
+        // ⚠ F-6's ledger is one migration: an earlier build's records were bound
+        // before it began, and the boot that begins it admits them once.
+        let Some(crate::adapters::entity::writer_handle::WriterHandle::Direct(ctx)) = owner.writer_handle_for(&pid_owner) else {
+            panic!("a Direct owner")
+        };
+        dispatch_a.remove(entity_browser_files_handler::ledger_begun_path(&pid_owner)).await.expect("the ledger un-begun");
+        assert!(entity_browser_files_handler::admit_what_is_bound(&ctx, &pid_owner).await.expect("admitted") >= placed.len());
 
         reader.connect_peer(&pid_reader, format!("memory://{pid_owner}")).await.expect("connect");
         let dispatch_b = reader.dispatch_handle(&pid_reader).expect("the reader is routed");
@@ -714,6 +722,81 @@ mod two_peer_tests {
             ),
             Ok(rows) => panic!("an unshared folder listed {} row(s) to a stranger", rows.files.len()),
         }
+
+        for h in [h_a, h_b] {
+            h.abort();
+        }
+    }
+
+    /// ⭐ `B-226`: *Shared with me* opens **one level at a time**, pages a level
+    /// that is long, and a *Can view* reader's *Save a copy to my files* makes a
+    /// folder of its own — a new id, the same files and bytes.
+    ///
+    /// **Falsify** by making `read_peer_level` return the walk: the top level
+    /// then lists `trip/a.bin`, and the first assertion reds.
+    #[tokio::test]
+    async fn a_shared_folder_opens_one_level_at_a_time_and_saves_as_a_copy() {
+        let registry = MemoryTransportRegistry::new();
+        let (owner, pid_owner, h_a) = spawn_peer_on_registry(registry.clone());
+        let (reader, pid_reader, h_b) = spawn_peer_on_registry(registry.clone());
+        tokio::task::yield_now().await;
+
+        let dispatch_a = owner.dispatch_handle(&pid_owner).expect("the owner is routed");
+        let id = create_folder(&dispatch_a, "Holiday").await.expect("a folder").id;
+        for (rel, body) in [("notes.md", &b"the notes"[..]), ("trip/a.bin", b"AAA"), ("trip/2024/b.bin", b"BBBB")] {
+            place_bytes(&dispatch_a, &id, rel, body, None, None, None).await.expect("placed");
+        }
+        let many = LEVEL_PAGE + 5;
+        for n in 0..many {
+            place_bytes(&dispatch_a, &id, &format!("many/f{n:03}.txt"), format!("{n}").as_bytes(), None, None, None)
+                .await
+                .expect("placed");
+        }
+        let writer = owner.writer_handle_for(&pid_owner).expect("a writer");
+        let share = crate::domain::share::Share::folder(
+            &pid_owner,
+            &id,
+            "Holiday",
+            vec![crate::domain::share::AudienceMember::direct(&pid_reader, NOW)],
+            NOW,
+        );
+        crate::domain::share::publish_share(&writer, &pid_owner, &share).expect("the share encodes");
+        let mut sync = crate::domain::share::ShareSync::new(&owner, &pid_owner);
+        for _ in 0..4 {
+            if !sync.sync_awaited(&owner).await.wrote.is_empty() {
+                break;
+            }
+            crate::adapters::entity::dispatch_handle::delay_ms(20).await;
+        }
+        let connect = reader.connect_peer(&pid_reader, format!("memory://{pid_owner}"));
+        tokio::time::timeout(Duration::from_secs(2), connect).await.expect("in time").expect("connects");
+        let dispatch_b = reader.dispatch_handle(&pid_reader).expect("the reader is routed");
+
+        let names = |l: &PeerLevel| (l.dirs.clone(), l.files.iter().map(|f| f.rel.clone()).collect::<Vec<_>>());
+        let top = read_peer_level(&dispatch_b, &pid_owner, &id, "", 0).await.expect("the top level");
+        assert_eq!(names(&top), (vec!["many".to_string(), "trip".into()], vec!["notes.md".to_string()]), "one level, folders first");
+        assert_eq!((top.page, top.pages, top.total), (0, 1, 3));
+        let trip = read_peer_level(&dispatch_b, &pid_owner, &id, "trip", 0).await.expect("one level down");
+        assert_eq!(names(&trip), (vec!["trip/2024".to_string()], vec!["trip/a.bin".to_string()]));
+        let deep = read_peer_level(&dispatch_b, &pid_owner, &id, "trip/2024", 0).await.expect("two down");
+        assert_eq!(names(&deep), (Vec::<String>::new(), vec!["trip/2024/b.bin".to_string()]));
+        assert_eq!(deep.files[0].record.size, 4, "a file row carries its record");
+
+        // ── A long level pages, and no row is on two pages.
+        let p0 = read_peer_level(&dispatch_b, &pid_owner, &id, "many", 0).await.expect("page one");
+        let p1 = read_peer_level(&dispatch_b, &pid_owner, &id, "many", 1).await.expect("page two");
+        assert_eq!((p0.files.len(), p1.files.len(), p0.pages, p0.total), (LEVEL_PAGE, 5, 2, many));
+        assert!(p0.files.last().unwrap().rel < p1.files[0].rel, "pages are slices of one order");
+        let past = read_peer_level(&dispatch_b, &pid_owner, &id, "many", 9).await.expect("a page past the end");
+        assert_eq!(past.page, 1, "a page past the end is the last page");
+
+        // ── Save a copy: a folder of B's own, every file and its bytes.
+        let copy = copy_peer_folder(&dispatch_b, &pid_owner, &id, "Holiday").await.expect("a copy");
+        assert_ne!(copy.folder_id, id, "a copy is a NEW folder, never theirs under their id");
+        assert_eq!((copy.copied, copy.failed.len(), copy.truncated), (3 + many, 0, false), "{:?}", copy.failed);
+        let mine = read_own_folder(&dispatch_b, &copy.folder_id).await.expect("the copy lists");
+        let b = mine.files.iter().find(|f| f.rel == "trip/2024/b.bin").expect("the deepest file was copied");
+        assert_eq!(read_bytes(&dispatch_b, &copy.folder_id, &b.record).await.expect("its bytes are here"), b"BBBB");
 
         for h in [h_a, h_b] {
             h.abort();
