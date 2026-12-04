@@ -15,6 +15,102 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
 
 ## Windows, DOM & rendering
 
+- ⭐⭐ **A `<select>` WITH NO MATCHING OPTION SHOWS THE FIRST ONE, SO THE CONTROL REPORTS THE OPPOSITE
+  OF WHAT IS APPLIED — and making a selection DURABLE is what makes that reachable (2026-10-29,
+  B-50).** The Access Log's peer filter is a subject key, and its options are built from the subjects
+  present in the log. The moment the filter became **persisted**, it could name a peer that has not
+  acted this session — or at all. Nothing then marked any option selected (`All peers` is only
+  selected when the filter is *empty*), the engine fell back to the **first** option, and the window
+  read as **unfiltered** while a hidden filter narrowed the list to nothing.
+  ⇒ **The empty state made it worse, not better.** `accesslog.empty_filtered` advises *"widen the
+  filters (peer `All peers`, direction `All`)"* — telling the operator to set the control to what it
+  already appeared to say. Two individually-correct pieces of copy, one unreadable screen.
+  ⇒ **Fix: emit an option for an ACTIVE selection even when nothing matches it**, labelled the same
+  way every present subject is. The filter stays applied, because it is the user's choice and the
+  peer may act again; what changes is that the control tells the truth. Gated by
+  `an_active_filter_naming_a_peer_with_no_rows_still_gets_an_option`, which also asserts the
+  converse so it does not decay into *always add an option*.
+  ⚠ **The generalizable rule: when you make a SELECTION durable, you have made "the chosen value is
+  not in the list" reachable** — and for a `<select>` that state is not an error, it is a silent
+  mis-report. Ask it of every persisted key that indexes a live collection: a peer, a window id, an
+  app id, a place. `Place::from_key` returning `None` is the same question answered the other way
+  (Files treats an unknown place as *no choice*, so the fallback runs) — **two valid answers, and the
+  wrong one is to leave it undecided.**
+
+> **Where a window GOES** — which mode puts it where, what moves one, and what every mode
+> transition does to placement — is
+> [`REFERENCE-WINDOW-PLACEMENT.md`](../specs/REFERENCE-WINDOW-PLACEMENT.md), with the known gaps
+> in its §5 (G1, G3–G11; **G2 closed 2026-10-29**) and the whole feature's durable footprint in its
+> §1 — read that before assuming any of this layout state is in the entity tree, because it is not. Open that before changing placement; the entries below are the failure modes.
+
+- **RE-SEQUENCING WINDOWS ON SCREEN MUST BE A CSS REVERSAL, NEVER A DOM REORDER — A REPARENTED
+  IFRAME RELOADS (2026-10-29, `window_order`, `data-neworder`).** *New windows appear: First /
+  Last* changes the order of the scrolling column and the scrolling row. The obvious implementation
+  is to move the `<section>`s; the obvious implementation **throws away every app's state**, because
+  moving a node that contains an `<iframe>` reparents it and a reparented iframe reloads its
+  document — a running VM stops, an unsaved editor is gone, and the cause is that somebody changed a
+  list order. ⇒ **The DOM order never changes** (a new section is still prepended) and the
+  stylesheet flips `flex-direction` to `column-reverse` / `row-reverse` off one attribute on the
+  window area. ⚠⚠ **The gate is ELEMENT IDENTITY, because nothing else can tell a reversal from a
+  reorder**: the probe records the DOM sequence, flips the preference, and asserts *not one section
+  moved* — a geometry-only check passes either way, which is exactly the trap. ⚠ The same hazard
+  covers `order:` (also fine) and any "just re-append them in the right order" fix (not fine). It is
+  the same property as *nothing a mode switch does may reparent a window*, one layer out.
+- **A RULE WRITTEN IN `crate::dom` HAS NO ENFORCEMENT POINT BUT A BROWSER — THE MODULE IS WASM-ONLY
+  AND `make test` COMPILES IT TO NOTHING (2026-10-29, `desks::should_arrange`).** *When is a desk
+  re-laid?* shipped as three booleans at the call site in `dom/mod.rs`. Every one of them was a
+  deliberate decision about behaviour a person had complained about, and not one was reachable by
+  the native suite: `#[cfg(target_arch = "wasm32")]` means a test referencing it compiles away and
+  reports green without running — the same shape as the `DOM_STYLES` trap the breakpoint gate
+  already documents. ⇒ **Extract the decision into a pure function with a truth table** and leave
+  the renderer the job of reading state and calling it. Six native tests and six falsifications came
+  out of a three-line move. ⚠ The smell is a boolean expression in the renderer whose operands are
+  all already-computed values — if it does not touch the DOM, it does not belong there.
+- **A HOVER-REVEALED OVERLAY MAY NOT HAVE A GAP BETWEEN IT AND WHAT REVEALS IT — 2px made the split
+  arrows unreachable with a mouse (2026-10-27, `.split-arrows`).** Field report: the panel could not be clicked, because a
+  pointer crossing that small gap made it disappear unless it jumped the gap. The panel is `position: absolute` beside the `⊞` toggle at
+  `inset-inline-end: calc(100% + 2px)`, revealed by `:hover` on their shared parent. `:hover`
+  follows the **DOM**, so hovering the panel keeps the parent hovered — but those 2px belong to
+  **neither element**, so a pointer crossing them hovers the header, the parent un-hovers, and
+  `display: none` lands before the pointer arrives. ⇒ **Any air between a trigger and its overlay
+  has to come out of `padding` inside one of them**, never out of an offset. The second half of the
+  fix is a **latch**: the press calls `focus()` on the toggle, so `:focus-within` holds the panel up
+  until you click elsewhere — explicitly, because Safari and Firefox-on-macOS do not focus a
+  `<button>` on mousedown and the latch would otherwise work only where it was written.
+  ⚠⚠ **The gate for this is a pointer JOURNEY at ONE CSS PIXEL PER STEP, and the resolution is the
+  gate** (`actions_hover`, `make desktop-probe`): at six steps over a 27px walk it *stepped over*
+  the 2px gap — no event landed in the dead zone, the hover was never lost, and the check passed
+  against the very defect it was written for. Falsified both ways at 1px: `hit: HEADER` with the gap
+  restored, `hit: split-arrow` with it gone. **A gate whose resolution is coarser than the bug it
+  hunts reports clean.** (`el.click()` is blind to all of this — it fires happily on a
+  `display: none` element, which is why `REVEAL_ARROWS` existed and why it was not enough.)
+- **TWO DRAG HANDLES THAT MEAN ONE VERB MUST LOOK THE SAME, AND ONE SELECTOR LIST IS THE ONLY THING
+  THAT HOLDS THEM TOGETHER (2026-10-27, `.win-grip` / `.slot-divider`).** Field report, read
+  straight off the screen: the two resize bars had two different styles; the boundary handle
+  highlighted its whole bar where the column grip shows a small highlight in the middle, and the
+  grip's style was the right one, which the later rewrite made worse. Correct, and the cause is
+  ordering: the window grip shipped first
+  with a centred 36×3 pill (dim, accent on hover), the boundary handle was written months later and
+  filled its whole 10px box with `--accent`. **There is no shared class to assert on** — the hosts
+  are unrelated and built by different functions into different layers — so the enforcement point is
+  **a declaration naming both selectors**, plus a native gate that greps this stylesheet for it
+  (`one_resize_language_for_both_handles`, falsified by splitting the list and by putting a
+  `background` back on `.slot-divider:hover`). The engine half is in `make desktop-probe`: the
+  `::after` pill's computed box, compared across two phases against the column grip's, because a
+  pseudo-element is invisible to every selector-level check. ⇒ **`data-axis` is one vocabulary for
+  every handle on the surface** (`x` moves an edge left/right, `y` up/down) — a window's height
+  grip, a window's width grip and a boundary handle all use it, which is what let the width grip be
+  the same element rather than a third kind of handle.
+- **A `:not(...)` LIST DECIDING WHICH CONTROL A LAYOUT SHOWS GIVES THE NEXT LAYOUT THE WRONG ANSWER
+  BY DEFAULT (2026-10-27).** The resize grip was hidden by `.window-area:not([data-layout="scroll"])
+  .win-grip`, which was right for three layouts and then the scrolling row arrived with **no
+  adjustable dimension at all** — the column's height grip would have been a control with nothing to
+  resize, and the row's width grip did not exist. It is a positive list now (`display: none` by
+  default, switched on per layout), so a fifth layout has to say what it wants instead of inheriting
+  whatever happens not to be excluded. ⚠ The layout selectors are deeper than
+  `.window.maximized .win-grip`, so they carry `:not(.maximized)` — a maximized window's box is the
+  viewport and both grips would drag a number nothing applies.
+
 - **A DRAG ON A WINDOW'S GRIP MUST SURVIVE THE WINDOW REBUILDING, AND AN IFRAME MUST NOT TAKE THE POINTER — two
   Chromium-only defects, fixed 2026-09-15 (`build_size_grip`, `window_size::holding`).** Field report: *"it just
   releases it in one or two seconds"* in Chromium, never in Firefox. **(1)** The grip is built inside the section
@@ -415,7 +511,64 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   neighbour's edge can: the falsified run prints `hit: winctl, owner: 1` three points inside
   window 3.
 
+- **A WINDOW RE-OPENED BY THE BOOT RESTORE RUNS ITS `create` CLOSURE DURING BOOT** — every
+  `watch_prefix`, every `ensure_state`, every `refresh_*` kick in a window type's factory used to
+  happen when a person clicked a palette button. Since B-46 (2026-10-29) boot re-opens the previous
+  session's windows, so on a returning profile some of those now run on the boot path, before the
+  frame loop arms. ⇒ **Before adding work to a window's `create`, ask what it costs N times at
+  boot.** A network fetch there is a D23 question (no unbounded await on the boot path) that it was
+  not before.
+  ⚠ **And it can mask a bug.** A restored Settings window subscribes `settings/ui`, which primes
+  the Worker cache mirror five preference readers depend on — so B-47's revert-on-reload only bit
+  when Settings was *not* in the restored set. A gate that drives a preference through Settings and
+  then reloads is measuring the mask: close every window first and assert the surface is empty
+  (AP64).
+
+- **A RESTORED WINDOW COMES BACK, ITS PLACE DOES NOT** — B-46 restores *which* windows (and what is
+  inside them, including a mounted app); desks, parcels and slot occupancy are still renderer-owned
+  and die with the tab (B-37). A restored window is placed by `REFERENCE-WINDOW-PLACEMENT.md` §2's
+  ordinary insertion rule for whatever mode is in force, and **nothing on screen says the layout was
+  not kept.** Do not add a `localStorage` parcel to close the gap — a durable layout keyed by
+  `WindowId` puts the wrong windows in the right slots, because ids restart at 1.
+
+- **ONLY RESTORE FROM AN INDEX THE BOOT COULD VOUCH FOR** — `window_index::resolve_at_boot` returns
+  four outcomes and only `Restored` authorizes action. The other three mean *the read could not
+  answer*: claim nothing, delete nothing, **and re-open nothing**. `plan_restore` is handed an empty
+  slice in those cases by the caller, not by its own check — so if you add a second caller, that is
+  yours to enforce (AP30 corollary (a)).
+
 ## State, subscriptions & change detection
+
+- ⭐⭐ **READING A SHARED REGISTRY WITHOUT SUBSCRIBING IT IS THE MOST-REPEATED DEFECT IN THIS REPO —
+  eight instances, five registries — AND THE REASON IT KEEPS SHIPPING IS THAT IT USUALLY WORKS.**
+  Ratified as **D27**; the standing gate is `tests/worker_read_coverage_census.rs`. On the Worker arm
+  `get_entity`/`tree_listing` read the **per-prefix cache mirror**, which holds only prefixes some
+  `watch_prefix` primed, so an uncovered read returns `None`/`[]`/`0` **successfully** — no error, and
+  no difference between *"nobody has one"* and *"I did not look."* Four things, and the third is the
+  one that costs sessions:
+  - **Subscribe on the peer the READER resolves against, not the peer the window is bound to.** The
+    app-tier registries (`connections/`, `authz/`, `peers/`, `connectors/`, `site-origins/`) live on
+    the **system** peer. Getting this wrong looks exactly like getting it right.
+  - **Coverage is a property of the live subscription set, not of your window.** Three ways to be
+    covered; only two are sound — the reader itself, or a **named standing subscriber**
+    (`SiteOverlay::new`, `ConnectorRegistry::new`, `App::app_settings_watch`). The third, *another
+    window that happens to be open*, is the bug: *"whether Chat worked depended on which other
+    window you had open"* is the definition, not a symptom.
+    ⚠ A standing subscriber primes the mirror but marks **no** window dirty — so a reader leaning on
+    one renders correctly and will not **re-render** on a change. State that bound at the reader, as
+    the Apps window does (*"an origin registered after this window opens needs a re-open"*).
+  - ⛔ **An uncovered read is NOT automatically a defect, and a sweep that assumes otherwise gets
+    ignored.** A measured Worker boot emits several, most benign by construction — every window in
+    AP41's `Care::Hydrates` class does one at construction on purpose, compensated by
+    `hydrate_durable`'s awaited `get_entity_async`. **The defect is an uncovered read with no
+    compensating authoritative read.**
+  - **The runtime lamp cannot be the gate, and this was measured.** `audit-worker-reads` warns only
+    about reads that actually **run**: the 2026-10-29 sweep drove all 28 spawnable window types and
+    **missed** the Apps instance, which sits behind the Saves *panel*. Its warning count is also a
+    function of which windows a run opened, not of the code, so a ratcheted baseline over it is a
+    flaky gate. It stays an **opt-in hunting tool** for a "renders empty on Worker, fine on Direct"
+    session (B-48). *A source check reaches code a browser did not walk.*
+  [D27, AP66, `B-47`, `B-48`, `tests/worker_read_coverage_census.rs`, `peers-arms-and-storage`]
 
 - **A RUNNING APP WAS TORN DOWN BY ITS OWN SAVE — the Apps window subscribed the prefix it is also
   the WRITER of, and a subscription does two jobs.** Shipped with the saves feature (`c7809470`,
@@ -875,6 +1028,24 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
     ceiling trace plus four tests, not a green build — the build was green through the entire five
     days, because the crate that broke (`entity-sdk`'s continuation follow) is one we compile and
     do not call.
+
+- **A SYNC `get_entity` IS A CACHE-MIRROR READ ON THE WORKER ARM, AND AN UNCOVERED ONE RETURNS
+  `None` SILENTLY** — so a preference with a sensible default quietly reverts to that default on
+  every Worker boot. Five of them did (B-47, 2026-10-29): the windowing mode, the tile preset, the
+  new-window end, singleton-windows and the status gauges, all reading `settings/ui` with nothing
+  subscribing it. ⇒ **Repeatedly-read ⇒ subscribe it** (the Worker protocol sends a `Snapshot`
+  before any `Change`, so a subscription *seeds* the mirror); **read-once-at-boot ⇒ awaited
+  `get_entity_async`, adopted authoritatively.** Those are not interchangeable.
+  ⚠ **`settings/session` is subscribed at boot and `settings/ui` was not** — two sibling entities
+  one `settings_path` call apart, differing by one string constant, and the presence of the first
+  makes the second look covered.
+  ⚠ **An uncovered read is NOT automatically a defect.** A measured Worker boot emits three
+  `BREAK-GLASS` warnings and two are benign by design (compensated by an awaited authoritative read).
+  The defect is *an uncovered read with no compensating authoritative read*.
+  ⚠ **The lamp is opt-in** (`--features audit-worker-reads`), so nothing fires in a normal build or
+  any gate run — whether it should be on in the e2e Worker arm is **B-48**. And it only works where
+  the Worker arm actually comes up: **OPFS needs a secure context**, so load `?worker=1` on
+  `localhost`, never a plain-HTTP LAN IP (B-49).
 
 ## Connection liveness & reachability
 

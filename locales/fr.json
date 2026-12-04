@@ -1033,9 +1033,9 @@
   "settings.windowing_mode": "Disposition des fenêtres",
   "settings.windowing_mode.hint": "Comment les fenêtres ouvertes sont disposées. Un écran étroit défile toujours.",
   "settings.windowing_mode.stack": "Colonne défilante",
-  "settings.windowing_mode.stack_desc": "Les fenêtres se suivent en une colonne, la plus récente en haut. Faites défiler pour voir les autres.",
+  "settings.windowing_mode.stack_desc": "Les fenêtres se suivent en une colonne. Faites défiler pour voir les autres.",
   "settings.windowing_mode.rows": "Rangée défilante",
-  "settings.windowing_mode.rows_desc": "Les fenêtres sont côte à côte, la plus récente en premier, chacune sur toute la hauteur. Faites défiler latéralement pour voir les autres.",
+  "settings.windowing_mode.rows_desc": "Les fenêtres sont côte à côte, chacune sur toute la hauteur. Faites défiler latéralement pour voir les autres.",
   "settings.windowing_mode.desktop": "Une fenêtre à la fois",
   "settings.windowing_mode.desktop_desc": "Une fenêtre remplit l’écran. Les autres attendent dans la barre des tâches — cliquez sur l’une pour l’afficher.",
   "settings.windowing_mode.tiled": "Mosaïque avec emplacements",
@@ -1067,5 +1067,11 @@
   "taskbar.desk_title": "Bureau {n}. Cliquez pour y passer.",
   "taskbar.desk_title_empty": "Bureau {n} — vide. Cliquez pour y passer.",
   "taskbar.desk_add": "Nouveau bureau",
-  "taskbar.other_desk_title": "{title} — sur le bureau {desk}. Cliquez pour y aller."
+  "taskbar.other_desk_title": "{title} — sur le bureau {desk}. Cliquez pour y aller.",
+  "settings.new_window_at": "Les nouvelles fenêtres apparaissent",
+  "settings.new_window_at.hint": "Où va une fenêtre que vous venez d’ouvrir — dans la colonne, dans la rangée, dans la barre des tâches et dans la liste des fenêtres ouvertes. Un seul ordre pour toutes.",
+  "settings.new_window_at.first": "En premier — en haut ou sur le bord avant",
+  "settings.new_window_at.last": "En dernier — en bas ou sur le bord arrière",
+  "settings.restore_windows": "Rouvrir mes fenêtres à mon retour",
+  "settings.restore_windows.hint": "S'applique à la prochaine ouverture de l'application. Désactivé, vous démarrez sur une surface vide ; rien n'est supprimé, donc le réactiver restaure les fenêtres que vous aviez."
 }

@@ -31,6 +31,11 @@ pub struct SettingsOutput {
     pub auto_connect: bool,
     /// Whether single-instance ("immutable") windows are enabled.
     pub singleton_windows: bool,
+    /// Whether boot re-opens the previous session's windows. Read only on the
+    /// boot path, so its control carries a hint saying the change applies next
+    /// time — a toggle with no visible effect otherwise reads as one that did
+    /// not save.
+    pub restore_windows: bool,
     /// Whether the status bar's live performance gauges are on.
     pub status_gauges: bool,
     /// "Window arrangement" options — how the window area lays its windows out
@@ -49,7 +54,22 @@ pub struct SettingsOutput {
     /// Is the tiled arrangement what is on screen right now? False means the
     /// control above it is stored-but-dormant, and it says so rather than
     /// implying the choice has an effect you can see.
+    ///
+    /// ⚠ True in **both** slot modes (`WindowingMode::parcelled`) — *Tiled with
+    /// slots* and *Desks* apply the same arrangement, and reading this as
+    /// `== Tiled` told anybody in Desks that a live control was dormant.
     pub tile_presets_in_force: bool,
+    /// "New windows appear" options — where a newly-opened window lands in
+    /// every list of windows ([`crate::window_order::NewWindowAt`], pre-flagged
+    /// `selected`). Shares [`WindowingModeOption`] for the same reason
+    /// `tile_presets` does: same shape, same control.
+    ///
+    /// ⚠ **No `in_force` companion, deliberately.** Unlike the arrangement,
+    /// this preference has an effect in every mode — it orders the column, the
+    /// row, the taskbar, the Open Windows list, the tiles and the automatic
+    /// fill — so there is no state in which it is dormant and nothing honest to
+    /// dim it for.
+    pub new_window_ats: Vec<WindowingModeOption>,
     /// Site & Surface settings, read from the session config entity.
     pub session: SessionSettings,
 }

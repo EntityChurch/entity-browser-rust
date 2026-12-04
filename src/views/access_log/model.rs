@@ -11,15 +11,25 @@
 //! distinct grants it exercised = the minimal grant it'd need under enforcement
 //! (PLAN-OF-RECORD-capability-enforcement.md §4). Still ephemeral per session; a
 //! durable, subscribable map is the next step.
+//!
+//! **The log is app-global and ephemeral; the three CHOICES over it are this
+//! window's and are durable** ([`AccessLogViewState`], B-50). Which view, which
+//! direction and whose log were Rust struct fields until 2026-10-29 and were
+//! lost on every reload — invisible while a reload also emptied the surface, and
+//! newly visible now that B-46 brings the window back with its filters reset.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use entity_entity::Entity;
 
 use crate::access_log_store::{self, AccessStore};
 use crate::peers::Peers;
 use crate::window::WindowId;
 
 use super::output::{
-    subject_key, AccessLogOutput, CapabilityMapOutput, DirectionFilter, ObservedGrant,
+    subject_key, AccessLogOutput, AccessView, CapabilityMapOutput, DirectionFilter, ObservedGrant,
     PeerCapabilities, PeerOption,
 };
 
@@ -28,22 +38,217 @@ use super::output::{
 /// start with `@`, so this can't collide with a real actor.
 pub const SYSTEM_BACKEND_KEY: &str = "@system-backend";
 
+/// Entity type of this window's persisted view-state. Window ids are **reused**
+/// across a reload, so another window type's state can sit at this path — the
+/// discriminator is what keeps it out ([`crate::window_hydration`], AP42).
+pub const STATE_TYPE: &str = "app/state/access_log_view";
+
+/// The three choices the operator makes over the log: which view, which
+/// direction, and whose log.
+///
+/// **Every field here is persisted**, which is what makes the hydration an
+/// *assign* rather than a merge — see [`AccessLogModel::hydration_job`]. The
+/// session-only state (the ring itself, the resolved labels) is not in this
+/// struct and is not in the entity.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AccessLogViewState {
+    pub view: AccessView,
+    pub filter: DirectionFilter,
+    /// A [`PeerOption::key`](super::output::PeerOption::key), or empty for
+    /// *all peers*.
+    ///
+    /// ⚠ **Free-text once it is durable**, and the peer it names may be gone by
+    /// the time it is read back. That is deliberately not an error: this is a
+    /// *view* preference, so a stale key narrows the log to nothing and the list
+    /// reads empty — the same thing it does for a peer that simply has no rows
+    /// yet (B-50).
+    ///
+    /// **But "reads empty" has to be VISIBLE, and that took a second change.**
+    /// A stale key matched no `<option>`, so nothing was marked selected, the
+    /// engine showed the first one — *All peers* — and the window read as
+    /// unfiltered while narrowing the list to nothing. See
+    /// [`AccessLogModel::render_output`], which now emits an option for an
+    /// active filter even when no row matches it.
+    pub peer_filter: String,
+}
+
+impl AccessLogViewState {
+    pub fn from_entity(entity: &Entity) -> Self {
+        if entity.entity_type != STATE_TYPE {
+            return Self::default();
+        }
+        let value: ciborium::Value = match ciborium::from_reader(entity.data.as_slice()) {
+            Ok(v) => v,
+            Err(_) => return Self::default(),
+        };
+        let mut out = Self::default();
+        let Some(map) = value.as_map() else {
+            return out;
+        };
+        for (k, v) in map {
+            let Some(text) = v.as_text() else { continue };
+            match k.as_text() {
+                // Both enums parse an unknown token to their own default
+                // (`All` / `Activity`), so a value written by a future build
+                // degrades to "show everything" rather than refusing the state.
+                Some("view") => out.view = AccessView::from_value(text),
+                Some("filter") => out.filter = DirectionFilter::from_value(text),
+                Some("peer_filter") => out.peer_filter = text.to_string(),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    pub fn to_entity(&self) -> Entity {
+        let data = entity_ecf::to_ecf(&entity_ecf::Value::Map(vec![
+            (
+                entity_ecf::Value::Text("view".into()),
+                entity_ecf::text(self.view.as_value()),
+            ),
+            (
+                entity_ecf::Value::Text("filter".into()),
+                entity_ecf::text(self.filter.as_value()),
+            ),
+            (
+                entity_ecf::Value::Text("peer_filter".into()),
+                entity_ecf::text(&self.peer_filter),
+            ),
+        ]));
+        Entity::new(STATE_TYPE, data).unwrap()
+    }
+}
+
 pub struct AccessLogModel {
     store: AccessStore,
+    /// The log is app-global; **the view over it is this window's.** Both ids
+    /// are stored for exactly that — [`Self::state_path`] — and for nothing
+    /// else: a file transfer's actor and target are both recorded in the ring
+    /// whichever peer this window is bound to, so no *read* of the store is
+    /// peer-scoped.
+    window_id: WindowId,
+    peer_id: String,
+    inner: Arc<Mutex<AccessLogViewState>>,
+    /// Did [`Self::initialize`]'s synchronous read actually answer? On the
+    /// Direct arm the in-process store is authoritative, so a surface hydrated
+    /// there needs no round-trip (AP41).
+    hydrated: Arc<AtomicBool>,
 }
 
 impl AccessLogModel {
-    // `window_id`/`peer_id` accepted for factory-signature parity, not stored —
-    // the access store is app-global, not per-peer (a file transfer's actor and
-    // target are both recorded, whichever peer this window is bound to).
-    pub fn new(_window_id: WindowId, _peer_id: String) -> Self {
+    pub fn new(window_id: WindowId, peer_id: String) -> Self {
         Self {
             store: access_log_store::global().clone(),
+            window_id,
+            peer_id,
+            inner: Arc::new(Mutex::new(AccessLogViewState::default())),
+            hydrated: Arc::new(AtomicBool::new(false)),
         }
     }
 
     pub fn store(&self) -> &AccessStore {
         &self.store
+    }
+
+    /// The three choices, as the render path reads them.
+    ///
+    /// **From memory, never from the tree.** The tree is the record; what is on
+    /// screen is this cell. That is what keeps a dropdown responsive on the
+    /// Worker arm, where the durable write is a round-trip — a surface rendered
+    /// from the tree snaps back to the old value for as long as the write is in
+    /// flight, and shows a dead control if it never lands.
+    pub fn view_state(&self) -> AccessLogViewState {
+        self.inner.lock().unwrap().clone()
+    }
+
+    /// This window's view-state path.
+    fn state_path(&self) -> String {
+        crate::app_paths::window_state_path(crate::app_paths::APP_ID, &self.peer_id, self.window_id)
+    }
+
+    /// The cold synchronous read. Authoritative on Direct, empty on Worker and
+    /// racy on Direct-IDB — [`Self::hydration_job`] is the correction (AP41).
+    pub fn initialize(&mut self, peers: &Peers) {
+        let persisted = self.read_window_state_opt(peers);
+        self.hydrated.store(persisted.is_some(), Ordering::SeqCst);
+        if let Some(state) = persisted {
+            *self.inner.lock().unwrap() = state;
+        }
+    }
+
+    /// The persisted state, and **whether the tree actually held ours**. `None`
+    /// covers nothing-at-this-path and another window type's entity in our
+    /// reused slot as one fact, because `from_entity` reports a type mismatch as
+    /// `Default` — indistinguishable from a real read of a default state, which
+    /// would make `hydrated` claim an answer it never got (AP42).
+    fn read_window_state_opt(&self, peers: &Peers) -> Option<AccessLogViewState> {
+        peers
+            .get_entity(&self.peer_id, &self.state_path())
+            .filter(|e| e.entity_type == STATE_TYPE)
+            .map(|e| AccessLogViewState::from_entity(&e))
+    }
+
+    /// AP41's correction, through the shared machinery
+    /// ([`crate::window_hydration`]), which owns the three traps.
+    ///
+    /// **Assign, not merge:** every field of [`AccessLogViewState`] appears in
+    /// `to_entity`, so a decoded state is a complete state and there is no
+    /// session-only half to preserve. The window's session-only state (the
+    /// shared ring, the dirty flag) is not in this struct. Verified
+    /// field-by-field 2026-10-29; adding a non-persisted field here makes this a
+    /// merge.
+    fn hydration_job(
+        &self,
+        peers: &Peers,
+    ) -> Option<impl std::future::Future<Output = crate::window::Hydration> + 'static> {
+        let inner = self.inner.clone();
+        let w = self.inner.clone();
+        crate::window_hydration::durable_hydration_job(
+            peers,
+            &self.peer_id,
+            self.state_path(),
+            STATE_TYPE,
+            self.hydrated.clone(),
+            // The witness covers all three fields because the user can change
+            // all three and nothing else writes them — contrast `entity_tree`,
+            // whose persisted form is partly derived from the live tree.
+            move || w.lock().unwrap().to_entity().data,
+            move |e| *inner.lock().unwrap() = AccessLogViewState::from_entity(e),
+        )
+    }
+
+    #[cfg(test)]
+    pub async fn hydrate_durable(&self, peers: &Peers) -> crate::window::Hydration {
+        match self.hydration_job(peers) {
+            Some(job) => job.await,
+            None => crate::window::Hydration::AlreadyResolved,
+        }
+    }
+
+    /// [`hydration_job`](Self::hydration_job), driven in the background — a
+    /// window is built inside the synchronous frame loop and cannot await.
+    #[cfg(target_arch = "wasm32")]
+    pub fn spawn_hydrate_durable(&self, peers: &Peers) {
+        crate::window_hydration::spawn_hydration(self.hydration_job(peers));
+    }
+
+    /// Apply one dropdown change and record it. Returns whether anything moved,
+    /// so the caller only repaints on a real change.
+    ///
+    /// **Nothing is written on open**, only on a change: a profile that has
+    /// never touched a filter has no filter state, and *"you have no history"*
+    /// is not a fact worth a durable entity ([`crate::window_hydration`]).
+    pub fn apply(&self, peers: &Peers, edit: impl FnOnce(&mut AccessLogViewState)) -> bool {
+        let mut state = self.inner.lock().unwrap();
+        let before = state.clone();
+        edit(&mut state);
+        if *state == before {
+            return false;
+        }
+        let entity = state.to_entity();
+        drop(state);
+        peers.dispatch_write(&self.peer_id, self.state_path(), entity);
+        true
     }
 
     /// Snapshot the ring (newest first), attribute each row to its **subject
@@ -75,10 +280,31 @@ impl AccessLogModel {
             }
         }
         order.sort_by_key(|k| subject_rank(k, &ctx.system_pid, &ctx.backend_key));
-        let peer_options: Vec<PeerOption> = order
+        let mut peer_options: Vec<PeerOption> = order
             .iter()
             .map(|k| PeerOption { key: k.clone(), label: labels[k].clone() })
             .collect();
+
+        // ⭐ **An ACTIVE filter naming a peer with no rows still gets an
+        // option.** The filter is durable since B-50, so it can name a peer
+        // that has not acted this session — or at all. Without a matching
+        // option nothing in the `<select>` is marked selected, the engine
+        // falls back to showing the **first** one (*All peers*), and the
+        // window then reads as unfiltered while a hidden filter narrows the
+        // list to nothing. The empty state compounds it: it advises widening
+        // the peer filter to *All peers*, which is what the control already
+        // appears to say.
+        //
+        // Unreachable before the filter was durable — it started empty every
+        // session and could only be set by picking a peer that was present.
+        // The label resolves the same way every other subject's does, so a
+        // stored key reads as a peer rather than as a base58 string.
+        if !peer_filter.is_empty() && !peer_options.iter().any(|o| o.key == peer_filter) {
+            peer_options.push(PeerOption {
+                key: peer_filter.to_string(),
+                label: ctx.label(peers, peer_filter),
+            });
+        }
 
         let backend_key = ctx.backend_key.clone();
         let entries = all
@@ -359,6 +585,43 @@ mod tests {
     // the sentinel key.
     fn model_backend_key() -> String {
         SYSTEM_BACKEND_KEY.to_string()
+    }
+
+    /// **B-50's follow-on.** A durable `peer_filter` can name a peer with no
+    /// rows — a peer that is gone, or just quiet. The filter stays applied
+    /// (it is the user's choice), **and the dropdown has to show it**, or the
+    /// control reads *All peers* while narrowing the list to nothing and the
+    /// empty state advises widening a filter that already looks wide.
+    #[test]
+    fn an_active_filter_naming_a_peer_with_no_rows_still_gets_an_option() {
+        let peers = Peers::new_direct();
+        let model = AccessLogModel::new(1, "peer".into());
+        model.store().record(entry("PEER_PRESENT_OPT", "op-present-opt"));
+
+        let absent = "PEER_LONG_GONE_OPT";
+        let out = model.render_output(&peers, DirectionFilter::All, absent);
+        assert!(
+            out.entries.is_empty(),
+            "a filter naming a peer with no rows narrows to nothing — that half was always true"
+        );
+        let opt = out
+            .peer_options
+            .iter()
+            .find(|o| o.key == absent)
+            .expect("the ACTIVE filter must appear as an option, or nothing in the select is \
+                     marked selected and the engine shows `All peers` instead");
+        assert!(
+            !opt.label.is_empty(),
+            "and it is labelled the same way every other subject is, not left as a raw key"
+        );
+
+        // The converse, so this does not become "always add an option": with no
+        // filter active there is nothing extra to show.
+        let unfiltered = model.render_output(&peers, DirectionFilter::All, "");
+        assert!(
+            !unfiltered.peer_options.iter().any(|o| o.key == absent),
+            "no filter means no phantom option"
+        );
     }
 
     #[test]

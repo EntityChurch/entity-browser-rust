@@ -109,6 +109,74 @@ pub enum Landed {
     Displaced(WindowId),
 }
 
+/// Everything the *"should the named arrangement be applied to the desk in view
+/// this frame?"* question turns on.
+///
+/// ⭐⭐ **It is a struct and a pure function because the decision used to be
+/// three conditions inlined in `crate::dom`, which `make test` cannot reach at
+/// all** — the module is `#[cfg(target_arch = "wasm32")]`, so a rule living
+/// there has no enforcement point but a browser. Two of the three conditions
+/// below are corrections to behaviour the operator reported, and shipping a
+/// correction with no gate is how it comes back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArrangeAsk {
+    /// First parcelled frame since the layout was last left. (The renderer
+    /// spells this *`last_arranged` is `None`*.)
+    pub arriving: bool,
+    /// The stored arrangement is not the one that was applied last — Settings
+    /// or the bar's button moved it.
+    pub arrangement_changed: bool,
+    /// How many windows [`Desks::fold_onto_the_home_desk`] just took off
+    /// another desk. Non-zero means the parcel in view is being asked to hold
+    /// windows it was not holding a frame ago.
+    pub folded: usize,
+    pub overflow: Overflow,
+    /// Did the operator shape the parcel in view by hand
+    /// ([`crate::desk::Desk::shaped`])?
+    pub shaped: bool,
+}
+
+/// Should the named arrangement be applied to the desk in view?
+///
+/// Three rules, and the order of the prose is the order of the reasoning:
+///
+/// 1. **the arrangement changed** → always. It is the one act that means
+///    *re-lay this*, and it beats everything below, including a shaped parcel:
+///    applying an arrangement is how you give a shape up.
+/// 2. ⭐ **a parcel the operator SHAPED is never re-laid by a mode switch.**
+///    Leaving a slot layout used to clear `last_arranged`, so a trip to the
+///    column to read something and back replaced hand-made splits with the
+///    stored arrangement. `REFERENCE-WINDOW-PLACEMENT.md` §4 already promised
+///    the opposite — *"coming back puts you in front of the parcel you built"* —
+///    so the code was the half that was wrong. Windows the shaped parcel has no
+///    room for go to the bench or to a desk of their own, visibly.
+/// 3. ⭐ **a mode with overflow DESKS does not arrange on arrival.** Arriving
+///    with four windows open gets four desks, one each — *"desks would fill,
+///    otherwise new windows go to new desks, and new desks are one-to-one with
+///    windows"* — rather than all four tiled onto desk 1 by a stored preset
+///    nobody asked for on the way in (*"then I went to desks, and then it went
+///    to main window and a side column"*). [`Desks::sync`]'s step 3b places
+///    them, so this is the deletion of a special case and not a new one.
+///
+/// ⚠ A bench mode **does** arrange on arrival, and also when a fold moved
+/// something: it has nowhere to put the overflow but the bench, and arriving to
+/// one window on screen and six named as *waiting* is the complaint this whole
+/// arc started from.
+pub fn should_arrange(ask: ArrangeAsk) -> bool {
+    if ask.arrangement_changed {
+        return true;
+    }
+    if ask.shaped {
+        return false;
+    }
+    // A mode that can always make another desk never needs the surface re-laid
+    // to fit what is open.
+    if ask.overflow == Overflow::Desk {
+        return false;
+    }
+    ask.arriving || ask.folded > 0
+}
+
 /// The desks, and which one you are looking at.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Desks {
@@ -155,8 +223,13 @@ impl Desks {
         self.desks.iter().find(|d| d.slot_of(w).is_some()).map(|d| d.id())
     }
 
-    /// Open windows with **no slot on any desk**. In `open`'s order, which is
-    /// spawn order.
+    /// Open windows with **no slot on any desk**, in `open`'s own order.
+    ///
+    /// ⚠ `open`'s order is the PRESENTATION order the caller chose
+    /// (`crate::window_order`), not spawn order — the renderer applies the
+    /// *New windows appear* preference once per frame and hands the result to
+    /// every surface, this one included. So which benched window the automatic
+    /// fill pulls in first follows the same preference the taskbar draws in.
     ///
     /// ⚠ **A parked window is `display: none`, not closed** — the element and
     /// its iframe document survive, which is the same mechanism (and the same
@@ -265,9 +338,41 @@ impl Desks {
         self.current_mut().place(slot, w).is_some()
     }
 
+    /// Is this the home desk — `desks[0]`, always `kept`, the one a mode with
+    /// no desk strip stands on?
+    ///
+    /// ⚠ Position, not id: the home desk is *the first one*, and ids are never
+    /// reused so `id == 1` stops being true of it the day anything can remove
+    /// it. (Nothing can today — that is `REFERENCE-WINDOW-PLACEMENT`'s G9 — and
+    /// writing the question positionally is what keeps this correct when it can.)
+    pub fn on_home_desk(&self) -> bool {
+        self.current == 0
+    }
+
     /// ⭐⭐ **Fold every other desk's windows onto the bench — a mode with no
     /// desks has ONE desk**, and anything standing on a second one is a window
     /// nobody can reach.
+    ///
+    /// ⚠⚠ **And the one desk is the HOME desk, which is a fix.** It used to be
+    /// *the desk in view*, and the desk in view is not something the person
+    /// chose — `place_new`'s overflow moves it, so opening one window too many
+    /// leaves you standing on desk 4. Fold onto that and a mode with no desk
+    /// strip quietly consolidates everything onto a desk whose number is
+    /// invisible, then hands it back the next time desks are enabled. That is
+    /// the operator's report, exactly:
+    ///
+    /// > *"I switched from something to desk mode. It has me on desk 2. Desk 1
+    /// > is empty. It took all the windows and put everything into desk 2."*
+    ///
+    /// Desk 1 was empty because the fold had emptied it; desk 2 was full and in
+    /// view because an overflow had put him there before he ever left. Nothing
+    /// was lost and nothing was random — and neither of those is any use to
+    /// somebody who cannot predict it.
+    ///
+    /// ⇒ **A mode without desks is desk 1, always.** One sentence, it holds on
+    /// every path in, and it makes a round trip reversible: leave the desks
+    /// mode, come back, and you are where you started rather than wherever the
+    /// last overflow left you.
     ///
     /// ⚠⚠ **The operator's report, and it is two defects with one cause**:
     /// *"I switched from scrolling to the fixed tile window, it came up with one
@@ -291,9 +396,15 @@ impl Desks {
     /// is their work) and comes back the moment desks are enabled again.
     ///
     /// Returns how many windows were sent to the bench, so a gate can assert
-    /// the branch fired rather than inferring it from geometry.
-    pub fn fold_onto_the_desk_in_view(&mut self) -> usize {
-        let here = self.current().id();
+    /// the branch fired rather than inferring it from geometry — **and so the
+    /// renderer can tell whether the surface it is about to draw still holds
+    /// what it held a frame ago**, which is what decides an arrange.
+    pub fn fold_onto_the_home_desk(&mut self) -> usize {
+        // ⚠ FIRST, and the whole correction: the view goes home before
+        // anything is taken off a desk, so "the one desk" is a desk the person
+        // can name instead of whatever `place_new` last left them on.
+        self.current = 0;
+        let here = self.desks[0].id();
         let mut moved = 0usize;
         for d in self.desks.iter_mut() {
             if d.id() == here {
@@ -311,7 +422,7 @@ impl Desks {
     }
 
     /// **Apply a named arrangement to the desk in view**, laying out every
-    /// window that is on it (plus anything parked, in spawn order).
+    /// window that is on it (plus anything parked), in `open`'s order.
     ///
     /// ⚠ **This is the only thing that re-lays a desk, and it is called from
     /// exactly three places** (`crate::dom`): arriving in a slot layout,
@@ -341,15 +452,17 @@ impl Desks {
         // all of them before the list is taken. `sync` folds too — this cannot
         // wait for it, because the fold is what decides the slot count below.
         if overflow == Overflow::Park {
-            self.fold_onto_the_desk_in_view();
+            self.fold_onto_the_home_desk();
         }
-        // ⚠⚠ **In `open`'s order, which is SPAWN order — not "the occupants,
-        // then the parked".** Caught by this module's own gate, which read
-        // `[4, 1, 2, 3]`: the desk's one slot held the newest window (the three
-        // before it had each been displaced in turn), so concatenating
-        // occupants and parked put window 4 first. The rule the whole surface
-        // rests on is that the second taskbar button and the second tile are
-        // the same window, and `open` is the only sequence that says so.
+        // ⚠⚠ **In `open`'s order — not "the occupants, then the parked".**
+        // Caught by this module's own gate, which read `[4, 1, 2, 3]`: the
+        // desk's one slot held the newest window (the three before it had each
+        // been displaced in turn), so concatenating occupants and parked put
+        // window 4 first. The rule the whole surface rests on is that the second
+        // taskbar button and the second tile are the same window, and `open` is
+        // the only sequence that says so — it is the presentation order the
+        // renderer built from the *New windows appear* preference
+        // (`crate::window_order`) and handed to every surface at once.
         //
         // Another desk's windows are NOT pulled in: a desk's parcel is its own
         // (`arranging_does_not_touch_another_desk`). Under `Park` there is no
@@ -380,7 +493,7 @@ impl Desks {
     ///    at 0×0. Hence the decision function's third line always produces
     ///    somewhere, and `Displaced` is visible and reversible.
     /// 3. **empty slots on the desk in view fill from the parked queue**,
-    ///    oldest first — the "automatic fill" half that §1.4 found nobody ships
+    ///    in `open`'s order — the "automatic fill" half that §1.4 found nobody ships
     ///    beside authored slots. Closing a window pulls a parked one in.
     /// 4. **a disposable desk that has emptied, and is not the one you are
     ///    looking at, goes away** (§4.4, GNOME's rule). A desk you made or
@@ -403,14 +516,14 @@ impl Desks {
             d.retain_open(open, &mut seen);
         }
 
-        // 1b. ⭐⭐ **A mode with a bench has one desk** — see
-        //     [`Self::fold_onto_the_desk_in_view`]. Here as well as in
-        //     `arrange`, because the two switches reach this state differently:
+        // 1b. ⭐⭐ **A mode with a bench has one desk, and it is desk 1** — see
+        //     [`Self::fold_onto_the_home_desk`]. Here as well as in `arrange`,
+        //     because the two switches reach this state differently:
         //     *Desks → Tiled* changes no arrangement, so `arrange` is never
         //     called, and without this the windows on desks 2…n stayed on desks
         //     with no button to reach them.
         if policy.overflow == Overflow::Park {
-            self.fold_onto_the_desk_in_view();
+            self.fold_onto_the_home_desk();
         }
 
         // 2. The new window gets somewhere visible, whatever it takes.
@@ -418,7 +531,7 @@ impl Desks {
             .filter(|w| open.contains(w) && self.desk_of(*w).is_none())
             .map(|w| self.place_new(w, policy));
 
-        // 3. Automatic fill on the desk in view, in spawn order.
+        // 3. Automatic fill on the desk in view, in `open`'s order.
         let queue = self.parked(open);
         let mut queue = queue.into_iter();
         let desk = self.current_mut();
@@ -985,17 +1098,23 @@ mod tests {
             open_one(&mut d, &mut open, desks_mode);
         }
         assert_eq!(d.roster().len(), 3);
-        // Two places on the desk we are standing on, so the fill has somewhere
-        // to put one of them and the bench takes the rest.
+        // ⚠ **Two places on the HOME desk**, because that is where the fold
+        // lands — so the fill has somewhere to put one of them and the bench
+        // takes the rest. (This used to shape the desk in view, back when the
+        // fold targeted it; see `a_bench_mode_always_stands_on_the_home_desk`
+        // for why that moved.)
+        assert!(d.show(0), "stand on the home desk to shape it");
         d.current_mut().split(0, Dir::Right);
+        assert!(d.show(2), "…and go back to the desk the last overflow left us on");
 
         let tiled = policy(Insertion::AutoSplit, Overflow::Park);
         d.sync(&open, None, tiled);
-        // ⚠ **The claim is about WINDOWS, not about the desk count.** The home
-        // desk is pinned and is never swept, so it is still in the collection —
-        // vacant, with no button, and that is harmless precisely because the
-        // fold runs on every frame: nothing can be standing on it.
+        // ⚠ **The claim is about WINDOWS, not about the desk count.** A desk
+        // other than the home one may still be in the collection — vacant, with
+        // no button, if the operator shaped it — and that is harmless precisely
+        // because the fold runs on every frame: nothing can be standing on it.
         let here = d.current().id();
+        assert!(d.on_home_desk(), "a bench mode stands on desk 1: {:?}", d.roster());
         assert!(
             open.iter().all(|w| d.desk_of(*w).is_none_or(|id| id == here)),
             "a window is on a desk with no button: {:?}",
@@ -1006,6 +1125,64 @@ mod tests {
         // whole difference from being on a desk nobody can see.
         assert_eq!(d.parked(&open).len(), 1);
         assert_consistent(&d, &open, "after a Desks→Tiled switch");
+    }
+
+    /// ⭐⭐ **THE OPERATOR'S REPORT, as a test.**
+    ///
+    /// > *"I switched from something to desk mode. It has me on desk 2. Desk 1
+    /// > is empty. It took all the windows and put everything into desk 2."*
+    ///
+    /// Three windows in the desks mode puts the view on desk 3, because that is
+    /// where the last overflow landed (`Landed::NewDesk`, and the view follows
+    /// deliberately). Switch to a mode with no desk strip and the fold used to
+    /// consolidate everything onto **that** desk — invisible, un-named, and
+    /// still in view when desks came back, with the home desk sitting empty
+    /// above it.
+    ///
+    /// Now: a mode without desks is desk 1, and the round trip is reversible.
+    #[test]
+    fn a_bench_mode_always_stands_on_the_home_desk() {
+        let desks_mode = policy(Insertion::FillSlots, Overflow::Desk);
+        let bench = policy(Insertion::AutoSplit, Overflow::Park);
+        let (mut d, mut open) = (Desks::new(), Vec::new());
+        for _ in 0..3 {
+            open_one(&mut d, &mut open, desks_mode);
+        }
+        assert!(!d.on_home_desk(), "the overflow should have moved the view off desk 1");
+        let away = d.current().id();
+
+        // Leave for a bench mode.
+        d.sync(&open, None, bench);
+        assert!(d.on_home_desk(), "a bench mode stands on desk 1: {:?}", d.roster());
+        assert_ne!(away, d.current().id());
+        // …and the home desk is the one holding a window, not the empty one.
+        assert_eq!(d.current().windows().len(), 1, "{:?}", d.current().slots());
+        assert_eq!(d.parked(&open).len(), 2, "the other two wait on the bench");
+        assert_consistent(&d, &open, "in the bench mode");
+
+        // Come back. Nothing teleports: you are still on desk 1, which is where
+        // you were when you left, and the two benched windows get desks again
+        // (`sync` step 3b) rather than staying "waiting" in a mode where
+        // nothing waits.
+        d.sync(&open, None, desks_mode);
+        assert!(d.on_home_desk(), "coming back must not move the view: {:?}", d.roster());
+        assert!(d.parked(&open).is_empty(), "nothing stays parked with desks available");
+        assert_consistent(&d, &open, "back in the desks mode");
+    }
+
+    /// ⚠ The fold is **idempotent**, which is what lets the renderer call it to
+    /// learn whether anything moved and still let `sync` and `arrange` call it
+    /// again on the same frame.
+    #[test]
+    fn folding_twice_moves_nothing_the_second_time() {
+        let desks_mode = policy(Insertion::FillSlots, Overflow::Desk);
+        let (mut d, mut open) = (Desks::new(), Vec::new());
+        for _ in 0..3 {
+            open_one(&mut d, &mut open, desks_mode);
+        }
+        assert_eq!(d.fold_onto_the_home_desk(), 2, "two windows were on other desks");
+        assert_eq!(d.fold_onto_the_home_desk(), 0, "the second fold must be a no-op");
+        assert!(d.on_home_desk());
     }
 
     /// ⚠ A desk the operator **shaped** is not destroyed by the fold — it goes
@@ -1255,5 +1432,90 @@ mod tests {
         assert!(d.current().kept(), "the home desk must never be swept");
         assert_eq!(d.roster(), vec![(1, true, 0)]);
         assert_eq!(d, Desks::default());
+    }
+
+    // -- `should_arrange` — the three rules, as a truth table --------------
+
+    fn ask(arriving: bool, changed: bool, folded: usize, overflow: Overflow, shaped: bool)
+        -> ArrangeAsk
+    {
+        ArrangeAsk { arriving, arrangement_changed: changed, folded, overflow, shaped }
+    }
+
+    /// ⭐ RULE 1. Choosing an arrangement always applies it — including onto a
+    /// parcel the operator shaped, because *applying an arrangement is how you
+    /// give a shape up*. If this ever stopped beating `shaped`, the bar's
+    /// arrangement button would silently do nothing on exactly the desks
+    /// somebody had worked on.
+    #[test]
+    fn choosing_an_arrangement_always_applies_it() {
+        for overflow in [Overflow::Park, Overflow::Desk] {
+            for shaped in [false, true] {
+                for arriving in [false, true] {
+                    assert!(
+                        should_arrange(ask(arriving, true, 0, overflow, shaped)),
+                        "{overflow:?} shaped={shaped} arriving={arriving}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// ⭐⭐ RULE 2 — **the operator's round trip.** Hand-split a desk, go to the
+    /// scrolling column to read something, come back: your splits are still
+    /// there. The reference doc promised this and the code did the opposite,
+    /// because leaving the layout cleared `last_arranged` and arriving re-laid
+    /// unconditionally.
+    #[test]
+    fn a_parcel_the_operator_shaped_survives_a_mode_round_trip() {
+        for overflow in [Overflow::Park, Overflow::Desk] {
+            assert!(
+                !should_arrange(ask(true, false, 0, overflow, true)),
+                "arriving back on a shaped desk must not re-lay it ({overflow:?})"
+            );
+            assert!(
+                !should_arrange(ask(false, false, 3, overflow, true)),
+                "nor may a fold re-lay it ({overflow:?})"
+            );
+        }
+    }
+
+    /// ⭐⭐ RULE 3 — **arriving in the desks mode spreads, it does not tile.**
+    /// *"Then I went to desks, and then it went to main window and a side
+    /// column"* — a stored preset applied on the way in, which is not what the
+    /// mode promises. With no arrange, `sync` step 3b gives each homeless window
+    /// a desk of its own.
+    #[test]
+    fn arriving_in_the_desks_mode_does_not_apply_an_arrangement() {
+        assert!(!should_arrange(ask(true, false, 0, Overflow::Desk, false)));
+        // …and a bench mode, which has nowhere but the bench, does.
+        assert!(should_arrange(ask(true, false, 0, Overflow::Park, false)));
+    }
+
+    /// ⭐ A fold that moved something means the parcel in view is being asked to
+    /// hold windows it was not holding — so a bench mode re-lays it. Without
+    /// this, *Desks → Tiled* with five one-window desks gives you one window on
+    /// screen and four named as *waiting*, which is the shape of the report
+    /// this whole arc started from.
+    #[test]
+    fn a_fold_that_moved_windows_re_lays_a_bench_surface() {
+        assert!(should_arrange(ask(false, false, 1, Overflow::Park, false)));
+        // …and a fold that moved NOTHING leaves the surface alone, which is
+        // what keeps *Desks ↔ Tiled* free when there is only one desk.
+        assert!(!should_arrange(ask(false, false, 0, Overflow::Park, false)));
+    }
+
+    /// An ordinary frame in a slot layout does nothing to the desk — the
+    /// property B-40 was closed by, stated over this decision.
+    #[test]
+    fn a_frame_nobody_asked_anything_of_never_arranges() {
+        for overflow in [Overflow::Park, Overflow::Desk] {
+            for shaped in [false, true] {
+                assert!(
+                    !should_arrange(ask(false, false, 0, overflow, shaped)),
+                    "{overflow:?} shaped={shaped}"
+                );
+            }
+        }
     }
 }

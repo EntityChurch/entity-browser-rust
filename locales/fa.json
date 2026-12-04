@@ -1033,9 +1033,9 @@
   "settings.windowing_mode": "چیدمان پنجره‌ها",
   "settings.windowing_mode.hint": "پنجره‌های باز چگونه چیده می‌شوند. صفحهٔ باریک همیشه پیمایش می‌شود.",
   "settings.windowing_mode.stack": "ستون پیمایشی",
-  "settings.windowing_mode.stack_desc": "پنجره‌ها در یک ستون قرار می‌گیرند، تازه‌ترین در بالا. برای دیدن بقیه پیمایش کنید.",
+  "settings.windowing_mode.stack_desc": "پنجره‌ها در یک ستون قرار می‌گیرند. برای دیدن بقیه پیمایش کنید.",
   "settings.windowing_mode.rows": "ردیف پیمایشی",
-  "settings.windowing_mode.rows_desc": "پنجره‌ها کنار هم قرار می‌گیرند، تازه‌ترین نخست، هر یک به ارتفاع کامل. برای دیدن بقیه به پهلو پیمایش کنید.",
+  "settings.windowing_mode.rows_desc": "پنجره‌ها کنار هم قرار می‌گیرند، هر یک به ارتفاع کامل. برای دیدن بقیه به پهلو پیمایش کنید.",
   "settings.windowing_mode.desktop": "هر بار یک پنجره",
   "settings.windowing_mode.desktop_desc": "یک پنجره تمام صفحه را پر می‌کند. بقیه در نوار وظیفه می‌مانند — برای نمایش روی یکی کلیک کنید.",
   "settings.windowing_mode.tiled": "کاشی‌شده با جاها",
@@ -1067,5 +1067,11 @@
   "taskbar.desk_title": "میز {n}. برای جابه‌جایی کلیک کنید.",
   "taskbar.desk_title_empty": "میز {n} — خالی. برای جابه‌جایی کلیک کنید.",
   "taskbar.desk_add": "میز جدید",
-  "taskbar.other_desk_title": "{title} — روی میز {desk} است. برای رفتن به آن کلیک کنید."
+  "taskbar.other_desk_title": "{title} — روی میز {desk} است. برای رفتن به آن کلیک کنید.",
+  "settings.new_window_at": "پنجره‌های تازه ظاهر می‌شوند",
+  "settings.new_window_at.hint": "پنجره‌ای که همین حالا باز کرده‌اید کجا می‌رود — در ستون، در ردیف، روی نوار وظیفه و در فهرست پنجره‌های باز. یک ترتیب برای همه.",
+  "settings.new_window_at.first": "نخست — در بالا یا لبهٔ آغازین",
+  "settings.new_window_at.last": "آخر — در پایین یا لبهٔ پایانی",
+  "settings.restore_windows": "وقتی برمی‌گردم پنجره‌هایم را دوباره باز کن",
+  "settings.restore_windows.hint": "دفعهٔ بعد که برنامه را باز کنید اعمال می‌شود. در حالت خاموش با صفحه‌ای تمیز شروع می‌کنید؛ چیزی حذف نمی‌شود، پس روشن کردن دوبارهٔ آن پنجره‌هایی که داشتید را برمی‌گرداند."
 }

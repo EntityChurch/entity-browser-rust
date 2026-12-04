@@ -84,6 +84,28 @@ pub struct SettingsState {
     /// instead of spawning a duplicate. Off by default (preserves the
     /// historical multi-instance behavior).
     pub singleton_windows: bool,
+    /// Re-open the previous session's windows at boot
+    /// ([`crate::app::EntityApp::restore_windows`]).
+    ///
+    /// ⭐ **ON by default, and the default came with the option.** The operator
+    /// asked for both halves in one breath: *"maybe that's a setting too, maybe
+    /// defaults it's on, but if a user just wants to every time they come, they
+    /// get a fresh clean slate, that's an option as well."*
+    ///
+    /// ⚠⚠ **`true` is the right ABSENT value and that is the opposite of this
+    /// struct's usual rule.** Every other bool here defaults to the historical
+    /// behaviour, because an absent field must not change what an existing
+    /// profile does. This one defaults to the NEW behaviour on purpose: the
+    /// historical behaviour is *"your windows vanish on reload"*, which is the
+    /// defect, and a returning profile has no stored value to honour. So the
+    /// absent case is a deliberate behaviour change for existing profiles —
+    /// toward the thing they were reporting as broken — rather than an
+    /// accidental one.
+    ///
+    /// ⚠ Off does **not** stop the index being written. The preference changes
+    /// what boot *does*, never what is *recorded*, so turning it back on gives
+    /// you the session you had rather than an empty one.
+    pub restore_windows: bool,
     /// The status bar's live performance gauges (`DESIGN-2026-09-16`).
     ///
     /// **On by default, and off is a real off:** this does not hide a gauge
@@ -119,6 +141,21 @@ pub struct SettingsState {
     /// Settings) even while `stack` is in force, so switching to tiled lands on
     /// the arrangement last chosen rather than resetting.
     pub tile_preset: String,
+    /// Where a newly-opened window appears in every list of windows
+    /// ([`crate::window_order::NewWindowAt`]) — stored as the stable key.
+    ///
+    /// ⚠ **A PRESENTATION preference, and nothing else is derived from it.** It
+    /// orders the scrolling column, the scrolling row, the taskbar's buttons,
+    /// the Open Windows list, an arrangement's tiles and the automatic fill —
+    /// all of which are *views* of a window set this value cannot change. In
+    /// particular it is not a durable sequence: spawn order lives in
+    /// `WindowManager::windows` and nothing here can reorder it, so flipping
+    /// this cannot move a window between desks or change which window a
+    /// remembered size belongs to.
+    ///
+    /// **Read in every mode**, like `tile_preset`, because four of the six
+    /// surfaces it orders exist in more than one mode.
+    pub new_window_at: String,
 }
 
 impl Default for SettingsState {
@@ -130,10 +167,16 @@ impl Default for SettingsState {
             auto_connect: false,
             show_inspector: true,
             singleton_windows: false,
+            // ON — see the field's note on why this one defaults to the NEW
+            // behaviour while every other bool here defaults to the old.
+            restore_windows: true,
             status_gauges: true,
             // Today's surface. Opting into a new arrangement is a choice.
             windowing_mode: crate::windowing_mode::WindowingMode::default().key().into(),
             tile_preset: crate::tiling::TilePreset::default().key().into(),
+            // The shipped behaviour of the one surface that had an opinion —
+            // the scrolling column put the newest window at the top.
+            new_window_at: crate::window_order::NewWindowAt::default().key().into(),
         }
     }
 }
@@ -182,6 +225,11 @@ impl SettingsState {
                         state.singleton_windows = b;
                     }
                 }
+                Some("restore_windows") => {
+                    if let Some(b) = v.as_bool() {
+                        state.restore_windows = b;
+                    }
+                }
                 Some("status_gauges") => {
                     if let Some(b) = v.as_bool() {
                         state.status_gauges = b;
@@ -205,6 +253,17 @@ impl SettingsState {
                         state.tile_preset = crate::tiling::TilePreset::from_key(s).key().into();
                     }
                 }
+                Some("new_window_at") => {
+                    if let Some(s) = v.as_text() {
+                        // Normalized through the enum, same reason as the two
+                        // above. ⚠ An entity written by a build that predates
+                        // this field simply has no `new_window_at` key, so the
+                        // `Default` above stands — which is the behaviour that
+                        // build shipped, so an older profile reads as unchanged.
+                        state.new_window_at =
+                            crate::window_order::NewWindowAt::from_key(s).key().into();
+                    }
+                }
                 _ => {}
             }
         }
@@ -219,9 +278,11 @@ impl SettingsState {
             "auto_connect" => entity_ecf::bool_val(self.auto_connect),
             "show_inspector" => entity_ecf::bool_val(self.show_inspector),
             "singleton_windows" => entity_ecf::bool_val(self.singleton_windows),
+            "restore_windows" => entity_ecf::bool_val(self.restore_windows),
             "status_gauges" => entity_ecf::bool_val(self.status_gauges),
             "windowing_mode" => entity_ecf::text(&self.windowing_mode),
-            "tile_preset" => entity_ecf::text(&self.tile_preset)
+            "tile_preset" => entity_ecf::text(&self.tile_preset),
+            "new_window_at" => entity_ecf::text(&self.new_window_at)
         });
         Entity::new("app/state/setting", data).unwrap()
     }
@@ -338,6 +399,15 @@ impl SettingsModel {
         self.write_state(peers, &state);
     }
 
+    /// Flip whether boot re-opens the previous session's windows. Read only on
+    /// the boot path, so flipping it changes the *next* boot and nothing on
+    /// screen now — which is why its control carries a hint saying so.
+    pub fn toggle_restore_windows(&self, peers: &Peers) {
+        let mut state = self.read_state(peers);
+        state.restore_windows = !state.restore_windows;
+        self.write_state(peers, &state);
+    }
+
     /// Choose how the window area arranges its windows. Takes the mode's stable
     /// key (the `<select>`'s value); an unknown one normalizes to `stack`
     /// rather than being stored verbatim.
@@ -352,6 +422,15 @@ impl SettingsModel {
     /// the tree.
     pub fn set_tile_preset(&self, peers: &Peers, key: &str) {
         set_tile_preset(peers, &self.peer_id, key);
+    }
+
+    /// Choose where a new window appears. Same contract as the two above — a
+    /// stable key in, normalized on the way to the tree
+    /// (`crate::window_order`).
+    pub fn set_new_window_at(&self, peers: &Peers, key: &str) {
+        let mut state = self.read_state(peers);
+        state.new_window_at = crate::window_order::NewWindowAt::from_key(key).key().into();
+        self.write_state(peers, &state);
     }
 
     // -- Session config (Site & Surface) — the startup-surface (peer, kind,
@@ -725,6 +804,7 @@ impl SettingsModel {
             show_inspector: state.show_inspector,
             auto_connect: state.auto_connect,
             singleton_windows: state.singleton_windows,
+            restore_windows: state.restore_windows,
             status_gauges: state.status_gauges,
             windowing_modes: {
                 let stored = crate::windowing_mode::WindowingMode::from_key(&state.windowing_mode);
@@ -755,14 +835,37 @@ impl SettingsModel {
                     })
                     .collect()
             },
-            // The arrangement control is only *useful* in tiled mode. Shown
-            // always and dimmed otherwise, rather than appearing and
-            // disappearing: a control that vanishes when you change a neighbour
-            // reads as a glitch, and the stored value matters before the mode
-            // is switched (it decides what you land on).
+            new_window_ats: {
+                let stored = crate::window_order::NewWindowAt::from_key(&state.new_window_at);
+                crate::window_order::NewWindowAt::ALL
+                    .into_iter()
+                    .map(|a| crate::views::settings::output::WindowingModeOption {
+                        value: a.key(),
+                        label: crate::i18n::t(a.label_key(), &[]),
+                        // The label names all four surfaces it moves; a second
+                        // line per option would repeat it twice.
+                        description: String::new(),
+                        selected: a == stored,
+                    })
+                    .collect()
+            },
+            // The arrangement control is only *useful* in a mode whose surface
+            // is divided into slots. Shown always and dimmed otherwise, rather
+            // than appearing and disappearing: a control that vanishes when you
+            // change a neighbour reads as a glitch, and the stored value matters
+            // before the mode is switched (it decides what you land on).
+            //
+            // ⚠⚠ **`parcelled()`, not `== Tiled`** — which was a real defect
+            // from the day *Desks* landed. Desks is the OTHER mode built out of
+            // slots and it applies the same arrangement, so this told anybody in
+            // it that the control they had just used was dormant. The axis
+            // question is the one to ask; the operator's *"the tile arrangements
+            // — obviously that's only relevant to the tiled ones"* is exactly
+            // right and *the tiled ones* is two modes, not one.
             tile_presets_in_force: crate::windowing_mode::effective_now(
                 crate::windowing_mode::WindowingMode::from_key(&state.windowing_mode),
-            ) == crate::windowing_mode::WindowingMode::Tiled,
+            )
+            .parcelled(),
             windowing_mode_overridden: {
                 // Say so when the screen is too narrow for what was asked for,
                 // rather than showing a selected mode that is not in force.
@@ -795,6 +898,87 @@ mod tests {
         assert!(!s.auto_connect);
         assert!(s.show_inspector);
         assert!(!s.singleton_windows, "multi-instance is the default");
+        assert!(
+            s.restore_windows,
+            "restoring the previous session's windows is the DEFAULT — the operator set the \
+             default with the option ('maybe defaults it's on'), and the historical behaviour \
+             this replaces is the defect, not a preference to preserve"
+        );
+    }
+
+    #[tokio::test]
+    async fn toggle_restore_windows_flips_value() {
+        let pm = pm();
+        let pid = pm.primary_peer_id().to_string();
+        let model = SettingsModel::new(1, pid.clone());
+        model.ensure_state(&pm);
+
+        model.toggle_restore_windows(&pm);
+        flush_writes().await;
+
+        let entity = pm.get_entity(&pid, &model.state_path(&pm)).unwrap();
+        assert!(
+            !SettingsState::from_entity(&entity).restore_windows,
+            "the toggle must persist OFF — it starts on, so a flip that did nothing would \
+             look identical to a flip that worked if this asserted `true`"
+        );
+    }
+
+    /// ⭐⭐ **BOTH COMPATIBILITY DIRECTIONS for `restore_windows`**, and the
+    /// backward one is the opposite of every other bool on this entity.
+    ///
+    /// The usual rule is that an absent field reads as the *historical*
+    /// behaviour, so an existing profile is unchanged. Here the historical
+    /// behaviour is *"your windows vanish on reload"* — the thing being fixed —
+    /// and a returning profile has no stored value to honour. So absent must
+    /// read **`true`**, which is a deliberate behaviour change for existing
+    /// profiles rather than an accidental one. This test is where that is
+    /// written down, because the natural edit (make it match its neighbours)
+    /// would silently un-ship the feature for everybody who already has a
+    /// settings entity — i.e. for every real user.
+    #[test]
+    fn the_restore_windows_field_is_compatible_in_both_directions() {
+        // ← BACKWARD: an entity an older build wrote has no `restore_windows`
+        //   key. Absent ⇒ ON.
+        let old = Entity::new(
+            "app/state/setting",
+            entity_ecf::to_ecf(&entity_ecf::cbor_map! {
+                "theme" => entity_ecf::text("light"),
+                "singleton_windows" => entity_ecf::bool_val(true)
+            }),
+        )
+        .unwrap();
+        let read = SettingsState::from_entity(&old);
+        assert!(
+            read.restore_windows,
+            "a profile written before the field existed must read as ON — see this test's note"
+        );
+        assert_eq!(read.theme, "light", "and its other fields must survive");
+        assert!(read.singleton_windows);
+
+        // → FORWARD: the field round-trips, and an unknown neighbour from a
+        //   later build does not take the rest of the entity with it.
+        let newer = Entity::new(
+            "app/state/setting",
+            entity_ecf::to_ecf(&entity_ecf::cbor_map! {
+                "theme" => entity_ecf::text("dark"),
+                "restore_windows" => entity_ecf::bool_val(false),
+                "some_field_from_a_later_build" => entity_ecf::text("whatever")
+            }),
+        )
+        .unwrap();
+        let read = SettingsState::from_entity(&newer);
+        assert!(!read.restore_windows, "an explicit OFF must survive the round trip");
+        assert_eq!(read.theme, "dark", "an unknown neighbour must not drop the rest");
+
+        // And a stored OFF must survive OUR OWN encoder, not just the decoder —
+        // a field missing from `to_entity` reads back as the default, which for
+        // this one means the setting silently turns itself back on.
+        let off = SettingsState { restore_windows: false, ..Default::default() };
+        assert!(
+            !SettingsState::from_entity(&off.to_entity()).restore_windows,
+            "to_entity must carry the field, or OFF resurrects as ON on the next read"
+        );
     }
 
     #[tokio::test]
@@ -811,6 +995,76 @@ mod tests {
         assert!(SettingsState::from_entity(&entity).singleton_windows);
     }
 
+    /// ⭐⭐ **BOTH COMPATIBILITY DIRECTIONS for the new `new_window_at` field.**
+    ///
+    /// The settings entity is a durable shape on a real profile, so adding a
+    /// field to it is a change to something somebody else's bytes are read back
+    /// from — the same obligation `window_size`'s
+    /// `a_row_with_only_a_width_survives_a_build_that_does_not_know_about_widths`
+    /// carries, and for the same reason. Two directions, and both of them are
+    /// silent failures if they break: a demoted preference reads as *"the
+    /// setting did not save"*, and a dropped neighbour reads as *"my theme
+    /// reset itself"*.
+    ///
+    /// ⚠ The decoder is a **field-by-field match with a `_ => {}` arm**, so an
+    /// unknown key is ignored rather than failing the whole entity. That is
+    /// what makes the forward direction work at all; this says so where a
+    /// change to that arm would be caught.
+    #[test]
+    fn the_new_window_order_field_is_compatible_in_both_directions() {
+        // ← BACKWARD: an entity an older build wrote has no `new_window_at`
+        //   key at all, so the default must stand — and the default is that
+        //   build's own behaviour, so the profile reads as unchanged.
+        let old = Entity::new(
+            "app/state/setting",
+            entity_ecf::to_ecf(&entity_ecf::cbor_map! {
+                "theme" => entity_ecf::text("light"),
+                "windowing_mode" => entity_ecf::text("tiled"),
+                "tile_preset" => entity_ecf::text("grid")
+            }),
+        )
+        .unwrap();
+        let read = SettingsState::from_entity(&old);
+        assert_eq!(
+            read.new_window_at,
+            crate::window_order::NewWindowAt::default().key(),
+            "a profile written before the field existed must read as the default"
+        );
+        assert_eq!(read.theme, "light", "and its other fields must survive");
+        assert_eq!(read.windowing_mode, "tiled");
+
+        // → FORWARD: an entity THIS build wrote, read by a decoder that does
+        //   not know the key. Simulated the only way a single build can: assert
+        //   the unknown-key arm exists by feeding one in and checking that
+        //   nothing else was lost.
+        let newer = Entity::new(
+            "app/state/setting",
+            entity_ecf::to_ecf(&entity_ecf::cbor_map! {
+                "theme" => entity_ecf::text("dark"),
+                "new_window_at" => entity_ecf::text("last"),
+                "some_field_from_a_later_build" => entity_ecf::text("whatever")
+            }),
+        )
+        .unwrap();
+        let read = SettingsState::from_entity(&newer);
+        assert_eq!(read.new_window_at, "last", "the field itself round-trips");
+        assert_eq!(read.theme, "dark", "an unknown neighbour must not drop the rest");
+
+        // …and a value neither build knows normalizes rather than being stored
+        // verbatim, so nothing downstream matches on a string it cannot handle.
+        let junk = Entity::new(
+            "app/state/setting",
+            entity_ecf::to_ecf(&entity_ecf::cbor_map! {
+                "new_window_at" => entity_ecf::text("sideways")
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            SettingsState::from_entity(&junk).new_window_at,
+            crate::window_order::NewWindowAt::default().key()
+        );
+    }
+
     #[test]
     fn state_round_trip() {
         let s = SettingsState {
@@ -820,11 +1074,16 @@ mod tests {
             auto_connect: true,
             show_inspector: false,
             singleton_windows: true,
+            // Non-default on purpose (it defaults to ON): a round trip
+            // through the default value proves nothing about the field
+            // being carried.
+            restore_windows: false,
             // Non-default on purpose: a round trip through the default value
             // proves nothing about the field being carried.
             status_gauges: false,
             windowing_mode: crate::windowing_mode::WindowingMode::Solo.key().into(),
             tile_preset: crate::tiling::TilePreset::Grid.key().into(),
+            new_window_at: crate::window_order::NewWindowAt::Last.key().into(),
         };
         let e = s.to_entity();
         let s2 = SettingsState::from_entity(&e);
@@ -858,11 +1117,16 @@ mod tests {
             auto_connect: true,
             show_inspector: false,
             singleton_windows: true,
+            // Non-default on purpose (it defaults to ON): a round trip
+            // through the default value proves nothing about the field
+            // being carried.
+            restore_windows: false,
             // Non-default on purpose: a round trip through the default value
             // proves nothing about the field being carried.
             status_gauges: false,
             windowing_mode: crate::windowing_mode::WindowingMode::Solo.key().into(),
             tile_preset: crate::tiling::TilePreset::Grid.key().into(),
+            new_window_at: crate::window_order::NewWindowAt::Last.key().into(),
         };
         let path = crate::app_paths::settings_path(crate::app_paths::APP_ID, &pid, SETTINGS_PATH);
         let ctx = pm.test_seed_ctx(&pid);

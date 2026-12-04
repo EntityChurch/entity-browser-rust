@@ -1025,9 +1025,9 @@
   "settings.windowing_mode": "Tata letak jendela",
   "settings.windowing_mode.hint": "Bagaimana jendela yang terbuka ditata. Layar sempit selalu menggulir.",
   "settings.windowing_mode.stack": "Kolom bergulir",
-  "settings.windowing_mode.stack_desc": "Jendela berada dalam satu kolom, yang terbaru di atas. Gulir untuk mencapai sisanya.",
+  "settings.windowing_mode.stack_desc": "Jendela berada dalam satu kolom. Gulir untuk mencapai sisanya.",
   "settings.windowing_mode.rows": "Baris bergulir",
-  "settings.windowing_mode.rows_desc": "Jendela berjajar berdampingan, yang terbaru di depan, masing-masing setinggi penuh. Gulir ke samping untuk mencapai sisanya.",
+  "settings.windowing_mode.rows_desc": "Jendela berjajar berdampingan, masing-masing setinggi penuh. Gulir ke samping untuk mencapai sisanya.",
   "settings.windowing_mode.desktop": "Satu jendela sekaligus",
   "settings.windowing_mode.desktop_desc": "Satu jendela mengisi layar. Sisanya menunggu di bilah tugas — klik salah satu untuk menampilkannya.",
   "settings.windowing_mode.tiled": "Tersusun dengan petak",
@@ -1059,5 +1059,11 @@
   "taskbar.desk_title": "Meja {n}. Klik untuk berpindah.",
   "taskbar.desk_title_empty": "Meja {n} — kosong. Klik untuk berpindah.",
   "taskbar.desk_add": "Meja baru",
-  "taskbar.other_desk_title": "{title} — ada di meja {desk}. Klik untuk ke sana."
+  "taskbar.other_desk_title": "{title} — ada di meja {desk}. Klik untuk ke sana.",
+  "settings.new_window_at": "Jendela baru muncul",
+  "settings.new_window_at.hint": "Ke mana jendela yang baru Anda buka pergi — di kolom, di baris, di bilah tugas, dan di daftar jendela terbuka. Satu urutan untuk semuanya.",
+  "settings.new_window_at.first": "Pertama — di atas atau di tepi depan",
+  "settings.new_window_at.last": "Terakhir — di bawah atau di tepi belakang",
+  "settings.restore_windows": "Buka kembali jendela saya saat saya kembali",
+  "settings.restore_windows.hint": "Berlaku saat Anda membuka aplikasi berikutnya. Saat nonaktif, Anda memulai dengan permukaan bersih; tidak ada yang dihapus, jadi mengaktifkannya kembali akan memulihkan jendela yang Anda miliki."
 }

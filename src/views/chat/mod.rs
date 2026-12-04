@@ -132,6 +132,41 @@ impl ChatWindow {
                 for prefix in window.model.subscription_prefixes() {
                     pm.watch_prefix(&mut window.watch, &window.peer_id, prefix);
                 }
+                // ⭐⭐ The CONNECTIONS registry — what the *start a chat* picker
+                // is built from (`ChatModel::view`'s `startable`, via
+                // `connections::read_connections`, which reads the **system**
+                // peer). **This window read it and subscribed nothing covering
+                // it** until 2026-10-29.
+                //
+                // On the Worker arm a sync `tree_listing` answers from the
+                // per-prefix cache mirror, which holds only prefixes some
+                // `watch_prefix` has primed — so the picker read **empty** and
+                // the surface said *"Connect to a peer (Peer Connections) to
+                // start a chat"* to somebody who already had one. ⚠ That copy
+                // is doubly unfortunate: it is false, and it names the window
+                // whose presence *accidentally fixes it* — `Peer Connections`,
+                // `System Overview`, `Execute Console` and `File Transfer` all
+                // subscribe this prefix, so whether Chat worked depended on
+                // which other window you happened to have open.
+                //
+                // Same call, same peer and the same reason as those four; the
+                // one next door spells the rationale out at length. Found by
+                // the `audit-worker-reads` lamp in the whole-app sweep
+                // (`AUDIT-2026-10-29-c`), as the one uncovered read of eight
+                // that does not self-heal.
+                //
+                // ⚠ Ungated on purpose: a connection appearing or going away
+                // *should* re-render the picker, and this window holds no
+                // iframe and no untracked input, so a rebuild costs nothing
+                // (the composer is a draft-tracked `text_input`).
+                {
+                    let sys_pid = pm.system_peer_id().to_string();
+                    pm.watch_prefix(
+                        &mut window.watch,
+                        &sys_pid,
+                        crate::app_paths::connections_prefix(crate::app_paths::APP_ID, &sys_pid),
+                    );
+                }
                 // The kernel liveness surface the header's reachability chips
                 // render from. Every surface that shows connection state owes
                 // this call; the reasons it is load-bearing (and silent when

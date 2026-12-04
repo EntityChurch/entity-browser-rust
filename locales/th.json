@@ -1025,9 +1025,9 @@
   "settings.windowing_mode": "การจัดเรียงหน้าต่าง",
   "settings.windowing_mode.hint": "วิธีจัดเรียงหน้าต่างที่เปิดอยู่ หน้าจอแคบจะเลื่อนเสมอ",
   "settings.windowing_mode.stack": "คอลัมน์แบบเลื่อน",
-  "settings.windowing_mode.stack_desc": "หน้าต่างเรียงอยู่ในคอลัมน์เดียว ใหม่สุดอยู่บนสุด เลื่อนเพื่อดูที่เหลือ",
+  "settings.windowing_mode.stack_desc": "หน้าต่างเรียงอยู่ในคอลัมน์เดียว เลื่อนเพื่อดูที่เหลือ",
   "settings.windowing_mode.rows": "แถวแบบเลื่อน",
-  "settings.windowing_mode.rows_desc": "หน้าต่างเรียงเคียงกัน ใหม่สุดอยู่หน้าสุด แต่ละบานเต็มความสูง เลื่อนไปด้านข้างเพื่อดูที่เหลือ",
+  "settings.windowing_mode.rows_desc": "หน้าต่างเรียงเคียงกัน แต่ละบานเต็มความสูง เลื่อนไปด้านข้างเพื่อดูที่เหลือ",
   "settings.windowing_mode.desktop": "ครั้งละหนึ่งหน้าต่าง",
   "settings.windowing_mode.desktop_desc": "หน้าต่างเดียวเต็มหน้าจอ ส่วนที่เหลืออยู่ในแถบงาน — คลิกเพื่อแสดง",
   "settings.windowing_mode.tiled": "เรียงเป็นช่อง",
@@ -1059,5 +1059,11 @@
   "taskbar.desk_title": "โต๊ะ {n} คลิกเพื่อสลับ",
   "taskbar.desk_title_empty": "โต๊ะ {n} — ว่าง คลิกเพื่อสลับ",
   "taskbar.desk_add": "โต๊ะใหม่",
-  "taskbar.other_desk_title": "{title} — อยู่บนโต๊ะ {desk} คลิกเพื่อไปที่นั่น"
+  "taskbar.other_desk_title": "{title} — อยู่บนโต๊ะ {desk} คลิกเพื่อไปที่นั่น",
+  "settings.new_window_at": "หน้าต่างใหม่จะปรากฏ",
+  "settings.new_window_at.hint": "หน้าต่างที่คุณเพิ่งเปิดจะไปอยู่ที่ใด — ในคอลัมน์ ในแถว บนแถบงาน และในรายการหน้าต่างที่เปิดอยู่ ลำดับเดียวสำหรับทั้งหมด",
+  "settings.new_window_at.first": "อันแรก — ด้านบนหรือขอบด้านหน้า",
+  "settings.new_window_at.last": "อันสุดท้าย — ด้านล่างหรือขอบด้านหลัง",
+  "settings.restore_windows": "เปิดหน้าต่างของฉันอีกครั้งเมื่อฉันกลับมา",
+  "settings.restore_windows.hint": "มีผลในครั้งถัดไปที่คุณเปิดแอป เมื่อปิดอยู่ คุณจะเริ่มด้วยพื้นที่ว่าง ไม่มีอะไรถูกลบ ดังนั้นการเปิดใช้อีกครั้งจะคืนหน้าต่างที่คุณมีอยู่"
 }

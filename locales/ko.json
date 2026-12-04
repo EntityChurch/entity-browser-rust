@@ -1025,9 +1025,9 @@
   "settings.windowing_mode": "창 배치",
   "settings.windowing_mode.hint": "열린 창을 배치하는 방식입니다. 좁은 화면은 항상 스크롤합니다.",
   "settings.windowing_mode.stack": "스크롤 열",
-  "settings.windowing_mode.stack_desc": "창이 한 열에 쌓이며 새 창이 위에 옵니다. 나머지는 스크롤해서 봅니다.",
+  "settings.windowing_mode.stack_desc": "창이 한 열에 쌓입니다. 나머지는 스크롤해서 봅니다.",
   "settings.windowing_mode.rows": "스크롤 행",
-  "settings.windowing_mode.rows_desc": "창이 나란히 놓이며 새 창이 앞에 오고, 각 창은 높이를 가득 채웁니다. 나머지는 옆으로 스크롤해서 봅니다.",
+  "settings.windowing_mode.rows_desc": "창이 나란히 놓이고, 각 창은 높이를 가득 채웁니다. 나머지는 옆으로 스크롤해서 봅니다.",
   "settings.windowing_mode.desktop": "한 번에 창 하나",
   "settings.windowing_mode.desktop_desc": "창 하나가 화면을 채웁니다. 나머지는 작업 표시줄에 있으며, 클릭하면 나타납니다.",
   "settings.windowing_mode.tiled": "타일 — 칸 방식",
@@ -1059,5 +1059,11 @@
   "taskbar.desk_title": "데스크 {n}. 클릭하면 전환합니다.",
   "taskbar.desk_title_empty": "데스크 {n} — 비어 있음. 클릭하면 전환합니다.",
   "taskbar.desk_add": "새 데스크",
-  "taskbar.other_desk_title": "{title} — 데스크 {desk}에 있습니다. 클릭하면 그곳으로 갑니다."
+  "taskbar.other_desk_title": "{title} — 데스크 {desk}에 있습니다. 클릭하면 그곳으로 갑니다.",
+  "settings.new_window_at": "새 창이 나타나는 위치",
+  "settings.new_window_at.hint": "방금 연 창이 어디에 들어가는지 — 열, 행, 작업 표시줄, 열린 창 목록에서. 모두 같은 순서를 씁니다.",
+  "settings.new_window_at.first": "맨 앞 — 위쪽 또는 시작 가장자리",
+  "settings.new_window_at.last": "맨 뒤 — 아래쪽 또는 끝 가장자리",
+  "settings.restore_windows": "다시 돌아오면 내 창을 다시 열기",
+  "settings.restore_windows.hint": "앱을 다음에 열 때 적용됩니다. 끄면 빈 화면에서 시작합니다. 아무것도 삭제되지 않으므로 다시 켜면 이전 창이 복원됩니다."
 }

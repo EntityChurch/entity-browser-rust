@@ -1041,9 +1041,9 @@
   "settings.windowing_mode": "Rozvržení oken",
   "settings.windowing_mode.hint": "Jak jsou rozvržena otevřená okna. Úzká obrazovka se vždy posouvá.",
   "settings.windowing_mode.stack": "Posuvný sloupec",
-  "settings.windowing_mode.stack_desc": "Okna jsou v jednom sloupci, nejnovější nahoře. K ostatním se dostanete posouváním.",
+  "settings.windowing_mode.stack_desc": "Okna jsou v jednom sloupci. K ostatním se dostanete posouváním.",
   "settings.windowing_mode.rows": "Posuvná řada",
-  "settings.windowing_mode.rows_desc": "Okna stojí vedle sebe, nejnovější jako první, každé v plné výšce. K ostatním se dostanete posouváním do strany.",
+  "settings.windowing_mode.rows_desc": "Okna stojí vedle sebe, každé v plné výšce. K ostatním se dostanete posouváním do strany.",
   "settings.windowing_mode.desktop": "Jedno okno v jednu chvíli",
   "settings.windowing_mode.desktop_desc": "Jedno okno zaplní obrazovku. Ostatní čekají na hlavním panelu — kliknutím je zobrazíte.",
   "settings.windowing_mode.tiled": "Dlaždice s místy",
@@ -1075,5 +1075,11 @@
   "taskbar.desk_title": "Plocha {n}. Kliknutím přepnete.",
   "taskbar.desk_title_empty": "Plocha {n} — prázdná. Kliknutím přepnete.",
   "taskbar.desk_add": "Nová plocha",
-  "taskbar.other_desk_title": "{title} — na ploše {desk}. Kliknutím tam přejdete."
+  "taskbar.other_desk_title": "{title} — na ploše {desk}. Kliknutím tam přejdete.",
+  "settings.new_window_at": "Nová okna se objeví",
+  "settings.new_window_at.hint": "Kam půjde okno, které jste právě otevřeli — ve sloupci, v řadě, na hlavním panelu a v seznamu otevřených okien. Jedno pořadí pro všechny.",
+  "settings.new_window_at.first": "Jako první — nahoře nebo na náběžné straně",
+  "settings.new_window_at.last": "Jako poslední — dole nebo na odvrácené straně",
+  "settings.restore_windows": "Po návratu znovu otevřít moje okna",
+  "settings.restore_windows.hint": "Použije se při příštím otevření aplikace. Vypnuto začínáte s čistou plochou; nic se nemaže, takže opětovným zapnutím se okna, která jste měli, obnoví."
 }

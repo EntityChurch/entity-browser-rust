@@ -1033,9 +1033,9 @@
   "settings.windowing_mode": "Disposición de ventanas",
   "settings.windowing_mode.hint": "Cómo se distribuyen las ventanas abiertas. Una pantalla estrecha siempre se desplaza.",
   "settings.windowing_mode.stack": "Columna desplazable",
-  "settings.windowing_mode.stack_desc": "Las ventanas van en una columna, la más reciente primero. Desplázate para ver el resto.",
+  "settings.windowing_mode.stack_desc": "Las ventanas van en una columna. Desplázate para ver el resto.",
   "settings.windowing_mode.rows": "Fila desplazable",
-  "settings.windowing_mode.rows_desc": "Las ventanas van una al lado de otra, la más reciente primero, cada una a toda altura. Desplázate en horizontal para ver el resto.",
+  "settings.windowing_mode.rows_desc": "Las ventanas van una al lado de otra, cada una a toda altura. Desplázate en horizontal para ver el resto.",
   "settings.windowing_mode.desktop": "Una ventana a la vez",
   "settings.windowing_mode.desktop_desc": "Una ventana ocupa la pantalla. El resto espera en la barra de tareas: haz clic en una para mostrarla.",
   "settings.windowing_mode.tiled": "Mosaico con huecos",
@@ -1067,5 +1067,11 @@
   "taskbar.desk_title": "Escritorio {n}. Haz clic para cambiar.",
   "taskbar.desk_title_empty": "Escritorio {n}: vacío. Haz clic para cambiar.",
   "taskbar.desk_add": "Nuevo escritorio",
-  "taskbar.other_desk_title": "{title}: está en el escritorio {desk}. Haz clic para ir allí."
+  "taskbar.other_desk_title": "{title}: está en el escritorio {desk}. Haz clic para ir allí.",
+  "settings.new_window_at": "Las ventanas nuevas aparecen",
+  "settings.new_window_at.hint": "Dónde va una ventana que acabas de abrir: en la columna, en la fila, en la barra de tareas y en la lista de ventanas abiertas. Un solo orden para todas.",
+  "settings.new_window_at.first": "Primero: arriba o en el borde inicial",
+  "settings.new_window_at.last": "Último: abajo o en el borde final",
+  "settings.restore_windows": "Volver a abrir mis ventanas cuando regrese",
+  "settings.restore_windows.hint": "Se aplica la próxima vez que abra la aplicación. Desactivado, empieza con una superficie limpia; no se elimina nada, así que al volver a activarlo se restauran las ventanas que tenía."
 }

@@ -1033,9 +1033,9 @@
   "settings.windowing_mode": "विंडो व्यवस्था",
   "settings.windowing_mode.hint": "खुली विंडो कैसे व्यवस्थित होती हैं। संकरी स्क्रीन सदैव स्क्रॉल करती है।",
   "settings.windowing_mode.stack": "स्क्रॉल होता स्तंभ",
-  "settings.windowing_mode.stack_desc": "विंडो एक स्तंभ में रहती हैं, नवीनतम सबसे ऊपर। बाकी तक पहुँचने के लिए स्क्रॉल करें।",
+  "settings.windowing_mode.stack_desc": "विंडो एक स्तंभ में रहती हैं। बाकी तक पहुँचने के लिए स्क्रॉल करें।",
   "settings.windowing_mode.rows": "स्क्रॉल होती पंक्ति",
-  "settings.windowing_mode.rows_desc": "विंडो एक-दूसरे के बगल में रहती हैं, नवीनतम पहले, हर एक पूरी ऊँचाई में। बाकी तक पहुँचने के लिए बगल में स्क्रॉल करें।",
+  "settings.windowing_mode.rows_desc": "विंडो एक-दूसरे के बगल में रहती हैं, हर एक पूरी ऊँचाई में। बाकी तक पहुँचने के लिए बगल में स्क्रॉल करें।",
   "settings.windowing_mode.desktop": "एक बार में एक विंडो",
   "settings.windowing_mode.desktop_desc": "एक विंडो पूरी स्क्रीन भरती है। बाकी टास्कबार में रहती हैं — दिखाने के लिए किसी पर क्लिक करें।",
   "settings.windowing_mode.tiled": "जगहों के साथ टाइल",
@@ -1067,5 +1067,11 @@
   "taskbar.desk_title": "डेस्क {n}। बदलने के लिए क्लिक करें।",
   "taskbar.desk_title_empty": "डेस्क {n} — खाली। बदलने के लिए क्लिक करें।",
   "taskbar.desk_add": "नया डेस्क",
-  "taskbar.other_desk_title": "{title} — डेस्क {desk} पर है। वहाँ जाने के लिए क्लिक करें।"
+  "taskbar.other_desk_title": "{title} — डेस्क {desk} पर है। वहाँ जाने के लिए क्लिक करें।",
+  "settings.new_window_at": "नई विंडो दिखती हैं",
+  "settings.new_window_at.hint": "अभी खोली गई विंडो कहाँ जाएगी — स्तंभ में, पंक्ति में, टास्कबार में और खुली विंडो की सूची में। सभी के लिए एक ही क्रम।",
+  "settings.new_window_at.first": "पहले — सबसे ऊपर या अग्र किनारे पर",
+  "settings.new_window_at.last": "अंत में — सबसे नीचे या पिछले किनारे पर",
+  "settings.restore_windows": "जब मैं लौटूँ तो मेरी विंडो फिर से खोलें",
+  "settings.restore_windows.hint": "अगली बार ऐप खोलने पर लागू होगा। बंद होने पर आप एक साफ़ सतह से शुरू करते हैं; कुछ भी मिटाया नहीं जाता, इसलिए इसे फिर चालू करने पर आपकी पिछली विंडो वापस आ जाती हैं।"
 }

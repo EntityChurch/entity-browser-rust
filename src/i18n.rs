@@ -1226,6 +1226,22 @@ pub const EN: &[(&str, Message)] = &[
             "Single-instance windows: focus an open window instead of opening a duplicate",
         ),
     ),
+    (
+        "settings.restore_windows",
+        Message::Simple("Re-open my windows when I come back"),
+    ),
+    (
+        // Says BOTH halves on purpose. "Applies next time" because the setting
+        // is read only on the boot path, so flipping it changes nothing on
+        // screen now; and what OFF actually means, because "fresh slate" has to
+        // be distinguishable from "your work is discarded" — nothing is closed
+        // and nothing is deleted.
+        "settings.restore_windows.hint",
+        Message::Simple(
+            "Applies the next time you open the app. Off starts you with a clean surface; \
+             nothing is deleted, so turning it back on restores the windows you had.",
+        ),
+    ),
     ("tooltip.minimize_window", Message::Simple("Minimize to the taskbar")),
     // -- The taskbar (desktop / tiled arrangements) --
     ("taskbar.start", Message::Simple("Menu")),
@@ -1249,9 +1265,14 @@ pub const EN: &[(&str, Message)] = &[
     // is help about one option filed under all of them (AP56's shape, one
     // surface out): *"how slots work is irrelevant if I'm using a scrolling
     // column."* Each says what the option IS and nothing about the others.
+    // ⚠ Neither of the two scrolling descriptions says *newest first* any
+    // more, and that is a correction rather than a trim: which end a new window
+    // arrives at is a preference now (`settings.new_window_at`), so a
+    // description that named one of the two answers was telling half the people
+    // reading it something false about their own screen.
     (
         "settings.windowing_mode.stack_desc",
-        Message::Simple("Windows sit in one column, newest first. Scroll to reach the rest."),
+        Message::Simple("Windows sit in one column. Scroll to reach the rest."),
     ),
     // ⚠ *Scrolling row* is the deliberate twin of *Scrolling column* above —
     // see `WindowingMode::Rows` for why the near-collision with the tile
@@ -1260,8 +1281,8 @@ pub const EN: &[(&str, Message)] = &[
     (
         "settings.windowing_mode.rows_desc",
         Message::Simple(
-            "Windows sit side by side, newest first, each one full height. Scroll sideways \
-             to reach the rest.",
+            "Windows sit side by side, each one full height. Scroll sideways to reach \
+             the rest.",
         ),
     ),
     // ⚠ Was "Desktop with taskbar", which stopped being true the day the tiled
@@ -1323,6 +1344,20 @@ pub const EN: &[(&str, Message)] = &[
         "settings.tile_preset.hint_dormant",
         Message::Simple("Used by the tiled arrangement. Stored now, applied when you switch to it."),
     ),
+    // ⭐ Where a new window appears (`crate::window_order`). The label names
+    // the question; the two options name the SURFACES they move, because the
+    // whole point of the preference is that it moves all of them together —
+    // five of them used to disagree with nothing on screen saying so.
+    ("settings.new_window_at", Message::Simple("New windows appear")),
+    (
+        "settings.new_window_at.hint",
+        Message::Simple(
+            "Where a window you just opened goes — in the column, in the row, on the \
+             taskbar and in the Open Windows list. One order for all of them.",
+        ),
+    ),
+    ("settings.new_window_at.first", Message::Simple("First — at the top or the leading edge")),
+    ("settings.new_window_at.last", Message::Simple("Last — at the bottom or the trailing edge")),
     ("settings.tile_preset.columns", Message::Simple("Columns")),
     ("settings.tile_preset.rows", Message::Simple("Rows")),
     ("settings.tile_preset.main_left", Message::Simple("Main window and a side column")),

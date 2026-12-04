@@ -41,20 +41,21 @@ worked instances the framework was reconciled from** — D1–D11 there are the 
 D12–D16 here are ours, earned on our own bugs.
 - **Disciplines** (invariants — the *what*):
   `docs/architecture/specs/DISCIPLINE-REFRAME-BROWSER-SUBSTRATE.md` —
-  D1–D16 and D19–D21 ratified, plus **D23** (no unbounded network await on the boot
-  path — ratified 2026-08-27 on a reproduced run, with all three enforcement points)
-  **D24** (any durable copy of someone else's bytes is a cache and needs a currency
-  trigger — ratified 2026-08-29 on a gate observed red, with both enforcement points)
+  D1–D16 and D19–D21 ratified, plus **D23** (no unbounded network await on the boot path)
+  **D24** (any durable copy of someone else's bytes is a cache and needs a currency trigger)
   **D25** (a refreshable value carries who set it; a heuristic on the value is not
-  provenance — ratified 2026-09-02 on two instances in different subsystems, with both
-  enforcement points, and **on the ladder's early-promotion terms**: reviewed against a
-  third instance found by someone else, removed if unearned within a release cycle)
-  and **D26** (a rig may not hand the product a premise that expired: a fixture that pins a
-  clock pins its validity window too, and writes the expiry where a person will see it —
-  ratified 2026-10-14 on two instances, the first found a year late by another seat, with
-  three enforcement points, two of them falsified); candidates at D17, D18, D22. The
-  per-diff review questions (nine + 5b), anti-pattern catalog AP1–AP60 (AP54–AP56 live in
-  this file; AP57–AP60 in the charter).
+  provenance — on the ladder's **early-promotion terms**, so it is removed if unearned
+  within a release cycle)
+  **D26** (a rig may not hand the product a premise that expired: a fixture that pins a
+  clock pins its validity window too, and writes the expiry where a person will see it)
+  and **D27** (a synchronous read of shared state is a read of a SUBSCRIPTION; coverage
+  belongs to the live subscription set, not to the surface reading — *"it works when I try
+  it"* is the symptom, because the usual reason is that **another window** subscribed the
+  prefix. ⚠ The converse is half the rule: an uncovered read is **not** automatically a
+  defect); candidates at D17, D18, D22. **Every entry carries its own ratification terms,
+  enforcement points and converse — read the entry, never this line.** The per-diff review
+  questions (nine + 5b), anti-pattern catalog AP1–AP67 (AP54–AP56 live in this file;
+  AP57–AP67 in the charter).
 - **Doctrines** (Feature/Audit procedures — the *how*):
   `docs/architecture/specs/DOCTRINES-BROWSER-SUBSTRATE.md` — open the Feature
   Development Doctrine (F0–F8) for "build X", the Audit Doctrine (A0–A12) for "Y is broken".
@@ -102,7 +103,7 @@ must make us stronger, not weaker*).
 ```bash
 make test          # native unit/integration suite, all test binaries
 make test-tauri    # the src-tauri backend suite (workspace-excluded from `make test`)
-make lint          # Clippy + the UI/i18n/boot-fetch/tree-hygiene linters
+make lint          # Clippy + the UI/i18n/boot-fetch/tree-hygiene/agents-size linters
 make wasm          # WASM debug → dist/   ← MANDATORY after every change
 make wasm-release  # WASM release → dist/ (opt-level=z + LTO + wasm-opt -Oz)
 make serve         # serve dist/ on :8081 (plain browser, no Tauri). Every serve target
@@ -190,14 +191,13 @@ false regression. The headless spelling is `env -u WAYLAND_DISPLAY -u DISPLAY ma
 
 ## The earned-lesson ledger — `docs/agents/memory/`
 
-**180 earned lessons live in `docs/agents/memory/`, opened by trigger and never read end to
-end.** 128 of them were in this file under a heading that described none of them — **AP56**, *a
-fact filed under the exception is not filed under the rule*, which this charter taught about
-itself. The measurements are in the memory `INDEX.md`.
+**Earned lessons live in `docs/agents/memory/`, opened by trigger and never read end to end.**
+Most were in this file under a heading that described none of them — **AP56**, *a fact filed
+under the exception is not filed under the rule*, which this charter taught about itself.
 
-**Enter through [`docs/agents/memory/INDEX.md`](docs/agents/memory/INDEX.md).** Every entry was
-earned by a shipped bug, a measurement, or a gate that was falsified; the move was verbatim and
-the dates are unchanged.
+**Enter through [`docs/agents/memory/INDEX.md`](docs/agents/memory/INDEX.md)**, which carries the
+counts. Every entry was earned by a shipped bug, a measurement, or a falsified gate; the move was
+verbatim and the dates are unchanged.
 
 | open this | when you are about to… |
 |---|---|
@@ -309,15 +309,12 @@ new area file, not for an appendix here.
 ## Before you report the state of this repo: `git worktree list`
 
 **This repo has more than one worktree**, and a state claim scoped to one branch is not a
-claim about the repo. That mistake has been made here in both directions — once as a
-pessimistic claim (a capability filed as missing, read off a stale `Makefile` comment,
-when it was already on `dev`) and once as an optimistic one that still misdirected ("go
-look in the other worktree" for something already underfoot).
-
+claim about the repo — a mistake made here in both directions.
 **Run `git worktree list`, `git branch -a` and `git merge-base --is-ancestor` before
-answering "do we have X", and quote what you ran.** The same applies to sibling repos:
-`git log --all -S<symbol>` across every checkout before any claim about another repo's
-state — a feature living on an unmerged branch reads as a feature nobody built.
+answering "do we have X", and quote what you ran.** Same for sibling repos:
+`git log --all -S<symbol>` across every checkout first — a feature on an unmerged branch
+reads as a feature nobody built. Both instances:
+[`cross-repo-routing-and-claims`](docs/agents/memory/cross-repo-routing-and-claims.md).
 
 ## Repo gotchas — read before you touch one of these areas
 

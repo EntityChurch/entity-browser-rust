@@ -731,8 +731,14 @@ settings.language bd721eec9ee34e1a translated
 settings.language.hint 03474aa3aede4112 translated
 settings.lockdown_active 1437a173ef3eb9c6 translated
 settings.network 391e3be476da79fc translated
+settings.new_window_at 632b21137ee6954e translated
+settings.new_window_at.first 7ce5a173eb112b62 translated
+settings.new_window_at.hint d64bddb9d35b0d72 translated
+settings.new_window_at.last d46634d47b719a28 translated
 settings.no_targets 6b6e640db8775ac0 translated
 settings.rendering 1c851c1c686c9719 translated
+settings.restore_windows 20da4458c7d12799 translated
+settings.restore_windows.hint ce849e306d095dec translated
 settings.show_inspector 2f7741b0f2ffb4c5 translated
 settings.show_toggle b7bd658afe05cc04 translated
 settings.singleton_windows 5b135183d0e290ca translated
@@ -757,9 +763,9 @@ settings.windowing_mode.desktop_desc 85fce6323e1a6e11 translated
 settings.windowing_mode.hint c68c15433cd31416 translated
 settings.windowing_mode.narrow_override 2d6edd899e5ce40e translated
 settings.windowing_mode.rows d385cc371847a547 translated
-settings.windowing_mode.rows_desc 0cfc6333e756028d translated
+settings.windowing_mode.rows_desc 91c685f6fcd559d3 translated
 settings.windowing_mode.stack 0d197ffabd71c2ee translated
-settings.windowing_mode.stack_desc 9de713cb7ad9317f translated
+settings.windowing_mode.stack_desc a0e2425ebd8e963f translated
 settings.windowing_mode.tiled dcee7917e9c570e0 translated
 settings.windowing_mode.tiled_desc 0faed98ae5ea1fc9 translated
 settings.windows dc7ed73f8d7055ba translated

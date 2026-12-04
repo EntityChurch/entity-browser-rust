@@ -711,7 +711,7 @@ federation-vectors:
 # type-checks surfaces its compile errors 11 minutes into a Selenium run, on the
 # box that happens to have a grid. It needs NO grid to compile.
 lint: image
-	$(call RUN,cargo clippy && cargo clippy --features e2e --tests && ./tools/ui-lint.sh && ./tools/net-lint.sh && ./tools/foreign-cache-lint.sh && ./tools/cache-policy-lint.sh && python3 tools/publish-doc-check.py && ./tools/ecf-lint.sh && python3 tools/fidelity-lint.py && ./tools/vocab-lint.sh && ./tools/webrtc-slot-check.sh && ./tools/i18n-lint.sh && python3 tools/i18n_locale_check.py && python3 tools/i18n_callsite_check.py && python3 tools/i18n_untranslated_check.py && python3 tools/i18n_drift_check.py && ./tools/tree-hygiene.sh)
+	$(call RUN,cargo clippy && cargo clippy --features e2e --tests && ./tools/ui-lint.sh && ./tools/net-lint.sh && ./tools/foreign-cache-lint.sh && ./tools/cache-policy-lint.sh && python3 tools/publish-doc-check.py && ./tools/ecf-lint.sh && python3 tools/fidelity-lint.py && ./tools/vocab-lint.sh && ./tools/webrtc-slot-check.sh && ./tools/i18n-lint.sh && python3 tools/i18n_locale_check.py && python3 tools/i18n_callsite_check.py && python3 tools/i18n_untranslated_check.py && python3 tools/i18n_drift_check.py && ./tools/agents-size-lint.sh && ./tools/tree-hygiene.sh)
 
 # Tier-1 fmt = autoformat (writes), in-container.
 fmt: image
@@ -1340,6 +1340,27 @@ csp-probe: image
 # ⚠ If :8111 is already taken (a serve left running), pass
 # DESKTOP_PROBE_PORT=<free> — the bind failure is silent and the run then
 # measures whatever the OTHER server is serving.
+#
+# ⛔⛔ THIS TARGET CANNOT REACH THE WORKER ARM, AND NOTHING ELSE SAYS SO (B-49).
+# It serves dist/ on the host's LAN IP over plain HTTP so a phone or another
+# machine can load it. **OPFS requires a secure context**; a LAN IP is not one
+# (`localhost` is). So a `?worker=1` load through this URL does NOT reach the
+# Worker arm: the worker bootstrap FAILS, the app silently downgrades to Direct
+# on a FRESH EPHEMERAL IDENTITY each boot, and every durable claim becomes
+# false. The log says so (`opfs: false`, `worker bootstrap failed`,
+# `ephemeral primary … saved nowhere`).
+#
+# Harmless for THIS target — its phases are all Direct and it makes no Worker
+# claim. It is a loaded gun for whoever extends it, and the cost is already
+# measured: a session's ad-hoc probe copied this URL shape, measured on the
+# downgraded arm, and printed a confident `⇒ CONFIRMED` for a mechanism it was
+# not exercising (`AUDIT-2026-10-29-b` §6.6).
+#
+# ⇒ **Any probe that claims an arm must ASSERT the arm it got**, from main.rs's
+# `boot: peer host arm selected`, as a PRECONDITION — never read afterwards as
+# colour. `make e2e-worker` drives `localhost:8092`, which IS a secure context,
+# and its `want_arm == "DurableWorker"` assertions are why it measures the arm
+# it names. Checked, not assumed.
 DESKTOP_PROBE_PORT ?= 8111
 .PHONY: desktop-probe
 desktop-probe: wasm

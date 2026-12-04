@@ -1033,9 +1033,9 @@
   "settings.windowing_mode": "Fönsterlayout",
   "settings.windowing_mode.hint": "Hur öppna fönster placeras. En smal skärm rullar alltid.",
   "settings.windowing_mode.stack": "Rullande kolumn",
-  "settings.windowing_mode.stack_desc": "Fönstren står i en kolumn, det nyaste först. Rulla för att nå de övriga.",
+  "settings.windowing_mode.stack_desc": "Fönstren står i en kolumn. Rulla för att nå de övriga.",
   "settings.windowing_mode.rows": "Rullande rad",
-  "settings.windowing_mode.rows_desc": "Fönstren står sida vid sida, det nyaste först, var och ett i full höjd. Rulla i sidled för att nå de övriga.",
+  "settings.windowing_mode.rows_desc": "Fönstren står sida vid sida, var och ett i full höjd. Rulla i sidled för att nå de övriga.",
   "settings.windowing_mode.desktop": "Ett fönster i taget",
   "settings.windowing_mode.desktop_desc": "Ett fönster fyller skärmen. De övriga väntar i aktivitetsfältet — klicka på ett för att visa det.",
   "settings.windowing_mode.tiled": "Indelat i rutor",
@@ -1067,5 +1067,11 @@
   "taskbar.desk_title": "Skrivbord {n}. Klicka för att byta.",
   "taskbar.desk_title_empty": "Skrivbord {n} — tomt. Klicka för att byta.",
   "taskbar.desk_add": "Nytt skrivbord",
-  "taskbar.other_desk_title": "{title} — på skrivbord {desk}. Klicka för att gå dit."
+  "taskbar.other_desk_title": "{title} — på skrivbord {desk}. Klicka för att gå dit.",
+  "settings.new_window_at": "Nya fönster visas",
+  "settings.new_window_at.hint": "Var ett fönster du just öppnat hamnar — i kolumnen, i raden, i aktivitetsfältet och i listan över öppna fönster. En ordning för alla.",
+  "settings.new_window_at.first": "Först — högst upp eller vid framkanten",
+  "settings.new_window_at.last": "Sist — längst ned eller vid bakkanten",
+  "settings.restore_windows": "Öppna mina fönster igen när jag kommer tillbaka",
+  "settings.restore_windows.hint": "Gäller nästa gång du öppnar appen. Avstängt börjar du med en ren yta; inget tas bort, så om du slår på det igen återställs de fönster du hade."
 }

@@ -1033,9 +1033,9 @@
   "settings.windowing_mode": "Ikkunoiden asettelu",
   "settings.windowing_mode.hint": "Miten avoimet ikkunat asetellaan. Kapea näyttö vierittää aina.",
   "settings.windowing_mode.stack": "Vierivä sarake",
-  "settings.windowing_mode.stack_desc": "Ikkunat ovat yhdessä sarakkeessa, uusin ylimpänä. Vieritä nähdäksesi muut.",
+  "settings.windowing_mode.stack_desc": "Ikkunat ovat yhdessä sarakkeessa. Vieritä nähdäksesi muut.",
   "settings.windowing_mode.rows": "Vierivä rivi",
-  "settings.windowing_mode.rows_desc": "Ikkunat ovat rinnakkain, uusin ensin, kukin täydessä korkeudessa. Vieritä sivusuunnassa nähdäksesi muut.",
+  "settings.windowing_mode.rows_desc": "Ikkunat ovat rinnakkain, kukin täydessä korkeudessa. Vieritä sivusuunnassa nähdäksesi muut.",
   "settings.windowing_mode.desktop": "Yksi ikkuna kerrallaan",
   "settings.windowing_mode.desktop_desc": "Yksi ikkuna täyttää näytön. Muut odottavat tehtäväpalkissa — napsauta jotakin niistä.",
   "settings.windowing_mode.tiled": "Ruudutettu paikoilla",
@@ -1067,5 +1067,11 @@
   "taskbar.desk_title": "Työpöytä {n}. Napsauta vaihtaaksesi.",
   "taskbar.desk_title_empty": "Työpöytä {n} — tyhjä. Napsauta vaihtaaksesi.",
   "taskbar.desk_add": "Uusi työpöytä",
-  "taskbar.other_desk_title": "{title} — työpöydällä {desk}. Napsauta siirtyäksesi sinne."
+  "taskbar.other_desk_title": "{title} — työpöydällä {desk}. Napsauta siirtyäksesi sinne.",
+  "settings.new_window_at": "Uudet ikkunat ilmestyvät",
+  "settings.new_window_at.hint": "Mihin juuri avattu ikkuna menee — sarakkeessa, rivissä, tehtäväpalkissa ja avoimien ikkunoiden luettelossa. Yksi järjestys kaikille.",
+  "settings.new_window_at.first": "Ensimmäiseksi — ylimmäksi tai etureunaan",
+  "settings.new_window_at.last": "Viimeiseksi — alimmaksi tai takareunaan",
+  "settings.restore_windows": "Avaa ikkunani uudelleen, kun palaan",
+  "settings.restore_windows.hint": "Vaikuttaa seuraavalla kerralla, kun avaat sovelluksen. Pois päältä aloitat tyhjältä pinnalta; mitään ei poisteta, joten kun kytket sen takaisin, aiemmat ikkunasi palautuvat."
 }

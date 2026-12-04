@@ -965,6 +965,88 @@ that had mis-attributed it. The usual early-promotion caveat does **not** apply:
 instance (a) was found by another seat a year before, so this is not a rule
 written by the session that found its only example.
 
+**D27 — A synchronous read of shared state is a read of a SUBSCRIPTION, and
+coverage belongs to the live subscription set, not to the surface doing the
+reading.** On the Worker arm — the durable-storage arm — `Peers::get_entity` and
+`Peers::tree_listing` do not read a tree. They read the **per-prefix cache
+mirror**, which holds only prefixes some `watch_prefix` has primed. An uncovered
+read therefore returns the operation's empty value *successfully*: `None`, `[]`,
+`0`. There is no error, no warning in a default build, and no difference
+whatsoever between *"nobody has one"* and *"I did not look."*
+
+*Source:* `[[feedback_worker_cache_get_needs_subscription]]`, and then seven more
+instances across three subsystems and five registries — `list_child_pages`, the
+site-mode toggle, the `settings/ui` preference entity (B-47), the connections
+registry read by **two** windows at once (Chat's start-a-chat picker and the Apps
+window's Saves *send to* picker), the connections registry again in the Shell's
+`PeersBinding::connected_peers`, and the authz + peers registries in the Access
+Log (all 2026-10-29).
+
+*Why it is a discipline and not a gotcha:* every single instance shipped looking
+like working code, and **most of them did work** — because some *other* surface
+happened to subscribe the same prefix. That is the whole shape. Three ways a
+read can be covered, and only two are sound:
+
+* **By the reading surface itself.** Sound, and it buys a second thing: a change
+  to the registry repaints that surface.
+* **By a standing, app-lifetime subscriber** (`SiteOverlay::new` for site
+  origins, `ConnectorRegistry::new` for connectors, `App::app_settings_watch`
+  for `settings/ui`). Sound **for reading** — it primes the mirror for
+  everybody. It marks no window dirty, so a reader relying on it renders
+  correctly and will **not** re-render on a change; where that bound exists, the
+  reader states it.
+* ⛔ **By another window that happens to be open.** *This is the defect*, and it
+  is indistinguishable from working until somebody opens a different set of
+  windows. "Whether Chat worked depended on which other window you had open" is
+  not a symptom description — it is the definition.
+
+*And the converse, which is what keeps the rule usable:* **an uncovered read is
+not automatically a defect.** A measured Worker boot emits several, and the
+benign ones are benign by construction — compensated by an awaited authoritative
+`get_entity_async` (every window in AP41's `Care::Hydrates` class does exactly
+this, on purpose), or by a write that seeds the mirror on the same path in the
+same session. **The defect is an uncovered read with no compensating
+authoritative read.** A rule that flagged all of them would be ignored inside a
+week, which is worse than no rule.
+
+*How:* subscribe what you read, **on the peer the reader resolves against** — the
+app-tier registries live on the *system* peer whichever peer a window is bound
+to, and getting that wrong looks exactly like getting it right. If a standing
+subscriber covers it instead, say so at the reader and state the re-render bound.
+
+*Enforcement — three points, and the division of labour between them is the
+load-bearing part:*
+1. **`tests/worker_read_coverage_census.rs`** — the standing gate. Walks
+   `src/views/` at test time and requires every reader of a declared registry to
+   be covered by itself or by a named standing subscriber. A `Standing` row
+   asserts the file it vouches for still holds the subscription.
+2. **`tests/window_hydration_census.rs`** — the *compensated* category's gate. A
+   surface that caches a construction read must override `hydrate_durable` or
+   genuinely re-read, and the table asserts its own length.
+3. **The `audit-worker-reads` cargo feature** (`peers_worker::warn_if_unsubscribed`)
+   — an **opt-in hunting tool**, for the session where you are chasing a "renders
+   empty on Worker, fine on Direct" bug. ⛔ **Deliberately NOT a gate**, decided
+   2026-10-29 under B-48 and for two measured reasons: (a) its warning count is a
+   function of which windows a run opened, not of the code — the benign
+   construction reads of AP41's class went from eight windows to eleven in one
+   session — so a ratcheted baseline over it is a flaky gate wearing a ratchet's
+   clothes; and (b) **it warns only about reads that actually run.** The
+   2026-10-29 runtime sweep, driven across all 28 spawnable window types, found
+   the Chat instance and **missed the Apps one**, which sits behind the Saves
+   panel. *A source check reaches code a browser did not walk, which is exactly
+   the half a runtime instrument cannot cover.*
+
+*Per-diff question:* **does this change read shared state synchronously — and is
+the prefix it reads subscribed by THIS surface, or by something whose lifetime I
+can name?** "It works when I try it" is not an answer to this question; it is the
+symptom.
+
+*Ratified 2026-10-29, far past the ladder's bar* — eight instances, five
+registries, three subsystems, found by four different methods (a user report, a
+runtime lamp, a source census, and fixing another gate's roster). No
+early-promotion caveat applies; the only thing worth noting is that it took this
+long to be written down as a rule because each instance was filed as its own bug.
+
 ---
 
 ## 4. The review questions (run on every diff)
@@ -2479,6 +2561,142 @@ these shipped in this repo.
   line; the e2e rig was authored *after* it and by a session with no reason to read either.
   [D26, AP40, `B-28`/`B-31`/`B-32`, `docs/agents/memory/testing-and-the-gates.md`,
   `Makefile` `FED_VECTORS_ISSUED_AT`]
+
+- **AP61 — A behavioural rule written inside a `cfg`-gated module, where the native suite cannot
+  reach it.** (2026-10-29, `desks::should_arrange`.) *When is a desk re-laid?* shipped as three
+  booleans at their call site in `src/dom/mod.rs`. Each was a deliberate decision about behaviour a
+  person had complained about; none was reachable by `make test`, because `crate::dom` is
+  `#[cfg(target_arch = "wasm32")]` — **a test that referenced it would compile to nothing and report
+  green without ever running.** ⇒ **Extract the decision into a pure function and leave the gated
+  module the job of reading state and calling it.** A three-line move bought six native tests and
+  six falsifications.
+  ⚠ **This is the THIRD shape of one trap in this repo**, which is why it is catalogued rather than
+  left as a note: (i) a gate referencing `DOM_STYLES` compiles away, so the breakpoint gate reads
+  the stylesheet with `include_str!` instead; (ii) `make test` compiles `tests/e2e_worker.rs` to
+  nothing under `#![cfg(feature = "e2e")]`, so a green suite is no evidence that file parses; (iii)
+  this. **The common tell: the thing you want to assert about is behind a `cfg` the test binary does
+  not satisfy, and the compiler is happy either way.** Cheap check — if a rule is a boolean
+  expression whose operands are all already-computed values, it does not touch the platform and does
+  not belong behind the gate.
+  [D12, AP18, `window_order`, `REFERENCE-WINDOW-PLACEMENT.md` §7]
+
+- **AP62 — N surfaces answering one question independently: the DISAGREEMENT is the defect, and
+  picking a winner between them is not the fix.** (2026-10-29, `window_order`; the operator's
+  *"the location and the view is actually not matching"*.) Six surfaces listed the same windows —
+  the scrolling column, the scrolling row, the taskbar, the palette's *Open Windows* group, an
+  arrangement's tiles, and the automatic fill's queue. Two of them were newest-first and four were
+  spawn order, **both deliberately**, so every candidate fix took the shape *"make surface A agree
+  with surface B"* and every one of them would have left a third surface out. ⇒ **One stored value,
+  one pure function, one caller per frame handing the result to all of them.** The class of bug is
+  then gone whichever value is stored, because one function with one caller cannot disagree with
+  itself — and the choice between two defensible answers becomes a preference rather than a
+  decision somebody has to defend.
+  ⚠ **The diagnostic smell is "two of them already agree."** That reads like two votes for an
+  answer; it is a hint that the thing being decided is not *which* answer but *how many deciders*
+  there are. Count the surfaces before choosing. ⚠ And beware the implementation that re-sequences
+  by moving DOM nodes — see `GOTCHAS.md`'s windows section, where a reparented `<iframe>` reloads.
+  [D12, AP56, `B-41`, `REFERENCE-WINDOW-PLACEMENT.md` §2.1]
+
+- **AP63 — A durable record written, read, and acted on for everything EXCEPT the obvious thing.**
+  (2026-10-29, `window_index` / `B-46`.) The window index recorded `(id, type_name, peer_id)` for
+  every open window, on every change, and boot decoded it — to install claims, raise an id floor and
+  authorize a sweep. **Putting the windows back was not on the list**, so a reload came back to an
+  empty surface while a correct and complete record of what had been open sat in the tree. The
+  operator reported it as data loss (*"apparently we just throw it away"*); nothing was being thrown
+  away, and the missing piece was a **read**, not a write.
+  ⚠ **The tell is that the module's own header is a list of what it is FOR, and the list is
+  complete and correct.** `window_index.rs` opens with *"It buys three things"* and buys exactly
+  those three. Nothing in the file is wrong. The gap is only visible from outside, by asking what a
+  person expected the record to do — which is why *"we store it"* and *"we use it"* are different
+  claims and a review that checks the first passes.
+  ⚠⚠ **And the neighbouring gate can be exactly right and still not the one you need.**
+  `each_window_returns_to_its_own_slot_whatever_order_they_reopen_in` is green, was green throughout,
+  and is a true invariant — about **re-opening**, which only a user did. **Read your gate names as
+  claims about who acts.** A suite full of green assertions about user-initiated flows says nothing
+  about what boot does on its own.
+  ⇒ **For any durable record, write down what reads it, and check that list against what somebody
+  would assume it enables.** When those differ, the difference is either a feature or a documented
+  scope line — never silence.
+  [D12, D7, AP30, AP42, `B-46`, `AUDIT-2026-10-29-b` §4]
+
+- **AP64 — A feature that MASKS a defect under a condition nobody would report, so the defect is
+  filed as intermittent and never reproduced.** (2026-10-29, the window restore vs `B-47`.) Five
+  preferences read their defaults on every Worker boot because nothing subscribed their prefix. The
+  window restore re-opens the previous session's windows — and if **Settings** happened to be among
+  them, that window's own watch primed the cache mirror and the preferences then read correctly.
+  So the bug's trigger was *"was Settings open when you last closed the tab"*: invisible to the
+  person, absent from any report, and a reproduction that fails half the time.
+  ⚠ **It was found because a falsification came back GREEN.** Deleting the fix left the gate
+  passing — and the standing rule (*when a falsification comes back green, the first hypothesis is
+  that the falsification missed*) is what turned a false all-clear into the finding. The gate had
+  left Settings open across the reload, so it was measuring the mask.
+  ⇒ **A gate for mechanism X must deny itself every other route to X's effect**, and say which ones
+  at the assertion. Here: close every window before the reload, and assert the surface is empty
+  *before* asserting the preference held.
+  ⚠ Second-order, and the reason this is its own entry rather than a note on AP61: **two features
+  that are each correct can combine into an observability failure.** Neither the restore nor the
+  subscription is wrong; the pair is what made a deterministic bug look stochastic.
+  [AP30, AP60, `B-46`, `B-47`, `method-how-we-measure`, `AUDIT-2026-10-29-b` §6a]
+
+- **AP65 — Landing a boot-time behaviour invalidates the PREMISE of every gate that described the
+  old boot, and they red while being right.** (2026-10-29, `B-46` reddening four scenarios.) Four
+  e2e scenarios took the shape *"reload, then open window X first"* — a complete description of the
+  browser while a reload came back empty. Once boot re-opened the previous session's windows, the
+  click landed beside a restored window of that type, multi-instance is the default, so it spawned a
+  **second blank** one — and each gate then read the duplicate's state and reported the exact defect
+  it had been written to catch. **Four convincing reds, zero product defects.**
+  ⇒ **Before believing a red that arrived with a boot-path change, ask what the gate assumed boot
+  did.** The repair is a scope line in the gate (*this scenario is about what the USER does, so turn
+  the boot behaviour off*), not a loosened assertion — a gate that exercises two mechanisms names
+  neither.
+  ⚠ **Measure the baseline rather than reasoning about it.** Of five reds in that filter, four were
+  premise and one was pre-existing; the way that was established was stashing the session's work,
+  rebuilding at `HEAD` and re-running — where the fifth was red too, and red at a *different* point,
+  which is its filed bimodality (`B-29`) showing two faces.
+  [AP60, AP61, `B-46`, `B-29`, `testing-and-the-gates`]
+
+- **AP66 — A completeness check keyed to a HAND LIST proves only that the two lists agree with each
+  other.** `src/connections.rs` carried the gate for D27's class over an `include_str!` roster of six
+  view modules, *and* a second test — `the_connections_reader_roster_is_complete` — whose entire job
+  was to stop the roster going stale. It did it by comparing the roster against a **second**
+  hand-maintained list of the same modules. Both passed, for months, and the whole arrangement reads
+  as belt-and-braces: a gate, plus a gate on the gate.
+  ⇒ **A reader in neither list is invisible to both.** Measured 2026-10-29 by walking `src/views/`:
+  **eight** modules read that registry, not six. `shell` and `access_log` were in neither, and
+  `shell`'s read was a real uncovered defect — `PeersBinding::connected_peers`, which its own doc
+  comment calls *"the source of truth for currently connected remotes."*
+  ⚠⚠ **The roster's stated argument for staying hand-made was backwards, and it is persuasive enough
+  that the next person will reach for it:** *"walking `src/views/` at test time would silently cover a
+  new module with no decision taken."* The opposite is true. Under a walk, a new reader that does not
+  subscribe **fails the gate**, and the author is forced to decide; under a list, it ships and the
+  author is never asked. ⇒ **A check over an enumeration must derive the enumeration from the
+  artifact it is checking** — `std::fs::read_dir` over the source tree, the way
+  `window_hydration_census.rs` already did one file over, having earned it the same way (*"a literal
+  grep for the type string missed three surfaces the last time this was counted by hand"*).
+  ⚠ And the tell is specific: **if the completeness check's inputs are the same KIND of thing as the
+  roster, it is not a completeness check.** It is a consistency check between two copies.
+  [AP29, AP42, D27, `B-48`, `tests/worker_read_coverage_census.rs`, `method-how-we-measure`]
+
+- **AP67 — An `async fn` wrapper moves the instrument's "before" reading to AFTER the thing it was
+  measuring, so the gate passes on the defect it exists to catch.** Eight window models carry a
+  `#[cfg(test)] pub async fn hydrate_durable(&self, …)` convenience wrapper. A test for the
+  `Superseded` outcome written through it reads perfectly:
+  `let job = model.hydrate_durable(&peers); provoke_the_race(); assert_eq!(job.await, Superseded)`.
+  **It is vacuous.** An `async fn` body runs *nothing* until the first `.await`, so
+  `durable_hydration_job` — and with it the capture of the `before` witness — happens after
+  `provoke_the_race()`, not before. The witness sees the post-race state on both reads and reports
+  agreement.
+  ⇒ Measured 2026-10-29 (B-50): a Files-window gate of exactly that shape **survived its own
+  falsification** — the computed place was put back inside the persisted form, which is precisely the
+  defect, and the test stayed green. Repaired by building the job first
+  (`hydration_job(&peers)`, which captures the witness on the spot) and awaiting it after. The
+  shared gate in `window_hydration.rs` was correct all along for a reason nobody had written down:
+  its helper returns the *job*, not a future over the job's construction.
+  ⚠ **Generalize past `async`:** any instrument whose baseline is captured lazily measures from
+  wherever it was first polled. ⇒ **When a gate's verdict depends on WHEN a baseline was taken, take
+  it in the test body and assert you have it** — do not route it through a convenience wrapper, and
+  do not trust a green falsification of a timing gate until you have seen it red.
+  [AP31, AP44, D27, `B-50`, `src/window_hydration.rs`, `method-how-we-measure`]
 
 ---
 

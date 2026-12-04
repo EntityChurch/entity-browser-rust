@@ -1041,9 +1041,9 @@
   "settings.windowing_mode": "Aranjarea ferestrelor",
   "settings.windowing_mode.hint": "Cum sunt aranjate ferestrele deschise. Un ecran îngust derulează întotdeauna.",
   "settings.windowing_mode.stack": "Coloană derulantă",
-  "settings.windowing_mode.stack_desc": "Ferestrele stau într-o singură coloană, cea mai nouă sus. Derulează pentru a ajunge la restul.",
+  "settings.windowing_mode.stack_desc": "Ferestrele stau într-o singură coloană. Derulează pentru a ajunge la restul.",
   "settings.windowing_mode.rows": "Rând derulant",
-  "settings.windowing_mode.rows_desc": "Ferestrele stau una lângă alta, cea mai nouă prima, fiecare pe toată înălțimea. Derulează lateral pentru a ajunge la restul.",
+  "settings.windowing_mode.rows_desc": "Ferestrele stau una lângă alta, fiecare pe toată înălțimea. Derulează lateral pentru a ajunge la restul.",
   "settings.windowing_mode.desktop": "O fereastră pe rând",
   "settings.windowing_mode.desktop_desc": "O fereastră umple ecranul. Restul așteaptă în bara de activități — dă clic pe una pentru a o afișa.",
   "settings.windowing_mode.tiled": "Mozaic cu spații",
@@ -1075,5 +1075,11 @@
   "taskbar.desk_title": "Biroul {n}. Dă clic pentru a comuta.",
   "taskbar.desk_title_empty": "Biroul {n} — gol. Dă clic pentru a comuta.",
   "taskbar.desk_add": "Birou nou",
-  "taskbar.other_desk_title": "{title} — pe biroul {desk}. Dă clic pentru a merge acolo."
+  "taskbar.other_desk_title": "{title} — pe biroul {desk}. Dă clic pentru a merge acolo.",
+  "settings.new_window_at": "Ferestrele noi apar",
+  "settings.new_window_at.hint": "Unde ajunge o fereastră pe care ai deschis-o acum — în coloană, în rând, în bara de activități și în lista ferestrelor deschise. O singură ordine pentru toate.",
+  "settings.new_window_at.first": "Prima — sus sau la marginea din față",
+  "settings.new_window_at.last": "Ultima — jos sau la marginea din spate",
+  "settings.restore_windows": "Redeschide ferestrele mele când revin",
+  "settings.restore_windows.hint": "Se aplică la următoarea deschidere a aplicației. Dezactivat, începi cu o suprafață curată; nimic nu este șters, așa că reactivarea restaurează ferestrele pe care le aveai."
 }

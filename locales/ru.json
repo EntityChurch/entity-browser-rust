@@ -1041,9 +1041,9 @@
   "settings.windowing_mode": "Расположение окон",
   "settings.windowing_mode.hint": "Как размещаются открытые окна. Узкий экран всегда прокручивается.",
   "settings.windowing_mode.stack": "Прокручиваемый столбец",
-  "settings.windowing_mode.stack_desc": "Окна идут одним столбцом, новое сверху. До остальных можно прокрутить.",
+  "settings.windowing_mode.stack_desc": "Окна идут одним столбцом. До остальных можно прокрутить.",
   "settings.windowing_mode.rows": "Прокручиваемый ряд",
-  "settings.windowing_mode.rows_desc": "Окна стоят рядом, новое первым, каждое во всю высоту. До остальных можно прокрутить в сторону.",
+  "settings.windowing_mode.rows_desc": "Окна стоят рядом, каждое во всю высоту. До остальных можно прокрутить в сторону.",
   "settings.windowing_mode.desktop": "По одному окну",
   "settings.windowing_mode.desktop_desc": "Одно окно занимает весь экран. Остальные ждут на панели задач — нажмите, чтобы показать.",
   "settings.windowing_mode.tiled": "Плитками, по местам",
@@ -1075,5 +1075,11 @@
   "taskbar.desk_title": "Стол {n}. Нажмите, чтобы переключиться.",
   "taskbar.desk_title_empty": "Стол {n} — пустой. Нажмите, чтобы переключиться.",
   "taskbar.desk_add": "Новый стол",
-  "taskbar.other_desk_title": "{title} — на столе {desk}. Нажмите, чтобы перейти туда."
+  "taskbar.other_desk_title": "{title} — на столе {desk}. Нажмите, чтобы перейти туда.",
+  "settings.new_window_at": "Новые окна появляются",
+  "settings.new_window_at.hint": "Куда попадает только что открытое окно — в столбце, в ряду, на панели задач и в списке открытых окон. Один порядок для всех.",
+  "settings.new_window_at.first": "Первым — сверху или у ведущего края",
+  "settings.new_window_at.last": "Последним — снизу или у дальнего края",
+  "settings.restore_windows": "Открывать мои окна заново, когда я возвращаюсь",
+  "settings.restore_windows.hint": "Применяется при следующем открытии приложения. При отключении вы начинаете с чистой поверхности; ничего не удаляется, поэтому повторное включение восстановит окна, которые у вас были."
 }

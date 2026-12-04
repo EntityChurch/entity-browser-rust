@@ -1041,9 +1041,9 @@
   "settings.windowing_mode": "סידור חלונות",
   "settings.windowing_mode.hint": "כיצד מסודרים החלונות הפתוחים. מסך צר נגלל תמיד.",
   "settings.windowing_mode.stack": "עמודה נגללת",
-  "settings.windowing_mode.stack_desc": "החלונות מסודרים בעמודה אחת, החדש ביותר למעלה. גלול כדי להגיע לשאר.",
+  "settings.windowing_mode.stack_desc": "החלונות מסודרים בעמודה אחת. גלול כדי להגיע לשאר.",
   "settings.windowing_mode.rows": "שורה נגללת",
-  "settings.windowing_mode.rows_desc": "החלונות עומדים זה לצד זה, החדש ביותר ראשון, כל אחד בגובה מלא. גלול הצדה כדי להגיע לשאר.",
+  "settings.windowing_mode.rows_desc": "החלונות עומדים זה לצד זה, כל אחד בגובה מלא. גלול הצדה כדי להגיע לשאר.",
   "settings.windowing_mode.desktop": "חלון אחד בכל פעם",
   "settings.windowing_mode.desktop_desc": "חלון אחד ממלא את המסך. השאר ממתינים בשורת המשימות — לחץ על אחד כדי להציגו.",
   "settings.windowing_mode.tiled": "אריחים עם משבצות",
@@ -1075,5 +1075,11 @@
   "taskbar.desk_title": "שולחן {n}. לחץ כדי לעבור.",
   "taskbar.desk_title_empty": "שולחן {n} — ריק. לחץ כדי לעבור.",
   "taskbar.desk_add": "שולחן חדש",
-  "taskbar.other_desk_title": "{title} — נמצא בשולחן {desk}. לחץ כדי לעבור לשם."
+  "taskbar.other_desk_title": "{title} — נמצא בשולחן {desk}. לחץ כדי לעבור לשם.",
+  "settings.new_window_at": "חלונות חדשים מופיעים",
+  "settings.new_window_at.hint": "לאן הולך חלון שפתחת כרגע — בעמודה, בשורה, בשורת המשימות וברשימת החלונות הפתוחים. סדר אחד לכולם.",
+  "settings.new_window_at.first": "ראשון — למעלה או בקצה הפותח",
+  "settings.new_window_at.last": "אחרון — למטה או בקצה הסוגר",
+  "settings.restore_windows": "לפתוח מחדש את החלונות שלי כשאני חוזר",
+  "settings.restore_windows.hint": "חל בפעם הבאה שתפתח את האפליקציה. כשכבוי אתה מתחיל עם משטח נקי; שום דבר לא נמחק, כך שהפעלה חזרה משחזרת את החלונות שהיו לך."
 }

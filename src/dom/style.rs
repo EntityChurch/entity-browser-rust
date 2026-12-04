@@ -390,6 +390,43 @@ select optgroup {
     padding-inline-end: 9px;
 }
 
+/* ── Where a new window appears (`crate::window_order`) ─────────────────────
+   ⭐⭐ **The one preference, on the one surface whose order is CSS's to give.**
+   The taskbar, the Open Windows list, an arrangement's tiles and the automatic
+   fill are all built from `window_order::present` in Rust; the two SCROLLING
+   layouts are different — their order is the window area's flex direction, and
+   the sections are in the DOM newest-first because `update_window_sections`
+   *prepends* a new one. So `first` (the default) is what the DOM already is and
+   needs no rule, and `last` is one declaration per scrolling layout.
+
+   ⚠⚠ **A reversal, and NOT a reorder, for a load-bearing reason.** Moving a
+   `<section>` in the DOM to re-sequence the column would reparent the window's
+   `<iframe>` — and a reparented iframe RELOADS, which throws away the document
+   inside it. That is an app losing its state (a running VM, an unsaved editor)
+   because somebody changed a list order, and it is the same property as
+   `MODEL-BROWSER-WASM-RUNTIME`'s rule that nothing a mode switch does may
+   reparent a window. Flex reversal is painted, not structural: the DOM is
+   untouched, so every iframe keeps running. The desktop probe asserts exactly
+   that — *not one section moved in the DOM* — because it is the only instrument
+   that can tell a reversal from a reorder.
+
+   ⚠ Nothing reads `.window-area`'s own `scrollTop` (the scroll-preserve helpers
+   are scoped to `[data-scroll-key]` scrollers INSIDE a window), which is what
+   makes `column-reverse` safe here — a reversed flex container puts the scroll
+   origin at the flow start, i.e. the visual bottom, which is exactly where the
+   newest window now is.
+
+   ⚠ The other two layouts are deliberately absent: `solo` shows one window and
+   `parcel` positions every window from its slot rectangle, so neither has a
+   flow order for this to reverse. */
+.window-area[data-layout="scroll"][data-neworder="last"] {
+    flex-direction: column-reverse;
+}
+
+.window-area[data-layout="row"][data-neworder="last"] {
+    flex-direction: row-reverse;
+}
+
 /* Solo: the current window fills the surface above the taskbar. The window
    area stops scrolling (there is only ever one window in it) and the window
    stops being a bordered card in a column. */

@@ -221,6 +221,40 @@ fn render_windows(parent: &Element, output: &SettingsOutput, ctx: &DomCtx) {
         ),
     );
 
+    // ⭐ Where a new window appears (`crate::window_order`). Under the two
+    // controls that decide what the surface looks like, because it is the third
+    // question about the same surface — and it is one control rather than one
+    // per layout for the reason it exists at all: the column, the row, the
+    // taskbar, the Open Windows list, the tiles and the automatic fill used to
+    // answer it two different ways with nothing on screen saying which
+    // (`REFERENCE-WINDOW-PLACEMENT.md` G2).
+    //
+    // A `<select>` and not radio rows: two options whose labels already name
+    // every surface they move, so there is no description to hang on a row.
+    let at_options: Vec<(&str, &str)> = output
+        .new_window_ats
+        .iter()
+        .map(|o| (o.value, o.label.as_str()))
+        .collect();
+    let at_selected = output
+        .new_window_ats
+        .iter()
+        .find(|o| o.selected)
+        .map(|o| o.value)
+        .unwrap_or("");
+    let at_select = components::select(ctx, &at_options, at_selected, "set_new_window_at");
+    at_select
+        .set_attribute("name", &format!("new-window-at-{}", output.window_id))
+        .ok();
+    util::append(
+        &card,
+        &components::field(
+            &crate::i18n::t("settings.new_window_at", &[]),
+            &crate::i18n::t("settings.new_window_at.hint", &[]),
+            &at_select,
+        ),
+    );
+
     util::append(
         &card,
         &components::checkbox(
@@ -230,6 +264,25 @@ fn render_windows(parent: &Element, output: &SettingsOutput, ctx: &DomCtx) {
             "toggle_singleton_windows",
             &format!(" {}", crate::i18n::t("settings.singleton_windows", &[])),
         ),
+    );
+
+    // Restore-on-reload. **Carries a hint and the hint is not decoration:**
+    // this is the one control on this card that changes nothing on screen when
+    // you flip it, because it is read only on the boot path. Without the line,
+    // a toggle that appears to do nothing reads as a toggle that did not save.
+    util::append(
+        &card,
+        &components::checkbox(
+            ctx,
+            "restore_windows",
+            output.restore_windows,
+            "toggle_restore_windows",
+            &format!(" {}", crate::i18n::t("settings.restore_windows", &[])),
+        ),
+    );
+    util::append(
+        &card,
+        &components::hint_line(&crate::i18n::t("settings.restore_windows.hint", &[])),
     );
     util::append(parent, &card);
 }

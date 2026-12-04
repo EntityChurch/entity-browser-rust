@@ -406,8 +406,16 @@ impl SoloFocus {
 /// Resolve what a one-at-a-time surface should show this frame.
 ///
 /// Pure, and called once per frame from the renderer's reconcile. `open` is
-/// every open window id; `maximized` is what the app considers maximized, so
-/// arriving from another mode with one blown up keeps looking at it.
+/// every open window id **in spawn order, oldest first**; `maximized` is what
+/// the app considers maximized, so arriving from another mode with one blown up
+/// keeps looking at it.
+///
+/// ⚠⚠ **`open` is ORDERED and rule 3 depends on it.** This used to take an
+/// unordered set and read *"the newest window"* off `.max()` of the ids, which
+/// is a different window the moment the durable index re-opens a `(type, peer)`
+/// pair onto its own previous id (`WindowManager::claims`) — a restored window
+/// holding id 9 beat the one that had just spawned as id 2. See
+/// [`crate::window_order::newest`].
 ///
 /// Four rules, in this order:
 /// 0. ⭐ **a window that just opened takes focus.** Opening something is an
@@ -442,7 +450,7 @@ pub fn resolve_focus(
     }
     maximized
         .filter(|id| open.contains(id))
-        .or_else(|| open.iter().copied().max())
+        .or_else(|| crate::window_order::newest(open))
         .map(SoloFocus::Window)
         .unwrap_or(SoloFocus::Backdrop)
 }
@@ -575,8 +583,18 @@ mod tests {
         assert_eq!(resolve_focus(SoloFocus::Unset, &[1, 2, 3], Some(1), None), SoloFocus::Window(1));
         // A maximized window that is not open is ignored.
         assert_eq!(resolve_focus(SoloFocus::Unset, &[1, 2], Some(7), None), SoloFocus::Window(2));
-        // Otherwise the newest (ids ascend with spawn order).
-        assert_eq!(resolve_focus(SoloFocus::Unset, &[3, 1, 2], None, None), SoloFocus::Window(3));
+        // Otherwise the newest — **the LAST in spawn order**, which is the
+        // list's own order and not the highest id.
+        assert_eq!(resolve_focus(SoloFocus::Unset, &[1, 2, 3], None, None), SoloFocus::Window(3));
+    }
+
+    /// ⭐⭐ **The id-is-not-a-spawn-counter regression.** A restored window
+    /// carries its previous id, so `[9, 2]` is *window 9 was restored, then
+    /// window 2 opened* — and `.max()` answered 9. Nothing on screen would say
+    /// why the surface adopted the older window.
+    #[test]
+    fn the_newest_window_is_the_last_one_opened_not_the_highest_id() {
+        assert_eq!(resolve_focus(SoloFocus::Unset, &[9, 2], None, None), SoloFocus::Window(2));
     }
 
     #[test]

@@ -1033,9 +1033,9 @@
   "settings.windowing_mode": "উইন্ডো বিন্যাস",
   "settings.windowing_mode.hint": "খোলা উইন্ডোগুলি কীভাবে সাজানো হয়। সংকীর্ণ পর্দা সর্বদা স্ক্রোল করে।",
   "settings.windowing_mode.stack": "স্ক্রোলিং কলাম",
-  "settings.windowing_mode.stack_desc": "উইন্ডোগুলি একটি কলামে থাকে, নতুনটি প্রথমে। বাকিগুলিতে পৌঁছাতে স্ক্রোল করুন।",
+  "settings.windowing_mode.stack_desc": "উইন্ডোগুলি একটি কলামে থাকে। বাকিগুলিতে পৌঁছাতে স্ক্রোল করুন।",
   "settings.windowing_mode.rows": "স্ক্রোলিং সারি",
-  "settings.windowing_mode.rows_desc": "উইন্ডোগুলি পাশাপাশি থাকে, নতুনটি প্রথমে, প্রতিটি পূর্ণ উচ্চতায়। বাকিগুলিতে পৌঁছাতে পাশে স্ক্রোল করুন।",
+  "settings.windowing_mode.rows_desc": "উইন্ডোগুলি পাশাপাশি থাকে, প্রতিটি পূর্ণ উচ্চতায়। বাকিগুলিতে পৌঁছাতে পাশে স্ক্রোল করুন।",
   "settings.windowing_mode.desktop": "একবারে একটি উইন্ডো",
   "settings.windowing_mode.desktop_desc": "একটি উইন্ডো পুরো পর্দা জুড়ে থাকে। বাকিগুলি টাস্কবারে থাকে — দেখাতে একটিতে ক্লিক করুন।",
   "settings.windowing_mode.tiled": "জায়গাসহ টাইল",
@@ -1067,5 +1067,11 @@
   "taskbar.desk_title": "ডেস্ক {n}। বদলাতে ক্লিক করুন।",
   "taskbar.desk_title_empty": "ডেস্ক {n} — খালি। বদলাতে ক্লিক করুন।",
   "taskbar.desk_add": "নতুন ডেস্ক",
-  "taskbar.other_desk_title": "{title} — ডেস্ক {desk}-এ আছে। সেখানে যেতে ক্লিক করুন।"
+  "taskbar.other_desk_title": "{title} — ডেস্ক {desk}-এ আছে। সেখানে যেতে ক্লিক করুন।",
+  "settings.new_window_at": "নতুন উইন্ডো দেখা যায়",
+  "settings.new_window_at.hint": "আপনি সদ্য খোলা উইন্ডো কোথায় যাবে — কলামে, সারিতে, টাস্কবারে এবং খোলা উইন্ডোর তালিকায়। সবগুলির জন্য একটিই ক্রম।",
+  "settings.new_window_at.first": "প্রথমে — উপরে বা সামনের দিকে",
+  "settings.new_window_at.last": "শেষে — নিচে বা পিছনের দিকে",
+  "settings.restore_windows": "আমি ফিরে এলে আমার উইন্ডোগুলি আবার খুলুন",
+  "settings.restore_windows.hint": "পরের বার অ্যাপটি খোলার সময় প্রযোজ্য হবে। বন্ধ থাকলে আপনি একটি পরিষ্কার পৃষ্ঠা দিয়ে শুরু করবেন; কিছুই মুছে ফেলা হয় না, তাই আবার চালু করলে আপনার আগের উইন্ডোগুলি ফিরে আসবে।"
 }

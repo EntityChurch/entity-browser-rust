@@ -62,6 +62,33 @@
 //! cover what the USER can change, not everything that happens to be written
 //! down.**
 //!
+//! # ⚠⚠ Testing `Superseded`: the per-model `async fn hydrate_durable` helper
+//! CANNOT do it
+//!
+//! Eight models carry a `#[cfg(test)] pub async fn hydrate_durable(&self, …)`
+//! wrapper. **Calling it runs nothing** — an `async fn` body does not start
+//! until the first `.await`, so [`durable_hydration_job`] is not called and the
+//! `before` witness is not captured until then. A test shaped
+//!
+//! ```ignore
+//! let job = model.hydrate_durable(&peers);   // captures NOTHING yet
+//! provoke_the_race();                        // ...so this is invisible to it
+//! assert_eq!(job.await, Hydration::Superseded);
+//! ```
+//!
+//! captures its witness **after** the change it is trying to race, and passes
+//! on a tree where the trap is wide open.
+//!
+//! **Measured 2026-10-29** (B-50): a Files-window gate written this way
+//! survived its own falsification — the computed place was put back inside the
+//! persisted form, which is precisely the defect, and the test stayed green.
+//! Build the job first (`hydration_job(&peers)`, which captures the witness on
+//! the spot) and `.await` it after. This module's own
+//! `a_change_during_the_read_is_not_clobbered` is correct because `job_over`
+//! returns the job rather than a future over its construction — that is luck
+//! with a reason, and it is written down now so the next copy of the shape does
+//! not re-earn it.
+//!
 //! [AP30, AP40, AP41, AP42, AP44, `window.rs` `WindowView::hydrate_durable`,
 //!  `tests/window_hydration_census.rs`]
 

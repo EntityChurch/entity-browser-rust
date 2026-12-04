@@ -13,14 +13,36 @@
 //!   window's Saves panel;
 //! - a working file's bytes → `crate::apps::workspace::read`.
 //!
-//! **No persisted window state**, deliberately: which place someone is looking
-//! at is not a fact about the profile, so the window is clear of AP42's reused
-//! slot by construction. The selected place and the last notice are session-only.
+//! # Which place you were looking at IS persisted — and this doc said the
+//! opposite until 2026-10-29
+//!
+//! It read: *"No persisted window state, deliberately: which place someone is
+//! looking at is not a fact about the profile."* The reasoning behind it was
+//! AP42's reused window-id slot, which [`crate::window_hydration`] now owns
+//! through the `entity_type` discriminator — so the cost that sentence was
+//! avoiding is paid for elsewhere, and the concession is spent (B-50).
+//!
+//! What changed the balance is **B-46**: before the window restore, a reload
+//! emptied the surface, so *"it forgot which place I was in"* was invisible
+//! underneath *"my Files window is gone"*. Now the window comes back and lands
+//! you somewhere you did not choose.
+//!
+//! **Two different things are now kept apart, and the distinction is
+//! load-bearing** — see [`FilesWindow::chosen`] and [`FilesWindow::settled`]:
+//! the place a person *picked* is durable; the place this window *computed* for
+//! them on an empty choice is session-only. Persisting the computed one would
+//! make a witness over the persisted form change during its own hydration
+//! round-trip and report `Superseded` forever (`entity_tree`'s trap, one window
+//! over). The last notice stays session-only too.
 
 pub mod output;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use entity_entity::Entity;
 
 #[allow(unused_imports)]
 use crate::action::Action;
@@ -83,14 +105,80 @@ pub type Inbox = Rc<RefCell<Option<(String, Vec<u8>)>>>;
 /// bytes could not be had (too large to read, a read that failed).
 pub type AddInbox = Rc<RefCell<Vec<(String, Result<Vec<u8>, String>)>>>;
 
+/// Entity type of this window's persisted view-state. Window ids are **reused**
+/// across a reload, so another window type's state can sit at this path — the
+/// discriminator is what keeps it out ([`crate::window_hydration`], AP42).
+pub const STATE_TYPE: &str = "app/state/files_view";
+
+/// This window's durable view-state: **the place a person picked**, and nothing
+/// else.
+///
+/// One field, fully persisted, which is what makes the hydration an *assign*.
+/// Everything else on [`FilesWindow`] is session-only by classification, not by
+/// accident: the notice is the last thing an action said, the two inboxes are
+/// bytes in flight, and [`FilesWindow::settled`] is a computed fallback (see
+/// the module docs for why persisting *that* would break the witness).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FilesViewState {
+    /// `None` = no choice has ever been made, which is **not** the same as
+    /// "My files". The difference is what lets the first open still land where
+    /// the person's files actually are.
+    pub chosen: Option<Place>,
+}
+
+impl FilesViewState {
+    pub fn from_entity(entity: &Entity) -> Self {
+        if entity.entity_type != STATE_TYPE {
+            return Self::default();
+        }
+        let value: ciborium::Value = match ciborium::from_reader(entity.data.as_slice()) {
+            Ok(v) => v,
+            Err(_) => return Self::default(),
+        };
+        let mut out = Self::default();
+        if let Some(map) = value.as_map() {
+            for (k, v) in map {
+                if k.as_text() == Some("place") {
+                    // An unknown key — a place this build does not have — reads
+                    // as "no choice", so the fallback runs. Refusing the whole
+                    // entity would do the same thing less legibly.
+                    out.chosen = v.as_text().and_then(Place::from_key);
+                }
+            }
+        }
+        out
+    }
+
+    pub fn to_entity(&self) -> Entity {
+        let data = entity_ecf::to_ecf(&entity_ecf::Value::Map(vec![(
+            entity_ecf::Value::Text("place".into()),
+            entity_ecf::text(self.chosen.map(Place::key).unwrap_or("")),
+        )]));
+        Entity::new(STATE_TYPE, data).unwrap()
+    }
+}
+
 pub struct FilesWindow {
+    window_id: WindowId,
     peer_id: String,
     watch: WindowWatch,
-    /// `None` until the window first lists: then the first place holding
-    /// anything, else My files — so the window opens where the person's files
-    /// are (File Transfer's "Open File Manager" is about files apps kept), and
-    /// on an empty device, where a person puts things.
-    place: Cell<Option<Place>>,
+    /// **The place the person picked** — durable, and the only thing in
+    /// [`FilesViewState`]. `None` until they pick one.
+    chosen: Arc<Mutex<FilesViewState>>,
+    /// **The place this window computed for them** — the first place holding
+    /// anything, else My files, so the window opens where the person's files are
+    /// (File Transfer's *Open File Manager* is about files apps kept) and, on an
+    /// empty device, where a person puts things.
+    ///
+    /// Sticky for the window's life but **session-only**, and both halves of
+    /// that matter. Sticky, because recomputing per render would move the view
+    /// out from under someone the moment a file lands in an earlier place.
+    /// Session-only, because it is not a choice: persisting it would record a
+    /// decision nobody made, and it changes *during* a render, which is exactly
+    /// the witness that reports `Superseded` forever (module docs).
+    settled: Cell<Option<Place>>,
+    /// Did [`Self::initialize`]'s synchronous read actually answer? (AP41)
+    hydrated: Arc<AtomicBool>,
     /// Shared with the async keep of an added file, which reports when it lands.
     notice: Rc<RefCell<Option<FilesNotice>>>,
     #[allow(dead_code)] // read on the wasm render path
@@ -100,11 +188,14 @@ pub struct FilesWindow {
 }
 
 impl FilesWindow {
-    pub fn new(peer_id: String) -> Self {
+    pub fn new(window_id: WindowId, peer_id: String) -> Self {
         Self {
+            window_id,
             peer_id,
             watch: WindowWatch::new(),
-            place: Cell::new(None),
+            chosen: Arc::new(Mutex::new(FilesViewState::default())),
+            settled: Cell::new(None),
+            hydrated: Arc::new(AtomicBool::new(false)),
             notice: Rc::new(RefCell::new(None)),
             inbox: Rc::new(RefCell::new(None)),
             adds: Rc::new(RefCell::new(Vec::new())),
@@ -116,13 +207,63 @@ impl FilesWindow {
             name: TYPE_NAME,
             description: "This device's own files: kept by apps, saves, working files, offers", // i18n-ignore — dead_code
             scope: crate::window::WindowScope::Peer,
-            create: |_id, peer_id, pm| {
-                let mut window = FilesWindow::new(peer_id.to_string());
+            create: |id, peer_id, pm| {
+                let mut window = FilesWindow::new(id, peer_id.to_string());
                 for prefix in file_kinds::watch_prefixes(peer_id) {
                     pm.watch_prefix(&mut window.watch, peer_id, prefix);
                 }
+                // The cold read; `hydrate_durable` is the authoritative
+                // correction. No subscription on the state path: this window is
+                // its only writer and renders the choice from memory.
+                window.initialize(pm);
                 Box::new(window)
             },
+        }
+    }
+
+    /// This window's view-state path.
+    fn state_path(&self) -> String {
+        crate::app_paths::window_state_path(crate::app_paths::APP_ID, &self.peer_id, self.window_id)
+    }
+
+    /// The cold synchronous read. Authoritative on Direct, empty on Worker and
+    /// racy on Direct-IDB — [`Self::hydration_job`] is the correction (AP41).
+    fn initialize(&mut self, peers: &Peers) {
+        let persisted = peers
+            .get_entity(&self.peer_id, &self.state_path())
+            .filter(|e| e.entity_type == STATE_TYPE)
+            .map(|e| FilesViewState::from_entity(&e));
+        self.hydrated.store(persisted.is_some(), Ordering::SeqCst);
+        if let Some(state) = persisted {
+            *self.chosen.lock().unwrap() = state;
+        }
+    }
+
+    /// AP41's correction, through the shared machinery. **Assign** — the one
+    /// field is fully persisted, and the witness covers only [`Self::chosen`],
+    /// which is the only thing the *user* can change.
+    fn hydration_job(
+        &self,
+        peers: &Peers,
+    ) -> Option<impl std::future::Future<Output = crate::window::Hydration> + 'static> {
+        let adopt = self.chosen.clone();
+        let witness = self.chosen.clone();
+        crate::window_hydration::durable_hydration_job(
+            peers,
+            &self.peer_id,
+            self.state_path(),
+            STATE_TYPE,
+            self.hydrated.clone(),
+            move || witness.lock().unwrap().to_entity().data,
+            move |e| *adopt.lock().unwrap() = FilesViewState::from_entity(e),
+        )
+    }
+
+    #[cfg(test)]
+    async fn hydrate_durable_for_test(&self, peers: &Peers) -> crate::window::Hydration {
+        match self.hydration_job(peers) {
+            Some(job) => job.await,
+            None => crate::window::Hydration::AlreadyResolved,
         }
     }
 
@@ -137,10 +278,13 @@ impl FilesWindow {
             .iter()
             .map(|p| (*p, rows.iter().filter(|r| r.place() == *p).count()))
             .collect();
-        let place = self.place.get().unwrap_or_else(|| {
-            let first = Place::ALL.into_iter().find(|p| rows.iter().any(|r| r.place() == *p)).unwrap_or(Place::MyFiles);
-            self.place.set(Some(first));
-            first
+        // The person's choice wins; else the computed fallback, settled once.
+        let place = self.chosen.lock().unwrap().chosen.unwrap_or_else(|| {
+            self.settled.get().unwrap_or_else(|| {
+                let first = Place::ALL.into_iter().find(|p| rows.iter().any(|r| r.place() == *p)).unwrap_or(Place::MyFiles);
+                self.settled.set(Some(first));
+                first
+            })
         });
         FilesOutput {
             peer_id: self.peer_id.clone(),
@@ -426,6 +570,16 @@ impl WindowView for FilesWindow {
         &self.watch
     }
 
+    /// AP41 — correct `initialize`'s cold synchronous read with an
+    /// authoritative one. Called by `WindowManager::spawn` for every window;
+    /// do not add a call to this window's factory.
+    ///
+    /// Assign — `FilesViewState` is fully persisted.
+    fn hydrate_durable(&self, _peers: &Peers) {
+        #[cfg(target_arch = "wasm32")]
+        crate::window_hydration::spawn_hydration(self.hydration_job(_peers));
+    }
+
     fn handle_action(&mut self, action: &Action, peers: &Peers) {
         let Action::WindowEvent { event, value, .. } = action else {
             return;
@@ -433,7 +587,16 @@ impl WindowView for FilesWindow {
         match event.as_str() {
             PLACE_EVENT => {
                 if let Some(place) = Place::from_key(value) {
-                    self.place.set(Some(place));
+                    // Picking a place both overrides the computed fallback and
+                    // records the choice. Written only on a real change, so a
+                    // click on the place already showing is not a write.
+                    let mut state = self.chosen.lock().unwrap();
+                    if state.chosen != Some(place) {
+                        state.chosen = Some(place);
+                        let entity = state.to_entity();
+                        drop(state);
+                        peers.dispatch_write(&self.peer_id, self.state_path(), entity);
+                    }
                     *self.notice.borrow_mut() = None;
                 }
             }
@@ -506,7 +669,7 @@ mod tests {
     async fn a_picked_save_file_is_imported_and_a_picked_non_save_is_named_as_such() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
-        let mut w = FilesWindow::new(pid.clone());
+        let mut w = FilesWindow::new(1, pid.clone());
 
         *w.inbox.borrow_mut() = Some(("photo.jpg".into(), b"\xff\xd8\xff".to_vec()));
         w.handle_action(&event(IMPORT_EVENT, ""), &peers);
@@ -535,7 +698,7 @@ mod tests {
         let pid = peers.primary_peer_id().to_string();
         peers.seed_write(&pid, app_paths::app_save_path(APP_ID, &pid, paths::GAMES_SET, "chess"), AppSave::new("{\"a\":1}").to_entity());
         peers.seed_write(&pid, app_paths::app_backup_path(APP_ID, &pid, paths::GAMES_SET, "chess", 5_000), AppSave::new("old").to_entity());
-        let w = FilesWindow::new(pid.clone());
+        let w = FilesWindow::new(1, pid.clone());
         let plan = w.export_plan(&peers, Place::Saves);
         assert_eq!(
             plan,
@@ -553,9 +716,9 @@ mod tests {
         let pid = peers.primary_peer_id().to_string();
         peers.seed_write(&pid, app_paths::app_save_path(APP_ID, &pid, paths::GAMES_SET, "chess"), AppSave::new("live").to_entity());
         peers.seed_write(&pid, app_paths::app_backup_path(APP_ID, &pid, paths::GAMES_SET, "chess", 5), AppSave::new("old").to_entity());
-        let mut w = FilesWindow::new(pid.clone());
+        let mut w = FilesWindow::new(1, pid.clone());
         assert_eq!(w.output(&peers).place, Place::Saves, "opens on the first place that holds a file");
-        assert_eq!(FilesWindow::new(pid.clone()).output(&Peers::new_direct()).place, Place::MyFiles,
+        assert_eq!(FilesWindow::new(1, pid.clone()).output(&Peers::new_direct()).place, Place::MyFiles,
             "an empty device opens on My files");
 
         w.handle_action(&event(PLACE_EVENT, Place::MyFiles.key()), &peers);
@@ -571,5 +734,126 @@ mod tests {
         let out = w.output(&peers);
         assert_eq!(out.rows.len(), 1, "{:?}", out.rows);
         assert!(matches!(out.rows[0].file, FileRef::Save { .. }), "the live save stays");
+    }
+
+    /// **B-50.** The place a person picked comes back on the window that reopens
+    /// at the same id — and it comes back even though the *computed* fallback
+    /// would have chosen somewhere else, which is the case that proves the
+    /// choice is what is being read and not the fallback agreeing by luck.
+    #[tokio::test]
+    async fn the_chosen_place_survives_a_reopen_and_overrides_the_computed_one() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        // A file in Saves, so the fallback would land there.
+        peers.seed_write(&pid, app_paths::app_save_path(APP_ID, &pid, paths::GAMES_SET, "chess"), AppSave::new("live").to_entity());
+
+        let mut w = FilesWindow::new(1, pid.clone());
+        assert_eq!(w.output(&peers).place, Place::Saves, "the fallback would choose Saves");
+        w.handle_action(&event(PLACE_EVENT, Place::Workspace.key()), &peers);
+        drop(w);
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+        let mut reopened = FilesWindow::new(1, pid.clone());
+        reopened.initialize(&peers);
+        assert_eq!(
+            reopened.output(&peers).place,
+            Place::Workspace,
+            "the person's choice must win over the place this window would have computed"
+        );
+    }
+
+    /// Opening the window, and looking around without picking, writes nothing —
+    /// including the **computed** place, which is not a choice anybody made.
+    #[tokio::test]
+    async fn the_computed_place_is_never_recorded() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        peers.seed_write(&pid, app_paths::app_save_path(APP_ID, &pid, paths::GAMES_SET, "chess"), AppSave::new("live").to_entity());
+
+        let w = FilesWindow::new(1, pid.clone());
+        assert_eq!(w.output(&peers).place, Place::Saves, "the fallback ran");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert!(
+            peers.get_entity(&pid, &app_paths::window_state_path(APP_ID, &pid, 1)).is_none(),
+            "a place this window picked FOR someone is not a fact about them"
+        );
+    }
+
+    /// **The witness trap, as a gate.** `settled` changing during a render must
+    /// not make the hydration report `Superseded` — which is what would happen
+    /// if the computed place were inside the persisted form.
+    ///
+    /// ⚠⚠ **This calls `hydration_job` and NOT the `hydrate_durable_for_test`
+    /// wrapper, and that is the whole test.** The wrapper is an `async fn`, so
+    /// calling it builds a future that has run *nothing* — `durable_hydration_job`,
+    /// and with it the capture of the `before` witness, happens at the first
+    /// `.await`. A `Superseded` test written through the wrapper therefore
+    /// captures its witness *after* whatever the test did to provoke the race,
+    /// and passes on a tree where the trap is wide open. **Measured: the first
+    /// version of this test did exactly that and survived its own
+    /// falsification.** The same hazard applies to the `#[cfg(test)] async fn
+    /// hydrate_durable` helper the other models carry.
+    #[tokio::test]
+    async fn a_render_during_the_hydration_round_trip_does_not_supersede_it() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        peers.seed_write(&pid, app_paths::app_save_path(APP_ID, &pid, paths::GAMES_SET, "chess"), AppSave::new("live").to_entity());
+        peers.seed_write(
+            &pid,
+            app_paths::window_state_path(APP_ID, &pid, 1),
+            FilesViewState { chosen: Some(Place::Offered) }.to_entity(),
+        );
+
+        let w = FilesWindow::new(1, pid.clone());
+        // Deliberately NOT initialized, so there is a job to run. Built here,
+        // which is what captures the `before` witness — see the doc above.
+        let job = w.hydration_job(&peers).expect("an un-hydrated surface has a job");
+        // A render lands mid-flight and settles the computed place.
+        assert_eq!(w.output(&peers).place, Place::Saves);
+        assert_eq!(
+            job.await,
+            crate::window::Hydration::Adopted,
+            "the fallback settling is not a user change — a witness that counted it would \
+             report Superseded here, forever"
+        );
+        assert_eq!(w.output(&peers).place, Place::Offered, "and the stored choice is adopted");
+    }
+
+    /// **AP42** — the entity in a reused slot may be another window type's.
+    #[tokio::test]
+    async fn another_window_types_state_in_our_slot_is_refused() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let foreign = entity_entity::Entity::new(
+            crate::views::chain_trace::model::STATE_TYPE,
+            FilesViewState { chosen: Some(Place::Offered) }.to_entity().data,
+        )
+        .expect("foreign entity well-formed");
+        peers.seed_write(&pid, app_paths::window_state_path(APP_ID, &pid, 1), foreign);
+
+        let mut w = FilesWindow::new(1, pid.clone());
+        w.initialize(&peers);
+        assert_eq!(w.chosen.lock().unwrap().chosen, None, "not ours, so not adopted");
+        assert_eq!(
+            w.hydrate_durable_for_test(&peers).await,
+            crate::window::Hydration::NonePersisted,
+        );
+    }
+
+    #[test]
+    fn the_codec_round_trips_both_states() {
+        for state in [FilesViewState::default(), FilesViewState { chosen: Some(Place::Workspace) }] {
+            assert_eq!(FilesViewState::from_entity(&state.to_entity()), state);
+        }
+        // A place key this build does not know reads as "no choice", so the
+        // fallback runs rather than the entity being refused outright.
+        let data = entity_ecf::to_ecf(&entity_ecf::Value::Map(vec![(
+            entity_ecf::Value::Text("place".into()),
+            entity_ecf::text("the-attic"),
+        )]));
+        let decoded = FilesViewState::from_entity(
+            &entity_entity::Entity::new(STATE_TYPE, data).expect("well-formed"),
+        );
+        assert_eq!(decoded.chosen, None);
     }
 }

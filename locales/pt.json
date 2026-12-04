@@ -1033,9 +1033,9 @@
   "settings.windowing_mode": "Disposição das janelas",
   "settings.windowing_mode.hint": "Como as janelas abertas são organizadas. Uma tela estreita sempre rola.",
   "settings.windowing_mode.stack": "Coluna rolável",
-  "settings.windowing_mode.stack_desc": "As janelas ficam numa coluna, a mais recente no topo. Role para alcançar as outras.",
+  "settings.windowing_mode.stack_desc": "As janelas ficam numa coluna. Role para alcançar as outras.",
   "settings.windowing_mode.rows": "Linha rolável",
-  "settings.windowing_mode.rows_desc": "As janelas ficam lado a lado, a mais recente primeiro, cada uma em altura total. Role na horizontal para alcançar as outras.",
+  "settings.windowing_mode.rows_desc": "As janelas ficam lado a lado, cada uma em altura total. Role na horizontal para alcançar as outras.",
   "settings.windowing_mode.desktop": "Uma janela de cada vez",
   "settings.windowing_mode.desktop_desc": "Uma janela preenche a tela. As outras ficam na barra de tarefas — clique numa para a mostrar.",
   "settings.windowing_mode.tiled": "Mosaico com espaços",
@@ -1067,5 +1067,11 @@
   "taskbar.desk_title": "Mesa {n}. Clique para mudar.",
   "taskbar.desk_title_empty": "Mesa {n} — vazia. Clique para mudar.",
   "taskbar.desk_add": "Nova mesa",
-  "taskbar.other_desk_title": "{title} — está na mesa {desk}. Clique para ir para lá."
+  "taskbar.other_desk_title": "{title} — está na mesa {desk}. Clique para ir para lá.",
+  "settings.new_window_at": "As janelas novas aparecem",
+  "settings.new_window_at.hint": "Onde vai uma janela que acabou de abrir — na coluna, na linha, na barra de tarefas e na lista de janelas abertas. Uma só ordem para todas.",
+  "settings.new_window_at.first": "Primeiro — no topo ou na borda inicial",
+  "settings.new_window_at.last": "Por último — na base ou na borda final",
+  "settings.restore_windows": "Reabrir as minhas janelas quando eu voltar",
+  "settings.restore_windows.hint": "Aplica-se na próxima vez que abrir a aplicação. Desativado, começa com uma superfície limpa; nada é eliminado, por isso voltar a ativar restaura as janelas que tinha."
 }

@@ -1033,9 +1033,9 @@
   "settings.windowing_mode": "Vinduesopstilling",
   "settings.windowing_mode.hint": "Hvordan åbne vinduer placeres. En smal skærm ruller altid.",
   "settings.windowing_mode.stack": "Rullende kolonne",
-  "settings.windowing_mode.stack_desc": "Vinduerne står i én kolonne, det nyeste først. Rul for at nå resten.",
+  "settings.windowing_mode.stack_desc": "Vinduerne står i én kolonne. Rul for at nå resten.",
   "settings.windowing_mode.rows": "Rullende række",
-  "settings.windowing_mode.rows_desc": "Vinduerne står side om side, det nyeste først, hvert i fuld højde. Rul sidelæns for at nå resten.",
+  "settings.windowing_mode.rows_desc": "Vinduerne står side om side, hvert i fuld højde. Rul sidelæns for at nå resten.",
   "settings.windowing_mode.desktop": "Ét vindue ad gangen",
   "settings.windowing_mode.desktop_desc": "Ét vindue udfylder skærmen. Resten står på opgavelinjen — klik på et for at vise det.",
   "settings.windowing_mode.tiled": "Fliser med pladser",
@@ -1067,5 +1067,11 @@
   "taskbar.desk_title": "Skrivebord {n}. Klik for at skifte.",
   "taskbar.desk_title_empty": "Skrivebord {n} — tomt. Klik for at skifte.",
   "taskbar.desk_add": "Nyt skrivebord",
-  "taskbar.other_desk_title": "{title} — på skrivebord {desk}. Klik for at gå dertil."
+  "taskbar.other_desk_title": "{title} — på skrivebord {desk}. Klik for at gå dertil.",
+  "settings.new_window_at": "Nye vinduer vises",
+  "settings.new_window_at.hint": "Hvor et vindue, du lige har åbnet, havner — i kolonnen, i rækken, på opgavelinjen og i listen over åbne vinduer. Én rækkefølge for dem alle.",
+  "settings.new_window_at.first": "Først — øverst eller forrest",
+  "settings.new_window_at.last": "Sidst — nederst eller bagerst",
+  "settings.restore_windows": "Åbn mine vinduer igen, når jeg vender tilbage",
+  "settings.restore_windows.hint": "Gælder næste gang du åbner appen. Slået fra starter du med en ren flade; intet slettes, så slår du det til igen, gendannes de vinduer du havde."
 }

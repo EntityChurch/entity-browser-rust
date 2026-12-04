@@ -245,11 +245,28 @@ return {
     vacant: b.hasAttribute('data-vacant'), box: box(b)})),
   deskAdd: (() => { const b = q('.tb-desk-add'); return b ? box(b) : null; })(),
   overflow: root ? root.getAttribute('data-overflow') : null,
+  // ⭐ Where a new window appears (`crate::window_order`). On the window AREA
+  // only — it is a preference, not an axis of the mode, and the two scrolling
+  // layouts take their order from its flex direction.
+  newOrder: (() => { const a = q('.window-area');
+      return a ? a.getAttribute('data-neworder') : null; })(),
+  areaFlex: (() => { const a = q('.window-area');
+      return a ? getComputedStyle(a).flexDirection : null; })(),
+  // ⭐⭐ The palette's *Open Windows* group, IN THE ORDER IT IS DRAWN. The
+  // other half of the operator's *"the open windows stack … and the location
+  // and the view is actually not matching"*: the claim is that this list and
+  // the column on screen are one sequence, and that cannot be asked without
+  // reading both.
+  openList: [...sr.querySelectorAll('.active-entry')].map(e => ({
+      id: e.getAttribute('data-instance'),
+      title: ((e.querySelector('.active-title') || {}).textContent || '').trim()})),
   // ⚠ DOM order, which is NEWEST FIRST — sections are prepended. Every
   // ordering claim below sorts by `id` instead; see the probe header.
   sections: [...sr.querySelectorAll('.window')].map(s => {
     const b = box(s);
+    const t = s.querySelector('header h3');
     return {id: s.getAttribute('data-instance'), cls: s.className,
+            title: t ? (t.textContent || '').trim() : null,
             visible: b.visible, x: b.x, y: b.y, w: b.w, h: b.h,
             size: s.getAttribute('data-size'),
             slot: s.getAttribute('data-slot'),
@@ -308,14 +325,41 @@ r.click();
 return 'set ' + r.getAttribute('value');
 """
 
+# ⭐ Where a new window appears (`crate::window_order`). A `<select>`, so a
+# dispatched `change` is what the listener is bound to — unlike the mode
+# picker's radio rows above, which take a click.
+SET_NEW_ORDER = r"""
+const sr = document.getElementById('dom-layer').shadowRoot;
+const s = [...sr.querySelectorAll('select')].find(x =>
+  (x.getAttribute('name') || '').startsWith('new-window-at'));
+if (!s) return 'no new-window-at select found';
+s.value = arguments[0];
+s.dispatchEvent(new Event('change', {bubbles: true}));
+return 'set ' + s.value;
+"""
+
 # What the picker looks like: one row per mode, each with its own description,
 # and NO constant explainer block under the group.
 MODE_PICKER = r"""
 const sr = document.getElementById('dom-layer').shadowRoot;
 const rows = [...sr.querySelectorAll('input[type=radio]')].filter(x =>
   (x.getAttribute('name') || '').startsWith('windowing-mode'));
+// ⚠⚠ **PER GROUP.** The group name carries the window id on purpose, so two
+// open Settings windows do not share checked state — and this suite opens
+// Settings twice, so `count` is 10 and `checked` is two values whenever both
+// have rendered. Reading *"exactly one radio in the document is checked"* made
+// the gate depend on a race it never declared: it passed only while the second
+// window had not painted yet, and a timing change anywhere turned a correct
+// surface into a failure. The invariant is one checked row per group.
+const groups = {};
+for (const r of rows) {
+  const g = r.getAttribute('name');
+  (groups[g] = groups[g] || []).push(r);
+}
 return {
   count: rows.length,
+  groups: Object.keys(groups).length,
+  checkedPerGroup: Object.values(groups).map(g => g.filter(r => r.checked).length),
   values: rows.map(r => r.getAttribute('value')),
   checked: rows.filter(r => r.checked).map(r => r.getAttribute('value')),
   // The description belongs to the row above it: the <label> is the radio's
@@ -756,9 +800,12 @@ def main(argv):
            json.dumps(pk.get("described") if isinstance(pk, dict) else pk))
         ck("⭐ and the constant 'How slots work' block is gone from the card",
            isinstance(pk, dict) and pk.get("explainers") == 0, json.dumps(pk))
-        ck("exactly one mode is checked — the one in force",
-           isinstance(pk, dict) and len(pk.get("checked") or []) == 1,
-           json.dumps(pk.get("checked") if isinstance(pk, dict) else pk))
+        ck("exactly one mode is checked in each picker — the one in force",
+           isinstance(pk, dict) and pk.get("groups", 0) >= 1
+           and all(n == 1 for n in pk.get("checkedPerGroup") or [0]),
+           json.dumps({"groups": pk.get("groups"),
+                       "perGroup": pk.get("checkedPerGroup"),
+                       "checked": pk.get("checked")} if isinstance(pk, dict) else pk))
 
         r = script(base, sid, SET_MODE, ["desktop"])
         print("   ", r)
@@ -943,8 +990,28 @@ def main(argv):
         # Spawn order, which is what the layout and the taskbar are both keyed
         # to. NOT DOM order.
         def tiles(st):
-            return sorted([s for s in st["sections"] if s["visible"]],
-                          key=lambda s: int(s["id"]))
+            """The tiles **in the taskbar's own order**, which is the order
+            every claim below names.
+
+            ⚠⚠ This used to sort by instance id — spawn order — and that was
+            only right while spawn order was the only order the surface had.
+            Where a new window appears is a preference now
+            (`crate::window_order`), and under its default the taskbar, the
+            column and the tiles are all NEWEST FIRST; a gate that sorted by id
+            was asserting the preference had no effect, and failed on a correct
+            layout the day one arrived. The invariant worth holding is the one
+            the check is named after — *the second taskbar button and the second
+            tile are the same window* — so read the bar and use its sequence.
+
+            Falls back to id order where there is no taskbar (the scrolling
+            layouts), which is the only state in which no bar order exists.
+            """
+            vis = [s for s in st["sections"] if s["visible"]]
+            bar = [w["id"] for w in st.get("tbWins") or []]
+            if not bar:
+                return sorted(vis, key=lambda s: int(s["id"]))
+            rank = {wid: i for i, wid in enumerate(bar)}
+            return sorted(vis, key=lambda s: rank.get(s["id"], len(rank)))
 
         tl = tiles(st7)
         ck("tiled: every open window is visible at once", len(tl) >= 2
@@ -1849,16 +1916,29 @@ def main(argv):
         print("   ", script(base, sid, SET_MODE, ["desks"]))
         st_d4 = wait_for(base, sid, PROBE, lambda v: v.get("overflow") == "desk" and v["desks"],
                          "the desks mode back")
+        # ⭐⭐⭐ **THE OPERATOR'S REPORT, measured on the screen.**
+        #
+        #   *"I switched from something to desk mode. It has me on desk 2.
+        #   Desk 1 is empty. It took all the windows and put everything into
+        #   desk 2."*
+        #
+        # The phase above left the view on the desk the last overflow made, and
+        # the fold used to consolidate every window onto THAT desk — leaving the
+        # home desk empty and the view parked on an un-named one, which is what
+        # came back when desks were re-enabled. A mode with no desk strip now
+        # stands on desk 1, so this round trip is reversible.
+        ck("⭐⭐⭐ a round trip through a bench mode comes back on DESK 1",
+           st_d4["desks"][0]["current"], json.dumps(st_d4["desks"]))
+        ck("…and desk 1 is the one holding windows, not the empty one",
+           not st_d4["desks"][0]["vacant"], json.dumps(st_d4["desks"]))
 
-        # Back to the one-desk slot layout for the phases below — and **onto
-        # the home desk first**. ⚠ Leaving the suite standing on the desk this
-        # phase SHAPED would hand the backdrop phase below a desk that keeps its
-        # own two slots, by design, and its failure would read as the backdrop
-        # being broken. A phase cleans up the state it made.
-        print("   ", script(base, sid, CLICK,
-                            [f'.tb-desk[data-desk-id="{st_d4["desks"][0]["id"]}"]']))
-        wait_for(base, sid, PROBE, lambda v: v["desks"][0]["current"],
-                 "back to the home desk")
+        # Back to the one-desk slot layout for the phases below. ⚠ The click
+        # onto the home desk that used to be here is gone — the two checks above
+        # are the claim that it is unnecessary, and leaving it would have made
+        # them untestable. (It was there because leaving the suite standing on
+        # the desk this phase SHAPED hands the backdrop phase below a desk that
+        # keeps its own two slots, by design, and its failure would read as the
+        # backdrop being broken.)
         print("   ", script(base, sid, SET_MODE, ["tiled"]))
         wait_for(base, sid, PROBE, lambda v: v.get("overflow") == "park",
                  "back to the one-desk slot layout")
@@ -1957,6 +2037,92 @@ def main(argv):
         ck("no section is left claiming a slot",
            all(x["slot"] is None and not x["slotFocus"] for x in st6["sections"]),
            json.dumps([(x["id"], x["slot"]) for x in st6["sections"]]))
+
+        # --- ⭐⭐ WHERE A NEW WINDOW APPEARS, AND THE FIVE SURFACES AGREEING --
+        # `REFERENCE-WINDOW-PLACEMENT.md`'s G2, and the operator's own reading
+        # of it: *"we have the open windows stack, which shows it … but the
+        # location and the view is actually not matching. Right now our setting
+        # is to put new windows at the top of the stack. So maybe we want to
+        # align those two."*
+        #
+        # ⚠ Native tests gate the permutation (`window_order::present`) and
+        # cannot reach either half of what is actually claimed here: that the
+        # COLUMN reverses, and that it reverses **without reparenting a
+        # section**. The second is the one that matters — moving a `<section>`
+        # in the DOM to re-sequence the column would reload the `<iframe>`
+        # inside it, which is an app losing its state because somebody changed a
+        # list order. So the mechanism is a flex reversal, and this is the only
+        # instrument that can tell a reversal from a reorder.
+        print("\n=== where a new window appears: one order, five surfaces")
+        print("   ", script(base, sid, SPAWN, ["theme"]))
+        st_o0 = wait_for(base, sid, PROBE, lambda v: len(v.get("sections", [])) >= 2,
+                         "a second window in the column")
+        ck("premise: at least two windows are open in the scrolling column",
+           len([s for s in st_o0["sections"] if s["visible"]]) >= 2,
+           json.dumps([(s["id"], s["y"]) for s in st_o0["sections"]]))
+        ck("⭐ the default is `first`, and it needs no flex reversal — the DOM "
+           "is already newest-first",
+           st_o0["newOrder"] == "first" and "reverse" not in (st_o0["areaFlex"] or ""),
+           f"neworder={st_o0['newOrder']} flex={st_o0['areaFlex']}")
+        # The newest window is the one with the highest instance id in this
+        # suite (nothing here reloads, so no window has been handed a claimed
+        # id), and with `first` it is the topmost box on screen.
+        newest_id = max((s["id"] for s in st_o0["sections"] if s["visible"]), key=int)
+        top_first = min((s for s in st_o0["sections"] if s["visible"]),
+                        key=lambda s: s["y"])["id"]
+        ck("⭐ with `first`, the newest window is at the TOP of the column",
+           top_first == newest_id, f"top={top_first} newest={newest_id}")
+        ck("⭐⭐ …and the Open Windows list already agrees with it",
+           [e["id"] for e in st_o0["openList"]] == [s["id"] for s in sorted(
+               [s for s in st_o0["sections"] if s["visible"]], key=lambda s: s["y"])],
+           json.dumps({"list": [e["id"] for e in st_o0["openList"]],
+                       "column": [(s["id"], s["y"]) for s in st_o0["sections"]]}))
+        # The DOM order, recorded now, so the claim below is about the same
+        # elements and not about a set that happened to match.
+        dom_before = [s["id"] for s in st_o0["sections"]]
+
+        print("   ", script(base, sid, SET_NEW_ORDER, ["last"]))
+        st_o1 = wait_for(base, sid, PROBE, lambda v: v.get("newOrder") == "last",
+                         "the window area to carry data-neworder=last")
+        ck("⭐⭐ with `last`, the newest window is at the BOTTOM of the column",
+           max((s for s in st_o1["sections"] if s["visible"]),
+               key=lambda s: s["y"])["id"] == newest_id,
+           json.dumps([(s["id"], s["y"]) for s in st_o1["sections"]]))
+        ck("⭐ the stylesheet did it with a flex reversal",
+           st_o1["areaFlex"] == "column-reverse", str(st_o1["areaFlex"]))
+        # ⭐⭐⭐ THE ONE THAT MATTERS. Same elements, same DOM order: nothing was
+        # moved, so nothing was reparented, so no iframe reloaded.
+        ck("⭐⭐⭐ NOT ONE SECTION MOVED IN THE DOM — a reversal, not a reorder",
+           [s["id"] for s in st_o1["sections"]] == dom_before,
+           f"before={dom_before} after={[s['id'] for s in st_o1['sections']]}")
+        # …and the palette's list followed, which is the half the operator
+        # actually complained about. ⚠ Compared as a SEQUENCE of window ids
+        # against the boxes on screen, top to bottom — a length check would be
+        # vacuously true whatever the order, which is exactly the defect.
+        column_ids = [s["id"] for s in sorted(
+            [s for s in st_o1["sections"] if s["visible"]], key=lambda s: s["y"])]
+        ck("⭐⭐ the Open Windows list reads top-to-bottom in the column's order",
+           [e["id"] for e in st_o1["openList"]] == column_ids,
+           json.dumps({"list": [e["id"] for e in st_o1["openList"]],
+                       "column": column_ids}))
+
+        # The taskbar is the fourth surface, and it only exists in a bar mode.
+        print("   ", script(base, sid, SET_MODE, ["desktop"]))
+        st_o2 = wait_for(base, sid, PROBE, lambda v: v.get("bar") == "task" and v["tbWins"],
+                         "the taskbar")
+        ck("⭐⭐ with `last`, the newest window is the LAST taskbar button",
+           st_o2["tbWins"] and st_o2["tbWins"][-1]["id"] == newest_id,
+           json.dumps([(w["id"], w["title"]) for w in st_o2["tbWins"]]))
+        print("   ", script(base, sid, SET_NEW_ORDER, ["first"]))
+        st_o3 = settle(base, sid, PROBE,
+                       lambda v: v["tbWins"] and v["tbWins"][0]["id"] == newest_id)
+        ck("⭐⭐ …and with `first` it is the FIRST one — the bar follows the "
+           "same preference the column does",
+           st_o3["tbWins"] and st_o3["tbWins"][0]["id"] == newest_id,
+           json.dumps([(w["id"], w["title"]) for w in st_o3["tbWins"]]))
+        ck("the preference is written on the window area in every mode, not "
+           "just the scrolling ones",
+           st_o3["newOrder"] == "first", str(st_o3["newOrder"]))
     finally:
         try:
             wd("DELETE", f"{base}/session/{sid}")

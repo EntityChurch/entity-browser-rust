@@ -117,6 +117,30 @@ fn now_ms() -> u64 {
 /// a reload, and a tree-backed copy would be one more mirror to keep honest
 /// (the same reasoning as `dial_markers`). The panel's durable state — which
 /// panel is open, which row is expanded — stays in [`AppViewState`].
+///
+/// # ⚠ B-50 listed this window and the listing was wrong — re-decided 2026-10-29
+///
+/// The backlog entry read *"`saves_ui` (panel open + chosen send-to peer) — a
+/// disclosure and a picked peer"*. **The disclosure half was already durable**
+/// and had been since the Saves panel shipped: `panel` and `focus` are both
+/// [`AppViewState`] fields at `window_state_path`, so *which panel is up* and
+/// *which backup list is expanded* already survive a reload. The row conflated
+/// them with the field beside them.
+///
+/// **The remaining half — [`Self::target`] — stays ephemeral**, and persisting
+/// it would be worse than not:
+/// [`saves_target`](AppWindow::saves_target) **discards a chosen peer that is
+/// not currently connected** and falls back to the first one that is, on
+/// purpose and for the same reason File Transfer's `effective_target` does — a
+/// selection that silently outlives its peer sends into the void. A reload ends
+/// every connection, so a durable `target` is a value that is *by construction*
+/// ignored on the boot that reads it, until and unless that same peer dials back
+/// in. That is a durable copy of a fact which is only valid while a connection
+/// is live — the shape D24/AP30 make us pay for — bought for a narrow win on
+/// one reconnect path.
+///
+/// So: nothing to do here, and the three windows B-50 was really about are
+/// `access_log`, `files` and `system_monitor`.
 #[derive(Default)]
 pub struct SavesUi {
     /// Peer chosen for send / import. Empty = the first connected one.
@@ -1313,6 +1337,29 @@ fn create_apps(id: WindowId, peer_id: &str, pm: &Peers) -> Box<dyn WindowView> {
         &window.peer_id,
         crate::app_paths::window_state_path(crate::app_paths::APP_ID, &window.peer_id, id),
     );
+    // ⭐⭐ The CONNECTIONS registry, on the **system** peer — what the Saves
+    // panel's *send to* picker is built from (`saves_target` and
+    // `peer_options`, both via `connections::read_connections`). **This window
+    // read it and subscribed nothing covering it** until 2026-10-29, so on the
+    // Worker arm the picker read empty and a save could not be sent to a peer
+    // that was connected.
+    //
+    // ⚠⚠ **And the runtime sweep that found the same bug in Chat did NOT find
+    // this one.** The lamp only warns about reads that actually RUN, and these
+    // two are behind the Saves panel — opening the window does not exercise
+    // them. It was found by the source-level check instead
+    // (`every_window_that_reads_the_connections_registry_also_subscribes_it`),
+    // which is why that gate exists rather than relying on the sweep.
+    {
+        // The SYSTEM peer, matching `read_connections`, which resolves the
+        // registry there regardless of which peer this window is bound to.
+        let sys_pid = pm.system_peer_id().to_string();
+        pm.watch_prefix(
+            &mut window.watch,
+            &sys_pid,
+            crate::app_paths::connections_prefix(crate::app_paths::APP_ID, &sys_pid),
+        );
+    }
     // Save-state and its backups. The player has always READ the live save at
     // render time without watching it — it worked because the write that put it
     // there seeded the mirror in the same session, and would have read empty

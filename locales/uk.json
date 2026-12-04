@@ -1041,9 +1041,9 @@
   "settings.windowing_mode": "Розташування вікон",
   "settings.windowing_mode.hint": "Як розміщуються відкриті вікна. Вузький екран завжди прокручується.",
   "settings.windowing_mode.stack": "Прокручуваний стовпець",
-  "settings.windowing_mode.stack_desc": "Вікна стоять одним стовпцем, найновіше вгорі. Прокрутіть, щоб дістатися решти.",
+  "settings.windowing_mode.stack_desc": "Вікна стоять одним стовпцем. Прокрутіть, щоб дістатися решти.",
   "settings.windowing_mode.rows": "Прокручуваний рядок",
-  "settings.windowing_mode.rows_desc": "Вікна стоять поруч, найновіше першим, кожне на всю висоту. Прокрутіть убік, щоб дістатися решти.",
+  "settings.windowing_mode.rows_desc": "Вікна стоять поруч, кожне на всю висоту. Прокрутіть убік, щоб дістатися решти.",
   "settings.windowing_mode.desktop": "По одному вікну",
   "settings.windowing_mode.desktop_desc": "Одне вікно заповнює екран. Решта чекає на панелі завдань — натисніть, щоб показати.",
   "settings.windowing_mode.tiled": "Плиткою, за місцями",
@@ -1075,5 +1075,11 @@
   "taskbar.desk_title": "Стіл {n}. Натисніть, щоб перейти.",
   "taskbar.desk_title_empty": "Стіл {n} — порожній. Натисніть, щоб перейти.",
   "taskbar.desk_add": "Новий стіл",
-  "taskbar.other_desk_title": "{title} — на столі {desk}. Натисніть, щоб перейти туди."
+  "taskbar.other_desk_title": "{title} — на столі {desk}. Натисніть, щоб перейти туди.",
+  "settings.new_window_at": "Нові вікна з’являються",
+  "settings.new_window_at.hint": "Куди потрапляє щойно відкрите вікно — у стовпці, у рядку, на панелі завдань і у списку відкритих вікон. Один порядок для всіх.",
+  "settings.new_window_at.first": "Першим — угорі або біля ведучого краю",
+  "settings.new_window_at.last": "Останнім — унизу або біля дальнього краю",
+  "settings.restore_windows": "Знову відкривати мої вікна, коли я повертаюся",
+  "settings.restore_windows.hint": "Застосовується наступного разу, коли ви відкриєте застосунок. Якщо вимкнено, ви починаєте з чистої поверхні; нічого не видаляється, тож повторне ввімкнення відновить вікна, які у вас були."
 }

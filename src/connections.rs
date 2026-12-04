@@ -298,6 +298,35 @@ pub fn read_connections(peers: &Peers) -> Vec<RememberedPeer> {
         .collect()
 }
 
+// ⭐⭐ **Reading this registry without subscribing it is a bug class, and the
+// gate for it lives in `tests/worker_read_coverage_census.rs`.**
+//
+// A window that reads the connections registry and subscribes nothing covering
+// it reads **EMPTY** on the Worker arm: a sync `tree_listing` answers from the
+// per-prefix cache mirror, and the mirror holds only prefixes some
+// `watch_prefix` has primed. The surface then shows *"no connected peers"* to
+// somebody who has them — Chat's picker said *"Connect to a peer (Peer
+// Connections) to start a chat"* to somebody who already had one, naming the
+// very window whose presence accidentally fixed it.
+//
+// **Two hand-rolled gates used to live here and were replaced 2026-10-29
+// (B-48), because the pair had a hole with a defect in it.**
+// `every_window_that_reads_the_connections_registry_also_subscribes_it` ran over
+// an `include_str!` roster of six modules, and
+// `the_connections_reader_roster_is_complete` checked that roster against a
+// *second* hand list. Both passed — but a completeness check keyed to a hand
+// list only proves the two lists agree with each other, and **eight** modules
+// read this registry, not six. `shell` was in neither, and its read
+// (`PeersBinding::connected_peers`, which its own doc calls the source of truth
+// for connected remotes) was a genuine uncovered defect. The replacement walks
+// `src/views/` at test time, so a new reader is subject to the gate the moment
+// it exists, and covers four other registries on the same axis.
+//
+// The old roster's stated reason for staying hand-made — *"walking would
+// silently cover a new module with no decision taken"* — was backwards: under a
+// walk, a reader that does not subscribe **fails**, and the author must decide.
+// Under a list, it ships.
+
 #[cfg(test)]
 mod tests {
     use super::*;

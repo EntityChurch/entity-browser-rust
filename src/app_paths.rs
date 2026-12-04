@@ -19,6 +19,41 @@ use crate::window::WindowId;
 /// `app/{app_id}/settings/...` for global configuration.
 pub const APP_ID: &str = "entity-browser";
 
+// ---------------------------------------------------------------------------
+// WHICH PEER — the rule, because there was none and one feature already split
+// ---------------------------------------------------------------------------
+//
+// Every helper here takes a `peer_id`, and nothing said which one to pass. The
+// windowing feature ended up straddling both and each choice was locally
+// reasoned and locally right:
+//
+// * `settings/ui` (`windowing_mode`, `tile_preset`, `new_window_at`,
+//   `restore_windows`) → the **SYSTEM** peer.
+// * `workspace/window-index` and `settings/window-sizes` → the **PRIMARY** peer.
+//
+// ⇒ **The rule, stated so the next piece of state is placed rather than
+// copied:**
+//
+// * **SYSTEM** for what belongs to the *profile* — one value for the person,
+//   independent of which peer anything is bound to. Preferences, the session
+//   config, posture.
+// * **PRIMARY** for what belongs to a *workspace* — anything whose meaning is
+//   relative to a bound peer's tree. Per-window state is the governing case:
+//   [`window_state_path`] is qualified by the bound peer, so an index of those
+//   windows has to live in the same tree as the state it indexes, or the index
+//   and its referents can drift apart.
+//
+// ⚠⚠ **The two are the SAME id today, which is exactly why this is written
+// down.** A wrong choice is invisible now and becomes a bug on the day the
+// system/primary split lands — and that split is already anticipated in the
+// boot path. Getting it wrong costs a value that is written to one tree and
+// read from another, i.e. a preference that silently never saved.
+//
+// ⚠ The reader and the writer must agree, and nothing checks that they do.
+// `Action::SetTilePreset` carries a comment insisting on the system peer for
+// precisely this reason. When you add a path, name the peer in its doc comment.
+// (`AUDIT-2026-10-29-b` §7.)
+
 /// Build a path under the app workspace.
 /// e.g., `workspace_path(APP_ID, pid, "windows/3/state")` → `"/{pid}/app/entity-browser/workspace/windows/3/state"`
 pub fn workspace_path(app_id: &str, peer_id: &str, suffix: &str) -> String {

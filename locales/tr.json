@@ -1033,9 +1033,9 @@
   "settings.windowing_mode": "Pencere düzeni",
   "settings.windowing_mode.hint": "Açık pencerelerin nasıl yerleştirileceği. Dar bir ekran her zaman kaydırır.",
   "settings.windowing_mode.stack": "Kaydırmalı sütun",
-  "settings.windowing_mode.stack_desc": "Pencereler tek bir sütunda durur, en yenisi üstte. Diğerlerine ulaşmak için kaydırın.",
+  "settings.windowing_mode.stack_desc": "Pencereler tek bir sütunda durur. Diğerlerine ulaşmak için kaydırın.",
   "settings.windowing_mode.rows": "Kaydırmalı satır",
-  "settings.windowing_mode.rows_desc": "Pencereler yan yana durur, en yenisi başta, her biri tam yükseklikte. Diğerlerine ulaşmak için yana kaydırın.",
+  "settings.windowing_mode.rows_desc": "Pencereler yan yana durur, her biri tam yükseklikte. Diğerlerine ulaşmak için yana kaydırın.",
   "settings.windowing_mode.desktop": "Tek seferde bir pencere",
   "settings.windowing_mode.desktop_desc": "Tek pencere ekranı doldurur. Diğerleri görev çubuğunda bekler — göstermek için birine tıklayın.",
   "settings.windowing_mode.tiled": "Bölmeli döşeme",
@@ -1067,5 +1067,11 @@
   "taskbar.desk_title": "Masa {n}. Geçmek için tıklayın.",
   "taskbar.desk_title_empty": "Masa {n} — boş. Geçmek için tıklayın.",
   "taskbar.desk_add": "Yeni masa",
-  "taskbar.other_desk_title": "{title} — {desk}. masada. Oraya gitmek için tıklayın."
+  "taskbar.other_desk_title": "{title} — {desk}. masada. Oraya gitmek için tıklayın.",
+  "settings.new_window_at": "Yeni pencereler şurada açılır",
+  "settings.new_window_at.hint": "Az önce açtığınız pencerenin nereye gideceği — sütunda, satırda, görev çubuğunda ve açık pencereler listesinde. Hepsi için tek bir sıra.",
+  "settings.new_window_at.first": "İlk — en üstte ya da ön kenarda",
+  "settings.new_window_at.last": "Son — en altta ya da arka kenarda",
+  "settings.restore_windows": "Geri döndüğümde pencerelerimi yeniden aç",
+  "settings.restore_windows.hint": "Uygulamayı bir sonraki açışınızda geçerli olur. Kapalıyken temiz bir yüzeyle başlarsınız; hiçbir şey silinmez, bu yüzden yeniden açtığınızda sahip olduğunuz pencereler geri gelir."
 }

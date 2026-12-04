@@ -282,6 +282,9 @@ mod views;
 mod window;
 mod window_hydration;
 mod window_index;
+// Where a new window appears, and the ONE sequence every surface that lists
+// windows reads. Pure; it exists because five surfaces disagreed (G2).
+mod window_order;
 mod window_registry;
 mod window_size;
 mod windowing_mode;

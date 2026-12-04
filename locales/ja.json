@@ -1025,9 +1025,9 @@
   "settings.windowing_mode": "ウィンドウの配置",
   "settings.windowing_mode.hint": "開いているウィンドウの並べ方。画面が狭い場合は常にスクロールします。",
   "settings.windowing_mode.stack": "スクロールする列",
-  "settings.windowing_mode.stack_desc": "ウィンドウは 1 列に並び、新しいものが上です。残りはスクロールして表示します。",
+  "settings.windowing_mode.stack_desc": "ウィンドウは 1 列に並びます。残りはスクロールして表示します。",
   "settings.windowing_mode.rows": "スクロールする行",
-  "settings.windowing_mode.rows_desc": "ウィンドウが横に並び、新しいものが先頭で、それぞれ画面の高さいっぱいです。残りは横にスクロールして表示します。",
+  "settings.windowing_mode.rows_desc": "ウィンドウが横に並び、それぞれ画面の高さいっぱいです。残りは横にスクロールして表示します。",
   "settings.windowing_mode.desktop": "一度に 1 つのウィンドウ",
   "settings.windowing_mode.desktop_desc": "1 つのウィンドウが画面全体を占めます。残りはタスクバーにあり、クリックすると表示されます。",
   "settings.windowing_mode.tiled": "タイル（枠つき）",
@@ -1059,5 +1059,11 @@
   "taskbar.desk_title": "デスク {n}。クリックで切り替えます。",
   "taskbar.desk_title_empty": "デスク {n} — 空です。クリックで切り替えます。",
   "taskbar.desk_add": "新しいデスク",
-  "taskbar.other_desk_title": "{title} — デスク {desk} にあります。クリックでそこへ移動します。"
+  "taskbar.other_desk_title": "{title} — デスク {desk} にあります。クリックでそこへ移動します。",
+  "settings.new_window_at": "新しいウィンドウの位置",
+  "settings.new_window_at.hint": "開いたウィンドウがどこに入るか — 列、行、タスクバー、開いているウィンドウの一覧で。すべてに同じ並び順を使います。",
+  "settings.new_window_at.first": "先頭 — 上端または手前側",
+  "settings.new_window_at.last": "末尾 — 下端または奥側",
+  "settings.restore_windows": "戻ってきたらウィンドウを再度開く",
+  "settings.restore_windows.hint": "次にアプリを開いたときに適用されます。オフにすると何もない画面から始まります。何も削除されないため、再びオンにすれば以前のウィンドウが戻ります。"
 }

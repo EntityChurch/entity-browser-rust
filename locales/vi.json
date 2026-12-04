@@ -1025,9 +1025,9 @@
   "settings.windowing_mode": "Cách sắp xếp cửa sổ",
   "settings.windowing_mode.hint": "Cách các cửa sổ đang mở được sắp xếp. Màn hình hẹp luôn cuộn.",
   "settings.windowing_mode.stack": "Cột cuộn",
-  "settings.windowing_mode.stack_desc": "Các cửa sổ xếp thành một cột, mới nhất ở trên. Cuộn để xem phần còn lại.",
+  "settings.windowing_mode.stack_desc": "Các cửa sổ xếp thành một cột. Cuộn để xem phần còn lại.",
   "settings.windowing_mode.rows": "Hàng cuộn",
-  "settings.windowing_mode.rows_desc": "Các cửa sổ xếp cạnh nhau, mới nhất ở trước, mỗi cửa sổ cao hết màn hình. Cuộn ngang để xem phần còn lại.",
+  "settings.windowing_mode.rows_desc": "Các cửa sổ xếp cạnh nhau, mỗi cửa sổ cao hết màn hình. Cuộn ngang để xem phần còn lại.",
   "settings.windowing_mode.desktop": "Một cửa sổ mỗi lần",
   "settings.windowing_mode.desktop_desc": "Một cửa sổ chiếm toàn màn hình. Số còn lại nằm trên thanh tác vụ — bấm vào một cửa sổ để hiện nó.",
   "settings.windowing_mode.tiled": "Chia theo ô",
@@ -1059,5 +1059,11 @@
   "taskbar.desk_title": "Bàn {n}. Bấm để chuyển.",
   "taskbar.desk_title_empty": "Bàn {n} — trống. Bấm để chuyển.",
   "taskbar.desk_add": "Bàn mới",
-  "taskbar.other_desk_title": "{title} — đang ở bàn {desk}. Bấm để sang đó."
+  "taskbar.other_desk_title": "{title} — đang ở bàn {desk}. Bấm để sang đó.",
+  "settings.new_window_at": "Cửa sổ mới xuất hiện",
+  "settings.new_window_at.hint": "Cửa sổ bạn vừa mở sẽ vào đâu — trong cột, trong hàng, trên thanh tác vụ và trong danh sách cửa sổ đang mở. Một thứ tự cho tất cả.",
+  "settings.new_window_at.first": "Đầu tiên — ở trên cùng hoặc ở cạnh trước",
+  "settings.new_window_at.last": "Cuối cùng — ở dưới cùng hoặc ở cạnh sau",
+  "settings.restore_windows": "Mở lại các cửa sổ của tôi khi tôi quay lại",
+  "settings.restore_windows.hint": "Áp dụng vào lần tiếp theo bạn mở ứng dụng. Khi tắt, bạn bắt đầu với một bề mặt trống; không có gì bị xoá, nên bật lại sẽ phục hồi các cửa sổ bạn đã có."
 }

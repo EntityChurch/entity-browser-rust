@@ -8,12 +8,29 @@
 //!   └── store.db       ← SQLite tree (when storage_backend = "sqlite")
 //! ```
 //! WASM: this module persists the **identity (keypair)** as localStorage JSON
-//! with hex-encoded seeds. The **tree** IS durably persisted in **Worker mode**
-//! (the default) — the Worker's OPFS journal at `workers/{peer_id}/`,
-//! flush-on-write, owned upstream (`wasm-worker-host`); this module does not
-//! touch it. In **Direct mode** (the auto-fallback) the tree is in-memory only.
-//! (Stale "no tree persistence on the web — sister-doc C1" note corrected,
-//! F-BOOT-7; see the browser-storage-substrate research.)
+//! with hex-encoded seeds. It does **not** touch the tree on either arm.
+//!
+//! ⚠⚠ **The tree is durable on BOTH arms, and the DEFAULT is Direct.** This
+//! paragraph said the opposite until 2026-10-29 — *"durably persisted in Worker
+//! mode (the default) … in Direct mode the tree is in-memory only"* — which is
+//! the inverse of what ships:
+//!
+//! * **`Direct` + main-thread IndexedDB is the default**, and it is durable.
+//!   [`crate::peers::Peers::idb_checkpoint`] is `Some` only for a Direct/IDB
+//!   peer, and the boot path checkpoints through it.
+//! * **`Worker` + OPFS is OPT-IN** via `?worker=1` — the Worker's journal at
+//!   `workers/{peer_id}/`, flush-on-write, owned upstream (`wasm-worker-host`).
+//! * The genuinely ephemeral cases are their own named states
+//!   ([`crate::storage_durability::BootStorageStatus`]): a multi-tab secondary,
+//!   an IDB-unavailable profile, and a `?worker=1` boot whose Worker bootstrap
+//!   **failed** (OPFS needs a secure context, so a plain-HTTP LAN origin
+//!   downgrades here) — each of which raises a banner.
+//!
+//! `AGENTS.md` has said *"treat the old 'Worker is the durable default / Direct
+//! is ephemeral' framing as superseded"* for some time; a reader of this module
+//! got the inverse with no way to detect it from inside the file.
+//! (`AUDIT-2026-10-29-b` §8. The earlier F-BOOT-7 correction this replaces was
+//! itself a correction of a stale note — third pass on one paragraph.)
 //!
 //! Apps own persistence I/O. The SDK accepts the loaded set via
 //! `Peers::load_persisted`; new peers go through `save_peer`

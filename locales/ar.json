@@ -1065,9 +1065,9 @@
   "settings.windowing_mode": "ترتيب النوافذ",
   "settings.windowing_mode.hint": "كيف تُنظَّم النوافذ المفتوحة. الشاشة الضيقة تتصفح بالتمرير دائمًا.",
   "settings.windowing_mode.stack": "عمود قابل للتمرير",
-  "settings.windowing_mode.stack_desc": "تتوضع النوافذ في عمود واحد، الأحدث أولًا. مرِّر للوصول إلى الباقي.",
+  "settings.windowing_mode.stack_desc": "تتوضع النوافذ في عمود واحد. مرِّر للوصول إلى الباقي.",
   "settings.windowing_mode.rows": "صف قابل للتمرير",
-  "settings.windowing_mode.rows_desc": "تتجاور النوافذ جنبًا إلى جنب، الأحدث أولًا، وكل واحدة بكامل الارتفاع. مرِّر أفقيًا للوصول إلى الباقي.",
+  "settings.windowing_mode.rows_desc": "تتجاور النوافذ جنبًا إلى جنب، وكل واحدة بكامل الارتفاع. مرِّر أفقيًا للوصول إلى الباقي.",
   "settings.windowing_mode.desktop": "نافذة واحدة في كل مرة",
   "settings.windowing_mode.desktop_desc": "نافذة واحدة تملأ الشاشة، وشريط المهام يحتفظ بالباقي — انقر واحدة لعرضها.",
   "settings.windowing_mode.tiled": "مُبلَّط بأماكن",
@@ -1099,5 +1099,11 @@
   "taskbar.desk_title": "المكتب {n}. انقر للتبديل.",
   "taskbar.desk_title_empty": "المكتب {n} — فارغ. انقر للتبديل.",
   "taskbar.desk_add": "مكتب جديد",
-  "taskbar.other_desk_title": "{title} — على المكتب {desk}. انقر للانتقال إليه."
+  "taskbar.other_desk_title": "{title} — على المكتب {desk}. انقر للانتقال إليه.",
+  "settings.new_window_at": "تظهر النوافذ الجديدة",
+  "settings.new_window_at.hint": "إلى أين تذهب نافذة فتحتها للتو — في العمود، وفي الصف، وعلى شريط المهام، وفي قائمة النوافذ المفتوحة. ترتيب واحد لجميعها.",
+  "settings.new_window_at.first": "أولًا — في الأعلى أو عند الحد الأمامي",
+  "settings.new_window_at.last": "أخيرًا — في الأسفل أو عند الحد الخلفي",
+  "settings.restore_windows": "أعد فتح نوافذي عند عودتي",
+  "settings.restore_windows.hint": "يُطبَّق في المرة القادمة التي تفتح فيها التطبيق. عند الإيقاف تبدأ بسطح نظيف؛ لا يُحذف شيء، لذا فإن إعادة التشغيل تستعيد النوافذ التي كانت لديك."
 }

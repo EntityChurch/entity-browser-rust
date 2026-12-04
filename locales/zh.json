@@ -1025,9 +1025,9 @@
   "settings.windowing_mode": "窗口排列",
   "settings.windowing_mode.hint": "打开的窗口如何排列。窄屏始终滚动。",
   "settings.windowing_mode.stack": "滚动列",
-  "settings.windowing_mode.stack_desc": "窗口排成一列，最新的在上面。其余的滚动查看。",
+  "settings.windowing_mode.stack_desc": "窗口排成一列。其余的滚动查看。",
   "settings.windowing_mode.rows": "滚动行",
-  "settings.windowing_mode.rows_desc": "窗口并排排列，最新的在最前，每个都占满高度。其余的向旁边滚动查看。",
+  "settings.windowing_mode.rows_desc": "窗口并排排列，每个都占满高度。其余的向旁边滚动查看。",
   "settings.windowing_mode.desktop": "一次一个窗口",
   "settings.windowing_mode.desktop_desc": "一个窗口占满屏幕，其余的留在任务栏中——点击即可显示。",
   "settings.windowing_mode.tiled": "平铺（按空位）",
@@ -1059,5 +1059,11 @@
   "taskbar.desk_title": "桌面 {n}。点击切换。",
   "taskbar.desk_title_empty": "桌面 {n} — 空的。点击切换。",
   "taskbar.desk_add": "新建桌面",
-  "taskbar.other_desk_title": "{title} — 在桌面 {desk}。点击前往。"
+  "taskbar.other_desk_title": "{title} — 在桌面 {desk}。点击前往。",
+  "settings.new_window_at": "新窗口出现的位置",
+  "settings.new_window_at.hint": "刚打开的窗口会落在哪里——列中、行中、任务栏上以及打开的窗口列表中。所有位置共用一个顺序。",
+  "settings.new_window_at.first": "最前——顶部或起始边",
+  "settings.new_window_at.last": "最后——底部或末端边",
+  "settings.restore_windows": "我回来时重新打开我的窗口",
+  "settings.restore_windows.hint": "将在您下次打开应用时生效。关闭时您将从空白界面开始；不会删除任何内容，因此重新开启会恢复您之前的窗口。"
 }

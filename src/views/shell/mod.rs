@@ -56,6 +56,28 @@ impl ShellWindow {
                 // dialled it" would be worse than no row at all. Every vantage,
                 // never a subset (see the helper).
                 crate::peer_liveness::watch_all_vantages(pm, &mut window.watch);
+                // ⭐ The CONNECTIONS registry, on the **system** peer — where
+                // `connections::read_connected` resolves it, whichever peer
+                // this shell is bound to. **Read here and subscribed by
+                // nothing until 2026-10-29**, in two places:
+                // `PeersBinding::connected_peers` (what the `peers` verb
+                // reports, and the enumeration the binding's own doc calls
+                // *"the source of truth for currently connected remotes"*) and
+                // `complete_alias` (tab-completing a connected peer's label).
+                // On the Worker arm a sync `tree_listing` answers from the
+                // per-prefix cache mirror, so both read an empty registry and
+                // the shell reported no connected remotes to someone who had
+                // them.
+                //
+                // Six other windows already watched this prefix, which is what
+                // made it look covered: whether the shell's `peers` verb was
+                // right depended on which other window happened to be open.
+                let sys_pid = pm.system_peer_id().to_string();
+                pm.watch_prefix(
+                    &mut window.watch,
+                    &sys_pid,
+                    crate::app_paths::connections_prefix(crate::app_paths::APP_ID, &sys_pid),
+                );
                 Box::new(window)
             },
         }

@@ -36,12 +36,18 @@
 //!
 //! # Why the axis is RETENTION, not persistence — measured 2026-08-31
 //!
-//! Eleven window surfaces persist state; only **eight** were ever in AP41's
+//! Eleven window surfaces persisted state; only **eight** were ever in AP41's
 //! inventory, and the difference is not arbitrary. `theme_editor`, `games` and
 //! `programs` persist per-window state and are *not* in the class, because each
 //! reads through a per-call accessor (`read_state`, `view_state`, and an inline
 //! read inside `render_dom`) instead of caching into a field at construction.
 //! A cold read that answers nothing is corrected by the next frame.
+//!
+//! **Fourteen and eleven as of 2026-10-29** (B-50) — `access_log`, `files` and
+//! `system_monitor` each started persisting a choice the user makes with a
+//! control, and each joined the retaining class. The numbers here are a record
+//! of two measurements, not a budget: the table below is the thing that is
+//! checked, and it asserts its own length.
 //!
 //! **That is a property of today's code, not a guarantee** — nothing stops
 //! someone turning `games::view_state` into a cached field for a frame budget,
@@ -84,6 +90,17 @@ const CARE: &[(&str, Care)] = &[
     ("peer_connections", Care::Hydrates),
     ("query_console", Care::Hydrates),
     ("shell", Care::Hydrates),
+    // B-50, 2026-10-29 — three surfaces that held user choices in Rust struct
+    // fields and lost them on every reload. They joined the class rather than
+    // the `ReReads` group **on purpose**: each one's state is driven by a
+    // control the user operates directly, and a surface rendered from the tree
+    // puts the Worker arm's write round-trip between a click and its effect —
+    // so the control snaps back while the write is in flight, and shows as dead
+    // if it never lands. Rendering from memory and recording to the tree is the
+    // trade these three want; `games`/`programs` keep theirs.
+    ("access_log", Care::Hydrates),
+    ("files", Care::Hydrates),
+    ("system_monitor", Care::Hydrates),
     // -- Self-healing: re-read per use, so a cold read costs one frame. -----
     ("games", Care::ReReads("view_state")),
     ("programs", Care::ReReads("render_dom")),

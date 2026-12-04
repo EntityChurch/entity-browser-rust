@@ -524,6 +524,249 @@ pub fn ids_in_listing(paths: &[String], prefix: &str) -> std::collections::BTree
     out
 }
 
+// ---------------------------------------------------------------------------
+// The restore plan — what boot does with the index, decided purely
+// ---------------------------------------------------------------------------
+
+/// What boot should do about one entry in the previous session's index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RestoreAction {
+    /// Re-open it. `type_name` is **canonicalized**, so a legacy key stored by
+    /// an older build resolves to a factory that exists.
+    Reopen { recorded_id: WindowId, type_name: String, peer_id: String },
+    /// A window of this `(type, peer)` pair is already on screen — the
+    /// configured startup surface spawns first and claims its own pair. Same
+    /// identity test singleton windows use.
+    SkipAlreadyOpen { type_name: String },
+    /// Its bound peer is not hosted on this device, so there is no local store
+    /// for it to read. **This one has to reach a person**, not just a log:
+    /// B-22 was a retired peer surviving window-state restore and 404ing every
+    /// site fetch.
+    RefuseUnhosted { type_name: String },
+}
+
+/// Everything the restore decision depends on, so it depends on nothing else.
+#[derive(Debug, Clone)]
+pub struct RestoreAsk<'a> {
+    /// The previous session's entries. **Empty when the index could not be
+    /// vouched for** — the caller enforces that (AP30 corollary (a)).
+    pub entries: &'a [WindowIndexEntry],
+    /// The `restore_windows` preference.
+    pub enabled: bool,
+    /// Peers this device HOSTS. Not "peers that exist" — a window's bound peer
+    /// is the local store it reads, and the distinction cost a wrong refusal
+    /// message once already (B-19).
+    pub hosted: &'a [String],
+    /// `(canonical type_name, peer_id)` pairs already on screen.
+    pub already_open: &'a [(String, String)],
+}
+
+/// Decide the whole restore, purely.
+///
+/// ⚠⚠ **This is a pure function because the alternative was AP61.** The walk
+/// that consumes it lives in `app.rs` behind `#[cfg(target_arch = "wasm32")]`,
+/// so a test referencing it compiles to **nothing** and reports green without
+/// running — the third shape of that trap in this tree, catalogued one session
+/// before this function was written. The decisions here are the part worth
+/// gating; the execution is three lines of `spawn_at`.
+///
+/// **Order is preserved from `entries`**, which `durable_index` sorts by id —
+/// the nearest thing to *"the order they were opened in"* that survives a
+/// reload. It deliberately does **not** sort for the end a window should appear
+/// at: that is a separate preference applied on top (`crate::window_order`),
+/// and two surfaces answering one question is AP62.
+pub fn plan_restore(ask: RestoreAsk) -> Vec<RestoreAction> {
+    if !ask.enabled {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    // Pairs claimed as we go, so two index entries of the same `(type, peer)`
+    // do not both re-open. The index can legitimately hold two — two windows of
+    // one type on one peer is a real configuration — but the claim table
+    // collapses them to one (`claims()`, first entry wins), so the second would
+    // open onto a FRESH id and read no state. One window with its state back
+    // beats two where the second is blank.
+    let mut taken: Vec<(String, String)> = ask.already_open.to_vec();
+    for e in ask.entries {
+        let type_name = crate::window::canonical_window_type(&e.type_name).to_string();
+        let pair = (type_name.clone(), e.peer_id.clone());
+        if taken.contains(&pair) {
+            out.push(RestoreAction::SkipAlreadyOpen { type_name });
+            continue;
+        }
+        if !ask.hosted.iter().any(|p| p == &e.peer_id) {
+            out.push(RestoreAction::RefuseUnhosted { type_name });
+            continue;
+        }
+        taken.push(pair);
+        out.push(RestoreAction::Reopen {
+            recorded_id: e.id,
+            type_name,
+            peer_id: e.peer_id.clone(),
+        });
+    }
+    out
+}
+
+#[cfg(test)]
+mod restore_plan_tests {
+    use super::*;
+
+    fn entry(id: WindowId, ty: &str, peer: &str) -> WindowIndexEntry {
+        WindowIndexEntry { id, type_name: ty.into(), peer_id: peer.into() }
+    }
+
+    fn ask<'a>(
+        entries: &'a [WindowIndexEntry],
+        enabled: bool,
+        hosted: &'a [String],
+        open: &'a [(String, String)],
+    ) -> RestoreAsk<'a> {
+        RestoreAsk { entries, enabled, hosted, already_open: open }
+    }
+
+    fn hosted(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// The plain case, and the whole point of the feature.
+    #[test]
+    fn every_recorded_window_on_a_hosted_peer_is_reopened() {
+        let es = vec![entry(1, "Shell", "P1"), entry(2, "Entity Tree", "P1")];
+        let h = hosted(&["P1"]);
+        let plan = plan_restore(ask(&es, true, &h, &[]));
+        assert_eq!(plan.len(), 2);
+        assert!(matches!(&plan[0], RestoreAction::Reopen { type_name, recorded_id: 1, .. } if type_name == "Shell"));
+        assert!(matches!(&plan[1], RestoreAction::Reopen { recorded_id: 2, .. }));
+    }
+
+    /// ⭐ The operator's own option: *"if a user just wants to every time they
+    /// come, they get a fresh clean slate."*
+    #[test]
+    fn the_setting_off_restores_nothing_at_all() {
+        let es = vec![entry(1, "Shell", "P1"), entry(2, "Entity Tree", "P1")];
+        let h = hosted(&["P1"]);
+        assert!(plan_restore(ask(&es, false, &h, &[])).is_empty());
+    }
+
+    /// ⭐ Order is the index's order, which is id order — not reversed, not
+    /// sorted by type. `window_order` applies the appearance preference on top.
+    #[test]
+    fn the_plan_preserves_the_index_order_and_does_not_reorder_for_appearance() {
+        let es = vec![entry(3, "C", "P1"), entry(1, "A", "P1"), entry(2, "B", "P1")];
+        let h = hosted(&["P1"]);
+        let ids: Vec<WindowId> = plan_restore(ask(&es, true, &h, &[]))
+            .iter()
+            .filter_map(|a| match a {
+                RestoreAction::Reopen { recorded_id, .. } => Some(*recorded_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids, vec![3, 1, 2], "the plan must not re-sort what it was given");
+    }
+
+    /// ⛔ B-22's shape: a peer this device does not host has no local store, so
+    /// the window cannot render even in a degraded way.
+    #[test]
+    fn a_window_bound_to_an_unhosted_peer_is_refused_not_reopened() {
+        let es = vec![entry(1, "Shell", "GONE"), entry(2, "Shell", "P1")];
+        let h = hosted(&["P1"]);
+        let plan = plan_restore(ask(&es, true, &h, &[]));
+        assert_eq!(
+            plan[0],
+            RestoreAction::RefuseUnhosted { type_name: "Shell".into() },
+            "an unhosted bound peer must refuse"
+        );
+        assert!(matches!(&plan[1], RestoreAction::Reopen { peer_id, .. } if peer_id == "P1"));
+    }
+
+    /// The refusal is per ENTRY, so one dead peer does not cost you the rest of
+    /// your session. The bug this forecloses is an early `return`.
+    #[test]
+    fn one_unhosted_peer_does_not_abort_the_whole_restore() {
+        let es = vec![
+            entry(1, "Shell", "GONE"),
+            entry(2, "Entity Tree", "P1"),
+            entry(3, "Knowledge Base", "P1"),
+        ];
+        let h = hosted(&["P1"]);
+        let plan = plan_restore(ask(&es, true, &h, &[]));
+        let reopened = plan.iter().filter(|a| matches!(a, RestoreAction::Reopen { .. })).count();
+        assert_eq!(reopened, 2, "the two hosted windows must still come back");
+    }
+
+    /// The configured startup surface spawns BEFORE the restore and claims its
+    /// own pair; without this the maximized window gets a blank twin behind it.
+    #[test]
+    fn a_window_already_on_screen_is_skipped_not_duplicated() {
+        let es = vec![entry(1, "Shell", "P1"), entry(2, "Entity Tree", "P1")];
+        let h = hosted(&["P1"]);
+        let open = vec![("Shell".to_string(), "P1".to_string())];
+        let plan = plan_restore(ask(&es, true, &h, &open));
+        assert_eq!(plan[0], RestoreAction::SkipAlreadyOpen { type_name: "Shell".into() });
+        assert!(matches!(&plan[1], RestoreAction::Reopen { .. }));
+    }
+
+    /// ⭐ Two entries of one `(type, peer)` pair: the claim table collapses them
+    /// to one id, so re-opening both would give the second a fresh id and no
+    /// state. One window holding its state beats two where one is blank.
+    #[test]
+    fn two_entries_of_one_type_and_peer_reopen_once() {
+        let es = vec![entry(1, "Shell", "P1"), entry(5, "Shell", "P1")];
+        let h = hosted(&["P1"]);
+        let plan = plan_restore(ask(&es, true, &h, &[]));
+        let reopened = plan.iter().filter(|a| matches!(a, RestoreAction::Reopen { .. })).count();
+        assert_eq!(reopened, 1, "the second entry of the same pair must not re-open");
+        assert_eq!(plan[1], RestoreAction::SkipAlreadyOpen { type_name: "Shell".into() });
+    }
+
+    /// Two windows of one type on DIFFERENT peers are two windows, and the
+    /// `(type, peer)` key says so. The mirror of the test above.
+    #[test]
+    fn one_type_on_two_peers_reopens_twice() {
+        let es = vec![entry(1, "Shell", "P1"), entry(2, "Shell", "P2")];
+        let h = hosted(&["P1", "P2"]);
+        let plan = plan_restore(ask(&es, true, &h, &[]));
+        assert_eq!(plan.iter().filter(|a| matches!(a, RestoreAction::Reopen { .. })).count(), 2);
+    }
+
+    /// A legacy type key in an index an older build wrote must resolve to a
+    /// factory that exists — `canonical_window_type`'s whole job. "Games" was
+    /// merged into "Apps" in 2026-08.
+    #[test]
+    fn a_legacy_type_key_in_the_index_is_canonicalized_before_reopening() {
+        let es = vec![entry(1, "Games", "P1")];
+        let h = hosted(&["P1"]);
+        let plan = plan_restore(ask(&es, true, &h, &[]));
+        assert_eq!(
+            plan[0],
+            RestoreAction::Reopen {
+                recorded_id: 1,
+                type_name: "Apps".into(),
+                peer_id: "P1".into()
+            },
+            "a legacy key must be canonicalized, or the restore silently opens nothing"
+        );
+    }
+
+    /// An empty index is the cold-boot case and must be a no-op, not a panic
+    /// and not a default window.
+    #[test]
+    fn an_empty_index_plans_nothing() {
+        let h = hosted(&["P1"]);
+        assert!(plan_restore(ask(&[], true, &h, &[])).is_empty());
+    }
+
+    /// Hosting nothing refuses everything rather than re-opening into the void.
+    #[test]
+    fn hosting_no_peers_refuses_every_entry() {
+        let es = vec![entry(1, "Shell", "P1"), entry(2, "Entity Tree", "P2")];
+        let plan = plan_restore(ask(&es, true, &[], &[]));
+        assert_eq!(plan.len(), 2);
+        assert!(plan.iter().all(|a| matches!(a, RestoreAction::RefuseUnhosted { .. })));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

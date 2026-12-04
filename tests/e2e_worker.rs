@@ -17241,6 +17241,10 @@ async fn shell_wd_survives_reload_scenario(
             log.iter().any(|l| l.contains(want_arm)),
             "[{label}] this run must boot on the {want_arm} arm"
         );
+
+        // This gate's subject is what happens when the USER re-opens a window,
+        // so the boot restore has to be out of the way — see the helper.
+        disable_window_restore_for_this_gate(&client, label).await?;
         // The palette's first option IS the primary peer — the same list
         // `open_peer_shell` selects from, so reading it here means the two can
         // never disagree about which peer this gate is about.
@@ -17427,6 +17431,10 @@ async fn window_index_restores_each_slot_scenario(
             "[{label}] this run must boot on the {want_arm} arm"
         );
 
+        // This gate's subject is what happens when the USER re-opens a window,
+        // so the boot restore has to be out of the way — see the helper.
+        disable_window_restore_for_this_gate(&client, label).await?;
+
         // -- Session 1: two windows, in this order --------------------------
         spawn_shell_window(&client).await?;
         let first = shell_type_and_submit(&client, "pwd", 400).await?;
@@ -17553,6 +17561,645 @@ async fn each_window_returns_to_its_own_slot_whatever_order_they_reopen_in_on_th
 async fn each_window_returns_to_its_own_slot_whatever_order_they_reopen_in_on_the_direct_arm(
 ) -> Result<(), Box<dyn std::error::Error>> {
     window_index_restores_each_slot_scenario("index[direct]", "?log=trace").await
+}
+
+/// The window titles currently on the surface, one per `section.window`.
+///
+/// Each section's header text, which begins with the window's localized title —
+/// there is no `data-window-type` attribute to read, so the caller
+/// prefix-matches. Sorted, because the DOM order is a *preference*
+/// (`crate::window_order`) and a gate about *which* windows exist must not
+/// accidentally assert *where* they are.
+async fn open_window_headers(client: &Client) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let v = client
+        .execute(
+            r#"
+            const layer = document.getElementById('dom-layer');
+            if (!layer) return [];
+            const root = layer.shadowRoot || layer;
+            return [...root.querySelectorAll('section.window')]
+                .map(s => (s.textContent || '').trim().slice(0, 48));
+            "#,
+            vec![],
+        )
+        .await?;
+    let mut out: Vec<String> = v
+        .as_array()
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+        .unwrap_or_default();
+    out.sort();
+    Ok(out)
+}
+
+/// Turn the window restore **off** for a gate whose subject is what happens
+/// when the *user* re-opens a window, then clear the surface.
+///
+/// ⚠⚠ **Why several older gates now need this, and it is not bookkeeping.**
+/// They were written when a reload came back to an empty surface, so *"reload,
+/// then open the Entity Tree first"* was a complete description of what the
+/// browser did. Once boot re-opens the previous session's windows that premise
+/// is gone: the click lands with a restored window of that type already open,
+/// multi-instance is the default, so it spawns a **second, blank** one — and
+/// the gate then reads the duplicate's state and reports the very defect it was
+/// written to catch. The restored window had its state all along.
+///
+/// So this is a scope line, not a workaround: *claiming on re-open* (the window
+/// index) and *restoring at boot* are two mechanisms, and a gate for the first
+/// has to deny itself the second or it tests both and names neither.
+/// Found by this change reddening four gates at once.
+async fn disable_window_restore_for_this_gate(
+    client: &Client,
+    label: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let flip = set_restore_windows(client, false).await?;
+    assert_ne!(
+        flip, "no-checkbox",
+        "[{label}] could not reach the Restore-windows control, so this gate cannot \
+         establish the empty-surface premise it depends on"
+    );
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    close_all_windows(client).await?;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    Ok(())
+}
+
+/// Close every open window through its own header control; returns how many
+/// were clicked.
+///
+/// Clicks one per pass and re-queries, because closing a window rebuilds the
+/// surface and a stale `NodeList` would hand back detached nodes. Capped so a
+/// close that silently does nothing cannot spin.
+async fn close_all_windows(client: &Client) -> Result<usize, Box<dyn std::error::Error>> {
+    let mut closed = 0usize;
+    for _ in 0..24 {
+        let hit = client
+            .execute(
+                r#"
+                const layer = document.getElementById('dom-layer');
+                if (!layer) return false;
+                const root = layer.shadowRoot || layer;
+                const sec = root.querySelector('section.window');
+                if (!sec) return false;
+                const btn = [...sec.querySelectorAll('button')]
+                    .find(b => (b.getAttribute('title') || '') === 'Close window');
+                if (!btn) return false;
+                btn.click();
+                return true;
+                "#,
+                vec![],
+            )
+            .await?
+            .as_bool()
+            .unwrap_or(false);
+        if !hit {
+            break;
+        }
+        closed += 1;
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    Ok(closed)
+}
+
+/// Flip the Restore-windows checkbox through the **real control**, to `want`.
+/// Returns what it did, so the caller can fail on `no-checkbox` rather than
+/// silently measuring an unflipped preference.
+async fn set_restore_windows(
+    client: &Client,
+    want: bool,
+) -> Result<String, Box<dyn std::error::Error>> {
+    spawn_window_labeled(client, "+ Settings").await?;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    Ok(client
+        .execute(
+            r#"
+            const [want] = arguments;
+            const layer = document.getElementById('dom-layer');
+            const root = layer.shadowRoot || layer;
+            const cb = [...root.querySelectorAll('input[type=checkbox]')]
+                .find(c => (c.getAttribute('name') || '') === 'restore_windows');
+            if (!cb) return 'no-checkbox';
+            if (cb.checked === want) return 'already';
+            cb.click();
+            return 'flipped';
+            "#,
+            vec![want.into()],
+        )
+        .await?
+        .as_str()
+        .unwrap_or("")
+        .to_string())
+}
+
+/// ⭐⭐ **Do the previous session's windows come back?** — and does *fresh
+/// slate* come back empty?
+///
+/// # The hole this closes
+///
+/// The window index has been written, read and acted on since it landed, for
+/// three things: claims, an id floor, an exact sweep. **Put the windows back
+/// was never one of them** — so a reload came back to an empty surface while
+/// the complete record of what had been open sat in the tree, correct and
+/// unread. The operator reported it as *"my windows and apps and all just
+/// disappear on refreshes … I thought we had some of that persist in the tree,
+/// but apparently we just throw it away."* Nothing was thrown away; this is the
+/// walk nobody wrote (`AUDIT-2026-10-29-b` §4).
+///
+/// Note that the sibling scenario above — `whatever_order_they_reopen_in` —
+/// passes with or without this feature, and its **name says why**: it is an
+/// invariant about *re-opening*, and re-opening was something only the user
+/// did. A gate can be exactly right and still not be the gate you need.
+///
+/// # Why it asserts the LOG as well as the screen
+///
+/// Same instrument, same reason as the index scenario: without the `window
+/// restore: complete` line, a green run could be green because the restore did
+/// nothing and three windows happened to be open for another reason. And the
+/// *off* arm needs it more, not less — "nothing on screen" is the expected
+/// result there, so it is indistinguishable from the walk silently failing.
+///
+/// # And the fourth claim is the one that makes OFF safe
+///
+/// Turning the preference back on must bring the windows back, because *fresh
+/// slate* must not be a delete. The preference changes what boot **does**,
+/// never what is **recorded** — and a reader of the setting has no way to tell
+/// those apart without this assertion.
+async fn window_restore_scenario(
+    label: &str,
+    query: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (client, _server) = setup().await?;
+    let url = format!("http://localhost:{}/{query}", http_server_port());
+
+    let r = async {
+        client.goto(&url).await?;
+        wipe_all_storage(&client).await?;
+        client.goto(&url).await?;
+        wait_for_boot(&client, 30_000).await?;
+
+        // **Assert the arm as a PRECONDITION, not as colour afterwards.** A
+        // `?worker=1` run that could not reach OPFS downgrades to Direct on a
+        // fresh ephemeral identity and loses everything — which looks exactly
+        // like this feature failing. One session's measurement already reported
+        // a confident verdict for a run that was on the wrong arm
+        // (`AUDIT-2026-10-29-b` §6.6).
+        let log = capture_log(&client).await?;
+        let want_arm =
+            if query.contains("worker=1") { "DurableWorker" } else { "DurableDirectIdb" };
+        assert!(
+            log.iter().any(|l| l.contains(want_arm)),
+            "[{label}] this run must boot on the {want_arm} arm; everything below would \
+             otherwise be a measurement of a different configuration"
+        );
+
+        // -- Session 1: open three windows ---------------------------------
+        for want in ["+ Shell", "+ Entity Tree", "+ Knowledge Base"] {
+            spawn_window_labeled(&client, want).await?;
+        }
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        let before = open_window_headers(&client).await?;
+        assert_eq!(
+            before.len(),
+            3,
+            "[{label}] staging: expected three windows open, got {before:?}"
+        );
+        // Let the index write land before the reload races it.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+
+        // -- Session 2: they must come back --------------------------------
+        client.goto(&url).await?;
+        wait_for_boot(&client, 30_000).await?;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let after = open_window_headers(&client).await?;
+        assert_eq!(
+            after, before,
+            "[{label}] the previous session's windows did not come back"
+        );
+
+        let log = capture_log(&client).await?;
+        let complete = log
+            .iter()
+            .find(|l| l.contains("window restore: complete"))
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            !complete.is_empty(),
+            "[{label}] D13: boot reported nothing about the window restore. A gate that only \
+             checked the screen would pass while the feature did nothing."
+        );
+        assert!(
+            complete.contains("restored = 3"),
+            "[{label}] the restore line must account for all three windows — was: {complete:?}"
+        );
+
+        // -- Session 3: 'fresh slate' comes back EMPTY ----------------------
+        let flip = set_restore_windows(&client, false).await?;
+        assert_ne!(
+            flip, "no-checkbox",
+            "[{label}] the Restore-windows control is not on the Settings surface"
+        );
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        client.goto(&url).await?;
+        wait_for_boot(&client, 30_000).await?;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let off = open_window_headers(&client).await?;
+        assert!(
+            off.is_empty(),
+            "[{label}] with restore OFF the surface must come back clean; got {off:?}"
+        );
+        let log = capture_log(&client).await?;
+        assert!(
+            log.iter().any(|l| l.contains("window restore: skipped")),
+            "[{label}] the deliberate skip must be announced — 'nothing on screen' is the \
+             EXPECTED result here, so a silent skip is indistinguishable from a broken walk"
+        );
+
+        // -- Session 4: OFF was not a DELETE -------------------------------
+        let flip = set_restore_windows(&client, true).await?;
+        assert_ne!(flip, "no-checkbox", "[{label}] the control vanished between sessions");
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        client.goto(&url).await?;
+        wait_for_boot(&client, 30_000).await?;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let back = open_window_headers(&client).await?;
+        for want in &before {
+            assert!(
+                back.contains(want),
+                "[{label}] turning restore back on must return {want:?} — 'fresh slate' is \
+                 not a delete. Got {back:?}"
+            );
+        }
+
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+
+    client.close().await.ok();
+    r
+}
+
+/// The restore on the **shipped** Direct-IDB arm.
+#[tokio::test(flavor = "current_thread")]
+async fn the_previous_sessions_windows_come_back_on_a_reload_on_the_direct_arm(
+) -> Result<(), Box<dyn std::error::Error>> {
+    window_restore_scenario("restore[direct]", "?log=trace").await
+}
+
+/// The restore on the Worker arm. **Not a redundant copy:** the preference it
+/// reads lives on the settings entity, and a synchronous read of that entity is
+/// a *cache-mirror* read here — which is precisely how the mode preference next
+/// door was silently reading its default on every Worker boot until a standing
+/// subscription was added (`AUDIT-2026-10-29-b` §6). This arm is where a
+/// regression in that subscription shows up as a product failure.
+#[tokio::test(flavor = "current_thread")]
+async fn the_previous_sessions_windows_come_back_on_a_reload_on_the_worker_arm(
+) -> Result<(), Box<dyn std::error::Error>> {
+    window_restore_scenario("restore[worker]", "?log=trace&worker=1").await
+}
+
+/// ⭐⭐ **B-50 — a restored window comes back with the CHOICES you made in it.**
+///
+/// The Access Log's three filters were Rust struct fields and were lost on every
+/// reload. Invisible for as long as a reload also emptied the surface — *"my
+/// Access Log filter reset"* sits underneath *"my Access Log is gone"* and
+/// nobody reports it — and newly visible once B-46 started bringing the window
+/// back. A window that returns and lands you somewhere you did not choose is
+/// **less** honest than one that does not return.
+///
+/// # Why this is an e2e and not another native test
+///
+/// B-50's eight native gates all run on the **Direct** arm, where the
+/// synchronous and asynchronous reads hit the *same in-process store* — so
+/// **the arm split that PRODUCES the AP41 defect is not reproducible there**
+/// (`window_hydration.rs` says so in as many words). Everything native proves is
+/// that the codec round-trips and that the model adopts what it is handed. It
+/// cannot prove the value survives on the arm that actually stores things.
+///
+/// This drives the real `<select>`, through a real reload, on the arm where a
+/// cache-mirror read is the only read there is.
+///
+/// # What it asserts, and why each one is separate
+///
+/// 1. **The arm, as a precondition.** A `?worker=1` run that cannot reach OPFS
+///    downgrades to Direct on a fresh ephemeral identity and loses everything —
+///    which looks exactly like this feature failing. That mistake has already
+///    been made here once, with a confident `⇒ CONFIRMED` printed for a run on
+///    the wrong arm (`AUDIT-2026-10-29-b` §6.6).
+/// 2. **The window came back at all** — otherwise assertion 3 is vacuous for a
+///    reason that has nothing to do with filters.
+/// 3. **The filter came back.** Read off the `<select>`'s own value, which is
+///    what a person sees, rather than off the tree — the tree being right while
+///    the control is wrong is the *other* defect this area produced (§8a of the
+///    handoff: a stale key matched no option and the engine showed the first).
+///
+/// ⛔ **What it deliberately does NOT assert:** that opening the window writes
+/// nothing. That is a fact about the *tree*, and nothing reachable from `window`
+/// can read a window-state path — the first draft invented a probe for it, which
+/// made the assertion silently skip. `opening_the_window_writes_nothing` holds it
+/// natively, where the store is readable.
+async fn access_log_filter_scenario(
+    label: &str,
+    query: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (client, _server) = setup().await?;
+    let url = format!("http://localhost:{}/{query}", http_server_port());
+
+    // Read the Access Log window's direction `<select>`, by the `data-field`
+    // the renderer sets. Returns `null` when no Access Log window is open, so
+    // "the window is gone" and "the filter is wrong" stay distinguishable.
+    const READ: &str = r#"
+        const layer = document.getElementById('dom-layer');
+        const root = layer.shadowRoot || layer;
+        for (const s of root.querySelectorAll('section.window')) {
+            const sel = s.querySelector('[data-field="access-log-direction"]');
+            if (sel) return sel.value;
+        }
+        return null;
+    "#;
+
+    let r = async {
+        client.goto(&url).await?;
+        wipe_all_storage(&client).await?;
+        client.goto(&url).await?;
+        wait_for_boot(&client, 30_000).await?;
+
+        // (1) The arm, as a precondition — never read afterwards as colour.
+        let log = capture_log(&client).await?;
+        let want_arm =
+            if query.contains("worker=1") { "DurableWorker" } else { "DurableDirectIdb" };
+        assert!(
+            log.iter().any(|l| l.contains(want_arm)),
+            "[{label}] this run must boot on the {want_arm} arm; everything below would \
+             otherwise be a measurement of a different configuration"
+        );
+
+        spawn_window_labeled(&client, "+ Access Log").await?;
+        sleep(Duration::from_millis(800)).await;
+
+        let fresh = client.execute(READ, vec![]).await?;
+        assert_eq!(
+            fresh.as_str(),
+            Some("all"),
+            "[{label}] a window nobody has touched shows the default filter"
+        );
+
+        // ⛔ **"Opening the window writes nothing" is NOT asserted here, on
+        // purpose.** It is a fact about the tree, not about the browser, and
+        // there is no `window`-side probe that can read the window-state paths —
+        // the first draft of this scenario invented one, which meant the
+        // assertion silently skipped and claimed coverage it did not have. It is
+        // gated natively instead, by `opening_the_window_writes_nothing`, where
+        // the store is readable. A check that cannot fail is worse than no check.
+
+        // Drive the real control, the way a person does.
+        let set = client
+            .execute(
+                r#"
+                const layer = document.getElementById('dom-layer');
+                const root = layer.shadowRoot || layer;
+                for (const s of root.querySelectorAll('section.window')) {
+                    const sel = s.querySelector('[data-field="access-log-direction"]');
+                    if (!sel) continue;
+                    let found = false;
+                    for (const o of sel.options) { if (o.value === 'in') { found = true; break; } }
+                    if (!found) return 'no-inbound-option';
+                    sel.value = 'in';
+                    sel.dispatchEvent(new Event('change', { bubbles: true }));
+                    return 'ok';
+                }
+                return 'no-access-log-window';
+                "#,
+                vec![],
+            )
+            .await?;
+        assert_eq!(
+            set.as_str(),
+            Some("ok"),
+            "[{label}] could not drive the Access Log's direction filter: {set:?}"
+        );
+        sleep(Duration::from_millis(600)).await;
+        assert_eq!(
+            client.execute(READ, vec![]).await?.as_str(),
+            Some("in"),
+            "[{label}] the control must reflect the choice before the reload, or the reload \
+             proves nothing"
+        );
+
+        // The reload. B-46's restore is on by default, which is what brings the
+        // window back for its filter to matter.
+        client.goto(&url).await?;
+        wait_for_boot(&client, 30_000).await?;
+        sleep(Duration::from_millis(1800)).await;
+
+        // (2) The window came back.
+        let headers = open_window_headers(&client).await?;
+        assert!(
+            headers.iter().any(|h| h.contains("Access Log")),
+            "[{label}] the Access Log must be restored for this gate to mean anything — if it \
+             is not, B-46 regressed and the filter assertion below is vacuous. Got {headers:?}"
+        );
+
+        // (3) …and so did the filter, read off the control a person looks at.
+        let after = client.execute(READ, vec![]).await?;
+        assert_eq!(
+            after.as_str(),
+            Some("in"),
+            "[{label}] the direction filter was lost across the reload. On the Worker arm this \
+             is the AP41 shape: the construction read answers from a cache mirror, and \
+             `hydrate_durable` is the authoritative correction that must put it back"
+        );
+
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+
+    client.close().await.ok();
+    r
+}
+
+/// B-50 on the **shipped** Direct-IDB arm.
+#[tokio::test(flavor = "current_thread")]
+async fn a_restored_access_log_comes_back_with_its_filter_on_the_direct_arm(
+) -> Result<(), Box<dyn std::error::Error>> {
+    access_log_filter_scenario("filter[direct]", "?log=trace").await
+}
+
+/// B-50 on the Worker arm — **the arm the eight native gates cannot reach.**
+#[tokio::test(flavor = "current_thread")]
+async fn a_restored_access_log_comes_back_with_its_filter_on_the_worker_arm(
+) -> Result<(), Box<dyn std::error::Error>> {
+    access_log_filter_scenario("filter[worker]", "?log=trace&worker=1").await
+}
+
+/// ⭐⭐ **Does a stored windowing mode survive a reload?** — the regression gate
+/// for `AUDIT-2026-10-29-b` §6, and it belongs on the Worker arm because that
+/// is the only arm it ever failed on.
+///
+/// # The defect
+///
+/// Five app-tier surfaces read `settings/ui` with the **synchronous**
+/// `get_entity`. On the Worker arm that is a read of the per-prefix cache
+/// mirror, which holds only prefixes some `watch_prefix` has primed — and the
+/// only subscriber was the Settings *window's* own watch, which is not open at
+/// boot. So the mode, the tile preset, the new-window end, singleton-windows
+/// and the status gauges all read their **defaults** on every Worker boot, and
+/// a stored windowing mode reverted on every reload with nothing on screen to
+/// say so. Measured: `settings/ui` named by the `audit-worker-reads` lamp, and
+/// the product reverting on `?worker=1` while holding on Direct.
+///
+/// # Why a Direct control arm
+///
+/// Because *"the setting persists"* and *"the setting persists on the arm that
+/// was broken"* are different claims, and only the pair of them distinguishes
+/// the subscription regressing from persistence regressing generally. This is
+/// the third instance of the unsubscribed-Worker-read class
+/// (`peers_worker.rs`'s *"bitten twice"*), so the mechanism is the thing to
+/// gate, not just the symptom.
+async fn stored_windowing_mode_survives_reload_scenario(
+    label: &str,
+    query: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (client, _server) = setup().await?;
+    let url = format!("http://localhost:{}/{query}", http_server_port());
+
+    // The two axes the window area renders on. `desks` is `parcel` + `task`;
+    // the cold default (`stack`) is `scroll` + `side`, so a revert is visible
+    // on both axes rather than one.
+    let read_axes = |c: &Client| {
+        let c = c.clone();
+        async move {
+            let v = c
+                .execute(
+                    r#"
+                    const layer = document.getElementById('dom-layer');
+                    if (!layer || !layer.shadowRoot) return 'no-shadow';
+                    const root = layer.shadowRoot.querySelector('.window-manager');
+                    if (!root) return 'no-wm';
+                    return root.getAttribute('data-layout') + '/' + root.getAttribute('data-bar');
+                    "#,
+                    vec![],
+                )
+                .await?;
+            Ok::<String, Box<dyn std::error::Error>>(
+                v.as_str().unwrap_or("").to_string(),
+            )
+        }
+    };
+
+    let r = async {
+        client.goto(&url).await?;
+        wipe_all_storage(&client).await?;
+        client.goto(&url).await?;
+        wait_for_boot(&client, 30_000).await?;
+
+        let log = capture_log(&client).await?;
+        let want_arm =
+            if query.contains("worker=1") { "DurableWorker" } else { "DurableDirectIdb" };
+        assert!(
+            log.iter().any(|l| l.contains(want_arm)),
+            "[{label}] this run must boot on the {want_arm} arm"
+        );
+        // The fix itself, asserted directly: without this line the product
+        // assertion below can only fail *later*, after somebody has spent a
+        // session wondering which of five readers broke.
+        assert!(
+            log.iter().any(|l| l.contains("app settings: standing subscription registered")),
+            "[{label}] boot took no standing subscription on the settings entity — on the \
+             Worker arm that silently reverts five preferences to their defaults"
+        );
+
+        let cold = read_axes(&client).await?;
+
+        // Pick a non-default mode through the REAL Settings control.
+        spawn_window_labeled(&client, "+ Settings").await?;
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        let picked = client
+            .execute(
+                r#"
+                const layer = document.getElementById('dom-layer');
+                const root = layer.shadowRoot || layer;
+                const hit = [...root.querySelectorAll('input[type=radio]')]
+                    .find(r => (r.value || '') === 'desks');
+                if (!hit) return 'no-radio';
+                hit.click();
+                return 'picked';
+                "#,
+                vec![],
+            )
+            .await?
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        assert_eq!(picked, "picked", "[{label}] the mode radio is not on the Settings surface");
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+
+        let chosen = read_axes(&client).await?;
+        assert_ne!(
+            chosen, cold,
+            "[{label}] staging: picking a different mode changed nothing on screen, so the \
+             reload assertion below would be vacuous"
+        );
+
+        // ⛔⛔ **CLOSE EVERY WINDOW BEFORE THE RELOAD, AND THIS IS THE WHOLE
+        // GATE.** The first version of this scenario left the Settings window
+        // open — and `SettingsWindow::window_type` subscribes `settings/ui` at
+        // construction, so the window restore re-opened it early in the next
+        // boot, the subscription primed the cache mirror, and the mode read
+        // correctly *for a reason that has nothing to do with the fix*. The
+        // falsification (delete the standing subscription) came back **GREEN**,
+        // which is how this was found.
+        //
+        // So the two features interact: the restore MASKS the unsubscribed-read
+        // defect whenever Settings happens to be in the restored set, which is
+        // what would have made the underlying bug look intermittent rather than
+        // deterministic. A gate for the subscription has to deny itself that
+        // accident.
+        let closed = close_all_windows(&client).await?;
+        assert!(
+            closed > 0,
+            "[{label}] closed no windows before the reload — if Settings survives, this \
+             scenario cannot tell the standing subscription from Settings' own watch"
+        );
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        let still_open = open_window_headers(&client).await?;
+        assert!(
+            still_open.is_empty(),
+            "[{label}] a window survived the close sweep: {still_open:?}. Any of them that \
+             subscribes the settings prefix would mask the defect under test."
+        );
+
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        client.goto(&url).await?;
+        wait_for_boot(&client, 30_000).await?;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+
+        let after = read_axes(&client).await?;
+        assert_eq!(
+            after, chosen,
+            "[{label}] the stored windowing mode did not survive the reload (cold was \
+             {cold:?}) — on the Worker arm this is the unsubscribed sync-read class"
+        );
+
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+
+    client.close().await.ok();
+    r
+}
+
+/// The arm it failed on.
+#[tokio::test(flavor = "current_thread")]
+async fn a_stored_windowing_mode_survives_a_reload_on_the_worker_arm(
+) -> Result<(), Box<dyn std::error::Error>> {
+    stored_windowing_mode_survives_reload_scenario("mode[worker]", "?log=trace&worker=1").await
+}
+
+/// The control. This arm was always green; it is here so that a future red
+/// distinguishes "the subscription regressed" from "persistence regressed".
+#[tokio::test(flavor = "current_thread")]
+async fn a_stored_windowing_mode_survives_a_reload_on_the_direct_arm(
+) -> Result<(), Box<dyn std::error::Error>> {
+    stored_windowing_mode_survives_reload_scenario("mode[direct]", "?log=trace").await
 }
 
 

@@ -1033,9 +1033,9 @@
   "settings.windowing_mode": "Disposizione delle finestre",
   "settings.windowing_mode.hint": "Come vengono disposte le finestre aperte. Uno schermo stretto scorre sempre.",
   "settings.windowing_mode.stack": "Colonna scorrevole",
-  "settings.windowing_mode.stack_desc": "Le finestre stanno in una colonna, la più recente in alto. Scorri per vedere le altre.",
+  "settings.windowing_mode.stack_desc": "Le finestre stanno in una colonna. Scorri per vedere le altre.",
   "settings.windowing_mode.rows": "Riga scorrevole",
-  "settings.windowing_mode.rows_desc": "Le finestre stanno una accanto all’altra, la più recente per prima, ognuna a tutta altezza. Scorri in orizzontale per vedere le altre.",
+  "settings.windowing_mode.rows_desc": "Le finestre stanno una accanto all’altra, ognuna a tutta altezza. Scorri in orizzontale per vedere le altre.",
   "settings.windowing_mode.desktop": "Una finestra alla volta",
   "settings.windowing_mode.desktop_desc": "Una finestra occupa lo schermo. Le altre attendono nella barra delle applicazioni: fai clic su una per mostrarla.",
   "settings.windowing_mode.tiled": "Affiancate con spazi",
@@ -1067,5 +1067,11 @@
   "taskbar.desk_title": "Scrivania {n}. Fai clic per passarci.",
   "taskbar.desk_title_empty": "Scrivania {n} — vuota. Fai clic per passarci.",
   "taskbar.desk_add": "Nuova scrivania",
-  "taskbar.other_desk_title": "{title} — sulla scrivania {desk}. Fai clic per andarci."
+  "taskbar.other_desk_title": "{title} — sulla scrivania {desk}. Fai clic per andarci.",
+  "settings.new_window_at": "Le nuove finestre appaiono",
+  "settings.new_window_at.hint": "Dove va una finestra appena aperta: nella colonna, nella riga, nella barra delle applicazioni e nell’elenco delle finestre aperte. Un solo ordine per tutte.",
+  "settings.new_window_at.first": "Per prima: in alto o sul bordo iniziale",
+  "settings.new_window_at.last": "Per ultima: in basso o sul bordo finale",
+  "settings.restore_windows": "Riapri le mie finestre quando torno",
+  "settings.restore_windows.hint": "Si applica alla prossima apertura dell'app. Disattivato, inizi con una superficie pulita; nulla viene eliminato, quindi riattivandolo le finestre che avevi vengono ripristinate."
 }

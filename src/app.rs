@@ -384,6 +384,32 @@ pub struct EntityApp {
     /// and a profile that opens nothing still gets a correct (retained-only)
     /// index written down.
     window_index_witness: Option<Vec<u8>>,
+    /// Standing subscription on the global settings entity (`settings/ui`,
+    /// system peer) — **held for the data mirror, not for a dirty flag.**
+    ///
+    /// ⚠⚠ Five app-tier surfaces read that entity with the SYNCHRONOUS
+    /// `get_entity` ([`Self::windowing_mode`], [`Self::tile_preset`],
+    /// [`Self::new_window_at`], [`Self::singleton_windows_enabled`],
+    /// [`Self::status_gauges_enabled`]), and on the Worker arm a sync read is a
+    /// read of the **cache mirror**, which holds only prefixes some
+    /// `watch_prefix` has primed. Nothing subscribed this one: the only
+    /// subscriber was the Settings *window's* own watch, and no Settings window
+    /// is open at boot. So every one of those five read its DEFAULT on a Worker
+    /// boot, and a stored windowing mode silently reverted on every reload.
+    /// **Measured in Firefox, both arms, 2026-10-29** — see
+    /// `docs/plans/AUDIT-2026-10-29-b-WINDOWING-STATE-OWNERSHIP-…` §6.
+    ///
+    /// Its dirty flag is deliberately read by nobody: those five surfaces are
+    /// re-read every frame anyway, so the subscription's whole job here is to
+    /// keep the mirror populated. **The field IS the keep-alive** — dropping the
+    /// watch cancels the subscription, which is why it is stored rather than
+    /// discarded at the call site.
+    ///
+    /// ⚠ This is the `settings/ui` half of a pair that reads identically at a
+    /// glance: `settings/session` is subscribed by `SiteOverlay` at boot, and
+    /// the two differ by one string constant (`session_config::SETTINGS_STEM`
+    /// vs `views::settings::model::SETTINGS_PATH`).
+    app_settings_watch: crate::window_watch::WindowWatch,
     /// Set when a `?site=` deep link booted us straight into the site overlay
     /// ([F3]). Forces the overlay on for THIS session without touching the
     /// durable config (ephemeral, like the `?boot_window=` maximize override) —
@@ -1027,6 +1053,23 @@ pub struct BootPlan {
     cfg: crate::session_config::SessionConfig,
     /// Whether NO durable session config pre-existed this boot.
     config_was_absent: bool,
+    /// The previous session's windows, as the durable index listed them —
+    /// carried from phase 1 (which *reads* the index) to phase 2 (which may
+    /// *spawn* from it).
+    ///
+    /// ⚠⚠ **Why it travels instead of being used where it is read.** Phase 1's
+    /// own comment says a window spawn may not happen there: a window hydrates
+    /// its persisted location, and on a re-key that location names the RETIRED
+    /// publisher until phase 2 writes this boot's A→B supersession record. The
+    /// §4-B surface spawn was moved out of phase 1 for exactly that reason and
+    /// `rekeyed_domain_heals_on_next_boot_window_surface` reds when it goes
+    /// back. **A restored window is the same kind of spawn and inherits the
+    /// same constraint** — so the entries ride across the phase boundary rather
+    /// than the spawn moving back to meet them.
+    ///
+    /// **Empty** when the index could not be vouched for (AP30 corollary (a)) —
+    /// a boot that did not get an answer does not act on one.
+    restorable: Vec<crate::window_index::WindowIndexEntry>,
 }
 
 /// `setTimeout`-backed async sleep for the inbound access-log poll loop (no
@@ -1902,6 +1945,7 @@ impl EntityApp {
             site_overlay,
             maximized_window: None,
             window_index_witness: None,
+            app_settings_watch: crate::window_watch::WindowWatch::new(),
             site_deeplink_active: false,
             // Read the escape hatch synchronously at boot so it's honored from
             // the first frame (a locked deployment must be recoverable even if
@@ -2139,6 +2183,14 @@ impl EntityApp {
         // by the bound peer, so the index and the state it indexes live in the
         // same tree. (Session config sits on the system peer because it is
         // global; this is not.) The two are the same id today.
+        //
+        // ⭐ **It also feeds the RESTORE** (`restorable` below, consumed at the
+        // end of this function). For four years of this module's life the index
+        // was read for three things — claims, an id floor, a sweep — and *put
+        // the windows back* was not one of them, so a reload came back empty
+        // while the record of what had been open sat in the tree, correct and
+        // unread (`AUDIT-2026-10-29-b` §4).
+        let mut restorable: Vec<crate::window_index::WindowIndexEntry> = Vec::new();
         {
             crate::boot_progress::step("window index"); // i18n-ignore — the pre-app boot surface is English by construction (index.html has no i18n); see boot_progress
             let resolution = crate::window_index::resolve_at_boot(
@@ -2148,6 +2200,13 @@ impl EntityApp {
             )
             .await;
             if resolution.outcome.authorizes_sweep() {
+                // ⚠ **Only this branch feeds the restore, and that is AP30
+                // corollary (a), not caution.** The other branch could not
+                // vouch for the index it read — so it claims nothing and
+                // deletes nothing, and re-opening windows whose state we cannot
+                // vouch for would be the one action in this function that
+                // *acts* on an answer we just said we did not get.
+                restorable = resolution.index.entries.clone();
                 self.window_manager.adopt_index(&resolution.index);
             } else {
                 // Claim nothing, delete nothing — but do not hand out an id a
@@ -2187,6 +2246,44 @@ impl EntityApp {
                 }
                 Err(e) => tracing::warn!(error = %e, "window sizes: could not read, using defaults"),
             }
+        }
+
+        // (0e) The global settings entity (`settings/ui`, SYSTEM peer): take a
+        // standing subscription on it.
+        //
+        // ⚠⚠ **This is not reactivity — it is the only thing that makes the
+        // five SYNCHRONOUS readers of that entity answer on the Worker arm.**
+        // `Peers::get_entity` is a real tree read on Direct and a **cache
+        // mirror** read on Worker, and the mirror holds only prefixes some
+        // `watch_prefix` has primed. The sole subscriber was the Settings
+        // *window's* own watch, and no Settings window is open at boot — so
+        // `windowing_mode()`, `tile_preset()`, `new_window_at()`,
+        // `singleton_windows_enabled()` and `status_gauges_enabled()` all read
+        // their DEFAULTS on every Worker boot, and a stored windowing mode
+        // reverted on every reload with nothing on screen to say so.
+        //
+        // **Measured, both arms, Firefox, 2026-10-29**: the `audit-worker-reads`
+        // lamp named this exact path, and the product reverted on `?worker=1`
+        // while holding on Direct
+        // (`docs/plans/AUDIT-2026-10-29-b-WINDOWING-STATE-OWNERSHIP-…` §6).
+        //
+        // **Here, not beside a consumer, and before the frame loop arms** — the
+        // same reason as (0c): the first read happens on the first frame, so a
+        // subscription taken later would leave that frame reading a default.
+        // The SYSTEM peer, matching every one of those five readers.
+        {
+            let sys = self.peer_manager.system_peer_id().to_string();
+            let path = crate::app_paths::settings_path(
+                crate::app_paths::APP_ID,
+                &sys,
+                crate::views::settings::model::SETTINGS_PATH,
+            );
+            self.peer_manager
+                .watch_prefix(&mut self.app_settings_watch, &sys, path.clone());
+            // D13: say what was subscribed, so a boot that silently took no
+            // subscription is distinguishable from one that did. Without this
+            // line the failure mode above is invisible in a log.
+            tracing::info!(path = %path, "app settings: standing subscription registered");
         }
 
         // (1) The session config spine (§4-A). Two distinct concerns, and
@@ -2386,7 +2483,193 @@ impl EntityApp {
             cfg_path,
             cfg,
             config_was_absent,
+            restorable,
         }
+    }
+
+    /// Re-open the windows the previous session had open, from the durable
+    /// window index.
+    ///
+    /// # What was missing, because it is not what it looks like
+    ///
+    /// The index has been written, read and acted on since it landed — but for
+    /// three things only, and *put the windows back* was never one of them:
+    /// claims (so a re-opened window addresses its own state), an id floor, and
+    /// an exact sweep ([`crate::window_index`]). The record of what had been
+    /// open sat in the tree, correct and complete, while a reload came back to
+    /// an empty surface. The operator found it: *"my windows and apps and all
+    /// just disappear on refreshes … I thought we had some of that persist in
+    /// the tree, but apparently we just throw it away."*
+    ///
+    /// Nothing was thrown away. This is the walk nobody wrote.
+    /// (`AUDIT-2026-10-29-b` §4.)
+    ///
+    /// # Why this needs no new durable shape
+    ///
+    /// Every piece it stands on already exists and is already gated: the entry
+    /// carries `(id, type_name, peer_id)`; [`crate::window::WindowManager::spawn_at`]
+    /// makes the re-opened pair **claim its own id**, so `window_state_path`
+    /// lands on its own state; and the view hydrates through
+    /// [`crate::window_hydration`], which is also what brings a mounted app back
+    /// (the `selected` naming it lives on that same per-window entity). **No new
+    /// entity, no new path, no new key.** The expensive half — keying durable
+    /// identity `(type_name, peer_id)` rather than by `WindowId`, because ids
+    /// restart at 1 — was the index's whole point and was already paid for.
+    ///
+    /// ⛔ **This restores WHICH windows, not WHERE they were.** Desks, parcels
+    /// and slot occupancy are renderer-owned and die with the tab (B-37), so a
+    /// restored window is placed by the ordinary insertion rule for whatever
+    /// mode is in force. That is a deliberate scope line: B-37 needs a bounded
+    /// durable shape *and* a visible reset (B-44) before it can ship, and
+    /// *which* is coherent without *where* while the reverse cannot exist.
+    ///
+    /// # The three things it refuses to do
+    ///
+    /// 1. **Nothing, when the setting is off.** *Fresh slate* is a real choice
+    ///    and the index is still written, so turning it back on restores the
+    ///    session you had — the preference changes what boot *does*, never what
+    ///    is *recorded*.
+    /// 2. **Re-open a window whose bound peer this device does not host**, and
+    ///    say so where a person can see it. Same predicate and the same sink as
+    ///    [`Self::apply_window_surface`]: a window's bound peer is the local
+    ///    store it reads, so a peer we do not host has no store here and the
+    ///    window could not render in a degraded way. B-22 is the scar — a
+    ///    retired peer surviving window-state restore 404'd every site fetch.
+    /// 3. **Duplicate a window that is already open.** The startup surface
+    ///    spawns first and claims its pair; `find_open` is the same identity
+    ///    test singleton windows use.
+    #[cfg(target_arch = "wasm32")]
+    fn restore_windows(
+        &mut self,
+        entries: Vec<crate::window_index::WindowIndexEntry>,
+        system_pid: &str,
+    ) {
+        if entries.is_empty() {
+            return;
+        }
+        let enabled = self.restore_windows_enabled();
+        if !enabled {
+            // D13: a boot that deliberately restored nothing must be
+            // distinguishable from one where the walk silently did nothing.
+            tracing::info!(
+                candidates = entries.len(),
+                "window restore: skipped — 'restore windows' is off (fresh slate)"
+            );
+            return;
+        }
+        let _ = system_pid;
+        let hosted = self.peer_manager.peer_ids();
+        // Every pair already on screen — the startup surface's, if it spawned.
+        let already_open: Vec<(String, String)> = self
+            .window_manager
+            .windows
+            .iter()
+            .filter(|w| w.open)
+            .map(|w| {
+                (
+                    crate::window::canonical_window_type(w.view.type_name()).to_string(),
+                    w.view.peer_id().to_string(),
+                )
+            })
+            .collect();
+        // ⭐ **The decision is `window_index::plan_restore`, not this function.**
+        // This half is wasm-only, so anything decided here is unreachable from
+        // `make test` and would report green without running (AP61). What is
+        // left here is execution: spawn, log, and surface the refusal.
+        let plan = crate::window_index::plan_restore(crate::window_index::RestoreAsk {
+            entries: &entries,
+            enabled,
+            hosted: &hosted,
+            already_open: &already_open,
+        });
+        let mut restored = 0usize;
+        let mut skipped_open = 0usize;
+        let mut refused_unhosted: Vec<String> = Vec::new();
+        for action in &plan {
+            match action {
+                crate::window_index::RestoreAction::SkipAlreadyOpen { .. } => skipped_open += 1,
+                crate::window_index::RestoreAction::RefuseUnhosted { type_name } => {
+                    refused_unhosted.push(type_name.clone())
+                }
+                crate::window_index::RestoreAction::Reopen {
+                    recorded_id,
+                    type_name,
+                    peer_id,
+                } => {
+                    match self
+                        .window_manager
+                        .spawn_at(type_name, peer_id, None, &self.peer_manager)
+                    {
+                        Some(id) => {
+                            restored += 1;
+                            tracing::info!(
+                                window_type = %type_name,
+                                peer_id = %peer_id,
+                                recorded_id = recorded_id,
+                                window_id = id,
+                                "window restore: re-opened"
+                            );
+                        }
+                        None => tracing::warn!(
+                            window_type = %type_name,
+                            "window restore: unknown window type in the index; skipping"
+                        ),
+                    }
+                }
+            }
+        }
+        if !refused_unhosted.is_empty() {
+            // Say it where the user can see it, not only in a log — the
+            // `apply_window_surface` lesson verbatim: a surface the user had
+            // open was dropped, and a silent drop is indistinguishable from a
+            // preference that never saved. The Event Log is this codebase's
+            // in-app sink for that and is tree-backed, so the record outlives
+            // the boot that produced it.
+            let detail = format!(
+                "{n} window(s) from your last session were not re-opened: {types}. They were \
+                 bound to a peer this device does not host, so there is no local store for \
+                 them to read.", // i18n-ignore — diagnostics sink, per the four `diagnostics::note` calls that share this marker
+                n = refused_unhosted.len(),
+                types = refused_unhosted.join(", "),
+            );
+            tracing::warn!(
+                count = refused_unhosted.len(),
+                types = ?refused_unhosted,
+                "window restore: refused — bound peer not hosted on this device"
+            );
+            crate::diagnostics::note(detail);
+        }
+        tracing::info!(
+            restored,
+            skipped_already_open = skipped_open,
+            refused_unhosted = refused_unhosted.len(),
+            candidates = entries.len(),
+            "window restore: complete"
+        );
+    }
+
+    /// Whether boot re-opens the previous session's windows (`settings/ui`,
+    /// system peer). **Defaults to ON** — the operator set the default with the
+    /// option: *"maybe that's a setting too, maybe defaults it's on, but if a
+    /// user just wants to every time they come, they get a fresh clean slate,
+    /// that's an option as well."*
+    ///
+    /// Read through the same entity as [`Self::windowing_mode`], which is why
+    /// the standing subscription at boot step (0e) is a prerequisite rather
+    /// than a nicety: without it this read answers `None` on the Worker arm and
+    /// the default is what you get whatever you chose.
+    #[cfg(target_arch = "wasm32")]
+    fn restore_windows_enabled(&self) -> bool {
+        let sys = self.peer_manager.system_peer_id();
+        let path = crate::app_paths::settings_path(
+            crate::app_paths::APP_ID,
+            sys,
+            crate::views::settings::model::SETTINGS_PATH,
+        );
+        self.peer_manager
+            .get_entity(sys, &path)
+            .map(|e| crate::views::settings::model::SettingsState::from_entity(&e).restore_windows)
+            .unwrap_or(true)
     }
 
     /// Apply a [`BootSurface::Window`] surface: spawn the window on its peer and
@@ -2575,6 +2858,7 @@ impl EntityApp {
             cfg_path,
             mut cfg,
             config_was_absent,
+            restorable,
         } = plan;
         {
             let doc_outcome = read.label();
@@ -3536,6 +3820,21 @@ impl EntityApp {
                 })
                 .unwrap_or_else(|| cfg.boot_surface.clone());
             self.apply_window_surface(&effective_surface, &system_pid);
+
+            // ⭐⭐ **Put the previous session's windows back.**
+            //
+            // **Placed immediately after the surface spawn, and inside this
+            // same block, for the same reason that spawn is here and not in
+            // phase 1** — a window hydrates its persisted location, and on a
+            // re-key that location names the retired publisher until this
+            // boot's A→B supersession record is written above. See
+            // `BootPlan::restorable`.
+            //
+            // **After, not before**, so the configured startup surface wins the
+            // claim on its own `(type, peer)` pair: the skip below then leaves
+            // it alone instead of opening a second window of that type behind
+            // the maximized one.
+            self.restore_windows(restorable, &system_pid);
         }
         // (1.5) Deep-link override: `?site={peer}/{site}/{page}` boots straight
         // into the site overlay at that page — the static→live round-trip ([F3]).
@@ -3979,8 +4278,9 @@ impl EntityApp {
         // through `self`, so it cannot happen inside the borrow.
         let mode = self.windowing_mode();
         let preset = self.tile_preset();
+        let new_window_at = self.new_window_at();
         if let Some(ref mut dom) = self.dom {
-            dom.render(&self.peer_manager, &self.window_manager, &mut actions, self.maximized_window, mode, preset, &self.dial_markers, &self.connect_attempt, &self.offer_attempt, &self.pull_attempt, provisioning_drifted);
+            dom.render(&self.peer_manager, &self.window_manager, &mut actions, self.maximized_window, mode, preset, new_window_at, &self.dial_markers, &self.connect_attempt, &self.offer_attempt, &self.pull_attempt, provisioning_drifted);
         }
         if !actions.is_empty() {
             self.process_actions(actions);
@@ -4266,6 +4566,20 @@ impl EntityApp {
         let sys = self.peer_manager.system_peer_id();
         crate::tiling::TilePreset::from_key(
             &crate::views::settings::model::read_state_for(&self.peer_manager, sys).tile_preset,
+        )
+    }
+
+    /// Where a new window appears, from the same settings entity
+    /// (`crate::window_order`).
+    ///
+    /// ⚠ **The SYSTEM peer, like the two above.** The settings entity is one
+    /// per profile and the system peer is where it lives; reading it from the
+    /// primary peer would return the default on every boot and the preference
+    /// would look like it never saved.
+    fn new_window_at(&self) -> crate::window_order::NewWindowAt {
+        let sys = self.peer_manager.system_peer_id();
+        crate::window_order::NewWindowAt::from_key(
+            &crate::views::settings::model::read_state_for(&self.peer_manager, sys).new_window_at,
         )
     }
 

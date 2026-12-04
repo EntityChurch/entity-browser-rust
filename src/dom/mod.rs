@@ -265,6 +265,11 @@ pub struct DomRenderer {
     /// the surface looks like it lost them. `None` ⇒ *arrange on the next
     /// parcelled frame*, which is what makes "arriving" a trigger at all.
     last_arranged: Option<crate::tiling::TilePreset>,
+    /// Which end a new window appears at, as last written to the window area's
+    /// `data-neworder`. Its own compare rather than part of `last_mode`: it is a
+    /// preference and not an axis of the mode, and it changes independently of
+    /// one (`crate::window_order`).
+    last_new_window_at: Option<crate::window_order::NewWindowAt>,
     /// The empty-slot placeholders currently on screen, and the signature they
     /// were built for. They hold no live state (no iframe, no typing), so they
     /// are rebuilt wholesale when the signature moves rather than reconciled —
@@ -462,6 +467,7 @@ impl DomRenderer {
             solo_focus: Rc::new(RefCell::new(Default::default())),
             desks: Rc::new(RefCell::new(crate::desks::Desks::new())),
             last_arranged: None,
+            last_new_window_at: None,
             empty_slot_els: Vec::new(),
             last_slots_signature: String::new(),
             slot_closures: crate::window::new_closure_vec(),
@@ -531,6 +537,10 @@ impl DomRenderer {
         maximized: Option<WindowId>,
         mode: crate::windowing_mode::WindowingMode,
         preset: crate::tiling::TilePreset,
+        // ⭐ Where a new window appears, read from the settings entity by the
+        // app tier beside `mode` and `preset` — one reader, so no surface can
+        // hold a different answer than another (`crate::window_order`).
+        new_window_at: crate::window_order::NewWindowAt,
         dial_markers: &crate::dial_markers::DialMarkers,
         connect_attempt: &crate::connect_attempt::ConnectAttempt,
         offer_attempt: &crate::offer_attempt::OfferAttempt,
@@ -544,12 +554,31 @@ impl DomRenderer {
 
         let frame_start = js_sys::Date::now();
 
+        // ⭐⭐ **THE sequence, built once at the top of the frame and read by
+        // every surface that lists windows** — the palette's Open Windows
+        // group, the taskbar, an arrangement's tiles, the automatic fill, and
+        // (through `data-neworder` below) the scrolling column and row.
+        //
+        // ⚠ `spawn_order` is the durable fact and `shown` is the presentation
+        // of it. Both exist because they answer genuinely different questions:
+        // *which window is newest* is about when things opened and must not
+        // move when somebody flips a list order, and *what does the second
+        // button mean* is the preference. Five surfaces used to answer the
+        // second question two different ways with nothing on screen saying so
+        // (G2) — *"the location and the view is actually not matching."*
+        //
+        // ⚠ Computed BEFORE the palette rebuild, because the palette is one of
+        // the five.
+        let spawn_order: Vec<WindowId> =
+            window_manager.windows.iter().filter(|w| w.open).map(|w| w.id).collect();
+        let shown: Vec<WindowId> = crate::window_order::present(new_window_at, &spawn_order);
+
         // Update the palette if its signature changed.
-        let palette_signature = Self::compute_palette_signature(peers, window_manager);
+        let palette_signature = Self::compute_palette_signature(peers, window_manager, &shown);
         let palette_changed = palette_signature != self.last_palette_signature;
         if palette_changed {
             self.last_palette_signature = palette_signature;
-            self.rebuild_palette(peers, window_manager);
+            self.rebuild_palette(peers, window_manager, &shown);
         }
 
         // Update window sections (per-section, only changed ones —
@@ -653,6 +682,18 @@ impl DomRenderer {
             self.last_mode = Some(mode);
         }
 
+        // ⭐ Where a new window appears, on the window area only — the two
+        // scrolling layouts take their order from its flex direction, and the
+        // other two have no flow order to reverse (`crate::window_order`, and
+        // the stylesheet block of the same name). Its own compare rather than a
+        // fourth attribute in the block above: this is a preference, not an
+        // axis of the mode, and it changes on its own schedule.
+        if self.last_new_window_at != Some(new_window_at) {
+            let _ = self.window_area.set_attribute("data-neworder", new_window_at.key());
+            self.last_new_window_at = Some(new_window_at);
+        }
+
+
         // The start menu's open state, on the root, so desktop mode's popup is
         // a pure CSS consequence. Driven from here rather than from the
         // palette's own class because `shell_open` is flipped by the taskbar
@@ -681,18 +722,28 @@ impl DomRenderer {
         // window in desktop mode shows it instead of hiding it behind the
         // current one. Tracked in EVERY mode, so a window spawned while in
         // stack mode and then switched to desktop is not reported as new.
-        let open: Vec<WindowId> = self.window_sections.keys().copied().collect();
-        let newly_opened = open
-            .iter()
-            .copied()
-            .filter(|id| !self.focus_seen.contains(id))
-            .max();
+        //
+        // ⚠⚠ **Spawn order, not `window_sections.keys()`, and not `.max()`.**
+        // Both of those were wrong in the same way and it did not show: the
+        // keys of a `HashMap` come out in no order at all, so the only thing
+        // making this deterministic was taking the maximum *id* — and an id is
+        // not a spawn counter. The durable window index re-opens a
+        // `(type, peer)` pair onto **its own previous id**
+        // (`WindowManager::claims`), so after any reload a window that just
+        // opened can hold a lower id than one that was restored, and *"the
+        // newest window"* resolved to the restored one. `spawn_order` is the
+        // vector's own order, which is the only honest record of what opened
+        // when (`window_order::newest`).
+        let open: &[WindowId] = &spawn_order;
+        let newly_opened = crate::window_order::newest(
+            &open.iter().copied().filter(|id| !self.focus_seen.contains(id)).collect::<Vec<_>>(),
+        );
         self.focus_seen.retain(|id| open.contains(id));
         self.focus_seen.extend(open.iter().copied());
         if mode.one_at_a_time() {
             let resolved = crate::windowing_mode::resolve_focus(
                 *self.solo_focus.borrow(),
-                &open,
+                open,
                 maximized,
                 newly_opened,
             );
@@ -759,8 +810,12 @@ impl DomRenderer {
         let mut desk_of: std::collections::HashMap<WindowId, crate::desk::DeskId> =
             std::collections::HashMap::new();
         if mode.parcelled() {
-            let order: Vec<WindowId> =
-                window_manager.windows.iter().filter(|w| w.open).map(|w| w.id).collect();
+            // ⚠ **The PRESENTATION order** (`shown`), which is the preference
+            // applied to spawn order. It decides which window gets the second
+            // tile and which one the automatic fill pulls in first — and it has
+            // to be the same sequence the taskbar draws below, or the second
+            // button and the second tile are different windows again (G2).
+            let order: &[WindowId] = &shown;
             // ⚠ **The surface, measured, in CSS pixels** — the parcel is
             // fractions by design, so the pure half genuinely cannot know how
             // big a tile is, and *"would this split leave a usable tile?"* is
@@ -785,29 +840,51 @@ impl DomRenderer {
                 min: crate::desk::MinTile::DEFAULT,
             };
             let mut desks = self.desks.borrow_mut();
-            // ⭐⭐ **Apply the named arrangement at the THREE moments somebody
-            // asks for it**, and never otherwise. Two of them are recognised
-            // here, by the value having moved: arriving in a slot layout (so
-            // every open window lands somewhere visible rather than parking),
-            // and choosing a different arrangement. The third is the bar's
-            // button, which changes the stored preset and so comes back through
-            // this same comparison.
+            // ⭐⭐ **A mode with no desk strip stands on desk 1**, and it is
+            // folded HERE rather than being left to `sync` so the count is
+            // available to the decision below — a fold that moved something is
+            // the signal that the parcel in view no longer holds what it held a
+            // frame ago. `sync` and `arrange` still fold (idempotently, moving
+            // nothing) because they are also reached from the gates, where the
+            // invariant has to hold without a renderer.
+            let folded = if policy.overflow == crate::windowing_mode::Overflow::Park {
+                desks.fold_onto_the_home_desk()
+            } else {
+                0
+            };
+            // ⭐⭐ **When a named arrangement is applied, and when it is NOT.**
             //
             // ⚠ This is the ONE call site of `arrange` in the renderer, and
             // that is the property worth keeping: anything else that re-laid a
-            // desk would be the generator coming back under another name.
+            // desk would be the generator coming back under another name (B-40).
             //
             // ⚠ The ARRANGEMENT goes in, not a parcel: the slot count has to
             // come from the list of windows that is actually laid out, and
             // building it here from `order.len()` was how *"one window in and
             // then all the three empty slots"* happened (`Desks::arrange`).
-            if self.last_arranged != Some(preset) {
-                self.last_arranged = Some(preset);
-                desks.arrange(preset, crate::tiling::MAIN_DEFAULT, &order, policy.overflow);
+            //
+            // ⚠ **The three conditions are a PURE function in `crate::desks`**
+            // (`should_arrange`), with the reasoning and a truth table there.
+            // They lived here as inlined booleans and `make test` cannot reach
+            // this module at all — it is wasm-only — so a rule written here had
+            // no enforcement point but a browser. Two of the three are
+            // corrections to behaviour the operator reported; this is what
+            // keeps them from coming back.
+            let arriving = self.last_arranged.is_none();
+            let want_arrange = crate::desks::should_arrange(crate::desks::ArrangeAsk {
+                arriving,
+                arrangement_changed: !arriving && self.last_arranged != Some(preset),
+                folded,
+                overflow: policy.overflow,
+                shaped: desks.current().shaped(),
+            });
+            self.last_arranged = Some(preset);
+            if want_arrange {
+                desks.arrange(preset, crate::tiling::MAIN_DEFAULT, order, policy.overflow);
             }
-            desks.sync(&order, newly_opened, policy);
+            desks.sync(order, newly_opened, policy);
             desk_roster = desks.roster();
-            for w in &order {
+            for w in order {
                 if let Some(id) = desks.desk_of(*w) {
                     desk_of.insert(*w, id);
                 }
@@ -1026,7 +1103,7 @@ impl DomRenderer {
 
         // The taskbar, after the section pass so `current` is settled. Its own
         // signature gate means an unchanged taskbar costs one string compare.
-        self.reconcile_taskbar(window_manager, mode, preset, current);
+        self.reconcile_taskbar(window_manager, mode, preset, current, &shown);
 
         // Diagnostics: only count this as a rebuild if we actually
         // touched the DOM. Pure no-op frames (every window's hash
@@ -1363,8 +1440,18 @@ impl DomRenderer {
     fn compute_palette_signature(
         peers: &Peers,
         window_manager: &WindowManager,
+        // ⚠ **The presentation order is IN the signature**, because the Open
+        // Windows group is drawn from it. Without this, flipping the preference
+        // changes no window, no title and no peer — so the signature would not
+        // move, the palette would not rebuild, and the one list that is built
+        // eagerly would keep the old order until something unrelated happened.
+        shown: &[WindowId],
     ) -> String {
         let mut s = String::new();
+        for id in shown {
+            s.push_str(&format!("{id},"));
+        }
+        s.push(';');
         for win in &window_manager.windows {
             if win.open {
                 s.push_str(&format!(
@@ -1390,7 +1477,12 @@ impl DomRenderer {
     /// Tear down and rebuild the command palette. Drops all palette
     /// closures (their DOM elements are about to be removed). Builds
     /// a fresh palette and stores its closures in `palette_closures`.
-    fn rebuild_palette(&mut self, peers: &Peers, window_manager: &WindowManager) {
+    fn rebuild_palette(
+        &mut self,
+        peers: &Peers,
+        window_manager: &WindowManager,
+        shown: &[WindowId],
+    ) {
         util::clear_children(&self.palette);
         self.palette_closures.borrow_mut().clear();
 
@@ -1550,7 +1642,7 @@ impl DomRenderer {
         // it sits below the spawn menu in the sidebar, as before.
         let windows = util::create_element_with_class("div", "palette-windows");
         util::append(&windows, &panel_head(&crate::i18n::t("windows.open_windows", &[])));
-        self.append_active_windows(&windows, window_manager);
+        self.append_active_windows(&windows, window_manager, shown);
         util::append(&shell, &windows);
     }
 
@@ -1746,16 +1838,21 @@ impl DomRenderer {
         mode: crate::windowing_mode::WindowingMode,
         preset: crate::tiling::TilePreset,
         current: Option<WindowId>,
+        // ⭐ The presentation order, built once in `render` — **not**
+        // `window_manager.windows`, which is spawn order. The bar used to read
+        // spawn order unconditionally while the scrolling column read the
+        // reverse, which is G2: the second button and the second card down the
+        // column were different windows and nothing said so.
+        shown: &[WindowId],
     ) {
         if !mode.wants_taskbar() {
             // Leave whatever is there; CSS hides it. Clearing would mean
             // rebuilding on every mode flip for no visible gain.
             return;
         }
-        let open: Vec<(WindowId, String)> = window_manager
-            .windows
+        let open: Vec<(WindowId, String)> = shown
             .iter()
-            .filter(|w| w.open)
+            .filter_map(|id| window_manager.get(*id))
             .map(|w| (w.id, crate::window::display_title(w.view.as_ref())))
             .collect();
         // ⚠ The mode and the preset are both in the signature. Without the
@@ -2117,8 +2214,18 @@ impl DomRenderer {
     }
 
     /// The "Open Windows" group — focus/close controls for live instances.
-    fn append_active_windows(&self, parent: &Element, window_manager: &WindowManager) {
-        let open_count = window_manager.windows.iter().filter(|w| w.open).count();
+    fn append_active_windows(
+        &self,
+        parent: &Element,
+        window_manager: &WindowManager,
+        // ⭐ The presentation order (`crate::window_order`). This list and the
+        // column it points at are the two halves of the operator's *"the open
+        // windows stack … and the location and the view is actually not
+        // matching"* — one sequence now, so clicking the second entry scrolls
+        // to the second card.
+        shown: &[WindowId],
+    ) {
+        let open_count = shown.len();
         let details = util::create_element_with_class("details", "palette-group");
         util::set_attr(&details, "open", "");
         let summary = util::create_element("summary");
@@ -2131,11 +2238,13 @@ impl DomRenderer {
         );
         util::append(&details, &summary);
 
-        for win in &window_manager.windows {
-            if !win.open {
-                continue;
-            }
+        for win in shown.iter().filter_map(|id| window_manager.get(*id)) {
             let entry = util::create_element_with_class("div", "active-entry");
+            // ⚠ The window this row stands for, so *"this list and the column
+            // are one sequence"* is a claim an instrument can make. Without it
+            // the only comparable thing is the truncated title, which is a
+            // different string from the one in the window's own header.
+            util::set_attr(&entry, "data-instance", &win.id.to_string());
             let title = crate::window::display_title(win.view.as_ref());
             // Char-safe truncation: titles are static ASCII today, but a future
             // dynamic title (site/page name, app label with emoji) could put a

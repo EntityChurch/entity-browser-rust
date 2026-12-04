@@ -1033,9 +1033,9 @@
   "settings.windowing_mode": "Vensterindeling",
   "settings.windowing_mode.hint": "Hoe open vensters worden ingedeeld. Een smal scherm schuift altijd.",
   "settings.windowing_mode.stack": "Schuivende kolom",
-  "settings.windowing_mode.stack_desc": "De vensters staan in één kolom, het nieuwste bovenaan. Schuif om de rest te zien.",
+  "settings.windowing_mode.stack_desc": "De vensters staan in één kolom. Schuif om de rest te zien.",
   "settings.windowing_mode.rows": "Schuivende rij",
-  "settings.windowing_mode.rows_desc": "De vensters staan naast elkaar, het nieuwste eerst, elk op volle hoogte. Schuif zijwaarts om de rest te zien.",
+  "settings.windowing_mode.rows_desc": "De vensters staan naast elkaar, elk op volle hoogte. Schuif zijwaarts om de rest te zien.",
   "settings.windowing_mode.desktop": "Eén venster tegelijk",
   "settings.windowing_mode.desktop_desc": "Eén venster vult het scherm. De rest wacht in de taakbalk — klik op een venster om het te tonen.",
   "settings.windowing_mode.tiled": "Tegels met vakken",
@@ -1067,5 +1067,11 @@
   "taskbar.desk_title": "Bureau {n}. Klik om te wisselen.",
   "taskbar.desk_title_empty": "Bureau {n} — leeg. Klik om te wisselen.",
   "taskbar.desk_add": "Nieuw bureau",
-  "taskbar.other_desk_title": "{title} — op bureau {desk}. Klik om daarheen te gaan."
+  "taskbar.other_desk_title": "{title} — op bureau {desk}. Klik om daarheen te gaan.",
+  "settings.new_window_at": "Nieuwe vensters verschijnen",
+  "settings.new_window_at.hint": "Waar een net geopend venster terechtkomt — in de kolom, in de rij, in de taakbalk en in de lijst met open vensters. Één ordening voor alle.",
+  "settings.new_window_at.first": "Eerst — bovenaan of aan de voorste rand",
+  "settings.new_window_at.last": "Laatst — onderaan of aan de achterste rand",
+  "settings.restore_windows": "Mijn vensters opnieuw openen als ik terugkom",
+  "settings.restore_windows.hint": "Geldt de volgende keer dat u de app opent. Uitgeschakeld begint u met een leeg oppervlak; er wordt niets verwijderd, dus weer inschakelen herstelt de vensters die u had."
 }

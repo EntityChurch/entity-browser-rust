@@ -1033,9 +1033,9 @@
   "settings.windowing_mode": "Ablakok elrendezése",
   "settings.windowing_mode.hint": "Hogyan rendeződnek a megnyitott ablakok. A szűk kijelző mindig görget.",
   "settings.windowing_mode.stack": "Görgethető oszlop",
-  "settings.windowing_mode.stack_desc": "Az ablakok egy oszlopban állnak, a legújabb felül. Görgessen a többihez.",
+  "settings.windowing_mode.stack_desc": "Az ablakok egy oszlopban állnak. Görgessen a többihez.",
   "settings.windowing_mode.rows": "Görgethető sor",
-  "settings.windowing_mode.rows_desc": "Az ablakok egymás mellett állnak, a legújabb elöl, mindegyik teljes magasságban. Görgessen oldalra a többihez.",
+  "settings.windowing_mode.rows_desc": "Az ablakok egymás mellett állnak, mindegyik teljes magasságban. Görgessen oldalra a többihez.",
   "settings.windowing_mode.desktop": "Egy ablak egyszerre",
   "settings.windowing_mode.desktop_desc": "Egy ablak betölti a képernyőt. A többi a tálcán várakozik — kattintson rá a megjelenítéshez.",
   "settings.windowing_mode.tiled": "Mozaik helyekkel",
@@ -1067,5 +1067,11 @@
   "taskbar.desk_title": "{n}. asztal. Kattintson a váltáshoz.",
   "taskbar.desk_title_empty": "{n}. asztal — üres. Kattintson a váltáshoz.",
   "taskbar.desk_add": "Új asztal",
-  "taskbar.other_desk_title": "{title} — a {desk}. asztalon. Kattintson, hogy odamenjen."
+  "taskbar.other_desk_title": "{title} — a {desk}. asztalon. Kattintson, hogy odamenjen.",
+  "settings.new_window_at": "Az új ablakok megjelenése",
+  "settings.new_window_at.hint": "Hová kerül egy épp megnyitott ablak — az oszlopban, a sorban, a tálcán és a nyitott ablakok listájában. Egy sorrend mindegyikhez.",
+  "settings.new_window_at.first": "Elsőként — felül vagy a vezető élen",
+  "settings.new_window_at.last": "Utolsóként — alul vagy a hátsó élen",
+  "settings.restore_windows": "Nyissa meg újra az ablakaimat, amikor visszatérek",
+  "settings.restore_windows.hint": "A következő indításkor lép érvénybe. Kikapcsolva üres felülettel kezd; semmi nem törlődik, így visszakapcsolva a korábbi ablakai helyreállnak."
 }

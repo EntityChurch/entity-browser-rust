@@ -1033,9 +1033,9 @@
   "settings.windowing_mode": "ونڈو کی ترتیب",
   "settings.windowing_mode.hint": "کھلی ونڈوز کو کیسے ترتیب دیا جاتا ہے۔ تنگ اسکرین ہمیشہ اسکرول کرتی ہے۔",
   "settings.windowing_mode.stack": "اسکرول ہونے والا کالم",
-  "settings.windowing_mode.stack_desc": "ونڈوز ایک کالم میں رہتی ہیں، نئی سب سے اوپر۔ باقی تک پہنچنے کے لیے اسکرول کریں۔",
+  "settings.windowing_mode.stack_desc": "ونڈوز ایک کالم میں رہتی ہیں۔ باقی تک پہنچنے کے لیے اسکرول کریں۔",
   "settings.windowing_mode.rows": "اسکرول ہونے والی قطار",
-  "settings.windowing_mode.rows_desc": "ونڈوز ایک دوسرے کے برابر رہتی ہیں، نئی سب سے پہلے، ہر ایک پوری اونچائی میں۔ باقی تک پہنچنے کے لیے پہلو میں اسکرول کریں۔",
+  "settings.windowing_mode.rows_desc": "ونڈوز ایک دوسرے کے برابر رہتی ہیں، ہر ایک پوری اونچائی میں۔ باقی تک پہنچنے کے لیے پہلو میں اسکرول کریں۔",
   "settings.windowing_mode.desktop": "ایک وقت میں ایک ونڈو",
   "settings.windowing_mode.desktop_desc": "ایک ونڈو پوری اسکرین بھر دیتی ہے۔ باقی ٹاسک بار میں رہتی ہیں — دکھانے کے لیے کسی پر کلک کریں۔",
   "settings.windowing_mode.tiled": "جگہوں کے ساتھ ٹائل",
@@ -1067,5 +1067,11 @@
   "taskbar.desk_title": "میز {n}۔ بدلنے کے لیے کلک کریں۔",
   "taskbar.desk_title_empty": "میز {n} — خالی۔ بدلنے کے لیے کلک کریں۔",
   "taskbar.desk_add": "نئی میز",
-  "taskbar.other_desk_title": "{title} — میز {desk} پر ہے۔ وہاں جانے کے لیے کلک کریں۔"
+  "taskbar.other_desk_title": "{title} — میز {desk} پر ہے۔ وہاں جانے کے لیے کلک کریں۔",
+  "settings.new_window_at": "نئی ونڈوز ظاہر ہوتی ہیں",
+  "settings.new_window_at.hint": "ابھی کھولی گئی ونڈو کہاں جائے گی — کالم میں، قطار میں، ٹاسک بار پر اور کھلی ونڈوز کی فہرست میں۔ سب کے لیے ایک ہی ترتیب۔",
+  "settings.new_window_at.first": "پہلے — سب سے اوپر یا اگلے کنارے پر",
+  "settings.new_window_at.last": "آخر میں — سب سے نیچے یا پچھلے کنارے پر",
+  "settings.restore_windows": "جب میں واپس آؤں تو میری ونڈوز دوبارہ کھولیں",
+  "settings.restore_windows.hint": "اگلی بار جب آپ ایپ کھولیں گے تو لاگو ہوگا۔ بند ہونے پر آپ صاف سطح سے شروع کرتے ہیں؛ کچھ بھی حذف نہیں ہوتا، لہٰذا اسے دوبارہ آن کرنے سے آپ کی پچھلی ونڈوز واپس آ جاتی ہیں۔"
 }

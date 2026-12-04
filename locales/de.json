@@ -1033,9 +1033,9 @@
   "settings.windowing_mode": "Fensteranordnung",
   "settings.windowing_mode.hint": "Wie offene Fenster angeordnet werden. Ein schmaler Bildschirm scrollt immer.",
   "settings.windowing_mode.stack": "Scrollende Spalte",
-  "settings.windowing_mode.stack_desc": "Die Fenster stehen in einer Spalte, das neueste oben. Scrollen Sie zu den übrigen.",
+  "settings.windowing_mode.stack_desc": "Die Fenster stehen in einer Spalte. Scrollen Sie zu den übrigen.",
   "settings.windowing_mode.rows": "Scrollende Zeile",
-  "settings.windowing_mode.rows_desc": "Die Fenster stehen nebeneinander, das neueste zuerst, jedes in voller Höhe. Scrollen Sie seitwärts zu den übrigen.",
+  "settings.windowing_mode.rows_desc": "Die Fenster stehen nebeneinander, jedes in voller Höhe. Scrollen Sie seitwärts zu den übrigen.",
   "settings.windowing_mode.desktop": "Ein Fenster auf einmal",
   "settings.windowing_mode.desktop_desc": "Ein Fenster füllt den Bildschirm. Die übrigen warten in der Taskleiste — klicken Sie eines an.",
   "settings.windowing_mode.tiled": "Gekachelt mit Plätzen",
@@ -1067,5 +1067,11 @@
   "taskbar.desk_title": "Arbeitsfläche {n}. Zum Wechseln klicken.",
   "taskbar.desk_title_empty": "Arbeitsfläche {n} — leer. Zum Wechseln klicken.",
   "taskbar.desk_add": "Neue Arbeitsfläche",
-  "taskbar.other_desk_title": "{title} — auf Arbeitsfläche {desk}. Zum Hinwechseln klicken."
+  "taskbar.other_desk_title": "{title} — auf Arbeitsfläche {desk}. Zum Hinwechseln klicken.",
+  "settings.new_window_at": "Neue Fenster erscheinen",
+  "settings.new_window_at.hint": "Wohin ein gerade geöffnetes Fenster kommt — in der Spalte, in der Zeile, in der Taskleiste und in der Liste der offenen Fenster. Eine Reihenfolge für alle.",
+  "settings.new_window_at.first": "Zuerst — oben oder an der vorderen Kante",
+  "settings.new_window_at.last": "Zuletzt — unten oder an der hinteren Kante",
+  "settings.restore_windows": "Meine Fenster wieder öffnen, wenn ich zurückkomme",
+  "settings.restore_windows.hint": "Gilt ab dem nächsten Start der App. Ausgeschaltet beginnen Sie mit einer leeren Oberfläche; nichts wird gelöscht, ein erneutes Einschalten stellt Ihre Fenster also wieder her."
 }

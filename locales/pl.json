@@ -1041,9 +1041,9 @@
   "settings.windowing_mode": "Układ okien",
   "settings.windowing_mode.hint": "Jak rozmieszczane są otwarte okna. Wąski ekran zawsze przewija.",
   "settings.windowing_mode.stack": "Przewijana kolumna",
-  "settings.windowing_mode.stack_desc": "Okna stoją w jednej kolumnie, najnowsze na górze. Przewiń, aby dotrzeć do pozostałych.",
+  "settings.windowing_mode.stack_desc": "Okna stoją w jednej kolumnie. Przewiń, aby dotrzeć do pozostałych.",
   "settings.windowing_mode.rows": "Przewijany wiersz",
-  "settings.windowing_mode.rows_desc": "Okna stoją obok siebie, najnowsze pierwsze, każde na pełną wysokość. Przewiń w bok, aby dotrzeć do pozostałych.",
+  "settings.windowing_mode.rows_desc": "Okna stoją obok siebie, każde na pełną wysokość. Przewiń w bok, aby dotrzeć do pozostałych.",
   "settings.windowing_mode.desktop": "Jedno okno naraz",
   "settings.windowing_mode.desktop_desc": "Jedno okno wypełnia ekran. Pozostałe czekają na pasku zadań — kliknij, aby je pokazać.",
   "settings.windowing_mode.tiled": "Kafelki z miejscami",
@@ -1075,5 +1075,11 @@
   "taskbar.desk_title": "Biurko {n}. Kliknij, aby przełączyć.",
   "taskbar.desk_title_empty": "Biurko {n} — puste. Kliknij, aby przełączyć.",
   "taskbar.desk_add": "Nowe biurko",
-  "taskbar.other_desk_title": "{title} — na biurku {desk}. Kliknij, aby tam przejść."
+  "taskbar.other_desk_title": "{title} — na biurku {desk}. Kliknij, aby tam przejść.",
+  "settings.new_window_at": "Nowe okna pojawiają się",
+  "settings.new_window_at.hint": "Gdzie trafia właśnie otwarte okno — w kolumnie, w rzędzie, na pasku zadań i na liście otwartych okien. Jedna kolejność dla wszystkich.",
+  "settings.new_window_at.first": "Na początku — u góry lub przy krawędzi wiodącej",
+  "settings.new_window_at.last": "Na końcu — u dołu lub przy krawędzi końcowej",
+  "settings.restore_windows": "Otwórz ponownie moje okna, gdy wrócę",
+  "settings.restore_windows.hint": "Zadziała przy następnym otwarciu aplikacji. Wyłączone — zaczynasz od czystej powierzchni; nic nie jest usuwane, więc ponowne włączenie przywraca okna, które miałeś."
 }
