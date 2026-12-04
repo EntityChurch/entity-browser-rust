@@ -1354,8 +1354,9 @@ pub async fn set_merge_rule(dispatch: &DispatchHandle, folder_id: &str, rule: Op
 /// device is *placed*, not imported (F-9).
 ///
 /// `bound` is the record currently at that path, read by the caller: F-3 makes
-/// an unchanged re-save **not a write** ([`needs_rebind`]), and this handle
-/// cannot read the tree itself.
+/// an unchanged re-save **not a write** ([`needs_rebind`]). ⛔ Read it awaited
+/// ([`read_own_entity`]) just before this call, never earlier: a record read
+/// when a job was queued said *unchanged* for a file deleted since (`B-184`).
 ///
 /// ⚠ **The ingest is not skipped when the rebind is.** F-3 governs the
 /// *binding*; F-6 governs the *bytes*, and the way a record stays served is that

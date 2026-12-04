@@ -23,6 +23,11 @@ out="$repo/${PREVIEW_OUT:-.preview/$ctr}"
 plan="$out/$name/preview.json"
 rig="$repo/tools/e2e/webrtc-rung1/rung1_repro.sh"
 log="$out/$name.log"
+# What the container itself wrote, on the shared mount. NOT `podman logs`: the
+# container runs under `--rm`, so one that dies before its checks is gone with
+# its log stream, and journald has handed back nothing for a whole run before
+# (2026-11-12). See the Makefile's `preview` block.
+clog="$out/$name.container.log"
 mkdir -p "$out"
 
 # 1. Wait for the static checks: `static.rc`, a file preview.py writes on the shared
@@ -33,11 +38,13 @@ rm -f "$rcfile"
 timeout="${PREVIEW_TIMEOUT:-900}"; waited=0
 while [ ! -s "$rcfile" ]; do
   if ! podman container exists "$ctr"; then
-    echo ">>> preview $name: FAIL (the preview container stopped before its checks)"
+    # Say WHY. The container is already removed, so this is the only copy.
+    cp -f "$clog" "$log" 2>/dev/null && tail -n 25 "$log"
+    echo ">>> preview $name: FAIL (the preview container stopped before its checks — $log)"
     exit 1
   fi
   if [ "$waited" -ge "$timeout" ]; then
-    podman logs "$ctr" > "$log" 2>&1
+    cp -f "$clog" "$log" 2>/dev/null
     echo ">>> preview $name: INCONCLUSIVE (no static verdict after ${timeout}s — $log)"
     podman rm -f "$ctr" >/dev/null 2>&1
     exit 2
@@ -45,7 +52,7 @@ while [ ! -s "$rcfile" ]; do
   sleep 2; waited=$((waited + 2))
 done
 static_rc="$(cat "$rcfile")"
-podman logs "$ctr" > "$log" 2>&1
+cp -f "$clog" "$log" 2>/dev/null
 sed -n '/^  origin /,/^PREVIEW-STATIC-RC/p' "$log" | grep -v '^PREVIEW-STATIC-RC'
 
 # 2. The live leg, if the scenario declares one: each check in order, each on a

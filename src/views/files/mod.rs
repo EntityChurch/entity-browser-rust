@@ -1855,19 +1855,13 @@ impl FilesWindow {
             .into_iter()
             .map(|p| {
                 // ⭐ `B-106` step 2 — which of the two live sources this lands in.
-                // The bound record is read HERE, synchronously, because F-3's
-                // decision needs it and a `DispatchHandle` has no tree read.
-                let (dest, bound) = match self.add_target(peers, &p.name) {
-                    AddTarget::Folder { folder, rel } => {
-                        let bound = peers
-                            .get_entity(&self.peer_id, &crate::person_files::file_path(&self.peer_id, &folder, &rel))
-                            .and_then(|e| crate::person_files::FileRecord::from_entity(&e).ok());
-                        (upload::Dest::Folder { folder, rel }, bound)
-                    }
-                    // A root that does not exist yet binds nothing.
-                    AddTarget::NewRoot { rel } => (upload::Dest::Root { rel }, None),
+                // The bound record F-3 decides on is read when the job runs
+                // (`upload::run`, `B-184` item 1), never here.
+                let dest = match self.add_target(peers, &p.name) {
+                    AddTarget::Folder { folder, rel } => upload::Dest::Folder { folder, rel },
+                    AddTarget::NewRoot { rel } => upload::Dest::Root { rel },
                 };
-                upload::Job { pending: p, dest, bound }
+                upload::Job { pending: p, dest }
             })
             .collect();
         if !self.upload.enqueue(jobs) {
@@ -3676,7 +3670,6 @@ mod tests {
                 .map(|i| upload::Job {
                     pending: upload::Pending::ready(format!("small-{i:04}.txt"), vec![b'x'; 200 + (i * 997) % 3800]),
                     dest: upload::Dest::Folder { folder: made.id.clone(), rel: format!("small-{i:04}.txt") },
-                    bound: None,
                 })
                 .collect();
             let batch = Rc::new(upload::Batch::default());

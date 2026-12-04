@@ -313,6 +313,8 @@ struct Token {
     app_type: &'static str,
     /// Declares the host's file verbs (`x-files`, [`crate::app_files`]).
     files: bool,
+    /// Declares the person's files (`x-fs`, [`crate::app_fs`]).
+    fs: bool,
     /// The release's `tags` (`B-146`; `key:value` facets and bare words).
     tags: &'static [&'static str],
 }
@@ -332,6 +334,7 @@ fn demo_tokens(set: &str) -> &'static [Token] {
             html: include_str!("fixtures/war.html"),
             app_type: "",
             files: false,
+            fs: false,
             tags: &[],
         }],
         paths::APPS_SET => &[
@@ -345,6 +348,7 @@ fn demo_tokens(set: &str) -> &'static [Token] {
                 html: include_str!("fixtures/calculator.html"),
                 app_type: "",
                 files: false,
+                fs: false,
                 tags: &[],
             },
             // L5 delivery smoke: browser-rust booted in stripped `?app-host=ping`
@@ -361,6 +365,7 @@ fn demo_tokens(set: &str) -> &'static [Token] {
                 html: "<!doctype html><title>l5-placeholder</title>",
                 app_type: paths::APP_TYPE_L5,
                 files: false,
+                fs: false,
                 tags: &[],
             },
             // The app side of the host's `x-file` verbs — the ONE fixture that
@@ -375,9 +380,26 @@ fn demo_tokens(set: &str) -> &'static [Token] {
                 html: include_str!("fixtures/file_probe.html"),
                 app_type: "",
                 files: true,
+                fs: false,
                 // `B-146` §5: the one fixture marked `labs`, so a browser sees the marker
                 // (`data-maturity`). Not `debug`: that hides it, and later phases launch it.
                 tags: &["maturity:labs"],
+            },
+            // The app side of `x-fs` — the ONE fixture that declares it. It lists
+            // the folder it is handed in the same pass as the pick's answer
+            // (`B-182`: the answer went out before the grant was kept).
+            Token {
+                id: "folder-probe",
+                name: "Folder Probe", // i18n-ignore — e2e-only demo fixture, not in production builds
+                description: "Asks for a folder and lists it the moment it is handed one.", // i18n-ignore — e2e-only demo fixture
+                saves: false,
+                category: "", // folds into `other`
+                glyph: "📂",
+                html: include_str!("fixtures/folder_probe.html"),
+                app_type: "",
+                files: false,
+                fs: true,
+                tags: &[],
             },
             // NOTE: the built-in COMPUTE programs (Life / Snake / Asteroids) are
             // NOT baked here anymore. They are the production `EMBEDDED_PROGRAMS`
@@ -414,6 +436,7 @@ pub fn ensure_demo_set(peers: &Peers, peer_id: &str, set: &str) {
                 glyph: (!t.glyph.is_empty()).then(|| t.glyph.to_string()),
                 app_type: (!t.app_type.is_empty()).then(|| t.app_type.to_string()),
                 files: t.files,
+                fs: t.fs,
                 tags: t.tags.iter().map(|t| t.to_string()).collect(),
                 ..Default::default()
             })
@@ -483,6 +506,10 @@ pub fn ensure_demo_release(peers: &Peers, peer_id: &str) {
         description: "Runs from an app/application/release, not a bundle.".into(), // i18n-ignore — e2e-only demo fixture
         category: Some("utility".into()),
         glyph: Some("📦".into()),
+        // ⭐ The one release-pinned fixture, so the one that can be an *Open
+        // with* target (§8 needs `AppPin::Release` and an `x-opens`): it declares
+        // the person's files and opens `.txt` (`B-184` item 2's gate).
+        fs: true,
         ..Default::default()
     };
     let mut ing = crate::apps::ingest::IngestedApps::default();
@@ -490,7 +517,11 @@ pub fn ensure_demo_release(peers: &Peers, peer_id: &str) {
     let mut decls = std::collections::BTreeMap::new();
     decls.insert(
         entry.id.clone(),
-        SourceDeclarations { version: Some("1.0.0".into()), ..Default::default() },
+        SourceDeclarations {
+            version: Some("1.0.0".into()),
+            opens: Some(serde_json::json!([{ "ext": ["txt"], "as": "view" }])),
+            ..Default::default()
+        },
     );
 
     // ⭐ One declared dataset, staged the way an ingest stages one, so

@@ -18,10 +18,19 @@
 // The `§` above is load-bearing: it is the character that found
 // `script_pin`'s char-boundary panic. A fixture that drops it stops covering
 // that.
+//
+//  3. count how often it is told to open a file (`B-184` item 2). It declares
+//     `x-fs` and opens `.txt`, so it is an Open with target: the file rides in
+//     `init`'s `x-fs.open`, and every later `x-fs-open` is a further delivery.
+//     A gate enters the frame and reads window.__opens.
+var O = window.__opens = { init: 0, later: 0 };
 window.addEventListener('message', function (e) {
   var d = e.data || {};
   if (d.source !== 'entity-host') return;
+  if (d.type === 'x-fs-open') O.later += ((d.items || []).length || 1);
   if (d.type === 'init') {
+    var fs = d['x-fs'];
+    if (fs && typeof fs === 'object' && fs.open) O.init += fs.open.length;
     parent.postMessage({
       source: 'entity-app', type: 'x-asset-get',
       id: 'probe-1', bundle: 'notes', key: 'hello.txt'

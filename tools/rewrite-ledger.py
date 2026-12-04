@@ -17,10 +17,22 @@ A row is legitimate only when the read decides a write to a DIFFERENT path
 (`guard-*`) or decides no write at all. A read of P followed by a write of P
 is a `Peers::rewrite`, never a row.
 
+**And the synchronous road** (`B-183` item 3). Since `B-178` step 5 every
+Direct write is kept before it is seen, so a synchronous read folds *written,
+not visible yet* into *absent* — and nothing says `NotYet`. `B-182` was that
+read deciding an answer, through two same-file helpers, in a file no step-5
+inventory reached. So this also lists every production function that WRITES
+and reads synchronously (`get_entity` / `has_entity` / `entity_read` /
+`entity_hash` / `entity_header`, `.store().get|has|list`, `location_index`,
+`WorkStore::get|has|list`, `store.get|has|list`), directly or through a
+helper defined in the SAME file (transitively). Same key, same baseline.
+
 A heuristic: it names a call by the function it sits in, and it cannot tell
 which write a read decides. That is why every row carries a reason someone
-had to write.
+had to write. ⛔ Helpers are matched by name within one file only: by bare
+name across the crate, `remove` and `collect` collide and it lists 178.
 """
+import collections
 import importlib.util
 import os
 import re
@@ -31,6 +43,20 @@ BASELINE = os.path.join(ROOT, "tools", "rewrite-ledger-baseline.txt")
 ADAPTERS = {"src/peers.rs"}
 CALL = re.compile(r"\bread_for_write\(")
 FN = re.compile(r"\bfn\s+(\w+)\s*(<[^>{]*>)?\s*\(")
+SYNC_READ = re.compile(
+    r"\b(get_entity|entity_read|has_entity|entity_hash|entity_header)\("
+    r"|\.store\(\)\.(get|has|list)\w*\(|location_index\s*\.\s*(get|has|list)\w*\("
+    r"|\bWorkStore::(get|has|list)\(|\bstore\.(get|has|list)\("
+)
+WRITE = re.compile(
+    r"\b(dispatch_write|seed_write|put_entity|put_over|put_if_absent|seed_remove|dispatch_remove|content_put)\("
+    r"|\.put\(|\.remove\(|\.rewrite\w*\("
+)
+CALLS = re.compile(r"\b([a-z_][a-z0-9_]*)\s*\(")
+# Names too common to be a helper: a same-file fn by one of these is not followed.
+GENERIC = {"get", "has", "list", "new", "from", "default", "fmt", "clone", "drop", "render_dom", "read", "entity",
+           "load", "parse", "path", "build", "run", "into", "map", "from_entity", "to_entity", "decode", "encode",
+           "spawn", "main"}
 
 _spec = importlib.util.spec_from_file_location("wor", os.path.join(ROOT, "tools", "write-over-read-lint.py"))
 _wor = importlib.util.module_from_spec(_spec)
@@ -74,7 +100,24 @@ def live():
                 inside = [s for s in spans if s[1] <= call.start() <= s[2]]
                 fn = min(inside, key=lambda s: s[2] - s[1])[0] if inside else "<top>"
                 found.add(f"{rel} {fn}")
+            found |= sync_deciders(rel, text, spans)
     return found
+
+
+def sync_deciders(rel, text, spans):
+    """`<rel> <fn>` for every writing fn that reads synchronously, directly or
+    through a same-file helper (a non-writing fn that does, transitively)."""
+    fns = []
+    for name, start, end in spans:
+        body = text[start:end]
+        fns.append((name, bool(SYNC_READ.search(body)), bool(WRITE.search(body)), set(CALLS.findall(body))))
+    helpers = {n for n, rd, wr, _ in fns if rd and not wr} - GENERIC
+    while True:
+        more = {n for n, _, wr, c in fns if not wr and n not in GENERIC and n not in helpers and c & helpers}
+        if not more:
+            break
+        helpers |= more
+    return {f"{rel} {n}" for n, rd, wr, c in fns if wr and (rd or (c & helpers) - {n})}
 
 
 def baseline():

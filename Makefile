@@ -320,6 +320,17 @@ reclaim: prune-incremental core-pin-clean-builds
 # carries the verdict: `>>> preview <name>: PASS | FAIL (n) | INCONCLUSIVE (why)` —
 # read that line, not make's exit status (make exits 2 on any failure).
 #
+# ⛔ The preview container writes its whole output to
+# `.preview/<ctr>/<scenario>.container.log` ON THE BIND MOUNT, not just to its log
+# stream. `RUN` hardcodes `--rm`, so a container that dies before writing
+# `static.rc` — a `publish` refusal, say — is REMOVED with its logs, and
+# `podman logs` then has nothing to hand back: run.sh could only print "the
+# preview container stopped before its checks" and the reason was gone. Measured
+# 2026-11-21 on `federated-live` (a stale APPS_SRC dist; AUDIT-2026-11-21-a). It
+# is also the second time this log stream has come back empty — journald handed
+# back nothing for a whole run on 2026-11-12, which is what `--log-driver
+# k8s-file` is for. A file on the mount depends on neither.
+#
 # The app is the RELEASE build (`wasm-release`, a 2 s no-op through the wasm-opt
 # cache); PREVIEW_WASM=debug serves the debug build instead. Built into
 # .preview/<container>/spa, so dist/ is untouched. APPS_SRC is mounted read-only only when it exists.
@@ -354,7 +365,7 @@ _preview-scenario:
 preview: _preview-scenario
 	@$(MAKE) --no-print-directory $(if $(filter debug,$(PREVIEW_WASM)),wasm,wasm-release) DIST=$(PREVIEW_OUT)/spa
 	@./tools/dist-pair-check.sh $(PREVIEW_OUT)/spa --strict
-	@$(call RUN,cargo build --quiet --bin entity-browser && python3 tools/preview/preview.py build tools/preview/scenarios/$(SCENARIO).toml $(PREVIEW_OUT)/$(SCENARIO) $(PREVIEW_OUT)/spa && python3 tools/preview/preview.py serve $(PREVIEW_OUT)/$(SCENARIO),-d --log-driver k8s-file --name $(PREVIEW_CTR) --network host $(_preview_apps_mount) -e PREVIEW_PORT_BASE=$(PREVIEW_PORT_BASE) -e "PREVIEW_APPS_EXCLUDE=$(APPS_EXCLUDE)" -e PREVIEW_HOST_LIVE=$(PREVIEW_HOST_LIVE) $(if $(PREVIEW_HOST),-e PREVIEW_HOST=$(PREVIEW_HOST),)) >/dev/null
+	@$(call RUN,exec >$(PREVIEW_OUT)/$(SCENARIO).container.log 2>&1; cargo build --quiet --bin entity-browser && python3 tools/preview/preview.py build tools/preview/scenarios/$(SCENARIO).toml $(PREVIEW_OUT)/$(SCENARIO) $(PREVIEW_OUT)/spa && python3 tools/preview/preview.py serve $(PREVIEW_OUT)/$(SCENARIO),-d --log-driver k8s-file --name $(PREVIEW_CTR) --network host $(_preview_apps_mount) -e PREVIEW_PORT_BASE=$(PREVIEW_PORT_BASE) -e "PREVIEW_APPS_EXCLUDE=$(APPS_EXCLUDE)" -e PREVIEW_HOST_LIVE=$(PREVIEW_HOST_LIVE) $(if $(PREVIEW_HOST),-e PREVIEW_HOST=$(PREVIEW_HOST),)) >/dev/null
 	@PREVIEW_CTR=$(PREVIEW_CTR) PREVIEW_OUT=$(PREVIEW_OUT) PREVIEW_RTC_SLOT=$(PREVIEW_RTC_SLOT) CHECK=$(CHECK) ./tools/preview/run.sh $(SCENARIO) $(if $(EXIT),--exit,)
 preview-stop:
 	@podman rm -f $(PREVIEW_CTR) >/dev/null 2>&1 && echo "preview: stopped" || echo "preview: none running"

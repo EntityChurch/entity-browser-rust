@@ -101,6 +101,10 @@ pub struct FsHost {
     moves: RefCell<Vec<(String, String, String)>>,
     /// The launch offer went out — from then on an Open with is `x-fs-open`.
     offered: Cell<bool>,
+    /// An open request was handed over and its remove is not answered yet
+    /// (`B-184` item 2). Until it is, the request is still visible to the
+    /// synchronous read, and [`Self::poll`] would hand it over again.
+    taking: Cell<bool>,
     /// Chunk lengths learned by ranged reads, per file content: an app reading a
     /// file a range at a time pays for the chunks each range covers, not a walk
     /// from the start every time (`B-153` H8). Content-addressed, so never
@@ -190,6 +194,7 @@ impl FsHost {
             draining: Cell::new(false),
             moves: RefCell::new(Vec::new()),
             offered: Cell::new(false),
+            taking: Cell::new(false),
             ranges: RefCell::new(BTreeMap::new()),
         });
         RUNNING.with(|r| *r.borrow_mut().entry(host.source.app_key.clone()).or_insert(0) += 1);
@@ -199,7 +204,7 @@ impl FsHost {
     }
 
     /// The offer `init` carries (§1): an object, never `true`.
-    pub fn offer(&self) -> JsValue {
+    pub fn offer(self: &Rc<Self>) -> JsValue {
         let o = js_sys::Object::new();
         set(&o, "v", &JsValue::from_f64(1.0));
         set(&o, "pick", &JsValue::TRUE);
@@ -217,10 +222,25 @@ impl FsHost {
     /// wrote for THIS app, as the item an `x-fs-picked` would carry — and the
     /// request removed, so it is handed over once. `None` when there is none,
     /// or it names a grant that is gone (a half request reaches nothing).
-    fn take_open(&self) -> Option<JsValue> {
+    ///
+    /// ⛔ **Once means once the remove is answered** (`B-184` item 2). Since
+    /// `B-178` step 5 the remove is kept before it is seen, so the request stays
+    /// readable for a commit — and `poll` runs every frame. It handed the same
+    /// open to the app again, frame after frame, until the remove landed.
+    fn take_open(self: &Rc<Self>) -> Option<JsValue> {
+        if self.taking.get() {
+            return None;
+        }
         let path = app_fs::open_request_path(&self.me, &self.source.app_key);
         let handle = self.tree_get(&path).and_then(|e| app_fs::open_request_handle(&e))?;
-        self.writer.remove(path);
+        self.taking.set(true);
+        let this = self.clone();
+        crate::writer_handle::run_local(async move {
+            if let Err(why) = this.dispatch.remove(path).await {
+                tracing::warn!(app = %this.source.app_key, %why, "app fs: an open request was not removed; it may be offered again");
+            }
+            this.taking.set(false);
+        });
         let grant = self.grant(&handle).ok()?;
         let (snap, label) = self.folder(&grant.folder).ok()?;
         let node = snap.get(&grant.root).cloned();
@@ -942,26 +962,58 @@ impl FsHost {
     }
 
     /// Mint (or reuse, §3) the grant and answer the pick.
-    fn finish(&self, folder: &str, root: &str, kind: Kind, size: u64, version: Option<String>) {
+    ///
+    /// ⛔ **The grant is KEPT before the handle is answered** (`B-182`). This
+    /// used to `writer.put` the grant fire-and-forget and post `MSG_PICKED` in
+    /// the same pass. Since `B-178` step 5 a Direct write is the dispatched put
+    /// — *kept before it is seen* — so [`Self::grant`]'s synchronous
+    /// `location_index` read could not resolve the handle the app had just been
+    /// given, and the app's first verb came back `not-granted`. The person saw
+    /// their folder refused, picked it again, and the second pick worked
+    /// because by then the first write had committed and
+    /// [`app_fs::grant_for`]'s §3 reuse found it. Reported from a real session,
+    /// 2026-11-21: *"uploaded a folder, opened Code Editor, errors about it not
+    /// being shared … reopened the dir I uploaded and it worked."*
+    ///
+    /// So the answer waits for the write. A refused write is
+    /// [`Reason::Unavailable`] — never a handle the app cannot use.
+    fn finish(self: &Rc<Self>, folder: &str, root: &str, kind: Kind, size: u64, version: Option<String>) {
         let Some(p) = self.pick.borrow_mut().take() else { return };
         let grant = app_fs::grant_for(&self.grants(), folder, root, kind, p.mode, js_sys::Date::now() as u64);
         let msg = js_sys::Object::new();
         set(&msg, "source", &JsValue::from_str("entity-host"));
         set(&msg, "type", &JsValue::from_str(app_fs::MSG_PICKED));
         set(&msg, "id", &p.id);
-        match grant.to_entity() {
-            Ok(entity) => {
-                self.writer.put(app_fs::grant_path(&self.me, &self.source.app_key, &grant.handle), entity);
-                let label = self.folder(folder).map(|(_, l)| l).unwrap_or_default();
-                let item = self.item(&grant, &label, size, version);
-                set(&msg, "ok", &JsValue::TRUE);
-                set(&msg, "items", &js_sys::Array::of1(&item));
-                tracing::info!(app = %self.source.app_key, kind = kind.as_str(), mode = grant.mode.as_str(), "app fs: granted");
+        let entity = match grant.to_entity() {
+            Ok(e) => e,
+            Err(why) => {
+                self.refuse(&msg, &Reason::Unavailable(why));
+                self.close_pick();
+                self.post(&msg, None);
+                return;
             }
-            Err(why) => self.refuse(&msg, &Reason::Unavailable(why)),
-        }
+        };
+        // Drawn now: the picker closing is the person's feedback, and it must
+        // not wait on the disk. Only the app's answer does.
+        let label = self.folder(folder).map(|(_, l)| l).unwrap_or_default();
+        let item = self.item(&grant, &label, size, version);
         self.close_pick();
-        self.post(&msg, None);
+        let (this, path) = (self.clone(), app_fs::grant_path(&self.me, &self.source.app_key, &grant.handle));
+        let (app_key, kind_s, mode_s) = (self.source.app_key.clone(), kind.as_str(), grant.mode.as_str());
+        crate::writer_handle::run_local(async move {
+            match this.dispatch.put(path, entity).await {
+                Ok(()) => {
+                    set(&msg, "ok", &JsValue::TRUE);
+                    set(&msg, "items", &js_sys::Array::of1(&item));
+                    tracing::info!(app = %app_key, kind = kind_s, mode = mode_s, "app fs: granted");
+                }
+                Err(why) => {
+                    tracing::warn!(app = %app_key, %why, "app fs: the grant was not kept; the pick is refused");
+                    this.refuse(&msg, &Reason::Unavailable(why));
+                }
+            }
+            this.post(&msg, None);
+        });
     }
 
     fn on_row(self: &Rc<Self>, kind: &str, value: &str) {
@@ -1078,6 +1130,12 @@ impl FsHost {
                     }
                 });
             }
+            // ⛔ Awaited, like the arm above and for the same reason (`B-182`):
+            // `on_row` navigates into the new directory and re-renders off
+            // `self.folder(…)`, a synchronous `location_index` read, which since
+            // `B-178` step 5 cannot see a dispatched write from this pass. Made
+            // fire-and-forget, the folder the person just named rendered as
+            // not there.
             Some(folder) => {
                 let (snap, _) = self.folder(&folder).unwrap_or_default();
                 let base = if at.is_empty() { label.clone() } else { format!("{at}/{label}") };
@@ -1087,10 +1145,17 @@ impl FsHost {
                     path = format!("{base} {n}");
                     n += 1;
                 }
-                if let Ok(dir) = person_files::directory_entity() {
-                    self.writer.put(person_files::file_path(&self.me, &folder, &path), dir);
-                }
-                self.on_row("dir", &path);
+                let Ok(dir) = person_files::directory_entity() else {
+                    tracing::warn!("app fs: new folder not made — the directory entity did not encode");
+                    return;
+                };
+                let (host, at_path) = (self.clone(), person_files::file_path(&self.me, &folder, &path));
+                wasm_bindgen_futures::spawn_local(async move {
+                    match host.dispatch.put(at_path, dir).await {
+                        Ok(()) => host.on_row("dir", &path),
+                        Err(why) => tracing::warn!(%why, "app fs: new folder not kept"),
+                    }
+                });
             }
         }
     }

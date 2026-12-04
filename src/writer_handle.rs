@@ -158,11 +158,12 @@ impl WriterHandle {
     }
 
     /// [`Self::content_put`], **answered**: `Ok` once the store holds it.
-    /// Direct: the content store's put. Worker: the proxy's `content_put`,
+    /// Direct: `put_content_async`, scoped and kept before it answers. Worker: the proxy's `content_put`,
     /// which the host answers after the put is kept (K-55).
     pub async fn content_put_kept(&self, entity: Entity) -> Result<(), String> {
         match self {
-            WriterHandle::Direct(ctx) => ctx.peer_shared().content_store.put(entity).map(|_| ()).map_err(|e| e.to_string()),
+            // Scoped, and answered once kept (`StoreAccess::put_content_async`, K-55).
+            WriterHandle::Direct(ctx) => ctx.store().put_content_async(entity).await.map(|_| ()).map_err(|e| e.to_string()),
             #[cfg(target_arch = "wasm32")]
             WriterHandle::Worker { proxy, peer_id } => {
                 let wire = entity_wasm_worker_protocol::WireEntity::try_from(entity)
@@ -222,7 +223,7 @@ impl WriterHandle {
     /// say about it.
     pub fn content_get(&self, hash: &entity_hash::Hash) -> Option<Entity> {
         match self {
-            WriterHandle::Direct(ctx) => entity_sdk::body_copy::read_held(&ctx.peer_shared().content_store, hash).entity(),
+            WriterHandle::Direct(ctx) => ctx.store().get_by_hash(hash),
             #[cfg(target_arch = "wasm32")]
             WriterHandle::Worker { .. } => None,
         }
@@ -237,7 +238,7 @@ impl WriterHandle {
     /// over it.
     pub async fn content_load(&self, hash: &entity_hash::Hash) -> entity_store::LoadResult {
         match self {
-            WriterHandle::Direct(ctx) => ctx.peer_shared().content_store.load(hash).await,
+            WriterHandle::Direct(ctx) => ctx.store().load_by_hash(hash).await,
             #[cfg(target_arch = "wasm32")]
             WriterHandle::Worker { proxy, peer_id } => {
                 match proxy.content_get(peer_id.clone(), (*hash).into()).await {
@@ -275,13 +276,8 @@ impl WriterHandle {
     /// failed) — say *could not be read*, never *absent*.
     pub async fn load_at(&self, path: &str) -> entity_store::LoadResult {
         match self {
-            WriterHandle::Direct(ctx) => {
-                let shared = ctx.peer_shared();
-                let Some(hash) = shared.location_index.get(path) else {
-                    return Ok(None);
-                };
-                shared.content_store.load(&hash).await
-            }
+            // The index's waiting read, then the body's (`StoreAccess::load`).
+            WriterHandle::Direct(ctx) => ctx.store().load(path).await,
             #[cfg(target_arch = "wasm32")]
             WriterHandle::Worker { proxy, peer_id } => {
                 match proxy.get(peer_id.clone(), path.to_string()).await {
@@ -399,7 +395,7 @@ impl WriterHandle {
     /// [`Self::content_held`] ([`Self::answers_content_sync`]).
     pub fn content_has(&self, hash: &entity_hash::Hash) -> bool {
         match self {
-            WriterHandle::Direct(ctx) => ctx.peer_shared().content_store.has(hash),
+            WriterHandle::Direct(ctx) => ctx.store().has_content(hash),
             #[cfg(target_arch = "wasm32")]
             WriterHandle::Worker { .. } => false,
         }

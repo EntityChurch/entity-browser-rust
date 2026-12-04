@@ -1,4 +1,4 @@
-# rewrite-ledger baseline — every production `read_for_write(` outside `src/peers.rs`,
+# rewrite-ledger baseline — every production `read_for_write(` outside `src/peers.rs`, and (below) every writing fn that reads synchronously,
 # keyed `<file> <innermost fn> <reason>`. Must match `tools/rewrite-ledger.py` EXACTLY.
 #
 # ⛔ A read of P then a write of P is never a row: it is `Peers::rewrite` (B-178).
@@ -21,3 +21,51 @@ src/user_themes.rs delete_theme guard-settings-decide-a-theme-delete
 # A test instrument's measurement (`B-178` step 5, `probes` builds only): it reads
 # back what each road just wrote, through the read the sites decide on. No write.
 src/same_pass_probe.rs read_back measure-decides-no-write
+
+# ── The synchronous road (`B-183` item 3, 2026-11-21 (e)) ───────────────────
+# Every production fn that WRITES and reads synchronously (directly, or through
+# a same-file helper). Classified one by one at `7cac930a`. Since `B-178` step 5
+# a synchronous read cannot see a write still being kept, and folds it into
+# absent. ⛔ `debt-B-184-*` rows are reads that can decide a WRONG write since
+# step 5: each is owed a fix (a `rewrite`, an awaited read, or derive-not-lookup)
+# and the row goes in the same commit. Shrink-only.
+#
+# false-match: the heuristic's `.remove(` is a map/set, not the tree.
+src/dom/app_fs.rs drop false-match-running-map-remove
+src/dom/app_fs.rs read false-match-ranges-cache-remove
+src/dom/app_fs.rs unwatch false-match-watches-map-remove
+src/views/site_editor/model.rs nav_pages false-match-slug-set-remove
+src/writer_handle.rs warm false-match-loading-set-remove
+# not-deciding: the read picks an in-memory choice, or a mirror the next refresh fixes.
+src/app.rs process_actions not-deciding-settings-window-spawn
+# bound: the write is a rewrite, or idempotent over constant bytes.
+src/connectors.rs add_connector bound-rewrite-row-and-selection
+src/connectors.rs add_connector_by_address bound-awaited-rewrite-row-selection
+src/views/games/mod.rs ensure_demo_release bound-idempotent-demo-release-seed
+src/views/games/mod.rs ensure_demo_set bound-idempotent-demo-set-seed
+src/views/knowledge_base/ingest.rs ingest_embedded_docs bound-idempotent-boot-doc-seed
+# answer: another party is answered only after the write is kept (`B-182`).
+src/dom/app_fs.rs enqueue answer-awaits-disk-serial-queue
+src/dom/app_fs.rs finish answer-grant-kept-before-picked
+# guard: a read of P decides a write of Q; stale costs a leak, a refetch, a
+# duplicate grant, or a visible retryable refusal — never a lost write.
+src/apps/saves.rs drop_backup guard-hash-decides-blob-reclaim
+src/content_site/resolver.rs resolve_page guard-cache-miss-decides-writethrough
+src/dom/app_fs.rs make_folder guard-snapshot-decides-folder-name
+src/views/files/mod.rs try_open_with guard-grants-decide-open-grant
+src/views/games/mod.rs ensure_signature guard-release-gates-signature-fetch
+src/views/games/mod.rs handle_action guard-launcher-gates-adopt-offer
+src/views/site_editor/model.rs create_site guard-manifest-gates-site-create
+src/views/site_editor/model.rs reclaim_path guard-hash-decides-blob-reclaim
+# The target check is the visible refusal; the move itself is a create at the
+# target (`rewrite_awaited`), and the manifest is `rewrite_manifest` (B-184 item 3).
+src/views/site_editor/model.rs rename_page guard-target-check-move-is-a-create
+# ⛔ debt: a stale read decides a wrong write (B-184).
+src/apps/added.rs add debt-B-184-presence-check-then-blind-write
+src/apps/saves.rs import_bundle debt-B-184-live-save-replaced-unbacked
+src/apps/workspace.rs save_expecting debt-B-184-stale-version-decides-conflict
+src/connectors.rs remove_connector debt-B-184-selection-decides-selection-remove
+src/connectors.rs select_connector debt-B-184-registry-refuses-just-added
+src/dom/app_fs.rs take_open answer-once-until-the-remove-is-answered
+src/feed_follows.rs follow_carrying debt-B-184-presence-check-then-blind-write
+src/feed_gatherers.rs add debt-B-184-presence-check-then-blind-write

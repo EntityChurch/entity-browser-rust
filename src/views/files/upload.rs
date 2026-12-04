@@ -173,10 +173,6 @@ pub enum Dest {
 pub struct Job {
     pub pending: Pending,
     pub dest: Dest,
-    /// The record already at the path, for F-3's *unchanged bytes are not a
-    /// write* (read synchronously when queued, because a `DispatchHandle` has no
-    /// tree read).
-    pub bound: Option<FileRecord>,
 }
 
 /// What the window shows while a batch runs, and the summary after.
@@ -261,7 +257,7 @@ pub async fn run(dispatch: DispatchHandle, batch: std::rc::Rc<Batch>, root_label
             break;
         }
         let Some(job) = batch.queue.borrow_mut().pop_front() else { break };
-        let Job { pending: Pending { name, size, read }, dest, bound } = job;
+        let Job { pending: Pending { name, size, read }, dest } = job;
         batch.progress.borrow_mut().current = Some(name.clone());
 
         let placed: Result<(), String> = async {
@@ -287,6 +283,14 @@ pub async fn run(dispatch: DispatchHandle, batch: std::rc::Rc<Batch>, root_label
             }
             // ⛔ `media_type: None`, `modified_at: None`: F-2 forbids writing a
             // guess, and a browser `File`'s `type` is the engine's extension lookup.
+            // ⛔ The record F-3 decides on, read when the job RUNS and awaited
+            // (`B-184` item 1). Read when it was queued, a file the person deleted
+            // while the batch ran was re-added with the same bytes, judged
+            // *unchanged*, never bound — counted uploaded, and gone.
+            let at = person_files::file_path(&dispatch.local_peer_id(), &folder, &rel);
+            let bound = person_files::read_own_entity(&dispatch, &at)
+                .await?
+                .and_then(|e| FileRecord::from_entity(&e).ok());
             person_files::place_stream(&dispatch, &folder, &rel, size, &read, None, None, bound.as_ref())
                 .await
                 .map(|_| ())
@@ -374,7 +378,6 @@ mod tests {
             .map(|i| Job {
                 pending: Pending::ready(format!("tree/d{}/f{i:04}.txt", i % 7), format!("file {i}").into_bytes()),
                 dest: Dest::Folder { folder: folder.to_string(), rel: format!("tree/d{}/f{i:04}.txt", i % 7) },
-                bound: None,
             })
             .collect()
     }
@@ -429,6 +432,36 @@ mod tests {
         );
     }
 
+    /// ⛔ `B-184` item 1: **the record a job decides on is read when it RUNS.** It
+    /// was read when the job was queued, so a file the person deleted while its
+    /// batch ran was re-added with the same bytes, `needs_rebind` said *unchanged*,
+    /// nothing was bound — counted *uploaded*, and gone.
+    #[tokio::test]
+    async fn a_file_deleted_while_its_batch_runs_is_added_back_not_skipped() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let dispatch = peers.dispatch_handle(&pid).expect("routed");
+        let made = person_files::create_folder(&dispatch, "Upload").await.expect("folder");
+        let bytes = b"the same bytes".to_vec();
+        person_files::place_bytes(&dispatch, &made.id, "a.txt", &bytes, None, None, None).await.expect("placed");
+        let path = person_files::file_path(&pid, &made.id, "a.txt");
+
+        let batch = Rc::new(Batch::default());
+        batch.enqueue(vec![Job {
+            pending: Pending::ready("a.txt".to_string(), bytes),
+            dest: Dest::Folder { folder: made.id.clone(), rel: "a.txt".to_string() },
+        }]);
+        // The person deletes it before the job runs.
+        dispatch.remove(path.clone()).await.expect("removed");
+        let done = run(dispatch.clone(), batch, "Files Hub".into(), || {}).await;
+
+        assert_eq!((done.done, done.failed), (1, 0));
+        assert!(
+            person_files::read_own_entity(&dispatch, &path).await.expect("read").is_some(),
+            "counted uploaded, and not there: the job decided on the record read when it was queued"
+        );
+    }
+
     /// A refusal is counted and named once, and the batch carries on.
     #[tokio::test]
     async fn one_refused_file_does_not_stop_the_rest() {
@@ -446,13 +479,11 @@ mod tests {
                     read: Box::new(|_, _| Box::pin(async { Err("the read failed".to_string()) })),
                 },
                 dest: Dest::Folder { folder: made.id.clone(), rel: "broken.bin".into() },
-                bound: None,
             },
         );
         all.push(Job {
             pending: Pending { name: "huge.iso".into(), size: crate::file_offer::MAX_OFFER_BYTES + 1, read: Box::new(|_, _| panic!("a too-large file must be refused before it is read")) },
             dest: Dest::Folder { folder: made.id.clone(), rel: "huge.iso".into() },
-            bound: None,
         });
         let batch = Rc::new(Batch::default());
         batch.enqueue(all);

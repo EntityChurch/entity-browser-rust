@@ -1599,13 +1599,11 @@ mod tests {
             for c in &chunks {
                 assert!(writer.content_has(&c.content_hash), "len {len}: a chunk was not ingested");
             }
-            let record = crate::person_files::FileRecord {
-                content: blob.content_hash,
-                size: len as u64,
-                media_type: None,
-                modified_at: None,
-            };
-            assert_eq!(crate::person_files::read_bytes(&dispatch, &record).await.unwrap(), raw, "len {len}");
+            // Read back in the namespace it was ingested in. This read went through
+            // `person_files::read_bytes` (`user-files`) until core-rust `5af1adf`, and passed
+            // only because `get` served any hash the store held: since then a hash answers
+            // only where its namespace binds it.
+            assert_eq!(read_own_in(&dispatch, NAMESPACE, &blob.content_hash).await.unwrap(), raw, "len {len}");
             let reads = reads.into_inner();
             let mut at = 0;
             for (start, end) in &reads {

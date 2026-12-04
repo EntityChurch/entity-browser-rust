@@ -142,15 +142,51 @@ def load(path):
     return sc
 
 
+def unbuilt(ids):
+    """⛔ **Catalogued but NOT IN THE DIST** — `index.json` lists the app and
+    there is no `<id>.html` beside it.
+
+    `entity-apps`' `build.py` builds the bundles in one loop and writes the
+    catalogue in a SECOND loop over every manifest, so an app it skipped is
+    advertised anyway: a VM app whose v86 engine `tools/vm/fetch-engine.sh`
+    must fetch raises `Unbuilt`, prints *"NOT BUILT … skipping"*, and still
+    gets a catalogue row (`closure: null`, and its `x-assets` unpruned, because
+    the pruning lives on the path it skipped). Four of them in a fresh dist:
+    `alpine`, `kolibri`, `nix`, `tinycore`.
+
+    ⛔ **Take the FACT, not the marker** (`AP82`): `closure: null` is build.py's
+    own signal and would serve, but the question here is *can this dist hand a
+    browser the app*, and the answer is the bundle's presence.
+
+    Measured 2026-11-21 (`AUDIT-2026-11-21-a`): `slice_apps`' unconditional
+    `shutil.copy` crashed on `/apps/kolibri.html` with a Python traceback, and
+    before that `publish` refused `kolibri`'s declared asset bundle. Both are
+    the same fact arriving later than it should.
+    """
+    return [i for i in ids if not os.path.isfile(os.path.join(APPS_SRC, f"{i}.html"))]
+
+
 def resolve_apps(apps):
     """An origin's `apps`: a list of ids, or "catalog" for the whole catalog
-    minus APPS_EXCLUDE — what a deployer publishing everything they have does."""
+    minus APPS_EXCLUDE — what a deployer publishing everything they have does.
+
+    ⭐ **The catalog is what the dist CARRIES**, so an unbuilt app is dropped
+    here and named — never silently, and never left for `publish` to refuse
+    (`AP83`). An app asked for BY NAME is a different question and
+    [`slice_apps`] refuses it. This is derived from the dist, so it does not
+    need `APPS_EXCLUDE` to have heard of the app (`AP77`: that list is seven
+    hand-written ids, five of which are in no dist, and it missed `kolibri`)."""
     if apps != "catalog":
         return list(apps)
     if not os.path.isfile(os.path.join(APPS_SRC, "index.json")):
         die(f'apps = "catalog" but {APPS_SRC}/index.json is missing (APPS_SRC=)')
-    return [e["id"] for e in json.load(open(os.path.join(APPS_SRC, "index.json")))
-            if e["id"] not in APPS_EXCLUDE]
+    ids = [e["id"] for e in json.load(open(os.path.join(APPS_SRC, "index.json")))
+           if e["id"] not in APPS_EXCLUDE]
+    if skipped := unbuilt(ids):
+        print(f"preview: not in this dist, dropped from the catalog: {', '.join(skipped)}"
+              f"\n         ({APPS_SRC}/index.json lists them with no <id>.html — build them in"
+              f" entity-apps, or ignore this)")
+    return [i for i in ids if i not in skipped]
 
 
 def slice_apps(dst, ids):
@@ -163,6 +199,14 @@ def slice_apps(dst, ids):
     missing = [i for i in ids if i not in by_id]
     if missing:
         die(f"not in {APPS_SRC}/index.json: {', '.join(missing)}")
+    # Catalogued but not built. `resolve_apps` has already dropped these for a
+    # "catalog" origin; anything still here was asked for BY NAME in the
+    # scenario, and a named app this dist cannot serve is the scenario being
+    # wrong about the dist — not something to paper over. See `unbuilt`.
+    if skipped := unbuilt(ids):
+        die(f"this scenario names app(s) that {APPS_SRC} catalogues but does not carry:"
+            f" {', '.join(skipped)} (no <id>.html). Build them in entity-apps"
+            f" (its build.py names the command) or drop them from the scenario.")
     os.makedirs(os.path.join(dst, "source"), exist_ok=True)
     json.dump([by_id[i] for i in ids], open(os.path.join(dst, "index.json"), "w"), indent=1)
     for i in ids:

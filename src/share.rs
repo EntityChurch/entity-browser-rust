@@ -554,7 +554,16 @@ impl Share {
         // folder** (`a_folder_share_grants_that_folders_prefix_to_that_peer…`),
         // not by a failing read: no gate here pulls bytes over a folder share
         // yet, so nothing would have gone red.
-        let content = vec![format!("/{owner}/system/content/{}", self.content_namespace(owner))];
+        //
+        // ⛔ **And the namespace's LEAVES, not only the namespace (2026-11-21 (f)).** Since core-rust
+        // `5af1adf` (-L, A-67 CONTENT) `system/content:get` admits each hash at its own leaf,
+        // `{namespace}/{hex(H)}`, against the caller's grant — and §5.4's exact pattern does not
+        // cover a child. With the namespace alone every byte of every share answered *missing*,
+        // byte-identical to *not held*: fourteen two-peer rows red, not one of them saying 403.
+        // ⚠ Stated bound, unchanged by this: the grant reaches every blob BOUND in that namespace,
+        // not only this share's (`B-9`). Before `5af1adf` it reached every blob held at all.
+        let ns = format!("/{owner}/system/content/{}", self.content_namespace(owner));
+        let content = vec![ns.clone(), format!("{ns}/*")];
 
         // ── The SUBSCRIPTION half: *tell me when this changes.*
         //
@@ -3555,10 +3564,10 @@ mod tests {
             .expect("a content entry");
         assert_eq!(
             content.resources.include,
-            vec![format!("/MEPID/system/content/{NAMESPACE}")],
-            "the content handler is granted the namespace and nothing else — it was \
-             previously also granted the share manifest and the shared subtree, which \
-             it can do nothing with"
+            vec![format!("/MEPID/system/content/{NAMESPACE}"), format!("/MEPID/system/content/{NAMESPACE}/*")],
+            "the content handler is granted the namespace and its leaves and nothing else — it \
+             was previously also granted the share manifest and the shared subtree, which it \
+             can do nothing with"
         );
         let tree = grants
             .iter()

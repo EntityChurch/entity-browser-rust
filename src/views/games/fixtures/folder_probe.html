@@ -1,0 +1,46 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Folder Probe</title>
+<!--
+  E2E-ONLY FIXTURE (demo-apps). The app side of the host's `x-fs` verbs
+  (crate::app_fs), declared with `x-fs: true` in its catalog token.
+
+  On init it asks for a folder (`x-fs-pick {kind:"folder"}`). The gate picks
+  one in the host's picker. The moment `x-fs-picked` arrives, IN THE SAME
+  MESSAGE HANDLER, it lists the handle it was given (`x-fs-list`). That is
+  the order a real app takes (Code Editor opens the folder it was handed),
+  and it is the order B-182 broke: the host answered the pick before the
+  grant was kept, and this first list came back `not-granted`.
+
+  Every answer is recorded in window.__fsProbe, which the gate reads by
+  entering this frame.
+-->
+<style>body{font:13px monospace;background:#111;color:#ddd;margin:8px}</style>
+<pre id="out">waiting for the host…</pre>
+<script>
+const APP = 'entity-app', HOST = 'entity-host';
+const P = window.__fsProbe = { init: false, offered: null, picked: null, listing: null };
+const send = (type, extra) => parent.postMessage(Object.assign({ source: APP, type }, extra || {}), '*');
+const show = () => { document.getElementById('out').textContent = JSON.stringify(P, null, 1); };
+
+addEventListener('message', e => {
+  const m = e.data;
+  if (!m || m.source !== HOST) return;
+  if (m.type === 'init' && !P.init) {
+    P.init = true;
+    // §1: the host answers with an OBJECT; `true` echoed back reads as absent.
+    P.offered = !!m['x-fs'] && typeof m['x-fs'] === 'object';
+    if (P.offered) send('x-fs-pick', { id: 'pick-1', kind: 'folder', mode: 'read' });
+  } else if (m.type === 'x-fs-picked') {
+    const item = (m.items || [])[0] || null;
+    P.picked = { ok: m.ok, reason: m.reason || null, handle: item ? item.handle : null };
+    // ⛔ Same handler, same pass: the first verb on the handle just given.
+    if (m.ok && item) send('x-fs-list', { id: 'list-1', at: item.handle + ':/' });
+  } else if (m.type === 'x-fs-listing') {
+    P.listing = { ok: m.ok, reason: m.reason || null, items: (m.items || []).length };
+  }
+  show();
+});
+
+send('ready-for-init');
+</script>

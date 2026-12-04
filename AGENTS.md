@@ -56,6 +56,9 @@ D12–D16 here are ours, earned on our own bugs.
   Development Doctrine (F0–F8) for "build X", the Audit Doctrine (A0–A12) for "Y is broken".
 - **Substrate model** (ground truth — read before any leak / freeze / lifetime / persistence
   work): `docs/architecture/specs/MODEL-BROWSER-WASM-RUNTIME.md`.
+- **Reactive data-flow model** (ground truth — read before a surface that WRITES and then shows,
+  answers or decides): `docs/architecture/specs/MODEL-REACTIVE-DATA-FLOW.md`. Kept before seen ·
+  what converges and what cannot · the four facts · the scope as the unit of change.
 - **Stakeholder / ownership model** (ground truth — read before any rule about *who owns a piece
   of state*, what may be refreshed from a remote source, or what a cutover, a rollback or a
   deployment may decide on a visitor's behalf):
@@ -99,10 +102,9 @@ make test          # native unit/integration suite, all test binaries
 make test-tauri    # the src-tauri backend suite (workspace-excluded from `make test`)
 make lint          # Clippy + UI/i18n/boot-fetch/tree-hygiene/agents-size/structure linters
 make wasm          # WASM debug → dist/   ← MANDATORY after every change
-make build-pair    # which two commits is this build made of — and is dist/ made of them?
-                   # **BRACKET EVERY MEASUREMENT CAMPAIGN WITH IT** (the false regression
-                   # that earned it: memory/build-and-release)
-make serve         # serve dist/ on :8480. Every serve target goes through
+make build-pair    # which two commits is this build made of — is dist/ made of them?
+                   # **BRACKET EVERY MEASUREMENT CAMPAIGN** (memory/build-and-release)
+make serve         # dist/ on :8480 — every serve target goes through
                    # `tools/cors-serve.py`, never `python3 -m http.server`
 make tauri-run     # build WASM + Tauri, launch with stdout logs (active desktop path)
 make e2e-grid      # FRESH Selenium node, correctly configured. Run this FIRST
@@ -114,10 +116,9 @@ make preview SCENARIO=federated  # a whole deployment, served + checked (B-132)
 ⭐ **`make help` for the rest** — release/`dist`, `site`, the `e2e-webrtc-*` legs, `csp-probe`,
 `noscript-check`, `crossimpl-*`, `registry`, `federation`, `pair-serve`, and the knobs each takes.
 **The Makefile is the only complete list** (`grep -E '^[a-z][a-z0-9_-]*:' Makefile` ⇒ 97 targets,
-against `make help`'s ~40 — it is hand-maintained and drifts, `AP77`). ⛔ **Do NOT use
-`guides/TOOLS.md` for this**: it is declared *"every make target"* and covers **none** of nine
-checked (2026-11-10) — `B-115`. ⚠ Some e2e targets exit **2 = INCONCLUSIVE**, which is not a pass,
-and `crossimpl-wb-feed-live` needs `XI_CORE_GO_REF` pinned —
+against `make help`'s ~40 — hand-maintained, drifts, `AP77`). ⛔ **Not `guides/TOOLS.md`**: declared
+*"every make target"*, covers **none** of nine checked (2026-11-10) — `B-115`. ⚠ Some e2e targets
+exit **2 = INCONCLUSIVE**, not a pass, and `crossimpl-wb-feed-live` needs `XI_CORE_GO_REF` pinned —
 `memory/connectivity-webrtc-and-liveness`, `memory/cross-repo-routing-and-claims`.
 
 ⛔ **Do not quote a test count from this file, and never quote one without its invocation** — the

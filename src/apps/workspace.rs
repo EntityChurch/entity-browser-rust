@@ -228,29 +228,24 @@ impl WorkStore for crate::writer_handle::WriterHandle {
     fn get(&self, path: &str) -> Option<Entity> {
         match self {
             // B-161: the binding from the index, the body through the SDK's copy.
-            crate::writer_handle::WriterHandle::Direct(ctx) => {
-                let shared = ctx.peer_shared();
-                let hash = shared.location_index.get(path)?;
-                entity_sdk::body_copy::read_held(&shared.content_store, &hash).entity()
-            }
+            crate::writer_handle::WriterHandle::Direct(ctx) => ctx.store().get(path),
             #[cfg(target_arch = "wasm32")]
             crate::writer_handle::WriterHandle::Worker { .. } => None,
         }
     }
     fn has(&self, path: &str) -> bool {
         match self {
-            // Bound — what `TreeHandler::has` answered — over the index's
-            // synchronous read, which step 5 keeps (K-57).
-            crate::writer_handle::WriterHandle::Direct(ctx) => ctx.peer_shared().location_index.has(path),
+            // Bound and its body held (`StoreAccess::has`) — a body on disk is
+            // held; only a binding whose blob is missing outright differs from
+            // the index's own `has`.
+            crate::writer_handle::WriterHandle::Direct(ctx) => ctx.store().has(path),
             #[cfg(target_arch = "wasm32")]
             crate::writer_handle::WriterHandle::Worker { .. } => false,
         }
     }
     fn list(&self, prefix: &str) -> Vec<String> {
         match self {
-            crate::writer_handle::WriterHandle::Direct(ctx) => {
-                ctx.peer_shared().location_index.list(prefix).into_iter().map(|e| e.path).collect()
-            }
+            crate::writer_handle::WriterHandle::Direct(ctx) => ctx.store().list(prefix).into_iter().map(|e| e.path).collect(),
             #[cfg(target_arch = "wasm32")]
             crate::writer_handle::WriterHandle::Worker { .. } => Vec::new(),
         }

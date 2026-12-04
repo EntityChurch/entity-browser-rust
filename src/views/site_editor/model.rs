@@ -18,7 +18,7 @@ use entity_entity::Entity;
 use entity_hash::Hash;
 
 use crate::content_site::{discovery, humanize, paths, NavItem, SiteManifest, SitePage};
-use crate::peers::Peers;
+use crate::peers::{Peers, Rewrite};
 use crate::views::entity_tree::tree::{
     flatten_visible, insert_folder, insert_or_update, restore_expanded, TreeNode,
 };
@@ -440,13 +440,19 @@ impl SiteEditorModel {
             return self.set_notice(reason, true);
         }
         let path = paths::page_path(peer_id, &site, &slug);
-        if peers.has_entity(peer_id, &path) {
-            return self.set_notice(crate::i18n::t("siteeditor.page_exists", &[("slug", &slug)]), true);
-        }
         let title = humanize(slug.rsplit('/').next().unwrap_or(&slug));
         let body = format!("# {title}\n\n");
         let added = SitePage::markdown(&title, body).to_entity();
-        peers.seed_write(peer_id, path, added.clone());
+        // ⛔ A create, never a presence check then a write (`B-184`): a page that
+        // lands at this slug between the two — a rename into it, or the previous
+        // pass still being kept — is not written over with the default body.
+        let create = added.clone();
+        match peers.rewrite(peer_id, path, move |now| now.is_none().then(|| create.clone())) {
+            Rewrite::Left => return self.set_notice(crate::i18n::t("siteeditor.page_exists", &[("slug", &slug)]), true),
+            Rewrite::NotYet => return self.set_notice(crate::i18n::t("state.loading", &[]), true),
+            Rewrite::Refused => return self.set_notice(crate::i18n::t("state.unreadable", &[]), true),
+            Rewrite::Wrote | Rewrite::Sent => {}
+        }
         // Keep the browser nav in sync with the top-level page set.
         self.rebuild_nav(peers, peer_id, &site, &[Pending { slug: &slug, page: Some(&added) }]);
         {
@@ -579,20 +585,9 @@ impl SiteEditorModel {
     /// `pending`: the page changes this pass made, which the tree does not show
     /// yet ([`Pending`]).
     fn rebuild_nav(&self, peers: &Peers, peer_id: &str, site_id: &str, pending: &[Pending]) {
-        let path = paths::manifest_path(peer_id, site_id);
-        let Some(existing) = peers.get_entity(peer_id, &path) else {
-            return; // No manifest (e.g. mid-delete) → nothing to keep in sync.
-        };
-        let mut manifest = SiteManifest::from_entity(&existing);
-        let nav = build_nav(peers, peer_id, site_id, manifest.root(), &manifest.nav, pending);
-        if nav == manifest.nav {
-            return;
-        }
-        let old_hash = entity_content_hash(&existing);
-        manifest.nav = nav;
-        peers.seed_write(peer_id, &path, manifest.to_entity());
-        reclaim_blob(peers, peer_id, Some(old_hash));
+        rewrite_manifest(peers, peer_id, site_id, nav_pages(peers, peer_id, site_id, pending), None);
     }
+
 
     /// Rename / move a page to a new slug — the same content at a new path,
     /// which is what lets the author reshape the folder structure (move a page
@@ -650,9 +645,20 @@ impl SiteEditorModel {
                 let old_hash = peers.entity_hash(peer_id, &from_path);
                 let (to_path, from_path) = (to_path.clone(), from_path.clone());
                 crate::writer_handle::fence::spawn_tracked(async move {
-                    if let Err(e) = writer.put_wait(to_path, entity).await {
-                        tracing::warn!(error = %e, "site editor: the moved page was not written; the original stays");
-                        return false;
+                    // ⛔ A create at the target (`B-184`): a page that landed there
+                    // since the check above is never written over, and then nothing
+                    // moves — the original stays where it was.
+                    let create = move |now: Option<&Entity>| now.is_none().then(|| entity.clone());
+                    match crate::peers::rewrite_awaited(writer.clone(), to_path, create).await {
+                        Rewrite::Wrote | Rewrite::Sent => {}
+                        Rewrite::Left => {
+                            tracing::warn!("site editor: a page landed at the target first; nothing was moved");
+                            return false;
+                        }
+                        Rewrite::NotYet | Rewrite::Refused => {
+                            tracing::warn!("site editor: the moved page was not written; the original stays");
+                            return false;
+                        }
                     }
                     if let Err(e) = dispatch.remove(from_path).await {
                         tracing::warn!(error = %e, "site editor: the moved page's old path was not removed");
@@ -668,27 +674,11 @@ impl SiteEditorModel {
         }
 
         // If the moved page was the manifest root, repoint it so the site still
-        // renders; fold that together with the nav refresh in one manifest write.
-        let mpath = paths::manifest_path(peer_id, &site);
-        if let Some(existing) = peers.get_entity(peer_id, &mpath) {
-            let mut manifest = SiteManifest::from_entity(&existing);
-            let mut changed = false;
-            if manifest.root() == from {
-                manifest.params.insert("root".to_string(), to.clone());
-                changed = true;
-            }
-            let pending = [Pending { slug: &to, page: Some(&moved) }, Pending { slug: from, page: None }];
-            let nav = build_nav(peers, peer_id, &site, manifest.root(), &manifest.nav, &pending);
-            if nav != manifest.nav {
-                manifest.nav = nav;
-                changed = true;
-            }
-            if changed {
-                let old_hash = entity_content_hash(&existing);
-                peers.seed_write(peer_id, &mpath, manifest.to_entity());
-                reclaim_blob(peers, peer_id, Some(old_hash));
-            }
-        }
+        // renders; fold that together with the nav refresh in one manifest write,
+        // bound to the manifest as it is when it lands (`B-184`).
+        let pending = [Pending { slug: &to, page: Some(&moved) }, Pending { slug: from, page: None }];
+        let pages = nav_pages(peers, peer_id, &site, &pending);
+        rewrite_manifest(peers, peer_id, &site, pages, Some((from.to_string(), to.clone())));
 
         {
             let mut inner = self.inner.lock().unwrap();
@@ -839,18 +829,6 @@ fn entity_content_hash(e: &entity_entity::Entity) -> Hash {
     Hash::compute(&e.entity_type, &e.data)
 }
 
-/// Derive the manifest nav menu from a site's **top-level** structure: one
-/// root-absolute `/{name}` entry per immediate child of the site root, in the
-/// navigator's sorted order, **excluding the root page** (the browser already
-/// surfaces the root as the title/Home link). A leaf page's label is its page
-/// title; a folder's (or a page-that-is-also-a-section's) label is the
-/// humanized segment, and `/{name}` resolves to the browser's generated
-/// section-index. A site with only its root page derives an empty nav.
-///
-/// `previous` is the nav the manifest has now. ⛔ A page whose title cannot be
-/// read now keeps the label it has there (`B-153`): a large page is on disk on
-/// the Direct arm, and the humanized slug in its place was WRITTEN into the
-/// published manifest over the page's real title.
 /// A page change made in this pass: `page` written at `slug`, or `None`,
 /// removed. ⛔ The tree does not show it yet (`B-178` step 5: a write is kept
 /// before it is seen), so a nav derived from the tree alone would miss it.
@@ -859,8 +837,17 @@ struct Pending<'a> {
     page: Option<&'a Entity>,
 }
 
-fn build_nav(peers: &Peers, peer_id: &str, site_id: &str, root: &str, previous: &[NavItem], pending: &[Pending]) -> Vec<NavItem> {
-    // The page set as it will be: the tree's, with this pass's changes on it.
+/// What a nav is derived from, gathered from the tree BEFORE the manifest
+/// write: the page set as it will be (the tree's, with this pass's changes on
+/// it) and each top-level page's title where it can be read now. ⛔ Not the
+/// root and not the previous nav — those are the manifest's, and they are read
+/// inside the write ([`rewrite_manifest`], `B-184`).
+struct NavPages {
+    slugs: Vec<String>,
+    titles: std::collections::BTreeMap<String, String>,
+}
+
+fn nav_pages(peers: &Peers, peer_id: &str, site_id: &str, pending: &[Pending]) -> NavPages {
     let prefix = paths::pages_prefix(peer_id, site_id);
     let mut slugs: std::collections::BTreeSet<String> = peers
         .tree_listing(peer_id, &prefix)
@@ -875,18 +862,46 @@ fn build_nav(peers: &Peers, peer_id: &str, site_id: &str, root: &str, previous: 
         };
     }
     let slugs: Vec<String> = slugs.into_iter().collect();
-    discovery::children_from_slugs(&slugs, "")
+    // Only a leaf page's label is its title (`nav_for`), so only those are read.
+    let titles = discovery::children_from_slugs(&slugs, "")
+        .into_iter()
+        .filter(|c| c.is_page && !c.is_section)
+        .filter_map(|c| {
+            let title = pending
+                .iter()
+                .find(|p| p.slug == c.name)
+                .and_then(|p| p.page)
+                .map(|e| title_or_slug(e, &c.name))
+                .or_else(|| page_title(peers, peer_id, site_id, &c.name))?;
+            Some((c.name, title))
+        })
+        .collect();
+    NavPages { slugs, titles }
+}
+
+/// Derive the manifest nav menu from a site's **top-level** structure: one
+/// root-absolute `/{name}` entry per immediate child of the site root, in the
+/// navigator's sorted order, **excluding the root page** (the browser already
+/// surfaces the root as the title/Home link). A leaf page's label is its page
+/// title; a folder's (or a page-that-is-also-a-section's) label is the
+/// humanized segment, and `/{name}` resolves to the browser's generated
+/// section-index. A site with only its root page derives an empty nav.
+///
+/// `previous` is the nav the manifest has now. ⛔ A page whose title cannot be
+/// read now keeps the label it has there (`B-153`): a large page is on disk on
+/// the Direct arm, and the humanized slug in its place was WRITTEN into the
+/// published manifest over the page's real title.
+fn nav_for(pages: &NavPages, root: &str, previous: &[NavItem]) -> Vec<NavItem> {
+    discovery::children_from_slugs(&pages.slugs, "")
         .into_iter()
         .filter(|c| c.name != root)
         .map(|c| {
             let target = format!("/{}", c.name);
             let label = if c.is_page && !c.is_section {
-                pending
-                    .iter()
-                    .find(|p| p.slug == c.name)
-                    .and_then(|p| p.page)
-                    .map(|e| title_or_slug(e, &c.name))
-                    .or_else(|| page_title(peers, peer_id, site_id, &c.name))
+                pages
+                    .titles
+                    .get(&c.name)
+                    .cloned()
                     .or_else(|| previous.iter().find(|n| n.target == target).map(|n| n.label.clone()))
                     .unwrap_or_else(|| humanize(&c.name))
             } else {
@@ -895,6 +910,49 @@ fn build_nav(peers: &Peers, peer_id: &str, site_id: &str, root: &str, previous: 
             NavItem::new(label, target)
         })
         .collect()
+}
+
+/// ⭐ **The manifest, written over what it holds NOW** (`B-184`). The nav and a
+/// root repoint (`from → to`, a rename of the root page) are applied inside the
+/// write, on the manifest as it is when the write binds, never on an earlier
+/// read of it: a root another window set — or this window's previous pass,
+/// still being kept — survives. The old manifest blob is reclaimed once the
+/// new one is kept, when it is unbound (D9); reclaimed at the call it is still
+/// bound and leaks. No manifest is no write (a site mid-delete).
+fn rewrite_manifest(peers: &Peers, peer_id: &str, site_id: &str, pages: NavPages, repoint: Option<(String, String)>) {
+    let old = std::rc::Rc::new(std::cell::Cell::new(None::<Hash>));
+    let seen = old.clone();
+    let writer = peers.writer_handle_for(peer_id);
+    peers.rewrite_then(
+        peer_id,
+        paths::manifest_path(peer_id, site_id),
+        move |now| {
+            let now = now?;
+            let mut manifest = SiteManifest::from_entity(now);
+            let mut changed = false;
+            if let Some((from, to)) = &repoint {
+                if manifest.root() == from {
+                    manifest.params.insert("root".to_string(), to.clone());
+                    changed = true;
+                }
+            }
+            let nav = nav_for(&pages, manifest.root(), &manifest.nav);
+            if nav != manifest.nav {
+                manifest.nav = nav;
+                changed = true;
+            }
+            if !changed {
+                return None;
+            }
+            seen.set(Some(entity_content_hash(now)));
+            Some(manifest.to_entity())
+        },
+        move || {
+            if let (Some(h), Some(w)) = (old.take(), writer) {
+                w.content_remove(h);
+            }
+        },
+    );
 }
 
 /// The human title of a top-level page: its frontmatter `title`, falling back
@@ -1027,6 +1085,79 @@ mod tests {
         m.rebuild_nav(&peers, &me, "s", &[]);
         let nav = SiteManifest::from_entity(&peers.get_entity(&me, &mpath).unwrap()).nav;
         assert_eq!(nav, vec![NavItem::new("Real Title", "/big-page")], "the label was replaced by the slug");
+    }
+
+    /// ⛔ `B-184`: **a nav rebuild is bound to the manifest it read.** It read the
+    /// manifest and wrote the whole of it back, unbound — so a root another window
+    /// set in between (a rename of the home page) was written back to the old
+    /// root, a page that no longer exists. Since `B-178` step 5 "another window"
+    /// includes this one's previous pass, whose manifest write is still being kept.
+    #[test]
+    fn a_nav_rebuild_keeps_a_root_another_window_set_meanwhile() {
+        let peers = Peers::new_direct();
+        let me = peers.primary_peer_id().to_string();
+        let m = SiteEditorModel::new();
+        m.create_site(&peers, &me, "s", "S");
+        let mpath = paths::manifest_path(&me, "s");
+        let mut theirs = SiteManifest::from_entity(&peers.get_entity(&me, &mpath).unwrap());
+        theirs.params.insert("root".to_string(), "home".to_string());
+        let other = peers.writer_handle_for(&me).unwrap();
+        let theirs = theirs.to_entity();
+        let raced = crate::peers::race::between_read_and_write(move |path| other.put(path.to_string(), theirs));
+
+        let about = SitePage::markdown("About", "hi").to_entity();
+        m.rebuild_nav(&peers, &me, "s", &[Pending { slug: "about", page: Some(&about) }]);
+
+        assert!(raced.fired(), "the nav rebuild's manifest write is not bound to what it read");
+        let now = SiteManifest::from_entity(&peers.get_entity(&me, &mpath).unwrap());
+        assert_eq!(now.root(), "home", "the root the other window set was written over");
+        assert!(now.nav.iter().any(|n| n.target == "/about"), "this rebuild's nav did not land: {:?}", now.nav);
+    }
+
+    /// ⛔ `B-184`: **adding a page creates it, it never writes over one.** A
+    /// presence check then a blind write wrote the default body over a page that
+    /// landed in between — a rename into that slug, or this window's previous
+    /// pass still being kept (`B-178` step 5).
+    #[test]
+    fn adding_a_page_never_writes_over_one_that_landed_meanwhile() {
+        let peers = Peers::new_direct();
+        let me = peers.primary_peer_id().to_string();
+        let m = SiteEditorModel::new();
+        m.create_site(&peers, &me, "s", "S");
+        let theirs = SitePage::markdown("Theirs", "their words").to_entity();
+        let other = peers.writer_handle_for(&me).unwrap();
+        let landed = theirs.clone();
+        let raced = crate::peers::race::between_read_and_write(move |path| other.put(path.to_string(), landed));
+
+        m.add_page(&peers, &me, "about");
+
+        assert!(raced.fired(), "adding a page is not bound to what it read (a presence check, then a blind write)");
+        let now = peers.get_entity(&me, &paths::page_path(&me, "s", "about")).unwrap();
+        assert_eq!(now.content_hash, theirs.content_hash, "the page that landed meanwhile was written over");
+    }
+
+    /// ⛔ `B-184`: **a rename never writes over the page at its target.** The
+    /// move checked `has_entity(to)` and then `put_wait(to)`: a page that landed
+    /// at `to` in between was overwritten, and its own bytes lost. Now the move
+    /// is a create at `to`, and a lost race moves nothing — the original stays.
+    #[test]
+    fn a_rename_never_writes_over_a_page_that_landed_at_its_target() {
+        let peers = Peers::new_direct();
+        let me = peers.primary_peer_id().to_string();
+        let m = SiteEditorModel::new();
+        m.create_site(&peers, &me, "s", "S");
+        m.add_page(&peers, &me, "draft");
+        let theirs = SitePage::markdown("Theirs", "their words").to_entity();
+        let other = peers.writer_handle_for(&me).unwrap();
+        let landed = theirs.clone();
+        let raced = crate::peers::race::between_read_and_write(move |path| other.put(path.to_string(), landed));
+
+        m.rename_page(&peers, &me, "draft", "final");
+
+        assert!(raced.fired(), "the move's write at its target is not bound to what it read");
+        let at_target = peers.get_entity(&me, &paths::page_path(&me, "s", "final")).unwrap();
+        assert_eq!(at_target.content_hash, theirs.content_hash, "the page at the target was written over");
+        assert!(peers.has_entity(&me, &paths::page_path(&me, "s", "draft")), "a move that lost its race still removed the original");
     }
 
     /// Pages `big-a` and `big-b` kept on disk over `store`: cold, or held and

@@ -1243,6 +1243,14 @@ pub struct Conflict {
     /// Our record's entity hash, and theirs. `None` is a side that deleted it.
     pub ours: Option<Hash>,
     pub theirs: Option<Hash>,
+    /// The folder's revision prefix, and the version each side was read from —
+    /// ours our head when we merged (`version_local`), theirs the one merged in.
+    /// A side is READ through its version (`B-185`): since core-rust `5af1adf`
+    /// a hash named alone admits nothing, and the side the merge displaced is
+    /// bound only in that version's snapshot.
+    pub prefix: String,
+    pub ours_version: Hash,
+    pub theirs_version: Hash,
 }
 
 /// Where the engine keeps a folder's open conflicts — through **its own**
@@ -1269,8 +1277,16 @@ pub fn conflicts(peers: &crate::peers::Peers, me: &str, folder_id: &str) -> Vec<
             // deterministic order the lower version's, ours only half the time
             // (`B-135` §4). The SDK names our side from `version_local`. We set
             // no `merge_order` on a folder, so the default is the order it ran.
-            let sides = entity_sdk::RevisionConflict::decode(&entity).ok()?.caller_sides("deterministic");
-            Some(Conflict { path, ours: sides.mine, theirs: sides.theirs })
+            let record = entity_sdk::RevisionConflict::decode(&entity).ok()?;
+            let sides = record.caller_sides("deterministic");
+            Some(Conflict {
+                path,
+                ours: sides.mine,
+                theirs: sides.theirs,
+                prefix: person_files::folder_prefix(me, folder_id),
+                ours_version: record.version_local,
+                theirs_version: record.version_remote,
+            })
         })
         .collect();
     out.sort_by(|a, b| a.path.cmp(&b.path));
@@ -1318,7 +1334,7 @@ pub async fn resolve(
     let mut copy = None;
     if side == Side::Both {
         let theirs = conflict.theirs.expect("Both keeps two sides");
-        let entity = crate::file_offer::get_own_entity(dispatch, person_files::NAMESPACE, &theirs)
+        let entity = side_entity(dispatch, &conflict.prefix, conflict.theirs_version, theirs)
             .await?
             .ok_or("this peer no longer holds their version")?;
         if let Ok(person_files::Record::File(record)) = person_files::read_record(&entity) {
@@ -1398,8 +1414,8 @@ pub const MAX_COMPARE_BYTES: u64 = 1 << 20;
 /// peer we follow if its bytes are not here yet), which is also what *keep
 /// theirs* would need.
 pub async fn compare(dispatch: &DispatchHandle, kept: &Kept, conflict: &Conflict) -> Result<Comparison, String> {
-    let mine = version(dispatch, None, conflict.ours).await?;
-    let theirs = version(dispatch, Some(&kept.from), conflict.theirs).await?;
+    let mine = version(dispatch, None, &conflict.prefix, conflict.ours_version, conflict.ours).await?;
+    let theirs = version(dispatch, Some(&kept.from), &conflict.prefix, conflict.theirs_version, conflict.theirs).await?;
     let diff = match (mine.as_ref().and_then(|v| v.text.as_deref()), theirs.as_ref().and_then(|v| v.text.as_deref())) {
         (Some(a), Some(b)) => crate::line_diff::diff(a, b).map(|d| crate::line_diff::collapse(d, 3)),
         _ => None,
@@ -1407,11 +1423,15 @@ pub async fn compare(dispatch: &DispatchHandle, kept: &Kept, conflict: &Conflict
     Ok(Comparison { mine, theirs, diff })
 }
 
-async fn version(dispatch: &DispatchHandle, from: Option<&str>, hash: Option<Hash>) -> Result<Option<Version>, String> {
+async fn version(
+    dispatch: &DispatchHandle,
+    from: Option<&str>,
+    prefix: &str,
+    at: Hash,
+    hash: Option<Hash>,
+) -> Result<Option<Version>, String> {
     let Some(hash) = hash else { return Ok(None) };
-    let entity = crate::file_offer::get_own_entity(dispatch, person_files::NAMESPACE, &hash)
-        .await?
-        .ok_or("this peer no longer holds that version")?;
+    let entity = side_entity(dispatch, prefix, at, hash).await?.ok_or("this peer no longer holds that version")?;
     let person_files::Record::File(record) = person_files::read_record(&entity).map_err(|e| e.to_string())? else {
         return Err("that version is not a file".into());
     };
@@ -1419,6 +1439,54 @@ async fn version(dispatch: &DispatchHandle, from: Option<&str>, hash: Option<Has
         hold(dispatch, from, &record).await?;
     }
     version_of(dispatch, &record).await.map(Some)
+}
+
+/// How far back [`side_entity`] looks for a conflict's version. A conflict names
+/// our head when we merged and the version merged in, so both sit at the top of
+/// the folder's history unless it was committed this many times since.
+const SIDE_DEPTH: usize = 256;
+
+/// ⛔ **One side of a conflict, read through the VERSION that holds it** (`B-185`).
+///
+/// Was `system/content:get` by the record's hash, which served any hash the store
+/// held. Since core-rust `5af1adf` (-L, A-67 CONTENT) a hash answers only at a
+/// leaf its namespace binds, and a file record is a tree entity: never in a
+/// content namespace, and the side the merge displaced is bound nowhere in the
+/// live tree. Compare and Keep both answered *no longer holds that version* for a
+/// version sitting in our own store.
+///
+/// The admitted read is `system/revision:fetch-entities` against a **snapshot**
+/// the folder's history holds. The snapshot of a version is in its revision
+/// entry, which `fetch` carries (`included`) for the versions it walks.
+async fn side_entity(dispatch: &DispatchHandle, prefix: &str, at: Hash, hash: Hash) -> Result<Option<Entity>, String> {
+    let fetched = dispatch
+        .execute(
+            "system/revision".into(),
+            "fetch".into(),
+            entity_sdk::revision::build_fetch_params(prefix.to_string(), Some(SIDE_DEPTH), None),
+            Default::default(),
+        )
+        .await?;
+    if fetched.status >= 400 {
+        return Err(format!("the folder's history could not be read: status {}", fetched.status));
+    }
+    let fetched = entity_sdk::revision::decode_fetch_result(&fetched.result).map_err(|e| e.to_string())?;
+    let Some(entry) = fetched.included.get(&at).and_then(entity_revision::dag::decode_revision_entry) else {
+        return Ok(None);
+    };
+    let found = dispatch
+        .execute(
+            "system/revision".into(),
+            "fetch-entities".into(),
+            entity_sdk::revision::build_fetch_entities_params(prefix.to_string(), entry.root, vec![hash]),
+            Default::default(),
+        )
+        .await?;
+    if found.status >= 400 {
+        return Err(format!("that version could not be read: status {}", found.status));
+    }
+    let mut found = entity_sdk::revision::decode_fetch_entities_result(&found.result).map_err(|e| e.to_string())?;
+    Ok(found.included.remove(&hash))
 }
 
 async fn version_of(dispatch: &DispatchHandle, record: &FileRecord) -> Result<Version, String> {

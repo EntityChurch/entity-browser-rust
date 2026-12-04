@@ -404,6 +404,15 @@ publishes = false
 glob     = "docs/architecture/guides/WORKFLOW-*.md"
 internal = true
 
+# The reactive data-flow model — the third model beside the substrate and stakeholder
+# ones. INTERNAL for now, unlike its two published siblings: it cites B- rows, build
+# pairs and a §7 provenance table of commit SHAs, which is exactly what makes it
+# useful to the next session and exactly what must not reach a published surface
+# ([ADR-0012] Am. 1). Move it to [[doc]] when it has been rewritten for a stranger.
+[[living]]
+path     = "docs/architecture/specs/MODEL-REACTIVE-DATA-FLOW.md"
+internal = true
+
 # Per-counterpart trackers: what is open between this repo and another one.
 [[living]]
 glob     = "docs/status/TRACKER-*.md"

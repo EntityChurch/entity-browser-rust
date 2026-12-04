@@ -22263,6 +22263,155 @@ async fn an_app_that_declares_files_can_send_one_to_the_host_and_receive_one_bac
     Ok(())
 }
 
+/// ⛔ **`B-182`: the first verb on a folder an app was just handed is not
+/// refused.** The x-fs picker answered `x-fs-picked` in the pass that
+/// dispatched the grant write; since `B-178` step 5 a Direct write is kept
+/// before it is seen, so the app's next verb resolved the handle through a
+/// synchronous read, missed, and got `not-granted` — and a second pick worked.
+/// Folder Probe lists the handle **in the same message handler** that receives
+/// it, the order Code Editor takes. No native row can see this: the native
+/// store answers in the first poll (`MODEL-REACTIVE-DATA-FLOW` §5 item 8).
+#[tokio::test(flavor = "current_thread")]
+async fn a_folder_an_app_was_just_handed_can_be_listed_in_the_same_pass() -> Result<(), Box<dyn std::error::Error>> {
+    let (client, _server) = setup().await?;
+    // x-fs is Direct-only (`dom::app_fs`): the Worker arm offers nothing.
+    client.goto(&format!("http://localhost:{}/?worker=0&log=trace", http_server_port())).await?;
+    wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+    assert_eq!(click_spawn_btn(&client, "+ Apps").await?, "clicked", "couldn't open the Apps window");
+
+    const APPS: &str = r#"
+        const layer = document.getElementById('dom-layer');
+        const root = layer.shadowRoot || layer;
+        let sec = null;
+        for (const s of root.querySelectorAll('section.window')) {
+            const h3 = s.querySelector('header h3');
+            if (h3 && h3.textContent.trim() === 'Apps') { sec = s; break; }
+        }
+    "#;
+    let launched = poll_json(&client, &format!(r#"{APPS}
+            if (!sec) return 'no-window';
+            const b = Array.from(sec.querySelectorAll('button'))
+                .find(b => !b.hasAttribute('data-chip') && b.textContent.includes('Folder Probe'));
+            if (!b) return 'no-card';
+            b.click(); return 'clicked';
+        "#), ASYNC_ROUND_TRIP_BUDGET, |v| v.as_str() == Some("clicked")).await?;
+    assert_eq!(launched.as_str(), Some("clicked"), "could not launch Folder Probe (is the demo-apps build current?): {launched}");
+
+    // The picker opens IN My files (B-132); on a fresh profile it makes the root
+    // first, and Choose appears once it has.
+    let chose = poll_json(&client, &format!(r#"{APPS}
+            const pk = sec && sec.querySelector('[data-field="app-fs-picker"]');
+            if (!pk) return {{ state: 'no-picker' }};
+            if (pk.hasAttribute('hidden')) return {{ state: 'hidden' }};
+            const c = pk.querySelector('[data-field="app-fs-choose"]');
+            if (!c || c.hasAttribute('hidden')) return {{ state: 'no-choose' }};
+            c.click();
+            return {{ state: 'chose', label: c.textContent }};
+        "#), ASYNC_ROUND_TRIP_BUDGET, |v| v.get("state").and_then(|s| s.as_str()) == Some("chose")).await?;
+    assert_eq!(chose.get("state").and_then(|s| s.as_str()), Some("chose"),
+        "the app asked for a folder and the host never offered one to choose: {chose}");
+
+    client.enter_frame(0).await?;
+    let probe = poll_json(&client, "return window.__fsProbe || null;", ASYNC_ROUND_TRIP_BUDGET, |v| {
+        !v.get("listing").map(|l| l.is_null()).unwrap_or(true)
+            || v.get("picked").and_then(|p| p.get("ok")).and_then(|b| b.as_bool()) == Some(false)
+    }).await?;
+    client.enter_parent_frame().await?;
+    let refusal = client.execute(&format!(r#"{APPS}
+            const fr = sec && sec.querySelector('iframe[sandbox]');
+            return fr ? fr.getAttribute('data-app-fs-last-refusal') : 'no-frame';
+        "#), vec![]).await?;
+    println!("  app heard: {probe}; host's last refusal: {refusal}");
+
+    assert_eq!(probe.get("offered").and_then(|b| b.as_bool()), Some(true), "the host offered no x-fs to an app that declared it: {probe}");
+    assert_eq!(probe.get("picked").and_then(|p| p.get("ok")).and_then(|b| b.as_bool()), Some(true),
+        "the pick itself was refused: {probe}");
+    let listing = probe.get("listing").cloned().unwrap_or_default();
+    assert_ne!(listing.get("reason").and_then(|s| s.as_str()), Some("not-granted"),
+        "B-182: the app's first verb on the folder it was JUST handed came back not-granted — the host answered the \
+         pick before the grant was kept: {probe} (frame refusal: {refusal})");
+    assert_eq!(listing.get("ok").and_then(|b| b.as_bool()), Some(true),
+        "the first list of a just-granted folder was refused: {probe} (frame refusal: {refusal})");
+    client.close().await.ok();
+    Ok(())
+}
+
+/// ⛔ **`B-184` item 2: Open with hands an app the file ONCE.** The host takes
+/// the open request, hands it over, and removes it. Since `B-178` step 5 the
+/// remove is kept before it is seen, and `FsHost::poll` runs every frame — so
+/// the request was read again and handed over again, frame after frame, until
+/// the remove landed. Release Probe (the one release-pinned fixture, declaring
+/// `x-fs` and opening `.txt`) counts every delivery: in `init` and as
+/// `x-fs-open`. No native row can see this: the native store answers in the
+/// first poll.
+#[tokio::test(flavor = "current_thread")]
+async fn open_with_hands_the_app_the_file_once() -> Result<(), Box<dyn std::error::Error>> {
+    let (client, _server) = setup().await?;
+    // x-fs is Direct-only (`dom::app_fs`).
+    client.goto(&format!("http://localhost:{}/?worker=0&log=trace", http_server_port())).await?;
+    wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+    // The Apps window is what seeds the demo release (`create_apps`, `demo-apps`).
+    assert_eq!(click_spawn_btn(&client, "+ Apps").await?, "clicked", "couldn't open the Apps window");
+    assert_eq!(click_spawn_btn(&client, "+ File Manager").await?, "clicked", "couldn't open the File Manager");
+
+    const FILES: &str = r#"
+        const layer = document.getElementById('dom-layer');
+        const root = layer.shadowRoot || layer;
+        let sec = null;
+        for (const s of root.querySelectorAll('section.window')) {
+            if (s.querySelector('[data-field="files-window"]')) { sec = s; break; }
+        }
+    "#;
+    let ready = poll_json(&client, &format!(r#"{FILES}
+            return !!(sec && sec.querySelector('[data-field="files-add-input"]'));
+        "#), ASYNC_ROUND_TRIP_BUDGET, |v| v.as_bool() == Some(true)).await?;
+    assert_eq!(ready.as_bool(), Some(true), "the File Manager has no way to add a file");
+    let picked = client.execute(&format!(r#"{FILES}
+            const inp = sec.querySelector('[data-field="files-add-input"]');
+            const dt = new DataTransfer();
+            dt.items.add(new File([new TextEncoder().encode('open me once\n')], 'note.txt', {{ type: 'text/plain' }}));
+            inp.files = dt.files; inp.dispatchEvent(new Event('change'));
+            return 'picked';
+        "#), vec![]).await?;
+    assert_eq!(picked.as_str(), Some("picked"), "{picked}");
+
+    let asked = poll_json(&client, &format!(r#"{FILES}
+            const b = sec && sec.querySelector('tr[data-file-name="note.txt"] [data-field="files-open-with"]');
+            if (!b) return 'no-row';
+            b.click(); return 'clicked';
+        "#), ASYNC_ROUND_TRIP_BUDGET, |v| v.as_str() == Some("clicked")).await?;
+    assert_eq!(asked.as_str(), Some("clicked"), "note.txt has no Open with: {asked}");
+    let chose = poll_json(&client, &format!(r#"{FILES}
+            const bs = sec ? Array.from(sec.querySelectorAll('[data-field="files-open-with-app"]')) : [];
+            const b = bs.find(b => b.textContent.includes('Release Probe'));
+            if (!b) return {{ state: 'no-choice', choices: bs.map(b => b.textContent) }};
+            b.click(); return {{ state: 'clicked' }};
+        "#), ASYNC_ROUND_TRIP_BUDGET, |v| v.get("state").and_then(|s| s.as_str()) == Some("clicked")).await?;
+    assert_eq!(chose.get("state").and_then(|s| s.as_str()), Some("clicked"),
+        "Release Probe (x-fs, opens .txt) is not offered for note.txt: {chose}");
+
+    let mounted = poll_json(&client, r#"
+            const layer = document.getElementById('dom-layer');
+            const root = layer.shadowRoot || layer;
+            return root.querySelectorAll('iframe[sandbox]').length;
+        "#, ASYNC_ROUND_TRIP_BUDGET, |v| v.as_u64().unwrap_or(0) > 0).await?;
+    assert!(mounted.as_u64().unwrap_or(0) > 0, "the app never mounted");
+    client.enter_frame(0).await?;
+    let first = poll_json(&client, "return window.__opens || null;", ASYNC_ROUND_TRIP_BUDGET, |v| {
+        v.get("init").and_then(|n| n.as_u64()).unwrap_or(0) + v.get("later").and_then(|n| n.as_u64()).unwrap_or(0) > 0
+    }).await?;
+    // Many frames, and far longer than a commit: a delivery per frame shows.
+    tokio::time::sleep(Duration::from_millis(3000)).await;
+    let settled = client.execute("return window.__opens || null;", vec![]).await?;
+    client.enter_parent_frame().await?;
+    println!("  first delivery: {first}; after 3 s: {settled}");
+    let total = settled.get("init").and_then(|n| n.as_u64()).unwrap_or(0) + settled.get("later").and_then(|n| n.as_u64()).unwrap_or(0);
+    assert_eq!(total, 1,
+        "B-184: Open with handed the app the file {total} times — the request was read again before its remove was kept: {settled}");
+    client.close().await.ok();
+    Ok(())
+}
+
 /// THE SYSTEM MONITOR SEES THIS TAB'S OWN LOAD — `DESIGN-2026-09-14-c` M1.
 ///
 ///  1. the monitor paints its panes, and the CPU pane draws a braille graph
