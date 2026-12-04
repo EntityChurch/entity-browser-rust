@@ -1267,6 +1267,7 @@ version = "0.10.0"
 dependencies = [
  "base64 0.22.1",
  "bs58",
+ "curve25519-dalek",
  "ed25519-dalek",
  "ed448-goldilocks",
  "entity-ecf",
@@ -1751,6 +1752,7 @@ dependencies = [
  "rusqlite",
  "thiserror 2.0.19",
  "tracing",
+ "web-time",
 ]
 
 [[package]]

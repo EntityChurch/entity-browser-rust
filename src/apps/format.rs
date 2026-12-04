@@ -78,7 +78,8 @@ pub struct AppEntry {
     /// `app_reach` is written against the shape and not against the location.
     pub reach: crate::app_reach::Reach,
     /// The **code capabilities** the app declared it requires (today: catalog
-    /// key [`crate::app_reach::EVAL_KEY`], `x-eval`). Default
+    /// keys [`crate::app_reach::EVAL_KEY`], [`crate::app_reach::WASM_KEY`] and
+    /// [`crate::app_reach::WORKER_KEY`]). Default
     /// [`Requires::NONE`](crate::app_reach::Requires::NONE) — no capability
     /// beyond what the payload format itself forces — and a `NONE` requires
     /// encodes to the pre-existing catalog bytes.
@@ -151,6 +152,14 @@ impl AppCatalog {
             }
         }
         out
+    }
+
+    /// ⭐ **Can this catalog say `wasm` and `worker` at all?** — derived from
+    /// its own entries, which is the only input that cannot drift (`AP77`). The
+    /// one bit [`crate::app_reach::Requires::granted_for_deployed`] needs to
+    /// decide whether an absent declaration means *said no* or *could not say*.
+    pub fn vocabulary(&self) -> crate::app_reach::CatalogVocabulary {
+        crate::app_reach::CatalogVocabulary::of(self.entries.iter().map(|e| &e.requires))
     }
 
     pub fn to_entity(&self) -> Entity {
@@ -239,15 +248,36 @@ fn encode_entry(e: &AppEntry) -> entity_ecf::Value {
             crate::app_reach::encode(&e.reach),
         ));
     }
-    // Last, and only when the app asked: 2 of the 52 built bundles declare
-    // `x-eval`, so the other 50 keep the bytes they had before this key
-    // existed. Same rule as `files`/`assets`/`workspace`/`reach` above — an
-    // explicit "no" is the same fact as an absent key and gets the same bytes.
-    if e.requires.eval {
-        fields.push((
-            entity_ecf::Value::Text(crate::app_reach::EVAL_KEY.into()),
-            entity_ecf::Value::Bool(true),
-        ));
+    // Last, and only when the app asked: 2 of the 55 entries declare `x-eval`,
+    // 5 `x-wasm` and 6 `x-worker`, so the rest keep the bytes they had before
+    // these keys existed. Same rule as `files`/`assets`/`workspace`/`reach`
+    // above — an explicit "no" is the same fact as an absent key and gets the
+    // same bytes.
+    //
+    // ⭐⭐ **All three are encoded, and that is what makes `B-82` reach the
+    // player.** The declaration enters at `apps::ingest` from
+    // `dist/index.json`, but the surface that grants a returning profile's CSP
+    // reads `app/app-catalog` **out of the tree** — so a key the ingest parses
+    // and this encoder drops is a narrowing that works at `--ingest-apps` time
+    // and silently reverts on the next boot. ⛔ **Do not "tidy" these into the
+    // decoder only.** The round-trip is the contract:
+    // `an_entry_round_trips_every_code_capability_through_the_tree`.
+    //
+    // ⚠ **Byte stability comes from a key being ABSENT, not from where it is
+    // pushed.** `entity_ecf::to_ecf` canonicalizes map keys — sorted by encoded
+    // length, then lexicographically (`core/ecf/src/encoder.rs:314`) — so the
+    // order of these three `push`es never reaches the wire. What keeps a
+    // catalog that declares only `x-eval` encoding to its pre-`AP-16` bytes is
+    // that `x-wasm` and `x-worker` are **not emitted at all** when false, which
+    // is the same rule `files`/`assets`/`workspace`/`reach` follow above.
+    for (declared, key) in [
+        (e.requires.eval, crate::app_reach::EVAL_KEY),
+        (e.requires.wasm, crate::app_reach::WASM_KEY),
+        (e.requires.worker, crate::app_reach::WORKER_KEY),
+    ] {
+        if declared {
+            fields.push((entity_ecf::Value::Text(key.into()), entity_ecf::Value::Bool(true)));
+        }
     }
     entity_ecf::Value::Map(fields)
 }
@@ -280,6 +310,12 @@ fn decode_entry(item: &ciborium::Value) -> AppEntry {
                 // `apps::ingest`).
                 Some(crate::app_reach::EVAL_KEY) => {
                     e.requires.eval = v.as_bool().unwrap_or(false)
+                }
+                Some(crate::app_reach::WASM_KEY) => {
+                    e.requires.wasm = v.as_bool().unwrap_or(false)
+                }
+                Some(crate::app_reach::WORKER_KEY) => {
+                    e.requires.worker = v.as_bool().unwrap_or(false)
                 }
                 _ => {}
             }
@@ -555,6 +591,107 @@ mod tests {
             assert!(
                 decoded.entries[0].requires.is_plain(),
                 "a non-boolean x-eval granted the code capability"
+            );
+        }
+    }
+
+    /// ⭐⭐ **`B-82`'s wire gate, and the one that makes the narrowing reach a
+    /// returning profile at all.**
+    ///
+    /// All three code capabilities survive the catalog round-trip under the keys
+    /// the producer ships. ⛔ **This is not decoration.** The declaration enters
+    /// at `apps::ingest` from `dist/index.json`, but the surface that grants a
+    /// returning profile's CSP reads `app/app-catalog` **out of the tree** — so
+    /// a key the ingest parses and the encoder drops is a narrowing that works
+    /// once, at `--ingest-apps` time, and silently reverts on the next boot. The
+    /// symptom would be *"it worked when I published it"*, which is the hardest
+    /// shape of this bug to find.
+    ///
+    /// ⚠ It also pins the **byte stability** rule: an entry declaring only
+    /// `x-eval` must encode exactly as it did before the other two keys
+    /// existed, or 55 published releases change hash for nothing.
+    #[test]
+    fn an_entry_round_trips_every_code_capability_through_the_tree() {
+        use crate::app_reach::Requires;
+
+        for declared in [
+            Requires { eval: true, wasm: false, worker: false },
+            Requires { eval: false, wasm: true, worker: false },
+            Requires { eval: false, wasm: false, worker: true },
+            Requires { eval: false, wasm: true, worker: true },
+            Requires { eval: true, wasm: true, worker: true },
+        ] {
+            let before = AppCatalog {
+                entries: vec![AppEntry {
+                    id: "alpine".into(),
+                    requires: declared,
+                    ..Default::default()
+                }],
+            };
+            let after = AppCatalog::from_entity(&before.to_entity());
+            assert_eq!(after, before, "{declared:?} did not survive the tree");
+            assert_eq!(after.entries[0].requires, declared, "{declared:?}");
+        }
+
+        // The keys are the producer's own spellings, by literal — a rename is
+        // caught here rather than by six apps quietly losing a capability.
+        let all = AppCatalog {
+            entries: vec![AppEntry {
+                id: "iade".into(),
+                requires: Requires { eval: true, wasm: true, worker: true },
+                ..Default::default()
+            }],
+        };
+        let data = all.to_entity().data;
+        let v: ciborium::Value = ciborium::from_reader(data.as_slice()).unwrap();
+        let entry = &v.as_map().unwrap()[0].1.as_array().unwrap()[0];
+        let keys: Vec<&str> =
+            entry.as_map().unwrap().iter().filter_map(|(k, _)| k.as_text()).collect();
+        for key in ["x-eval", "x-wasm", "x-worker"] {
+            assert!(keys.contains(&key), "{key} is not on the wire: {keys:?}");
+        }
+
+        // ⛔ **Byte stability, as bytes.** An entry declaring only `x-eval` must
+        // encode to exactly the bytes it encoded to before `x-wasm`/`x-worker`
+        // existed, and an entry declaring nothing to the bytes it had before
+        // any of the three did — otherwise 55 published releases change hash
+        // for a key none of them carries.
+        let keys_of = |requires: Requires| -> Vec<String> {
+            let catalog = AppCatalog {
+                entries: vec![AppEntry { id: "x".into(), requires, ..Default::default() }],
+            };
+            let data = catalog.to_entity().data;
+            let v: ciborium::Value = ciborium::from_reader(data.as_slice()).unwrap();
+            v.as_map().unwrap()[0].1.as_array().unwrap()[0]
+                .as_map()
+                .unwrap()
+                .iter()
+                .filter_map(|(k, _)| k.as_text())
+                .map(str::to_string)
+                .collect()
+        };
+        let plain = keys_of(Requires::NONE);
+        for key in ["x-eval", "x-wasm", "x-worker"] {
+            assert!(
+                !plain.contains(&key.to_string()),
+                "an app that declared nothing carries {key}: {plain:?}"
+            );
+        }
+        // `eval` alone adds exactly one key, and it is the one it always added.
+        // ⚠ Asserted as a SET, not by position: ECF sorts map keys by encoded
+        // length then lexicographically, so `x-eval` lands between `saves` and
+        // `x-worker` and never at the end.
+        let eval_only = keys_of(Requires { eval: true, ..Requires::NONE });
+        assert_eq!(
+            eval_only.len(),
+            plain.len() + 1,
+            "an eval-only entry's key set moved: {eval_only:?} vs {plain:?}"
+        );
+        assert!(eval_only.contains(&"x-eval".to_string()), "{eval_only:?}");
+        for key in ["x-wasm", "x-worker"] {
+            assert!(
+                !eval_only.contains(&key.to_string()),
+                "an eval-only entry carries {key}, which moves 55 release hashes: {eval_only:?}"
             );
         }
     }

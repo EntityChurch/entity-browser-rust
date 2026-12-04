@@ -705,6 +705,7 @@ dependencies = [
  "entity-entity",
  "entity-handler",
  "entity-hash",
+ "entity-local-files",
  "entity-network",
  "entity-peer",
  "entity-protocol",

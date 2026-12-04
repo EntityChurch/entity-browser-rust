@@ -320,6 +320,54 @@ pub const MONITOR_SOURCE: &str = "color:var(--text-faint,#666);font-size:10px";
 pub const WINDOW_APP_LABEL: &str = "color:var(--text-dim,#888);font-size:12px;margin-inline:6px auto;\
     white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:0 1 auto";
 
+/// ⭐ **An app card's provenance footnote** — *who published this*, under the
+/// description (`crate::apps::sources::PublisherLine`).
+///
+/// Dimmer and smaller than the description for the reason the operator gave
+/// when they asked for it: *"most people just want the software, they don't
+/// really care as much where it came from — but where it came from may be
+/// relevant too."* So it is on the card and it is not competing with it.
+///
+/// ⚠ **Truncated, never wrapped.** The grid stretches every card in a row to
+/// the tallest (`grid-auto-rows:1fr`) and clamps the description to two lines
+/// so cards read as uniform; a host name long enough to wrap would make one
+/// card taller and undo that for its whole row.
+pub const APP_CARD_SOURCE: &str = "font-size:11px;color:var(--text-muted,#9aa3b2);\
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0";
+
+/// ⭐ **The grid item that holds one app card plus its way in** (`B-77`(2)).
+///
+/// The card itself stays the launching `button.app-card` — *most people just
+/// want the software* — and *Details* is a **sibling**, never a child: a button
+/// inside a button is invalid markup whose inner click a browser may or may not
+/// deliver, and every gate in `tests/e2e_worker.rs` reaches a tile by
+/// `button.app-card`. ⚠ `height:100%` so the holder, not the card, is what the
+/// grid's `grid-auto-rows:1fr` stretches; the card takes the slack.
+pub const APP_CARD_HOLDER: &str =
+    "display:flex;flex-direction:column;gap:6px;height:100%;min-width:0";
+
+/// The row under one app card, holding its *Details* control at the end.
+pub const APP_CARD_FOOT: &str = "display:flex;justify-content:flex-end;min-width:0";
+
+/// One fact about one app: a dim fixed-width label and the sentence beside it
+/// (`crate::apps::detail`). The same `label: value` shape System Overview uses
+/// — a detail view is a list of facts, and inventing a second look for it is
+/// how two surfaces that mean the same thing end up different.
+pub const FACT_ROW: &str = "display:flex;flex-wrap:wrap;gap:8px;margin:3px 0;font-size:13px";
+pub const FACT_LABEL: &str = "color:var(--text-dim,#888);min-width:132px;flex:0 0 auto";
+pub const FACT_VALUE: &str = "color:var(--text,#ddd);overflow-wrap:anywhere;min-width:0;flex:1";
+
+/// An app's identity under its name in the detail view — `{set}/{id}` and the
+/// publisher's short fingerprint. Dim and monospaced-ish by size, because it is
+/// an identifier a person compares rather than prose they read.
+pub const DETAIL_SUBTITLE: &str =
+    "font-size:12px;color:var(--text-dim,#888);margin:-10px 0 12px 2px;overflow-wrap:anywhere";
+
+/// The detail view's description paragraph — the publisher's own words, in a
+/// reading column so a long one does not run the width of a maximized window.
+pub const DETAIL_BLURB: &str =
+    "font-size:13px;color:var(--text-muted,#c0c0c0);margin:0 0 12px;max-width:720px;line-height:1.5";
+
 /// What a figure means, in a sentence — dimmer than the figure, full width.
 pub const MONITOR_NOTE: &str = "margin:2px 0 6px;color:var(--text-dim,#888);font-size:11px;line-height:1.35;\
     font-family:system-ui,sans-serif;overflow-wrap:anywhere";

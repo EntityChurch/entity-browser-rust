@@ -607,7 +607,7 @@ fn render_upload_controls(parent: &Element, output: &FileTransferOutput, ctx: &D
             }
             actions.borrow_mut().push(Action::UploadFile {
                 peer_id: peer_id.clone(),
-                handler_uri: format!("entity://{}/local/files", target),
+                handler_uri: crate::local_files::handler_uri(&target),
                 path: format!("{}{}", prefix, filename),
                 bytes,
                 window_id,

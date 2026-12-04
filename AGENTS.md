@@ -54,14 +54,27 @@ D12–D16 here are ours, earned on our own bugs.
   prefix. ⚠ The converse is half the rule: an uncovered read is **not** automatically a
   defect); candidates at D17, D18, D22. **Every entry carries its own ratification terms,
   enforcement points and converse — read the entry, never this line.** The per-diff review
-  questions (nine + 5b), anti-pattern catalog AP1–AP77 (AP54–AP56 here; AP57–AP77 in the
-  charter — **AP74**: a cutover is safe only once the new shape can express every declaration
-  the old one carried — count declarations, **and what the HOST derived from them**; **AP75**:
-  slicing a `&str` at a *computed* offset panics on the first multi-byte character; **AP76**: a
-  capability is denied only when EVERY mechanism delivering it is denied — an enforcement point
-  per vector, and detect the mechanism you need, not the capability's furniture; **AP77**: a
-  check keyed on an IDENTIFIER goes blind when the identifier moves, and prints identically to
-  a clean run — a rename un-covers every `==`, so derive the match's population, never list it).
+  questions (nine + 5b), anti-pattern catalog AP1–AP86 (AP54–AP56 here; AP57–AP86 in the
+  charter — **AP74**: a cutover's new shape must express every old declaration
+  **and what the HOST derived from them**; **AP75**: slicing a `&str` at a *computed* offset panics
+  on the first multi-byte char; **AP76**: a capability is denied only when EVERY mechanism
+  delivering it is; **AP77**: a check keyed on an IDENTIFIER goes blind when it moves and prints
+  like a clean run — derive the population; **AP78**: adding a dimension to a cached thing — count
+  the keys that cover it; **AP79**: a pure decision inside an arm `cfg` is one no native gate
+  covers — move the code, not the test; **AP80**: a distinction carried in DATA is enforced only
+  where it is READ, so its two *writers* are interchangeable and a fixture names the wrong party;
+  **AP81**: a disclosure surface shows what the host GRANTED, never what the publisher DECLARED;
+  **AP82**: N parallel booleans for one fact — take the FACT, or a swapped pair compiles and no
+  gate sees it; **AP83**: a surface that COUNTS and one that SHOWS must agree, and building the
+  first is how you learn the second was wrong; **AP84**: a hierarchy derived from an IDENTIFIER's
+  structure shows the system's addressing and calls it a person's folders; a row wanting it as
+  STORAGE reads as done; **AP85**: a count is only as good as the READ that produced it — a read
+  blind on one arm reports the subject as broken, and a control on the write path does not cover
+  it; **AP86**: a fixture that adds rows moves every COMPUTED default after it,
+  in other tests too — make it opt-in at the navigation that needs it; **AP87**: a one-sentence ask
+  with TWO hypotheses in it gets routed as the wrong one — if either is a defect of OURS, run the
+  reading that separates them first, and put a cross-arm fact in the memory file, not only at the
+  call site that earned it).
 - **Doctrines** (Feature/Audit procedures — the *how*):
   `docs/architecture/specs/DOCTRINES-BROWSER-SUBSTRATE.md` — open the Feature
   Development Doctrine (F0–F8) for "build X", the Audit Doctrine (A0–A12) for "Y is broken".
@@ -93,10 +106,9 @@ must make us stronger, not weaker*).
 - **Rust only** — `cargo` + Tauri; **no Node/npm** anywhere in the toolchain.
 - WASM toolchain (trunk-style build into `dist/`) for the browser/WebView target;
   `src-tauri/` is the native desktop backend (Rust over IPC).
-- Build is `make` over **podman** (see AGENTS-STANDARD). `make e2e-worker` needs
-  a Selenium container (headless Firefox) on `:4444` — **`make e2e-grid` stands up a
-  correctly-configured fresh one** (2 GB `/dev/shm`; podman's default silently
-  destabilises Firefox). Details in `tools/e2e/README.md`.
+- Build is `make` over **podman** (see AGENTS-STANDARD). `make e2e-worker` needs a
+  Selenium node — **`make e2e-grid` stands up a correct fresh one**; `:4444` is shared
+  with other seats, so read `tools/e2e/README.md` and `memory/testing-and-the-gates`.
 - **Host needs only `make` + `podman`** — every target MUST run in the image, the desktop
   GUI included. The one thing the host supplies that a container cannot is **a display**
   (Wayland or X11) for `make tauri-run`; `make host-run` is the run-native alternative and
@@ -127,12 +139,10 @@ make noscript-check # the apex as a NO-JS agent sees it (crawler/text browser). 
 make csp-probe     # is an app frame's network policy ENFORCED? Two engines + a CONTROL arm
                    # (an unpoliced frame must reach the ungranted origin, or the run is
                    # INCONCLUSIVE=2). Needs the grid; never beside e2e-worker.
-make e2e-webrtc-*  # ELEVEN two-browser §6.5 targets, one per leg: chat · meet · the
-                   # same meet with NO reload · advertised reflector · same-LAN mDNS ·
-                   # survives-idle · a NAT NEGATIVE control · file · file cross-engine ·
-                   # feed-over-live. Some exit **2 = INCONCLUSIVE**, which is not a pass.
-                   # `make help` names them; the Makefile header says what each PROVES.
-                   # Which one answers your question: memory/connectivity-webrtc-and-liveness.
+make e2e-webrtc-*  # ELEVEN two-browser §6.5 targets, one per leg. Some exit
+                   # **2 = INCONCLUSIVE**, which is not a pass. `make help` names them;
+                   # the Makefile header says what each PROVES; which one answers your
+                   # question: memory/connectivity-webrtc-and-liveness.
 make e2e-federation        # publisher, app origin and browser as three separate hosts
 make crossimpl-go          # OUR reader vs core-go's LIVE publisher, two hosts
 make crossimpl-wb-feed-live # a browser DIALS an entity-workbench-go peer and reads
@@ -180,16 +190,13 @@ false regression. The headless spelling is `env -u WAYLAND_DISPLAY -u DISPLAY ma
   build; it only seeds the absent-config case (a persisted config always wins on a warm
   boot). The build prints `startup surface: X`. The granular posture (`site_mode`,
   `peer_creation_enabled`, locked kiosk) is a per-domain `/entity-deployment.json`
-  concern, **not** a build knob. This **replaced the opaque `ENTITY_PROFILE` presets**
-  (`full`/`tutorial`/`strict-site`) — that variable is gone, and setting it does nothing.
+  concern, **not** a build knob. (`ENTITY_PROFILE` is gone; setting it does nothing.)
 - **Never set `KB_DOCS_ROOT` or `ENTITY_STARTUP_SURFACE` for `make e2e-worker`** — the
   e2e expects the default `chrome` cold-boot path and zero embedded docs.
 
 ## The earned-lesson ledger — `docs/agents/memory/`
 
 **Earned lessons live in `docs/agents/memory/`, opened by trigger and never read end to end.**
-Most were in this file under a heading that described none of them — **AP56**, *a fact filed
-under the exception is not filed under the rule*, which this charter taught about itself.
 
 **Enter through [`docs/agents/memory/INDEX.md`](docs/agents/memory/INDEX.md)**, which carries the
 counts. Every entry was earned by a shipped bug, a measurement, or a falsified gate; the move was

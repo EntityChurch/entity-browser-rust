@@ -125,7 +125,16 @@ fn build_manager_grant_entity(backend_pid: &str, manager_pid: &str) -> Result<En
         GrantEntry {
             readable: true,
             handlers: PathScope::new(vec!["local/files".into()]),
-            resources: PathScope::new(vec![scoped("local/files/shared/*")]),
+            // ⭐ DERIVED from the mount, not restated (`B-89`). This is the
+            // grant that AUTHORIZES the read, so a mount that moved without it
+            // leaves the backend serving a subtree nobody is granted — and the
+            // literal was spelled out here, in a different module, which is the
+            // shape that lets one move and the other not. Same crate as
+            // `lib.rs`, so this needs no gate between them: the compiler is the
+            // gate. (The browser's own copy is a different crate and genuinely
+            // cannot import it — that pair is what
+            // `tools/share-prefix-check.py` is for.)
+            resources: PathScope::new(vec![scoped(&format!("{}*", crate::SHARE_PREFIX))]),
             operations: IdScope::new(vec![
                 "list".into(),
                 "read".into(),

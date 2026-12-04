@@ -55,6 +55,40 @@
 # a scratch dir and `mv` it into place, so a pin directory either does not exist
 # or is complete.
 #
+# ---------------------------------------------------------------------------
+# CORE_RUST_PATCH — BUILD *OUR* PATCH TO *THEIR* BINDINGS, WITHOUT WRITING TO
+#                   THEIR TREE.
+#
+# `bindings/{sdk,shell,wasm-worker-*}` in entity-core-rust is ours to fix
+# (AGENTS.md), and the counterpart routinely answers an ask with *"yours to
+# patch; we review the patch"* — `K-13`/`K-14` in their
+# `ROUTING-2026-11-05-b-…` says it in as many words. But AGENTS-STANDARD's
+# golden rule is that a sibling's git is READ-ONLY from here, and the gate they
+# name for such a patch is `make wasm`. Those two had no intersection: the only
+# way to compile a patch was to write it into their working copy, which is the
+# thing the rule forbids — and which is also how this box has twice produced a
+# measurement reproducible from no commit in either repo
+# (`memory/cross-repo-routing-and-claims`).
+#
+# So the patch lives in OUR tree, committed, at `tools/core-patches/*.patch`,
+# and is applied to the EXPORT — `git archive` output we own, inside our own
+# cache — never to the sibling. The sibling's git is still only ever read.
+#
+# **THE PIN IDENTITY BECOMES THE PAIR `(their commit, our patch bytes)`**, and
+# the directory is named for both: `<sha>+p<sha256-of-patch[0:7]>`. That is not
+# cosmetic. A patched build sharing a name with the unpatched commit would
+# collide in the pin cache AND in `target-pin-<tag>`, and `build-pair.sh` would
+# stamp the artifact with a commit that does not contain the code it was built
+# from — the strongest-sounding provenance in the repo, attached to the one
+# build nobody can reproduce. `+p` cannot occur in a sha, so a tag carrying one
+# is unmistakably not a commit.
+#
+# ⚠ **A patch is not a landing.** The counterpart has to commit it before
+# anything of ours may depend on the symbols it adds; until then our consumer
+# half stays unwritten, because a `make wasm` that is green only under
+# `CORE_RUST_PATCH=` is green on a kernel that does not exist yet.
+# ---------------------------------------------------------------------------
+#
 # Usage:
 #   core-pin.sh --resolve   → print the full sha CORE_RUST_REF names (no I/O)
 #   core-pin.sh --ensure    → materialize if needed; print the host path
@@ -96,8 +130,40 @@ human() {
     else printf '%s MB' "$(( $1 / 1024 ))"; fi
 }
 
+# The patch half of the pin identity, or empty when no patch is asked for.
+# Keyed by the patch's CONTENT, so editing a patch file is a different pin and
+# can never reuse the previous one's export or its build dir.
+patch_id() {
+    local p="${CORE_RUST_PATCH:-}"
+    [ -z "$p" ] && return 0
+    # Resolve relative to the repo root, not to cwd — same rule as `sibling`.
+    case "$p" in /*) ;; *) p="$root/$p" ;; esac
+    if [ ! -f "$p" ]; then
+        say "core-pin: REFUSED — CORE_RUST_PATCH=$CORE_RUST_PATCH is not a readable file."
+        say "          Patches live in tools/core-patches/ and are committed; a path"
+        say "          that does not resolve would otherwise build as if unpatched."
+        return 1
+    fi
+    printf '%s' "$(sha256sum "$p" | cut -c1-7)"
+}
+
+# `<sha>` or `<sha>+p<patch7>` — the full identity of a pin, and the name of its
+# directory. One expression, used for the export path, the keep-marker in
+# --prune-builds and the status output.
+pin_identity() {
+    local sha="$1" pid
+    pid=$(patch_id) || return 1
+    if [ -n "$pid" ]; then printf '%s+p%s' "$sha" "$pid"; else printf '%s' "$sha"; fi
+}
+
 resolve() {
     local ref="${CORE_RUST_REF:-}" sha
+    if [ -n "${CORE_RUST_PATCH:-}" ] && [ -z "$ref" ]; then
+        say "core-pin: REFUSED — CORE_RUST_PATCH is set and CORE_RUST_REF is not."
+        say "          A patch has to have a base commit, and 'whatever is checked out'"
+        say "          is not one: the result would be unreproducible by construction."
+        return 1
+    fi
     if [ -z "$ref" ]; then
         say "core-pin: CORE_RUST_REF is not set — nothing to pin."
         return 1
@@ -126,16 +192,17 @@ case "${1:-}" in
 
 --ensure)
     sha=$(resolve)
-    dest="$pin_root/$sha"
+    identity=$(pin_identity "$sha")
+    dest="$pin_root/$identity"
     if [ -d "$dest" ]; then
-        say "core-pin: reusing $sha (already materialized)"
+        say "core-pin: reusing $identity (already materialized)"
         printf '%s\n' "$dest"
         exit 0
     fi
     mkdir -p "$pin_root"
     # Scratch dir beside the destination so the `mv` is a rename within one
     # filesystem — an atomic publish, not a copy that can be interrupted.
-    scratch="$pin_root/.staging-$sha.$$"
+    scratch="$pin_root/.staging-$identity.$$"
     rm -rf "$scratch"
     mkdir -p "$scratch"
     # No submodules and no `export-ignore` attributes in this repo (checked), so
@@ -147,8 +214,28 @@ case "${1:-}" in
         say "core-pin: REFUSED — could not export $sha from entity-core-rust."
         exit 1
     fi
+    # Our patch, onto OUR export. `--check` first so a refusal leaves no
+    # partially-patched tree to be `mv`'d into place — same reason the export
+    # itself is staged: a pin directory is complete or absent, never halfway.
+    if [ -n "${CORE_RUST_PATCH:-}" ]; then
+        patch_file="$CORE_RUST_PATCH"
+        case "$patch_file" in /*) ;; *) patch_file="$root/$patch_file" ;; esac
+        if ! (cd "$scratch" && git apply --check "$patch_file"); then
+            rm -rf "$scratch"
+            say "core-pin: REFUSED — $CORE_RUST_PATCH does not apply to ${sha:0:7}."
+            say "          The base moved under the patch. Re-cut it against this commit;"
+            say "          a force-applied patch would build something nobody authored."
+            exit 1
+        fi
+        if ! (cd "$scratch" && git apply "$patch_file"); then
+            rm -rf "$scratch"
+            say "core-pin: REFUSED — $CORE_RUST_PATCH passed --check and then failed to apply."
+            exit 1
+        fi
+        say "core-pin: applied $CORE_RUST_PATCH to the export (NOT to the sibling checkout)"
+    fi
     mv "$scratch" "$dest"
-    say "core-pin: materialized entity-core-rust @ ${sha:0:7} → $pin_root/${sha:0:7}…"
+    say "core-pin: materialized entity-core-rust @ ${sha:0:7}${identity#"$sha"} → $pin_root/${sha:0:7}…${identity#"$sha"}"
     printf '%s\n' "$dest"
     ;;
 
@@ -176,8 +263,12 @@ case "${1:-}" in
     keep=""
     if [ -n "${CORE_RUST_REF:-}" ]; then
         if sha=$(resolve); then
-            keep="-pin-${sha:0:7}"
-            say "core-pin: keeping $keep (CORE_RUST_REF=$CORE_RUST_REF)"
+            # Must match the Makefile's CORE_PIN_TAG exactly, patch half
+            # included — a keep-marker of the bare sha7 would keep the
+            # UNPATCHED build dir and reclaim the one in use.
+            identity=$(pin_identity "$sha")
+            keep="-pin-${identity:0:7}${identity#"$sha"}"
+            say "core-pin: keeping $keep (CORE_RUST_REF=$CORE_RUST_REF${CORE_RUST_PATCH:+, CORE_RUST_PATCH=$CORE_RUST_PATCH})"
         else
             say "core-pin: REFUSED — CORE_RUST_REF is set and does not resolve."
             say "          Refusing to choose what to keep from an unresolvable ref."
@@ -214,8 +305,14 @@ case "${1:-}" in
 "")
     if [ -n "${CORE_RUST_REF:-}" ]; then
         sha=$(resolve) || exit 1
+        identity=$(pin_identity "$sha") || exit 1
         say "requested: CORE_RUST_REF=$CORE_RUST_REF → ${sha:0:7}"
-        [ -d "$pin_root/$sha" ] && say "           materialized" || say "           not yet materialized"
+        if [ -n "${CORE_RUST_PATCH:-}" ]; then
+            say "           + CORE_RUST_PATCH=$CORE_RUST_PATCH → ${identity#"$sha"}"
+            say "           ⚠ a patched pin is OUR edit to THEIR bindings, applied to the"
+            say "             export only. Nothing of ours may depend on it until they commit it."
+        fi
+        [ -d "$pin_root/$identity" ] && say "           materialized" || say "           not yet materialized"
     else
         say "requested: (none) — builds use the live sibling checkout"
     fi
@@ -223,13 +320,25 @@ case "${1:-}" in
         say "on disk:"
         for d in "$pin_root"/*/; do
             [ -d "$d" ] || continue
-            say "  $(basename "$d" | cut -c1-7)  $(du -sh "$d" 2>/dev/null | cut -f1)"
+            # Short sha PLUS the patch half. Cutting to 7 chars printed a
+            # patched pin and its unpatched base as two identical rows — a
+            # listing that cannot see the difference between the two things
+            # this cache now holds.
+            b="$(basename "$d")"
+            case "$b" in
+            *+p*) label="${b%%+p*}" && label="${label:0:7}+p${b##*+p}" ;;
+            *) label="${b:0:7}" ;;
+            esac
+            say "  $label  $(du -sh "$d" 2>/dev/null | cut -f1)"
         done
     fi
     ;;
 
 *)
     say "usage: core-pin.sh [--resolve|--ensure|--prune|--prune-builds [--yes]]"
+    say "  env: CORE_RUST_REF=<ref>              the base commit (required to pin)"
+    say "       CORE_RUST_PATCH=<file>           our patch to their bindings, applied"
+    say "                                        to the EXPORT; needs CORE_RUST_REF"
     exit 2
     ;;
 esac

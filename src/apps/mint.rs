@@ -49,9 +49,9 @@
 //!
 //! `requires` (§5.1) is the opposite problem from `version`: the deployed
 //! catalog **cannot** declare `wasm` or `worker` at all
-//! ([`Requires::legacy_catalog_cutover`] is the host-side reading that keeps
-//! the VM, audio and wasm apps alive today), and the manifests do not carry
-//! them either. So a mint has three choices and two of them are wrong:
+//! ([`crate::app_reach::Requires::granted_for_deployed`] is the host-side
+//! reading that kept the VM, audio and wasm apps alive), and the manifests did
+//! not carry them either. So a mint had three choices and two of them are wrong:
 //!
 //! | mint | result |
 //! |---|---|
@@ -64,6 +64,27 @@
 //! ask routed to `entity-apps` (declare `requires` per app, the way `reach` was
 //! added on our last finding). ⛔ **Under-declaring is the only option that
 //! breaks an app on somebody else's host**, which is what settles it.
+//!
+//! ## ⭐⭐ 2026-11-05 — the ask was answered, so the widening is gone
+//!
+//! **`entity-apps` declared them** (`AP-16`): `x-wasm` on five apps and
+//! `x-worker` on six, in their source manifests **and** in `dist/index.json`,
+//! because `build.py` passes the whole `x-` family into the catalog. So the
+//! table above now resolves to its **first** row for their corpus — `requires`
+//! is what the publisher declared, and 49 of 55 releases stop carrying two
+//! capabilities nobody asked for.
+//!
+//! ⛔ **What did NOT happen is the deletion `B-82` called for.** A dist (or a
+//! catalog already in a returning profile's tree) that predates 2026-11-04
+//! carries neither key, and reading that silence as *"declares nothing"* takes
+//! the three VMs, `llm-chat`, `iade` and `iptv` dark — `B-55` a third time, by
+//! vocabulary. ⇒ [`crate::app_reach::CatalogVocabulary`] scopes the widening to
+//! a producer that **demonstrably cannot** spell the keys, derived from the
+//! population and never dated by hand (`AP77`).
+//!
+//! ⚠ **And the unit is the PUBLISHER's build, not a set** — all six declarers
+//! are `type: "tool"`, so a per-set derivation widens all 17 canvas games.
+//! [`mint_publication`] carries the reasoning at the one line that gets it right.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -156,7 +177,17 @@ pub fn read_source_declarations(dist: &Path, id: &str) -> Option<SourceDeclarati
 pub enum MintNote {
     /// ⚠ The module doc's table: `wasm` / `worker` are declared because the
     /// deployed shape could not, not because the publisher asked.
+    ///
+    /// ⭐ **Since `B-82` this fires only for a producer whose whole build
+    /// declares neither key** — `entity-apps` at `fc6b7f343` does, so this note
+    /// is now silent for their corpus and the row that reports it is a real
+    /// signal again rather than 55 copies of the same sentence.
     RequiresWidenedByTheCutover { words: Vec<&'static str> },
+    /// ⛔ This release declares `worker`, and **DRAFT 4 means something narrower
+    /// by the word than the app does**: `worker` is a worker started from a
+    /// shipped file, and a `blob:` worker is `eval` (§5.1, `A-111`). Reported so
+    /// the publisher hears it; never rewritten here (`APP-22`).
+    WorkerIsEvalUntilItShipsAsAFile,
     /// A request in the source manifest that §6 could not read. Dropped on the
     /// way in, with the reason — `requests`' rule, surfaced at mint time where
     /// the publisher can still fix it.
@@ -187,6 +218,14 @@ impl std::fmt::Display for MintNote {
                 f,
                 "keeps saves and declares no format version; minted as save_format 0, which a host \
                  must not act on"
+            ),
+            Self::WorkerIsEvalUntilItShipsAsAFile => write!(
+                f,
+                "declares `worker`, which DRAFT 4 §5.1 binds to a worker started from a SHIPPED \
+                 FILE — a `blob:` worker is `eval`. A one-document payload has no other URL, so \
+                 this app needs `eval` on a conformant host until its workers ship as files in a \
+                 §5.2 file set. Not rewritten here: deriving `eval` from `x-worker` is exactly \
+                 what APP-22 forbids"
             ),
         }
     }
@@ -284,6 +323,7 @@ pub fn mint_release(
     publisher: &str,
     entry: &AppEntry,
     decls: &SourceDeclarations,
+    vocabulary: crate::app_reach::CatalogVocabulary,
     html: &str,
     assets: &[IngestedBundle],
 ) -> Result<MintedApp, MintError> {
@@ -355,8 +395,9 @@ pub fn mint_release(
         .expect("staging a document in a memory store cannot fail");
     content.extend(closure);
 
-    // §5.1, and the module doc's table: the cutover reading, said out loud.
-    let resolved = requires.legacy_catalog_cutover();
+    // §5.1, and the module doc's table: the cutover reading, said out loud —
+    // now only for a producer whose build cannot spell the keys at all.
+    let resolved = requires.granted_for_deployed(vocabulary);
     let widened: Vec<&'static str> = resolved
         .to_entries()
         .into_iter()
@@ -364,6 +405,29 @@ pub fn mint_release(
         .collect();
     if !widened.is_empty() {
         notes.push(MintNote::RequiresWidenedByTheCutover { words: widened });
+    }
+    // ⛔⛔ **The declaration is true and the WORD is lagging** — DRAFT 4 §5.1
+    // binds `worker` to a worker started from a shipped file and makes a
+    // `blob:` worker `eval`, and every one of the six declarers starts its
+    // worker from a `blob:` because a one-document payload has no other URL
+    // (`A-111`). Arch's words: *"the six `x-worker` apps are `eval` until their
+    // workers ship as files."*
+    //
+    // ⚠ **Reported, never rewritten.** Minting `eval` off an `x-worker` key
+    // would be deriving the single widest capability in the vocabulary from a
+    // narrower declaration — §7's *declared, never derived* (`APP-22`), and
+    // `eval` is the one a host **[SHOULD]** disclose before running. The fix is
+    // the publisher's (declare `eval`, or ship the workers as files, per arch's
+    // own interim) and it is routed; what is ours is to say so at the one moment
+    // a publisher is looking at the output.
+    //
+    // ⚠ **Keyed on what the PUBLISHER declared, not on what was resolved.** The
+    // widened arm grants `worker` to every app in a pre-`AP-16` catalog
+    // including the 49 that start none, and telling a publisher *"your
+    // calculator's worker should be `eval`"* is noise about a word they never
+    // wrote — the widening note beside it already says the word is not theirs.
+    if requires.worker {
+        notes.push(MintNote::WorkerIsEvalUntilItShipsAsAFile);
     }
 
     let saves_format = saves.then(|| {
@@ -446,7 +510,11 @@ pub fn mint_set(
 ) -> Result<(Vec<MintedApp>, AppCatalog, Vec<MintRefusal>), R7Violation> {
     let mut minted = Vec::new();
     let mut refusals = Vec::new();
-    mint_into(publisher, ing, declarations, &mut minted, &mut refusals);
+    // ⚠ **Derived from this ONE set, which is the best this signature can do
+    // and is why every caller is a fixture or a test.** The honest unit is the
+    // publisher's whole build ([`mint_publication`]) — see the warning there.
+    let vocabulary = ing.catalog.vocabulary();
+    mint_into(publisher, ing, declarations, vocabulary, &mut minted, &mut refusals);
     let catalog = AppCatalog::listing(
         publisher,
         content_namespace_for(publisher),
@@ -484,8 +552,26 @@ pub fn mint_publication(
 ) -> Result<(Vec<MintedApp>, AppCatalog, Vec<MintRefusal>), R7Violation> {
     let mut minted = Vec::new();
     let mut refusals = Vec::new();
+    // ⭐⭐ **Derived ACROSS EVERY SET, and the per-set spelling is a live bug
+    // this nearly shipped** (`B-82`, caught 2026-11-05 before it landed).
+    //
+    // `CatalogVocabulary` answers *can this producer's build say `wasm` and
+    // `worker` at all*, and that is a property of **the build**, never of a set.
+    // All six declarers in `entity-apps`' corpus are `type: "tool"` ⇒ the
+    // `apps` set, so a vocabulary derived per set reads the `games` set as
+    // *"cannot say the words"* and **widens all 17 canvas games** — the exact
+    // over-grant this row exists to retire, reintroduced for a third of the
+    // corpus, and silently: nothing refuses, nothing logs, the games simply get
+    // two capabilities none of them asked for.
+    //
+    // ⇒ `AP78` in one line: *adding a dimension to a cached thing — count the
+    // keys that cover it, there is rarely one.* The key is the publisher, and
+    // this loop is where every one of their sets is in scope at once.
+    let vocabulary = crate::app_reach::CatalogVocabulary::of(
+        sets.values().flat_map(|ing| ing.catalog.entries.iter().map(|e| &e.requires)),
+    );
     for ing in sets.values() {
-        mint_into(publisher, ing, &ing.declarations, &mut minted, &mut refusals);
+        mint_into(publisher, ing, &ing.declarations, vocabulary, &mut minted, &mut refusals);
     }
     let catalog = AppCatalog::listing(
         publisher,
@@ -503,6 +589,7 @@ fn mint_into(
     publisher: &str,
     ing: &crate::apps::ingest::IngestedApps,
     declarations: &BTreeMap<String, SourceDeclarations>,
+    vocabulary: crate::app_reach::CatalogVocabulary,
     minted: &mut Vec<MintedApp>,
     refusals: &mut Vec<MintRefusal>,
 ) {
@@ -520,7 +607,7 @@ fn mint_into(
             });
             continue;
         };
-        match mint_release(publisher, entry, decls, html, &ing.assets) {
+        match mint_release(publisher, entry, decls, vocabulary, html, &ing.assets) {
             Ok(app) => minted.push(app),
             Err(why) => refusals.push(MintRefusal { id: entry.id.clone(), why }),
         }
@@ -574,9 +661,28 @@ mod tests {
                 image: None,
                 links: true,
             },
-            requires: Requires { eval: true, wasm: false, worker: false },
+            // ⭐ **All three, since 2026-11-05** — this fixture's whole job is
+            // to declare *everything the deployed shape can carry* (`AP74`), and
+            // `AP-16` added two more things it can carry. Leaving it at `eval`
+            // alone would have left the gate below asserting that two
+            // declarations arrive **which the widening was supplying anyway** —
+            // `AP80`'s shape exactly: a fixture whose two writers are
+            // interchangeable until somebody reads the distinction, and which
+            // stays green while naming the wrong party.
+            requires: Requires { eval: true, wasm: true, worker: true },
         }
     }
+
+    /// ⭐ **The post-`AP-16` normal** — the producer's build declares
+    /// `x-wasm`/`x-worker`, so an absent one is the publisher saying *no* and
+    /// every entry is minted at its word (`B-82`).
+    const DECLARES: crate::app_reach::CatalogVocabulary =
+        crate::app_reach::CatalogVocabulary::DeclaresCodeCapabilities;
+
+    /// ⏳ **A producer whose whole build can say neither word** — a dist or a
+    /// catalog from before 2026-11-04. The dated widening's only remaining arm.
+    const PRE: crate::app_reach::CatalogVocabulary =
+        crate::app_reach::CatalogVocabulary::PreCodeCapabilities;
 
     fn declarations() -> SourceDeclarations {
         SourceDeclarations::from_manifest(
@@ -609,7 +715,7 @@ mod tests {
         let entry = declares_everything();
         let assets = vec![one_bundle("tinycore", "image")];
         let app =
-            mint_release(PUB, &entry, &declarations(), "<!doctype html><title>tc</title>", &assets)
+            mint_release(PUB, &entry, &declarations(), DECLARES, "<!doctype html><title>tc</title>", &assets)
                 .expect("a fully-declaring app mints");
         let r = &app.release;
 
@@ -696,7 +802,7 @@ mod tests {
     fn the_requires_widening_is_carried_as_a_note_on_every_app_it_touches() {
         let plain = AppEntry { id: "war".into(), ..Default::default() };
         let decls = SourceDeclarations { version: Some("1".into()), ..Default::default() };
-        let app = mint_release(PUB, &plain, &decls, "<!doctype html>", &[]).unwrap();
+        let app = mint_release(PUB, &plain, &decls, PRE, "<!doctype html>", &[]).unwrap();
         assert_eq!(app.release.requires_words, ["wasm", "worker"]);
         assert_eq!(
             app.notes,
@@ -712,13 +818,80 @@ mod tests {
             requires: Requires { eval: true, wasm: false, worker: false },
             ..Default::default()
         };
-        let app = mint_release(PUB, &evals, &decls, "<!doctype html>", &[]).unwrap();
+        let app = mint_release(PUB, &evals, &decls, PRE, "<!doctype html>", &[]).unwrap();
         assert_eq!(app.release.requires_words, ["eval", "wasm", "worker"]);
         assert_eq!(
             app.notes,
             vec![MintNote::RequiresWidenedByTheCutover { words: vec!["wasm", "worker"] }],
             "eval is the publisher's; the other two are the cutover's"
         );
+    }
+
+    /// ⛔⛔ **The trap `B-82` nearly shipped, as a gate.**
+    ///
+    /// `CatalogVocabulary` asks *can this producer's build say the words* — a
+    /// property of **the build**, not of a set. Every declarer in `entity-apps`'
+    /// corpus is `type: "tool"` ⇒ the `apps` set, so a vocabulary derived
+    /// **per set** reads the `games` set as pre-`AP-16` and widens all 17 canvas
+    /// games: the exact over-grant this row retires, silently reintroduced for a
+    /// third of the corpus, with nothing refusing and nothing logging.
+    ///
+    /// ⇒ [`mint_publication`] derives it across every set, and this is the gate
+    /// that fails if somebody "simplifies" it back into [`mint_set`]'s loop
+    /// (`AP78`: *count the keys that cover it, there is rarely one*).
+    #[test]
+    fn a_publishers_vocabulary_spans_every_set_so_a_silent_set_is_not_widened() {
+        let mut sets = crate::apps::ingest::IngestedSets::new();
+
+        // The `apps` set: one declarer, as `entity-apps` ships.
+        let mut apps = crate::apps::ingest::IngestedApps::default();
+        apps.catalog.entries.push(AppEntry {
+            id: "alpine".into(),
+            requires: Requires { eval: false, wasm: true, worker: true },
+            ..Default::default()
+        });
+        apps.bundles.push(("alpine".into(), AppBundle::new("<!doctype html>")));
+
+        // The `games` set: **not one declarer**, which is the real corpus.
+        let mut games = crate::apps::ingest::IngestedApps::default();
+        games.catalog.entries.push(AppEntry { id: "war".into(), ..Default::default() });
+        games.bundles.push(("war".into(), AppBundle::new("<!doctype html>")));
+
+        for (set, mut ing) in [("apps", apps), ("games", games)] {
+            ing.declarations = ing
+                .catalog
+                .entries
+                .iter()
+                .map(|e| {
+                    (
+                        e.id.clone(),
+                        SourceDeclarations { version: Some("1".into()), ..Default::default() },
+                    )
+                })
+                .collect();
+            sets.insert(set.to_string(), ing);
+        }
+
+        let (minted, _, refusals) =
+            mint_publication(PUB, None, &sets).expect("no R7 violation");
+        assert!(refusals.is_empty(), "{refusals:?}");
+        assert_eq!(minted.len(), 2);
+
+        let war = minted.iter().find(|m| m.release.id == "war").expect("the game minted");
+        assert!(
+            war.release.requires_words.is_empty(),
+            "⛔ the games set was widened because its own catalog declares nothing: {:?}",
+            war.release.requires_words
+        );
+        assert!(
+            !war.notes.iter().any(|n| matches!(n, MintNote::RequiresWidenedByTheCutover { .. })),
+            "{:?}",
+            war.notes
+        );
+
+        // …and the declarer in the other set still gets exactly what it said.
+        let alpine = minted.iter().find(|m| m.release.id == "alpine").unwrap();
+        assert_eq!(alpine.release.requires_words, ["wasm", "worker"]);
     }
 
     /// ⛔ **A release with no `version` is refused, not labelled.** Both roads
@@ -728,7 +901,7 @@ mod tests {
     fn no_version_refuses_the_app_and_names_which_input_is_missing() {
         let entry = declares_everything();
         let empty = SourceDeclarations::default();
-        let got = mint_release(PUB, &entry, &empty, "<!doctype html>", &[]);
+        let got = mint_release(PUB, &entry, &empty, DECLARES, "<!doctype html>", &[]);
         assert!(
             matches!(&got, Err(MintError::NoVersion(id)) if id == "tinycore"),
             "{:?}",
@@ -817,6 +990,7 @@ mod tests {
                 PUB,
                 &AppEntry { id: "calc".into(), ..Default::default() },
                 &SourceDeclarations { version: Some("1".into()), ..Default::default() },
+                DECLARES,
                 "<!doctype html>",
                 &[],
             )
@@ -841,7 +1015,7 @@ mod tests {
             ..Default::default()
         };
         let decls = SourceDeclarations { version: Some("1".into()), ..Default::default() };
-        let got = mint_release(PUB, &entry, &decls, "<!doctype html>", &[one_bundle("alpine", "alpine-3.21")]);
+        let got = mint_release(PUB, &entry, &decls, DECLARES, "<!doctype html>", &[one_bundle("alpine", "alpine-3.21")]);
         assert!(
             matches!(&got, Err(MintError::Dataset { id, why: DatasetError::BundleNameIsNotADatasetName(b) })
                 if id == "alpine" && b == "alpine-3.21"),
@@ -871,6 +1045,7 @@ mod tests {
             PUB,
             &AppEntry { id: "calc".into(), ..Default::default() },
             &SourceDeclarations { version: Some("9".into()), ..Default::default() },
+            DECLARES,
             "<!doctype html>",
             &[],
         )
@@ -885,8 +1060,8 @@ mod tests {
     fn minting_the_same_app_twice_produces_the_same_release_hash() {
         let entry = declares_everything();
         let assets = vec![one_bundle("tinycore", "image")];
-        let once = mint_release(PUB, &entry, &declarations(), "<html>", &assets).unwrap();
-        let twice = mint_release(PUB, &entry, &declarations(), "<html>", &assets).unwrap();
+        let once = mint_release(PUB, &entry, &declarations(), DECLARES, "<html>", &assets).unwrap();
+        let twice = mint_release(PUB, &entry, &declarations(), DECLARES, "<html>", &assets).unwrap();
         assert_eq!(once.entity.content_hash, twice.entity.content_hash);
         assert_eq!(once.entity.data, twice.entity.data);
     }
@@ -926,6 +1101,17 @@ mod tests {
         };
         let dist = std::path::PathBuf::from(dist);
         let sets = crate::apps::ingest::read_dist(&dist).expect("the dist reads");
+        // ⛔⛔ **Derived across EVERY set, and this instrument used to call
+        // `mint_set` per set — which would have measured the bug rather than the
+        // corpus.** All six declarers are `type: "tool"`, so a per-set
+        // vocabulary reads the `games` set as pre-`AP-16` and reports 17 apps
+        // widened that are not. ⚠ `mint_publication` is the production spelling
+        // and gets this right; the instrument has to agree with it or the number
+        // it prints is about neither the corpus nor the code (`AP78`).
+        let vocabulary = crate::app_reach::CatalogVocabulary::of(
+            sets.values().flat_map(|ing| ing.catalog.entries.iter().map(|e| &e.requires)),
+        );
+        println!("mint: catalog vocabulary across every set = {vocabulary:?}");
         let mut total = (0usize, 0usize);
         for (set, ing) in &sets {
             let decls: BTreeMap<String, SourceDeclarations> = ing
@@ -934,8 +1120,16 @@ mod tests {
                 .iter()
                 .filter_map(|e| read_source_declarations(&dist, &e.id).map(|d| (e.id.clone(), d)))
                 .collect();
-            let (minted, catalog, refusals) =
-                mint_set(PUB, Some("measurement".into()), ing, &decls).expect("no R7 violation");
+            let mut minted = Vec::new();
+            let mut refusals = Vec::new();
+            mint_into(PUB, ing, &decls, vocabulary, &mut minted, &mut refusals);
+            let catalog = AppCatalog::listing(
+                PUB,
+                content_namespace_for(PUB),
+                Some("measurement".into()),
+                minted.iter().map(|m| (&m.release, m.entity.content_hash)),
+            )
+            .expect("no R7 violation");
             total.0 += minted.len();
             total.1 += refusals.len();
             let datasets: usize = minted.iter().map(|m| m.release.datasets.len()).sum();
@@ -949,10 +1143,21 @@ mod tests {
                         .any(|n| matches!(n, MintNote::RequiresWidenedByTheCutover { .. }))
                 })
                 .count();
+            // ⭐ The two counts `B-82` is about: how many releases carry each
+            // word, which is the number that used to be 55/55 for both.
+            let declares_wasm = minted
+                .iter()
+                .filter(|m| m.release.requires_words.iter().any(|w| w == "wasm"))
+                .count();
+            let declares_worker = minted
+                .iter()
+                .filter(|m| m.release.requires_words.iter().any(|w| w == "worker"))
+                .count();
             let payload_bytes: usize = content_closure(&minted).iter().map(|e| e.data.len()).sum();
             println!(
                 "mint[{set}]: {} entries → {} minted, {} refused · {datasets} dataset(s) · \
                  {handles} handle(s) · {mounts} mount(s) · {widened} widened by the cutover · \
+                 {declares_wasm} declare wasm · {declares_worker} declare worker · \
                  catalog {} entries · content {:.2} MiB",
                 ing.catalog.entries.len(),
                 minted.len(),

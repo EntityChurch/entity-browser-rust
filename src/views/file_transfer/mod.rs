@@ -64,7 +64,7 @@ impl FileTransferWindow {
             peers,
             crate::ops::ExecuteRequest {
                 peer_id: self.peer_id.clone(),
-                handler_uri: format!("entity://{}/local/files", target),
+                handler_uri: crate::local_files::handler_uri(target),
                 operation: "list".into(),
                 params: None,
                 resource: Some(resource),

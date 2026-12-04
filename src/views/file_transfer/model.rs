@@ -15,10 +15,22 @@ use crate::window::WindowId;
 use super::browse::{FsBrowseCache, FsChild};
 use super::output::{FileTransferOutput, OwnOffer, TargetAccess, TargetOption};
 
-/// Tree prefix the backend peer exposes its share at. Mirrors the backend's
-/// `SHARE_PREFIX` (`src-tauri/src/lib.rs`); kept in one const here on the
-/// app side. Always ends with `/`.
-pub const SHARE_PREFIX: &str = "local/files/shared/";
+/// Tree prefix the backend peer exposes its share at. Always ends with `/`.
+///
+/// ⭐ **Re-exported, not defined** (`B-75` increment 1): the app-side value was
+/// in **two** modules with the same literal — here and
+/// `views::system_overview::model` — which is the shape that lets one move and
+/// the other not. Both now name [`crate::local_files::SHARE_PREFIX`].
+///
+/// ⚠ **The backend's own `SHARE_PREFIX` is still a separate declaration**, in a
+/// workspace-excluded crate that cannot import this one, and it is the
+/// authoritative one — it is the path the backend actually mounts. ✅ **`B-89`
+/// closed the drift channel without merging them:**
+/// `tools/share-prefix-check.py` (in `make lint`) compares that const, this
+/// one, and the grant scope in `src-tauri/src/manager_grant.rs` that
+/// *authorizes* the read, and refuses when they differ. Absence of any of the
+/// three is a failure too, not a pass (`AP77`).
+pub use crate::local_files::SHARE_PREFIX;
 
 /// Default file to pull — the backend seeds this so a fresh pairing always
 /// has something to transfer.
@@ -36,7 +48,7 @@ fn classify_target_access(messages: &[String], target: &str) -> Option<bool> {
     if target.is_empty() {
         return None;
     }
-    let needle = format!("entity://{}/local/files", target);
+    let needle = crate::local_files::handler_uri(target);
     for msg in messages.iter().rev() {
         if !msg.contains(&needle) {
             continue;
@@ -59,60 +71,43 @@ fn classify_target_access(messages: &[String], target: &str) -> Option<bool> {
     None
 }
 
-/// Decode a `local/files` `list` result (a `TYPE_DIRECTORY` entity) into its
-/// child entries. The body is CBOR `{ path, children: [{ name, entity_path,
-/// entry_type, size }], .. }` (`entity-core-rust` `local-files/types.rs`).
-/// `relpath` is `entity_path` minus the share prefix so the tree roots at the
-/// share. Malformed/foreign entries are skipped (best-effort, never panics).
+/// Map a `local/files` `list` result (a `TYPE_DIRECTORY` body) onto the browse
+/// surface's own rows. `relpath` is `entity_path` minus the share prefix, so the
+/// tree roots at the share.
+///
+/// ⭐ **This used to decode the wire shape BY HAND** — a second expression of
+/// `DirectoryData`/`DirectoryEntryData`, written against a doc comment that
+/// cited `entity-core-rust local-files/types.rs` as its source. Found while
+/// writing `B-75` increment 1, which is the increment whose whole job is to
+/// stop hand-spelling these nouns: the census of *"five parallel file models"*
+/// (`ROUTING-2026-11-04-e` §2) did not count this one, because it is not a
+/// model — it is a **decoder**, of somebody else's record, and it had drifted
+/// into being the sixth.
+///
+/// ⇒ the decode is now [`crate::local_files::read_directory_body`] and what is
+/// left here is the **mapping**, which is genuinely this surface's business:
+/// stripping the share prefix and deciding what an `FsChild` is.
+///
+/// ⚠ Still best-effort and still never panics: an unreadable body is an empty
+/// listing, and an unaddressable row is dropped (both rules now live in the
+/// decoder, with their own gates).
 pub(crate) fn decode_listing(data: &[u8]) -> Vec<FsChild> {
-    let Ok(value) = ciborium::from_reader::<ciborium::Value, _>(data) else {
+    let Ok(dir) = crate::local_files::read_directory_body(data) else {
         return Vec::new();
     };
-    let Some(map) = value.as_map() else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for (k, v) in map {
-        if k.as_text() != Some("children") {
-            continue;
-        }
-        let Some(arr) = v.as_array() else { continue };
-        for child in arr {
-            let Some(cm) = child.as_map() else { continue };
-            let (mut name, mut entity_path, mut entry_type) =
-                (String::new(), String::new(), String::new());
-            let mut size = None;
-            for (ck, cv) in cm {
-                match (ck.as_text(), cv) {
-                    (Some("name"), ciborium::Value::Text(s)) => name = s.clone(),
-                    (Some("entity_path"), ciborium::Value::Text(s)) => entity_path = s.clone(),
-                    (Some("entry_type"), ciborium::Value::Text(s)) => entry_type = s.clone(),
-                    (Some("size"), ciborium::Value::Integer(i)) => {
-                        size = u64::try_from(i128::from(*i)).ok();
-                    }
-                    _ => {}
-                }
-            }
-            if name.is_empty() || entity_path.is_empty() {
-                continue;
-            }
-            let relpath = entity_path
-                .strip_prefix(SHARE_PREFIX)
-                .unwrap_or(&entity_path)
-                .to_string();
-            out.push(FsChild {
-                name,
-                relpath,
-                full_path: entity_path,
-                is_dir: entry_type == "directory",
-                size,
-                // A share listing is never an offer — the two sources meet in
-                // the cache, not here.
-                offer_blob: None,
-            });
-        }
-    }
-    out
+    dir.children
+        .into_iter()
+        .map(|c| FsChild {
+            relpath: c.entity_path.strip_prefix(SHARE_PREFIX).unwrap_or(&c.entity_path).to_string(),
+            name: c.name,
+            is_dir: c.entry_type == "directory",
+            size: c.size,
+            full_path: c.entity_path,
+            // A share listing is never an offer — the two sources meet in the
+            // cache, not here.
+            offer_blob: None,
+        })
+        .collect()
 }
 
 /// Every device this profile has connected to, with whether it is reachable

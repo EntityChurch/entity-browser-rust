@@ -49,6 +49,30 @@
 //! value**, and the degradation it accepts is named there. Routed to arch as
 //! `A-113`; this is the host-side answer while that is open.
 //!
+//! ## ⭐⭐ Several publishers, one list — and R1 arrives with it (`B-76`)
+//!
+//! The list spans **every** registered publisher ([`crate::views::games::app_sources`]),
+//! because the publisher travels with the app and a deployment that registers
+//! three origins has three publishers' apps to show. Everything here was built
+//! for that; what the fan-out newly makes *reachable* is **R1**:
+//!
+//! > **R1** An app's identity is `{publisher, id}` … Two publishers' apps with
+//! > the same `id` are different apps.
+//!
+//! So two publishers listing `chess` is **two cards, both kept** — suppressing
+//! one would be the defect R1 names. Three consequences, each paid for here:
+//!
+//! 1. [`LauncherApp::selection_key`] carries the publisher, so a click names
+//!    one app. The unqualified forms a persisted selection holds still resolve
+//!    ([`Launcher::find`]);
+//! 2. the shadow rule is matched **per publisher** — without that, P's §2 entry
+//!    silently suppresses Q's deployed app of the same id;
+//! 3. ⛔ **their private state still collides.** [`LauncherApp::key`] — and
+//!    every save path under it — is keyed by `id` alone, which is exactly R12's
+//!    *unattributed* population. That is `B-74`, it moves a person's bytes (R8),
+//!    and it is not done here. [`LauncherNote::IdClaimedBySeveralPublishers`]
+//!    exists so the gap is **loud** instead of latent.
+//!
 //! ## What this module does NOT decide
 //!
 //! Whether an app can run (that is [`crate::apps::view`] and R4), what is
@@ -68,7 +92,8 @@ use crate::peers::Peers;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SetOrigin {
     pub set: &'static str,
-    /// The publisher this set resolved to (`crate::views::games::app_source`).
+    /// One publisher this set's apps may come from
+    /// (`crate::views::games::app_sources`, which emits one row per publisher).
     pub apps_peer: String,
     /// Its origin, when it is not this profile's own tree.
     pub origin: Option<String>,
@@ -84,7 +109,15 @@ pub enum AppPin {
     /// nothing pinning them. That is `AP30`'s cache shape and §2 exists to
     /// replace it; it is carried whole because every one of those fields has a
     /// live reader today.
-    Deployed(Box<AppEntry>),
+    ///
+    /// ⭐ **The second field is the catalog's own vocabulary**, carried because
+    /// the entry alone cannot answer the question it decides: an absent `x-wasm`
+    /// means *the publisher said no* in a catalog that speaks the key and *the
+    /// shape could not say it* in one that does not, and those grant different
+    /// policies ([`crate::app_reach::Requires::granted_for_deployed`], `B-82`).
+    /// It rides here rather than on [`LauncherApp`] because it is meaningless on
+    /// the [`Self::Release`] arm — a release declares `requires` outright.
+    Deployed(Box<AppEntry>, crate::app_reach::CatalogVocabulary),
     /// §2.4: the **authoritative** release hash (R3). Nothing else from the
     /// catalog entry decides anything — the display copies here are display
     /// copies, and `crate::apps::view::read_app` reads the declarations off the
@@ -97,7 +130,7 @@ impl AppPin {
     /// the fact that makes a returning profile's app code unverifiable.
     pub fn release(&self) -> Option<Hash> {
         match self {
-            Self::Deployed(_) => None,
+            Self::Deployed(..) => None,
             Self::Release(h) => Some(*h),
         }
     }
@@ -105,7 +138,7 @@ impl AppPin {
     /// Which shape this app was read from, for the surface and the gates.
     pub fn shape(&self) -> Shape {
         match self {
-            Self::Deployed(_) => Shape::Deployed,
+            Self::Deployed(..) => Shape::Deployed,
             Self::Release(_) => Shape::Application,
         }
     }
@@ -149,10 +182,74 @@ pub struct LauncherApp {
 }
 
 impl LauncherApp {
-    /// `"{set}/{id}"` — the window's selection vocabulary, and the key its
-    /// view-state persists.
+    /// `"{set}/{id}"` — **per-app private state this host keys by `id` alone**,
+    /// which is R12's *unattributed* population by definition.
+    ///
+    /// ⚠ **Publisher-blind, and deliberately left so.** Its one caller is the
+    /// window's per-app size key, and R12 makes the key for per-app private
+    /// state the full `{publisher, id}` — so this is wrong by the convention.
+    /// It is not fixed here because fixing it **moves a key a returning person's
+    /// state already lives under**, which is `B-74`'s whole subject (R8: *the
+    /// publisher's bytes can be fetched again; the person's cannot*), and
+    /// [`crate::apps::identity::rekey_decision`] is the pure function that
+    /// decides it. A silent re-key is exactly R12's [MUST NOT].
+    ///
+    /// ⇒ Use [`Self::selection_key`] for anything that has to tell two
+    /// publishers' same-`id` apps apart. That one is new state, so it carries
+    /// the publisher from the start.
     pub fn key(&self) -> String {
         format!("{}/{}", self.set, self.id)
+    }
+
+    /// `"{set}/{id}@{publisher}"` — **what names ONE app when several
+    /// publishers are listed** (R1: *two publishers' apps with the same `id`
+    /// are different apps*).
+    ///
+    /// ⚠ **`@` because an app id cannot contain one** ([`crate::apps::release::is_app_id`]
+    /// is `[a-z0-9-]`) and neither can a Base58 peer-id, so the split is exact.
+    /// R12's `{id}-{h}` form is **not** reused here on purpose: `-` is legal
+    /// inside an id (`world-weather`, `tiny-core-linux`), so that form is
+    /// unambiguous to *write* and not to *parse back*, which is all a storage
+    /// path ever needs and not enough for a selection.
+    ///
+    /// ⭐ **Always qualified, never only-when-ambiguous.** A key whose shape
+    /// depended on whether a sibling entry happened to exist is a value whose
+    /// meaning changes with unrelated state — and it would be written by the
+    /// render that could see the sibling and read by one that could not.
+    /// [`Launcher::find`] accepts the unqualified forms a persisted selection
+    /// already carries, so nothing has to be migrated.
+    pub fn selection_key(&self) -> String {
+        selection_key(self.set, &self.id, &self.publisher)
+    }
+}
+
+/// [`LauncherApp::selection_key`] from loose parts — **the one place the
+/// selection vocabulary is spelled.**
+///
+/// ⚠ It exists as a free function because the *writer* is `dom::games`, which
+/// renders a display slice ([`crate::dom::games::GridCard`]) and not a
+/// `LauncherApp`. Spelling the format string there instead would be a contract
+/// between two files that no compiler maintains — this crate has two of those
+/// already (the routing mirror, the frame wedge), each carrying a note telling
+/// the next reader to grep both together. One function means there is nothing to
+/// grep.
+pub fn selection_key(set: &str, id: &str, publisher: &str) -> String {
+    format!("{set}/{id}@{publisher}")
+}
+
+/// Split a selection's id part into `(id, Some(publisher))` or `(id, None)`.
+///
+/// The one place the `@` vocabulary is parsed, so the three accepted forms
+/// cannot drift between [`Launcher::find`] and anything else that needs them.
+fn split_publisher(id_part: &str) -> (&str, Option<&str>) {
+    match id_part.split_once('@') {
+        Some((id, publisher)) if !id.is_empty() && !publisher.is_empty() => (id, Some(publisher)),
+        // A trailing or leading `@` is a malformed key; treat it as the
+        // unqualified form rather than matching nothing, for the same reason
+        // `parse_selection` returns a bare id instead of refusing — a returning
+        // person should land on their app, not on the grid for a reason they
+        // cannot see.
+        _ => (id_part, None),
     }
 }
 
@@ -164,10 +261,25 @@ impl LauncherApp {
 pub enum LauncherNote {
     /// A §2.4 entry that could not be read (the id when it had one).
     Unreadable { publisher: String, id: Option<String>, why: EntryError },
-    /// Two listings describe the same `{set}/{id}` and this one lost. The
-    /// winner's shape is named so *"why is this app's old icon showing"* has an
-    /// answer.
-    Shadowed { set: &'static str, id: String, loser: Shape, winner: Shape },
+    /// **One publisher** described the same `{set}/{id}` in two shapes and this
+    /// one lost. The winner's shape is named so *"why is this app's old icon
+    /// showing"* has an answer.
+    ///
+    /// ⚠ `publisher` is not decoration: once the list spans publishers, *"both
+    /// shapes list `chess`"* is only a statement about a shape if it says
+    /// **whose** `chess`.
+    Shadowed { set: &'static str, id: String, publisher: String, loser: Shape, winner: Shape },
+    /// ⭐ **Several publishers list the same `id` in the same set** — R1's own
+    /// case (*"otherwise the second publisher of `calculator` overwrites the
+    /// first everywhere"*), reachable for the first time now that the list
+    /// spans every registered publisher.
+    ///
+    /// ⚠ **Both are KEPT.** R1 makes them different apps, so suppressing one
+    /// would be the bug, not the fix — [`LauncherApp::selection_key`] is what
+    /// tells them apart. This note exists because the two still key the same
+    /// *private state* (`LauncherApp::key`, R12-unattributed, `B-74`), and an
+    /// operator deserves to know before two apps share one save.
+    IdClaimedBySeveralPublishers { set: &'static str, id: String, publishers: Vec<String> },
 }
 
 impl std::fmt::Display for LauncherNote {
@@ -177,10 +289,17 @@ impl std::fmt::Display for LauncherNote {
                 Some(id) => write!(f, "{publisher}'s catalog entry {id:?} could not be read: {why}"),
                 None => write!(f, "an entry in {publisher}'s catalog could not be read: {why}"),
             },
-            Self::Shadowed { set, id, loser, winner } => write!(
+            Self::Shadowed { set, id, publisher, loser, winner } => write!(
                 f,
-                "{set}/{id} is listed in both shapes; the {winner:?} listing is used and the \
-                 {loser:?} one is not"
+                "{publisher} lists {set}/{id} in both shapes; the {winner:?} listing is used and \
+                 the {loser:?} one is not"
+            ),
+            Self::IdClaimedBySeveralPublishers { set, id, publishers } => write!(
+                f,
+                "{} publishers each list {set}/{id} ({}) — R1 makes them different apps and both \
+                 are shown, but this host still keys their saves by id alone (R12, B-74)",
+                publishers.len(),
+                publishers.join(", "),
             ),
         }
     }
@@ -196,20 +315,33 @@ pub struct Launcher {
 }
 
 impl Launcher {
-    /// The app a `"{set}/{id}"` selection names, or `None` for the grid.
+    /// The app a selection names, or `None` for the grid. **Three forms, and
+    /// the two unqualified ones are what a persisted selection carries:**
     ///
-    /// Accepts the **bare id** written by the pre-merge Games / Apps windows
-    /// too, resolving its set in [`paths::APP_SETS`] order — the same two forms
-    /// `crate::views::games::parse_selection` has always taken.
+    /// | form | written by |
+    /// |---|---|
+    /// | `{set}/{id}@{publisher}` | ⭐ every card today ([`LauncherApp::selection_key`]) — the only form that names one app when several publishers are listed (R1) |
+    /// | `{set}/{id}` | a card drawn before the list spanned publishers |
+    /// | `{id}` | the pre-merge Games / Apps windows |
+    ///
+    /// ⚠ **An unqualified selection with several publishers' apps under that id
+    /// resolves to the first in list order**, which is publisher-id sorted and
+    /// therefore stable across renders — not *correct*, because nothing in the
+    /// stored value says which was meant. It is the honest reading of a value
+    /// written when the question could not be asked, and it beats bouncing a
+    /// returning person to the grid. The first qualified click rewrites it.
     pub fn find(&self, selection: &str) -> Option<&LauncherApp> {
-        let (want_set, want_id) = match selection.split_once('/') {
+        let (want_set, id_part) = match selection.split_once('/') {
             Some((s, i)) if !i.is_empty() => (s, i),
             _ if !selection.is_empty() => ("", selection),
             _ => return None,
         };
-        self.apps
-            .iter()
-            .find(|a| a.id == want_id && (want_set.is_empty() || a.set == want_set))
+        let (want_id, want_publisher) = split_publisher(id_part);
+        self.apps.iter().find(|a| {
+            a.id == want_id
+                && (want_set.is_empty() || a.set == want_set)
+                && want_publisher.is_none_or(|p| a.publisher == p)
+        })
     }
 
     /// Whether any app came off the §2 shape — what a surface uses to say which
@@ -292,17 +424,61 @@ pub fn read_launcher(peers: &Peers, me: &str, sources: &[SetOrigin]) -> Launcher
     }
 
     // ── the deployed shape, per set ────────────────────────────────────────
+    //
+    // ⭐⭐ **Read every deployed catalog FIRST, because the one bit the player
+    // needs is not answerable from the catalog in front of it** (`B-82`).
+    //
+    // [`crate::app_reach::CatalogVocabulary`] asks *can this producer's build
+    // say `wasm` and `worker` at all* — and a deployed catalog is keyed by
+    // **(publisher, set)** while the answer is a property of the **publisher's
+    // build**. At `entity-apps` `fc6b7f343` all six declarers are
+    // `type: "tool"` ⇒ the `apps` set, so deriving this per catalog reads the
+    // `games` catalog as *"cannot say the words"* and **widens all 17 canvas
+    // games** — the over-grant this change exists to retire, silently
+    // reintroduced for a third of the corpus.
+    //
+    // ⇒ `AP78`: *adding a dimension to a cached thing — count the keys that
+    // cover it, there is rarely one.* The key is the publisher.
+    //
+    // ⚠ **Per publisher, NOT across all of them.** One publisher shipping
+    // `x-wasm` must not narrow another publisher's older catalog — that is
+    // `B-76`'s lesson one field over: the moment this list fanned out past a
+    // single publisher, anything not keyed by publisher started crossing
+    // between them.
+    let mut catalogs: Vec<(&SetOrigin, DeployedCatalog)> = Vec::new();
     for src in sources {
-        let Some(entity) = peers.get_entity(me, &paths::catalog_path(&src.apps_peer, src.set))
-        else {
-            continue;
-        };
-        for entry in DeployedCatalog::from_entity(&entity).entries {
+        if let Some(entity) = peers.get_entity(me, &paths::catalog_path(&src.apps_peer, src.set)) {
+            catalogs.push((src, DeployedCatalog::from_entity(&entity)));
+        }
+    }
+    let vocabulary_of = |publisher: &str| {
+        crate::app_reach::CatalogVocabulary::of(
+            catalogs
+                .iter()
+                .filter(|(s, _)| s.apps_peer == publisher)
+                .flat_map(|(_, c)| c.entries.iter().map(|e| &e.requires)),
+        )
+    };
+
+    for (src, catalog) in &catalogs {
+        let vocabulary = vocabulary_of(&src.apps_peer);
+        for entry in catalog.entries.iter().cloned() {
             // ⭐ The new shape wins — see the module doc.
-            if let Some(won) = out.iter().find(|a| a.set == src.set && a.id == entry.id) {
+            //
+            // ⚠ **Matched on the PUBLISHER too, and it was not before.** The
+            // rule is *one publisher described in two shapes*; without the
+            // publisher it also fires across publishers, and then P's §2 entry
+            // silently suppresses Q's deployed app of the same id — which R1
+            // says is a different app. Unreachable while the list showed one
+            // publisher; reachable the moment it fanned out (`B-76`).
+            if let Some(won) = out
+                .iter()
+                .find(|a| a.set == src.set && a.id == entry.id && a.publisher == src.apps_peer)
+            {
                 notes.push(LauncherNote::Shadowed {
                     set: src.set,
                     id: entry.id.clone(),
+                    publisher: src.apps_peer.clone(),
                     loser: Shape::Deployed,
                     winner: won.pin.shape(),
                 });
@@ -318,7 +494,7 @@ pub fn read_launcher(peers: &Peers, me: &str, sources: &[SetOrigin]) -> Launcher
                 glyph: entry.glyph.clone(),
                 icon: entry.icon.clone(),
                 category: entry.category.clone(),
-                pin: AppPin::Deployed(Box::new(entry)),
+                pin: AppPin::Deployed(Box::new(entry), vocabulary),
             });
         }
     }
@@ -326,7 +502,41 @@ pub fn read_launcher(peers: &Peers, me: &str, sources: &[SetOrigin]) -> Launcher
     // Set order, then each catalog's own order within a set — `push` order is
     // already the catalog's, so this only has to be stable.
     out.sort_by_key(|a| paths::APP_SETS.iter().position(|s| *s == a.set).unwrap_or(usize::MAX));
+
+    // ⭐ R1's case, DERIVED from the list we actually built rather than from
+    // what the caller passed us (`AP77`: a check that lists its own population
+    // goes quiet the day the population moves). Reachable only since the list
+    // spans every registered publisher — one publisher cannot collide with
+    // itself, because a §2.4 catalog is a map keyed by id.
+    notes.extend(id_collisions(&out));
+
     Launcher { apps: out, notes }
+}
+
+/// One note per `{set}/{id}` that more than one publisher claims.
+///
+/// Pure and over the FINAL list, so it covers both shapes and every source —
+/// and so it cannot disagree with what the grid renders.
+fn id_collisions(apps: &[LauncherApp]) -> Vec<LauncherNote> {
+    let mut seen: Vec<(&'static str, &str, Vec<String>)> = Vec::new();
+    for a in apps {
+        match seen.iter_mut().find(|(set, id, _)| *set == a.set && *id == a.id.as_str()) {
+            Some((_, _, publishers)) => {
+                if !publishers.contains(&a.publisher) {
+                    publishers.push(a.publisher.clone());
+                }
+            }
+            None => seen.push((a.set, &a.id, vec![a.publisher.clone()])),
+        }
+    }
+    seen.into_iter()
+        .filter(|(_, _, publishers)| publishers.len() > 1)
+        .map(|(set, id, publishers)| LauncherNote::IdClaimedBySeveralPublishers {
+            set,
+            id: id.to_string(),
+            publishers,
+        })
+        .collect()
 }
 
 /// One §2.4 entry as a launcher row. ⚠ **Display copies only** (§2.4: *"so a
@@ -382,20 +592,47 @@ mod tests {
 
     /// Seed the deployed shape for one set, as `apps::ingest` projects it.
     fn seed_deployed(peers: &Peers, publisher: &str, set: &str, entries: Vec<AppEntry>) {
+        seed_deployed_held_by(peers, publisher, publisher, set, entries)
+    }
+
+    /// ⚠ **`holder` is the store the bytes live IN; `publisher` is whose paths
+    /// they live AT.** The two are the same only for this profile's own apps —
+    /// a foreign publisher's catalog is cached in MY tree at THEIR paths (core
+    /// §1.4), which is what `read_launcher` reads and what every multi-publisher
+    /// test has to stage. Seeding into the publisher's own store instead writes
+    /// somewhere the reader never looks, and the test reds with an empty list.
+    fn seed_deployed_held_by(
+        peers: &Peers,
+        holder: &str,
+        publisher: &str,
+        set: &str,
+        entries: Vec<AppEntry>,
+    ) {
         let catalog = DeployedCatalog { entries };
         for e in &catalog.entries {
             peers.seed_write(
-                publisher,
+                holder,
                 paths::bundle_path(publisher, set, &e.id),
                 AppBundle::new("<!doctype html>").to_entity(),
             );
         }
-        peers.seed_write(publisher, paths::catalog_path(publisher, set), catalog.to_entity());
+        peers.seed_write(holder, paths::catalog_path(publisher, set), catalog.to_entity());
     }
 
     /// Seed the §2 shape **through the minter**, so the reader cannot drift
     /// from the writer (`view.rs`'s rule).
     fn seed_application(peers: &Peers, publisher: &str, entries: Vec<AppEntry>) {
+        seed_application_held_by(peers, publisher, publisher, entries)
+    }
+
+    /// [`seed_application`] with the holder and the publisher split — see
+    /// [`seed_deployed_held_by`] for why they are two things.
+    fn seed_application_held_by(
+        peers: &Peers,
+        holder: &str,
+        publisher: &str,
+        entries: Vec<AppEntry>,
+    ) {
         let mut ing = crate::apps::ingest::IngestedApps::default();
         let mut decls = BTreeMap::new();
         for e in entries {
@@ -410,18 +647,35 @@ mod tests {
             mint_set(publisher, Some("Us".into()), &ing, &decls).expect("no R7 violation");
         assert!(refusals.is_empty(), "{refusals:?}");
         for e in crate::apps::mint::content_closure(&minted) {
-            peers.seed_content(publisher, e);
+            peers.seed_content(holder, e);
         }
         for app in &minted {
-            peers.seed_write(publisher, app.release_path(), app.entity.clone());
+            peers.seed_write(holder, app.release_path(), app.entity.clone());
         }
-        peers.seed_write(publisher, catalog::catalog_path(publisher), cat.to_entity());
+        peers.seed_write(holder, catalog::catalog_path(publisher), cat.to_entity());
     }
 
+    /// This profile's own tree — `origin: None`, the local arm.
     fn sources(me: &str) -> Vec<SetOrigin> {
         paths::APP_SETS
             .iter()
             .map(|set| SetOrigin { set, apps_peer: me.to_string(), origin: None })
+            .collect()
+    }
+
+    /// The `(set x publisher)` product `views::games::set_origins` hands us —
+    /// built the same way here so the model's tests exercise the shape the
+    /// window actually passes, not a tidier one.
+    fn sources_over(publishers: &[&str]) -> Vec<SetOrigin> {
+        paths::APP_SETS
+            .iter()
+            .flat_map(|set| {
+                publishers.iter().map(move |p| SetOrigin {
+                    set,
+                    apps_peer: (*p).to_string(),
+                    origin: Some(format!("http://{p}.example")),
+                })
+            })
             .collect()
     }
 
@@ -442,7 +696,7 @@ mod tests {
         // ⭐ The deployed arm carries the entry itself, because every runtime
         // declaration a legacy app has is on it.
         match &l.find("apps/calculator").unwrap().pin {
-            AppPin::Deployed(e) => assert_eq!(e.size, Some(AppSize { width: Some(640), height: None })),
+            AppPin::Deployed(e, _) => assert_eq!(e.size, Some(AppSize { width: Some(640), height: None })),
             other => panic!("{other:?}"),
         }
         assert!(l.notes.is_empty());
@@ -497,11 +751,133 @@ mod tests {
                 [LauncherNote::Shadowed {
                     set,
                     id,
+                    publisher,
                     loser: Shape::Deployed,
                     winner: Shape::Application
-                }] if *set == paths::APPS_SET && id == "calculator"
+                }] if *set == paths::APPS_SET && id == "calculator" && *publisher == me
             ),
             "{:?}",
+            l.notes
+        );
+    }
+
+    /// ⭐⭐ **`B-76`: three publishers, one grid, every app listed and each
+    /// attributed to the peer whose catalog listed it.**
+    ///
+    /// Falsified by handing `read_launcher` one publisher's `SetOrigin` rows
+    /// instead of three — reds on the count, which is what the single-source
+    /// `app_source` produced for a three-origin deployment.
+    #[tokio::test]
+    async fn several_publishers_merge_into_one_list_each_app_keeping_its_own_publisher() {
+        let peers = Peers::new_direct();
+        let me = peers.primary_peer_id().to_string();
+        let editors = Peers::new_direct().primary_peer_id().to_string();
+        let weather = Peers::new_direct().primary_peer_id().to_string();
+
+        // Two foreign publishers, cached in MY tree at THEIR paths, plus one of
+        // our own — the shape a deployment with three registered origins has.
+        seed_application_held_by(&peers, &me, &editors, vec![entry("wordsmith", "Wordsmith")]);
+        seed_application_held_by(&peers, &me, &weather, vec![entry("us-weather", "US Weather")]);
+        seed_application(&peers, &me, vec![entry("calculator", "Calculator")]);
+
+        let l = read_launcher(
+            &peers,
+            &me,
+            &sources_over(&[me.as_str(), editors.as_str(), weather.as_str()]),
+        );
+
+        let mut got: Vec<(&str, &str)> =
+            l.apps.iter().map(|a| (a.id.as_str(), a.publisher.as_str())).collect();
+        got.sort();
+        let mut want = vec![
+            ("calculator", me.as_str()),
+            ("us-weather", weather.as_str()),
+            ("wordsmith", editors.as_str()),
+        ];
+        want.sort();
+        assert_eq!(got, want, "one list over three publishers, each app attributed");
+
+        // ⚠ The ORIGIN travels with the app too — reading it off the set is the
+        // hop that fetches the right bytes from the wrong host.
+        for app in &l.apps {
+            assert_eq!(app.origin.as_deref(), Some(format!("http://{}.example", app.publisher).as_str()));
+        }
+        assert!(l.notes.is_empty(), "no collisions among distinct ids: {:?}", l.notes);
+    }
+
+    /// ⭐⭐ **R1 — two publishers of `chess` are two apps, both shown, and a
+    /// click names ONE of them.**
+    ///
+    /// This is the case the fan-out newly makes reachable, and the one that
+    /// would otherwise be two indistinguishable cards sharing a selection.
+    #[tokio::test]
+    async fn two_publishers_of_one_id_are_two_apps_and_the_selection_tells_them_apart() {
+        let peers = Peers::new_direct();
+        let me = peers.primary_peer_id().to_string();
+        let a = Peers::new_direct().primary_peer_id().to_string();
+        let b = Peers::new_direct().primary_peer_id().to_string();
+        let (first, second) = if a < b { (&a, &b) } else { (&b, &a) };
+
+        seed_application_held_by(&peers, &me, first, vec![entry("chess", "Chess")]);
+        seed_application_held_by(&peers, &me, second, vec![entry("chess", "Chess Deluxe")]);
+
+        let l = read_launcher(&peers, &me, &sources_over(&[first.as_str(), second.as_str()]));
+        assert_eq!(l.apps.len(), 2, "R1: different apps, both kept — {:?}", l.apps);
+
+        // Each selection key resolves to its own publisher's app…
+        for app in &l.apps {
+            let found = l.find(&app.selection_key()).expect("its own key resolves");
+            assert_eq!(found.publisher, app.publisher);
+            assert_eq!(found.name, app.name);
+        }
+        // …and the two keys are different, which is the whole point.
+        assert_ne!(l.apps[0].selection_key(), l.apps[1].selection_key());
+
+        // The unqualified form a persisted selection carries still resolves,
+        // deterministically, to the first in list order (publisher-id sorted).
+        let legacy = l.find(&format!("{}/chess", paths::APPS_SET)).expect("legacy form resolves");
+        assert_eq!(&legacy.publisher, first, "stable, and stated in `find`'s doc");
+
+        // ⛔ And the collision is LOUD, because their saves still share a key.
+        assert!(
+            matches!(
+                &l.notes[..],
+                [LauncherNote::IdClaimedBySeveralPublishers { set, id, publishers }]
+                    if *set == paths::APPS_SET && id == "chess" && publishers.len() == 2
+            ),
+            "{:?}",
+            l.notes
+        );
+    }
+
+    /// ⛔ **One publisher's §2 entry must not shadow ANOTHER publisher's
+    /// deployed app of the same id** — the shadow rule is *one publisher in two
+    /// shapes*, and it was matched publisher-blind until `B-76`.
+    ///
+    /// Falsified by dropping `&& a.publisher == src.apps_peer` from the shadow
+    /// find: reds with one app where two are declared, and a `Shadowed` note
+    /// about an app nobody shadowed.
+    #[tokio::test]
+    async fn a_release_from_one_publisher_does_not_shadow_another_publishers_deployed_app() {
+        let peers = Peers::new_direct();
+        let me = peers.primary_peer_id().to_string();
+        let flipped = Peers::new_direct().primary_peer_id().to_string();
+        let legacy = Peers::new_direct().primary_peer_id().to_string();
+
+        seed_application_held_by(&peers, &me, &flipped, vec![entry("calculator", "Calculator")]);
+        seed_deployed_held_by(
+            &peers,
+            &me,
+            &legacy,
+            paths::APPS_SET,
+            vec![entry("calculator", "Calculator (legacy publisher)")],
+        );
+
+        let l = read_launcher(&peers, &me, &sources_over(&[flipped.as_str(), legacy.as_str()]));
+        assert_eq!(l.apps.len(), 2, "two publishers, two apps — {:?}", l.apps);
+        assert!(
+            !l.notes.iter().any(|n| matches!(n, LauncherNote::Shadowed { .. })),
+            "nothing was shadowed; these are different apps (R1) — {:?}",
             l.notes
         );
     }
@@ -548,7 +924,7 @@ mod tests {
         seed_application(&peers, &other, vec![entry("weather", "Weather")]);
 
         // Two sets, two different publishers — the arrangement the module doc
-        // names (and `app_source` resolves per set).
+        // names (and `app_sources` emits one row per set per publisher).
         let srcs = vec![
             SetOrigin { set: paths::GAMES_SET, apps_peer: me.clone(), origin: None },
             SetOrigin {

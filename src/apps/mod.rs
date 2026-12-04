@@ -40,6 +40,15 @@
 //!   reach, on the **release**. Where §8's table sends five of the six things
 //!   the deployed catalog entry declares, and what the writer flip waits on —
 //!   `B-62` increment 3.
+//! - [`detail`] — ⭐ **one app, as a person digs into it**: §3's facts 3–6
+//!   (origin · route · locality · currency) composed into the sentences the
+//!   detail view reads out, and the finding that a disclosure surface must say
+//!   what the host **granted** rather than what the publisher declared
+//!   (`B-77`(2), `DESIGN-2026-11-05-b` §7 increment 3).
+//! - [`sources`] — ⭐ **whose apps a surface is reading**: the estate a
+//!   *deployer* curated vs one publisher a *person* went to look at. The pure
+//!   half of the route/holdings split — *registering an origin says where a
+//!   peer is, not what is mine* (`B-79`, `DESIGN-2026-11-05-b` §6).
 //! - [`paths`] — the `/{peer}/apps/{set}/…` tree layout.
 //! - [`category`] — the fold from published fine categories to the launcher's
 //!   filter chips.
@@ -53,6 +62,7 @@ pub mod assets;
 pub mod catalog;
 pub mod category;
 pub mod datasets;
+pub mod detail;
 pub mod foreign;
 pub mod format;
 pub mod identity;
@@ -63,6 +73,7 @@ pub mod paths;
 pub mod read;
 pub mod release;
 pub mod requests;
+pub mod sources;
 pub mod view;
 pub mod save_retention;
 pub mod saves;

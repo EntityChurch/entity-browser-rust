@@ -91,6 +91,17 @@ const INFO_SITE_ID: &str = "entity-info";
 /// - `--set-home` — with `--deployment-config`, take this domain's `home_site`
 ///   even though the existing document names a different peer. What a re-key
 ///   uses, and what the second peer on a shared domain must NOT do by accident.
+/// - `--register-origin=PEER_ID@ORIGIN` (repeatable, with
+///   `--deployment-config`) — **where somebody ELSE's published artifacts
+///   live.** The document's `origins` map otherwise names only the peers that
+///   publish into this out-dir, which cannot express a deployment pointing at
+///   publishers it does not host — the multi-publisher app estate (`B-76`).
+///
+///   ⚠ **A routing fact, not a grant.** Every byte fetched through a registered
+///   origin is still verified against the hash that named it and attributed to
+///   the key that signed it; naming an origin authorizes nothing. The thing
+///   that *would* be a trust decision — a person adding a publisher the
+///   deployment did not supply — is a different surface entirely.
 /// - `--supersede=OLD=NEW` (repeatable, with `--deployment-config`) — declare
 ///   that peer `OLD` was replaced by `NEW`. A returning profile adopts it on the
 ///   next warm boot and rewrites its stored references to `OLD`.
@@ -184,6 +195,15 @@ pub fn run(args: &[String]) -> ExitCode {
     // says it (`DESIGN-RESILIENCE…` §1.1f item 1).
     let supersede_raw: Vec<String> =
         args.iter().filter_map(|a| a.strip_prefix("--supersede=").map(str::to_string)).collect();
+    // `--register-origin=PEER_ID@ORIGIN` (repeatable) — where somebody ELSE's
+    // published artifacts live. Same `PEER_ID@ORIGIN` spelling as
+    // `--registry-pin` and `registry --bind`, for the same reason: it is the
+    // same pair, and a second spelling is a second thing to get wrong.
+    // Validated below, against the resolved peer-id, before anything is written.
+    let register_origin_raw: Vec<String> = args
+        .iter()
+        .filter_map(|a| a.strip_prefix("--register-origin=").map(str::to_string))
+        .collect();
     // Publisher identity resolution (see `resolve_publish_keypair`):
     //   default            → the DURABLE publisher keypair under `{ENTITY_DATA_DIR}/publish/`
     //   --identity-seed=hex → a SPECIFIC system identity (same hex form as `entity_system_seed`)
@@ -425,6 +445,18 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // Third flag, same rule, and the third time it is the same sentence: a
+    // registration with no document to ride in does nothing at all, silently.
+    // ⚠ The VALUE is parsed later, once `peer_id` is resolved — the
+    // self-registration refusal needs it, and refusing a flag here while
+    // accepting a bad value there would be two boundaries for one flag.
+    if !register_origin_raw.is_empty() && !deployment_config {
+        eprintln!(
+            "publish --register-origin: the registration rides in /entity-deployment.json, \
+             so it needs --deployment-config too (without it nothing would carry it)"
+        );
+        return ExitCode::FAILURE;
+    }
     if deployment_config && bare_root {
         eprintln!(
             "publish: --deployment-config is for the SPA projection (sites/{{peer}}/…), \
@@ -474,6 +506,17 @@ pub fn run(args: &[String]) -> ExitCode {
             // a feed's parse error wearing the site flag's name sends an author
             // to the wrong directory.
             eprintln!("publish: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    // `--register-origin` values, now that `peer_id` exists to refuse a
+    // self-registration against. Before the clean, like every other refusal
+    // here: a flag that fails after the destructive step has already run is a
+    // flag that cost the operator their output dir to be told it was wrong.
+    let registered_origins = match parse_registered_origins(&register_origin_raw, &peer_id) {
+        Ok(m) => m,
+        Err(msg) => {
+            eprintln!("publish --register-origin: {msg}");
             return ExitCode::FAILURE;
         }
     };
@@ -642,6 +685,7 @@ pub fn run(args: &[String]) -> ExitCode {
                 registry_pin,
                 set_home: config_set_home,
                 superseded,
+                registered_origins,
             }
         });
         run_projection(
@@ -751,6 +795,109 @@ struct DeployConfigSpec {
     /// new hole; it is written down because succession is the field where the
     /// consequence (traffic redirected to another peer) is worst.
     superseded: std::collections::BTreeMap<String, String>,
+    /// **`--register-origin=PEER@ORIGIN`, repeatable — other publishers this
+    /// deployment points at** ([`parse_registered_origins`], `B-76`).
+    ///
+    /// Merged into `origins` beside this publish's own entry, and merged the
+    /// same way a sibling tenant's entry is preserved: a deployment naming
+    /// three app publishers and a tenant publishing into the same domain are
+    /// the same fact arriving by two routes, and neither may drop the other.
+    ///
+    /// ⚠ **This publish's own key is never in here** — the parser refuses it,
+    /// because the emitter writes it from `origin` and two answers to *where
+    /// are my bytes* is a split brain.
+    registered_origins: std::collections::BTreeMap<String, String>,
+}
+
+/// Parse `--register-origin=PEER_ID@ORIGIN` occurrences into foreign `origins`
+/// entries — **where this deployment says somebody ELSE's published artifacts
+/// live.**
+///
+/// ## Why the flag exists
+///
+/// `emit_deployment_config` writes `origins` with exactly one key: the peer this
+/// publish is for. A second publisher reaches the map only by publishing into
+/// the same out-dir, where `HomeClaim::Defers` adds its own entry — which works
+/// and is how a multi-tenant domain accumulates tenants, and **cannot express a
+/// deployment that points at publishers it does not host.** A launcher that
+/// lists every registered publisher (`B-76`) needs exactly that: one apex that
+/// names the Foundation peer, the ECDOS peer and the art peer, none of which
+/// publish here.
+///
+/// ## What it is NOT
+///
+/// ⚠ **Not adoption, and not a trust decision.** `origins` is a routing fact —
+/// *where to fetch peer P's bytes* — and every byte fetched through it is still
+/// verified against the hash that named it (R2) and attributed to the key that
+/// signed it (R13). Naming an origin does not grant it anything, which is why
+/// this is a deployer knob and not a consent surface. The thing that WOULD be a
+/// trust decision — a person adding a publisher the deployment did not supply —
+/// is `B-3`/`B-64` and is deliberately not this.
+///
+/// ## The refusals, and why they are here
+///
+/// Audit F9's rule, the same one [`parse_registry_pin`] follows: refuse at the
+/// CLI boundary, where an operator reads the message, rather than emitting a
+/// value `DeploymentConfig::parse` drops in a browser console somebody else
+/// owns. Four shapes are refused:
+///
+/// - **a missing half** — `PEER@` or `@ORIGIN`. An origin with no peer is not a
+///   routing fact, it is a host we would fetch from and attribute to nobody;
+/// - **a non-canonical peer-id**, by the same argument [`parse_registry_pin`]
+///   makes: this value is consumed by *our own* client, which derives the
+///   verification key out of the peer-id;
+/// - ⭐ **the publishing peer itself**, which the emitter writes from
+///   `spec.origin` — a second, possibly disagreeing, answer to *where are MY
+///   bytes* is a split brain the document cannot carry;
+/// - ⭐ **the same peer twice with different origins** — a map resolves that by
+///   silently keeping the last one, which is a typo that produces a working
+///   deployment pointed at the wrong host. (The same peer twice with the *same*
+///   origin is a repeated flag and is fine.)
+fn parse_registered_origins(
+    raw: &[String],
+    self_peer: &str,
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let mut out: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    for item in raw {
+        let item = item.trim();
+        // Split on the FIRST `@`, like `--bind` and `--registry-pin`: a Base58
+        // peer-id cannot contain one and an origin can (`http://user@host`).
+        let (peer_id, origin) = match item.split_once('@') {
+            Some((p, o)) if !p.is_empty() && !o.is_empty() => (p, o),
+            _ => {
+                return Err(format!(
+                    "expected PEER_ID@ORIGIN, got {item:?} — both halves are required, because \
+                     an origin with no peer names a host to fetch from and nobody to attribute \
+                     the bytes to"
+                ))
+            }
+        };
+        if peer_id == self_peer {
+            return Err(format!(
+                "{peer_id} is the peer this publish is FOR — its origin is written from the \
+                 publish's own `--live`/`--prefix`, so registering it here would put two \
+                 possibly-disagreeing answers to \"where are my bytes\" in one document"
+            ));
+        }
+        if crate::content_site::signed_fetch::PinnedPublisher::from_peer_id(origin, peer_id)
+            .is_none()
+        {
+            return Err(format!(
+                "{peer_id} is not a canonical-form peer-id — it carries no public key, so this \
+                 client cannot verify anything it fetches from that origin"
+            ));
+        }
+        if let Some(prior) = out.get(peer_id) {
+            if prior != origin {
+                return Err(format!(
+                    "{peer_id} is registered twice, at {prior:?} and {origin:?} — a map keeps \
+                     the last one silently, which ships a deployment pointed at the wrong host"
+                ));
+            }
+        }
+        out.insert(peer_id.to_string(), origin.to_string());
+    }
+    Ok(out)
 }
 
 /// Parse `--supersede=OLD=NEW` occurrences into a succession map.
@@ -3277,6 +3424,29 @@ fn emit_deployment_config(
         }
     };
 
+    // ⭐ `--register-origin` — publishers this deployment points at but does not
+    // host (`B-76`). Applied to `merged` rather than to `obj`, for the EXACT
+    // reason `superseded` is: `obj` is the fresh document and **the `Defers`
+    // arm never uses it**, so an insert up there is silently dropped on the one
+    // arm a secondary tenant publishes under — a deployment that registered
+    // three app publishers would lose all three the next time anyone else
+    // published into the domain, with nothing saying so.
+    //
+    // ⚠ The self key is unreachable here: `parse_registered_origins` refuses
+    // `peer_id`, so this cannot overwrite the origin the publish just wrote.
+    if !spec.registered_origins.is_empty() {
+        let origins = merged
+            .entry("origins")
+            .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+        if !origins.is_object() {
+            *origins = serde_json::Value::Object(serde_json::Map::new());
+        }
+        let map = origins.as_object_mut().expect("origins is an object");
+        for (peer, origin) in &spec.registered_origins {
+            map.insert(peer.clone(), serde_json::Value::String(origin.clone()));
+        }
+    }
+
     if superseded.is_empty() {
         merged.remove("superseded");
     } else {
@@ -3290,6 +3460,12 @@ fn emit_deployment_config(
             "  deployment config: DECLARED {retired} superseded by {replacement} — returning \
              profiles will adopt this and rewrite their stored references to {retired}"
         );
+    }
+    // D13 again, one field over. A registered origin is where a visitor's
+    // client will FETCH FROM on their behalf, so the operator reads back every
+    // one of them rather than trusting that N flags produced N entries.
+    for (peer, origin) in &spec.registered_origins {
+        println!("  deployment config: REGISTERED origin {peer} at {origin}");
     }
     match &claim {
         HomeClaim::Defers { to } => println!(
@@ -7846,6 +8022,7 @@ mod tests {
             registry_pin: None,
             set_home: false,
             superseded: Default::default(),
+            registered_origins: Default::default(),
         };
         let path = emit_deployment_config(dir.path(), &peer_id, &sites, &spec).unwrap();
         assert_eq!(path.file_name().unwrap(), "entity-deployment.json");
@@ -7886,6 +8063,167 @@ mod tests {
     /// that is right for the wrong reason sends the operator to the wrong file.
     #[test]
     fn a_registry_pin_is_validated_at_the_emitter_and_survives_to_the_consumer() {
+        registry_pin_emitter_to_consumer();
+    }
+
+    /// ⭐⭐ **`B-76`: a deployment can name publishers it does not host, and
+    /// every way of getting that wrong is refused where the operator reads it.**
+    ///
+    /// Falsified twice, both measured:
+    ///
+    /// - deleting the `spec.registered_origins` block from
+    ///   `emit_deployment_config` reds part (c) with 1 origin where 4 are
+    ///   expected;
+    /// - moving that block from `merged` up to `obj` — the mistake the
+    ///   `superseded` field's own comment predicts — reds part (d).
+    ///
+    /// ⚠ **The second one only works because the secondary publish declares a
+    /// registration of its own**, and the first cut of this test did not: with
+    /// an empty `registered_origins` on the `Defers` arm, the three entries the
+    /// *first* publish wrote survive on disk regardless, so the assertion was
+    /// green with the defect fully present. That is the shape of a check that
+    /// reports clean while switched off, found by running the falsification
+    /// instead of asserting it.
+    #[test]
+    fn a_deployment_registers_foreign_publishers_and_refuses_every_bad_shape() {
+        use crate::deployment_config::DeploymentConfig;
+
+        let pid = |b: u8| entity_crypto::Keypair::from_seed([b; 32]).peer_id().as_str().to_string();
+        let (editors, weather, art) = (pid(0xE1), pid(0xE2), pid(0xE3));
+        let me = pid(0x5E);
+
+        // (a) Accepted — three publishers, each with its own origin.
+        let got = parse_registered_origins(
+            &[
+                format!("{editors}@https://editors.example"),
+                format!("{weather}@https://weather.example"),
+                format!("{art}@/art"),
+            ],
+            &me,
+        )
+        .expect("three well-formed registrations");
+        assert_eq!(got.len(), 3);
+        assert_eq!(got[&editors], "https://editors.example");
+        assert_eq!(got[&art], "/art", "a same-origin path prefix is a legal origin");
+        // The split is on the FIRST `@`, so an origin may contain one.
+        let at = parse_registered_origins(&[format!("{editors}@http://user@host")], &me).unwrap();
+        assert_eq!(at[&editors], "http://user@host");
+        // The same peer twice at the SAME origin is a repeated flag, not a typo.
+        parse_registered_origins(
+            &[format!("{editors}@https://e.example"), format!("{editors}@https://e.example")],
+            &me,
+        )
+        .expect("an idempotent repeat is fine");
+
+        // (b) Refused, each for its own stated reason.
+        let half = parse_registered_origins(&[format!("{editors}@")], &me).unwrap_err();
+        assert!(half.contains("PEER_ID@ORIGIN"), "{half}");
+        let no_peer =
+            parse_registered_origins(&["@https://editors.example".to_string()], &me).unwrap_err();
+        assert!(
+            no_peer.contains("attribute"),
+            "an origin with no peer is a host to fetch from and nobody to attribute to: {no_peer}"
+        );
+        let legacy = parse_registered_origins(&["not-canonical@https://x".to_string()], &me)
+            .unwrap_err();
+        assert!(legacy.contains("canonical-form") && legacy.contains("verify"), "{legacy}");
+        // ⭐ The publishing peer itself — the emitter already writes that key
+        // from `spec.origin`, and two answers is a split brain.
+        let myself = parse_registered_origins(&[format!("{me}@https://me.example")], &me)
+            .unwrap_err();
+        assert!(myself.contains("this publish is FOR"), "{myself}");
+        // ⭐ The same peer at two DIFFERENT origins — a map would keep the last
+        // one silently and ship a deployment pointed at the wrong host.
+        let twice = parse_registered_origins(
+            &[format!("{editors}@https://a.example"), format!("{editors}@https://b.example")],
+            &me,
+        )
+        .unwrap_err();
+        assert!(twice.contains("registered twice"), "{twice}");
+
+        // (c) Emitted, and read back by the consumer that acts on it.
+        let dir = tempfile::tempdir().unwrap();
+        let PublishSource { peer_id, sites, .. } = resolve_publish_source(
+            entity_crypto::Keypair::from_seed(DEMO_PUBLISH_SEED),
+            &SiteSource::Demo,
+            None,
+            None,
+        )
+        .unwrap();
+        let spec = DeployConfigSpec {
+            surface: "chrome".to_string(),
+            window_type: String::new(),
+            window_target: String::new(),
+            locked: false,
+            site: None,
+            origin: String::new(),
+            registry_pin: None,
+            set_home: false,
+            superseded: Default::default(),
+            registered_origins: got.clone(),
+        };
+        let path = emit_deployment_config(dir.path(), &peer_id, &sites, &spec).unwrap();
+        let cfg = DeploymentConfig::parse(&std::fs::read_to_string(&path).unwrap())
+            .expect("emitted config parses");
+        assert_eq!(
+            cfg.origins.len(),
+            4,
+            "three registered publishers plus this publish's own: {:?}",
+            cfg.origins
+        );
+        assert_eq!(cfg.origins[&editors], "https://editors.example");
+        assert_eq!(cfg.origins[&peer_id], "", "the publish's own origin is untouched");
+
+        // (d) ⛔ **The `Defers` arm** — a SECOND peer publishes into the same
+        // domain and must not drop the registrations the first one declared.
+        // This is the arm an insert into the fresh document never reaches.
+        let second = resolve_publish_source(
+            entity_crypto::Keypair::from_seed([0x5D; 32]),
+            &SiteSource::Demo,
+            None,
+            None,
+        )
+        .unwrap();
+        // ⚠⚠ **The secondary publish declares a registration OF ITS OWN, and
+        // that is what makes this half a gate.** A `Defers` publish with an
+        // empty `registered_origins` proves nothing: the first publish already
+        // wrote the three entries to disk, so they survive whatever this arm
+        // does. (Measured — moving the emit up to the fresh document leaves
+        // that version of the assertion green, which is how this test got its
+        // fourth publisher.)
+        let games = pid(0xE4);
+        let spec2 = DeployConfigSpec {
+            registered_origins: [(games.clone(), "https://games.example".to_string())]
+                .into_iter()
+                .collect(),
+            ..DeployConfigSpec { origin: "/second".into(), ..spec }
+        };
+        let path2 =
+            emit_deployment_config(dir.path(), &second.peer_id, &second.sites, &spec2).unwrap();
+        let cfg2 = DeploymentConfig::parse(&std::fs::read_to_string(&path2).unwrap()).unwrap();
+        assert_eq!(
+            cfg2.origins.len(),
+            6,
+            "the secondary publish added itself AND its own registration, and kept all \
+             four it inherited: {:?}",
+            cfg2.origins
+        );
+        assert_eq!(
+            cfg2.origins[&games],
+            "https://games.example",
+            "a SECONDARY peer's own --register-origin must survive the Defers arm — an \
+             insert into the fresh document never reaches it, and the registration \
+             vanishes with nothing saying so"
+        );
+        assert_eq!(cfg2.origins[&editors], "https://editors.example", "inherited, not clobbered");
+        assert_eq!(cfg2.origins[&second.peer_id], "/second");
+        assert_eq!(cfg2.origins[&peer_id], "", "the first publisher's own origin survives too");
+    }
+
+    /// The body of [`a_registry_pin_is_validated_at_the_emitter_and_survives_to_the_consumer`],
+    /// split out only so the test's own long doc stays attached to the `#[test]`
+    /// above rather than drifting onto whatever is declared next.
+    fn registry_pin_emitter_to_consumer() {
         use crate::deployment_config::DeploymentConfig;
 
         // A real canonical-form peer-id — the same derivation a registry emit
@@ -7947,6 +8285,7 @@ mod tests {
             registry_pin: Some(pin.clone()),
             set_home: false,
             superseded: Default::default(),
+            registered_origins: Default::default(),
         };
         let path = emit_deployment_config(dir.path(), &peer_id, &sites, &spec).unwrap();
         let cfg = DeploymentConfig::parse(&std::fs::read_to_string(&path).unwrap())
@@ -7968,6 +8307,7 @@ mod tests {
             registry_pin: None,
             set_home: false,
             superseded: Default::default(),
+            registered_origins: Default::default(),
         };
         let path = emit_deployment_config(dir.path(), &peer_id, &sites, &spec_none).unwrap();
         let raw = std::fs::read_to_string(&path).unwrap();
@@ -8003,6 +8343,7 @@ mod tests {
             registry_pin: None,
             set_home: false,
             superseded: Default::default(),
+            registered_origins: Default::default(),
         };
         let path = emit_deployment_config(dir.path(), &peer_id, &sites, &spec).unwrap();
         let cfg = DeploymentConfig::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -8056,6 +8397,7 @@ mod tests {
             registry_pin: None,
             set_home: false,
             superseded: Default::default(),
+            registered_origins: Default::default(),
         };
         let path = emit_deployment_config(dir.path(), &peer_id, &sites, &spec).unwrap();
         let raw = std::fs::read_to_string(&path).unwrap();
@@ -8108,6 +8450,7 @@ mod tests {
             registry_pin: None,
             set_home: false,
             superseded: Default::default(),
+            registered_origins: Default::default(),
         };
         let path = emit_deployment_config(dir.path(), &peer_id, &sites, &spec).unwrap();
         let raw = std::fs::read_to_string(&path).unwrap();

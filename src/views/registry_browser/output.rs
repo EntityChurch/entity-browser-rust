@@ -365,6 +365,66 @@ mod open_target_tests {
         );
     }
 
+    /// ⭐⭐ **`B-79`: a publisher who carries apps is offered *browse their
+    /// apps* — the control the operator went looking for and could not find.**
+    ///
+    /// Their words: *"I resolve a name. The only thing that shows up is open in
+    /// site browser."* That was a complete implementation of a two-row table;
+    /// this is the third row reaching the surface.
+    ///
+    /// Three claims, because each is a distinct way for the row to be wrong:
+    /// the window type comes from the **table** (never a literal here), the
+    /// target names the **publisher** while the binding stays **mine**, and the
+    /// caption is this viewer's own — a shared one is how a button ends up
+    /// wearing another viewer's promise.
+    #[test]
+    fn a_publisher_carrying_apps_is_offered_a_browse_of_them() {
+        let r = resolved(Some("https://billslab.com"));
+        let found = vec![finding(crate::open_target::APPS, Publishes::Yes { units: None })];
+        let got = opens(&found, &Phase::Done(r.clone()), "2KMYLOCALPEER");
+        let got = got.first().expect("a demonstrated convention is offered");
+        assert_eq!(got.window_type, crate::open_target::APPS);
+        assert_eq!(
+            crate::open_target::route(&got.target),
+            crate::open_target::Routing::Viewer(crate::open_target::APPS),
+            "the window type must come from the table, not from a literal here"
+        );
+        assert_eq!(got.target.peer(), r.peer_id, "the subject is the publisher");
+        assert_eq!(got.bind_peer, "2KMYLOCALPEER", "the binding is my store");
+        assert_eq!(got.open_key, "registry.browse_apps");
+        // ⛔ **And the caption does not promise to install anything.** Browsing
+        // writes no holdings record; the act that would is §2.5's adoption, and
+        // when it arrives it needs a caption of its own — the same rule the
+        // Feed row's *"Add to my feed"* is the enforcement of.
+        let caption = crate::i18n::t(got.open_key, &[]).to_lowercase();
+        for forbidden in ["install", "add", "get"] {
+            assert!(
+                !caption.contains(forbidden),
+                "a browse writes nothing and must not say otherwise: {caption}"
+            );
+        }
+    }
+
+    /// All three, in table order — a publisher who carries the whole estate.
+    #[test]
+    fn a_publisher_carrying_every_convention_is_offered_every_one() {
+        let r = resolved(Some("https://billslab.com"));
+        let found: Vec<Finding> = crate::open_target::viewers()
+            .iter()
+            .map(|v| finding(v.window_type, Publishes::Yes { units: None }))
+            .collect();
+        let got = opens(&found, &Phase::Done(r), "2KMYLOCALPEER");
+        assert_eq!(
+            got.iter().map(|o| o.window_type).collect::<Vec<_>>(),
+            crate::open_target::viewers().iter().map(|v| v.window_type).collect::<Vec<_>>(),
+            "every demonstrated convention, in the table's order"
+        );
+        // Every control is distinct, which is what keeps three buttons from
+        // reading as one act repeated.
+        let keys: std::collections::BTreeSet<&str> = got.iter().map(|o| o.open_key).collect();
+        assert_eq!(keys.len(), got.len(), "two offers share a caption: {keys:?}");
+    }
+
     /// ⛔ **A refusal offers nothing** — and a *"we could not tell"* offers
     /// nothing either, which is the arm a tidy version gets wrong by treating
     /// unknown as *probably yes, let them try*. A window opened on a hunch can

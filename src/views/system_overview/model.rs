@@ -21,10 +21,13 @@ use super::output::{
 /// `SYSTEM_BACKEND_LABEL`. The poll picks this peer out of `list_backend_peers`.
 pub const SYSTEM_BACKEND_LABEL: &str = "system-backend";
 
-/// Tree prefix B shares its filesystem root at (mirrors `src-tauri`'s
-/// `SHARE_PREFIX`). Shown in the status panel so the operator knows where shared
-/// files live in B's namespace.
-pub const SHARE_PREFIX: &str = "local/files/shared/";
+/// Tree prefix B shares its filesystem root at. Shown in the status panel so
+/// the operator knows where shared files live in B's namespace.
+///
+/// ⭐ **Re-exported, not defined** — one app-side home for the value
+/// ([`crate::local_files::SHARE_PREFIX`], `B-75` increment 1). See the note
+/// there about the backend's own third copy.
+pub use crate::local_files::SHARE_PREFIX;
 
 /// Log levels the window's control offers, coarsest → finest — must match
 /// `src-tauri`'s `backend_log::LEVELS`. `off` silences the backend.

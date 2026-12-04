@@ -14,7 +14,8 @@
 //! State model (all entity-backed):
 //! - **catalog + bundles** live in the tree under `/{peer}/apps/{set}/…`
 //!   ([`crate::apps`]), one catalog per set, each with its own source
-//!   resolution ([`app_source`]); populated from a registered origin / publish
+//!   resolution ([`app_sources`], one row per registered publisher); populated
+//!   from a registered origin / publish
 //!   ingest. With no apps present the launcher shows the empty state. (A baked
 //!   demo token is seeded only under the e2e-only `demo-apps` feature — see
 //!   [`Token`].)
@@ -57,6 +58,28 @@ pub const SELECT_EVENT: &str = "select_game";
 /// `WindowEvent` name a category chip emits. Value = the chip key
 /// ([`crate::apps::category`]), `"all"` for no filter.
 pub const FILTER_EVENT: &str = "filter_apps";
+
+/// ⭐ **Whose apps this window shows.** Value = a publisher's peer id, or `""`
+/// to come back to this profile's own list
+/// ([`crate::apps::sources::AppScope`]).
+///
+/// Emitted by the way back out of a browse. The way *in* is
+/// [`crate::window::WindowView::aim`], not an event — a browse starts in
+/// another window (the Registry Browser resolving a name) and arrives as a
+/// spawn target.
+pub const SUBJECT_EVENT: &str = "apps_subject";
+
+/// ⭐ **Dig into one app** (`B-77`(2)). Value = a selection key
+/// (`{set}/{id}@{publisher}`), or `""` to come back to the grid.
+///
+/// A sibling of [`SELECT_EVENT`] rather than a mode of it, because the two mean
+/// different things to a person: *open this* runs an app, *details* tells them
+/// what it is. Emitted by the control beside each card and by the way back.
+pub const DETAIL_EVENT: &str = "apps_detail";
+
+/// ⭐ Open (`"1"`) or leave (`""`) the *where your apps come from* view
+/// (`B-77`(3), [`crate::dom::app_sources`]).
+pub const SOURCES_PANEL_EVENT: &str = "apps_sources";
 
 /// Open (`"1"`) or leave (`""`) the Saves panel.
 pub const SAVES_PANEL_EVENT: &str = "apps_saves";
@@ -156,21 +179,39 @@ pub struct SavesUi {
     pub picked: Option<(String, Vec<u8>)>,
 }
 
-/// Split a `"{set}/{id}"` selection. Returns `None` for `""` (the grid).
+/// Split a selection into `(set, id)`, **with any `@{publisher}` stripped**.
+/// Returns `None` for `""` (the grid).
 ///
 /// A **bare id with no `/`** is a selection persisted by the pre-merge Games or
 /// Apps window; its set is unknown here and is resolved against the live
 /// catalogs by the caller. Returning `("", id)` rather than refusing keeps a
 /// returning user on the app they left open instead of bouncing them to the
 /// grid for a reason they cannot see.
+///
+/// ⚠ **The publisher is dropped here on purpose, and that is why this stayed a
+/// two-tuple** (`B-76`). Its callers ask *which app id, in which set* —
+/// `views::programs` matches the id against its built-in registry, and the Apps
+/// window resolves the set. The caller that needs the publisher is
+/// [`crate::apps::launcher::Launcher::find`], which takes the **whole**
+/// selection string and does its own split, so widening this signature would
+/// have made every caller handle a value only one of them wants.
 pub fn parse_selection(value: &str) -> Option<(&str, &str)> {
     if value.is_empty() {
         return None;
     }
-    match value.split_once('/') {
-        Some((set, id)) if !id.is_empty() => Some((set, id)),
-        _ => Some(("", value)),
-    }
+    let (set, id_part) = match value.split_once('/') {
+        Some((set, id)) if !id.is_empty() => (set, id),
+        _ => ("", value),
+    };
+    // An app id cannot contain `@` (`apps::release::is_app_id`), so the first
+    // one begins the publisher. A trailing `@` leaves the id intact rather than
+    // emptying it — same reason this function returns a bare id instead of
+    // refusing.
+    let id = match id_part.split_once('@') {
+        Some((id, _)) if !id.is_empty() => id,
+        _ => id_part,
+    };
+    Some((set, id))
 }
 
 /// A baked demo token for one app-set — an **e2e-only test fixture**
@@ -435,6 +476,123 @@ pub fn ensure_demo_release(peers: &Peers, peer_id: &str) {
     peers.seed_write(peer_id, crate::apps::catalog::catalog_path(peer_id), catalog_entity);
 }
 
+/// ⭐ **Seed a WORKSPACE with a nested path** — the one stored shape that makes
+/// the File Manager draw a FOLDER, so `B-91` can be answered in a browser.
+///
+/// `B-83` increment 5 shipped folder rows and a breadcrumb with no browser
+/// evidence that either renders, because **no e2e reaches the app-workspace
+/// place**: `Workspace` is the only place whose files carry a stored path
+/// containing `/`, and nothing in the e2e corpus declares `x-workspace`. Five
+/// Files-window tests passed beside an unverified surface, which reads as six.
+///
+/// Two files on purpose, and the pair is the whole fixture:
+/// - `src/main.rs` — nested, so a `📁 src` row must appear and be clickable;
+/// - `README.md` — at the root of the same workspace, so the folder row and a
+///   plain file row are drawn in **one list** (which is what `dom::files` does)
+///   and a gate can tell "the folder is there" from "everything moved into it".
+///
+/// ⚠ **Written through [`workspace::save`], never hand-built** — the same rule
+/// [`ensure_demo_release`] states for the minter. A hand-built `WorkFile` would
+/// be a second writer, and the window would then be gated against bytes the
+/// real writer never produces: `save` is what chunks the body into
+/// `system/content`, computes the blob hash that *is* the version, and keys the
+/// entity at `{prefix}{path}` with the path intact.
+///
+/// ⚠ **Its app id is in no catalog, deliberately.** A `Work` row's owner is the
+/// address `{set}/{app}` straight from the tree, with no catalog lookup — so
+/// this adds two rows to the Files window and **changes nothing** in the Apps
+/// window, which earlier phases assert against. Same reasoning as
+/// `ensure_demo_release`'s *"a fixture must not change what the phase before it
+/// asserts"*.
+///
+/// ⛔ **Direct arm only, and it says so rather than seeding nothing.** A
+/// workspace needs a content store; on `?worker=1` `WorkStore::usable` refuses
+/// (`B-86`'s patch is what lifts that). The Worker-arm Files window therefore
+/// shows an empty Workspace place, which is the truth about that arm today.
+///
+/// ⛔⛔ **OPT-IN BY `?demo_workspace`, and that is not tidiness — seeding
+/// unconditionally BROKE a passing gate.** With no persisted choice the Files
+/// window opens on *the first non-empty place* (`output`'s computed fallback),
+/// and `Place::ALL` puts `Workspace` fourth. Every other Files gate was asserting
+/// against a profile where **every** place is empty, so the fallback reached its
+/// `unwrap_or(MyFiles)` — seeding two workspace files made the window cold-open
+/// on *Working files*, and
+/// `a_file_from_this_device_is_kept_in_my_files_and_shared_only_on_purpose`
+/// failed on its first assertion. ⚠ **The fixture was right and the seeding point
+/// was wrong**, which is `ensure_demo_release`'s *"a fixture must not change what
+/// the phase before it asserts"* arriving from the one direction that note does
+/// not mention: not what is asserted BEFORE it, but every cold boot AFTER it.
+/// Same shape as `?remote_fixture`, and narrower — `demo-apps` AND wasm32, so it
+/// does not exist in a release build.
+#[cfg(all(feature = "demo-apps", target_arch = "wasm32"))]
+pub fn ensure_demo_workspace(peers: &Peers, peer_id: &str) {
+    use crate::apps::workspace::{self, PutFile};
+
+    /// Not in any catalog — see the note above.
+    const APP: &str = "workspace-probe";
+    const NESTED: &str = "src/main.rs";
+    const AT_ROOT: &str = "README.md";
+
+    let asked = web_sys::window()
+        .and_then(|w| w.location().search().ok())
+        .map(|s| s.contains("demo_workspace"))
+        .unwrap_or(false);
+    if !asked {
+        return;
+    }
+    let Some(writer) = peers.writer_handle_for(peer_id) else {
+        tracing::warn!(peer = %peer_id, "demo workspace: unrouted peer — nothing seeded");
+        return;
+    };
+    if let Err(why) = workspace::WorkStore::usable(&writer) {
+        tracing::debug!(%why, "demo workspace: this arm cannot hold working files — nothing seeded");
+        return;
+    }
+    let prefix = crate::app_paths::app_workspace_prefix(
+        crate::app_paths::APP_ID,
+        peer_id,
+        paths::APPS_SET,
+        APP,
+    );
+    // Idempotent: a save of the same bytes is the same blob and the same
+    // version, but re-running it on every window open would still rewrite two
+    // entities each time. The listing is the cheap check.
+    if let Ok((files, _)) = workspace::list(&writer, &prefix) {
+        if files.iter().any(|(p, _)| p == NESTED) {
+            return;
+        }
+    }
+    // A fixed mtime (seconds, as the record stores it) so the row's date column
+    // is stable across runs — a fixture that pins a clock pins what a gate may
+    // assert about it (`D26`).
+    const MTIME: u64 = 1_762_300_000;
+    // ⚠ `i18n-ignore` on both bodies: these are a fixture file's BYTES, not
+    // host copy. The prose scanner cannot tell the contents of a file from a
+    // string shown to a person — and it is right to ask, because that is the
+    // one distinction a `&str` does not carry.
+    let put = vec![
+        PutFile {
+            path: NESTED.into(),
+            mode: 0o644,
+            mtime: MTIME,
+            bytes: b"fn main() { println!(\"hello from a folder\"); }\n".to_vec(), // i18n-ignore — a fixture file's bytes
+        },
+        PutFile {
+            path: AT_ROOT.into(),
+            mode: 0o644,
+            mtime: MTIME,
+            bytes: b"# workspace probe\n".to_vec(), // i18n-ignore — a fixture file's bytes
+        },
+    ];
+    match workspace::save(&writer, &prefix, &put, &[]) {
+        Ok(report) if report.failed.is_empty() => {
+            tracing::info!(saved = report.saved, prefix = %prefix, "demo workspace: seeded a nested path")
+        }
+        Ok(report) => tracing::warn!(?report.failed, "demo workspace: some files refused"),
+        Err(refusal) => tracing::warn!(code = refusal.code(), "demo workspace: the save was refused"),
+    }
+}
+
 /// Seed the demo token of every app-set ([`paths::APP_SETS`]). E2e-only
 /// ([`Token`]) — not compiled into release builds. (Bare publishes no longer
 /// seed fixtures; an app-less publish emits no apps, matching the empty-state
@@ -446,68 +604,82 @@ pub fn ensure_demo_apps(peers: &Peers, peer_id: &str) {
     }
 }
 
-/// Resolve which peer's apps to display and the origin (if any) to fetch them
-/// from, for a given set — the **live-consumer** source resolution.
+/// **Every** publisher whose apps this profile should display, and the origin to
+/// fetch each one's catalog from — the live-consumer source resolution
+/// (`B-76`).
 ///
-/// **Foreign-first.** A deployment registers the publish peer's origin, and the
-/// published apps live under THAT peer (`/{publish}/apps/{set}/…`), not under
-/// the freshly-minted system peer. So a registered foreign origin wins over the
-/// locally-baked demo token: we prefer one whose catalog we already hold (a
-/// stable choice across frames), else the first registered origin (its catalog
-/// will fetch). With **no** origins registered (plain dev / `make serve`) we
-/// fall back to the local peer's baked token. `peer == me` origins are owned
-/// content (already local) and skipped.
+/// **Foreign-first, and every publisher the DEPLOYMENT registered.** A
+/// deployment registers each hosting peer's origin, and a publisher's apps live
+/// under THAT peer, not under the freshly-minted system peer — so every
+/// *deployment-marked* foreign origin contributes, in
+/// [`list_origins_marked`](crate::content_site::origins::list_origins_marked)'
+/// peer-id order. With **none** registered (plain dev / `make serve`) the
+/// single fallback is the local peer's baked token. `peer == me` origins are
+/// owned content (already local) and skipped.
 ///
-/// Returns `(apps_peer, Some(origin))` when fetching is possible, or
-/// `(me, None)` for the local baked set.
+/// ⛔ **A `user`-marked row is NOT in the estate** — see
+/// [`scoped_app_sources`]. That row is an address somebody went and got by
+/// resolving a name; reading it as an estate entry is what made *browse* and
+/// *install* the same act.
 ///
-/// ⚠ **"whose catalog we already hold" is a preference for STALE STATE, and it
-/// is only safe because [`list_origins`](crate::content_site::origins::list_origins)
-/// resolves superseded publishers out of the list first.** Read that before
-/// touching either.
+/// Returns one entry per publisher — `(peer, Some(origin))` when fetching is
+/// possible — or exactly one `(me, None)` for the local baked set.
 ///
-/// It shipped without that resolve and the result was measured in production on
-/// 2026-09-05: after a domain re-keyed, the peer whose catalog a returning
-/// profile held was the **retired** one, so this function returned the dead peer
-/// on every frame, forever. **Self-reinforcing** — the new publisher could only
-/// earn a catalog by being fetched, and the fetch was the thing this heuristic
-/// refused to make. The stale copy is precisely what made the dead peer look
-/// like the "stable" choice. The surface then reported *the publisher withheld
-/// it* about a publisher that was retired and whose replacement was serving
-/// those catalogs at 200.
+/// ## ⛔ What this REPLACED, and why the preference it carried is gone
 ///
-/// Note what the preference does **not** buy, so nobody restores it in a worse
-/// form: `list_origins` returns a peer-id-sorted list, so "the first foreign
-/// origin" is *already* stable across frames. What this adds is only that a
-/// newly-registered origin sorting earlier will not yank a working set out from
-/// under a session — a narrow win that must never outrank liveness.
-pub fn app_source(peers: &Peers, me: &str, set: &str) -> (String, Option<String>) {
-    let origins = crate::content_site::origins::list_origins(peers, me);
-    // A foreign origin whose catalog we already hold → stable across frames.
-    //
-    // ⏳ **Either shape counts, and that is load-bearing through the cutover**
-    // (`B-62` increment 6b): after the writer flips, a publisher serves §2.4's
-    // one catalog per publisher and no per-set `app/app-catalog` at all. Asking
-    // only the deployed path would make this preference blind the day the
-    // publisher moves — and the preference is what keeps a *second* registered
-    // origin from yanking a working set out from under a live session.
-    for (peer, origin) in &origins {
-        if peer == me {
-            continue;
-        }
-        let holds = peers.get_entity(me, &paths::catalog_path(peer, set)).is_some()
-            || peers.get_entity(me, &crate::apps::catalog::catalog_path(peer)).is_some();
-        if holds {
-            return (peer.clone(), Some(origin.clone()));
-        }
-    }
-    // Else the first foreign origin (its catalog fetches on first render).
-    for (peer, origin) in origins {
-        if peer != me {
-            return (peer, Some(origin));
-        }
-    }
-    (me.to_string(), None)
+/// Until `B-76` this returned **one** `(publisher, origin)` and preferred the
+/// publisher whose catalog we already held, else the first. With N registered
+/// origins the launcher therefore rendered **one** of them and the other N−1
+/// publishers' apps were never fetched and never listed. Not a bug in anything:
+/// it was the single-publisher deployment this function was written for.
+///
+/// ⚠ **The preference existed for one reason and that reason does not survive
+/// the fan-out**: it kept a newly-registered origin, sorting earlier, from
+/// yanking a working set out from under a live session. Nothing is yanked when
+/// everything is listed — a new origin **adds** cards. ⇒ deleted rather than
+/// generalized, because *"prefer the publisher whose catalog we already hold"*
+/// is a preference for **stale state**, and the one time it shipped without
+/// [`list_origins`](crate::content_site::origins::list_origins)' supersession
+/// resolve in front of it, the production result (2026-09-05) was a returning
+/// profile pinned to a **retired** publisher forever: the dead peer was the one
+/// whose catalog it held, the new publisher could only earn a catalog by being
+/// fetched, and the fetch was the thing the heuristic refused to make. The
+/// surface then reported *the publisher withheld it* about a peer whose
+/// replacement was serving those catalogs at 200.
+///
+/// ⇒ **the resolve is still load-bearing** (a superseded publisher must not be
+/// listed at all), and it is still `list_origins`' chokepoint, not ours.
+///
+/// ⚠ **The SELECTION is a different question and keeps its stability** — it
+/// lives in the view-state as [`crate::apps::launcher::LauncherApp::selection_key`],
+/// which names its publisher, so a re-sorted origin list cannot move what is
+/// open.
+pub fn app_sources(peers: &Peers, me: &str) -> Vec<(String, Option<String>)> {
+    scoped_app_sources(peers, me, &crate::apps::sources::AppScope::Estate)
+}
+
+/// [`app_sources`] for an explicit scope — **the estate, or one publisher a
+/// person went to look at** ([`crate::apps::sources`]).
+///
+/// ⛔⛔ **The split this routes through is the reason `B-79` is three pieces
+/// and not one.** Before it, every row in the origins registry was read as *a
+/// publisher whose apps are mine to show*, including the rows the Registry
+/// Browser writes when somebody resolves a name and presses one button
+/// (`SOURCE_USER`). So the person-driven path did not merely not exist — the
+/// nearest thing to it **enlisted a stranger's whole catalog permanently**,
+/// which is the behaviour the operator rejected in as many words.
+///
+/// ⚠ **The I/O is here and the decision is next door**, deliberately: this
+/// function reads the registry (which needs a `Peers` and an arm) and
+/// [`crate::apps::sources::sources_for`] decides (which needs neither, and is
+/// therefore gated on every arm by `make test` — `AP79`).
+pub fn scoped_app_sources(
+    peers: &Peers,
+    me: &str,
+    scope: &crate::apps::sources::AppScope,
+) -> Vec<(String, Option<String>)> {
+    let rows = crate::content_site::origins::list_origins_marked(peers, me);
+    crate::apps::sources::sources_for(&rows, me, scope)
 }
 
 /// Per-window view-state: which app is open (`""` = the grid) and which
@@ -521,12 +693,44 @@ pub fn app_source(peers: &Peers, me: &str, set: &str) -> (String, Option<String>
 pub struct AppViewState {
     pub selected: String,
     pub filter: String,
-    /// `"saves"` = the Saves panel is up; `""` = the grid / player. A third
-    /// view, not a modal: it replaces the window body, so it survives a reload
-    /// like every other structural choice here.
+    /// Which view is up: `""` = the grid / player, `"saves"`, `"sources"`,
+    /// `"detail"`. Views, not modals — each replaces the window body, so each
+    /// survives a reload like every other structural choice here.
+    ///
+    /// ⚠ **One field decides the view, and [`Self::detail`] only says which
+    /// app** — a second field that could also mean *"we are in the detail
+    /// view"* would be two sources for one question (`AP40`), and the two would
+    /// disagree the first time something cleared one of them.
+    /// ⚠ **An unknown word renders the grid** (the `_ => grid` arm), so a state
+    /// written by a newer build opening in an older one lands somewhere real.
     pub panel: String,
     /// Which save's backup list is expanded in the panel, `"{set}/{id}"`.
     pub focus: String,
+    /// ⭐ **Which app the detail view is about** — a selection key
+    /// (`{set}/{id}@{publisher}`), empty when there is none.
+    ///
+    /// ⚠ **Its own field rather than `focus` or `selected`.** `focus` is the
+    /// Saves panel's expanded row and `selected` is *the app that is RUNNING*:
+    /// reusing either would mount a player the moment somebody pressed
+    /// *Details*, or expand a backup list they never asked for when they came
+    /// back. Three facts, three fields (`AP40`).
+    pub detail: String,
+    /// ⭐ **Whose apps this window is showing** — a publisher's peer id, or
+    /// `""` for this profile's own estate
+    /// ([`crate::apps::sources::AppScope`]).
+    ///
+    /// Set by [`crate::window::WindowView::aim`] when a resolved name is handed
+    /// here, cleared by the way back. **Persisted like every other structural
+    /// choice in this window**, so a reload keeps you where you were looking —
+    /// and ⚠ that is the one durable thing a browse writes: *which publisher I
+    /// am looking at*, in this window, in my own tree. It is **not** a holdings
+    /// record and nothing reads it as one; taking an app is a second act
+    /// (§2.5's adoption, unbuilt).
+    ///
+    /// ⚠ **Absent on a state written before browsing existed → `""`**, which
+    /// decodes to [`AppScope::Estate`](crate::apps::sources::AppScope::Estate)
+    /// — the behaviour every such window already had.
+    pub subject: String,
 }
 
 /// Entity type for the **Apps** window's view-state (app/state/ prefix).
@@ -568,6 +772,8 @@ impl AppViewState {
                     Some("filter") => out.filter = v.as_text().unwrap_or("").to_string(),
                     Some("panel") => out.panel = v.as_text().unwrap_or("").to_string(),
                     Some("focus") => out.focus = v.as_text().unwrap_or("").to_string(),
+                    Some("subject") => out.subject = v.as_text().unwrap_or("").to_string(),
+                    Some("detail") => out.detail = v.as_text().unwrap_or("").to_string(),
                     _ => {}
                 }
             }
@@ -599,6 +805,14 @@ impl AppViewState {
                 entity_ecf::Value::Text("focus".into()),
                 entity_ecf::text(&self.focus),
             ),
+            (
+                entity_ecf::Value::Text("subject".into()),
+                entity_ecf::text(&self.subject),
+            ),
+            (
+                entity_ecf::Value::Text("detail".into()),
+                entity_ecf::text(&self.detail),
+            ),
         ]));
         Entity::new(entity_type, data).unwrap()
     }
@@ -611,7 +825,14 @@ impl AppViewState {
 /// which `ForeignArtifact`'s closed enum exists to force. They are fetched by
 /// [`AppWindow::ensure_release`] / [`AppWindow::ensure_payload`], which cannot
 /// currency-check because there is nothing a hash could go stale against.
-#[cfg(target_arch = "wasm32")]
+/// ⛔⛔ **NOT wasm-gated, and that is the `B-78` lesson in the cfg line.**
+/// This enum's `key` is a pure string decision and it was behind
+/// `cfg(target_arch = "wasm32")` — so `make test` could not reach the one
+/// function whose correctness decided whether four publishers out of five got
+/// fetched at all. A pure decision behind an arm cfg is a decision no native
+/// gate covers, which is the charter's own rule (*every decision about what the
+/// list is lives where `make test` reaches it*) applied to a cache key.
+/// `ForeignArtifact` is native too, so nothing here needed the gate.
 enum FetchWhat {
     Catalog,
     Bundle(String),
@@ -620,15 +841,46 @@ enum FetchWhat {
     ApplicationCatalog,
 }
 
-#[cfg(target_arch = "wasm32")]
 impl FetchWhat {
-    /// In-flight de-dup key, scoped by kind + whatever that kind is *per*.
+    /// De-dup key — **takes both axes and DERIVES the scope per kind**, so no
+    /// call site can pass the wrong one.
     ///
-    /// ⚠ **`scope` is the SET for the deployed arms and the PUBLISHER for the
-    /// §2 one**, because that is what each is one-of: two sets resolving to the
-    /// same publisher share one §2 catalog, and a set-scoped key would fetch it
-    /// twice.
-    fn key(&self, scope: &str) -> String {
+    /// Each kind is one-of something different: the deployed catalog is one per
+    /// `(publisher, set)`, a bundle one per `(publisher, set, id)`, and §2.4's
+    /// catalog **one per publisher** regardless of set — so two sets resolving
+    /// to the same publisher must share one key, or the one mutable pointer in
+    /// the convention is fetched twice per open.
+    ///
+    /// ⛔⛔ **This signature is the fix, and the old one is why `B-78` happened.**
+    /// It used to take a single opaque `scope: &str`, leaving each call site to
+    /// decide what the request varied by — and there are **two** independent
+    /// de-dup sets in this window:
+    ///
+    /// | set | what it is | was keyed by |
+    /// |---|---|---|
+    /// | `refreshed` | once per window-open | the SET |
+    /// | `fetching` | in flight right now | the SET |
+    ///
+    /// `B-76` fanned the launcher out over N publishers and the first pass
+    /// fixed `refreshed` and the deployed arms — and **missed `fetching`**,
+    /// which `ensure_fetched` computed itself. So publisher 1's §2 catalog took
+    /// the key `games:application-catalog` and publishers 2..N hit
+    /// *"already in flight"* and returned: **one fetch where five were due, no
+    /// error, no 404, no ledger entry, no note.** Measured in a browser as
+    /// *zero cards over a four-publisher federation* while `list_origins`
+    /// correctly returned all five.
+    ///
+    /// ⇒ **a de-dup key must be keyed on everything the request varies by, and
+    /// the way to guarantee that is to make the key's own definition the only
+    /// place that decides** — which is why `scope` is gone. `AP44`'s rule
+    /// (*if the rule needs the word "every", the structure has to enforce it*)
+    /// applied to a cache key.
+    fn key(&self, publisher: &str, set: &str) -> String {
+        let scope = match self {
+            // One per publisher — the set is deliberately NOT in this key.
+            FetchWhat::ApplicationCatalog => publisher.to_string(),
+            FetchWhat::Catalog | FetchWhat::Bundle(_) => format!("{publisher}:{set}"),
+        };
         match self {
             FetchWhat::Catalog => format!("{scope}:catalog"),
             FetchWhat::Bundle(id) => format!("{scope}:bundle:{id}"),
@@ -669,18 +921,39 @@ impl FetchWhat {
 /// resolves through `window.apps`.
 pub const TYPE_NAME: &str = "Apps"; // i18n-ignore — stable type identifier, not UI text
 
-/// Where every set's apps come from — [`app_source`] per set, in
-/// [`paths::APP_SETS`] order.
+/// Where every set's apps come from — the **cross product** of
+/// [`paths::APP_SETS`] and [`app_sources`], in set order then publisher order.
 ///
 /// Separate from the read itself so [`crate::apps::launcher`] stays free of
 /// origin resolution and is gated natively: this half needs the origins
 /// registry, that half needs nothing but the tree.
+///
+/// ⚠ **One row per (set, publisher) and the duplication is intended.**
+/// `SetOrigin` is the *deployed* shape's unit — one catalog per set per
+/// publisher — while §2.4 has one catalog per publisher regardless of set.
+/// `read_launcher` and `refresh_catalogs` both collapse the publisher axis for
+/// the §2 arm themselves (each documents how), so handing them the full product
+/// is what lets one list cover both shapes without this function knowing which
+/// shape anybody holds.
 pub fn set_origins(peers: &Peers, me: &str) -> Vec<crate::apps::launcher::SetOrigin> {
+    scoped_set_origins(peers, me, &crate::apps::sources::AppScope::Estate)
+}
+
+/// [`set_origins`] for an explicit scope — see [`scoped_app_sources`].
+pub fn scoped_set_origins(
+    peers: &Peers,
+    me: &str,
+    scope: &crate::apps::sources::AppScope,
+) -> Vec<crate::apps::launcher::SetOrigin> {
+    let sources = scoped_app_sources(peers, me, scope);
     paths::APP_SETS
         .iter()
-        .map(|set| {
-            let (apps_peer, origin) = app_source(peers, me, set);
-            crate::apps::launcher::SetOrigin { set, apps_peer, origin }
+        .flat_map(|set| {
+            sources.iter().map(move |(apps_peer, origin)| crate::apps::launcher::SetOrigin {
+                set,
+                apps_peer: apps_peer.clone(),
+                origin: origin.clone(),
+            })
         })
         .collect()
 }
@@ -690,6 +963,27 @@ pub fn set_origins(peers: &Peers, me: &str) -> Vec<crate::apps::launcher::SetOri
 /// (`crate::apps::launcher`, `B-62` increment 6b).
 pub fn resolve_launcher(peers: &Peers, me: &str) -> crate::apps::launcher::Launcher {
     crate::apps::launcher::read_launcher(peers, me, &set_origins(peers, me))
+}
+
+/// **How a publisher is named in the browse heading** — the origin we fetch
+/// them from, or R15's fingerprint when there is none
+/// ([`crate::apps::sources::publisher_line`]).
+///
+/// ⚠ **Never `publisher_name`.** §2.4 carries one and R15 makes it a *claim*;
+/// heading a window with it would put a stranger's self-description in the
+/// window title, where a person reads it as the product's own word.
+/// ⭐ **Told apart from the other publishers this profile knows of**
+/// ([`crate::apps::sources::heading_among`]): one host serving several
+/// publishers is what `--register-origin=PEER@ORIGIN` makes ordinary, and a
+/// heading that is only the host then names all of them. ⚠ The population is
+/// the registry, not the grid — a person who arrives here from *where these
+/// come from* must read the same string they pressed.
+pub fn publisher_label(peers: &Peers, me: &str, publisher: &str) -> String {
+    let rows = crate::content_site::origins::list_origins_marked(peers, me);
+    let population: Vec<(String, Option<String>)> =
+        rows.into_iter().map(|(peer, origin, _)| (peer, Some(origin))).collect();
+    let origin = crate::content_site::origins::get_origin(peers, me, publisher);
+    crate::apps::sources::heading_among(publisher, origin.as_deref(), &population)
 }
 
 /// An app's display name from whichever catalog still lists it, else its id —
@@ -711,6 +1005,7 @@ fn grid_cards(launcher: &crate::apps::launcher::Launcher) -> Vec<crate::dom::gam
         .map(|a| crate::dom::games::GridCard {
             set: a.set,
             id: a.id.clone(),
+            publisher: a.publisher.clone(),
             name: a.name.clone(),
             description: a.description.clone(),
             glyph: a.glyph.clone(),
@@ -1169,6 +1464,140 @@ impl AppWindow {
         );
     }
 
+    /// **Every publisher this profile has anything to say about, with what we
+    /// hold from each** — the input to *where your apps come from*
+    /// (`B-77`(3)).
+    ///
+    /// ⭐ **The widest read in this window, and the only one that is.** The
+    /// grid reads a *scope* (the estate, or one browsed publisher); this reads
+    /// the estate **plus** the addresses a person resolved themselves **plus**
+    /// our own tree, because the question is *where do these come from* and an
+    /// answer that silently omitted the rows `B-79` took out of the grid would
+    /// be the same omission one surface over — a person who added an address
+    /// and cannot find it anywhere has no way to know it is there.
+    ///
+    /// ⛔ **Nothing is fetched.** `refresh_catalogs` is driven by the grid's
+    /// scope and is not called here: this counts what is already in the tree,
+    /// which is what *held* means.
+    ///
+    /// ⚠ **Not `cfg`-gated, and that is deliberate** (`AP79`): it is a pure
+    /// read plus a count, so `make test` can reach it on the native target.
+    /// Only its one call site is wasm.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    fn source_rows(&self, peers: &Peers) -> Vec<crate::apps::sources::SourceRow> {
+        let rows = crate::content_site::origins::list_origins_marked(peers, &self.peer_id);
+
+        // One `SetOrigin` per (set, publisher) over EVERY publisher we know of
+        // — the same cross product `scoped_set_origins` builds, with a wider
+        // publisher list. `read_launcher` collapses the publisher axis for the
+        // §2 arm itself.
+        let mut publishers: Vec<(String, Option<String>)> = vec![(self.peer_id.clone(), None)];
+        for (peer, origin, _) in &rows {
+            if !publishers.iter().any(|(p, _)| p == peer) {
+                publishers.push((peer.clone(), Some(origin.clone())));
+            }
+        }
+        let origins: Vec<crate::apps::launcher::SetOrigin> = paths::APP_SETS
+            .iter()
+            .flat_map(|set| {
+                publishers.iter().map(move |(apps_peer, origin)| {
+                    crate::apps::launcher::SetOrigin {
+                        set,
+                        apps_peer: apps_peer.clone(),
+                        origin: origin.clone(),
+                    }
+                })
+            })
+            .collect();
+
+        let launcher = crate::apps::launcher::read_launcher(peers, &self.peer_id, &origins);
+        let mut held: std::collections::BTreeMap<String, usize> =
+            std::collections::BTreeMap::new();
+        for app in &launcher.apps {
+            *held.entry(app.publisher.clone()).or_default() += 1;
+        }
+        crate::apps::sources::source_rows(&rows, &self.peer_id, &held)
+    }
+
+    /// **One app's detail view** (`B-77`(2)) — resolve the release it pins, then
+    /// hand the pure composer ([`crate::apps::detail`]) everything it needs.
+    ///
+    /// ⭐ **A §2 app whose release is not held kicks the fetch for it**, and
+    /// that is the one write this view causes: the publisher's own declaration,
+    /// by hash, through `foreign_cache` like everything else, under
+    /// `ensure_release`'s once-per-open guard. Without it, pressing *Details*
+    /// on a freshly-browsed catalog would answer *not here yet* in five rows
+    /// forever — the catalog is what a browse fetches, and the declarations
+    /// live one hop down (§2.4 carries display copies and a hash, R3).
+    ///
+    /// ⛔ **The PAYLOAD is not fetched** — that is megabytes of app code for a
+    /// view that only reads facts, and `release_runnable` already fetches it at
+    /// the moment somebody actually opens the app.
+    #[cfg(target_arch = "wasm32")]
+    fn render_detail(
+        &self,
+        container: &web_sys::Element,
+        peers: &Peers,
+        ctx: &crate::dom::DomCtx,
+        app: &crate::apps::launcher::LauncherApp,
+        back_label: &str,
+        scope: &crate::apps::sources::AppScope,
+    ) {
+        let release = match &app.pin {
+            crate::apps::launcher::AppPin::Release(hash) => {
+                let entry = crate::apps::catalog::CatalogEntry {
+                    id: app.id.clone(),
+                    release: *hash,
+                    name: None,
+                    glyph: None,
+                    category: None,
+                    description: None,
+                };
+                match crate::apps::view::read_app(peers, &self.peer_id, &app.publisher, &entry) {
+                    Ok(v) => Some(v),
+                    Err(e) => {
+                        // Both arms are *the facts are not readable*: missing
+                        // bytes (fetch them) or a release that is not the one
+                        // the entry asked for (R2/R1 — nothing to fetch, and
+                        // the row says *not here yet* rather than inventing a
+                        // reason this view cannot act on).
+                        if matches!(e, crate::apps::view::ViewError::ReleaseMissing(_)) {
+                            self.ensure_release(peers, app, *hash);
+                        } else {
+                            tracing::warn!(
+                                publisher = %app.publisher, app = %app.id, why = %e,
+                                "apps: detail view could not read the release"
+                            );
+                        }
+                        None
+                    }
+                }
+            }
+            crate::apps::launcher::AppPin::Deployed(..) => None,
+        };
+
+        let rows = crate::content_site::origins::list_origins_marked(peers, &self.peer_id);
+        let detail = crate::apps::detail::detail_of(&crate::apps::detail::DetailInput {
+            app,
+            me: &self.peer_id,
+            route: crate::apps::sources::route_for(&rows, &self.peer_id, &app.publisher),
+            release: release.as_ref(),
+        });
+
+        crate::dom::app_detail::render(
+            container,
+            ctx,
+            &crate::dom::app_detail::DetailView {
+                detail: &detail,
+                back_label,
+                browsing: scope.is_browsing(),
+                // The Saves panel is this profile's own state — the same rule
+                // the grid's `saves_entry` follows.
+                offer_saves: !scope.is_browsing(),
+            },
+        );
+    }
+
     /// Native builds have no async runtime for these WASM-only UI paths.
     #[cfg(not(target_arch = "wasm32"))]
     fn send_save(&self, _peers: &Peers, _value: &str) {}
@@ -1211,7 +1640,10 @@ impl AppWindow {
         origin: &str,
         what: FetchWhat,
     ) {
-        let key = what.key(set);
+        // ⭐ Both axes, so the in-flight key varies by publisher. This line
+        // computed `what.key(set)` until `B-78`, which silently dropped every
+        // publisher after the first — see `FetchWhat::key`.
+        let key = what.key(apps_peer, set);
         if self.fetching.borrow().contains(&key) {
             return;
         }
@@ -1360,7 +1792,7 @@ impl AppWindow {
             let Some(origin) = &src.origin else { continue };
             if !asked_publishers.contains(&src.apps_peer.as_str()) {
                 asked_publishers.push(&src.apps_peer);
-                let key = FetchWhat::ApplicationCatalog.key(&src.apps_peer);
+                let key = FetchWhat::ApplicationCatalog.key(&src.apps_peer, src.set);
                 if self.refreshed.borrow_mut().insert(key) {
                     self.ensure_fetched(
                         peers,
@@ -1377,7 +1809,9 @@ impl AppWindow {
             {
                 continue;
             }
-            let key = FetchWhat::Catalog.key(src.set);
+            // `FetchWhat::key` derives the scope; this call site only has to
+            // say which publisher and which set it is asking about.
+            let key = FetchWhat::Catalog.key(&src.apps_peer, src.set);
             if self.refreshed.borrow_mut().insert(key) {
                 self.ensure_fetched(peers, src.set, &src.apps_peer, origin, FetchWhat::Catalog);
             }
@@ -1553,6 +1987,7 @@ impl AppWindow {
         peers: &Peers,
         app: &crate::apps::launcher::LauncherApp,
         entry: &AppEntry,
+        vocabulary: crate::app_reach::CatalogVocabulary,
     ) -> Option<Runnable> {
         // **The bundle is refreshed once per window-open, NOT "only when
         // absent".** That gate is the defect that wedged every returning
@@ -1564,8 +1999,12 @@ impl AppWindow {
         // ⭐ The §2 arm does not need this at all: the catalog entry names the
         // release's hash, so a republish moves the pointer by construction.
         if let Some(o) = &app.origin {
+            // Two publishers' `games/chess` are different apps (R1), and a
+            // publisher-blind key fetches the first one's bundle and silently
+            // serves it as the second's. `FetchWhat::key` derives the scope.
             let what = FetchWhat::Bundle(app.id.clone());
-            if self.refreshed.borrow_mut().insert(what.key(app.set)) {
+            let key = what.key(&app.publisher, app.set);
+            if self.refreshed.borrow_mut().insert(key) {
                 self.ensure_fetched(peers, app.set, &app.publisher, o, what);
             }
         }
@@ -1579,11 +2018,19 @@ impl AppWindow {
             // (there is no consent surface yet, and `Reach::DENY` is what every
             // catalog shipped so far produces).
             reach: entry.reach.clone(),
-            // ⏳ **The ONE dated exception to R5 in this crate**, and it is here
-            // because this is the call site that knows it is reading a legacy
-            // `app/app-catalog` — a shape with no way to say `wasm` or
-            // `worker`. A release does not get this (see `release_runnable`).
-            requires: entry.requires.legacy_catalog_cutover(),
+            // ⏳ **The dated exception to R5 on the CAPABILITY axis** — and
+            // since `B-82` it is **scoped to a catalog that cannot say the
+            // words**, not applied to every deployed entry. A catalog carrying
+            // `x-wasm`/`x-worker` is taken at its word in both directions, so 49
+            // of 55 apps stop being granted two capabilities they never asked
+            // for. A pre-`AP-16` catalog in a returning profile's tree keeps the
+            // widening, because there silence is *"could not say"*.
+            //
+            // ⛔ **This is the call site that GRANTS it** — the one whose value
+            // becomes a real CSP — so a narrowing that reached the minter and
+            // not here would have been honesty in the paperwork only. A release
+            // does not get this at all (see `release_runnable`).
+            requires: entry.requires.granted_for_deployed(vocabulary),
             // ⏳ The same dated exception on the `script-src` SHAPE axis.
             script_posture: crate::app_reach::ScriptPosture::LegacyCatalog,
             // An L5 app (WASM-entity-peer payload) can't inline its wasm as
@@ -1967,11 +2414,52 @@ fn create_apps(id: WindowId, peer_id: &str, pm: &Peers) -> Box<dyn WindowView> {
             Some(window.player_gate.clone()),
         );
     }
+    // ⭐⭐ **THE ORIGINS REGISTRY ITSELF — D27, and `B-76` is what made it bite.**
+    //
+    // This window READS `list_origins` (twice: here, to build the foreign watch
+    // set, and on every render via `app_sources`) and subscribed **nothing
+    // covering it**. The bound was known and written down one comment below —
+    // *"an origin registered AFTER this window opens needs a re-open"* — and
+    // with a single-publisher deployment it was nearly unreachable: one origin,
+    // registered early in boot, long before anyone opens Apps.
+    //
+    // Boot adopts `dc.origins` with a 5 s seed timeout each, so a window opened
+    // mid-boot can see fewer rows than the document declares, and without this
+    // nothing ever told it otherwise. The fetch itself already self-signals
+    // (`ensure_fetched` marks dirty directly, for this very reason), so the
+    // chain is: a newly-registered origin flips dirty → the render re-reads
+    // `app_sources` → `refresh_catalogs` asks the new publisher → that fetch
+    // marks dirty again → the cards appear.
+    //
+    // ⚠⚠ **NECESSARY AND NOT SUFFICIENT — do not read this as the fix for
+    // `B-78`.** It was added while chasing a measured browser-only defect (a
+    // four-publisher federation lists ZERO apps and fetches only the home
+    // peer's catalog) and it did **not** resolve it: a warm boot, with all five
+    // origins durable under the window's own peer, behaves identically. The
+    // remaining cause is in `list_origins` on the wasm Direct arm and is
+    // bounded in `B-78`. This subscription is kept because the hole it closes
+    // is real on its own terms (D27: this window reads that registry and
+    // subscribed nothing covering it) — not because it made anything pass.
+    //
+    // ⚠ **Gated**, like every other launcher prefix: a player must not be torn
+    // down and restarted because an unrelated origin registered. The
+    // subscription stays live either way — only the rebuild is suppressed.
+    pm.watch_prefix_gated(
+        &mut window.watch,
+        &window.peer_id,
+        crate::app_paths::site_origins_prefix(crate::app_paths::APP_ID, &window.peer_id),
+        Some(window.player_gate.clone()),
+    );
     // Live consumer: apps published under a registered origin land in MY store at
     // the foreign peer's natural `/{foreign}/apps/{set}/` path. Watch each
     // routable foreign peer's set prefixes so a fetched catalog/bundle flips dirty
-    // and re-renders. An origin registered AFTER this window opens needs a re-open
-    // — same bound as the content-site window.
+    // and re-renders.
+    //
+    // ⚠ This list is still the one that existed at window-open — an origin
+    // registered later is covered by the subscription above (which re-renders)
+    // plus `ensure_fetched`'s own `dirty.mark()` (which shows the result), not
+    // by growing this set. Growing it would need interior mutability on the
+    // watch for a signal we already have twice.
     for (foreign, _origin) in crate::content_site::origins::list_origins(pm, &window.peer_id) {
         if foreign == window.peer_id {
             continue;
@@ -2056,6 +2544,69 @@ impl WindowView for AppWindow {
         );
     }
 
+    /// ⭐⭐ **Open showing a named publisher's apps — and taking one is a
+    /// separate act.**
+    ///
+    /// The Feed window's `aim` says the rule this is the second instance of:
+    /// *"an aim shows you somebody without quietly adding them to a durable
+    /// list you did not ask for — naming a source is not asking to keep
+    /// reading them."* Here the list in question is the person's launcher, and
+    /// the act that would be wrong is **enlisting a stranger's whole catalog**
+    /// (`DESIGN-2026-11-05-b` §6; the operator's own words were *"you don't
+    /// just auto install every app"*).
+    ///
+    /// So this sets [`AppViewState::subject`] and nothing else: the window
+    /// reads that one publisher's catalog, from their origin, and writes no
+    /// holdings record anywhere. §2.5's adoption is the act that would, and it
+    /// is unbuilt.
+    ///
+    /// ⚠ **The selection is cleared with the subject**, because a selection is
+    /// `{set}/{id}@{publisher}` — carrying one publisher's open app into
+    /// another's catalog would either resolve to nothing (the grid, confusing)
+    /// or, for an unqualified legacy selection, resolve to a **different
+    /// publisher's app of the same id**, which is R1's own defect arriving
+    /// through the back door.
+    ///
+    /// ⚠ **The binding is untouched.** The subject is whose apps; the binding
+    /// is whose store we read, and the publisher's catalog is cached in **mine**
+    /// at their paths (core §1.4) — `open_target`'s own doc has the window that
+    /// shipped bound to the publisher and rendered an empty rail.
+    ///
+    /// ⚠⚠ **Stated bound (D27), because this is a read-modify-write at SPAWN.**
+    /// `view_state` is a synchronous read, which on the Worker arm answers from
+    /// a per-subscription mirror that may not have filled yet — so an aim
+    /// arriving before it does carries `filter`/`focus` forward **as their
+    /// defaults** rather than as what was persisted. `handle_action`'s writers
+    /// have the same shape and accept it (their own comment: *"each must carry
+    /// the others forward"*), but a click happens after a frame and a spawn does
+    /// not, so this arm is the more exposed one. ⇒ **the cost is a chip choice
+    /// on one arm**, never the subject and never a save; `AppWindow` overrides
+    /// no `hydrate_durable`, so the next render re-reads and self-heals
+    /// everything except the fields this very write replaced. Named rather than
+    /// papered over — the fix is a merge-on-write for this entity, and it is
+    /// owed by whoever next touches the three writers together.
+    fn aim(&mut self, target: &crate::entity_ref::EntityRef, peers: &Peers) -> crate::window::Aim {
+        use crate::window::Aim;
+        // §3 pins `app/application/catalog` and the releases beneath it. A
+        // deeper payload names one release and this surface has no way to be
+        // aimed at a single app yet (`B-77`'s detail view is where that lands),
+        // so the publisher is the whole of what it can honour — not a second
+        // outcome, a term we do not read.
+        if crate::open_target::payload(target, crate::open_target::APPS_SEGMENT).is_none() {
+            return Aim::NotMine;
+        }
+        if target.peer().is_empty() {
+            // An `Aim` detail is a D13 log field, never a label.
+            return Aim::Unusable("names no publisher, and a catalog is somebody's"); // i18n-ignore
+        }
+        let mut st = self.view_state(peers);
+        st.subject = target.peer().to_string();
+        st.selected.clear();
+        peers.seed_write(&self.peer_id, self.state_path(), st.to_entity());
+        self.watch.mark_dirty();
+        Aim::Aimed
+    }
+
     fn handle_action(&mut self, action: &Action, peers: &Peers) {
         let Action::WindowEvent { event, value, .. } = action else {
             return;
@@ -2068,11 +2619,59 @@ impl WindowView for AppWindow {
             // the filter every time an app is opened, drop the open app every
             // time a chip is pressed, and collapse the backup list on every
             // action taken inside it.
-            SELECT_EVENT | FILTER_EVENT | SAVES_PANEL_EVENT | SAVES_FOCUS_EVENT => {
+            SELECT_EVENT | FILTER_EVENT | SAVES_PANEL_EVENT | SAVES_FOCUS_EVENT
+            | SUBJECT_EVENT | DETAIL_EVENT | SOURCES_PANEL_EVENT => {
                 let mut st = self.view_state(peers);
                 match event.as_str() {
-                    SELECT_EVENT => st.selected = value.clone(),
+                    // ⭐ **Picking an app to run LEAVES whatever view you were
+                    // in.** The panel check runs before the player in
+                    // `render_dom`, so a selection made from the detail view
+                    // would otherwise set `selected` and render the detail view
+                    // again — a primary button that visibly does nothing, which
+                    // is the operator-surface failure this repo keeps meeting.
+                    // ⚠ Only a NON-EMPTY selection leaves: the empty one is the
+                    // player's own way back to the grid, and it is already there.
+                    SELECT_EVENT => {
+                        st.selected = value.clone();
+                        if !value.is_empty() {
+                            st.panel.clear();
+                            st.detail.clear();
+                        }
+                    }
                     FILTER_EVENT => st.filter = value.clone(),
+                    // Digging into one app, and the way back out of it. ⛔ The
+                    // selection is deliberately NOT touched: a person who had
+                    // an app open, pressed Details on another card and came
+                    // back should land where they were.
+                    DETAIL_EVENT => {
+                        st.detail = value.trim().to_string();
+                        st.panel = if st.detail.is_empty() { String::new() } else { "detail".into() };
+                    }
+                    SOURCES_PANEL_EVENT => {
+                        st.panel = if value.is_empty() { String::new() } else { "sources".into() };
+                        st.detail.clear();
+                    }
+                    // ⭐ **Leaving a publisher's catalog drops the selection
+                    // with it**, for `aim`'s reason: a selection names a
+                    // publisher, and the unqualified legacy form would resolve
+                    // against whoever sorts first in the list we are returning
+                    // to (R1).
+                    SUBJECT_EVENT => {
+                        st.subject = value.trim().to_string();
+                        st.selected.clear();
+                        // ⭐ A browse arrives at a GRID. Leaving the panel it
+                        // was pressed from is the whole point of the press —
+                        // the *where these come from* view offers Browse, and a
+                        // press that changed the subject under the panel would
+                        // look like it did nothing at all.
+                        st.panel.clear();
+                        st.detail.clear();
+                        // A chip that only existed in their catalog would show
+                        // an empty grid back home, which
+                        // `category::effective` already repairs — so the filter
+                        // is deliberately KEPT. One less thing a person loses
+                        // for looking at somebody else's apps.
+                    }
                     SAVES_PANEL_EVENT => {
                         st.panel = if value.is_empty() { String::new() } else { "saves".into() };
                         // Leaving the panel forgets which row was expanded;
@@ -2153,15 +2752,41 @@ impl WindowView for AppWindow {
             crate::dom::games::remove_listener(&old);
         }
 
-        let grid_title = crate::i18n::t("window.apps", &[]);
-        let empty_msg = crate::i18n::t("apps.empty", &[]);
+        // ⭐ **The view-state is read FIRST now, because it decides whose apps
+        // these are.** It used to be read after the launcher, which was fine
+        // while the list was always this profile's own estate — once a window
+        // can be aimed at a publisher, the scope is an *input* to the read.
+        let view = self.view_state(peers);
+        let scope = crate::apps::sources::AppScope::from_subject(&view.subject);
+
+        // The grid's own heading. Two forms, and the difference is the whole
+        // point of the browse: *Apps* is the person's list, and a browse says
+        // **whose** catalog they are looking at instead — a title that said
+        // "Apps" over somebody else's grid is the surface claiming their apps
+        // are yours.
+        let own_title = crate::i18n::t("window.apps", &[]);
+        // The caption on the way out of a browse — *my apps*, which says where
+        // you are going rather than naming the window you are already in.
+        let back_to_mine = crate::i18n::t("apps.back_to_mine", &[]);
+        let (grid_title, empty_msg) = match &scope {
+            crate::apps::sources::AppScope::Estate => {
+                (own_title.clone(), crate::i18n::t("apps.empty", &[]))
+            }
+            crate::apps::sources::AppScope::Publisher(who) => (
+                crate::i18n::t(
+                    "apps.browsing",
+                    &[("publisher", &publisher_label(peers, &self.peer_id, who))],
+                ),
+                crate::i18n::t("apps.browse_empty", &[]),
+            ),
+        };
 
         // Where every set's apps come from, then the list itself — off
         // whichever shape this profile holds (`apps::launcher`, and the dated
         // dual read `A-106`). Reads route by `self.peer_id` (MY store, where
         // foreign content is cached) at the publisher's own paths; saves stay
         // under `self.peer_id`.
-        let origins = set_origins(peers, &self.peer_id);
+        let origins = scoped_set_origins(peers, &self.peer_id, &scope);
         let launcher = crate::apps::launcher::read_launcher(peers, &self.peer_id, &origins);
 
         // Every mutable pointer the list renders from, refreshed once per
@@ -2178,14 +2803,35 @@ impl WindowView for AppWindow {
             tracing::warn!(note = %note, "apps: launcher read");
         }
 
-        let view = self.view_state(peers);
-
         // The Saves panel is the window's third view and takes precedence over
         // a selected app: you reach it from the grid, and while it is up no
         // player is mounted (so nothing is writing a save under the panel that
         // is showing it).
+        // ⚠ The Saves panel's back label is **this profile's own** heading, not
+        // the browse heading: the panel is only reachable from the person's own
+        // grid (`saves_entry` below is false while browsing), and a back button
+        // reading *"Apps published by Acme"* over the person's own saves would
+        // attribute their state to a publisher.
         if view.panel == "saves" {
-            self.render_saves(container, peers, ctx, &view, &launcher, &grid_title);
+            self.render_saves(container, peers, ctx, &view, &launcher, &own_title);
+            return;
+        }
+
+        // ⭐ *Where your apps come from* (`B-77`(3)) — the accounting view.
+        // Reads WIDER than the grid on purpose: the grid shows the estate (or
+        // one browsed publisher), and this answers *where do these come from*
+        // over every publisher this profile knows of, including the addresses
+        // the person went and got themselves. Nothing is fetched for it.
+        if view.panel == "sources" {
+            crate::dom::app_sources::render(
+                container,
+                ctx,
+                &crate::dom::app_sources::SourcesView {
+                    rows: &self.source_rows(peers),
+                    me: &self.peer_id,
+                    back_label: &own_title,
+                },
+            );
             return;
         }
 
@@ -2195,6 +2841,14 @@ impl WindowView for AppWindow {
         let grid = || {
             let cards = grid_cards(&launcher);
             let chips = category::chips_for(cards.iter().map(|c| (c.set, c.category.as_deref())));
+            // ⭐ `B-77`(1) — **who published each card**, decided over the whole
+            // list rather than per card: a publisher line on every tile of a
+            // single-publisher grid is noise, and the question only exists when
+            // there is more than one answer (`apps::sources::publisher_lines`).
+            let lines = crate::apps::sources::publisher_lines(
+                launcher.apps.iter().map(|a| (a.publisher.as_str(), a.origin.as_deref())),
+                &self.peer_id,
+            );
             crate::dom::games::render_grid(
                 container,
                 ctx,
@@ -2202,12 +2856,41 @@ impl WindowView for AppWindow {
                     entries: &cards,
                     chips: &chips,
                     filter: &view.filter,
-                    saves_entry: true,
+                    // ⭐ Every affordance around the cards, from ONE fact:
+                    // which launcher this is (`stage::launcher_chrome`).
+                    chrome: stage::launcher_chrome(if scope.is_browsing() {
+                        stage::LauncherKind::Browsing
+                    } else {
+                        stage::LauncherKind::OwnList
+                    }),
                     title: &grid_title,
                     empty_msg: &empty_msg,
+                    // ⚠ Captioned *my apps*, not the window's name: *"← Apps"*
+                    // over somebody else's grid named the window a person was
+                    // already in, which is the operator's *"how do I get in and
+                    // out of the view"* in one label.
+                    back_label: &back_to_mine,
+                    publisher_lines: &lines,
                 },
             );
         };
+
+        // ⭐ **One app, as a person digs into it** (`B-77`(2)). After the grid
+        // closure so an unresolvable detail key falls back to it — a selection
+        // can name an app a republish withdrew, and a blank panel would be the
+        // same dead end `launcher.find`'s fallback exists to avoid.
+        if view.panel == "detail" {
+            match launcher.find(&view.detail) {
+                Some(app) => {
+                    self.render_detail(container, peers, ctx, app, &grid_title, &scope);
+                    return;
+                }
+                None => {
+                    grid();
+                    return;
+                }
+            }
+        }
 
         // An unpublished (or never-held) selection falls back to the grid
         // rather than a blank player.
@@ -2217,8 +2900,8 @@ impl WindowView for AppWindow {
         };
 
         let runnable = match &app.pin {
-            crate::apps::launcher::AppPin::Deployed(entry) => {
-                self.deployed_runnable(peers, app, entry)
+            crate::apps::launcher::AppPin::Deployed(entry, vocabulary) => {
+                self.deployed_runnable(peers, app, entry, *vocabulary)
             }
             crate::apps::launcher::AppPin::Release(hash) => {
                 match self.release_runnable(peers, app, *hash) {
@@ -2421,6 +3104,181 @@ mod tests {
         );
     }
 
+    /// Fire one window event at a built window — the real entry point, which
+    /// is the only way a person reaches any of this.
+    fn fire(w: &mut Box<dyn WindowView>, peers: &Peers, event: &str, value: &str) {
+        w.handle_action(
+            &Action::WindowEvent {
+                window_id: 1,
+                event: event.to_string(),
+                value: value.to_string(),
+            },
+            peers,
+        );
+    }
+
+    fn state_of(peers: &Peers, pid: &str) -> AppViewState {
+        let path = crate::app_paths::window_state_path(crate::app_paths::APP_ID, pid, 1);
+        peers
+            .get_entity(pid, &path)
+            .map(|e| AppViewState::from_entity(&e))
+            .unwrap_or_default()
+    }
+
+    /// ⭐⭐ **The four views are reachable and every one of them has a way
+    /// out**, driven through `handle_action` rather than through the fields.
+    ///
+    /// The operator's report was *"it's not clear how to actually dig into it
+    /// or control it … how do I get in and out of the view?"* — so what this
+    /// asserts is the *out* of each one, which is the half that was missing.
+    #[tokio::test]
+    async fn every_view_is_reachable_and_every_one_of_them_has_a_way_out() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let mut w = (AppWindow::apps_window_type().create)(1, &pid, &peers);
+        let key = "apps/calculator@2KPub";
+
+        // Details → out.
+        fire(&mut w, &peers, DETAIL_EVENT, key);
+        let st = state_of(&peers, &pid);
+        assert_eq!(st.panel, "detail");
+        assert_eq!(st.detail, key);
+        fire(&mut w, &peers, DETAIL_EVENT, "");
+        assert_eq!(state_of(&peers, &pid).panel, "");
+        assert_eq!(state_of(&peers, &pid).detail, "");
+
+        // Where these come from → out.
+        fire(&mut w, &peers, SOURCES_PANEL_EVENT, "1");
+        assert_eq!(state_of(&peers, &pid).panel, "sources");
+        fire(&mut w, &peers, SOURCES_PANEL_EVENT, "");
+        assert_eq!(state_of(&peers, &pid).panel, "");
+
+        // Saves → out, unchanged by any of the above.
+        fire(&mut w, &peers, SAVES_PANEL_EVENT, "1");
+        assert_eq!(state_of(&peers, &pid).panel, "saves");
+        fire(&mut w, &peers, SAVES_PANEL_EVENT, "");
+        assert_eq!(state_of(&peers, &pid).panel, "");
+    }
+
+    /// ⛔⛔ **Open, from the detail view, LEAVES the detail view.**
+    ///
+    /// `render_dom` checks the panel before the player, so a selection made
+    /// while a panel is up would set `selected` and render the panel again —
+    /// a primary button that visibly does nothing. ⚠ And the empty selection
+    /// (the player's own way back) must NOT clear a panel, or pressing *back*
+    /// inside a running app would also close something it never opened.
+    #[tokio::test]
+    async fn opening_an_app_from_the_detail_view_leaves_it_and_the_way_back_does_not() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let mut w = (AppWindow::apps_window_type().create)(1, &pid, &peers);
+        let key = "apps/calculator@2KPub";
+
+        fire(&mut w, &peers, DETAIL_EVENT, key);
+        fire(&mut w, &peers, SELECT_EVENT, key);
+        let st = state_of(&peers, &pid);
+        assert_eq!(st.selected, key, "the app a person asked to open");
+        assert_eq!(st.panel, "", "the detail view is behind us");
+        assert_eq!(st.detail, "", "and so is which app it was about");
+
+        // The player's back button: an empty selection, and it leaves panels
+        // alone.
+        fire(&mut w, &peers, SAVES_PANEL_EVENT, "1");
+        fire(&mut w, &peers, SELECT_EVENT, "");
+        assert_eq!(state_of(&peers, &pid).panel, "saves");
+    }
+
+    /// ⭐ **Browsing from the accounting view lands on a GRID.** The *where
+    /// these come from* panel offers Browse; a press that changed the subject
+    /// *under* the panel would look like it did nothing.
+    #[tokio::test]
+    async fn browsing_from_where_these_come_from_lands_on_that_publishers_grid() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let mut w = (AppWindow::apps_window_type().create)(1, &pid, &peers);
+
+        fire(&mut w, &peers, SOURCES_PANEL_EVENT, "1");
+        fire(&mut w, &peers, DETAIL_EVENT, "apps/x@2KPub");
+        fire(&mut w, &peers, SUBJECT_EVENT, "2KPub");
+        let st = state_of(&peers, &pid);
+        assert_eq!(st.subject, "2KPub");
+        assert_eq!(st.panel, "", "a browse arrives at a grid");
+        assert_eq!(st.detail, "");
+        assert_eq!(st.selected, "", "a selection names a publisher (R1)");
+    }
+
+    /// ⭐⭐ **The accounting view reads WIDER than the grid, and that is the
+    /// point of it.** `B-79` took the person's own routes *out of the grid* —
+    /// if they were also absent here, somebody who looked up a name would have
+    /// nowhere at all to see that the address is in their profile.
+    #[tokio::test]
+    async fn where_these_come_from_lists_the_estate_and_the_routes_the_grid_does_not() {
+        use crate::apps::format::{AppCatalog as DeployedCatalog, AppEntry};
+        use crate::apps::sources::AppRoute;
+
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        // ⚠ **Real peer ids, because the store validates the path's peer
+        // segment** — a catalog seeded at `/2KEstate/apps/...` is silently
+        // dropped, and the fixture then measures an empty tree. (The origins
+        // registry tolerates a made-up id because those rows live under MY
+        // peer's own namespace; a foreign catalog does not.)
+        let estate = Peers::new_direct().primary_peer_id().to_string();
+        let looked_up = Peers::new_direct().primary_peer_id().to_string();
+        // Order the assertions below can rely on: `list_origins` is peer-id
+        // sorted, and `source_rows` groups by route before that.
+        let (estate, looked_up) = (estate.as_str(), looked_up.as_str());
+
+        // One publisher the deployment carries, one address the person went and
+        // got, and two of the first publisher's apps cached in MY tree at
+        // THEIR paths (core §1.4).
+        crate::content_site::origins::seed_deployment_origin(
+            &peers,
+            &pid,
+            estate,
+            "https://estate.example",
+        );
+        crate::content_site::origins::set_origin(
+            &peers,
+            &pid,
+            looked_up,
+            "https://stranger.example",
+        );
+        let catalog = DeployedCatalog {
+            entries: vec![
+                AppEntry { id: "calculator".into(), ..Default::default() },
+                AppEntry { id: "clock".into(), ..Default::default() },
+            ],
+        };
+        peers.seed_write(
+            &pid,
+            paths::catalog_path(estate, paths::APPS_SET),
+            catalog.to_entity(),
+        );
+
+        let w = AppWindow::new(1, pid.clone());
+        let rows = w.source_rows(&peers);
+        assert_eq!(
+            rows.iter().map(|r| r.publisher.as_str()).collect::<Vec<_>>(),
+            vec![pid.as_str(), estate, looked_up],
+        );
+        // ⚠ Measured against the GRID's own list in the same fixture, below.
+        assert_eq!(rows[1].route, AppRoute::Deployment);
+        assert_eq!(rows[1].held, 2, "what we hold from them, counted off the tree");
+        assert_eq!(rows[2].route, AppRoute::Person);
+        assert_eq!(rows[2].held, 0, "nothing fetched from an address nobody browsed yet");
+
+        // …and the grid still shows only the estate — the `B-79` split, from
+        // the other side, in the same fixture.
+        let grid_publishers: Vec<String> =
+            app_sources(&peers, &pid).into_iter().map(|(p, _)| p).collect();
+        // ⭐ This profile's own tree **and** the estate — never the address
+        // the person went and got, which is the `B-79` split; and never
+        // without my own apps, which is the defect the accounting view found
+        // (`sources_for`'s `Estate` arm).
+        assert_eq!(grid_publishers, vec![pid.clone(), estate.to_string()]);
+    }
+
     #[test]
     fn view_state_round_trips() {
         let s = AppViewState {
@@ -2428,6 +3286,8 @@ mod tests {
             filter: "games".into(),
             panel: "saves".into(),
             focus: "games/chess".into(),
+            subject: "2KSomePublisher".into(),
+            detail: "games/chess@2KSomePublisher".into(),
         };
         assert_eq!(AppViewState::from_entity(&s.to_entity()), s);
         assert_eq!(s.to_entity().entity_type, APP_VIEW_TYPE);
@@ -2450,6 +3310,14 @@ mod tests {
         assert_eq!(st.selected, "chess");
         assert_eq!(st.filter, "");
         assert!(category::passes(&st.filter, paths::GAMES_SET, Some("cards")));
+        // ⭐ …and the same holds for `subject`, which is newer still: a window
+        // persisted before browsing existed must come back on **its own
+        // estate**, not on a publisher named by a field that was not there.
+        assert_eq!(st.subject, "");
+        assert_eq!(
+            crate::apps::sources::AppScope::from_subject(&st.subject),
+            crate::apps::sources::AppScope::Estate
+        );
     }
 
     #[test]
@@ -2686,24 +3554,358 @@ mod tests {
         assert!(launcher.find("games/gone").is_none());
     }
 
+    /// ⛔⛔ **`B-78`'s gate: a de-dup key must distinguish every request it is
+    /// asked to distinguish.**
+    ///
+    /// The shipped defect: `ensure_fetched` keyed the in-flight set on the SET
+    /// alone, so publisher 1's §2 catalog took `games:application-catalog` and
+    /// publishers 2..N returned early as *"already in flight"* — one fetch where
+    /// five were due, with **no error, no 404, no ledger entry and no note**.
+    /// A four-publisher federation listed zero apps while `list_origins`
+    /// correctly returned all five.
+    ///
+    /// ⚠ **It escaped because `FetchWhat` was wasm-gated**, so no native test
+    /// could reach a pure string function. The cfg is gone; this is the gate
+    /// that replaces it.
+    ///
+    /// Falsified by reverting `key` to a single `scope` taken from the set:
+    /// the publisher assertions red immediately.
     #[test]
-    fn app_source_is_local_when_no_origins() {
-        let peers = Peers::new_direct();
-        let me = peers.primary_peer_id().to_string();
-        assert_eq!(app_source(&peers, &me, paths::GAMES_SET), (me.clone(), None));
-        assert_eq!(app_source(&peers, &me, paths::APPS_SET), (me, None));
+    fn a_fetch_key_separates_publishers_and_joins_a_publishers_two_sets() {
+        let (p, q) = ("PUBP", "PUBQ");
+
+        // §2.4's catalog is ONE PER PUBLISHER: two sets must share a key, or
+        // the convention's single mutable pointer is fetched twice per open…
+        assert_eq!(
+            FetchWhat::ApplicationCatalog.key(p, paths::GAMES_SET),
+            FetchWhat::ApplicationCatalog.key(p, paths::APPS_SET),
+            "one §2 catalog per publisher — the set must not be in this key"
+        );
+        // …and two PUBLISHERS must not.
+        assert_ne!(
+            FetchWhat::ApplicationCatalog.key(p, paths::APPS_SET),
+            FetchWhat::ApplicationCatalog.key(q, paths::APPS_SET),
+            "this is B-78: a publisher-blind key drops every publisher after the first"
+        );
+
+        // The deployed catalog is one per (publisher, set) — both axes matter.
+        assert_ne!(
+            FetchWhat::Catalog.key(p, paths::APPS_SET),
+            FetchWhat::Catalog.key(q, paths::APPS_SET),
+        );
+        assert_ne!(
+            FetchWhat::Catalog.key(p, paths::GAMES_SET),
+            FetchWhat::Catalog.key(p, paths::APPS_SET),
+        );
+
+        // A bundle is one per (publisher, set, id) — all three.
+        let b = |pub_: &str, set, id: &str| FetchWhat::Bundle(id.into()).key(pub_, set);
+        assert_ne!(b(p, paths::APPS_SET, "chess"), b(q, paths::APPS_SET, "chess"));
+        assert_ne!(b(p, paths::APPS_SET, "chess"), b(p, paths::GAMES_SET, "chess"));
+        assert_ne!(b(p, paths::APPS_SET, "chess"), b(p, paths::APPS_SET, "checkers"));
+
+        // ⚠ And no two KINDS may collide, which a shared scope makes possible:
+        // an in-flight deployed catalog must not suppress a §2 catalog fetch.
+        let all = [
+            FetchWhat::Catalog.key(p, paths::APPS_SET),
+            FetchWhat::ApplicationCatalog.key(p, paths::APPS_SET),
+            b(p, paths::APPS_SET, "chess"),
+        ];
+        let uniq: std::collections::BTreeSet<&String> = all.iter().collect();
+        assert_eq!(uniq.len(), all.len(), "three kinds, three keys: {all:?}");
     }
 
     #[test]
-    fn app_source_prefers_a_registered_foreign_origin() {
+    fn app_sources_is_the_local_peer_alone_when_no_origins() {
+        let peers = Peers::new_direct();
+        let me = peers.primary_peer_id().to_string();
+        assert_eq!(app_sources(&peers, &me), vec![(me.clone(), None)]);
+        // And the per-set product is one row per set, not one per set per
+        // nothing — `set_origins` must not emit an empty list for a plain dev
+        // profile, which would render the empty state over a baked set.
+        let rows = set_origins(&peers, &me);
+        assert_eq!(rows.len(), paths::APP_SETS.len(), "{rows:?}");
+        assert!(rows.iter().all(|r| r.apps_peer == me && r.origin.is_none()));
+    }
+
+    #[test]
+    fn app_sources_lists_a_registered_foreign_origin() {
         use crate::content_site::origins;
         let peers = Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
-        origins::set_origin(&peers, &me, "PUBPEER", "http://pub.example");
+        origins::seed_deployment_origin(&peers, &me, "PUBPEER", "http://pub.example");
         assert_eq!(
-            app_source(&peers, &me, paths::APPS_SET),
-            ("PUBPEER".to_string(), Some("http://pub.example".to_string()))
+            app_sources(&peers, &me),
+            // ⭐ This profile's own tree first — ALWAYS, not only when the
+            // deployment registered nobody (`apps::sources::sources_for`'s
+            // `Estate` arm, and the defect a browser found) — then the
+            // registered publisher with its own origin.
+            vec![
+                (me.clone(), None),
+                ("PUBPEER".to_string(), Some("http://pub.example".to_string())),
+            ]
         );
+    }
+
+    /// ⭐⭐⭐ **`B-79`'s behaviour change, through the real registry: resolving
+    /// a name and pressing one button must NOT enlist a stranger's catalog —
+    /// and must still let you look at it.**
+    ///
+    /// The defect this replaces was total and silent. `app_sources` read every
+    /// row `list_origins` returned, and the Registry Browser's press writes one
+    /// (`SOURCE_USER`), so **one click added a publisher's entire app catalog
+    /// to the launcher permanently** — nothing said so and nothing could
+    /// remove it. The operator met it from the other end: the site browser was
+    /// full of entries after only one or two clicks.
+    ///
+    /// ⚠ **Both halves, in one fixture holding both kinds of row** — which is
+    /// the live shape the instant somebody resolves a name on a federated
+    /// deployment. A gate asserting only the exclusion passes for an
+    /// implementation that filters everything (and so **empties** a launcher on
+    /// the first press — same defect, opposite sign); one asserting only the
+    /// browse passes for an implementation that filters nothing.
+    ///
+    /// Falsified by dropping the `source != SOURCE_USER` filter in
+    /// `apps::sources::sources_for`: the first assertion reds with the stranger
+    /// in the estate.
+    #[test]
+    fn a_hand_added_route_is_not_in_the_estate_and_is_still_browsable() {
+        use crate::apps::sources::AppScope;
+        use crate::content_site::origins;
+        let peers = Peers::new_direct();
+        let me = peers.primary_peer_id().to_string();
+
+        origins::seed_deployment_origin(&peers, &me, "PUBDEPLOYED", "http://estate.example");
+        // ⭐ The REAL writer the Registry Browser's press uses — not a
+        // hand-built `user`-marked entity. If `register_route` ever stops going
+        // through `set_origin`, this gate stops measuring the press.
+        origins::set_origin(&peers, &me, "PUBSTRANGER", "http://stranger.example");
+
+        assert_eq!(
+            app_sources(&peers, &me),
+            // My own tree, then what the DEPLOYER registered — and never the
+            // address the person went and got.
+            vec![
+                (me.clone(), None),
+                ("PUBDEPLOYED".to_string(), Some("http://estate.example".to_string())),
+            ],
+            "a route somebody added by resolving a name is not an estate the deployer curated"
+        );
+
+        // …and the stranger is reachable by LOOKING at them, with their own
+        // origin, so the browse can actually fetch the §2.4 catalog.
+        assert_eq!(
+            scoped_app_sources(&peers, &me, &AppScope::Publisher("PUBSTRANGER".into())),
+            vec![("PUBSTRANGER".to_string(), Some("http://stranger.example".to_string()))],
+        );
+        // A browse is one publisher: the deployed one is NOT also listed while
+        // looking at the stranger, which is what makes the heading honest.
+        let rows = scoped_set_origins(&peers, &me, &AppScope::Publisher("PUBSTRANGER".into()));
+        assert!(
+            rows.iter().all(|r| r.apps_peer == "PUBSTRANGER"),
+            "a browse must read one publisher's catalog: {rows:?}"
+        );
+        assert_eq!(rows.len(), paths::APP_SETS.len(), "one row per set, one publisher");
+    }
+
+    /// ⭐⭐ **An aim shows you a publisher and takes nothing** — the Feed
+    /// window's own rule, arriving on the surface where the thing that would be
+    /// taken is an app.
+    ///
+    /// Three claims, because each is a different way for this to go wrong:
+    ///
+    /// 1. the subject is set, so the window is actually pointed somewhere
+    ///    (`Aim::Aimed` without it is the *"aim that quietly did nothing"* the
+    ///    whole seam exists to prevent);
+    /// 2. the **selection is cleared** — a `{set}/{id}@{publisher}` selection
+    ///    carried into another publisher's catalog resolves to nothing, and an
+    ///    unqualified legacy one resolves to a **different publisher's app of
+    ///    the same id**, which is R1's defect through the back door;
+    /// 3. ⛔ **nothing else is written**: no origin row, no follow. Browsing is
+    ///    not taking, and the act that would take is §2.5's adoption record,
+    ///    which does not exist.
+    #[test]
+    fn aiming_the_apps_window_at_a_publisher_takes_nothing_from_them() {
+        use crate::window::{Aim, WindowView};
+        let peers = Peers::new_direct();
+        let me = peers.primary_peer_id().to_string();
+        let f = AppWindow::apps_window_type();
+        let mut w = (f.create)(1, &me, &peers);
+
+        // A returning person's state: an app open, a chip chosen.
+        let state_path =
+            crate::app_paths::window_state_path(crate::app_paths::APP_ID, &me, 1);
+        peers.seed_write(
+            &me,
+            state_path.clone(),
+            AppViewState {
+                selected: "games/chess".into(),
+                filter: "games".into(),
+                ..Default::default()
+            }
+            .to_entity(),
+        );
+
+        let before = crate::content_site::origins::list_origins(&peers, &me);
+        let target = crate::open_target::directory(
+            "PUBPEER",
+            crate::open_target::viewers()
+                .iter()
+                .find(|v| v.window_type == crate::open_target::APPS)
+                .unwrap(),
+        );
+        assert_eq!(w.aim(&target, &peers), Aim::Aimed);
+
+        let st = AppViewState::from_entity(&peers.get_entity(&me, &state_path).unwrap());
+        assert_eq!(st.subject, "PUBPEER", "the window is pointed at the publisher");
+        assert_eq!(st.selected, "", "a selection names a publisher and does not travel");
+        assert_eq!(st.filter, "games", "the chip is the person's and is kept");
+
+        assert_eq!(
+            crate::content_site::origins::list_origins(&peers, &me),
+            before,
+            "an aim must not register anything — the PRESS registers the route, and that \
+             is a different act in a different window"
+        );
+        assert!(
+            !crate::feed_follows::is_following(&peers, &me, "PUBPEER"),
+            "browsing somebody's apps is not following them"
+        );
+    }
+
+    /// The two refusals, which are **different facts** and must not collapse
+    /// (`AP40`): an address belonging to another convention, and one of ours
+    /// that names nobody.
+    #[test]
+    fn an_aim_refuses_another_conventions_address_and_an_anonymous_one() {
+        use crate::window::{Aim, WindowView};
+        let peers = Peers::new_direct();
+        let me = peers.primary_peer_id().to_string();
+        let f = AppWindow::apps_window_type();
+        let mut w = (f.create)(1, &me, &peers);
+
+        assert_eq!(
+            w.aim(&crate::open_target::feed("PUBPEER"), &peers),
+            Aim::NotMine,
+            "a feed head is the Feed window's address, not ours"
+        );
+        assert_eq!(
+            w.aim(&crate::open_target::site_directory("PUBPEER"), &peers),
+            Aim::NotMine
+        );
+        assert!(
+            matches!(
+                w.aim(&crate::entity_ref::EntityRef::live("", "/app/application"), &peers),
+                Aim::Unusable(_)
+            ),
+            "a catalog is somebody's; an address naming no publisher cannot be opened"
+        );
+        // ⚠ And a refusal writes nothing — including no subject, which would
+        // leave the window browsing a publisher it refused to open.
+        let st = AppViewState::from_entity(
+            &peers
+                .get_entity(
+                    &me,
+                    &crate::app_paths::window_state_path(crate::app_paths::APP_ID, &me, 1),
+                )
+                .unwrap_or_else(|| AppViewState::default().to_entity()),
+        );
+        assert_eq!(st.subject, "");
+    }
+
+    /// ⭐ **The way back out of a browse** — and what it does and does not take
+    /// with it. Driven through `handle_action`, the real entry point, because
+    /// the back button is the only way a person reaches this.
+    #[test]
+    fn the_way_back_leaves_the_browse_and_keeps_the_persons_own_chip() {
+        use crate::window::WindowView;
+        let peers = Peers::new_direct();
+        let me = peers.primary_peer_id().to_string();
+        let f = AppWindow::apps_window_type();
+        let mut w = (f.create)(1, &me, &peers);
+        let state_path =
+            crate::app_paths::window_state_path(crate::app_paths::APP_ID, &me, 1);
+        peers.seed_write(
+            &me,
+            state_path.clone(),
+            AppViewState {
+                selected: "games/chess@PUBPEER".into(),
+                filter: "games".into(),
+                subject: "PUBPEER".into(),
+                ..Default::default()
+            }
+            .to_entity(),
+        );
+
+        w.handle_action(
+            &Action::WindowEvent {
+                window_id: 1,
+                event: SUBJECT_EVENT.to_string(),
+                value: String::new(),
+            },
+            &peers,
+        );
+
+        let st = AppViewState::from_entity(&peers.get_entity(&me, &state_path).unwrap());
+        assert_eq!(st.subject, "", "back to this profile's own estate");
+        assert_eq!(
+            st.selected, "",
+            "the open app was THEIRS — carrying the selection home resolves it against \
+             whoever sorts first (R1)"
+        );
+        assert_eq!(st.filter, "games", "the chip is the person's own and survives");
+    }
+
+    /// ⭐⭐ **`B-76`'s whole subject: with N registered origins the launcher
+    /// must source from N publishers, not one.**
+    ///
+    /// Falsified by restoring the old body (`return` the first foreign origin):
+    /// reds with one publisher where three are declared.
+    ///
+    /// ⚠ The ids are REAL generated peer-ids rather than labels, because
+    /// `list_origins` returns them peer-id sorted and a test that asserts an
+    /// order has to use values that sort the way production's do.
+    #[test]
+    fn every_registered_publisher_is_a_source_in_peer_id_order() {
+        use crate::content_site::origins;
+        let peers = Peers::new_direct();
+        let me = peers.primary_peer_id().to_string();
+
+        let mut declared: Vec<String> =
+            (0..3).map(|_| Peers::new_direct().primary_peer_id().to_string()).collect();
+        for p in &declared {
+            origins::seed_deployment_origin(&peers, &me, p, &format!("http://{p}.example"));
+        }
+        declared.sort();
+
+        // ⚠ `skip(1)`: row 0 is this profile's own tree, which is always
+        // first and has no origin (`sources_for`'s `Estate` arm).
+        let got: Vec<String> =
+            app_sources(&peers, &me).into_iter().skip(1).map(|(p, _)| p).collect();
+        assert_eq!(got, declared, "every declared publisher, in peer-id order");
+
+        // Each one keeps its OWN origin — the hop that "fetches the right bytes
+        // from the wrong host" if the publisher is read off the wrong row.
+        for (publisher, origin) in app_sources(&peers, &me).into_iter().skip(1) {
+            assert_eq!(origin.as_deref(), Some(format!("http://{publisher}.example").as_str()));
+        }
+
+        // The per-set product: every set x every publisher, so a profile
+        // holding the DEPLOYED shape still finds each publisher's per-set
+        // catalog. (The §2 arm collapses the publisher axis itself.)
+        let rows = set_origins(&peers, &me);
+        // +1 publisher per set: this profile's own tree.
+        assert_eq!(rows.len(), paths::APP_SETS.len() * (declared.len() + 1), "{rows:?}");
+        for set in paths::APP_SETS {
+            let for_set: Vec<&str> = rows
+                .iter()
+                .filter(|r| r.set == *set)
+                .map(|r| r.apps_peer.as_str())
+                .collect();
+            let mut want = vec![me.as_str()];
+            want.extend(declared.iter().map(String::as_str));
+            assert_eq!(for_set, want);
+        }
     }
 
     /// **The re-key gate for the Apps surface. Its PRECONDITION is the test.**
@@ -2713,18 +3915,31 @@ mod tests {
     /// `peer_supersession::resolve` had two call sites and both were in
     /// `views/content_site/model.rs`.
     ///
-    /// **Warming the retired peer's catalog first is what makes this a gate
-    /// rather than theatre**, and it is why the obvious version of this test is
-    /// worthless: with no catalog held for either peer, `app_source`'s first
-    /// loop finds nothing, falls through to "the first foreign origin", and the
-    /// answer depends on which peer id happens to sort first — so an unwarmed
-    /// fixture can pass with the defect fully present. The production profile
-    /// held the OLD peer's catalog, which is exactly what made the dead peer win
-    /// and kept it winning: the new publisher could only earn a catalog by being
-    /// fetched, and the fetch was what the heuristic refused to make.
+    /// ## ⚠⚠ What this gate covered, and what it covers NOW — say which (`B-76`)
+    ///
+    /// It was built around `app_source`'s **preference for a publisher whose
+    /// catalog we already hold**: the production profile held the OLD peer's
+    /// catalog, which made the dead peer look like the stable choice and kept it
+    /// winning, because the live peer could only earn a catalog by being fetched
+    /// and the fetch was what the heuristic refused to make. Warming the
+    /// retired peer's catalog was what made the gate real rather than theatre.
+    ///
+    /// ⛔ **That preference is GONE** — the launcher lists every declared
+    /// publisher, so nothing is out-ranked and nothing is self-reinforcing. ⇒
+    /// **the mechanism this gate was cut against is no longer expressible, and
+    /// that is coverage lost, not coverage fixed.** What survives is the
+    /// property underneath it, which is the one that actually failed in
+    /// production: `list_origins` must resolve supersession, or a retired
+    /// publisher is **listed**.
+    ///
+    /// ⭐ **The warming is kept deliberately**, and it now asserts something
+    /// slightly different and still worth asserting: *holding a retired
+    /// publisher's catalog does not resurrect it*. That is the guard against
+    /// anyone reintroducing a hold-based preference, which is the only way the
+    /// original incident comes back.
     ///
     /// Falsified: revert `list_origins` to return `list_origins_raw` and this
-    /// reds with `apps_peer == RETIRED`.
+    /// reds with the retired publisher in the list.
     #[test]
     fn a_rekeyed_domain_stops_serving_apps_from_the_retired_publisher() {
         use crate::content_site::origins;
@@ -2746,8 +3961,8 @@ mod tests {
 
         // Both are registered: the adoption path only ever ADDS, so a re-key
         // leaves the retired row in place beside the new one.
-        origins::set_origin(&peers, &me, retired, "http://old.example");
-        origins::set_origin(&peers, &me, live, "http://new.example");
+        origins::seed_deployment_origin(&peers, &me, retired, "http://old.example");
+        origins::seed_deployment_origin(&peers, &me, live, "http://new.example");
 
         // THE PRECONDITION. A returning profile holds the retired publisher's
         // catalog and nothing else — the stale copy the heuristic reads as
@@ -2773,18 +3988,21 @@ mod tests {
             [(retired.to_string(), live.to_string())].into_iter().collect(),
         );
 
-        let (apps_peer, origin) = app_source(&peers, &me, paths::APPS_SET);
+        let sources = app_sources(&peers, &me);
         crate::peer_supersession::set_all(Default::default());
 
         assert_eq!(
-            apps_peer, live,
+            // Row 0 is this profile's own tree, always (`sources_for`).
+            sources,
+            vec![
+                (me.clone(), None),
+                (live.to_string(), Some("http://new.example".to_string())),
+            ],
             "the Apps surface is still sourcing from the RETIRED publisher after a \
-             re-key. This is the production incident: the profile holds the dead \
-             peer's catalog, so it looks like the stable choice, and the live peer \
-             can never earn one because the fetch that would give it a catalog is \
-             the one this refuses to make."
+             re-key. This is the production incident: the retired peer is still in the \
+             list, so every window-open asks it for a catalog it no longer serves, and \
+             its stale apps are still on the grid under a key that is dead."
         );
-        assert_eq!(origin.as_deref(), Some("http://new.example"));
     }
 
     #[cfg(feature = "demo-apps")]

@@ -321,16 +321,13 @@ fn verification_label(entry: &SiteEntry) -> String {
 
 /// Pull the host out of an origin string (`https://labs.example/x` →
 /// `labs.example`) for a compact provenance label. `None` if empty.
+///
+/// ⭐ **One expression now** — [`crate::content_site::origins::origin_host`].
+/// This copy split on `/` alone and the feed's split on `/?#`, so the two
+/// disagreed about an origin carrying a query; the shared one takes the
+/// stricter reading.
 fn host_of(origin: &str) -> Option<String> {
-    if origin.is_empty() {
-        return None;
-    }
-    let no_scheme = origin
-        .strip_prefix("https://")
-        .or_else(|| origin.strip_prefix("http://"))
-        .unwrap_or(origin);
-    let host = no_scheme.split('/').next().unwrap_or(no_scheme);
-    (!host.is_empty()).then(|| host.to_string())
+    crate::content_site::origins::origin_host(origin)
 }
 
 /// The peer id the prefs/provenance ledgers key by for this entry. Owned sites

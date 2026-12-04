@@ -58,6 +58,9 @@ pub const TYPE_NAME: &str = "Files"; // i18n-ignore — identity key; display vi
 
 /// Show a place (`value` = [`Place::key`]).
 pub const PLACE_EVENT: &str = "files_place";
+/// ⭐ Walk to a folder inside the current place (`value` = the `"/"`-joined path
+/// from the place root; `""` is the root). `B-83`.
+pub const FOLDER_EVENT: &str = "files_folder";
 /// Remove a private file or a backup (`value` = [`FileRef::encode`]).
 pub const REMOVE_EVENT: &str = "files_remove";
 /// Download a save or a backup as a `.entitysave` file.
@@ -177,6 +180,21 @@ pub struct FilesWindow {
     /// decision nobody made, and it changes *during* a render, which is exactly
     /// the witness that reports `Superseded` forever (module docs).
     settled: Cell<Option<Place>>,
+    /// ⭐ **Which folder inside the place is open** — `""` for its root
+    /// (`B-83`).
+    ///
+    /// ⛔ **Session-only, and deliberately NOT in [`FilesViewState`].** The
+    /// state entity has exactly one field because that is what makes its
+    /// hydration an *assign* rather than a merge (see the type's doc), and the
+    /// distinction this window already draws decides it: *the place a person
+    /// picked* is a **choice** and is durable; a folder they walked into is
+    /// **navigation**. A reload lands on the chosen place at its root, which is
+    /// the same thing every file manager does.
+    ///
+    /// ⚠ Reset when the place changes — a path from `Workspace` does not exist
+    /// in `MyFiles`, and [`Self::output`] falls back to the root for any path
+    /// that no longer resolves (a folder that was removed under you).
+    cwd: RefCell<String>,
     /// Did [`Self::initialize`]'s synchronous read actually answer? (AP41)
     hydrated: Arc<AtomicBool>,
     /// Shared with the async keep of an added file, which reports when it lands.
@@ -195,6 +213,7 @@ impl FilesWindow {
             watch: WindowWatch::new(),
             chosen: Arc::new(Mutex::new(FilesViewState::default())),
             settled: Cell::new(None),
+            cwd: RefCell::new(String::new()),
             hydrated: Arc::new(AtomicBool::new(false)),
             notice: Rc::new(RefCell::new(None)),
             inbox: Rc::new(RefCell::new(None)),
@@ -208,6 +227,19 @@ impl FilesWindow {
             description: "This device's own files: kept by apps, saves, working files, offers", // i18n-ignore — dead_code
             scope: crate::window::WindowScope::Peer,
             create: |id, peer_id, pm| {
+                // E2e-only, and OPT-IN by `?demo_workspace`: a workspace with a
+                // nested path, the only stored shape that makes this window draw
+                // a FOLDER. Seeded HERE rather than by the Apps window because a
+                // gate for the folder surface opens the File Manager and nothing
+                // else — and `B-91` was open precisely because no e2e reached a
+                // place that has one.
+                //
+                // ⛔ The query flag is load-bearing: a workspace with files in it
+                // changes which place this window COLD-OPENS on (`output`'s
+                // first-non-empty fallback), so seeding unconditionally broke a
+                // passing gate. See `views::games::ensure_demo_workspace`.
+                #[cfg(all(feature = "demo-apps", target_arch = "wasm32"))]
+                crate::views::games::ensure_demo_workspace(pm, peer_id);
                 let mut window = FilesWindow::new(id, peer_id.to_string());
                 for prefix in file_kinds::watch_prefixes(peer_id) {
                     pm.watch_prefix(&mut window.watch, peer_id, prefix);
@@ -286,11 +318,34 @@ impl FilesWindow {
                 first
             })
         });
+        let rows: Vec<crate::file_kinds::FileRow> = rows.into_iter().filter(|r| r.place() == place).collect();
+        // ⭐ `B-83`: the place's folder tree, derived from the same rows — so the
+        // chip's count, the export's contents and the list a person walks cannot
+        // disagree about what is in a place (`AP83`).
+        let tree = crate::file_tree::folder_of(&rows, place);
+        // ⚠ A `cwd` that no longer resolves falls back to the ROOT, not to an
+        // error: the folder may have been emptied by a remove, or the place may
+        // have just changed. Navigation is session state and a person who finds
+        // themselves at the top of the place they chose is not surprised —
+        // whereas `at()` returning the root for a path it could not find would
+        // show them a whole place and call it the folder they asked for, which
+        // is why that function refuses and this is where the decision lives.
+        let cwd = self.cwd.borrow().clone();
+        let folder = match tree.at(&cwd) {
+            Some(f) => f.clone(),
+            None => {
+                self.cwd.borrow_mut().clear();
+                tree
+            }
+        };
+        let cwd = folder.path.clone();
         FilesOutput {
             peer_id: self.peer_id.clone(),
             place,
             counts,
-            rows: rows.into_iter().filter(|r| r.place() == place).collect(),
+            rows,
+            folder,
+            cwd,
             notice: self.notice.borrow().clone(),
         }
     }
@@ -597,8 +652,20 @@ impl WindowView for FilesWindow {
                         drop(state);
                         peers.dispatch_write(&self.peer_id, self.state_path(), entity);
                     }
+                    // ⚠ A folder path belongs to the place it came from. Not
+                    // clearing it would carry `apps/iade` from Workspace into
+                    // My files, where `output`'s fallback would silently drop it
+                    // — correct, but by accident and one render late.
+                    self.cwd.borrow_mut().clear();
                     *self.notice.borrow_mut() = None;
                 }
+            }
+            // ⭐ `B-83`. No validation here: an unresolvable path is handled in
+            // `output`, which is the only place that knows the current tree, and
+            // a second check here would be a second answer to one question.
+            FOLDER_EVENT => {
+                *self.cwd.borrow_mut() = value.clone();
+                self.watch.mark_dirty();
             }
             REMOVE_EVENT => {
                 if let Some(file) = FileRef::decode(value) {
@@ -688,6 +755,146 @@ mod tests {
         let live = peers.get_entity(&pid, &app_paths::app_save_path(APP_ID, &pid, paths::GAMES_SET, "chess"));
         assert_eq!(live.map(|e| AppSave::from_entity(&e).state), Some("{\"board\":\"e4\"}".into()));
         assert!(w.inbox.borrow().is_none(), "the inbox is emptied");
+    }
+
+    /// Seed one of an app's working files at `path` — the only place in the
+    /// model with **stored** nesting, and therefore the only one that grows
+    /// folders (`file_tree::path_of`).
+    fn seed_work(peers: &Peers, pid: &str, app: &str, path: &str, bytes: &[u8]) {
+        let entity = crate::apps::workspace::WorkFile {
+            size: bytes.len() as u64,
+            mode: 0,
+            mtime: 0,
+            blob: entity_hash::Hash::sha256_over_bytes(bytes),
+        }
+        .to_entity();
+        let prefix = app_paths::app_workspace_prefix(APP_ID, pid, paths::APPS_SET, app);
+        peers.seed_write(pid, format!("{prefix}{path}"), entity);
+    }
+
+    /// ⭐⭐ **`B-83` increment 5 — navigation, and the three ways it has to
+    /// degrade.** Driven over `Workspace`, because that is where real stored
+    /// paths live: `src/main.rs` has been a flat row whose *name* contained a
+    /// slash, and here it is a file in a folder.
+    #[tokio::test]
+    async fn walking_into_a_folder_narrows_the_list_and_every_bad_path_lands_at_the_root() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        seed_work(&peers, &pid, "iade", "README.md", b"hi");
+        seed_work(&peers, &pid, "iade", "src/main.rs", b"fn main() {}");
+        seed_work(&peers, &pid, "iade", "src/lib/util.rs", b"pub fn u() {}");
+        let mut w = FilesWindow::new(1, pid.clone());
+        w.handle_action(&event(PLACE_EVENT, Place::Workspace.key()), &peers);
+
+        // The root: README.md loose, and a `src/` folder. ⛔ The app is NOT a
+        // folder — it is the row's `owner`.
+        let out = w.output(&peers);
+        assert_eq!(out.cwd, "", "a place opens at its root");
+        assert_eq!(out.folder.files.len(), 1);
+        assert_eq!(out.folder.files[0].name, "README.md");
+        assert_eq!(out.folder.folders.len(), 1);
+        assert_eq!(out.folder.folders[0].name, "src");
+        // ⚠ `rows` is still the WHOLE place — the chip count and the export
+        // read it, and they must not change because somebody walked into a
+        // folder (`AP83`).
+        assert_eq!(out.rows.len(), 3, "navigating changed what the place CONTAINS");
+
+        // Into `src/`: one file, one more folder — and the name is the LEAF.
+        w.handle_action(&event(FOLDER_EVENT, "src"), &peers);
+        let out = w.output(&peers);
+        assert_eq!(out.cwd, "src");
+        assert_eq!(out.folder.files.len(), 1);
+        assert_eq!(out.folder.files[0].name, "main.rs", "the row still shows a path, not a name");
+        assert_eq!(out.folder.folders.len(), 1);
+        assert_eq!(out.rows.len(), 3, "still the whole place");
+
+        // Two deep.
+        w.handle_action(&event(FOLDER_EVENT, "src/lib"), &peers);
+        let out = w.output(&peers);
+        assert_eq!(out.folder.files.len(), 1);
+        assert_eq!(out.folder.files[0].name, "util.rs");
+        assert!(out.folder.folders.is_empty());
+
+        // ⛔ 1. A path that does not resolve lands at the root rather than
+        // showing an error or an empty folder.
+        w.handle_action(&event(FOLDER_EVENT, "nope/at/all"), &peers);
+        let out = w.output(&peers);
+        assert_eq!(out.cwd, "", "an unresolvable path did not fall back to the root");
+        assert_eq!(out.folder.folders.len(), 1);
+
+        // ⛔ 2. Changing place CLEARS the folder — a path from one place does
+        // not exist in another, and carrying it would rely on the fallback
+        // one render later.
+        w.handle_action(&event(FOLDER_EVENT, "src"), &peers);
+        assert_eq!(w.output(&peers).cwd, "src");
+        w.handle_action(&event(PLACE_EVENT, Place::MyFiles.key()), &peers);
+        assert_eq!(w.output(&peers).cwd, "", "a folder path survived a place change");
+
+        // ⛔ 3. The root is reachable by name, which is what the first crumb
+        // sends.
+        w.handle_action(&event(PLACE_EVENT, Place::Workspace.key()), &peers);
+        w.handle_action(&event(FOLDER_EVENT, "src"), &peers);
+        w.handle_action(&event(FOLDER_EVENT, ""), &peers);
+        assert_eq!(w.output(&peers).cwd, "");
+    }
+
+    /// ⛔⛔ **A flat place stays flat, through the whole window.**
+    ///
+    /// The first `file_tree::path_of` derived folders from a file's *address*
+    /// (`{set}/{app}`), so *App files* and *Saves* opened on a folder row and
+    /// the file a person came for was two clicks away — and `e2e_worker` looks
+    /// for a kept file's row at the root of App files. Gated here as well as in
+    /// `file_tree`, because this is the surface the e2e actually drives.
+    #[tokio::test]
+    async fn a_place_with_no_stored_paths_shows_its_files_at_the_root() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        peers.seed_write(&pid, app_paths::app_save_path(APP_ID, &pid, paths::GAMES_SET, "chess"), AppSave::new("live").to_entity());
+        peers.seed_write(&pid, app_paths::app_backup_path(APP_ID, &pid, paths::GAMES_SET, "chess", 5), AppSave::new("old").to_entity());
+        let mut w = FilesWindow::new(1, pid.clone());
+        w.handle_action(&event(PLACE_EVENT, Place::Saves.key()), &peers);
+
+        let out = w.output(&peers);
+        assert!(
+            out.folder.folders.is_empty(),
+            "Saves grew a folder: {:?}",
+            out.folder.folders.iter().map(|f| f.name.clone()).collect::<Vec<_>>()
+        );
+        assert_eq!(out.folder.files.len(), 2, "both the save and its backup are in front of you");
+        assert_eq!(out.folder.files.len(), out.rows.len(), "the list and the place disagree");
+    }
+
+    /// ⛔ **Navigation is session-only, and the state entity still has exactly
+    /// one field.** Persisting a `cwd` would add a second field to the form
+    /// whose single field is what makes its hydration an *assign* — so this
+    /// gate is on the entity, not on the behaviour.
+    #[tokio::test]
+    async fn walking_into_a_folder_writes_nothing_durable() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        peers.seed_write(&pid, app_paths::app_save_path(APP_ID, &pid, paths::GAMES_SET, "chess"), AppSave::new("live").to_entity());
+        seed_work(&peers, &pid, "iade", "src/main.rs", b"fn main() {}");
+        let mut w = FilesWindow::new(1, pid.clone());
+        w.handle_action(&event(PLACE_EVENT, Place::Workspace.key()), &peers);
+        w.handle_action(&event(FOLDER_EVENT, "src"), &peers);
+
+        // ⚠ Asserted on the FORM, not on a written entity: the place choice goes
+        // out through `dispatch_write`, so a synchronous read here races it —
+        // and the claim is about the shape of the state, which needs no write
+        // to check.
+        let state = FilesViewState { chosen: Some(Place::Workspace) }.to_entity();
+        let value: ciborium::Value = ciborium::from_reader(state.data.as_slice()).unwrap();
+        let keys: Vec<&str> =
+            value.as_map().unwrap().iter().filter_map(|(k, _)| k.as_text()).collect();
+        assert_eq!(keys, ["place"], "the view-state grew a field: {keys:?}");
+        // …and a fresh window over the same tree opens at the root, whatever
+        // the previous one was looking at.
+        assert_eq!(w.output(&peers).cwd, "src", "this window is in a folder");
+        assert_eq!(
+            FilesWindow::new(1, pid).output(&peers).cwd,
+            "",
+            "a new window inherited a folder from somewhere"
+        );
     }
 
     /// The archive plan names every file in a place, where its bytes are, and

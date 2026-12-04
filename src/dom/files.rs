@@ -117,6 +117,12 @@ pub fn render(container: &Element, output: &FilesOutput, ctx: &DomCtx, inbox: In
         util::append(&wrapper, &el);
     }
 
+    // ⭐ `B-83`: where in the place we are. Drawn only when there is somewhere
+    // to go back to, so a flat place looks exactly as it did.
+    if !output.cwd.is_empty() {
+        util::append(&wrapper, &render_crumbs(output, ctx));
+    }
+
     if output.rows.is_empty() {
         let empty = components::empty(&crate::i18n::t("files.empty", &[]));
         empty.set_attribute("data-field", "files-empty").ok();
@@ -127,7 +133,12 @@ pub fn render(container: &Element, output: &FilesOutput, ctx: &DomCtx, inbox: In
             &crate::i18n::t("filetransfer.col_size", &[]),
             "",
         ]);
-        for row in &output.rows {
+        // ⭐ Folders first, then the files directly in this folder — both
+        // already sorted by `file_tree`, so a render is a walk and never a sort.
+        for sub in &output.folder.folders {
+            util::append(&tbody, &render_folder_row(sub, ctx));
+        }
+        for row in &output.folder.files {
             util::append(&tbody, &render_row(row, output, ctx));
         }
         util::append(&wrapper, &table);
@@ -283,6 +294,92 @@ fn render_import(parent: &Element, ctx: &DomCtx, inbox: Inbox) {
         },
     );
     util::append(parent, &row);
+}
+
+/// The glyph that says *this row is a folder*.
+///
+/// ⚠ **A glyph and not a word, deliberately.** This surface adds **no new
+/// i18n key** (`B-83` increment 5): the catalogs are 30 overlays under a parity
+/// gate plus an own-script check, and a folder's name, its size and its
+/// clickability already carry the meaning. When the folder surface gets a copy
+/// pass it can have its own strings, translated by someone who speaks the
+/// languages — guessing 13 non-Latin translations is how `" backend מערכת"`
+/// shipped.
+const FOLDER_GLYPH: &str = "\u{1f4c1}";
+
+/// Where in the place we are, as a row of crumbs — the place itself, then each
+/// path segment, each one walking back to that level.
+///
+/// The place's own label is the root crumb, so no new string is needed and the
+/// chip and the crumb say the same word about the same thing.
+fn render_crumbs(output: &FilesOutput, ctx: &DomCtx) -> Element {
+    let row = util::create_element("div");
+    row.set_attribute("style", theme::ROW_INLINE).ok();
+    row.set_attribute("data-field", "files-crumbs").ok();
+
+    let root = components::button_el(&place_label(output.place), ButtonKind::Small);
+    root.set_attribute("data-field", "files-crumb").ok();
+    root.set_attribute("data-crumb-path", "").ok();
+    ctx.on_window_event(&root, "click", files::FOLDER_EVENT, "");
+    util::append(&row, &root);
+
+    let mut walked = String::new();
+    let segments: Vec<&str> = output.cwd.split('/').filter(|s| !s.is_empty()).collect();
+    for (i, segment) in segments.iter().enumerate() {
+        if !walked.is_empty() {
+            walked.push('/');
+        }
+        walked.push_str(segment);
+
+        let sep = util::create_element("span");
+        sep.set_attribute("style", theme::HINT).ok();
+        util::set_text(&sep, "/"); // i18n-ignore — a path separator, not prose
+        util::append(&row, &sep);
+
+        // The last crumb is where we already are: a label, not a button. A
+        // control that does nothing is worse than no control.
+        if i + 1 == segments.len() {
+            let here = util::create_element("span");
+            here.set_attribute("data-field", "files-crumb-here").ok();
+            util::set_text(&here, segment);
+            util::append(&row, &here);
+        } else {
+            let b = components::button_el(segment, ButtonKind::Small);
+            b.set_attribute("data-field", "files-crumb").ok();
+            b.set_attribute("data-crumb-path", &walked).ok();
+            ctx.on_window_event(&b, "click", files::FOLDER_EVENT, &walked);
+            util::append(&row, &b);
+        }
+    }
+    row
+}
+
+/// A sub-folder, as a row in the same table as the files — one list, so a
+/// person's eye does not have to cross two.
+fn render_folder_row(folder: &crate::file_tree::Folder, ctx: &DomCtx) -> Element {
+    let name_cell = util::create_element("div");
+    // ⭐ `{glyph} {name} {count}` — the exact form `components::filter_chip`
+    // uses two rows above ("`count` rides in the label deliberately: a chip
+    // that says how many things it holds cannot be mistaken for a chip that is
+    // broken"). Same question, same answer, no new word: this window already
+    // tells a person how many things are somewhere by putting the number after
+    // the name, so a folder doing it differently would be two ways to say one
+    // thing (S-series).
+    let label = format!("{FOLDER_GLYPH} {} {}", folder.name, folder.file_count()); // i18n-ignore — a glyph, a folder's own name and a count, in the `filter_chip` form
+    let open = components::button_el(&label, ButtonKind::Small);
+    open.set_attribute("data-field", "files-folder").ok();
+    open.set_attribute("data-folder-path", &folder.path).ok();
+    ctx.on_window_event(&open, "click", files::FOLDER_EVENT, &folder.path);
+    util::append(&name_cell, &open);
+
+    let tr = components::tr(vec![
+        components::td(&name_cell),
+        components::td_text(&crate::file_offer::human_bytes(folder.total_size())),
+        components::td(&util::create_element("div")),
+    ]);
+    tr.set_attribute("data-field", "files-folder-row").ok();
+    tr.set_attribute("data-folder-path", &folder.path).ok();
+    tr
 }
 
 fn render_row(row: &FileRow, output: &FilesOutput, ctx: &DomCtx) -> Element {

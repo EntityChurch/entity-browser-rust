@@ -1,0 +1,136 @@
+//! **Where your apps come from — the Apps window's fifth view** (`B-77`(3)).
+//!
+//! The operator asked for it by pointing at the surface that already has it:
+//!
+//! > *"Just like the site editor, or the site browser has site creator — add
+//! > your own sites, my sites, where do these come from? It's the same thing
+//! > with the apps."*
+//!
+//! The site rail answers it with a **My / All / External** filter and a
+//! provenance subline per row (`crate::dom::site_directory`). Apps had nothing:
+//! *what do I have and how did it get here* was recomputed from the origins
+//! registry on every render, so nothing could say **why** a publisher's apps
+//! were in somebody's launcher — which is `DESIGN-2026-11-05-b` §2's stage 4,
+//! missing.
+//!
+//! ## ⚠ What this is NOT, and the wording is load-bearing
+//!
+//! It is **not** a holdings record (§2.5's adoption, `B-81`), and it must not
+//! read like one. Every number here is *what this profile HOLDS from that
+//! publisher right now*, counted off the launcher read — not what they publish
+//! (we cannot know without asking), and not what anybody **took** (nothing has
+//! recorded an act yet). ⛔ So there is no *remove* and no *add*: the two
+//! verbs this surface looks like it should carry are the two that write durable
+//! state, and they wait for the record that makes them meaningful.
+//!
+//! ## The one verb it does carry
+//!
+//! **Browse** — because browsing writes nothing. It is the same aim the
+//! Registry Browser hands over (`views::games::aim`), reachable a second way
+//! for the obvious reason: a person who has already got a publisher's address
+//! should not have to go back and resolve the name again to look at their apps.
+
+use web_sys::Element;
+
+use crate::apps::sources::SourceRow;
+use crate::dom::components::{self, ButtonKind};
+use crate::dom::theme;
+use crate::dom::util;
+use crate::dom::DomCtx;
+use crate::views::games::{SOURCES_PANEL_EVENT, SUBJECT_EVENT};
+
+/// What the window resolved for this view.
+pub struct SourcesView<'a> {
+    /// Every publisher this profile has something to say about, already ordered
+    /// (`crate::apps::sources::source_rows`): this profile, then the estate,
+    /// then the addresses the person went and got.
+    pub rows: &'a [SourceRow],
+    /// This profile's own peer id — the row that gets the *This profile*
+    /// heading rather than a host name.
+    pub me: &'a str,
+    /// Heads the way back — the launcher's own title.
+    pub back_label: &'a str,
+}
+
+/// Render the panel into `container`.
+pub fn render(container: &Element, ctx: &DomCtx, view: &SourcesView) {
+    util::clear_children(container);
+
+    let wrap = util::create_element("div");
+    util::set_attr(&wrap, "style", theme::PANEL_SURFACE);
+
+    let head = util::create_element("div");
+    util::set_attr(&head, "style", theme::ROW_START);
+    util::append(
+        &head,
+        &components::button_value(
+            ctx,
+            &format!("\u{2190} {}", view.back_label),
+            ButtonKind::Small,
+            SOURCES_PANEL_EVENT,
+            "",
+        ),
+    );
+    util::append(&wrap, &head);
+
+    let title = util::create_element("div");
+    util::set_attr(&title, "style", theme::PANEL_TITLE);
+    util::set_text(&title, &crate::i18n::t("apps.sources_title", &[]));
+    util::append(&wrap, &title);
+
+    // ⭐ The distinction the whole view exists to make, in one sentence: a site
+    // that carries publishers, versus an address you looked up yourself.
+    util::append(&wrap, &components::hint_line(&crate::i18n::t("apps.sources_hint", &[])));
+
+    let card = components::card("");
+    let (table, body) = components::table(&[
+        &crate::i18n::t("apps.f_publisher", &[]),
+        &crate::i18n::t("apps.f_route", &[]),
+        "",
+    ]);
+    for row in view.rows {
+        util::append(&body, &source_row(ctx, row, view.me));
+    }
+    util::append(&card, &table);
+    util::append(&wrap, &card);
+    util::append(container, &wrap);
+}
+
+/// One publisher: who they are, how they got here, what we hold, and the way to
+/// look at their catalog.
+fn source_row(ctx: &DomCtx, row: &SourceRow, me: &str) -> Element {
+    let is_me = row.publisher == me;
+    let heading = if is_me {
+        crate::i18n::t("apps.sources_mine", &[])
+    } else {
+        row.heading.clone()
+    };
+
+    let route = components::td_text(&row.route.text());
+    // The route's stable word, for a gate — the sentence is translated.
+    let _ = route.set_attribute("data-route", row.route.word());
+
+    let actions = util::create_element("div");
+    util::set_attr(&actions, "style", theme::MONITOR_ROW_ACTIONS);
+    let held = util::create_element("span");
+    util::set_attr(&held, "style", theme::FACT_LABEL);
+    util::set_text(&held, &crate::i18n::t("apps.sources_held", &[("n", &row.held.to_string())]));
+    util::append(&actions, &held);
+    // ⛔ No *Browse* for this profile's own tree: the grid already is that, and
+    // a button whose whole effect is to return you where you are is the
+    // operator's *"how do I get in and out of the view"* made worse.
+    if !is_me {
+        util::append(
+            &actions,
+            &components::button_value(
+                ctx,
+                &crate::i18n::t("registry.browse_apps", &[]),
+                ButtonKind::Small,
+                SUBJECT_EVENT,
+                &row.publisher,
+            ),
+        );
+    }
+
+    components::tr(vec![components::td_text(&heading), route, components::td(&actions)])
+}

@@ -61,8 +61,11 @@ use crate::entity_ref::EntityRef;
 /// `segment` is deliberately a *tree* segment and not a convention name: the
 /// tree is the universal namespace (`paths.rs`: *"the universal tree carries the
 /// partition"*), so *where a thing lives* is the one thing every convention
-/// already agrees about. A fourth viewer is a row here plus a
-/// [`crate::window::WindowView::aim`] override.
+/// already agrees about. **Another viewer is a row here plus a
+/// [`crate::window::WindowView::aim`] override** — and ⚠ a row without the
+/// override is a button that opens the window and does not point it anywhere,
+/// which is what the third row (Apps) would have been on its own: see
+/// `DESIGN-2026-11-05-b` §6.
 pub struct Viewer {
     /// The **identity key** from `window_registry`, not UI text — a wrong string
     /// here resolves to no factory and silently opens nothing, which is the same
@@ -145,9 +148,9 @@ impl EntryPoint {
     }
 }
 
-/// THE table. Two implementors, which is the minimum that makes a table
-/// trustworthy — `publish_axes`' own rule: *"a registration table with one
-/// implementor and two special cases is a table nobody can trust."*
+/// THE table. Three implementors — above `publish_axes`' own floor for a table
+/// anybody can trust: *"a registration table with one implementor and two
+/// special cases is a table nobody can trust."*
 pub fn viewers() -> &'static [Viewer] {
     &[
         Viewer {
@@ -168,6 +171,31 @@ pub fn viewers() -> &'static [Viewer] {
             open_key: "registry.add_to_feed",
             why: "APP-CONVENTION-FEED §4.2 — /{peer}/app/feed/index and what hangs under it",
         },
+        Viewer {
+            window_type: APPS,
+            // ⭐ **KEYED, and the convention is why.**
+            // `PROPOSAL-APP-CONVENTION-APPLICATION` §3 **pins** the catalog at
+            // `/{publisher}/app/application/catalog` — one per publisher, the
+            // convention's single mutable pointer. So this arm is one
+            // `resolve`, [`PROBE_BUDGET`](crate::publication_probe::PROBE_BUDGET)
+            // never binds, and a **verified negative** is available at any
+            // publisher size — the asymmetry `publication_probe`'s own
+            // `a_verified_negative_needs_the_whole_trie_…` measured and routed
+            // as `A-71`, landing here on the cheap side for once.
+            entry: EntryPoint::Key(APPS_ENTRY_KEY),
+            segment: APPS_SEGMENT,
+            // ⭐ **"Browse their apps" — it SHOWS, and taking one is a second
+            // act that does not exist yet.**
+            //
+            // Not `registry.open_in`: *"Open in Apps"* reads as opening the
+            // launcher a person already has, and the whole point of the press
+            // is that it opens aimed at **somebody else's** catalog. Not an
+            // *add*-shaped caption either, because browsing writes no holdings
+            // record — adopting does (§2.5, unbuilt), and when that button
+            // arrives it needs a caption of its own for the Feed row's reason.
+            open_key: "registry.browse_apps",
+            why: "PROPOSAL-APP-CONVENTION-APPLICATION §3 — /{publisher}/app/application/catalog",
+        },
     ]
 }
 
@@ -182,6 +210,16 @@ const SITES_ENTRY_PREFIX: &str = "/sites/";
 /// spellings of §4.2 in this crate cannot drift.
 const FEED_ENTRY_KEY: &str = "/app/feed/index";
 
+/// `PROPOSAL-APP-CONVENTION-APPLICATION` §3's catalog key — **the
+/// convention's**, pinned against [`crate::apps::foreign::CATALOG_KEY`] by
+/// [`the_entry_points_are_pinned_against_the_conventions_own_paths`].
+///
+/// ⭐ One per **publisher**, not per set: the set is this host's own grouping
+/// (`apps::launcher`'s `set_for_release`) and the convention knows nothing
+/// about it. A probe keyed per set would ask the same publisher the same
+/// question twice.
+const APPS_ENTRY_KEY: &str = "/app/application/catalog";
+
 /// The Site Browser's identity key.
 ///
 /// The keys and the segments below are public so the table **and** each viewer's
@@ -191,6 +229,11 @@ const FEED_ENTRY_KEY: &str = "/app/feed/index";
 pub const SITE_BROWSER: &str = "Site Browser"; // i18n-ignore — identity key
 /// The Feed window's identity key.
 pub const FEED: &str = "Feed"; // i18n-ignore — identity key
+/// The Apps window's identity key — pinned against
+/// [`crate::views::games::TYPE_NAME`] by
+/// [`every_viewer_in_the_table_is_a_registered_window_type`] through the roster,
+/// and directly by [`the_segments_are_pinned_against_the_conventions_own_paths`].
+pub const APPS: &str = "Apps"; // i18n-ignore — identity key
 /// Where `APP-CONVENTION-SEMANTIC-CONTENT-SITE` addresses live under a peer.
 pub const SITES_SEGMENT: &str = "/sites";
 /// Where `APP-CONVENTION-FEED` addresses live under a peer.
@@ -212,6 +255,19 @@ pub const SITES_SEGMENT: &str = "/sites";
 /// discriminator has to be the corpus and not the shape. Routed as an
 /// observation; do not write a quoted `app/…` into a comment in this repo.
 pub const FEED_SEGMENT: &str = "/app/feed";
+/// Where `APP-CONVENTION-APPLICATION`'s addresses live under a publisher.
+///
+/// ⚠ **Leading slash for [`FEED_SEGMENT`]'s reason** — a bare `app/…` literal
+/// is shaped exactly like a type tag to `spec vocab`, and this one would be
+/// read as `app/application`, which is a tag nobody declares (the declared ones
+/// are `app/application/catalog` and `app/application/release`).
+///
+/// ⭐ **The segment is the subtree, not the catalog key.** A target naming the
+/// catalog itself is one address under here; `/app/application` on its own is
+/// *everything of this convention that this publisher has*, which is the only
+/// address a resolve can honestly build — see [`path_is_under`]'s exact-match
+/// arm.
+pub const APPS_SEGMENT: &str = "/app/application";
 
 /// Which viewer shows this address — **three outcomes, and the two refusals are
 /// different facts.**
@@ -374,6 +430,17 @@ mod tests {
             crate::feed::index_head_path("PEER").starts_with(&format!("/PEER{feed_seg}/")),
             "the feed viewer's segment no longer matches APP-CONVENTION-FEED §4.2"
         );
+        let apps_seg = viewers().iter().find(|v| v.window_type == APPS).unwrap().segment;
+        assert!(
+            crate::apps::catalog::catalog_path("PEER").starts_with(&format!("/PEER{apps_seg}/")),
+            "the apps viewer's segment no longer matches APP-CONVENTION-APPLICATION §3"
+        );
+        // ⭐ **And the identity key is the window's own**, not a second
+        // spelling of it. `window_registry`'s roster check next door proves the
+        // string resolves to a factory; this proves it is the string that
+        // module exports, so a rename there reds here rather than routing a
+        // person to a window that no longer answers to this name (AP77).
+        assert_eq!(APPS, crate::views::games::TYPE_NAME);
     }
 
     /// ⭐ **The entry points are the conventions' own too, and one of them is
@@ -411,8 +478,25 @@ mod tests {
             crate::feed::index_head_key(),
             "the feed viewer's entry key no longer matches APP-CONVENTION-FEED §4.2"
         );
+        // ⭐ **The apps arm is KEYED, and that is the convention's doing, not a
+        // convenience here.** §3 pins the catalog path, so a `Prefix` would be
+        // a walk where one `resolve` answers — and would import
+        // `PROBE_BUDGET`'s bound, under which a verified `No` is only available
+        // to publishers smaller than the budget (see
+        // `publication_probe::a_verified_negative_needs_the_whole_trie_…`). A
+        // future row that flips this to a walk reds here, which is where the
+        // cost is written down.
+        let apps = viewers().iter().find(|v| v.window_type == APPS).unwrap();
+        let EntryPoint::Key(apps_entry) = apps.entry else {
+            panic!("§3 pins the catalog key; a prefix walk is not what it asks for");
+        };
+        assert_eq!(
+            apps.entry.relative(),
+            crate::apps::foreign::CATALOG_KEY,
+            "the apps viewer's entry key no longer matches APP-CONVENTION-APPLICATION §3"
+        );
         assert!(
-            feed_entry.starts_with('/') && site_entry.starts_with('/'),
+            feed_entry.starts_with('/') && site_entry.starts_with('/') && apps_entry.starts_with('/'),
             "entry points are spelled with a leading slash so they read as paths, not tags"
         );
     }
@@ -513,6 +597,66 @@ mod tests {
     #[test]
     fn a_feed_routes_to_the_feed_window() {
         assert_eq!(route(&feed("PEER")), Routing::Viewer(FEED));
+    }
+
+    /// ⭐ **A publisher's apps route to the Apps window — the address, the
+    /// catalog beneath it, and a release beneath that.**
+    ///
+    /// All three because the three say different things and a surface will
+    /// build each: the bare segment is *everything this publisher publishes of
+    /// this convention* (what a resolve can honestly aim at), the catalog is
+    /// the probe's entry point, and a release path is what an adoption record
+    /// pins. A table that routed only the first would send the other two to
+    /// `NoViewer` — *"nobody shows this"* about the window sitting right there.
+    #[test]
+    fn a_publishers_apps_route_to_the_apps_window() {
+        let apps = viewers().iter().find(|v| v.window_type == APPS).unwrap();
+        assert_eq!(route(&directory("PEER", apps)), Routing::Viewer(APPS));
+        assert_eq!(
+            route(&EntityRef::live("PEER", format!("/{}", crate::apps::foreign::CATALOG_KEY))),
+            Routing::Viewer(APPS),
+        );
+        assert_eq!(
+            route(&EntityRef::live("PEER", "/app/application/releases/chess/ab12")),
+            Routing::Viewer(APPS),
+        );
+        // ⚠ And the DEPLOYED shape's path is deliberately NOT this viewer's.
+        // `/{peer}/apps/{set}/…` is `apps::paths`' undeclared top-level domain
+        // (§8's left column); routing it here would claim a convention for an
+        // address the convention does not own, and the catalog at the end of it
+        // is a different entity type.
+        assert!(matches!(
+            route(&EntityRef::live("PEER", "/apps/games/catalog")),
+            Routing::NoViewer { .. }
+        ));
+    }
+
+    /// The three segments are pairwise disjoint, so [`route`]'s *first match
+    /// wins* is order-independent.
+    ///
+    /// ⚠ **`/app/feed` and `/app/application` share a parent**, which is the
+    /// near-miss family this crate has already been bitten by once
+    /// (`a_segment_that_merely_shares_a_prefix_is_not_a_match`). Asserted as a
+    /// property over the table rather than as three literals, so a fourth row
+    /// under `/app/…` is checked by the gate that already exists.
+    #[test]
+    fn no_two_viewers_claim_overlapping_subtrees() {
+        for a in viewers() {
+            for b in viewers() {
+                if a.window_type == b.window_type {
+                    continue;
+                }
+                assert!(
+                    !path_is_under(a.segment, b.segment),
+                    "`{}`'s segment {} lies under `{}`'s {} — first-match-wins is then an \
+                     ordering decision nobody wrote down",
+                    a.window_type,
+                    a.segment,
+                    b.window_type,
+                    b.segment,
+                );
+            }
+        }
     }
 
     /// ⭐ **A pin is not an unroutable address; it is not an address.** Kept apart

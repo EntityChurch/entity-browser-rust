@@ -33867,3 +33867,376 @@ async fn a_record_beside_a_stale_location_repoints_it_worker_arm(
 ) -> Result<(), Box<dyn std::error::Error>> {
     stranded_location_scenario("stranded[worker]", "&worker=1").await
 }
+
+/// FOLDERS — a workspace file with a stored path draws a **folder row**, and
+/// walking into it works in a browser (`B-91`, the one surface `B-83`
+/// increment 5 shipped without browser evidence).
+///
+/// `B-83` gated the folder MODEL and the window LOGIC natively (11 tests) and
+/// shipped the rendering unverified, because no e2e reached the app-workspace
+/// place — `Workspace` is the only place whose files carry a stored path with a
+/// `/` in it. Five Files-window tests passed beside it, which reads as six.
+/// `views::games::ensure_demo_workspace` (`demo-apps`) is the fixture: two
+/// files, `src/main.rs` and `README.md`, written through `workspace::save`.
+///
+///  1. the Workspace place lists **`📁 src 1` as a folder row** and `README.md`
+///     as a file row — in ONE list, which is what `dom::files` draws;
+///  2. `src/main.rs` is **not** a row at the root (a folder that listed its
+///     contents beside itself would be depth with no navigation);
+///  3. clicking the folder row **enters it**: `main.rs` is the row, under a
+///     breadcrumb whose last crumb is `src`;
+///  4. the breadcrumb's root crumb **comes back out**;
+///  5. ⭐ **every other place has NO folder row** — the browser counterpart of
+///     `a_place_whose_files_have_no_path_stays_exactly_as_flat_as_it_was`, and
+///     the thing that would have caught the `{set}/{app}` folder-per-app
+///     version this row's own design asked for (`AP84`).
+///
+/// ⛔ **Direct arm only, and that is the fixture's own bound, not the window's:**
+/// a workspace needs a content store, and on `?worker=1` `WorkStore::usable`
+/// refuses, so there is nothing to seed and nothing to walk. `B-86`'s patch is
+/// what lifts it; until then a Worker-arm folder gate would assert an empty
+/// place and prove nothing.
+#[tokio::test]
+async fn a_folder_row_in_the_files_window_renders_and_can_be_walked_into(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (client, _server) = setup().await?;
+    // ⛔ `demo_workspace` is why this is opt-in rather than always seeded: a
+    // workspace with files in it changes which place the Files window
+    // COLD-OPENS on (`output`'s first-non-empty fallback), and seeding it
+    // unconditionally reds
+    // `a_file_from_this_device_is_kept_in_my_files_and_shared_only_on_purpose`
+    // on its first assertion. Measured, not guessed — see
+    // `views::games::ensure_demo_workspace`.
+    let url = format!("http://localhost:{}/?log=trace&demo_workspace=1", http_server_port());
+    client.goto(&url).await?;
+    wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+    assert_eq!(click_spawn_btn(&client, "+ File Manager").await?, "clicked", "couldn't open the File Manager");
+
+    const FILES: &str = r#"
+        const layer = document.getElementById('dom-layer');
+        const root = layer.shadowRoot || layer;
+        let sec = null;
+        for (const s of root.querySelectorAll('section.window')) {
+            if (s.querySelector('[data-field="files-window"]')) { sec = s; break; }
+        }
+    "#;
+    // Folder rows, file rows and the crumb trail, read out of one render so the
+    // three can never be sampled from different frames.
+    //
+    // the i18n isolate marks (U+2068 / U+2069) the components wrap text in,
+    // stripped exactly as the My-files gate does — or every label comparison
+    // would be against invisible characters. Written as regex escapes, not as
+    // the characters: rustc refuses a bidi codepoint in a literal, which is
+    // what the existing gate's `/[\u2068\u2069]/g` is doing too.
+    let view = format!(r#"{FILES}
+        if (!sec) return {{ window: false }};
+        const strip = s => (s || '').replace(/[\u2068\u2069]/g, '').trim();
+        const folders = Array.from(sec.querySelectorAll('[data-field="files-folder-row"]')).map(r => ({{
+            path: r.getAttribute('data-folder-path'),
+            label: strip(r.querySelector('[data-field="files-folder"]') ? r.querySelector('[data-field="files-folder"]').textContent : ''),
+            clickable: !!r.querySelector('[data-field="files-folder"]'),
+        }}));
+        const rows = Array.from(sec.querySelectorAll('[data-field="files-row"]')).map(r => ({{
+            name: r.getAttribute('data-file-name'), ref: r.getAttribute('data-file-ref'),
+        }}));
+        const crumbs = Array.from(sec.querySelectorAll('[data-field="files-crumb"],[data-field="files-crumb-here"]'))
+            .map(c => ({{ text: strip(c.textContent), here: c.getAttribute('data-field') === 'files-crumb-here' }}));
+        return {{ window: true, folders, rows, crumbs }};
+    "#);
+    let chip = |key: &str| format!(r#"{FILES}
+        const c = sec && sec.querySelector('[data-chip="{key}"]');
+        if (!c) return 'no-chip'; c.click(); return 'clicked';
+    "#);
+
+    // ── 1 + 2: the Workspace place, at its root
+    let to_work = poll_json(&client, &chip("workspace"), ASYNC_ROUND_TRIP_BUDGET, |v| v.as_str() == Some("clicked")).await?;
+    assert_eq!(to_work.as_str(), Some("clicked"), "the Files window has no Workspace place: {to_work}");
+    let at_root = poll_json(&client, &view, ASYNC_ROUND_TRIP_BUDGET, |v| {
+        v["folders"].as_array().is_some_and(|f| !f.is_empty())
+    }).await?;
+    println!("  workspace root: {at_root}");
+    let folders = at_root["folders"].as_array().cloned().unwrap_or_default();
+    assert!(
+        !folders.is_empty(),
+        "no folder row in the Workspace place — the fixture's `src/main.rs` was \
+         flattened into a name, which is exactly the B-83 defect: {at_root}"
+    );
+    let src = folders
+        .iter()
+        .find(|f| f["path"].as_str() == Some("src"))
+        .cloned()
+        .unwrap_or_else(|| panic!("no `src` folder row: {at_root}"));
+    assert!(src["clickable"].as_bool() == Some(true), "the folder row is not clickable: {at_root}");
+    assert!(
+        src["label"].as_str().is_some_and(|l| l.contains("src") && l.contains('1')),
+        "a folder row must say its name and how many files it holds (`📁 src 1`): {at_root}"
+    );
+    let root_names: Vec<&str> = at_root["rows"].as_array().map(|r| r.iter().filter_map(|x| x["name"].as_str()).collect()).unwrap_or_default();
+    assert!(root_names.contains(&"README.md"), "the root-level file is missing beside the folder: {at_root}");
+    assert!(
+        !root_names.iter().any(|n| n.contains("main.rs")),
+        "a file inside the folder is ALSO listed at the root — that is depth with \
+         no navigation, and a person clicks twice for nothing: {at_root}"
+    );
+
+    // ── 3: walk in
+    let entered = poll_json(&client, &format!(r#"{FILES}
+        const b = sec && sec.querySelector('[data-field="files-folder-row"][data-folder-path="src"] [data-field="files-folder"]');
+        if (!b) return 'no-folder'; b.click(); return 'clicked';
+    "#), ASYNC_ROUND_TRIP_BUDGET, |v| v.as_str() == Some("clicked")).await?;
+    assert_eq!(entered.as_str(), Some("clicked"), "could not click the folder row: {entered}");
+    let inside = poll_json(&client, &view, ASYNC_ROUND_TRIP_BUDGET, |v| {
+        v["rows"].as_array().is_some_and(|r| r.iter().any(|x| x["name"].as_str() == Some("main.rs")))
+    }).await?;
+    println!("  inside src/: {inside}");
+    let names: Vec<&str> = inside["rows"].as_array().map(|r| r.iter().filter_map(|x| x["name"].as_str()).collect()).unwrap_or_default();
+    assert!(names.contains(&"main.rs"), "clicking the folder did not show the file in it: {inside}");
+    assert!(!names.contains(&"README.md"), "the parent's own file is still listed inside the folder: {inside}");
+    let crumbs = inside["crumbs"].as_array().cloned().unwrap_or_default();
+    assert!(
+        crumbs.last().is_some_and(|c| c["here"].as_bool() == Some(true) && c["text"].as_str() == Some("src")),
+        "no breadcrumb says where we are: {inside}"
+    );
+    assert!(crumbs.len() >= 2, "a breadcrumb inside a folder needs a way back: {inside}");
+
+    // ── 4: and back out, by the crumb rather than by the chip (pressing the
+    // place chip again would reset the place and prove nothing about the trail)
+    let out = poll_json(&client, &format!(r#"{FILES}
+        const cs = sec ? Array.from(sec.querySelectorAll('[data-field="files-crumb"]')) : [];
+        if (!cs.length) return 'no-crumb'; cs[0].click(); return 'clicked';
+    "#), ASYNC_ROUND_TRIP_BUDGET, |v| v.as_str() == Some("clicked")).await?;
+    assert_eq!(out.as_str(), Some("clicked"), "the breadcrumb root is not pressable: {out}");
+    let back = poll_json(&client, &view, ASYNC_ROUND_TRIP_BUDGET, |v| {
+        v["folders"].as_array().is_some_and(|f| f.iter().any(|x| x["path"].as_str() == Some("src")))
+    }).await?;
+    println!("  back at the root: {back}");
+    assert!(
+        back["folders"].as_array().is_some_and(|f| f.iter().any(|x| x["path"].as_str() == Some("src"))),
+        "the breadcrumb did not come back out of the folder: {back}"
+    );
+
+    // ── 5: a place WITH a file in it and no stored path stays flat.
+    //
+    // ⛔ **Put a file in one first, and this is the whole point of the step.**
+    // Asserting "no folder row" over an EMPTY place is vacuous — four empty
+    // places report zero folders whatever the derivation does, which is a pass
+    // that measures nothing (the first draft of this gate did exactly that).
+    // My files is the cheapest place to fill: the same `files-add-input` seam the
+    // My-files gate uses.
+    assert_eq!(client.execute(&chip("my-files"), vec![]).await?.as_str(), Some("clicked"), "no my-files chip");
+    let seeded = poll_json(&client, &format!(r#"{FILES}
+        const inp = sec && sec.querySelector('[data-field="files-add-input"]');
+        if (!inp) return 'no-input';
+        const dt = new DataTransfer();
+        dt.items.add(new File([new Uint8Array([7,7,7])], 'flat.txt', {{ type: 'text/plain' }}));
+        inp.files = dt.files; inp.dispatchEvent(new Event('change'));
+        return 'picked';
+    "#), ASYNC_ROUND_TRIP_BUDGET, |v| v.as_str() == Some("picked")).await?;
+    assert_eq!(seeded.as_str(), Some("picked"), "could not add a file to My files: {seeded}");
+    let flat = poll_json(&client, &view, ASYNC_ROUND_TRIP_BUDGET, |v| {
+        v["rows"].as_array().is_some_and(|r| r.iter().any(|x| x["name"].as_str() == Some("flat.txt")))
+    }).await?;
+    println!("  my-files, with a file in it: {flat}");
+    assert!(
+        flat["rows"].as_array().is_some_and(|r| r.iter().any(|x| x["name"].as_str() == Some("flat.txt"))),
+        "the added file is not listed, so this step would measure nothing: {flat}"
+    );
+    assert_eq!(
+        flat["folders"].as_array().map(|f| f.len()),
+        Some(0),
+        "My files grew a folder row for a file whose own name has no path in it. \
+         A place is a LENS, not a folder — and a display derivation that invents \
+         one is AP84, the exact shape B-83's own design asked for and was wrong \
+         about: {flat}"
+    );
+    assert!(
+        flat["crumbs"].as_array().is_some_and(|c| c.is_empty()),
+        "a flat place drew a breadcrumb — there is nowhere to go: {flat}"
+    );
+
+    // The three remaining places are EMPTY in this fixture, so checking them
+    // here would be the vacuous assertion above. Said out loud rather than
+    // iterated over: `a_place_whose_files_have_no_path_stays_exactly_as_flat_as_it_was`
+    // covers all five natively over populated rows, and the app-files place is
+    // covered in a browser by the kept-file gate, which fails on a folder-per-app
+    // derivation (measured: mutating `file_tree::path_of` to `{set}/{app}/{name}`
+    // reds `an_app_that_declares_files_can_send_one_to_the_host_and_receive_one_back`
+    // and the My-files gate, in this suite).
+
+    client.close().await.ok();
+    Ok(())
+}
+
+/// `B-85` increment 3 — **does `system/revision` auto-version fire in a
+/// BROWSER, on both arms?**
+///
+/// The row's first caveat, in its own words: *"Not measured on wasm32, and not
+/// on the Worker arm. No target gate on the registration is not it works in a
+/// browser."* `revision_probe`'s native gate answers for native Direct; this is
+/// the browser, and `?worker=1` is the half that could not be reasoned about at
+/// all — there the tree, the emit hook and the handler all live inside the
+/// worker, reached only over the postMessage wire.
+///
+/// What it asserts, per arm:
+///  1. the probe RAN and published (`__ENTITY_REVISION_PROBE__`) — a probe that
+///     silently did not run must not read as a negative result;
+///  2. the config is **accepted** on both arms;
+///  3. ⭐ a peer-**relative** prefix FIRES — three writes of distinct bodies
+///     advance the head;
+///  4. ⛔ the **absolute** prefix form does not — the form
+///     `entity_sdk::revision::RevisionConfigInput::prefix`'s own doc gives as
+///     its example (`/peer-X/knowledge/`). `canonicalize_prefix` keeps the peer
+///     id; `config_matches` compares against the bare path (`K-19`);
+///  5. and it is **scoped** — a write outside the prefix moves nothing, which is
+///     the caveat that decides whether this is usable at all, since this shell
+///     writes window state and hydration constantly.
+///
+/// ⚠ The numbers are printed whatever happens, before any assertion, because
+/// the answer to *"does it work on the Worker arm"* was genuinely unknown when
+/// this was written and a bare FAILED would throw the measurement away.
+async fn revision_probe_scenario(
+    label: &str,
+    extra_query: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (client, _server) = setup().await?;
+    let url = format!(
+        "http://localhost:{}/?log=trace&revision_probe=1{extra_query}",
+        http_server_port()
+    );
+    client.goto(&url).await?;
+    wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+
+    // The hook is a STRING (see `revision_probe::publish` — one encoder, no
+    // second JS expression of the report), so parse it here.
+    let raw = poll_json(
+        &client,
+        "return window.__ENTITY_REVISION_PROBE__ || null;",
+        ASYNC_ROUND_TRIP_BUDGET,
+        |v| v.as_str().is_some(),
+    )
+    .await?;
+    let text = raw.as_str().unwrap_or_default();
+    println!("  [{label}] __ENTITY_REVISION_PROBE__ = {text}");
+    assert!(
+        !text.is_empty(),
+        "[{label}] the probe did not publish. A probe that never ran must not be \
+         read as 'auto-version does not work' — that is the difference between a \
+         measurement and an absence."
+    );
+    let reports: serde_json::Value = serde_json::from_str(text)?;
+    let arr = reports.as_array().cloned().unwrap_or_default();
+    assert_eq!(arr.len(), 2, "[{label}] expected both prefix forms: {text}");
+
+    let find = |form: &str| {
+        arr.iter()
+            .find(|r| r["prefix_form"].as_str() == Some(form))
+            .cloned()
+            .unwrap_or_default()
+    };
+    let rel = find("relative");
+    let abs = find("absolute");
+    for r in [&rel, &abs] {
+        println!(
+            "  [{label}] arm={} form={} → {}",
+            r["arm"].as_str().unwrap_or("?"),
+            r["prefix_form"].as_str().unwrap_or("?"),
+            r["verdict"].as_str().unwrap_or("?")
+        );
+    }
+
+    // 1b: the arm label comes off the ROUTE, so this also confirms the test is
+    // measuring the arm it thinks it is.
+    let want_arm = if extra_query.contains("worker=1") { "worker" } else { "direct" };
+    assert_eq!(
+        rel["arm"].as_str(),
+        Some(want_arm),
+        "[{label}] the probe ran on the wrong arm — this measurement would be \
+         attributed to a storage mode it did not use: {text}"
+    );
+
+    // 2
+    assert!(
+        rel["config_error"].is_null(),
+        "[{label}] the revision config was REFUSED on this arm: {text}"
+    );
+    assert!(abs["config_error"].is_null(), "[{label}] absolute config refused: {text}");
+
+    // 1c: arm zero. Until this holds, nothing below means anything.
+    assert_eq!(
+        rel["trustworthy"].as_bool(),
+        Some(true),
+        "[{label}] arm zero FAILED — an unregistered handler was not refused on \
+         this arm, so every status in this report is uninterpretable: {text}"
+    );
+
+    // 3
+    assert_eq!(
+        rel["fired"].as_bool(),
+        Some(true),
+        "[{label}] ⛔ auto-version did NOT fire in a browser for a peer-relative \
+         prefix. This is the row's open question and the answer would be no: {text}"
+    );
+    assert_eq!(
+        rel["distinct_heads"].as_u64(),
+        Some(3),
+        "[{label}] three writes of distinct bodies did not advance the head three \
+         times: {text}"
+    );
+
+    // 3b: ⛔⛔ THE LIST/GET DISAGREEMENT, pinned per arm — and on the Worker arm
+    // it is the reason this gate exists in this shape. A `get` of the
+    // handler's own `config_path` RESOLVES there while a `list` of the prefix
+    // above it returns ZERO, so a probe that counted heads by listing reports
+    // "auto-version does not work on the Worker arm" — the answer this row was
+    // waiting for, and wrong. Routed as `K-20`.
+    assert_eq!(
+        rel["config_readable_by_get"].as_bool(),
+        Some(true),
+        "[{label}] the handler reported a config_path that a dispatched get \
+         cannot resolve: {text}"
+    );
+    let want_list = if want_arm == "worker" { 0 } else { 1 };
+    assert_eq!(
+        rel["heads_by_list_after"].as_u64(),
+        Some(want_list),
+        "[{label}] the LIST reading of the head moved. Expected {want_list} on \
+         the {want_arm} arm: Direct lists the one head binding; the Worker arm \
+         lists NOTHING under `system/revision/` even though `get` resolves it \
+         (`K-20`). ⭐ If this flipped to 1 on the worker arm, the defect is \
+         FIXED upstream — good news, and this assertion plus the get-based \
+         counting in `revision_probe` can both be simplified: {text}"
+    );
+
+    // 4
+    assert_eq!(
+        abs["fired"].as_bool(),
+        Some(false),
+        "[{label}] the ABSOLUTE prefix form fired — the asymmetry has been fixed \
+         upstream. Good news: close K-19 and drop this arm: {text}"
+    );
+
+    // 5
+    assert_eq!(
+        rel["out_of_prefix_moved_head"].as_bool(),
+        Some(false),
+        "[{label}] a write OUTSIDE the configured prefix moved the head — \
+         auto-version is not scoped, which means versioning this whole shell \
+         (window state, hydration, the routing mirror) and not a person's \
+         files: {text}"
+    );
+
+    client.close().await.ok();
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn revision_auto_version_in_a_browser_direct_arm(
+) -> Result<(), Box<dyn std::error::Error>> {
+    revision_probe_scenario("revision[direct]", "").await
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn revision_auto_version_in_a_browser_worker_arm(
+) -> Result<(), Box<dyn std::error::Error>> {
+    revision_probe_scenario("revision[worker]", "&worker=1").await
+}

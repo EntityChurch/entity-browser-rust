@@ -81,6 +81,14 @@ fn connectable_host(addr: std::net::SocketAddr) -> String {
 /// A connected peer (e.g. a paired phone) lists/reads under
 /// `entity://{backend}/local/files/shared/…`. See
 /// `docs/architecture/reviews/DESIGN-CROSS-DEVICE-FILE-TRANSFER.md` §7.
+///
+/// ⭐ **THIS ONE IS AUTHORITATIVE** — it is the path actually mounted. Two other
+/// declarations have to follow it and no compiler can make them: the browser's
+/// `src/local_files.rs::SHARE_PREFIX` (this crate is workspace-excluded, so the
+/// bin crate cannot import it), and the `local/files/shared/*` resource scope in
+/// `manager_grant.rs`, which is the capability that *authorizes* the read.
+/// `tools/share-prefix-check.py` in `make lint` compares all three (`B-89`).
+/// **If you move this, move those in the same commit.**
 const SHARE_PREFIX: &str = "local/files/shared/";
 
 /// Label of the canonical, auto-provisioned system backend peer (B). Exactly

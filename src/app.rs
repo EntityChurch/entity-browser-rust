@@ -3924,6 +3924,22 @@ impl EntityApp {
             }
         }
 
+        // (2b) `?revision_probe` — `B-85` increment 3. Runs the auto-version
+        // probe on whichever arm is routing and publishes its report on
+        // `window.__ENTITY_REVISION_PROBE__` for a gate to read. E2e/diagnostic
+        // only; absent from the query string this is not reached.
+        //
+        // ⛔ It runs HERE, on the boot path, and that is the one thing about it
+        // worth checking against `D23`: it is **not** a network await — every
+        // step is a local dispatch — and it is behind a query flag, so no
+        // ordinary boot pays for it. A probe of the storage layer has to run
+        // where the storage layer is up and nothing else is competing for it.
+        #[cfg(target_arch = "wasm32")]
+        if crate::revision_probe::requested() {
+            let reports = crate::revision_probe::run(&self.peer_manager, &primary_pid).await;
+            crate::revision_probe::publish(&reports);
+        }
+
         // (3) Cache-awareness: pre-cache the MANIFESTS of every site each
         // registered foreign origin hosts, so the directory rail lists all of a
         // peer's sites BEFORE any is visited (page bodies still fetch lazily on

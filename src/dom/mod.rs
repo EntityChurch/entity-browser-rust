@@ -5,6 +5,8 @@
 
 pub mod access_log;
 pub mod app_assets;
+pub mod app_detail;
+pub mod app_sources;
 pub mod app_workspace;
 pub mod app_saves;
 pub mod chain_trace;

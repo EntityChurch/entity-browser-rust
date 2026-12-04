@@ -71,6 +71,19 @@ mod file_offer;
 mod kept_files;
 mod user_files;
 mod file_kinds;
+// ⭐ The directory noun over the five places (`B-83`) — pure, derived, and the
+// thing `dom::files` renders instead of a flat row list. Folders live INSIDE a
+// place, never as one: a place carries the private/listed distinction, so a
+// place-as-folder would put privacy back in a prefix (`AP57`, `B-9`).
+mod file_tree;
+// ⭐ `DOMAIN-LOCAL-FILES`' file/folder nouns, named once for this host (`B-75`
+// increment 1, on `K-12`) — the vocabulary the five models above converge onto
+// (`B-83`). Staged: the read half and the formatters have consumers; the tags
+// are spelled here before anything writes one, which is the point of the
+// increment (the lane was open and unused).
+#[allow(dead_code)]
+mod local_files;
+mod revision_probe;
 mod monitor;
 // A file crossing an app sandbox, host side: the `x-file` verb pair, opt-in per
 // app via the catalog's `x-files`, landing as a `file_offer`. A local extension

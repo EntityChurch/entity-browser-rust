@@ -193,6 +193,12 @@ impl WindowView for ProgramsWindow {
                 .map(|p| crate::dom::games::GridCard {
                     set: PROGRAMS_SET,
                     id: p.key.to_string(),
+                    // A built-in program has no publisher — it is this build's
+                    // own, which everywhere else in this crate is spelled "our
+                    // peer" (`views::games::app_sources` returns `(me, None)`
+                    // for the baked set). `parse_selection` strips it back off,
+                    // so the registry match below is unaffected.
+                    publisher: self.peer_id.clone(),
                     name: p.name.to_string(),
                     description: p.description.to_string(),
                     glyph: (!p.glyph.is_empty()).then(|| p.glyph.to_string()),
@@ -215,11 +221,23 @@ impl WindowView for ProgramsWindow {
                     // `apps::category::chips_for` enforces).
                     chips: &[],
                     filter: "",
-                    // No Saves either: programs persist no save state, so the
-                    // panel would always be empty.
-                    saves_entry: false,
+                    // ⛔ No Saves (programs persist no save state), no
+                    // *where these come from* and no per-card Details: a
+                    // built-in program is this build's own, so it has no
+                    // publisher, no origin, no route and no release. One fact
+                    // decides all three (`stage::launcher_chrome`).
+                    chrome: crate::views::games::stage::launcher_chrome(
+                        crate::views::games::stage::LauncherKind::BuiltIn,
+                    ),
                     title: &title,
                     empty_msg: &empty,
+                    // ⛔ Nowhere to go back *from*: a program cannot be
+                    // browsed at a publisher, which is why `aim` is not
+                    // overridden here either. The caption is unused (the
+                    // chrome above says the control is not drawn) and is the
+                    // launcher's own title so it could never be wrong.
+                    back_label: &title,
+                    publisher_lines: &std::collections::BTreeMap::new(),
                 },
             );
             return;

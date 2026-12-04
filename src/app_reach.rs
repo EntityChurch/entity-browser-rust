@@ -179,13 +179,23 @@
 //! hash-pins nine of these bundles itself**, which is where the rule was
 //! validated — 225 hashes, set-identical, two implementations.
 //!
-//! ⏳ **The dated cutover, with one call site per axis.** A legacy
-//! `app/app-catalog` entry cannot declare anything, so
-//! [`Requires::legacy_catalog_cutover`] reads `wasm` and `worker` as declared
-//! and [`ScriptSources::legacy_catalog_cutover`] pins its payload **plus
-//! `blob:`** — because **27 of 52 bundles load the SDK's recorder worklet from
-//! a `blob:` URL** and nothing in the corpus needs unpinned inline. Both are
-//! deleted when the catalog carries `requires` (`B-62` increment 4).
+//! ⏳ **The dated cutover, one per axis — and the two axes have now come
+//! apart.** A legacy `app/app-catalog` entry could declare nothing, so
+//! [`Requires::granted_for_deployed`] read `wasm` and `worker` as declared for
+//! every entry and [`ScriptSources::legacy_catalog_cutover`] pins its payload
+//! **plus `blob:`** — because **27 of 52 bundles load the SDK's recorder worklet
+//! from a `blob:` URL** and nothing in the corpus needs unpinned inline.
+//!
+//! ⭐ **The capability axis retired its widening on 2026-11-05** (`B-82`): the
+//! publisher now declares [`WASM_KEY`] / [`WORKER_KEY`], so the widening is
+//! **scoped to a catalog that cannot speak them** ([`CatalogVocabulary`]) rather
+//! than applied to all. ⛔ **The SHAPE axis did not and must not follow it.**
+//! `ScriptSources::legacy_catalog_cutover` is about the payload being one inline
+//! document whose worklet has no URL but a `blob:` — a property of the *payload
+//! kind*, which no `requires` key describes and `AP-16` did not change. Retiring
+//! it needs `A-111`'s file set (§5.2), not a declaration. **Two exceptions that
+//! read as one are how a cutover half-lands**; they are named apart here on
+//! purpose.
 //!
 //! ⚠⚠ **The conformance note, because arch asked for it in those words**
 //! (*"say in your conformance notes that the floor provides `eval` until it
@@ -474,12 +484,88 @@ pub struct Requires {
     /// line, which is the whole point of the app. The disclosure surface that
     /// has to say so is `B-58`.
     pub eval: bool,
-    /// The app compiles WebAssembly (`'wasm-unsafe-eval'`). **5 / 52 built
-    /// bundles**, plus the three v86 VMs a plain checkout cannot build.
+    /// The app compiles WebAssembly (`'wasm-unsafe-eval'`).
+    ///
+    /// ⭐ **5 of 55, and NOT the five this doc used to name** — corrected
+    /// 2026-11-05 on the publisher's own derivation (`AP-16`, `B-82`). Our count
+    /// came from grepping built bundles and was wrong in both directions:
+    /// `wordsmith`/`doc-converter`'s hit is the *string*
+    /// `"[object WebAssembly.Module]"` inside a type check, PDF Editor's five
+    /// sites are all gated (no `wasmUrl` is ever set), and the three v86 VMs —
+    /// which a plain checkout cannot build, so our instrument could not see them
+    /// — replace them. The declarers are `alpine` · `kolibri` · `tinycore` ·
+    /// `llm-chat` · `iade`.
     pub wasm: bool,
-    /// The app starts a worker from its own bytes (`worker-src blob:`).
-    /// **9 / 52**, same caveat.
+    /// The app starts a worker. **6 of 55** — `alpine` · `kolibri` ·
+    /// `tinycore` · `llm-chat` · `iade` · `iptv`.
+    ///
+    /// ⭐ **6, not the 9 this doc used to claim**: ours counted seven lockdown
+    /// apps whose worker paths never run, **and missed `iptv` entirely**
+    /// (hls.js with `enableWorker: true` in all three `Hls` configs). Theirs is
+    /// *derived* from every script each entry runs, vendored libraries included,
+    /// and falsified three ways — `AP77` done right, by the counterpart.
+    ///
+    /// ⛔⛔ **DRAFT 4 narrowed what this word MEANS, and every one of our six is
+    /// on the wrong side of the line.** DRAFT 3 bound `worker` to
+    /// `worker-src blob:`; **DRAFT 4 §5.1 binds it to a worker started from a
+    /// SHIPPED FILE, and makes a `blob:` worker, script or worklet `eval`**
+    /// (arch's `ROUTING-2026-11-04-b-…`, which answered this as `A-111` and
+    /// ruled the asymmetry the opposite way from our guess). All six of these
+    /// start their workers from a `blob:`, because a one-document payload has no
+    /// other URL (`A-111`) ⇒ **arch's own words: *"the six `x-worker` apps are
+    /// `eval` until their workers ship as files."***
+    ///
+    /// ⚠ **So this field is a true record of what the publisher declared and a
+    /// LAGGING name for what they need**, and the gap is two other seats' work,
+    /// not a thing to paper over here: the publisher declares `eval` per app or
+    /// ships its workers as files (theirs), and
+    /// [`WORKER_SRC_GRANTED`] learns to name a shipped worker's URL instead of
+    /// `blob:` only (ours, `A-114`). ⛔ **Do not "fix" the second before the
+    /// first**: our `worker` grants `blob:` today, which is exactly what these
+    /// six need to run, so narrowing it alone takes all six dark with no
+    /// declaration anywhere that could turn them back on — `B-55` again, by
+    /// vocabulary.
     pub worker: bool,
+}
+
+/// ⭐ **Whether a deployed catalog can say `wasm` and `worker` at all** — the
+/// one bit [`Requires::granted_for_deployed`] needs, and the reason the dated
+/// widening could be scoped instead of deleted (`B-82`).
+///
+/// ⛔⛔ **DERIVED from the catalog's own entries, never listed and never dated
+/// by hand** — `AP77`: *a check keyed on an identifier goes blind when the
+/// identifier moves and prints like a clean run.* A date comparison would need
+/// a publish timestamp the catalog does not carry; a publisher allowlist would
+/// go stale the first time somebody else ships an app corpus. **What the
+/// catalog demonstrates about itself is the only input that cannot drift.**
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CatalogVocabulary {
+    /// At least one entry declared `wasm` or `worker`, so **absence is a
+    /// publisher saying no** and every entry is taken at its word.
+    DeclaresCodeCapabilities,
+    /// ⏳ No entry declared either, so this catalog either predates `AP-16`
+    /// (2026-11-04) or comes from a producer that cannot spell the keys. The
+    /// dated widening applies, because silence here is *"could not say"* and
+    /// not *"said no"*.
+    PreCodeCapabilities,
+}
+
+impl CatalogVocabulary {
+    /// Derive it from a catalog's entries.
+    ///
+    /// ⚠ **`eval` deliberately does NOT count.** `x-eval` is `entity-apps`'
+    /// own extension and predates `AP-16` by months — `runner` and `iade` have
+    /// carried it since before the other two keys existed, so a catalog that
+    /// declares only `eval` proves nothing about whether it *could* have
+    /// declared the other two. Counting it would read the oldest catalogs we
+    /// hold as the newest, which is the failure this function exists to avoid.
+    pub fn of<'a>(entries: impl IntoIterator<Item = &'a Requires>) -> Self {
+        if entries.into_iter().any(|r| r.wasm || r.worker) {
+            Self::DeclaresCodeCapabilities
+        } else {
+            Self::PreCodeCapabilities
+        }
+    }
 }
 
 /// A `requires` entry this host does not understand — **R4 fails closed**:
@@ -500,27 +586,55 @@ impl Requires {
     /// floor.**
     pub const NONE: Self = Self { eval: false, wasm: false, worker: false };
 
-    /// ⏳ **The cutover posture for a LEGACY `app/app-catalog` entry** — and a
-    /// dated exception to R5 with exactly one call site.
+    /// ⭐ **What this host GRANTS a deployed entry** — the declared set, widened
+    /// by the dated cutover **only when the catalog it came from cannot speak
+    /// the words at all** (`AP81`: a disclosure surface shows what the host
+    /// granted, never what the publisher declared).
     ///
-    /// A `releases` catalog declares `requires` per app. The **deployed**
-    /// catalog shape cannot: `entity-apps`' `index.json` carries `x-eval` and
-    /// nothing for the other two, because the rename to `requires: ["wasm",
-    /// "worker"]` happens on their side when both hosts read the new shape
-    /// (arch's packet, §2 *Renames*). Withholding them from a legacy entry
-    /// would take **the three VM apps, every audio app and all five wasm apps**
-    /// dark with no declaration anywhere that could turn them back on.
+    /// ## Why this is not an unconditional widening any more
     ///
-    /// ⇒ **A legacy entry is read as if it declared `wasm` and `worker`**, here,
-    /// visibly, in one function — rather than by leaving them ambient in
-    /// [`FLOOR`] where no release could ever opt out.
+    /// Until 2026-11-05 this function was `legacy_catalog_cutover`, and it read
+    /// **every** deployed entry as if it had declared `wasm` and `worker` —
+    /// because the deployed catalog shape genuinely could not say them, and
+    /// withholding them would have taken the three VMs, `llm-chat`, `iade` and
+    /// `iptv` dark with no declaration anywhere that could turn them back on.
     ///
-    /// ⛔ **Delete this the day the catalog carries `requires`** (`B-62`
-    /// increment 4). The grep that finds it is its own name; the gate that
-    /// fails if the floor starts granting them again is
-    /// `a_release_that_declared_nothing_gets_no_code_capability`.
-    pub fn legacy_catalog_cutover(self) -> Self {
-        Self { eval: self.eval, wasm: true, worker: true }
+    /// **`entity-apps` closed that on 2026-11-04** (`AP-16`): six apps now carry
+    /// `x-wasm` / [`WORKER_KEY`] in their manifests, and `build.py` passes the
+    /// whole `x-` family into `dist/index.json`, so **the catalog can now say
+    /// them** and [`crate::apps::ingest`] reads them. ⇒ the widening retires for
+    /// any catalog that speaks the vocabulary, which is 49 of 55 apps no longer
+    /// being granted two capabilities they never asked for.
+    ///
+    /// ## ⛔⛔ Why it cannot simply be DELETED, which is what `B-82` said to do
+    ///
+    /// **A catalog already in a returning profile's tree was published before
+    /// 2026-11-04 and carries none of the new keys.** Narrowing unconditionally
+    /// would read that silence as *"declares nothing"* and take the six dark on
+    /// exactly the profiles that cannot re-fetch — which is `B-55` a third time,
+    /// now by vocabulary rather than by format.
+    ///
+    /// ⇒ the widening becomes **scoped to the catalog, derived from its own
+    /// population** ([`CatalogVocabulary::of`]), never listed and never dated by
+    /// hand — `AP77`. A pre-`AP-16` catalog keeps its six apps alive; a
+    /// post-`AP-16` catalog is taken at its word, in both directions.
+    ///
+    /// ⏳ **This is still an exception to R5 and it still has an end**: the day
+    /// no reachable profile holds a pre-`AP-16` catalog, [`CatalogVocabulary`]
+    /// loses its second variant and this function becomes the identity. The gate
+    /// that fails if the floor starts granting them ambiently is
+    /// `a_release_that_declared_nothing_gets_no_code_capability`; the gate that
+    /// fails if this widening stops being conditional is
+    /// `a_catalog_that_declares_the_words_is_taken_at_its_word`.
+    pub fn granted_for_deployed(self, vocabulary: CatalogVocabulary) -> Self {
+        match vocabulary {
+            // Taken at its word, in both directions — an absent `x-wasm` is now
+            // the publisher saying *no*, the way an absent `x-eval` always was.
+            CatalogVocabulary::DeclaresCodeCapabilities => self,
+            CatalogVocabulary::PreCodeCapabilities => {
+                Self { eval: self.eval, wasm: true, worker: true }
+            }
+        }
     }
 
     /// Read §2.1's `requires: [* requirement]`, **failing closed on an entry we
@@ -569,6 +683,26 @@ impl Requires {
 /// the way §8 renames the other `x-` families. Until then this is the only
 /// spelling a deployed producer can carry.
 pub const EVAL_KEY: &str = "x-eval";
+
+/// The catalog/manifest key carrying the **WebAssembly** declaration — the same
+/// `x-` family, shipped by `entity-apps` on 2026-11-04 (`AP-16` → `B-82`).
+///
+/// ⭐ **Read from `dist/index.json`, which is the only place it survives.** The
+/// same declaration is in `dist/source/{apps,games}/{id}/manifest.json`, and
+/// reading it *there* was what `B-82` was filed to do — but
+/// [`crate::apps::ingest::IngestedApps::declarations`] is **empty on the
+/// tree-read path by construction**, and the tree-read path is precisely the one
+/// that grants a returning profile's CSP. A declaration read only at
+/// `--ingest-apps` time would be correct in the minter and silently absent in
+/// the player. `build.py` passes the whole `x-` family into the catalog, so this
+/// spelling is carried by both and round-trips through `app/app-catalog`.
+pub const WASM_KEY: &str = "x-wasm";
+
+/// The catalog/manifest key carrying the **worker** declaration. See
+/// [`WASM_KEY`] for why it is read from the catalog and not the source manifest,
+/// and [`Requires::worker`] for why DRAFT 4 means something narrower by the word
+/// than any of its six declarers actually does.
+pub const WORKER_KEY: &str = "x-worker";
 
 /// Why an origin was refused. **A refusal, never a normalization** — `§7`'s
 /// comparison rules are a MUST on the *reader*, and rewriting a publisher's
@@ -1394,24 +1528,28 @@ mod tests {
         assert!(!Requires { worker: true, ..Requires::NONE }.is_plain());
     }
 
-    /// ⏳ **The cutover, and the thing it must not break.** A legacy
-    /// `app/app-catalog` entry cannot say `wasm` or `worker`, so
-    /// [`Requires::legacy_catalog_cutover`] reads them as declared — and that
-    /// is the posture the 52-app corpus actually runs under today. **9 worker
-    /// apps, 5 wasm apps and every audio app are what this gate is standing in
-    /// for**, because withholding them with no declaration anywhere would take
-    /// them dark with nothing to turn them back on.
+    /// ⏳ **The cutover, and the thing it must not break.** A catalog that
+    /// cannot say `wasm` or `worker` has them read as declared
+    /// ([`Requires::granted_for_deployed`]) — **6 worker apps and 5 wasm apps
+    /// are what this gate stands in for**, because withholding them from a
+    /// catalog that could not declare them takes them dark with nothing to turn
+    /// them back on.
     ///
-    /// ⚠ It asserts the cutover is **exactly two words wide**: it must not
+    /// ⚠ It asserts the widening is **exactly two words wide**: it must not
     /// become a second floor.
+    ///
+    /// ⚠ **This is now the `PreCodeCapabilities` arm only** — the other arm's
+    /// gate is [`a_catalog_that_declares_the_words_is_taken_at_its_word`](tests),
+    /// and the pair is the whole of `B-82`.
     #[test]
     fn the_legacy_catalog_cutover_grants_wasm_and_worker_and_nothing_else() {
-        let cut = Requires::NONE.legacy_catalog_cutover();
+        let cut = Requires::NONE.granted_for_deployed(CatalogVocabulary::PreCodeCapabilities);
         assert_eq!(cut, Requires { eval: false, wasm: true, worker: true });
         // It does not invent the one word a legacy catalog CAN carry.
         assert!(!cut.eval, "the cutover granted eval, which `x-eval` is for");
         assert_eq!(
-            Requires { eval: true, ..Requires::NONE }.legacy_catalog_cutover(),
+            Requires { eval: true, ..Requires::NONE }
+                .granted_for_deployed(CatalogVocabulary::PreCodeCapabilities),
             Requires { eval: true, wasm: true, worker: true },
             "the cutover dropped a declaration it found"
         );
@@ -1421,6 +1559,93 @@ mod tests {
         assert!(directive(&p, "script-src").split(' ').any(|t| t == WASM_TOKEN), "{p}");
         assert_eq!(directive(&p, "worker-src"), WORKER_SRC_GRANTED, "{p}");
         assert!(!p.contains(EVAL_TOKEN), "{p}");
+    }
+
+    /// ⭐⭐ **`B-82`'s gate, and the one that fails if the widening ever goes
+    /// back to being unconditional.**
+    ///
+    /// Once a producer's build can say `wasm`/`worker`, **silence is the
+    /// publisher saying no** — so a declaring catalog's non-declaring apps get
+    /// nothing, which is the whole point: 49 of 55 stop being granted two
+    /// capabilities they never asked for, and the grant finally equals the
+    /// declaration (`AP81`'s surface stops having a gap to report).
+    #[test]
+    fn a_catalog_that_declares_the_words_is_taken_at_its_word() {
+        let v = CatalogVocabulary::DeclaresCodeCapabilities;
+
+        // The 49: declared nothing, granted nothing.
+        assert_eq!(
+            Requires::NONE.granted_for_deployed(v),
+            Requires::NONE,
+            "a declaring catalog's silent app was widened anyway"
+        );
+        // …and the CSP has neither token, which is the fact that matters.
+        let (_, sources) = one_script();
+        let p = csp_for(
+            &Reach::DENY,
+            &Requires::NONE.granted_for_deployed(v),
+            &ScriptSources::legacy_catalog_cutover(&sources),
+        );
+        assert!(
+            !directive(&p, "script-src").split(' ').any(|t| t == WASM_TOKEN),
+            "'wasm-unsafe-eval' granted to an app that declared nothing: {p}"
+        );
+
+        // The 6: declared, granted, and not widened past what they said.
+        for declared in [
+            Requires { wasm: true, ..Requires::NONE },
+            Requires { worker: true, ..Requires::NONE },
+            Requires { eval: true, wasm: true, worker: true },
+        ] {
+            assert_eq!(
+                declared.granted_for_deployed(v),
+                declared,
+                "a declaring catalog's entry was not minted at its word"
+            );
+        }
+    }
+
+    /// ⭐ **The derivation, in both directions** — and `eval` deliberately does
+    /// not count toward it.
+    ///
+    /// ⛔ The `eval`-only case is the one that matters: `x-eval` predates
+    /// `AP-16` by months, so a catalog declaring only `eval` proves **nothing**
+    /// about whether it could have said the other two. Counting it would read
+    /// the oldest catalogs we hold as the newest and narrow exactly the profiles
+    /// that cannot re-fetch.
+    #[test]
+    fn the_catalog_vocabulary_is_derived_and_eval_alone_does_not_prove_it() {
+        let none = [Requires::NONE, Requires::NONE];
+        assert_eq!(CatalogVocabulary::of(none.iter()), CatalogVocabulary::PreCodeCapabilities);
+
+        let eval_only = [Requires { eval: true, ..Requires::NONE }, Requires::NONE];
+        assert_eq!(
+            CatalogVocabulary::of(eval_only.iter()),
+            CatalogVocabulary::PreCodeCapabilities,
+            "x-eval predates AP-16 and must not be read as the new vocabulary"
+        );
+
+        // One declarer anywhere in the population is enough — which is why the
+        // population has to be the publisher's whole build and not one set.
+        for other in [
+            Requires { wasm: true, ..Requires::NONE },
+            Requires { worker: true, ..Requires::NONE },
+        ] {
+            let mixed = [Requires::NONE, other, Requires::NONE];
+            assert_eq!(
+                CatalogVocabulary::of(mixed.iter()),
+                CatalogVocabulary::DeclaresCodeCapabilities,
+                "{other:?}"
+            );
+        }
+
+        // An empty catalog cannot demonstrate anything, and the safe reading is
+        // the widening — it has no entries to widen, so this costs nothing and
+        // keeps the function total.
+        assert_eq!(
+            CatalogVocabulary::of(std::iter::empty()),
+            CatalogVocabulary::PreCodeCapabilities
+        );
     }
 
     /// ⏳ **The cutover's SHAPE half, and what it does and does not take away.**
@@ -1439,7 +1664,11 @@ mod tests {
     fn the_legacy_cutover_pins_the_payload_and_keeps_only_the_module_source() {
         let (_, sources) = one_script();
         let cut = ScriptSources::legacy_catalog_cutover(&sources);
-        let p = csp_for(&Reach::DENY, &Requires::NONE.legacy_catalog_cutover(), &cut);
+        let p = csp_for(
+            &Reach::DENY,
+            &Requires::NONE.granted_for_deployed(CatalogVocabulary::PreCodeCapabilities),
+            &cut,
+        );
         let script = directive(&p, "script-src");
 
         assert!(script.contains(&sources[0]), "the payload's own script is not pinned: {p}");
@@ -1606,7 +1835,7 @@ mod tests {
         assert_eq!(
             csp_for(
                 &Reach::DENY,
-                &Requires::NONE.legacy_catalog_cutover(),
+                &Requires::NONE.granted_for_deployed(CatalogVocabulary::PreCodeCapabilities),
                 &ScriptSources::legacy_catalog_cutover(&h)
             ),
             pinned

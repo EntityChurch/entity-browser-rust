@@ -3148,6 +3148,298 @@ these shipped in this repo.
   that will go quiet.**
   [`src/content_site/publish.rs`, `src/apps/datasets.rs`, `src/apps/release.rs`, `B-62` increment 6c]
 
+- **AP78 — A DE-DUP KEY must be keyed on everything the request varies by, and the only way to
+  guarantee that is to make the key's own definition the only thing that decides. An opaque `scope`
+  parameter hands that decision to every call site, and one of them will get it wrong SILENTLY.**
+  `B-76` fanned the Apps launcher out over N publishers. `FetchWhat::key(scope: &str)` took one
+  opaque string, and this window has **two independent de-dup sets** — `refreshed` (once per
+  window-open) and `fetching` (in flight right now). The fan-out pass re-scoped `refreshed` and both
+  deployed arms by publisher and **missed `fetching`**, which `ensure_fetched` computed itself as
+  `what.key(set)`. So publisher 1's §2.4 catalog took the key `games:application-catalog` and
+  publishers 2..N hit `if self.fetching.contains(&key) { return; }` and were dropped.
+  ⛔ **One fetch where five were due, and the failure is TOTALLY silent**: no error, no 404, no
+  refresh-ledger entry, no `LauncherNote`, nothing on screen. Measured in a browser as *zero apps
+  over a four-publisher federation* while `list_origins` was correctly returning all five the whole
+  time — so every instrument pointed at the wrong half of the system.
+  ⚠ **It is `AP44` with a cache key as the subject** (*guarding the path you happen to be looking at
+  is the defect, not the fix*), and it happened **in the same session that sentence was quoted in a
+  commit message**, which is the whole argument for writing it down as its own entry: the general
+  rule did not stop the specific instance.
+  ⇒ **the fix is the SIGNATURE, not the call site.** `FetchWhat::key(publisher, set)` derives the
+  scope per kind — §2.4's catalog deliberately omits the set (one per publisher, so two sets must
+  share a key or the convention's single mutable pointer is fetched twice per open), the deployed
+  catalog and a bundle carry both. No caller can choose wrongly because no caller chooses.
+  *Enforcement:* `views::games::tests::a_fetch_key_separates_publishers_and_joins_a_publishers_two_
+  sets` — publishers separate, one publisher's two sets join, and all three kinds are pairwise
+  distinct (a shared scope makes a cross-KIND collision possible too: an in-flight deployed catalog
+  must not suppress a §2 fetch). Falsified by restoring the set-only scope.
+  *Per-diff question:* **this diff adds a dimension to something that is cached, de-duped, or
+  memoized — how many keys cover that thing, and does EACH of them carry the new dimension? Count
+  them; there is rarely one.**
+  [`src/views/games/mod.rs`, `B-76`, `B-78`]
+
+- **AP79 — A PURE DECISION behind an arm `cfg` is a decision no native gate covers. The cfg line is
+  the coverage boundary, and nothing warns you that you put a rule on the wrong side of it.**
+  `AP78`'s bug lived in `FetchWhat::key` — pure string formatting, no web types, no I/O — under
+  `#[cfg(target_arch = "wasm32")]` because it sat in a file whose *renderer* is wasm-only. So `make
+  test` could not reach the one function whose correctness decided whether four publishers out of
+  five were fetched at all, and the defect was findable only by driving a browser.
+  ⚠ **This charter already states the rule and the cfg quietly exempted the code from it**:
+  `apps::launcher`'s own module doc says *"deliberately pure and native-gated … every decision about
+  what the list is is here, where `make test` reaches it"* — and the decision about what gets
+  **fetched** was next door, on the other side of a cfg, with no such sentence. `registry_browser::
+  output::opens` carries the same observation from the opposite direction (*"the renderer is
+  wasm-only, so a rule living there is unreachable from `make test`"*), which is what makes this a
+  pattern: two modules independently noticed the hazard and a third was already in it.
+  ⇒ **gate the cfg, not just the code.** A pure function has to earn its arm cfg; the default is
+  native. `ForeignArtifact` was native already, so nothing in `FetchWhat` needed the gate — it was
+  inherited from its neighbours.
+  *Enforcement:* the cfg is removed and `AP78`'s gate now reaches it. ⚠ No linter asserts this
+  class yet; the per-diff question is the control.
+  *Per-diff question:* **does this diff put a pure decision — a key, a predicate, a sort order, a
+  refusal — inside an arm `cfg`? If a native test could have caught the bug and cannot reach the
+  code, move the code, not the test.**
+  [`src/views/games/mod.rs`, `B-78`]
+
+- **AP80 — A DISTINCTION CARRIED IN DATA is enforced only where it is READ. One consumer that
+  collapses it is where the rule stops — and while it is collapsed, the two WRITERS are
+  interchangeable, so the fixtures drift with it and nothing can see either half.**
+  The site-origins registry marks every row `deployment` or `user`, and the mark is load-bearing:
+  `adoption_decision` refuses to overwrite a user row (D25), and `withdrawn_rows` refuses to
+  un-name one (*"peers the reader went and got, which no deployment document has any claim
+  over"*). ⛔ **`views::games::app_sources` read the listing and dropped the mark.** So resolving
+  one name and pressing one button — which writes a `user` row through `register_route` — put that
+  publisher's **entire app catalog** in the person's launcher, permanently, with nothing saying so
+  and no way to remove it. *Browse* and *install* were the same act for the whole life of the
+  surface, and `B-76`'s fan-out made it N publishers wide.
+  ⚠⚠ **The second half is what makes this its own entry.** Three gates used
+  `origins::set_origin` to mean *"the deployment registered this publisher"* — and it writes
+  `SOURCE_USER`. While no consumer read the mark the two writers were **indistinguishable**, so
+  the fixtures were free to pick the wrong one and stayed green; the moment the read honoured the
+  mark, three gates were asserting the opposite of their own names. ⇒ *a mark nothing reads is a
+  mark nothing checks, in the product **and** in the rig.*
+  ⚠ **It is not `AP77`.** There the identifier moved and a `==` went blind; here the data was
+  correct throughout and one reader threw a field away. Same symptom — a check that prints
+  identically to a clean run — by the opposite mechanism.
+  ⇒ **the fix is a listing that cannot drop it** (`origins::list_origins_marked`, with the mark
+  riding the row *through* the supersession resolve — the carry-forward arm emits a row under an id
+  that has no registration, so a lookup afterwards would answer about a peer that was never
+  registered), plus a **pure** decision that consumes it (`apps::sources::sources_for`), plus a
+  test-only `seed_deployment_origin` so a fixture has to say which party it means.
+  *Enforcement:* `views::games::tests::a_hand_added_route_is_not_in_the_estate_and_is_still_
+  browsable` (both halves in one fixture holding both kinds of row — a one-sided gate passes for an
+  implementation that filters *everything*, which **empties** a launcher on the first press) ·
+  `origins::tests::the_source_mark_rides_the_row_through_a_rekey` · `the_marked_listing_and_the_
+  plain_one_cannot_disagree`. Falsified by dropping the filter: the estate assertion reds with the
+  stranger in it.
+  *Per-diff question:* **this diff relies on a distinction carried in data — enumerate every
+  consumer of that data and say, for each, whether it READS the distinction or collapses it. Then
+  check what the fixtures used to write it: if two writers were interchangeable before, at least one
+  gate is naming the wrong party.**
+  [`src/views/games/mod.rs`, `src/content_site/origins.rs`, `src/apps/sources.rs`, `B-79`]
+
+- **AP81 — A DISCLOSURE SURFACE MUST SHOW WHAT WAS GRANTED, NOT WHAT WAS DECLARED. Wherever the
+  host widens a declaration, the true sentence about the publisher is a false sentence about this
+  profile.**
+  The deployed catalog shape cannot say `wasm` or `worker` (§5.1 has no words for them there), so
+  the host widens it at the player's call site —
+  `Requires::legacy_catalog_cutover`, the one dated exception to R5 in this crate. The first draft
+  of the app detail view (`B-77`(2)) printed `entry.requires`, which for 50 of the 52 built bundles
+  reads *"nothing beyond ordinary scripts"* — about a frame the host is about to hand
+  `'wasm-unsafe-eval'` and a `blob:` worker policy. Both halves true of different things, and the
+  one a person acts on is the grant.
+  ⚠ **The general shape is wider than apps:** any place the product supplies a default, a
+  cutover widening or a compatibility shim between *what somebody declared* and *what we do*, a
+  surface that reads the declaration is reporting the publisher's intent and calling it our
+  behaviour. (`B-58`'s consent surface inherits this: §2.5's `granted` is the field it must read.)
+  *Enforcement:* `apps::detail::tests::the_deployed_arm_shows_what_the_host_grants_not_what_the_
+  publisher_declared` — which asserts the value is **the same function the player uses**, not a
+  second expression of the widening. Falsified by swapping in `entry.requires`: red.
+  *Per-diff question:* **does this diff show a person a capability, a limit or a policy? Name the
+  value the RUNTIME uses and show they are the same expression — if the surface recomputes it, the
+  two will disagree the first time the widening moves.**
+  [`src/apps/detail.rs`, `src/app_reach.rs`, `B-77`]
+
+- **AP82 — N PARALLEL BOOLEANS FOR ONE FACT: the rule lives in a comment, the wiring is the
+  implementation, and a call site that swaps two of them is invisible to every gate.**
+  The launcher grid grew `saves_entry`, then `detail_entry`, then a `sources_entry` parameter — all
+  three derived from *which launcher this is* (own list · browsing a publisher · built-in
+  programs), each documented *"⛔ never while browsing"* in its own comment. The call site passed
+  `detail_entry` where `controls_row` wanted `sources_entry`, so **the accounting view was
+  reachable from inside a stranger's catalog** — the one place its own doc forbids. `make test`,
+  `make lint` and the e2e were all green: the booleans type-check in any order and no native test
+  could reach a wasm-only render.
+  ⚠ **It was found by driving the real UI in a real engine** (a one-off WebDriver walk over the
+  federation), which is the only instrument that was ever going to see it.
+  ⇒ **one input, one derivation**: `views::games::stage::launcher_chrome(LauncherKind) ->
+  LauncherChrome`, so the only way to be wrong is to be wrong about which launcher you are — a
+  mistake a reader can see. ⚠ The same diff split a second pair the same way: `back_label` is now a
+  caption and `chrome.back_to_own` is the decision, where one `Option<&str>` had been doing both.
+  *Enforcement:* `stage::tests::where_these_come_from_is_never_offered_inside_somebody_elses_
+  catalog` · `details_survives_a_browse_and_a_built_in_launcher_offers_none_of_it` — native,
+  because the decision is now native.
+  *Per-diff question:* **are two or more of this struct's booleans decided by one underlying fact?
+  Then the struct should take the FACT. Count the call sites that would still compile with two of
+  them swapped.**
+  [`src/views/games/stage.rs`, `src/dom/games.rs`, `B-77`]
+
+- **AP83 — A SURFACE THAT COUNTS AND A SURFACE THAT SHOWS MUST AGREE, and building the first is
+  how you find out the second was wrong.**
+  *Where your apps come from* (`B-77`(3)) was written as a read-only accounting view over the same
+  tree the grid renders. On its first run against the four-publisher federation it reported **"This
+  profile — here: 5"** over a grid of **17 that contained none of those five**: `sources_for`'s
+  estate arm had read *"the registered publishers, and only if there are none, my own tree"*, so
+  the moment a deployment registered anybody, a profile that had published apps of its own stopped
+  seeing them — no card, no chip, no way in. Nothing was broken in the accounting view; it was the
+  **first instrument able to state a number the grid could be measured against.**
+  ⚠ **The generalisable half:** an "account" surface over an existing display is not decoration —
+  it is a *second expression* of the same question, and the first time two expressions of one
+  question disagree, one of them is a defect you have been shipping. Do not quietly make the new
+  surface match the old one.
+  ⇒ `AppScope::Estate` now always carries `(me, None)` first; four gates that asserted the old
+  list were updated in the same commit, each with the reason written at the assertion.
+  *Enforcement:* `apps::sources::tests::the_estate_is_what_the_deployment_registered_and_never_
+  what_a_resolve_added` (first row is this profile) ·
+  `views::games::tests::where_these_come_from_lists_the_estate_and_the_routes_the_grid_does_not`,
+  which measures the accounting view and the grid **in one fixture** so they cannot drift apart
+  again.
+  *Per-diff question:* **does this diff add a surface that COUNTS or SUMMARISES something another
+  surface already shows? Put both in one fixture and assert they agree — and when they do not,
+  decide which one is wrong before making them match.**
+  [`src/apps/sources.rs`, `src/views/games/mod.rs`, `B-77`]
+
+- **AP84 — A DISPLAY HIERARCHY DERIVED FROM AN IDENTIFIER'S STRUCTURE SHOWS A PERSON THE SYSTEM'S
+  ADDRESSING AND CALLS IT THEIR FOLDERS.**
+  `B-83` asked for *"`kept_files` becomes a folder in My files, per app — not a type"*, so
+  `file_tree::path_of` was first written to build `{set}/{app}/{name}` for a kept file and
+  `{set}/{id}.json` for a save. It type-checked, every unit test passed, and the Files window's
+  five **flat** places each grew **two levels of directory a person has to click through to reach
+  one file**: *App files* opened on `📁 apps 1` instead of the file that had been in front of them.
+  ⇒ caught by **reading an e2e assertion** —
+  `[data-field="files-row"][data-file-name="probe-out.txt"]` at the **root** of that place — not by
+  running anything, and not by any gate in the commit.
+  ⚠ **The tell is that the information was already on the row.** `{set}/{app}` is how the host
+  *keys* the entity; the `owner` column already said *"File Probe"*, in the person's own words. So
+  the derivation added depth and **no information** — it converted a label into two clicks.
+  ⚠⚠ **And the second half, which is why this is not just a UX note:** the backlog row genuinely
+  does call for a folder per app — **but as converged STORAGE**, which moves a person's bytes
+  (`R8`) and needs a re-key decision. **A display derivation that produces the same shape is not a
+  cheap down-payment on it; it is a different thing wearing its name**, and shipping it would have
+  made the real increment look done.
+  ⇒ the rule: **a folder exists when a file's own path says so.** Today that is `Workspace` alone,
+  where `workspace.rs` stores a relative path that genuinely contains `/` and the window had been
+  flattening it into a *name*. Every other place is byte-for-byte as flat as it was.
+  *Enforcement:* `file_tree::tests::a_place_whose_files_have_no_path_stays_exactly_as_flat_as_it_was`
+  (asserts `folders.is_empty()` for all four flat places, and that the row the e2e presses is at
+  the root) · `views::files::tests::a_place_with_no_stored_paths_shows_its_files_at_the_root`
+  (the same claim through the window, which is the surface the e2e drives) ·
+  `file_tree::tests::a_place_is_never_a_path_segment` (the neighbouring rule: a `Place` carries the
+  private/listed distinction, so a place-as-folder puts privacy back in a prefix — `AP57`).
+  *Per-diff question:* **does this diff turn part of an IDENTIFIER into a level of a hierarchy a
+  person navigates? Name what the new level tells them that the row did not already — and if the
+  answer is "nothing", it is depth without information. Then check whether a backlog row asking for
+  that shape is asking for STORAGE, because a display version of it will read as done.**
+  [`src/file_tree.rs`, `src/views/files/mod.rs`, `B-83`, `B-90`]
+
+- **AP85 — A COUNT IS ONLY AS GOOD AS THE READ THAT PRODUCED IT, AND A BLIND READ REPORTS THE
+  SUBJECT AS BROKEN.** `B-85` asked whether `system/revision` auto-version fires in a browser. The
+  probe counted version heads by **LISTING** `/{peer}/system/revision/` and filtering for `…/head`.
+  On the **Worker arm** that listing returns **zero** — for bindings a dispatched **`get` of the
+  very same path resolves**. So the probe reported *"the config was accepted and auto-version never
+  fired on the Worker arm"*: the exact answer the row was waiting for, in the exact words it would
+  have been written up in, and **wrong**. Auto-version fires 3-for-3 on that arm, with head hashes
+  byte-identical to Direct.
+  ⚠ **Arm zero was already there and was not enough.** An unregistered handler was correctly
+  refused (404) on both arms, so the *dispatch* was proven sound — and that is precisely what made
+  the 200-with-no-effect look like a verdict about the subject. **The control validated the WRITE
+  path; the defect was in the OBSERVATION path**, which had no control at all.
+  ⇒ the rule: **when a measurement's answer is a count, the read that produces it needs its own
+  control** — read the same fact two ways, and treat a disagreement as a finding rather than
+  picking the one that confirms the story. Here the second way was `get` at an **exact path derived
+  from the handler's own answer** (`config_path` → `head`), never from a hash we recomputed, which
+  would have been a second expression of `prefix_hash` able to be wrong in exactly the way that
+  reads as *"no version"*.
+  ⚠ **And the disagreement was itself worth more than the answer:** `list` blind to what `get`
+  resolves, on one arm, is a routable defect (`K-20`) that nothing else in this tree was positioned
+  to notice.
+  *Enforcement:* `revision_probe::head_hash` reads by `get` and `heads_by_list` keeps the other
+  reading beside it, both in the report · `ProbeReport::trustworthy` makes an untrustworthy report
+  read `INCONCLUSIVE` and never `false`, because *"the dispatch cannot refuse"* and *"it did not
+  fire"* are identical in a count of zero ·
+  `revision_auto_version_in_a_browser_{direct,worker}_arm` assert the per-arm `list` count, so a
+  fix upstream flips a gate loudly instead of quietly agreeing.
+  *Per-diff question:* **if this diff concludes something from a count, what read produced the
+  count, and is that read known to work on every arm it will run on? Name the second way you
+  checked.**
+  [`src/revision_probe.rs`, `tests/e2e_worker.rs`, `B-85`, `K-20`]
+
+- **AP86 — A FIXTURE THAT ADDS DATA MOVES EVERY COMPUTED DEFAULT AFTER IT, NOT JUST ITS OWN
+  TEST.** `B-91` needed a workspace with a nested path so a browser gate could press a folder row,
+  and the seeding was hung off the Files window's constructor. The Files window, with no persisted
+  choice, cold-opens on **the first non-empty place** — and `Place::ALL` puts `Workspace` fourth.
+  Every other Files gate had been asserting against a profile where **every** place is empty, so
+  that fallback had always reached its `unwrap_or(MyFiles)`. Two seeded files later,
+  `a_file_from_this_device_is_kept_in_my_files_and_shared_only_on_purpose` failed on its **first**
+  assertion, in a suite that shares one browser session across tests.
+  ⚠ **The fixture was right and the seeding POINT was wrong.** `ensure_demo_release` already
+  carries *"a fixture must not change what the phase before it asserts"*; this is the same rule
+  from the direction that note does not mention — **not what runs before it, but every cold boot
+  after it**, including in other tests, because durable state and computed defaults both outlive
+  the test that created them.
+  ⇒ the rule: **a fixture that adds rows is opt-in at the navigation that needs it**
+  (`?demo_workspace`, `?remote_fixture`'s shape), and the question to ask is not *"does my test
+  pass"* but *"what does any surface COMPUTE from how much data exists?"* A first-non-empty
+  fallback, a default selection, an empty-state branch and a count badge are all that kind of
+  surface.
+  *Enforcement:* `views::games::ensure_demo_workspace` returns early unless `?demo_workspace` is in
+  the query string, and is `cfg(all(feature = "demo-apps", target_arch = "wasm32"))` so it does not
+  exist in a release build · the e2e that needs it carries the flag in its own URL and says why at
+  the call site.
+  *Per-diff question:* **does this fixture change how MUCH data a profile has? Then list the
+  surfaces that branch on emptiness or pick a default from presence, and check each — a green test
+  of your own proves nothing about the boot after it.**
+  [`src/views/games/mod.rs`, `src/views/files/mod.rs`, `tests/e2e_worker.rs`, `B-91`]
+
+- **AP87 — A ONE-SENTENCE QUESTION WITH TWO LIVE HYPOTHESES IN IT GETS ANSWERED AS THE WRONG ONE,
+  AND ROUTING IT MAKES IT SOMEBODY ELSE'S.** `AP85` caught that our revision probe's `list`-based
+  count was blind and kept both readings side by side — correct, and not enough. The packet then
+  asked `entity-core-rust`: *"is `List` meant to be blind to `system/revision/` on the Worker
+  arm?"* That sentence carries **two** hypotheses: **H1** the subtree is unreachable on that arm,
+  **H2** entries with no hash **of their own** are dropped, so a prefix whose immediate children are
+  *directory-shaped* reads empty. H1 is a question about their extension. **H2 is a defect in our
+  own `bindings/wasm-worker-host`.** We sent the question without separating them, and the framing
+  put a defect of ours on a sibling seat's tracker.
+  ⭐ **They are separated by ONE extra reading, and it is cheap:** a `List` of `…/{ph}/`, where
+  `config` and `head` *are* leaf bindings. It returns **1 on the Worker arm** while its parent
+  returns **0** ⇒ H1 falsified, in the run that was already being made.
+  ⛔⛔ **And the half that is worse than the misrouting: we had the answer written down.**
+  `src/peer_supersession.rs`' module note, 2026-09-22 (`8cfc35f8`) — *"the async one returns
+  immediate children only, and directory entries are structurally unrepresentable across the worker
+  boundary, so they are dropped before a caller could recurse. Either way a sweep silently misses
+  entries on one arm"* — the mechanism, the correct boundary and the consequence, **45 days before
+  the probe called it the kernel's.** It was unfindable in practice because it lives in a module
+  nobody opens when they are working on revision. ⚠ **This is not a knowledge gap; it is a
+  discovery failure**, and the fix for it is not *write it down*, which we did.
+  ⇒ the rule, in two halves: **(1) before a finding leaves this tree, enumerate the hypotheses the
+  sentence admits and name the reading that separates them** — a packet is a claim about *whose*
+  defect it is, and the arm-split means *ours* and *theirs* are routinely both consistent with the
+  measurement. **(2) An observation about a cross-arm boundary belongs in the area memory file, not
+  only at the call site that earned it** — a module note is a correct home for *why this call site is
+  right* and the wrong home for *what this boundary does*.
+  ⚠ **The converse matters:** this does **not** say hold findings until certain. `K-19` went out on
+  the same batch, was a real defect of theirs, and the spec settled it. The rule is to name the
+  alternative, not to wait.
+  *Enforcement:* the probe's `revision/{ph} (K-20 discriminator)` reading is committed with the
+  hypothesis pair written at the site, and it records entry **paths** on both arms rather than a
+  count, so the arms returning different *shapes* is visible (which `AP85`'s count could not
+  show) · `docs/agents/memory/peers-arms-and-storage.md` carries the boundary fact, which is where
+  a revision session would look · `B-94` is the standing census for the class.
+  *Per-diff question:* **if this diff routes a finding to another seat, write the sentence of the
+  ask and list every hypothesis it admits. Is at least one of them a defect of OURS? Then the
+  reading that separates them runs before the packet goes.**
+  [`src/revision_probe.rs`, `bindings/wasm-worker-host` (theirs, ours to fix),
+  `src/peer_supersession.rs`, `src/window_index.rs`, `B-93`, `B-94`, `K-20`/`KC-3`]
+
 > ⭐ **A third shape keeps arriving beside these two and is NOT yet an anti-pattern — recorded as a
 > candidate so the next instance promotes it rather than re-deriving it: the intersection of a
 > vendor's two deliveries is a surface, and nobody owns it.** Four instances now, all in the app

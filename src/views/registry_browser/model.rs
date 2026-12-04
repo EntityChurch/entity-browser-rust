@@ -424,6 +424,39 @@ impl RegistryBrowserModel {
         Some(target.peer_id.clone())
     }
 
+    /// ⭐ **Look at what this publisher publishes — and take nothing.**
+    ///
+    /// The Apps viewer's half of the press, and it is **deliberately the route
+    /// half alone**: the origin the signed binding named is registered (every
+    /// viewer needs it, and the spawned window has to be able to fetch the
+    /// §2.4 catalog), and nothing else is written.
+    ///
+    /// ⛔ **No warm, unlike the Site Browser's press**, and the asymmetry is
+    /// the convention's rather than a choice here. `warm_peer_sites` exists
+    /// because SITE pins no entry point, so a reader arriving by name has no
+    /// site id to type and an un-warmed directory is a dead end
+    /// (`open_in_site_browser` argues it at length). `APP-CONVENTION-APPLICATION`
+    /// §3 **pins** the catalog, so the spawned window knows exactly one path to
+    /// ask for and asks for it itself (`AppWindow::refresh_catalogs`) — there
+    /// is no enumeration to pre-run.
+    ///
+    /// ⚠ **And the row this writes is `SOURCE_USER`, which is now load-bearing
+    /// rather than incidental.** `apps::sources::sources_for` keeps user-marked
+    /// routes out of the estate, so this press makes a publisher **browsable**
+    /// without making their whole catalog part of somebody's launcher
+    /// (`DESIGN-2026-11-05-b` §6). Before that split existed, this press — or
+    /// either of the other two — did exactly that.
+    pub fn browse_apps(&self, peers: &Peers, target: &ResolvedName) -> Option<String> {
+        self.register_route(peers, target)?;
+        tracing::info!(
+            name = %target.name,
+            peer_id = %target.peer_id,
+            "registry: browsing a resolved publisher's apps — route registered, nothing taken"
+        );
+        self.mark();
+        Some(target.peer_id.clone())
+    }
+
     /// ⭐ **Add this publisher to the reader's feed, carrying the name they
     /// resolved** — the Feed viewer's half of the *Open* press.
     ///

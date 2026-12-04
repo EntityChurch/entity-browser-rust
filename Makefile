@@ -137,7 +137,7 @@ PODMAN_RUN_CAPS   := --memory=$(CAP_MEM) --memory-swap=$(CAP_SWAP) \
 # (the compositor socket); it keeps it, and loses its `:z` for the reason above.
 PODMAN_LABEL_OPT := --security-opt label=disable
 
-.PHONY: image build help fmt fmt-check check clean test-tauri
+.PHONY: image build help fmt fmt-check check clean test-tauri test-core-pin clippy-core-pin
 
 # ============================================================================
 # ADR-0019 native opt-in — `NATIVE=1` binds a release recipe to the HOST
@@ -189,9 +189,22 @@ endif
 # terminal; an empty result means it refused, and that MUST be fatal here rather
 # than falling through to an unpinned build with a pin on the command line.
 CORE_RUST_REF ?=
+# CORE_RUST_PATCH — OUR patch to THEIR `bindings/`, compiled without writing to
+# their tree. `tools/core-pin.sh`'s header carries the whole rationale; the two
+# load-bearing facts here are that it REQUIRES a ref (a patch needs a base) and
+# that it changes the pin's identity, so `CORE_PIN_SHA` below is a `(commit,
+# patch)` pair and not a commit. Exported so the `$(shell)` call sees it even
+# when it is set in a file rather than on the command line.
+CORE_RUST_PATCH ?=
+export CORE_RUST_PATCH
 CORE_PIN_MOUNT :=
 CORE_PIN_ENV :=
 CORE_PIN_SUFFIX :=
+ifeq ($(CORE_RUST_REF),)
+ifneq ($(CORE_RUST_PATCH),)
+$(error CORE_RUST_PATCH=$(CORE_RUST_PATCH) needs CORE_RUST_REF — a patch has to have a base commit, and "whatever is checked out next door" is not one)
+endif
+endif
 ifneq ($(CORE_RUST_REF),)
 ifeq ($(NATIVE),1)
 $(error CORE_RUST_REF=$(CORE_RUST_REF) cannot be honoured with NATIVE=1 — the native runner builds on the host, where there is no container mount to pin. Drop NATIVE=1 to pin, or drop CORE_RUST_REF to build against the checkout on disk)
@@ -221,7 +234,13 @@ CORE_PIN_SHA := $(notdir $(CORE_PIN_DIR))
 # "now" makes pin→live wrong instead of live→pin, because the live tree's own
 # mtimes are whenever the other seat last wrote them. Only separate target dirs
 # make the two builds independent of each other's clocks.
-CORE_PIN_SUFFIX := -pin-$(shell echo $(CORE_PIN_SHA) | cut -c1-7)
+# The tag is `<sha7>` or `<sha7>+p<patch7>`, derived from the directory name in
+# ONE shell call (the name IS the identity — see the C15 note above). The patch
+# half must survive into the suffix: a patched build sharing `target-pin-<sha7>`
+# with the unpatched commit is the same mtime-vs-artifact hazard this block
+# exists for, one level up.
+CORE_PIN_TAG := $(shell printf '%s' '$(CORE_PIN_SHA)' | awk -F+ '{printf "%s", substr($$1,1,7); if (NF>1) printf "+%s", substr($$2,1,8)}')
+CORE_PIN_SUFFIX := -pin-$(CORE_PIN_TAG)
 # `:ro` is a real guarantee, not decoration: the pinned kernel is an artifact of
 # a commit and nothing in a build has any business writing into it. Our own
 # CARGO_TARGET_DIR is elsewhere, so cargo never wants to.
@@ -313,6 +332,10 @@ help:
 	@echo "    CORE_RUST_REF=<ref>  BUILD that kernel commit — exported with git"
 	@echo "                         archive and mounted over the sibling path, so a"
 	@echo "                         seat working in entity-core-rust cannot reach it."
+	@echo "    CORE_RUST_PATCH=<f>  apply OUR patch to THEIR bindings/ on top of that"
+	@echo "                         export (tools/core-patches/README.md). Needs a REF."
+	@echo "    test-core-pin        run a pinned crate's own tests  (CRATE=, T=)"
+	@echo "    clippy-core-pin      type-check a wasm-only pinned crate's tests (CRATE=)"
 	@echo "    core-pin[-clean]     what is materialized / drop the SOURCE exports"
 	@echo "                         (~13 MB per commit — the cheap half)"
 	@echo "    reclaim [YES=1]      the EXPENSIVE half: cargo incremental caches across"
@@ -618,6 +641,75 @@ test-one: image
 test-tauri: image
 	$(call RUN,cd src-tauri && cargo test)
 
+# RUN ONE PINNED-KERNEL CRATE'S OWN TESTS — the half `make wasm` cannot answer
+# about a `CORE_RUST_PATCH`.
+#
+# `make wasm` is the gate entity-core-rust names for a patch to their
+# `bindings/`, and it is the right one for the wire: it cross-compiles all three
+# worker crates for wasm32. It is also blind to two things. It compiles no
+# `#[cfg(test)]` code at all, so a test added by the patch is never executed —
+# and `bindings/sdk` is a NATIVE crate, so nothing in a wasm lane runs its suite
+# on any target. A patch whose own tests have never run is an argument.
+#
+#   make test-core-pin CRATE=entity-sdk CORE_RUST_REF=<sha> CORE_RUST_PATCH=<file>
+#
+# ⚠ **This is OUR feature selection, not theirs.** `-p` tests their crate as
+# this consumer resolves it, which is a real arm and not the only one; their own
+# `make test` next door is still the authority on their crate. Say which you
+# ran. ⛔ And it needs the pin: without `CORE_RUST_REF` it tests whatever is
+# checked out next door, which is the measurement the pin exists to replace.
+CRATE ?= entity-sdk
+test-core-pin: image
+ifeq ($(CORE_RUST_REF),)
+	$(error test-core-pin needs CORE_RUST_REF — otherwise it tests the live sibling checkout, which is not a measurement anyone can reproduce)
+endif
+	$(call RUN,cargo test -p $(CRATE) $(if $(T),-- $(T),))
+
+# THE THIRD BLIND SPOT, and the one that bites a patch to the WIRE crate:
+# `bindings/wasm-worker-protocol`'s own tests are `#[cfg(all(test,
+# target_arch = "wasm32"))]` `wasm_bindgen_test`s. `make wasm` is a `cargo
+# build`, so it compiles none of them; `make test-core-pin` is native, where
+# the whole crate is `#![cfg(target_arch = "wasm32")]` and therefore empty. A
+# test module added to that crate by a `CORE_RUST_PATCH` is, without this,
+# never even PARSED on this host — and that crate's owner has no wasm test
+# runner either, so nobody runs them anywhere.
+#
+#   make clippy-core-pin CRATE=entity-wasm-worker-protocol CORE_RUST_REF=<sha> CORE_RUST_PATCH=<file>
+#
+# ⚠ **Type-checking is not passing**, and that distinction is the crate's own
+# (its test module says so in as many words). This proves the test code
+# compiles against the shape the patch creates. Whether the assertions hold
+# needs a runner, which neither tree has.
+#
+# ⛔⛔ **IT RUNS IN THE KERNEL'S OWN WORKSPACE, AND THREE SIMPLER SPELLINGS ALL
+# FAIL — each on a dependency nobody meant to build.** From OUR workspace,
+# `-p $(CRATE) --all-targets` dies in `mio` and `--tests` dies compiling
+# SQLite's C for wasm32, because `--tests` activates OUR dev-dependencies and
+# those union `sqlite`/`websocket` onto `entity-peer` for whatever target is
+# being built. (The dev-dep's own comment says *"dev-deps never affect the
+# `make wasm` lib build"* — true of `cargo build`, and not of `--tests`.) And
+# `--features` cannot rescue it: a path dep is not a workspace member, so cargo
+# answers *"cannot specify features for packages outside of workspace"*.
+# Resolving in their tree also checks the patch the way its OWNER will.
+#
+# ⛔ **Which needs a WRITABLE copy, because `entity-core-rust` does not commit a
+# `Cargo.lock`** (`git ls-files Cargo.lock` → 0, measured). Cargo must write one
+# to resolve their workspace at all, and the pin is mounted `:ro` by design — so
+# the recipe copies the pin to a gitignored scratch and works there. The pin
+# stays the source of truth; the copy is derived and disposable.
+#
+# ⚠ Scoped to ONE crate on purpose. `--all-targets` over the whole worker set
+# fails in `entity-peer`'s own test targets, which do not build for wasm32 at
+# all — pre-existing in their tree, nothing to do with a patch.
+CORE_PIN_RW = $(CARGO_TARGET)-corerw
+clippy-core-pin: image
+ifeq ($(CORE_RUST_REF),)
+	$(error clippy-core-pin needs CORE_RUST_REF — see test-core-pin)
+endif
+	@rm -rf $(CORE_PIN_RW) && mkdir -p $(CORE_PIN_RW) && cp -a $(CORE_PIN_DIR)/. $(CORE_PIN_RW)/
+	@echo "==> type-checking $(CRATE) --all-targets for wasm32, in a writable copy of $(CORE_PIN_TAG)"
+	$(call RUN,cd $(CORE_PIN_RW) && CARGO_TARGET_DIR=/src/entity-systems/$(notdir $(CURDIR))/$(CORE_PIN_RW)/target cargo clippy --target wasm32-unknown-unknown -p $(CRATE) --all-targets)
+
 # Stand up the whole naming chain locally — N published domains plus one
 # registry that names them, as static files, no live peer. Prints the
 # name → peer-id mapping and the ONE pin a consumer needs. Edit the DOMAINS
@@ -635,6 +727,16 @@ test-tauri: image
 # `site-serve` block calls out for `SERVE_DIR`, and the same answer: a sibling
 # directory. It must stay INSIDE the repo — the container's only bind mount is
 # the repo — so a `/tmp` path is not available here the way it is for SERVE_DIR.
+# The repo-local staging dirs every containerized publish copies an external
+# source into (the publish container bind-mounts only this repo). Declared HERE
+# rather than beside `stage_publish_sources` because `federation`'s target-
+# specific `EXTRA_RUN_ENV :=` references one, and Make expands an immediate
+# assignment where it reads it — a definition below its first use is silently
+# the empty string.
+APPS_STAGE   := .apps-stage
+INGEST_STAGE := .ingest-stage
+FEED_STAGE   := .feed-stage
+
 FED_OUT ?= dist-federation
 # ⚠ **`TTL_DAYS` is forwarded, and its absence was the third recurrence of one
 # lesson.** `tools/local-federation.sh` has read `TTL_DAYS` (default 30) since it
@@ -649,10 +751,53 @@ FED_OUT ?= dist-federation
 # a documented one), so the cadence is known rather than discovered"* — an ask we
 # could not have satisfied through `make` as it stood, while the flag that
 # satisfies it had existed all along.
-federation: EXTRA_RUN_ENV := $(if $(ISSUED_AT_MS),-e ISSUED_AT_MS=$(ISSUED_AT_MS),) $(if $(TTL_DAYS),-e TTL_DAYS=$(TTL_DAYS),)
+federation: EXTRA_RUN_ENV := $(if $(ISSUED_AT_MS),-e ISSUED_AT_MS=$(ISSUED_AT_MS),) $(if $(TTL_DAYS),-e TTL_DAYS=$(TTL_DAYS),) $(if $(APPS_DIST),-e APPS_DIST=$(APPS_STAGE),) $(if $(KEEP_SPA),-e KEEP_SPA=$(KEEP_SPA),)
 federation: image
 	$(call CHECK_IN_TREE,federation,$(FED_OUT),FED_OUT)
+	$(stage_publish_sources)
 	$(call RUN,./tools/local-federation.sh $(FED_OUT))
+	$(unstage_publish_sources)
+
+# ---------------------------------------------------------------------------
+# federation-app — THE MULTI-PUBLISHER APP ESTATE, in a browser (B-76).
+#
+# `make federation` emits static bytes and no app, so a person cannot look at
+# it. This builds the SPA into the federation tree and then publishes four
+# domains, a registry and an APEX whose deployment config registers all four as
+# app publishers — so one URL is a profile that lists four publishers' apps in
+# one grid, which is the operator's own sentence:
+#
+#   "you want the editor apps, you go to the Foundation peer; the weather apps,
+#    ECDOS; art and game apps, another peer ... I do a registry walk and then I
+#    install the app."
+#
+# Three of those four verbs are what this target delivers: the registry walk,
+# the listing from several peers, and running one. **INSTALL IS NOT** — §2.5
+# adoption is unbuilt, and so is the person-adds-a-publisher path (B-3/B-64,
+# held behind a permission design on purpose). Do not demo this as "install".
+#
+#   make federation-app APPS_DIST=<entity-apps>/dist
+#   make serve DIST=dist-federation PORT=8099     # then open /?chrome=1
+#
+# ⚠⚠ **THE ORDER IS FORCED AND IT IS THE OPPOSITE OF THE INTUITIVE ONE.** trunk
+# WIPES its dist dir, so the app is built FIRST and the publish goes INTO the
+# result (KEEP_SPA=1 makes the script skip its own wipe). Build the app second
+# and you delete the whole federation — audit F10's exact hazard, which is why
+# FED_OUT is not under dist/ either. Two sub-makes rather than prerequisites,
+# like `site-dist`: prerequisites are order-independent under `make -j` and an
+# order is the one thing this target exists to guarantee.
+#
+# ⚠ `?chrome=1` is not optional in the URL and it is not a workaround: the shell
+# is where the Apps window lives, and a published deployment that boots a single
+# window has no path to it. The apex is published `--surface=chrome` so this
+# should be redundant — it is in the advice because a profile that ALREADY
+# visited this origin has a persisted config that wins on a warm boot.
+.PHONY: federation-app
+federation-app:
+	@[ -n "$(APPS_DIST)" ] || { echo "make federation-app: APPS_DIST=<entity-apps>/dist is required"; \
+	  echo "  (without it there are no apps to slice and this is just \`make federation\`)"; exit 1; }
+	$(MAKE) wasm DIST=$(FED_OUT)
+	$(MAKE) federation KEEP_SPA=1 APPS_DIST=$(APPS_DIST)
 
 # ---------------------------------------------------------------------------
 # federation-vectors — the COMMITTED cross-impl test-vector corpus.
@@ -743,7 +888,7 @@ federation-vectors:
 # type-checks surfaces its compile errors 11 minutes into a Selenium run, on the
 # box that happens to have a grid. It needs NO grid to compile.
 lint: image
-	$(call RUN,cargo clippy && cargo clippy --features e2e --tests && ./tools/ui-lint.sh && ./tools/net-lint.sh && ./tools/foreign-cache-lint.sh && ./tools/cache-policy-lint.sh && python3 tools/publish-doc-check.py && ./tools/ecf-lint.sh && python3 tools/fidelity-lint.py && ./tools/vocab-lint.sh && ./tools/webrtc-slot-check.sh && ./tools/i18n-lint.sh && python3 tools/i18n_locale_check.py && python3 tools/i18n_callsite_check.py && python3 tools/i18n_untranslated_check.py && python3 tools/i18n_drift_check.py && ./tools/agents-size-lint.sh && ./tools/tree-hygiene.sh)
+	$(call RUN,cargo clippy && cargo clippy --features e2e --tests && ./tools/ui-lint.sh && ./tools/net-lint.sh && ./tools/foreign-cache-lint.sh && ./tools/cache-policy-lint.sh && python3 tools/publish-doc-check.py && python3 tools/share-prefix-check.py && ./tools/ecf-lint.sh && python3 tools/fidelity-lint.py && ./tools/vocab-lint.sh && ./tools/webrtc-slot-check.sh && ./tools/i18n-lint.sh && python3 tools/i18n_locale_check.py && python3 tools/i18n_callsite_check.py && python3 tools/i18n_untranslated_check.py && python3 tools/i18n_drift_check.py && ./tools/agents-size-lint.sh && ./tools/tree-hygiene.sh)
 
 # Tier-1 fmt = autoformat (writes), in-container.
 fmt: image
@@ -2184,9 +2329,11 @@ appimage: wasm-release
 # NOTE: a returning desktop app keeps its DURABLE config, which wins over the
 # baked deployment config (persisted > fetched > build-time). A fresh install
 # boots into the baked content; to re-test, clear ~/.local/share/<app-identifier>.
-APPS_STAGE   := .apps-stage
-INGEST_STAGE := .ingest-stage
-FEED_STAGE   := .feed-stage
+# (HOISTED to the top of the file — `federation`'s own `EXTRA_RUN_ENV :=` is a
+# target-specific IMMEDIATE assignment, and Make expands those where it reads
+# them, so a `:=` defined below its first use expands to the empty string and
+# the container gets `APPS_DIST=` with nothing saying so. See the block beside
+# the declarations.)
 # The FOURTH axis, and it had no make variable at all until 2026-09-17 —
 # `--gather` shipped on 2026-09-12, five days after `FEED=` was added for
 # exactly this reason and recorded in AGENTS.md as *"an axis with a flag and no
@@ -2274,7 +2421,7 @@ tauri-bundle: EXTRA_RUN_ENV := -e ENTITY_DATA_DIR=/src/entity-systems/$(notdir $
 tauri-bundle: wasm-release
 	@mkdir -p $(PUBLISH_DATA_DIR)
 	$(stage_publish_sources)
-	$(call RUN,cargo run --quiet --bin entity-browser -- publish dist $(SITE_ARM_FLAG) $(APPS_STAGED_FLAG) $(FEED_STAGED_FLAG) $(GATHER_STAGED_FLAG) $(if $(LIVE),--live=$(LIVE),) --deployment-config $(if $(REGISTRY_PIN),--registry-pin=$(REGISTRY_PIN),) $(if $(ALLOW_OUT_OF_SET_LINKS),--allow-out-of-set-links,) $(if $(SURFACE),--surface=$(SURFACE),) $(if $(WINDOW_TYPE),--window-type=$(WINDOW_TYPE),) $(if $(WINDOW_TARGET),--window-target=$(WINDOW_TARGET),) $(if $(LOCKED),--locked,) $(if $(CONFIG_SITE),--config-site=$(CONFIG_SITE),) $(if $(SET_HOME),--set-home,) $(if $(IDENTITY_SEED),--identity-seed=$(IDENTITY_SEED),) $(if $(DEMO_IDENTITY),--demo-identity,))
+	$(call RUN,cargo run --quiet --bin entity-browser -- publish dist $(SITE_ARM_FLAG) $(APPS_STAGED_FLAG) $(FEED_STAGED_FLAG) $(GATHER_STAGED_FLAG) $(if $(LIVE),--live=$(LIVE),) --deployment-config $(if $(REGISTRY_PIN),--registry-pin=$(REGISTRY_PIN),) $(REGISTER_ORIGIN_FLAGS) $(if $(ALLOW_OUT_OF_SET_LINKS),--allow-out-of-set-links,) $(if $(SURFACE),--surface=$(SURFACE),) $(if $(WINDOW_TYPE),--window-type=$(WINDOW_TYPE),) $(if $(WINDOW_TARGET),--window-target=$(WINDOW_TARGET),) $(if $(LOCKED),--locked,) $(if $(CONFIG_SITE),--config-site=$(CONFIG_SITE),) $(if $(SET_HOME),--set-home,) $(if $(IDENTITY_SEED),--identity-seed=$(IDENTITY_SEED),) $(if $(DEMO_IDENTITY),--demo-identity,))
 	$(unstage_publish_sources)
 	$(call RUN,touch src-tauri/src/lib.rs && cd src-tauri && cargo build)
 	@echo ""
@@ -2557,6 +2704,24 @@ PLAN ?=
 # which is the shipped default: a catch-all registry chosen for everybody is how
 # two app tiers ship two, so a pin is always a per-deployment decision.
 REGISTRY_PIN ?=
+# REGISTER_ORIGINS=<PEER@ORIGIN> [<PEER@ORIGIN> …] — other publishers this
+# deployment points at but does NOT host, one `--register-origin=` per entry
+# (`publish.rs`'s `parse_registered_origins`, B-76). What makes a multi-publisher
+# app estate expressible: one apex naming the editor peer, the weather peer and
+# the art peer, none of which publish into this out-dir.
+#
+# ⚠ **Space-separated, so every entry needs its `@ORIGIN`** — the flag refuses a
+# missing half at the emitter, which is where an operator can read the refusal.
+# Needs DEPLOY_CONFIG=1 for the same reason REGISTRY_PIN does: the registration
+# rides in /entity-deployment.json and a flag with no document to ride in does
+# nothing, silently.
+#
+# **Honoured EVERYWHERE `--registry-pin` is** (AP44: if the rule needs the word
+# "every", the structure enforces it) — `site`, `site-dist` (inherited),
+# `site-serve`, `tauri-bundle`. NOT `site-bare`, which emits no deployment
+# config at all.
+REGISTER_ORIGINS ?=
+REGISTER_ORIGIN_FLAGS = $(foreach o,$(REGISTER_ORIGINS),--register-origin=$(o))
 # An out-of-set `site:`/`entity://` link — one naming a target OUTSIDE this
 # export set — is a publish FAILURE. Such a link is resolved against THIS peer
 # and ships a 404 (measured on production; the projection href carries no host
@@ -2595,7 +2760,7 @@ site: image
 	$(call CHECK_IN_TREE,site,$(OUT),OUT)
 	@mkdir -p $(PUBLISH_DATA_DIR)
 	$(stage_publish_sources)
-	$(call RUN,cargo run --quiet --bin entity-browser -- publish $(OUT) $(if $(PLAN),--plan,) $(if $(VERIFY),--verify,) $(SITE_ARM_FLAG) $(APPS_STAGED_FLAG) $(FEED_STAGED_FLAG) $(GATHER_STAGED_FLAG) $(if $(PREFIX),--prefix=$(PREFIX),) $(if $(LIVE),--live=$(LIVE),) $(if $(HTML_ONLY),--html-only,) $(if $(DEPLOY_CONFIG),--deployment-config,) $(if $(REGISTRY_PIN),--registry-pin=$(REGISTRY_PIN),) $(if $(ALLOW_OUT_OF_SET_LINKS),--allow-out-of-set-links,) $(if $(SURFACE),--surface=$(SURFACE),) $(if $(WINDOW_TYPE),--window-type=$(WINDOW_TYPE),) $(if $(WINDOW_TARGET),--window-target=$(WINDOW_TARGET),) $(if $(LOCKED),--locked,) $(if $(CONFIG_SITE),--config-site=$(CONFIG_SITE),) $(if $(SET_HOME),--set-home,) $(if $(IDENTITY_SEED),--identity-seed=$(IDENTITY_SEED),) $(if $(DEMO_IDENTITY),--demo-identity,))
+	$(call RUN,cargo run --quiet --bin entity-browser -- publish $(OUT) $(if $(PLAN),--plan,) $(if $(VERIFY),--verify,) $(SITE_ARM_FLAG) $(APPS_STAGED_FLAG) $(FEED_STAGED_FLAG) $(GATHER_STAGED_FLAG) $(if $(PREFIX),--prefix=$(PREFIX),) $(if $(LIVE),--live=$(LIVE),) $(if $(HTML_ONLY),--html-only,) $(if $(DEPLOY_CONFIG),--deployment-config,) $(if $(REGISTRY_PIN),--registry-pin=$(REGISTRY_PIN),) $(REGISTER_ORIGIN_FLAGS) $(if $(ALLOW_OUT_OF_SET_LINKS),--allow-out-of-set-links,) $(if $(SURFACE),--surface=$(SURFACE),) $(if $(WINDOW_TYPE),--window-type=$(WINDOW_TYPE),) $(if $(WINDOW_TARGET),--window-target=$(WINDOW_TARGET),) $(if $(LOCKED),--locked,) $(if $(CONFIG_SITE),--config-site=$(CONFIG_SITE),) $(if $(SET_HOME),--set-home,) $(if $(IDENTITY_SEED),--identity-seed=$(IDENTITY_SEED),) $(if $(DEMO_IDENTITY),--demo-identity,))
 	$(unstage_publish_sources)
 
 # ============================================================================
@@ -2831,7 +2996,7 @@ site-serve: wasm
 	$(snapshot_serve_dir)
 	@mkdir -p $(PUBLISH_DATA_DIR)
 	$(stage_publish_sources)
-	$(call RUN,cargo run --quiet --bin entity-browser -- publish $(SERVE_DIR) $(SITE_ARM_FLAG) $(APPS_STAGED_FLAG) $(FEED_STAGED_FLAG) $(GATHER_STAGED_FLAG) --live=$(LIVE) $(if $(filter-out 0,$(DEPLOY_CONFIG)),--deployment-config,) $(if $(REGISTRY_PIN),--registry-pin=$(REGISTRY_PIN),) $(if $(ALLOW_OUT_OF_SET_LINKS),--allow-out-of-set-links,) $(if $(CONFIG_SITE),--config-site=$(CONFIG_SITE),) $(if $(SET_HOME),--set-home,) $(if $(SURFACE),--surface=$(SURFACE),) $(if $(WINDOW_TYPE),--window-type=$(WINDOW_TYPE),) $(if $(WINDOW_TARGET),--window-target=$(WINDOW_TARGET),) $(if $(LOCKED),--locked,) $(if $(PREFIX),--prefix=$(PREFIX),) $(if $(IDENTITY_SEED),--identity-seed=$(IDENTITY_SEED),) $(if $(DEMO_IDENTITY),--demo-identity,),-v $(SERVE_DIR):$(SERVE_DIR))
+	$(call RUN,cargo run --quiet --bin entity-browser -- publish $(SERVE_DIR) $(SITE_ARM_FLAG) $(APPS_STAGED_FLAG) $(FEED_STAGED_FLAG) $(GATHER_STAGED_FLAG) --live=$(LIVE) $(if $(filter-out 0,$(DEPLOY_CONFIG)),--deployment-config,) $(if $(REGISTRY_PIN),--registry-pin=$(REGISTRY_PIN),) $(REGISTER_ORIGIN_FLAGS) $(if $(ALLOW_OUT_OF_SET_LINKS),--allow-out-of-set-links,) $(if $(CONFIG_SITE),--config-site=$(CONFIG_SITE),) $(if $(SET_HOME),--set-home,) $(if $(SURFACE),--surface=$(SURFACE),) $(if $(WINDOW_TYPE),--window-type=$(WINDOW_TYPE),) $(if $(WINDOW_TARGET),--window-target=$(WINDOW_TARGET),) $(if $(LOCKED),--locked,) $(if $(PREFIX),--prefix=$(PREFIX),) $(if $(IDENTITY_SEED),--identity-seed=$(IDENTITY_SEED),) $(if $(DEMO_IDENTITY),--demo-identity,),-v $(SERVE_DIR):$(SERVE_DIR))
 	$(unstage_publish_sources)
 	@echo ""
 	@echo "=== fresh build + published sites — serving on :$(PORT) (one origin, isolated $(SERVE_DIR)) ==="

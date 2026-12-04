@@ -394,16 +394,12 @@ pub fn peer_label(
 /// The host (and port) out of an origin URL — `https://billslab.com/x` →
 /// `billslab.com`.
 ///
-/// Hand-written rather than through a URL parser because this crate's origins
-/// are `{scheme}://{host}[:{port}]` by construction (`deploy_origin` builds
-/// them) and a dependency for a `split_once` would be the larger cost. Anything
-/// that does not look like that answers `None` — **a string we could not read is
-/// not a host**, and showing a mangled one beside a publisher's name is worse
-/// than showing nothing.
+/// ⭐ **Moved to [`crate::content_site::origins::origin_host`]** once the apps
+/// grid became the third surface wanting it; this spelling stayed as the one
+/// the feed's own gates name. See that function for why
+/// `crossimpl_go_live::host_of` is not a fourth caller.
 fn origin_host(origin: &str) -> Option<String> {
-    let rest = origin.split_once("://").map(|(_, r)| r).unwrap_or(origin);
-    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-    (!host.is_empty()).then(|| host.to_string())
+    crate::content_site::origins::origin_host(origin)
 }
 
 /// ⭐ **Which follow control a surface may offer for one publisher — three

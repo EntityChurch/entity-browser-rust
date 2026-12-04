@@ -66,6 +66,25 @@ entity-network = { path = "../entity-core-rust/extensions/network" }
 # other end. Already compiled via `entity-peer/revision`; this edge names the
 # function. WASM-safe (its own `cfg(target_arch = "wasm32")` deps).
 entity-revision = { path = "../entity-core-rust/extensions/revision" }
+# ⭐⭐ DOMAIN-LOCAL-FILES' VOCABULARY — the file/folder nouns, so this host stops
+# hand-spelling them (`B-75` increment 1, on `K-12`).
+#
+# `types` + `domain_types` are pure data (CBOR + hashes, no `std::fs`, no
+# `notify`) and compile for **every** target; the handler, watcher, reverse
+# write, atomic rename, stat cache and config helpers are native and gated one
+# by one at their `mod` and their re-export. Before core-rust `10170b7` the
+# whole crate sat behind a crate-level `#![cfg(not(target_arch = "wasm32"))]`
+# **with** the disk I/O, which is why a browser host grew FIVE parallel file
+# models rather than speaking one vocabulary.
+#
+# Already compiled transitively via `entity-peer`/`entity-sdk`'s `local-files`
+# feature; this edge NAMES the constants so a type tag is spelled once, by the
+# seat that owns the spec, instead of as a string literal per call site.
+#
+# ⚠ `HANDLER_PATTERN` is NOT reachable on wasm32 — it lives in the native-only
+# `handler.rs`. See `src/local_files.rs`, which carries our own spelling and the
+# ask to move it.
+entity-local-files = { path = "../entity-core-rust/extensions/local-files" }
 
 # Peer runtime (WASM-safe with default-features=false). Direct because
 # `Peer`/`Connection`/`MemoryConnector` etc. are referenced by app-tier

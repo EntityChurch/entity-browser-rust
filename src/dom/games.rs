@@ -170,9 +170,14 @@ fn stage_style(size: Option<AppSize>, is_game: bool) -> String {
 /// `crate::apps::launcher::LauncherApp` is what both arms produce; this is the
 /// slice of it a card draws.
 pub struct GridCard {
-    /// The set, for the chip filter and for the `"{set}/{id}"` the click emits.
+    /// The set, for the chip filter and for the selection the click emits.
     pub set: &'static str,
     pub id: String,
+    /// ⭐ **Whose app this is** — the third segment of the selection a click
+    /// emits (`{set}/{id}@{publisher}`). Not display copy: without it two
+    /// publishers' same-`id` apps emit the same value and clicking either opens
+    /// whichever sorted first (R1, `B-76`).
+    pub publisher: String,
     pub name: String,
     pub description: String,
     pub glyph: Option<String>,
@@ -186,7 +191,7 @@ pub struct GridCard {
 /// Everything the launcher grid draws.
 ///
 /// A struct rather than eight positional arguments: two callers with different
-/// answers for `saves_entry` and `chips` is exactly where a positional list
+/// answers for `chrome` and `chips` is exactly where a positional list
 /// starts getting mis-ordered silently.
 pub struct GridView<'a> {
     /// Every set's apps, each carrying its own set. Clicking a card emits a
@@ -199,16 +204,28 @@ pub struct GridView<'a> {
     /// The selected chip key; the grid shows the entries that pass it
     /// ([`crate::apps::category::passes`]).
     pub filter: &'a str,
-    /// Whether to offer the way into the Saves panel. The Apps launcher does;
-    /// the Entity Native launcher does **not** — built-in programs persist no
-    /// save state, and a button opening an always-empty panel is worse than no
-    /// button.
-    pub saves_entry: bool,
+    /// ⭐ **Everything this grid offers around its cards, as ONE value** —
+    /// [`crate::views::games::stage::launcher_chrome`], derived from which
+    /// launcher this is. It was three parallel booleans for about an hour, and
+    /// the browser caught two of them wired to each other's meaning.
+    pub chrome: crate::views::games::stage::LauncherChrome,
     /// Heads the grid.
     pub title: &'a str,
     /// Shown when there are no entries at all, so the window degrades to
     /// "nothing here yet" rather than a blank panel.
     pub empty_msg: &'a str,
+    /// ⭐ **The caption of the way back to the person's own list.** ⚠ A
+    /// caption, never the decision — `chrome.back_to_own` is the only thing
+    /// that decides whether the control is drawn. It was an `Option` doing
+    /// both jobs, and splitting the pair is the same lesson as `chrome`
+    /// itself: one fact, one place.
+    pub back_label: &'a str,
+    /// ⭐ **Who published each card**, keyed by publisher peer-id —
+    /// [`crate::apps::sources::publisher_lines`], which is **empty when the
+    /// list has one publisher** because then there is nothing to tell apart.
+    /// A card whose publisher is absent from the map draws no line.
+    pub publisher_lines:
+        &'a std::collections::BTreeMap<String, crate::apps::sources::PublisherLine>,
 }
 
 /// The launcher grid: a control row over one card per catalog entry.
@@ -217,9 +234,11 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
         entries,
         chips,
         filter,
-        saves_entry,
+        chrome,
         title,
         empty_msg,
+        back_label,
+        publisher_lines,
     } = *view;
     // Resolve the persisted selection against the chips that will actually be
     // drawn: a key whose chip is absent from this catalog shows everything
@@ -234,6 +253,43 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
     // the floor is a min-height and not 100%.
     util::set_attr(&wrap, "style", crate::dom::theme::PANEL_SURFACE);
 
+    // ⭐ **The way out of a browse comes FIRST, above the heading.** It is the
+    // same shape `render_refusal` uses for its way back, and it is above the
+    // title for the reason the title changed at all: the heading says *whose*
+    // catalog this is, so the control that leaves it has to be adjacent to the
+    // sentence that says you are not home.
+    if chrome.back_to_own {
+        let row = crate::dom::components::filter_bar();
+        util::append(
+            &row,
+            &crate::dom::components::button_value(
+                ctx,
+                &format!("\u{2190} {back_label}"),
+                crate::dom::components::ButtonKind::Small,
+                crate::views::games::SUBJECT_EVENT,
+                // The empty subject — this profile's own estate.
+                "",
+            ),
+        );
+        util::append(&wrap, &row);
+        // ⭐⭐ **The sentence the operator asked for twice.** A heading that
+        // names a publisher says where you are; it does not say that being here
+        // took nothing, and *that* is the half a person cannot see. Reported as
+        // *"I have to browse their apps, and then it puts me in a filtered
+        // view … how do I get in and out of the view? What does this mean?"* —
+        // the way out was a 13px button over a changed title, and nothing
+        // anywhere said what the view WAS.
+        //
+        // ⚠ Drawn off the SAME flag as the way back: *there is a way back* and
+        // *you are in somebody else's catalog* are one fact, and two fields for
+        // one fact is how a surface ends up with a note and no way out (or
+        // worse, the other way round).
+        util::append(
+            &wrap,
+            &crate::dom::components::notice(&crate::i18n::t("apps.browse_note", &[])),
+        );
+    }
+
     let title_el = util::create_element("div");
     util::set_attr(&title_el, "style", crate::dom::theme::PANEL_TITLE);
     util::set_text(&title_el, title);
@@ -244,7 +300,7 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
     // grid is empty while the saves are still there, and hiding the way into
     // them behind "no apps available" would make the user's own data
     // unreachable from the only surface that manages it.
-    util::append(&wrap, &controls_row(ctx, chips, filter, saves_entry));
+    util::append(&wrap, &controls_row(ctx, chips, filter, chrome));
 
     if entries.is_empty() {
         let hint = util::create_element("div");
@@ -322,8 +378,62 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
         util::set_text(&desc, &e.description);
         util::append(&card, &desc);
 
-        ctx.on_window_event(&card, "click", SELECT_EVENT, &format!("{set}/{}", e.id));
-        util::append(&grid, &card);
+        // ⭐ `B-77`(1) — **who published this**, when the list has more than one
+        // answer. Drawn after the description so the card's own words come
+        // first: the app is what a person is choosing, and its provenance is
+        // the footnote (`DESIGN-2026-11-05-b` §3's display rule).
+        //
+        // ⚠ **Nothing here is the publisher's own claim about itself** — R15.
+        // `PublisherLine` carries the arm and its own sentence; this adds the
+        // diagnostic attribute, which is what a browser gate can read (the
+        // sentence is translated in thirty locales and the word is not).
+        if let Some(line) = publisher_lines.get(&e.publisher) {
+            let pub_el = util::create_element("div");
+            util::set_attr(&pub_el, "style", crate::dom::theme::APP_CARD_SOURCE);
+            util::set_text(&pub_el, &line.text());
+            let _ = pub_el.set_attribute("data-publisher-line", line.word());
+            util::append(&card, &pub_el);
+        }
+
+        // The selection vocabulary comes from the model that reads it back
+        // (`apps::launcher::find`), never from a format string here.
+        let selection = crate::apps::launcher::selection_key(set, &e.id, &e.publisher);
+        ctx.on_window_event(&card, "click", SELECT_EVENT, &selection);
+
+        // ⭐ **The way in — a SIBLING of the card, never a child** (`B-77`(2)).
+        //
+        // Pressing the card still opens the app, because *most people just want
+        // the software*; *Details* is the second affordance the operator was
+        // looking for when they said it is *"not clear how to actually dig into
+        // it or control it"*. ⛔ It cannot be inside the card: the card IS a
+        // `<button>`, a button inside a button is invalid markup whose inner
+        // click a browser may or may not deliver, and every tile selector in
+        // `tests/e2e_worker.rs` is `button.app-card`.
+        //
+        // The holder, not the card, is the grid item — so `grid-auto-rows:1fr`
+        // still stretches every tile in a row to the tallest.
+        if chrome.details {
+            let holder = util::create_element("div");
+            util::set_attr(&holder, "style", crate::dom::theme::APP_CARD_HOLDER);
+            util::append(&holder, &card);
+            let foot = util::create_element("div");
+            util::set_attr(&foot, "style", crate::dom::theme::APP_CARD_FOOT);
+            let details = crate::dom::components::button_value(
+                ctx,
+                &crate::i18n::t("apps.details", &[]),
+                crate::dom::components::ButtonKind::Small,
+                crate::views::games::DETAIL_EVENT,
+                &selection,
+            );
+            // Marks it a control rather than a tile, for anything scanning the
+            // grid's buttons — the same reason the Saves entry carries one.
+            util::set_attr(&details, "data-control", "details");
+            util::append(&foot, &details);
+            util::append(&holder, &foot);
+            util::append(&grid, &holder);
+        } else {
+            util::append(&grid, &card);
+        }
     }
     util::append(&wrap, &grid);
     util::append(container, &wrap);
@@ -391,7 +501,7 @@ fn controls_row(
     ctx: &DomCtx,
     chips: &[crate::apps::category::Chip],
     filter: &str,
-    saves_entry: bool,
+    chrome: crate::views::games::stage::LauncherChrome,
 ) -> Element {
     use crate::apps::category::ALL;
     use crate::dom::components;
@@ -412,7 +522,7 @@ fn controls_row(
             ),
         );
     }
-    if saves_entry {
+    if chrome.saves {
         let saves = components::button_value(
             ctx,
             &crate::i18n::t("saves.open", &[]),
@@ -428,6 +538,22 @@ fn controls_row(
         // app).
         util::set_attr(&saves, "data-control", "saves");
         util::append(&row, &saves);
+    }
+    // ⭐ *Where these come from* — the accounting view (`B-77`(3)). Beside
+    // Saves because both are launcher-level, and **only on the person's own
+    // list**: inside a publisher's catalog the question has one answer, which
+    // the heading above already gave.
+    if chrome.sources {
+        let sources = components::button_value(
+            ctx,
+            &crate::i18n::t("apps.sources_open", &[]),
+            components::ButtonKind::Small,
+            crate::views::games::SOURCES_PANEL_EVENT,
+            // NOT "" — the empty value is the LEAVE side of this event.
+            "1",
+        );
+        util::set_attr(&sources, "data-control", "sources");
+        util::append(&row, &sources);
     }
     row
 }

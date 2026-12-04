@@ -64,8 +64,9 @@ fn parse_bundle_names(v: Option<&serde_json::Value>) -> Result<Vec<String>, Stri
     Ok(out)
 }
 
-/// Parse the manifest's code-capability declaration (`x-eval` today, §2.1's
-/// `requires` when it has a vocabulary). Absent → [`Requires::NONE`](crate::app_reach::Requires::NONE).
+/// Parse the manifest's **three** code-capability declarations (`x-eval`,
+/// `x-wasm`, `x-worker` today; §2.1's `requires` list when the rename lands).
+/// All absent → [`Requires::NONE`](crate::app_reach::Requires::NONE).
 ///
 /// **Present and wrong is an error**, like `parse_reach` and for the inverse
 /// reason: a value we cannot read means *no capability*, the app's console
@@ -77,28 +78,45 @@ fn parse_bundle_names(v: Option<&serde_json::Value>) -> Result<Vec<String>, Stri
 /// `"x-eval": "true"` is the mistake a hand-edited manifest makes, and silently
 /// reading it as `false` would deny the capability while *looking* declared
 /// from the publisher's side.
+///
+/// ⭐ **`x-wasm` / `x-worker` joined on 2026-11-05** (`B-82`, on `AP-16`). Before
+/// that only `eval` was read here and the other two were the dated widening's
+/// business at the call sites; now the publisher declares them and this is where
+/// they enter. ⛔ **Nothing is inferred from bytes** — §7's *declared, never
+/// derived*, `APP-22` being the check that forbids exactly that. The six-app
+/// population is the publisher's own derivation, not ours.
+///
+/// ⚠ **Not `null`-filled, verified rather than assumed.** `build.py` writes
+/// `{k: m.get(k) for k in CATALOG_KEYS}` and then `entry.update(... if
+/// k.startswith(CATALOG_PREFIX))` — so a `CATALOG_KEYS` member is emitted for
+/// every app (as `null` when absent) while an `x-` key is emitted **only when
+/// present**. That asymmetry is what cost `B-69` a whole corpus refusal on
+/// `reach`, so each key here is read `null`-tolerantly anyway.
 fn parse_requires(
-    v: Option<&serde_json::Value>,
+    item: &serde_json::Value,
     app_id: &str,
 ) -> Result<crate::app_reach::Requires, String> {
-    // `null` is absent, for `parse_reach`'s reason. ⚠ `x-eval` is an `x-`
-    // family key, which `build.py` passes through only when present — so it
-    // cannot be null-filled *today*. Written anyway: the key's whole future is
-    // to stop being an `x-` key (→ `requires`, §5.1), and a hand-written
-    // `index.json` can spell it `null` now.
-    let Some(v) = v.filter(|v| !v.is_null()) else { return Ok(crate::app_reach::Requires::NONE) };
-    let eval = v.as_bool().ok_or_else(|| {
-        format!(
-            "app '{app_id}': {} must be a boolean (it is the code-capability declaration, not a \
-             list of origins)",
-            crate::app_reach::EVAL_KEY
-        )
-    })?;
-    // Only the one word a legacy catalog can carry. `wasm` and `worker` are
-    // NOT inferred here — they are the cutover's business, at the one call site
-    // that knows it is reading a legacy catalog
-    // (`Requires::legacy_catalog_cutover`), not the publisher's.
-    Ok(crate::app_reach::Requires { eval, ..crate::app_reach::Requires::NONE })
+    use crate::app_reach::{EVAL_KEY, WASM_KEY, WORKER_KEY};
+
+    // `null` is absent, for `parse_reach`'s reason — and written even where
+    // `build.py` cannot produce it today, because a hand-written `index.json`
+    // can, and because the whole future of these keys is to stop being `x-`
+    // keys (→ `requires`, §5.1) and join a list that is serialized differently.
+    let flag = |key: &str| -> Result<bool, String> {
+        let Some(v) = item.get(key).filter(|v| !v.is_null()) else { return Ok(false) };
+        v.as_bool().ok_or_else(|| {
+            format!(
+                "app '{app_id}': {key} must be a boolean (it is a code-capability declaration, \
+                 not a list of origins)"
+            )
+        })
+    };
+
+    Ok(crate::app_reach::Requires {
+        eval: flag(EVAL_KEY)?,
+        wasm: flag(WASM_KEY)?,
+        worker: flag(WORKER_KEY)?,
+    })
 }
 
 /// Parse a manifest `reach` value into `PROPOSAL-APP-CONVENTION-APPLICATION`
@@ -388,11 +406,13 @@ pub fn read_dist(dir: &Path) -> Result<IngestedSets, String> {
                     .or_else(|| item.get(crate::apps::format::REACH_KEY_X)),
                 &id,
             )?,
-            // The code axis (`x-eval`), read here rather than dropped: until
-            // 2026-11-03 this key reached the ingest and was thrown away with
-            // every other unknown key, so `iade` and `runner` were published
-            // with a policy that refuses the one thing they are for.
-            requires: parse_requires(item.get(crate::app_reach::EVAL_KEY), &id)?,
+            // The code axis — all three words. Read here rather than dropped:
+            // until 2026-11-03 `x-eval` reached the ingest and was thrown away
+            // with every other unknown key, so `iade` and `runner` were
+            // published with a policy that refuses the one thing they are for.
+            // `x-wasm`/`x-worker` joined 2026-11-05 (`B-82`) and retire a
+            // widening that had been granting both to all 55 apps.
+            requires: parse_requires(item, &id)?,
         };
 
         let html_path = dir.join(format!("{id}.html"));

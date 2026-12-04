@@ -884,6 +884,166 @@ mod published {
         );
     }
 
+    /// Publish **one app in the §2 shape** beside an optional feed, through the
+    /// real minter — never a hand-built catalog, which would gate the probe
+    /// against bytes the writer does not produce (`apps::view`'s own rule).
+    fn published_with_apps(with_feed: bool) -> (tempfile::TempDir, String) {
+        use crate::apps::format::{AppBundle, AppEntry};
+        use crate::apps::mint::{mint_set, SourceDeclarations};
+        use crate::content_site::signed_root::RootProjector;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut root = RootProjector::new(crate::feed_publish::tests::identity()).unwrap();
+        let author = root.peer_id().to_string();
+        if with_feed {
+            crate::feed_publish::publish_feed(
+                dir.path(),
+                &mut root,
+                &crate::feed_publish::tests::entries_for(&author, 2),
+                &[],
+                10,
+                crate::feed_publish::tests::NOW,
+            )
+            .expect("the feed half publishes");
+        }
+
+        let entry = AppEntry { id: "probe-app".into(), name: "Probe".into(), ..Default::default() };
+        let mut ing = crate::apps::ingest::IngestedApps::default();
+        ing.bundles.push((entry.id.clone(), AppBundle::new("<html>probe</html>")));
+        ing.catalog.entries.push(entry.clone());
+        let mut decls = std::collections::BTreeMap::new();
+        decls.insert(
+            entry.id.clone(),
+            SourceDeclarations { version: Some("1.0.0".into()), ..Default::default() },
+        );
+        let (minted, catalog, refusals) =
+            mint_set(&author, None, &ing, &decls).expect("minting under our own id cannot hit R7");
+        assert!(refusals.is_empty(), "{refusals:?}");
+        crate::content_site::publish_fixture::emit_application(
+            dir.path(),
+            &author,
+            &minted,
+            &catalog,
+            &[],
+            "",
+            &mut root,
+        )
+        .expect("the app half publishes");
+        root.finish(dir.path()).expect("one root over the published tree");
+        (dir, author)
+    }
+
+    /// ⭐⭐ **`B-79`'s headline claim, end to end: a publisher who publishes
+    /// apps reads as publishing apps — and the probe arm that says so is
+    /// KEYED, so it answers at any tree size.**
+    ///
+    /// Before the third `Viewer` row existed, `probe_all` asked two questions
+    /// and `/{publisher}/app/application/catalog` was not one of them. No
+    /// `Finding` for it could exist, so `opens()` could not offer *browse their
+    /// apps* — a reader who resolved a name was looking at a complete
+    /// implementation of a two-convention world.
+    ///
+    /// ⚠⚠ **An APPS-ONLY publisher is the discriminating fixture, and the
+    /// version of this gate that published a feed beside the apps was VACUOUS
+    /// against the mutation that matters.**
+    ///
+    /// Found by running the falsification rather than asserting it: point the
+    /// apps row's `entry` and `segment` at the **Feed's**, and a fixture
+    /// carrying both axes still answers `Yes` on the apps arm — for the feed's
+    /// reasons. The claim *"this publisher publishes apps"* was being satisfied
+    /// by a key that has nothing to do with apps. (The mutation is caught by
+    /// `the_entry_points_are_pinned_against_the_conventions_own_paths`, so it
+    /// was never uncovered — but this gate read stronger than it was, which is
+    /// its own defect: the next reader trusts the name.)
+    ///
+    /// ⇒ **apps and nothing else**, so each arm's answer can only come from its
+    /// own key: apps `Yes`, **feed a verified `No`**, sites `No`. Then the
+    /// both-axes shape (the live one) is checked beside it, because a fix that
+    /// traded one axis for the other would satisfy the first half alone.
+    #[test]
+    fn a_publisher_who_publishes_apps_reads_as_publishing_apps() {
+        let (dir, author) = published_with_apps(false);
+        let found = probe(dir.path(), &author);
+
+        assert_eq!(found.len(), crate::open_target::viewers().len(), "every viewer owes an answer");
+        assert_eq!(
+            outcome(&found, crate::open_target::APPS),
+            &Publishes::Yes { units: None },
+            "§3's catalog key is bound in this publisher's signed root"
+        );
+        assert!(outcome(&found, crate::open_target::APPS).is_offerable());
+        assert_eq!(
+            outcome(&found, crate::open_target::FEED),
+            &Publishes::No,
+            "⛔ this publisher binds NO feed head — if this is a `Yes`, the apps arm is \
+             probing somebody else's key and this gate is measuring nothing"
+        );
+        assert_eq!(
+            outcome(&found, crate::open_target::SITE_BROWSER),
+            &Publishes::No,
+            "this root binds no `sites/` key — a fact about the publisher"
+        );
+
+        // The live shape: apps beside a feed, both read as themselves.
+        let (dir, author) = published_with_apps(true);
+        let found = probe(dir.path(), &author);
+        assert_eq!(outcome(&found, crate::open_target::APPS), &Publishes::Yes { units: None });
+        assert_eq!(
+            outcome(&found, crate::open_target::FEED),
+            &Publishes::Yes { units: None },
+            "the feed half must survive the fix — a trade is not a fix"
+        );
+    }
+
+    /// ⭐⭐ **And the verified NEGATIVE, which is the half a `Prefix` arm could
+    /// not have given.**
+    ///
+    /// A feed-only publisher reads `publishes-none` on the apps arm because §3
+    /// **pins** the catalog key, so one `resolve` answers `Absent` — *"the root
+    /// this publisher signed does not bind it"*. ⚠ Contrast the sites arm next
+    /// door, where the same negative costs the whole trie and is lost above
+    /// `PROBE_BUDGET` (`a_verified_negative_needs_the_whole_trie_…`). That
+    /// asymmetry is `A-71`'s whole argument, and this is the first row in the
+    /// table that lands on the cheap side of it.
+    #[test]
+    fn a_publisher_with_no_apps_reads_as_a_verified_absence_at_any_size() {
+        // The 1,000-entry feed: a trie far larger than the probe's node budget,
+        // where the PREFIX arm cannot prove an absence and the KEYED one can.
+        use crate::content_site::signed_root::RootProjector;
+        let dir = tempfile::tempdir().unwrap();
+        let mut root = RootProjector::new(crate::feed_publish::tests::identity()).unwrap();
+        let author = root.peer_id().to_string();
+        crate::feed_publish::publish_feed(
+            dir.path(),
+            &mut root,
+            &crate::feed_publish::tests::entries_for(&author, 1_000),
+            &[],
+            32,
+            crate::feed_publish::tests::NOW,
+        )
+        .expect("the feed half publishes");
+        let nodes = root.finish(dir.path()).expect("one root").trie_nodes;
+        assert!(
+            nodes > PROBE_BUDGET.max_nodes,
+            "a {nodes}-node trie must exceed the {}-node budget, or this measures the \
+             small-publisher case instead of the claim",
+            PROBE_BUDGET.max_nodes
+        );
+
+        let found = probe(dir.path(), &author);
+        assert_eq!(
+            outcome(&found, crate::open_target::APPS),
+            &Publishes::No,
+            "a KEYED entry point proves an absence in one resolve at any tree size"
+        );
+        // The control: at this size the PREFIX arm cannot, and says so.
+        assert!(
+            matches!(outcome(&found, crate::open_target::SITE_BROWSER), Publishes::Partial { .. }),
+            "if the prefix arm answered `No` here the asymmetry this gate pins is gone"
+        );
+        assert!(!outcome(&found, crate::open_target::APPS).is_offerable());
+    }
+
     /// ⭐ **An origin that cannot be reached is not a publisher with nothing** —
     /// the collapse this module exists to prevent, measured rather than
     /// reasoned: point the probe at an empty directory and **every** answer must

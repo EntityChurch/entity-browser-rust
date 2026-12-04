@@ -5230,7 +5230,7 @@ mod connect_browse_stale_repro {
         };
         let fut = frontend.execute(
             frontend_pid,
-            format!("entity://{}/local/files", pid_b),
+            crate::local_files::handler_uri(pid_b),
             "list".to_string(),
             empty_params(),
             opts,
@@ -5344,7 +5344,7 @@ mod connect_browse_stale_repro {
             frontend,
             crate::ops::ExecuteRequest {
                 peer_id: frontend_pid.to_string(),
-                handler_uri: format!("entity://{}/local/files", pid_b),
+                handler_uri: crate::local_files::handler_uri(pid_b),
                 operation: "list".to_string(),
                 params: None,
                 resource: Some(format!("/{}/local/files/shared/", pid_b)),

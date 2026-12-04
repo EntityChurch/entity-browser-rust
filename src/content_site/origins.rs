@@ -577,10 +577,41 @@ pub fn get_origin(peers: &Peers, our_peer_id: &str, target_peer_id: &str) -> Opt
 /// (AP30), and revalidation already exists to drop a record the domain
 /// contradicts.
 pub fn list_origins(peers: &Peers, our_peer_id: &str) -> Vec<(String, String)> {
+    list_origins_marked(peers, our_peer_id)
+        .into_iter()
+        .map(|(peer, origin, _)| (peer, origin))
+        .collect()
+}
+
+/// [`list_origins`] **with each row's source mark** — `(peer, origin, source)`,
+/// the same triple [`withdrawn_rows`] consumes.
+///
+/// ⭐ **This exists because a route is not a holding, and a surface that cannot
+/// see the mark cannot tell them apart.** `source` is
+/// [`SOURCE_DEPLOYMENT`] or [`SOURCE_USER`]: the first is *the deployer said
+/// this peer is part of the estate*, the second is *the person went and got
+/// this peer's address*, and the difference is what stops *resolve a name →
+/// press one button* from enlisting a publisher's whole app catalog in
+/// somebody's launcher forever (`DESIGN-2026-11-05-b` §2, F2).
+///
+/// ⚠⚠ **The mark is carried THROUGH the supersession resolve, and reading it
+/// afterwards by peer-id would be wrong.** [`apply_supersession`]'s
+/// carry-forward arm emits a row under a **successor** id that has no
+/// registration of its own, so asking [`origin_source`] about that id answers
+/// `None` — the identifier moved and the lookup went blind (`AP77`). The mark
+/// travels as the row's payload instead, which is why `apply_supersession` is
+/// generic over it rather than over `String`.
+pub fn list_origins_marked(
+    peers: &Peers,
+    our_peer_id: &str,
+) -> Vec<(String, String, String)> {
     apply_supersession(
         list_origins_raw(peers, our_peer_id),
         crate::peer_supersession::resolve,
     )
+    .into_iter()
+    .map(|(peer, (origin, source))| (peer, origin, source))
+    .collect()
 }
 
 /// [`list_origins`] **without** the supersession resolve — what is literally in
@@ -593,9 +624,12 @@ pub fn list_origins(peers: &Peers, our_peer_id: &str) -> Vec<(String, String)> {
 /// find yourself wanting one, you want [`list_origins`] and a reason written
 /// down. Keeping [`apply_supersession`] pure is what makes the decision
 /// testable without this function being reachable.
-fn list_origins_raw(peers: &Peers, our_peer_id: &str) -> Vec<(String, String)> {
+/// The payload is `(origin, source)` — see [`list_origins_marked`] for why the
+/// mark rides the row instead of being looked up afterwards.
+fn list_origins_raw(peers: &Peers, our_peer_id: &str) -> Vec<(String, (String, String))> {
     let prefix = app_paths::site_origins_prefix(APP_ID, our_peer_id);
-    let mut out: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    let mut out: std::collections::BTreeMap<String, (String, String)> =
+        std::collections::BTreeMap::new();
     for entry in peers.tree_listing(our_peer_id, &prefix) {
         let Some(rest) = entry.path.strip_prefix(&prefix) else {
             continue;
@@ -606,8 +640,15 @@ fn list_origins_raw(peers: &Peers, our_peer_id: &str) -> Vec<(String, String)> {
         if target.is_empty() || target.contains('/') {
             continue;
         }
-        if let Some(origin) = raw_origin(peers, our_peer_id, target) {
-            out.insert(target.to_string(), origin);
+        // One `get_entity` for both facts. `raw_origin` and `origin_source`
+        // would be two reads of the same entity, and the second could answer
+        // about a row the first rejected.
+        let path = app_paths::site_origin_path(APP_ID, our_peer_id, target);
+        let Some(entity) = peers.get_entity(our_peer_id, &path) else {
+            continue;
+        };
+        if let Some(origin) = decode_origin(&entity) {
+            out.insert(target.to_string(), (origin, decode_source(&entity)));
         }
     }
     out.into_iter().collect()
@@ -641,23 +682,84 @@ fn list_origins_raw(peers: &Peers, our_peer_id: &str) -> Vec<(String, String)> {
 /// first-wins over the sorted raw list. Deterministic, and it cannot arise from
 /// the single-publisher recovery this mechanism supports (see `AGENTS.md` on why
 /// re-key recovery is single-publisher).
-fn apply_supersession(
-    raw: Vec<(String, String)>,
+/// ⚠ **Generic over the row's payload, and that is load-bearing rather than
+/// tidy.** The carry-forward arm emits a row under an id that has **no
+/// registration**, so anything a caller wants to know about that row has to
+/// travel *with* it — a second lookup keyed on the resolved id answers about a
+/// peer that was never registered (`AP77`: a check keyed on an identifier goes
+/// blind when the identifier moves). [`list_origins_marked`] carries
+/// `(origin, source)` through here for exactly that reason.
+fn apply_supersession<P: Clone>(
+    raw: Vec<(String, P)>,
     resolve: impl Fn(&str) -> String,
-) -> Vec<(String, String)> {
+) -> Vec<(String, P)> {
     let registered: std::collections::BTreeSet<&str> =
         raw.iter().map(|(p, _)| p.as_str()).collect();
-    let mut out: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
-    for (peer, origin) in &raw {
+    let mut out: std::collections::BTreeMap<String, P> = std::collections::BTreeMap::new();
+    for (peer, payload) in &raw {
         let live = resolve(peer);
         if live == *peer {
-            out.insert(peer.clone(), origin.clone());
+            out.insert(peer.clone(), payload.clone());
         } else if !registered.contains(live.as_str()) {
-            out.entry(live).or_insert_with(|| origin.clone());
+            out.entry(live).or_insert_with(|| payload.clone());
         }
         // else: superseded AND the successor speaks for itself — drop.
     }
     out.into_iter().collect()
+}
+
+/// **Seed a DEPLOYMENT-marked origin row, synchronously** — the test-side
+/// counterpart to [`adopt_deployment_origin`].
+///
+/// ⭐ **This exists because three tests had been using [`set_origin`] to mean
+/// *"the deployment registered this publisher"*, and it does not mean that** —
+/// it writes [`SOURCE_USER`], the out-of-band setter. While nothing read the
+/// mark the two were interchangeable; the moment
+/// `apps::sources::sources_for` started honouring it, those fixtures were
+/// asserting the opposite of what their names said. A gate whose fixture
+/// expresses the wrong party is a gate that passes for the wrong reason.
+///
+/// Synchronous (and therefore not the boot path): `adopt_deployment_origin`
+/// reads `get_entity_async` because at boot the registry prefix is not
+/// subscribed yet, which is a constraint of boot and not of a fixture.
+#[cfg(test)]
+pub fn seed_deployment_origin(
+    peers: &Peers,
+    our_peer_id: &str,
+    target_peer_id: &str,
+    origin: &str,
+) {
+    let path = origin_path(our_peer_id, target_peer_id);
+    let origin = origin.trim_end_matches('/');
+    peers.seed_write(our_peer_id, path, origin_entity_from(origin, SOURCE_DEPLOYMENT));
+}
+
+/// **The host (and port) out of an origin** — `https://billslab.com/x` →
+/// `billslab.com`. `None` for anything that does not look like one, because **a
+/// string we could not read is not a host** and showing a mangled one beside a
+/// publisher's name is worse than showing nothing.
+///
+/// ⭐ **One expression, because there were three.** `views::feed::output`,
+/// `dom::site_directory` and now the apps grid all needed *"name the host this
+/// came from"* for a compact provenance label, and each had hand-rolled it:
+/// the first split on `/?#`, the second only on `/`, and they disagreed on an
+/// origin carrying a query. Three callers of one semantic is the bar for
+/// extracting it (C15), and it lives here because this module is where an
+/// origin is normalized in the first place.
+///
+/// ⚠ **`crossimpl_go_live::host_of` is deliberately NOT a fourth caller** — it
+/// strips the **port** as well, because it is naming a container's IP for a
+/// signaling dial rather than labelling a source. Same-shaped code, different
+/// question; merging them would quietly relabel `localhost:8456` as
+/// `localhost`, which is the one distinction that matters on this box.
+///
+/// Hand-written rather than through a URL parser because this crate's origins
+/// are `{scheme}://{host}[:{port}]` by construction (`deploy_origin` builds
+/// them) and a dependency for a `split_once` would be the larger cost.
+pub fn origin_host(origin: &str) -> Option<String> {
+    let rest = origin.split_once("://").map(|(_, r)| r).unwrap_or(origin);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    (!host.is_empty()).then(|| host.to_string())
 }
 
 /// One registry row the live deployment document has stopped naming.
@@ -888,6 +990,100 @@ fn decode_origin(entity: &Entity) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ⭐ **One expression of *"name the host this came from"*, where there
+    /// were three** — and the two it replaced disagreed, which is why this
+    /// pins the stricter reading rather than either original.
+    ///
+    /// `views::feed::output` split on `/?#`; `dom::site_directory` split on `/`
+    /// alone and stripped only `http(s)://`. So an origin carrying a query
+    /// labelled one surface `acme.example` and the other
+    /// `acme.example?x=1` — a provenance label that is **wrong and
+    /// plausible**, which is the worst kind. The shared one takes the first.
+    #[test]
+    fn a_host_is_read_out_of_an_origin_and_nothing_else_is() {
+        assert_eq!(origin_host("https://billslab.com/x"), Some("billslab.com".into()));
+        assert_eq!(origin_host("http://localhost:8456/"), Some("localhost:8456".into()));
+        // ⚠ The PORT is kept. `localhost:8456` and `localhost:8081` are two
+        // different deployments on this box, and a label that called them both
+        // `localhost` would be useless on the one machine this is developed on.
+        assert_ne!(origin_host("http://localhost:8456"), origin_host("http://localhost:8081"));
+        // The disagreement that earned the extraction.
+        assert_eq!(origin_host("https://acme.example?x=1"), Some("acme.example".into()));
+        assert_eq!(origin_host("https://acme.example#frag"), Some("acme.example".into()));
+        // A scheme-less value is still read — `deploy_origin` always builds one,
+        // but a stored row is somebody else's bytes.
+        assert_eq!(origin_host("acme.example/p"), Some("acme.example".into()));
+        // ⛔ **A string we could not read is not a host.** Same-origin is the
+        // empty string in this codebase, and labelling it as a host would print
+        // an empty chip beside a publisher's name.
+        assert_eq!(origin_host(""), None);
+        assert_eq!(origin_host("https://"), None);
+        assert_eq!(origin_host("/relative"), None);
+    }
+
+    /// ⭐⭐ **The source mark survives the supersession resolve — including
+    /// through the carry-forward arm, where a lookup by peer-id would answer
+    /// about a peer that was never registered (`AP77`).**
+    ///
+    /// That arm emits a row under the **successor's** id out of the retired
+    /// peer's registration, so `origin_source(successor)` is `None`. Any
+    /// consumer that resolved first and then asked for the mark would read
+    /// *"unmarked"* — which `decode_source` renders as `deployment` — and a
+    /// `user` row would silently become part of the estate on the one boot
+    /// after a re-key. Carrying the mark as the row's payload is what makes
+    /// that unrepresentable.
+    #[test]
+    fn the_source_mark_rides_the_row_through_a_rekey() {
+        let map: std::collections::BTreeMap<&str, &str> = [("old", "new")].into_iter().collect();
+        let resolve = |p: &str| map.get(p).map(|s| s.to_string()).unwrap_or_else(|| p.to_string());
+
+        let got = apply_supersession(
+            vec![(
+                "old".to_string(),
+                ("http://old.example".to_string(), SOURCE_USER.to_string()),
+            )],
+            &resolve,
+        );
+        assert_eq!(
+            got,
+            vec![(
+                "new".to_string(),
+                ("http://old.example".to_string(), SOURCE_USER.to_string())
+            )],
+            "the retired row's origin AND its mark are carried to the successor"
+        );
+    }
+
+    /// The marked listing and the plain one agree about every row, and the
+    /// plain one is defined in terms of the marked one — so there is no second
+    /// path to *"which publishers are registered"* that could drift (C15, which
+    /// is the rule `get_origin` next door exists to obey).
+    #[test]
+    fn the_marked_listing_and_the_plain_one_cannot_disagree() {
+        let peers = crate::peers::Peers::new_direct();
+        let me = peers.primary_peer_id().to_string();
+        seed_deployment_origin(&peers, &me, "PUBA", "https://a.example");
+        set_origin(&peers, &me, "PUBB", "https://b.example");
+
+        let marked = list_origins_marked(&peers, &me);
+        assert_eq!(
+            marked,
+            vec![
+                ("PUBA".into(), "https://a.example".into(), SOURCE_DEPLOYMENT.into()),
+                ("PUBB".into(), "https://b.example".into(), SOURCE_USER.into()),
+            ]
+        );
+        assert_eq!(
+            list_origins(&peers, &me),
+            marked.iter().map(|(p, o, _)| (p.clone(), o.clone())).collect::<Vec<_>>()
+        );
+        // …and the per-row reader agrees with the listing, for the rows that
+        // have one.
+        for (peer, _, source) in &marked {
+            assert_eq!(origin_source(&peers, &me, peer).as_deref(), Some(source.as_str()));
+        }
+    }
 
     /// `apply_supersession`'s three cases, as a pure function so every
     /// combination is gated by `make test` rather than only through a browser.
@@ -1211,15 +1407,19 @@ mod tests {
     /// a fetch target — **there is no surface that displays the registry**, which
     /// is most of why the 2026-09-05 incident was invisible). So the honest
     /// question is not *is the row gone* but *does a surface stop acting on it*,
-    /// and `app_source` is where that is observable.
+    /// and `app_sources` is where that is observable.
     ///
-    /// **The PRECONDITION is the gate**, exactly as it is for the re-key twin: a
-    /// profile holding the withdrawn publisher's catalog is what makes
-    /// `app_source`'s "prefer the origin whose catalog we already hold" arm pick
-    /// it. Without the warmed catalog the first loop finds nothing, the fallback
-    /// takes "the first foreign origin", and the answer is decided by sort order
-    /// — a pass with the defect fully present. The withdrawn peer is chosen to
-    /// sort FIRST so even that fallback would hand it back.
+    /// ⚠⚠ **What this gate covered, and what it covers now** — the same note the
+    /// re-key twin carries (`views::games`), for the same reason. It was built
+    /// around `app_source`'s *"prefer the origin whose catalog we already
+    /// hold"* arm, which the warmed catalog is what made pick the withdrawn
+    /// peer; `B-76` deleted that arm, so **the mechanism it was cut against is
+    /// no longer expressible.** What survives is the property that actually
+    /// failed: a withdrawn publisher must leave the list `app_sources` returns,
+    /// and the assertion now reads the whole list rather than one winner — so a
+    /// sweep that left the row in place can no longer pass by sort order.
+    /// The warming and the sort-first choice are kept: together they assert
+    /// that *holding a withdrawn publisher's catalog does not keep it listed*.
     ///
     /// **Registered through the ADOPT path, not `set_origin`**, because
     /// `set_origin` marks `user` and a user-marked row is exempt by design. Using
@@ -1231,7 +1431,14 @@ mod tests {
     fn a_withdrawn_publisher_stops_serving_apps_to_a_returning_profile() {
         use crate::apps::format::AppCatalog;
         use crate::apps::paths;
-        use crate::views::games::app_source;
+        use crate::views::games::app_sources;
+        // ⚠ `skip(1)`: `app_sources`' first row is this profile's OWN tree,
+        // which is always present and is not a declared publisher
+        // (`apps::sources::sources_for`'s `Estate` arm). This gate is about
+        // the FOREIGN rows — the ones a withdrawn declaration must remove.
+        let publishers = |peers: &Peers, me: &str| -> Vec<String> {
+            app_sources(peers, me).into_iter().skip(1).map(|(p, _)| p).collect()
+        };
         let peers = Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
 
@@ -1252,9 +1459,8 @@ mod tests {
                 paths::catalog_path(withdrawn, paths::APPS_SET),
                 AppCatalog::default().to_entity(),
             );
-        assert_eq!(
-            app_source(&peers, &me, paths::APPS_SET).0,
-            withdrawn,
+        assert!(
+            publishers(&peers, &me).contains(&withdrawn.to_string()),
             "PRECONDITION: the profile must be sourcing apps from the peer about to be \
              withdrawn, or this test cannot tell the fix from the defect"
         );
@@ -1266,13 +1472,19 @@ mod tests {
             block_on(unname_withdrawn_origins(&peers, &me, &declared, kept, 5_000));
         assert_eq!(report.unnamed.len(), 1, "report: {report:?}");
 
+        // ⚠ **The assertion got STRONGER with `B-76` and the test is the same
+        // test.** It used to read "the single source moved off the withdrawn
+        // peer onto the kept one", which a fan-out cannot express — the
+        // launcher now lists every declared publisher. So it reads the list:
+        // the withdrawn peer must be GONE from it, not merely out-ranked.
+        // ⇒ a sweep that left the row in place used to be invisible here the
+        // moment the kept peer happened to sort first; now it cannot be.
         assert_eq!(
-            app_source(&peers, &me, paths::APPS_SET).0,
-            kept,
+            publishers(&peers, &me),
+            vec![kept.to_string()],
             "the Apps surface is still sourcing from a publisher the deployment has \
-             STOPPED DECLARING. Its catalogs 404, and the preference for an origin we \
-             already hold a catalog for is self-reinforcing — it can never recover on \
-             its own (AP54, one trigger over)"
+             STOPPED DECLARING. Its catalogs 404, so every window-open spends a request \
+             on it and files the result as a withheld artifact (AP54, one trigger over)"
         );
         assert!(
             peers
@@ -1691,3 +1903,4 @@ mod tests {
         );
     }
 }
+

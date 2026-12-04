@@ -429,14 +429,20 @@ python3 -m http.server 8081 --directory dist
 | **`--set-home`** | this publish **moves the domain's home site**. Load-bearing: the home publish owns the domain-level fields and a secondary publish contributes only its `origins` entry, so without this a second peer defers to the existing home. A re-key *is* a deliberate home move |
 | **`--supersede=OLD=NEW`** | *(repeatable)* the succession this domain **declares**. A consumer cannot infer it for anyone but the home peer — `origins` is a map, and a key leaving as another arrives is ambiguous between a re-key and one tenant replacing another |
 | `--registry-pin=PEER_ID@ORIGIN` | the §7.4 preloaded name registry this deployment seeds. Same spelling as `registry --bind`, deliberately |
+| **`--register-origin=PEER_ID@ORIGIN`** | *(repeatable)* **where somebody ELSE's published artifacts live.** `origins` otherwise names only the peers that publish into this out-dir, which cannot express a deployment pointing at publishers it does not host — one apex naming three app publishers. ⚠ A **routing fact, not a grant**: bytes fetched through it are still verified against the hash that named them and attributed to the key that signed them. Refuses a missing half, a non-canonical peer-id, **this publish's own peer** (the emitter already writes that key) and **the same peer at two origins** (a map keeps the last one silently) |
 | `--identity-seed=<64 hex>` | publish under a **specific** system identity. Default is the durable publisher keypair under `{ENTITY_DATA_DIR}/publish/` |
 | `--demo-identity` | the fixed demo publisher seed (dev/testing only). `--identity-seed` wins over it |
 
-> **This table is the whole flag set as of 2026-09-16** (25 entries, cross-checked against
-> `grep -oE '"--[a-z-]+' src/content_site/publish.rs`). It was **10 of 22** until the 09-10 audit — the
-> missing twelve included `--verify`, `--set-home` and `--supersede`, all three load-bearing.
-> `tools/publish-doc-check.py` (in `make lint`) now fails the build if a flag is added to `publish.rs`
-> without a row here, which is how `--ingest-feed` arrived in the same commit as its code.
+> **This table is the whole flag set, and that is enforced rather than asserted.**
+> `tools/publish-doc-check.py` (in `make lint`) fails the build if a flag exists in
+> `publish.rs` without a row here, which is how `--ingest-feed` and `--register-origin` each
+> arrived in the same commit as their code. It was **10 of 22** before the 2026-09-10 audit —
+> the missing twelve included `--verify`, `--set-home` and `--supersede`, all three load-bearing.
+>
+> ⚠ **No count is quoted here on purpose.** This note said *"25 entries"* while the gate was
+> reporting 27, because the gate checks the **rows** and cannot check the prose beside them —
+> it says so in its own output. A number in a document nothing re-derives is a claim that
+> decays into a false one; the gate is the count.
 > **`registry` and `builds` are separate verbs with their own flags**, not part of this table; `main.rs`'s
 > usage text is canonical for those.
 

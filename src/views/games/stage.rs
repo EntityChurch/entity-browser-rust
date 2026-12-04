@@ -76,9 +76,98 @@ pub fn stage_chrome(fullscreen: bool, expanded_in_window: bool) -> StageChrome {
     }
 }
 
+/// **Which launcher this is** — the one fact every affordance around the grid
+/// derives from.
+///
+/// ⛔⛔ **This exists because three parallel booleans got miswired on the first
+/// try, and a browser found it.** `GridView` carried `saves_entry` and
+/// `detail_entry`, `controls_row` took a third called `sources_entry`, and the
+/// call site handed it `detail_entry` — so *Where these come from* appeared
+/// **inside somebody else's catalog**, which is the one place the surface's own
+/// doc says it must not. Every gate was green: nothing native could see it, and
+/// the rule lived in a comment.
+///
+/// ⇒ one input, one derivation, and the only way to be wrong is to be wrong
+/// about which launcher you are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LauncherKind {
+    /// The Apps window on the person's own list.
+    OwnList,
+    /// The Apps window showing a publisher's catalog
+    /// ([`crate::apps::sources::AppScope::Publisher`]).
+    Browsing,
+    /// The Entity Native launcher — built-in programs, this build's own.
+    BuiltIn,
+}
+
+/// What a launcher grid offers around its cards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LauncherChrome {
+    /// The way into the Saves panel. ⛔ Never while browsing (the panel is the
+    /// person's own state) and never for built-in programs (they save nothing).
+    pub saves: bool,
+    /// The way into *where your apps come from*. ⛔ Never while browsing: the
+    /// question has one answer there and the heading already gave it.
+    pub sources: bool,
+    /// A *Details* control beside each card. ⭐ Offered while browsing too —
+    /// *what is this and who published it* is exactly the question somebody
+    /// looking at a stranger's catalog has, and answering it takes nothing.
+    pub details: bool,
+    /// The way back to the person's own list. Only when we are not on it.
+    pub back_to_own: bool,
+}
+
+/// Resolve what a launcher grid offers.
+pub fn launcher_chrome(kind: LauncherKind) -> LauncherChrome {
+    match kind {
+        LauncherKind::OwnList => {
+            LauncherChrome { saves: true, sources: true, details: true, back_to_own: false }
+        }
+        LauncherKind::Browsing => {
+            LauncherChrome { saves: false, sources: false, details: true, back_to_own: true }
+        }
+        // A built-in program has no publisher, no origin, no route and no
+        // release — every row of a detail view would read *not declared*,
+        // which is a worse answer than not asking.
+        LauncherKind::BuiltIn => {
+            LauncherChrome { saves: false, sources: false, details: false, back_to_own: false }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ⛔⛔ **The defect this enum was written for**: the accounting view was
+    /// reachable from inside a publisher's catalog, because the flag that
+    /// decided it was the one that means *cards have a Details button*.
+    #[test]
+    fn where_these_come_from_is_never_offered_inside_somebody_elses_catalog() {
+        assert!(!launcher_chrome(LauncherKind::Browsing).sources);
+        assert!(!launcher_chrome(LauncherKind::Browsing).saves);
+        assert!(launcher_chrome(LauncherKind::OwnList).sources);
+        assert!(launcher_chrome(LauncherKind::OwnList).saves);
+    }
+
+    /// ⭐ …and *Details* is the one affordance that **does** survive a browse.
+    #[test]
+    fn details_survives_a_browse_and_a_built_in_launcher_offers_none_of_it() {
+        assert!(launcher_chrome(LauncherKind::Browsing).details);
+        let builtin = launcher_chrome(LauncherKind::BuiltIn);
+        assert_eq!(
+            builtin,
+            LauncherChrome { saves: false, sources: false, details: false, back_to_own: false }
+        );
+    }
+
+    /// The way back exists exactly where there is somewhere to go back to.
+    #[test]
+    fn the_way_back_exists_only_off_the_persons_own_list() {
+        assert!(launcher_chrome(LauncherKind::Browsing).back_to_own);
+        assert!(!launcher_chrome(LauncherKind::OwnList).back_to_own);
+        assert!(!launcher_chrome(LauncherKind::BuiltIn).back_to_own);
+    }
 
     #[test]
     fn full_screen_forces_the_stage_full_bleed_whatever_the_window_state_was() {

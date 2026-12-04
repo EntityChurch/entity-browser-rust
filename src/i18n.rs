@@ -1602,6 +1602,30 @@ pub const EN: &[(&str, Message)] = &[
     ),
     // -- embedded-app launcher (one window over every app-set) --
     ("apps.empty", Message::Simple("No apps available yet.")),
+    // -- browsing SOMEBODY ELSE'S catalog (`B-79`) --
+    //
+    // ⭐ Translators: this window has two modes and the difference is the whole
+    // point. `window.apps` heads **the person's own list**; `apps.browsing`
+    // heads a publisher's catalog they went to look at, and **nothing has been
+    // installed or taken** by being here. `{publisher}` is a host name or a
+    // short fingerprint — never the publisher's own name for itself, which is
+    // a claim (R15).
+    ("apps.browsing", Message::Simple("Apps published by {publisher}")),
+    ("apps.browse_empty", Message::Simple(
+        "Nothing from this publisher is here yet \u{2014} they may publish no apps, or their \
+         origin may not have answered.")),
+    // -- where a card came from (`B-77`(1)) --
+    //
+    // ⭐ Four lines for four different facts, and **not one of them is what the
+    // publisher calls itself.** `apps.pub_from`'s `{host}` is the host WE
+    // fetched from — a fact about our own request. `{fp}` is a short
+    // fingerprint of the publisher's peer-id, which exists to tell two
+    // publishers apart when the host alone names both; it is not an
+    // abbreviation of a name and must not be translated or reformatted.
+    ("apps.pub_mine", Message::Simple("published here")),
+    ("apps.pub_from", Message::Simple("from {host}")),
+    ("apps.pub_from_fp", Message::Simple("from {host} \u{b7} publisher {fp}")),
+    ("apps.pub_fp", Message::Simple("publisher {fp}")),
     // Category filter chips. `apps.filter.<key>` mirrors the chip keys in
     // `apps::category` — a rename there is a key rename here.
     ("apps.filter.all", Message::Simple("All")),
@@ -1614,6 +1638,74 @@ pub const EN: &[(&str, Message)] = &[
     // owner named the genre. Allowlisted in `i18n_untranslated_check.py`.
     ("apps.filter.vm_apps", Message::Simple("VM-Apps")),
     ("apps.filter.other", Message::Simple("Other")),
+    // -- digging into ONE app (`B-77`(2), `crate::apps::detail`) --
+    //
+    // ⭐ Translators: these are the facts a person reads **after** choosing to
+    // look closer — the card itself says only what the app is and who published
+    // it. Three groups, three different questions: what this is · where it came
+    // from · what it asked for.
+    //
+    // ⚠ Three values are deliberately NOT translated and must be passed
+    // through: the §5.1 capability words (`eval` / `wasm` / `worker`), an
+    // origin host, and the short hex of a release. They are a convention's
+    // vocabulary and an identifier, not prose.
+    ("apps.details", Message::Simple("Details")),
+    ("apps.open", Message::Simple("Open this app")),
+    ("apps.back_to_mine", Message::Simple("My apps")),
+    ("apps.d_what", Message::Simple("What this is")),
+    ("apps.d_whence", Message::Simple("Where it came from")),
+    ("apps.d_asked", Message::Simple("What it asked for")),
+    ("apps.f_version", Message::Simple("Version")),
+    ("apps.f_kind", Message::Simple("Kind")),
+    ("apps.f_saves", Message::Simple("Saved state")),
+    ("apps.f_publisher", Message::Simple("Publisher")),
+    ("apps.f_origin", Message::Simple("Origin")),
+    ("apps.f_route", Message::Simple("How it got here")),
+    ("apps.f_release", Message::Simple("Release")),
+    ("apps.f_attribution", Message::Simple("Signature")),
+    ("apps.f_requires", Message::Simple("Code it may run")),
+    ("apps.f_network", Message::Simple("Network")),
+    // ⚠ *"not declared"* is about the SHAPE an app was published in, never
+    // about a failure: the older catalog shape has no field for a version, a
+    // release hash or a signature, and saying so is the point.
+    ("apps.v_unknown", Message::Simple("not declared")),
+    ("apps.v_kind_web", Message::Simple("web document")),
+    ("apps.v_kind_peer", Message::Simple("entity peer — held here, not run here")),
+    ("apps.v_saves_yes", Message::Simple("kept in your own tree")),
+    ("apps.v_saves_no", Message::Simple("none")),
+    ("apps.v_not_held", Message::Simple("not here yet")),
+    ("apps.v_not_pinned", Message::Simple("not pinned — the older catalog shape")),
+    ("apps.v_attributed", Message::Simple("checked against the publisher's own key")),
+    ("apps.v_unattributed", Message::Simple("not checked — listed only")),
+    ("apps.v_requires_plain", Message::Simple("nothing beyond ordinary scripts")),
+    (
+        "apps.v_requires_unknown",
+        Message::Simple("it asks for something this version does not know, so it will not run"),
+    ),
+    ("apps.v_net_none", Message::Simple("none — this app cannot reach the network")),
+    ("apps.v_net_any", Message::Simple("any address it likes")),
+    // ⭐ **How a publisher got here** — four answers, and the difference
+    // between the second and the third is the whole of `B-79`: a deployment
+    // chose to carry them, or you looked up a name and we kept the address.
+    ("apps.route_mine", Message::Simple("published from this profile")),
+    ("apps.route_deployment", Message::Simple("carried by this site")),
+    ("apps.route_person", Message::Simple("a name you looked up")),
+    ("apps.route_none", Message::Simple("no address — showing what is already here")),
+    // -- where your apps come from (`B-77`(3)) --
+    ("apps.sources_open", Message::Simple("Where these come from")),
+    ("apps.sources_title", Message::Simple("Where your apps come from")),
+    (
+        "apps.sources_hint",
+        Message::Simple("Your list holds what this site carries. A name you looked up is an address, not a list — browse it to see what they publish."),
+    ),
+    ("apps.sources_held", Message::Simple("Here: {n}")),
+    ("apps.sources_mine", Message::Simple("This profile")),
+    // ⚠ The browse note says what has NOT happened, and that is its job: the
+    // thing a person cannot see is that nothing was taken.
+    (
+        "apps.browse_note",
+        Message::Simple("You are looking at someone else's catalog. Nothing here has been added to your apps."),
+    ),
     // -- the Saves panel (back up / restore / hand to another peer) --
     ("saves.open", Message::Simple("Saves")),
     (
@@ -1843,6 +1935,14 @@ pub const EN: &[(&str, Message)] = &[
     // is *add them to the list of publishers I read*, not *open a window*; the
     // window opening is the consequence, not the act.
     ("registry.add_to_feed", Message::Simple("Add to my feed")),
+    // ⭐ **The Apps viewer's control, and it says *browse* because it does not
+    // write.** Pressing it opens the Apps window **aimed at this publisher** —
+    // their catalog, not the reader's own list — and nothing is taken. Taking
+    // an app is a second act (an adoption record, §2.5) that does not exist
+    // yet and will need its own caption for the reason `registry.add_to_feed`
+    // has one. Translators: this is *look at the apps they publish*, and
+    // explicitly NOT *install them*.
+    ("registry.browse_apps", Message::Simple("Browse their apps")),
     ("registry.open_caveat", Message::Simple(
         "This registers the origin the signed binding named. The pages themselves are not \
          verified \u{2014} the Site Browser reads no signed root, so that origin still chooses \

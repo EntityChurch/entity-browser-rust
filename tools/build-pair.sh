@@ -84,8 +84,19 @@ commit=$(read_ref "$root")
 #
 # It is never `-dirty`: an archive of a commit is that commit's bytes by
 # construction. There is no working tree here to be dirty.
+#
+# ⛔ **AND IT CAN CARRY A PATCH HALF, WHICH MUST NOT BE TRUNCATED AWAY.** With
+# `CORE_RUST_PATCH` the pin identity is `<sha>+p<patch7>` — our patch to their
+# `bindings/`, applied to the export (see `core-pin.sh`'s header). A bare
+# `${VAR:0:7}` would print the base commit and nothing else, stamping the
+# artifact with a commit that does NOT contain the code it was built from. So
+# the suffix is preserved verbatim; `+p` cannot occur in a sha, which is what
+# makes the result unmistakably not a commit id.
 if [ -n "${ENTITY_CORE_PIN:-}" ]; then
-    core_ref="${ENTITY_CORE_PIN:0:7}"
+    case "$ENTITY_CORE_PIN" in
+    *+p*) core_ref="${ENTITY_CORE_PIN%%+p*}" && core_ref="${core_ref:0:7}+p${ENTITY_CORE_PIN##*+p}" ;;
+    *) core_ref="${ENTITY_CORE_PIN:0:7}" ;;
+    esac
 else
     core_ref=$(read_ref "$sibling")
 fi
@@ -141,7 +152,14 @@ done
 #     comparison here would refuse a build that is STRICTLY more reproducible
 #     than any build this check was ever able to pass.
 if [ -n "${ENTITY_CORE_PIN:-}" ]; then
-    say "pinned by construction: entity-core-rust @ ${ENTITY_CORE_PIN:0:7} (built from an export, not the checkout)"
+    say "pinned by construction: entity-core-rust @ $core_ref (built from an export, not the checkout)"
+    case "$ENTITY_CORE_PIN" in
+    *+p*)
+        say "         ⚠ PATCHED: +p names our own patch to their bindings, applied to the"
+        say "           export. This artifact is NOT reproducible from any commit in that"
+        say "           tree — only from (that commit + tools/core-patches/, both ours)."
+        ;;
+    esac
 elif [ -n "${CORE_RUST_REF:-}" ]; then
     want=$(git -C "$sibling" rev-parse --verify "${CORE_RUST_REF}^{commit}" 2>/dev/null || true)
     have=$(git -C "$sibling" rev-parse --verify HEAD 2>/dev/null || true)

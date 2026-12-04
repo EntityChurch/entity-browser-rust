@@ -116,6 +116,11 @@ impl WindowView for RegistryBrowserWindow {
             // Feed **adds them to the reader's feed, carrying the resolved
             // name**, which is the only moment that name exists.
             //
+            // ⭐ The **Apps** press is the one that does the route half and
+            // *nothing else on purpose* — see `browse_apps`. Browsing somebody
+            // else's catalog writes no list; taking an app from it is a second
+            // act (§2.5's adoption record) that does not exist yet.
+            //
             // `value` is the viewer's identity key, not its caption. An
             // unrecognised one registers the route and stops: that half is right
             // for every viewer, and guessing at the other half is how a press
@@ -131,6 +136,7 @@ impl WindowView for RegistryBrowserWindow {
                     crate::open_target::SITE_BROWSER => {
                         self.model.open_in_site_browser(peers, &target).is_some()
                     }
+                    crate::open_target::APPS => self.model.browse_apps(peers, &target).is_some(),
                     other => {
                         tracing::warn!(
                             viewer = %other,
