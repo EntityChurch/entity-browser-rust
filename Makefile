@@ -1264,6 +1264,28 @@ fleet-probe:
 noscript-check: wasm
 	python3 tools/noscript-check.py $(DIST)
 
+# `make csp-probe` — is the app frame's network policy actually ENFORCED?
+#
+# `make test` gates the DERIVATION (`src/app_reach.rs`); only an engine can tell
+# us whether it honours a `<meta>` policy inside a sandboxed, opaque-origin
+# `srcdoc` frame, which is the delivery every third-party app takes. This asks
+# Firefox and Chrome directly, over three origins it serves itself.
+#
+# It runs IN THE IMAGE (`--network host`), so the host still needs only make +
+# podman: the probe is stdlib-only and speaks W3C WebDriver over HTTP rather
+# than importing selenium. It needs a node — `make e2e-grid` first.
+#
+# **Never beside `e2e-worker`**, for `noscript-check`'s reason: that suite's
+# setup DELETEs every session on the grid.
+#
+# Exit 0 all checks pass — 1 a check failed — **2 INCONCLUSIVE**: the control
+# arm (an UNPOLICED frame reaching the ungranted origin) did not pass, so every
+# "blocked" in the run is the rig rather than the policy.
+.PHONY: csp-probe
+csp-probe: image
+	@$(call RUN,python3 tools/e2e/csp-probe/probe.py --webdriver $(strip $(WEBDRIVER)) \
+	  --browser $(if $(CSP_BROWSER),$(CSP_BROWSER),firefox),--network host)
+
 # RTC_SLOT — which parallel copy of the WebRTC rig every target below uses.
 #
 # This box has six worktrees and the rig's names, networks, ports and /tmp paths

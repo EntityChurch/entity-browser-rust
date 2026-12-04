@@ -14,6 +14,11 @@ mod app;
 #[cfg(target_arch = "wasm32")]
 mod app_host;
 mod app_paths;
+// An app's declared network reach and the per-frame content-security policy
+// derived from what was granted — the enforcement half of
+// `PROPOSAL-APP-CONVENTION-APPLICATION` §7, and a DIFFERENT mechanism from the
+// sandbox tokens beside it (`sandbox` does not govern outbound `fetch`).
+mod app_reach;
 mod app_sandbox;
 mod archive;
 mod apps;

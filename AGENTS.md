@@ -6,8 +6,7 @@ Read **AGENTS-STANDARD.md** first. This file adds entity-browser-rust specifics.
 
 DOM-primary Rust/WASM application for entity-core: a window-manager / UI shell
 over the entity tree, rendered as HTML DOM in the browser and in a **Tauri**
-desktop WebView. Cargo package is `entity-browser-rust`; the on-disk dir was
-renamed from `egui-entity-core-rust` to match. HTML DOM is the
+desktop WebView. Cargo package is `entity-browser-rust`. HTML DOM is the
 **only** render path — the legacy native/egui renderer is gone, `EntityApp` is
 wasm-only, and plain `cargo build` produces a deprecation stub.
 
@@ -62,8 +61,8 @@ D12–D16 here are ours, earned on our own bugs.
 - **Substrate model** (ground truth — read before any leak / freeze / lifetime / persistence
   work): `docs/architecture/specs/MODEL-BROWSER-WASM-RUNTIME.md`.
 - **Stakeholder / ownership model** (ground truth — read before any rule about *who owns a piece
-  of state*, what may be refreshed from a remote source, what a cutover or rollback may replace,
-  or what a deployment decides on a visitor's behalf):
+  of state*, what may be refreshed from a remote source, or what a cutover, a rollback or a
+  deployment may decide on a visitor's behalf):
   `docs/architecture/specs/MODEL-STAKEHOLDERS-AND-OWNERSHIP.md`. Three **positional** roles
   (vendor / deployer / end user — one party often holds all three, which is how they collapse in
   analysis); **two** partitions, only one of which exists; and the fact that the
@@ -118,6 +117,9 @@ make e2e-worker    # Worker-mode E2E, headless Firefox; Selenium :4444, serves :
 make e2e-phases    # list the e2e test names + phase labels the filters accept
 make noscript-check # the apex as a NO-JS agent sees it (crawler/text browser). Needs the
                    # same Selenium grid — do NOT run it beside e2e-worker
+make csp-probe     # is an app frame's network policy ENFORCED? Two engines + a CONTROL arm
+                   # (an unpoliced frame must reach the ungranted origin, or the run is
+                   # INCONCLUSIVE=2). Needs the grid; never beside e2e-worker.
 make e2e-webrtc-chat       # two browsers chat over §6.5 WebRTC — the MECHANISM
 make e2e-webrtc-meet       # two browsers meet at a name then chat — the SHIPPED PATH
 make e2e-webrtc-meet-noreload  # …the same journey with NO reload — the late-arm gate
@@ -132,13 +134,10 @@ make e2e-webrtc-feed       # a FEED read over the live channel — the third leg
 make e2e-federation        # publisher, app origin and browser as three separate hosts
 make crossimpl-go          # OUR reader vs core-go's LIVE publisher, two hosts
 make crossimpl-wb-feed-live # a browser DIALS an entity-workbench-go peer and reads its
-                   # feed out of its LIVE tree — the first connection between two
-                   # implementations' PEERS. Everything else cross-impl here is bytes
-                   # somebody published. ⚠ PIN THE COUNTERPART'S KERNEL:
-                   # XI_CORE_GO_REF=<ref>. workbench-go links core-go by path with no
-                   # lockfile, exactly as we link core-rust, so their app's ref is HALF
-                   # a posture — two runs 44 min apart, both named refs unchanged, gave
-                   # a green and a `hello` refusal. Needs `go` on the host (their leg).
+                   # feed out of its LIVE tree — the only cross-impl target that is not
+                   # bytes somebody published. ⚠ PIN THE COUNTERPART'S KERNEL:
+                   # XI_CORE_GO_REF=<ref> — their app's named ref is HALF a posture
+                   # (memory/cross-repo-routing-and-claims). Needs `go` on the host.
 make dist          # RELEASE installers for THIS host → artifacts/ (ADR-0023 Mode 1)
 make dist-web      # the browser SPA as a release tarball → artifacts/
 make dist-native   # = make dist NATIVE=1 (host toolchain instead of the container)
@@ -191,11 +190,10 @@ false regression. The headless spelling is `env -u WAYLAND_DISPLAY -u DISPLAY ma
 
 ## The earned-lesson ledger — `docs/agents/memory/`
 
-**131 earned lessons live in `docs/agents/memory/`, opened by trigger and never read end to
-end.** 128 of them were in this file, under a heading that said *Build & test* and described
-none of them — 4,226 lines, 92% of the charter. That is **AP56**, *a fact filed under the
-exception is not filed under the rule*, which this file used to teach about itself from inside
-the section it described.
+**145 earned lessons live in `docs/agents/memory/`, opened by trigger and never read end to
+end.** 128 of them were in this file under a heading that described none of them — **AP56**, *a
+fact filed under the exception is not filed under the rule*, which this charter taught about
+itself. The measurements are in the memory `INDEX.md`.
 
 **Enter through [`docs/agents/memory/INDEX.md`](docs/agents/memory/INDEX.md).** Every entry was
 earned by a shipped bug, a measurement, or a gate that was falsified; the move was verbatim and

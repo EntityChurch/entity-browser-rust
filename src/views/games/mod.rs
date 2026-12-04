@@ -1645,6 +1645,10 @@ impl WindowView for AppWindow {
             game_id: entry.id.clone(),
             game_name: entry.name.clone(),
             bundle_html: bundle.html,
+            // What the catalog declared, which today is also what is granted
+            // (there is no consent surface yet, and `Reach::DENY` is what every
+            // catalog shipped so far produces).
+            reach: entry.reach.clone(),
             delivery,
             init_state,
             init_save_hash,

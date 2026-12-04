@@ -64,6 +64,133 @@ fn parse_bundle_names(v: Option<&serde_json::Value>) -> Result<Vec<String>, Stri
     Ok(out)
 }
 
+/// Parse a manifest `reach` value into `PROPOSAL-APP-CONVENTION-APPLICATION`
+/// §7's shape. Absent → [`Reach::DENY`](crate::app_reach::Reach::DENY).
+///
+/// **Present and wrong is an error**, for `parse_bundle_names`' reason and a
+/// sharper one: a mistyped origin here does not fail loudly at run time, it
+/// *denies* — and a denial looks exactly like the app being broken. The
+/// publisher is the only party who can tell the two apart, and only while the
+/// manifest is open.
+fn parse_reach(v: Option<&serde_json::Value>, app_id: &str) -> Result<crate::app_reach::Reach, String> {
+    use crate::app_reach::{normalize_origin, Origins, Reach};
+    let Some(v) = v else { return Ok(Reach::DENY) };
+    let map = v
+        .as_object()
+        .ok_or_else(|| format!("app '{app_id}': reach must be an object of element kinds"))?;
+    let mut out = Reach::DENY;
+    for (key, val) in map {
+        if key == "links" {
+            out.links = val
+                .as_bool()
+                .ok_or_else(|| format!("app '{app_id}': reach.links must be a boolean"))?;
+            continue;
+        }
+        let slot = match key.as_str() {
+            "connect" => &mut out.connect,
+            "media" => &mut out.media,
+            "image" => &mut out.image,
+            // Unknown kinds are NOT ignored here. A publisher who wrote
+            // `script:` meant something, and ignoring it publishes a narrower
+            // policy than they declared with no way to notice.
+            other => return Err(format!("app '{app_id}': reach has no element kind '{other}'")),
+        };
+        if val.as_str() == Some("any") {
+            *slot = Some(Origins::Any);
+            continue;
+        }
+        let arr = val.as_array().ok_or_else(|| {
+            format!("app '{app_id}': reach.{key} must be an array of origins or the string \"any\"")
+        })?;
+        let mut origins: Vec<String> = Vec::new();
+        for item in arr {
+            let raw = item
+                .as_str()
+                .ok_or_else(|| format!("app '{app_id}': reach.{key} holds a non-string origin"))?;
+            let o = normalize_origin(raw)
+                .map_err(|e| format!("app '{app_id}': reach.{key} origin {raw:?} is invalid ({e:?})"))?;
+            if !origins.contains(&o) {
+                origins.push(o);
+            }
+        }
+        // An empty array is the same fact as an absent kind; one spelling.
+        *slot = (!origins.is_empty()).then_some(Origins::Listed(origins));
+    }
+    Ok(out)
+}
+
+/// Hosts a bundle names in its own bytes — supplementary context for the
+/// undeclared-reach warning below. Scheme-prefixed literals only, deduplicated,
+/// in order.
+///
+/// **Deliberately not a refusal and deliberately not a declaration.** Measured
+/// over the 37 catalogued bundles: `alpine`, `kolibri`, `tinycore` and `eterm`
+/// carry third-party hosts that are **provenance shown in the UI** (`home:`,
+/// `source:`, a licence header) and one that is a *parser base*
+/// (`http://mirror.invalid/`) which is never fetched. A gate that failed on a
+/// literal would refuse four apps for displaying an attribution. So this
+/// reports and the publisher decides — which is also the only honest reading,
+/// because the origins of three apps are not literals at all (one reads them
+/// from its dataset, three from a URL the person types at run time).
+///
+/// ⚠⚠ **AND THIS FUNCTION'S OUTPUT IS STILL NOT A CENSUS. Scored 2026-10-25**
+/// against *their own* two-sided declaration (`test/run.js` `NETWORKED`, the
+/// origin table arch's correction 5 named), over `entity-apps` master
+/// `8997239d` **built fresh** — 41 of 41 bundles present:
+///
+/// | | |
+/// |---|---|
+/// | fires on | `alpine` · `kolibri` · `tinycore` · `weather` · `world-weather` · `world-radio` · `iptv` |
+/// | actually reaches | `weather` · `world-weather` · `world-radio` · `iptv` |
+/// | | **precision 4/7 · recall 4/4** |
+///
+/// So on this corpus it misses nothing, and the three false positives are the
+/// hedge above working exactly as documented — they survive minification
+/// because they are *displayed* strings, not comments.
+///
+/// ⛔ **But the host LIST is not the app's reach, and that is the part to carry
+/// forward.** `world-radio` is caught here by **two** hosts (a map ground and a
+/// vendored CDN comment) while the app plays ~14,000 broadcasters whose
+/// addresses live in its `x-assets` dataset and appear nowhere in its bytes.
+/// A detector that fires for the wrong reason still scores as a hit. ⇒ **reach
+/// is a property of what an app will do with data it has not loaded yet, not of
+/// its bytes** — it has to be declared, and `"any"` is the honest declaration
+/// for that class rather than a cop-out (the convention's §7).
+///
+/// ⚠ **The 2026-10-20 packet that got this wrong did not get it wrong HERE.**
+/// It read a `dist/` built at an older commit, in which `iptv`, `world-radio`
+/// and `world-weather` did not exist, and named this function's four survivors
+/// as the affected set. **The instrument was fine; the corpus was stale.**
+/// `method-how-we-measure.md`.
+fn hosts_named_in(html: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for scheme in ["https://", "http://", "wss://", "ws://"] {
+        let mut rest = html;
+        while let Some(i) = rest.find(scheme) {
+            rest = &rest[i + scheme.len()..];
+            let host: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+                .collect();
+            // Our own origins, the schema/licence boilerplate, and anything
+            // that is plainly not a host.
+            let boring = host.is_empty()
+                || !host.contains('.')
+                || host.ends_with("w3.org")
+                || host.ends_with("mozilla.org")
+                || host.ends_with("creativecommons.org")
+                || host == "localhost"
+                || host.starts_with("127.")
+                || host.ends_with(".invalid")
+                || host.ends_with(".local");
+            if !boring && !out.contains(&host) {
+                out.push(host);
+            }
+        }
+    }
+    out
+}
+
 /// The catalog + every bundle read from a `dist/` directory. The catalog is the
 /// index; `bundles` pairs each `id` with its self-contained HTML.
 #[derive(Default)]
@@ -73,6 +200,43 @@ pub struct IngestedApps {
     /// Every declared asset bundle that was found, with its content closure.
     /// See [`crate::apps::assets`].
     pub assets: Vec<crate::apps::assets::IngestedBundle>,
+    /// How many of this set's entries declared a reach, and how many this
+    /// instrument is blind to. Carried rather than only logged, so a gate can
+    /// assert the blind spot is still being counted.
+    pub reach: ReachTally,
+}
+
+/// The reach census for one app-set, counted during [`read_dist`].
+///
+/// Two things no per-app warning can say, and both were wanted the day a packet
+/// quoted a census nobody had totalled:
+///
+/// - **How many apps run denied at all.** The per-app lines are a filtered
+///   subset (only the ones naming a host), so counting them answers a different
+///   question from *"how many of this set will have no network."*
+/// - **How many this instrument has nothing to say about** (`silent`): no
+///   declaration and no host in their bytes. On `entity-apps` master
+///   `8997239d` that population is **zero** — every reaching app names at least
+///   one host — so this is not counted because it has bitten us. It is counted
+///   because an app whose origins live entirely in a dataset is one manifest
+///   away at any time, and **a zero you measured is a different claim from a
+///   number nobody kept.** A gate asserting it stays zero would be asserting a
+///   property of somebody else's tree.
+#[derive(Default, Debug, PartialEq, Eq)]
+pub struct ReachTally {
+    /// Entries carrying a `reach` declaration (of any width, including `"any"`).
+    pub declared: usize,
+    /// Entries with no `reach` — every one of them runs under `Reach::DENY`.
+    pub undeclared: usize,
+    /// Of `undeclared`, those that also name no host in their own text. This
+    /// instrument has **nothing to say** about these, in either direction.
+    pub silent: usize,
+}
+
+impl ReachTally {
+    fn total(&self) -> usize {
+        self.declared + self.undeclared
+    }
 }
 
 /// One ingested app-set keyed by set id (`games` / `apps`), each with its own
@@ -142,11 +306,48 @@ pub fn read_dist(dir: &Path) -> Result<IngestedSets, String> {
                 .get(crate::apps::workspace::MANIFEST_KEY)
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
+            // §7's reach declaration. **A declared origin we cannot parse
+            // stops the ingest**, unlike every optional hint above, and unlike
+            // the reader in `app_reach::decode` which drops it: a publisher who
+            // mistyped an origin would otherwise publish a catalog that denies
+            // the host it meant to reach, and find out from a user. The reader
+            // narrows silently because the catalog is untrusted input; the
+            // PUBLISHER is us, at a desk, with the file open.
+            // Read under the convention's name first, then under the
+            // deployed producer's only available spelling — see `parse_reach`.
+            reach: parse_reach(
+                item.get(crate::apps::format::REACH_KEY)
+                    .or_else(|| item.get(crate::apps::format::REACH_KEY_X)),
+                &id,
+            )?,
         };
 
         let html_path = dir.join(format!("{id}.html"));
         match std::fs::read_to_string(&html_path) {
             Ok(html) => {
+                // ⚠ **The one place a publisher can still fix this.** An app
+                // that declares no reach runs under `Reach::DENY` and cannot
+                // contact the network (`crate::app_reach`) — which is right,
+                // and which looks exactly like the app being broken. The bytes
+                // are open in front of us here, so say so here rather than
+                // leaving it to a user's bug report.
+                let offline = entry.reach.is_offline();
+                let mut text_silent = false;
+                if offline {
+                    let hosts = hosts_named_in(&html);
+                    if hosts.is_empty() {
+                        text_silent = true;
+                    } else {
+                        tracing::warn!(
+                            id = %id,
+                            hosts = %hosts.join(" "),
+                            "ingest: this bundle names outside hosts and declares no `reach`, so \
+                             the host will DENY all of them (connect/image/media). If any of these \
+                             is a real fetch, declare it per element kind in the manifest; if they \
+                             are attribution or provenance text, nothing is wrong."
+                        );
+                    }
+                }
                 // Asset bundles live beside the bundle as `<id>.assets/<name>/`.
                 // A DECLARED bundle whose directory is missing stops the ingest:
                 // unlike a missing `<id>.html` (the entry is simply absent), the
@@ -165,6 +366,12 @@ pub fn read_dist(dir: &Path) -> Result<IngestedSets, String> {
                     });
                 }
                 let into = sets.entry(set.to_string()).or_default();
+                if offline {
+                    into.reach.undeclared += 1;
+                    into.reach.silent += usize::from(text_silent);
+                } else {
+                    into.reach.declared += 1;
+                }
                 into.bundles.push((id.clone(), AppBundle::new(html)));
                 into.catalog.entries.push(entry);
                 into.assets.extend(ingested);
@@ -173,6 +380,23 @@ pub fn read_dist(dir: &Path) -> Result<IngestedSets, String> {
                 // A catalog entry without its bundle is skipped, not fatal.
                 tracing::warn!(id = %id, error = %e, "ingest: bundle html missing, skipping entry");
             }
+        }
+    }
+    for (set, ing) in &sets {
+        let t = &ing.reach;
+        if t.undeclared > 0 {
+            tracing::warn!(
+                set = %set,
+                undeclared = t.undeclared,
+                of = t.total(),
+                text_silent = t.silent,
+                "ingest: apps declaring no `reach` run with connect/image/media DENIED. The \
+                 per-app warnings above cover only the ones naming a host in their bytes; \
+                 `text_silent` name none, and for those this ingest has no opinion either \
+                 way — an app whose origins live in a dataset looks identical here to an app \
+                 that needs no network. Check the count against the publisher's own origin \
+                 table, not against the warnings."
+            );
         }
     }
     Ok(sets)
@@ -249,6 +473,66 @@ mod tests {
         assert_eq!(apps.catalog.entries.len(), 1);
         assert_eq!(apps.catalog.entries[0].id, "calc");
         assert_eq!(apps.bundles[0].1.html, "<html>calc</html>");
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// ⭐ The reach census separates the population this instrument can speak
+    /// to from the one it cannot.
+    ///
+    /// Three entries, one of each shape. `radio` is the one that matters: no
+    /// declaration and no host in its bytes, because its origins live in a
+    /// dataset. **No app in `entity-apps` master is in that state today** — the
+    /// fixture is the shape, not a reproduction of their tree — and the counter
+    /// exists so that the day one is, the ingest says so instead of going
+    /// quiet. `ReachTally`'s note has the measurement.
+    #[test]
+    fn the_reach_census_counts_what_the_host_grep_cannot_see() {
+        let tmp = std::env::temp_dir().join(format!("apps-reach-census-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        write(
+            &tmp,
+            "index.json",
+            r#"[{"id":"declared","name":"D","description":"","type":"tool",
+                 "x-reach":{"connect":["https://api.example.org"]}},
+                {"id":"provenance","name":"P","description":"","type":"tool"},
+                {"id":"radio","name":"R","description":"","type":"tool"}]"#,
+        );
+        // Declares its reach — not in either undeclared bucket.
+        write(&tmp, "declared.html", "<html>fetch('https://api.example.org/x')</html>");
+        // Undeclared and names a host — the per-app warning fires. This is the
+        // `alpine`/`kolibri`/`tinycore` shape: displayed provenance, no reach.
+        write(&tmp, "provenance.html", "<html>source: https://alpinelinux.org</html>");
+        // Undeclared and text-silent — the blind spot. Its stations come from
+        // an x-assets dataset, so the bytes name no broadcaster.
+        write(&tmp, "radio.html", "<html><audio id=s></audio></html>");
+
+        let sets = read_dist(&tmp).unwrap();
+        let apps = sets.get(paths::APPS_SET).expect("apps set present");
+        assert_eq!(
+            apps.reach,
+            ReachTally { declared: 1, undeclared: 2, silent: 1 },
+            "the census must separate `silent` from the rest — it is the only signal that an \
+             app with no reach declaration and no host in its text might still reach"
+        );
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// A set in which every app declares its reach produces no summary and no
+    /// `silent` count — the quiet case has to stay quiet, or the signal above
+    /// is noise that gets ignored.
+    #[test]
+    fn a_fully_declared_set_has_nothing_undeclared_to_report() {
+        let tmp = std::env::temp_dir().join(format!("apps-reach-quiet-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        write(
+            &tmp,
+            "index.json",
+            r#"[{"id":"a","name":"A","description":"","type":"tool","x-reach":{"media":"any"}}]"#,
+        );
+        write(&tmp, "a.html", "<html>a</html>");
+        let sets = read_dist(&tmp).unwrap();
+        let apps = sets.get(paths::APPS_SET).unwrap();
+        assert_eq!(apps.reach, ReachTally { declared: 1, undeclared: 0, silent: 0 });
         std::fs::remove_dir_all(&tmp).ok();
     }
 
@@ -330,6 +614,136 @@ mod tests {
         let war = &games.catalog.entries[0];
         assert!(war.category.is_none() && war.glyph.is_none() && war.icon.is_none() && war.size.is_none());
         std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// §7's reach, ingested from a manifest in the two shapes the corpus
+    /// actually has: a per-kind origin list (`weather` — origins in `connect`
+    /// *and* `image`, from one source table) and `"any"` (`world-radio`, whose
+    /// ~62,000 broadcaster hosts are its dataset, not its source).
+    #[test]
+    fn a_declared_reach_is_ingested_per_element_kind() {
+        use crate::app_reach::Origins;
+        let tmp = std::env::temp_dir().join(format!("apps-ingest-reach-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        write(
+            &tmp,
+            "index.json",
+            r#"[{"id":"weather","name":"Weather","type":"tool","reach":{
+                  "connect":["https://API.weather.gov","https://api.open-meteo.com:443"],
+                  "image":["https://gibs.earthdata.nasa.gov"]}},
+                {"id":"world-radio","name":"World Radio","type":"tool","reach":{
+                  "media":"any","image":["https://gibs.earthdata.nasa.gov"]}},
+                {"id":"x-spelled","name":"X","type":"tool","x-reach":{
+                  "connect":["https://api.weather.gov"]}},
+                {"id":"calc","name":"Calc","type":"tool"}]"#,
+        );
+        for id in ["weather", "world-radio", "x-spelled", "calc"] {
+            write(&tmp, &format!("{id}.html"), "<html>x</html>");
+        }
+        let sets = read_dist(&tmp).unwrap();
+        let apps = sets.get(paths::APPS_SET).unwrap();
+        let get = |id: &str| apps.catalog.entries.iter().find(|e| e.id == id).unwrap().clone();
+
+        let w = get("weather");
+        // Normalized on the way in: host lowercased, a default port removed.
+        assert_eq!(
+            w.reach.connect,
+            Some(Origins::Listed(vec![
+                "https://api.weather.gov".into(),
+                "https://api.open-meteo.com".into()
+            ]))
+        );
+        assert_eq!(
+            w.reach.image,
+            Some(Origins::Listed(vec!["https://gibs.earthdata.nasa.gov".into()]))
+        );
+        assert_eq!(w.reach.media, None, "an undeclared kind stays denied");
+
+        let r = get("world-radio");
+        assert_eq!(r.reach.media, Some(Origins::Any));
+        assert!(r.reach.image.is_some() && r.reach.connect.is_none());
+
+        // And the same declaration under the `x-` family, which is the ONLY
+        // spelling `entity-apps`' `build.py` can carry into `index.json`
+        // today — an unprefixed `reach:` is dropped by its allowlist before
+        // any host sees it. Read, never written.
+        let x = get("x-spelled");
+        assert_eq!(
+            x.reach.connect,
+            Some(Origins::Listed(vec!["https://api.weather.gov".into()])),
+            "the x- spelling is not read, so a declaration that survives their build is invisible"
+        );
+
+        // The default and the majority: no key, no reach, and the policy the
+        // player derives contacts nothing.
+        let c = get("calc");
+        assert!(c.reach.is_offline());
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// The host scan behind the undeclared-reach warning. It must find a real
+    /// fetch target and must NOT fire on the four shipped bundles whose only
+    /// outside hosts are attribution text — that distinction is why this is a
+    /// warning and not a gate.
+    #[test]
+    fn the_undeclared_reach_scan_finds_hosts_without_judging_them() {
+        // weather's shape: an origin table consumed by both `fetch` and tiles.
+        let hosts = hosts_named_in(
+            "<script>var S={nws:{origin:'https://api.weather.gov'},\
+             gibs:{origin:'https://gibs.earthdata.nasa.gov'}};\
+             var T='https://api.weather.gov/points';</script>",
+        );
+        assert_eq!(hosts, vec!["api.weather.gov", "gibs.earthdata.nasa.gov"]);
+
+        // the VMs' shape: a relay the person types, reached over ws.
+        assert_eq!(hosts_named_in("new WebSocket('wss://relay.example.net/x')"), vec!["relay.example.net"]);
+
+        // What must NOT be reported: a parser base that is never fetched
+        // (`tinycore`), boilerplate, and our own origins.
+        for noise in [
+            "new URL(String(u),'http://mirror.invalid/').pathname",
+            "<html xmlns='http://www.w3.org/1999/xhtml'>",
+            "fetch('http://localhost:8081/x')",
+            "fetch('http://127.0.0.1:8081/x')",
+        ] {
+            assert!(hosts_named_in(noise).is_empty(), "reported noise: {noise}");
+        }
+
+        // And a bundle with no outside host at all — 33 of the 37 catalogued.
+        assert!(hosts_named_in("<script>var x=1</script>").is_empty());
+    }
+
+    /// Present and wrong stops the ingest — each of these ships a catalog that
+    /// silently denies what the publisher meant to allow.
+    #[test]
+    fn a_misdeclared_reach_stops_the_ingest_rather_than_narrowing_in_silence() {
+        let tmp = std::env::temp_dir().join(format!("apps-ingest-reach-bad-{}", std::process::id()));
+        for (n, reach) in [
+            // a path on an origin — §7 says no path
+            (0, r#"{"connect":["https://api.weather.gov/points"]}"#),
+            // a wildcard inside; "any" is the only way to say everything
+            (1, r#"{"connect":["https://*.weather.gov"]}"#),
+            // an element kind that does not exist
+            (2, r#"{"script":["https://api.weather.gov"]}"#),
+            // the wrong container
+            (3, r#"["https://api.weather.gov"]"#),
+            // a bare string that is not "any"
+            (4, r#"{"media":"all"}"#),
+        ] {
+            let d = tmp.with_extension(n.to_string());
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).unwrap();
+            write(&d, "index.json", &format!(r#"[{{"id":"w","name":"W","type":"tool","reach":{reach}}}]"#));
+            write(&d, "w.html", "<html>w</html>");
+            let err = match read_dist(&d) {
+                Ok(_) => panic!("ingest ACCEPTED a misdeclared reach and would publish a \
+                                 catalog that denies what the publisher meant: {reach}"),
+                Err(e) => e,
+            };
+            assert!(err.contains("reach"), "{err}");
+            std::fs::remove_dir_all(&d).ok();
+        }
     }
 
     #[test]

@@ -64,7 +64,52 @@ pub struct AppEntry {
     /// [`crate::apps::workspace::MANIFEST_KEY`], `x-workspace`). A **local
     /// extension**, like `files`; `false` encodes to the pre-existing bytes.
     pub workspace: bool,
+    /// The network origins the app intends to contact, per element kind
+    /// ([`REACH_KEY`]). **[`crate::app_reach::Reach::DENY`] for every catalog
+    /// that does not carry the key, which is every catalog shipped today** —
+    /// and a denying reach encodes to the pre-existing bytes.
+    ///
+    /// This is the one field on this entry that is **not** a local extension:
+    /// it is `PROPOSAL-APP-CONVENTION-APPLICATION` §7's `reach`, built against
+    /// while the proposal is a draft (its header invites exactly that). The
+    /// final home is `requests.reach` on a *release* rather than a key on a
+    /// catalog entry, so this spelling moves when the release type lands; what
+    /// does not move is the value's shape, which is why the enforcement in
+    /// `app_reach` is written against the shape and not against the location.
+    pub reach: crate::app_reach::Reach,
 }
+
+/// The catalog key carrying §7's reach declaration.
+///
+/// **No `x-` prefix, deliberately.** The draft's §6 rules that these names are
+/// standard once they are in a convention and renames the deployed `x-`
+/// families once, there. The `x-` keys on this entry keep theirs because they
+/// are still local extensions; this one is not.
+///
+/// **This is the spelling we WRITE** — one canonical spelling on the wire.
+/// [`REACH_KEY_X`] is the second one we *read*, and only out of a source
+/// manifest.
+pub const REACH_KEY: &str = "reach";
+
+/// The same declaration under the `x-` family — **the only spelling the deployed
+/// producer can carry today**, and an interim.
+///
+/// `entity-apps`' `build.py` copies a closed allowlist of ten contract keys into
+/// `dist/index.json` **plus every `x-`-prefixed key, as a family**. Anything
+/// else an app declares is **dropped**. So an app author who writes `reach:` in
+/// a manifest today sees it silently vanish before it reaches any host — which
+/// is the exact failure that seat already found once (*"a comment claiming a
+/// factoring is not the factoring"*), from the other side.
+///
+/// So we read both: `reach` for the day their allowlist carries it, `x-reach`
+/// for today, when it costs them nothing — which is what the `x-` prefix is
+/// for, in their own words: *"the point of the prefix is that the sixth needs no
+/// change here."* We never **write** this spelling.
+///
+/// ⏳ **Retire this when `reach` is in their `CATALOG_KEYS`** (routed
+/// 2026-10-20). Tolerance on input is cheap and the safe direction; a second
+/// spelling we emitted would be drift.
+pub const REACH_KEY_X: &str = "x-reach";
 
 /// The app catalog — the list rendered as the launcher grid.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -171,6 +216,16 @@ fn encode_entry(e: &AppEntry) -> entity_ecf::Value {
             entity_ecf::Value::Bool(true),
         ));
     }
+    // Last, and only when the app declared some reach: an app that reaches no
+    // network is the overwhelming majority (33 of the 37 apps `entity-apps`
+    // master catalogues use no network API at all), and those must keep the
+    // pre-existing bytes.
+    if !e.reach.is_offline() || e.reach.links {
+        fields.push((
+            entity_ecf::Value::Text(REACH_KEY.into()),
+            crate::app_reach::encode(&e.reach),
+        ));
+    }
     entity_ecf::Value::Map(fields)
 }
 
@@ -191,6 +246,9 @@ fn decode_entry(item: &ciborium::Value) -> AppEntry {
                 Some(crate::app_files::MANIFEST_KEY) => e.files = v.as_bool().unwrap_or(false),
                 Some(crate::apps::assets::MANIFEST_KEY) => e.assets = decode_bundle_names(v),
                 Some(crate::apps::workspace::MANIFEST_KEY) => e.workspace = v.as_bool().unwrap_or(false),
+                Some(REACH_KEY) => {
+                    e.reach = crate::app_reach::decode(v).unwrap_or(crate::app_reach::Reach::DENY)
+                }
                 _ => {}
             }
         }
@@ -349,6 +407,7 @@ mod tests {
                     files: true,
                     assets: vec!["guest".into(), "packages".into()],
                     workspace: true,
+                    reach: crate::app_reach::Reach::DENY,
                 },
                 // width-only cap (height fills), and no hints at all.
                 AppEntry {
@@ -409,6 +468,39 @@ mod tests {
             entries: vec![AppEntry { assets: Vec::new(), ..bare.entries[0].clone() }],
         };
         assert_eq!(no_assets.to_entity().data, legacy);
+
+        // Nor does a DENYING reach. 33 of the 37 catalogued bundles reach no
+        // network, so the default posture must not re-address a single catalog.
+        let denied = AppCatalog {
+            entries: vec![AppEntry {
+                reach: crate::app_reach::Reach::DENY,
+                ..bare.entries[0].clone()
+            }],
+        };
+        assert_eq!(denied.to_entity().data, legacy);
+    }
+
+    /// A declared reach survives the catalog round-trip, under the key §7
+    /// spells, with the origins normalized on the way in.
+    #[test]
+    fn a_declared_reach_is_encoded_under_the_convention_key_and_round_trips() {
+        use crate::app_reach::{Origins, Reach};
+        let declared = Reach {
+            connect: Some(Origins::Listed(vec!["https://api.weather.gov".into()])),
+            image: Some(Origins::Listed(vec!["https://gibs.earthdata.nasa.gov".into()])),
+            media: Some(Origins::Any),
+            links: false,
+        };
+        let c = AppCatalog {
+            entries: vec![AppEntry { id: "weather".into(), reach: declared.clone(), ..Default::default() }],
+        };
+        let data = c.to_entity().data;
+        let v: ciborium::Value = ciborium::from_reader(data.as_slice()).unwrap();
+        let entry = &v.as_map().unwrap()[0].1.as_array().unwrap()[0];
+        let keys: Vec<&str> = entry.as_map().unwrap().iter().filter_map(|(k, _)| k.as_text()).collect();
+        // By literal, not by the constant, so a rename is caught here.
+        assert!(keys.contains(&"reach"), "reach not encoded under its key: {keys:?}");
+        assert_eq!(AppCatalog::from_entity(&c.to_entity()).entries[0].reach, declared);
     }
 
     #[test]

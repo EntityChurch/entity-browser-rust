@@ -3594,6 +3594,85 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
 
 ## Apps & embedded programs
 
+- ⭐⭐ **`entity-apps`' `dist/` IS NOT IN THEIR REPO, AND A CENSUS TAKEN FROM IT GOES OUT WRONG
+  (2026-10-20, reproduced 2026-10-25).** They **stopped committing `dist/` on 2026-09-21**
+  (`065f6c86`). Any `dist/` you find beside this checkout is a local build at whatever commit
+  somebody last ran, and reading an app census off it produced a packet to two seats in which the
+  denominator (37 for **41**), the membership and the affected app set were all wrong.
+  ⚠ **Worse: their `build.py` rewrites `index.json` for every discovered app even when it builds no
+  bundles** — so a skipped or filtered invocation leaves a *current index over stale HTML*, and a
+  reader that skips missing files scores those apps as present-and-empty. ⇒ **build it at a named
+  commit** (`python3 build.py`; `SOURCE_ROOTS = ("games","apps")`) and print
+  `declared N / present M / missing [...]` before you believe anything. Measured figures and the
+  reproduction: `docs/agents/memory/method-how-we-measure.md`.
+- ⭐ **AN APP'S REACH IS NOT IN ITS BUNDLE, IN EITHER DIRECTION (measured 2026-10-25 over 41
+  bundles).** A host-literal scan of the built bytes scores **precision 4/7, recall 4/4** against
+  the publisher's own declaration — and the hits are not readings: `world-radio` is caught by **two**
+  hosts (a map ground, a vendored Leaflet comment) while playing **~14,000** broadcasters whose
+  addresses live in its `x-assets` dataset and appear nowhere in its text. The false positives are
+  *displayed* provenance strings (`source:`, `home:`) that survive minification. ⇒ **a host cannot
+  verify a reach declaration against a bundle** — do not build a gate that tries, and treat
+  `"any"` as the correct declaration for a dataset-driven app rather than a cop-out.
+  **The authority is the publisher's own table**: `entity-apps` `test/run.js` `NETWORKED`, gated
+  both ways, with `VENDORED_REMOTE` / `COMMENT_ONLY_ORIGINS` / `VENDORED_TEXT_ORIGINS` beside it for
+  the three populations of URL that are *not* reach.
+- ⚠ **The three v86 machines (`alpine`, `kolibri`, `tinycore`) have NO network, by design — do not
+  "fix" them.** v86 builds a NIC whether or not a page asks, but reaches nothing without a chosen
+  transport: `alpine` and `kolibri` choose none, and `tinycore`'s `relay_url:'fetch'` hands every
+  request to an adapter `fetch` **the page replaces** with a reader of its own bundled packages
+  (*"Nothing leaves the tab"*), with `dns_method:'static'` closing v86's only other egress.
+  `connect-src` denied is the posture they document and gate for. **We once advised them to declare
+  `"any"` here**, which would have been the widest possible grant to the three apps most carefully
+  built to leak nothing.
+
+- ⭐⭐ **THE `sandbox` ATTRIBUTE DOES NOT GOVERN THE NETWORK, AND FOR TWO YEARS NOTHING HERE DID
+  (measured 2026-10-20, two engines).** `app_sandbox`'s tokens govern origin, scripts, downloads,
+  forms, popups and top-navigation. A sandboxed, opaque-origin `srcdoc` frame with `allow-scripts`
+  and **no content-security policy reaches any CORS-permitting origin on the internet** — a
+  cross-origin `fetch`, image and audio, all three, in Firefox 149 and Chrome. That is not an
+  argument; it is `make csp-probe`'s **control arm**, and it is the pre-policy behaviour of every
+  app frame we ever shipped. `src/app_reach.rs` is the second mechanism; `tools/e2e/csp-probe/` is
+  the measurement. Four things about that mechanism that each cost a run to learn:
+  - **`'self'` is INERT in an opaque origin and naming it reads as a grant.** Every local source has
+    to be spelled (`data:`, `blob:`). Exactly the `allow="screen-wake-lock"`-without-`*` trap one
+    mechanism over: the obvious spelling is the one that silently denies.
+  - **A reach-derived CSP is a NETWORK policy and cannot be a CODE policy.** 37 of the 37 apps
+    `entity-apps` master catalogues are inline `<script>`, so `script-src 'unsafe-inline'` is forced
+    by the payload format. 0/37 need `'unsafe-eval'`, which is the one token that would make the
+    policy decorative — and a literal scan reports 1/37 because `odins-maze` logs the word.
+  - ⛔ **CSP inheritance NARROWS, and it will take the wasm apps with it.** A `srcdoc` document is a
+    local-scheme document and inherits the *embedding page's* policy. Measured: a frame **granted**
+    an origin could not reach it when the page said `connect-src 'none'`, and `WebAssembly.compile`
+    died too (`script-src blocked wasm-eval`) because the page's policy carried no
+    `'wasm-unsafe-eval'`. ⇒ **adding a page-level CSP to `index.html` is a change to every app's
+    granted reach and to the three v86 apps, and neither failure points at the page.**
+  - ⛔ **There is no report-only mode on this road.** A `<meta>` cannot carry
+    `Content-Security-Policy-Report-Only` — both engines ignore the tag **whole**: nothing blocked,
+    **zero violations reported**. So there is no measure-first posture for a `srcdoc` payload, and
+    "ship it in report-only and watch" is not available. Enforce or do not.
+- ⚠ **A by-URL payload cannot be policed by the host at all.** A `<meta>` policy is part of a
+  document, so it can be injected into a bundle we inline (`Srcdoc`). `Src` delivery serves a file
+  from our own origin where the only enforcement point is an **HTTP response header** — the
+  deployer's server, not us. Gated as `only_the_inlined_tier_can_carry_a_policy`, because the next
+  payload kind delivered by URL inherits the limit.
+- ⚠ **`entity-apps`' bundles come in exactly TWO head shapes and the rare one is the one that
+  matters.** 34 of 37 open `<!doctype html><html><head><meta charset>`; `alpine`, `kolibri` and
+  `tinycore` have **no `<html>` and no `<head>` tag at all**. An injector that only knew about
+  `<head>` would have left exactly the three WebSocket-opening apps unpoliced. And the policy goes
+  **after** the charset declaration, not before: a 19-origin policy is ~600 bytes and can push
+  `<meta charset>` out of the browser's 1024-byte sniffing window.
+- ⚠ **`build.py` drops any manifest key that is not in its ten-key allowlist or the `x-` family**,
+  so a convention key authored without the prefix (`reach:`) vanishes before any host sees it. We
+  read both spellings and write only the unprefixed one; the tolerance is dated in
+  `apps/format.rs::REACH_KEY_X` with its retirement condition.
+- ⚠ **An app's reach has THREE sources and only one of them is in its source.** A literal in the
+  bundle (`weather`); **the app's own dataset** (`world-radio`: ~62,000 broadcasters out of
+  `x-assets`); and **a URL the person types at run time** (the three v86 apps' relay). A static
+  declaration can only express the last two as `"any"`, and a gate on origin literals would refuse
+  four apps for *displaying an attribution* — `alpine`/`kolibri`/`tinycore`/`eterm` name third-party
+  hosts in `home:`/`source:` fields that are never fetched, and one is a parser base
+  (`http://mirror.invalid/`). So the ingest **warns** and never refuses.
+
 - ⭐⭐ **A RUNNING APP WAS TORN DOWN BY ANOTHER WINDOW'S DOWNLOAD — and the gate that fixed the
   first instance a week earlier could not see it, because it named the WRITER instead of the
   CONDITION (2026-09-18, reported from a live desktop).** Start a VM in the Apps window, open

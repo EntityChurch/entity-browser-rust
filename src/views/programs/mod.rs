@@ -238,6 +238,11 @@ impl WindowView for ProgramsWindow {
             game_id: program.key.to_string(),
             game_name: program.name.to_string(),
             bundle_html: String::new(), // ignored for `Src` delivery
+            // Also ignored for `Src` delivery — a served document's policy is
+            // an HTTP header, not a `<meta>` we can inject (see the delivery
+            // match in `dom::games`). A compute program has no reach anyway:
+            // §7 gives `compute-program` no network except host-provided ports.
+            reach: crate::app_reach::Reach::DENY,
             delivery: crate::dom::games::AppDelivery::Src(format!(
                 "index.html?app-host={}",
                 program.key

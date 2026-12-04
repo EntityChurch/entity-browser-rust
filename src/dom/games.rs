@@ -515,6 +515,16 @@ pub struct GamesHostConfig {
     /// The self-contained bundle HTML — used as the iframe `srcdoc` when
     /// `delivery` is [`AppDelivery::Srcdoc`]; ignored for [`AppDelivery::Src`].
     pub bundle_html: String,
+    /// The network reach **granted** to this app (catalog `reach`, §7 of
+    /// `PROPOSAL-APP-CONVENTION-APPLICATION`). The frame derives its
+    /// content-security policy from this and nothing else, so the default —
+    /// [`Reach::DENY`](crate::app_reach::Reach::DENY) — is an app that cannot
+    /// contact the network at all.
+    ///
+    /// ⚠ **Granted, not declared.** Today the two are the same value because
+    /// there is no consent surface yet; when there is one, this field is what
+    /// it writes, and `app_reach` does not need to change.
+    pub reach: crate::app_reach::Reach,
     /// How `bundle_html` (or a served URL) reaches the iframe. See [`AppDelivery`].
     pub delivery: AppDelivery,
     /// The opaque saved-state JSON read at render time (empty = none).
@@ -809,8 +819,30 @@ pub fn render_player(
     // Delivery: srcdoc keeps a self-contained bundle same-document (no fetch);
     // src loads a served loader shell that fetches its own (multi-MB) wasm — the
     // only way to carry an L5 WASM-entity-peer payload (review G1).
+    //
+    // THE NETWORK POLICY — a THIRD mechanism, after `sandbox` and `allow`.
+    //
+    // `sandbox` governs origin, scripts, downloads, forms, popups and
+    // top-navigation and **does not govern outbound `fetch`**: an
+    // opaque-origin frame can reach any CORS-permitting origin on the
+    // internet, and until this line ours did. The derivation, the measured
+    // floor and every reason are in `crate::app_reach`, which `make test`
+    // reaches — the same reason the sandbox tokens live in `app_sandbox`.
+    //
+    // **Only the `Srcdoc` tier can be policed from here, and that is not a
+    // shortcut.** A `<meta http-equiv>` policy is part of the document, so it
+    // can be injected into a bundle we are already inlining. `Src` delivery
+    // serves a URL from our own origin, where the document is a file on disk
+    // and the only enforcement point is an HTTP response header — the
+    // deployer's server, not us. So the L5 tier keeps the policy of the page
+    // that serves it, and the asymmetry is real rather than an oversight:
+    // gated by `only_the_inlined_tier_can_carry_a_policy`.
     match &cfg.delivery {
-        AppDelivery::Srcdoc => util::set_attr(&frame, "srcdoc", &cfg.bundle_html),
+        AppDelivery::Srcdoc => util::set_attr(
+            &frame,
+            "srcdoc",
+            &crate::app_reach::policed_document(&cfg.delivery, &cfg.bundle_html, &cfg.reach),
+        ),
         AppDelivery::Src(url) => util::set_attr(&frame, "src", url),
     }
     util::append(&stage, &frame);

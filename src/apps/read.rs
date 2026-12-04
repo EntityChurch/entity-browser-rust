@@ -26,7 +26,11 @@ pub fn read_app_set(peers: &Peers, peer_id: &str, set: &str) -> Option<IngestedA
         })
         .collect();
     let assets = read_asset_bundles(peers, peer_id, set, &catalog);
-    Some(IngestedApps { catalog, bundles, assets })
+    // No reach census on this path: it reads apps back out of the TREE, where
+    // the declaration is already on each entry. The tally is a property of an
+    // ingest from a publisher's `dist/`, not of a tree read, so it stays zero —
+    // and zero is silent, which is correct here and only here.
+    Some(IngestedApps { catalog, bundles, assets, reach: Default::default() })
 }
 
 /// Every declared asset bundle's index and content closure, read back off the

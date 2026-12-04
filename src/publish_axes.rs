@@ -645,6 +645,7 @@ mod tests {
                 },
                 bundles: vec![("demo".to_string(), AppBundle::new("<html></html>"))],
                 assets: vec![],
+                reach: Default::default(),
             },
         );
         sets
