@@ -1323,14 +1323,15 @@ pub async fn folders_shared_with(
     Ok(out)
 }
 
-/// [`folders_shared_with`], and on a `not-shared` **one `connect:renew` and one
-/// more ask** — so a folder `owner` shared after we connected is found without
-/// the person reconnecting (`B-104`; core §4.4).
+/// [`folders_shared_with`], then **one `connect:renew` and one more ask** — so
+/// a folder `owner` shared after we connected is found without the person
+/// reconnecting (`B-104`; core §4.4).
 ///
-/// `renew` is only awaited on that refusal, so a peer that answered costs no
-/// round trip. A renew that fails (not connected, an endpoint with no slot)
-/// leaves the **original** refusal standing: the person is told what the peer
-/// said, not why our retry could not run.
+/// `renew` is awaited after a refused listing AND after a granted one (the
+/// note in the body says why the second cannot be skipped). A renew that fails
+/// (not connected, an endpoint with no slot) leaves the **original** answer
+/// standing — the refusal, or what the first ask listed: the person is told
+/// what the peer said, not why our retry could not run.
 pub async fn folders_shared_with_renewing<R>(
     dispatch: &DispatchHandle,
     owner: &str,
@@ -1340,7 +1341,22 @@ pub async fn folders_shared_with_renewing<R>(
 where
     R: std::future::Future<Output = Result<String, String>>,
 {
+    // ⛔ **A GRANTED listing renews too** (B-132). Every share grants the
+    // shares prefix, so once `owner` has ANY share our handshake covers — a
+    // public feed, a file offer, an earlier folder — the listing succeeds, and
+    // the kernel lists only the records our grant covers: a folder shared after
+    // we connected is simply ABSENT, never refused. Absence after a granted
+    // listing cannot be told from *nothing new is shared*, so the only read
+    // that finds it renews once regardless. The cost: one renew per call — one
+    // per peer per `folder_sync` tick, plus each Shared-with-me load.
     match folders_shared_with(dispatch, owner, me).await {
+        Ok(found) => match renew.await {
+            Ok(_) => folders_shared_with(dispatch, owner, me).await,
+            Err(why) => {
+                tracing::debug!(owner, %why, "shared-with-me: renew did not run; keeping what was read");
+                Ok(found)
+            }
+        },
         Err(refused @ crate::remote_read::RemoteReadError::NotShared { .. }) => match renew.await {
             Ok(_) => folders_shared_with(dispatch, owner, me).await,
             Err(why) => {
@@ -1348,7 +1364,7 @@ where
                 Err(refused)
             }
         },
-        other => other,
+        Err(other) => Err(other),
     }
 }
 
@@ -1812,6 +1828,65 @@ mod two_peer_tests {
         read_peer_folder(&dispatch_b, &pid_owner, &second)
             .await
             .expect("the second folder's files list — its grant reached the kernel");
+
+        for h in [h_a, h_b] {
+            h.abort();
+        }
+    }
+
+    /// ⛔ **A folder shared after connecting, by an owner who ALREADY shares
+    /// something our handshake covers** (B-132). The public feed share grants
+    /// the shares prefix, so the listing is let through — and lists only what
+    /// the stale grant covers, so the new folder's record is ABSENT, not
+    /// refused (measured: the listing held only the feed's manifest). The
+    /// renewing read must renew on a granted listing, not only a refused one.
+    ///
+    /// **Falsifier:** the plain read, after the folder share, finds nothing.
+    #[tokio::test]
+    async fn a_folder_shared_after_connecting_is_found_when_the_listing_was_already_granted() {
+        let registry = MemoryTransportRegistry::new();
+        let (owner, pid_owner, h_a) = spawn_peer_on_registry(registry.clone());
+        let (reader, pid_reader, h_b) = spawn_peer_on_registry(registry.clone());
+        tokio::task::yield_now().await;
+        let dispatch_a = owner.dispatch_handle(&pid_owner).expect("the owner is routed");
+        let writer = owner.writer_handle_for(&pid_owner).expect("a writer");
+        let mut sync = crate::share::ShareSync::new(&owner, &pid_owner);
+
+        // ── Before B connects: the owner's feed goes public (the composer's default).
+        assert!(crate::feed_disclosure::apply_default(&owner, &writer, &pid_owner, NOW));
+        settle(&mut sync, &owner).await;
+        tokio::time::timeout(Duration::from_secs(2), reader.connect_peer(&pid_reader, format!("memory://{pid_owner}")))
+            .await
+            .expect("connect_peer timed out")
+            .expect("connect_peer must succeed");
+        let dispatch_b = reader.dispatch_handle(&pid_reader).expect("the reader is routed");
+
+        // ── THEN a folder, shared with B.
+        let folder = create_folder(&dispatch_a, "Holiday").await.expect("a folder").id;
+        let share = crate::share::Share::folder(
+            &pid_owner,
+            &folder,
+            "Holiday",
+            vec![crate::share::AudienceMember::direct(&pid_reader, NOW)],
+            NOW,
+        );
+        crate::share::publish_share(&writer, &pid_owner, &share).expect("encodes");
+        settle(&mut sync, &owner).await;
+
+        let plain = folders_shared_with(&dispatch_b, &pid_owner, &pid_reader)
+            .await
+            .expect("the listing is granted by the public feed share");
+        assert!(plain.is_empty(), "the handshake grant predates the folder share, so the plain read finds nothing");
+
+        let found = folders_shared_with_renewing(
+            &dispatch_b,
+            &pid_owner,
+            &pid_reader,
+            reader.renew_peer(&pid_reader, &pid_owner),
+        )
+        .await
+        .expect("renewed, the folder lists");
+        assert_eq!(found.iter().map(|f| f.folder_id.clone()).collect::<Vec<_>>(), vec![folder]);
 
         for h in [h_a, h_b] {
             h.abort();

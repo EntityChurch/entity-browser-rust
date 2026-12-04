@@ -117,3 +117,4 @@ AGENTS.local.md
 # Native build output. Swept into git by accident in 5fae37b5 (2026-11-04), untracked 2026-11-11.
 /target-native
 /.build.lock
+/.preview/

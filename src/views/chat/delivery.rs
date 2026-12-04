@@ -99,7 +99,7 @@
 //! pool, so WebSocket, WebRTC, and the in-process memory transport are identical.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use entity_capability::ResourceTarget;
@@ -118,6 +118,24 @@ use crate::peers::Peers;
 /// the direction the reactive path misses over WebRTC (the A3 finding — see the
 /// module doc). The reactive follow path (Direct arm) rides alongside it.
 const POLL_EVERY: u32 = 12;
+
+/// Polls between two `connect:renew`s to the same refusing participant.
+///
+/// ⛔ **Why a refusal renews at all:** the conversation's grant is a share the
+/// other side authors when THEY bind (`Share::conversation`), and the kernel
+/// unions a peer's grants at the handshake. Two people who connected first and
+/// opened the conversation second — the order a person does it in — hold a
+/// handshake grant that predates the share, so every listing is refused until
+/// the connection is renewed (`B-104`'s road; `file_offer::list_offers_renewing`
+/// for offers). `pump` used to drop the refusal and poll the stale grant forever:
+/// `make e2e-webrtc-meet` red with both channels open (B-132).
+///
+/// ⚠ **Bounded, not once:** unlike an offer list, the other person may bind
+/// seconds or minutes after us, so a renew made before their share exists is
+/// answered with the same refusal and a one-shot would strand the conversation.
+/// 10 polls ≈ 2 s at 60 fps: a bounded re-handshake rate per conversation, and
+/// none at all once the listing is served.
+const RENEW_EVERY_POLLS: u64 = 10;
 
 /// Drives delivery for one bound conversation on one local peer.
 pub struct ChatDelivery {
@@ -149,6 +167,13 @@ pub struct ChatDelivery {
     in_flight: HashSet<String>,
     /// Frame counter for the poll throttle.
     poll_tick: u32,
+    /// Poll cycles run so far — the clock [`RENEW_EVERY_POLLS`] is counted on.
+    polls: u64,
+    /// Participants whose listing was refused (403), reported by `list_remote`.
+    refused_tx: UnboundedSender<String>,
+    refused_rx: UnboundedReceiver<String>,
+    /// The poll cycle each participant was last renewed at.
+    last_renew: HashMap<String, u64>,
     /// Whether the one-shot establishment warm-up (a single listing per remote)
     /// has fired. Done once, at the first `pump`, to trigger lazy WebRTC
     /// establishment at bind rather than waiting for the first poll cycle.
@@ -168,6 +193,7 @@ impl ChatDelivery {
     pub fn new(local_pid: String, conversation_id: String, participants: Vec<String>) -> Self {
         let (notified_tx, notified_rx) = unbounded_channel();
         let (fetched_tx, fetched_rx) = unbounded_channel();
+        let (refused_tx, refused_rx) = unbounded_channel();
         let remote = participants
             .into_iter()
             .filter(|p| p != &local_pid)
@@ -184,6 +210,10 @@ impl ChatDelivery {
             seen: HashSet::new(),
             in_flight: HashSet::new(),
             poll_tick: 0,
+            polls: 0,
+            refused_tx,
+            refused_rx,
+            last_renew: HashMap::new(),
             warmed: false,
         }
     }
@@ -262,9 +292,30 @@ impl ChatDelivery {
         self.poll_tick = self.poll_tick.wrapping_add(1);
         if self.poll_tick >= POLL_EVERY {
             self.poll_tick = 0;
+            self.polls += 1;
             for participant in &self.remote {
                 self.list_remote(peers, participant);
             }
+        }
+
+        // (a') a refused listing renews that connection — at most once every
+        // RENEW_EVERY_POLLS per participant (see the constant for why both the
+        // renew and the bound). The next poll reads under the renewed grant.
+        while let Ok(participant) = self.refused_rx.try_recv() {
+            let due = self
+                .last_renew
+                .get(&participant)
+                .is_none_or(|at| self.polls.saturating_sub(*at) >= RENEW_EVERY_POLLS);
+            if !due {
+                continue;
+            }
+            self.last_renew.insert(participant.clone(), self.polls);
+            let renew = peers.renew_peer(&self.local_pid, &participant);
+            spawn(async move {
+                if let Err(why) = renew.await {
+                    tracing::debug!(peer = %participant, %why, "chat delivery: renew did not run");
+                }
+            });
         }
 
         // (b) drain discovered paths → spawn a cross-peer fetch for each new one.
@@ -329,12 +380,22 @@ impl ChatDelivery {
             resource_opts(&prefix),
         );
         let sink = self.notified_tx.clone();
+        let refused = self.refused_tx.clone();
+        let participant = participant.to_string();
         spawn(async move {
             if let Ok(hr) = list.await {
-                if hr.status == 200 {
-                    for name in listing_child_names(&hr.result) {
-                        let _ = sink.send(format!("{prefix}{name}"));
+                match crate::remote_read::classify(hr.status, &prefix) {
+                    crate::remote_read::ReadOutcome::Served => {
+                        for name in listing_child_names(&hr.result) {
+                            let _ = sink.send(format!("{prefix}{name}"));
+                        }
                     }
+                    crate::remote_read::ReadOutcome::Refused(
+                        crate::remote_read::RemoteReadError::NotShared { .. },
+                    ) => {
+                        let _ = refused.send(participant);
+                    }
+                    _ => {}
                 }
             }
         });

@@ -29,6 +29,149 @@ select optgroup {
     color: var(--text, #e0e0e0);
 }
 
+/* A button that reads as text until hovered (`ButtonKind::Plain`). */
+.btn-plain {
+    background: transparent;
+    border: none;
+    color: inherit;
+    font: inherit;
+    padding: 4px 6px;
+    border-radius: 4px;
+    cursor: pointer;
+    text-align: start;
+}
+.btn-plain:hover { background: var(--surface-hover, #2f2f52); }
+.btn-plain:focus-visible { outline: 2px solid var(--accent, #7aa2f7); outline-offset: 1px; }
+.btn-plain[disabled] { opacity: .45; cursor: default; background: transparent; }
+
+/* ── The file manager (`B-131`) ─────────────────────────────────────────────
+   A sidebar of places beside one pane: toolbar, breadcrumb, list, foot.
+   Standard OS shape on purpose — a person should not have to learn it. */
+.fm-wrap { container-type: inline-size; }
+.fm {
+    display: grid;
+    grid-template-columns: minmax(150px, 190px) 1fr;
+    gap: 12px;
+    min-height: 360px;
+}
+.fm-side {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    border-inline-end: 1px solid var(--border, #333);
+    padding-inline-end: 8px;
+}
+.fm-side .btn-plain {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 6px 8px;
+}
+.fm-side .btn-plain[aria-pressed="true"] {
+    background: var(--selected-bg, #2a3a5e);
+    color: var(--text, #e0e0e0);
+}
+.fm-side-count { margin-inline-start: auto; font-size: 11px; color: var(--text-dim, #888); }
+.fm-side-group {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: .04em;
+    color: var(--text-dim, #888);
+    margin: 12px 8px 4px;
+}
+.fm-main { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.fm-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.fm-toolbar .fm-spacer { flex: 1 1 auto; }
+.fm-tool-icon, .fm-icon { display: inline-flex; flex: 0 0 auto; }
+.fm-toolbar .btn-plain { display: inline-flex; align-items: center; gap: 6px; }
+.fm-search {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--text-dim, #888);
+    min-width: 160px;
+    flex: 0 1 240px;
+}
+.fm-search input { margin: 0; }
+.fm-kinds { display: flex; flex-wrap: wrap; gap: 4px; }
+.fm-crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; font-size: 13px; }
+.fm-crumb-sep { color: var(--text-faint, #666); padding: 0 2px; }
+.fm-crumb-here { padding: 4px 6px; font-weight: 600; }
+.fm-list { width: 100%; border-collapse: collapse; font-size: 13px; }
+.fm-list th {
+    text-align: start;
+    font-weight: normal;
+    font-size: 11px;
+    color: var(--text-dim, #888);
+    padding: 4px 6px;
+    border-bottom: 1px solid var(--border, #333);
+}
+.fm-list td { padding: 3px 6px; border-bottom: 1px solid var(--border, #2a2a3e); vertical-align: middle; }
+.fm-list tr:hover td { background: var(--surface-hover, #23233f); }
+.fm-list .fm-num { text-align: end; white-space: nowrap; color: var(--text-muted, #aaa); width: 1%; padding-inline-end: 16px; }
+.fm-list .fm-kind { white-space: nowrap; color: var(--text-muted, #aaa); width: 1%; padding-inline-end: 16px; }
+.fm-list td:last-child { width: 1%; white-space: nowrap; }
+/* Row actions appear on the row a person points at or tabs into, as in every
+   desktop file manager; a touch screen has no hover, so there they stay. */
+@media (hover: hover) {
+    .fm-list tbody tr .fm-actions { opacity: 0; }
+    .fm-list tbody tr:hover .fm-actions,
+    .fm-list tbody tr:focus-within .fm-actions { opacity: 1; }
+}
+.fm-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.fm-name .btn-plain { display: inline-flex; align-items: center; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
+.fm-name-text { display: flex; flex-direction: column; min-width: 0; }
+.fm-detail { font-size: 11px; color: var(--text-dim, #888); }
+.fm-actions { display: flex; flex-wrap: nowrap; align-items: center; justify-content: flex-end; gap: 2px; }
+.fm-actions .btn-plain { font-size: 12px; color: var(--text-muted, #aaa); padding: 2px 6px; }
+.fm-actions .btn-plain.fm-danger { color: var(--status-err, #f66); }
+.fm-actions details { position: relative; margin: 0; }
+.fm-actions summary { list-style: none; cursor: pointer; font-size: 12px; color: var(--text-muted, #aaa); padding: 2px 6px; border-radius: 4px; }
+.fm-actions summary::-webkit-details-marker { display: none; }
+.fm-actions summary:hover { background: var(--surface-hover, #2f2f52); }
+.fm-actions details[open] > div {
+    position: absolute;
+    inset-inline-end: 0;
+    z-index: 3;
+    display: flex;
+    flex-direction: column;
+    min-width: 170px;
+    padding: 4px;
+    background: var(--surface, #2a2a4e);
+    border: 1px solid var(--border-strong, #3a3a5e);
+    border-radius: 6px;
+}
+.fm-icon[data-kind="folder"] { color: var(--accent, #7aa2f7); }
+.fm-icon[data-kind="folder"] .fill { fill: currentColor; fill-opacity: .22; }
+.fm-icon[data-kind="picture"] { color: var(--status-ok, #9ece6a); }
+.fm-icon[data-kind="spreadsheet"] { color: var(--accent-green, #73daca); }
+.fm-icon[data-kind="presentation"], .fm-icon[data-kind="video"] { color: var(--status-warn, #e0af68); }
+.fm-icon[data-kind="sound"] { color: var(--accent-2, #bb9af7); }
+.fm-icon[data-kind="code"] { color: var(--status-info, #7dcfff); }
+.fm-icon[data-kind="document"], .fm-icon[data-kind="archive"], .fm-icon[data-kind="other"] { color: var(--text-muted, #aaa); }
+.fm-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 8px;
+    border: 1px solid var(--border-strong, #3a3a5e);
+    border-radius: 6px;
+    background: var(--surface-sunken, #12122a);
+}
+.fm-foot input { flex: 1 1 200px; margin: 0; }
+.fm-foot-text { flex: 1 1 auto; }
+.fm-status { font-size: 12px; color: var(--text-dim, #888); }
+.fm-wrap[data-drop-over] .fm-main { outline: 2px dashed var(--accent, #7aa2f7); outline-offset: 4px; }
+@container (max-width: 560px) {
+    .fm { grid-template-columns: 1fr; }
+    .fm-side { flex-direction: row; flex-wrap: wrap; border-inline-end: none; border-bottom: 1px solid var(--border, #333); padding: 0 0 6px; }
+    .fm-side .btn-plain { width: auto; }
+    .fm-side-group { display: none; }
+    .fm-list .fm-kind, .fm-list th.fm-kind { display: none; }
+}
+
 .chat-start-error {
     font-size: 12px;
     color: var(--status-err, #f66);

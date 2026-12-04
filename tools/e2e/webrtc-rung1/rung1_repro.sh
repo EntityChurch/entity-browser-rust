@@ -92,6 +92,11 @@ CORE=../entity-core-rust
 SIG="${SIG:-$CORE/target/debug/entity-signaling-node}"
 DISTPORT=$(( 8092 + STRIDE ))
 WSPORT=$(( 4071 + STRIDE ))
+# The node's native `--listen` (cross-peer `execute`) defaults to a FIXED 4050, so
+# without this a second slot's node exits `bind failed: 0.0.0.0:4050` while slot 0
+# (or a preview's slot 7) is up — slots were independent for every port but this
+# one (2026-11-12, B-132: full-flow on slot 8 beside a preview on slot 7, 0/6).
+NODE_LISTEN_PORT=$(( 4050 + STRIDE ))
 PORT_A=$(( 4446 + STRIDE ))
 PORT_B=$(( 4447 + STRIDE ))
 SCRATCH="$(dirname "$0")"
@@ -107,7 +112,16 @@ export RTC_SLOT SFX STRIDE CTR_A CTR_B
 # today's values as the defaults, so a bare `python3 spike_*.py` still works.
 export RTC_A_BASE="http://localhost:$PORT_A"
 export RTC_B_BASE="http://localhost:$PORT_B"
-export RTC_APP="http://host.containers.internal:$DISTPORT"
+# RIG_APP_EXTERNAL=<url> — the app is ALREADY served by somebody else (`make preview`
+# serves a whole deployment, one port per origin), so this rig starts no dist server
+# and the spikes load that URL. RTC_ADD_HOST=<name> adds `--add-host <name>:host-gateway`
+# to both browsers, so a name the host resolves to itself (its short hostname) reaches
+# the host from inside the bridge too — one origin string for every viewer (B-132).
+# Both empty = every gate exactly as before.
+RIG_APP_EXTERNAL="${RIG_APP_EXTERNAL:-}"
+ADD_HOST=()
+[ -n "${RTC_ADD_HOST:-}" ] && ADD_HOST=(--add-host "$RTC_ADD_HOST:host-gateway")
+export RTC_APP="${RIG_APP_EXTERNAL:-http://host.containers.internal:$DISTPORT}"
 export RTC_NODE_WS="ws://host.containers.internal:$WSPORT"
 export RTC_NODE_LOG="$NODE_LOG"
 # A STABLE NODE IDENTITY, so a restart is a restart and not a different node.
@@ -251,7 +265,7 @@ start_node() {
 	# the evidence for everything that happened before it — including the
 	# deposits the restart is supposed to be measured against.
 	RUST_LOG=info,entity_signaling=debug,entity_peer=debug nohup "$SIG" \
-		--ws-listen 0.0.0.0:$WSPORT --open --keypair "$NODE_KEYPAIR" "${reflect[@]}" \
+		--ws-listen 0.0.0.0:$WSPORT --listen 0.0.0.0:$NODE_LISTEN_PORT --open --keypair "$NODE_KEYPAIR" "${reflect[@]}" \
 		>>"$NODE_LOG" 2>&1 &
 	record_pid node $!
 	# Wait for THIS start's banner rather than sleeping: a fixed sleep makes a
@@ -335,7 +349,9 @@ trap 'rm -f "$LOCK"' EXIT
 stop_ours node "entity-signaling-node --ws-listen 0.0.0.0:$WSPORT"
 stop_ours dist "http.server $DISTPORT"
 sleep 0.4
-for probe in "$WSPORT:signaling node" "$DISTPORT:dist server"; do
+PROBES=("$WSPORT:signaling node")
+[ -n "$RIG_APP_EXTERNAL" ] || PROBES+=("$DISTPORT:dist server")
+for probe in "${PROBES[@]}"; do
   pport=${probe%%:*}; pwhat=${probe#*:}
   if ss -ltn "sport = :$pport" 2>/dev/null | grep -q LISTEN; then
     echo "!! :$pport (slot $RTC_SLOT's $pwhat) is held by a process this rig did not start."
@@ -361,7 +377,7 @@ done
 # §6.x refusal is attributable rather than mistaken for the network path.
 # (worker bundle is unhashed; the app bundle is content-hashed, so assert on the
 # stable worker wasm + index.html — the rig is worker-mode, so both are needed.)
-{ [ -f dist/entity-worker_bg.wasm ] && [ -f dist/index.html ]; } || \
+[ -n "$RIG_APP_EXTERNAL" ] || { [ -f dist/entity-worker_bg.wasm ] && [ -f dist/index.html ]; } || \
   { echo "!! dist/ not built — run 'make wasm' first (both peers load it)"; exit 1; }
 CORE_SHA=$(git -C "$CORE" rev-parse --short HEAD 2>/dev/null || echo "unknown")
 CORE_DIRTY=$(git -C "$CORE" status --porcelain 2>/dev/null | head -1)
@@ -401,8 +417,8 @@ elif [ "$TOPOLOGY" = "split" ]; then
   echo ">> TOPOLOGY=split — one ISOLATED network per browser (the NAT negative control)"
   podman network exists "$NET_A" || podman network create --opt isolate=true "$NET_A" >/dev/null
   podman network exists "$NET_B" || podman network create --opt isolate=true "$NET_B" >/dev/null
-  podman container exists "$CTR_A" || podman run -d --rm --name "$CTR_A" --network "$NET_A" -p $PORT_A:4444 "$IMG_A" >/dev/null
-  podman container exists "$CTR_B" || podman run -d --rm --name "$CTR_B" --network "$NET_B" -p $PORT_B:4444 "$IMG_B" >/dev/null
+  podman container exists "$CTR_A" || podman run -d --rm --name "$CTR_A" --network "$NET_A" "${ADD_HOST[@]}" -p $PORT_A:4444 "$IMG_A" >/dev/null
+  podman container exists "$CTR_B" || podman run -d --rm --name "$CTR_B" --network "$NET_B" "${ADD_HOST[@]}" -p $PORT_B:4444 "$IMG_B" >/dev/null
 else
   echo ">> shared bridge network"
   podman network exists "$NET" || podman network create "$NET" >/dev/null
@@ -411,8 +427,8 @@ else
   # presents as a session that starts and then goes away mid-run. Harmless to
   # Firefox, so it is unconditional rather than a branch that only the mixed rig
   # exercises.
-  podman container exists "$CTR_A" || podman run -d --rm --name "$CTR_A" --shm-size=2g --network "$NET" -p $PORT_A:4444 "$IMG_A" >/dev/null
-  podman container exists "$CTR_B" || podman run -d --rm --name "$CTR_B" --shm-size=2g --network "$NET" -p $PORT_B:4444 "$IMG_B" >/dev/null
+  podman container exists "$CTR_A" || podman run -d --rm --name "$CTR_A" --shm-size=2g --network "$NET" "${ADD_HOST[@]}" -p $PORT_A:4444 "$IMG_A" >/dev/null
+  podman container exists "$CTR_B" || podman run -d --rm --name "$CTR_B" --shm-size=2g --network "$NET" "${ADD_HOST[@]}" -p $PORT_B:4444 "$IMG_B" >/dev/null
 fi
 for p in $PORT_A $PORT_B; do
   for i in $(seq 1 30); do curl -s -m2 localhost:$p/status 2>/dev/null | grep -q '"ready": *true' && break; sleep 1; done
@@ -495,6 +511,9 @@ if ss -ltn "sport = :$DISTPORT" 2>/dev/null | grep -q LISTEN; then
   echo "   Run in another slot:   make <target> RTC_SLOT=1"
   exit 1
 fi
+if [ -n "$RIG_APP_EXTERNAL" ]; then
+  echo ">> app served externally: $RIG_APP_EXTERNAL (no dist server)"
+else
 nohup python3 -m http.server $DISTPORT --directory "${RIG_DIST:-dist}" >"$DIST_LOG" 2>&1 &
 record_pid dist $!
 sleep 1
@@ -503,6 +522,7 @@ sleep 1
 if ! curl -s -m 3 -o /dev/null "http://localhost:$DISTPORT/index.html"; then
   echo "!! the dist server on :$DISTPORT did not come up — see $DIST_LOG"
   exit 1
+fi
 fi
 
 if [ "$TOPOLOGY" = "nat" ]; then

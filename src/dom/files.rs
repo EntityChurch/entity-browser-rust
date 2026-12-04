@@ -19,18 +19,7 @@ use crate::views::files::{self, AddInbox, Inbox};
 
 use web_sys::Element;
 
-pub(crate) fn place_label(place: Place) -> String {
-    crate::i18n::t(
-        match place {
-            Place::MyFiles => "files.place_my_files",
-            Place::AppFiles => "files.place_app_files",
-            Place::Saves => "files.place_saves",
-            Place::Workspace => "files.place_workspace",
-            Place::Offered => "files.place_offered",
-        },
-        &[],
-    )
-}
+pub(crate) use crate::views::files::place_label;
 
 fn place_hint(place: Place) -> String {
     crate::i18n::t(
@@ -47,132 +36,72 @@ fn place_hint(place: Place) -> String {
 
 pub fn render(container: &Element, output: &FilesOutput, ctx: &DomCtx, inbox: Inbox, adds: AddInbox) {
     util::clear_children(container);
-    let wrapper = util::create_element_with_class("div", "files");
+    let wrapper = util::create_element_with_class("div", "files fm-wrap");
     wrapper.set_attribute("style", theme::SECTION).ok();
     wrapper.set_attribute("data-field", "files-window").ok();
 
-    let header = util::create_element("div");
-    header.set_attribute("style", theme::HEADER_ROW).ok();
-    let h2 = util::create_element("h2");
-    h2.set_attribute("style", theme::TITLE_INLINE).ok();
-    util::set_text(&h2, &crate::i18n::t("window.files", &[]));
-    util::append(&header, &h2);
-    util::append(&wrapper, &header);
+    // ⭐ `B-131` — the standard shape: places on the left, one pane on the right.
+    let fm = util::create_element_with_class("div", "fm");
+    util::append(&wrapper, &fm);
+    util::append(&fm, &render_sidebar(output, ctx));
+    let main = util::create_element_with_class("div", "fm-main");
+    util::append(&fm, &main);
 
-    let bar = components::filter_bar();
-    bar.set_attribute("data-field", "files-places").ok();
-    for (place, count) in &output.counts {
-        let chip = components::filter_chip(
-            ctx,
-            &place_label(*place),
-            *count,
-            output.shared.is_none() && *place == output.place,
-            files::PLACE_EVENT,
-            place.key(),
-        );
-        util::append(&bar, &chip);
-    }
-    // ⭐ *Shared with me* — last, because it is the one chip that is not this
-    // device's. ⛔ Its count is drawn only once every peer asked has answered:
-    // a `0` while they are still answering is a claim about their folders that
-    // nobody has made.
-    let label = crate::i18n::t("files.place_shared_with_me", &[]);
-    let found = output.shared.as_ref().map(|s| {
-        s.owners.iter().map(|(_, _, l)| if let Load::Ready(f) = l { f.len() } else { 0 }).sum::<usize>()
-    });
-    let chip = components::filter_chip(
-        ctx,
-        &label,
-        found.unwrap_or(0),
-        output.shared.is_some(),
-        files::shared::SHARED_EVENT,
-        "shared-with-me",
-    );
-    if output.shared.as_ref().map_or(true, |s| s.loading()) {
-        util::set_text(&chip, &label);
-    }
-    util::append(&bar, &chip);
-    util::append(&wrapper, &bar);
-
-    if let Some(shared) = &output.shared {
+    let notice = |parent: &Element| {
         if let Some(notice) = &output.notice {
             let el = match notice {
                 FilesNotice::Info(msg) => components::success(msg),
                 FilesNotice::Error(msg) => components::error(msg),
             };
             el.set_attribute("data-field", "files-notice").ok();
-            util::append(&wrapper, &el);
+            el.set_attribute("role", "status").ok();
+            util::append(parent, &el);
         }
-        render_shared(&wrapper, shared, ctx);
+    };
+
+    if let Some(shared) = &output.shared {
+        notice(&main);
+        render_shared(&main, shared, ctx);
         util::append(container, &wrapper);
         return;
     }
 
-    let hint_row = util::create_element("div");
-    hint_row.set_attribute("style", theme::ROW_INLINE).ok();
-    let hint = util::create_element("p");
-    hint.set_attribute("style", theme::HINT).ok();
-    hint.set_attribute("data-field", "files-place-hint").ok();
-    util::set_text(&hint, &place_hint(output.place));
-    util::append(&hint_row, &hint);
-    // Everything in this place, as one archive a person can open anywhere: a
-    // `.zip` first, because it is the one every desktop opens by double-click
-    // (Windows 10's Explorer cannot open a `.tar.gz`).
-    if !output.rows.is_empty() {
-        for (key, field, event) in [
-            ("files.export_zip", "files-export-zip", files::EXPORT_ZIP_EVENT),
-            ("files.export_tar", "files-export-tar", files::EXPORT_TAR_EVENT),
-        ] {
-            let b = components::button_el(&crate::i18n::t(key, &[]), ButtonKind::Small);
-            b.set_attribute("data-field", field).ok();
-            ctx.on_window_event(&b, "click", event, output.place.key());
-            util::append(&hint_row, &b);
-        }
-    }
-    util::append(&wrapper, &hint_row);
-
-    if output.place == Place::Saves {
-        render_import(&wrapper, ctx, inbox);
-    }
-    if output.place == Place::MyFiles {
-        render_add(&wrapper, ctx, adds.clone(), output);
-    }
-    // A file dropped anywhere on the window lands in My files, whichever place
-    // is showing: dropping is the gesture, and making someone switch places
-    // before it works would be a trap.
+    let b = &output.browse;
+    let search_input = render_toolbar(&main, output, ctx, inbox, adds.clone());
+    // A file dropped anywhere on the window lands in the folder being shown
+    // when that is one of the person's, else at the top of My files.
     wire_drop(&wrapper, ctx, adds);
 
-    crate::dom::file_transfer::render_offer_status(&wrapper, ctx);
-    if let Some(notice) = &output.notice {
-        let el = match notice {
-            FilesNotice::Info(msg) => components::success(msg),
-            FilesNotice::Error(msg) => components::error(msg),
-        };
-        el.set_attribute("data-field", "files-notice").ok();
-        util::append(&wrapper, &el);
-    }
+    let hint = components::hint_line(&place_hint(output.place));
+    hint.set_attribute("data-field", "files-place-hint").ok();
+    util::append(&main, &hint);
 
-    // ⭐ `B-83`: where in the place we are. Drawn only when there is somewhere
-    // to go back to, so a flat place looks exactly as it did.
-    if !output.cwd.is_empty() {
-        util::append(&wrapper, &render_crumbs(output, ctx));
-    }
+    crate::dom::file_transfer::render_offer_status(&main, ctx);
+    notice(&main);
 
-    // ⭐⭐ **Who can see this folder** (`B-9`, F-7) — drawn inside one of the
-    // person's folders and nowhere else, because a *place* is a lens and has no
-    // audience to speak of.
-    // ⭐⭐ A folder that follows another peer's says whose, and what its last
-    // sync found — above who-can-see-it, because it is the more surprising fact.
-    if let Some(kept) = &output.kept {
-        util::append(&wrapper, &render_kept(kept, ctx));
-    }
-    if let Some(sharing) = &output.folder_sharing {
-        util::append(&wrapper, &render_folder_sharing(sharing, ctx));
+    if let Some((_, name)) = &b.moving {
+        let bar = util::create_element_with_class("div", "fm-foot");
+        bar.set_attribute("data-field", "files-moving").ok();
+        let text = util::create_element_with_class("span", "fm-foot-text");
+        util::set_text(&text, &crate::i18n::t("files.moving", &[("name", name)]));
+        util::append(&bar, &text);
+        let here = components::button_el(&crate::i18n::t("files.move_here", &[]), ButtonKind::Primary);
+        here.set_attribute("data-field", "files-move-here").ok();
+        if b.can_drop_here {
+            ctx.on_window_event(&here, "click", files::MOVE_EVENT, "here");
+        } else {
+            components::disable(&here);
+        }
+        util::append(&bar, &here);
+        let cancel = components::button_el(&crate::i18n::t("btn.cancel", &[]), ButtonKind::Small);
+        cancel.set_attribute("data-field", "files-move-cancel").ok();
+        ctx.on_window_event(&cancel, "click", files::MOVE_EVENT, "cancel");
+        util::append(&bar, &cancel);
+        util::append(&main, &bar);
     }
 
     // ⛔ **F-8** — a row that does not decode costs that row, and the person is
-    // told. Drawn above the list, because the claim it corrects is about what
-    // the list does *not* show: a person cannot tell an empty folder from a
+    // told. Drawn above the list: a person cannot tell an empty folder from a
     // folder whose listing failed.
     if !output.unreadable.is_empty() {
         let names: Vec<&str> = output.unreadable.iter().map(|(path, _)| path.as_str()).collect();
@@ -181,104 +110,321 @@ pub fn render(container: &Element, output: &FilesOutput, ctx: &DomCtx, inbox: In
             &[("n", &output.unreadable.len().to_string()), ("names", &names.join(", "))], // i18n-ignore — a separator between file paths
         ));
         warn.set_attribute("data-field", "files-unreadable").ok();
-        util::append(&wrapper, &warn);
+        util::append(&main, &warn);
     }
 
-    if output.rows.is_empty() && output.folder.folders.is_empty() {
-        let empty = components::empty(&crate::i18n::t("files.empty", &[]));
+    if b.items.is_empty() {
+        let searching = !b.search.is_empty() || b.find.is_some();
+        let empty = components::empty(&crate::i18n::t(if searching { "files.no_results" } else { "files.empty" }, &[]));
         empty.set_attribute("data-field", "files-empty").ok();
-        util::append(&wrapper, &empty);
+        util::append(&main, &empty);
     } else {
-        let (table, tbody) = components::table(&[
-            &crate::i18n::t("filetransfer.col_file", &[]),
-            &crate::i18n::t("filetransfer.col_size", &[]),
-            "",
-        ]);
-        // ⭐ Folders first, then the files directly in this folder — both
-        // already sorted by `file_tree`, so a render is a walk and never a sort.
-        for sub in &output.folder.folders {
-            util::append(&tbody, &render_folder_row(sub, ctx));
-        }
-        for row in &output.folder.files {
-            util::append(&tbody, &render_row(row, output, ctx));
-        }
-        util::append(&wrapper, &table);
+        util::append(&main, &render_list(output, ctx));
+    }
+
+    let mut form_input = None;
+    if let Some(form) = &b.form {
+        let (el, input) = render_form(form, ctx);
+        util::append(&main, &el);
+        form_input = input;
+    }
+
+    // ⭐⭐ The open folder's own facts — who follows it, who can see it — below
+    // the list, as a file manager's *Get info* pane is: they are about the
+    // folder, not one of the things in it.
+    if let Some(kept) = &output.kept {
+        util::append(&main, &render_kept(kept, ctx));
+    }
+    if let Some(sharing) = &output.folder_sharing {
+        util::append(&main, &render_folder_sharing(sharing, ctx));
     }
 
     let note = util::create_element("p");
-    note.set_attribute("style", theme::NOTE).ok();
+    note.set_attribute("style", theme::HINT).ok();
     util::set_text(&note, &crate::i18n::t("files.private_note", &[]));
-    util::append(&wrapper, &note);
+    util::append(&main, &note);
 
     util::append(container, &wrapper);
+
+    // A rebuild replaces the inputs. The one the person is typing in gets its
+    // focus back, cursor at the end: the open form's, else the search box when
+    // the rebuild was a keystroke in it.
+    let refocus = form_input.or(b.searching.then_some(search_input));
+    if let Some(input) = refocus {
+        use wasm_bindgen::JsCast;
+        if let Ok(input) = input.dyn_into::<web_sys::HtmlInputElement>() {
+            let _ = input.focus();
+            let end = input.value().chars().count() as u32;
+            let _ = input.set_selection_range(end, end);
+        }
+    }
 }
 
-/// Bring a file from this device into My files — privately. The drop hint
-/// beside it says the other way in, and ⭐ *New folder* is beside both
-/// (`B-106`): making a folder is `APP-CONVENTION-FILES` F-1's person act, and
-/// where a picked file lands is *the folder you are looking at*.
-fn render_add(parent: &Element, ctx: &DomCtx, adds: AddInbox, output: &FilesOutput) {
-    let row = util::create_element("div");
-    row.set_attribute("style", theme::ROW_INLINE).ok();
-    let actions = ctx.actions.clone();
-    let rp = ctx.repaint.clone();
-    let window_id = ctx.window_id;
-    let attempt = ctx.offer_attempt.clone();
-    crate::dom::file_transfer::file_picker(
-        &row,
-        ctx,
-        &crate::i18n::t("files.add_file", &[]),
-        ButtonKind::Primary,
-        "files-add",
-        move |name, bytes| {
-            attempt.clear();
-            adds.borrow_mut().push((name, Ok(bytes)));
-            actions.borrow_mut().push(Action::WindowEvent {
-                window_id,
-                event: files::ADD_EVENT.into(),
-                value: String::new(),
-            });
-            rp();
-        },
+/// The places: the person's own first, then the stores apps keep for
+/// themselves. `data-chip` and `aria-pressed` are the hooks a probe reads.
+fn render_sidebar(output: &FilesOutput, ctx: &DomCtx) -> Element {
+    let side = util::create_element_with_class("nav", "fm-side");
+    side.set_attribute("data-field", "files-places").ok();
+    side.set_attribute("aria-label", &crate::i18n::t("window.files", &[])).ok();
+    let entry = |label: &str, count: Option<usize>, selected: bool, event: &str, value: &str, group: Option<crate::file_types::Group>| {
+        let b = components::button_el("", ButtonKind::Plain);
+        b.set_attribute("data-chip", value).ok();
+        b.set_attribute("aria-pressed", if selected { "true" } else { "false" }).ok();
+        if let Some(g) = group {
+            util::append(&b, &crate::dom::icons::file_icon(g));
+        }
+        let text = util::create_element("span");
+        util::set_text(&text, label);
+        util::append(&b, &text);
+        if let Some(n) = count {
+            let c = util::create_element_with_class("span", "fm-side-count");
+            util::set_text(&c, &n.to_string());
+            util::append(&b, &c);
+        }
+        ctx.on_window_event(&b, "click", event, value);
+        b
+    };
+    let count_of = |p: Place| output.counts.iter().find(|(q, _)| *q == p).map(|(_, n)| *n).unwrap_or(0);
+    let showing = |p: Place| output.shared.is_none() && output.place == p;
+    util::append(
+        &side,
+        &entry(&place_label(Place::MyFiles), Some(count_of(Place::MyFiles)), showing(Place::MyFiles), files::PLACE_EVENT, Place::MyFiles.key(), Some(crate::file_types::Group::Folder)),
     );
-    // ⭐ New folder. A folder is only ever made at the TOP of `files/` — F-1 has
-    // folders, and what is inside one is a directory, which nothing attaches to
-    // by identity. So the button is drawn at the root of the place only, rather
-    // than offering an act that would have to mean something different one level
-    // down.
+    // ⭐ *Shared with me*. ⛔ Its count is drawn only once every peer asked
+    // has answered: a `0` while they are still answering is a claim about
+    // their folders that nobody has made.
+    let found = output.shared.as_ref().filter(|s| !s.loading()).map(|s| {
+        s.owners.iter().map(|(_, _, l)| if let Load::Ready(f) = l { f.len() } else { 0 }).sum::<usize>()
+    });
+    util::append(
+        &side,
+        &entry(
+            &crate::i18n::t("files.place_shared_with_me", &[]),
+            found,
+            output.shared.is_some(),
+            files::shared::SHARED_EVENT,
+            "shared-with-me",
+            Some(crate::file_types::Group::Folder),
+        ),
+    );
+    let group = util::create_element_with_class("div", "fm-side-group");
+    util::set_text(&group, &crate::i18n::t("files.app_storage", &[]));
+    util::append(&side, &group);
+    for p in [Place::AppFiles, Place::Saves, Place::Workspace, Place::Offered] {
+        util::append(&side, &entry(&place_label(p), Some(count_of(p)), showing(p), files::PLACE_EVENT, p.key(), None));
+    }
+    side
+}
+
+/// Up, where we are, search; then what can be done here. Returns the search
+/// box, which the caller may hand focus back to.
+fn render_toolbar(main: &Element, output: &FilesOutput, ctx: &DomCtx, inbox: Inbox, adds: AddInbox) -> Element {
+    let b = &output.browse;
+    let bar = util::create_element_with_class("div", "fm-toolbar");
+    let up = components::button_el("", ButtonKind::Plain);
+    up.set_attribute("data-field", "files-up").ok();
+    up.set_attribute("title", &crate::i18n::t("files.up", &[])).ok();
+    up.set_attribute("aria-label", &crate::i18n::t("files.up", &[])).ok();
+    util::append(&up, &crate::dom::icons::tool_icon(crate::dom::icons::Tool::Up));
     if output.cwd.is_empty() {
-        let new_folder = components::button_el(&crate::i18n::t("files.new_folder", &[]), ButtonKind::Small);
-        new_folder.set_attribute("data-field", "files-new-folder").ok();
+        components::disable(&up);
+    } else {
+        let parent = output.cwd.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+        ctx.on_window_event(&up, "click", files::FOLDER_EVENT, parent);
+    }
+    util::append(&bar, &up);
+    util::append(&bar, &render_crumbs(output, ctx));
+    util::append(&bar, &util::create_element_with_class("span", "fm-spacer"));
+
+    let search = util::create_element_with_class("label", "fm-search");
+    util::append(&search, &crate::dom::icons::tool_icon(crate::dom::icons::Tool::Search));
+    let input = components::text_input(ctx, "files-search", &b.search, &crate::i18n::t("files.search_placeholder", &[]));
+    input.set_attribute("type", "search").ok();
+    input.set_attribute("aria-label", &crate::i18n::t("files.search_placeholder", &[])).ok();
+    {
+        use wasm_bindgen::JsCast;
         let actions = ctx.actions.clone();
         let rp = ctx.repaint.clone();
         let window_id = ctx.window_id;
-        let ask = crate::i18n::t("files.folder_name", &[]);
-        ctx.listen(&new_folder, "click", move |_| {
-            // The engine's own prompt, as `files.confirm_remove` uses its
-            // confirm: a modal of our own is a window-manager feature, and this
-            // act is one line of text.
-            let typed = web_sys::window()
-                .and_then(|w| w.prompt_with_message(&ask).ok())
-                .flatten()
+        ctx.listen(&input, "input", move |ev| {
+            let value = ev
+                .target()
+                .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+                .map(|i| i.value())
                 .unwrap_or_default();
-            if typed.trim().is_empty() {
-                return;
-            }
-            actions.borrow_mut().push(Action::WindowEvent {
-                window_id,
-                event: files::NEW_FOLDER_EVENT.into(),
-                value: typed,
-            });
+            actions.borrow_mut().push(Action::WindowEvent { window_id, event: files::SEARCH_EVENT.into(), value });
             rp();
         });
-        util::append(&row, &new_folder);
     }
+    util::append(&search, &input);
+    util::append(&bar, &search);
+    util::append(main, &bar);
 
-    let hint = util::create_element("span");
-    hint.set_attribute("style", theme::HINT).ok();
-    util::set_text(&hint, &crate::i18n::t("files.drop_hint", &[]));
-    util::append(&row, &hint);
-    util::append(parent, &row);
+    let acts = util::create_element_with_class("div", "fm-toolbar");
+    if b.editable {
+        let nf = components::button_el("", ButtonKind::Plain);
+        nf.set_attribute("data-field", "files-new-folder").ok();
+        util::append(&nf, &crate::dom::icons::tool_icon(crate::dom::icons::Tool::NewFolder));
+        let t = util::create_element("span");
+        util::set_text(&t, &crate::i18n::t("files.new_folder", &[]));
+        util::append(&nf, &t);
+        ctx.on_window_event(&nf, "click", files::FORM_EVENT, "new-folder");
+        util::append(&acts, &nf);
+        render_add(&acts, ctx, adds);
+    }
+    if output.place == Place::Saves {
+        render_import(&acts, ctx, inbox);
+    }
+    if !output.rows.is_empty() {
+        for (key, field, event) in [
+            ("files.export_zip", "files-export-zip", files::EXPORT_ZIP_EVENT),
+            ("files.export_tar", "files-export-tar", files::EXPORT_TAR_EVENT),
+        ] {
+            let e = components::button_el(&crate::i18n::t(key, &[]), ButtonKind::Plain);
+            e.set_attribute("data-field", field).ok();
+            ctx.on_window_event(&e, "click", event, output.place.key());
+            util::append(&acts, &e);
+        }
+    }
+    util::append(&acts, &util::create_element_with_class("span", "fm-spacer"));
+    let kinds = util::create_element_with_class("div", "fm-kinds");
+    kinds.set_attribute("data-field", "files-kinds").ok();
+    for f in crate::file_types::Find::ALL {
+        let chip = components::filter_chip(ctx, &crate::i18n::t(f.label_key(), &[]), 0, b.find == Some(f), files::FIND_EVENT, f.key());
+        // A filter chip carries its count; a kind filter's count would be a
+        // second listing, so it says only its name.
+        util::set_text(&chip, &crate::i18n::t(f.label_key(), &[]));
+        chip.set_attribute("data-find", f.key()).ok();
+        util::append(&kinds, &chip);
+    }
+    util::append(&acts, &kinds);
+    util::append(main, &acts);
+    input
+}
+
+/// Upload from this device into the folder being shown: several files, or a
+/// whole folder with its structure.
+fn render_add(parent: &Element, ctx: &DomCtx, adds: AddInbox) {
+    use crate::dom::file_transfer::Pick;
+    for (key, field, pick) in [("files.upload", "files-add", Pick::Many), ("files.upload_folder", "files-add-folder", Pick::Folder)] {
+        let actions = ctx.actions.clone();
+        let rp = ctx.repaint.clone();
+        let window_id = ctx.window_id;
+        let attempt = ctx.offer_attempt.clone();
+        let adds = adds.clone();
+        crate::dom::file_transfer::file_picker_with(
+            parent,
+            ctx,
+            &crate::i18n::t(key, &[]),
+            ButtonKind::Plain,
+            field,
+            pick,
+            move |name, bytes| {
+                attempt.clear();
+                adds.borrow_mut().push((name, Ok(bytes)));
+                actions.borrow_mut().push(Action::WindowEvent {
+                    window_id,
+                    event: files::ADD_EVENT.into(),
+                    value: String::new(),
+                });
+                rp();
+            },
+        );
+    }
+}
+
+/// The foot's inline form: a name to make or rename with, or the delete
+/// question — never the engine's `prompt()` / `confirm()`. Enter submits,
+/// Escape closes.
+fn render_form(form: &crate::views::files::output::Form, ctx: &DomCtx) -> (Element, Option<Element>) {
+    use crate::views::files::output::Form;
+    let focus: std::cell::RefCell<Option<Element>> = std::cell::RefCell::new(None);
+    let foot = util::create_element_with_class("div", "fm-foot");
+    foot.set_attribute("data-field", "files-form").ok();
+    let cancel = components::button_el(&crate::i18n::t("btn.cancel", &[]), ButtonKind::Small);
+    cancel.set_attribute("data-field", "files-form-cancel").ok();
+    ctx.on_window_event(&cancel, "click", files::FORM_EVENT, "");
+    let named = |field: &str, label: &str, initial: &str, press: &str, press_field: &str, event: &'static str| {
+        foot.set_attribute("data-form", field).ok();
+        let text = util::create_element_with_class("span", "fm-foot-text");
+        util::set_text(&text, label);
+        util::append(&foot, &text);
+        // A fresh field each time the form opens: the draft is keyed by the
+        // thing being named, so a half-typed rename of one file never
+        // pre-fills another's.
+        let input = components::text_input(ctx, field, initial, "");
+        input.set_attribute("aria-label", label).ok();
+        util::append(&foot, &input);
+        let go = components::button_el(press, ButtonKind::Primary);
+        go.set_attribute("data-field", press_field).ok();
+        util::append(&foot, &go);
+        let submit = {
+            let drafts = ctx.drafts.clone();
+            let actions = ctx.actions.clone();
+            let rp = ctx.repaint.clone();
+            let window_id = ctx.window_id;
+            let field = field.to_string();
+            let initial = initial.to_string();
+            move || {
+                let value = drafts.borrow_mut().remove(&field).unwrap_or_else(|| initial.clone());
+                actions.borrow_mut().push(Action::WindowEvent { window_id, event: event.into(), value });
+                rp();
+            }
+        };
+        let s1 = submit.clone();
+        ctx.listen(&go, "click", move |_| s1());
+        let actions = ctx.actions.clone();
+        let rp = ctx.repaint.clone();
+        let window_id = ctx.window_id;
+        ctx.listen(&input, "keydown", move |ev| {
+            use wasm_bindgen::JsCast;
+            match ev.dyn_ref::<web_sys::KeyboardEvent>().map(|k| k.key()).as_deref() {
+                Some("Enter") => submit(),
+                Some("Escape") => {
+                    actions.borrow_mut().push(Action::WindowEvent { window_id, event: files::FORM_EVENT.into(), value: String::new() });
+                    rp();
+                }
+                _ => {}
+            }
+        });
+        *focus.borrow_mut() = Some(input);
+    };
+    match form {
+        Form::NewFolder => named(
+            "files-new-folder-name",
+            &crate::i18n::t("files.new_folder_here", &[]),
+            "",
+            &crate::i18n::t("btn.create", &[]),
+            "files-new-folder-create",
+            files::NEW_FOLDER_EVENT,
+        ),
+        Form::Rename { entry, name } => named(
+            &format!("files-rename-{}", entry.encode()),
+            &crate::i18n::t("files.rename_to", &[("name", name)]),
+            name,
+            &crate::i18n::t("files.rename", &[]),
+            "files-rename-confirm",
+            files::RENAME_EVENT,
+        ),
+        Form::Delete { entry, name } => {
+            foot.set_attribute("data-form", "delete").ok();
+            let key = if matches!(entry, crate::views::files::output::Entry::Folder { .. }) {
+                "files.delete_folder_confirm"
+            } else {
+                "files.delete_confirm"
+            };
+            let text = util::create_element_with_class("span", "fm-foot-text");
+            util::set_text(&text, &crate::i18n::t(key, &[("name", name)]));
+            util::append(&foot, &text);
+            let go = components::button_el(&crate::i18n::t("btn.delete", &[]), ButtonKind::Destructive);
+            go.set_attribute("data-field", "files-delete-confirm").ok();
+            ctx.on_window_event(&go, "click", files::DELETE_EVENT, &entry.encode());
+            util::append(&foot, &go);
+        }
+    }
+    util::append(&foot, &cancel);
+    let input = focus.into_inner();
+    (foot, input)
 }
 
 /// Files dropped onto the window. Every file is read, size-checked first (a
@@ -392,68 +538,33 @@ fn render_import(parent: &Element, ctx: &DomCtx, inbox: Inbox) {
     util::append(parent, &row);
 }
 
-/// The glyph that says *this row is a folder*.
-///
-/// ⚠ **A glyph and not a word, deliberately.** This surface adds **no new
-/// i18n key** (`B-83` increment 5): the catalogs are 30 overlays under a parity
-/// gate plus an own-script check, and a folder's name, its size and its
-/// clickability already carry the meaning. When the folder surface gets a copy
-/// pass it can have its own strings, translated by someone who speaks the
-/// languages — guessing 13 non-Latin translations is how `" backend מערכת"`
-/// shipped.
+/// The glyph the Shared-with-me list still uses for a folder.
 const FOLDER_GLYPH: &str = "\u{1f4c1}";
 
-/// Where in the place we are, as a row of crumbs — the place itself, then each
-/// path segment, each one walking back to that level.
-///
-/// The place's own label is the root crumb, so no new string is needed and the
-/// chip and the crumb say the same word about the same thing.
+/// Where in the place we are: the place, then each folder, each walking back to
+/// that level; the last is where we are, a label rather than a control.
 fn render_crumbs(output: &FilesOutput, ctx: &DomCtx) -> Element {
-    let row = util::create_element("div");
-    row.set_attribute("style", theme::ROW_INLINE).ok();
+    let row = util::create_element_with_class("nav", "fm-crumbs");
     row.set_attribute("data-field", "files-crumbs").ok();
-
-    let root = components::button_el(&place_label(output.place), ButtonKind::Small);
-    root.set_attribute("data-field", "files-crumb").ok();
-    root.set_attribute("data-crumb-path", "").ok();
-    ctx.on_window_event(&root, "click", files::FOLDER_EVENT, "");
-    util::append(&row, &root);
-
-    let mut walked = String::new();
-    let segments: Vec<&str> = output.cwd.split('/').filter(|s| !s.is_empty()).collect();
-    for (i, segment) in segments.iter().enumerate() {
-        if !walked.is_empty() {
-            walked.push('/');
+    let crumbs = &output.browse.crumbs;
+    for (i, (path, shown)) in crumbs.iter().enumerate() {
+        if i > 0 {
+            let sep = util::create_element_with_class("span", "fm-crumb-sep");
+            sep.set_attribute("aria-hidden", "true").ok();
+            util::set_text(&sep, "\u{203a}"); // i18n-ignore — a path separator, not prose
+            util::append(&row, &sep);
         }
-        walked.push_str(segment);
-
-        let sep = util::create_element("span");
-        sep.set_attribute("style", theme::HINT).ok();
-        util::set_text(&sep, "/"); // i18n-ignore — a path separator, not prose
-        util::append(&row, &sep);
-
-        // ⭐ `B-106`: one of the person's folders is addressed by its **id**, so
-        // the crumb for it reads the label. Everything else is a path segment
-        // and is its own name.
-        let shown: &str = output
-            .folder_labels
-            .iter()
-            .find(|(id, _)| id == segment)
-            .map(|(_, label)| label.as_str())
-            .unwrap_or(segment);
-
-        // The last crumb is where we already are: a label, not a button. A
-        // control that does nothing is worse than no control.
-        if i + 1 == segments.len() {
-            let here = util::create_element("span");
+        if i + 1 == crumbs.len() {
+            let here = util::create_element_with_class("span", "fm-crumb-here");
             here.set_attribute("data-field", "files-crumb-here").ok();
+            here.set_attribute("aria-current", "location").ok();
             util::set_text(&here, shown);
             util::append(&row, &here);
         } else {
-            let b = components::button_el(shown, ButtonKind::Small);
+            let b = components::button_el(shown, ButtonKind::Plain);
             b.set_attribute("data-field", "files-crumb").ok();
-            b.set_attribute("data-crumb-path", &walked).ok();
-            ctx.on_window_event(&b, "click", files::FOLDER_EVENT, &walked);
+            b.set_attribute("data-crumb-path", path).ok();
+            ctx.on_window_event(&b, "click", files::FOLDER_EVENT, path);
             util::append(&row, &b);
         }
     }
@@ -653,83 +764,164 @@ fn render_kept(kept: &crate::views::files::output::KeptView, ctx: &DomCtx) -> El
     card
 }
 
-/// A sub-folder, as a row in the same table as the files — one list, so a
-/// person's eye does not have to cross two.
-fn render_folder_row(folder: &crate::file_tree::Folder, ctx: &DomCtx) -> Element {
-    let name_cell = util::create_element("div");
-    // ⭐ `{glyph} {name} {count}` — the exact form `components::filter_chip`
-    // uses two rows above ("`count` rides in the label deliberately: a chip
-    // that says how many things it holds cannot be mistaken for a chip that is
-    // broken"). Same question, same answer, no new word: this window already
-    // tells a person how many things are somewhere by putting the number after
-    // the name, so a folder doing it differently would be two ways to say one
-    // thing (S-series).
-    // ⭐ `shown()` and not `name`: one of the person's folders is keyed by its
-    // opaque id and read by its label (`B-106`, `file_tree::Folder::label`).
-    let label = format!("{FOLDER_GLYPH} {} {}", folder.shown(), folder.file_count()); // i18n-ignore — a glyph, a folder's own name and a count, in the `filter_chip` form
-    let open = components::button_el(&label, ButtonKind::Small);
-    open.set_attribute("data-field", "files-folder").ok();
-    open.set_attribute("data-folder-path", &folder.path).ok();
-    ctx.on_window_event(&open, "click", files::FOLDER_EVENT, &folder.path);
-    util::append(&name_cell, &open);
+/// The list: Name · Kind · Size · actions, folders first. Folder rows and file
+/// rows keep the hooks the gates read (`files-folder-row`, `files-row`).
+fn render_list(output: &FilesOutput, ctx: &DomCtx) -> Element {
+    let table = util::create_element_with_class("table", "fm-list");
+    let thead = util::create_element("thead");
+    let htr = util::create_element("tr");
+    for (key, class) in [("files.col_name", ""), ("files.col_kind", "fm-kind"), ("filetransfer.col_size", "fm-num"), ("", "")] {
+        let th = util::create_element("th");
+        if !class.is_empty() {
+            th.set_attribute("class", class).ok();
+        }
+        if !key.is_empty() {
+            util::set_text(&th, &crate::i18n::t(key, &[]));
+        }
+        util::append(&htr, &th);
+    }
+    util::append(&thead, &htr);
+    util::append(&table, &thead);
+    let tbody = util::create_element("tbody");
+    for item in &output.browse.items {
+        util::append(&tbody, &render_item(item, output, ctx));
+    }
+    util::append(&table, &tbody);
+    table
+}
 
-    let tr = components::tr(vec![
-        components::td(&name_cell),
-        components::td_text(&crate::file_offer::human_bytes(folder.total_size())),
-        components::td(&util::create_element("div")),
-    ]);
-    tr.set_attribute("data-field", "files-folder-row").ok();
-    tr.set_attribute("data-folder-path", &folder.path).ok();
+fn render_item(item: &crate::views::files::output::Item, output: &FilesOutput, ctx: &DomCtx) -> Element {
+    let tr = util::create_element("tr");
+    let name_td = util::create_element("td");
+    let name = util::create_element_with_class("div", "fm-name");
+    let text = util::create_element_with_class("span", "fm-name-text");
+    let title = util::create_element("span");
+    util::set_text(&title, &item.name);
+    util::append(&text, &title);
+    if let Some(d) = &item.detail {
+        let el = util::create_element_with_class("span", "fm-detail");
+        util::set_text(&el, d);
+        util::append(&text, &el);
+    }
+    match &item.open_path {
+        Some(path) => {
+            let open = components::button_el("", ButtonKind::Plain);
+            open.set_attribute("data-field", "files-folder").ok();
+            open.set_attribute("data-folder-path", path).ok();
+            util::append(&open, &crate::dom::icons::file_icon(item.group));
+            util::append(&open, &text);
+            ctx.on_window_event(&open, "click", files::FOLDER_EVENT, path);
+            util::append(&name, &open);
+            tr.set_attribute("data-field", "files-folder-row").ok();
+            tr.set_attribute("data-folder-path", path).ok();
+        }
+        None => {
+            util::append(&name, &crate::dom::icons::file_icon(item.group));
+            util::append(&name, &text);
+            tr.set_attribute("data-field", "files-row").ok();
+            tr.set_attribute("data-file-name", &item.name).ok();
+            if let Some(row) = &item.row {
+                tr.set_attribute("data-file-ref", &row.file.encode()).ok();
+            }
+        }
+    }
+    util::append(&name_td, &name);
+    util::append(&tr, &name_td);
+
+    let kind = util::create_element_with_class("td", "fm-kind");
+    util::set_text(&kind, &crate::i18n::t(item.group.label_key(), &[]));
+    util::append(&tr, &kind);
+    let size = util::create_element_with_class("td", "fm-num");
+    let size_text = match item.count {
+        Some(n) => crate::i18n::t("files.items", &[("n", &n.to_string())]),
+        None => crate::file_offer::human_bytes(item.size),
+    };
+    util::set_text(&size, &size_text);
+    util::append(&tr, &size);
+
+    let acts_td = util::create_element("td");
+    util::append(&acts_td, &render_actions(item, output, ctx));
+    util::append(&tr, &acts_td);
     tr
 }
 
-fn render_row(row: &FileRow, output: &FilesOutput, ctx: &DomCtx) -> Element {
-    let name_cell = util::create_element("div");
-    let name_el = util::create_element("div");
-    util::set_text(&name_el, &row.name);
-    util::append(&name_cell, &name_el);
-    let mut detail = Vec::new();
-    if !row.owner.is_empty() {
-        detail.push(row.owner.clone());
+/// A row's acts: the common ones in sight (Download, Rename, Move, Delete),
+/// the rest under *More*.
+fn render_actions(item: &crate::views::files::output::Item, output: &FilesOutput, ctx: &DomCtx) -> Element {
+    let acts = util::create_element_with_class("div", "fm-actions");
+    let (more, more_body) = components::disclosure(&crate::i18n::t("files.more", &[]));
+    more.set_attribute("data-field", "files-more").ok();
+    // A menu in a row, laid out by `.fm-actions details` — not the stacked
+    // disclosure's own margins.
+    more.remove_attribute("style").ok();
+    more_body.remove_attribute("style").ok();
+    if let Some(summary) = more.first_element_child() {
+        summary.remove_attribute("style").ok();
     }
-    if let Some(ms) = row.when_ms {
-        detail.push(crate::dom::app_saves::stamp_label(ms));
+    let mut has_more = false;
+    if let Some(row) = &item.row {
+        for action in row.file.actions() {
+            if action == FileAction::Remove {
+                continue; // through the delete form, below
+            }
+            if let Some(b) = action_button(action, row, output, ctx) {
+                b.set_attribute("class", "btn-plain").ok();
+                b.remove_attribute("style").ok();
+                match action {
+                    FileAction::SaveToDevice | FileAction::DownloadSaveFile => util::append(&acts, &b),
+                    _ => {
+                        util::append(&more_body, &b);
+                        has_more = true;
+                    }
+                }
+            }
+        }
     }
-    if matches!(row.file, FileRef::Backup { .. }) {
-        detail.push(crate::i18n::t("files.backup", &[]));
+    // A folder downloads as one `.zip` of everything in it.
+    if let Some(path) = &item.open_path {
+        let b = components::button_el(&crate::i18n::t("files.export_zip", &[]), ButtonKind::Plain);
+        b.set_attribute("data-field", "files-folder-zip").ok();
+        ctx.on_window_event(&b, "click", files::EXPORT_FOLDER_EVENT, path);
+        util::append(&acts, &b);
     }
-    if !detail.is_empty() {
-        let d = util::create_element("div");
-        d.set_attribute("style", theme::HINT).ok();
-        util::set_text(&d, &detail.join(" · ")); // i18n-ignore — separator between localized parts
-        util::append(&name_cell, &d);
-    }
-
-    let buttons = util::create_element("div");
-    buttons.set_attribute("style", theme::ROW_INLINE).ok();
-    for action in row.file.actions() {
-        if let Some(b) = action_button(action, row, output, ctx) {
-            util::append(&buttons, &b);
+    if let Some(entry) = item.entry.as_ref().filter(|_| output.browse.editable || matches!(item.entry, Some(crate::views::files::output::Entry::File(_)))) {
+        let encoded = entry.encode();
+        if output.browse.editable && entry.renamable() {
+            let b = components::button_el(&crate::i18n::t("files.rename", &[]), ButtonKind::Plain);
+            b.set_attribute("data-field", "files-rename").ok();
+            ctx.on_window_event(&b, "click", files::FORM_EVENT, &format!("rename|{encoded}"));
+            util::append(&acts, &b);
+        }
+        if output.browse.editable && entry.movable() {
+            let b = components::button_el(&crate::i18n::t("btn.move", &[]), ButtonKind::Plain);
+            b.set_attribute("data-field", "files-move").ok();
+            ctx.on_window_event(&b, "click", files::MOVE_EVENT, &format!("start|{encoded}"));
+            util::append(&acts, &b);
+        }
+        if entry.removable() {
+            let b = components::button_el(&crate::i18n::t("btn.delete", &[]), ButtonKind::Plain);
+            b.set_attribute("class", "btn-plain fm-danger").ok();
+            b.set_attribute("data-field", "files-remove").ok();
+            b.set_attribute("data-file-name", &item.name).ok();
+            ctx.on_window_event(&b, "click", files::FORM_EVENT, &format!("delete|{encoded}"));
+            util::append(&acts, &b);
         }
     }
     // Every file here is an entity at a path; say which, and open the tree on
-    // it. A file you cannot find in the Entity Tree is not in the system.
-    let tree_path = row.file.tree_path(&output.peer_id);
-    let reveal = components::button_el(&crate::i18n::t("files.show_in_tree", &[]), ButtonKind::Small);
-    reveal.set_attribute("data-field", "files-show-in-tree").ok();
-    reveal.set_attribute("title", &tree_path).ok();
-    ctx.on_action(&reveal, "click", Action::RevealInEntityTree { path: tree_path });
-    util::append(&buttons, &reveal);
-
-    let tr = components::tr(vec![
-        components::td(&name_cell),
-        components::td_text(&crate::file_offer::human_bytes(row.size)),
-        components::td(&buttons),
-    ]);
-    tr.set_attribute("data-field", "files-row").ok();
-    tr.set_attribute("data-file-name", &row.name).ok();
-    tr.set_attribute("data-file-ref", &row.file.encode()).ok();
-    tr
+    // it — under *More*, because it is a developer's question, not a person's.
+    if let Some(row) = &item.row {
+        let tree_path = row.file.tree_path(&output.peer_id);
+        let reveal = components::button_el(&crate::i18n::t("files.show_in_tree", &[]), ButtonKind::Plain);
+        reveal.set_attribute("data-field", "files-show-in-tree").ok();
+        reveal.set_attribute("title", &tree_path).ok();
+        ctx.on_action(&reveal, "click", Action::RevealInEntityTree { path: tree_path });
+        util::append(&more_body, &reveal);
+        has_more = true;
+    }
+    if has_more {
+        util::append(&acts, &more);
+    }
+    acts
 }
 
 fn action_button(action: FileAction, row: &FileRow, output: &FilesOutput, ctx: &DomCtx) -> Option<Element> {

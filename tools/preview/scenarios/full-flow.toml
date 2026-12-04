@@ -1,0 +1,41 @@
+# `federated` with EVERY live check, in order, against the one deployment: two real
+# browsers meet at a name and chat, then a file crosses, a folder is shared after
+# connecting and kept, an app (Wordsmith) saves on one side and the other edits its
+# kept copy, and one reads the other's feed. Each check gets a fresh rig, so a red
+# names its own step; CHECK=<name> re-runs just that one. This is the full flow a
+# person does between two browsers, inside the deployment shape this file declares.
+shape = "federated"
+about = "federated, plus every live check in order: meet+chat, chat, file, shared folder, doc app, feed."
+
+[registry]
+seed = "e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0"
+ttl_days = 30
+
+[[origin]]
+id = "landing"
+seed = "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"
+names = ["landing.example"]
+spa = true
+sites = "demo"
+apps = "catalog"   # every app but the VM images — what the desktop bundles
+surface = "chrome"
+register = ["*"]
+
+[[origin]]
+id = "media"
+seed = "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2"
+names = ["media.example"]
+sites = "demo"
+apps = ["weather", "radio"]
+
+[[origin]]
+id = "games"
+seed = "e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3"
+names = ["games.example"]
+sites = "none"
+apps = ["sudoku", "solitaire", "pixel"]
+
+[live]
+at = "landing"
+check = ["meet-then-chat", "chat", "file", "shared-folder", "doc-app", "feed"]
+engines = ["firefox", "firefox"]

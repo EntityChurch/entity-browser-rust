@@ -1,0 +1,14 @@
+# ONE deployer, ONE domain: the app, their sites, a handful of apps, a rollback slot.
+# The smallest real deployment — a person or a small org on one host they control.
+shape = "single-user-with-infrastructure"
+about = "One origin serves the app, its own sites and apps, and keeps this build as a rollback slot."
+
+[[origin]]
+id = "home"
+seed = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+spa = true
+sites = "demo"
+apps = ["wordsmith", "sketch", "chess"]
+surface = "chrome"
+set_home = true
+builds_keep = 3

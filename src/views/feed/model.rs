@@ -537,7 +537,8 @@ impl FeedModel {
                 // Bound to **our** peer — it is the handle we dispatch *from*;
                 // the author is the target and travels separately.
                 let dispatch = peers.dispatch_handle(our_peer_id);
-                match self.poller.poll(author, &route, dispatch.as_ref(), now) {
+                let renew = || peers.renew_peer(our_peer_id, author);
+                match self.poller.poll(author, &route, dispatch.as_ref(), renew, now) {
                     None | Some(FeedState::Loading) => FeedPanel::Loading,
                     Some(FeedState::Done { resolution, .. }) => panel_for(&resolution),
                 }

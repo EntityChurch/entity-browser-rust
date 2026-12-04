@@ -34,6 +34,10 @@ pub enum ButtonKind {
     Secondary,
     Small,
     Destructive,
+    /// No chrome of its own — a row, a list entry, a crumb: something a person
+    /// presses that reads as text until hovered. Styled by `.btn-plain` in
+    /// `dom/style.rs`, so a surface's own class can lay it out.
+    Plain,
 }
 
 impl ButtonKind {
@@ -43,6 +47,7 @@ impl ButtonKind {
             ButtonKind::Secondary => theme::BTN_SECONDARY,
             ButtonKind::Small => theme::BTN_SMALL,
             ButtonKind::Destructive => theme::BTN_DESTRUCTIVE,
+            ButtonKind::Plain => "",
         }
     }
 }
@@ -53,7 +58,12 @@ impl ButtonKind {
 /// [`button_action`] when a static event or action suffices.
 pub fn button_el(label: &str, kind: ButtonKind) -> Element {
     let b = util::create_element("button");
-    b.set_attribute("style", kind.style()).ok();
+    b.set_attribute("type", "button").ok();
+    if kind == ButtonKind::Plain {
+        b.set_attribute("class", "btn-plain").ok();
+    } else {
+        b.set_attribute("style", kind.style()).ok();
+    }
     util::set_text(&b, label);
     b
 }

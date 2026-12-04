@@ -170,6 +170,30 @@ pub fn label_folders(root: &mut Folder, folders: &[(String, String)]) {
     root.folders.sort_by(|a, b| a.shown().cmp(b.shown()));
 }
 
+/// ⭐ `B-131`: **a directory with nothing in it is still a directory.** The tree
+/// is derived from file rows, so an empty one — made by the person, or by an app
+/// through `x-fs-mkdir` — had no row to derive it from and was invisible here
+/// while the app could see it. `path` is from the place root (`{folder id}/…`).
+pub fn add_folder_path(root: &mut Folder, path: &str) {
+    let mut here = root;
+    let mut walked = String::new();
+    for segment in path.split('/').filter(|s| !s.is_empty()) {
+        if !walked.is_empty() {
+            walked.push('/');
+        }
+        walked.push_str(segment);
+        let idx = match here.folders.iter().position(|f| f.name == segment) {
+            Some(i) => i,
+            None => {
+                here.folders.push(Folder { name: segment.to_string(), path: walked.clone(), ..Default::default() });
+                here.folders.sort_by(|a, b| a.name.cmp(&b.name));
+                here.folders.iter().position(|f| f.name == segment).expect("just pushed")
+            }
+        };
+        here = &mut here.folders[idx];
+    }
+}
+
 /// ⭐ `S-2`: **the root of *My files* is one of the person's folders, and its
 /// contents ARE the top of the place.** A file at `{root}/notes.txt` is shown at
 /// the top as `notes.txt`; a directory `{root}/trip` is the top-level `trip`.
@@ -719,5 +743,16 @@ mod tests {
         // Leading/trailing separators are tolerated on the way in — a caller
         // building a breadcrumb should not have to normalize first.
         assert!(root.at("/src/lib/").is_some());
+    }
+
+    #[test]
+    fn an_empty_directory_is_in_the_tree_beside_the_files() {
+        let mut tree = Folder::default();
+        add_folder_path(&mut tree, "f1/trip/empty");
+        add_folder_path(&mut tree, "f1/trip");
+        let trip = tree.at("f1/trip").expect("the directory is walkable");
+        assert_eq!(trip.folders.len(), 1);
+        assert_eq!(trip.folders[0].path, "f1/trip/empty");
+        assert!(trip.folders[0].is_empty());
     }
 }

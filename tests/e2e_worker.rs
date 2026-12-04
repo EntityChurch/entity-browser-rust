@@ -22959,11 +22959,16 @@ async fn a_file_from_this_device_is_kept_in_my_files_and_shared_only_on_purpose(
 
     // ── 6: remove
     let removed = client.execute(&format!(r#"{FILES}
-        window.confirm = () => true;
         const btn = sec.querySelector('[data-field="files-remove"][data-file-name="a.bin"]');
         if (!btn) return 'no-button'; btn.click(); return 'clicked';
     "#), vec![]).await?;
     assert_eq!(removed.as_str(), Some("clicked"), "{removed}");
+    // Delete asks inline (`B-131`) — press the form's own Delete.
+    let confirmed = poll_json(&client, &format!(r#"{FILES}
+        const c = sec && sec.querySelector('[data-field="files-delete-confirm"]');
+        if (!c) return 'no-confirm'; c.click(); return 'clicked';
+    "#), ASYNC_ROUND_TRIP_BUDGET, |v| v.as_str() == Some("clicked")).await?;
+    assert_eq!(confirmed.as_str(), Some("clicked"), "Delete never asked: {confirmed}");
     let after = poll_json(&client, &state, ASYNC_ROUND_TRIP_BUDGET, |v| v["rows"].as_array().is_some_and(|r| r.len() == 2)).await?;
     assert!(after["rows"].as_array().is_some_and(|r| r.len() == 2 && !r.iter().any(|x| x["name"].as_str() == Some("a.bin"))),
         "Remove did not take the file off My files: {after}");
@@ -23221,7 +23226,6 @@ async fn a_save_leaves_the_files_window_as_a_file_and_comes_back_in_as_one(
     // ── 5: Remove asks, then removes the backup; the live save stays
     let removed = client.execute(&format!(r#"{FILES}
             window.__filesAsked = null;
-            window.confirm = (q) => {{ window.__filesAsked = q; return true; }};
             const row = Array.from(sec.querySelectorAll('[data-field="files-row"]'))
                 .find(r => (r.getAttribute('data-file-ref') || '').startsWith('backup|'));
             const btn = row && row.querySelector('[data-field="files-remove"]');
@@ -23229,6 +23233,14 @@ async fn a_save_leaves_the_files_window_as_a_file_and_comes_back_in_as_one(
             btn.click(); return 'clicked';
         "#), vec![]).await?;
     assert_eq!(removed.as_str(), Some("clicked"), "{removed}");
+    // The question is the inline form's (`B-131`): read it, then press Delete.
+    let confirmed = poll_json(&client, &format!(r#"{FILES}
+            const f = sec && sec.querySelector('[data-field="files-form"][data-form="delete"]');
+            const c = f && f.querySelector('[data-field="files-delete-confirm"]');
+            if (!c) return 'no-confirm';
+            window.__filesAsked = f.textContent; c.click(); return 'clicked';
+        "#), ASYNC_ROUND_TRIP_BUDGET, |v| v.as_str() == Some("clicked")).await?;
+    assert_eq!(confirmed.as_str(), Some("clicked"), "Remove never asked: {confirmed}");
     let after = poll_json(&client, &state_of, ASYNC_ROUND_TRIP_BUDGET, |v| {
         v.get("rows").and_then(|r| r.as_array()).is_some_and(|r| r.len() == 1)
     }).await?;
@@ -33973,6 +33985,7 @@ async fn a_folder_row_in_the_files_window_renders_and_can_be_walked_into(
         const folders = Array.from(sec.querySelectorAll('[data-field="files-folder-row"]')).map(r => ({{
             path: r.getAttribute('data-folder-path'),
             label: strip(r.querySelector('[data-field="files-folder"]') ? r.querySelector('[data-field="files-folder"]').textContent : ''),
+            text: strip(r.textContent),
             clickable: !!r.querySelector('[data-field="files-folder"]'),
         }}));
         const rows = Array.from(sec.querySelectorAll('[data-field="files-row"]')).map(r => ({{
@@ -34006,9 +34019,12 @@ async fn a_folder_row_in_the_files_window_renders_and_can_be_walked_into(
         .cloned()
         .unwrap_or_else(|| panic!("no `src` folder row: {at_root}"));
     assert!(src["clickable"].as_bool() == Some(true), "the folder row is not clickable: {at_root}");
+    // ⭐ `B-131`: the count is the row's Size column (`1 item`), as in every
+    // file manager — no longer folded into the name.
     assert!(
-        src["label"].as_str().is_some_and(|l| l.contains("src") && l.contains('1')),
-        "a folder row must say its name and how many files it holds (`📁 src 1`): {at_root}"
+        src["label"].as_str().is_some_and(|l| l.contains("src"))
+            && src["text"].as_str().is_some_and(|t| t.contains("1 item")),
+        "a folder row must say its name and how many files it holds (`src … 1 item`): {at_root}"
     );
     let root_names: Vec<&str> = at_root["rows"].as_array().map(|r| r.iter().filter_map(|x| x["name"].as_str()).collect()).unwrap_or_default();
     assert!(root_names.contains(&"README.md"), "the root-level file is missing beside the folder: {at_root}");
@@ -34088,9 +34104,11 @@ async fn a_folder_row_in_the_files_window_renders_and_can_be_walked_into(
          one is AP84, the exact shape B-83's own design asked for and was wrong \
          about: {flat}"
     );
+    // ⭐ `B-131`: the breadcrumb is always drawn, as in every file manager — at
+    // the top of a place it is only *where we are*, with nothing to go back to.
     assert!(
-        flat["crumbs"].as_array().is_some_and(|c| c.is_empty()),
-        "a flat place drew a breadcrumb — there is nowhere to go: {flat}"
+        flat["crumbs"].as_array().is_some_and(|c| c.len() == 1 && c[0]["here"].as_bool() == Some(true)),
+        "at the top of a place the breadcrumb must be exactly the place, with nowhere to go back to: {flat}"
     );
 
     // The three remaining places are EMPTY in this fixture, so checking them
@@ -34160,6 +34178,7 @@ async fn a_person_makes_a_folder_puts_a_file_in_it_and_is_told_who_can_see_it(
             folders: Array.from(sec.querySelectorAll('[data-field="files-folder-row"]')).map(r => ({{
                 path: r.getAttribute('data-folder-path'),
                 label: strip(r.querySelector('[data-field="files-folder"]') ? r.querySelector('[data-field="files-folder"]').textContent : ''),
+                text: strip(r.textContent),
             }})),
             rows: Array.from(sec.querySelectorAll('[data-field="files-row"]')).map(r => r.getAttribute('data-file-name')),
             crumbs: Array.from(sec.querySelectorAll('[data-field="files-crumb"],[data-field="files-crumb-here"]'))
@@ -34194,15 +34213,21 @@ async fn a_person_makes_a_folder_puts_a_file_in_it_and_is_told_who_can_see_it(
     assert_eq!(before["folders"].as_array().map(|f| f.len()), Some(0), "a folder already exists: {before}");
     assert!(before["sharing"].is_null(), "a PLACE drew a sharing panel — a place is a lens: {before}");
 
-    // ── 2: make one. The prompt is the engine's; override it, then press.
+    // ── 2: make one, through the inline form (`B-131`): the first call opens
+    // it, a later one types the name and presses Create.
     let made = poll_json(&client, &format!(r#"{FILES}
+        const inp = sec && sec.querySelector('[data-field="files-new-folder-name"]');
+        if (inp) {{
+            inp.value = 'Holiday'; inp.dispatchEvent(new Event('input'));
+            const c = sec.querySelector('[data-field="files-new-folder-create"]');
+            if (!c) return 'no-create'; c.click(); return 'clicked';
+        }}
         const b = sec && sec.querySelector('[data-field="files-new-folder"]');
         if (!b) return 'no-button';
-        window.prompt = () => 'Holiday';
         b.click();
-        return 'clicked';
+        return 'opened';
     "#), ASYNC_ROUND_TRIP_BUDGET, |v| v.as_str() == Some("clicked")).await?;
-    assert_eq!(made.as_str(), Some("clicked"), "could not press New folder: {made}");
+    assert_eq!(made.as_str(), Some("clicked"), "could not make a folder through New folder: {made}");
 
     let with_folder = poll_json(&client, &view, ASYNC_ROUND_TRIP_BUDGET, |v| {
         v["folders"].as_array().is_some_and(|f| !f.is_empty())
@@ -34290,7 +34315,7 @@ async fn a_person_makes_a_folder_puts_a_file_in_it_and_is_told_who_can_see_it(
          file in two places at once: {at_root}"
     );
     assert!(
-        at_root["folders"].as_array().is_some_and(|f| f.iter().any(|x| x["label"].as_str().is_some_and(|l| l.contains('1')))),
+        at_root["folders"].as_array().is_some_and(|f| f.iter().any(|x| x["text"].as_str().is_some_and(|t| t.contains("1 item")))),
         "the folder row does not say it holds one file: {at_root}"
     );
 

@@ -92,6 +92,7 @@ mod file_kinds;
 // place, never as one: a place carries the private/listed distinction, so a
 // place-as-folder would put privacy back in a prefix (`AP57`, `B-9`).
 mod file_tree;
+mod file_types;
 // ⭐ `DOMAIN-LOCAL-FILES`' file/folder nouns, named once for this host (`B-75`
 // increment 1, on `K-12`) — the vocabulary the five models above converge onto
 // (`B-83`). Staged: the read half and the formatters have consumers; the tags

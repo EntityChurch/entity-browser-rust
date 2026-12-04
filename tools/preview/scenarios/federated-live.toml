@@ -1,0 +1,47 @@
+# `federated`, plus LIVE PEERS: two real browsers load the landing origin, meet at a
+# name through a signaling node, and chat over an RTCDataChannel — inside the
+# deployment this file declares, not against a bare dist/.
+#
+# THREE publishers on THREE origins, and a name registry run by a fourth party.
+# The landing domain publishes the whole catalog (what the desktop bundles; `federated`
+# keeps disjoint subsets to prove the merge), the other two a few apps each — so one app
+# can come from two publishers, as it can in the wild — and landing registers the other two,
+# so its launcher merges all three. Names resolve through the registry the landing
+# domain pins — absolute, cross-origin, as any multi-domain deployment is. `media` and
+# `games` serve content only (no app shell), so they emit no deployment document:
+# publish refuses one that would boot into a site the origin does not carry.
+shape = "federated"
+about = "federated, plus two real browsers that meet at a name and chat over WebRTC at the landing origin."
+
+[registry]
+seed = "e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0"
+ttl_days = 30
+
+[[origin]]
+id = "landing"
+seed = "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"
+names = ["landing.example"]
+spa = true
+sites = "demo"
+apps = "catalog"   # every app but the VM images — what the desktop bundles
+surface = "chrome"
+register = ["*"]
+
+[[origin]]
+id = "media"
+seed = "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2"
+names = ["media.example"]
+sites = "demo"
+apps = ["weather", "radio"]
+
+[[origin]]
+id = "games"
+seed = "e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3"
+names = ["games.example"]
+sites = "none"
+apps = ["sudoku", "solitaire", "pixel"]
+
+[live]
+at = "landing"
+check = "meet-then-chat"
+engines = ["firefox", "firefox"]

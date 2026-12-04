@@ -91,6 +91,38 @@ pub const SHARE_FOLDER_EVENT: &str = "files_share_folder";
 pub const SHARE_TARGET_EVENT: &str = "files_share_target";
 /// Download every file in a place as one `.zip` (`value` = [`Place::key`]).
 pub const EXPORT_ZIP_EVENT: &str = "files_export_zip";
+/// ⭐ `B-131` — download one folder, everything under it, as a `.zip`
+/// (`value` = the folder's path in the place, as a crumb carries it).
+pub const EXPORT_FOLDER_EVENT: &str = "files_export_folder";
+/// ⭐ `B-131` — open the inline form at the foot: `"new-folder"`,
+/// `"rename|{entry}"`, `"delete|{entry}"`, or `""` to close it.
+pub const FORM_EVENT: &str = "files_form";
+/// Rename what the open rename form names (`value` = the new name).
+pub const RENAME_EVENT: &str = "files_rename";
+/// Delete what the open delete form names — the confirm press (`value` = the
+/// [`output::Entry`] as encoded, so a press acts on what was asked about).
+pub const DELETE_EVENT: &str = "files_delete";
+/// Move: `"start|{entry}"` picks it up, `"here"` puts it down in the folder
+/// being shown, `"cancel"` drops the move.
+pub const MOVE_EVENT: &str = "files_move";
+/// Find by name across every folder of the place (`value` = the words).
+pub const SEARCH_EVENT: &str = "files_search";
+/// Find by kind (`value` = [`crate::file_types::Find::key`], or `""` for any).
+pub const FIND_EVENT: &str = "files_find";
+
+/// What a person calls a place — the sidebar entry and the root crumb.
+pub fn place_label(place: Place) -> String {
+    crate::i18n::t(
+        match place {
+            Place::MyFiles => "files.place_my_files",
+            Place::AppFiles => "files.place_app_files",
+            Place::Saves => "files.place_saves",
+            Place::Workspace => "files.place_workspace",
+            Place::Offered => "files.place_offered",
+        },
+        &[],
+    )
+}
 
 /// Which plain archive a *Download all* writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -226,6 +258,16 @@ pub struct FilesWindow {
     /// ⭐ *Shared with me* — session-only, and shared with the loads that fill
     /// it ([`shared`]).
     shared: Rc<RefCell<shared::SharedState>>,
+    /// ⭐ `B-131` — the inline form at the foot, the thing picked up to move, and
+    /// what is being searched for. All navigation, so all session-only, for
+    /// `cwd`'s reason.
+    form: RefCell<Option<output::Form>>,
+    moving: RefCell<Option<output::Entry>>,
+    search: RefCell<String>,
+    find: Cell<Option<crate::file_types::Find>>,
+    /// The last event was typing in the search box: the rebuild it causes must
+    /// hand the box its focus back, or every keystroke ends the typing.
+    searching: Cell<bool>,
 }
 
 impl FilesWindow {
@@ -243,6 +285,11 @@ impl FilesWindow {
             inbox: Rc::new(RefCell::new(None)),
             adds: Rc::new(RefCell::new(Vec::new())),
             shared: Rc::new(RefCell::new(shared::SharedState::default())),
+            form: RefCell::new(None),
+            moving: RefCell::new(None),
+            search: RefCell::new(String::new()),
+            find: Cell::new(None),
+            searching: Cell::new(false),
         }
     }
 
@@ -385,7 +432,14 @@ impl FilesWindow {
         // files are a lens over.
         let root = crate::person_files::root_folder_id(peers, &self.peer_id);
         let folder_labels = if place == Place::MyFiles {
-            let labels = crate::person_files::display_labels(&crate::person_files::list_folders(peers, &self.peer_id));
+            let listed = crate::person_files::list_folders(peers, &self.peer_id);
+            // ⭐ `B-131`: empty directories, which no file row can produce.
+            for f in &listed {
+                for dir in crate::person_files::read_folder(peers, &self.peer_id, &f.id).empty_directories {
+                    crate::file_tree::add_folder_path(&mut tree, &format!("{}/{dir}", f.id));
+                }
+            }
+            let labels = crate::person_files::display_labels(&listed);
             crate::file_tree::label_folders(&mut tree, &labels);
             // ⭐ `S-2`: the root folder's contents are the top of My files.
             if let Some(root) = &root {
@@ -421,6 +475,7 @@ impl FilesWindow {
             .unwrap_or_default();
         let folder_sharing = open.as_ref().map(|(id, _)| self.folder_sharing(peers, id, &folder_labels));
         let kept = crate::folder_sync::list_kept(peers, &self.peer_id);
+        let browse = self.browse(place, &rows, &folder, &cwd, &folder_labels, root.as_deref());
         FilesOutput {
             peer_id: self.peer_id.clone(),
             place,
@@ -432,6 +487,7 @@ impl FilesWindow {
             folder_sharing,
             unreadable,
             notice: self.notice.borrow().clone(),
+            browse,
             shared: {
                 let state = self.shared.borrow();
                 state.showing.then(|| {
@@ -542,6 +598,314 @@ impl FilesWindow {
             return Some((id.clone(), rest.to_string()));
         }
         root.map(|r| (r.to_string(), cwd.to_string()))
+    }
+
+    /// ⭐ `B-131` — the rows to draw, the crumbs, and the state of the controls.
+    fn browse(
+        &self,
+        place: Place,
+        rows: &[crate::file_kinds::FileRow],
+        folder: &crate::file_tree::Folder,
+        cwd: &str,
+        labels: &[(String, String)],
+        root: Option<&str>,
+    ) -> output::Browse {
+        use crate::file_types::{group_of, Group};
+        let editable = place == Place::MyFiles;
+        let search = self.search.borrow().trim().to_string();
+        let find = self.find.get();
+        let label_of = |id: &str| -> String {
+            if Some(id) == root {
+                return place_label(place);
+            }
+            labels.iter().find(|(i, _)| i == id).map(|(_, l)| l.clone()).unwrap_or_else(|| id.to_string())
+        };
+        let file_item = |row: &crate::file_kinds::FileRow, detail: Option<String>| output::Item {
+            entry: Some(output::Entry::File(row.file.clone())),
+            name: row.name.clone(),
+            group: group_of(&row.name),
+            size: row.size,
+            count: None,
+            when_ms: row.when_ms,
+            detail,
+            open_path: None,
+            row: Some(row.clone()),
+        };
+        let owner_detail = |row: &crate::file_kinds::FileRow| -> Option<String> {
+            let mut parts = Vec::new();
+            if !row.owner.is_empty() {
+                parts.push(row.owner.clone());
+            }
+            if matches!(row.file, FileRef::Backup { .. }) {
+                parts.push(crate::i18n::t("files.backup", &[]));
+            }
+            (!parts.is_empty()).then(|| parts.join(" · ")) // i18n-ignore — separator between localized parts
+        };
+        let items: Vec<output::Item> = if !search.is_empty() || find.is_some() {
+            let needle = search.to_lowercase();
+            let mut found: Vec<output::Item> = rows
+                .iter()
+                .filter(|r| needle.is_empty() || r.name.to_lowercase().contains(&needle))
+                .filter(|r| find.is_none_or(|f| f.admits(group_of(&r.name))))
+                .map(|r| {
+                    let where_ = match &r.file {
+                        FileRef::InFolder { folder, rel } => {
+                            let dir = rel.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+                            let base = label_of(folder);
+                            if dir.is_empty() { base } else { format!("{base}/{dir}") } // i18n-ignore — a path
+                        }
+                        FileRef::Work { path, .. } => {
+                            path.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default()
+                        }
+                        _ => String::new(),
+                    };
+                    let detail = if where_.is_empty() {
+                        owner_detail(r)
+                    } else {
+                        Some(crate::i18n::t("files.found_in", &[("where", &where_)]))
+                    };
+                    let mut item = file_item(r, detail);
+                    item.name = r.name.rsplit('/').next().unwrap_or(&r.name).to_string();
+                    item.group = group_of(&item.name);
+                    item
+                })
+                .collect();
+            found.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+            found
+        } else {
+            let mut out: Vec<output::Item> = folder
+                .folders
+                .iter()
+                .map(|f| output::Item {
+                    entry: if editable { self.entry_for_path(&f.path, labels, root) } else { None },
+                    name: f.shown().to_string(),
+                    group: Group::Folder,
+                    size: f.total_size(),
+                    count: Some(f.file_count()),
+                    when_ms: None,
+                    detail: None,
+                    open_path: Some(f.path.clone()),
+                    row: None,
+                })
+                .collect();
+            out.extend(folder.files.iter().map(|r| file_item(r, owner_detail(r))));
+            out
+        };
+        let mut crumbs = vec![(String::new(), place_label(place))];
+        let mut walked = String::new();
+        for segment in cwd.split('/').filter(|s| !s.is_empty()) {
+            if !walked.is_empty() {
+                walked.push('/');
+            }
+            walked.push_str(segment);
+            let shown = labels.iter().find(|(id, _)| id == segment).map(|(_, l)| l.clone()).unwrap_or_else(|| segment.to_string());
+            crumbs.push((walked.clone(), shown));
+        }
+        let moving = self.moving.borrow().clone().map(|e| {
+            let name = match &e {
+                output::Entry::Folder { id } => label_of(id),
+                output::Entry::Dir { rel, .. } => rel.rsplit('/').next().unwrap_or(rel).to_string(),
+                output::Entry::File(f) => match f {
+                    FileRef::InFolder { rel, .. } => rel.rsplit('/').next().unwrap_or(rel).to_string(),
+                    _ => String::new(),
+                },
+            };
+            (e, name)
+        });
+        let can_drop_here = editable
+            && moving.as_ref().is_some_and(|(e, _)| {
+                let Some((from, rel)) = e.in_folder() else { return false };
+                let Some((to, within)) = self.open_folder(cwd, labels, root) else { return false };
+                let parent = rel.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+                // Not where it already is, and never into itself.
+                from != to || (parent != within && within != rel && !within.starts_with(&format!("{rel}/")))
+            });
+        output::Browse {
+            items,
+            crumbs,
+            editable,
+            search,
+            find,
+            form: self.form.borrow().clone(),
+            moving,
+            can_drop_here,
+            searching: self.searching.get(),
+        }
+    }
+
+    /// What a person calls `entry` — for the form that asks about it.
+    fn entry_name(&self, peers: &Peers, entry: &output::Entry) -> String {
+        match entry {
+            output::Entry::Folder { id } => {
+                crate::person_files::display_labels(&crate::person_files::list_folders(peers, &self.peer_id))
+                    .into_iter()
+                    .find(|(i, _)| i == id)
+                    .map(|(_, l)| l)
+                    .unwrap_or_else(|| id.clone())
+            }
+            output::Entry::Dir { rel, .. } | output::Entry::File(FileRef::InFolder { rel, .. }) => {
+                rel.rsplit('/').next().unwrap_or(rel).to_string()
+            }
+            output::Entry::File(f) => file_kinds::list(peers, &self.peer_id)
+                .into_iter()
+                .find(|r| &r.file == f)
+                .map(|r| r.name)
+                .unwrap_or_default(),
+        }
+    }
+
+    /// The [`output::Entry`] a folder row in *My files* is, from its path.
+    fn entry_for_path(&self, path: &str, labels: &[(String, String)], root: Option<&str>) -> Option<output::Entry> {
+        let (id, rest) = self.open_folder(path, labels, root)?;
+        if rest.is_empty() {
+            (Some(id.as_str()) != root).then_some(output::Entry::Folder { id })
+        } else {
+            Some(output::Entry::Dir { folder: id, rel: rest })
+        }
+    }
+
+    /// The person's folder and the path inside it that the window is showing.
+    fn here(&self, peers: &Peers) -> Option<(String, String)> {
+        let labels = crate::person_files::display_labels(&crate::person_files::list_folders(peers, &self.peer_id));
+        let root = crate::person_files::root_folder_id(peers, &self.peer_id);
+        self.open_folder(&self.cwd.borrow(), &labels, root.as_deref())
+    }
+
+    fn fs<'a>(&'a self, peers: &'a Peers) -> Option<PeersFs<'a>> {
+        let writer = peers.writer_handle_for(&self.peer_id)?;
+        Some(PeersFs { peers, peer_id: &self.peer_id, writer })
+    }
+
+    /// ⭐ *New folder*, wherever the person is: at the top of *My files* it is
+    /// one of their folders (F-1, shareable on its own); inside one, a directory.
+    fn make_folder(&self, peers: &Peers, name: &str) {
+        let name = match crate::person_files::normalize_segment(name.trim()) {
+            Ok(n) => n,
+            Err(why) => return self.say(FilesNotice::Error(crate::i18n::t("files.bad_name", &[("why", &why)]))),
+        };
+        let top = self.cwd.borrow().is_empty();
+        match (top, self.here(peers)) {
+            (false, Some((folder, within))) => {
+                let Some(fs) = self.fs(peers) else {
+                    return self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
+                };
+                let at = if within.is_empty() { name.clone() } else { format!("{within}/{name}") };
+                match crate::app_fs::make_directory(&fs, &self.peer_id, &folder, &at) {
+                    Ok(()) => self.say(FilesNotice::Info(crate::i18n::t("files.folder_added", &[("name", &name)]))),
+                    Err(r) => self.say(FilesNotice::Error(reason_text(&r, &name))),
+                }
+            }
+            _ => self.new_folder(peers, &name),
+        }
+    }
+
+    /// ⭐ Rename what the open form names.
+    fn rename(&self, peers: &Peers, new_name: &str) {
+        let Some(output::Form::Rename { entry, name: old }) = self.form.borrow().clone() else { return };
+        let new_name = match crate::person_files::normalize_segment(new_name.trim()) {
+            Ok(n) => n,
+            Err(why) => return self.say(FilesNotice::Error(crate::i18n::t("files.bad_name", &[("why", &why)]))),
+        };
+        *self.form.borrow_mut() = None;
+        if new_name == old {
+            return;
+        }
+        match &entry {
+            output::Entry::Folder { id } => {
+                let Some(_dispatch) = peers.dispatch_handle(&self.peer_id) else {
+                    return self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
+                };
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let (id, notice, flag) = (id.clone(), self.notice.clone(), self.watch.flag());
+                    wasm_bindgen_futures::spawn_local(async move {
+                        let said = match crate::person_files::relabel(&_dispatch, &id, &new_name).await {
+                            Ok(()) => FilesNotice::Info(crate::i18n::t("files.renamed", &[("name", &new_name)])),
+                            Err(why) => FilesNotice::Error(crate::i18n::t("files.rename_failed", &[("name", &old), ("why", &why)])),
+                        };
+                        *notice.borrow_mut() = Some(said);
+                        flag.mark();
+                    });
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                let _ = id;
+            }
+            _ => {
+                let Some((folder, rel)) = entry.in_folder() else { return };
+                let to = match rel.rsplit_once('/') {
+                    Some((dir, _)) => format!("{dir}/{new_name}"),
+                    None => new_name.clone(),
+                };
+                let Some(fs) = self.fs(peers) else {
+                    return self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
+                };
+                match crate::app_fs::move_entry(&fs, &self.peer_id, folder, rel, folder, &to) {
+                    Ok(_) => self.say(FilesNotice::Info(crate::i18n::t("files.renamed", &[("name", &new_name)]))),
+                    Err(r) => self.say(FilesNotice::Error(reason_text(&r, &new_name))),
+                }
+            }
+        }
+    }
+
+    /// ⭐ Delete — the confirm press. A folder of the person's goes with
+    /// everything in it, and stops being shared and kept.
+    fn delete(&self, peers: &Peers, entry: &output::Entry) {
+        *self.form.borrow_mut() = None;
+        match entry {
+            output::Entry::Folder { id } => {
+                if crate::person_files::root_folder_id(peers, &self.peer_id).as_deref() == Some(id.as_str()) {
+                    return;
+                }
+                let Some(fs) = self.fs(peers) else {
+                    return self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
+                };
+                let label = crate::person_files::display_labels(&crate::person_files::list_folders(peers, &self.peer_id))
+                    .into_iter()
+                    .find(|(i, _)| i == id)
+                    .map(|(_, l)| l)
+                    .unwrap_or_else(|| id.clone());
+                use crate::app_fs::FsTree;
+                for p in fs.list(&crate::person_files::folder_prefix(&self.peer_id, id)) {
+                    fs.remove(p);
+                }
+                if let Some(share) = self.folder_share(peers, id) {
+                    crate::share::withdraw_share(&fs.writer, &self.peer_id, &share.id());
+                }
+                if crate::folder_sync::list_kept(peers, &self.peer_id).iter().any(|(k, _)| k == id) {
+                    crate::folder_sync::stop_keeping(&fs.writer, &self.peer_id, id);
+                }
+                self.cwd.borrow_mut().clear();
+                self.say(FilesNotice::Info(crate::i18n::t("files.deleted", &[("name", &label)])));
+            }
+            output::Entry::File(file) if entry.in_folder().is_none() => self.remove(peers, file),
+            _ => {
+                let Some((folder, rel)) = entry.in_folder() else { return };
+                let name = rel.rsplit('/').next().unwrap_or(rel).to_string();
+                let Some(fs) = self.fs(peers) else {
+                    return self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
+                };
+                match crate::app_fs::remove_entry(&fs, &self.peer_id, folder, rel) {
+                    Ok(()) => self.say(FilesNotice::Info(crate::i18n::t("files.deleted", &[("name", &name)]))),
+                    Err(r) => self.say(FilesNotice::Error(reason_text(&r, &name))),
+                }
+            }
+        }
+    }
+
+    /// ⭐ Put what was picked up down in the folder being shown.
+    fn move_here(&self, peers: &Peers) {
+        let Some(entry) = self.moving.borrow_mut().take() else { return };
+        let Some((from, rel)) = entry.in_folder() else { return };
+        let name = rel.rsplit('/').next().unwrap_or(rel).to_string();
+        let Some((to, within)) = self.here(peers) else { return };
+        let dest = if within.is_empty() { name.clone() } else { format!("{within}/{name}") };
+        let Some(fs) = self.fs(peers) else {
+            return self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
+        };
+        match crate::app_fs::move_entry(&fs, &self.peer_id, from, rel, &to, &dest) {
+            Ok(_) => self.say(FilesNotice::Info(crate::i18n::t("files.moved", &[("name", &name)]))),
+            Err(r) => self.say(FilesNotice::Error(reason_text(&r, &name))),
+        }
     }
 
     fn remove(&self, peers: &Peers, file: &FileRef) {
@@ -676,8 +1040,41 @@ impl FilesWindow {
     /// where the engine cannot deflate), or a `.tar.gz` (a plain `.tar` on an
     /// engine without gzip). Files that cannot be read are left out and counted
     /// in the notice — never a silently short archive.
+    /// The archive plan for one folder of `place`: every file under `path`,
+    /// named by its path inside that folder.
+    pub fn export_folder_plan(&self, peers: &Peers, place: Place, path: &str) -> ExportPlan {
+        let root = crate::person_files::root_folder_id(peers, &self.peer_id);
+        let rows: Vec<crate::file_kinds::FileRow> =
+            file_kinds::list(peers, &self.peer_id).into_iter().filter(|r| r.place() == place).collect();
+        let prefix = format!("{}/", path.trim_matches('/'));
+        rows.iter()
+            .zip(self.export_plan(peers, place))
+            .filter_map(|(row, (_, secs, source))| {
+                // The path a person sees: the root folder's files sit at the top.
+                let full = crate::file_tree::path_of(row);
+                let shown = match (&row.file, root.as_deref()) {
+                    (FileRef::InFolder { folder, rel }, Some(r)) if folder == r => rel.clone(),
+                    _ => full,
+                };
+                shown.strip_prefix(&prefix).map(|inside| (inside.to_string(), secs, source))
+            })
+            .collect()
+    }
+
     fn export_archive(&self, peers: &Peers, place: Place, format: ArchiveFormat) {
-        let plan = self.export_plan(peers, place);
+        self.export_with(peers, self.export_plan(peers, place), place.key().to_string(), format)
+    }
+
+    fn export_folder(&self, peers: &Peers, path: &str) {
+        let place = self.showing_place(&file_kinds::list(peers, &self.peer_id));
+        let labels = crate::person_files::display_labels(&crate::person_files::list_folders(peers, &self.peer_id));
+        let last = path.rsplit('/').next().unwrap_or(path);
+        let stem = labels.iter().find(|(id, _)| id == last).map(|(_, l)| l.clone()).unwrap_or_else(|| last.to_string());
+        let stem: String = stem.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' { c } else { '_' }).collect();
+        self.export_with(peers, self.export_folder_plan(peers, place, path), stem, ArchiveFormat::Zip)
+    }
+
+    fn export_with(&self, peers: &Peers, plan: ExportPlan, stem: String, format: ArchiveFormat) {
         if plan.is_empty() {
             self.say(FilesNotice::Info(crate::i18n::t("files.empty", &[])));
             return;
@@ -690,7 +1087,7 @@ impl FilesWindow {
             };
             let notice = self.notice.clone();
             let flag = self.watch.flag();
-            let stem = format!("{}-{}", place.key(), date_stamp());
+            let stem = format!("{stem}-{}", date_stamp());
             *notice.borrow_mut() = Some(FilesNotice::Info(crate::i18n::t("files.exporting", &[("n", &plan.len().to_string())])));
             flag.mark();
             wasm_bindgen_futures::spawn_local(async move {
@@ -753,7 +1150,7 @@ impl FilesWindow {
             });
         }
         #[cfg(not(target_arch = "wasm32"))]
-        let _ = format;
+        let _ = (peers, format, stem);
     }
 
     /// ⭐ Make one of the person's folders — `APP-CONVENTION-FILES` F-1's
@@ -871,7 +1268,16 @@ impl FilesWindow {
     /// person has walked into, so dropping a file while looking at `trip/` puts
     /// it in `trip/`.
     fn add_target(&self, peers: &Peers, name: &str) -> AddTarget {
-        let leaf = crate::user_files::clean_name(name);
+        // A folder upload names each file by its path inside the folder
+        // (`trip/day1/a.jpg`) and that structure is kept; anything that is not
+        // a clean relative path falls back to its last segment.
+        // A browser's relative path is `/`-separated; a `\` means a full path
+        // some engine leaked, which is a name, not a structure.
+        let leaf = (!name.contains('\\'))
+            .then(|| crate::person_files::normalize_relative(name).ok())
+            .flatten()
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| crate::user_files::clean_name(name));
         // ⛔ The place first: a drop lands in My files whichever place is
         // showing, and a `cwd` from another place is not a folder of the
         // person's however much it looks like one — so it lands at the root.
@@ -1193,6 +1599,48 @@ impl FilesWindow {
     }
 }
 
+/// The person's files over `Peers`' subscribed reads — what the Files window
+/// changes them through ([`crate::app_fs::FsTree`], `B-131`). The reads are the
+/// window's own subscriptions (`person_files::watch_prefixes`), so this works on
+/// both arms; the writes go through the peer's writer.
+struct PeersFs<'a> {
+    peers: &'a Peers,
+    peer_id: &'a str,
+    writer: crate::writer_handle::WriterHandle,
+}
+
+impl crate::app_fs::FsTree for PeersFs<'_> {
+    fn get(&self, path: &str) -> Option<Entity> {
+        self.peers.get_entity(self.peer_id, path)
+    }
+    fn list(&self, prefix: &str) -> Vec<String> {
+        self.peers.tree_listing(self.peer_id, prefix).into_iter().map(|e| e.path).collect()
+    }
+    fn put(&self, path: String, entity: Entity) {
+        self.writer.put(path, entity)
+    }
+    fn remove(&self, path: String) {
+        self.writer.remove(path)
+    }
+}
+
+/// A refusal in the person's words, naming the thing.
+fn reason_text(r: &crate::app_fs::Reason, name: &str) -> String {
+    use crate::app_fs::Reason;
+    let key = match r {
+        Reason::Exists => "files.err_exists",
+        Reason::NotFound => "files.err_gone",
+        Reason::BadPath => "files.err_into_itself",
+        Reason::NotFolder => "files.err_not_folder",
+        _ => "files.err_other",
+    };
+    let why = match r {
+        Reason::Unavailable(w) => w.clone(),
+        other => other.code().to_string(),
+    };
+    crate::i18n::t(key, &[("name", name), ("why", &why)])
+}
+
 /// What one sync says, **kept only off the byte pass** (`B-122`).
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 fn sync_notice(
@@ -1367,6 +1815,7 @@ impl WindowView for FilesWindow {
         let Action::WindowEvent { event, value, .. } = action else {
             return;
         };
+        self.searching.set(event == SEARCH_EVENT);
         match event.as_str() {
             PLACE_EVENT => {
                 if let Some(place) = Place::from_key(value) {
@@ -1386,6 +1835,9 @@ impl WindowView for FilesWindow {
                     // — correct, but by accident and one render late.
                     self.cwd.borrow_mut().clear();
                     *self.notice.borrow_mut() = None;
+                    *self.form.borrow_mut() = None;
+                    self.search.borrow_mut().clear();
+                    self.find.set(None);
                     self.shared.borrow_mut().showing = false;
                 }
             }
@@ -1409,6 +1861,11 @@ impl WindowView for FilesWindow {
             // a second check here would be a second answer to one question.
             FOLDER_EVENT => {
                 *self.cwd.borrow_mut() = value.clone();
+                // Opening a folder from a search result ends the search, as in
+                // every file manager.
+                self.search.borrow_mut().clear();
+                self.find.set(None);
+                *self.form.borrow_mut() = None;
                 self.watch.mark_dirty();
             }
             REMOVE_EVENT => {
@@ -1438,9 +1895,47 @@ impl WindowView for FilesWindow {
             }
             IMPORT_EVENT => self.import(peers),
             ADD_EVENT => self.add(peers),
-            NEW_FOLDER_EVENT => self.new_folder(peers, value),
+            NEW_FOLDER_EVENT => {
+                *self.form.borrow_mut() = None;
+                self.make_folder(peers, value);
+            }
+            FORM_EVENT => {
+                let form = match value.split_once('|') {
+                    _ if value == "new-folder" => Some(output::Form::NewFolder),
+                    Some(("rename", e)) => output::Entry::decode(e).map(|entry| {
+                        let name = self.entry_name(peers, &entry);
+                        output::Form::Rename { entry, name }
+                    }),
+                    Some(("delete", e)) => output::Entry::decode(e).map(|entry| {
+                        let name = self.entry_name(peers, &entry);
+                        output::Form::Delete { entry, name }
+                    }),
+                    _ => None,
+                };
+                *self.form.borrow_mut() = form;
+            }
+            RENAME_EVENT => self.rename(peers, value),
+            DELETE_EVENT => {
+                if let Some(entry) = output::Entry::decode(value) {
+                    self.delete(peers, &entry);
+                }
+            }
+            MOVE_EVENT => match value.split_once('|') {
+                Some(("start", e)) => {
+                    *self.moving.borrow_mut() = output::Entry::decode(e).filter(output::Entry::movable);
+                    *self.form.borrow_mut() = None;
+                }
+                _ if value == "here" => self.move_here(peers),
+                _ => *self.moving.borrow_mut() = None,
+            },
+            SEARCH_EVENT => *self.search.borrow_mut() = value.clone(),
+            FIND_EVENT => {
+                let picked = crate::file_types::Find::from_key(value);
+                self.find.set(if picked == self.find.get() { None } else { picked });
+            }
             SHARE_TARGET_EVENT => *self.share_target.borrow_mut() = value.clone(),
             SHARE_FOLDER_EVENT => self.share_folder(peers, value),
+            EXPORT_FOLDER_EVENT => self.export_folder(peers, value),
             EXPORT_TAR_EVENT | EXPORT_ZIP_EVENT => {
                 if let Some(place) = Place::from_key(value) {
                     let format = if event == EXPORT_ZIP_EVENT { ArchiveFormat::Zip } else { ArchiveFormat::TarGz };
@@ -1724,6 +2219,128 @@ mod tests {
         // falling back to the root.
         w.handle_action(&event(FOLDER_EVENT, &id), &peers);
         assert_eq!(w.output(&peers).cwd, id, "an empty folder could not be opened");
+    }
+
+    /// ⭐ `B-131` — the person's own acts, through the events the window's
+    /// controls send: an inline form (never `prompt()`), then the act.
+    fn rows_named(w: &FilesWindow, peers: &Peers) -> Vec<String> {
+        w.output(peers).browse.items.iter().map(|i| i.name.clone()).collect()
+    }
+
+    #[tokio::test]
+    async fn a_folder_made_inside_a_folder_is_a_directory_and_shows_while_empty() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let id = seed_person_folder(&peers, &pid, "Trip", &[("a.txt", b"a")]);
+        let mut w = FilesWindow::new(1, pid.clone());
+        w.handle_action(&event(PLACE_EVENT, Place::MyFiles.key()), &peers);
+        w.handle_action(&event(FOLDER_EVENT, &id), &peers);
+        w.handle_action(&event(FORM_EVENT, "new-folder"), &peers);
+        assert_eq!(w.output(&peers).browse.form, Some(output::Form::NewFolder));
+        w.handle_action(&event(NEW_FOLDER_EVENT, "Day 1"), &peers);
+        let out = w.output(&peers);
+        assert!(out.browse.form.is_none(), "the form closes on submit");
+        assert_eq!(rows_named(&w, &peers), vec!["Day 1", "a.txt"], "folders first, and an empty one is shown");
+        let day = &out.browse.items[0];
+        assert_eq!(day.entry, Some(output::Entry::Dir { folder: id.clone(), rel: "Day 1".into() }));
+        w.handle_action(&event(FOLDER_EVENT, &format!("{id}/Day 1")), &peers);
+        assert_eq!(w.output(&peers).cwd, format!("{id}/Day 1"), "the empty directory can be opened");
+        let crumbs: Vec<String> = w.output(&peers).browse.crumbs.iter().map(|(_, l)| l.clone()).collect();
+        assert_eq!(crumbs, vec![crate::i18n::t("files.place_my_files", &[]), "Trip".into(), "Day 1".into()]);
+    }
+
+    #[tokio::test]
+    async fn rename_move_and_delete_act_on_the_persons_files_and_refuse_a_clash() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let trip = seed_person_folder(&peers, &pid, "Trip", &[("a.txt", b"a"), ("b.txt", b"b")]);
+        let work = seed_person_folder(&peers, &pid, "Work", &[]);
+        let mut w = FilesWindow::new(1, pid.clone());
+        w.handle_action(&event(PLACE_EVENT, Place::MyFiles.key()), &peers);
+        w.handle_action(&event(FOLDER_EVENT, &trip), &peers);
+        let a = output::Entry::File(FileRef::InFolder { folder: trip.clone(), rel: "a.txt".into() });
+
+        // Rename onto a name that is taken: refused, named, nothing moved.
+        w.handle_action(&event(FORM_EVENT, &format!("rename|{}", a.encode())), &peers);
+        w.handle_action(&event(RENAME_EVENT, "b.txt"), &peers);
+        assert!(matches!(w.output(&peers).notice, Some(FilesNotice::Error(_))));
+        assert_eq!(rows_named(&w, &peers), vec!["a.txt", "b.txt"]);
+        // A free name: renamed.
+        w.handle_action(&event(FORM_EVENT, &format!("rename|{}", a.encode())), &peers);
+        w.handle_action(&event(RENAME_EVENT, "notes.txt"), &peers);
+        assert_eq!(rows_named(&w, &peers), vec!["b.txt", "notes.txt"]);
+
+        // Move into another folder: pick up, walk there, put down.
+        let notes = output::Entry::File(FileRef::InFolder { folder: trip.clone(), rel: "notes.txt".into() });
+        w.handle_action(&event(MOVE_EVENT, &format!("start|{}", notes.encode())), &peers);
+        assert!(!w.output(&peers).browse.can_drop_here, "not back where it already is");
+        w.handle_action(&event(FOLDER_EVENT, &work), &peers);
+        assert!(w.output(&peers).browse.can_drop_here);
+        w.handle_action(&event(MOVE_EVENT, "here"), &peers);
+        assert_eq!(rows_named(&w, &peers), vec!["notes.txt"]);
+        assert!(w.output(&peers).browse.moving.is_none());
+
+        // Delete, through the confirm.
+        let moved = output::Entry::File(FileRef::InFolder { folder: work.clone(), rel: "notes.txt".into() });
+        w.handle_action(&event(FORM_EVENT, &format!("delete|{}", moved.encode())), &peers);
+        assert!(matches!(w.output(&peers).browse.form, Some(output::Form::Delete { .. })));
+        w.handle_action(&event(DELETE_EVENT, &moved.encode()), &peers);
+        assert!(rows_named(&w, &peers).is_empty());
+
+        // A whole folder, from the top.
+        w.handle_action(&event(FOLDER_EVENT, ""), &peers);
+        w.handle_action(&event(DELETE_EVENT, &output::Entry::Folder { id: trip.clone() }.encode()), &peers);
+        assert_eq!(rows_named(&w, &peers), vec!["Work"]);
+    }
+
+    #[tokio::test]
+    async fn search_finds_by_name_and_kind_across_every_folder_and_says_where() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        seed_person_folder(&peers, &pid, "Trip", &[("day1/beach.jpg", b"j"), ("notes.md", b"n")]);
+        seed_person_folder(&peers, &pid, "Work", &[("Beach plan.docx", b"d")]);
+        let mut w = FilesWindow::new(1, pid.clone());
+        w.handle_action(&event(PLACE_EVENT, Place::MyFiles.key()), &peers);
+        w.handle_action(&event(SEARCH_EVENT, "beach"), &peers);
+        let out = w.output(&peers);
+        assert!(out.browse.searching, "a keystroke hands the box its focus back");
+        let found: Vec<(String, Option<String>)> =
+            out.browse.items.iter().map(|i| (i.name.clone(), i.detail.clone())).collect();
+        assert_eq!(found.len(), 2, "{found:?}");
+        let jpg = found.iter().find(|(n, _)| n == "beach.jpg").expect("found in a sub-directory");
+        assert_eq!(jpg.1.as_deref(), Some(crate::i18n::t("files.found_in", &[("where", "Trip/day1")]).as_str()));
+        w.handle_action(&event(FIND_EVENT, "pictures"), &peers);
+        assert_eq!(rows_named(&w, &peers), vec!["beach.jpg"]);
+        assert!(!w.output(&peers).browse.searching);
+        // Opening a folder ends the search.
+        w.handle_action(&event(FOLDER_EVENT, ""), &peers);
+        assert!(w.output(&peers).browse.search.is_empty() && w.output(&peers).browse.find.is_none());
+    }
+
+    #[tokio::test]
+    async fn an_uploaded_folder_keeps_its_structure_and_a_folder_downloads_as_its_own_tree() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let trip = seed_person_folder(&peers, &pid, "Trip", &[("day1/a.jpg", b"a"), ("day1/b.jpg", b"b"), ("notes.md", b"n")]);
+        let mut w = FilesWindow::new(1, pid.clone());
+        w.handle_action(&event(PLACE_EVENT, Place::MyFiles.key()), &peers);
+        w.handle_action(&event(FOLDER_EVENT, &trip), &peers);
+        assert_eq!(
+            w.add_target(&peers, "camera/2026/x.jpg"),
+            AddTarget::Folder { folder: trip.clone(), rel: "camera/2026/x.jpg".into() },
+            "a folder upload's paths are kept, under the folder being shown"
+        );
+        assert_eq!(
+            w.add_target(&peers, "../../etc/passwd"),
+            AddTarget::Folder { folder: trip.clone(), rel: "passwd".into() },
+            "a path that is not a clean relative path is reduced to its name"
+        );
+        let mut names: Vec<String> =
+            w.export_folder_plan(&peers, Place::MyFiles, &format!("{trip}/day1")).into_iter().map(|(p, _, _)| p).collect();
+        names.sort();
+        assert_eq!(names, vec!["a.jpg", "b.jpg"], "only what is under the folder, named inside it");
+        let whole = w.export_folder_plan(&peers, Place::MyFiles, &trip).len();
+        assert_eq!(whole, 3);
     }
 
     /// ⭐⭐ **Where a picked file lands — the behavioural claim of step 2.**

@@ -5569,6 +5569,58 @@ pub(crate) mod memory_transport_tests {
         handle_b.abort();
     }
 
+    /// ⛔ **The order a person does it in:** connect FIRST, then open the
+    /// conversation. The conversation's grant is a share authored at bind
+    /// (`Share::conversation`), so B's handshake grant predates it and B's
+    /// listing of A's messages is refused — and `pump` used to drop a refusal
+    /// and poll the same stale grant forever. Every other gate here authors the
+    /// policy before the dial, which is why none saw it; `make e2e-webrtc-meet`
+    /// did (red since the grants were enforced, found by `make preview
+    /// SCENARIO=federated-live`, B-132). Delivery now renews on a refusal.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_conversation_opened_after_connecting_delivers_after_a_renew() {
+        use crate::views::chat::delivery::ChatDelivery;
+        use crate::views::chat::model::ChatModel;
+
+        let registry = MemoryTransportRegistry::new();
+        let (peers_a, pid_a, handle_a) = spawn_peer_on_registry(registry.clone());
+        let (peers_b, pid_b, handle_b) = spawn_peer_on_registry(registry.clone());
+        tokio::task::yield_now().await;
+        let conv = "room-after-connect".to_string();
+        peers_b
+            .connect_peer(&pid_b, format!("memory://{pid_a}"))
+            .await
+            .expect("B connects to A");
+        // Only now does A open the conversation (and so author B's grant).
+        author_conversation_policy(&peers_a, &pid_a, &pid_b, &conv).await;
+
+        let participants = vec![pid_a.clone(), pid_b.clone()];
+        let model_a =
+            ChatModel::with_conversation(pid_a.clone(), conv.clone(), participants.clone());
+        assert!(model_a.send(&peers_a, "sent after the handshake"));
+
+        let mut delivery = ChatDelivery::new(pid_b.clone(), conv.clone(), participants.clone());
+        let model_b =
+            ChatModel::with_conversation(pid_b.clone(), conv.clone(), participants.clone());
+        let mut crossed = false;
+        for _ in 0..80 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            delivery.pump(&peers_b);
+            if !model_b.load_messages(&peers_b).is_empty() {
+                crossed = true;
+                break;
+            }
+        }
+        assert!(
+            crossed,
+            "a conversation opened after connecting must still deliver: B's handshake grant \
+             predates A's share, so delivery has to renew the connection on the refusal"
+        );
+
+        handle_a.abort();
+        handle_b.abort();
+    }
+
     /// THE FULL FLOW through the actual Chat WINDOW: two `ChatWindow`s on two
     /// connected peers, each bound to the well-known 1:1 conversation. A sends
     /// via the window's `ChatSend` action; B's window `tick`s its delivery each

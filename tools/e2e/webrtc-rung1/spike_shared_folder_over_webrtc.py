@@ -86,9 +86,15 @@ def open_files(base, sid, label):
     return bool(ok)
 
 
+# New folder is an inline form (B-131): the first call opens it, a later one
+# fills the name and presses Create — so a caller polls for 'clicked'.
 NEW_FOLDER = _files() + (
-    "if(!w)return 'no-window';const b=w.querySelector('[data-field=\"files-new-folder\"]');"
-    "if(!b)return 'no-btn';const [label]=arguments;window.prompt=()=>label;b.click();return 'clicked';")
+    "if(!w)return 'no-window';const [label]=arguments;"
+    "const inp=w.querySelector('[data-field=\"files-new-folder-name\"]');"
+    "if(inp){inp.value=label;inp.dispatchEvent(new Event('input'));"
+    "const c=w.querySelector('[data-field=\"files-new-folder-create\"]');if(!c)return 'no-create';c.click();return 'clicked';}"
+    "const b=w.querySelector('[data-field=\"files-new-folder\"]');"
+    "if(!b)return 'no-btn';b.click();return 'opened';")
 
 FOLDER_PATH = _files() + (
     "if(!w)return null;const [label]=arguments;"
@@ -371,8 +377,9 @@ def sync_phases(checks, sa, sb, pa, pb, folder_id):
 
     # ── 12. A deletes the first file ─────────────────────────────────
     print(f"\n── 12. A deletes {NAME} ────────────────────────")
-    ex(A_BASE, sa, "window.confirm=()=>true;return 1;")
     click(A_BASE, sa, row_sel(NAME) + ' [data-field="files-remove"]')
+    # Delete asks inline (B-131): press the form's own Delete.
+    poll(lambda: click(A_BASE, sa, '[data-field="files-delete-confirm"]') == "clicked", 10)
     removed_a = poll(lambda: not exists(A_BASE, sa, row_sel(NAME)), 30)
     print(f"  gone on A: {bool(removed_a)}")
     travelled = sync_until(B_BASE, sb, lambda: not exists(B_BASE, sb, row_sel(NAME)), label=f"{NAME} gone on B")

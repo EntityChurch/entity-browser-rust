@@ -551,3 +551,15 @@ opt-level = 2
 opt-level = 2
 [profile.release.package.entity-store]
 opt-level = 2
+
+# The DESKTOP DEV profile: the release profile's semantics (panic = "unwind" for C1,
+# the speed-tuned compute crates above) without the two settings that make it slow to
+# build and that only pay off as download size — fat LTO and one codegen unit. The
+# desktop reads its bundle off its own disk (and skips wasm-opt, WASM_OPT=0), so size
+# buys it nothing. `make tauri-apps` builds with it (WASM_PROFILE=desktop, B-132);
+# every SHIPPING build (`wasm-release`, `dist`, `site-dist`) stays on `release`.
+[profile.desktop]
+inherits = "release"
+opt-level = 2
+lto = false
+codegen-units = 16

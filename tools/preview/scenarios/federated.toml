@@ -1,0 +1,37 @@
+# THREE publishers on THREE origins, and a name registry run by a fourth party.
+# Each domain publishes a DIFFERENT app subset (three identical lists prove only that
+# one catalog was read), and the domain a visitor lands on registers the other two,
+# so its launcher merges all three. Names resolve through the registry the landing
+# domain pins — absolute, cross-origin, as any multi-domain deployment is. `media` and
+# `games` serve content only (no app shell), so they emit no deployment document:
+# publish refuses one that would boot into a site the origin does not carry.
+shape = "federated"
+about = "Three publishers, a landing origin that registers the other two, and an independent name registry."
+
+[registry]
+seed = "e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0"
+ttl_days = 30
+
+[[origin]]
+id = "landing"
+seed = "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"
+names = ["landing.example"]
+spa = true
+sites = "demo"
+apps = ["wordsmith", "slides", "spreadsheets"]
+surface = "chrome"
+register = ["*"]
+
+[[origin]]
+id = "media"
+seed = "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2"
+names = ["media.example"]
+sites = "demo"
+apps = ["weather", "radio"]
+
+[[origin]]
+id = "games"
+seed = "e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3"
+names = ["games.example"]
+sites = "none"
+apps = ["sudoku", "solitaire", "pixel"]

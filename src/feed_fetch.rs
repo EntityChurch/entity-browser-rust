@@ -667,11 +667,16 @@ impl FeedPoller {
     /// the next author has to remember, and forgetting it makes the live leg
     /// fail silently on a route that asked for it. As an argument the compiler
     /// asks the question, and a caller passing `None` is making a statement.
+    ///
+    /// `renew` builds one `connect:renew` to `author`, called only when a walk
+    /// actually starts; the live leg spends it on a `NotShared` refusal
+    /// ([`crate::feed_peer::PeerFeedSource::with_renew`] says why).
     pub fn poll(
         &self,
         author: &str,
         route: &Route,
         dispatch: Option<&DispatchHandle>,
+        renew: impl FnOnce() -> crate::peers::ConnectPeerFuture<'static>,
         now: f64,
     ) -> Option<FeedState> {
         // **Nothing to ask is not a walk that failed**, and it must not consume
@@ -691,7 +696,8 @@ impl FeedPoller {
             FeedStep::Serve | FeedStep::Wait => {}
             FeedStep::Start | FeedStep::Retry => {
                 self.cache.borrow_mut().insert(author.to_string(), FeedState::Loading);
-                self.spawn_walk(author.to_string(), route.clone(), dispatch.cloned());
+                let renew = route.legs.iter().any(|l| matches!(l, Leg::Live)).then(renew);
+                self.spawn_walk(author.to_string(), route.clone(), dispatch.cloned(), renew);
             }
         }
         self.cache.borrow().get(author).cloned()
@@ -719,12 +725,19 @@ impl FeedPoller {
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn spawn_walk(&self, author: String, route: Route, dispatch: Option<DispatchHandle>) {
+    fn spawn_walk(
+        &self,
+        author: String,
+        route: Route,
+        dispatch: Option<DispatchHandle>,
+        renew: Option<crate::peers::ConnectPeerFuture<'static>>,
+    ) {
         use crate::content_site::http_poll::FetchBinSource;
         let cache = self.cache.clone();
         let repaint = self.repaint.clone();
         wasm_bindgen_futures::spawn_local(async move {
             let subject = author.clone();
+            let renew = std::cell::RefCell::new(renew);
             let resolution = walk_route(&author, &route, |leg| match leg {
                 Leg::Published(origin) => {
                     OriginFeedSource::new(origin, &subject, Rc::new(FetchBinSource))
@@ -733,10 +746,10 @@ impl FeedPoller {
                 Leg::Live => dispatch
                     .clone()
                     .map(|d| {
-                        LegReader::Author(Box::new(crate::feed_peer::PeerFeedSource::new(
-                            d,
-                            subject.clone(),
-                        )))
+                        LegReader::Author(Box::new(match renew.borrow_mut().take() {
+                            Some(r) => crate::feed_peer::PeerFeedSource::with_renew(d, subject.clone(), r),
+                            None => crate::feed_peer::PeerFeedSource::new(d, subject.clone()),
+                        }))
                     })
                     // The route said live and the caller supplied no handle:
                     // an unrouted peer. **A reason, never a silently dropped
@@ -780,7 +793,14 @@ impl FeedPoller {
     /// **The walk itself is not wasm-only** — [`walk_route`] is plain async and
     /// is gated natively. What is missing here is an executor, not the logic.
     #[cfg(not(target_arch = "wasm32"))]
-    fn spawn_walk(&self, _author: String, _route: Route, _dispatch: Option<DispatchHandle>) {}
+    fn spawn_walk(
+        &self,
+        _author: String,
+        _route: Route,
+        _dispatch: Option<DispatchHandle>,
+        _renew: Option<crate::peers::ConnectPeerFuture<'static>>,
+    ) {
+    }
 
     /// Seed a slot directly. **Gates only** — it is how a native test drives the
     /// states the pump would otherwise have to reach through a browser.
@@ -796,6 +816,11 @@ mod tests {
 
     const NOW: f64 = 1_000_000.0;
     const ORIGIN: &str = "http://publisher.example";
+
+    /// These gates poll published routes only, so the renew is never built.
+    fn no_renew() -> crate::peers::ConnectPeerFuture<'static> {
+        unreachable!("a published-only route starts no live leg, so it builds no renew")
+    }
 
     /// A one-leg published route — what every one of these gates had before the
     /// ladder existed, so they keep measuring the same property.
@@ -877,9 +902,9 @@ mod tests {
     #[test]
     fn polling_twice_starts_one_walk() {
         let poller = FeedPoller::new(Default::default());
-        assert_eq!(poller.poll("QmAuthor", &published(), None, NOW), Some(FeedState::Loading), "the first poll starts it");
+        assert_eq!(poller.poll("QmAuthor", &published(), None, no_renew, NOW), Some(FeedState::Loading), "the first poll starts it");
         assert_eq!(
-            poller.poll("QmAuthor", &published(), None, NOW),
+            poller.poll("QmAuthor", &published(), None, no_renew, NOW),
             Some(FeedState::Loading),
             "and the second finds it in flight rather than starting a second"
         );
@@ -891,9 +916,9 @@ mod tests {
     fn forgetting_an_author_makes_the_next_poll_walk_again() {
         let poller = FeedPoller::new(Default::default());
         poller.seed("QmAuthor", served_nothing());
-        assert!(matches!(poller.poll("QmAuthor", &published(), None, NOW), Some(FeedState::Done { .. })));
+        assert!(matches!(poller.poll("QmAuthor", &published(), None, no_renew, NOW), Some(FeedState::Done { .. })));
         poller.forget("QmAuthor");
-        assert_eq!(poller.poll("QmAuthor", &published(), None, NOW), Some(FeedState::Loading));
+        assert_eq!(poller.poll("QmAuthor", &published(), None, no_renew, NOW), Some(FeedState::Loading));
     }
 
     /// Two authors do not share a slot. Obvious, and the kind of thing a
@@ -903,8 +928,8 @@ mod tests {
     fn each_author_has_their_own_slot() {
         let poller = FeedPoller::new(Default::default());
         poller.seed("QmA", served_nothing());
-        assert_eq!(poller.poll("QmB", &published(), None, NOW), Some(FeedState::Loading));
-        assert!(matches!(poller.poll("QmA", &published(), None, NOW), Some(FeedState::Done { .. })));
+        assert_eq!(poller.poll("QmB", &published(), None, no_renew, NOW), Some(FeedState::Loading));
+        assert!(matches!(poller.poll("QmA", &published(), None, no_renew, NOW), Some(FeedState::Done { .. })));
     }
 
     // -- walking the ladder -------------------------------------------------

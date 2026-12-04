@@ -108,6 +108,7 @@ make tauri-run     # build WASM + Tauri, launch with stdout logs (active desktop
 make e2e-grid      # FRESH Selenium node, correctly configured. Run this FIRST
 make e2e-worker    # Worker-mode E2E, headless Firefox; Selenium :4444, serves :8092
 make e2e-phases    # list the e2e test names + phase labels the filters accept
+make preview SCENARIO=federated  # a whole deployment, served + checked (B-132)
 ```
 
 ⭐ **`make help` for the rest** — release/`dist`, `site`, the `e2e-webrtc-*` legs, `csp-probe`,

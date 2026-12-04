@@ -431,15 +431,7 @@ impl FsHost {
     fn mkdir(&self, data: &JsValue) -> Result<js_sys::Object, Reason> {
         let (grant, at) = self.addressed(data)?;
         grant.writable()?;
-        let (snap, _) = self.folder(&grant.folder)?;
-        match snap.get(&at) {
-            Some(n) if n.kind == Kind::Folder => {}
-            Some(_) => return Err(Reason::NotFolder),
-            None => {
-                let dir = person_files::directory_entity().map_err(Reason::Unavailable)?;
-                self.writer.put(person_files::file_path(&self.me, &grant.folder, &at), dir);
-            }
-        }
+        app_fs::make_directory(&self.writer, &self.me, &grant.folder, &at)?;
         Ok(js_sys::Object::new())
     }
 
@@ -449,24 +441,14 @@ impl FsHost {
         if at == grant.root {
             return Err(Reason::BadPath); // §3: a grant's own root is not the app's to remove
         }
-        let (snap, _) = self.folder(&grant.folder)?;
-        let node = snap.get(&at).ok_or(Reason::NotFound)?;
-        let prefix = person_files::folder_prefix(&self.me, &grant.folder);
-        if node.kind == Kind::File {
-            self.writer.remove(format!("{prefix}{at}"));
-        } else {
-            let under = format!("{prefix}{at}/");
-            for p in self.tree_list(&under) {
-                self.writer.remove(p);
-            }
-            self.writer.remove(format!("{prefix}{at}"));
-        }
+        app_fs::remove_entry(&self.writer, &self.me, &grant.folder, &at)?;
         Ok(js_sys::Object::new())
     }
 
-    /// `x-fs-move {at, to}` — the records move, so every file keeps its version
-    /// (§6.5), and every app's grant under `at` follows it (§3). Rename in place
-    /// (`name`, no `to`) is a MAY and is refused `bad-path` here.
+    /// `x-fs-move {at, to}` — [`app_fs::move_entry`], the same code the person's
+    /// Files window moves with: the records move, so every file keeps its
+    /// version (§6.5), and every app's grant under `at` follows it (§3). Rename
+    /// in place (`name`, no `to`) is a MAY and is refused `bad-path` here.
     fn move_to(&self, data: &JsValue) -> Result<js_sys::Object, Reason> {
         let (from_grant, at) = self.addressed(data)?;
         from_grant.writable()?;
@@ -478,38 +460,13 @@ impl FsHost {
         if at == from_grant.root {
             return Err(Reason::BadPath); // §3: a grant's own root is not the app's to move
         }
-        let same = from_grant.folder == to_grant.folder;
-        let (src, _) = self.folder(&from_grant.folder)?;
-        let dst = if same { src.clone() } else { self.folder(&to_grant.folder)?.0 };
-        let plan = app_fs::plan_move(&src, &at, &dst, &to, same)?;
-        let src_prefix = person_files::folder_prefix(&self.me, &from_grant.folder);
-        let dst_prefix = person_files::folder_prefix(&self.me, &to_grant.folder);
-        let mut moved = Vec::new();
-        for (old, new) in &plan {
-            if let Some(entity) = self.tree_get(&format!("{src_prefix}{old}")) {
-                self.writer.put(format!("{dst_prefix}{new}"), entity);
-                moved.push(format!("{src_prefix}{old}"));
-            }
-        }
-        for old in moved {
-            self.writer.remove(old);
-        }
-        // §3: every app's grant under `at` follows it, by the same handle.
-        let all = format!("/{}/app/{}/apps/fs/", self.me, crate::app_paths::APP_ID);
-        for path in self.tree_list(&all) {
-            let Some(g) = self.tree_get(&path).and_then(|e| Grant::from_entity(&e).ok()) else { continue };
-            if let Some(next) = app_fs::follow(&g, &from_grant.folder, &at, &to_grant.folder, &to) {
-                if let Ok(entity) = next.to_entity() {
-                    self.writer.put(path, entity);
-                }
-            }
-        }
+        let plan = app_fs::move_entry(&self.writer, &self.me, &from_grant.folder, &at, &to_grant.folder, &to)?;
         for w in self.watches.borrow_mut().values_mut() {
             if let Some(next) = app_fs::follow(&w.grant, &from_grant.folder, &at, &to_grant.folder, &to) {
                 w.grant = next;
             }
         }
-        if same {
+        if from_grant.folder == to_grant.folder {
             self.moves.borrow_mut().extend(plan.into_iter().map(|(o, n)| (from_grant.folder.clone(), o, n)));
         }
         Ok(js_sys::Object::new())

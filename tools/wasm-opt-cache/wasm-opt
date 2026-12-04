@@ -1,0 +1,47 @@
+#!/bin/sh
+# A content-addressed cache in front of the real wasm-opt, for every release build
+# that DOES optimize (WASM_OPT=0 uses ../wasm-opt-off instead). Trunk re-runs
+# wasm-bindgen and `wasm-opt -Oz` on every `trunk build --release`, even when cargo
+# did nothing: measured 208 s of a 211 s no-op `make wasm-release` at --cpus=6
+# (2026-11-12, `B-132`). The answer is a pure function of (input bytes, arguments,
+# wasm-opt version), so that triple is the key and a hit is the output wasm-opt
+# produced for exactly those bytes — never an approximation of it.
+#
+# Cache: $WASM_OPT_CACHE_DIR (default <repo>/target/wasm-opt-cache), newest
+# $WASM_OPT_CACHE_KEEP (default 8) entries kept. WASM_OPT_CACHE=0 bypasses it.
+# Answers --version from the real binary so trunk's version check is unchanged.
+REAL=/usr/local/bin/wasm-opt
+for a; do [ "$a" = "--version" ] && exec "$REAL" --version; done
+[ "${WASM_OPT_CACHE:-1}" = 0 ] && exec "$REAL" "$@"
+
+out=""; in=""; flags=""; next_is_out=0
+for a; do
+  if [ "$next_is_out" = 1 ]; then out="$a"; next_is_out=0; continue; fi
+  case "$a" in
+    --output=*) out="${a#--output=}" ;;
+    -o|--output) next_is_out=1 ;;
+    -*) flags="$flags $a" ;;
+    *) in="$a" ;;
+  esac
+done
+# Anything we cannot parse goes to the real binary untouched: a cache that guesses
+# is worse than no cache.
+[ -n "$in" ] && [ -n "$out" ] && [ -f "$in" ] || exec "$REAL" "$@"
+
+here="$(cd "$(dirname "$0")" && pwd)"
+dir="${WASM_OPT_CACHE_DIR:-$here/../../target/wasm-opt-cache}"
+mkdir -p "$dir" || exec "$REAL" "$@"
+key="$( { "$REAL" --version; echo "$flags"; sha256sum < "$in"; } | sha256sum | cut -d' ' -f1)"
+hit="$dir/$key.wasm"
+
+if [ -f "$hit" ]; then
+  echo "wasm-opt-cache: hit ${key%"${key#????????????}"} ($(basename "$in"))" >&2
+  cp "$hit" "$out" && touch "$hit" && exit 0
+fi
+
+echo "wasm-opt-cache: miss ${key%"${key#????????????}"} ($(basename "$in")) — running wasm-opt$flags" >&2
+"$REAL" "$@" || exit $?
+# Atomic publish: a concurrent build reads either nothing or a whole entry.
+tmp="$dir/.$key.$$" && cp "$out" "$tmp" && mv -f "$tmp" "$hit"
+ls -1t "$dir"/*.wasm 2>/dev/null | tail -n +"$(( ${WASM_OPT_CACHE_KEEP:-8} + 1 ))" | xargs -r rm -f
+exit 0

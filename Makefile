@@ -67,9 +67,11 @@ PUBLISH_DATA_DIR ?= .entity-publish
 # overrides them (target-specific vars below) to `dist-publish`/`target-publish`,
 # which is what lets `make tauri-run` and `make site-serve` run concurrently.
 # The cargo registry + trunk tool caches stay SHARED (cargo/trunk lock them
-# safely, and they're read-mostly once warm) — only the OUTPUT splits, so the
-# isolated build is still fast (deps aren't recompiled/redownloaded, only the
-# crate's own artifacts live in a separate target dir).
+# safely, and they're read-mostly once warm), so deps are not REDOWNLOADED.
+# ⚠ They ARE recompiled: the registry holds sources, not artifacts, so a separate
+# TARGET_DIR is a whole second dependency graph (target-publish measured 4.7 G,
+# 2026-11-12, B-132) and a cold build after every sibling-kernel change. Isolation
+# buys concurrency, and that is its price.
 DIST       ?= dist
 TARGET_DIR ?= target
 
@@ -293,6 +295,64 @@ prune-incremental:
 # without YES=1, and it still keeps the pin CORE_RUST_REF names.
 reclaim: prune-incremental core-pin-clean-builds
 
+# === preview — ONE way to stand a whole deployment up, check it, and walk it (B-132) ===
+#
+#   make preview SCENARIO=federated          build the app, publish, serve, check, STAY UP
+#   make preview SCENARIO=federated-live     + two real browsers and a signaling node (WebRTC)
+#   make preview SCENARIO=one-domain EXIT=1  the same, then exit — a gate
+#   make preview SCENARIO=full-flow          every live check, in order, on one deployment
+#                CHECK=file                 … only that one of the scenario's checks
+#   make preview-stop                        stop it
+#   make preview-list                        the scenarios this tree carries
+#
+# A scenario (tools/preview/scenarios/*.toml) is ONE deployment shape — origins, a
+# publisher per origin, sites, apps per origin, the registry and who serves it —
+# realized only through the `entity-browser` CLI, as any deployer would. Each origin
+# gets its own port from PREVIEW_PORT_BASE (8600), so cross-origin is real. One line
+# carries the verdict: `>>> preview <name>: PASS | FAIL (n) | INCONCLUSIVE (why)` —
+# read that line, not make's exit status (make exits 2 on any failure).
+#
+# The app is the RELEASE build (`wasm-release`, a 2 s no-op through the wasm-opt
+# cache); PREVIEW_WASM=debug serves the debug build instead. Built into .preview/spa,
+# so dist/ is untouched. APPS_SRC is mounted read-only only when it exists.
+# The bundle must be NAMEABLE — made of the two commits on disk, neither dirty — or
+# the preview refuses, as the e2e gates do (dist-pair-check --strict); a preview of
+# bytes no commit reproduces is a walk nobody can repeat. DIST_PAIR_OK=1 waives it.
+SCENARIO          ?=
+PREVIEW_DIR       := .preview
+PREVIEW_PORT_BASE ?= 8600
+PREVIEW_WASM      ?= release
+PREVIEW_CTR       := ebr-preview
+# A [live] scenario addresses its origins by this host's short hostname: the host
+# resolves it to itself, and the rig's browsers reach it through --add-host (B-132).
+PREVIEW_HOST_LIVE ?= $(shell hostname -s)
+PREVIEW_HOST      ?=
+PREVIEW_RTC_SLOT  ?= 7
+CHECK             ?=
+PREVIEW_SCENARIOS := $(basename $(notdir $(wildcard tools/preview/scenarios/*.toml)))
+_preview_apps_mount = $(if $(wildcard $(APPS_SRC)/index.json),-v $(abspath $(APPS_SRC)):/apps:ro,)
+.PHONY: preview preview-stop preview-list _preview-scenario
+preview-list:
+	@for s in $(PREVIEW_SCENARIOS); do printf '  %-16s %s\n' "$$s" "$$(sed -n 's/^about = "\(.*\)"/\1/p' tools/preview/scenarios/$$s.toml)"; done
+_preview-scenario:
+	@$(if $(filter $(SCENARIO),$(PREVIEW_SCENARIOS)),,echo "preview: SCENARIO= one of: $(PREVIEW_SCENARIOS)  (make preview-list)" >&2; exit 2)
+	@! podman container exists $(PREVIEW_CTR) || { echo "preview: a preview is already running — make preview-stop" >&2; exit 2; }
+preview: _preview-scenario
+	@$(MAKE) --no-print-directory $(if $(filter debug,$(PREVIEW_WASM)),wasm,wasm-release) DIST=$(PREVIEW_DIR)/spa
+	@./tools/dist-pair-check.sh $(PREVIEW_DIR)/spa --strict
+	@$(call RUN,cargo build --quiet --bin entity-browser && python3 tools/preview/preview.py build tools/preview/scenarios/$(SCENARIO).toml $(PREVIEW_DIR)/$(SCENARIO) $(PREVIEW_DIR)/spa && python3 tools/preview/preview.py serve $(PREVIEW_DIR)/$(SCENARIO),-d --log-driver k8s-file --name $(PREVIEW_CTR) --network host $(_preview_apps_mount) -e PREVIEW_PORT_BASE=$(PREVIEW_PORT_BASE) -e "PREVIEW_APPS_EXCLUDE=$(APPS_EXCLUDE)" -e PREVIEW_HOST_LIVE=$(PREVIEW_HOST_LIVE) $(if $(PREVIEW_HOST),-e PREVIEW_HOST=$(PREVIEW_HOST),)) >/dev/null
+	@PREVIEW_CTR=$(PREVIEW_CTR) PREVIEW_RTC_SLOT=$(PREVIEW_RTC_SLOT) CHECK=$(CHECK) ./tools/preview/run.sh $(SCENARIO) $(if $(EXIT),--exit,)
+preview-stop:
+	@podman rm -f $(PREVIEW_CTR) >/dev/null 2>&1 && echo "preview: stopped" || echo "preview: none running"
+	@RTC_SLOT=$(PREVIEW_RTC_SLOT) bash tools/e2e/webrtc-rung1/rung1_repro.sh teardown >/dev/null 2>&1 && echo "preview: live rig (slot $(PREVIEW_RTC_SLOT)) torn down" || true
+
+# Run leftovers: our stale serve containers, host http servers, and dist-* dirs from
+# hand runs. DRY RUN by default — it prints every item, one per line, and changes
+# nothing; YES=1 removes exactly those items. MIN_AGE_H (default 24) keeps anything
+# younger off the list. tools/tidy.sh says what each kind is bounded by.
+tidy:
+	@./tools/tidy.sh $(if $(YES),--yes,)
+
 .DEFAULT_GOAL := help
 
 # ADR-0019 Tier-1 verbs: help build test lint fmt check clean. `build` (alias of
@@ -309,6 +369,8 @@ help:
 	@echo "  fmt        cargo fmt, in-container (writes) · fmt-check verifies only"
 	@echo "  check      lint + test + test-tauri (the green gate)"
 	@echo "  clean      remove build outputs + run artifacts + the toolchain image"
+	@echo "  tidy       list stale serve containers, host servers, dist-* dirs; YES=1 removes them"
+	@echo "  preview    SCENARIO=<name> [EXIT=1] — a whole deployment, served + checked (preview-list)"
 	@echo
 	@echo "  wasm / wasm-release / serve / build-serve / e2e-worker"
 	@echo "    e2e-worker  T=<test> UNTIL=<phase> SKIP_BUILD=1 narrow the run"
@@ -437,6 +499,7 @@ define RUN
 		-v $(CARGO_CACHE):/usr/local/cargo/registry \
 		-v $(TRUNK_CACHE):/root/.cache \
 		-e CARGO_TARGET_DIR=$(CARGO_TARGET) \
+		-e TRUNK_SKIP_VERSION_CHECK=true \
 		$(CORE_PIN_ENV) \
 		$(EXTRA_RUN_ENV) \
 		-w /src/entity-systems/$(notdir $(CURDIR)) \
@@ -1002,7 +1065,17 @@ app-exchange-vectors:
 # type-checks surfaces its compile errors 11 minutes into a Selenium run, on the
 # box that happens to have a grid. It needs NO grid to compile.
 lint: image
-	$(call RUN,cargo clippy && cargo clippy --features e2e --tests && ./tools/ui-lint.sh && ./tools/net-lint.sh && ./tools/foreign-cache-lint.sh && ./tools/cache-policy-lint.sh && python3 tools/publish-doc-check.py && python3 tools/share-prefix-check.py && python3 tools/listing-arm-check.py && ./tools/ecf-lint.sh && python3 tools/fidelity-lint.py && ./tools/vocab-lint.sh && ./tools/webrtc-slot-check.sh && ./tools/i18n-lint.sh && python3 tools/i18n_locale_check.py && python3 tools/i18n_callsite_check.py && python3 tools/i18n_untranslated_check.py && python3 tools/i18n_drift_check.py && ./tools/agents-size-lint.sh && ./tools/tree-hygiene.sh)
+#
+# The linter tail is independent scripts, so it runs in parallel (tools/run-parallel.sh,
+# B-132): output stays in this order, and every red is named, not just the first.
+LINT_CHECKS := ./tools/ui-lint.sh ./tools/net-lint.sh ./tools/foreign-cache-lint.sh ./tools/cache-policy-lint.sh \
+  "python3 tools/publish-doc-check.py" "python3 tools/share-prefix-check.py" "python3 tools/listing-arm-check.py" \
+  ./tools/ecf-lint.sh "python3 tools/fidelity-lint.py" ./tools/vocab-lint.sh ./tools/webrtc-slot-check.sh \
+  ./tools/i18n-lint.sh "python3 tools/i18n_locale_check.py" "python3 tools/i18n_callsite_check.py" \
+  "python3 tools/i18n_untranslated_check.py" "python3 tools/i18n_drift_check.py" \
+  ./tools/agents-size-lint.sh ./tools/tree-hygiene.sh
+lint: image
+	$(call RUN,cargo clippy && cargo clippy --features e2e --tests && ./tools/run-parallel.sh $(LINT_CHECKS))
 
 # Tier-1 fmt = autoformat (writes), in-container.
 fmt: image
@@ -1061,7 +1134,11 @@ build: wasm
 # one definition, so a release artifact can never be built from a different
 # frontend command than `make wasm-release` produces.
 # WASM_OPT=0: skip trunk's `wasm-opt -Oz` (desktop builds; ~337 s of 419, B-130).
-WASM_RELEASE_CMD := $(if $(filter 0,$(WASM_OPT)),PATH=/src/entity-systems/$(notdir $(CURDIR))/tools/wasm-opt-off:$$PATH ,)trunk build --release --dist $(DIST) && ./tools/check-dist.sh $(DIST) && ./tools/build-stamp.sh $(DIST)
+# Otherwise wasm-opt runs through a content-addressed cache (tools/wasm-opt-cache):
+# trunk re-optimizes on every release build, 208 s of a 211 s no-op (B-132). A hit is
+# the output for those exact bytes; WASM_OPT_CACHE=0 bypasses it.
+# WASM_PROFILE=<cargo profile> overrides `release` (tauri-apps uses `desktop`, Cargo.toml).
+WASM_RELEASE_CMD := PATH=/src/entity-systems/$(notdir $(CURDIR))/tools/$(if $(filter 0,$(WASM_OPT)),wasm-opt-off,wasm-opt-cache):$$PATH $(if $(filter 0,$(WASM_OPT_CACHE)),WASM_OPT_CACHE=0 ,)trunk build --release $(if $(WASM_PROFILE),--cargo-profile $(WASM_PROFILE),) --dist $(DIST) && ./tools/check-dist.sh $(DIST) && ./tools/build-stamp.sh $(DIST)
 wasm-release:
 	@DIST='$(DIST)' TARGET_DIR='$(TARGET_DIR)' EXTRA_RUN_ENV='$(EXTRA_RUN_ENV)' ./tools/build-lock.sh $(MAKE) --no-print-directory _wasm-release
 
@@ -1943,8 +2020,11 @@ endif
 # make+podman host does not have. Built from whatever entity-core-rust the image
 # mounts, i.e. the same checkout `make wasm` linked dist/ against.
 E2E_NODE_BIN := target/e2e-node/debug/entity-signaling-node
+# With CORE_RUST_REF the kernel is a READ-ONLY git-archive mount, and the kernel
+# commits no Cargo.lock, so cargo must write one: the build runs from a writable
+# copy inside the container (B-132 — a pinned node build had never worked).
 e2e-signaling-node: image
-	$(call RUN,cd ../entity-core-rust && CARGO_TARGET_DIR=/src/entity-systems/$(notdir $(CURDIR))/target/e2e-node cargo build -p entity-signaling-node 2>&1 | tail -3)
+	$(call RUN,$(if $(CORE_RUST_REF),cp -a ../entity-core-rust /tmp/core && cd /tmp/core,cd ../entity-core-rust) && CARGO_TARGET_DIR=/src/entity-systems/$(notdir $(CURDIR))/target/e2e-node cargo build -p entity-signaling-node 2>&1 | tail -3)
 	@test -x $(E2E_NODE_BIN) && echo ">>> signaling node: $(E2E_NODE_BIN)"
 
 .PHONY: e2e-webrtc-find-peers
@@ -2590,14 +2670,35 @@ SITE_ARM_FLAG = $(if $(VERIFY),,$(if $(INGEST),--ingest=$(INGEST_STAGE),$(if $(D
 APPS_STAGED_FLAG   = $(if $(APPS_DIST),--ingest-apps=$(APPS_STAGE),)
 FEED_STAGED_FLAG   = $(if $(FEED),--ingest-feed=$(FEED_STAGE),)
 GATHER_STAGED_FLAG = $(foreach g,$(GATHER),--gather=$(call gather_peer,$(g))@$(GATHER_STAGE)/$(call gather_peer,$(g)))
+
+# THE ONE publish flag list: every make knob that maps to a `publish` flag, in one
+# place. `site`, `site-serve` and `_tauri-bundle` each kept their own copy, and the
+# copies drifted (B-132: site-serve dropped PLAN/VERIFY/HTML_ONLY/PUBLISHED_AT,
+# _tauri-bundle dropped PREFIX/HTML_ONLY/PUBLISHED_AT). A target that differs sets a
+# knob, it does not fork the list. Recursive (`=`), so target-specific values apply.
+#   DEPLOY_CONFIG   emitted unless empty or 0 (site-serve and _tauri-bundle default 1)
+#   PUBLISH_LIVE_FLAG  `--live=$(LIVE)` only when LIVE is set; site-serve always passes
+#                   it, because an EMPTY --live= is its relative "open in live" banner
+PUBLISH_LIVE_FLAG = $(if $(LIVE),--live=$(LIVE),)
+PUBLISH_FLAGS = $(if $(PLAN),--plan,) $(if $(VERIFY),--verify,) $(SITE_ARM_FLAG) $(APPS_STAGED_FLAG) $(FEED_STAGED_FLAG) $(GATHER_STAGED_FLAG) $(if $(PREFIX),--prefix=$(PREFIX),) $(PUBLISH_LIVE_FLAG) $(if $(HTML_ONLY),--html-only,) $(if $(filter-out 0,$(DEPLOY_CONFIG)),--deployment-config,) $(if $(REGISTRY_PIN),--registry-pin=$(REGISTRY_PIN),) $(REGISTER_ORIGIN_FLAGS) $(SUPERSEDE_FLAGS) $(if $(ALLOW_OUT_OF_SET_LINKS),--allow-out-of-set-links,) $(if $(SURFACE),--surface=$(SURFACE),) $(if $(WINDOW_TYPE),--window-type=$(WINDOW_TYPE),) $(if $(WINDOW_TARGET),--window-target=$(WINDOW_TARGET),) $(if $(LOCKED),--locked,) $(if $(CONFIG_SITE),--config-site=$(CONFIG_SITE),) $(if $(SET_HOME),--set-home,) $(if $(IDENTITY_SEED),--identity-seed=$(IDENTITY_SEED),) $(if $(DEMO_IDENTITY),--demo-identity,) $(if $(PUBLISHED_AT),--published-at=$(PUBLISHED_AT),)
+# SUPERSEDE="OLD=NEW OLD2=NEW2" → --supersede=… each (it had no make knob at all).
+SUPERSEDE_FLAGS = $(foreach x,$(SUPERSEDE),--supersede=$(x))
+_tauri-bundle: DEPLOY_CONFIG := 1
 _tauri-bundle: EXTRA_RUN_ENV := -e ENTITY_DATA_DIR=/src/entity-systems/$(notdir $(CURDIR))/$(PUBLISH_DATA_DIR)
 tauri-bundle:
 	@DIST='$(DIST)' TARGET_DIR='$(TARGET_DIR)' EXTRA_RUN_ENV='$(EXTRA_RUN_ENV)' ./tools/build-lock.sh $(MAKE) --no-print-directory _tauri-bundle
 
-_tauri-bundle: wasm-release
+# Ask publish's two refusals BEFORE the release build, not after it: both were
+# measured at 328 s in (2026-11-12, B-132). Same rules as publish.rs — exactly one
+# site arm, and something on some axis.
+_tauri-bundle-args:
+	@$(if $(strip $(SITE_ARM_FLAG)),,echo "tauri-bundle: no site arm — set exactly one of INGEST=<dir>, DEMO_SITES=1, NO_SITES=1 (publish refuses silence)" >&2; exit 2)
+	@$(if $(strip $(DEMO_SITES)$(INGEST)$(APPS_DIST)$(FEED)$(GATHER)),,echo "tauri-bundle: NO_SITES=1 with no APPS_DIST, FEED or GATHER — nothing to publish" >&2; exit 2)
+
+_tauri-bundle: _tauri-bundle-args wasm-release
 	@mkdir -p $(PUBLISH_DATA_DIR)
 	$(stage_publish_sources)
-	$(call RUN,cargo run --quiet --bin entity-browser -- publish dist $(SITE_ARM_FLAG) $(APPS_STAGED_FLAG) $(FEED_STAGED_FLAG) $(GATHER_STAGED_FLAG) $(if $(LIVE),--live=$(LIVE),) --deployment-config $(if $(REGISTRY_PIN),--registry-pin=$(REGISTRY_PIN),) $(REGISTER_ORIGIN_FLAGS) $(if $(ALLOW_OUT_OF_SET_LINKS),--allow-out-of-set-links,) $(if $(SURFACE),--surface=$(SURFACE),) $(if $(WINDOW_TYPE),--window-type=$(WINDOW_TYPE),) $(if $(WINDOW_TARGET),--window-target=$(WINDOW_TARGET),) $(if $(LOCKED),--locked,) $(if $(CONFIG_SITE),--config-site=$(CONFIG_SITE),) $(if $(SET_HOME),--set-home,) $(if $(IDENTITY_SEED),--identity-seed=$(IDENTITY_SEED),) $(if $(DEMO_IDENTITY),--demo-identity,))
+	$(call RUN,cargo run --quiet --bin entity-browser -- publish dist $(PUBLISH_FLAGS))
 	$(unstage_publish_sources)
 	$(call RUN,touch src-tauri/src/lib.rs && cd src-tauri && cargo build)
 	@echo ""
@@ -2622,7 +2723,7 @@ tauri-bundle-run: tauri-bundle
 APPS_SRC     ?= ../../<archive-tree>/entity-apps/dist
 APPS_EXCLUDE ?= eterm 9front reactos alpine tinycore tinkeros nix
 APPS_SLIM    := .apps-slim
-.PHONY: tauri-apps tauri-apps-run tauri-port-preflight _tauri-apps _tauri-bundle _tauri _wasm _wasm-release
+.PHONY: tauri-apps tauri-apps-run tauri-port-preflight _tauri-apps _tauri-bundle _tauri-bundle-args _tauri _wasm _wasm-release
 # Refuse BEFORE the multi-minute build if the app-server port is held — the
 # desktop will not serve there, and a visitor gets whatever holds it instead
 # (2026-11-11: a six-day-old dist-site container; tools/port-preflight.sh).
@@ -2634,7 +2735,7 @@ tauri-apps:
 
 _tauri-apps:
 	@python3 tools/apps-slim.py $(APPS_SRC) $(APPS_SLIM) $(APPS_EXCLUDE)
-	$(MAKE) tauri-bundle APPS_DIST=$(APPS_SLIM) NO_SITES=1 SURFACE=chrome WASM_OPT=$(or $(WASM_OPT),0)
+	$(MAKE) tauri-bundle APPS_DIST=$(APPS_SLIM) NO_SITES=1 SURFACE=chrome WASM_OPT=$(or $(WASM_OPT),0) WASM_PROFILE=$(or $(WASM_PROFILE),desktop)
 	@rm -rf $(APPS_SLIM)
 
 tauri-apps-run: tauri-port-preflight tauri-apps
@@ -2970,7 +3071,7 @@ site: image
 	$(call CHECK_IN_TREE,site,$(OUT),OUT)
 	@mkdir -p $(PUBLISH_DATA_DIR)
 	$(stage_publish_sources)
-	$(call RUN,cargo run --quiet --bin entity-browser -- publish $(OUT) $(if $(PLAN),--plan,) $(if $(VERIFY),--verify,) $(SITE_ARM_FLAG) $(APPS_STAGED_FLAG) $(FEED_STAGED_FLAG) $(GATHER_STAGED_FLAG) $(if $(PREFIX),--prefix=$(PREFIX),) $(if $(LIVE),--live=$(LIVE),) $(if $(HTML_ONLY),--html-only,) $(if $(DEPLOY_CONFIG),--deployment-config,) $(if $(REGISTRY_PIN),--registry-pin=$(REGISTRY_PIN),) $(REGISTER_ORIGIN_FLAGS) $(if $(ALLOW_OUT_OF_SET_LINKS),--allow-out-of-set-links,) $(if $(SURFACE),--surface=$(SURFACE),) $(if $(WINDOW_TYPE),--window-type=$(WINDOW_TYPE),) $(if $(WINDOW_TARGET),--window-target=$(WINDOW_TARGET),) $(if $(LOCKED),--locked,) $(if $(CONFIG_SITE),--config-site=$(CONFIG_SITE),) $(if $(SET_HOME),--set-home,) $(if $(IDENTITY_SEED),--identity-seed=$(IDENTITY_SEED),) $(if $(DEMO_IDENTITY),--demo-identity,) $(if $(PUBLISHED_AT),--published-at=$(PUBLISHED_AT),))
+	$(call RUN,cargo run --quiet --bin entity-browser -- publish $(OUT) $(PUBLISH_FLAGS))
 	$(unstage_publish_sources)
 
 # ============================================================================
@@ -3202,11 +3303,12 @@ site-serve: EXTRA_RUN_ENV := -e ENTITY_DATA_DIR=/src/entity-systems/$(notdir $(C
 # lands on its home site) — otherwise the SPA shows only its own boot seed and
 # your published sites appear missing. Turn it off with DEPLOY_CONFIG=0.
 site-serve: DEPLOY_CONFIG := 1
+site-serve: PUBLISH_LIVE_FLAG = --live=$(LIVE)
 site-serve: wasm
 	$(snapshot_serve_dir)
 	@mkdir -p $(PUBLISH_DATA_DIR)
 	$(stage_publish_sources)
-	$(call RUN,cargo run --quiet --bin entity-browser -- publish $(SERVE_DIR) $(SITE_ARM_FLAG) $(APPS_STAGED_FLAG) $(FEED_STAGED_FLAG) $(GATHER_STAGED_FLAG) --live=$(LIVE) $(if $(filter-out 0,$(DEPLOY_CONFIG)),--deployment-config,) $(if $(REGISTRY_PIN),--registry-pin=$(REGISTRY_PIN),) $(REGISTER_ORIGIN_FLAGS) $(if $(ALLOW_OUT_OF_SET_LINKS),--allow-out-of-set-links,) $(if $(CONFIG_SITE),--config-site=$(CONFIG_SITE),) $(if $(SET_HOME),--set-home,) $(if $(SURFACE),--surface=$(SURFACE),) $(if $(WINDOW_TYPE),--window-type=$(WINDOW_TYPE),) $(if $(WINDOW_TARGET),--window-target=$(WINDOW_TARGET),) $(if $(LOCKED),--locked,) $(if $(PREFIX),--prefix=$(PREFIX),) $(if $(IDENTITY_SEED),--identity-seed=$(IDENTITY_SEED),) $(if $(DEMO_IDENTITY),--demo-identity,),-v $(SERVE_DIR):$(SERVE_DIR))
+	$(call RUN,cargo run --quiet --bin entity-browser -- publish $(SERVE_DIR) $(PUBLISH_FLAGS),-v $(SERVE_DIR):$(SERVE_DIR))
 	$(unstage_publish_sources)
 	@echo ""
 	@echo "=== fresh build + published sites — serving on :$(PORT) (one origin, isolated $(SERVE_DIR)) ==="

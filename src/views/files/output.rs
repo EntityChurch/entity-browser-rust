@@ -1,6 +1,6 @@
 //! What the Files renderer draws — plain data, no DOM.
 
-use crate::file_kinds::{FileRow, Place};
+use crate::file_kinds::{FileRef, FileRow, Place};
 
 /// The last thing a press did, beside the list it acted on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +53,8 @@ pub struct FilesOutput {
     /// tell an empty folder from a folder whose listing failed.
     pub unreadable: Vec<(String, String)>,
     pub notice: Option<FilesNotice>,
+    /// ⭐ `B-131` — the rows, the crumbs and the controls, as drawn.
+    pub browse: Browse,
     /// ⭐ *Shared with me*, when that is what the window is showing — drawn
     /// **instead of** the place. `None` otherwise.
     pub shared: Option<super::shared::SharedOutput>,
@@ -103,4 +105,121 @@ pub struct FolderSharing {
     /// ⭐ May the people it is shared with **keep it in sync** — F-12's versions
     /// grant, on the one share record, so it is one answer for the whole list.
     pub syncable: bool,
+}
+
+/// ⭐ **What a row IS, for the acts the person's files permit** (`B-131`):
+/// rename, move, delete. Encodable into a DOM event value.
+///
+/// ⛔ Folders are addressed by **id** and directories/files by their path inside
+/// a folder — never by a label (F-1), so a rename cannot move what a pending
+/// press points at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Entry {
+    /// One of the person's folders (`files/{id}/`) — a unit of sharing.
+    Folder { id: String },
+    /// A directory inside one of them.
+    Dir { folder: String, rel: String },
+    /// A file — in one of the person's folders, or in one of the other places.
+    File(FileRef),
+}
+
+impl Entry {
+    pub fn encode(&self) -> String {
+        match self {
+            Entry::Folder { id } => format!("pfolder|{id}"),
+            Entry::Dir { folder, rel } => format!("pdir|{folder}|{rel}"),
+            Entry::File(f) => format!("file|{}", f.encode()),
+        }
+    }
+
+    pub fn decode(value: &str) -> Option<Entry> {
+        let (tag, rest) = value.split_once('|')?;
+        match tag {
+            "pfolder" if !rest.is_empty() && !rest.contains('|') => Some(Entry::Folder { id: rest.to_string() }),
+            "pdir" => {
+                let (folder, rel) = rest.split_once('|')?;
+                (!folder.is_empty() && !rel.is_empty())
+                    .then(|| Entry::Dir { folder: folder.to_string(), rel: rel.to_string() })
+            }
+            "file" => FileRef::decode(rest).map(Entry::File),
+            _ => None,
+        }
+    }
+
+    /// `(folder id, path inside it)` for a thing inside one of the person's
+    /// folders — what rename, move and delete act on.
+    pub fn in_folder(&self) -> Option<(&str, &str)> {
+        match self {
+            Entry::Dir { folder, rel } => Some((folder, rel)),
+            Entry::File(FileRef::InFolder { folder, rel }) => Some((folder, rel)),
+            _ => None,
+        }
+    }
+
+    /// May the person rename it? Their folders, directories and files — not an
+    /// app's save, offer or working file, which belong to their app.
+    pub fn renamable(&self) -> bool {
+        matches!(self, Entry::Folder { .. }) || self.in_folder().is_some()
+    }
+
+    /// May it move? A folder is a top-level unit (F-1) and stays where it is.
+    pub fn movable(&self) -> bool {
+        self.in_folder().is_some()
+    }
+
+    pub fn removable(&self) -> bool {
+        match self {
+            Entry::Folder { .. } | Entry::Dir { .. } => true,
+            Entry::File(f) => f.actions().contains(&crate::file_kinds::FileAction::Remove),
+        }
+    }
+}
+
+/// One row of the list, as drawn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Item {
+    /// What the person may act on — `None` for a folder in an app's place,
+    /// which is a path in that app's storage and nothing the person owns.
+    pub entry: Option<Entry>,
+    pub name: String,
+    pub group: crate::file_types::Group,
+    /// Bytes — a folder's total, a file's own.
+    pub size: u64,
+    /// Files at or below a folder; `None` for a file.
+    pub count: Option<usize>,
+    pub when_ms: Option<u64>,
+    /// The second line under the name: where a search found it, whose app it is.
+    pub detail: Option<String>,
+    /// Where pressing the name goes: a folder's path in this place.
+    pub open_path: Option<String>,
+    /// The source row, for a file — its own actions (save, offer, …) read it.
+    pub row: Option<FileRow>,
+}
+
+/// The inline form at the foot of the list — never `prompt()` / `confirm()`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Form {
+    NewFolder,
+    Rename { entry: Entry, name: String },
+    Delete { entry: Entry, name: String },
+}
+
+/// The view's controls, beside [`FilesOutput`]'s data.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Browse {
+    /// The rows to draw, in order: the open folder's, or a search's.
+    pub items: Vec<Item>,
+    /// `(path, what to show)` from the root of the place to where we are.
+    pub crumbs: Vec<(String, String)>,
+    /// Is this the person's own files — where folders are made and files moved?
+    pub editable: bool,
+    pub search: String,
+    pub find: Option<crate::file_types::Find>,
+    pub form: Option<Form>,
+    /// Something picked up to move: what, and its name.
+    pub moving: Option<(Entry, String)>,
+    /// Can what is being moved be put down here?
+    pub can_drop_here: bool,
+    /// Give the search box its focus back after this rebuild.
+    pub searching: bool,
 }

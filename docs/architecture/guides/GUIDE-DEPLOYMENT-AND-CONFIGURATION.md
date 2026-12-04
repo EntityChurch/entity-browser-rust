@@ -452,6 +452,47 @@ live WASM peer can ingest + hash-verify the site. Consequences worth knowing:
   `docs/architecture/reviews/DESIGN-REPUBLISH-BLUE-GREEN-AND-CONTENT-STORE-SPLIT.md`),
   **not** anything the static `.html` path does.
 
+### 5.5 Preview a whole deployment before you ship it
+
+The recipes above each produce one origin. A real deployment is usually several —
+an app origin, content origins, a name registry run by somebody else — and the only
+way to know they compose is to stand them up together. `make preview` does that from
+one file:
+
+```bash
+make preview-list                              # the scenarios this tree carries
+make preview SCENARIO=federated-live           # build, publish, serve, check — and STAY UP
+make preview SCENARIO=federated-live EXIT=1    # the same, then stop (use it as a check)
+make preview-stop
+```
+
+A scenario (`tools/preview/scenarios/<name>.toml`) declares the shape: each
+`[[origin]]` with its publisher seed, names, sites and app subset, the `[registry]`,
+and optionally a `[live]` block. Everything is built through the `entity-browser`
+CLI exactly as a deployer would build it, and each origin gets its own port from
+8600, so cross-origin behaviour is real. Read the one verdict line,
+`>>> preview <name>: PASS | FAIL (…) | INCONCLUSIVE (…)`, not make's exit status.
+The preview refuses an app bundle built from uncommitted changes; `DIST_PAIR_OK=1`
+waives that.
+
+**Walking it yourself.** When the preview stays up it prints every origin URL, the
+registry's names, and — for a `[live]` scenario — the address and peer-id of the
+signaling node it left running. Then:
+
+1. Open the app origin in **two separate browser profiles** (or a normal and a
+   private window, or a second device). Each is its own peer.
+2. In each one's Shell window: `connector add <node-peer-id> ws://<host>:<port> preview`,
+   then `connector use <node-peer-id>`, then reload.
+3. In each Shell: `meet tag <word>` — the same word in both. Each Shell then shows the
+   other's peer-id; paste it into Chat. Files, Apps, the Registry Browser and folder
+   sharing work between the two the same way.
+
+A `[live]` scenario addresses its origins by this machine's short hostname, so the
+same URLs work from the host and from containers; `PREVIEW_HOST=` overrides the name
+(for example a `.local` mDNS name a phone can resolve). A plain-`http` hostname is
+**not a secure context**: the default storage arm works there, but `?worker=1` needs
+`localhost` or HTTPS.
+
 ---
 
 ## 6. The `make site` command surface

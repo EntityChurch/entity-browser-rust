@@ -445,9 +445,40 @@ pub(crate) fn file_picker(
     field: &str,
     on_file: impl Fn(String, Vec<u8>) + 'static,
 ) {
+    file_picker_with(parent, ctx, label, kind, field, Pick::One, on_file)
+}
+
+/// What a chooser may hand back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Pick {
+    One,
+    /// Several files at once.
+    Many,
+    /// A whole folder, every file under it named by its path inside the folder
+    /// (`webkitRelativePath`, `folder/sub/file.txt`).
+    Folder,
+}
+
+/// [`file_picker`], choosing several files or a whole folder. `on_file` is
+/// called once per file, with its name — or, for [`Pick::Folder`], its path.
+pub(crate) fn file_picker_with(
+    parent: &Element,
+    ctx: &DomCtx,
+    label: &str,
+    kind: components::ButtonKind,
+    field: &str,
+    pick: Pick,
+    on_file: impl Fn(String, Vec<u8>) + 'static,
+) {
     // Visually hidden, not `display:none` — the why (and the measured limit of
     // the why) is on `components::hidden_file_input`.
     let input = components::hidden_file_input(&format!("{field}-input"));
+    if pick != Pick::One {
+        input.set_attribute("multiple", "").ok();
+    }
+    if pick == Pick::Folder {
+        input.set_attribute("webkitdirectory", "").ok();
+    }
     util::append(parent, &input);
 
     let btn = components::button_el(label, kind);
@@ -543,8 +574,18 @@ pub(crate) fn file_picker(
             return;
         };
         let Some(files) = inp.files() else { return };
-        let Some(file) = files.get(0) else { return };
-        let filename = file.name();
+        let count = if pick == Pick::One { files.length().min(1) } else { files.length() };
+        for i in 0..count {
+        let Some(file) = files.get(i) else { continue };
+        let filename = if pick == Pick::Folder {
+            js_sys::Reflect::get(&file, &wasm_bindgen::JsValue::from_str("webkitRelativePath"))
+                .ok()
+                .and_then(|v| v.as_string())
+                .filter(|p| !p.is_empty())
+                .unwrap_or_else(|| file.name())
+        } else {
+            file.name()
+        };
 
         // Refuse on size BEFORE reading. `offer_file` refuses too and is the
         // authority, but it can only do so once the bytes are already in wasm
@@ -555,7 +596,7 @@ pub(crate) fn file_picker(
         if size > crate::file_offer::MAX_OFFER_BYTES {
             attempt.set_failed(&filename, &crate::file_offer::too_large_message(&filename, size));
             wake();
-            return;
+            continue;
         }
 
         // Say that something is happening the moment a file is chosen. On a
@@ -585,6 +626,9 @@ pub(crate) fn file_picker(
                 }
             }
         });
+        }
+        // The same files chosen again must fire `change` again.
+        inp.set_value("");
     });
 }
 

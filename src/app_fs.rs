@@ -677,6 +677,173 @@ pub fn changes(before: &Snapshot, after: &Snapshot, grant: &Grant, at: &str, mov
         .collect()
 }
 
+// ---------------------------------------------------------------------------
+// Changes to the person's files — ONE implementation, two callers
+// ---------------------------------------------------------------------------
+
+/// The tree a change to the person's files is made over.
+///
+/// ⭐ **Two callers, one set of rules** (`B-131`): an app's `x-fs-*` verbs
+/// (`dom::app_fs`, over its [`crate::writer_handle::WriterHandle`]) and the
+/// person's own Files window (over `Peers`' subscribed reads). A rename or move
+/// in Files therefore re-roots every app's grant exactly as an app's move does —
+/// §3 *a grant follows its file* holds whoever moved it.
+pub trait FsTree {
+    fn get(&self, path: &str) -> Option<Entity>;
+    /// Full tree paths bound under `prefix`.
+    fn list(&self, prefix: &str) -> Vec<String>;
+    fn put(&self, path: String, entity: Entity);
+    fn remove(&self, path: String);
+}
+
+impl FsTree for crate::writer_handle::WriterHandle {
+    fn get(&self, path: &str) -> Option<Entity> {
+        crate::apps::workspace::WorkStore::get(self, path)
+    }
+    fn list(&self, prefix: &str) -> Vec<String> {
+        crate::apps::workspace::WorkStore::list(self, prefix)
+    }
+    fn put(&self, path: String, entity: Entity) {
+        crate::writer_handle::WriterHandle::put(self, path, entity)
+    }
+    fn remove(&self, path: String) {
+        crate::writer_handle::WriterHandle::remove(self, path)
+    }
+}
+
+/// Every app's grants, across every app — what a move must re-root.
+pub fn all_grants_prefix(me: &str) -> String {
+    format!("/{me}/app/{}/apps/fs/", crate::app_paths::APP_ID)
+}
+
+/// One folder's snapshot, or `NotFound` when nothing is bound under it.
+pub fn folder_snapshot(t: &dyn FsTree, me: &str, folder: &str) -> Result<Snapshot, Reason> {
+    let prefix = crate::person_files::folder_prefix(me, folder);
+    let entries: Vec<(String, Entity)> = t
+        .list(&prefix)
+        .into_iter()
+        .filter_map(|p| Some((p.strip_prefix(&prefix)?.to_string(), t.get(&p)?)))
+        .collect();
+    if entries.is_empty() {
+        return Err(Reason::NotFound);
+    }
+    Ok(snapshot(&listing_from(entries).0))
+}
+
+/// Make a directory at `at` inside `folder` (F-5's empty-directory record). An
+/// existing directory is not an error; an existing FILE there is `not-folder`.
+pub fn make_directory(t: &dyn FsTree, me: &str, folder: &str, at: &str) -> Result<(), Reason> {
+    if at.is_empty() || !valid_rel(at) {
+        return Err(Reason::BadPath);
+    }
+    let snap = folder_snapshot(t, me, folder)?;
+    match snap.get(at) {
+        Some(n) if n.kind == Kind::Folder => Ok(()),
+        Some(_) => Err(Reason::NotFolder),
+        None => {
+            if parent_is_file(&snap, at) {
+                return Err(Reason::NotFolder);
+            }
+            let dir = crate::person_files::directory_entity().map_err(Reason::Unavailable)?;
+            t.put(crate::person_files::file_path(me, folder, at), dir);
+            Ok(())
+        }
+    }
+}
+
+/// Remove the file or directory at `at` inside `folder`, and everything under
+/// it. ⚠ *Unbind*, as everywhere in this convention: the bytes stay in the
+/// content store until storage reclaim exists.
+pub fn remove_entry(t: &dyn FsTree, me: &str, folder: &str, at: &str) -> Result<(), Reason> {
+    if at.is_empty() {
+        return Err(Reason::BadPath);
+    }
+    let snap = folder_snapshot(t, me, folder)?;
+    let node = snap.get(at).ok_or(Reason::NotFound)?;
+    let prefix = crate::person_files::folder_prefix(me, folder);
+    if node.kind == Kind::Folder {
+        for p in t.list(&format!("{prefix}{at}/")) {
+            t.remove(p);
+        }
+    }
+    t.remove(format!("{prefix}{at}"));
+    keep_parent(t, me, folder, &snap, at);
+    Ok(())
+}
+
+/// Move `at` in `from_folder` to `to` in `to_folder` — a rename when both
+/// folders are one and only the last segment differs. The records move, so every
+/// file keeps its version (§6.5), and **every app's grant under `at` follows**
+/// (§3). Returns the `(old, new)` paths moved.
+pub fn move_entry(
+    t: &dyn FsTree,
+    me: &str,
+    from_folder: &str,
+    at: &str,
+    to_folder: &str,
+    to: &str,
+) -> Result<Vec<(String, String)>, Reason> {
+    if !valid_rel(to) {
+        return Err(Reason::BadPath);
+    }
+    let same = from_folder == to_folder;
+    let src = folder_snapshot(t, me, from_folder)?;
+    let dst = if same { src.clone() } else { folder_snapshot(t, me, to_folder)? };
+    let plan = plan_move(&src, at, &dst, to, same)?;
+    let src_prefix = crate::person_files::folder_prefix(me, from_folder);
+    let dst_prefix = crate::person_files::folder_prefix(me, to_folder);
+    let mut moved = Vec::new();
+    for (old, new) in &plan {
+        if let Some(entity) = t.get(&format!("{src_prefix}{old}")) {
+            t.put(format!("{dst_prefix}{new}"), entity);
+            moved.push(format!("{src_prefix}{old}"));
+        }
+    }
+    for old in moved {
+        t.remove(old);
+    }
+    let parent_of = |p: &str| p.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default();
+    if !(same && parent_of(at) == parent_of(to)) {
+        keep_parent(t, me, from_folder, &src, at);
+    }
+    for path in t.list(&all_grants_prefix(me)) {
+        let Some(g) = t.get(&path).and_then(|e| Grant::from_entity(&e).ok()) else { continue };
+        if let Some(next) = follow(&g, from_folder, at, to_folder, to) {
+            if let Ok(entity) = next.to_entity() {
+                t.put(path, entity);
+            }
+        }
+    }
+    Ok(plan)
+}
+
+fn parent_is_file(snap: &Snapshot, at: &str) -> bool {
+    let mut parent = at;
+    while let Some((p, _)) = parent.rsplit_once('/') {
+        if snap.get(p).is_some_and(|n| n.kind == Kind::File) {
+            return true;
+        }
+        parent = p;
+    }
+    false
+}
+
+/// Taking the last thing out of a directory leaves the directory, as every
+/// file manager does — so a directory only implied by `at` gets its own record.
+fn keep_parent(t: &dyn FsTree, me: &str, folder: &str, before: &Snapshot, at: &str) {
+    let Some((parent, _)) = at.rsplit_once('/') else { return };
+    let path = crate::person_files::file_path(me, folder, parent);
+    if t.get(&path).is_some() {
+        return;
+    }
+    let others = before.keys().any(|k| under(k, parent).is_some_and(|r| !r.is_empty()) && under(k, at).is_none());
+    if !others {
+        if let Ok(dir) = crate::person_files::directory_entity() {
+            t.put(path, dir);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -854,5 +1021,88 @@ mod tests {
             assert_eq!(reply_type(req), Some(rep));
         }
         assert_eq!(reply_type(MSG_CHANGED), None, "host → app only");
+    }
+
+    // ── the shared change operations (`B-131`) ─────────────────────────────
+
+    #[derive(Default)]
+    struct Mem(std::cell::RefCell<BTreeMap<String, Entity>>);
+
+    impl FsTree for Mem {
+        fn get(&self, path: &str) -> Option<Entity> {
+            self.0.borrow().get(path).cloned()
+        }
+        fn list(&self, prefix: &str) -> Vec<String> {
+            self.0.borrow().keys().filter(|k| k.starts_with(prefix)).cloned().collect()
+        }
+        fn put(&self, path: String, entity: Entity) {
+            self.0.borrow_mut().insert(path, entity);
+        }
+        fn remove(&self, path: String) {
+            self.0.borrow_mut().remove(&path);
+        }
+    }
+
+    const ME: &str = "2KaME";
+
+    fn mem(files: &[(&str, &str)]) -> Mem {
+        let m = Mem::default();
+        for (folder, rel) in files {
+            m.put(crate::person_files::file_path(ME, folder, rel), rec(rel.as_bytes()).to_entity().unwrap());
+        }
+        m
+    }
+
+    fn paths(m: &Mem, folder: &str) -> Vec<String> {
+        let prefix = crate::person_files::folder_prefix(ME, folder);
+        m.list(&prefix).into_iter().map(|p| p.strip_prefix(&prefix).unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn a_rename_keeps_the_version_and_the_apps_grant_follows() {
+        let m = mem(&[("f1", "trip/a.txt"), ("f1", "trip/b.txt")]);
+        let before = m.get(&crate::person_files::file_path(ME, "f1", "trip/a.txt")).unwrap();
+        let g = Grant { handle: "h9".into(), folder: "f1".into(), root: "trip".into(), kind: Kind::Folder, mode: Mode::Write, granted_at: 1 };
+        let gpath = grant_path(ME, "wordsmith-0123", "h9");
+        m.put(gpath.clone(), g.to_entity().unwrap());
+
+        move_entry(&m, ME, "f1", "trip", "f1", "holiday").unwrap();
+
+        assert_eq!(paths(&m, "f1"), vec!["holiday/a.txt", "holiday/b.txt"]);
+        assert_eq!(m.get(&crate::person_files::file_path(ME, "f1", "holiday/a.txt")), Some(before), "the record moves, so the version is kept");
+        let followed = Grant::from_entity(&m.get(&gpath).unwrap()).unwrap();
+        assert_eq!(followed.root, "holiday", "an app's grant follows a rename made by the person");
+    }
+
+    #[test]
+    fn moving_the_last_file_out_leaves_its_directory_and_a_move_across_folders_lands() {
+        let m = mem(&[("f1", "trip/a.txt"), ("f2", "keep.txt")]);
+        move_entry(&m, ME, "f1", "trip/a.txt", "f2", "a.txt").unwrap();
+        assert_eq!(paths(&m, "f1"), vec!["trip"], "the emptied directory stays, as a record");
+        assert_eq!(paths(&m, "f2"), vec!["a.txt", "keep.txt"]);
+        assert_eq!(move_entry(&m, ME, "f2", "a.txt", "f2", "keep.txt"), Err(Reason::Exists));
+        assert_eq!(move_entry(&m, ME, "f1", "trip", "f1", "trip/inner"), Err(Reason::BadPath));
+    }
+
+    #[test]
+    fn a_rename_in_place_writes_no_record_for_the_parent() {
+        let m = mem(&[("f1", "trip/a.txt")]);
+        move_entry(&m, ME, "f1", "trip/a.txt", "f1", "trip/b.txt").unwrap();
+        assert_eq!(paths(&m, "f1"), vec!["trip/b.txt"]);
+    }
+
+    #[test]
+    fn a_directory_is_made_and_removed_with_everything_under_it() {
+        let m = mem(&[("f1", "a.txt")]);
+        make_directory(&m, ME, "f1", "new").unwrap();
+        make_directory(&m, ME, "f1", "new").unwrap();
+        assert_eq!(make_directory(&m, ME, "f1", "a.txt"), Err(Reason::NotFolder));
+        assert_eq!(make_directory(&m, ME, "f1", "a.txt/x"), Err(Reason::NotFolder));
+        assert_eq!(paths(&m, "f1"), vec!["a.txt", "new"]);
+        m.put(crate::person_files::file_path(ME, "f1", "new/b.txt"), rec(b"b").to_entity().unwrap());
+        remove_entry(&m, ME, "f1", "new").unwrap();
+        assert_eq!(paths(&m, "f1"), vec!["a.txt"]);
+        assert_eq!(remove_entry(&m, ME, "f1", "gone"), Err(Reason::NotFound));
+        assert_eq!(remove_entry(&m, ME, "nope", "a.txt"), Err(Reason::NotFound));
     }
 }

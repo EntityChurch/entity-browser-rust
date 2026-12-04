@@ -141,14 +141,17 @@
 //! consumer over. It is not wired, so a pointer body renders as an entry whose
 //! text did not resolve rather than as a failure of the read.
 
+use std::cell::RefCell;
 use std::future::Future;
 use std::pin::Pin;
+use std::rc::Rc;
 
 use entity_entity::Entity;
 
 use crate::dispatch_handle::DispatchHandle;
 use crate::feed_read::FeedSource;
-use crate::remote_read::{list_keys_at, read_entity_at};
+use crate::peers::ConnectPeerFuture;
+use crate::remote_read::{list_keys_at, read_entity_at, RemoteReadError};
 
 /// A [`FeedSource`] over a live connection to `author`.
 ///
@@ -159,6 +162,10 @@ use crate::remote_read::{list_keys_at, read_entity_at};
 pub struct PeerFeedSource {
     dispatch: DispatchHandle,
     author: String,
+    /// One `connect:renew` to the author, spent on the first `NotShared` —
+    /// see [`Self::with_renew`]. Shared by every read this source makes, so a
+    /// walk renews at most once however many keys it reads.
+    renew: Rc<RefCell<Option<ConnectPeerFuture<'static>>>>,
 }
 
 impl PeerFeedSource {
@@ -179,7 +186,31 @@ impl PeerFeedSource {
     /// `Unattributed::KeyNotInPeerId` for exactly those ids — *we could not
     /// check* — which is kept apart from *this is not theirs*.
     pub fn new(dispatch: DispatchHandle, author: impl Into<String>) -> Self {
-        Self { dispatch, author: author.into() }
+        Self { dispatch, author: author.into(), renew: Rc::new(RefCell::new(None)) }
+    }
+
+    /// The same source, holding one `connect:renew` to spend if the author
+    /// refuses a read as `NotShared`.
+    ///
+    /// ⛔ **Why a feed read renews at all:** the feed's grant is the share
+    /// `feed_disclosure::apply_default` publishes on the author's FIRST post,
+    /// and the kernel unions a peer's grants at the handshake. Meet first,
+    /// post second — the order a person does it in — and the reader holds a
+    /// handshake grant that predates the share, so every live read is refused
+    /// until the connection is renewed (`B-104`'s road; chat, offers and shared
+    /// folders each took it). Found by `make preview SCENARIO=full-flow`'s feed
+    /// check, red while every native gate here authored the share before the
+    /// dial (B-132).
+    ///
+    /// **One renew per walk, never a loop:** a refusal after the renew is the
+    /// answer, and [`crate::feed_fetch`]'s backoff re-walks a failed read, so
+    /// an author who shares later is still found at the backoff's rate.
+    pub fn with_renew(
+        dispatch: DispatchHandle,
+        author: impl Into<String>,
+        renew: ConnectPeerFuture<'static>,
+    ) -> Self {
+        Self { dispatch, author: author.into(), renew: Rc::new(RefCell::new(Some(renew))) }
     }
 
     /// `key` → the fully qualified tree path. **The whole translation between
@@ -198,13 +229,22 @@ impl FeedSource for PeerFeedSource {
         let dispatch = self.dispatch.clone();
         let author = self.author.clone();
         let path = self.path_for(&relative_key);
+        let renew = self.renew.clone();
         Box::pin(async move {
             // **Stringified here and nowhere earlier.** `FeedSource`'s contract
             // is `Result<_, String>`, so the typed outcome ends at this
             // boundary — which is why every `RemoteReadError` variant's
             // `Display` is a distinct sentence rather than a shared "read
             // failed". A reader who is not granted the prefix reads *why*.
-            read_entity_at(&dispatch, &author, &path).await.map_err(|e| e.to_string())
+            match read_entity_at(&dispatch, &author, &path).await {
+                Err(refused @ RemoteReadError::NotShared { .. }) => {
+                    if !spend_renew(&renew, &author).await {
+                        return Err(refused.to_string());
+                    }
+                    read_entity_at(&dispatch, &author, &path).await.map_err(|e| e.to_string())
+                }
+                other => other.map_err(|e| e.to_string()),
+            }
         })
     }
 
@@ -215,19 +255,39 @@ impl FeedSource for PeerFeedSource {
         let dispatch = self.dispatch.clone();
         let author = self.author.clone();
         let path = self.path_for(&relative_prefix);
+        let renew = self.renew.clone();
         Box::pin(async move {
             // `Some(...)`, always — **this source can always enumerate**, and an
             // empty listing means the peer has bound nothing under the prefix.
             // Returning `None` for an empty result would say *"I cannot
             // enumerate"* about a successful enumeration, which is the fallback
             // being switched off by an author who has simply posted nothing.
-            list_keys_at(&dispatch, &author, &path)
-                .await
-                .map(Some)
-                .map_err(|e| e.to_string())
+            let listed = match list_keys_at(&dispatch, &author, &path).await {
+                Err(refused @ RemoteReadError::NotShared { .. }) => {
+                    if !spend_renew(&renew, &author).await {
+                        return Err(refused.to_string());
+                    }
+                    list_keys_at(&dispatch, &author, &path).await
+                }
+                other => other,
+            };
+            listed.map(Some).map_err(|e| e.to_string())
         })
     }
 }
+/// Spend the source's one renew, if it still holds it. `true` = renewed, so
+/// the refused read is worth one more try. The borrow ends before the await.
+async fn spend_renew(renew: &Rc<RefCell<Option<ConnectPeerFuture<'static>>>>, author: &str) -> bool {
+    let Some(fut) = renew.borrow_mut().take() else { return false };
+    match fut.await {
+        Ok(_) => true,
+        Err(why) => {
+            tracing::debug!(author, %why, "feed: renew did not run; keeping the refusal");
+            false
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The live gates — two real peers, one real connection, no HTTP anywhere.
 // ---------------------------------------------------------------------------
@@ -501,6 +561,64 @@ mod live_tests {
             hashes.iter().rev().copied().collect::<Vec<_>>(),
             "newest first, as published"
         );
+
+        for h in [h_a, h_b] {
+            h.abort();
+        }
+    }
+
+    /// ⭐ **Meet first, post second — the order a person does it in** (B-132).
+    ///
+    /// The reader connects BEFORE the author's first post, so the handshake's
+    /// grant predates `feed_disclosure::apply_default`'s share. A plain source
+    /// is refused `NotShared` — the browser's *"this peer has not shared … with
+    /// you"* — and a source holding one renew reads all three posts. Every other
+    /// gate here authored the share before the dial, which is why none saw it.
+    ///
+    /// **The first half is the falsifier:** it is the read the Feed window made
+    /// before the renew existed, and it must still be refused.
+    #[tokio::test]
+    async fn a_feed_shared_after_connecting_is_read_after_one_renew() {
+        let registry = MemoryTransportRegistry::new();
+        let (author, pid_author, h_a) = spawn_peer_on_registry(registry.clone());
+        let (reader, pid_reader, h_b) = spawn_peer_on_registry(registry.clone());
+        tokio::task::yield_now().await;
+
+        // ⭐ Connect FIRST.
+        let connect = reader.connect_peer(&pid_reader, format!("memory://{pid_author}"));
+        tokio::time::timeout(Duration::from_secs(2), connect)
+            .await
+            .expect("connect_peer timed out")
+            .expect("connect_peer must succeed");
+
+        // Then the author posts — the product's share and the product's reconcile.
+        let hashes = seed_three_posts(&author, &pid_author).await;
+        seed_index(&author, &pid_author, &hashes).await;
+        let writer = author.writer_handle_for(&pid_author).expect("the author can write");
+        assert!(crate::feed_disclosure::apply_default(&author, &writer, &pid_author, NOW));
+        let mut sync = crate::share::ShareSync::new(&author, &pid_author);
+        let mut wrote: Vec<(String, u32)> = Vec::new();
+        for _ in 0..4 {
+            wrote.extend(sync.sync_awaited(&author).await);
+            if !wrote.is_empty() {
+                break;
+            }
+            crate::dispatch_handle::delay_ms(20).await;
+        }
+        assert!(!wrote.is_empty(), "the reconcile authored no policy entry at all");
+
+        let dispatch = reader.dispatch_handle(&pid_reader).expect("the reader has a handle");
+        let stale = read_feed(&PeerFeedSource::new(dispatch.clone(), &pid_author), &pid_author, 10).await;
+        assert!(
+            stale.is_err(),
+            "without a renew the handshake's grant predates the share, so the read must be refused"
+        );
+
+        let src = PeerFeedSource::with_renew(dispatch, &pid_author, reader.renew_peer(&pid_reader, &pid_author));
+        let read = read_feed(&src, &pid_author, 10)
+            .await
+            .expect("one renew picks up the share authored after the handshake");
+        assert_eq!(read.len(), 3, "all three posts came back after the renew");
 
         for h in [h_a, h_b] {
             h.abort();
