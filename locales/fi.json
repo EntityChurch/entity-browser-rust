@@ -1266,6 +1266,7 @@
   "settings.tile_preset.grid": "Ruudukko",
   "taskbar.tile_preset_title": "Asettelu: {preset}. Napsauta siirtyäksesi seuraavaan.",
   "parcel.slot.empty": "Tyhjä paikka",
+  "watch.refused": "Ei päivity: kohteen {prefix} seuranta hylättiin ({reason}). Tämän ikkunan sisältö voi olla vanhentunut.",
   "parcel.slot.open_here": "Avaa ikkuna tähän",
   "parcel.slot.remove": "Poista paikka",
   "parcel.split.title": "Jaa tämä paikka — valitse puoli",

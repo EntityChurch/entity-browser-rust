@@ -1266,6 +1266,7 @@
   "settings.tile_preset.grid": "Grille",
   "taskbar.tile_preset_title": "Disposition : {preset}. Cliquez pour la suivante.",
   "parcel.slot.empty": "Emplacement vide",
+  "watch.refused": "Pas de mise à jour : la surveillance de {prefix} a été refusée ({reason}). Ce que montre cette fenêtre peut être périmé.",
   "parcel.slot.open_here": "Ouvrir une fenêtre ici",
   "parcel.slot.remove": "Supprimer l’emplacement",
   "parcel.split.title": "Diviser cet emplacement — choisissez un côté",

@@ -1276,6 +1276,7 @@
   "settings.tile_preset.grid": "Mřížka",
   "taskbar.tile_preset_title": "Rozložení: {preset}. Klepnutím přejdete na další.",
   "parcel.slot.empty": "Prázdné místo",
+  "watch.refused": "Neaktualizuje se: sledování {prefix} bylo odmítnuto ({reason}). To, co toto okno zobrazuje, může být zastaralé.",
   "parcel.slot.open_here": "Otevřít zde okno",
   "parcel.slot.remove": "Odebrat místo",
   "parcel.split.title": "Rozdělit toto místo — vyberte stranu",

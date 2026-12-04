@@ -35,19 +35,26 @@ pub const NAMESPACE: &str = "user-files";
 /// Which private store a file's bytes were ingested into — what a save or an
 /// offer of that file reads back from. An offer is not a private store and is
 /// not here.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PrivateStore {
     /// A file an app handed the host ([`crate::kept_files`]).
     AppFiles,
     /// A file a person brought onto the device (this module).
     MyFiles,
+    /// A file in one of the person's folders ([`crate::person_files`]): bytes
+    /// in that folder's own namespace (`B-187`).
+    Folder(String),
 }
 
 impl PrivateStore {
-    pub fn namespace(self) -> &'static str {
+    /// Where this store's bytes are bound, **in the order to ask** — for a
+    /// folder, `person_files::own_namespaces` (`person_files::read_blob`'s rule,
+    /// for a caller that walks itself).
+    pub fn namespaces(&self) -> Vec<String> {
         match self {
-            PrivateStore::AppFiles => crate::kept_files::NAMESPACE,
-            PrivateStore::MyFiles => NAMESPACE,
+            PrivateStore::AppFiles => vec![crate::kept_files::NAMESPACE.to_string()],
+            PrivateStore::MyFiles => vec![NAMESPACE.to_string()],
+            PrivateStore::Folder(id) => crate::person_files::own_namespaces(id).to_vec(),
         }
     }
 }
@@ -130,8 +137,13 @@ mod tests {
 
     #[test]
     fn each_store_reads_back_from_its_own_namespace() {
-        assert_eq!(PrivateStore::AppFiles.namespace(), crate::kept_files::NAMESPACE);
-        assert_eq!(PrivateStore::MyFiles.namespace(), NAMESPACE);
+        assert_eq!(PrivateStore::AppFiles.namespaces(), [crate::kept_files::NAMESPACE]);
+        assert_eq!(PrivateStore::MyFiles.namespaces(), [NAMESPACE]);
+        assert_eq!(
+            PrivateStore::Folder("f1".into()).namespaces(),
+            crate::person_files::own_namespaces("f1"),
+            "a folder's own namespace first, the legacy one second"
+        );
         assert_ne!(NAMESPACE, file_offer::NAMESPACE, "My files are not ingested where offers are");
     }
 }

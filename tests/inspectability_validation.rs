@@ -12,10 +12,9 @@
 //! Pattern mirrors `tests/sdk_consumer_validation.rs`.
 //!
 //! **Coverage today (SDK-surface checks):**
-//! - **B2** — subscribe to a sensitive-prefix pattern from a non-
-//!   operator scope fails with `403` per `GUIDE-CAPABILITIES.md` §10 +
-//!   audit §2.1. Three families: capability, runtime, continuation.
-//!   Plus a positive sanity check: non-sensitive prefixes succeed.
+//! - **B2 (withdrawn 2026-11-22)** — the operator-class refusal is gone;
+//!   a grant that covers a path subscribes to it, the three formerly
+//!   sensitive families and the whole tree included.
 //! - **R2** — execute against a dispatcher path with no registered
 //!   handler returns the 404 sync response per INBOX §3.6 option (A);
 //!   no silent-drop class.
@@ -35,7 +34,7 @@
 use entity_ecf::{text, to_ecf};
 use entity_entity::Entity;
 use entity_handler::ExecuteOptions;
-use entity_sdk::{PeerContext, PeerContextBuilder, SdkError};
+use entity_sdk::{PeerContext, PeerContextBuilder};
 
 fn make_ctx() -> PeerContext {
     PeerContextBuilder::new()
@@ -45,66 +44,53 @@ fn make_ctx() -> PeerContext {
 }
 
 // =====================================================================
-// B2 — subscription refusal on sensitive prefixes
+// B2 — WITHDRAWN: a grant that covers a path subscribes to it
 // =====================================================================
 
-/// `system/capability/grants/*` is the canonical attack-scenario
-/// prefix from `SECURITY-AUDIT-INSPECTABILITY-BASELINE §5.1`. Default
-/// PeerContextBuilder scope is not operator-class — wildcards do not
-/// count per Ruling 1 — so the subscribe MUST be refused with 403.
-///
-/// **SDK-boundary gap observed:** the substrate's
-/// `sensitive_path` reason code is dropped in the SDK error mapping;
-/// callers see only `Forbidden { status: 403, message: "subscribe:
-/// <pattern>" }`. The refusal still happens correctly; the reason
-/// is lost. Tracked in the upstream inspect SDK-boundary review
-/// (added after this validation surfaced it).
-#[tokio::test(flavor = "current_thread")]
-async fn b2_subscribe_to_sensitive_capability_prefix_is_refused() {
+/// B2 refused a wildcard subscribe to `system/{capability,runtime,
+/// continuation}/` unless the caller was "operator-class". Arch
+/// withdrew that rule (`ROUTING-2026-11-22-b-entity-browser-rust-A-169-
+/// IS-FOLDED-A-GRANT-IS-READ-ONE-WAY-IT-WAS-NEVER-A-HOLE-AND-RUST-TAKES-
+/// THE-GATE-OUT-BEFORE-THE-TAG`) and core-rust removed it (`b114f22`):
+/// a subscription is authorized by its grant alone, and a grant that is
+/// too wide is narrowed by an exclude in the grant. The default
+/// PeerContextBuilder scope is the owner's `*`, so all three families
+/// MUST subscribe — the property our Entity Tree, Storage, Chain Trace
+/// and share-status watches stand on (`B-186`).
+async fn assert_covering_grant_subscribes(pattern: &str) {
     let ctx = make_ctx();
-    let result = ctx
-        .subscribe("system/capability/grants/*", |_event| {})
-        .await;
+    let result = ctx.subscribe(pattern, |_event| {}).await;
     assert!(
-        matches!(result, Err(SdkError::Forbidden { status: 403, .. })),
-        "subscribe to system/capability/grants/* MUST be refused with \
-         403 — this is the audit §5.1 attack scenario. Got: {:?}",
+        result.is_ok(),
+        "the owner's `*` grant covers {pattern}; a covering grant \
+         subscribes (operator-class is withdrawn). Got: {:?}",
         result.err(),
     );
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn b2_subscribe_to_sensitive_runtime_prefix_is_refused() {
-    let ctx = make_ctx();
-    let result = ctx
-        .subscribe("system/runtime/chain-errors/*", |_event| {})
-        .await;
-    assert!(
-        matches!(result, Err(SdkError::Forbidden { status: 403, .. })),
-        "system/runtime/** is local-namespace per audit §2.5 and \
-         requires operator-class subscribe; got: {:?}",
-        result.err(),
-    );
+async fn b2_covering_grant_subscribes_to_capability_prefix() {
+    assert_covering_grant_subscribes("system/capability/grants/*").await;
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn b2_subscribe_to_sensitive_continuation_prefix_is_refused() {
-    let ctx = make_ctx();
-    let result = ctx
-        .subscribe("system/continuation/*", |_event| {})
-        .await;
-    assert!(
-        matches!(result, Err(SdkError::Forbidden { status: 403, .. })),
-        "system/continuation/** is local-namespace per audit §2.5 and \
-         requires operator-class subscribe; got: {:?}",
-        result.err(),
-    );
+async fn b2_covering_grant_subscribes_to_runtime_prefix() {
+    assert_covering_grant_subscribes("system/runtime/chain-errors/*").await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn b2_covering_grant_subscribes_to_continuation_prefix() {
+    assert_covering_grant_subscribes("system/continuation/*").await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn b2_covering_grant_subscribes_to_the_whole_tree() {
+    assert_covering_grant_subscribes("*").await;
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn b2_subscribe_to_app_prefix_is_permitted() {
-    // Sanity check: the refusal is keyed on sensitive system/* families,
-    // not blanket. App-tier subscribes still work.
+    // App-tier subscribes work, as they always did.
     let ctx = make_ctx();
     let result = ctx
         .subscribe("app/entity-browser/event-log/*", |_event| {})

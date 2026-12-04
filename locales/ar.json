@@ -1306,6 +1306,7 @@
   "settings.tile_preset.grid": "شبكة",
   "taskbar.tile_preset_title": "الترتيب: {preset}. انقر للانتقال إلى التالي.",
   "parcel.slot.empty": "مكان فارغ",
+  "watch.refused": "لا يتم التحديث: تم رفض مراقبة {prefix} ({reason}). قد يكون ما تعرضه هذه النافذة قديمًا.",
   "parcel.slot.open_here": "افتح نافذة هنا",
   "parcel.slot.remove": "إزالة المكان",
   "parcel.split.title": "قسّم هذا المكان — اختر جهة",

@@ -215,6 +215,11 @@ pub struct EntityApp {
     /// union rule needs the COMPLETE set and the Worker mirror seeds
     /// asynchronously — see `share::ShareSync`.
     share_sync: crate::share::ShareSync,
+    /// ⭐ The person's files serve their own bytes to whoever may read their path
+    /// (`B-189`, `crate::person_files::handler`): registered at boot for the peer whose
+    /// shares this app publishes, and held for the app's life — dropping it
+    /// unregisters. `None` until the registration lands, and on the Worker arm.
+    _files_handler: std::rc::Rc<std::cell::RefCell<Option<entity_sdk::register_handler::RegisteredHandler>>>,
     /// Takes back any offer an app's file became (an earlier build offered app
     /// files to peers; `crate::kept_files`). Per-frame, one atomic check.
     kept_take_back: crate::kept_files::TakeBack,
@@ -1703,6 +1708,18 @@ impl EntityApp {
             let pid = peer_manager.system_peer_id().to_string();
             crate::share::ShareSync::new(&peer_manager, &pid)
         };
+        let files_handler = std::rc::Rc::new(std::cell::RefCell::new(None));
+        if let Some(crate::writer_handle::WriterHandle::Direct(ctx)) =
+            peer_manager.writer_handle_for(peer_manager.system_peer_id())
+        {
+            let (slot, pid) = (files_handler.clone(), peer_manager.system_peer_id().to_string());
+            wasm_bindgen_futures::spawn_local(async move {
+                match crate::person_files::handler::install_on(&ctx, &pid).await {
+                    Ok(handle) => *slot.borrow_mut() = Some(handle),
+                    Err(e) => tracing::warn!(error = %e, "files: the handler did not register — shared folders serve no bytes"),
+                }
+            });
+        }
         let kept_take_back = {
             let pid = peer_manager.system_peer_id().to_string();
             crate::kept_files::TakeBack::new(&peer_manager, &pid)
@@ -1920,6 +1937,7 @@ impl EntityApp {
             peer_registry,
             user_themes,
             share_sync,
+            _files_handler: files_handler,
             kept_take_back,
             kept_sync,
             device_auth,
@@ -5468,11 +5486,11 @@ impl EntityApp {
                 }
                 Action::SaveKeptFile { peer_id, file_id, filename, store } => {
                     tracing::info!(peer = %peer_id, file = %file_id, store = ?store, "Action::SaveKeptFile");
-                    self.handle_save_own_offer(peer_id.clone(), file_id.clone(), filename.clone(), Some(*store));
+                    self.handle_save_own_offer(peer_id.clone(), file_id.clone(), filename.clone(), Some(store.clone()));
                 }
                 Action::OfferKeptFile { peer_id, file_id, filename, store } => {
                     tracing::info!(peer = %peer_id, file = %file_id, store = ?store, "Action::OfferKeptFile");
-                    self.handle_offer_kept_file(peer_id.clone(), file_id.clone(), filename.clone(), *store);
+                    self.handle_offer_kept_file(peer_id.clone(), file_id.clone(), filename.clone(), store.clone());
                 }
                 Action::Query { peer_id, expression } => {
                     tracing::info!(peer = %peer_id, expr_type = %expression.entity_type, "Action::Query");
@@ -6056,7 +6074,19 @@ impl EntityApp {
         }
         let share_writer = self.peer_manager.writer_handle_for(&pid);
         wasm_bindgen_futures::spawn_local(async move {
-            match crate::file_offer::read_own_in(&dispatch, store.namespace(), &blob).await {
+            // Each of the store's namespaces in turn (`B-187`, never empty); the
+            // first one's error is the one reported.
+            let namespaces = store.namespaces();
+            let mut read = crate::file_offer::read_own_in(&dispatch, &namespaces[0], &blob).await;
+            for ns in &namespaces[1..] {
+                if read.is_ok() {
+                    break;
+                }
+                if let Ok(bytes) = crate::file_offer::read_own_in(&dispatch, ns, &blob).await {
+                    read = Ok(bytes);
+                }
+            }
+            match read {
                 Ok(bytes) => {
                     offer_and_publish(dispatch, share_writer, pid, filename, bytes, log, attempt, watchers).await
                 }
@@ -6139,16 +6169,21 @@ impl EntityApp {
         wasm_bindgen_futures::spawn_local(async move {
             // A batch at a time into the download's parts: the file is never
             // whole in wasm (`B-153` P3b-2).
-            let namespace = store.map_or(crate::file_offer::NAMESPACE, |s| s.namespace());
-            let outcome = crate::file_offer::save_to_device(
-                &dispatch,
-                crate::file_offer::Holder::Local,
-                namespace,
-                &blob,
-                &filename,
-                |_, _| {},
-            )
-            .await;
+            // Each of the store's namespaces in turn (`B-187`): a folder's own,
+            // then the legacy one. A walk that fails writes no download.
+            let namespaces = store.map_or_else(|| vec![crate::file_offer::NAMESPACE.to_string()], |s| s.namespaces());
+            let mut outcome = Err(String::new());
+            for (i, ns) in namespaces.iter().enumerate() {
+                let tried =
+                    crate::file_offer::save_to_device(&dispatch, crate::file_offer::Holder::Local, ns, &blob, &filename, |_, _| {})
+                        .await;
+                if tried.is_ok() || i == 0 {
+                    outcome = tried;
+                }
+                if outcome.is_ok() {
+                    break;
+                }
+            }
             match outcome {
                 Ok(n) => {
                     log.log(format!("✓ saved {filename} to this device ({n} bytes)"));

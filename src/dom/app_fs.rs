@@ -438,9 +438,9 @@ impl FsHost {
                 return Err(Reason::TooLarge);
             }
             let record = self.record_at(&grant.folder, &at).ok_or(Reason::NotFound)?;
-            Ok((record, node.clone(), offset, length))
+            Ok((record, grant.folder.clone(), node.clone(), offset, length))
         })();
-        let (record, node, offset, length) = match prep {
+        let (record, folder_id, node, offset, length) = match prep {
             Ok(x) => x,
             Err(r) => {
                 self.refuse(&msg, &r);
@@ -459,7 +459,7 @@ impl FsHost {
         wasm_bindgen_futures::spawn_local(async move {
             let key = record.content;
             let mut known = host.ranges.borrow_mut().remove(&key).unwrap_or_default();
-            let read = person_files::read_range(&host.dispatch, &record, start, end, &mut known).await;
+            let read = person_files::read_range(&host.dispatch, &folder_id, &record, start, end, &mut known).await;
             {
                 let mut ranges = host.ranges.borrow_mut();
                 if ranges.len() >= MAX_RANGED_FILES {

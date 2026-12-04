@@ -829,6 +829,14 @@ pub async fn pull_in(
     walk_closure(dispatch, Holder::Peer(remote_pid), namespace, blob, |_, _| {}).await
 }
 
+/// ⭐ **A file's bytes, read through its folder** at `peer` (`B-189`): the
+/// file at `path` must hold `blob`, and the grant on `path` is the whole of
+/// the authority. Into a scratch store, kept nowhere — see [`hold_into`] with
+/// [`Holder::File`] to keep them.
+pub async fn pull_file(dispatch: &DispatchHandle, peer: &str, path: &str, blob: &Hash) -> Result<Vec<u8>, String> {
+    walk_closure(dispatch, Holder::File { peer, path, blob: *blob }, "", blob, |_, _| {}).await
+}
+
 /// [`pull_offer`], reporting progress as `(chunks_held, chunks_total)` after
 /// every batch.
 ///
@@ -1023,8 +1031,25 @@ pub async fn hold_from(
     namespace: &str,
     blob: &Hash,
 ) -> Result<Held, String> {
-    let local_ns = namespace_resource_for(&dispatch.local_peer_id(), namespace);
-    let remote_ns = namespace_resource_for(remote_pid, namespace);
+    hold_into(dispatch, Holder::Peer(remote_pid), namespace, namespace, blob).await
+}
+
+/// [`hold_from`] with the two namespaces named apart: read from `source`'s
+/// `source_ns`, bind into OUR `target_ns`. A folder kept from another peer
+/// lives under their folder id there and ours here (`B-187`); and
+/// `Holder::Local` is a **rebind** — bytes this peer holds in one namespace,
+/// bound into another, every batch read here and none fetched.
+pub async fn hold_into(
+    dispatch: &DispatchHandle,
+    source: Holder<'_>,
+    source_ns: &str,
+    target_ns: &str,
+    blob: &Hash,
+) -> Result<Held, String> {
+    let local_pid = dispatch.local_peer_id();
+    let local_ns = namespace_resource_for(&local_pid, target_ns);
+    let remote_pid = source.pid(dispatch);
+    let remote_ns = namespace_resource_for(&remote_pid, source_ns);
 
     // The manifest: small, read whole. A local refusal is read as *not held*:
     // the worst it costs is a fetch, never a wrong answer.
@@ -1032,7 +1057,7 @@ pub async fn hold_from(
     let _ = fetch_into(dispatch, Holder::Local, &local_ns, &head, &[*blob]).await;
     let blob_was_held = head.has(blob);
     if !blob_was_held {
-        fetch_into(dispatch, Holder::Peer(remote_pid), &remote_ns, &head, &[*blob]).await?;
+        fetch_into(dispatch, source, &remote_ns, &head, &[*blob]).await?;
         if !head.has(blob) {
             return Err(format!("peer {remote_pid} does not hold this file's contents ({})", blob.to_hex()));
         }
@@ -1062,7 +1087,7 @@ pub async fn hold_from(
         let from_peer = missing.len();
         while !missing.is_empty() {
             let before = missing.len();
-            fetch_into(dispatch, Holder::Peer(remote_pid), &remote_ns, &store, &missing).await?;
+            fetch_into(dispatch, source, &remote_ns, &store, &missing).await?;
             missing.retain(|h| !store.has(h));
             if missing.len() == before {
                 return Err(format!(
@@ -1131,6 +1156,21 @@ pub enum Holder<'a> {
     Local,
     /// A remote peer, dispatched through the connection pool.
     Peer(&'a str),
+    /// ⭐ **A file in one of a remote peer's folders, read through the folder**
+    /// (`B-189`): `get-request` on the file's own `path` at that peer's
+    /// [`crate::person_files::handler`], under the grant on the path. No content
+    /// namespace is asked or granted; `blob` is the one the record names.
+    File { peer: &'a str, path: &'a str, blob: Hash },
+}
+
+impl Holder<'_> {
+    /// The peer that answers this walk's reads.
+    fn pid(&self, dispatch: &DispatchHandle) -> String {
+        match self {
+            Holder::Local => dispatch.local_peer_id(),
+            Holder::Peer(pid) | Holder::File { peer: pid, .. } => pid.to_string(),
+        }
+    }
 }
 
 /// The whole file as one `Vec`. ⛔ **Refuses a manifest over
@@ -1203,17 +1243,17 @@ async fn walk_closure_bounded<P: Fn(usize, usize), S: FnMut(&[u8])>(
 ) -> Result<u64, String> {
     use entity_ecf::ValueExt;
     let head: Arc<dyn ContentStore> = Arc::new(MemoryContentStore::new());
-    let holder_pid = match holder {
-        Holder::Local => dispatch.local_peer_id(),
-        Holder::Peer(pid) => pid.to_string(),
-    };
-    let namespace = namespace_resource_for(&holder_pid, namespace);
+    let namespace = namespace_resource_for(&holder.pid(dispatch), namespace);
 
     fetch_into(dispatch, holder, &namespace, &head, &[*blob]).await?;
     if !head.has(blob) {
         return Err(match holder {
             Holder::Peer(pid) => format!(
                 "peer {pid} did not return the offered blob {} — the offer is stale",
+                blob.to_hex()
+            ),
+            Holder::File { peer, path, .. } => format!(
+                "peer {peer} did not return the file at {path} ({}) — it may have changed",
                 blob.to_hex()
             ),
             Holder::Local => format!(
@@ -1308,27 +1348,38 @@ async fn fetch_into(
 ) -> Result<(), String> {
     #[cfg(test)]
     FETCHED.with(|f| f.set(f.get() + hashes.len()));
-    let params = get_params(hashes)?;
-    let opts = resource_opts(namespace);
     let result = match holder {
+        Holder::File { peer, path, blob } => {
+            remote_execute(
+                dispatch,
+                crate::person_files::handler::handler_uri(peer),
+                crate::person_files::handler::GET_REQUEST.to_string(),
+                crate::person_files::handler::get_request_params(&blob, hashes)?,
+                resource_opts(path),
+            )
+            .await?
+        }
         Holder::Peer(pid) => {
             remote_execute(
                 dispatch,
                 format!("entity://{pid}/system/content"),
                 "get".to_string(),
-                params,
-                opts,
+                get_params(hashes)?,
+                resource_opts(namespace),
             )
             .await?
         }
         Holder::Local => {
             dispatch
-                .execute("system/content".to_string(), "get".to_string(), params, opts)
+                .execute("system/content".to_string(), "get".to_string(), get_params(hashes)?, resource_opts(namespace))
                 .await?
         }
     };
     if result.status != 200 {
-        return Err(format!("content get refused: status {}", result.status));
+        return Err(match holder {
+            Holder::File { path, .. } => format!("{path}: get-request refused: status {}", result.status),
+            _ => format!("content get refused: status {}", result.status),
+        });
     }
     for entity in result.included.values() {
         // A put that fails (hash mismatch, encoding) simply leaves that hash

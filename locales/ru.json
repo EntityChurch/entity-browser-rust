@@ -1276,6 +1276,7 @@
   "settings.tile_preset.grid": "Сетка",
   "taskbar.tile_preset_title": "Расположение: {preset}. Нажмите, чтобы перейти к следующему.",
   "parcel.slot.empty": "Пустое место",
+  "watch.refused": "Не обновляется: наблюдение за {prefix} отклонено ({reason}). То, что показывает это окно, может быть устаревшим.",
   "parcel.slot.open_here": "Открыть здесь окно",
   "parcel.slot.remove": "Убрать место",
   "parcel.split.title": "Разделить это место — выберите сторону",

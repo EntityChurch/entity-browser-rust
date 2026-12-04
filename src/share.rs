@@ -562,8 +562,29 @@ impl Share {
         // byte-identical to *not held*: fourteen two-peer rows red, not one of them saying 403.
         // ⚠ Stated bound, unchanged by this: the grant reaches every blob BOUND in that namespace,
         // not only this share's (`B-9`). Before `5af1adf` it reached every blob held at all.
-        let ns = format!("/{owner}/system/content/{}", self.content_namespace(owner));
-        let content = vec![ns.clone(), format!("{ns}/*")];
+        //
+        // ⭐⭐ **`B-189`: one of the person's FOLDERS grants no `system/content`
+        // at all.** Its bytes are read through the folder — the files handler's
+        // `get-request` on the same prefix the tree half grants — so the grant
+        // on the path is the whole of the authority and knowing a hash grants
+        // nothing (`crate::person_files::handler`). `None` here; the entry is added below.
+        //
+        // ⛔ **`B-188`: and a subject that keeps no bytes grants none.** A
+        // conversation, the feed and a site have no byte of their own in any
+        // namespace a remote reader walks, and they granted the offers' one: so
+        // the public feed share went on serving a withdrawn offer's bytes to
+        // anyone holding its hash (`withdrawal_tests::a_feed_share_reaches_no_bytes_…`).
+        let bytes = match (&self.target, self.content_namespace(owner)) {
+            (_, Some(ns)) => {
+                let ns = format!("/{owner}/system/content/{ns}");
+                Some(self.grant_entry("system/content", vec![ns.clone(), format!("{ns}/*")]))
+            }
+            (ShareTarget::Prefix(p), None) if person_folder_id(p, owner).is_some() => {
+                Some(crate::person_files::handler::read_grant(p))
+            }
+            (ShareTarget::Prefix(_), None) => None,
+            (ShareTarget::Blob(_), None) => unreachable!("a blob share's bytes are always a namespace's"),
+        };
 
         // ── The SUBSCRIPTION half: *tell me when this changes.*
         //
@@ -632,15 +653,9 @@ impl Share {
             _ => None,
         };
 
-        let mut out = vec![
-            self.grant_entry("system/tree", tree),
-            self.grant_entry("system/content", content),
-            self.grant_entry_ops(
-                "system/subscription",
-                subscription,
-                &["subscribe", "unsubscribe"],
-            ),
-        ];
+        let mut out = vec![self.grant_entry("system/tree", tree)];
+        out.extend(bytes);
+        out.push(self.grant_entry_ops("system/subscription", subscription, &["subscribe", "unsubscribe"]));
         if let Some(resource) = versions {
             out.push(self.grant_entry_ops(
                 "system/revision",
@@ -653,30 +668,35 @@ impl Share {
 
     /// Which `system/content` namespace **this share's** bytes are in.
     ///
-    /// ⛔ **A namespace is not an access boundary** (`system/content:get` serves
-    /// by hash) — but it *is* the resource a grant names, so naming the wrong
-    /// one authorizes nothing the share is about. One function, because the
-    /// alternative is this decision spelled at each constructor and silently
-    /// wrong for the next subject somebody adds.
+    /// ⛔ **A namespace IS an access boundary** (CONTENT §6.4.1, namespace-scoped:
+    /// `get` serves only what `{ns}/{hex(H)}` binds, against the caller's grant
+    /// on that leaf) — so this is the whole of what a share's byte grant reaches.
+    /// One function, because the alternative is this decision spelled at each
+    /// constructor and silently wrong for the next subject somebody adds.
     ///
     /// ⚠ **Deliberately NOT a field on `Share`.** It is derivable from the
     /// target and is not on the wire — a field would be a second copy of a fact
     /// the target already carries, and a decoded share from a counterpart would
     /// have to invent a value for it.
-    pub fn content_namespace(&self, owner: &str) -> &'static str {
+    pub fn content_namespace(&self, owner: &str) -> Option<String> {
         match &self.target {
             // An offer's bytes.
-            ShareTarget::Blob(_) => NAMESPACE,
-            // ⭐ One of the person's folders (`APP-CONVENTION-FILES`): its files'
-            // bytes are where `person_files` places them.
-            ShareTarget::Prefix(p)
-                if p.starts_with(&crate::person_files::domain_prefix(owner)) =>
-            {
-                crate::person_files::NAMESPACE
-            }
-            // Every other prefix — the offer list, a conversation, a site, the
-            // feed. Their bytes, where they have any, are ingested as offers.
-            ShareTarget::Prefix(_) => NAMESPACE,
+            ShareTarget::Blob(_) => Some(NAMESPACE.to_string()),
+            ShareTarget::Prefix(p) => match person_folder_id(p, owner) {
+                // ⭐ One of the person's folders: **none.** Its bytes are read
+                // through the folder (`crate::person_files::handler`, `B-189`).
+                Some(_) => None,
+                // The offer LIST: its bytes are the offers'.
+                None if p.as_str() == crate::app_paths::offers_prefix(crate::app_paths::APP_ID, owner) => {
+                    Some(NAMESPACE.to_string())
+                }
+                // ⛔ Every other prefix — a conversation, a site, the feed —
+                // keeps no bytes a remote reader walks, so it names no
+                // namespace and [`Share::grants`] grants it no bytes (`B-188`).
+                // A subject that gains bytes reads them through its own path,
+                // as a folder does, never through a namespace it borrows.
+                None => None,
+            },
         }
     }
 
@@ -2512,6 +2532,14 @@ async fn apply_step(
     Ok((r.status, revoked))
 }
 
+/// The folder id of a `files/{id}/` share target **of `owner`'s**, or `None`
+/// for any other prefix.
+pub fn person_folder_id<'a>(prefix: &'a str, owner: &str) -> Option<&'a str> {
+    let rest = prefix.strip_prefix(&crate::person_files::domain_prefix(owner))?;
+    let id = rest.split('/').next().filter(|id| !id.is_empty())?;
+    crate::person_files::valid_folder_id(id).then_some(id)
+}
+
 /// ⭐ **One reconcile pass**, awaited: read the shares and the ledger, plan,
 /// and apply each step. `Err` only if the pass could not read what it plans
 /// from; a step that fails is in [`PassOutcome::failed`] and does not stop the
@@ -3163,8 +3191,9 @@ mod tests {
             // identified would pass on any fourth entry at all.
             assert_eq!(
                 grants.len(),
-                4,
-                "the share's three handler entries plus the derived callback"
+                3,
+                "the share's two handler entries (tree, watch: a site keeps no bytes, `B-188`) \
+                 plus the derived callback"
             );
             assert_eq!(
                 grants.iter().filter(|g| **g == delivery_callback_grant()).count(),
@@ -3390,13 +3419,20 @@ mod tests {
             "system/content",
             "system/subscription",
         ]);
+        // A folder's bytes are the files handler's, which the peer advertises
+        // once `crate::person_files::handler::install` has registered it.
+        let with_files = advertised_like_the_kernel(&["system/tree", crate::person_files::handler::PATTERN, "system/subscription"]);
+        let folder = Share::folder("MEPID", &crate::person_files::mint_folder_id(), "F", Vec::new(), 1);
+        for g in folder.grants("MEPID") {
+            assert!(entity_capability::advertisement_covers(&with_files, &g, "MEPID"), "dropped: {g:?}");
+        }
         for share in [file_share(), site_share()] {
             let grants = share.grants("MEPID");
             assert_eq!(
                 grants.len(),
-                3,
-                "one entry per handler — a share reads the tree, reads the content store, \
-                 and is WATCHABLE (`system/subscription`, which is what lets it be kept \
+                if matches!(share.target, ShareTarget::Blob(_)) { 3 } else { 2 },
+                "one entry per handler — a share reads the tree, reads the content store if \
+                 its subject keeps bytes (a site does not, `B-188`), and is WATCHABLE (`system/subscription`, which is what lets it be kept \
                  current rather than polled)"
             );
             for g in &grants {
@@ -3434,7 +3470,19 @@ mod tests {
             "list",        // the names under a prefix
             "subscribe",   // tell me when one of those changes
             "unsubscribe", // stop telling me
+            "fetch",       // a folder's versions, when the person said so (F-12)
+            "fetch-entities",
+            "get-request", // the bytes of a file at a path this share lets you get (`B-189`)
         ];
+        // ⛔ F-6's gate (`crate::person_files::handler`'s module doc): **a folder share
+        // takes no write.** The files handler trusts the record bound at a path;
+        // a share that let its reader bind one could name another folder's blob.
+        let folder = Share::folder("MEPID", &crate::person_files::mint_folder_id(), "F", Vec::new(), 1).with_versions(true);
+        for g in folder.grants("MEPID") {
+            for op in &g.operations.include {
+                assert!(READS.contains(&op.as_str()), "a FOLDER share granted {op:?} on {:?}", g.handlers.include);
+            }
+        }
         let grants = file_share().grants("MEPID");
         let handlers: Vec<&String> = grants.iter().flat_map(|g| &g.handlers.include).collect();
         for needed in ["system/tree", "system/content", "system/subscription"] {
@@ -3557,7 +3605,9 @@ mod tests {
     /// the two entries back into one.
     #[test]
     fn the_content_entry_does_not_carry_the_trees_resources() {
-        let grants = site_share().grants("MEPID");
+        // The offer list: a prefix share whose subject keeps bytes (a site keeps
+        // none and has no content entry at all, `B-188`).
+        let grants = Share::offer_list("MEPID", CREATED).grants("MEPID");
         let content = grants
             .iter()
             .find(|g| g.handlers.include == vec!["system/content".to_string()])
@@ -3707,9 +3757,9 @@ mod tests {
         assert_eq!(key, "default", "public files under the fallback segment");
         assert_eq!(
             grants.len(),
-            6,
-            "both shares' grants are present, three entries each (one per handler — \
-             see `Share::grants`)"
+            5,
+            "both shares' grants are present, one entry per handler — the file's three, the \
+             site's two (a site keeps no bytes, `B-188`; see `Share::grants`)"
         );
 
         // And concretely: the site's subtree is still reachable after the file
@@ -3737,8 +3787,8 @@ mod tests {
             entries.iter().map(|(k, g)| (k.as_str(), g)).collect();
         assert_eq!(
             by_key["ALICE"].len(),
-            4,
-            "the share's three handler entries plus the derived callback"
+            3,
+            "the site share's two handler entries (no bytes, `B-188`) plus the derived callback"
         );
         assert!(
             by_key["ALICE"].contains(&delivery_callback_grant()),
@@ -3834,8 +3884,9 @@ mod tests {
         assert_eq!(before.len(), 1);
         assert_eq!(
             before[0].1.len(),
-            4,
-            "one share, one entry per handler, plus the derived callback"
+            3,
+            "one share, one entry per handler (a site has no bytes entry, `B-188`), plus the \
+             derived callback"
         );
 
         // After withdrawing it, the share set is empty — but the write must
@@ -4381,6 +4432,39 @@ mod withdrawal_tests {
         let after = notice(&p, &share);
         assert!(after.complete() && after.policy_written, "the pass revoked and the status does not say so: {after:?}");
         assert_eq!(p.read(&folder).await, Err("not-shared".to_string()), "said *access ended* and the grantee reads");
+    }
+
+    /// ⛔ `B-188`: a share whose subject keeps no bytes grants none. The public
+    /// FEED share granted the offers' namespace, so once the person stopped
+    /// offering everything (the offer list withdrawn too), **anyone** holding a
+    /// withdrawn offer's hash — and it travelled in the offer's manifest — still
+    /// read its bytes through the feed's grant.
+    ///
+    /// Falsify: give a non-folder prefix the offers' namespace back in
+    /// [`Share::content_namespace`]; the last pull answers the bytes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_feed_share_reaches_no_bytes_once_nothing_is_offered() {
+        let p = Pair::new().await;
+        let dispatch = p.owner.dispatch_handle(&p.pid_owner).expect("the owner is routed");
+        let writer = p.owner.writer_handle_for(&p.pid_owner).expect("a writer");
+        let offer = crate::file_offer::offer_file(&dispatch, "private.txt", b"no longer offered")
+            .await
+            .expect("an offer");
+        assert!(crate::file_offer::publish_offer_shares(&writer, &p.pid_owner, &offer, NOW).is_empty());
+        publish_share(&writer, &p.pid_owner, &Share::feed(&p.pid_owner, NOW)).expect("the feed share encodes");
+        let mut sync = ShareSync::new(&p.owner, &p.pid_owner);
+        reconcile(&mut sync, &p.owner).await;
+        p.dial().await;
+
+        let reader = p.reader.dispatch_handle(&p.pid_reader).expect("the reader is routed");
+        let pull = || crate::file_offer::pull_offer(&reader, &p.pid_owner, &offer.blob);
+        assert_eq!(pull().await.as_deref(), Ok(&b"no longer offered"[..]), "control: an offered file is read");
+
+        crate::file_offer::withdraw_offer_fully(&p.owner, &writer, &p.pid_owner, &offer.id());
+        reconcile(&mut sync, &p.owner).await;
+        p.renew().await;
+        let after = pull().await;
+        assert!(after.is_err(), "a withdrawn offer's bytes were read through the public feed share: {after:?}");
     }
 }
 

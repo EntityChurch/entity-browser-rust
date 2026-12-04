@@ -1266,6 +1266,7 @@
   "settings.tile_preset.grid": "Πλέγμα",
   "taskbar.tile_preset_title": "Διάταξη: {preset}. Κάντε κλικ για την επόμενη.",
   "parcel.slot.empty": "Κενή θέση",
+  "watch.refused": "Δεν ενημερώνεται: η παρακολούθηση του {prefix} απορρίφθηκε ({reason}). Όσα δείχνει αυτό το παράθυρο ίσως δεν είναι ενημερωμένα.",
   "parcel.slot.open_here": "Άνοιγμα παραθύρου εδώ",
   "parcel.slot.remove": "Αφαίρεση θέσης",
   "parcel.split.title": "Διαίρεση αυτής της θέσης — επιλέξτε πλευρά",

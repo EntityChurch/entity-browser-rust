@@ -1256,6 +1256,7 @@
   "settings.tile_preset.grid": "网格",
   "taskbar.tile_preset_title": "布局：{preset}。点击切换到下一个。",
   "parcel.slot.empty": "空位",
+  "watch.refused": "未更新:对 {prefix} 的监视被拒绝({reason})。此窗口显示的内容可能已过时。",
   "parcel.slot.open_here": "在此打开窗口",
   "parcel.slot.remove": "移除空位",
   "parcel.split.title": "拆分此位置 — 选择一侧",

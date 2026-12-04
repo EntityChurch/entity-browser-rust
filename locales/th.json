@@ -1256,6 +1256,7 @@
   "settings.tile_preset.grid": "ตาราง",
   "taskbar.tile_preset_title": "การจัดเรียง: {preset} คลิกเพื่อไปอันถัดไป",
   "parcel.slot.empty": "ช่องว่าง",
+  "watch.refused": "ไม่อัปเดต: การเฝ้าดู {prefix} ถูกปฏิเสธ ({reason}) สิ่งที่หน้าต่างนี้แสดงอาจไม่เป็นปัจจุบัน",
   "parcel.slot.open_here": "เปิดหน้าต่างที่นี่",
   "parcel.slot.remove": "เอาช่องออก",
   "parcel.split.title": "แบ่งช่องนี้ — เลือกด้าน",

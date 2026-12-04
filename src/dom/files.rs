@@ -1222,30 +1222,28 @@ fn action_button(action: FileAction, row: &FileRow, output: &FilesOutput, ctx: &
             "click",
             Action::SaveKeptFile { peer_id, file_id: blob_hex.clone(), filename: name, store: PrivateStore::MyFiles },
         ),
-        // ⭐ `B-106` — a file in one of the person's folders, with **no new
-        // action**: its bytes are in the same `system/content` namespace
-        // `PrivateStore::MyFiles` already reads (`person_files::NAMESPACE` IS
-        // `user_files::NAMESPACE`), so the two existing verbs reach it. The
-        // pointer rides the row rather than the ref, because this file is keyed
-        // by its name (F-2) and not by its blob.
-        (FileAction::SaveToDevice, FileRef::InFolder { .. }) => ctx.on_action(
+        // ⭐ `B-106` — a file in one of the person's folders, through the two
+        // existing verbs. Its bytes are in **its folder's** namespace (`B-187`),
+        // so the store names the folder. The pointer rides the row rather than
+        // the ref, because this file is keyed by its name (F-2), not its blob.
+        (FileAction::SaveToDevice, FileRef::InFolder { folder, .. }) => ctx.on_action(
             &b,
             "click",
             Action::SaveKeptFile {
                 peer_id,
                 file_id: row.blob_hex.clone()?,
                 filename: name,
-                store: PrivateStore::MyFiles,
+                store: PrivateStore::Folder(folder.clone()),
             },
         ),
-        (FileAction::OfferToPeers, FileRef::InFolder { .. }) => ctx.on_action(
+        (FileAction::OfferToPeers, FileRef::InFolder { folder, .. }) => ctx.on_action(
             &b,
             "click",
             Action::OfferKeptFile {
                 peer_id,
                 file_id: row.blob_hex.clone()?,
                 filename: name,
-                store: PrivateStore::MyFiles,
+                store: PrivateStore::Folder(folder.clone()),
             },
         ),
         (FileAction::SaveToDevice, FileRef::Offer { blob_hex }) => ctx.on_action(

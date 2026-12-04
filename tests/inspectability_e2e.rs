@@ -14,9 +14,10 @@
 //! - Ask (a) shipped: `PeerContextBuilder::with_dispatch_hook /
 //!   with_wire_hook / with_binding_hook` pass-throughs to
 //!   `PeerBuilder` at `bindings/sdk/src/sdk.rs`.
-//! - Ask (c) shipped: `PeerContext::is_operator_class_for` SDK
-//!   wrapper around `entity_protocol::is_operator_class_for`.
-//! - Ruling 1 verified: wildcard caps never count as operator-class.
+//! - Ask (c) withdrawn 2026-11-22: operator-class is gone from the
+//!   spec and from core-rust (`b114f22`), and with it
+//!   `PeerContext::is_operator_class_for`. A subscription is authorized
+//!   by its grant alone (`tests/inspectability_validation.rs`, B2).
 //!
 //! Ask (b) — Worker arm hook installation across postMessage — is
 //! still a design question; out of scope for this native test.
@@ -26,7 +27,7 @@ use std::sync::{Arc, Mutex};
 use entity_ecf::{text, to_ecf};
 use entity_entity::Entity;
 use entity_sdk::{
-    InspectDispatchEvent, PeerContext, PeerContextBuilder, SdkError, TreeChangeEvent,
+    InspectDispatchEvent, PeerContext, PeerContextBuilder, TreeChangeEvent,
 };
 
 fn make_ctx() -> PeerContext {
@@ -221,72 +222,5 @@ async fn demo_multiple_hooks_compose() {
     assert_eq!(
         n1, n2,
         "both hooks must see the same dispatch event count",
-    );
-}
-
-// =====================================================================
-// Demo 4: operator-class check via SDK wrapper (Ask c / Ruling 1)
-// =====================================================================
-
-/// `PeerContext::is_operator_class_for` lets app code consult the
-/// same operator-class check the substrate uses for subscription
-/// refusal (B2) — without reaching into `entity_protocol`.
-///
-/// Verified properties:
-/// 1. **Fails closed.** An unknown cap hash (no entity in the store)
-///    returns `false`, never `true`. App code can safely consult the
-///    check without worrying about phantom positives on race
-///    conditions.
-/// 2. **Substrate-consistent.** When the SDK wrapper says "not
-///    operator-class," the substrate's subscription handler agrees
-///    (returns 403 sensitive_path on the same prefix). This is the
-///    defense-in-depth invariant from `FEEDBACK-INSPECTABILITY-EGUI`
-///    §4.4: the app-tier UX surface and the substrate-tier
-///    enforcement reach the same conclusion.
-#[tokio::test(flavor = "current_thread")]
-async fn demo_operator_class_check_fails_closed_on_unknown_cap() {
-    let ctx = make_ctx();
-    // A hash that isn't in the content store — the chain walk must
-    // fail immediately and return false. Ruling 1: fail closed on
-    // any uncertainty.
-    let unknown_hash = entity_hash::Hash::new(1, [0u8; 32]);
-    // An unknown hash is not held: `Ok(false)`, not an unreadable read (K-57).
-    let is_op = ctx
-        .is_operator_class_for(&unknown_hash, "system/capability/grants/foo")
-        .await
-        .expect("a hash this peer does not hold is an answer, not a failed read");
-    eprintln!("\n=== Operator-class check — unknown cap hash ===");
-    eprintln!(
-        "  is_operator_class_for(unknown_hash, system/capability/grants/foo) = {}",
-        is_op,
-    );
-    assert!(
-        !is_op,
-        "Ruling 1: fail closed on chain-walk failures (unreachable parent, \
-         malformed cap entity). An unknown hash MUST return false — \
-         returning true would let a phantom cap escalate to operator-class.",
-    );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn demo_sdk_check_agrees_with_substrate_refusal() {
-    // The substrate refuses sensitive-prefix subscribes when the
-    // caller's scope isn't operator-class (B2, ext/subscription/lib.rs:258).
-    // The SDK wrapper consults the same primitive
-    // (entity_protocol::is_operator_class_for). Both layers must agree:
-    // when the SDK says "not operator-class," the substrate refuses.
-    let ctx = make_ctx();
-    let result = ctx
-        .subscribe("system/capability/grants/foo", |_event| {})
-        .await;
-    eprintln!("\n=== Substrate refusal agrees with SDK check ===");
-    eprintln!(
-        "  subscribe(system/capability/grants/foo) → {:?}",
-        result.as_ref().err(),
-    );
-    assert!(
-        matches!(result, Err(SdkError::Forbidden { status: 403, .. })),
-        "substrate-tier refusal is the binding contract; got: {:?}",
-        result.err(),
     );
 }

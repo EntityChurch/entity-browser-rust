@@ -2643,6 +2643,20 @@ impl DomRenderer {
                 .section_el
                 .set_class_name(if is_max { "window maximized" } else { "window" }); // i18n-ignore — CSS class names
 
+            // A subscription the substrate refused (`B-186`): say so on the
+            // window itself. Drawn here, for every window, because a window
+            // that is not told cannot tell anyone — it keeps showing what it
+            // read last.
+            for refused in watch.refused() {
+                let note = crate::dom::components::notice(&crate::i18n::t(
+                    "watch.refused",
+                    &[("prefix", &refused.prefix), ("reason", &refused.reason)],
+                ));
+                util::set_attr(&note, "data-field", "watch-refused");
+                util::set_attr(&note, "data-prefix", &refused.prefix);
+                util::append(&state.section_el, &note);
+            }
+
             // Window content — call the view's render_dom with a
             // DomCtx that captures THIS section's closures.
             let content = util::create_element_with_class("div", "window-content");

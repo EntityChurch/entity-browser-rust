@@ -3237,6 +3237,10 @@ impl Peers {
     /// ⚠ Build the future only once a connection to `remote` exists: the
     /// subscribe's delivery grant is minted for `remote`'s identity at
     /// construction, and an unknown identity mints the weaker shape.
+    ///
+    /// ⚠ **The path is `None` when the subscriber holds no tree `get` on it**
+    /// (core-rust G-20d-3: the event is told, the path is withheld). A doorbell
+    /// still rings on it — the event is the news, the path never was.
     pub fn subscribe_remote_changes<F>(
         &self,
         peer_id: &str,
@@ -3245,7 +3249,7 @@ impl Peers {
         on_change: F,
     ) -> Option<RemoteSubscribeFuture>
     where
-        F: Fn(String) + Send + Sync + 'static,
+        F: Fn(Option<String>) + Send + Sync + 'static,
     {
         match self.sdk_for(peer_id).ok()? {
             Sdk::Direct(pm) => {
@@ -3737,7 +3741,13 @@ pub(crate) mod memory_transport_tests {
 
         let listener = MemoryListener::bind(pid.clone(), registry).expect("bind listener");
         let shared_for_server = shared.clone();
+        // ⭐ The person's files serve their bytes as the product's peer does
+        // (`B-189`): registered BEFORE the server accepts, so no request can
+        // arrive ahead of it, and held for as long as the peer is served.
+        let ctx = pm.sdk().peer_arc(&pid).expect("primary peer");
+        let pid_for_files = pid.clone();
         let handle = tokio::spawn(async move {
+            let _files = crate::person_files::handler::install_on(&ctx, &pid_for_files).await.expect("the files handler registers");
             let _ = entity_peer::server::run(listener, shared_for_server).await;
         });
 
@@ -5718,7 +5728,9 @@ pub(crate) mod memory_transport_tests {
                 .direct_peer_context(&pid_b)
                 .expect("B has a Direct PeerContext");
             ctx_b.subscribe_at(pid_a.clone(), format!("{prefix}*"), move |ev| {
-                let _ = tx.send(ev.path);
+                if let Some(path) = ev.path {
+                    let _ = tx.send(path);
+                }
             })
         }
         .await
@@ -5884,7 +5896,9 @@ pub(crate) mod memory_transport_tests {
                     .direct_peer_context(&pid_b)
                     .expect("B has a Direct PeerContext");
                 ctx_b.subscribe_at(pid_a.clone(), format!("{prefix}*"), move |ev| {
-                    let _ = tx.send(ev.path);
+                    if let Some(path) = ev.path {
+                    let _ = tx.send(path);
+                }
                 })
             }
             .await

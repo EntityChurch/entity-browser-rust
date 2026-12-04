@@ -102,6 +102,19 @@ impl WorkerPeerStore {
         }
     }
 
+    /// The undo of [`record_subscription`](Self::record_subscription), for a
+    /// subscribe the host refused (`B-186`). Without it the lamp counts a
+    /// refused prefix as covered, and the one read it exists to catch — a read
+    /// of a prefix nothing is mirroring — reads as safe. Prefixes are fully
+    /// qualified, and a refusal is a property of the prefix on that peer, so
+    /// no other window can hold a live subscription on the same one.
+    fn unrecord_subscription(
+        subs: &std::cell::RefCell<Vec<String>>,
+        prefix: &str,
+    ) {
+        subs.borrow_mut().retain(|p| p != prefix);
+    }
+
     /// True if any recorded subscription prefix covers `path`. A read of
     /// an uncovered path hits an empty slot in the cache mirror.
     #[cfg(feature = "audit-worker-reads")]
@@ -793,6 +806,8 @@ impl WorkerPeerStore {
         let proxy = self.proxy.clone();
         let dirty = watch.flag_gated(gate);
         let watch_handle = watch.worker_subs_slot();
+        let refusal = watch.refusal_slot();
+        let subs = self.subscribed_prefixes.clone();
 
         wasm_bindgen_futures::spawn_local(async move {
             // peer_id targets which peer's L1 dispatch the host registers
@@ -804,6 +819,8 @@ impl WorkerPeerStore {
                 Ok(pair) => pair,
                 Err(err) => {
                     tracing::warn!(peer_id = %peer_id, prefix = %prefix, error = ?err, "observe: subscribe failed");
+                    Self::unrecord_subscription(&subs, &prefix);
+                    refusal.refuse(&prefix, &err.to_string());
                     return;
                 }
             };
@@ -837,6 +854,8 @@ impl WorkerPeerStore {
         let proxy = self.proxy.clone();
         let dirty = watch.flag();
         let watch_handle = watch.worker_subs_slot();
+        let refusal = watch.refusal_slot();
+        let subs = self.subscribed_prefixes.clone();
 
         wasm_bindgen_futures::spawn_local(async move {
             let (sub_handle, _notify, mut events) =
@@ -849,6 +868,8 @@ impl WorkerPeerStore {
                             error = ?err,
                             "observe_with_events: subscribe failed"
                         );
+                        Self::unrecord_subscription(&subs, &prefix);
+                        refusal.refuse(&prefix, &err.to_string());
                         return;
                     }
                 };

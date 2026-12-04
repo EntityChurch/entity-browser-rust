@@ -1266,6 +1266,7 @@
   "settings.tile_preset.grid": "Rutenett",
   "taskbar.tile_preset_title": "Oppsett: {preset}. Klikk for neste.",
   "parcel.slot.empty": "Tom plass",
+  "watch.refused": "Oppdateres ikke: overvåking av {prefix} ble avvist ({reason}). Det dette vinduet viser, kan være utdatert.",
   "parcel.slot.open_here": "Åpne et vindu her",
   "parcel.slot.remove": "Fjern plassen",
   "parcel.split.title": "Del denne plassen — velg en side",

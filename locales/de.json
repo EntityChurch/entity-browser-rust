@@ -1266,6 +1266,7 @@
   "settings.tile_preset.grid": "Raster",
   "taskbar.tile_preset_title": "Anordnung: {preset}. Klicken für die nächste.",
   "parcel.slot.empty": "Leerer Platz",
+  "watch.refused": "Keine Aktualisierung: Das Beobachten von {prefix} wurde abgelehnt ({reason}). Was dieses Fenster zeigt, ist möglicherweise veraltet.",
   "parcel.slot.open_here": "Hier ein Fenster öffnen",
   "parcel.slot.remove": "Platz entfernen",
   "parcel.split.title": "Diesen Platz teilen — Seite wählen",

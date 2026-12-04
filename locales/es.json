@@ -1266,6 +1266,7 @@
   "settings.tile_preset.grid": "Cuadrícula",
   "taskbar.tile_preset_title": "Distribución: {preset}. Haz clic para la siguiente.",
   "parcel.slot.empty": "Hueco vacío",
+  "watch.refused": "Sin actualizar: se rechazó la vigilancia de {prefix} ({reason}). Lo que muestra esta ventana puede estar desactualizado.",
   "parcel.slot.open_here": "Abrir una ventana aquí",
   "parcel.slot.remove": "Quitar el hueco",
   "parcel.split.title": "Dividir este hueco — elige un lado",

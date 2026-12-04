@@ -1266,6 +1266,7 @@
   "settings.tile_preset.grid": "Griglia",
   "taskbar.tile_preset_title": "Disposizione: {preset}. Fai clic per la successiva.",
   "parcel.slot.empty": "Spazio vuoto",
+  "watch.refused": "Non si aggiorna: il monitoraggio di {prefix} è stato rifiutato ({reason}). Ciò che mostra questa finestra potrebbe non essere aggiornato.",
   "parcel.slot.open_here": "Apri una finestra qui",
   "parcel.slot.remove": "Rimuovi lo spazio",
   "parcel.split.title": "Dividi questo spazio — scegli un lato",

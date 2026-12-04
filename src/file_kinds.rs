@@ -255,9 +255,8 @@ pub struct FileRow {
     /// their blob and this is `None` for them. A file in one of the person's
     /// folders is keyed by its **name** (F-2), so the pointer has to ride the
     /// row — and it is what lets *Save to device* and *Offer to peers* work for
-    /// it with no new action: the bytes are in the same `system/content`
-    /// namespace `PrivateStore::MyFiles` already reads
-    /// (`person_files::NAMESPACE`).
+    /// it with no new action, through `PrivateStore::Folder(id)`, which reads
+    /// them where this peer stores them (`person_files::own_namespaces`).
     pub blob_hex: Option<String>,
     pub file: FileRef,
 }

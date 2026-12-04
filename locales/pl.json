@@ -1276,6 +1276,7 @@
   "settings.tile_preset.grid": "Siatka",
   "taskbar.tile_preset_title": "Układ: {preset}. Kliknij, aby przejść do następnego.",
   "parcel.slot.empty": "Puste miejsce",
+  "watch.refused": "Brak aktualizacji: odmówiono obserwowania {prefix} ({reason}). To, co pokazuje to okno, może być nieaktualne.",
   "parcel.slot.open_here": "Otwórz tu okno",
   "parcel.slot.remove": "Usuń miejsce",
   "parcel.split.title": "Podziel to miejsce — wybierz stronę",

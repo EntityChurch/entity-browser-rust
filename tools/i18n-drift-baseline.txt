@@ -1299,6 +1299,7 @@ tooltip.unsaved b024e5bf922e06dc translated
 tooltip.window_size_grip e0113e9b4289ebbd translated
 tooltip.window_width_grip ceb6c0730ed0ebbc translated
 update.available b54bef807e9e3243 translated
+watch.refused a19006a85038bdf4 translated
 watchdog.snag edd764aa524acb24 translated
 window.access_log 300b9383ffb59941 translated
 window.apps 543bda3766d4023f translated

@@ -398,7 +398,7 @@ mod tests {
         let sink = heard.clone();
         let _handle = sub
             .subscribe_at(pid_a.clone(), format!("{}*", probe_prefix(&pid_a)), move |ev| {
-                sink.lock().unwrap().push(ev.path);
+                sink.lock().unwrap().extend(ev.path);
             })
             .await
             .expect("the subscribe reaches the publisher's engine");

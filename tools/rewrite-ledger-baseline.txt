@@ -61,11 +61,8 @@ src/views/site_editor/model.rs reclaim_path guard-hash-decides-blob-reclaim
 # target (`rewrite_awaited`), and the manifest is `rewrite_manifest` (B-184 item 3).
 src/views/site_editor/model.rs rename_page guard-target-check-move-is-a-create
 # ⛔ debt: a stale read decides a wrong write (B-184).
-src/apps/added.rs add debt-B-184-presence-check-then-blind-write
 src/apps/saves.rs import_bundle debt-B-184-live-save-replaced-unbacked
 src/apps/workspace.rs save_expecting debt-B-184-stale-version-decides-conflict
 src/connectors.rs remove_connector debt-B-184-selection-decides-selection-remove
 src/connectors.rs select_connector debt-B-184-registry-refuses-just-added
 src/dom/app_fs.rs take_open answer-once-until-the-remove-is-answered
-src/feed_follows.rs follow_carrying debt-B-184-presence-check-then-blind-write
-src/feed_gatherers.rs add debt-B-184-presence-check-then-blind-write

@@ -1276,6 +1276,7 @@
   "settings.tile_preset.grid": "Grilă",
   "taskbar.tile_preset_title": "Aranjare: {preset}. Clic pentru următoarea.",
   "parcel.slot.empty": "Spațiu liber",
+  "watch.refused": "Nu se actualizează: urmărirea {prefix} a fost refuzată ({reason}). Ce arată această fereastră poate fi învechit.",
   "parcel.slot.open_here": "Deschide o fereastră aici",
   "parcel.slot.remove": "Elimină spațiul",
   "parcel.split.title": "Împarte acest spațiu — alege o parte",

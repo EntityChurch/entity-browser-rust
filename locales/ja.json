@@ -1256,6 +1256,7 @@
   "settings.tile_preset.grid": "グリッド",
   "taskbar.tile_preset_title": "配置: {preset}。クリックで次の配置へ。",
   "parcel.slot.empty": "空き枠",
+  "watch.refused": "更新されません: {prefix} の監視が拒否されました ({reason})。このウィンドウの表示は古い可能性があります。",
   "parcel.slot.open_here": "ここにウィンドウを開く",
   "parcel.slot.remove": "枠を削除",
   "parcel.split.title": "この枠を分割 — 方向を選択",

@@ -1266,6 +1266,7 @@
   "settings.tile_preset.grid": "Gitter",
   "taskbar.tile_preset_title": "Opstilling: {preset}. Klik for den næste.",
   "parcel.slot.empty": "Tom plads",
+  "watch.refused": "Opdaterer ikke: overvågning af {prefix} blev afvist ({reason}). Det, dette vindue viser, kan være forældet.",
   "parcel.slot.open_here": "Åbn et vindue her",
   "parcel.slot.remove": "Fjern pladsen",
   "parcel.split.title": "Opdel denne plads — vælg en side",

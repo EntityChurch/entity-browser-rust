@@ -49,7 +49,7 @@ use entity_ecf::{text, to_ecf, uinteger, Value};
 use entity_entity::Entity;
 
 use crate::app_paths::{self, APP_ID};
-use crate::peers::Peers;
+use crate::peers::{Peers, Rewrite};
 
 /// Our own local type. **Not a convention tag** — `vocab-lint` would be right to
 /// call an `app/feed/*` spelling here undeclared vocabulary, and it would be
@@ -138,6 +138,10 @@ pub enum AddOutcome {
     /// can never be verified, so accepting one here files a source that can only
     /// ever fail, at a distance from the person who typed it.
     NotAPeerId,
+    /// The row's path is held and not read yet: nothing written; press again.
+    NotYet,
+    /// The path could not be read or the write was refused (logged).
+    Refused,
 }
 
 /// Read other authors through `gatherer` from now on.
@@ -151,19 +155,19 @@ pub fn add(peers: &Peers, our_peer_id: &str, gatherer: &str, since: u64) -> AddO
     if gatherer == our_peer_id {
         return AddOutcome::ThatIsYou;
     }
-    if is_gatherer(peers, our_peer_id, gatherer) {
-        return AddOutcome::AlreadyAGatherer;
-    }
     let entity = match (GathererRow { peer_id: gatherer.to_string(), since }).to_entity() {
         Ok(e) => e,
         Err(_) => return AddOutcome::NotAPeerId,
     };
-    peers.seed_write(
-        our_peer_id,
-        app_paths::feed_gatherer_path(APP_ID, our_peer_id, gatherer),
-        entity,
-    );
-    AddOutcome::Added
+    // ⛔ A create, never a presence check then a write (`B-184` item 4). ⚠ Bound:
+    // a remove still being kept reads as *already a gatherer*, and then lands.
+    let path = app_paths::feed_gatherer_path(APP_ID, our_peer_id, gatherer);
+    match peers.rewrite(our_peer_id, path, move |now| now.is_none().then(|| entity.clone())) {
+        Rewrite::Wrote | Rewrite::Sent => AddOutcome::Added,
+        Rewrite::Left => AddOutcome::AlreadyAGatherer,
+        Rewrite::NotYet => AddOutcome::NotYet,
+        Rewrite::Refused => AddOutcome::Refused,
+    }
 }
 
 /// Whether this profile reads through `gatherer`.
@@ -214,6 +218,25 @@ mod tests {
     fn peer_id(seed: u8) -> String {
         let kp = entity_crypto::Keypair::from_seed([seed; 32]);
         entity_crypto::PeerId::from_public_key(&kp.public_key_bytes()).to_string()
+    }
+
+    /// ⛔ `B-184` item 4: **an add never writes over a gatherer row that
+    /// landed meanwhile.** It was `is_gatherer` then a blind `seed_write`.
+    #[test]
+    fn an_add_never_writes_over_a_gatherer_that_landed_meanwhile() {
+        let (peers, me) = peers();
+        let g = peer_id(9);
+        let theirs = (GathererRow { peer_id: g.clone(), since: 1 }).to_entity().unwrap();
+        let other = peers.writer_handle_for(&me).unwrap();
+        let landed = theirs.clone();
+        let raced = crate::peers::race::between_read_and_write(move |path| other.put(path.to_string(), landed));
+
+        let outcome = add(&peers, &me, &g, NOW);
+
+        assert!(raced.fired(), "adding a gatherer is not bound to what it read (a presence check, then a blind write)");
+        assert_eq!(outcome, AddOutcome::AlreadyAGatherer, "the row that landed meanwhile is the add");
+        let now = peers.get_entity(&me, &app_paths::feed_gatherer_path(APP_ID, &me, &g)).unwrap();
+        assert_eq!(now.content_hash, theirs.content_hash, "the gatherer row that landed meanwhile was written over");
     }
 
     fn peers() -> (Peers, String) {

@@ -1266,6 +1266,7 @@
   "settings.tile_preset.grid": "ग्रिड",
   "taskbar.tile_preset_title": "व्यवस्था: {preset}। अगली के लिए क्लिक करें।",
   "parcel.slot.empty": "खाली जगह",
+  "watch.refused": "अपडेट नहीं हो रहा: {prefix} की निगरानी अस्वीकार कर दी गई ({reason})। यह विंडो जो दिखा रही है वह पुराना हो सकता है।",
   "parcel.slot.open_here": "यहाँ एक विंडो खोलें",
   "parcel.slot.remove": "जगह हटाएं",
   "parcel.split.title": "इस जगह को बाँटें — एक ओर चुनें",

@@ -100,14 +100,20 @@
 //! `ShareTarget::Prefix`, and `hold_from`'s callers**; the row that owns it is
 //! `B-106`.
 //!
-//! ## Where the bytes live, and why that is not a new namespace
+//! ## Where the bytes live, and who may read them (`B-189`)
 //!
-//! [`NAMESPACE`] **is [`crate::user_files::NAMESPACE`]**, deliberately. A
-//! `system/content` namespace records the act that put bytes there and is **not
-//! an access boundary** (`system/content:get` serves by hash) — so pointing the
-//! convention's records at the namespace the person's bytes are *already* in
-//! makes the migration a **record rebind with no byte move**. That is the
-//! difference between an increment `R8` governs and one it does not.
+//! **Stored** in [`NAMESPACE`] (`user-files`) on this peer. **Read by another
+//! peer only through the folder**: `crate::person_files::handler`'s `get-request` on
+//! the file's own path, under the grant on that path (CONTENT §4.1–§4.2). No
+//! share grants `system/content` on a folder's bytes, so the namespace is
+//! storage and not an access boundary, and knowing a hash grants nothing.
+//!
+//! ⛔ **What this replaced, and why** (`DESIGN-2026-11-22-a-…`): `B-187` made
+//! the namespace the boundary — one per folder, granted by each share — which
+//! is a second authority beside the tree's grant on the folder, and LOCAL-FILES
+//! v1.6 R2 §3.2 rejects it by name (*"two authorities for one fact"*). Before
+//! `B-187` every folder shared one granted namespace, so a share of one folder
+//! reached the bytes of all of them (`FILES` A4-2, `W-21t-1`).
 
 use entity_ecf::{bytes as ecf_bytes, integer, text, to_ecf, Value};
 use entity_entity::Entity;
@@ -115,6 +121,9 @@ use entity_hash::Hash;
 
 use crate::dispatch_handle::DispatchHandle;
 use crate::file_offer::{self, MAX_OFFER_BYTES};
+
+/// The handler that serves a folder's bytes through the folder (`B-189`).
+pub mod handler;
 
 // ---------------------------------------------------------------------------
 // The vocabulary (§2)
@@ -136,12 +145,23 @@ pub const DIRECTORY_TYPE: &str = "app/files/directory";
 /// conflict the bridge reports (F-1).
 pub const FOLDER_RECORD: &str = ".folder";
 
-/// The `system/content` namespace a placed file's bytes are ingested into.
-///
-/// ⭐ **The same namespace [`crate::user_files`] already uses**, which is what
-/// makes `B-106`'s migration a record rebind rather than a byte move. See the
-/// module note; a namespace is not an access boundary.
+/// Where this peer **stores** the bytes of the person's folders (the same
+/// `system/content` namespace [`crate::user_files`] uses). Storage only: no share
+/// grants it (`B-189`, module note).
 pub const NAMESPACE: &str = crate::user_files::NAMESPACE;
+
+/// ⚠ **Where `dev` builds between `8d86338d` and `B-189` stored a folder's bytes**
+/// (`user-files/{folder_id}`, `B-187`'s design, about five hours on `dev`, never
+/// released). Our own reads ask it after [`NAMESPACE`] so a file placed then still
+/// opens here; nothing writes or grants it. **Remove with the first release cut.**
+fn b187_namespace(folder_id: &str) -> String {
+    format!("{NAMESPACE}/{folder_id}")
+}
+
+/// The namespaces our own reads of `folder_id`'s bytes ask, in order.
+pub fn own_namespaces(folder_id: &str) -> [String; 2] {
+    [NAMESPACE.to_string(), b187_namespace(folder_id)]
+}
 
 /// How many bytes of a folder id are minted. **16 = 128 bits, which is F-1's
 /// floor**, from the one random source this crate already compiles on both
@@ -1741,12 +1761,19 @@ pub struct PeerFolderListing {
 /// carries no version. It was called `pull_from_peer`, and a reader of that
 /// name would reasonably have concluded this seat had built F-11. It has not
 /// (`B-103`). Arch's seam #7 is *words*, and this is one.
+///
+/// ⭐ **Read through the folder** (`B-189`): `get-request` on the file's own
+/// path at the owner's `crate::person_files::handler`, so the grant on the path is the
+/// whole of the authority. `folder_id` and `rel` are **the owner's**; the
+/// record must still be what is bound there, or the owner answers `409`.
 pub async fn read_peer_file_bytes(
     dispatch: &DispatchHandle,
     peer: &str,
+    folder_id: &str,
+    rel: &str,
     record: &FileRecord,
 ) -> Result<Vec<u8>, String> {
-    file_offer::pull_in(dispatch, peer, NAMESPACE, &record.content).await
+    file_offer::pull_file(dispatch, peer, &file_path(peer, folder_id, rel), &record.content).await
 }
 
 /// The bytes of a file in one of the person's folders. Local: no peer, no
@@ -1755,8 +1782,18 @@ pub async fn read_peer_file_bytes(
 /// ⛔ See the module note on **F-6**: this serves a record's bytes from our own
 /// store, which is sound only while every record under `files/` in this tree was
 /// bound by us. No share this host authors takes writes.
-pub async fn read_bytes(dispatch: &DispatchHandle, record: &FileRecord) -> Result<Vec<u8>, String> {
-    file_offer::read_own_in(dispatch, NAMESPACE, &record.content).await
+pub async fn read_bytes(dispatch: &DispatchHandle, folder_id: &str, record: &FileRecord) -> Result<Vec<u8>, String> {
+    read_blob(dispatch, folder_id, &record.content).await
+}
+
+/// [`read_bytes`] by the blob hash alone — for a caller that carries the
+/// pointer and not the record (an export plan).
+pub async fn read_blob(dispatch: &DispatchHandle, folder_id: &str, blob: &Hash) -> Result<Vec<u8>, String> {
+    let [first, then] = own_namespaces(folder_id);
+    match file_offer::read_own_in(dispatch, &first, blob).await {
+        Ok(bytes) => Ok(bytes),
+        Err(why) => file_offer::read_own_in(dispatch, &then, blob).await.map_err(|_| why),
+    }
 }
 
 /// Bytes `start..end` of a file in one of the person's folders, reading only the
@@ -1765,12 +1802,17 @@ pub async fn read_bytes(dispatch: &DispatchHandle, record: &FileRecord) -> Resul
 /// the file's size. Local, as [`read_bytes`].
 pub async fn read_range(
     dispatch: &DispatchHandle,
+    folder_id: &str,
     record: &FileRecord,
     start: u64,
     end: u64,
     known: &mut file_offer::ChunkLengths,
 ) -> Result<(Vec<u8>, u64), String> {
-    file_offer::read_range_in(dispatch, NAMESPACE, &record.content, start, end, known).await
+    let [first, then] = own_namespaces(folder_id);
+    match file_offer::read_range_in(dispatch, &first, &record.content, start, end, known).await {
+        Ok(read) => Ok(read),
+        Err(why) => file_offer::read_range_in(dispatch, &then, &record.content, start, end, known).await.map_err(|_| why),
+    }
 }
 
 /// ⭐⭐⭐ **THE SYNC ROAD'S FIRST LEG, END TO END, BETWEEN TWO PEERS** — and the
@@ -1917,6 +1959,66 @@ mod two_peer_tests {
         h_a.abort();
     }
 
+    /// ⭐ **No migration: a file opens through its folder wherever this peer
+    /// stored its bytes** (`B-189`). The handler reads the record at the path and
+    /// loads what it names from the peer's own store, so the namespace a build
+    /// ingested into is storage and decides nothing. Two files: one placed the
+    /// way every build before `B-187` placed it (`user-files`), one the way
+    /// `B-187`'s `dev` builds did (`user-files/{folder}`). Both open for the
+    /// peer the folder is shared with, and the share's reconcile binds nothing.
+    ///
+    /// **Falsify** by making the handler ask a namespace instead of loading from
+    /// the store: one of the two reds, whichever it does not ask.
+    #[tokio::test]
+    async fn a_file_placed_by_any_earlier_build_opens_through_its_folder_with_no_migration() {
+        let registry = MemoryTransportRegistry::new();
+        let (owner, pid_owner, h_a) = spawn_peer_on_registry(registry.clone());
+        let (reader, pid_reader, h_b) = spawn_peer_on_registry(registry.clone());
+        tokio::task::yield_now().await;
+
+        let dispatch_a = owner.dispatch_handle(&pid_owner).expect("the owner is routed");
+        let id = create_folder(&dispatch_a, "Old").await.expect("a folder").id;
+        let mut placed = Vec::new();
+        for (rel, ns, raw) in [
+            ("old.txt", NAMESPACE.to_string(), b"placed before B-187".to_vec()),
+            ("b187.txt", b187_namespace(&id), b"placed by a B-187 dev build".to_vec()),
+        ] {
+            let blob = file_offer::ingest_into(&dispatch_a, &ns, &raw).await.expect("ingest");
+            let record = FileRecord { content: blob.content_hash, size: raw.len() as u64, media_type: None, modified_at: None };
+            dispatch_a.put(file_path(&pid_owner, &id, rel), record.to_entity().unwrap()).await.expect("record bound");
+            placed.push((rel, record, raw));
+        }
+
+        let writer = owner.writer_handle_for(&pid_owner).expect("a writer");
+        let share = crate::share::Share::folder(
+            &pid_owner,
+            &id,
+            "Old",
+            vec![crate::share::AudienceMember::direct(&pid_reader, NOW)],
+            NOW,
+        );
+        crate::share::publish_share(&writer, &pid_owner, &share).expect("the share encodes");
+        let mut sync = crate::share::ShareSync::new(&owner, &pid_owner);
+        for _ in 0..4 {
+            if !sync.sync_awaited(&owner).await.wrote.is_empty() {
+                break;
+            }
+            crate::dispatch_handle::delay_ms(20).await;
+        }
+
+        reader.connect_peer(&pid_reader, format!("memory://{pid_owner}")).await.expect("connect");
+        let dispatch_b = reader.dispatch_handle(&pid_reader).expect("the reader is routed");
+        for (rel, record, raw) in &placed {
+            let got = read_peer_file_bytes(&dispatch_b, &pid_owner, &id, rel, record).await;
+            assert_eq!(got.as_deref(), Ok(raw.as_slice()), "{rel} did not open through its folder");
+        }
+
+        for h in [h_a, h_b] {
+            h.abort();
+        }
+    }
+
+
     /// ⭐⭐⭐ **A shares a folder with B, and B reads the files AND the bytes —
     /// through the product's own act, the product's own reconcile, and the
     /// product's own reader.**
@@ -2007,20 +2109,56 @@ mod two_peer_tests {
         assert!(listing.unreadable.is_empty(), "{:?}", listing.unreadable);
 
         // ── ⛔⛔ …and the BYTES, which is the half the old grant refused.
-        let bytes = read_peer_file_bytes(&dispatch_b, &pid_owner, &files[0].record)
+        let bytes = read_peer_file_bytes(&dispatch_b, &pid_owner, &id, &files[0].rel, &files[0].record)
             .await
             .expect("a shared file's BYTES — this is what the content namespace in the grant is for");
         assert_eq!(bytes, b"the notes");
-        let bytes = read_peer_file_bytes(&dispatch_b, &pid_owner, &files[1].record).await.expect("…and the nested one");
+        let bytes = read_peer_file_bytes(&dispatch_b, &pid_owner, &id, &files[1].rel, &files[1].record).await.expect("…and the nested one");
         assert_eq!(bytes, b"PHOTOBYTES");
 
         // ── ⛔ And NOT a folder nobody shared: the second folder is refused,
         // which is what makes the first result evidence about the grant rather
         // than about the transport.
         let private = create_folder(&dispatch_a, "Private").await.expect("a second folder").id;
-        place_bytes(&dispatch_a, &private, "secret.txt", b"ssh", None, None, None)
+        let secret = place_bytes(&dispatch_a, &private, "secret.txt", b"ssh", None, None, None)
             .await
             .expect("placed");
+
+        // ── ⛔⛔ `B-187` / `B-189`: **a folder share reaches that folder's bytes
+        // and no other's, and knowing a hash grants nothing.** B knows the hash
+        // of a file in a folder nobody shared with it (a hash is not a secret
+        // worth the name: it travels in records, shares, logs) and tries every
+        // road. When every folder's bytes sat in one granted namespace, the
+        // first answered `ssh`.
+        //
+        // (a) By namespace: no folder share grants `system/content` at all.
+        for ns in [NAMESPACE.to_string(), b187_namespace(&id), b187_namespace(&private)] {
+            let leaked = file_offer::pull_in(&dispatch_b, &pid_owner, &ns, &secret.content).await;
+            assert!(leaked.is_err(), "a folder share handed out an UNSHARED folder's bytes through `{ns}`: {leaked:?}");
+        }
+        // (b) Through the unshared folder's own path: the dispatcher refuses it,
+        // before the handler runs — the grant is on the path.
+        let private_path = file_path(&pid_owner, &private, "secret.txt");
+        let leaked = file_offer::pull_file(&dispatch_b, &pid_owner, &private_path, &secret.content).await;
+        assert!(matches!(&leaked, Err(e) if e.contains("status 403")), "the unshared folder's path: {leaked:?}");
+        // (c) Through a path B holds, naming the other folder's blob: the record
+        // there names other bytes, so the handler answers `409`.
+        let mine_path = file_path(&pid_owner, &id, "notes.md");
+        let leaked = file_offer::pull_file(&dispatch_b, &pid_owner, &mine_path, &secret.content).await;
+        assert!(matches!(&leaked, Err(e) if e.contains("status 409")), "another folder's blob through a shared path: {leaked:?}");
+        // (d) Through a path B holds, naming ITS blob, asking for another blob's
+        // hash as though it were a chunk: the handler serves only that blob's own.
+        let asked = crate::remote_read::remote_execute(
+            &dispatch_b,
+            crate::person_files::handler::handler_uri(&pid_owner),
+            crate::person_files::handler::GET_REQUEST.to_string(),
+            crate::person_files::handler::get_request_params(&one.content, &[secret.content]).unwrap(),
+            crate::remote_read::resource_opts(&mine_path),
+        )
+        .await
+        .expect("an answer");
+        assert_eq!(asked.status, 400, "a hash outside the record's blob was served");
+
         let seen = read_peer_folder(&dispatch_b, &pid_owner, &private).await;
         match &seen {
             Err(e) => assert_eq!(
@@ -2471,11 +2609,11 @@ mod two_peer_tests {
         eprintln!("[B-103/1] pull outcome = {outcome:?}");
 
         let listing = read_folder(&follower, &pid_follower, &made.id);
-        let record = listing.files.first().map(|f| f.record.clone());
-        let (bytes_local, bytes_from_owner) = match record {
-            Some(record) => (
-                read_bytes(&dispatch_b, &record).await,
-                read_peer_file_bytes(&dispatch_b, &pid_owner, &record).await,
+        let first = listing.files.first().map(|f| (f.rel.clone(), f.record.clone()));
+        let (bytes_local, bytes_from_owner) = match first {
+            Some((rel, record)) => (
+                read_bytes(&dispatch_b, &made.id, &record).await,
+                read_peer_file_bytes(&dispatch_b, &pid_owner, &made.id, &rel, &record).await,
             ),
             None => (Err("no record arrived".into()), Err("no record arrived".into())),
         };
@@ -3415,7 +3553,7 @@ mod tests {
         assert_eq!(record.size, 9);
         assert_eq!(record.modified_at, Some(7));
         assert_eq!(record.media_type, None, "a guessed media type was written (F-2)");
-        assert_eq!(read_bytes(&dispatch, &record).await.unwrap(), b"the bytes");
+        assert_eq!(read_bytes(&dispatch, &id, &record).await.unwrap(), b"the bytes");
 
         let listing = read_folder(&peers, &pid, &id);
         assert_eq!(listing.files.len(), 1);

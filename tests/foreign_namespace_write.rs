@@ -279,6 +279,9 @@ async fn handler_ceiling_denies_the_old_encoding_and_allows_the_fixed_one() {
         expires_at: None,
         not_before: None,
         delegation_caveats: None,
+        // A ceiling is never signed, so it carries no nonce (core-rust
+        // `CapabilityToken::nonce`: `None` on a probe that is never signed).
+        nonce: None,
     };
     let dispatch = |grants| {
         make_execute_fn(

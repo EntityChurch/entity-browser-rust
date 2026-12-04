@@ -11,7 +11,7 @@
 //! windows that expose a `WindowWatch` via [`WindowView::watch`] use the
 //! dirty-flag path; the others fall back to the legacy hash.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak as ArcWeak};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use entity_sdk::PeerContext;
@@ -152,6 +152,43 @@ pub struct WindowWatch {
     /// closed before observe completed.
     #[cfg(target_arch = "wasm32")]
     worker_subs: Rc<RefCell<Vec<SubHandle<WebTransport>>>>,
+    /// Subscriptions the substrate **refused** (`B-186`). Before this, a refused
+    /// Worker-arm `observe` logged a warning and returned: the window kept
+    /// rendering what it read last, with nothing to say it would never update.
+    /// The frame draws one notice per entry (`dom/mod.rs`), so every window
+    /// says what it is not watching without each one having to ask.
+    refused: Arc<Mutex<Vec<RefusedWatch>>>,
+}
+
+/// A prefix this window asked to watch and was refused, with the refusal as
+/// the substrate gave it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefusedWatch {
+    pub prefix: String,
+    pub reason: String,
+}
+
+/// Handed to the task that performs a subscription, so a refusal that arrives
+/// after the window is built still reaches it. Holds a `Weak`: a refusal for a
+/// window already closed goes nowhere.
+#[derive(Clone)]
+pub struct RefusalSlot {
+    refused: ArcWeak<Mutex<Vec<RefusedWatch>>>,
+    dirty: Arc<AtomicBool>,
+}
+
+impl RefusalSlot {
+    /// Record that `prefix` was refused, and mark the window so the next frame
+    /// shows it. One entry per prefix; a repeat refreshes the reason.
+    pub fn refuse(&self, prefix: &str, reason: &str) {
+        let Some(refused) = self.refused.upgrade() else { return };
+        let mut list = refused.lock().unwrap_or_else(|p| p.into_inner());
+        match list.iter_mut().find(|r| r.prefix == prefix) {
+            Some(r) => r.reason = reason.to_string(),
+            None => list.push(RefusedWatch { prefix: prefix.to_string(), reason: reason.to_string() }),
+        }
+        self.dirty.store(true, Ordering::Relaxed);
+    }
 }
 
 /// Slot returned by [`WindowWatch::worker_subs_slot`]. Holds a `Weak`
@@ -186,7 +223,18 @@ impl WindowWatch {
             handles: Vec::new(),
             #[cfg(target_arch = "wasm32")]
             worker_subs: Rc::new(RefCell::new(Vec::new())),
+            refused: Arc::new(Mutex::new(Vec::new())),
         }
+    }
+
+    /// Where a subscription task reports a refusal. See [`RefusalSlot`].
+    pub fn refusal_slot(&self) -> RefusalSlot {
+        RefusalSlot { refused: Arc::downgrade(&self.refused), dirty: self.dirty.clone() }
+    }
+
+    /// The subscriptions this window was refused, in the order they arrived.
+    pub fn refused(&self) -> Vec<RefusedWatch> {
+        self.refused.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     /// Returns a slot the bridging task can `attach` a worker SubHandle
@@ -275,6 +323,7 @@ impl std::fmt::Debug for WindowWatch {
         f.debug_struct("WindowWatch")
             .field("dirty", &self.dirty.load(Ordering::Relaxed))
             .field("handles", &self.handles.len())
+            .field("refused", &self.refused().len())
             .finish()
     }
 }
@@ -306,6 +355,32 @@ mod tests {
 
         watch.mark_dirty();
         assert!(watch.take_dirty());
+    }
+
+    #[test]
+    fn a_refusal_marks_the_window_and_is_kept_once_per_prefix() {
+        let watch = WindowWatch::new();
+        watch.take_dirty();
+        let slot = watch.refusal_slot();
+        slot.refuse("/p/", "403 sensitive_path");
+        assert!(watch.take_dirty(), "a refusal must rebuild the window, or nothing shows it");
+        slot.refuse("/p/", "403 again");
+        slot.refuse("/p/system/", "403");
+        assert_eq!(
+            watch.refused(),
+            vec![
+                RefusedWatch { prefix: "/p/".into(), reason: "403 again".into() },
+                RefusedWatch { prefix: "/p/system/".into(), reason: "403".into() },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_refusal_for_a_closed_window_goes_nowhere() {
+        let watch = WindowWatch::new();
+        let slot = watch.refusal_slot();
+        drop(watch);
+        slot.refuse("/p/", "403"); // must not panic, and holds nothing alive
     }
 
     #[test]

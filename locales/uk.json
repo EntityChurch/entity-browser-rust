@@ -1276,6 +1276,7 @@
   "settings.tile_preset.grid": "Сітка",
   "taskbar.tile_preset_title": "Розташування: {preset}. Натисніть, щоб перейти до наступного.",
   "parcel.slot.empty": "Порожнє місце",
+  "watch.refused": "Не оновлюється: спостереження за {prefix} відхилено ({reason}). Те, що показує це вікно, може бути застарілим.",
   "parcel.slot.open_here": "Відкрити тут вікно",
   "parcel.slot.remove": "Прибрати місце",
   "parcel.split.title": "Розділити це місце — виберіть бік",

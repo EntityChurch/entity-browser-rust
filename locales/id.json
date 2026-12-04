@@ -1256,6 +1256,7 @@
   "settings.tile_preset.grid": "Kisi",
   "taskbar.tile_preset_title": "Tata letak: {preset}. Klik untuk yang berikutnya.",
   "parcel.slot.empty": "Petak kosong",
+  "watch.refused": "Tidak diperbarui: pemantauan {prefix} ditolak ({reason}). Isi jendela ini mungkin sudah usang.",
   "parcel.slot.open_here": "Buka jendela di sini",
   "parcel.slot.remove": "Hapus petak",
   "parcel.split.title": "Bagi petak ini — pilih sisi",

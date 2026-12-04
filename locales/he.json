@@ -1276,6 +1276,7 @@
   "settings.tile_preset.grid": "רשת",
   "taskbar.tile_preset_title": "סידור: {preset}. לחץ למעבר לסידור הבא.",
   "parcel.slot.empty": "משבצת ריקה",
+  "watch.refused": "לא מתעדכן: המעקב אחר {prefix} נדחה ({reason}). ייתכן שמה שמוצג בחלון זה אינו עדכני.",
   "parcel.slot.open_here": "פתח כאן חלון",
   "parcel.slot.remove": "הסרת המשבצת",
   "parcel.split.title": "פיצול המשבצת — בחר צד",

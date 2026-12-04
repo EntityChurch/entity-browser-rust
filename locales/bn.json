@@ -1266,6 +1266,7 @@
   "settings.tile_preset.grid": "গ্রিড",
   "taskbar.tile_preset_title": "বিন্যাস: {preset}। পরেরটির জন্য ক্লিক করুন।",
   "parcel.slot.empty": "খালি জায়গা",
+  "watch.refused": "আপডেট হচ্ছে না: {prefix} পর্যবেক্ষণ প্রত্যাখ্যাত হয়েছে ({reason})। এই উইন্ডো যা দেখাচ্ছে তা পুরোনো হতে পারে।",
   "parcel.slot.open_here": "এখানে একটি উইন্ডো খুলুন",
   "parcel.slot.remove": "জায়গা সরান",
   "parcel.split.title": "এই জায়গা ভাগ করুন — একটি দিক বাছুন",

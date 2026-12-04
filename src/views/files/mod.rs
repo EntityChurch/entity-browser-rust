@@ -147,6 +147,9 @@ pub enum ExportSource {
     Inline(Vec<u8>),
     /// In one of our own `system/content` namespaces, read by closure walk.
     Stored { namespace: &'static str, blob: entity_hash::Hash },
+    /// In one of the person's folders: that folder's namespace, then the legacy
+    /// one (`person_files::read_blob`, `B-187`).
+    InFolder { folder: String, blob: entity_hash::Hash },
     /// An app's working file, read with `workspace::read_loaded` when the
     /// archive is built (an await: a chunk may be on disk, not in memory).
     Work { prefix: String, path: String },
@@ -1459,11 +1462,14 @@ impl FilesWindow {
                     // which is what makes an export of *My files* hold the
                     // person's directory structure instead of flattening it.
                     // The blob pointer rides the row (F-2 keys the file by name).
-                    FileRef::InFolder { rel, .. } => (
+                    FileRef::InFolder { folder, rel } => (
                         rel.clone(),
                         secs,
                         match &row.blob_hex {
-                            Some(hex) => stored(crate::person_files::NAMESPACE, hex),
+                            Some(hex) => match crate::file_offer::hash_from_id(hex) {
+                                Ok(blob) => ExportSource::InFolder { folder: folder.clone(), blob },
+                                Err(e) => ExportSource::Unreadable(e),
+                            },
                             // An export diagnostic: it reaches the
                             // `tracing::warn` and the left-out COUNT, which is
                             // what a person actually reads — as `"gone"` below.
@@ -1585,6 +1591,7 @@ impl FilesWindow {
                     let bytes = match source {
                         ExportSource::Inline(b) => Ok(b),
                         ExportSource::Stored { namespace, blob } => crate::file_offer::read_own_in(&dispatch, namespace, &blob).await,
+                        ExportSource::InFolder { folder, blob } => crate::person_files::read_blob(&dispatch, &folder, &blob).await,
                         ExportSource::Work { prefix, path } => match &writer {
                             Some(w) => crate::apps::workspace::read_loaded(w, &prefix, &path).await.map_err(|why| why.to_string()),
                             None => Err(crate::file_offer::not_routed_message(&self_peer)),
@@ -1957,11 +1964,12 @@ impl FilesWindow {
     /// Save one file of the open shared folder to this device — its bytes read
     /// from the owner, now. ⚠ Nothing is kept here.
     fn save_shared(&self, peers: &Peers, rel: &str) {
-        let (owner, record) = {
+        #[cfg_attr(not(target_arch = "wasm32"), allow(unused_variables))]
+        let (owner, folder_id, record) = {
             let state = self.shared.borrow();
             let Some((folder, shared::Load::Ready(listing))) = state.open.as_ref() else { return };
             let Some(file) = listing.files.iter().find(|f| f.rel == rel) else { return };
-            (folder.owner.clone(), file.record.clone())
+            (folder.owner.clone(), folder.folder_id.clone(), file.record.clone())
         };
         let Some(_dispatch) = peers.dispatch_handle(&self.peer_id) else {
             self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
@@ -1970,18 +1978,14 @@ impl FilesWindow {
         let name = rel.rsplit('/').next().unwrap_or(rel).to_string();
         #[cfg(target_arch = "wasm32")]
         {
-            let (notice, flag) = (self.notice.clone(), self.watch.flag());
+            let (notice, flag, rel_owned) = (self.notice.clone(), self.watch.flag(), rel.to_string());
             wasm_bindgen_futures::spawn_local(async move {
-                // A batch at a time into the download (`B-153` P3b-2).
-                let saved = crate::file_offer::save_to_device(
-                    &_dispatch,
-                    crate::file_offer::Holder::Peer(&owner),
-                    crate::person_files::NAMESPACE,
-                    &record.content,
-                    &name,
-                    |_, _| {},
-                )
-                .await;
+                // A batch at a time into the download (`B-153` P3b-2), read
+                // through the owner's folder: `get-request` on the file's path
+                // (`B-189`).
+                let path = crate::person_files::file_path(&owner, &folder_id, &rel_owned);
+                let source = crate::file_offer::Holder::File { peer: &owner, path: &path, blob: record.content };
+                let saved = crate::file_offer::save_to_device(&_dispatch, source, "", &record.content, &name, |_, _| {}).await;
                 let said = match saved {
                     Ok(_) => FilesNotice::Info(crate::i18n::t("files.downloaded", &[("name", &name)])),
                     Err(why) => FilesNotice::Error(crate::i18n::t(
@@ -3145,7 +3149,7 @@ mod tests {
         assert_eq!(plan.len(), 1, "{plan:?}");
         assert_eq!(plan[0].0, "trip/b.txt");
         assert!(
-            matches!(&plan[0].2, ExportSource::Stored { namespace, .. } if *namespace == crate::person_files::NAMESPACE),
+            matches!(&plan[0].2, ExportSource::InFolder { .. }),
             "{:?}",
             plan[0].2
         );
@@ -3380,33 +3384,28 @@ mod tests {
             "the grant reaches the whole files domain: {resources:?}"
         );
 
-        // ⛔⛔ **The BYTES, not only the records.** A folder's files keep their
-        // bytes in `person_files::NAMESPACE`; granting the offers namespace
-        // instead would let a counterpart list the folder, read every record,
-        // and take 403 on every byte — *"it is shared and none of it opens."*
-        assert_eq!(share.content_namespace(&pid), crate::person_files::NAMESPACE);
-        // ⚠ Compared on the WHOLE resource, never with `ends_with` on the
-        // namespace: `"user-files".ends_with("files")` is **true**, so a suffix
-        // test passes for the very swap this is about. **Measured — the first
-        // version of this gate failed on exactly that**, which is the cheap
-        // direction of a substring bug.
-        let content_res = |ns: &str| format!("/{pid}/system/content/{ns}");
+        // ⛔⛔ **The BYTES, not only the records — and THIS folder's bytes only**
+        // (`B-189`). They are read through the folder: the files handler's
+        // `get-request` on this folder's prefix, and **no `system/content` entry
+        // at all** — a namespace grant is a second authority, and the one every
+        // folder shared reached the bytes of all of them (`B-187`, `FILES` A4-2).
+        assert_eq!(share.content_namespace(&pid), None);
+        let bytes: Vec<_> = grants
+            .iter()
+            .filter(|g| g.handlers.include.iter().any(|h| h == crate::person_files::handler::PATTERN))
+            .collect();
+        assert_eq!(bytes.len(), 1, "one byte grant, the files handler's: {grants:?}");
+        assert_eq!(bytes[0].resources.include, vec![format!("{mine_prefix}*")], "the byte grant is this folder's prefix");
+        assert_eq!(bytes[0].operations.include, vec![crate::person_files::handler::GET_REQUEST.to_string()], "and reads only");
         assert!(
-            resources.contains(&content_res(crate::person_files::NAMESPACE)),
-            "the grant names no content namespace for the folder's bytes: {resources:?}"
+            !grants.iter().any(|g| g.handlers.include.iter().any(|h| h == "system/content")),
+            "a folder share names `system/content`: {grants:?}"
         );
-        assert!(
-            !resources.contains(&content_res(crate::file_offer::NAMESPACE)),
-            "the grant names the OFFERS namespace for a folder: {resources:?}"
-        );
-        // …and the other subjects are unchanged: an offer's and the feed's
-        // bytes are still the offers namespace.
+        // …an offer's bytes are still the offers namespace, and the feed, which
+        // keeps none, names none (`B-188`).
         let offer_share = crate::share::Share::offer_list(&pid, 1);
-        assert_eq!(offer_share.content_namespace(&pid), crate::file_offer::NAMESPACE);
-        assert_eq!(
-            crate::share::Share::feed(&pid, 1).content_namespace(&pid),
-            crate::file_offer::NAMESPACE
-        );
+        assert_eq!(offer_share.content_namespace(&pid).as_deref(), Some(crate::file_offer::NAMESPACE));
+        assert_eq!(crate::share::Share::feed(&pid, 1).content_namespace(&pid), None);
     }
 
     /// ⛔ **Navigation is session-only, and the state entity still has exactly

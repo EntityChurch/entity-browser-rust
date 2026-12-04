@@ -1266,6 +1266,7 @@
   "settings.tile_preset.grid": "گرڈ",
   "taskbar.tile_preset_title": "ترتیب: {preset}۔ اگلی کے لیے کلک کریں۔",
   "parcel.slot.empty": "خالی جگہ",
+  "watch.refused": "اپ ڈیٹ نہیں ہو رہا: {prefix} کی نگرانی مسترد کر دی گئی ({reason})۔ یہ ونڈو جو دکھا رہی ہے وہ پرانا ہو سکتا ہے۔",
   "parcel.slot.open_here": "یہاں ایک ونڈو کھولیں",
   "parcel.slot.remove": "جگہ ہٹائیں",
   "parcel.split.title": "اس جگہ کو تقسیم کریں — ایک طرف چنیں",

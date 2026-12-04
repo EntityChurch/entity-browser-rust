@@ -1617,6 +1617,8 @@ pub const EN: &[(&str, Message)] = &[
     // and `occupant` had zero identifier collisions when grepped; `desk` is
     // not used on screen yet, so none of these say it.
     ("parcel.slot.empty", Message::Simple("Empty slot")),
+    // B-186: drawn by the window frame for a subscription the substrate refused.
+    ("watch.refused", Message::Simple("Not updating: watching {prefix} was refused ({reason}). What this window shows may be out of date.")),
     ("parcel.slot.open_here", Message::Simple("Open a window here")),
     ("parcel.slot.remove", Message::Simple("Remove slot")),
     // ⚠ Named by the side the new slot APPEARS on, never by the axis being

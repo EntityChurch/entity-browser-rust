@@ -450,7 +450,7 @@ where
     };
     report.files = listing.files.len();
     for file in &listing.files {
-        match hold(dispatch, &kept.from, &file.record).await {
+        match hold(dispatch, kept, folder_id, &file.rel, &file.record).await {
             Ok(held) => {
                 report.held += 1;
                 report.fetched_chunks += held.fetched;
@@ -568,11 +568,39 @@ pub async fn mark_unsettled(dispatch: &DispatchHandle, folder_id: &str) {
     }
 }
 
-async fn hold(dispatch: &DispatchHandle, from: &str, record: &FileRecord) -> Result<crate::file_offer::Held, String> {
+/// Hold one file's bytes here, **read through their folder** (`B-189`):
+/// `get-request` on the file's path in `kept.folder` at their peer — the grant on
+/// that path is the authority — into our own store. Whatever we already hold is
+/// read here and not asked for.
+///
+/// ⚠ **Their CURRENT file at `rel`.** A version they have moved past answers
+/// `409`: the read road serves what the folder holds now, and an older version's
+/// bytes are the versions grant's to serve (`FILES` F-14, H-3, not built).
+async fn hold(dispatch: &DispatchHandle, kept: &Kept, folder_id: &str, rel: &str, record: &FileRecord) -> Result<crate::file_offer::Held, String> {
+    use crate::file_offer::{hold_into, Holder};
     // The record's size first, free: a file over the limit costs no round trip.
-    // `hold_from` checks the manifest's own size too, which is the authority.
+    // `hold_into` checks the manifest's own size too, which is the authority.
     crate::file_offer::admit_received(record.size)?;
-    crate::file_offer::hold_from(dispatch, from, person_files::NAMESPACE, &record.content).await
+    let _ = folder_id;
+    let path = person_files::file_path(&kept.from, &kept.folder, rel);
+    let source = Holder::File { peer: &kept.from, path: &path, blob: record.content };
+    match hold_into(dispatch, source, "", person_files::NAMESPACE, &record.content).await {
+        Ok(held) => Ok(held),
+        // ⭐ **Our path is not always theirs.** A merge that keeps both sides binds
+        // their version under a new name here (`….keep-both-…`), and they may have
+        // renamed since. So ask which of THEIR paths holds this blob now, and read
+        // it through that one — the grant still decides; nothing is asked by hash.
+        Err(why) if why.contains("status 404") || why.contains("status 409") => {
+            let theirs = person_files::read_peer_folder(dispatch, &kept.from, &kept.folder).await.map_err(|_| why.clone())?;
+            let Some(at) = theirs.files.iter().find(|f| f.record.content == record.content) else {
+                return Err(why);
+            };
+            let path = person_files::file_path(&kept.from, &kept.folder, &at.rel);
+            let source = Holder::File { peer: &kept.from, path: &path, blob: record.content };
+            hold_into(dispatch, source, "", person_files::NAMESPACE, &record.content).await
+        }
+        Err(why) => Err(why),
+    }
 }
 
 /// The label conflict: theirs wins, because the folder is theirs to name.
@@ -1197,7 +1225,7 @@ impl KeptSync {
             }
             let rung = self.rung.clone();
             let ours = id.clone();
-            let ring = move |_path: String| {
+            let ring = move |_path: Option<String>| {
                 rung.lock().unwrap_or_else(|e| e.into_inner()).insert(ours.clone());
             };
             match peers.subscribe_remote_changes(&self.peer_id, &bell.follows.from, doorbell_pattern(&bell.follows), ring) {
@@ -1338,7 +1366,7 @@ pub async fn resolve(
             .await?
             .ok_or("this peer no longer holds their version")?;
         if let Ok(person_files::Record::File(record)) = person_files::read_record(&entity) {
-            hold(dispatch, &kept.from, &record).await?;
+            hold(dispatch, kept, folder_id, &conflict.path, &record).await?;
         }
         let taken: std::collections::BTreeSet<String> = person_files::read_own_folder(dispatch, folder_id)
             .await
@@ -1359,7 +1387,7 @@ pub async fn resolve(
     if chosen.is_some() {
         let bound = person_files::read_own_entity(dispatch, &person_files::file_path(&me, folder_id, &conflict.path)).await?;
         if let Some(Ok(person_files::Record::File(record))) = bound.as_ref().map(person_files::read_record) {
-            hold(dispatch, &kept.from, &record).await?;
+            hold(dispatch, kept, folder_id, &conflict.path, &record).await?;
         }
     }
     mark_unsettled(dispatch, folder_id).await;
@@ -1414,8 +1442,10 @@ pub const MAX_COMPARE_BYTES: u64 = 1 << 20;
 /// peer we follow if its bytes are not here yet), which is also what *keep
 /// theirs* would need.
 pub async fn compare(dispatch: &DispatchHandle, kept: &Kept, conflict: &Conflict) -> Result<Comparison, String> {
-    let mine = version(dispatch, None, &conflict.prefix, conflict.ours_version, conflict.ours).await?;
-    let theirs = version(dispatch, Some(&kept.from), &conflict.prefix, conflict.theirs_version, conflict.theirs).await?;
+    let me = dispatch.local_peer_id();
+    let folder_id = crate::share::person_folder_id(&conflict.prefix, &me).ok_or("the conflict is not in one of our folders")?;
+    let mine = version(dispatch, None, folder_id, &conflict.prefix, &conflict.path, conflict.ours_version, conflict.ours).await?;
+    let theirs = version(dispatch, Some(kept), folder_id, &conflict.prefix, &conflict.path, conflict.theirs_version, conflict.theirs).await?;
     let diff = match (mine.as_ref().and_then(|v| v.text.as_deref()), theirs.as_ref().and_then(|v| v.text.as_deref())) {
         (Some(a), Some(b)) => crate::line_diff::diff(a, b).map(|d| crate::line_diff::collapse(d, 3)),
         _ => None,
@@ -1425,8 +1455,10 @@ pub async fn compare(dispatch: &DispatchHandle, kept: &Kept, conflict: &Conflict
 
 async fn version(
     dispatch: &DispatchHandle,
-    from: Option<&str>,
+    from: Option<&Kept>,
+    folder_id: &str,
     prefix: &str,
+    rel: &str,
     at: Hash,
     hash: Option<Hash>,
 ) -> Result<Option<Version>, String> {
@@ -1435,10 +1467,10 @@ async fn version(
     let person_files::Record::File(record) = person_files::read_record(&entity).map_err(|e| e.to_string())? else {
         return Err("that version is not a file".into());
     };
-    if let Some(from) = from {
-        hold(dispatch, from, &record).await?;
+    if let Some(kept) = from {
+        hold(dispatch, kept, folder_id, rel, &record).await?;
     }
-    version_of(dispatch, &record).await.map(Some)
+    version_of(dispatch, folder_id, &record).await.map(Some)
 }
 
 /// How far back [`side_entity`] looks for a conflict's version. A conflict names
@@ -1489,9 +1521,9 @@ async fn side_entity(dispatch: &DispatchHandle, prefix: &str, at: Hash, hash: Ha
     Ok(found.included.remove(&hash))
 }
 
-async fn version_of(dispatch: &DispatchHandle, record: &FileRecord) -> Result<Version, String> {
+async fn version_of(dispatch: &DispatchHandle, folder_id: &str, record: &FileRecord) -> Result<Version, String> {
     let text = if record.size <= MAX_COMPARE_BYTES {
-        let bytes = person_files::read_bytes(dispatch, record).await?;
+        let bytes = person_files::read_bytes(dispatch, folder_id, record).await?;
         String::from_utf8(bytes).ok().filter(|t| !t.contains('\0'))
     } else {
         None
@@ -1524,7 +1556,7 @@ pub async fn compare_copies(dispatch: &DispatchHandle, folder_id: &str, original
     let (Some(a), Some(b)) = (record(original), record(copy)) else {
         return Err("one of the two files is no longer here".into());
     };
-    let (mine, theirs) = (version_of(dispatch, &a).await?, version_of(dispatch, &b).await?);
+    let (mine, theirs) = (version_of(dispatch, folder_id, &a).await?, version_of(dispatch, folder_id, &b).await?);
     let diff = match (mine.text.as_deref(), theirs.text.as_deref()) {
         (Some(x), Some(y)) => crate::line_diff::diff(x, y).map(|d| crate::line_diff::collapse(d, 3)),
         _ => None,
@@ -1629,7 +1661,7 @@ mod two_peer_tests {
     async fn bytes_here(dispatch: &DispatchHandle, peers: &Peers, me: &str, folder: &str, rel: &str) -> Option<Vec<u8>> {
         let listing = person_files::read_folder(peers, me, folder);
         let record = listing.files.into_iter().find(|f| f.rel == rel)?.record;
-        person_files::read_bytes(dispatch, &record).await.ok()
+        person_files::read_bytes(dispatch, folder, &record).await.ok()
     }
 
     fn names(peers: &Peers, me: &str, folder: &str) -> Vec<String> {
@@ -2097,26 +2129,32 @@ mod two_peer_tests {
         let big = crate::file_offer::declared_manifest(crate::file_offer::MAX_OFFER_BYTES + 1, &[chunk]);
         let ns_a = crate::file_offer::namespace_resource_for(&w.pid_a, person_files::NAMESPACE);
         crate::file_offer::ingest_batch(&w.dispatch_a, &ns_a, Some(&big), Vec::new()).await.unwrap();
+        // The owner's record names it — the folder road serves only what a record
+        // at the path names — and understates its size, so only the manifest tells.
+        let record = FileRecord { content: big.content_hash, size: 1, media_type: None, modified_at: None };
+        w.dispatch_a.put(person_files::file_path(&w.pid_a, &w.folder_a, "big.bin"), record.to_entity().unwrap()).await.unwrap();
         let writer_b = w.follower.writer_handle_for(&w.pid_b).unwrap();
         let _ = real;
         assert!(!writer_b.content_has(&chunk), "fixture: B does not hold the chunk yet");
 
-        let err = crate::file_offer::hold_from(&w.dispatch_b, &w.pid_a, person_files::NAMESPACE, &big.content_hash)
+        let path = person_files::file_path(&w.pid_a, &w.folder_a, "big.bin");
+        let source = crate::file_offer::Holder::File { peer: &w.pid_a, path: &path, blob: big.content_hash };
+        let err = crate::file_offer::hold_into(&w.dispatch_b, source, "", person_files::NAMESPACE, &big.content_hash)
             .await
             .expect_err("over the limit");
         assert!(err.contains("files up to 16.0 MB are supported"), "{err}");
         assert!(!writer_b.content_has(&chunk), "no chunk of it was kept");
         assert!(!writer_b.content_has(&big.content_hash), "and no manifest");
 
-        let record = FileRecord { content: big.content_hash, size: 1, media_type: None, modified_at: None };
-        let err = person_files::read_peer_file_bytes(&w.dispatch_b, &w.pid_a, &record).await.expect_err("over the limit");
+        let err = person_files::read_peer_file_bytes(&w.dispatch_b, &w.pid_a, &w.folder_a, "big.bin", &record).await.expect_err("over the limit");
         assert!(err.contains("files up to 16.0 MB are supported"), "a read-through refuses it too: {err}");
 
         // A record that states its size is refused before anything is asked:
         // its bytes are held nowhere, so a hold that asked would say *not held*.
         let (ghost, _) = crate::file_offer::chunk_bytes(b"held by nobody").unwrap();
         let honest = FileRecord { content: ghost.content_hash, size: crate::file_offer::MAX_OFFER_BYTES + 1, media_type: None, modified_at: None };
-        let err = hold(&w.dispatch_b, &w.pid_a, &honest).await.expect_err("over the limit");
+        let kept = Kept { from: w.pid_a.clone(), folder: w.folder_a.clone() };
+        let err = hold(&w.dispatch_b, &kept, &w.folder_b, "ghost.bin", &honest).await.expect_err("over the limit");
         assert!(err.contains("files up to 16.0 MB are supported"), "{err}");
     }
 

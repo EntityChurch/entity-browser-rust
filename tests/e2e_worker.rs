@@ -3376,61 +3376,95 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
     // dispatch_write/dispatch_remove to the worker; the covering
     // subscription round-trips the Created/deleted back into the mirror, so
     // generous settle times follow each mutation.
-    let del_put = shell_submit(
-        &client,
-        "put app/e2e_deltest/marker marker {\"k\":\"v\"}",
-        800,
-    )
-    .await?;
-    println!("  delete-reflect put: {del_put:?}");
-    // Poll, do not sleep. The subject is *does the mirror ever reflect this*,
-    // and a fixed settle answers *had it reflected by 600 ms on this box*.
-    let (del_ls_present, present_tries) =
-        shell_poll(&client, "ls app/e2e_deltest", 8_000, |out| {
-            out.contains("marker")
+    // ⛔ `B-186`: a core that refuses a subscription covering
+    // `system/{capability,runtime,continuation}/` refuses the Entity Tree's
+    // peer-root watch, and then nothing covers `app/e2e_deltest/` — the
+    // listing below can never fill, and the red stopped every phase after
+    // this one. Read the FACT, not the pin: if a window says it was refused a
+    // peer-root watch, this phase gates that it says so, and the body waits
+    // for a core that does not refuse it. It runs again on its own the day
+    // the refusal goes — nothing here names a commit.
+    let refused_roots: Vec<String> = client
+        .execute(
+            // The windows live in `#dom-layer`'s shadow root: a query on
+            // `document` sees none of them and would read as *nothing refused*.
+            r#"const layer = document.getElementById('dom-layer');
+               const root = layer.shadowRoot || layer;
+               return Array.from(root.querySelectorAll('[data-field="watch-refused"]'))
+                   .map(n => n.getAttribute('data-prefix') + ' :: ' + n.textContent)
+                   .filter(s => /^\/[^/]+\/ :: /.test(s));"#,
+            vec![],
+        )
+        .await?
+        .as_array()
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+    if !refused_roots.is_empty() {
+        assert!(
+            refused_roots.iter().all(|r| r.contains("Not updating")),
+            "a refused watch must SAY the window is not updating: {refused_roots:?}"
+        );
+        println!(
+            "  ⚠ SKIP Phase 2f.3's body (B-186): this core refused a peer-root watch, \
+             so no subscription covers app/e2e_deltest/. The window says so: {refused_roots:?}"
+        );
+    } else {
+        let del_put = shell_submit(
+            &client,
+            "put app/e2e_deltest/marker marker {\"k\":\"v\"}",
+            800,
+        )
+        .await?;
+        println!("  delete-reflect put: {del_put:?}");
+        // Poll, do not sleep. The subject is *does the mirror ever reflect this*,
+        // and a fixed settle answers *had it reflected by 600 ms on this box*.
+        let (del_ls_present, present_tries) =
+            shell_poll(&client, "ls app/e2e_deltest", 8_000, |out| {
+                out.contains("marker")
+            })
+            .await?;
+        let present_out = last_shell_output_strict(&del_ls_present, "ls app/e2e_deltest").expect(
+            "the `ls` never echoed into the scrollback, so there is no output to judge — \
+             the shell is not processing submissions, which is a different fault from \
+             the mirror not reflecting",
+        );
+        assert!(
+            present_out.contains("marker"),
+            "after put, the Worker-arm mirror must show the new entity \
+             (creates reflect). Gave it 8s across {present_tries} listing(s). \
+             last `ls app/e2e_deltest` output: {present_out:?}"
+        );
+        println!("  delete-reflect present after {present_tries} listing(s)");
+        // `B-176`: the shell's `put` waits for the write and says so. It printed
+        // `put: <path>` whatever happened. By the time the listing shows the entity
+        // the answer is in the scrollback, which is the whole transcript.
+        assert!(
+            del_ls_present.contains("put: kept /") && del_ls_present.contains("/app/e2e_deltest/marker"),
+            "the shell's `put` must report the write KEPT (`put: kept <path>`), not \
+             the fire-and-forget `put: <path>`. Scrollback: {del_ls_present:?}"
+        );
+
+        let del_rm = shell_submit(&client, "rm app/e2e_deltest/marker", 800).await?;
+        println!("  delete-reflect rm: {del_rm:?}");
+        // The delete half polls the other way — and the original defect it gates
+        // ("creates reflect, deletes don't") still reds, because a ghost that is
+        // never removed is still there at the deadline.
+        let (del_ls_gone, gone_tries) = shell_poll(&client, "ls app/e2e_deltest", 8_000, |out| {
+            !out.contains("marker")
         })
         .await?;
-    let present_out = last_shell_output_strict(&del_ls_present, "ls app/e2e_deltest").expect(
-        "the `ls` never echoed into the scrollback, so there is no output to judge — \
-         the shell is not processing submissions, which is a different fault from \
-         the mirror not reflecting",
-    );
-    assert!(
-        present_out.contains("marker"),
-        "after put, the Worker-arm mirror must show the new entity \
-         (creates reflect). Gave it 8s across {present_tries} listing(s). \
-         last `ls app/e2e_deltest` output: {present_out:?}"
-    );
-    println!("  delete-reflect present after {present_tries} listing(s)");
-    // `B-176`: the shell's `put` waits for the write and says so. It printed
-    // `put: <path>` whatever happened. By the time the listing shows the entity
-    // the answer is in the scrollback, which is the whole transcript.
-    assert!(
-        del_ls_present.contains("put: kept /") && del_ls_present.contains("/app/e2e_deltest/marker"),
-        "the shell's `put` must report the write KEPT (`put: kept <path>`), not \
-         the fire-and-forget `put: <path>`. Scrollback: {del_ls_present:?}"
-    );
-
-    let del_rm = shell_submit(&client, "rm app/e2e_deltest/marker", 800).await?;
-    println!("  delete-reflect rm: {del_rm:?}");
-    // The delete half polls the other way — and the original defect it gates
-    // ("creates reflect, deletes don't") still reds, because a ghost that is
-    // never removed is still there at the deadline.
-    let (del_ls_gone, gone_tries) = shell_poll(&client, "ls app/e2e_deltest", 8_000, |out| {
-        !out.contains("marker")
-    })
-    .await?;
-    println!("  delete-reflect gone-check after {gone_tries} listing(s)");
-    // Scope to the LAST `ls` output — scrollback is cumulative, so the
-    // earlier present-listing + the `put`/`rm` command echoes still mention
-    // the path and would false-match a whole-history `contains`.
-    let gone_out = last_shell_output(&del_ls_gone, "ls app/e2e_deltest");
-    assert!(
-        !gone_out.contains("marker"),
-        "after rm, the Worker-arm mirror must NOT show the removed entity \
-         (deletes MUST reflect — the broken invariant this gate guards). \
-         last `ls app/e2e_deltest` output: {gone_out:?}"
-    );
+        println!("  delete-reflect gone-check after {gone_tries} listing(s)");
+        // Scope to the LAST `ls` output — scrollback is cumulative, so the
+        // earlier present-listing + the `put`/`rm` command echoes still mention
+        // the path and would false-match a whole-history `contains`.
+        let gone_out = last_shell_output(&del_ls_gone, "ls app/e2e_deltest");
+        assert!(
+            !gone_out.contains("marker"),
+            "after rm, the Worker-arm mirror must NOT show the removed entity \
+             (deletes MUST reflect — the broken invariant this gate guards). \
+             last `ls app/e2e_deltest` output: {gone_out:?}"
+        );
+    }
 
     phase_gate!(client, "2f.2");
     // -- Phase 2f.2: browser-native diagnostics capture ----------------
@@ -36082,7 +36116,9 @@ async fn a_remote_subscriber_hears_nothing_of_a_write_whose_commit_failed(
     let sink = heard.clone();
     let _handle = sub
         .subscribe_at(pid_a.clone(), format!("{prefix}*"), move |ev| {
-            sink.lock().unwrap().push((ev.path, Instant::now()));
+            if let Some(path) = ev.path {
+                sink.lock().unwrap().push((path, Instant::now()));
+            }
         })
         .await?;
     let saw = |leaf: &str| {

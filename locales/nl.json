@@ -1266,6 +1266,7 @@
   "settings.tile_preset.grid": "Raster",
   "taskbar.tile_preset_title": "Indeling: {preset}. Klik voor de volgende.",
   "parcel.slot.empty": "Leeg vak",
+  "watch.refused": "Werkt niet bij: het volgen van {prefix} is geweigerd ({reason}). Wat dit venster toont, kan verouderd zijn.",
   "parcel.slot.open_here": "Hier een venster openen",
   "parcel.slot.remove": "Vak verwijderen",
   "parcel.split.title": "Dit vak splitsen — kies een kant",

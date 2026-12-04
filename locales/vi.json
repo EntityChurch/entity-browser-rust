@@ -1256,6 +1256,7 @@
   "settings.tile_preset.grid": "Lưới",
   "taskbar.tile_preset_title": "Cách xếp: {preset}. Nhấn để chuyển sang cách tiếp theo.",
   "parcel.slot.empty": "Ô trống",
+  "watch.refused": "Không cập nhật: việc theo dõi {prefix} đã bị từ chối ({reason}). Nội dung cửa sổ này có thể đã cũ.",
   "parcel.slot.open_here": "Mở một cửa sổ ở đây",
   "parcel.slot.remove": "Bỏ ô",
   "parcel.split.title": "Chia ô này — chọn một phía",

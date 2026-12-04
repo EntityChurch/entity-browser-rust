@@ -30,7 +30,7 @@
 //! display only — the same slot §2.4 gives a follow.
 
 use crate::app_paths::{self, APP_ID};
-use crate::peers::Peers;
+use crate::peers::{Peers, Rewrite};
 use entity_entity::Entity;
 
 /// Entity type of one added publisher — host-private (§2.6).
@@ -110,6 +110,10 @@ pub enum AddOutcome {
     Added,
     /// Already in the list — nothing written, so the first `since`/`via` stand.
     AlreadyAdded,
+    /// The path is held and not read yet: nothing written; press again.
+    NotYet,
+    /// The path could not be read or the write was refused (logged).
+    Refused,
     /// This profile's own apps are always in its list.
     ThatIsYou,
     NotAPeerId,
@@ -125,17 +129,16 @@ pub fn add(peers: &Peers, me: &str, publisher: &str, since: u64, via: Option<&st
         return AddOutcome::ThatIsYou;
     }
     let path = app_paths::app_source_path(APP_ID, me, publisher);
-    // `has_entity`, not a body read (B-161): a row still on disk is added.
-    if peers.has_entity(me, &path) {
-        return AddOutcome::AlreadyAdded;
-    }
     let source = AddedSource { publisher: publisher.to_string(), since, via: via.map(str::to_string).filter(|v| !v.is_empty()) };
-    match source.to_entity() {
-        Ok(entity) => {
-            peers.seed_write(me, path, entity);
-            AddOutcome::Added
-        }
-        Err(_) => AddOutcome::NotAPeerId,
+    let Ok(entity) = source.to_entity() else { return AddOutcome::NotAPeerId };
+    // ⛔ A create, never a presence check then a write (`B-184` item 4): a row
+    // that lands here between the two keeps its own `since`/`via`. ⚠ Bound: a
+    // remove still being kept reads as *added*, and then lands.
+    match peers.rewrite(me, path, move |now| now.is_none().then(|| entity.clone())) {
+        Rewrite::Wrote | Rewrite::Sent => AddOutcome::Added,
+        Rewrite::Left => AddOutcome::AlreadyAdded,
+        Rewrite::NotYet => AddOutcome::NotYet,
+        Rewrite::Refused => AddOutcome::Refused,
     }
 }
 
@@ -149,6 +152,25 @@ pub fn remove(peers: &Peers, me: &str, publisher: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ⛔ `B-184` item 4: **an add never writes over a row that landed
+    /// meanwhile.** It was `has_entity` then a blind `seed_write`: the same
+    /// publisher added from another surface in between lost its `since`/`via`.
+    #[test]
+    fn an_add_never_writes_over_a_row_that_landed_meanwhile() {
+        let peers = Peers::new_direct();
+        let me = peers.primary_peer_id().to_string();
+        let theirs = AddedSource { publisher: "2KPubA".into(), since: 1, via: Some("theirs.example".into()) };
+        let landed = theirs.to_entity().unwrap();
+        let other = peers.writer_handle_for(&me).unwrap();
+        let raced = crate::peers::race::between_read_and_write(move |path| other.put(path.to_string(), landed));
+
+        let outcome = add(&peers, &me, "2KPubA", 7, Some("games.example"));
+
+        assert!(raced.fired(), "adding is not bound to what it read (a presence check, then a blind write)");
+        assert_eq!(outcome, AddOutcome::AlreadyAdded, "the row that landed meanwhile is the add");
+        assert_eq!(list(&peers, &me), vec![theirs], "the row that landed meanwhile was written over");
+    }
 
     #[test]
     fn add_list_remove_round_trip() {

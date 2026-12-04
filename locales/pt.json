@@ -1266,6 +1266,7 @@
   "settings.tile_preset.grid": "Grelha",
   "taskbar.tile_preset_title": "Disposição: {preset}. Clique para a seguinte.",
   "parcel.slot.empty": "Espaço vazio",
+  "watch.refused": "Sem atualização: a observação de {prefix} foi recusada ({reason}). O que esta janela mostra pode estar desatualizado.",
   "parcel.slot.open_here": "Abrir uma janela aqui",
   "parcel.slot.remove": "Remover o espaço",
   "parcel.split.title": "Dividir este espaço — escolha um lado",

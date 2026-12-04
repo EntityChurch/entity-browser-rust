@@ -35,7 +35,7 @@
 
 use crate::app_paths::{self, APP_ID};
 use crate::feed::Follow;
-use crate::peers::Peers;
+use crate::peers::{Peers, Rewrite};
 
 /// Every peer this profile follows, **sorted by peer id** so a render is stable
 /// frame to frame.
@@ -105,9 +105,6 @@ fn follow_carrying(peers: &Peers, our_peer_id: &str, subject: &str, since: u64, 
     if subject == our_peer_id {
         return FollowOutcome::ThatIsYou;
     }
-    if is_following(peers, our_peer_id, subject) {
-        return FollowOutcome::AlreadyFollowing;
-    }
     let mut row = Follow::new(subject, since);
     row.via = via.map(str::to_string);
     let entity = match row.to_entity() {
@@ -115,8 +112,16 @@ fn follow_carrying(peers: &Peers, our_peer_id: &str, subject: &str, since: u64, 
         Err(_) => return FollowOutcome::NotAPeerId,
     };
     let path = app_paths::feed_follow_path(APP_ID, our_peer_id, subject);
-    peers.seed_write(our_peer_id, path, entity);
-    FollowOutcome::Followed
+    // ⛔ A create, never a presence check then a write (`B-184` item 4): a
+    // follow that lands here between the two keeps its own `since`/`via`.
+    // ⚠ Bound: an unfollow still being kept reads as *already following*, and
+    // then lands — that needs dispatched writes to be ordered, unmeasured.
+    match peers.rewrite(our_peer_id, path, move |now| now.is_none().then(|| entity.clone())) {
+        Rewrite::Wrote | Rewrite::Sent => FollowOutcome::Followed,
+        Rewrite::Left => FollowOutcome::AlreadyFollowing,
+        Rewrite::NotYet => FollowOutcome::NotYet,
+        Rewrite::Refused => FollowOutcome::Refused,
+    }
 }
 
 /// [`follow`], **recording the identifier you got here by** — §2.4's `via`,
@@ -172,7 +177,7 @@ pub fn follow_via(
             });
         }
         // Nothing was written, so there is nothing to amend.
-        FollowOutcome::ThatIsYou | FollowOutcome::NotAPeerId => {}
+        FollowOutcome::ThatIsYou | FollowOutcome::NotAPeerId | FollowOutcome::NotYet | FollowOutcome::Refused => {}
     }
     outcome
 }
@@ -284,6 +289,10 @@ pub enum FollowOutcome {
     /// `OriginFeedSource::new` makes**, moved to where a person can still see
     /// what they typed.
     NotAPeerId,
+    /// The follow's path is held and not read yet: nothing written; press again.
+    NotYet,
+    /// The path could not be read or the write was refused (logged).
+    Refused,
 }
 
 #[cfg(test)]
@@ -298,6 +307,28 @@ mod tests {
     fn peer_id(seed: u8) -> String {
         let kp = entity_crypto::Keypair::from_seed([seed; 32]);
         entity_crypto::PeerId::from_public_key(&kp.public_key_bytes()).to_string()
+    }
+
+    /// ⛔ `B-184` item 4: **a follow never writes over a follow that landed
+    /// meanwhile.** It was `is_following` then a blind `seed_write`: the same
+    /// subject followed from another window in between lost its `since`/`via`.
+    #[test]
+    fn a_follow_never_writes_over_a_follow_that_landed_meanwhile() {
+        let peers = Peers::new_direct();
+        let me = peers.primary_peer_id().to_string();
+        let them = peer_id(7);
+        let mut theirs = Follow::new(&them, 1);
+        theirs.via = Some("theirs.example".into());
+        let landed = theirs.to_entity().unwrap();
+        let other = peers.writer_handle_for(&me).unwrap();
+        let raced = crate::peers::race::between_read_and_write(move |path| other.put(path.to_string(), landed));
+
+        let outcome = follow_via(&peers, &me, &them, NOW, Some("mine.example"));
+
+        assert!(raced.fired(), "following is not bound to what it read (a presence check, then a blind write)");
+        assert_eq!(outcome, FollowOutcome::AlreadyFollowing, "the follow that landed meanwhile is the follow");
+        let now = peers.get_entity(&me, &app_paths::feed_follow_path(APP_ID, &me, &them)).unwrap();
+        assert_eq!(now.content_hash, theirs.to_entity().unwrap().content_hash, "the follow that landed meanwhile was written over");
     }
 
     fn peers() -> (Peers, String) {

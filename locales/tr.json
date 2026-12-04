@@ -1266,6 +1266,7 @@
   "settings.tile_preset.grid": "Izgara",
   "taskbar.tile_preset_title": "Düzen: {preset}. Sonrakine geçmek için tıklayın.",
   "parcel.slot.empty": "Boş bölme",
+  "watch.refused": "Güncellenmiyor: {prefix} izlemesi reddedildi ({reason}). Bu pencerenin gösterdikleri güncel olmayabilir.",
   "parcel.slot.open_here": "Buraya bir pencere aç",
   "parcel.slot.remove": "Bölmeyi kaldır",
   "parcel.split.title": "Bu bölmeyi ayır — bir taraf seçin",

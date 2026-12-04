@@ -1266,6 +1266,7 @@
   "settings.tile_preset.grid": "Rutnät",
   "taskbar.tile_preset_title": "Indelning: {preset}. Klicka för nästa.",
   "parcel.slot.empty": "Tom ruta",
+  "watch.refused": "Uppdateras inte: bevakning av {prefix} nekades ({reason}). Det som visas i det här fönstret kan vara inaktuellt.",
   "parcel.slot.open_here": "Öppna ett fönster här",
   "parcel.slot.remove": "Ta bort rutan",
   "parcel.split.title": "Dela den här rutan — välj en sida",

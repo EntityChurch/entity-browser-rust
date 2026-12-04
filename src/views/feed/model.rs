@@ -792,14 +792,17 @@ pub fn attribution_key(a: &Attribution) -> &'static str {
     }
 }
 
-/// Which sentence a Follow press gets. Four outcomes, four sentences — and two
-/// of them are not failures.
+/// Which sentence a Follow press gets. Six outcomes, six sentences — and two
+/// of them are not failures. The last two are the shared *still loading* and
+/// *could not be read* (`B-184` item 4: the follow is a bound create now).
 fn notice_for(outcome: FollowOutcome) -> Notice {
     Notice(match outcome {
         FollowOutcome::Followed => "feed.notice.followed",
         FollowOutcome::AlreadyFollowing => "feed.notice.already",
         FollowOutcome::ThatIsYou => "feed.notice.thats_you",
         FollowOutcome::NotAPeerId => "feed.notice.not_a_peer_id",
+        FollowOutcome::NotYet => "state.loading",
+        FollowOutcome::Refused => "state.unreadable",
     })
 }
 
@@ -817,6 +820,8 @@ fn gatherer_notice(outcome: AddOutcome) -> Notice {
         // because their sentences genuinely differ.
         AddOutcome::ThatIsYou => "feed.notice.thats_you",
         AddOutcome::NotAPeerId => "feed.notice.not_a_peer_id",
+        AddOutcome::NotYet => "state.loading",
+        AddOutcome::Refused => "state.unreadable",
     })
 }
 
@@ -1061,7 +1066,7 @@ mod tests {
         }
     }
 
-    /// The four Follow outcomes likewise, and their keys resolve too.
+    /// The six Follow outcomes likewise, and their keys resolve too.
     #[test]
     fn every_follow_outcome_renders_under_its_own_key() {
         let all = [
@@ -1069,10 +1074,12 @@ mod tests {
             FollowOutcome::AlreadyFollowing,
             FollowOutcome::ThatIsYou,
             FollowOutcome::NotAPeerId,
+            FollowOutcome::NotYet,
+            FollowOutcome::Refused,
         ];
         let keys: std::collections::BTreeSet<&str> =
             all.iter().map(|o| notice_for(*o).0).collect();
-        assert_eq!(keys.len(), 4, "four outcomes, four sentences: {keys:?}");
+        assert_eq!(keys.len(), 6, "six outcomes, six sentences: {keys:?}");
         for key in &keys {
             assert!(crate::i18n::catalog_has("en", key), "{key} is not in the EN base");
         }
@@ -1463,12 +1470,14 @@ mod tests {
             AddOutcome::AlreadyAGatherer,
             AddOutcome::ThatIsYou,
             AddOutcome::NotAPeerId,
+            AddOutcome::NotYet,
+            AddOutcome::Refused,
         ];
         let keys: Vec<&str> = all.iter().map(|o| gatherer_notice(*o).0).collect();
         assert_eq!(
             keys.iter().collect::<std::collections::BTreeSet<_>>().len(),
-            4,
-            "four outcomes, four sentences: {keys:?}"
+            6,
+            "six outcomes, six sentences: {keys:?}"
         );
         for key in &keys {
             assert!(crate::i18n::catalog_has("en", key), "{key} is not in the EN base");

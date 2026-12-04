@@ -1256,6 +1256,7 @@
   "settings.tile_preset.grid": "격자",
   "taskbar.tile_preset_title": "배치: {preset}. 다음 배치로 바꾸려면 클릭하세요.",
   "parcel.slot.empty": "빈 칸",
+  "watch.refused": "업데이트되지 않음: {prefix} 감시가 거부되었습니다 ({reason}). 이 창에 표시된 내용이 오래되었을 수 있습니다.",
   "parcel.slot.open_here": "여기에 창 열기",
   "parcel.slot.remove": "칸 제거",
   "parcel.split.title": "이 칸 나누기 — 방향 선택",

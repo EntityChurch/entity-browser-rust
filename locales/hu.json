@@ -1266,6 +1266,7 @@
   "settings.tile_preset.grid": "Rács",
   "taskbar.tile_preset_title": "Elrendezés: {preset}. Kattints a következőre.",
   "parcel.slot.empty": "Üres hely",
+  "watch.refused": "Nem frissül: a(z) {prefix} figyelését elutasították ({reason}). Az ablak tartalma elavult lehet.",
   "parcel.slot.open_here": "Ablak megnyitása itt",
   "parcel.slot.remove": "Hely eltávolítása",
   "parcel.split.title": "Hely felosztása — válasszon oldalt",

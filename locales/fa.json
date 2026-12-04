@@ -1266,6 +1266,7 @@
   "settings.tile_preset.grid": "شبکه",
   "taskbar.tile_preset_title": "آرایش: {preset}. برای بعدی کلیک کنید.",
   "parcel.slot.empty": "جای خالی",
+  "watch.refused": "به‌روزرسانی نمی‌شود: پایش {prefix} رد شد ({reason}). آنچه این پنجره نشان می‌دهد ممکن است قدیمی باشد.",
   "parcel.slot.open_here": "اینجا یک پنجره باز کن",
   "parcel.slot.remove": "حذف جای",
   "parcel.split.title": "این جا را تقسیم کن — یک سمت را انتخاب کنید",
