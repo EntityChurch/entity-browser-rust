@@ -47,8 +47,16 @@
 //! (AP26) this whole thread is about.
 //!
 //! A record has no such failure mode: the only enumeration is of this registry
-//! itself, which is **flat and one level**, the shape `tree_listing_async`
+//! itself, which is **flat and one level**, the shape `tree_children_async`
 //! reads correctly (and the shape `site-origins` already proves in production).
+//!
+//! ⭐ **The paragraph above is the one `B-93` was earned on.** It named the
+//! mechanism, the boundary and the consequence on 2026-09-22, and no session
+//! working on revision or on window state ever opened this module — so the same
+//! defect was re-derived from a browser probe 45 days later, after a packet had
+//! been spent asking a sibling seat about it. `AP87`;
+//! `docs/agents/memory/peers-arms-and-storage.md` is where the cross-arm fact
+//! now lives, because that is where somebody will grep for it.
 //!
 //! ## Chains
 //!
@@ -325,13 +333,14 @@ pub fn decode(entity: &Entity) -> Option<String> {
 /// any surface hydrates its persisted navigation state.
 ///
 /// Flat, one-level prefix, so the immediate-children semantics of
-/// `tree_listing_async` are exactly right here (see the module note on why a
-/// deeper sweep is not). A read failure leaves the map empty, which degrades to
-/// today's behaviour rather than to a wrong answer.
+/// `tree_children_async` are exactly right here (see the module note on why a
+/// deeper sweep is not) and this must not branch on `directories_visible` —
+/// `B-93`(2)'s converse half. A read failure leaves the map empty, which
+/// degrades to today's behaviour rather than to a wrong answer.
 pub async fn load(peers: &Peers, our_peer_id: &str) -> usize {
     let prefix = app_paths::peer_supersessions_prefix(APP_ID, our_peer_id);
-    let entries = match peers.tree_listing_async(our_peer_id, &prefix).await {
-        Ok(e) => e,
+    let entries = match peers.tree_children_async(our_peer_id, &prefix).await {
+        Ok(l) => l.entries,
         Err(e) => {
             tracing::warn!(error = %e, "peer-supersession: registry listing failed — none loaded");
             return 0;

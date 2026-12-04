@@ -88,6 +88,8 @@
   "apps.sources_mine": "এই প্রোফাইল",
   "apps.browse_note": "আপনি অন্য কারও ক্যাটালগ দেখছেন। এর কিছুই আপনার অ্যাপে যোগ করা হয়নি।",
   "apps.filter.tools": "টুল",
+  "apps.filter.media": "মিডিয়া",
+  "apps.filter.developer": "ডেভেলপার",
   "apps.filter.vm_apps": "VM অ্যাপ",
   "backend_auth.profile_file_transfer": "ফাইল স্থানান্তর (শুধু পুল)",
   "backend_auth.profile_file_transfer_rw": "ফাইল স্থানান্তর (দ্বিমুখী)",

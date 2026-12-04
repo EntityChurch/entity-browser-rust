@@ -89,6 +89,8 @@
   "apps.sources_mine": "Tento profil",
   "apps.browse_note": "Prohlížíte si katalog někoho jiného. Nic z toho nebylo přidáno do vašich aplikací.",
   "apps.filter.tools": "Nástroje",
+  "apps.filter.media": "Média",
+  "apps.filter.developer": "Vývojář",
   "apps.filter.vm_apps": "Aplikace VM",
   "backend_auth.profile_file_transfer": "Přenos souborů (jen stahování)",
   "backend_auth.profile_file_transfer_rw": "Přenos souborů (obousměrný)",

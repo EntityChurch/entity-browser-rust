@@ -89,6 +89,8 @@
   "apps.sources_mine": "הפרופיל הזה",
   "apps.browse_note": "אתה צופה בקטלוג של מישהו אחר. דבר מכאן לא נוסף לאפליקציות שלך.",
   "apps.filter.tools": "כלים",
+  "apps.filter.media": "מדיה",
+  "apps.filter.developer": "מפתחים",
   "apps.filter.vm_apps": "אפליקציות VM",
   "backend_auth.profile_file_transfer": "העברת קבצים (משיכה בלבד)",
   "backend_auth.profile_file_transfer_rw": "העברת קבצים (דו-כיוונית)",

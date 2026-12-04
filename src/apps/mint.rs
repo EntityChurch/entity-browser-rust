@@ -116,6 +116,31 @@ pub struct SourceDeclarations {
     pub opens: Option<serde_json::Value>,
     /// `x-mounts` → §6.2's mounts.
     pub mounts: Option<serde_json::Value>,
+    /// ⭐ §5.1's `requires` **list**, authored where a publisher can say the
+    /// thing the deployed catalog cannot: *I speak this vocabulary and I need
+    /// none of it.*
+    ///
+    /// ⛔⛔ **Why this had to exist, and it is a hole this repo printed
+    /// instructions for and never closed.** [`CatalogVocabulary::of`]
+    /// ([`crate::app_reach`]) derives *"can this catalog say `wasm`/`worker`"*
+    /// from whether any entry declares one **true** — so a publisher whose apps
+    /// genuinely need no code capability can never demonstrate the vocabulary,
+    /// lands in the [`MintNote::RequiresWidenedByTheCutover`] arm **forever**,
+    /// and has both capabilities disclosed against every app they ship. The
+    /// note's own remedy reads *"the fix is a `requires` in the source
+    /// manifest"* — and nothing read one. ⇒ **the one escape was to claim a
+    /// capability you do not need**, which is the inverse of `APP-22`.
+    ///
+    /// ⚠ **`[]` is the load-bearing value, not the empty case.** An absent
+    /// `requires` is *said nothing* and keeps the dated widening (so a
+    /// pre-`AP-16` catalog is untouched and `B-55` does not recur); an empty
+    /// array is *declared, and the answer is none*, which is authoritative.
+    /// Those are two different facts and this is the only field that can tell
+    /// them apart.
+    ///
+    /// Held as authored JSON for the struct's stated reason; parsed in
+    /// [`mint_release`], where [`MintError`] can carry a publisher-side refusal.
+    pub requires: Option<serde_json::Value>,
 }
 
 /// The publisher's own source roots inside `dist/source/`, in the order
@@ -132,6 +157,10 @@ pub const SOURCE_ROOTS: [&str; 2] = ["apps", "games"];
 pub const OPENS_KEY: &str = "x-opens";
 /// The source manifest key carrying `x-mounts` (0 declarers at `d263c2f9`).
 pub const MOUNTS_KEY: &str = "x-mounts";
+/// ⭐ The source manifest key carrying §5.1's `requires` list — **not** an `x-`
+/// key, because it is the convention's own spelling and not a deployed-shape
+/// extension being mapped onto it. 0 declarers in `entity-apps` today.
+pub const REQUIRES_KEY: &str = "requires";
 
 impl SourceDeclarations {
     pub fn from_manifest(manifest: &serde_json::Value) -> Self {
@@ -139,6 +168,12 @@ impl SourceDeclarations {
             version: manifest.get("version").and_then(|v| v.as_str()).map(str::to_string),
             opens: manifest.get(OPENS_KEY).cloned(),
             mounts: manifest.get(MOUNTS_KEY).cloned(),
+            // ⚠ `null` is ABSENT, which is `parse_reach`'s `B-69` lesson one
+            // key over: a producer that emits every key in a closed list writes
+            // `null` for the ones the manifest does not carry, and reading that
+            // as *"declared, and the answer is none"* would silently narrow
+            // every app in such a corpus.
+            requires: manifest.get(REQUIRES_KEY).filter(|v| !v.is_null()).cloned(),
         }
     }
 }
@@ -197,6 +232,16 @@ pub enum MintNote {
     /// `save_format: 0` meaning *the publisher named none*. ⛔ A host
     /// **[MUST NOT]** act on the number either way (§2.1).
     SavesFormatUndeclared,
+    /// ⭐ **This app's `category` decides a launcher chip and no chip maps it**
+    /// ([`crate::apps::category::unmapped_category`]) — `B-100`'s detector.
+    ///
+    /// ⚠ **A report, never a refusal**, and the split matters: an unmapped
+    /// category costs this app its **chip**, never its listing — it lands in
+    /// `other`, a real chip that shows it. Same line `B-69` draws one layer up
+    /// (*one publisher's broken manifest costs that app, never the list*), and
+    /// the opposite of the `requires` refusal beside it, which fails closed
+    /// because R4 makes a wrong capability a safety question.
+    CategoryHasNoCoarseChip { category: String },
 }
 
 impl std::fmt::Display for MintNote {
@@ -218,6 +263,13 @@ impl std::fmt::Display for MintNote {
                 f,
                 "keeps saves and declares no format version; minted as save_format 0, which a host \
                  must not act on"
+            ),
+            Self::CategoryHasNoCoarseChip { category } => write!(
+                f,
+                "declares category {category:?}, which no launcher chip maps, so it shows under \
+                 \"Other\" rather than a chip of its own. Costs the app its chip, never its \
+                 listing. The fix is ours — a coarse arm in `apps::category` — and this line \
+                 exists because nothing else in the system could tell us the value appeared"
             ),
             Self::WorkerIsEvalUntilItShipsAsAFile => write!(
                 f,
@@ -246,6 +298,16 @@ pub enum MintError {
     /// ⛔ §2.3 / R9 refused one of the app's datasets — `x-assets` carries a
     /// bundle name §2.3 cannot spell, almost always.
     Dataset { id: String, why: DatasetError },
+    /// ⛔ The source manifest carries a `requires` this reader cannot use.
+    ///
+    /// **Present and wrong is an error**, which is `parse_reach`'s and
+    /// `parse_bundle_names`' rule and lands hardest here: `requires` is the one
+    /// field R4 **fails closed** on, so a word we cannot read becomes a release
+    /// no conformant host will run — and from the person's side that is the app
+    /// looking broken rather than the manifest looking wrong. The publisher is
+    /// the only party who can tell those apart, and only while the manifest is
+    /// open, which is now.
+    BadRequires { id: String, why: String },
 }
 
 impl std::fmt::Display for MintError {
@@ -263,8 +325,47 @@ impl std::fmt::Display for MintError {
                  release. Not invented — a version is a label a person reads"
             ),
             Self::Dataset { id, why } => write!(f, "app {id:?}: {why}"),
+            Self::BadRequires { id, why } => write!(
+                f,
+                "app {id:?}: the source manifest's `requires` cannot be read ({why}). §5.1's \
+                 vocabulary is [\"eval\", \"wasm\", \"worker\"]; `[]` declares none and is the \
+                 value a publisher who needs no code capability wants. Refused rather than \
+                 widened, because R4 fails closed on this field"
+            ),
         }
     }
+}
+
+/// Read §5.1's `requires` **list** out of a source manifest into the resolved
+/// [`Requires`](crate::app_reach::Requires).
+///
+/// ⚠ **An empty array is the whole point and is NOT an error** — it is the
+/// publisher saying *this app needs no code capability*, which is the one fact
+/// a deployed catalog structurally cannot express
+/// ([`SourceDeclarations::requires`]).
+///
+/// ⛔ An unknown word is refused HERE rather than carried. `AppRelease` holds
+/// `requires` as raw words precisely so a **reader** can fail closed on a
+/// capability from the future (R4) — but that is a reader tolerating somebody
+/// else's bytes. We are the author, the publisher is present, and minting a
+/// release that no conformant host will run is not a service to them.
+fn requires_from_source(
+    v: &serde_json::Value,
+    app_id: &str,
+) -> Result<crate::app_reach::Requires, MintError> {
+    let bad = |why: String| MintError::BadRequires { id: app_id.to_string(), why };
+    let arr = v
+        .as_array()
+        .ok_or_else(|| bad("it must be an array of capability words".into()))?;
+    let mut words: Vec<&str> = Vec::new();
+    for item in arr {
+        let w = item
+            .as_str()
+            .ok_or_else(|| bad(format!("it holds a non-string entry {item}")))?;
+        words.push(w);
+    }
+    crate::app_reach::Requires::from_entries(&words)
+        .map_err(|e| bad(format!("unknown capability {:?}", e.0)))
 }
 
 /// One app, minted: the release, its entity, and every content entity the
@@ -395,17 +496,38 @@ pub fn mint_release(
         .expect("staging a document in a memory store cannot fail");
     content.extend(closure);
 
+    // ⭐ §5.1 authored at the source, which OUTRANKS both the deployed entry and
+    // the vocabulary: the publisher wrote the convention's own field, so there
+    // is nothing left to infer and nothing to widen. This is the only input
+    // that can express *"declared, and the answer is none"* — see
+    // [`SourceDeclarations::requires`] for why the deployed shape cannot.
+    let declared = match decls.requires.as_ref() {
+        Some(v) => Some(requires_from_source(v, id)?),
+        None => None,
+    };
     // §5.1, and the module doc's table: the cutover reading, said out loud —
-    // now only for a producer whose build cannot spell the keys at all.
-    let resolved = requires.granted_for_deployed(vocabulary);
-    let widened: Vec<&'static str> = resolved
-        .to_entries()
-        .into_iter()
-        .filter(|w| !requires.to_entries().contains(w))
-        .collect();
+    // now only for a producer whose build cannot spell the keys at all, AND
+    // which did not author the field either.
+    let (resolved, widened) = match declared {
+        Some(d) => (d, Vec::new()),
+        None => {
+            let resolved = requires.granted_for_deployed(vocabulary);
+            let widened: Vec<&'static str> = resolved
+                .to_entries()
+                .into_iter()
+                .filter(|w| !requires.to_entries().contains(w))
+                .collect();
+            (resolved, widened)
+        }
+    };
     if !widened.is_empty() {
         notes.push(MintNote::RequiresWidenedByTheCutover { words: widened });
     }
+    // ⚠ The authored declaration replaces the deployed reading for everything
+    // downstream, the `worker`-is-`eval` note below included — a publisher who
+    // authored `requires` is the one being talked to, and the note has to be
+    // about what THEY wrote.
+    let requires = &declared.unwrap_or(*requires);
     // ⛔⛔ **The declaration is true and the WORD is lagging** — DRAFT 4 §5.1
     // binds `worker` to a worker started from a shipped file and makes a
     // `blob:` worker `eval`, and every one of the six declarers starts its
@@ -435,6 +557,16 @@ pub fn mint_release(
         0
     });
 
+    // ⭐ `B-100`'s detector, at the one moment the publisher is looking at the
+    // output. ⚠ **The set is derived from the deployed `type`, not assumed** —
+    // `set_for_type` is the one place the games/apps split is decided, and the
+    // fold's *set wins over category* rule means a canvas game's fine label
+    // never decides a chip, so reporting it would be noise.
+    let set = crate::apps::paths::set_for_type(app_type.as_deref().unwrap_or(""));
+    if let Some(c) = crate::apps::category::unmapped_category(set, category.as_deref()) {
+        notes.push(MintNote::CategoryHasNoCoarseChip { category: c.to_string() });
+    }
+
     let release = AppRelease {
         publisher: publisher.to_string(),
         id: id.clone(),
@@ -463,6 +595,40 @@ pub fn mint_release(
     };
     let entity = release.to_entity();
     Ok(MintedApp { release, entity, content, notes })
+}
+
+/// The distinct unmapped `category` values across a minted batch, with how many
+/// releases carry each, in first-seen order — `B-100`'s detector as the publish
+/// report shows it.
+///
+/// ⛔ **Read off the NOTES, never recomputed from the releases.** Two reasons,
+/// and the second is the load-bearing one:
+///
+/// 1. the set narrowing [`mint_release`] applied lives in the note's existence,
+///    and `AppRelease` does not carry the set to re-derive it from;
+/// 2. `AP83` — *a surface that COUNTS and one that SHOWS must agree.* A second
+///    derivation beside the per-app notes is a second thing to keep in step,
+///    and the day they disagree the operator has two numbers and no way to pick.
+///
+/// **Why this exists at all, when the notes are already reported:** the report
+/// collapses notes to a count plus the first one spelled out — right for 55
+/// copies of one sentence, and it would hide exactly this. *"12 mint notes,
+/// first: iptv"* does not say whether one new value appeared or four, and the
+/// distinct **values** are what a person acts on: one coarse arm per value.
+pub fn unmapped_categories(minted: &[MintedApp]) -> Vec<(String, usize)> {
+    let mut out: Vec<(String, usize)> = Vec::new();
+    for app in minted {
+        for note in &app.notes {
+            let MintNote::CategoryHasNoCoarseChip { category } = note else {
+                continue;
+            };
+            match out.iter_mut().find(|(v, _)| v == category) {
+                Some(slot) => slot.1 += 1,
+                None => out.push((category.clone(), 1)),
+            }
+        }
+    }
+    out
 }
 
 /// §8: the deployed `type` decides the **runtime** half only.
@@ -795,6 +961,102 @@ mod tests {
         assert_eq!(app.release_path(), crate::apps::catalog::release_path(r, &app.entity.content_hash));
     }
 
+    /// ⭐⭐ **`B-100`'s detector fires at mint, and the set decides whether it
+    /// speaks at all.**
+    ///
+    /// The failure it answers: `media` and `developer` fell into `other` across
+    /// five of `entity-apps`' 55 releases and **a packet from the publisher was
+    /// the only detector in the system** (`AP77`). So the note has to exist, it
+    /// has to name the value rather than the app, and it must not fire where the
+    /// value costs nothing.
+    #[test]
+    fn an_unmapped_category_is_reported_at_mint_where_the_publisher_can_act() {
+        let decls = SourceDeclarations {
+            version: Some("1".into()),
+            // Authored `[]`, so the widening note does not crowd the assertions.
+            requires: Some(serde_json::json!([])),
+            ..Default::default()
+        };
+        let mint = |id: &str, app_type: Option<&str>, category: Option<&str>| {
+            let e = AppEntry {
+                id: id.into(),
+                app_type: app_type.map(str::to_string),
+                category: category.map(str::to_string),
+                ..Default::default()
+            };
+            mint_release(PUB, &e, &decls, PRE, "<!doctype html>", &[]).unwrap()
+        };
+
+        // A chip-deciding value the fold does not place → reported, by VALUE.
+        let app = mint("holo", Some("tool"), Some("holography"));
+        assert_eq!(
+            app.notes,
+            vec![MintNote::CategoryHasNoCoarseChip { category: "holography".into() }]
+        );
+        let said = app.notes[0].to_string();
+        assert!(said.contains("holography"), "names the value: {said}");
+        assert!(said.contains("Other"), "says where the app lands instead: {said}");
+
+        // ⛔ And it is a NOTE, not a refusal — the release is minted and
+        // carries the publisher's own word through untouched.
+        assert_eq!(app.release.category.as_deref(), Some("holography"));
+        assert_eq!(app.release.id, "holo");
+
+        // The two values that earned their arms are silent now.
+        for (ty, c) in [("tool", "media"), ("tool", "developer")] {
+            assert_eq!(mint("x", Some(ty), Some(c)).notes, vec![], "{c} has a chip");
+        }
+
+        // ⚠ The set narrowing: a canvas game's fine label never decides a chip,
+        // so an unknown one there is not reported. Derived from the deployed
+        // `type` through `set_for_type`, not assumed.
+        assert_eq!(mint("g", Some("canvas-game"), Some("holography")).notes, vec![]);
+
+        // Absence is not a value — nothing to add a chip for.
+        assert_eq!(mint("bare", Some("tool"), None).notes, vec![]);
+        assert_eq!(mint("empty", Some("tool"), Some("")).notes, vec![]);
+        // An absent `type` is the apps set, so the category still decides.
+        assert_eq!(
+            mint("untyped", None, Some("holography")).notes,
+            vec![MintNote::CategoryHasNoCoarseChip { category: "holography".into() }]
+        );
+    }
+
+    /// The publish report's roll-up: **distinct values with counts**, which is
+    /// the thing the note collapse one line above it destroys. Four affected
+    /// apps carrying two values must read as two, because two is how many arms
+    /// are missing.
+    #[test]
+    fn the_report_rolls_unmapped_categories_up_by_value_not_by_app() {
+        let decls = SourceDeclarations {
+            version: Some("1".into()),
+            requires: Some(serde_json::json!([])),
+            ..Default::default()
+        };
+        let mint = |id: &str, category: &str| {
+            let e = AppEntry {
+                id: id.into(),
+                app_type: Some("tool".into()),
+                category: Some(category.into()),
+                ..Default::default()
+            };
+            mint_release(PUB, &e, &decls, PRE, "<!doctype html>", &[]).unwrap()
+        };
+        // First-seen order, and `utility` contributes nothing.
+        let batch = vec![
+            mint("a", "holography"),
+            mint("b", "utility"),
+            mint("c", "telepathy"),
+            mint("d", "holography"),
+        ];
+        assert_eq!(
+            unmapped_categories(&batch),
+            vec![("holography".to_string(), 2), ("telepathy".to_string(), 1)]
+        );
+        assert!(unmapped_categories(&[]).is_empty());
+        assert!(unmapped_categories(&[mint("e", "art")]).is_empty());
+    }
+
     /// ⚠ **The widening is reported, not silent** — and an app that declares
     /// nothing still gets the cutover's two words, because the deployed shape
     /// cannot say them (module doc).
@@ -825,6 +1087,108 @@ mod tests {
             vec![MintNote::RequiresWidenedByTheCutover { words: vec!["wasm", "worker"] }],
             "eval is the publisher's; the other two are the cutover's"
         );
+    }
+
+    /// ⭐⭐ **An AUTHORED `requires` outranks the vocabulary, and `[]` is the
+    /// value that had nowhere to live** — the hole found 2026-11-06 while
+    /// cutting the `app-exchange` fixture `entity-workbench-go` asked for.
+    ///
+    /// Both arms run at [`PRE`], which is the only arm the widening survives
+    /// on: a 2-app fixture needing no code capability can **never** reach
+    /// [`DECLARES`], because [`crate::app_reach::CatalogVocabulary::of`] counts
+    /// positive declarations only. So before this, the honest minimal publisher
+    /// and the pre-`AP-16` legacy corpus were the same input, and every release
+    /// such a publisher cut disclosed `wasm` + `worker` they never asked for.
+    #[test]
+    fn an_authored_requires_outranks_the_vocabulary_and_an_empty_list_declares_none() {
+        let plain = AppEntry { id: "notepad".into(), ..Default::default() };
+        let authored = |json: &str| {
+            SourceDeclarations::from_manifest(
+                &serde_json::from_str::<serde_json::Value>(json).unwrap(),
+            )
+        };
+
+        // ⭐ `[]` — *declared, and the answer is none.* No widening, no note.
+        let decls = authored(r#"{"version": "1.0.0", "requires": []}"#);
+        let app = mint_release(PUB, &plain, &decls, PRE, "<!doctype html>", &[]).unwrap();
+        assert!(
+            app.release.requires_words.is_empty(),
+            "an authored empty list is the publisher's own no: {:?}",
+            app.release.requires_words
+        );
+        assert_eq!(app.release.requires(), Ok(Requires::NONE));
+        assert_eq!(app.notes, vec![], "nothing was inferred, so there is nothing to report");
+
+        // An authored list is taken verbatim, and is not widened up to the
+        // cutover's pair either.
+        let decls = authored(r#"{"version": "1.0.0", "requires": ["wasm"]}"#);
+        let app = mint_release(PUB, &plain, &decls, PRE, "<!doctype html>", &[]).unwrap();
+        assert_eq!(app.release.requires_words, ["wasm"]);
+        assert_eq!(app.notes, vec![]);
+
+        // ⚠ And the note that keys on the publisher's declaration follows the
+        // AUTHORED one, because that is who wrote `worker`.
+        let decls = authored(r#"{"version": "1.0.0", "requires": ["worker"]}"#);
+        let app = mint_release(PUB, &plain, &decls, PRE, "<!doctype html>", &[]).unwrap();
+        assert_eq!(app.release.requires_words, ["worker"]);
+        assert_eq!(app.notes, vec![MintNote::WorkerIsEvalUntilItShipsAsAFile]);
+    }
+
+    /// ⛔ **The regression guard, and it is the half that matters most:** an
+    /// **absent** `requires` must keep the dated widening. `entity-apps`
+    /// authors none today, so a reading that treated absence as *"declares
+    /// nothing"* would narrow their whole corpus and take the six code-capable
+    /// apps dark — `B-55` a fourth time, now by source manifest.
+    ///
+    /// ⚠ **`null` is absent too**, which is `parse_reach`'s `B-69` lesson: a
+    /// producer emitting every key of a closed list writes `null` for the ones
+    /// the manifest does not carry.
+    #[test]
+    fn an_absent_or_null_requires_is_not_a_declaration_and_still_widens() {
+        let plain = AppEntry { id: "war".into(), ..Default::default() };
+        let widened = vec![MintNote::RequiresWidenedByTheCutover { words: vec!["wasm", "worker"] }];
+
+        for json in [
+            r#"{"version": "1.0.0"}"#,
+            r#"{"version": "1.0.0", "requires": null}"#,
+        ] {
+            let decls = SourceDeclarations::from_manifest(
+                &serde_json::from_str::<serde_json::Value>(json).unwrap(),
+            );
+            assert_eq!(decls.requires, None, "{json} carries no declaration");
+            let app = mint_release(PUB, &plain, &decls, PRE, "<!doctype html>", &[]).unwrap();
+            assert_eq!(app.release.requires_words, ["wasm", "worker"], "{json}");
+            assert_eq!(app.notes, widened, "{json}");
+        }
+    }
+
+    /// ⛔ **Present and wrong is refused**, not widened and not dropped —
+    /// `requires` is the one field R4 fails closed on, so a word we cannot read
+    /// becomes a release no conformant host will run, and the symptom reaches
+    /// the person as *the app is broken* rather than *the manifest is wrong*.
+    #[test]
+    fn a_requires_this_reader_cannot_use_refuses_the_app_rather_than_minting_it() {
+        let plain = AppEntry { id: "notepad".into(), ..Default::default() };
+        for (json, fragment) in [
+            (r#"{"version": "1.0.0", "requires": ["telepathy"]}"#, "telepathy"),
+            (r#"{"version": "1.0.0", "requires": "eval"}"#, "array"),
+            (r#"{"version": "1.0.0", "requires": [true]}"#, "non-string"),
+        ] {
+            let decls = SourceDeclarations::from_manifest(
+                &serde_json::from_str::<serde_json::Value>(json).unwrap(),
+            );
+            let why = mint_release(PUB, &plain, &decls, PRE, "<!doctype html>", &[])
+                .expect_err(json);
+            assert!(
+                matches!(&why, MintError::BadRequires { id, .. } if id == "notepad"),
+                "{json} → {why:?}"
+            );
+            let msg = why.to_string();
+            assert!(msg.contains(fragment), "{json} → {msg}");
+            // The refusal names the escape hatch, because the publisher is the
+            // only party who can take it.
+            assert!(msg.contains("[]"), "{json} → {msg}");
+        }
     }
 
     /// ⛔⛔ **The trap `B-82` nearly shipped, as a gate.**

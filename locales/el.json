@@ -88,6 +88,8 @@
   "apps.sources_mine": "Αυτό το προφίλ",
   "apps.browse_note": "Βλέπετε τον κατάλογο κάποιου άλλου. Τίποτα από αυτά δεν προστέθηκε στις εφαρμογές σας.",
   "apps.filter.tools": "Εργαλεία",
+  "apps.filter.media": "Πολυμέσα",
+  "apps.filter.developer": "Προγραμματιστής",
   "apps.filter.vm_apps": "Εφαρμογές VM",
   "backend_auth.profile_file_transfer": "Μεταφορά αρχείων (μόνο λήψη)",
   "backend_auth.profile_file_transfer_rw": "Μεταφορά αρχείων (αμφίδρομη)",

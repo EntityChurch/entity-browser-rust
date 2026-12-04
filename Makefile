@@ -137,7 +137,7 @@ PODMAN_RUN_CAPS   := --memory=$(CAP_MEM) --memory-swap=$(CAP_SWAP) \
 # (the compositor socket); it keeps it, and loses its `:z` for the reason above.
 PODMAN_LABEL_OPT := --security-opt label=disable
 
-.PHONY: image build help fmt fmt-check check clean test-tauri test-core-pin clippy-core-pin
+.PHONY: image build help fmt fmt-check check clean test-tauri test-tauri-one test-core-pin clippy-core-pin
 
 # ============================================================================
 # ADR-0019 native opt-in — `NATIVE=1` binds a release recipe to the HOST
@@ -304,6 +304,7 @@ help:
 	@echo "  build      WASM debug build → dist/ (alias of wasm; conventional entry)"
 	@echo "  test       main-crate unit + peer-integration suite, in-container"
 	@echo "  test-tauri src-tauri backend unit tests (workspace-excluded from test)"
+	@echo "    test-tauri-one  BIN=<tests/*.rs> T=<name> — the narrow loop, --nocapture"
 	@echo "  lint       cargo clippy, in-container (read-only)"
 	@echo "  fmt        cargo fmt, in-container (writes) · fmt-check verifies only"
 	@echo "  check      lint + test + test-tauri (the green gate)"
@@ -641,6 +642,15 @@ test-one: image
 test-tauri: image
 	$(call RUN,cd src-tauri && cargo test)
 
+# `test-one` for the backend crate — and it exists because the gate above
+# CAPTURES output. A src-tauri test whose job is to report a measurement (the
+# backend peer's handler roster, in `tests/backend_composition.rs`) prints
+# nothing a reader of `make test-tauri` can see, and there was no narrow loop
+# here at all. Same `BIN=` / `T=` convention as `test-one`.
+#   make test-tauri-one BIN=backend_composition
+test-tauri-one: image
+	$(call RUN,cd src-tauri && cargo test $(if $(BIN),--test $(BIN),) -- --nocapture --test-threads=1 $(T))
+
 # RUN ONE PINNED-KERNEL CRATE'S OWN TESTS — the half `make wasm` cannot answer
 # about a `CORE_RUST_PATCH`.
 #
@@ -862,6 +872,68 @@ federation-vectors:
 	@echo "  blobs they hash to), which carry a wall clock upstream. Expect 5 modified"
 	@echo "  roots and 5 signature/blob renames per run; anything else is the emitter."
 
+# --- APP-EXCHANGE-1's committed publisher corpus ----------------------------
+# A 2-app published tree in `PROPOSAL-APP-CONVENTION-APPLICATION` §2/§3's shape:
+# one per-publisher catalog, two releases, R13's detached signature per release,
+# and the payloads as content. `entity-workbench-go` asked for exactly this, in
+# this order, and said why (their `ROUTING-2026-11-06-b-entity-browser-rust-…`
+# §1): their own federation fixture was a copy of somebody's GITIGNORED build
+# artifact, no commit anywhere held those bytes, and it rotted silently for six
+# weeks and took four of their tests red with it. A committed corpus is diffable
+# against a path in git and runs with no network.
+#
+# ⚠ **This is the REGRESSION GATE, not the breadth run.** Two apps cannot find
+# paging, ordering or memory behaviour; the 55-app tree is a separate one-shot
+# (`make site-dist APPS_DIST=<entity-apps>/dist`). A green here is NOT a claim
+# about that, and `src/apps/exchange_fixture.rs` says so in its own prose.
+#
+# The seed is pinned so the publisher's peer-id — which is the address every
+# release and signature path is built from — does not drift. Any
+# `entity_system_seed`-form hex works; this one is arbitrary and is the fixture's
+# identity forever.
+AX_VECTORS       := tests/fixtures/app-exchange
+AX_VECTORS_SEED  := 00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff
+# The hand-written corpus README, carried across the regeneration that wipes the
+# output directory — `federation-vectors` earned this the hard way: the
+# documented "regenerate with the same command" workflow deleted the one file
+# explaining the corpus, including its own Regenerating section.
+AX_VECTORS_DOC   := /tmp/entity-browser-ax-vectors-README.md
+# ⛔⛔ THE CLEANLINESS CHECK RUNS BEFORE THE WIPE, AND THE WIPE'S OWN DIRT IS
+# WAIVED. Earned 2026-11-06, on the second-ever run of this target: the recipe
+# wiped `published/` and THEN called `make site`, whose `check_build_pair`
+# refuses on a dirty tree — and the wipe had just deleted 21 tracked files, so
+# the target refused on dirt it created itself. It had therefore only ever worked
+# ONCE: on the first cut, when `published/` was not yet tracked and deleting it
+# left the tree clean. Every regeneration after that was impossible, which is
+# exactly the workflow the corpus README promises a counterpart
+# ("Regenerate with the SAME command").
+#
+# ⇒ `build-pair.sh --check` is called here, on the INTACT tree, where the
+# question *"can anybody reproduce these bytes"* is still answerable — and the
+# inner `make site` gets `ALLOW_DIRTY=1`, because by then the only uncommitted
+# change in the tree is the `rm -rf` two lines up. A guard that fires on the
+# state its own recipe produced is not a guard, and waiving it wholesale would
+# have thrown away the real check with it.
+.PHONY: app-exchange-vectors
+app-exchange-vectors:
+	@./tools/build-pair.sh --check
+	@test -f $(AX_VECTORS)/README.md && cp $(AX_VECTORS)/README.md $(AX_VECTORS_DOC) || true
+	rm -rf $(AX_VECTORS)/published
+	$(MAKE) site OUT=$(AX_VECTORS)/published NO_SITES=1 ALLOW_DIRTY=1 \
+	  APPS_DIST=$(AX_VECTORS)/source IDENTITY_SEED=$(AX_VECTORS_SEED)
+	@test -f $(AX_VECTORS_DOC) && mv $(AX_VECTORS_DOC) $(AX_VECTORS)/README.md || true
+	@cd $(AX_VECTORS)/published && find . -type f | LC_ALL=C sort \
+	  | xargs sha256sum > ../SHA256SUMS
+	@echo ""
+	@echo "  wrote $(AX_VECTORS)/published + SHA256SUMS — commit both."
+	@echo "  Regenerate with the SAME command; a diff means the emitter changed —"
+	@echo "  EXCEPT system/peer/published-root + its signature (and the two"
+	@echo "  content blobs they hash to), which carry a wall clock the Rust"
+	@echo "  publish path has no seam for (entity-core-rust K-3). Expect 1"
+	@echo "  modified root and 1 signature/blob rename per run; the catalog,"
+	@echo "  both releases and both R13 signatures must be byte-identical."
+	@echo "  Anything else moving is the emitter."
+
 # Lint, in-container: clippy + the UI ratchet gate (raw atoms / inline style
 # literals / untokenized hex must match tools/ui-lint-baseline.txt — see
 # tools/ui-lint.sh; migrations ratchet the baseline down in the same commit) +
@@ -888,7 +960,7 @@ federation-vectors:
 # type-checks surfaces its compile errors 11 minutes into a Selenium run, on the
 # box that happens to have a grid. It needs NO grid to compile.
 lint: image
-	$(call RUN,cargo clippy && cargo clippy --features e2e --tests && ./tools/ui-lint.sh && ./tools/net-lint.sh && ./tools/foreign-cache-lint.sh && ./tools/cache-policy-lint.sh && python3 tools/publish-doc-check.py && python3 tools/share-prefix-check.py && ./tools/ecf-lint.sh && python3 tools/fidelity-lint.py && ./tools/vocab-lint.sh && ./tools/webrtc-slot-check.sh && ./tools/i18n-lint.sh && python3 tools/i18n_locale_check.py && python3 tools/i18n_callsite_check.py && python3 tools/i18n_untranslated_check.py && python3 tools/i18n_drift_check.py && ./tools/agents-size-lint.sh && ./tools/tree-hygiene.sh)
+	$(call RUN,cargo clippy && cargo clippy --features e2e --tests && ./tools/ui-lint.sh && ./tools/net-lint.sh && ./tools/foreign-cache-lint.sh && ./tools/cache-policy-lint.sh && python3 tools/publish-doc-check.py && python3 tools/share-prefix-check.py && python3 tools/listing-arm-check.py && ./tools/ecf-lint.sh && python3 tools/fidelity-lint.py && ./tools/vocab-lint.sh && ./tools/webrtc-slot-check.sh && ./tools/i18n-lint.sh && python3 tools/i18n_locale_check.py && python3 tools/i18n_callsite_check.py && python3 tools/i18n_untranslated_check.py && python3 tools/i18n_drift_check.py && ./tools/agents-size-lint.sh && ./tools/tree-hygiene.sh)
 
 # Tier-1 fmt = autoformat (writes), in-container.
 fmt: image

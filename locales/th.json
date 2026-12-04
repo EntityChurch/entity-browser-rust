@@ -87,6 +87,8 @@
   "apps.sources_mine": "โปรไฟล์นี้",
   "apps.browse_note": "คุณกำลังดูแคตตาล็อกของคนอื่น ไม่มีสิ่งใดจากที่นี่ถูกเพิ่มเข้าในแอปของคุณ",
   "apps.filter.tools": "เครื่องมือ",
+  "apps.filter.media": "สื่อ",
+  "apps.filter.developer": "นักพัฒนา",
   "apps.filter.vm_apps": "แอป VM",
   "backend_auth.profile_file_transfer": "การถ่ายโอนไฟล์ (ดึงอย่างเดียว)",
   "backend_auth.profile_file_transfer_rw": "การถ่ายโอนไฟล์ (สองทาง)",

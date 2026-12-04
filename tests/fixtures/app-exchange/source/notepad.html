@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Notepad</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0; font: 14px/1.5 system-ui, sans-serif; }
+  textarea { width: 100%; height: 100vh; box-sizing: border-box; border: 0; padding: 12px; resize: none; font: inherit; }
+</style>
+</head>
+<body>
+<textarea id="n" placeholder="Type a note."></textarea>
+<script>
+  // Saves through the host's save channel; no network, no eval, no worker.
+  var n = document.getElementById('n');
+  n.addEventListener('input', function () {
+    parent.postMessage({ kind: 'save', body: n.value }, '*');
+  });
+  window.addEventListener('message', function (e) {
+    if (e.data && e.data.kind === 'load' && typeof e.data.body === 'string') {
+      n.value = e.data.body;
+    }
+  });
+</script>
+</body>
+</html>

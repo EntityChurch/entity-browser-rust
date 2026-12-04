@@ -87,6 +87,8 @@
   "apps.sources_mine": "Profil ini",
   "apps.browse_note": "Anda sedang melihat katalog orang lain. Tidak ada yang ditambahkan ke aplikasi Anda.",
   "apps.filter.tools": "Alat",
+  "apps.filter.media": "Media",
+  "apps.filter.developer": "Pengembang",
   "apps.filter.vm_apps": "Aplikasi VM",
   "backend_auth.profile_file_transfer": "Transfer file (hanya tarik)",
   "backend_auth.profile_file_transfer_rw": "Transfer file (dua arah)",

@@ -2397,7 +2397,7 @@ impl EntityApp {
             // The rule is not new — it is the one stated 300 lines up for this
             // very config (*"we read it from the durable tree (L1
             // `get_entity_async`, not the cold cache mirror)"*) and in
-            // `tree_listing_async`'s doc comment for listings. The nav state
+            // `tree_children_async`'s doc comment for listings. The nav state
             // never got it.
             //
             // Placement is load-bearing, both ends:

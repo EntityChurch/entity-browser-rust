@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tiles</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0; display: grid; place-items: center; height: 100vh; }
+  canvas { border: 1px solid currentColor; }
+</style>
+</head>
+<body>
+<canvas id="c" width="240" height="240"></canvas>
+<script>
+  // A fixed 4x4 checker. Deterministic: no clock, no randomness, no network.
+  var g = document.getElementById('c').getContext('2d');
+  for (var y = 0; y < 4; y++) {
+    for (var x = 0; x < 4; x++) {
+      g.fillStyle = (x + y) % 2 ? '#404040' : '#c0c0c0';
+      g.fillRect(x * 60, y * 60, 60, 60);
+    }
+  }
+</script>
+</body>
+</html>

@@ -63,6 +63,12 @@ pub mod catalog;
 pub mod category;
 pub mod datasets;
 pub mod detail;
+/// `APP-EXCHANGE-1` leg one's committed publisher corpus, read back through the
+/// consumer's own two hops. Test-only: nothing in the product reads
+/// `tests/fixtures/`, and a module that compiled into the binary would put a
+/// path to the source tree in a shipped artifact.
+#[cfg(test)]
+pub mod exchange_fixture;
 pub mod foreign;
 pub mod format;
 pub mod identity;

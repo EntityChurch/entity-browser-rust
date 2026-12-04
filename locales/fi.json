@@ -88,6 +88,8 @@
   "apps.sources_mine": "Tämä profiili",
   "apps.browse_note": "Katselet jonkun toisen luetteloa. Mitään siitä ei ole lisätty sovelluksiisi.",
   "apps.filter.tools": "Työkalut",
+  "apps.filter.media": "Media",
+  "apps.filter.developer": "Kehittäjä",
   "apps.filter.vm_apps": "VM-sovellukset",
   "backend_auth.profile_file_transfer": "Tiedostonsiirto (vain nouto)",
   "backend_auth.profile_file_transfer_rw": "Tiedostonsiirto (kaksisuuntainen)",

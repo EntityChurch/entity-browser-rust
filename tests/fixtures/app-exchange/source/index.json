@@ -1,0 +1,20 @@
+[
+  {
+    "id": "notepad",
+    "name": "Notepad",
+    "description": "A one-file note taker. Saves to the app's own entity.",
+    "saves": true,
+    "type": "tool",
+    "category": "utility",
+    "glyph": "📝"
+  },
+  {
+    "id": "tiles",
+    "name": "Tiles",
+    "description": "A canvas puzzle. Keeps no state.",
+    "saves": false,
+    "type": "canvas-game",
+    "category": "puzzle",
+    "glyph": "🧩"
+  }
+]

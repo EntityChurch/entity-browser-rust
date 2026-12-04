@@ -285,7 +285,7 @@ impl MirrorReport {
 /// of a user override is still a user override, and restamping it would let the
 /// next boot silently replace it.
 ///
-/// **`tree_listing_async` / `get_entity_async`, not their sync twins — AP41.**
+/// **`tree_children_async` / `get_entity_async`, not their sync twins — AP41.**
 /// The sync pair answers from the per-prefix cache mirror, which at spawn is not
 /// primed for a peer nobody has subscribed. This is a spawn-path pass with no
 /// frame budget to protect.
@@ -446,10 +446,15 @@ pub async fn list_origins_async(
     our_peer_id: &str,
 ) -> Result<Vec<(String, String, String)>, String> {
     let prefix = app_paths::site_origins_prefix(APP_ID, our_peer_id);
+    // `B-93`(2): flat prefix, every child a leaf binding — complete on both
+    // arms, so no `directories_visible` branch. The `target.contains('/')` skip
+    // below was the old recursive shape's guard and is now redundant; it stays
+    // as a cheap assertion that the shape has not moved under us.
     let listing = peers
-        .tree_listing_async(our_peer_id, &prefix)
+        .tree_children_async(our_peer_id, &prefix)
         .await
-        .map_err(|e| format!("origin listing: {e}"))?;
+        .map_err(|e| format!("origin listing: {e}"))?
+        .entries;
     let mut out: std::collections::BTreeMap<String, (String, String)> =
         std::collections::BTreeMap::new();
     for entry in listing {

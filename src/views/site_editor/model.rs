@@ -413,16 +413,26 @@ impl SiteEditorModel {
     /// site.
     pub fn delete_site(&self, peers: &Peers, peer_id: &str, site_id: &str) {
         let prefix = paths::site_prefix(peer_id, site_id);
-        // The sync `tree_listing` here is DELIBERATE, and swapping it for
-        // `tree_listing_async` is a known trap — tried, measured, reverted
-        // (2026-08-13 third session). The standing advice was that an
+        // The sync `tree_listing` here is DELIBERATE, and swapping it for the
+        // async listing is a known trap — tried, measured, reverted
+        // (2026-08-13 third session).
+        //
+        // ⭐ `B-93`(2): **this comment is the EARLIEST of the three places we
+        // wrote the two-semantics finding down** (here 2026-08-13,
+        // `peer_supersession.rs` 2026-09-22, then a browser probe 2026-11-05
+        // after a packet had been spent asking a sibling seat). The async
+        // immediate-children read is now `tree_children_async` and says so in
+        // its own name; the raw asymmetric one is `tree_scan_async` and has
+        // exactly one licensed caller. `AP87`.
+        //
+        // The standing advice was that an
         // enumeration deciding a delete should be an authoritative round-trip
         // rather than a cache read, which is true in principle; the problem is
         // that the two are **not the same operation**:
         //
         //   - sync `tree_listing` → `cache_list` → `path.starts_with(prefix)`:
         //     a RECURSIVE scan, every descendant at any depth.
-        //   - `tree_listing_async` → L1 `List` → `handle_listing`: the
+        //   - `tree_children_async` → L1 `List` → `handle_listing`: the
         //     IMMEDIATE CHILDREN only ("List children under prefix").
         //
         // A site is `…/sites/{id}/manifest` plus `…/sites/{id}/pages/**`, so

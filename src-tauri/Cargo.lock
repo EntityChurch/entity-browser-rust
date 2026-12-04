@@ -1111,6 +1111,7 @@ dependencies = [
  "entity-crypto",
  "entity-ecf",
  "entity-entity",
+ "entity-handler",
  "entity-hash",
  "entity-peer",
  "entity-signaling",

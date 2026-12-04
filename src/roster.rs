@@ -164,16 +164,21 @@ pub fn read_roster(peers: &Peers) -> Vec<RosterEntry> {
 /// Worker sync mirror only sees subscribed prefixes, so a sync read of the
 /// (unwatched) roster prefix returns silently empty
 /// (`feedback_worker_cache_get_needs_subscription`). This routes through the
-/// L1 `List` round-trip (`Peers::tree_listing_async`) + per-entry
+/// L1 `List` round-trip (`Peers::tree_children_async`) + per-entry
 /// `get_entity_async`, which are subscription-independent.
+///
+/// ✅ **`B-93`(2): the roster prefix is FLAT** — every child is a leaf binding
+/// one level down — so the immediate-children listing is complete on **both**
+/// arms and this must not branch on `directories_visible`. The converse half of
+/// the rule: an uncovered directory read is not automatically a defect.
 ///
 /// Sorted by peer id. Decode failures drop the offending entry with a warn.
 #[allow(dead_code)] // Brick 3: reconcile gate + backfill; Brick 4: boot-flip spawn source
 pub async fn read_roster_async(peers: &Peers) -> Vec<RosterEntry> {
     let sys = peers.system_peer_id().to_string();
     let prefix = app_paths::roster_prefix(app_paths::APP_ID, &sys);
-    let mut entries = match peers.tree_listing_async(&sys, &prefix).await {
-        Ok(e) => e,
+    let mut entries = match peers.tree_children_async(&sys, &prefix).await {
+        Ok(l) => l.entries,
         Err(err) => {
             tracing::warn!(error = %err, "read_roster_async: list failed; treating roster as empty");
             return Vec::new();

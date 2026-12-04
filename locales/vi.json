@@ -87,6 +87,8 @@
   "apps.sources_mine": "Hồ sơ này",
   "apps.browse_note": "Bạn đang xem danh mục của người khác. Không có gì ở đây được thêm vào ứng dụng của bạn.",
   "apps.filter.tools": "Công cụ",
+  "apps.filter.media": "Đa phương tiện",
+  "apps.filter.developer": "Nhà phát triển",
   "apps.filter.vm_apps": "Ứng dụng VM",
   "backend_auth.profile_file_transfer": "Truyền tệp (chỉ tải về)",
   "backend_auth.profile_file_transfer_rw": "Truyền tệp (hai chiều)",

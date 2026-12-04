@@ -88,6 +88,8 @@
   "apps.sources_mine": "Denne profil",
   "apps.browse_note": "Du ser en andens katalog. Intet herfra er føjet til dine apps.",
   "apps.filter.tools": "Værktøjer",
+  "apps.filter.media": "Medier",
+  "apps.filter.developer": "Udvikler",
   "apps.filter.vm_apps": "VM-apps",
   "backend_auth.profile_file_transfer": "Filoverførsel (kun hent)",
   "backend_auth.profile_file_transfer_rw": "Filoverførsel (tovejs)",

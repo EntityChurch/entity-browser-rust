@@ -94,6 +94,14 @@ mod app_files;
 // read and none about a file — when `feed_peer` became the second consumer.
 // Owns the four-outcome split that keeps a 403 from arriving as an absence.
 mod remote_read;
+// ⭐ What extensions a peer has installed, ASKED of the peer — the one primitive
+// the independence constraint needs (install continuation without revision and
+// no surface may notice from our build). Staged: the model, the cross-peer
+// prefix and the drift derivation have gates; the surfaces that will read it are
+// `B-97`. The local instrument cannot answer for a backend-hosted or remote
+// peer, which is why the prefix here is the load-bearing half.
+#[allow(dead_code)]
+mod composition;
 mod share;
 // The applications domain's foundational atom (`APP-CONVENTION-REFERENCE`) and
 // the percent-encoding both it and `session_config` read. `entity_ref` mints no
@@ -283,6 +291,9 @@ mod watchdog;
 mod watchdog_policy;
 mod frame_wedge;
 mod tree_click;
+// `B-93`(2) — the immediate-children listing semantics, and the arm flag that
+// says whether this arm could see a directory-shaped child at all.
+mod tree_children;
 #[cfg(target_arch = "wasm32")]
 mod tauri_ipc;
 #[cfg(target_arch = "wasm32")]

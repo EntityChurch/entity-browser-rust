@@ -88,6 +88,8 @@
   "apps.sources_mine": "Este perfil",
   "apps.browse_note": "Você está vendo o catálogo de outra pessoa. Nada daqui foi adicionado aos seus apps.",
   "apps.filter.tools": "Ferramentas",
+  "apps.filter.media": "Multimédia",
+  "apps.filter.developer": "Desenvolvedor",
   "apps.filter.vm_apps": "Apps VM",
   "backend_auth.profile_file_transfer": "Transferência de arquivos (somente baixar)",
   "backend_auth.profile_file_transfer_rw": "Transferência de arquivos (bidirecional)",

@@ -500,7 +500,7 @@ impl ContentSiteModel {
     /// `Peers::get_entity_async` is an L1 round-trip on both arms (Direct: the
     /// store, wrapped ready; Worker: a `Get` to the worker), so unlike the sync
     /// read it does not depend on any prefix having been mirrored. This is the
-    /// same rule `tree_listing_async`'s doc comment already states for listings
+    /// same rule `tree_children_async`'s doc comment already states for listings
     /// and `boot_load` already applies to the session config
     /// (`app.rs`, *"we read it from the **durable** tree (L1 `get_entity_async`,
     /// not the cold cache mirror)"*) — the nav state simply never got it.

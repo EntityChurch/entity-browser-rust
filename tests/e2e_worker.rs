@@ -34207,6 +34207,31 @@ async fn revision_probe_scenario(
          counting in `revision_probe` can both be simplified: {text}"
     );
 
+    // 3c: ⭐ `B-93`'s gate. (2) renamed the two read semantics apart; (1) — the
+    // `WireListingEntry` patch — is what makes the Worker arm able to NAME a
+    // directory-shaped child. This pins the SHAPE rather than a count, which is
+    // the whole point: `n=0 dirs=true` and `n=0 dirs=false` are different
+    // answers, and reading the second as the first is what made
+    // `window_index::sweep_unreachable` a silent no-op on this arm every boot.
+    let want_dirs = if want_arm == "worker" { "dirs=false" } else { "dirs=true" };
+    let children_notes: Vec<&str> = rel["notes"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|n| n.as_str()).filter(|n| n.contains("CHILDREN")).collect())
+        .unwrap_or_default();
+    assert!(
+        !children_notes.is_empty(),
+        "[{label}] the B-93 children reading is missing from the probe report \
+         entirely — the gate cannot fail, which is worse than failing: {text}"
+    );
+    assert!(
+        children_notes.iter().all(|n| n.contains(want_dirs)),
+        "[{label}] expected every children reading to report {want_dirs} on the \
+         {want_arm} arm. ⭐ If this flipped to dirs=true on the worker arm, \
+         `B-93`(1) has LANDED — good news: `ChildListing::directories_visible` \
+         is no longer arm-dependent, `window_index`'s two withholds can go, and \
+         so can this assertion. Readings: {children_notes:?}"
+    );
+
     // 4
     assert_eq!(
         abs["fired"].as_bool(),

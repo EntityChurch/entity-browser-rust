@@ -88,6 +88,8 @@
   "apps.sources_mine": "Bu profil",
   "apps.browse_note": "Başka birinin kataloğuna bakıyorsunuz. Buradan hiçbir şey uygulamalarınıza eklenmedi.",
   "apps.filter.tools": "Araçlar",
+  "apps.filter.media": "Medya",
+  "apps.filter.developer": "Geliştirici",
   "apps.filter.vm_apps": "VM uygulamaları",
   "backend_auth.profile_file_transfer": "Dosya aktarımı (yalnızca çekme)",
   "backend_auth.profile_file_transfer_rw": "Dosya aktarımı (çift yönlü)",

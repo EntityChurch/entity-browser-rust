@@ -87,6 +87,8 @@
   "apps.sources_mine": "このプロファイル",
   "apps.browse_note": "他の人のカタログを見ています。ここから何もあなたのアプリに追加されていません。",
   "apps.filter.tools": "ツール",
+  "apps.filter.media": "メディア",
+  "apps.filter.developer": "開発者",
   "apps.filter.vm_apps": "VMアプリ",
   "backend_auth.profile_file_transfer": "ファイル転送（取得のみ）",
   "backend_auth.profile_file_transfer_rw": "ファイル転送（双方向）",

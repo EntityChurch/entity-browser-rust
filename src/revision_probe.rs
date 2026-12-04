@@ -39,29 +39,33 @@
 //! ## Arm-agnostic by construction
 //!
 //! Every step goes through `Peers` L1 (`execute`, `put_and_wait`,
-//! `tree_listing_async`) — never `store()` and never the sync `tree_listing`,
+//! `tree_scan_async` / `tree_children_async`) — never `store()` and never the
+//! sync `tree_listing`,
 //! whose Worker mirror only sees subscribed prefixes and would return silently
 //! empty for `system/revision/`. So the same code answers for Direct and for
 //! `?worker=1`, which is the half of the row that could not be reasoned about:
 //! on the Worker arm the tree, the hook and the handler all live inside the
 //! worker.
 //!
-//! ## ⏳ The interim, and the finding under it
+//! ## ✅ `K-17` landed, and the interim under it is gone
 //!
-//! [`config_params`] hand-encodes what `entity_sdk::revision`'s own
+//! [`config_params`] used to hand-encode what `entity_sdk::revision`'s own
 //! `build_config_params` builds — because **`RevisionOps` is constructed from a
 //! `&PeerContext`, which the Worker arm does not have.** Every op in that module
 //! is a params builder plus a result decoder over `execute`; nothing in it is
-//! arm-specific, and it is still unreachable from here. ⚠ **That is `K-13`'s
+//! arm-specific, and all of it was unreachable from here. ⚠ **That was `K-13`'s
 //! shape a third time** (content: readable by hash, not writable; `local/files`:
-//! writable, not readable; revision: typed for one arm only) — routed as `K-17`.
-//! Delete this function when the builders are reachable; the grep is
-//! `config_params`.
+//! writable, not readable; revision: typed for one arm only) — routed as `K-17`,
+//! answered by promoting the **vocabulary** rather than adding a dispatch trait,
+//! and committed upstream. ⇒ **one expression now**, verified `pub` at the pin.
 //!
-//! The hand-encoding is **gated against the real handler, natively**
-//! (`our_hand_built_config_params_are_accepted_by_the_real_handler`) rather than
-//! against the private encoder we cannot call — which is the stronger end of the
-//! contract anyway: the bytes are judged by their consumer.
+//! ⭐ **The gate stays, and it is the stronger end of the contract.**
+//! `the_config_params_we_send_are_accepted_by_the_real_handler` drives the
+//! bytes through the **real handler** rather than comparing them to an encoder —
+//! so it survived the interim it was written for and still answers the question
+//! that matters: *does the handler accept what we send.* ⚠ Its name says
+//! *hand-built*, which is no longer true; renamed below rather than left to
+//! mislead the next reader into thinking there is a hand-encoder to find.
 
 use entity_entity::Entity;
 use entity_handler::ExecuteOptions;
@@ -75,21 +79,33 @@ pub const PROBE_SUBTREE: &str = "app/entity-browser/probe/revision";
 /// The config's name — the key the handler stores it under.
 const CONFIG_NAME: &str = "b85-probe";
 
-/// ⭐⭐ **Which form the config's `prefix` is written in, and it decides whether
-/// the feature works at all.**
+/// ⭐⭐ **Which form the config's `prefix` is written in. It used to decide
+/// whether the feature worked at all; as of `entity-core-rust` `79f333b` both
+/// forms fire — and this type stays because that is a property worth measuring,
+/// not a resolved anecdote.**
 ///
-/// `engine::canonicalize_prefix` is `prefix.trim_matches('/')`, so an
-/// **absolute** prefix canonicalizes to `{peer_id}/app/…` — *keeping the peer
-/// id* — while `config_matches` compares that canonical against the **bare**
-/// event path (`app/…`, peer-relative). They can never be equal, so an absolute
-/// config matches nothing: `status 200`, a tracking config, a tracked root, and
-/// **no version, ever**.
+/// ⛔ **What it found (`K-19`, fixed).** `engine::canonicalize_prefix` was
+/// `prefix.trim_matches('/')`, so an **absolute** prefix canonicalized to
+/// `{peer_id}/app/…` — *keeping the peer id* — while `config_matches` compared
+/// that canonical against the **bare** event path (`app/…`, peer-relative).
+/// They could never be equal, so an absolute config matched nothing: `status
+/// 200`, a tracking config, a tracked root, and **no version, ever** — and the
+/// absolute form is the one `entity_sdk`'s own doc gives as its example
+/// (*"e.g. `/peer-X/knowledge/`"*), so a consumer following the SDK comment got
+/// the arm that silently did nothing.
 ///
-/// ⛔ **The absolute form is the one `entity_sdk`'s own doc gives as its
-/// example** — *"Storage-path prefix this config applies to (e.g.
-/// `/peer-X/knowledge/`)"*. A consumer following the SDK comment gets the arm
-/// that silently does nothing. ⇒ both forms are measured here, side by side, so
-/// the difference is a number in a gate rather than a paragraph.
+/// ✅ **The fix was wider than the matcher**, and it is the reason to keep
+/// measuring both: one `engine::local_canonical_prefix(prefix, local_peer_id)`
+/// now feeds all **five** sites that read the prefix, including the §6.1
+/// required-exclude validator. ⛔ **That validator was the dangerous one** — it
+/// had been accepting a whole-namespace auto-version config with no excludes,
+/// harmless *only* because the broken matcher made such a config inert, so
+/// fixing the matcher alone would have switched on an unguarded auto-version
+/// over `system/revision/*`.
+///
+/// ⇒ both forms stay measured side by side, so *"a config UI may accept either
+/// spelling"* is a number in a gate rather than a paragraph — and a regression
+/// shows up as the absolute arm going quiet again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrefixForm {
     /// `app/entity-browser/probe/revision/` — peer-relative, which is what
@@ -234,30 +250,37 @@ impl ProbeReport {
     }
 }
 
-/// ⏳ INTERIM — see the module note. Hand-encodes `system/revision/config-params`
-/// the way `entity_sdk::revision::build_config_params` does, because that
-/// function and `RevisionOps` are reachable only through a `&PeerContext` and
-/// the Worker arm has none.
+/// `system/revision/config-params` for a `config set` — **the SDK's own
+/// builder** (`entity_sdk::revision::build_config_params`, `pub` since `K-17`).
 ///
-/// Field order is ECF-sorted, as the handler's reader expects: within `config`,
-/// `auto_version` … `prefix`; at the top level `action`, `config`, `name`.
-/// ⚠ `exclude` / `exclude_types` are **omitted when empty**, matching the SDK —
-/// and that is also the `O(1)` fast path (the engine adopts the tracked root
-/// directly only when both are empty; a filtered config pays a trie build per
-/// write).
+/// ✅ **The hand-encoder this replaced is deleted.** It existed only because the
+/// builder was private and `RevisionOps` is constructed from a `&PeerContext`
+/// the Worker arm does not have — so the probe, which has to answer for both
+/// arms, could not call it. `K-17`'s patch promoted the **vocabulary** (21
+/// revision + 6 continuation params-builders and result-decoders) rather than
+/// adding a dispatch trait, precisely so a consumer with no `PeerContext` can
+/// still build the right bytes. This call is what that was for.
+///
+/// ⚠ **`exclude` / `exclude_types` stay empty, and that is a measurement not a
+/// default:** the engine adopts the tracked root directly only when both are
+/// empty, so an empty pair is the `O(1)` fast path and a filtered config pays a
+/// trie build per write. The builder omits both keys when empty, which is what
+/// the handler's reader expects.
 pub fn config_params(name: &str, prefix: &str, auto_version: bool) -> Entity {
-    use entity_ecf::{text, to_ecf};
-    let config = ciborium::Value::Map(vec![
-        (text("auto_version"), ciborium::Value::Bool(auto_version)),
-        (text("prefix"), text(prefix)),
-    ]);
-    let data = to_ecf(&ciborium::Value::Map(vec![
-        (text("action"), text("set")),
-        (text("config"), config),
-        (text("name"), text(name)),
-    ]));
-    Entity::new("system/revision/config-params", data)
-        .expect("config-params entity construction is infallible")
+    entity_sdk::revision::build_config_params(
+        name.to_string(),
+        "set",
+        Some(entity_sdk::revision::RevisionConfigInput {
+            prefix: prefix.to_string(),
+            auto_version,
+            merge_order: None,
+            oscillation_depth: None,
+            exclude: Vec::new(),
+            exclude_types: Vec::new(),
+            checkout_under_auto_version: None,
+        }),
+        None,
+    )
 }
 
 /// ⏳ INTERIM, as above — the delete half, so the probe cleans up after itself.
@@ -344,10 +367,16 @@ async fn head_hash(peers: &Peers, peer_id: &str, head_path: &str) -> Option<Stri
 
 /// The listing-based reading, kept for the comparison above. Returns how many
 /// `…/head` bindings a LIST under the revision prefix can see.
+///
+/// ⭐ **`tree_scan_async` on purpose, and this is the one caller licensed to use
+/// it** (`B-93`(2)). The whole value of this reading is that it is the *raw*
+/// arm-asymmetric read — recursive on Direct, immediate-children-minus-hashless
+/// on Worker — so it can disagree with the `get` beside it. Switching it to
+/// `tree_children_async` would make both arms answer 0 and delete the evidence.
 async fn heads_by_list(peers: &Peers, peer_id: &str) -> usize {
     let prefix = format!("/{peer_id}/system/revision/");
     peers
-        .tree_listing_async(peer_id, &prefix)
+        .tree_scan_async(peer_id, &prefix)
         .await
         .map(|entries| entries.iter().filter(|e| e.path.ends_with("/head")).count())
         .unwrap_or(0)
@@ -412,6 +441,64 @@ pub async fn run_one(peers: &Peers, peer_id: &str, prefix_form: PrefixForm) -> P
         report.control_status,
         if report.trustworthy() { "refused, as it must be" } else { "ACCEPTED, so this arm's statuses mean nothing" }
     ));
+
+    // ── 0b: ⭐ THE COMPOSITION READING — is this extension installed on THIS
+    // PEER, asked of the peer rather than inferred from our build?
+    //
+    // `B-96`/`B-97`. The operator's constraint is that these are **independent
+    // extensions**: revision without history, continuation without either, and
+    // no particular peer or setup required. Our default build happens to bundle
+    // all of them, which is exactly why a surface must never read its own
+    // `Cargo.toml` to decide what a peer can do. `discover_handlers` is the
+    // runtime answer, it is per-peer, and it is **operation-granular** — so a
+    // peer carrying a partial build is distinguishable from one carrying none.
+    //
+    // ⚠ Recorded as a reading rather than asserted here: whether the extension
+    // handlers actually appear in that listing on BOTH arms is a measurement,
+    // and the whole design rests on it.
+    let handlers = peers.discover_handlers_async(peer_id).await;
+    report.notes.push(match &handlers {
+        Ok(hs) => {
+            let mut installed: Vec<String> = Vec::new();
+            for probe in ["system/revision", "system/history", "system/continuation"] {
+                match hs.iter().find(|h| h.pattern == probe) {
+                    Some(h) => installed.push(format!("{probe}={}ops", h.operations.len())),
+                    None => installed.push(format!("{probe}=ABSENT")),
+                }
+            }
+            // ⭐ The full pattern roster, sorted. The COUNT differs per arm
+            // (measured: 24 Direct / 34 Worker), and a count cannot say which
+            // handlers those are — so record the roster, not the number. Same
+            // rule as `B-93`: a surface that counts and one that shows must
+            // agree, and building the first is how you learn the second was
+            // wrong (`AP83`).
+            let mut roster: Vec<&str> = hs.iter().map(|h| h.pattern.as_str()).collect();
+            roster.sort_unstable();
+            roster.dedup();
+            // And the ops of the three, spelled out — a count of 17 against a
+            // spec that declares 19 names nothing; the two absent ones do.
+            let ops_of = |pat: &str| -> String {
+                hs.iter()
+                    .find(|h| h.pattern == pat)
+                    .map(|h| {
+                        let mut o = h.operations.clone();
+                        o.sort_unstable();
+                        o.join(",")
+                    })
+                    .unwrap_or_else(|| "-".into())
+            };
+            format!(
+                "composition by discover_handlers ({} handlers on this peer): {} || roster: {} || revision ops: {} || continuation ops: {} || history ops: {}",
+                hs.len(),
+                installed.join(" · "),
+                roster.join(" "),
+                ops_of("system/revision"),
+                ops_of("system/continuation"),
+                ops_of("system/history"),
+            )
+        }
+        Err(e) => format!("composition by discover_handlers: UNANSWERED ({e}) — not the same as absent"),
+    });
 
     // ── 1: the config
     let set = peers
@@ -507,7 +594,7 @@ pub async fn run_one(peers: &Peers, peer_id: &str, prefix_form: PrefixForm) -> P
     .into_iter()
     .flatten()
     {
-        let entries = peers.tree_listing_async(peer_id, &p).await;
+        let entries = peers.tree_scan_async(peer_id, &p).await;
         let (n, shown) = match &entries {
             Ok(e) => (
                 e.len(),
@@ -516,6 +603,34 @@ pub async fn run_one(peers: &Peers, peer_id: &str, prefix_form: PrefixForm) -> P
             Err(e) => (0, format!("error: {e}")),
         };
         report.notes.push(format!("{label} bindings after config set: {n} [{shown}]"));
+
+        // ⭐ `B-93`(2)'s gate, recorded beside the raw reading rather than
+        // replacing it: the SAME prefix through the immediate-children
+        // semantics. This records a SHAPE, not a count — `dirs=false` is the
+        // Worker arm admitting it cannot see a directory-shaped child, which is
+        // the fact `B-93`(1) flips. A reading of `n=0 dirs=true` and one of
+        // `n=0 dirs=false` are different answers, and conflating them is the
+        // whole defect.
+        let children = peers.tree_children_async(peer_id, &p).await;
+        let kids = match &children {
+            Ok(l) => format!(
+                "n={} dirs={} [{}]",
+                l.entries.len(),
+                l.directories_visible,
+                l.entries
+                    .iter()
+                    .take(4)
+                    .map(|c| format!(
+                        "{}{}",
+                        c.name(),
+                        if c.is_directory_shaped() { "/" } else { "" }
+                    ))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Err(e) => format!("error: {e}"),
+        };
+        report.notes.push(format!("{label} CHILDREN (B-93 gate): {kids}"));
     }
 
     // The head's exact path, from the handler's own answer.
@@ -648,19 +763,31 @@ pub fn reports_to_json(reports: &[ProbeReport]) -> String {
 mod tests {
     use super::*;
 
-    /// ⭐⭐ The gate on the hand-encoded params, and it is deliberately NOT a
-    /// byte comparison against the SDK's builder — that function is private and
-    /// cannot be called from here. It dispatches them to **the real
-    /// `system/revision:config` handler** and requires acceptance, which is the
-    /// stronger end of the contract: the bytes are judged by their consumer, so
-    /// a field the handler's reader stopped accepting fails here rather than in
-    /// a browser where the only symptom is a feature that quietly does nothing.
+    /// ⭐⭐ **The config params reach the real handler and are accepted.**
     ///
-    /// ⚠ If this test ever fails with a 4xx after a kernel bump, the encoding
-    /// moved — re-read `entity_sdk::revision::encode_revision_config` and fix
-    /// `config_params`, do not relax the assertion.
+    /// Written as the gate on a hand-encoder (now deleted — `K-17` made
+    /// `build_config_params` reachable) and **kept unchanged, because it was
+    /// never a comparison against the builder in the first place.** It
+    /// dispatches to the real `system/revision:config` handler and requires
+    /// acceptance, which is the stronger end of the contract: the bytes are
+    /// judged by their consumer, so a field the handler's reader stopped
+    /// accepting fails here rather than in a browser where the only symptom is a
+    /// feature that quietly does nothing.
+    ///
+    /// ⭐ That is why it survived the thing it was written for. **A gate aimed at
+    /// the consumer outlives the implementation it was written to watch** — one
+    /// aimed at the encoder would have been deleted with it, or worse, kept as a
+    /// tautology comparing the SDK to itself.
+    ///
+    /// ⚠ If this ever fails with a 4xx after a kernel bump, the **handler's
+    /// reader** moved, not us — re-read it before touching
+    /// [`config_params`], which is now one call.
+    ///
+    /// ⚠ **Renamed from `our_hand_built_config_params_are_accepted_by_the_real_handler`**:
+    /// nothing is hand-built any more, and a name that says otherwise sends the
+    /// next reader looking for an encoder that is not there.
     #[tokio::test]
-    async fn our_hand_built_config_params_are_accepted_by_the_real_handler() {
+    async fn the_config_params_we_send_are_accepted_by_the_real_handler() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
         let prefix = format!("/{pid}/{PROBE_SUBTREE}/");
@@ -740,16 +867,54 @@ mod tests {
             rel.to_json()
         );
 
-        // ⛔⛔ And the absolute form does NOT — the form the SDK's own doc gives
-        // as its example. `canonicalize_prefix` keeps the peer id;
-        // `config_matches` compares against the bare path. 200, a tracking
-        // config, a tracked root, and no version ever.
+        // ✅✅ **AND SO DOES THE ABSOLUTE FORM, AS OF `entity-core-rust`
+        // `79f333b` — `K-19` IS FIXED, and this assertion is the inversion of
+        // the one that found it.**
+        //
+        // It used to assert `!abs.fired()`: `canonicalize_prefix` kept the peer
+        // id while `config_matches` compared against the bare path, so an
+        // absolute prefix — **the form the SDK's own doc gives as its example** —
+        // got a 200, a tracking config, a tracked root and *no version, ever*.
+        // That assertion went red the moment their fix landed, with the message
+        // *"drop the absolute arm, close `K-19`, and delete this assertion"*, and
+        // this is that instruction carried out. ⭐ **A gate that tells the next
+        // session what to do when it goes green is worth more than one that only
+        // fails.**
+        //
+        // ⚠ **Inverted rather than deleted, and the arm stays.** Both forms
+        // firing is the property a config UI depends on — a surface that accepts
+        // the wrong spelling must not silently version nothing — and it is
+        // cheaper to keep measuring than to re-derive. ⭐ **This is also the leg
+        // of their §5.2 prediction we can actually measure here**: they predicted
+        // *"3/3 on all three legs"*; this is the native Direct leg, 3-for-3 and
+        // scoped. The two browser legs are the e2e's and are not claimed by this
+        // test.
         assert!(
-            !abs.fired(),
-            "the absolute prefix form fired — the asymmetry this probe exists to \
-             pin has been FIXED upstream. That is good news: drop the absolute \
-             arm, close K-19, and delete this assertion: {}",
+            abs.fired(),
+            "auto-version did not fire for an ABSOLUTE prefix. `K-19` was fixed at \
+             `entity-core-rust` `79f333b` (one `local_canonical_prefix` feeding all five \
+             sites that read the prefix), so this is a regression upstream and not the \
+             old asymmetry — re-measure against their tip before relaxing anything: {}",
             abs.to_json()
+        );
+
+        // ⛔ **And the two spellings are ONE config, which is the half of their
+        // fix a consumer actually feels.** Their §5.2: *"`project/` and
+        // `/{peer}/project/` now give one config, one tracked root and one
+        // tracking-config."* The probe writes a **separate subtree per form**
+        // precisely so the two arms cannot share a config path — so here the
+        // hashes must DIFFER, and the thing being pinned is that each form
+        // resolved to its own prefix rather than one form matching nothing.
+        let (rel_cfg, abs_cfg) = (
+            rel.config_path_claimed.as_deref().unwrap_or_default(),
+            abs.config_path_claimed.as_deref().unwrap_or_default(),
+        );
+        assert!(
+            !rel_cfg.is_empty() && !abs_cfg.is_empty() && rel_cfg != abs_cfg,
+            "the two prefix forms are measured over DIFFERENT subtrees, so they must resolve \
+             to different configs; sharing one would mean the second `config` set overwrote \
+             the first and we are reading one arm twice (the trap the subtree split exists \
+             for): rel={rel_cfg} abs={abs_cfg}"
         );
 
         // ⛔ The LIST reading, natively: Direct sees the one head binding. The

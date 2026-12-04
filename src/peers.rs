@@ -961,14 +961,22 @@ impl Sdk {
         }
     }
 
-    /// Authoritative async prefix-scan, branched. Direct resolves
-    /// synchronously from the store (the full in-process tree, wrapped in a
-    /// ready future); Worker issues a `List` round-trip. Unlike the sync
-    /// `tree_listing` mirror read, this enumerates prefixes the caller never
-    /// subscribed to on the Worker arm — needed by the boot-time roster read
-    /// and the reconcile gate (the sync mirror returns silently empty there).
+    /// ⛔ **The raw arm-asymmetric prefix read — two different questions, and
+    /// `B-93`(2) renamed it to say so.** Prefer [`Self::tree_children_async`].
+    ///
+    /// | arm | what it returns |
+    /// |---|---|
+    /// | Direct | L0 `store().list()` — a **recursive** scan, full paths, required hash |
+    /// | Worker | L1 `peer.list()` — **immediate children only**, hashless ones dropped on the wire |
+    ///
+    /// Those are not the same answer and never were: measured in the browser at
+    /// core-rust `174a718`, a scan of `/{peer}/system/revision/` returned the
+    /// `{ph}/config` binding *two levels down* on Direct and **nothing at all**
+    /// on Worker. Keeping the method is deliberate — `revision_probe` compares
+    /// the two shapes on purpose, and that comparison is the `B-93` gate — but
+    /// **it is not a read any product path should make.**
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn tree_listing_async(
+    pub fn tree_scan_async(
         &self,
         peer_id: &str,
         prefix: &str,
@@ -983,7 +991,7 @@ impl Sdk {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub fn tree_listing_async(
+    pub fn tree_scan_async(
         &self,
         peer_id: &str,
         prefix: &str,
@@ -995,6 +1003,83 @@ impl Sdk {
             }
             #[cfg(target_arch = "wasm32")]
             Sdk::Worker(w) => Box::pin(w.list_async(peer_id.to_string(), prefix.to_string())),
+        }
+    }
+
+    /// ⭐ **Immediate children of `prefix`, in `EXTENSION-TREE` §2's shape** —
+    /// the specified listing semantics, and the same question on both arms.
+    ///
+    /// Direct folds its recursive L0 answer down with
+    /// [`crate::tree_children::fold_to_children`]; Worker takes the L1 `List`
+    /// round-trip as-is. Both are subscription-independent, so this is safe on
+    /// the boot path where the sync `tree_listing` mirror answers empty.
+    ///
+    /// ⛔ **Branch on `directories_visible` if your prefix's children are
+    /// prefixes.** It is `false` on the Worker arm until `B-93`(1), and the
+    /// entry set is then *bound children only*. `ChildListing::all()` returns
+    /// `None` there rather than an empty slice, which is the distinction whose
+    /// absence made `window_index::sweep_unreachable` a silent no-op.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn tree_children_async(
+        &self,
+        peer_id: &str,
+        prefix: &str,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<crate::tree_children::ChildListing, String>> + Send>,
+    > {
+        match self {
+            Sdk::Direct(pm) => {
+                let entries = pm.tree_listing(peer_id, prefix);
+                let folded = crate::tree_children::fold_to_children(&entries, prefix);
+                Box::pin(async move {
+                    Ok(crate::tree_children::ChildListing {
+                        entries: folded,
+                        directories_visible: true,
+                    })
+                })
+            }
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn tree_children_async(
+        &self,
+        peer_id: &str,
+        prefix: &str,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<crate::tree_children::ChildListing, String>>>,
+    > {
+        match self {
+            Sdk::Direct(pm) => {
+                let entries = pm.tree_listing(peer_id, prefix);
+                let folded = crate::tree_children::fold_to_children(&entries, prefix);
+                Box::pin(async move {
+                    Ok(crate::tree_children::ChildListing {
+                        entries: folded,
+                        directories_visible: true,
+                    })
+                })
+            }
+            #[cfg(target_arch = "wasm32")]
+            Sdk::Worker(w) => {
+                let fut = w.list_async(peer_id.to_string(), prefix.to_string());
+                Box::pin(async move {
+                    let entries = fut.await?;
+                    Ok(crate::tree_children::ChildListing {
+                        entries: entries
+                            .into_iter()
+                            .map(|e| crate::tree_children::ChildEntry {
+                                path: e.path,
+                                hash: Some(e.hash),
+                            })
+                            .collect(),
+                        // ⛔ `WireListingEntry` requires a `content_hash`, so
+                        // the worker host has already dropped every
+                        // directory-shaped child. `B-93`(1) flips this.
+                        directories_visible: false,
+                    })
+                })
+            }
         }
     }
 
@@ -2051,33 +2136,62 @@ impl Peers {
         }
     }
 
-    /// Authoritative async prefix-scan, routed to the peer's owning SDK.
-    /// Works on both arms (Direct = sync store read wrapped ready; Worker =
-    /// `List` round-trip). Use this — not the sync `tree_listing` — to read
-    /// the roster at boot / in the reconcile gate, since the Worker sync
-    /// mirror only sees subscribed prefixes (returns silently empty for the
-    /// roster prefix no window watches).
+    /// ⛔ The raw arm-asymmetric prefix read, routed to the peer's owning SDK —
+    /// **recursive on Direct, immediate-children on Worker.** See
+    /// [`Sdk::tree_scan_async`]; prefer [`Self::tree_children_async`] in
+    /// anything that is not deliberately measuring the difference.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn tree_listing_async(
+    pub fn tree_scan_async(
         &self,
         peer_id: &str,
         prefix: &str,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<LocationEntry>, String>> + Send>>
     {
         match self.sdk_for(peer_id) {
-            Ok(sdk) => sdk.tree_listing_async(peer_id, prefix),
+            Ok(sdk) => sdk.tree_scan_async(peer_id, prefix),
             Err(e) => Box::pin(async move { Err(e.to_string()) }),
         }
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub fn tree_listing_async(
+    pub fn tree_scan_async(
         &self,
         peer_id: &str,
         prefix: &str,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<LocationEntry>, String>>>> {
         match self.sdk_for(peer_id) {
-            Ok(sdk) => sdk.tree_listing_async(peer_id, prefix),
+            Ok(sdk) => sdk.tree_scan_async(peer_id, prefix),
+            Err(e) => Box::pin(async move { Err(e.to_string()) }),
+        }
+    }
+
+    /// ⭐ Immediate children of `prefix` — the `EXTENSION-TREE` §2 listing, the
+    /// same question on both arms, and subscription-independent so it is safe
+    /// on the boot path. See [`Sdk::tree_children_async`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn tree_children_async(
+        &self,
+        peer_id: &str,
+        prefix: &str,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<crate::tree_children::ChildListing, String>> + Send>,
+    > {
+        match self.sdk_for(peer_id) {
+            Ok(sdk) => sdk.tree_children_async(peer_id, prefix),
+            Err(e) => Box::pin(async move { Err(e.to_string()) }),
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn tree_children_async(
+        &self,
+        peer_id: &str,
+        prefix: &str,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<crate::tree_children::ChildListing, String>>>,
+    > {
+        match self.sdk_for(peer_id) {
+            Ok(sdk) => sdk.tree_children_async(peer_id, prefix),
             Err(e) => Box::pin(async move { Err(e.to_string()) }),
         }
     }

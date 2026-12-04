@@ -88,6 +88,8 @@
   "apps.sources_mine": "Denne profilen",
   "apps.browse_note": "Du ser katalogen til noen andre. Ingenting herfra er lagt til appene dine.",
   "apps.filter.tools": "Verktøy",
+  "apps.filter.media": "Medier",
+  "apps.filter.developer": "Utvikler",
   "apps.filter.vm_apps": "VM-apper",
   "backend_auth.profile_file_transfer": "Filoverføring (kun henting)",
   "backend_auth.profile_file_transfer_rw": "Filoverføring (toveis)",

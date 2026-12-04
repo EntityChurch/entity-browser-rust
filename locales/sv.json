@@ -88,6 +88,8 @@
   "apps.sources_mine": "Den här profilen",
   "apps.browse_note": "Du tittar på någon annans katalog. Inget härifrån har lagts till i dina appar.",
   "apps.filter.tools": "Verktyg",
+  "apps.filter.media": "Medier",
+  "apps.filter.developer": "Utvecklare",
   "apps.filter.vm_apps": "VM-appar",
   "backend_auth.profile_file_transfer": "Filöverföring (endast hämta)",
   "backend_auth.profile_file_transfer_rw": "Filöverföring (tvåvägs)",

@@ -89,6 +89,8 @@
   "apps.sources_mine": "Ten profil",
   "apps.browse_note": "Przeglądasz katalog kogoś innego. Nic z tego nie zostało dodane do twoich aplikacji.",
   "apps.filter.tools": "Narzędzia",
+  "apps.filter.media": "Multimedia",
+  "apps.filter.developer": "Programista",
   "apps.filter.vm_apps": "Aplikacje VM",
   "backend_auth.profile_file_transfer": "Transfer plików (tylko pobieranie)",
   "backend_auth.profile_file_transfer_rw": "Transfer plików (dwukierunkowy)",

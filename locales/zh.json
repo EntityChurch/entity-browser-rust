@@ -87,6 +87,8 @@
   "apps.sources_mine": "此配置文件",
   "apps.browse_note": "你正在查看别人的目录。其中没有任何内容被添加到你的应用中。",
   "apps.filter.tools": "工具",
+  "apps.filter.media": "媒体",
+  "apps.filter.developer": "开发者",
   "apps.filter.vm_apps": "VM 应用",
   "backend_auth.profile_file_transfer": "文件传输（仅拉取）",
   "backend_auth.profile_file_transfer_rw": "文件传输（双向）",

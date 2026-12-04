@@ -18,8 +18,20 @@
 //! | `music`  | fine `audio`, `music` |
 //! | `art`    | fine `art` |
 //! | `tools`  | fine `utility`, `productivity` |
+//! | `media`  | fine `media` |
+//! | `developer` | fine `developer` |
 //! | `vm_apps` | fine `virtual-machine` — rendered "VM-Apps" |
 //! | `other`  | anything else, including an entry with no category at all |
+//!
+//! ⭐ **`media` and `developer` were added 2026-11-06 (`B-100`), and how we
+//! learned we needed them is the lesson.** They had been falling into `other`
+//! across five of `entity-apps`' 55 releases, and the only detector in the
+//! system was **a packet from the publisher asking us about it** — `AP77`: a
+//! check keyed on an identifier (this `match`) goes blind when the population
+//! moves and prints like a clean run. So the arms are half the fix and
+//! [`unmapped_category`] is the other half: the publish path now reports a
+//! chip-deciding value the fold does not place, at the one moment the publisher
+//! is looking at the output.
 //!
 //! **Set wins over category for games, deliberately.** A rhythm game published
 //! into the `games` set with `category: "music"` is a game — filing it under
@@ -43,6 +55,8 @@ pub const GAMES: &str = "games";
 pub const MUSIC: &str = "music";
 pub const ART: &str = "art";
 pub const TOOLS: &str = "tools";
+pub const MEDIA: &str = "media";
+pub const DEVELOPER: &str = "developer";
 pub const VM_APPS: &str = "vm_apps";
 pub const OTHER: &str = "other";
 
@@ -52,9 +66,16 @@ pub const ALL: &str = "all";
 
 /// Display order of the coarse chips. `other` is last because it is a
 /// remainder, not a category.
-pub const COARSE_ORDER: &[&str] = &[GAMES, MUSIC, ART, TOOLS, VM_APPS, OTHER];
+pub const COARSE_ORDER: &[&str] =
+    &[GAMES, MUSIC, ART, TOOLS, MEDIA, DEVELOPER, VM_APPS, OTHER];
 
 /// Which coarse chip an entry falls under. See the module table.
+///
+/// ⚠ **`media` and `developer` are identity arms**, and that is not an
+/// accident worth tidying: the publisher's fine vocabulary already uses the
+/// coarse word (measured — `category: "media"` on 2 releases, `"developer"` on
+/// 3), so the fold maps the word to itself. A reader who expects every arm to
+/// rename something will think these are dead.
 pub fn coarse_for(set: &str, category: Option<&str>) -> &'static str {
     if set == paths::GAMES_SET {
         return GAMES;
@@ -63,6 +84,8 @@ pub fn coarse_for(set: &str, category: Option<&str>) -> &'static str {
         "audio" | "music" => MUSIC,
         "art" => ART,
         "utility" | "productivity" => TOOLS,
+        "media" => MEDIA,
+        "developer" => DEVELOPER,
         "virtual-machine" => VM_APPS,
         _ => OTHER,
     }
@@ -150,6 +173,76 @@ pub fn passes(selected: &str, set: &str, category: Option<&str>) -> bool {
     coarse_for(set, category) == selected
 }
 
+/// ⭐ **The fine `category` value this entry carries that NO coarse chip maps**,
+/// or `None` when the fold placed it somewhere it chose.
+///
+/// This is the detector half of `B-100`, and the defect it answers is that we
+/// had **no way to learn a new `category` value had appeared**: `media` and
+/// `developer` folded into [`OTHER`] silently across five of `entity-apps`' 55
+/// releases, and the only detector in the whole system was a packet from the
+/// publisher telling us. That is `AP77` exactly — a check keyed on an
+/// identifier (here the hand-written `match` in [`coarse_for`]) goes blind when
+/// the population moves and prints like a clean run.
+///
+/// ⛔ **So it asks [`coarse_for`], it does not mirror it.** A second list of
+/// "the values we know" beside the first is the same defect with an extra copy:
+/// the arms are the vocabulary, and the only honest question is *"did the fold
+/// place this, or did it fall to the remainder."* Adding an arm to
+/// [`coarse_for`] silences this function with no edit here.
+///
+/// **Two deliberate narrowings, because a report that cries wolf is turned off:**
+///
+/// 1. **An ABSENT or empty category is not reported.** The module table admits
+///    *"an entry with no category at all"* as a legitimate [`OTHER`] member, and
+///    a publisher cannot act on *"add a chip for nothing."* Absence is not a
+///    value, which is the same line [`super::mint::SourceDeclarations::requires`]
+///    draws one field over (`[]` means *none*; absent means *unsaid*).
+/// 2. **Only where the category DECIDES the chip** — i.e. not the `games` set,
+///    where *set wins over category* and a fine label of `holography` still
+///    lands under Games. Reporting there would name values that cost nothing.
+///
+/// ⚠ **What narrowing 2 is blind to, said out loud.** On the §2.4 arm a profile
+/// with no deployed catalog for the publisher puts every app in
+/// [`paths::APPS_SET`] ([`super::launcher::set_for_release`] rule 2), so a
+/// canvas game's `puzzle` DOES decide a chip for a new visitor and lands in
+/// `other`. That is a **grouping** defect with its own ask (`A-113`) and the fix
+/// is the set, not a `puzzle` chip — so it is deliberately not this report's
+/// business. Measured against the real corpus the narrowing costs nothing:
+/// every one of the five unmapped-value releases publishes `type: "tool"`.
+pub fn unmapped_category<'a>(set: &str, category: Option<&'a str>) -> Option<&'a str> {
+    let c = category.filter(|c| !c.is_empty())?;
+    (coarse_for(set, Some(c)) == OTHER).then_some(c)
+}
+
+/// Every fine `category` value in a population that no coarse chip maps, with
+/// how many entries carry each, in **first-seen** order.
+///
+/// ⚠ **The distinct VALUES are the actionable unit, not the entries.** The
+/// publish report collapses mint notes to a count plus the first one spelled
+/// out — correct for 55 copies of one sentence, and it would have hidden
+/// precisely this: *"12 notes, first: iptv"* tells a publisher nothing about
+/// whether there is one new value or four. What a person does with this is add
+/// an arm per value, so the report is per value.
+///
+/// First-seen rather than sorted: the order is the catalog's own, so the first
+/// line of a report names the first app that would have told you.
+pub fn unmapped_in<'a, I>(entries: I) -> Vec<(String, usize)>
+where
+    I: IntoIterator<Item = (&'a str, Option<&'a str>)>,
+{
+    let mut out: Vec<(String, usize)> = Vec::new();
+    for (set, category) in entries {
+        let Some(c) = unmapped_category(set, category) else {
+            continue;
+        };
+        match out.iter_mut().find(|(v, _)| v == c) {
+            Some(slot) => slot.1 += 1,
+            None => out.push((c.to_string(), 1)),
+        }
+    }
+    out
+}
+
 /// The distinct **fine** labels present under one coarse chip, in first-seen
 /// order. Not rendered yet — this is the seam a sub-chip row inside Games
 /// (`cards` · `strategy` · `puzzle` · …) is built from, kept here so the two
@@ -197,12 +290,16 @@ mod tests {
     /// across 33 on 2026-08-19) rather than against an invented set — a mapping
     /// table is only worth anything if its left column is real.
     ///
-    /// ⚠ That left column is still a **hand-typed memory**, not a measurement:
-    /// the corpus lives in `entity-apps/dist/index.json`, another repo, so
-    /// nothing connects this list to what is actually published. The catalog
-    /// has now moved under it twice (`developer` → `virtual-machine`) with this
-    /// test green both times. A gate that reads the real catalog is the durable
-    /// fix and is not this test.
+    /// ⚠ That left column is a **hand-typed memory**, not a measurement: the
+    /// corpus lives in `entity-apps/dist/index.json`, another repo, so nothing
+    /// connects this list to what is actually published. The catalog has now
+    /// moved under it **three** times (`developer`, `virtual-machine`, `media`)
+    /// with this test green every time — which is `AP77` and is what
+    /// [`unmapped_category`] exists to stop. ⇒ **the durable fix is the publish
+    /// path's report, not a test here.** What landed beside it is a dated
+    /// snapshot of the whole measured population
+    /// ([`the_fold_places_every_value_the_real_corpus_publishes`]), which is a
+    /// regression gate and still not a detector.
     #[test]
     fn the_shipped_corpus_folds_into_the_coarse_chips() {
         // games set — every fine label there lands under Games.
@@ -215,6 +312,8 @@ mod tests {
         assert_eq!(coarse_for(paths::APPS_SET, Some("art")), ART);
         assert_eq!(coarse_for(paths::APPS_SET, Some("utility")), TOOLS);
         assert_eq!(coarse_for(paths::APPS_SET, Some("productivity")), TOOLS);
+        assert_eq!(coarse_for(paths::APPS_SET, Some("media")), MEDIA);
+        assert_eq!(coarse_for(paths::APPS_SET, Some("developer")), DEVELOPER);
         assert_eq!(coarse_for(paths::APPS_SET, Some("virtual-machine")), VM_APPS);
     }
 
@@ -319,6 +418,195 @@ mod tests {
         assert!(passes("retro-arcade", paths::APPS_SET, Some("audio")));
         assert!(passes("", paths::GAMES_SET, Some("cards")));
         assert!(!passes(MUSIC, paths::GAMES_SET, Some("cards")));
+    }
+
+    /// ⭐⭐ **The detector, against the population that defeated us** — the
+    /// `(type, category)` pairs `entity-apps` actually publishes, measured
+    /// 2026-11-06 over all 55 entries of their `dist/index.json` at their tip
+    /// `ad14835f5`, not typed from memory and not sampled.
+    ///
+    /// The whole measured population, with counts:
+    ///
+    /// | `type` | `category` | n |
+    /// |---|---|---|
+    /// | `calendar` | `productivity` | 1 |
+    /// | `canvas-game` | `arcade` · `cards` · `puzzle` · `strategy` · `word` | 2·4·5·4·2 |
+    /// | `tool` | `art` · `audio` · `music` · `productivity` · `utility` · `virtual-machine` | 5·7·1·8·8·3 |
+    /// | `tool` | ⛔ **`developer`** | 3 |
+    /// | `tool` | ⛔ **`media`** | 2 |
+    ///
+    /// ⚠ **And it corrects `B-100`'s own row, which conflated two things.** The
+    /// row reads *"`media` (`iptv`, `player`) and `developer` (`code-editor`,
+    /// `runner`, `iade`)"* as though those five were category values; they are
+    /// the app **ids**. The unmapped values are exactly **two** — `media` and
+    /// `developer` — which is why the fold needs two arms rather than five.
+    ///
+    /// ⛔⛔ **What this test is, and what it is NOT.** It is a **dated snapshot**
+    /// of another repo's population, typed into our tree, asserting that the
+    /// fold as it stands today places every value in it. That makes it a
+    /// regression gate — pull the `media` arm and it reds — and it is the
+    /// falsification record: before the two arms landed this same list produced
+    /// `[("developer", 3), ("media", 2)]`, verified by removing them.
+    ///
+    /// ⚠ It is **not** a detector. A snapshot cannot see a value they add
+    /// tomorrow, and a mirrored list is the stale comparand that caused the
+    /// problem in the first place (`D24`, and `entity-apps`' own mirror of it:
+    /// their test held a stale copy of our CSP floor). The live detector is the
+    /// publish path, where the population is actually readable.
+    #[test]
+    fn the_fold_places_every_value_the_real_corpus_publishes() {
+        // One row per measured (type, category) pair, folded through the real
+        // `set_for_type` rather than an assumed set — the pair is what their
+        // index carries and the set is ours to derive.
+        let corpus: &[(&str, &str, usize)] = &[
+            ("calendar", "productivity", 1),
+            ("canvas-game", "arcade", 2),
+            ("canvas-game", "cards", 4),
+            ("canvas-game", "puzzle", 5),
+            ("canvas-game", "strategy", 4),
+            ("canvas-game", "word", 2),
+            ("tool", "art", 5),
+            ("tool", "audio", 7),
+            ("tool", "developer", 3),
+            ("tool", "media", 2),
+            ("tool", "music", 1),
+            ("tool", "productivity", 8),
+            ("tool", "utility", 8),
+            ("tool", "virtual-machine", 3),
+        ];
+        let entries: Vec<(&str, Option<&str>)> = corpus
+            .iter()
+            .flat_map(|(ty, cat, n)| {
+                std::iter::repeat((paths::set_for_type(ty), Some(*cat))).take(*n)
+            })
+            .collect();
+        assert_eq!(entries.len(), 55, "the measured corpus is 55 releases");
+
+        assert_eq!(
+            unmapped_in(entries.iter().copied()),
+            Vec::new(),
+            "every value this corpus publishes now has a chip — pull an arm and this reds"
+        );
+
+        // And the two that earned the arms land on them, by the fine value and
+        // not by anything derived from the ids.
+        assert_eq!(coarse_for(paths::APPS_SET, Some("media")), MEDIA);
+        assert_eq!(coarse_for(paths::APPS_SET, Some("developer")), DEVELOPER);
+
+        // The chip row this corpus draws, counts included — the surface claim,
+        // which the fold alone does not make (`AP83`: a surface that COUNTS and
+        // one that SHOWS must agree).
+        let chips = chips_for(entries.iter().copied());
+        let drawn: Vec<(&str, usize)> = chips.iter().map(|c| (c.key, c.count)).collect();
+        assert_eq!(
+            drawn,
+            vec![
+                (ALL, 55),
+                (GAMES, 17),
+                (MUSIC, 8),
+                (ART, 5),
+                (TOOLS, 17),
+                (MEDIA, 2),
+                (DEVELOPER, 3),
+                (VM_APPS, 3),
+            ],
+            "`other` is EMPTY for this corpus, so its chip is not drawn at all"
+        );
+    }
+
+    /// The two narrowings, each as the case that would make the report lie.
+    ///
+    /// An absent category is a legitimate `other` member and a publisher cannot
+    /// act on it; a `games`-set entry's fine label does not decide its chip, so
+    /// naming it would be noise. Both are the difference between a report
+    /// somebody reads and one somebody turns off.
+    #[test]
+    fn the_detector_is_silent_where_a_report_would_be_noise() {
+        assert_eq!(unmapped_category(paths::APPS_SET, None), None, "absence is not a value");
+        assert_eq!(unmapped_category(paths::APPS_SET, Some("")), None, "nor is empty");
+        assert_eq!(
+            unmapped_category(paths::GAMES_SET, Some("holography")),
+            None,
+            "the set decides a game, so its fine label costs nothing"
+        );
+        // And a mapped value is silent on the arm where it IS the decider.
+        for c in ["audio", "music", "art", "utility", "productivity", "virtual-machine"] {
+            assert_eq!(unmapped_category(paths::APPS_SET, Some(c)), None, "{c} is mapped");
+        }
+        // Nothing but the chip-deciding remainder speaks.
+        assert_eq!(unmapped_category(paths::APPS_SET, Some("holography")), Some("holography"));
+        // An absent category never becomes a row, even mixed in with real ones.
+        assert_eq!(
+            unmapped_in([
+                (paths::APPS_SET, None),
+                (paths::APPS_SET, Some("")),
+                (paths::GAMES_SET, Some("puzzle")),
+                (paths::APPS_SET, Some("holography")),
+            ]),
+            vec![("holography".to_string(), 1)]
+        );
+        assert!(unmapped_in(std::iter::empty()).is_empty());
+    }
+
+    /// ⛔ **The detector is derived from the fold, not from a second list** —
+    /// the property that keeps it from being `AP77` a second time. Adding an arm
+    /// to `coarse_for` must silence the report with no edit in the detector, so
+    /// the check is: every value the fold places is silent, and the ONLY values
+    /// it names are ones `coarse_for` sends to `OTHER`.
+    ///
+    /// Falsifies the "mirrored list" implementation, which would keep reporting
+    /// a value after its arm landed.
+    #[test]
+    fn the_detector_asks_the_fold_so_a_new_arm_silences_it() {
+        for c in ["audio", "music", "art", "utility", "productivity", "virtual-machine", "nope"] {
+            let placed = coarse_for(paths::APPS_SET, Some(c));
+            assert_eq!(
+                unmapped_category(paths::APPS_SET, Some(c)).is_some(),
+                placed == OTHER,
+                "{c}: reported iff the fold sent it to the remainder"
+            );
+        }
+    }
+
+    /// ⭐⭐ **Every chip key has a label in every locale, and nothing else
+    /// checked this.**
+    ///
+    /// Found while adding `media`/`developer` (`B-100`): the view resolves a
+    /// chip's label as `i18n::t(&format!("apps.filter.{}", chip.key))`
+    /// (`dom::games::controls_row`) — a **computed** key, and
+    /// `i18n-callsite-check` reads *literal* call sites only (953 of them). So
+    /// the one contract between this module's roster and the string catalog had
+    /// no enforcement point anywhere: `t()` renders a missing key as the key
+    /// itself, which means a new chip with no string ships a chip reading
+    /// **"media"** in all 30 locales, with `make lint` and `make test` green.
+    ///
+    /// ⚠ Keyed on [`COARSE_ORDER`] + [`ALL`] — the **roster**, derived — not on
+    /// a list of keys typed here, which would be the same blindness one file
+    /// over (`AP77`).
+    ///
+    /// ⛔⛔ **Scope, and it is narrower than the first version of this test
+    /// claimed.** It asserts the key is in the **EN base**, and nothing more.
+    /// The first draft looped [`crate::i18n::available_locales`] asserting
+    /// `catalog_has(&loc.id, …)` per locale — and that loop asserted *nothing*,
+    /// because [`crate::i18n::catalog_has`] falls through to the EN map when the
+    /// overlay has no entry, so a locale **missing** the key still answers
+    /// `true`. Caught by deleting `apps.filter.media` from `ja.json`: this test
+    /// stayed green. ⇒ **the 30-locale half belongs to `i18n-locale-check`**,
+    /// which reds on exactly that deletion (*"ja: missing 1 key(s) present in
+    /// the EN base"*), and duplicating it here as a loop that cannot fail is
+    /// worse than not writing it — a check reporting clean while switched off.
+    #[test]
+    fn every_chip_key_has_a_label_in_the_en_base() {
+        let keys: Vec<&str> = COARSE_ORDER.iter().copied().chain([ALL]).collect();
+        assert_eq!(keys.len(), 9, "8 coarse chips + `all`");
+        for key in &keys {
+            let full = format!("apps.filter.{key}");
+            assert!(
+                crate::i18n::catalog_has("en", &full),
+                "{full} is missing from the EN base — the chip would render as {key:?} \
+                 in every locale, and no lint can see it: the view's key is a `format!`"
+            );
+        }
     }
 
     /// The sub-chip seam: fine labels under a coarse chip, deduped, in

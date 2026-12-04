@@ -63,7 +63,9 @@ apps.file.requested 5102d01638b1ea4f translated
 apps.file.sent 59fbbc8411d36ec8 translated
 apps.filter.all 378d07f86771344a translated
 apps.filter.art f90011038172f2cd translated
+apps.filter.developer eda0e751b8f6be8c translated
 apps.filter.games 57037c9c6cc82087 translated
+apps.filter.media c588a5476c8dffa7 translated
 apps.filter.music 19f6b1124d47b0a8 translated
 apps.filter.other fc85ffef1dfe67e5 translated
 apps.filter.tools c5d03ffa97cb3ba2 translated

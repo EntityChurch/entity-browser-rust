@@ -3371,7 +3371,28 @@ these shipped in this repo.
   *Per-diff question:* **if this diff concludes something from a count, what read produced the
   count, and is that read known to work on every arm it will run on? Name the second way you
   checked.**
-  [`src/revision_probe.rs`, `tests/e2e_worker.rs`, `B-85`, `K-20`]
+  ⭐⭐ **SECOND INSTANCE, 2026-11-07, AND THE POLARITY IS INVERTED — WHICH IS WHY IT IS RECORDED HERE
+  AND NOT AS A NEW ENTRY.** `B-98`(2)'s drift gate compares every registered handler's
+  `operations()` against the op list its registry entity advertises. `HandlerRegistry::patterns()`
+  returns **peer-qualified** keys (`/{pid}/system/revision`), so the lookup path built from one
+  became `/{pid}/system/handler//{pid}/system/revision`; **all 24 lookups missed, the drift list came
+  back empty, and the assertion *"no handler disagrees with itself"* was satisfied by a reader that
+  had read nothing.** Where the first instance reported the subject **broken**, this one reported it
+  **clean** — the same defect, and the second is worse, because a false red gets investigated and a
+  false green gets quoted.
+  ⇒ **the generalization, which the first instance did not state:** a measurement whose green means
+  *"I found no instances"* must **print the population it examined**, and where two populations can
+  be derived independently it must **join them and report both one-sided sets** rather than keying
+  one off the other. The rewrite reports *registered-not-advertised* and *advertised-not-registered*
+  separately — and those two cells exposed a whole third class of the defect
+  (`system/content` dispatched bare, advertised as `system/content/*`) that the op comparison alone
+  could never have seen.
+  *Enforcement (second instance):* `composition::tests::the_registry_advertises_what_every_handler_declares`
+  asserts `!advertised.is_empty()` with the message *"the join is broken again, not the kernel"*,
+  asserts the known drift still **reproduces** (so a broken reader cannot pass the
+  nothing-unexpected arm), and `eprintln!`s `dispatchable=` / `advertised=` on every run.
+  [`src/revision_probe.rs`, `tests/e2e_worker.rs`, `src/composition.rs`,
+  `src-tauri/tests/backend_composition.rs`, `B-85`, `B-98`, `K-20`, `K-21`]
 
 - **AP86 — A FIXTURE THAT ADDS DATA MOVES EVERY COMPUTED DEFAULT AFTER IT, NOT JUST ITS OWN
   TEST.** `B-91` needed a workspace with a nested path so a browser gate could press a folder row,

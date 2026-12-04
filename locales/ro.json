@@ -89,6 +89,8 @@
   "apps.sources_mine": "Acest profil",
   "apps.browse_note": "Te uiți la catalogul altcuiva. Nimic de aici nu a fost adăugat la aplicațiile tale.",
   "apps.filter.tools": "Instrumente",
+  "apps.filter.media": "Multimedia",
+  "apps.filter.developer": "Dezvoltator",
   "apps.filter.vm_apps": "Aplicații VM",
   "backend_auth.profile_file_transfer": "Transfer de fișiere (doar descărcare)",
   "backend_auth.profile_file_transfer_rw": "Transfer de fișiere (bidirecțional)",

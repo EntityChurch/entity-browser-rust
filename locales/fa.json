@@ -88,6 +88,8 @@
   "apps.sources_mine": "این نمایه",
   "apps.browse_note": "شما فهرست شخص دیگری را می‌بینید. هیچ‌یک از اینها به برنامه‌های شما افزوده نشده است.",
   "apps.filter.tools": "ابزارها",
+  "apps.filter.media": "رسانه",
+  "apps.filter.developer": "توسعه‌دهنده",
   "apps.filter.vm_apps": "برنامه‌های VM",
   "backend_auth.profile_file_transfer": "انتقال فایل (فقط دریافت)",
   "backend_auth.profile_file_transfer_rw": "انتقال فایل (دوطرفه)",

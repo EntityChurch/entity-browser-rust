@@ -1633,6 +1633,13 @@ pub const EN: &[(&str, Message)] = &[
     ("apps.filter.music", Message::Simple("Music")),
     ("apps.filter.art", Message::Simple("Art")),
     ("apps.filter.tools", Message::Simple("Tools")),
+    // ⭐ Translators: two chips added 2026-11-06. Both name a **kind of app**,
+    // not a person or a file: `media` covers players and streaming (`iptv`,
+    // `player`), and `developer` covers tools you build software with
+    // (`code-editor`, `runner`, `iade`) — so where your language distinguishes
+    // *"development"* from *"a developer"*, the first is meant.
+    ("apps.filter.media", Message::Simple("Media")),
+    ("apps.filter.developer", Message::Simple("Developer")),
     // "VM-Apps" is the genre's name, not a description of it, and it is one
     // label in every locale — `VM` is a technical initialism and the catalog
     // owner named the genre. Allowlisted in `i18n_untranslated_check.py`.

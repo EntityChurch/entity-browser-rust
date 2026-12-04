@@ -88,6 +88,8 @@
   "apps.sources_mine": "یہ پروفائل",
   "apps.browse_note": "آپ کسی اور کی فہرست دیکھ رہے ہیں۔ اس میں سے کچھ بھی آپ کی ایپس میں شامل نہیں کیا گیا۔",
   "apps.filter.tools": "ٹولز",
+  "apps.filter.media": "میڈیا",
+  "apps.filter.developer": "ڈویلپر",
   "apps.filter.vm_apps": "VM ایپس",
   "backend_auth.profile_file_transfer": "فائل منتقلی (صرف حاصل کرنا)",
   "backend_auth.profile_file_transfer_rw": "فائل منتقلی (دو طرفہ)",

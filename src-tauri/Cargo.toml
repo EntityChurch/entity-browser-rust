@@ -76,6 +76,11 @@ tempfile = "3"
 ciborium = "0.2"
 # access_log tests construct DispatchEvent fixtures (params_hash: Hash).
 entity-hash = { path = "../../entity-core-rust/core/hash" }
+# `backend_composition` scopes a cross-peer `system/tree:get` to one resource
+# path, which is an `ExecuteOptions`. `entity-peer` re-exports no handler types,
+# and the backend's own code never needs options — only a test that reads
+# somebody else's tree does.
+entity-handler = { path = "../../entity-core-rust/core/handler" }
 
 # **The WebView's WebRTC switch, and it is not optional for this product.**
 #

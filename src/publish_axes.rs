@@ -400,6 +400,30 @@ impl PublishAxis for AppsAxis<'_> {
         if let Some(first) = notes.first() {
             line.push_str(&format!("\n  apps: ⚠ {} mint note(s), first: {first}", notes.len()));
         }
+        // ⭐ `B-100`'s detector gets its own line **past the collapse above**,
+        // and that is the whole point of it: the collapse prints a count and the
+        // first note, so a run with four new category values and twelve affected
+        // apps reads as *"12 notes, first: iptv"* — which says nothing about how
+        // many arms are missing. The distinct VALUES are what a person acts on.
+        //
+        // ⚠ A report, not a refusal: an unmapped category costs an app its chip,
+        // never its listing. And this is the only detector in the system — the
+        // population lives in the publisher's repo, so no test of ours can see a
+        // value they add tomorrow; a publish is where it is readable, and a
+        // publisher is present to act on it.
+        let unmapped = crate::apps::mint::unmapped_categories(&minted);
+        if !unmapped.is_empty() {
+            let shown = unmapped
+                .iter()
+                .map(|(v, n)| format!("{v} ×{n}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            line.push_str(&format!(
+                "\n  apps: ⚠ {} category value(s) with no launcher chip: {shown} \
+                 — those apps show under \"Other\"; add a coarse arm in apps::category",
+                unmapped.len()
+            ));
+        }
         Ok(Some(line))
     }
 }

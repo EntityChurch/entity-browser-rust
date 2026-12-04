@@ -92,6 +92,8 @@
   "apps.sources_mine": "هذا الملف الشخصي",
   "apps.browse_note": "أنت تنظر إلى فهرس شخص آخر. لم يُضَف أي شيء من هذا إلى تطبيقاتك.",
   "apps.filter.tools": "أدوات",
+  "apps.filter.media": "وسائط",
+  "apps.filter.developer": "المطوّر",
   "apps.filter.vm_apps": "تطبيقات VM",
   "backend_auth.profile_file_transfer": "نقل الملفات (سحب فقط)",
   "backend_auth.profile_file_transfer_rw": "نقل الملفات (باتجاهين)",

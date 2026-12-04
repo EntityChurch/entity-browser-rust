@@ -38,20 +38,21 @@
 /// The `local/files` handler name — what goes after `entity://{peer}/` when
 /// this host executes against a peer that mounts a real directory.
 ///
-/// ⏳ **Ours only because theirs is out of reach on this target.**
-/// `entity_local_files::HANDLER_PATTERN` is the same string, but it lives in
-/// the native-only `handler.rs` (beside `CONFIG_PATH_PREFIX`, which genuinely
-/// is the handler's business), so a wasm32 consumer cannot name it. That is a
-/// one-line move on their side — the constant is a *name*, not an
-/// implementation — and it is routed.
+/// ✅ **THEIRS now, re-exported** (`K-16`, committed upstream, verified here at
+/// `35a098b`: `HANDLER_PATTERN` moved to `types.rs` and the crate root's
+/// `pub use types::{…}` carries **no `cfg`**, so it is reachable on wasm32).
 ///
-/// ⇒ **Retire this the day `HANDLER_PATTERN` is reachable on wasm32**, and
-/// re-export it the way the tags below are. The gate that will notice is
-/// [`our_handler_name_is_the_crates_handler_name`](tests): it compares the two
-/// on native, where both are in scope, so the day the strings diverge **a
-/// native test fails** rather than a remote peer answering `unknown handler` to
-/// a browser nobody is watching.
-pub const HANDLER: &str = "local/files";
+/// ⏳ It was ours for one release, and only because theirs was out of reach:
+/// the constant lived in the native-only `handler.rs` beside `CONFIG_PATH_PREFIX`
+/// (which genuinely *is* the handler's business), so a wasm32 consumer could not
+/// name it. A one-line move on their side, routed as `K-16`, and taken.
+///
+/// ⭐ **The interim's gate did its job and is now redundant by construction.**
+/// `our_handler_name_is_the_crates_handler_name` compared the two strings on
+/// native so a divergence failed a test here rather than a remote peer answering
+/// `unknown handler` to a browser nobody is watching. With one expression there
+/// is nothing left to diverge, which is the only honest reason to delete a gate.
+pub use entity_local_files::HANDLER_PATTERN as HANDLER;
 
 /// The subtree a native peer mounts for *the files it offers to peers*, as the
 /// desktop backend and the cross-impl rigs spell it.
@@ -104,70 +105,67 @@ pub use entity_local_files::{
     TYPE_FILE, TYPE_ROOT_CONFIG, TYPE_WATCHER_CONFIG, TYPE_WATCH_REQUEST, TYPE_WRITE_REQUEST,
 };
 
-// ── ⏳ the READ half, ours as an interim — and the finding behind it ──────────
+// ── the READ half — ✅ `K-15` LANDED, and what stayed is a POLICY not a decoder ─
 //
-// ⭐⭐ **The vocabulary is write-only for exactly the nouns a reader needs**,
-// found by writing increment 1 rather than by reading the crate (`B-75`):
+// ⭐⭐ **The finding that earned `K-15`, kept because it is the reusable part.**
+// Writing `B-75` increment 1 showed the vocabulary was **write-only for exactly
+// the nouns a reader needs**:
 //
-// | record | `to_entity` | decoder |
+// | record | `to_entity` | decoder, before `K-15` |
 // |---|---|---|
 // | `FileData` · `DirectoryData` · `DeletedData` | ✅ | ⛔ **none** |
 // | `DirectoryEntryData` | (private `directory_entry_to_value`) | ⛔ **none** |
 // | `RootConfigData` | ✅ | ✅ `from_entity` |
 // | `WriteRequestData` · `WatchRequestData` | — | ✅ `from_params` |
 //
-// **The direction is the native HANDLER's, and it is the exact mirror of what a
+// **The direction was the native HANDLER's, and it is the exact mirror of what a
 // browser is.** A handler *writes* file and directory entities and *reads*
-// configs and requests. A browser replica reads the file and directory entities
-// somebody else's handler wrote — so the three records with no decoder are the
-// three a replica needs most, and `decode_hash_record` / `value_to_u64` are
-// `pub(crate)`.
+// configs and requests; a browser replica reads the file and directory entities
+// somebody else's handler wrote — so the three records with no decoder were the
+// three a replica needs most. (`K-13`'s shape one domain over, which is why it
+// was routed rather than worked around.)
 //
-// ⚠ **This is `K-13`'s shape one domain over** (`StoreAccess` could read a
-// content-addressed entity and not write one; here the file vocabulary can be
-// written and not read), which is why it is routed rather than treated as a
-// local inconvenience.
+// ✅ **`K-15` is committed upstream and verified here at `35a098b`:**
+// `FileData`/`DirectoryData`/`DeletedData::from_entity`,
+// `DirectoryEntryData::from_value`/`to_value`, `decode_hash_record` and
+// `value_to_u64` are `pub` on every target. ⇒ **our interim decoders are
+// deleted** — `read_file` is now `FileData::from_entity`, and the row decode is
+// `DirectoryEntryData::from_value`. Two expressions of one decoding was `C15`
+// drift with another implementation's bytes on the far end of it.
 //
-// ⛔ **Two expressions of one decoding is `C15` drift**, and the far end of this
-// one is another implementation's bytes — so the interim is **gated against
-// their encoder**, not merely written carefully:
-// [`our_interim_decoders_round_trip_through_their_encoder`](tests) builds every
-// record with *their* `to_entity` and reads it back with *ours*, so the day
-// they change a field name our test fails here instead of a person's file
-// listing coming back empty in a browser.
+// ⛔⛔ **One thing did NOT go, and it is the half worth reading: their
+// `DirectoryData::from_entity` is ALL-OR-NOTHING on `children`.** It collects
+// `DirectoryEntryData::from_value` into a `Result`, so **one malformed row makes
+// the whole directory an `Err`** — and a browser showing a person their files
+// then has an empty listing where it could have shown every other row. That is
+// the opposite of this repo's standing rule (`apps::format::decode_bundle_names`,
+// and `B-69`'s *one publisher's broken manifest costs that app, never the list*).
 //
-// ⏳ **Delete this block when the crate carries the decoders.** The grep that
-// finds it is `read_file`.
+// ⇒ **the split is: the field-level DECODE is theirs, the failure POLICY is
+// ours.** [`read_directory_body`] calls their row decoder and drops a row that
+// does not decode, at a visible `.ok()`. ⚠ **Do not "simplify" this into
+// `DirectoryData::from_entity`** — it is not the same function, and the
+// difference is invisible until somebody's folder is empty. Routed to them as a
+// finding; whichever way they rule, the policy belongs to the surface that has a
+// person in front of it.
 
-/// Read a `local/files/file` entity (§2.1). ⏳ Interim — see the block above.
+/// Read a `local/files/file` entity (§2.1) — **theirs**
+/// ([`FileData::from_entity`], `K-15`).
+///
+/// ⭐ Strictly better than the interim this replaced: `path`, `size` and
+/// `content` are **required**, where ours defaulted the first two. A file row
+/// with no `path` and `size: 0` is a nameless empty file in a listing, which is
+/// a worse answer than an error — and the strictness is the spec's, not a choice
+/// either of us made.
 pub fn read_file(entity: &entity_entity::Entity) -> Result<FileData, String> {
-    use entity_ecf::ValueExt;
-    if entity.entity_type != TYPE_FILE {
-        return Err(format!("not a {TYPE_FILE}: {}", entity.entity_type));
-    }
-    let v: ciborium::Value =
-        ciborium::from_reader(entity.data.as_slice()).map_err(|e| format!("cbor: {e}"))?;
-    let content = v
-        .get("content")
-        .ok_or_else(|| "a file with no content hash".to_string())
-        .and_then(|h| {
-            h.as_bytes().ok_or_else(|| "content field not a bstr".to_string())
-        })
-        .and_then(|b| entity_hash::Hash::from_bytes(b).map_err(|e| e.to_string()))?;
-    Ok(FileData {
-        path: v.get("path").and_then(|x| x.as_text().map(String::from)).unwrap_or_default(),
-        size: v.get("size").and_then(u64_of).unwrap_or(0),
-        modified_at: v.get("modified_at").and_then(u64_of),
-        content,
-        media_type: v.get("media_type").and_then(|x| x.as_text().map(String::from)),
-        // ⚠ Absent is `false`, which is the encoder's own rule (it emits the
-        // key only when true) — not a tolerance we invented.
-        written: v.get("written").and_then(|x| x.as_bool()).unwrap_or(false),
-    })
+    FileData::from_entity(entity)
 }
 
 /// Read a `local/files/directory` entity (§2.2), children included.
-/// ⏳ Interim — see the block above.
+///
+/// ⚠ **Not [`DirectoryData::from_entity`]** — see the block above: theirs fails
+/// the whole listing on one bad row. The type check is the same; the `children`
+/// policy is not.
 pub fn read_directory(entity: &entity_entity::Entity) -> Result<DirectoryData, String> {
     if entity.entity_type != TYPE_DIRECTORY {
         return Err(format!("not a {TYPE_DIRECTORY}: {}", entity.entity_type));
@@ -184,20 +182,23 @@ pub fn read_directory(entity: &entity_entity::Entity) -> Result<DirectoryData, S
 /// `TYPE_DIRECTORY` against — and a reader that *pretended* to check would be
 /// the worse of the two options. The entity-shaped [`read_directory`] is what
 /// anything reading from the tree should use.
+///
+/// ⛔ **The row decode is `DirectoryEntryData::from_value` (theirs, `K-15`); the
+/// DROP is ours.** One malformed row costs that row, never the listing.
 pub fn read_directory_body(data: &[u8]) -> Result<DirectoryData, String> {
     use entity_ecf::ValueExt;
     let v: ciborium::Value =
         ciborium::from_reader(data).map_err(|e| format!("cbor: {e}"))?;
     // ⛔ A malformed child is DROPPED, not fatal: a directory listing with one
     // unreadable row still shows a person the other rows, and the alternative
-    // is an empty folder that looks like an empty folder. Same rule
-    // `apps::format::decode_bundle_names` follows, for the same reason.
+    // is an empty folder that looks like an empty folder. The `.ok()` IS the
+    // policy — it is the one line that differs from `DirectoryData::from_entity`.
     let children = v
         .get("children")
         .and_then(|c| c.as_array().cloned())
         .unwrap_or_default()
         .iter()
-        .filter_map(read_directory_entry)
+        .filter_map(|row| DirectoryEntryData::from_value(row).ok())
         .collect();
     Ok(DirectoryData {
         path: v.get("path").and_then(|x| x.as_text().map(String::from)).unwrap_or_default(),
@@ -206,27 +207,23 @@ pub fn read_directory_body(data: &[u8]) -> Result<DirectoryData, String> {
     })
 }
 
-/// One row of a §2.3 listing. `None` for a row missing a name or a path —
-/// either makes the row unaddressable, which is worse than absent.
-fn read_directory_entry(v: &ciborium::Value) -> Option<DirectoryEntryData> {
-    use entity_ecf::ValueExt;
-    let name = v.get("name").and_then(|x| x.as_text().map(String::from))?;
-    let entity_path = v.get("entity_path").and_then(|x| x.as_text().map(String::from))?;
-    Some(DirectoryEntryData {
-        name,
-        entity_path,
-        entry_type: v
-            .get("entry_type")
-            .and_then(|x| x.as_text().map(String::from))
-            .unwrap_or_default(),
-        size: v.get("size").and_then(u64_of),
-        modified_at: v.get("modified_at").and_then(u64_of),
-    })
-}
-
-/// `value_to_u64`'s job — `pub(crate)` on their side, so one expression here.
+/// `value_to_u64`, **theirs** (`K-15`) — a one-line alias kept only so the two
+/// body-level reads in [`read_directory_body`] stay short.
+///
+/// ⚠ **Reached through `::types::`, not the crate root.** `K-15` made
+/// `value_to_u64` and `decode_hash_record` `pub`, but the root's
+/// `pub use types::{…}` lists the records and the tags and **not the two free
+/// functions** — so `entity_local_files::value_to_u64` does not resolve and
+/// `entity_local_files::types::value_to_u64` does. Not a defect (`pub mod types`
+/// is public and uncfg'd), and worth the sentence because the obvious path fails
+/// to compile and reads like the promotion did not land.
+///
+/// ⏳ What is still ours is only the **field spelling** for `path` and
+/// `modified_at` at body level: their `required_text` / `optional_u64` wrappers
+/// are private, and a `result` body has no entity to hand `from_entity`. The
+/// grep is `read_directory_body`.
 fn u64_of(v: &ciborium::Value) -> Option<u64> {
-    v.as_integer().and_then(|i| u64::try_from(i128::from(i)).ok())
+    entity_local_files::types::value_to_u64(v)
 }
 
 #[cfg(test)]
@@ -314,17 +311,24 @@ mod tests {
         assert_eq!(dedup.len(), tags.len(), "two tags are the same string: {tags:?}");
     }
 
-    /// ⛔⛔ **The drift gate on our interim decoders.**
+    /// ⭐ **The round trip through their encoder — KEPT after `K-15` retired the
+    /// interim decoders, and the reason it is kept is the interesting part.**
     ///
-    /// Every record is built with **their** `to_entity` and read back with
-    /// **ours**. Two expressions of one decoding is `C15`, and the far end of
-    /// this one is another implementation's bytes — so the day a field is
-    /// renamed upstream, this fails *here*, loudly, instead of a person's
-    /// folder listing coming back silently empty in a browser.
+    /// As a *drift* gate it is now redundant: both halves are one crate's code,
+    /// so a renamed field moves encoder and decoder together and nothing here
+    /// could see it. ⛔ **What it still covers is the OPTIONAL-FIELD CONTRACT**,
+    /// which is a wire fact and not an implementation detail: their encoder omits
+    /// `media_type` and `written` rather than writing null/false, and omits
+    /// `children` entirely for an empty directory. A decoder that required any of
+    /// those keys reports every bare file and every empty folder as malformed —
+    /// and **one of those three (`children`) is still decoded by US**
+    /// ([`read_directory_body`]), so this is live coverage, not nostalgia.
     ///
-    /// ⏳ Delete with the decoders, when the crate carries them.
+    /// ⚠ **Renamed from `our_interim_decoders_round_trip_through_their_encoder`**:
+    /// a test whose name claims to gate something that no longer exists is how a
+    /// suite starts lying about its own coverage.
     #[test]
-    fn our_interim_decoders_round_trip_through_their_encoder() {
+    fn their_encoder_omits_absent_optionals_and_our_reads_tolerate_it() {
         use entity_hash::Hash;
 
         // A file with every optional field ABSENT — the case a hand-written
@@ -455,22 +459,22 @@ mod tests {
         assert_eq!(names, ["ok.txt"], "a droppable row took the whole listing with it");
     }
 
-    /// ⏳ **The gate that notices when [`HANDLER`] stops being ours to spell.**
+    /// ✅ **`K-16`'s gate, retired by the re-export that replaced it** — and the
+    /// value it pins is kept, because the value is what mattered.
     ///
-    /// On native both constants are in scope, so the two can be compared. The
-    /// day `HANDLER_PATTERN` becomes reachable on wasm32 this test is replaced
-    /// by a re-export; until then it is what keeps a hand-carried name honest.
-    /// ⚠ `AP79`'s shape, used deliberately: the assertion lives on the arm that
-    /// can make it, about a value both arms use.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// It used to compare our hand-carried [`HANDLER`] against
+    /// `entity_local_files::HANDLER_PATTERN` on native (`AP79`'s shape: the
+    /// assertion on the arm that can make it, about a value both arms use), so a
+    /// drift failed here rather than a remote peer answering `unknown handler`
+    /// to a browser nobody is watching. [`HANDLER`] **is** `HANDLER_PATTERN`
+    /// now, so there is nothing left to diverge.
+    ///
+    /// ⚠ What is still worth asserting is the **string**, on both arms: the
+    /// handler name is a wire fact two implementations meet on, and a re-export
+    /// makes us agree with the crate without saying what either of us says.
     #[test]
-    fn our_handler_name_is_the_crates_handler_name() {
-        assert_eq!(
-            HANDLER,
-            entity_local_files::HANDLER_PATTERN,
-            "our hand-carried handler name has drifted from the crate's — a browser would \
-             execute against a URI no native peer's handler matches"
-        );
+    fn the_handler_name_is_the_wire_string_both_implementations_meet_on() {
+        assert_eq!(HANDLER, "local/files");
     }
 
     /// The two formatters agree with the constants they are built from, and the

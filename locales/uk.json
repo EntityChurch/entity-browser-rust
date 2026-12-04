@@ -89,6 +89,8 @@
   "apps.sources_mine": "Цей профіль",
   "apps.browse_note": "Ви дивитеся чужий каталог. Нічого звідси не додано до ваших застосунків.",
   "apps.filter.tools": "Інструменти",
+  "apps.filter.media": "Медіа",
+  "apps.filter.developer": "Розробник",
   "apps.filter.vm_apps": "VM-застосунки",
   "backend_auth.profile_file_transfer": "Передавання файлів (лише завантаження)",
   "backend_auth.profile_file_transfer_rw": "Передавання файлів (двостороннє)",

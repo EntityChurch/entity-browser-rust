@@ -87,6 +87,8 @@
   "apps.sources_mine": "이 프로필",
   "apps.browse_note": "다른 사람의 카탈로그를 보고 있습니다. 여기에서 내 앱에 추가된 것은 없습니다.",
   "apps.filter.tools": "도구",
+  "apps.filter.media": "미디어",
+  "apps.filter.developer": "개발자",
   "apps.filter.vm_apps": "VM 앱",
   "backend_auth.profile_file_transfer": "파일 전송(가져오기 전용)",
   "backend_auth.profile_file_transfer_rw": "파일 전송(양방향)",
