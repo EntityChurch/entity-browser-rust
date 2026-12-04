@@ -298,6 +298,7 @@ impl ExchangeDisposition {
     /// R13's `[MAY]`: a catalog lists what it lists. Always true, and it is a
     /// function so the rule has a name at the call site rather than being an
     /// absent check.
+    #[cfg(test)]
     pub fn may_list(&self) -> bool {
         true
     }

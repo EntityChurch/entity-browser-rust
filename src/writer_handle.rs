@@ -811,7 +811,8 @@ impl WarmClosures {
         self.0.borrow().landed
     }
 
-    /// Bytes held: what this costs, for a reader of the Monitor or a test.
+    /// Bytes held: what this costs, in a test (as [`Self::held`]; no Monitor reads it).
+    #[cfg(test)]
     pub fn bytes(&self) -> usize {
         self.0.borrow().ready.values().flat_map(|c| c.iter()).map(|e| e.data.len()).sum()
     }

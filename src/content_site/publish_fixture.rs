@@ -20,7 +20,6 @@
 //! resolve here is a real proof of the on-disk wire shape.
 
 #![cfg(not(target_arch = "wasm32"))]
-#![allow(dead_code)] // consumed by the e2e harness + the test below
 
 use std::fs;
 use std::path::Path;
@@ -305,6 +304,7 @@ pub fn emit_application(
 /// long as `apps::catalog::DUAL_READ_UNTIL`), and it is deleted in the same
 /// commit as the dual read.
 #[allow(clippy::too_many_arguments)] // each argument is a distinct fact the caller already holds; a params struct would be built once and destructured once
+#[cfg(test)]
 pub fn emit_app_set(
     dir: &Path,
     peer_id: &str,

@@ -72,6 +72,7 @@ use crate::peers::Peers;
 /// dual read ends ([`crate::apps::catalog::DUAL_READ_UNTIL`]) — deliberately
 /// the same, because both are *"the deployed corpus has been republished and
 /// nothing reads the old shape"*, and two dates would drift.
+#[cfg(test)]
 pub const WORKLET_WAIVER_UNTIL: &str = crate::apps::catalog::DUAL_READ_UNTIL;
 
 /// ⛔⛔ **The `A-111` waiver: a payload may build a module from its own bytes,
@@ -197,6 +198,7 @@ impl ReleaseView {
     /// Both halves of R4 in one question, the same predicate the release type
     /// answers — restated here so a caller holding a view does not reach past
     /// it for the release.
+    #[cfg(test)]
     pub fn is_runnable_here(&self) -> bool {
         self.release.is_runnable_here()
     }
@@ -217,6 +219,7 @@ impl ReleaseView {
     /// the release names** (APP-3 — `resolve_payload` is the one place that
     /// check lives).
     #[allow(clippy::result_large_err)] // Err carries two inline 66-byte Hashes; returned once per verify, boxing would churn every match site
+    #[cfg(test)]
     pub fn payload_bytes(&self, peers: &Peers, me: &str) -> Result<Vec<u8>, PayloadError> {
         crate::apps::release::resolve_payload(&self.release, |h| peers.content_by_hash(me, h))
             .map_err(PayloadError::Refused)

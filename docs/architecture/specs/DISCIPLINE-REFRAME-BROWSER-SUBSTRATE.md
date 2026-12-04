@@ -384,9 +384,10 @@ sensitive code is tested in **each** WebView runtime (D10).
   out of the boot reconcile (a full disk on the cutover; caught in the audit). Rule: on the open path, a failure in
   anything that can be rebuilt degrades to working without it, says so (`BootReport`, `FlushHealth`), and is
   repaired at a later boot. **Enforcement:** core `core/store/tests/idb_cases/mod.rs`
-  `a_failing_repair_write_at_boot_does_not_fail_the_open` and `an_unreadable_index_is_rebuilt_at_this_boot`
-  (renamed and reversed respectively by core `4ba0d9d`: an unreadable index is rebuilt, never all-in-memory —
-  re-checked 2026-11-20). ⚠ The one-database layout (headers in the same transaction as entities) may have removed
+  `a_failing_repair_write_at_boot_does_not_fail_the_open` (renamed by core `4ba0d9d`). ⚠ **One point, not two:**
+  its partner `an_unreadable_index_is_rebuilt_at_this_boot` was **deleted** by core `acc3174` (11-16, the
+  one-database layout) — the *"re-checked 2026-11-20"* this line carried was wrong; `tools/enforcement-lint.py`
+  found it 2026-11-22 (g). ⚠ The one-database layout (headers in the same transaction as entities) may have removed
   the class; ask before ratifying. Ratify on a shipped incident, or on a third shape.
 
 **Pending:** D17 (Application Knowledge — the model→output→renderer/T3
@@ -2984,7 +2985,8 @@ these shipped in this repo.
   *Enforcement — a checkable rule rather than an intention:* ⭐ **a document of ours that cites
   external prior art MUST first name the internal canonical document for the same subject, or record
   the named search that found none** — searching `../entity-system-architecture/specs/`,
-  `../entity-core-architecture/docs/`, and `../entity-core-rust/bindings/sdk/src/` for the subject
+  `../../<archive-tree>/entity-core-architecture/docs/` (the legacy arch tree; not a sibling here — the path
+  was ../entity-core-architecture/docs/ until 2026-11-22 (g), which resolves to nothing), and `../entity-core-rust/bindings/sdk/src/` for the subject
   noun, and saying so. ⚠ Both arch trees, because `EXPLORATION-DEPLOYMENT-SHAPES.md` is cited by five
   documents in `entity-system-architecture` and **lives in `entity-core-architecture`** — a
   single-tree search finds nothing and prints identically to a clean scan, which is

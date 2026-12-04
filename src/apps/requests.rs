@@ -74,6 +74,7 @@
 //! misled the operator once already (`AP74`).
 
 use crate::app_reach::Reach;
+#[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
 use entity_ecf::Value;
 
 // ---------------------------------------------------------------------------
@@ -93,6 +94,7 @@ pub enum AccessMode {
 }
 
 impl AccessMode {
+    #[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Read => "read",
@@ -113,6 +115,7 @@ impl AccessMode {
 
     /// Does this mode permit writing? The one question a caller may ask, so
     /// nobody re-derives it from `== Write` at four call sites.
+    #[cfg(test)]
     pub fn may_write(&self) -> bool {
         matches!(self, Self::Write)
     }
@@ -130,6 +133,7 @@ pub enum Service {
     /// Keyed reads from the app's **own** datasets. R5's first exception:
     /// declaring the datasets is the declaration, so listing this service is
     /// optional and its absence means nothing.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // the publisher's half (native); a browser never builds it
     Datasets,
     /// Hand a file to the person (*Save to my files*), and receive one the
     /// person picks — a standing channel for both directions.
@@ -140,13 +144,16 @@ pub enum Service {
     Workspace,
     /// *Reserved by §6.1 and not specified in DRAFT 3.* Held as a known word so
     /// a host does not report it as unknown vocabulary, and provided by nobody.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // the publisher's half (native); a browser never builds it
     Stream,
     /// A word this build has never heard of. **Not provided**, and not a reason
     /// to refuse anything.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // the publisher's half (native); a browser never builds it
     Other(String),
 }
 
 impl Service {
+    #[cfg(test)]
     pub fn as_str(&self) -> &str {
         match self {
             Self::Datasets => "datasets",
@@ -157,20 +164,11 @@ impl Service {
         }
     }
 
-    pub fn parse(s: &str) -> Self {
-        match s {
-            "datasets" => Self::Datasets,
-            "files" => Self::Files,
-            "workspace" => Self::Workspace,
-            "stream" => Self::Stream,
-            other => Self::Other(other.to_string()),
-        }
-    }
-
     /// Is the word in §6.1's table at all? **Not the same question as
     /// [`Self::provided_by_this_host`]**, and conflating them is how a host ends
     /// up reporting *"this app asked for something that does not exist"* about a
     /// service the convention specifies and the host simply has not built.
+    #[cfg(test)]
     pub fn is_specified(&self) -> bool {
         !matches!(self, Self::Other(_))
     }
@@ -178,6 +176,7 @@ impl Service {
     /// ⛔ **Can *this* host provide it today — the writer flip's blocker, as a
     /// predicate.** Each arm names the mechanism, so this answer moves when the
     /// code moves and not when somebody remembers to edit a document.
+    #[cfg(test)]
     pub fn provided_by_this_host(&self) -> bool {
         match self {
             // ⭐⭐ **TRUE as of `B-62` increment 6b** (2026-11-04), and the arc
@@ -292,6 +291,7 @@ pub enum RequestKind {
     /// still dual-read until [`crate::apps::catalog::DUAL_READ_UNTIL`], and a
     /// drop recorded under the old shape still has to name which list it came
     /// out of. It stops being reachable when the dual read ends, not now.
+    #[allow(dead_code)] // kept until `DUAL_READ_UNTIL`, per the note above
     Service,
     Mount,
     /// §6.3, renamed from `Handle` with the key (DRAFT 4 §6).
@@ -429,6 +429,7 @@ impl AppRequests {
     ///
     /// ⚠ [`Self::unknown`] does **not** count. An unreadable key is not a
     /// declaration we can disclose — it is reported separately, as itself.
+    #[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
     pub fn is_nothing(&self) -> bool {
         !self.files
             && !self.workspace
@@ -457,12 +458,14 @@ impl AppRequests {
     }
 
     /// The mount for a slot name, if the release declared one.
+    #[cfg(test)]
     pub fn mount(&self, slot: &str) -> Option<&Mount> {
         self.mounts.iter().find(|m| m.name == slot)
     }
 
     /// Every `opens` entry that claims a media type, in declaration order — one
     /// input to *Open with* (§6.3).
+    #[cfg(test)]
     pub fn opens_for_media(&self, media: &str) -> Vec<&Open> {
         self.opens.iter().filter(|h| h.media.as_deref() == Some(media)).collect()
     }
@@ -476,6 +479,7 @@ impl AppRequests {
     /// ⚠ **Compared verbatim.** Normalizing case or a leading `.` here would be
     /// editing a publisher's declaration; `B-57`'s association table is where
     /// both sides are in hand and the comparison rule belongs.
+    #[cfg(test)]
     pub fn opens_for_ext(&self, ext: &str) -> Vec<&Open> {
         self.opens.iter().filter(|h| h.ext.iter().any(|e| e == ext)).collect()
     }
@@ -498,6 +502,7 @@ impl AppRequests {
     /// refusing `..` outright satisfies the second by construction. A host that
     /// resolved `..` and then compared the result against the folder would have
     /// a comparison to get wrong, against a root it is handed; this has none.
+    #[cfg(test)]
     pub fn resolve_slot_ref(&self, raw: &str, write: bool) -> Result<SlotRef, SlotPathError> {
         let r = parse_slot_ref(raw)?;
         let mount = self.mount(&r.slot).ok_or_else(|| SlotPathError::NoSuchSlot(r.slot.clone()))?;
@@ -589,6 +594,7 @@ impl AppRequests {
     ///
     /// ⚠ [`Self::dropped`] is **not** encoded: it is what a read could not use,
     /// not something a publisher declared.
+    #[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
     pub fn encode(&self) -> Option<Value> {
         if self.is_nothing() {
             return None;
@@ -690,6 +696,7 @@ impl AppRequests {
     /// [`crate::apps::format::AppEntry`] is a compile error here until someone
     /// decides where §8 sends it. `AP44` — *if the rule needs the word "every",
     /// the structure has to enforce it.*
+    #[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
     pub fn from_legacy_entry(entry: &crate::apps::format::AppEntry) -> (Self, Vec<LegacyGap>) {
         let crate::apps::format::AppEntry {
             // Presentation and identity: §2.1 release fields, not requests.
@@ -786,6 +793,7 @@ impl AppRequests {
 ///
 /// `as: view/edit` → [`AccessMode`], which is §8's own mapping (*"one mode
 /// vocabulary for handles and mounts"*).
+#[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
 pub fn opens_from_legacy_opens(
     v: Option<&serde_json::Value>,
 ) -> (Vec<Open>, Vec<DroppedRequest>) {
@@ -855,6 +863,7 @@ pub fn opens_from_legacy_opens(
 /// the person was never asked for. An absent `mode` is the same drop and not a
 /// default `read`: §6.2's whole point is that the person grants the least that
 /// serves the app, and *"the publisher forgot to say"* is not a declaration.
+#[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
 pub fn mounts_from_legacy_mounts(
     v: Option<&serde_json::Value>,
 ) -> (Vec<Mount>, Vec<DroppedRequest>) {
@@ -903,6 +912,7 @@ pub fn mounts_from_legacy_mounts(
 /// put. Returned rather than logged so a mint can act on it rather than publish
 /// an app that has lost something.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(all(target_arch = "wasm32", not(feature = "demo-apps")), allow(dead_code))] // the publisher and the demo fixtures build it; a shipped browser only reads
 pub enum LegacyGap {
     /// `x-assets` → `datasets` (§2.3) — built, and a **release** field, so it
     /// lands past this type. The bundle names are carried so the minter can
@@ -933,6 +943,7 @@ impl std::fmt::Display for LegacyGap {
 /// `{slot}:/{relative path}` — how an app addresses a file in a mounted folder
 /// (§6.2), parsed and checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))] // read by tests only
 pub struct SlotRef {
     pub slot: String,
     /// The path segments, each already checked. Never empty, never `.`, `..`
@@ -943,6 +954,7 @@ pub struct SlotRef {
 impl SlotRef {
     /// The relative path, re-joined — what a host appends to the folder bound
     /// to the slot.
+    #[cfg(test)]
     pub fn relative(&self) -> String {
         self.segments.join("/")
     }
@@ -952,6 +964,7 @@ impl SlotRef {
 /// is** — `app_files::Refusal`'s rule — because an app author and a person go
 /// to different places for each.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))] // read by tests only
 pub enum SlotPathError {
     /// No `:/` at all — not a slot reference. The app's defect.
     NotSlotRelative,
@@ -1003,6 +1016,7 @@ impl std::fmt::Display for SlotPathError {
 /// `[a-z0-9-]+`), so the first occurrence is the separator and anything after
 /// it is path — including another `:/`, which is a legal filename on every
 /// platform that matters and must not become a second slot.
+#[cfg(test)]
 pub fn parse_slot_ref(raw: &str) -> Result<SlotRef, SlotPathError> {
     let (slot, rest) = raw.split_once(":/").ok_or(SlotPathError::NotSlotRelative)?;
     if !is_slot_name(slot) {

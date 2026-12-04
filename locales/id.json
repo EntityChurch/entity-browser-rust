@@ -314,7 +314,6 @@
   "peerconn.connectors": "Titik temu",
   "peerconn.connectors_hint": "Simpul yang memperkenalkan rekan satu sama lain. Hanya pertemuan — tidak pernah di jalur data.",
   "peerconn.ice_help": "Opsional. Diperlukan untuk terhubung antar jaringan berbeda; kosongkan untuk jaringan yang sama.",
-  "peerconn.listening": " · mendengarkan di {addr}",
   "peerconn.meet": "Temu lewat nama",
   "peerconn.meet_hint": "Temukan perangkat berdasarkan nama, bukan id-nya. Pertemuan hanya memperkenalkan — dengan sendirinya tidak memberi izin apa pun.",
   "peerconn.meet_mode": "Temui lewat",

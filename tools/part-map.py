@@ -57,7 +57,7 @@ PARTS = [
     ("base",
      "i18n theme_tokens format percent line_diff ansi archive vault_codec cache_policy "
      "cache_policy_rule file_types frame_counters watchdog_policy render_policy rebuild_attribution "
-     "app_paths action_event entity_ref embed obtained base "
+     "app_paths entity_ref embed obtained base "
      "peer_mode "  # a two-arm enum, used by base codecs; no dependencies
      + _cs("format")),  # the site wire vocabulary; uses only `embed` (BR-20d-2)
     ("adapters",
@@ -67,7 +67,7 @@ PARTS = [
      "idb_cleanup opfs_cleanup storage_durability tauri_ipc ops " + _cs("asset_store") + " "
      "connectors rendezvous transport_profiles reach_keeper peer_liveness reachability readiness "
      "connections connect_attempt dial_markers offer_attempt pull_attempt wake_probe peer_probe "
-     "listener_state backend_auth peer_auth device_authorizations peer_supersession peer_registry "
+     "backend_auth peer_auth device_authorizations peer_supersession peer_registry "
      "peer_display "
      "boot_progress "  # the boot screen's step line: uses dispatch_handle + web_sys, drawn
                        # beside storage_durability's banners; persistence reports through it

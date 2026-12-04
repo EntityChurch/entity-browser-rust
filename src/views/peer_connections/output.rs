@@ -27,8 +27,8 @@ pub struct PeerConnectionsOutput {
     /// button did nothing" (`crate::connect_attempt`).
     pub last_attempt: Option<(String, crate::connect_attempt::ConnectOutcome)>,
     /// QR pairing payload — `{ws_addr}|{peer_id}` for a peer that can
-    /// actually be reached here (this process's native listener, or the
-    /// system's Tauri-managed backend listener). `None` when nothing
+    /// actually be reached here (the system's Tauri-managed backend
+    /// listener). `None` when nothing
     /// here listens: the QR *display* is hidden (a `no-listener` QR is
     /// useless) while the *scanner* stays available. See the Peer
     /// Connections renderer's `render_qr_section`.
@@ -67,8 +67,6 @@ pub struct BoundPeerInfo {
     pub peer_id: String,
     pub short_pid: String,
     pub kind: PeerDisplay,
-    /// Set only for the system peer with an active WS listener.
-    pub ws_listen_addr: Option<String>,
 }
 
 #[derive(Debug, Clone)]

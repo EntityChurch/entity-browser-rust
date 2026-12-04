@@ -324,7 +324,6 @@
   "peerconn.connectors": "Puncte de întâlnire",
   "peerconn.connectors_hint": "Noduri care prezintă partenerii unii altora. Doar întâlnire — niciodată pe calea datelor.",
   "peerconn.ice_help": "Opțional. Necesar pentru conectarea între rețele diferite; lăsați gol pentru aceeași rețea.",
-  "peerconn.listening": " · ascultă pe {addr}",
   "peerconn.meet": "Întâlnire după nume",
   "peerconn.meet_hint": "Găsiți un dispozitiv după nume în loc de id. Întâlnirea doar vă prezintă — în sine nu acordă nimic.",
   "peerconn.meet_mode": "Întâlnire prin",

@@ -11,17 +11,12 @@ use std::sync::Arc;
 use crate::action::Action;
 use crate::connections::ConnectionsWriter;
 use crate::event_log_writer::EventLogWriter;
-#[cfg(feature = "native-ws")]
-use crate::listener_state::ListenerStateWriter;
 use crate::peer_registry::PeerRegistry;
 use crate::peers::Peers;
 // The window-type roster (the `…Window` factories) is now owned by
 // `crate::window_registry` — the single source both the registrar and the
 // settings startup-surface control read.
 use crate::window::WindowManager;
-
-#[cfg(feature = "native-ws")]
-use entity_peer::transport::Listener;
 
 /// True when the page URL carries `?remote_fixture` — the e2e/showcase
 /// switch that wires a same-origin static fixture site (see the boot hook
@@ -194,10 +189,6 @@ pub struct EntityApp {
     offer_attempt: crate::offer_attempt::OfferAttempt,
     /// Outcome of the last Pull in File Transfer (`crate::pull_attempt`, B-13).
     pull_attempt: crate::pull_attempt::PullAttempt,
-    /// Tree-backed publisher for the WS listener's bound address.
-    /// Cloned into the listener-bind spawned task; only used on native.
-    #[cfg(feature = "native-ws")]
-    listener_state_writer: ListenerStateWriter,
     /// Tree-backed hosted-peer roster. Reconciled from the live
     /// `Peers` once per frame and at boot; every peer-aware window
     /// subscribes to its prefix via the in-tree peer registry. This is
@@ -5191,10 +5182,6 @@ impl EntityApp {
                     // not linger as "Connecting…"/Offline in the link chip.
                     self.dial_markers.clear(remote_pid);
                 }
-                Action::StartListener(addr) => {
-                    tracing::info!(addr = %addr, "Action::StartListener received");
-                    self.handle_start_listener(addr.clone());
-                }
                 Action::CreatePeerWithMode { label, mode } => {
                     // Entry marker — the downstream "Created frontend
                     // peer …" / "spawning worker for new peer …" lines
@@ -5709,67 +5696,6 @@ impl EntityApp {
                 }
             }
         });
-    }
-
-    /// Start a WS listener on native (no-op on WASM).
-    fn handle_start_listener(&self, addr: String) {
-        #[cfg(feature = "native-ws")]
-        {
-            // The app's own listener belongs to the system (host) peer —
-            // it feeds the system-owned listener_state (F-SYS-1).
-            let pid = self.peer_manager.system_peer_id().to_string();
-            let Some(peer) = self.peer_manager.peer(&pid) else { return };
-            let Some(shared) = self.peer_manager.direct_peer_shared(&pid) else { return };
-            peer.start_engines(&shared); // start engines on our shared state
-            let log = self.event_log_writer.clone();
-            let listener_writer = self.listener_state_writer.clone();
-
-            // native-ws is a default feature but `EntityApp` is
-            // wasm-only after the native-renderer removal, so this body has no
-            // host in any current build. Spawn via the ambient runtime
-            // (same idiom as `execute_console`/`knowledge_base`) rather
-            // than a stored handle, so it stays correct if a native
-            // `EntityApp` host is ever reintroduced or a test drives it.
-            let listener_task = async move {
-                tracing::info!(addr = %addr, "starting WebSocket listener...");
-                match entity_peer::transport::WebSocketListener::bind(&addr).await {
-                    Ok(listener) => {
-                        let raw_addr = listener.local_addr();
-                        // Resolve the actual LAN IP for the QR code.
-                        let listen_addr = match local_ip_address::local_ip() {
-                            Ok(ip) => {
-                                // Replace 0.0.0.0 or 127.x with real LAN IP, keep port.
-                                let port = listener.socket_addr().port();
-                                format!("ws://{}:{}", ip, port)
-                            }
-                            Err(_) => raw_addr.clone(),
-                        };
-                        tracing::info!(addr = %listen_addr, raw = %raw_addr, "WebSocket listener started");
-                        log.log(format!("Listening on {}", listen_addr));
-                        listener_writer.set_address(&listen_addr);
-                        if let Err(e) = entity_peer::server::run(listener, shared).await {
-                            tracing::error!(error = %e, "listener stopped");
-                            log.log(format!("Listener error: {}", e));
-                        }
-                    }
-                    Err(e) => {
-                        tracing::error!(error = %e, "failed to bind listener");
-                        log.log(format!("Bind failed: {}", e));
-                    }
-                }
-            };
-            if let Ok(rt) = tokio::runtime::Handle::try_current() {
-                rt.spawn(listener_task);
-            } else {
-                tracing::warn!("WS listener: no tokio runtime available");
-            }
-        }
-
-        #[cfg(not(feature = "native-ws"))]
-        {
-            let _ = addr;
-            tracing::warn!("WS listener not available (native-ws feature disabled)");
-        }
     }
 
     /// Execute a handler operation via the local primary peer.
@@ -6480,7 +6406,7 @@ impl EntityApp {
                 handler_uri: format!("entity://{}/system/tree", backend_pid),
                 operation: "get".into(),
                 params: None,
-                resource: Some("system/peer/session/".into()),
+                resource: Some(crate::peer_auth::SESSION_PREFIX.into()),
             },
         );
         let policy_fut = crate::ops::execute(
@@ -8213,7 +8139,7 @@ mod status_summary_tests {
 #[cfg(test)]
 mod late_arm_tests {
     use super::*;
-    use crate::session_config::{IceServer, WebRtcProvisioning};
+    use crate::base::webrtc::{IceServer, WebRtcProvisioning};
 
     fn prov(node: &str) -> WebRtcProvisioning {
         WebRtcProvisioning {

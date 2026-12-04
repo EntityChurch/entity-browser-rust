@@ -285,12 +285,10 @@ impl PeerConnectionsModel {
         connector_reload_pending: bool,
     ) -> PeerConnectionsOutput {
         let kind = PeerDisplay::classify(peers, &self.peer_id);
-        let ws_addr = crate::listener_state::read_address(peers);
         let bound_peer = BoundPeerInfo {
             peer_id: self.peer_id.clone(),
             short_pid: crate::views::display_name(peers, &self.peer_id),
             kind,
-            ws_listen_addr: if kind == PeerDisplay::Primary { ws_addr.clone() } else { None },
         };
 
         // Known peers = the remembered-peer registry, enriched with a
@@ -386,26 +384,17 @@ impl PeerConnectionsModel {
         }
 
         // QR pairing advertises an address a phone / another device dials
-        // to reach a peer *here*. Prefer this process's own native WS
-        // listener (the `make native` path, published via listener_state);
-        // in Tauri the WebView frontend never binds, so fall back to the
-        // system's Tauri-managed backend peer, whose listen address (now
-        // the host LAN IP — see src-tauri connectable_addr) arrives via
+        // to reach a peer *here*. The WebView frontend never binds a
+        // listener, so this is the system's Tauri-managed backend peer, whose
+        // listen address (now the host LAN IP — see src-tauri connectable_addr) arrives via
         // IPC into peer metadata and is surfaced in `backend_peers`.
         //
         // When nothing here listens (e.g. a plain browser with no backend
         // started) there is no useful QR — leave it `None` so the display
         // is hidden. Scanning a QR still works from any peer.
-        let qr_payload = ws_addr
-            .as_ref()
-            .map(|addr| (addr.clone(), self.peer_id.clone()))
-            .or_else(|| {
-                backend_peers.iter().find_map(|bp| {
-                    bp.connect_addresses
-                        .first()
-                        .map(|a| (a.clone(), bp.peer_id.clone()))
-                })
-            })
+        let qr_payload = backend_peers
+            .iter()
+            .find_map(|bp| bp.connect_addresses.first().map(|a| (a.clone(), bp.peer_id.clone())))
             .map(|(addr, pid)| format!("{}|{}", addr, pid));
 
         // The connector registry lives on the SYSTEM peer (it is deployment

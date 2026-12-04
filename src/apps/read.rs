@@ -5,15 +5,20 @@
 //! re-emit the whole subgraph as static `.bin` content data. Reads are L0/sync
 //! (no dispatch, no network), exactly like `read_all_sites`.
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::apps::format::{AppBundle, AppCatalog};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::apps::ingest::IngestedApps;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::apps::paths;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::peers::Peers;
 
 /// Read one app set's catalog + every bundle it lists off `peer_id`'s tree.
 /// Returns `None` when no catalog is present for that set (nothing to publish);
 /// entries whose bundle blob is missing are skipped (the catalog is the source
 /// of truth for *which* apps exist, the blob for their bytes).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn read_app_set(peers: &Peers, peer_id: &str, set: &str) -> Option<IngestedApps> {
     let cat_ent = peers.get_entity(peer_id, &paths::catalog_path(peer_id, set))?;
     let catalog = AppCatalog::from_entity(&cat_ent);
@@ -53,6 +58,7 @@ pub fn read_app_set(peers: &Peers, peer_id: &str, set: &str) -> Option<IngestedA
 /// held**, and warned about. Refusing it here would silently drop the whole
 /// bundle from the publish; projecting it lets `publish --verify` name the
 /// missing hashes, which is the tool built to say exactly that.
+#[cfg(not(target_arch = "wasm32"))]
 fn read_asset_bundles(
     peers: &Peers,
     peer_id: &str,
@@ -105,6 +111,7 @@ fn read_asset_bundles(
 /// Read **every** app set ([`paths::APP_SETS`]) off `peer_id`'s tree, keyed by
 /// set id — what the publish pipeline emits (every set rides every publish, the
 /// way sites do). Sets with no catalog are omitted.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn read_all_app_sets(peers: &Peers, peer_id: &str) -> crate::apps::ingest::IngestedSets {
     paths::APP_SETS
         .iter()
@@ -113,6 +120,7 @@ pub fn read_all_app_sets(peers: &Peers, peer_id: &str) -> crate::apps::ingest::I
 }
 
 /// Back-compat convenience: read just the games set.
+#[cfg(test)]
 pub fn read_all_games(peers: &Peers, peer_id: &str) -> Option<IngestedApps> {
     read_app_set(peers, peer_id, paths::GAMES_SET)
 }

@@ -216,6 +216,7 @@ pub trait WorkStore {
     fn remove(&self, path: &str);
     /// Answered once the bytes are kept, so a save never binds a file whose bytes have not landed (`B-165`).
     fn content_put(&self, entity: Entity) -> ContentPut<'_>;
+    #[cfg(not(target_arch = "wasm32"))]
     fn content_get(&self, hash: &Hash) -> Option<Entity>;
 }
 
@@ -263,6 +264,7 @@ impl WorkStore for crate::writer_handle::WriterHandle {
     fn content_put(&self, entity: Entity) -> ContentPut<'_> {
         Box::pin(crate::writer_handle::WriterHandle::content_put_kept(self, entity))
     }
+    #[cfg(not(target_arch = "wasm32"))]
     fn content_get(&self, hash: &Hash) -> Option<Entity> {
         crate::writer_handle::WriterHandle::content_get(self, hash)
     }
@@ -284,8 +286,6 @@ pub struct WorkspaceSource {
 /// Why the host did not do what was asked. Each names whose problem it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
-    /// The app did not declare [`MANIFEST_KEY`]. Dropped without a reply.
-    NotDeclared,
     /// The message is missing a field or has one of the wrong shape. The app's defect.
     BadRequest(String),
     /// A path [`assets::valid_key`] refuses. The app's defect.
@@ -309,7 +309,6 @@ impl Refusal {
     /// Stable wire code for `reason`. An app branches on this, never on prose.
     pub fn code(&self) -> &'static str {
         match self {
-            Refusal::NotDeclared => "not-declared",
             Refusal::BadRequest(_) => "bad-request",
             Refusal::BadPath => "bad-path",
             Refusal::BadMode => "bad-mode",
@@ -325,7 +324,6 @@ impl Refusal {
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Refusal::NotDeclared => write!(f, "the app does not declare a workspace"),
             Refusal::BadRequest(why) => write!(f, "malformed request: {why}"),
             Refusal::BadPath => write!(f, "not a valid workspace path"),
             Refusal::BadMode => write!(f, "mode is out of range"),
@@ -385,6 +383,7 @@ pub fn list(store: &dyn WorkStore, prefix: &str) -> Result<(Vec<(String, WorkFil
 ///
 /// Synchronous, so it sees only bodies in memory; a caller that can await uses
 /// [`read_loaded`], which also reads a chunk the store keeps on disk.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn read(store: &dyn WorkStore, prefix: &str, path: &str) -> Result<Vec<u8>, Refusal> {
     let file = file_at(store, prefix, path)?;
     bytes_of(&file, |h| store.content_get(h))
@@ -476,6 +475,7 @@ pub fn admit_save(put: &[PutFile], remove: &[String]) -> Result<(), Refusal> {
 }
 
 /// Write `put`, remove `remove`. Removes only the paths named (module doc).
+#[cfg(any(test, feature = "demo-apps"))]
 pub async fn save(store: &dyn WorkStore, prefix: &str, put: &[PutFile], remove: &[String]) -> Result<SaveReport, Refusal> {
     save_expecting(store, prefix, put, remove, &Expect::new()).await
 }

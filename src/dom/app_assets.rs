@@ -97,7 +97,7 @@ impl AssetHost {
             // path, which can move under a reader, so it keeps its one check
             // per launch.
             if let IndexBinding::Pinned(hash) = binding.index {
-                mount_pinned(peers, me, &host, &source, bundle.clone(), hash);
+                mount_pinned(&host, &source, bundle.clone(), hash);
                 continue;
             }
             let what = ForeignArtifact::AppAssetIndex {
@@ -355,8 +355,6 @@ impl AssetHost {
 /// publisher shipped.
 #[cfg(target_arch = "wasm32")]
 fn mount_pinned(
-    peers: &Peers,
-    me: &str,
     host: &Rc<AssetHost>,
     source: &AssetSource,
     bundle: String,

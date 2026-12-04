@@ -76,6 +76,7 @@ impl AppScope {
     }
 
     /// The field form — the inverse of [`Self::from_subject`].
+    #[cfg(test)]
     pub fn subject(&self) -> &str {
         match self {
             Self::Estate => "",
@@ -111,6 +112,7 @@ impl AppScope {
 ///   publisher has no apps"* about a publisher whose apps are on disk. Nothing
 ///   is fetched — `refresh_catalogs` skips a row with no origin — so this is
 ///   *"what I hold, with no way to ask for more"*, said as such.
+#[cfg(test)]
 pub fn sources_for(
     rows: &[(String, String, String)],
     me: &str,
@@ -257,6 +259,7 @@ impl AppRoute {
     /// predicate [`sources_for`]'s `Estate` arm decides with, named so the two
     /// cannot drift — gated by
     /// [`the_route_and_the_estate_are_the_same_decision`](tests).
+    #[cfg(test)]
     pub fn in_my_list(&self) -> bool {
         matches!(self, Self::Mine | Self::Deployment | Self::Added)
     }
@@ -279,6 +282,7 @@ impl AppRoute {
 /// else. (That is the opposite order from [`publisher_line`], on purpose and for
 /// a different question: there, an origin means *that is where the bytes came
 /// from*.)
+#[cfg(test)]
 pub fn route_for(rows: &[(String, String, String)], me: &str, publisher: &str) -> AppRoute {
     route_for_added(rows, me, publisher, &Added::new())
 }
@@ -330,6 +334,7 @@ pub struct SourceRow {
 ///
 /// ⚠ **`me` always has a row, even at zero.** *"I publish nothing myself"* is
 /// an answer to *where do these come from*; an absent row is not.
+#[cfg(test)]
 pub fn source_rows(
     rows: &[(String, String, String)],
     me: &str,

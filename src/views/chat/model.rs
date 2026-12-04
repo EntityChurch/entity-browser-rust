@@ -36,13 +36,11 @@ const MAX_BODY_CHARS: usize = 8192;
 // The genesis identity layer lands ahead of the delivery slice that binds a
 // real conversation (mirrors how slice 1 landed the message model before the
 // window) — so it is dead in the wasm binary until then.
-#[allow(dead_code)]
 pub const CONVERSATION_TYPE: &str = "app/chat/conversation";
 
 /// Membership policy (§2 / §6). `closed` = a fixed roster (pure 1:1 or a fixed
 /// group) — the only policy this slice exercises. `invite` / `open` are the
 /// group growth path and ride EXTENSION-ROLE/GROUP authority (§6); not wired yet.
-#[allow(dead_code)]
 pub const POLICY_CLOSED: &str = "closed";
 
 /// The slice-2 default conversation — a peer's own local scratch conversation,
@@ -80,7 +78,6 @@ pub fn message_path(author: &str, conversation_id: &str, message_hash: &str) -> 
 //
 // Identity layer — lands ahead of the delivery slice (see `CONVERSATION_TYPE`);
 // dead in the wasm binary until a real conversation is bound.
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Conversation {
     /// The creating peer-id (§1.5 Base58).
@@ -254,7 +251,6 @@ impl Conversation {
 /// needs no round-trip to agree on the id. A *group* still uses a real shared
 /// genesis (`Conversation::room`, real creator + time); this convenience is for
 /// the 1:1 case only.
-#[allow(dead_code)]
 /// Could this peer ever hold up its end of a conversation?
 ///
 /// # Why the picker cannot just list every connection

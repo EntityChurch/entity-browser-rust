@@ -234,6 +234,7 @@ pub fn passes(selected: &str, set: &str, category: Option<&str>) -> bool {
 /// is the set, not a `puzzle` chip — so it is deliberately not this report's
 /// business. Measured against the real corpus the narrowing costs nothing:
 /// every one of the five unmapped-value releases publishes `type: "tool"`.
+#[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
 pub fn unmapped_category<'a>(set: &str, category: Option<&'a str>) -> Option<&'a str> {
     let c = category.filter(|c| !c.is_empty())?;
     (coarse_for(set, Some(c)) == OTHER).then_some(c)
@@ -251,6 +252,7 @@ pub fn unmapped_category<'a>(set: &str, category: Option<&'a str>) -> Option<&'a
 ///
 /// First-seen rather than sorted: the order is the catalog's own, so the first
 /// line of a report names the first app that would have told you.
+#[cfg(test)]
 pub fn unmapped_in<'a, I>(entries: I) -> Vec<(String, usize)>
 where
     I: IntoIterator<Item = (&'a str, Option<&'a str>)>,

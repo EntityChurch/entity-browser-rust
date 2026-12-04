@@ -319,7 +319,6 @@
   "peerconn.connectors": "Points de rendez-vous",
   "peerconn.connectors_hint": "Nœuds qui présentent les pairs entre eux. Mise en relation uniquement — jamais dans le chemin des données.",
   "peerconn.ice_help": "Facultatif. Nécessaire pour se connecter entre réseaux différents ; laisser vide pour un même réseau.",
-  "peerconn.listening": " · à l'écoute sur {addr}",
   "peerconn.meet": "Rencontre par un nom",
   "peerconn.meet_hint": "Trouvez un appareil par son nom plutôt que par son id. Une rencontre ne fait que vous présenter — elle n'accorde rien en soi.",
   "peerconn.meet_mode": "Rencontrer par",

@@ -756,7 +756,6 @@ peerconn.find_not_in_use bbde78fadc5f89cd translated
 peerconn.find_peers 86842f3a4ddc6c8c translated
 peerconn.find_switching f94f5d3f9f00a729 translated
 peerconn.ice_help e2ac701ca13b7c00 translated
-peerconn.listening c315192a7c814dce translated
 peerconn.meet ba68f457ef9cf3f9 translated
 peerconn.meet_hint 899af4300d192151 translated
 peerconn.meet_mode cf40b4aa71725fe4 translated

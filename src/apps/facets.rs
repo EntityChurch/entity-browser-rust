@@ -132,6 +132,7 @@ pub fn maturity(tags: &[String]) -> Maturity {
 }
 
 /// Whether the default view lists an app with these tags.
+#[cfg(test)]
 pub fn listed_by_default(tags: &[String]) -> bool {
     maturity(tags) != Maturity::Debug
 }

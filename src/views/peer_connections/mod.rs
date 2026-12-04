@@ -73,11 +73,6 @@ impl PeerConnectionsWindow {
                     &sys_pid,
                     crate::app_paths::authz_prefix(crate::app_paths::APP_ID, &sys_pid),
                 );
-                pm.watch_prefix(
-                    &mut window.watch,
-                    &sys_pid,
-                    crate::app_paths::listener_state_path(crate::app_paths::APP_ID, &sys_pid),
-                );
                 // (Device authorizations moved to the System Backend window,
                 // Direction A — the backend-auth mirror is watched there now.)
                 // Wake on roster changes via the tree-backed registry

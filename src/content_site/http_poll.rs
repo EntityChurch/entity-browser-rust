@@ -46,7 +46,6 @@
 //! Implements network HTTP pathing (Amendment 5 + 6) and the
 //! static-origin floor from the progressive-discovery render-closure design.
 
-#![allow(dead_code)] // async resolver consumer lands in the next increment
 
 use std::future::Future;
 use std::pin::Pin;
@@ -148,6 +147,7 @@ impl std::fmt::Display for PollError {
 /// [`BinSource`] so a fixture cannot accidentally report a withholding as a
 /// retryable failure — which is precisely the confusion the gates exist to
 /// catch.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn poll_error_for_io(what: &str, e: &std::io::Error) -> PollError {
     if e.kind() == std::io::ErrorKind::NotFound {
         PollError::NotFound(404)
@@ -172,7 +172,7 @@ pub fn content_url(origin: &str, h: &Hash) -> String {
 /// raw tree path** ([`paths::manifest_path`](super::paths::manifest_path),
 /// v0.5: `sites`, not `content/sites`), peer-first — it is what the
 /// existing TREE_GET demux serves, NOT the prefix-first §11 URL projection
-/// (`paths::site_url`, the legacy-web/static surface). Kept here (not in
+/// (`paths::static_permalink`, the legacy-web/static surface). Kept here (not in
 /// `paths`) because it carries an http origin and appends the `.bin` poll
 /// suffix.
 pub fn manifest_bin_url(origin: &str, peer_id: &str, site_id: &str) -> String {
@@ -308,6 +308,7 @@ pub fn app_asset_index_bin_url(origin: &str, peer_id: &str, set: &str, id: &str,
 
 /// Fetch + decode an app-set catalog entity over `src` (the catalog two-hop).
 /// Decode with [`AppCatalog::from_entity`](crate::apps::format::AppCatalog::from_entity).
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn fetch_app_catalog(
     src: &dyn BinSource,
     origin: &str,
@@ -319,6 +320,7 @@ pub async fn fetch_app_catalog(
 
 /// Fetch + decode an app-set bundle entity over `src` (the bundle two-hop).
 /// Decode with [`AppBundle::from_entity`](crate::apps::format::AppBundle::from_entity).
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn fetch_app_bundle(
     src: &dyn BinSource,
     origin: &str,
@@ -333,6 +335,7 @@ pub async fn fetch_app_bundle(
 /// The lightweight half of cache-awareness: pre-caching just the manifest is
 /// enough for the directory to LIST a site; its pages fetch lazily on first
 /// visit. Reuses the same verified two-hop the full closure resolve runs.
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn fetch_manifest(
     src: &dyn BinSource,
     origin: &str,

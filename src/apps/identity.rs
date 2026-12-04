@@ -143,6 +143,7 @@ impl AppRelease {
     /// release hash. An update must reach the same private state, or every
     /// update silently resets the person's saves, which is R8's shape with a
     /// different cause.
+    #[cfg(test)]
     pub fn state_key_segment(&self) -> String {
         state_key_segment(&self.publisher, &self.id)
     }

@@ -77,7 +77,9 @@
 use entity_entity::Entity;
 use entity_hash::Hash;
 
-use crate::apps::release::{is_app_id, AppRelease};
+use crate::apps::release::is_app_id;
+#[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
+use crate::apps::release::AppRelease;
 
 /// Catalog entity type — a publisher's current list (§2.4).
 pub const APP_APPLICATION_CATALOG_TYPE: &str = "app/application/catalog";
@@ -100,6 +102,7 @@ pub const APPLICATION_SUBPATH: &str = "app/application";
 /// What is checkable is that the legacy arm has **exactly one entry point**
 /// ([`the_dual_read_is_dated_and_has_one_entry_point`](tests)) and that this
 /// constant is cited by the backlog row that owns the republish.
+#[cfg(test)]
 pub const DUAL_READ_UNTIL: &str = "2027-02-01";
 
 /// `/{publisher}/app/application/catalog` (§3).
@@ -108,6 +111,7 @@ pub fn catalog_path(publisher: &str) -> String {
 }
 
 /// `/{publisher}/app/application/releases/{id}/` — every version of one app.
+#[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
 pub fn releases_prefix(publisher: &str, id: &str) -> String {
     format!("/{publisher}/{APPLICATION_SUBPATH}/releases/{id}/")
 }
@@ -118,6 +122,7 @@ pub fn releases_prefix(publisher: &str, id: &str) -> String {
 /// R7's first structural answer (see the module doc). `hash` is the release
 /// entity's own hash, so *"rebinding a release path to different bytes is
 /// detectable by any reader"* (R2).
+#[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
 pub fn release_path(release: &AppRelease, hash: &Hash) -> String {
     format!(
         "{}{}",
@@ -133,6 +138,7 @@ pub fn release_path(release: &AppRelease, hash: &Hash) -> String {
 /// (`publish_fixture::write_entity` joins the peer segment itself) while a tree
 /// read takes a qualified path, so this convention necessarily has two
 /// spellings and only one of them may be authored. C15.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn catalog_key(publisher: &str) -> String {
     strip_peer(&catalog_path(publisher), publisher)
 }
@@ -140,12 +146,14 @@ pub fn catalog_key(publisher: &str) -> String {
 /// The **peer-relative key** half of [`release_path`] —
 /// `app/application/releases/{id}/{release-hex}`. Same derivation rule as
 /// [`catalog_key`].
+#[cfg(not(target_arch = "wasm32"))]
 pub fn release_key(release: &AppRelease, hash: &Hash) -> String {
     strip_peer(&release_path(release, hash), &release.publisher)
 }
 
 /// `/{peer}/rest` → `rest`. Shared by the two key builders above so the
 /// trimming cannot differ between them.
+#[cfg(not(target_arch = "wasm32"))]
 fn strip_peer(path: &str, peer: &str) -> String {
     path.trim_start_matches('/')
         .strip_prefix(peer)
@@ -263,6 +271,7 @@ impl std::fmt::Display for CatalogError {
 
 /// ⛔ **R7.** A catalog we publish listing a release we did not publish.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(all(target_arch = "wasm32", not(feature = "demo-apps")), allow(dead_code))] // the publisher and the demo fixtures build it; a shipped browser only reads
 pub struct R7Violation {
     /// Our own publisher id — the namespace the listing would have appeared in.
     pub ours: String,
@@ -310,6 +319,7 @@ impl AppCatalog {
     /// check is here rather than in a reviewer's head because *"as a side
     /// effect of fetching, caching, previewing or adopting"* describes four
     /// code paths that do not look like publishing.
+    #[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
     pub fn listing<'a>(
         ours: &str,
         content_namespace: impl Into<String>,
@@ -344,6 +354,7 @@ impl AppCatalog {
     }
 
     /// The entry for one app id, if the catalog lists it.
+    #[cfg(test)]
     pub fn entry(&self, id: &str) -> Option<&CatalogEntry> {
         self.entries.iter().find(|e| e.id == id)
     }
@@ -393,6 +404,7 @@ impl AppCatalog {
     /// absent, so the same list content-addresses identically on every host —
     /// and so a catalog whose apps declare no display copies encodes to the
     /// bytes it would have before those keys existed.
+    #[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
     pub fn to_entity(&self) -> Entity {
         use entity_ecf::{text, Value};
         let mut f = vec![(
@@ -439,6 +451,7 @@ impl AppCatalog {
 
 /// What a catalog read produced — ⏳ **the dual read** (`A-106`).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))] // read by tests only
 pub enum CatalogRead {
     /// §2.4, the shape our writer emits.
     Application(AppCatalog),
@@ -456,6 +469,7 @@ pub enum CatalogRead {
 /// ⚠ **Dispatch is on the entity TYPE, never on the field set.** Two shapes
 /// that are told apart by sniffing their contents are a format with two
 /// spellings, which is the thing §8 actually forbids.
+#[cfg(test)]
 pub fn read_catalog_entity(entity: &Entity) -> Result<CatalogRead, CatalogError> {
     match entity.entity_type.as_str() {
         APP_APPLICATION_CATALOG_TYPE => {

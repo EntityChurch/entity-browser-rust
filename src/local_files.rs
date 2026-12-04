@@ -93,13 +93,16 @@ pub fn handler_uri(peer_id: &str) -> String {
 /// act on is checked where it is received, not where it is formatted; a
 /// formatter that silently rewrote a caller's name would be the normalization
 /// `app_reach::normalize_origin`'s doc refuses for the same reason.
+#[cfg(test)]
 pub fn share_path(name: &str) -> String {
     format!("{SHARE_PREFIX}{name}")
 }
 
 // ── the vocabulary, theirs ───────────────────────────────────────────────────
 
-pub use entity_local_files::{DirectoryData, DirectoryEntryData, FileData, TYPE_DIRECTORY};
+pub use entity_local_files::{DirectoryData, DirectoryEntryData};
+#[cfg(test)]
+pub use entity_local_files::{FileData, TYPE_DIRECTORY};
 // The rest of the type tags are read only by the tests that pin the vocabulary.
 #[cfg(test)]
 pub use entity_local_files::{
@@ -159,6 +162,7 @@ pub use entity_local_files::{
 /// with no `path` and `size: 0` is a nameless empty file in a listing, which is
 /// a worse answer than an error — and the strictness is the spec's, not a choice
 /// either of us made.
+#[cfg(test)]
 pub fn read_file(entity: &entity_entity::Entity) -> Result<FileData, String> {
     FileData::from_entity(entity)
 }
@@ -168,6 +172,7 @@ pub fn read_file(entity: &entity_entity::Entity) -> Result<FileData, String> {
 /// ⚠ **Not [`DirectoryData::from_entity`]** — see the block above: theirs fails
 /// the whole listing on one bad row. The type check is the same; the `children`
 /// policy is not.
+#[cfg(test)]
 pub fn read_directory(entity: &entity_entity::Entity) -> Result<DirectoryData, String> {
     if entity.entity_type != TYPE_DIRECTORY {
         return Err(format!("not a {TYPE_DIRECTORY}: {}", entity.entity_type));

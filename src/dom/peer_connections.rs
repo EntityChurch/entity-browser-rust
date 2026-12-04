@@ -12,7 +12,6 @@ use crate::action::Action;
 use crate::dom::components::{self, ConnState};
 use crate::dom::theme;
 use crate::dom::util::{self, DomCtx};
-use crate::peer_display::PeerDisplay;
 use crate::views::peer_connections::model::generate_qr_svg;
 use crate::views::peer_connections::output::PeerConnectionsOutput;
 
@@ -80,7 +79,7 @@ fn render_bound_header(parent: &Element, output: &PeerConnectionsOutput, ctx: &D
     // The `<code>` wrapper travels inside the slot value: `t()` bidi-isolates
     // each arg, so the peer id stays LTR inside an RTL sentence, and the locale
     // keeps control of where the id and the kind sit.
-    let mut html = crate::i18n::t(
+    let html = crate::i18n::t(
         "peerconn.this_peer",
         &[
             (
@@ -93,20 +92,6 @@ fn render_bound_header(parent: &Element, output: &PeerConnectionsOutput, ctx: &D
             ),
         ],
     );
-    if output.bound_peer.kind == PeerDisplay::Primary {
-        if let Some(addr) = &output.bound_peer.ws_listen_addr {
-            html.push_str(&crate::i18n::t(
-                "peerconn.listening",
-                &[(
-                    "addr",
-                    &format!(
-                        "<code style='color:var(--status-ok,#4c4)'>{}</code>",
-                        util::escape_html(addr)
-                    ),
-                )],
-            ));
-        }
-    }
     line.set_inner_html(&html);
     util::append(parent, &line);
 

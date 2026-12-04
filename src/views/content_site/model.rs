@@ -1438,7 +1438,8 @@ impl ContentSiteModel {
 mod tests {
     use super::*;
     use crate::obtained::Obtained;
-    use crate::views::content_site::{DEMO_NOTES_SITE_ID, DEMO_SITE_ID};
+    use crate::content_site::demo_content::DEMO_NOTES_SITE_ID;
+    use crate::views::content_site::DEMO_SITE_ID;
 
     fn pm() -> Peers {
         Peers::new_direct()

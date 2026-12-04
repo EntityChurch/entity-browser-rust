@@ -87,8 +87,6 @@ pub enum Action {
     /// dead backend stops cluttering the list. `remote_pid` is the entry to
     /// remove from the connections registry (+ its health mirror).
     ForgetConnection { remote_pid: String },
-    /// Start listening for inbound connections on the given address.
-    StartListener(String),
     /// Execute a handler operation. `peer_id` is the originating
     /// window's bound local peer — the op routes against *that* peer's
     /// SDK, not the primary's (a console can be bound to a non-primary

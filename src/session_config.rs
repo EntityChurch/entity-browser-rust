@@ -51,7 +51,7 @@ const OVERLAY_LOCATION_STEM: &str = "site-overlay/location";
 /// Entity type for the persisted session config.
 const STATE_TYPE: &str = "app/state/session_config";
 
-pub use crate::base::deployment::{DEMO_SITE_ID, SITE_BROWSER_WINDOW};
+pub use crate::base::deployment::DEMO_SITE_ID;
 
 /// Which surface boot lands in (reframe §4-B).
 ///
@@ -541,7 +541,7 @@ impl SiteModePosture {
 /// WebRTC provisioning is base vocabulary (`crate::base::webrtc`), re-exported
 /// where the shell first wrote it.
 pub use crate::base::webrtc::{
-    WebRtcProvisioning, IceServer, parse_ice_urls, parse_relay, validate_reflector_uri, resolve_webrtc_provisioning, webrtc_provisioning_default, webrtc_install_primary, webrtc_provisioning_from_query, webrtc_enable_from_query, webrtc_install_shortfall,
+    WebRtcProvisioning, webrtc_install_primary, webrtc_provisioning_from_query, webrtc_enable_from_query, webrtc_install_shortfall,
 };
 
 /// The session configuration entity — the spine (§4-A).
@@ -1357,6 +1357,10 @@ pub fn toggle_fast_paint(peers: &Peers, peer_id: &str) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::base::deployment::SITE_BROWSER_WINDOW;
+    use crate::base::webrtc::{
+        parse_ice_urls, parse_relay, resolve_webrtc_provisioning, webrtc_provisioning_default, IceServer,
+    };
     use crate::base::webrtc::percent_decode;
 
     /// Persist `cfg` blind, to set a test up. Every production write is

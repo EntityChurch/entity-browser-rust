@@ -50,6 +50,7 @@ use crate::apps::format::AppSize;
 use crate::apps::requests::AppRequests;
 
 /// Release entity type — one version of one app.
+#[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
 pub const APP_RELEASE_TYPE: &str = "app/application/release";
 
 /// §2.1's `payload-kind`. **An unknown kind is a value, not an error** (R4): a
@@ -91,6 +92,7 @@ impl PayloadKind {
     /// Can **this host** run it? `web-document` is our runner; everything else
     /// is held and shown. ⚠ Not *"is it valid"* — R4 is explicit that the two
     /// are different questions and that only one of them is a refusal.
+    #[cfg(test)]
     pub fn is_runnable_here(&self) -> bool {
         matches!(self, Self::WebDocument)
     }
@@ -227,6 +229,7 @@ impl AppRelease {
     /// question, because a caller that asks only one of them runs something it
     /// should not: the kind has to be ours *and* every `requires` word has to
     /// be one we meet.
+    #[cfg(test)]
     pub fn is_runnable_here(&self) -> bool {
         self.payload_kind.is_runnable_here() && self.requires().is_ok()
     }
@@ -330,6 +333,7 @@ impl AppRelease {
     ///
     /// Fixed key order, optionals omitted when absent, so the same release
     /// content-addresses to the same hash on every host that mints it.
+    #[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
     pub fn to_entity(&self) -> Entity {
         use entity_ecf::{text, Value};
         let mut f = vec![
@@ -496,6 +500,7 @@ fn hash_of(v: &ciborium::Value) -> Option<Hash> {
     v.as_bytes().and_then(|b| Hash::from_bytes(b).ok())
 }
 
+#[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
 fn ecf_hash(h: &Hash) -> entity_ecf::Value {
     entity_ecf::Value::Bytes(h.to_bytes().to_vec())
 }

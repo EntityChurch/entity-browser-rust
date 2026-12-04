@@ -319,7 +319,6 @@
   "peerconn.connectors": "Buluşma noktaları",
   "peerconn.connectors_hint": "Eşleri birbirine tanıtan düğümler. Yalnızca buluşma — asla veri yolunda değil.",
   "peerconn.ice_help": "İsteğe bağlı. Farklı ağlar arasında bağlanmak için gereklidir; aynı ağ için boş bırakın.",
-  "peerconn.listening": " · {addr} dinleniyor",
   "peerconn.meet": "Adla buluşma",
   "peerconn.meet_hint": "Bir cihazı kimliği yerine adıyla bulun. Buluşma yalnızca sizi tanıştırır — tek başına hiçbir yetki vermez.",
   "peerconn.meet_mode": "Şununla buluş",

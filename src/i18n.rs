@@ -2978,7 +2978,6 @@ pub const EN: &[(&str, Message)] = &[
         ),
     ),
     ("peerconn.this_peer", Message::Simple("This peer {pid} · {kind}")),
-    ("peerconn.listening", Message::Simple(" · listening {addr}")),
     (
         "peerconn.qr_failed",
         Message::Simple("Failed to generate QR code"),

@@ -314,7 +314,6 @@
   "peerconn.connectors": "ランデブーノード",
   "peerconn.connectors_hint": "ピア同士を引き合わせるノード。待ち合わせのみ — データ経路には入りません。",
   "peerconn.ice_help": "任意。異なるネットワーク間で接続する場合に必要です。同一ネットワークのみなら空のままにします。",
-  "peerconn.listening": " · {addr} で待ち受け中",
   "peerconn.meet": "名前で待ち合わせ",
   "peerconn.meet_hint": "IDではなく名前で端末を見つけます。待ち合わせは紹介するだけで、それ自体は何の権限も与えません。",
   "peerconn.meet_mode": "待ち合わせ方法",

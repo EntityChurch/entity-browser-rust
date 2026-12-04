@@ -260,8 +260,8 @@ what shipped.
 **Open product decisions — need sign-off, not a unilateral call**
 - Stage-A2 tree search is half-wired: `set_search` exists, `flatten_visible` ignores it. It is a
   cross-impl shared-shape question with `entity-workbench-go`.
-- `src/action_event.rs` keep-or-delete — still zero callers *by design*, as a cross-impl schema
-  anchor. Verified still true.
+- ~~`src/action_event.rs` keep-or-delete~~ — **deleted 2026-11-22**: it was a second copy of the vocabulary
+  `GUIDE-ENTITY-WORKBENCH-APP` §6 already holds, with no caller in any implementation.
 - Query / count / execute hard-code the primary peer in `src/app.rs` — a latent peer-scoping bug. Fix
   is to thread the window's `peer_id` through `Action::Query` / `Count` / `Execute`.
 

@@ -935,12 +935,7 @@ fn static_href(target: &LinkTarget, current: &location::Location, ctx: LinkCtx) 
 /// page. The `{prefix}` segment is absent when empty (so a root deployment's
 /// hrefs are byte-identical to before).
 fn projection_href(peer_id: &str, site_id: &str, page: &str, prefix: &str) -> String {
-    let hp = super::paths::href_prefix(prefix);
-    if page.is_empty() {
-        format!("{hp}/{SITE_URL_PREFIX}/{peer_id}/{site_id}/")
-    } else {
-        format!("{hp}/{SITE_URL_PREFIX}/{peer_id}/{site_id}/{page}.html")
-    }
+    super::paths::static_permalink(&super::paths::href_prefix(prefix), peer_id, site_id, page)
 }
 
 /// Bare-root in-site href: `/{page}.html`, or `/` for the site root.

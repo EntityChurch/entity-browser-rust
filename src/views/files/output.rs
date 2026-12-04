@@ -32,6 +32,10 @@ pub struct FilesOutput {
     /// disagree with them. For a place with no stored nesting this is the root
     /// with every file directly in it, which renders exactly as the flat list
     /// did.
+    ///
+    /// ⚠ **Test-only since `f720ae73` (`B-131`):** the window draws [`Self::browse`], which is built from
+    /// this; the tests keep checking the derivation here.
+    #[cfg(test)]
     pub folder: crate::file_tree::Folder,
     /// Where in the place that folder is — `""` for its root. The breadcrumb's
     /// input, and **session-only** (see `FilesWindow::cwd`).
@@ -41,7 +45,8 @@ pub struct FilesOutput {
     ///
     /// The tree keys on the **id**, so a crumb built from `cwd`'s segments has
     /// an opaque id in it and nothing to show for it — this is what it reads.
-    /// Empty for every place but *My files*.
+    /// Empty for every place but *My files*. Test-only, as [`Self::folder`].
+    #[cfg(test)]
     pub folder_labels: Vec<(String, String)>,
     /// ⭐⭐ **Who can see the folder a person is looking at** (`B-9`'s rule in
     /// product form: *privacy is a grant*). `None` when the open place is not a

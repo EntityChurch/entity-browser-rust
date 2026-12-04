@@ -29,8 +29,6 @@ use model::ContentSiteModel;
 /// pointer; the app reaches its home site through config (`home_site`).
 pub use crate::base::deployment::DEMO_SITE_ID;
 
-pub use crate::content_site::demo_content::DEMO_NOTES_SITE_ID;
-
 /// Content Site window — peer-bound, thin controller.
 pub struct ContentSiteWindow {
     window_id: WindowId,

@@ -324,7 +324,6 @@
   "peerconn.connectors": "Místa setkání",
   "peerconn.connectors_hint": "Uzly, které si vzájemně představí protějšky. Pouze zprostředkování — nikdy v datové cestě.",
   "peerconn.ice_help": "Volitelné. Potřebné pro spojení mezi různými sítěmi; pro stejnou síť nechte prázdné.",
-  "peerconn.listening": " · naslouchá na {addr}",
   "peerconn.meet": "Setkání podle jména",
   "peerconn.meet_hint": "Najděte zařízení podle jména místo podle jeho id. Setkání vás jen představí — samo o sobě nic neuděluje.",
   "peerconn.meet_mode": "Setkat se podle",

@@ -13,8 +13,10 @@
 use entity_entity::Entity;
 
 /// Catalog entity type — the app index for a set (e.g. games).
+#[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
 pub const APP_CATALOG_TYPE: &str = "app/app-catalog";
 /// Bundle entity type — one self-contained `.html` app.
+#[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
 pub const APP_BUNDLE_TYPE: &str = "app/app-bundle";
 /// Save-state entity type — opaque per-app persisted state.
 pub const APP_SAVE_TYPE: &str = "app/app-save";
@@ -148,6 +150,7 @@ pub fn decode_tags(v: &ciborium::Value) -> Vec<String> {
 /// ⏳ **Retire this when `reach` is in their `CATALOG_KEYS`** (routed
 /// 2026-10-20). Tolerance on input is cheap and the safe direction; a second
 /// spelling we emitted would be drift.
+#[cfg(not(target_arch = "wasm32"))]
 pub const REACH_KEY_X: &str = "x-reach";
 
 /// The app catalog — the list rendered as the launcher grid.
@@ -183,10 +186,12 @@ impl AppCatalog {
     /// its own entries, which is the only input that cannot drift (`AP77`). The
     /// one bit [`crate::app_reach::Requires::granted_for_deployed`] needs to
     /// decide whether an absent declaration means *said no* or *could not say*.
+    #[cfg(any(test, feature = "demo-apps"))]
     pub fn vocabulary(&self) -> crate::app_reach::CatalogVocabulary {
         crate::app_reach::CatalogVocabulary::of(self.entries.iter().map(|e| &e.requires))
     }
 
+    #[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
     pub fn to_entity(&self) -> Entity {
         let items: Vec<entity_ecf::Value> = self.entries.iter().map(encode_entry).collect();
         let data = entity_ecf::to_ecf(&entity_ecf::Value::Map(vec![(
@@ -201,6 +206,7 @@ impl AppCatalog {
 /// only when present, in a fixed key order — so a catalog with no hints encodes
 /// byte-identically to the pre-hint format (no content-hash churn) and the
 /// round-trip is stable.
+#[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
 fn encode_entry(e: &AppEntry) -> entity_ecf::Value {
     let mut fields = vec![
         (entity_ecf::Value::Text("id".into()), entity_ecf::text(&e.id)),
@@ -405,6 +411,7 @@ pub struct AppBundle {
 }
 
 impl AppBundle {
+    #[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
     pub fn new(html: impl Into<String>) -> Self {
         Self { html: html.into() }
     }
@@ -425,6 +432,7 @@ impl AppBundle {
         out
     }
 
+    #[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
     pub fn to_entity(&self) -> Entity {
         let data = entity_ecf::to_ecf(&entity_ecf::Value::Map(vec![(
             entity_ecf::Value::Text("html".into()),

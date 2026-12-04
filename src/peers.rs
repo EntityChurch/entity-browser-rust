@@ -1061,7 +1061,8 @@ impl Sdk {
     /// on Worker. Keeping the method is deliberate — `revision_probe` compares
     /// the two shapes on purpose, and that comparison is the `B-93` gate — but
     /// **it is not a read any product path should make.**
-    #[cfg(not(target_arch = "wasm32"))]
+    // Probe-only (`B-93`): its one licensed caller is `revision_probe`.
+    #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "probes")))]
     pub fn tree_scan_async(
         &self,
         peer_id: &str,
@@ -1076,7 +1077,7 @@ impl Sdk {
         }
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", any(test, feature = "probes")))]
     pub fn tree_scan_async(
         &self,
         peer_id: &str,
@@ -2254,6 +2255,9 @@ impl Peers {
     /// asset's blob and chunks (content-site §4's pointer `[MUST]`). `Ok` once the store keeps it, through the scoped road
     /// ([`crate::writer_handle::WriterHandle::content_put_kept`]), never L0 (`B-165`). A caller that binds a path to these bytes
     /// awaits this first: a binding is observable from its commit and not before (`-18-b`, ruled 2026-11-19).
+    /// Native only: its callers are the CLI ingests and the tests; a browser surface awaits
+    /// [`crate::writer_handle::WriterHandle::content_put_kept`] on the writer it already holds.
+    #[cfg(not(target_arch = "wasm32"))]
     pub async fn seed_content_kept(&self, peer_id: &str, entity: Entity) -> Result<(), String> {
         let writer = self
             .writer_handle_for(peer_id)
@@ -2655,7 +2659,8 @@ impl Peers {
     /// **recursive on Direct, immediate-children on Worker.** See
     /// [`Sdk::tree_scan_async`]; prefer [`Self::tree_children_async`] in
     /// anything that is not deliberately measuring the difference.
-    #[cfg(not(target_arch = "wasm32"))]
+    // Probe-only (`B-93`): its one licensed caller is `revision_probe`.
+    #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "probes")))]
     pub fn tree_scan_async(
         &self,
         peer_id: &str,
@@ -2668,7 +2673,7 @@ impl Peers {
         }
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", any(test, feature = "probes")))]
     pub fn tree_scan_async(
         &self,
         peer_id: &str,

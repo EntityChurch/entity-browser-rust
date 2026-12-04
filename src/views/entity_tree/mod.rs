@@ -122,8 +122,8 @@ impl WindowView for EntityTreeWindow {
         // Stage B: on Navigate, publish the new path to
         // the per-panel + app-aggregate selection slots so other
         // panels can co-orient. ToggleExpand / SetSearch are
-        // panel-local (action_event::Propagation::Panel) — no slot
-        // writes.
+        // panel-local (`GUIDE-ENTITY-WORKBENCH-APP` §5.3: publish-to-aggregate
+        // "no") — no slot writes.
         let state_changed = match action {
             Action::Navigate(id, path) if *id == self.window_id => {
                 self.model.navigate(path);

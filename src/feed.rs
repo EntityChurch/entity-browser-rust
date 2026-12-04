@@ -132,7 +132,6 @@
 //! would be the shape this repo calls *recording a gap is what makes it look
 //! handled.*
 
-#![allow(dead_code)] // the reader loop and the publisher land in 2b/2c
 
 use entity_ecf::{bytes as ecf_bytes, text, to_ecf, uinteger, Value};
 use entity_entity::Entity;
@@ -228,6 +227,7 @@ pub fn index_head_path(peer_id: &str) -> String {
 /// hash back-chain would make page *N*'s identity depend on page *N−1*, so
 /// editing one old page forces rewriting every page after it. With key
 /// addressing, rewriting page 12 changes page 12's binding and nothing else.
+#[cfg(test)]
 pub fn index_page_path(peer_id: &str, page: u64) -> String {
     format!("{}/{page}", index_head_path(peer_id))
 }
@@ -620,6 +620,7 @@ impl FeedEntry {
     /// Where this entry's detached signature belongs — `FEED-R2`'s path, built
     /// by the **kernel's** helper rather than restated here (V7 §3.5's
     /// invariant pointer). Minting it is phase 2b's; see the module doc.
+    #[cfg(test)]
     pub fn signature_path(&self, entry_hash: &Hash) -> String {
         entity_hash::invariant_signature_path(&self.author, entry_hash)
     }
@@ -640,10 +641,12 @@ pub struct IndexHead {
 }
 
 impl IndexHead {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn new(current: u64, updated_at: u64) -> Self {
         Self { current, oldest: 0, updated_at }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn data_value(&self) -> Value {
         let mut fields = vec![(text("current"), uinteger(self.current))];
         // `? oldest` defaults to 0, so a head that has dropped nothing emits no
@@ -656,6 +659,7 @@ impl IndexHead {
         Value::Map(fields)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn to_entity(&self) -> Result<Entity, String> {
         Entity::new(FEED_INDEX_HEAD_TYPE, to_ecf(&self.data_value()))
             .map_err(|e| format!("feed index head: {e}"))
@@ -694,10 +698,12 @@ pub struct IndexPage {
 }
 
 impl IndexPage {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn new(page: u64, entries: Vec<EntityRef>, updated_at: u64) -> Self {
         Self { page, entries, updated_at }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn data_value(&self) -> Value {
         Value::Map(vec![
             (text("page"), uinteger(self.page)),
@@ -709,6 +715,7 @@ impl IndexPage {
         ])
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn to_entity(&self) -> Result<Entity, String> {
         Entity::new(FEED_INDEX_PAGE_TYPE, to_ecf(&self.data_value()))
             .map_err(|e| format!("feed index page: {e}"))
@@ -788,6 +795,7 @@ pub struct CollectionId(String);
 /// Why a collection id was refused. Each is a different mistake and a caller can
 /// say which — an empty box and a pasted path are not one report.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(test)]
 pub enum CollectionIdError {
     /// Nothing was typed.
     Empty,
@@ -797,6 +805,7 @@ pub enum CollectionIdError {
     IllegalCharacter { at: usize, found: char },
 }
 
+#[cfg(test)]
 impl std::fmt::Display for CollectionIdError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -816,6 +825,7 @@ impl CollectionId {
     /// The ceiling. Arbitrary, and stated rather than implied: it exists so a
     /// pasted document cannot become a tree key, not because any layer below
     /// cares.
+    #[cfg(test)]
     pub const MAX_LEN: usize = 64;
 
     /// Validate an authored id.
@@ -826,6 +836,7 @@ impl CollectionId {
     /// not *"which characters are dangerous"* but *"which are known safe"*.
     /// `.`, `/` and `%` are excluded by being absent from the allowed set rather
     /// than by being checked for.
+    #[cfg(test)]
     pub fn parse(raw: &str) -> Result<Self, CollectionIdError> {
         if raw.is_empty() {
             return Err(CollectionIdError::Empty);
@@ -882,6 +893,7 @@ pub struct FeedCollection {
 impl FeedCollection {
     /// A new, empty collection. `created_at` and `updated_at` start equal — an
     /// album nobody has edited was last edited when it was made.
+    #[cfg(test)]
     pub fn new(title: impl Into<String>, created_at: u64) -> Self {
         Self {
             title: title.into(),
@@ -934,6 +946,7 @@ impl FeedCollection {
     /// there is nothing to check it against and a namespace parameter would be
     /// a argument nobody reads. The publisher is the namespace, which is
     /// `decode_share`'s rule one convention over.
+    #[cfg(test)]
     pub fn from_entity(entity: &Entity) -> Result<Self, FeedError> {
         let map = body_map(entity, FEED_COLLECTION_TYPE)?;
         let members = match field(&map, "members") {
@@ -1014,6 +1027,8 @@ pub fn mirror_prefix() -> &'static str {
 pub enum MirrorSubject {
     /// §6.0's **pinned** kind — a thread root. Many writers, no single
     /// authority.
+    /// Built only by native code (the publisher and the cross-impl runner); a browser reads none.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     Thread {
         /// Who published the root. Carried for routing; **not in the key** —
         /// §6.0.1 derives a pinned key from the hash alone, and a content
@@ -1031,6 +1046,7 @@ pub enum MirrorSubject {
 
 impl MirrorSubject {
     /// A thread mirror of the entity at `root`, published by `peer`.
+    #[cfg(test)]
     pub fn thread(peer: impl Into<String>, root: Hash) -> Self {
         Self::Thread { peer: peer.into(), root }
     }
@@ -1070,6 +1086,7 @@ impl MirrorSubject {
     /// (`error[E0027]`) at the one site that decides what a coordinate is made
     /// of. A `..` here is the version that silently starts ignoring a field
     /// somebody later decided was identifying.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn from_reference(r: &EntityRef) -> Self {
         match r {
             EntityRef::Pinned { peer, hash, at: _, via: _ } => {
@@ -1090,6 +1107,7 @@ impl MirrorSubject {
     }
 
     /// Who to ask about the subject itself. Not part of a thread's key.
+    #[cfg(test)]
     pub fn peer(&self) -> &str {
         match self {
             Self::Thread { peer, .. } | Self::Timeline { peer, .. } => peer,
@@ -1242,6 +1260,7 @@ impl FeedMirror {
         Self { subject, current, oldest: 0, gathered_at, gathered_by: gathered_by.into() }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn data_value(&self) -> Value {
         let mut fields = vec![
             (text("subject"), self.subject.to_value()),
@@ -1257,6 +1276,7 @@ impl FeedMirror {
         Value::Map(fields)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn to_entity(&self) -> Result<Entity, String> {
         Entity::new(FEED_MIRROR_TYPE, to_ecf(&self.data_value()))
             .map_err(|e| format!("feed mirror: {e}"))
@@ -1343,6 +1363,7 @@ impl MirrorPage {
         Self { page, entries, updated_at }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn data_value(&self) -> Value {
         Value::Map(vec![
             (text("page"), uinteger(self.page)),
@@ -1354,6 +1375,7 @@ impl MirrorPage {
         ])
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn to_entity(&self) -> Result<Entity, String> {
         Entity::new(FEED_MIRROR_PAGE_TYPE, to_ecf(&self.data_value()))
             .map_err(|e| format!("feed mirror page: {e}"))

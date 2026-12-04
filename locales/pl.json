@@ -324,7 +324,6 @@
   "peerconn.connectors": "Punkty spotkań",
   "peerconn.connectors_hint": "Węzły, które przedstawiają sobie węzły sieci. Tylko spotkanie — nigdy w ścieżce danych.",
   "peerconn.ice_help": "Opcjonalne. Wymagane do łączenia między różnymi sieciami; pozostaw puste dla tej samej sieci.",
-  "peerconn.listening": " · nasłuchuje na {addr}",
   "peerconn.meet": "Spotkanie po nazwie",
   "peerconn.meet_hint": "Znajdź urządzenie po nazwie zamiast po identyfikatorze. Spotkanie tylko was przedstawia — samo w sobie niczego nie przyznaje.",
   "peerconn.meet_mode": "Spotkaj przez",

@@ -72,7 +72,6 @@ pub fn file_icon(group: Group) -> Element {
 pub enum Tool {
     Up,
     NewFolder,
-    Upload,
     Search,
 }
 
@@ -82,7 +81,6 @@ pub fn tool_icon(tool: Tool) -> Element {
         Tool::NewFolder => {
             r#"<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM12 10v6M9 13h6"/>"#
         }
-        Tool::Upload => r#"<path d="M12 15V3M7 8l5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>"#,
         Tool::Search => r#"<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>"#,
     };
     let span = util::create_element_with_class("span", "fm-tool-icon");

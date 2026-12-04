@@ -319,7 +319,6 @@
   "peerconn.connectors": "Kohtaamispaikat",
   "peerconn.connectors_hint": "Solmut, jotka esittelevät vertaiset toisilleen. Vain kohtaaminen — ei koskaan datapolulla.",
   "peerconn.ice_help": "Valinnainen. Tarvitaan yhteyteen eri verkkojen välillä; jätä tyhjäksi samassa verkossa.",
-  "peerconn.listening": " · kuuntelee osoitteessa {addr}",
   "peerconn.meet": "Kohtaaminen nimellä",
   "peerconn.meet_hint": "Etsi laite nimellä tunnisteen sijaan. Kohtaaminen vain esittelee teidät — se ei itsessään myönnä mitään.",
   "peerconn.meet_mode": "Kohtaa tavalla",

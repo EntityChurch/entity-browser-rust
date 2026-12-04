@@ -96,8 +96,6 @@ pub fn reply_type(request: &str) -> Option<&'static str> {
     })
 }
 
-/// The media type said when nobody declared one (§4).
-pub use crate::file_types::UNKNOWN_MEDIA;
 
 /// Largest whole-file read (§4 `too-large`); ranges always work. The reference
 /// host's number, so an app tuned against it meets the same edge here.
@@ -961,6 +959,7 @@ fn keep_parent(t: &dyn FsTree, me: &str, folder: &str, before: &Snapshot, at: &s
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::file_types::UNKNOWN_MEDIA;
     use crate::person_files::FolderFile;
     use entity_hash::Hash;
 

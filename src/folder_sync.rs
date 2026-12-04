@@ -365,6 +365,9 @@ impl SyncReport {
 /// for is the ordinary one: the owner turned on *let them keep it in sync*
 /// after we connected, so our connection's grant has no `revision:fetch` in it
 /// until it is renewed. A renew that fails leaves the first refusal standing.
+///
+/// Test-only since `1df3633e` (`B-136`): the product calls [`sync_with`] with its `Hold`.
+#[cfg(test)]
 pub async fn sync<R>(dispatch: &DispatchHandle, folder_id: &str, kept: &Kept, renew: R) -> SyncReport
 where
     R: std::future::Future<Output = Result<String, String>>,

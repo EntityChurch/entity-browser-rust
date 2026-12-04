@@ -86,20 +86,34 @@
 //! are `type: "tool"`, so a per-set derivation widens all 17 canvas games.
 //! [`mint_publication`] carries the reasoning at the one line that gets it right.
 
+#[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
 use std::collections::BTreeMap;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
+#[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
 use std::sync::Arc;
 
 use entity_entity::Entity;
+#[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
 use entity_hash::Hash;
+#[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
 use entity_store::{ContentStore, MemoryContentStore};
 
+#[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
 use crate::apps::assets::IngestedBundle;
+#[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
 use crate::apps::catalog::{AppCatalog, R7Violation};
-use crate::apps::datasets::{dataset_for_bundle, DatasetError};
+#[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
+use crate::apps::datasets::dataset_for_bundle;
+use crate::apps::datasets::DatasetError;
+#[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
 use crate::apps::format::AppEntry;
-use crate::apps::release::{AppRelease, PayloadKind};
-use crate::apps::requests::{AppRequests, DroppedRequest};
+use crate::apps::release::AppRelease;
+#[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
+use crate::apps::release::PayloadKind;
+use crate::apps::requests::DroppedRequest;
+#[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
+use crate::apps::requests::AppRequests;
 
 /// The declarations that live **only** in the app's source manifest, not in the
 /// publisher's catalog (§8's `version` row, plus `B-57`'s `x-opens` and §8's
@@ -109,6 +123,7 @@ use crate::apps::requests::{AppRequests, DroppedRequest};
 /// `x-` readers in [`crate::apps::requests`] already take JSON, and that module
 /// holds the whole deployed→§6 mapping on purpose.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(all(target_arch = "wasm32", not(feature = "demo-apps")), allow(dead_code))] // the publisher and the demo fixtures build it; a shipped browser only reads
 pub struct SourceDeclarations {
     /// §2.1's `version` — **required in a release**, and a label for people.
     pub version: Option<String>,
@@ -151,18 +166,23 @@ pub struct SourceDeclarations {
 /// `crate::apps::paths::APP_SETS` is the launcher's two sets and answers a
 /// different question, and the two happening to share a word is exactly the
 /// confusion `apps::paths` warns about for type tags and tree paths.
+#[cfg(not(target_arch = "wasm32"))]
 pub const SOURCE_ROOTS: [&str; 2] = ["apps", "games"];
 
 /// The source manifest key carrying `x-opens` (1 declarer at `d263c2f9`).
+#[cfg(not(target_arch = "wasm32"))]
 pub const OPENS_KEY: &str = "x-opens";
 /// The source manifest key carrying `x-mounts` (0 declarers at `d263c2f9`).
+#[cfg(not(target_arch = "wasm32"))]
 pub const MOUNTS_KEY: &str = "x-mounts";
 /// ⭐ The source manifest key carrying §5.1's `requires` list — **not** an `x-`
 /// key, because it is the convention's own spelling and not a deployed-shape
 /// extension being mapped onto it. 0 declarers in `entity-apps` today.
+#[cfg(not(target_arch = "wasm32"))]
 pub const REQUIRES_KEY: &str = "requires";
 
 impl SourceDeclarations {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn from_manifest(manifest: &serde_json::Value) -> Self {
         Self {
             version: manifest.get("version").and_then(|v| v.as_str()).map(str::to_string),
@@ -188,6 +208,7 @@ impl SourceDeclarations {
 ///
 /// `None` means *no manifest in this dist*, which is a refusal one level up and
 /// never a release with an invented version.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn read_source_declarations(dist: &Path, id: &str) -> Option<SourceDeclarations> {
     for root in SOURCE_ROOTS {
         let path = dist.join("source").join(root).join(id).join("manifest.json");
@@ -209,6 +230,7 @@ pub fn read_source_declarations(dist: &Path, id: &str) -> Option<SourceDeclarati
 /// it. ⚠ Not an error: every note here describes a release that is correct and
 /// a reader that will be fine.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(all(target_arch = "wasm32", not(feature = "demo-apps")), allow(dead_code))] // the publisher and the demo fixtures build it; a shipped browser only reads
 pub enum MintNote {
     /// ⚠ The module doc's table: `wasm` / `worker` are declared because the
     /// deployed shape could not, not because the publisher asked.
@@ -287,6 +309,7 @@ impl std::fmt::Display for MintNote {
 /// missing or unusable**, so each one is a publisher-side fix rather than a
 /// thing a reader has to tolerate.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(all(target_arch = "wasm32", not(feature = "demo-apps")), allow(dead_code))] // the publisher and the demo fixtures build it; a shipped browser only reads
 pub enum MintError {
     /// ⛔ No source manifest for this app in this dist — see the module doc:
     /// a tree read cannot mint, and neither can a dist without its `source/`.
@@ -349,6 +372,7 @@ impl std::fmt::Display for MintError {
 /// capability from the future (R4) — but that is a reader tolerating somebody
 /// else's bytes. We are the author, the publisher is present, and minting a
 /// release that no conformant host will run is not a service to them.
+#[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
 fn requires_from_source(
     v: &serde_json::Value,
     app_id: &str,
@@ -376,6 +400,7 @@ fn requires_from_source(
 /// and a function that only computed hashes would leave that to whoever
 /// remembered.
 #[derive(Debug, Clone)]
+#[cfg_attr(all(target_arch = "wasm32", not(feature = "demo-apps")), allow(dead_code))] // the publisher and the demo fixtures build it; a shipped browser only reads
 pub struct MintedApp {
     pub release: AppRelease,
     /// The release entity. ⭐ **Its hash is the app's identity** at this
@@ -386,11 +411,13 @@ pub struct MintedApp {
     /// already carried by [`IngestedBundle::content`], and duplicating it would
     /// double every VM image in the projection.
     pub content: Vec<Entity>,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // the publisher's half (native); a browser never builds it
     pub notes: Vec<MintNote>,
 }
 
 impl MintedApp {
     /// The §3 path this release is published at.
+    #[cfg(any(test, feature = "demo-apps"))]
     pub fn release_path(&self) -> String {
         crate::apps::catalog::release_path(&self.release, &self.entity.content_hash)
     }
@@ -412,6 +439,7 @@ impl MintedApp {
 /// which is worse than a wide-but-true answer: a live reader would call it and
 /// get nothing. ⇒ the narrow namespace is a **live-road** item, and it is the
 /// ingest side that has to bind there first (`B-62`).
+#[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
 pub fn content_namespace_for(publisher: &str) -> String {
     format!("/{publisher}/system/content")
 }
@@ -420,6 +448,7 @@ pub fn content_namespace_for(publisher: &str) -> String {
 ///
 /// ⛔ The `AppEntry` destructure is **exhaustive with no `..`** — the module
 /// doc's reason, and `from_legacy_entry`'s rule one layer up.
+#[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
 pub fn mint_release(
     publisher: &str,
     entry: &AppEntry,
@@ -625,6 +654,7 @@ pub fn mint_release(
 /// copies of one sentence, and it would hide exactly this. *"12 mint notes,
 /// first: iptv"* does not say whether one new value appeared or four, and the
 /// distinct **values** are what a person acts on: one coarse arm per value.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn unmapped_categories(minted: &[MintedApp]) -> Vec<(String, usize)> {
     let mut out: Vec<(String, usize)> = Vec::new();
     for app in minted {
@@ -648,6 +678,7 @@ pub fn unmapped_categories(minted: &[MintedApp]) -> Vec<(String, usize)> {
 /// `tool`, … — is one self-contained HTML document ⇒ `web-document`. ⚠ A
 /// canvas game is a web document: *"game"* is a category, which is the whole
 /// point of the split.
+#[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
 pub fn payload_kind_for(app_type: Option<&str>) -> PayloadKind {
     if crate::apps::paths::is_l5_app(app_type) {
         PayloadKind::EntityPeer
@@ -662,6 +693,7 @@ pub fn payload_kind_for(app_type: Option<&str>) -> PayloadKind {
 /// an app silently would ship a catalog missing an app the operator thinks they
 /// published.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(all(target_arch = "wasm32", not(feature = "demo-apps")), allow(dead_code))] // the publisher and the demo fixtures build it; a shipped browser only reads
 pub struct MintRefusal {
     pub id: String,
     pub why: MintError,
@@ -678,6 +710,7 @@ pub struct MintRefusal {
 /// That is the correct direction (a catalog entry pinning a release nobody
 /// published is unusable), and it is why the caller has to report refusals
 /// rather than count entries.
+#[cfg(any(test, feature = "demo-apps"))]
 pub fn mint_set(
     publisher: &str,
     publisher_name: Option<String>,
@@ -721,6 +754,7 @@ pub fn mint_set(
 /// every app refused, because that is the shape of *"you published from a tree
 /// and a tree read cannot mint"* and emitting an empty catalog over a live
 /// corpus is the one outcome worse than stopping.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn mint_publication(
     publisher: &str,
     publisher_name: Option<String>,
@@ -761,6 +795,7 @@ pub fn mint_publication(
 /// The per-entry loop both minters share, appending rather than returning —
 /// because [`mint_publication`] accumulates across sets into one listing and a
 /// per-set return would have to be merged by whoever called it twice.
+#[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
 fn mint_into(
     publisher: &str,
     ing: &crate::apps::ingest::IngestedApps,
@@ -795,6 +830,7 @@ fn mint_into(
 /// Separate from [`mint_set`] because the projection writes content once for the
 /// whole set: two apps built from the same SDK file share chunks, and the same
 /// dataset index can be named by two releases.
+#[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
 pub fn content_closure(minted: &[MintedApp]) -> Vec<Entity> {
     let mut by_hash: BTreeMap<Hash, Entity> = BTreeMap::new();
     for app in minted {

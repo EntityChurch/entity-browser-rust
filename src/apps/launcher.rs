@@ -188,31 +188,13 @@ pub struct LauncherApp {
 impl LauncherApp {
     /// The category value the chips fold: a `category:` tag first, then the
     /// `category` field ([`crate::apps::facets::category_of`]).
+    #[cfg(test)]
     pub fn chip_category(&self) -> Option<&str> {
         crate::apps::facets::category_of(&self.tags, self.category.as_deref())
     }
 }
 
 impl LauncherApp {
-    /// `"{set}/{id}"` — **per-app private state this host keys by `id` alone**,
-    /// which is R12's *unattributed* population by definition.
-    ///
-    /// ⚠ **Publisher-blind, and deliberately left so.** Its one caller is the
-    /// window's per-app size key, and R12 makes the key for per-app private
-    /// state the full `{publisher, id}` — so this is wrong by the convention.
-    /// It is not fixed here because fixing it **moves a key a returning person's
-    /// state already lives under**, which is `B-74`'s whole subject (R8: *the
-    /// publisher's bytes can be fetched again; the person's cannot*), and
-    /// [`crate::apps::identity::rekey_decision`] is the pure function that
-    /// decides it. A silent re-key is exactly R12's [MUST NOT].
-    ///
-    /// ⇒ Use [`Self::selection_key`] for anything that has to tell two
-    /// publishers' same-`id` apps apart. That one is new state, so it carries
-    /// the publisher from the start.
-    pub fn key(&self) -> String {
-        format!("{}/{}", self.set, self.id)
-    }
-
     /// ⭐ R12's state key, `{id}-{h}` — what this app's saves, backups,
     /// workspace and window size hang off (`S-1`). A function of `{publisher,
     /// id}` only: never the set, never the release.
@@ -365,6 +347,7 @@ impl Launcher {
 
     /// Whether any app came off the §2 shape — what a surface uses to say which
     /// convention this deployment is on, and what the gates assert.
+    #[cfg(test)]
     pub fn reads_releases(&self) -> bool {
         self.apps.iter().any(|a| a.pin.shape() == Shape::Application)
     }

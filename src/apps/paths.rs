@@ -37,6 +37,7 @@ pub const APP_SETS: &[&str] = &[GAMES_SET, APPS_SET];
 /// `canvas-game` → [`GAMES_SET`]; everything else (tool, calendar, …) →
 /// [`APPS_SET`]. This is the one place the games/apps split is decided, so the
 /// ingester, the seed, and any future importer agree.
+#[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
 pub fn set_for_type(app_type: &str) -> &'static str {
     if app_type == "canvas-game" {
         GAMES_SET
@@ -46,6 +47,7 @@ pub fn set_for_type(app_type: &str) -> &'static str {
 }
 
 /// Prefix for an app set's subgraph: `/{peer}/apps/{set}/`.
+#[cfg(test)]
 pub fn set_prefix(peer_id: &str, set: &str) -> String {
     format!("/{}/{}/{}/", peer_id, APPS_SUBPATH, set)
 }
@@ -86,11 +88,13 @@ pub fn launcher_watch_prefixes(peer_id: &str, set: &str) -> [String; 2] {
 }
 
 /// Convenience: the games catalog path for a peer.
+#[cfg(test)]
 pub fn games_catalog_path(peer_id: &str) -> String {
     catalog_path(peer_id, GAMES_SET)
 }
 
 /// Convenience: a games bundle path for a peer.
+#[cfg(test)]
 pub fn games_bundle_path(peer_id: &str, id: &str) -> String {
     bundle_path(peer_id, GAMES_SET, id)
 }

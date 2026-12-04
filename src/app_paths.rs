@@ -574,12 +574,6 @@ pub fn backend_auth_entry_path(app_id: &str, peer_id: &str, backend_pid: &str) -
     format!("/{}/app/{}/backend-auth/{}", peer_id, app_id, backend_pid)
 }
 
-/// Path for the WebSocket listener's published state (current listen
-/// address, when bound).
-pub fn listener_state_path(app_id: &str, peer_id: &str) -> String {
-    format!("/{}/app/{}/listener/state", peer_id, app_id)
-}
-
 /// Prefix for the hosted-peer registry. Every peer the app hosts
 /// (primary + frontend + backend) is recorded as one entity under this
 /// prefix in the system (primary) peer's tree. Peer-aware windows

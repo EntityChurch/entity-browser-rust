@@ -24,10 +24,8 @@
 //! silently never matches. The caller normalizes; this module treats keys as
 //! opaque strings and only compares like against like.
 //!
-//! Lands ahead of its caller: the Peer Connections observability surface (step 4)
-//! wires the remote read that feeds `connected`/`authorized`. Exercised by unit
-//! tests meanwhile.
-#![allow(dead_code)]
+//! Its caller is `app.rs`'s backend-auth refresh, which reads B's `session/*` and `policy/*` remotely
+//! (`backend_auth::parse_listing_keys`) and hands the keys to [`classify`].
 
 use std::collections::BTreeSet;
 
@@ -77,37 +75,16 @@ pub struct PeerAuthRow {
     pub state: AuthState,
 }
 
-/// Extract connected peer ids from a backend's `session/*` path listing.
-/// `paths` are full tree paths `/{backend_pid}/system/peer/session/{key}`.
-/// Returns deduped, sorted keys; skips empty and nested paths defensively
-/// (the registry is one level).
-pub fn connected_peer_ids(paths: &[String], backend_pid: &str) -> Vec<String> {
-    let prefix = format!("/{}/{}", backend_pid, SESSION_PREFIX);
-    let mut ids: Vec<String> = paths
-        .iter()
-        .filter_map(|p| {
-            let rest = p.strip_prefix(&prefix)?;
-            if rest.is_empty() || rest.contains('/') {
-                return None;
-            }
-            Some(rest.to_string())
-        })
-        .collect();
-    ids.sort();
-    ids.dedup();
-    ids
-}
-
 /// Classify connected peers into pending vs authorized.
 ///
-/// - `connected` — connected peer keys (from [`connected_peer_ids`]).
+/// - `connected` — connected peer keys (`backend_auth::parse_listing_keys` over B's `session/*`).
 /// - `authorized` — keys holding a file-transfer grant, **same key space** as
 ///   `connected` (see the module keying contract).
 /// - `exclude` — keys never shown as authorizable: the manager (S) itself, in
 ///   every form it might appear (base58 and hex), plus the backend's own id.
 ///
 /// Pending = `connected − authorized − exclude`. Output is in `connected`'s
-/// order (sort upstream via [`connected_peer_ids`]).
+/// order (the listing parser sorts).
 pub fn classify(
     connected: &[String],
     authorized: &BTreeSet<String>,
@@ -127,19 +104,6 @@ pub fn classify(
                 state,
             }
         })
-        .collect()
-}
-
-/// The actionable subset: connected peers awaiting authorization.
-pub fn pending_peer_ids(
-    connected: &[String],
-    authorized: &BTreeSet<String>,
-    exclude: &BTreeSet<String>,
-) -> Vec<String> {
-    classify(connected, authorized, exclude)
-        .into_iter()
-        .filter(|r| r.state == AuthState::Pending)
-        .map(|r| r.peer_id)
         .collect()
 }
 
@@ -175,37 +139,6 @@ mod tests {
     }
 
     #[test]
-    fn parses_session_keys_from_paths() {
-        let paths = vec![
-            "/BPID/system/peer/session/AAAA".to_string(),
-            "/BPID/system/peer/session/BBBB".to_string(),
-        ];
-        assert_eq!(connected_peer_ids(&paths, "BPID"), vec!["AAAA", "BBBB"]);
-    }
-
-    #[test]
-    fn session_parse_skips_foreign_prefixes_and_nesting() {
-        let paths = vec![
-            "/BPID/system/peer/session/AAAA".to_string(),
-            "/BPID/system/peer/session/".to_string(),        // empty key
-            "/BPID/system/peer/session/AAAA/extra".to_string(), // nested
-            "/BPID/system/peer/transport/CCCC".to_string(),  // wrong subtree
-            "/OTHER/system/peer/session/DDDD".to_string(),   // wrong peer
-        ];
-        assert_eq!(connected_peer_ids(&paths, "BPID"), vec!["AAAA"]);
-    }
-
-    #[test]
-    fn session_parse_dedups_and_sorts() {
-        let paths = vec![
-            "/BPID/system/peer/session/CCCC".to_string(),
-            "/BPID/system/peer/session/AAAA".to_string(),
-            "/BPID/system/peer/session/AAAA".to_string(),
-        ];
-        assert_eq!(connected_peer_ids(&paths, "BPID"), vec!["AAAA", "CCCC"]);
-    }
-
-    #[test]
     fn unauthorized_connected_peer_is_pending() {
         let rows = classify(&["AAAA".into()], &set(&[]), &set(&[]));
         assert_eq!(rows, vec![PeerAuthRow { peer_id: "AAAA".into(), state: AuthState::Pending }]);
@@ -225,12 +158,5 @@ mod tests {
         let rows = classify(&connected, &set(&[]), &set(&["SPID", "BPID"]));
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].peer_id, "AAAA");
-    }
-
-    #[test]
-    fn pending_helper_returns_only_actionable() {
-        let connected = vec!["AAAA".to_string(), "BBBB".to_string(), "SPID".to_string()];
-        let pending = pending_peer_ids(&connected, &set(&["BBBB"]), &set(&["SPID"]));
-        assert_eq!(pending, vec!["AAAA"], "BBBB authorized, SPID excluded");
     }
 }

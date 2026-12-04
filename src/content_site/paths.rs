@@ -39,10 +39,9 @@
 //! This is a **publish-time projection, not a tree-storage rule**, and is
 //! distinct from the live cross-peer HTTP-poll URL — which mirrors the raw
 //! tree path (peer-first, served by the existing TREE_GET demux). See
-//! [`site_url`] / [`parse_site_url`] for the projection and
-//! [`super::http_poll`] for the live-poll mirror.
+//! [`static_permalink`] for the projection and [`super::http_poll`] for the
+//! live-poll mirror.
 
-#![allow(dead_code)] // some helpers (assets, projection parse) are P1 consumers
 
 /// The signed root manifest, relative to `{base}/{peer_id}/`.
 ///
@@ -85,6 +84,7 @@ const SITES_SUBPATH: &str = "sites";
 /// concerns**: this is the spec-mandated web reserved word; that is our
 /// publisher's tree-placement choice. Kept separate so changing one does
 /// not silently move the other.
+#[cfg(not(target_arch = "wasm32"))]
 pub const SITE_URL_PREFIX: &str = "sites";
 
 /// Prefix for **all** sites under a peer (trailing slash). Subscribing here
@@ -209,44 +209,19 @@ pub fn asset_name_from_ref(reference: &str) -> Option<String> {
     }
 }
 
-/// Recover a page slug from a full pages-prefixed path, if it belongs
-/// to the given site.
-pub fn page_from_path(peer_id: &str, site_id: &str, full_path: &str) -> Option<String> {
-    full_path
-        .strip_prefix(&pages_prefix(peer_id, site_id))
-        .map(|s| s.to_string())
-}
-
 // ── Legacy-web URL projection (v0.5 §11) ────────────────────────────────
 // `{base}/sites/{peer_id}/{site_id}[/{page}]` — prefix-FIRST. A publish-time
 // projection for the no-JS / permalink / SSG surface; NOT a tree path.
 
-/// Project `(peer_id, site_id, page)` onto the legacy-web URL path under a
-/// base, prefix-first: `{base}/sites/{peer_id}/{site_id}[/{page}]`. An empty
-/// `page` addresses the site root. `base` may carry a trailing slash (it is
-/// trimmed) or be empty (a root-relative path).
-pub fn site_url(base: &str, peer_id: &str, site_id: &str, page: &str) -> String {
-    let base = base.trim_end_matches('/');
-    let tail = if page.is_empty() {
-        format!("{SITE_URL_PREFIX}/{peer_id}/{site_id}")
-    } else {
-        format!("{SITE_URL_PREFIX}/{peer_id}/{site_id}/{page}")
-    };
-    if base.is_empty() {
-        format!("/{tail}")
-    } else {
-        format!("{base}/{tail}")
-    }
-}
-
 /// Build a **static permalink** to the projected `.html` file a dumb server
 /// serves: `{base}/sites/{peer_id}/{site_id}/{page}.html` (an empty `page` →
 /// the site root `{base}/sites/{peer_id}/{site_id}/`). This is the *dumb-server
-/// file* form the static export emits — distinct from [`site_url`], which is
-/// the spec's clean (extension-less) projection URL. Use this for a "copy the
+/// file* form the static export emits — distinct from the spec's clean (extension-less)
+/// projection URL, which nothing here emits. Use this for a "copy the
 /// static permalink" affordance; it resolves wherever THIS peer's site is
 /// published as static HTML (not the live SPA). `base` may be empty
 /// (root-relative) or carry a trailing slash (trimmed).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn static_permalink(base: &str, peer_id: &str, site_id: &str, page: &str) -> String {
     let base = base.trim_end_matches('/');
     let tail = if page.is_empty() {
@@ -261,28 +236,12 @@ pub fn static_permalink(base: &str, peer_id: &str, site_id: &str, page: &str) ->
     }
 }
 
-/// Parse a legacy-web projection **path** (no scheme/host — the base must
-/// already be stripped) back into `(peer_id, site_id, page)`. The first
-/// segment MUST be the reserved `sites` literal; a leading slash is
-/// tolerated. `page` is the remaining segments rejoined (empty = site root).
-/// Returns `None` if it is not a `sites/…` projection or lacks a peer+site.
-pub fn parse_site_url(path: &str) -> Option<(String, String, String)> {
-    let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-    if segs.first() != Some(&SITE_URL_PREFIX) || segs.len() < 3 {
-        return None;
-    }
-    let peer_id = segs[1].to_string();
-    let site_id = segs[2].to_string();
-    let page = segs.get(3..).map(|s| s.join("/")).unwrap_or_default();
-    Some((peer_id, site_id, page))
-}
-
 // ── Live deep link (the static↔live round-trip) ─────────────────────────
 // `{base}/?site={peer_id}/{site_id}[/{page}]` — the query-param form a
 // static page links to so a reader can jump from the no-JS snapshot INTO
 // the live SPA, pre-navigated to the same page. The live app reads this
 // param at boot (the [F3] consumer) and drives the content-site overlay to
-// `(peer, site, page)`. Pairs with the static permalink [`site_url`]: the
+// `(peer, site, page)`. Pairs with the static permalink [`static_permalink`]: the
 // permalink is the archive-safe file; the deep link is the live on-ramp.
 
 /// The boot query param the live SPA reads to deep-link into a site.
@@ -598,43 +557,6 @@ mod tests {
     }
 
     #[test]
-    fn page_from_path_round_trips() {
-        let full = page_path("PEER1", "church", "docs/intro");
-        assert_eq!(page_from_path("PEER1", "church", &full), Some("docs/intro".into()));
-    }
-
-    #[test]
-    fn page_from_path_rejects_other_site() {
-        let full = page_path("PEER1", "other", "x");
-        assert_eq!(page_from_path("PEER1", "church", &full), None);
-    }
-
-    #[test]
-    fn site_url_projects_prefix_first() {
-        assert_eq!(site_url("https://ex.test", "PEER1", "church", ""), "https://ex.test/sites/PEER1/church");
-        assert_eq!(
-            site_url("https://ex.test/", "PEER1", "church", "about"),
-            "https://ex.test/sites/PEER1/church/about"
-        );
-        // Empty base → root-relative permalink.
-        assert_eq!(site_url("", "PEER1", "church", "guide/intro"), "/sites/PEER1/church/guide/intro");
-    }
-
-    #[test]
-    fn parse_site_url_round_trips() {
-        let path = site_url("", "PEER1", "church", "guide/intro");
-        assert_eq!(
-            parse_site_url(&path),
-            Some(("PEER1".into(), "church".into(), "guide/intro".into()))
-        );
-        // Root (no page).
-        assert_eq!(
-            parse_site_url("/sites/PEER1/church"),
-            Some(("PEER1".into(), "church".into(), String::new()))
-        );
-    }
-
-    #[test]
     fn site_deep_link_round_trips() {
         let link = site_deep_link("https://ex.test", "PEER1", "church", "guide/intro");
         assert_eq!(link, "https://ex.test/?site=PEER1/church/guide/intro");
@@ -668,11 +590,6 @@ mod tests {
         assert_eq!(
             static_permalink("https://ex.test/", "PEER1", "church", ""),
             "https://ex.test/sites/PEER1/church/"
-        );
-        // Distinct from the clean projection URL (no `.html`).
-        assert_ne!(
-            static_permalink("", "P", "s", "p"),
-            site_url("", "P", "s", "p")
         );
     }
 
@@ -742,13 +659,6 @@ mod tests {
     fn parse_site_query_rejects_incomplete() {
         assert_eq!(parse_site_query("PEER1"), None); // missing site
         assert_eq!(parse_site_query(""), None);
-    }
-
-    #[test]
-    fn parse_site_url_rejects_non_projection() {
-        assert_eq!(parse_site_url("/PEER1/sites/church/manifest"), None); // peer-first tree path
-        assert_eq!(parse_site_url("/content/aa/bb/hex"), None);
-        assert_eq!(parse_site_url("/sites/PEER1"), None); // missing site
     }
 
     #[test]

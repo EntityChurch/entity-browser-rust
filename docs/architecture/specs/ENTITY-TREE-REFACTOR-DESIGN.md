@@ -570,6 +570,8 @@ selection model. Cross-window co-orientation becomes possible.
 - New module `src/action_event.rs`: canonical event enum with
   default-propagation metadata (mirrors Go's
   `entitysdk/action_event.go`).
+  *(Deleted 2026-11-22: no caller ever landed, and `GUIDE-ENTITY-WORKBENCH-APP` §6 is the
+  vocabulary's canonical home.)*
 - Rename current `Action` variants to canonical names where they
   map cleanly; keep app-internal actions separate.
 - New slot writers: per-panel selection + context-aggregate

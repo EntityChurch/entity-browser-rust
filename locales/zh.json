@@ -314,7 +314,6 @@
   "peerconn.connectors": "会合点",
   "peerconn.connectors_hint": "将对等端相互介绍的节点。仅用于会合——绝不参与数据传输。",
   "peerconn.ice_help": "可选。跨不同网络连接时需要；仅在同一网络内可留空。",
-  "peerconn.listening": " · 正在 {addr} 监听",
   "peerconn.meet": "按名称会合",
   "peerconn.meet_hint": "用名字而不是 ID 找到设备。会面只是互相介绍，本身不授予任何权限。",
   "peerconn.meet_mode": "会合方式",

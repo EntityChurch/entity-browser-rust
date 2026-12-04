@@ -58,11 +58,13 @@ pub struct ChildEntry {
 
 impl ChildEntry {
     /// The child's last path segment — the name a caller usually wants as a key.
+    #[cfg(any(test, feature = "probes"))]
     pub fn name(&self) -> &str {
         self.path.rsplit('/').next().unwrap_or("")
     }
 
     /// `true` when nothing is bound at this child's own path.
+    #[cfg(any(test, feature = "probes"))]
     pub fn is_directory_shaped(&self) -> bool {
         self.hash.is_none()
     }

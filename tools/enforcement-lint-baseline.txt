@@ -1,0 +1,4 @@
+# enforcement-lint baseline — names a charter Enforcement clause cites that do not resolve.
+# `name  # why`. Ratchet DOWN only: fix the clause (or the name), then delete the line.
+an_unreadable_index_is_rebuilt_at_this_boot  # cited ON PURPOSE as deleted (core acc3174) — the clause says it is no enforcement point
+assert_no_sync_large_reads  # cited ON PURPOSE as deleted (2402c416) — the clause says it is no enforcement point

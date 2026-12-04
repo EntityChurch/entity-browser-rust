@@ -319,7 +319,6 @@
   "peerconn.connectors": "Ontmoetingspunten",
   "peerconn.connectors_hint": "Knooppunten die peers aan elkaar voorstellen. Alleen ontmoeting — nooit in het datapad.",
   "peerconn.ice_help": "Optioneel. Nodig om verbinding te maken tussen verschillende netwerken; laat leeg voor hetzelfde netwerk.",
-  "peerconn.listening": " · luistert op {addr}",
   "peerconn.meet": "Ontmoeten via een naam",
   "peerconn.meet_hint": "Vind een apparaat op naam in plaats van op id. Een ontmoeting stelt jullie alleen voor — ze verleent op zichzelf niets.",
   "peerconn.meet_mode": "Ontmoeten via",

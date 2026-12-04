@@ -143,8 +143,6 @@ pub enum ArchiveFormat {
 /// Where one exported file's bytes come from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExportSource {
-    /// Already in hand (a save's state, a working file read from the store).
-    Inline(Vec<u8>),
     /// In one of our own `system/content` namespaces, read by closure walk.
     Stored { namespace: &'static str, blob: entity_hash::Hash },
     /// In one of the person's folders: that folder's namespace, then the legacy
@@ -660,8 +658,10 @@ impl FilesWindow {
             place,
             counts,
             rows,
+            #[cfg(test)]
             folder,
             cwd,
+            #[cfg(test)]
             folder_labels,
             folder_sharing,
             unreadable,
@@ -1589,7 +1589,6 @@ impl FilesWindow {
                 let mut unread = 0usize;
                 for (path, mtime, source) in plan {
                     let bytes = match source {
-                        ExportSource::Inline(b) => Ok(b),
                         ExportSource::Stored { namespace, blob } => crate::file_offer::read_own_in(&dispatch, namespace, &blob).await,
                         ExportSource::InFolder { folder, blob } => crate::person_files::read_blob(&dispatch, &folder, &blob).await,
                         ExportSource::Work { prefix, path } => match &writer {
@@ -2153,17 +2152,6 @@ impl FilesWindow {
         }
         #[cfg(not(target_arch = "wasm32"))]
         let _ = (kept, conflict, view);
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    fn download(&self, name: &str, bytes: &[u8]) {
-        match crate::ops::download::save_bytes(name, bytes) {
-            Ok(()) => self.say(FilesNotice::Info(crate::i18n::t("files.downloaded", &[("name", name)]))),
-            Err(why) => self.say(FilesNotice::Error(crate::i18n::t(
-                "filetransfer.save_failed",
-                &[("name", name), ("why", &why)],
-            ))),
-        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]

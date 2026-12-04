@@ -319,7 +319,6 @@
   "peerconn.connectors": "Treffpunkte",
   "peerconn.connectors_hint": "Knoten, die Peers einander vorstellen. Nur Vermittlung — nie im Datenpfad.",
   "peerconn.ice_help": "Optional. Für Verbindungen über verschiedene Netzwerke erforderlich; für dasselbe Netzwerk leer lassen.",
-  "peerconn.listening": " · lauscht auf {addr}",
   "peerconn.meet": "Über einen Namen treffen",
   "peerconn.meet_hint": "Finden Sie ein Gerät über einen Namen statt über seine ID. Ein Treffen stellt Sie nur vor — es gewährt von sich aus nichts.",
   "peerconn.meet_mode": "Treffen über",

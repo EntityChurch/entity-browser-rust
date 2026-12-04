@@ -314,7 +314,6 @@
   "peerconn.connectors": "Điểm hẹn",
   "peerconn.connectors_hint": "Các nút giới thiệu các đầu mối với nhau. Chỉ để gặp gỡ — không bao giờ nằm trên đường dữ liệu.",
   "peerconn.ice_help": "Tùy chọn. Cần thiết để kết nối giữa các mạng khác nhau; để trống nếu chỉ dùng cùng một mạng.",
-  "peerconn.listening": " · đang lắng nghe tại {addr}",
   "peerconn.meet": "Gặp gỡ bằng tên",
   "peerconn.meet_hint": "Tìm thiết bị bằng tên thay vì bằng id. Việc gặp gỡ chỉ giới thiệu hai bên — tự nó không cấp quyền gì.",
   "peerconn.meet_mode": "Gặp bằng",

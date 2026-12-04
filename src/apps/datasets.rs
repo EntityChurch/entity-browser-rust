@@ -84,9 +84,14 @@
 //! - ⛔ **`B-60` / `A-99` are not decided here** — blobs are staged with
 //!   whatever [`crate::apps::assets::stage_bytes`] already uses.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+#[cfg(not(target_arch = "wasm32"))]
+use std::collections::BTreeSet;
 
-use entity_ecf::{bytes as ecf_bytes, integer, text, to_ecf, Value};
+#[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
+use entity_ecf::bytes as ecf_bytes;
+#[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
+use entity_ecf::{integer, text, to_ecf, Value};
 use entity_entity::Entity;
 use entity_hash::Hash;
 
@@ -100,6 +105,7 @@ pub const DATASET_INDEX_TYPE: &str = "app/application/dataset-index";
 /// The longest key **this host serves**, re-exported from the deployed
 /// contract so the two cannot drift. §2.3 bounds no key; this is a host
 /// resource bound and it belongs at the serving edge (module doc).
+#[cfg(test)]
 pub const MAX_SERVED_KEY_BYTES: usize = crate::apps::assets::MAX_KEY_BYTES;
 
 // ---------------------------------------------------------------------------
@@ -208,6 +214,7 @@ pub enum DatasetError {
     IndexWithoutPublisher { name: String, supplier: &'static str },
     /// The adapter's refusal: a deployed bundle name that §2.3 cannot spell
     /// (module doc). Not rewritten — a renamed dataset is a different dataset.
+    #[cfg_attr(all(target_arch = "wasm32", not(feature = "demo-apps")), allow(dead_code))] // the publisher and the demo fixtures build it; a shipped browser only reads
     BundleNameIsNotADatasetName(String),
 }
 
@@ -321,6 +328,7 @@ impl Dataset {
     }
 
     /// Encode a dataset **we mint**, in the CDDL's key order.
+    #[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
     pub fn encode(&self) -> Value {
         let mut f = vec![
             (text("name"), text(&self.name)),
@@ -404,6 +412,7 @@ pub struct DatasetIndex {
 /// publisher does not ship this"* about a key on page 2. That is the same
 /// wrong-answer-that-looks-like-success this module refuses a short index over.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))] // read by tests only
 pub enum KeyLookup {
     Found(IndexEntry),
     /// Not on this page, and the chain continues here.
@@ -415,15 +424,18 @@ pub enum KeyLookup {
 
 impl DatasetIndex {
     /// Total stored bytes on **this page** — what mirroring it costs.
+    #[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
     pub fn page_bytes(&self) -> u64 {
         self.entries.values().map(|e| e.bytes).sum()
     }
 
     /// Every distinct blob this page names. Several keys may share one.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn blobs(&self) -> BTreeSet<Hash> {
         self.entries.values().map(|e| e.blob).collect()
     }
 
+    #[cfg(test)]
     pub fn find(&self, key: &str) -> KeyLookup {
         match self.entries.get(key) {
             Some(e) => KeyLookup::Found(*e),
@@ -457,6 +469,7 @@ impl DatasetIndex {
     /// minted index is one page; `raw_bytes` is **omitted** on every row — the
     /// host stores bytes and does not decode them (module doc, §7's *declared,
     /// never derived*).
+    #[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
     pub fn from_asset_index(index: &AssetIndex) -> Self {
         Self {
             keys: Some(index.entries.len() as u64),
@@ -471,6 +484,7 @@ impl DatasetIndex {
         }
     }
 
+    #[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
     pub fn to_entity(&self) -> Entity {
         let entries = self
             .entries
@@ -568,6 +582,7 @@ impl DatasetIndex {
 /// (`AP44`): the minter must put it in the content namespace the catalog
 /// declares (§3), and a function that only computed the hash would leave that
 /// to whoever remembered.
+#[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
 pub fn dataset_for_bundle(
     bundle: &str,
     index: &AssetIndex,
@@ -620,6 +635,7 @@ pub enum IndexBinding {
 impl IndexBinding {
     /// ⭐ **D24's question, answered by the shape of the name.** A pointer needs
     /// a trigger; a hash cannot go stale.
+    #[cfg(test)]
     pub fn needs_currency_check(&self) -> bool {
         matches!(self, Self::LegacyPointer { .. })
     }
@@ -627,6 +643,7 @@ impl IndexBinding {
     /// The hash a reader must check the arriving index against — APP-3's
     /// comparison, and `None` when there is nothing to compare because the
     /// publisher's pointer is the only name there is.
+    #[cfg(test)]
     pub fn expected_hash(&self) -> Option<Hash> {
         match self {
             Self::LegacyPointer { .. } => None,

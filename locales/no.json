@@ -319,7 +319,6 @@
   "peerconn.connectors": "Møtesteder",
   "peerconn.connectors_hint": "Noder som introduserer likemenn for hverandre. Kun møtested — aldri i datastien.",
   "peerconn.ice_help": "Valgfritt. Nødvendig for å koble til på tvers av ulike nettverk; la stå tomt for samme nettverk.",
-  "peerconn.listening": " · lytter på {addr}",
   "peerconn.meet": "Møte via et navn",
   "peerconn.meet_hint": "Finn en enhet etter navn i stedet for id. Et møte presenterer dere bare — det gir ikke tilgang i seg selv.",
   "peerconn.meet_mode": "Møt via",

@@ -6,10 +6,14 @@
     not(target_arch = "wasm32"),
     allow(dead_code, unused_imports)
 )]
+// ⛔ The floor (plan P3, 2026-11-22): every browser build — release, `demo-apps`, the e2e `demo-apps,probes` —
+// was brought to zero dead-code and unused-import warnings, item by item, so a new one is an ERROR there, not a
+// warning nobody reads. Gate an item to the builds that use it (`cfg(not(target_arch = "wasm32"))`, `cfg(test)`,
+// `cfg(feature = …)`) or give it an item-level allow with its reason; never a file-wide one.
+#![cfg_attr(target_arch = "wasm32", deny(dead_code, unused_imports))]
 
 mod access_log_store;
 mod action;
-mod action_event;
 mod app;
 #[cfg(target_arch = "wasm32")]
 mod app_host;
@@ -100,7 +104,6 @@ mod file_types;
 // (`B-83`). Staged: the read half and the formatters have consumers; the tags
 // are spelled here before anything writes one, which is the point of the
 // increment (the lane was open and unused).
-#[allow(dead_code)]
 mod local_files;
 // ⛔ The three URL-triggered probes are TEST INSTRUMENTS, not product (`B-163`):
 // `?commit_probe=` dials an address and authors a grant outside `ShareSync`. A
@@ -270,7 +273,6 @@ mod program_host;
 #[cfg(target_arch = "wasm32")]
 mod peers_worker;
 mod late_establish;
-mod listener_state;
 mod peer_mode;
 mod peer_registry;
 mod reach_keeper;

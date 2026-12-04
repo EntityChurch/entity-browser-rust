@@ -13,15 +13,21 @@
 //! `apps` set. A single `dist/` therefore yields one [`IngestedApps`] per set.
 
 use std::collections::BTreeMap;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 
-use crate::apps::format::{AppBundle, AppCatalog, AppEntry, AppSize};
+use crate::apps::format::{AppBundle, AppCatalog};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::apps::format::{AppEntry, AppSize};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::apps::paths;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::peers::Peers;
 
 /// Parse a catalog `size` value (`{ "width": N|null, "height": N|null }`) into
 /// an [`AppSize`]. A missing/null/non-positive axis → `None` ("fill that axis").
 /// `size` absent (or not an object) → `None` (the host's per-set default).
+#[cfg(not(target_arch = "wasm32"))]
 fn parse_size(v: Option<&serde_json::Value>) -> Option<AppSize> {
     let obj = v?.as_object()?;
     let axis = |k: &str| {
@@ -47,6 +53,7 @@ fn parse_size(v: Option<&serde_json::Value>) -> Option<AppSize> {
 /// is an error at ingest** (unlike the decoder, which drops junk): ingest is
 /// authoring, and a publisher who misspelled a bundle name wants to hear it
 /// here, not from an app that answers `not-declared` in production.
+#[cfg(not(target_arch = "wasm32"))]
 fn parse_bundle_names(v: Option<&serde_json::Value>) -> Result<Vec<String>, String> {
     let Some(v) = v else { return Ok(Vec::new()) };
     let arr = v
@@ -92,6 +99,7 @@ fn parse_bundle_names(v: Option<&serde_json::Value>) -> Result<Vec<String>, Stri
 /// every app (as `null` when absent) while an `x-` key is emitted **only when
 /// present**. That asymmetry is what cost `B-69` a whole corpus refusal on
 /// `reach`, so each key here is read `null`-tolerantly anyway.
+#[cfg(not(target_arch = "wasm32"))]
 fn parse_requires(
     item: &serde_json::Value,
     app_id: &str,
@@ -127,6 +135,7 @@ fn parse_requires(
 /// *denies* — and a denial looks exactly like the app being broken. The
 /// publisher is the only party who can tell the two apart, and only while the
 /// manifest is open.
+#[cfg(not(target_arch = "wasm32"))]
 fn parse_reach(v: Option<&serde_json::Value>, app_id: &str) -> Result<crate::app_reach::Reach, String> {
     use crate::app_reach::{normalize_origin, Origins, Reach};
     // ⛔⛔ **A JSON `null` IS ABSENT HERE, and reading it as present-and-wrong
@@ -230,6 +239,7 @@ fn parse_reach(v: Option<&serde_json::Value>, app_id: &str) -> Result<crate::app
 /// and `world-weather` did not exist, and named this function's four survivors
 /// as the affected set. **The instrument was fine; the corpus was stale.**
 /// `method-how-we-measure.md`.
+#[cfg(not(target_arch = "wasm32"))]
 fn hosts_named_in(html: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for scheme in ["https://", "http://", "wss://", "ws://"] {
@@ -262,6 +272,7 @@ fn hosts_named_in(html: &str) -> Vec<String> {
 /// The catalog + every bundle read from a `dist/` directory. The catalog is the
 /// index; `bundles` pairs each `id` with its self-contained HTML.
 #[derive(Default)]
+#[cfg_attr(all(target_arch = "wasm32", not(feature = "demo-apps")), allow(dead_code))] // the publisher and the demo fixtures build it; a shipped browser only reads
 pub struct IngestedApps {
     pub catalog: AppCatalog,
     pub bundles: Vec<(String, AppBundle)>,
@@ -285,10 +296,12 @@ pub struct IngestedApps {
     /// that every other axis does is lossy *here*, and it loses exactly the
     /// field §2.1 makes required. The tree write still happens — a publish is a
     /// projection of a tree — and these three travel beside it.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // the publisher's half (native); a browser never builds it
     pub declarations: BTreeMap<String, crate::apps::mint::SourceDeclarations>,
     /// How many of this set's entries declared a reach, and how many this
     /// instrument is blind to. Carried rather than only logged, so a gate can
     /// assert the blind spot is still being counted.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // the publisher's half (native); a browser never builds it
     pub reach: ReachTally,
 }
 
@@ -309,6 +322,7 @@ pub struct IngestedApps {
 ///   number nobody kept.** A gate asserting it stays zero would be asserting a
 ///   property of somebody else's tree.
 #[derive(Default, Debug, PartialEq, Eq)]
+#[cfg_attr(all(target_arch = "wasm32", not(feature = "demo-apps")), allow(dead_code))] // the publisher and the demo fixtures build it; a shipped browser only reads
 pub struct ReachTally {
     /// Entries carrying a `reach` declaration (of any width, including `"any"`).
     pub declared: usize,
@@ -320,6 +334,7 @@ pub struct ReachTally {
 }
 
 impl ReachTally {
+    #[cfg(not(target_arch = "wasm32"))]
     fn total(&self) -> usize {
         self.declared + self.undeclared
     }
@@ -327,12 +342,14 @@ impl ReachTally {
 
 /// One ingested app-set keyed by set id (`games` / `apps`), each with its own
 /// catalog + bundles. A `BTreeMap` so iteration order is stable (set ids sort).
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))] // the publisher's half (native); a browser never builds it
 pub type IngestedSets = BTreeMap<String, IngestedApps>;
 
 /// Read an entity-apps `dist/` directory, splitting entries into app-sets by
 /// their `type`. Skips catalog entries whose `<id>.html` is missing (logged),
 /// so a partial `dist/` still yields the bundles present. Empty sets are
 /// omitted from the returned map.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn read_dist(dir: &Path) -> Result<IngestedSets, String> {
     let index_json = dir.join("index.json");
     let txt = std::fs::read_to_string(&index_json)

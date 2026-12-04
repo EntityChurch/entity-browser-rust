@@ -319,7 +319,6 @@
   "peerconn.connectors": "Mötesplatser",
   "peerconn.connectors_hint": "Noder som presenterar parter för varandra. Endast mötesplats — aldrig i datavägen.",
   "peerconn.ice_help": "Valfritt. Behövs för att ansluta mellan olika nätverk; lämna tomt för samma nätverk.",
-  "peerconn.listening": " · lyssnar på {addr}",
   "peerconn.meet": "Möte via ett namn",
   "peerconn.meet_hint": "Hitta en enhet med namn i stället för id. Ett möte presenterar er bara — det ger inget i sig.",
   "peerconn.meet_mode": "Möt via",

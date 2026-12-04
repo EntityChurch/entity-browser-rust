@@ -319,7 +319,6 @@
   "peerconn.connectors": "Puntos de encuentro",
   "peerconn.connectors_hint": "Nodos que presentan a los pares entre sí. Solo encuentro — nunca en la ruta de datos.",
   "peerconn.ice_help": "Opcional. Necesario para conectar entre redes distintas; déjalo vacío para la misma red.",
-  "peerconn.listening": " · escuchando en {addr}",
   "peerconn.meet": "Encuentro por nombre",
   "peerconn.meet_hint": "Encuentra un dispositivo por nombre en lugar de por su id. Un encuentro solo os presenta: por sí mismo no concede nada.",
   "peerconn.meet_mode": "Encontrar por",

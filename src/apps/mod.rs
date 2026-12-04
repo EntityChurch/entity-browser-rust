@@ -56,7 +56,6 @@
 // The catalog/bundle formats and the `/{peer}/apps/{set}/…` path helpers are the
 // foundation for the ingester + catalog grid (next phase); some are not yet
 // referenced by the de-risk slice (which loads a single bundled fixture).
-#![allow(dead_code)]
 
 pub mod added;
 pub mod adoption;

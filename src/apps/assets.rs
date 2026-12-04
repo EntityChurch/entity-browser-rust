@@ -46,14 +46,22 @@
 //! in them unilaterally. If they rule on a shape, the rename is this module's
 //! constants and one catalog key.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+#[cfg(not(target_arch = "wasm32"))]
+use std::collections::BTreeSet;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 use std::sync::Arc;
 
-use entity_ecf::{bytes as ecf_bytes, integer, text, to_ecf, Value};
+#[cfg(not(target_arch = "wasm32"))]
+use entity_ecf::bytes as ecf_bytes;
+#[cfg(not(target_arch = "wasm32"))]
+use entity_ecf::{integer, text, to_ecf, Value};
 use entity_entity::Entity;
 use entity_hash::Hash;
-use entity_store::{ContentStore, MemoryContentStore};
+use entity_store::ContentStore;
+#[cfg(not(target_arch = "wasm32"))]
+use entity_store::MemoryContentStore;
 
 use crate::content_site::asset_store::{self, ResolveError};
 use crate::content_site::format::CANONICAL_CHUNK_SIZE;
@@ -157,10 +165,12 @@ impl AssetIndex {
     }
 
     /// Every distinct blob the index names. Several keys may share one.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn blobs(&self) -> BTreeSet<Hash> {
         self.entries.values().map(|e| e.blob).collect()
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn to_entity(&self) -> Entity {
         let entries = self
             .entries
@@ -237,6 +247,7 @@ impl AssetIndex {
 /// publisher must project it and the seed must store it, and a function that
 /// only wrote into a scratch store would leave that to memory (AP44).
 #[derive(Debug, Clone)]
+#[cfg_attr(all(target_arch = "wasm32", not(feature = "demo-apps")), allow(dead_code))] // the publisher and the demo fixtures build it; a shipped browser only reads
 pub struct IngestedBundle {
     pub app_id: String,
     pub bundle: String,
@@ -253,6 +264,7 @@ pub struct IngestedBundle {
 /// invalid ([`valid_key`]) is an error, not a skip: a file the publisher put in
 /// the directory and the app cannot ask for is a packaging mistake worth
 /// stopping on.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn read_bundle_dir(dir: &Path) -> Result<(AssetIndex, Vec<Entity>), String> {
     if !dir.is_dir() {
         return Err(format!("asset bundle {} is not a directory", dir.display()));
@@ -424,6 +436,7 @@ pub fn admit(declared: &[String], bundle: Option<&str>, key: Option<&str>) -> Re
 /// A chunk is asked with `held`, never `lookup(..).is_none()`: a held chunk
 /// need not be in memory, and reading *not in memory* as *missing* sends the
 /// app to its origin for bytes it already has.
+#[cfg(test)]
 pub fn missing_content<F, H>(entry: &AssetEntry, lookup: F, held: H) -> Result<Vec<Hash>, Refusal>
 where
     F: Fn(&Hash) -> Option<Entity>,

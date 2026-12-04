@@ -133,7 +133,6 @@
 //!   so restating it inside the path would be the second source of truth EMBED
 //!   deleted from `child-payload` by hand.
 
-#![allow(dead_code)] // the FEED types that carry this atom land in phase 2a's next slice
 
 use entity_ecf::{bytes as ecf_bytes, text, Value};
 use entity_hash::Hash;
@@ -217,6 +216,7 @@ impl HintTag {
     }
 
     /// Whether a resolver in this build knows what to do with it.
+    #[cfg(test)]
     pub fn is_known(&self) -> bool {
         !matches!(self, HintTag::Other(_))
     }
@@ -242,6 +242,7 @@ pub struct Hint {
 }
 
 impl Hint {
+    #[cfg(test)]
     pub fn new(tag: HintTag, value: impl Into<String>) -> Self {
         Self { tag, value: value.into() }
     }
@@ -338,12 +339,14 @@ impl EntityRef {
     /// The hints a resolver in this build may act on — **`REF-R7`'s structural
     /// half.** An unknown kind is carried by [`Self::hints`] and excluded here,
     /// so ignoring it costs nothing and refusing the atom is never reachable.
+    #[cfg(test)]
     pub fn hints_to_try(&self) -> Vec<&Hint> {
         self.hints().iter().filter(|h| h.tag.is_known()).collect()
     }
 
     /// Replace the anchor. An anchor naming no field is the whole entity, which
     /// is what absent means, so it collapses to `None`.
+    #[cfg(test)]
     pub fn with_at(mut self, anchor: Anchor) -> Self {
         let normalized = (!anchor.field.is_empty()).then_some(anchor);
         match &mut self {
@@ -353,6 +356,7 @@ impl EntityRef {
     }
 
     /// Replace the hint list.
+    #[cfg(test)]
     pub fn with_via(mut self, hints: Vec<Hint>) -> Self {
         match &mut self {
             EntityRef::Pinned { via, .. } | EntityRef::Live { via, .. } => *via = hints,
@@ -363,6 +367,7 @@ impl EntityRef {
     /// Replace a live reference's `seen` expectation. A no-op on a pin, where
     /// the hash *is* the identity and an expectation would be a second copy of
     /// it.
+    #[cfg(test)]
     pub fn with_seen(mut self, hash: Hash) -> Self {
         if let EntityRef::Live { seen, .. } = &mut self {
             *seen = Some(hash);

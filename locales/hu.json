@@ -319,7 +319,6 @@
   "peerconn.connectors": "Találkozási pontok",
   "peerconn.connectors_hint": "Csomópontok, amelyek bemutatják egymásnak a társakat. Csak találkozás — soha nem az adatútvonalon.",
   "peerconn.ice_help": "Opcionális. Különböző hálózatok közötti kapcsolathoz szükséges; azonos hálózaton hagyja üresen.",
-  "peerconn.listening": " · figyel: {addr}",
   "peerconn.meet": "Találkozás név alapján",
   "peerconn.meet_hint": "Keressen eszközt név alapján az azonosító helyett. A találkozás csak bemutat — önmagában nem ad jogosultságot.",
   "peerconn.meet_mode": "Találkozás ezzel",

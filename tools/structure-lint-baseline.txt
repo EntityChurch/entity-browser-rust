@@ -1,10 +1,14 @@
-src-root-modules 138
+src-root-modules 136
 src/action.rs dead=1 unused=0
-src/action_event.rs dead=1 unused=0
 src/app.rs dead=5 unused=0
 src/app_reach.rs dead=1 unused=0
+src/apps/assets.rs dead=1 unused=0
+src/apps/catalog.rs dead=2 unused=0
 src/apps/category.rs dead=1 unused=0
-src/apps/mod.rs dead=1 unused=0
+src/apps/datasets.rs dead=2 unused=0
+src/apps/ingest.rs dead=5 unused=0
+src/apps/mint.rs dead=6 unused=0
+src/apps/requests.rs dead=7 unused=0
 src/backend_auth.rs dead=1 unused=0
 src/base/deployment.rs dead=1 unused=0
 src/base/webrtc.rs dead=1 unused=0
@@ -20,13 +24,10 @@ src/content_site/doc_css.rs dead=1 unused=0
 src/content_site/embed.rs dead=1 unused=0
 src/content_site/foreign_cache.rs dead=2 unused=0
 src/content_site/format.rs dead=1 unused=1
-src/content_site/http_poll.rs dead=1 unused=0
 src/content_site/location.rs dead=1 unused=0
 src/content_site/name_dispatch.rs dead=1 unused=0
 src/content_site/named_site.rs dead=3 unused=0
 src/content_site/origins.rs dead=1 unused=0
-src/content_site/paths.rs dead=1 unused=0
-src/content_site/publish_fixture.rs dead=1 unused=0
 src/content_site/publish_layout.rs dead=3 unused=0
 src/content_site/read.rs dead=1 unused=0
 src/content_site/render.rs dead=1 unused=0
@@ -42,7 +43,6 @@ src/dom/components.rs dead=7 unused=0
 src/dom/mod.rs dead=2 unused=0
 src/dom/theme.rs dead=5 unused=0
 src/embed.rs dead=1 unused=0
-src/entity_ref.rs dead=1 unused=0
 src/feed.rs dead=1 unused=0
 src/feed_compose.rs dead=2 unused=0
 src/feed_fetch.rs dead=1 unused=0
@@ -58,15 +58,13 @@ src/file_tree.rs dead=2 unused=0
 src/frame_wedge.rs dead=1 unused=0
 src/i18n.rs dead=3 unused=0
 src/inspect_router.rs dead=1 unused=0
-src/listener_state.rs dead=4 unused=0
-src/main.rs dead=6 unused=1
+src/main.rs dead=5 unused=1
 src/obtained.rs dead=4 unused=0
 src/offer_attempt.rs dead=2 unused=0
 src/open_link.rs dead=1 unused=0
 src/open_target.rs dead=5 unused=0
 src/ops/execute.rs dead=1 unused=0
 src/ops/mod.rs dead=0 unused=1
-src/peer_auth.rs dead=1 unused=0
 src/peer_display.rs dead=4 unused=0
 src/peer_mode.rs dead=2 unused=0
 src/peer_registry.rs dead=2 unused=0
@@ -101,7 +99,7 @@ src/views/chain_trace/model.rs dead=1 unused=0
 src/views/chain_trace/output.rs dead=1 unused=0
 src/views/chat/delivery.rs dead=1 unused=0
 src/views/chat/mod.rs dead=2 unused=3
-src/views/chat/model.rs dead=13 unused=0
+src/views/chat/model.rs dead=9 unused=0
 src/views/chat/output.rs dead=3 unused=0
 src/views/content_site/mod.rs dead=0 unused=3
 src/views/content_stream/mod.rs dead=1 unused=3

@@ -65,6 +65,9 @@ report() {
         # Attribute lines only: `#[…]` / `#![…]` after optional indentation, plus
         # the bare-`allow(` continuation of a multi-line attribute (see header).
         attrs=$(grep -E '^[[:space:]]*(#!?\[|allow\()' "$f" || true)
+        # A SUPPRESSION is an `allow`: `deny(dead_code)` is the floor, the opposite of a blindfold, and
+        # counting it made the floor read as one more suppression (2026-11-22).
+        attrs=$(grep 'allow' <<<"$attrs" || true)
         dead=$({ grep -c 'dead_code' <<<"$attrs" || true; })
         unused=$({ grep -c 'unused_imports' <<<"$attrs" || true; })
         # `grep -c` on empty input prints 0, but guard anyway.

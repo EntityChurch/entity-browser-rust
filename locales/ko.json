@@ -314,7 +314,6 @@
   "peerconn.connectors": "랑데부 노드",
   "peerconn.connectors_hint": "피어끼리 소개해 주는 노드. 만남 전용 — 데이터 경로에는 절대 관여하지 않습니다.",
   "peerconn.ice_help": "선택 사항. 서로 다른 네트워크 간 연결에 필요합니다. 같은 네트워크만 사용하면 비워 두세요.",
-  "peerconn.listening": " · {addr} 에서 수신 대기",
   "peerconn.meet": "이름으로 만나기",
   "peerconn.meet_hint": "ID 대신 이름으로 기기를 찾습니다. 만남은 소개만 할 뿐, 그 자체로는 아무 권한도 주지 않습니다.",
   "peerconn.meet_mode": "만나는 방법",

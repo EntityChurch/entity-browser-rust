@@ -1215,6 +1215,7 @@ fn decode_origins(v: &ciborium::Value) -> Option<Origins> {
 /// Encode a reach back to CBOR, for the ingest → catalog leg. Fixed key order
 /// and omitted-when-absent, so a catalog whose apps declare nothing encodes
 /// byte-identically to one written before the key existed.
+#[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
 pub fn encode(r: &Reach) -> entity_ecf::Value {
     let mut fields = Vec::new();
     for (name, kind) in [("connect", &r.connect), ("media", &r.media), ("image", &r.image)] {
