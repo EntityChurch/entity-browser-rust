@@ -77,8 +77,8 @@ a loop we keep running. Name it precisely, because the whole point is to break
 5. The user finds the edge case in their real browser and reports it. We react.
    **Go to 1.**
 
-That is the cycle the user named: *"waiting for me to find every goddamn edge
-case and come back and tell you to fix it — that's not working."* And the cost
+That is the cycle the user named and rejected: the user finding each edge case
+and reporting it back to be fixed is not a way to build software. And the cost
 compounds: **adding a feature has been making us weaker** (a new bug per
 feature) instead of stronger.
 

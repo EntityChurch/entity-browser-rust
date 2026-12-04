@@ -4560,7 +4560,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
     `HTMLElement::click()` on a hidden file input is **fire-and-forget** — an engine that declines
     to open a chooser produces no dialog, no `change`, no exception and no console entry, so there
     is nothing for any surface to report and no way to tell "refused" from "cancelled". That is
-    the whole reason the report is *"a broken ass button"* rather than an error. `showPicker()`
+    the whole reason the report is of a button that does nothing, not an error. `showPicker()`
     **throws** instead (`NotAllowedError` without transient activation, `InvalidStateError`,
     `SecurityError`); `util::show_file_picker` returns `Result<(), String>` and the caller puts
     the reason on the offer status line. `.click()` stays as the fallback for pre-`showPicker`
