@@ -554,6 +554,14 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   slice in those cases by the caller, not by its own check — so if you add a second caller, that is
   yours to enforce (AP30 corollary (a)).
 
+- ⛔ **A BARE ATTRIBUTE SELECTOR OVER THE SHADOW ROOT FINDS WHATEVER CARRIES THE ATTRIBUTE FIRST
+  (`904a46c5`, 2026-11-12).** `focus_window` looked a window up by `[data-instance=N]`; from Oct 25/29 the
+  window list's row and the taskbar button carried the same attribute and came first in document order,
+  so *focus* scrolled the list row and the window stayed 4 000 px off screen — for two weeks, silently.
+  ⇒ **Scope every lookup to the element type** (`window_selector()` = `section.window[data-instance=N]`);
+  adding an attribute to a second element type is a change to every selector that reads it. Gate:
+  `focus_check.py`.
+
 ## State, subscriptions & change detection
 
 - ⭐⭐ **READING A SHARED REGISTRY WITHOUT SUBSCRIBING IT IS THE MOST-REPEATED DEFECT IN THIS REPO —
@@ -745,6 +753,20 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
     (Shell `rm` straight to the tree) so only the reconcile→render path can
     satisfy the assert. It was verified **red before the fix and green after** —
     keep it that way; a gate never seen red is not a gate.
+
+- ⛔⛔ **A PER-MEMBER PREFIX SUBSCRIBED AT CONSTRUCTION IS UNCOVERED FOR EVERY MEMBER ADDED AFTER IT — AND
+  THE CENSUS CANNOT SEE IT, BECAUSE THE DEFECT IS *WHEN*, NOT *WHETHER* (B-135, 2026-11-12).** Files
+  watched `system/revision/{ph}/conflicts/` for each kept folder **in its factory**. A folder kept from
+  that open window (the ordinary case) had a cold mirror on the Worker arm, so the kernel's
+  `merged_with_conflicts` reached nobody: the panel said *up to date*, the owner's follow-back
+  fast-forwarded onto the merge, and one person's edit was gone from both peers with nothing shown. The
+  concession was **written at the call site** (*"a cold mirror on the Worker arm until reopened"*) —
+  a stated D27 gap whose cost had been sized as *a stale panel* and was *silent data loss*.
+  ⇒ **When the prefix set grows at runtime, subscribe when a member APPEARS** (`tick`, throttled, plus
+  after every action — `FilesWindow::watch_kept_conflicts`); a late `observe` snapshots, so it
+  backfills. ⇒ **Size a D27 concession by what the SURFACE then tells the person, not by what it
+  shows.** `worker_read_coverage_census.rs` passes this (reader and `watch_prefix` are in one file);
+  the gate is `MODE=worker make e2e-webrtc-shared-folder`.
 
 ## Peers, SDK arms & the WASM substrate
 
@@ -6874,6 +6896,20 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   commit is uncommitted too**, and a file-scoped `git checkout` that reverts the neuter takes it.
   The tell is the charter's own: `git status --short` after the revert did not list a file I knew I
   had edited. Restore by inverse edit.
+
+- ⛔ **"WHILE APART" THAT IS 3 SECONDS APART, AND A CONFLICT RESOLVED IN 3 SECONDS, ARE THE TWO
+  TIMINGS NO PERSON HAS (B-135, 2026-11-12).** The folder gate's *edit on both sides* step edited 3 s
+  apart while connected and clicked *keep theirs* ~3 s after the conflict showed. Both passed on
+  Direct; holding the conflict open for one follow-back cycle (30 s) failed on **both** arms — the
+  merge version travels with one side's content (`EXTENSION-REVISION` §2.2) and the other side's edit
+  is replaced. ⇒ **A sync gate drives the slow human path too: leave the conflict open past one
+  background cycle, then look at the OTHER peer.** And when a two-sided case passes, print what each
+  side holds — *no conflict* is either *ordered, nothing lost* or *overwritten*, and only the bytes say which.
+
+- ⛔ **`make e2e-worker` COMPILES THE LIVE TREE MID-RUN — COMMIT FIRST, NEVER EDIT DURING (2026-11-12).**
+  Its fixtures build from the working tree as phases reach them, so an edit made while it runs is
+  measured by half the suite. The same tree serves the operator's `make preview`, which refuses a dirty
+  tree. ⇒ Commit, then run; edit after.
 
 ## The recovery console (L1 BIOS)
 

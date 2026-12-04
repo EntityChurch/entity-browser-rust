@@ -39,6 +39,32 @@ pub struct DetailView<'a> {
     /// from inside a stranger's catalog invites reading the two as one thing
     /// (the same rule the grid's `saves_entry` follows).
     pub offer_saves: bool,
+    /// ⭐ **The link that opens this app** (`B-134`, `crate::open_link`) —
+    /// operator: *"it's hard to share a direct link to an app"*. `None` when
+    /// the page has no address to build it from.
+    pub link: Option<String>,
+    /// ⭐ **Installed or not, and what pressing does** (`B-81`, §2.5). `None`
+    /// for an app that cannot be installed at all (the deployed shape has no
+    /// release to pin).
+    pub install: Option<InstallView>,
+}
+
+/// The install section of the detail view — composed by the window from
+/// [`crate::apps::adoption::standing`] and R13's disposition.
+pub struct InstallView {
+    /// One sentence: where this app stands for this person.
+    pub standing: String,
+    /// The `data-standing` word, for a gate.
+    pub word: &'static str,
+    /// The take press (Install / Update / Switch), its label — `None` when
+    /// there is nothing to take or R13 refuses it.
+    pub take: Option<String>,
+    /// Why the take press is absent though there is something to take.
+    pub blocked: Option<String>,
+    /// Offer Uninstall, with the sentence that says what it keeps (R8).
+    pub uninstall: bool,
+    /// The selection key both presses carry.
+    pub selection: String,
 }
 
 /// Render the detail view into `container`.
@@ -107,6 +133,24 @@ pub fn render(container: &Element, ctx: &DomCtx, view: &DetailView) {
     );
     util::append(&wrap, &actions);
 
+    if let Some(install) = &view.install {
+        util::append(&wrap, &install_section(ctx, install));
+    }
+
+    if let Some(link) = &view.link {
+        let row = util::create_element("div");
+        util::set_attr(&row, "style", theme::FACT_ROW);
+        util::set_attr(&row, "data-field", "apps-app-link");
+        let label = util::create_element("span");
+        util::set_attr(&label, "style", theme::FACT_LABEL);
+        util::set_text(&label, &crate::i18n::t("apps.link_to_app", &[]));
+        util::append(&row, &label);
+        // Selectable as well as copyable: on an http origin the clipboard
+        // refuses, and the text is the fallback (`copy_code`'s own note).
+        util::append(&row, &components::copy_code(ctx, link, None));
+        util::append(&wrap, &row);
+    }
+
     util::append(&wrap, &group(ctx, "apps.d_what", &d.what, view.offer_saves));
     util::append(&wrap, &group(ctx, "apps.d_whence", &d.whence, false));
     util::append(&wrap, &group(ctx, "apps.d_asked", &d.asked, false));
@@ -160,4 +204,47 @@ fn fact_row(ctx: &DomCtx, fact: &DetailFact, offer_saves: bool) -> Element {
     }
 
     row
+}
+
+/// Installed or not, the press that changes it, and what Uninstall keeps.
+fn install_section(ctx: &DomCtx, v: &InstallView) -> Element {
+    let box_ = util::create_element("div");
+    util::set_attr(&box_, "data-field", "apps-install");
+    util::set_attr(&box_, "data-standing", v.word);
+    let line = util::create_element("div");
+    util::set_attr(&line, "style", theme::FACT_ROW);
+    util::set_text(&line, &v.standing);
+    util::append(&box_, &line);
+    let row = util::create_element("div");
+    util::set_attr(&row, "style", theme::ROW_START);
+    if let Some(label) = &v.take {
+        let b = components::button_value(ctx, label, ButtonKind::Primary, crate::views::games::TAKE_EVENT, &v.selection);
+        util::set_attr(&b, "data-control", "take");
+        util::append(&row, &b);
+    }
+    if v.uninstall {
+        let b = components::button_value(
+            ctx,
+            &crate::i18n::t("apps.uninstall", &[]),
+            ButtonKind::Secondary,
+            crate::views::games::UNINSTALL_EVENT,
+            &v.selection,
+        );
+        util::set_attr(&b, "data-control", "uninstall");
+        util::append(&row, &b);
+    }
+    util::append(&box_, &row);
+    if let Some(why) = &v.blocked {
+        let hint = util::create_element("div");
+        util::set_attr(&hint, "style", theme::HINT);
+        util::set_text(&hint, why);
+        util::append(&box_, &hint);
+    }
+    if v.uninstall {
+        let hint = util::create_element("div");
+        util::set_attr(&hint, "style", theme::HINT);
+        util::set_text(&hint, &crate::i18n::t("apps.uninstall_keeps", &[]));
+        util::append(&box_, &hint);
+    }
+    box_
 }

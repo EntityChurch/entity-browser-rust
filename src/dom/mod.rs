@@ -515,7 +515,12 @@ impl DomRenderer {
     pub fn focus_window(&self, id: WindowId) {
         if let Ok(Some(el)) = self
             .shadow_root
-            .query_selector(&format!("[data-instance='{}']", id))
+            // ⛔ `section.window`, not bare `[data-instance]`: the window-list
+            // row and the taskbar button carry the id too (`fb39c3a9`,
+            // `dd5c2578`), the row comes first in the document, and a bare
+            // selector scrolled THE ROW into view — focus did nothing
+            // (operator, 2026-11-12: *"window focusing being broken"*).
+            .query_selector(&window_selector(id))
         {
             el.scroll_into_view();
         }
@@ -2270,7 +2275,7 @@ impl DomRenderer {
                     "click",
                     move |_| {
                         if let Ok(Some(el)) =
-                            shadow.query_selector(&format!("[data-instance='{}']", wid))
+                            shadow.query_selector(&window_selector(wid))
                         {
                             el.scroll_into_view();
                         }
@@ -3579,4 +3584,11 @@ fn build_empty_state(minimized: bool) -> Element {
     util::append(&wrap, &learn);
 
     wrap
+}
+
+/// **The window's own element** — `section.window[data-instance=N]`. ⛔ Never
+/// bare `[data-instance=N]`: the window list and the taskbar label their rows
+/// with the same id, and a bare selector finds the first of them.
+fn window_selector(id: WindowId) -> String {
+    format!("section.window[data-instance='{id}']")
 }

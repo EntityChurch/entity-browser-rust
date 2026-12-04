@@ -369,12 +369,25 @@ pub async fn sync<R>(dispatch: &DispatchHandle, folder_id: &str, kept: &Kept, re
 where
     R: std::future::Future<Output = Result<String, String>>,
 {
+    let head_before = person_files::folder_head(dispatch, folder_id).await;
     let mut pull = person_files::pull_folder(dispatch, &kept.from, &kept.folder, folder_id).await;
     if let PullOutcome::Refused(why) = &pull {
         match renew.await {
             Ok(_) => pull = person_files::pull_folder(dispatch, &kept.from, &kept.folder, folder_id).await,
             Err(e) => tracing::debug!(folder_id, %why, %e, "folder-sync: renew did not run; keeping the refusal"),
         }
+    }
+    let head_after = person_files::folder_head(dispatch, folder_id).await;
+    match &pull {
+        PullOutcome::Merged { status, changed, removed, conflicts } => tracing::info!(
+            folder_id, from = %kept.from, %status, changed, removed, conflicts = ?conflicts,
+            head_before = ?head_before, head_after = ?head_after, at_ms = person_files::now_ms(),
+            "folder-sync: pulled"
+        ),
+        other => tracing::info!(
+            folder_id, from = %kept.from, outcome = ?other, head_before = ?head_before, head_after = ?head_after, at_ms = person_files::now_ms(),
+            "folder-sync: pulled"
+        ),
     }
     let mut conflicts: Vec<String> = pull.conflicts().to_vec();
     if conflicts.iter().any(|p| p == LABEL) {

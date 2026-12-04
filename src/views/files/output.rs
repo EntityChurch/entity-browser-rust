@@ -202,6 +202,33 @@ pub enum Form {
     NewFolder,
     Rename { entry: Entry, name: String },
     Delete { entry: Entry, name: String },
+    /// ⭐ *Open with…* (HOST-FILES §8): which app should open this file.
+    OpenWith { entry: Entry, name: String },
+}
+
+/// The *Open with…* list for the file the form names — computed each render,
+/// because the apps' declarations arrive as their releases are fetched.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenWith {
+    /// The file's ending, as matched (`None`: the name has none).
+    pub ext: Option<String>,
+    pub choices: Vec<OpenChoice>,
+    /// Apps whose release is still being fetched, so whose `x-opens` is unknown.
+    pub pending: usize,
+}
+
+/// One app that can open the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenChoice {
+    /// The launcher's selection key — the value the choice sends back.
+    pub selection: String,
+    pub name: String,
+    /// `edit` (write grant) or `view` (read grant).
+    pub edit: bool,
+    /// Where to open it: the app's release, for the Apps window to launch.
+    /// `None` when the app is already running here — the running app is handed
+    /// the file and nothing new opens (§8).
+    pub launch: Option<crate::entity_ref::EntityRef>,
 }
 
 /// The view's controls, beside [`FilesOutput`]'s data.
@@ -216,6 +243,8 @@ pub struct Browse {
     pub search: String,
     pub find: Option<crate::file_types::Find>,
     pub form: Option<Form>,
+    /// The choices for an open [`Form::OpenWith`].
+    pub open_with: Option<OpenWith>,
     /// Something picked up to move: what, and its name.
     pub moving: Option<(Entry, String)>,
     /// Can what is being moved be put down here?

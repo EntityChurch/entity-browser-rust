@@ -42,8 +42,29 @@ const ORIGIN_TYPE: &str = "app/state/site_origin";
 /// deployment document will not overwrite one of these — it reports the
 /// divergence and leaves it. The deployment's own registrations go through
 /// [`adopt_deployment_origin`], which is the only writer of [`SOURCE_DEPLOYMENT`].
+///
+/// ⛔ **A route the deployment already gave is not re-marked** (`B-133`,
+/// 2026-11-12). Resolving `media.example` — a publisher the landing domain
+/// registered — used to overwrite the deployment's row with this one, same
+/// address, now marked `user`. The Apps estate reads only deployment-marked
+/// rows ([`crate::apps::sources::sources_for`]) and the deployment never
+/// overwrites a `user` row, so **looking a name up once took that publisher's
+/// apps out of the person's list for good**, reachable only through *by
+/// publisher* — the operator's *"I have to view apps by publisher to see their
+/// apps"*. **A deployment row is never overwritten by a lookup** — not only
+/// when the address matches. The first fix compared addresses, and the
+/// `curated` preview walked straight past it: the landing's own row is `""`
+/// (*this domain*, reached as `passim-5f06:8620`) while the registry bound
+/// `http://localhost:8620` — one server, two spellings, and a person can reach
+/// any site by two names. The deployer's route already fetches that publisher
+/// and the live document keeps it current every boot; a lookup adds nothing
+/// it needs, so it writes nothing. A lookup still writes where there is no row,
+/// or where the row is already the person's.
 pub fn set_origin(peers: &Peers, our_peer_id: &str, target_peer_id: &str, origin: &str) {
     let path = origin_path(our_peer_id, target_peer_id);
+    if peers.get_entity(our_peer_id, &path).is_some_and(|existing| decode_source(&existing) == SOURCE_DEPLOYMENT) {
+        return;
+    }
     // Arm-aware seed write via the blessed router method: Direct → sync L0
     // (readable in the same pass; sync tests + immediate boot-seed depend
     // on it), Worker → async `dispatch_write`. No L0 hatch reach-through.
@@ -161,7 +182,14 @@ pub async fn adopt_deployment_origin(
     // `adoption_decision`. Two copies of this branch is how "kept the user's"
     // and "no change" drift apart between two writers of the same registry.
     let outcome = adoption_decision(existing.as_ref(), &origin);
-    if matches!(outcome, Adoption::Seeded | Adoption::Updated { .. }) {
+    // ⭐ **Heal, `B-133`:** a `user` row naming the SAME route the document
+    // declares is not an override — it is what [`set_origin`] wrote over this
+    // deployment's own row when the person looked the name up, before that
+    // stopped. Nothing the person said is lost by marking it the deployment's
+    // again, and it puts the publisher back in their Apps list.
+    let reclaim = outcome == Adoption::Unchanged
+        && existing.as_ref().is_some_and(|e| decode_source(e) == SOURCE_USER);
+    if reclaim || matches!(outcome, Adoption::Seeded | Adoption::Updated { .. }) {
         peers
             .put_and_wait(
                 our_peer_id,
@@ -1060,6 +1088,33 @@ mod tests {
         );
     }
 
+    /// ⛔ **Looking up a name the deployment already registered does not take
+    /// that publisher out of the person's estate** (`B-133`): the row stays
+    /// deployment-marked whatever address the lookup carried; only a publisher
+    /// with no row, or the person's own row, takes the lookup's.
+    #[test]
+    fn a_lookup_of_a_deployed_route_leaves_it_the_deployments() {
+        let peers = crate::peers::Peers::new_direct();
+        let me = peers.primary_peer_id().to_string();
+        seed_deployment_origin(&peers, &me, "PUBA", "https://a.example");
+        seed_deployment_origin(&peers, &me, "PUBB", "https://b.example");
+
+        set_origin(&peers, &me, "PUBA", "https://a.example/");
+        assert_eq!(origin_source(&peers, &me, "PUBA").as_deref(), Some(SOURCE_DEPLOYMENT), "same route: nothing new was learned");
+
+        // One server, two spellings — the `curated` preview's `""` vs
+        // `http://localhost:8620`. Still the deployment's, still its route.
+        set_origin(&peers, &me, "PUBB", "https://elsewhere.example");
+        assert_eq!(origin_source(&peers, &me, "PUBB").as_deref(), Some(SOURCE_DEPLOYMENT), "a lookup never takes a deployed row");
+        assert_eq!(get_origin(&peers, &me, "PUBB").as_deref(), Some("https://b.example"));
+
+        set_origin(&peers, &me, "PUBC", "https://c.example");
+        assert_eq!(origin_source(&peers, &me, "PUBC").as_deref(), Some(SOURCE_USER), "no row: the person's, as before");
+
+        let estate = crate::apps::sources::sources_for(&list_origins_marked(&peers, &me), &me, &crate::apps::sources::AppScope::Estate);
+        assert!(estate.iter().any(|(p, _)| p == "PUBA"), "the looked-up deployed publisher is still in the list: {estate:?}");
+    }
+
     /// The marked listing and the plain one agree about every row, and the
     /// plain one is defined in terms of the marked one — so there is no second
     /// path to *"which publishers are registered"* that could drift (C15, which
@@ -1714,6 +1769,21 @@ mod tests {
             Some("https://mine.example"),
             "a deployment document must not overwrite a peer the reader went and got"
         );
+    }
+
+    /// ⭐ **`B-133`'s heal**: a `user` row naming the route the document
+    /// declares — what a lookup wrote over the deployment's row before
+    /// [`set_origin`] stopped doing that — is the deployment's again on the next
+    /// boot, so the publisher is back in the Apps estate.
+    #[test]
+    fn a_user_row_on_the_documents_own_route_is_the_deployments_again() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        set_origin(&peers, &pid, "PUB", "https://cdn.example");
+        assert_eq!(origin_source(&peers, &pid, "PUB").as_deref(), Some(SOURCE_USER));
+        assert_eq!(adopt(&peers, &pid, "PUB", "https://cdn.example/"), Adoption::Unchanged);
+        assert_eq!(origin_source(&peers, &pid, "PUB").as_deref(), Some(SOURCE_DEPLOYMENT));
+        assert_eq!(get_origin(&peers, &pid, "PUB").as_deref(), Some("https://cdn.example"));
     }
 
     /// **The legacy default, stated as a test because it is a decision.** A

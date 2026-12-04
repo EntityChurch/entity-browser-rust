@@ -124,7 +124,7 @@ pub fn render(container: &Element, output: &FilesOutput, ctx: &DomCtx, inbox: In
 
     let mut form_input = None;
     if let Some(form) = &b.form {
-        let (el, input) = render_form(form, ctx);
+        let (el, input) = render_form(form, b.open_with.as_ref(), ctx);
         util::append(&main, &el);
         form_input = input;
     }
@@ -336,7 +336,11 @@ fn render_add(parent: &Element, ctx: &DomCtx, adds: AddInbox) {
 /// The foot's inline form: a name to make or rename with, or the delete
 /// question — never the engine's `prompt()` / `confirm()`. Enter submits,
 /// Escape closes.
-fn render_form(form: &crate::views::files::output::Form, ctx: &DomCtx) -> (Element, Option<Element>) {
+fn render_form(
+    form: &crate::views::files::output::Form,
+    open_with: Option<&crate::views::files::output::OpenWith>,
+    ctx: &DomCtx,
+) -> (Element, Option<Element>) {
     use crate::views::files::output::Form;
     let focus: std::cell::RefCell<Option<Element>> = std::cell::RefCell::new(None);
     let foot = util::create_element_with_class("div", "fm-foot");
@@ -406,6 +410,44 @@ fn render_form(form: &crate::views::files::output::Form, ctx: &DomCtx) -> (Eleme
             "files-rename-confirm",
             files::RENAME_EVENT,
         ),
+        // ⭐ HOST-FILES §8: every app that says it opens this ending, the
+        // remembered one first. One press grants the file (the window's event)
+        // and opens the app (the launch action) — or, if it is running, hands
+        // it the file and opens nothing new.
+        Form::OpenWith { name, .. } => {
+            foot.set_attribute("data-form", "open-with").ok();
+            let text = util::create_element_with_class("span", "fm-foot-text");
+            util::set_text(&text, &crate::i18n::t("files.open_with_title", &[("name", name)]));
+            util::append(&foot, &text);
+            let ow = open_with.cloned().unwrap_or(crate::views::files::output::OpenWith { ext: None, choices: Vec::new(), pending: 0 });
+            for c in &ow.choices {
+                let label = if c.edit { c.name.clone() } else { crate::i18n::t("files.open_with_view", &[("app", &c.name)]) };
+                let b = components::button_el(&label, ButtonKind::Secondary);
+                b.set_attribute("data-field", "files-open-with-app").ok();
+                b.set_attribute("data-app", &c.selection).ok();
+                ctx.on_window_event(&b, "click", files::OPEN_WITH_EVENT, &c.selection);
+                if let Some(target) = &c.launch {
+                    ctx.on_action(
+                        &b,
+                        "click",
+                        Action::SpawnWindow { type_name: crate::views::games::TYPE_NAME, peer_id: None, target: Some(target.clone()) },
+                    );
+                }
+                util::append(&foot, &b);
+            }
+            let note = match (&ow.ext, ow.choices.is_empty(), ow.pending) {
+                (_, _, n) if n > 0 => Some(crate::i18n::t("files.open_with_pending", &[("n", &n.to_string())])),
+                (None, _, _) => Some(crate::i18n::t("files.open_with_no_ext", &[("name", name)])),
+                (Some(ext), true, _) => Some(crate::i18n::t("files.open_with_none", &[("ext", ext)])),
+                _ => None,
+            };
+            if let Some(note) = note {
+                let el = util::create_element_with_class("span", "fm-foot-text");
+                el.set_attribute("data-field", "files-open-with-note").ok();
+                util::set_text(&el, &note);
+                util::append(&foot, &el);
+            }
+        }
         Form::Delete { entry, name } => {
             foot.set_attribute("data-form", "delete").ok();
             let key = if matches!(entry, crate::views::files::output::Entry::Folder { .. }) {
@@ -886,6 +928,12 @@ fn render_actions(item: &crate::views::files::output::Item, output: &FilesOutput
     }
     if let Some(entry) = item.entry.as_ref().filter(|_| output.browse.editable || matches!(item.entry, Some(crate::views::files::output::Entry::File(_)))) {
         let encoded = entry.encode();
+        if matches!(entry, crate::views::files::output::Entry::File(FileRef::InFolder { .. })) {
+            let b = components::button_el(&crate::i18n::t("files.open_with", &[]), ButtonKind::Plain);
+            b.set_attribute("data-field", "files-open-with").ok();
+            ctx.on_window_event(&b, "click", files::FORM_EVENT, &format!("openwith|{encoded}"));
+            util::append(&acts, &b);
+        }
         if output.browse.editable && entry.renamable() {
             let b = components::button_el(&crate::i18n::t("files.rename", &[]), ButtonKind::Plain);
             b.set_attribute("data-field", "files-rename").ok();

@@ -83,6 +83,19 @@ pub struct DeploymentConfig {
     /// Unparseable → dropped with a log line, and the window still opens. A
     /// deployer who mis-typed an address should get their viewer, not chrome.
     pub window_target: Option<String>,
+    /// **What a first visit opens** (`B-134` increment 2, the link design's
+    /// §4): `[{"open": "app:sudoku"}, {"layout": "reading"}]` — the same steps
+    /// a `?open=` / `?layout=` link takes, in order, read by
+    /// [`crate::open_link::expand`]. Applied once, on a profile's **first**
+    /// visit, after the `surface`: by the second, the windows are the person's
+    /// and restoring them is what a return visit does. Unknown steps are
+    /// dropped at parse with a log line (MUST-ignore, design §1).
+    pub startup: Vec<crate::open_link::Step>,
+    /// **Named step lists** a `?layout=<name>` link, a `startup` step, or
+    /// another layout applies. Read live from the document every boot and
+    /// stored nowhere, so a deployer who edits one changes what the next link
+    /// opens.
+    pub layouts: BTreeMap<String, Vec<crate::open_link::Step>>,
     /// The startup site — where a `Site` boot lands / the home toggle opens.
     pub home_site: Option<SiteRef>,
     /// `target-peer-id → HTTP origin` — where each hosting peer's published
@@ -186,6 +199,28 @@ impl DeploymentConfig {
             }
         }
 
+        // The startup steps and the named layouts (`B-134` inc. 2) — the link
+        // vocabulary, so `open_link` reads them; a step it does not know is
+        // logged and skipped, never a reason to drop the document.
+        let steps = |what: &str, v: &serde_json::Value| {
+            let (steps, ignored) = crate::open_link::steps_from_json(v);
+            for step in ignored {
+                tracing::warn!(what, %step, "deployment config: a step this build does not know — ignored");
+            }
+            steps
+        };
+        if let Some(v) = obj.get("startup") {
+            cfg.startup = steps("startup", v);
+        }
+        if let Some(ls) = obj.get("layouts").and_then(|v| v.as_object()) {
+            for (name, v) in ls {
+                let name = name.trim();
+                if !name.is_empty() {
+                    cfg.layouts.insert(name.to_string(), steps("layouts", v));
+                }
+            }
+        }
+
         if let Some(hs) = obj.get("home_site").and_then(|v| v.as_object()) {
             let field = |k: &str| hs.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
             let site = field("site");
@@ -279,6 +314,8 @@ impl DeploymentConfig {
     pub fn is_empty(&self) -> bool {
         self.surface.is_none()
             && self.window_type.is_none()
+            && self.startup.is_empty()
+            && self.layouts.is_empty()
             && self.home_site.is_none()
             && self.origins.is_empty()
             && self.site_mode.is_empty()
@@ -901,6 +938,24 @@ mod tests {
         name
     }
 
+    /// `B-134` inc. 2: `startup` and `layouts` parse into the link's steps; an
+    /// unknown step is dropped and the document still stands.
+    #[test]
+    fn startup_and_layouts_parse_into_steps() {
+        use crate::open_link::Step;
+        let cfg = DeploymentConfig::parse(
+            r#"{"startup": [{"open": "app:sudoku"}, {"arrange": "grid"}, {"layout": "reading"}],
+                "layouts": {"reading": [{"open": "entity+ref://2KPub/sites/blog"}], " ": [], "solo": "app:x"}}"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.startup, [Step::Open("app:sudoku".into()), Step::Layout("reading".into())]);
+        assert_eq!(cfg.layouts.get("reading"), Some(&vec![Step::Open("entity+ref://2KPub/sites/blog".into())]));
+        assert_eq!(cfg.layouts.get("solo"), Some(&vec![]), "not an array: an empty layout, not a dropped document");
+        assert!(!cfg.layouts.contains_key(""), "a blank name is no name");
+        assert!(!cfg.is_empty());
+        assert!(!DeploymentConfig::parse(r#"{"layouts": {"a": [{"open": "app:x"}]}}"#).unwrap().is_empty());
+    }
+
     /// The census. One row per `DeploymentConfig` field, in declaration order.
     ///
     /// **The compiler is the first half of this census, and it was not until
@@ -928,6 +983,8 @@ mod tests {
             surface,
             window_type,
             window_target,
+            startup,
+            layouts,
             home_site,
             origins,
             site_mode,
@@ -943,6 +1000,8 @@ mod tests {
             field_of("surface", &surface),
             field_of("window_type", &window_type),
             field_of("window_target", &window_target),
+            field_of("startup", &startup),
+            field_of("layouts", &layouts),
             field_of("home_site", &home_site),
             field_of("origins", &origins),
             field_of("site_mode", &site_mode),
@@ -987,6 +1046,25 @@ mod tests {
                      touched by this). A deployer moving their startup address is correcting \
                      their own deployment; a reader who deliberately chose a startup surface \
                      has the `surface` mark, which covers this field with it",
+                ),
+            ),
+            (
+                "startup",
+                Owned::DeployerOnly,
+                Refreshed::EveryWarmBoot(
+                    "read live from the document in boot_phase2 and stored nowhere, so a \
+                     changed list reaches every visitor whose first visit comes after it. \
+                     What it DOES — open windows — runs on a first visit only \
+                     (config_was_absent and nothing to restore): after that the windows are \
+                     the person's, and their restore is not the deployer's to reopen over",
+                ),
+            ),
+            (
+                "layouts",
+                Owned::DeployerOnly,
+                Refreshed::EveryWarmBoot(
+                    "read live from the document in boot_phase2 and stored nowhere; a \
+                     `?layout=` link or a `startup` step expands it on the boot it arrives",
                 ),
             ),
             (

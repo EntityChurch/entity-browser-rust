@@ -440,6 +440,37 @@ pub async fn ensure_hashed_entity(
     Ok(HashedEntity::Stored)
 }
 
+/// **Bring a release's detached signature (R13) into the tree** — the half of
+/// adoption nothing fetched until `B-81`: a foreign release read
+/// `ListableOnly(NoSignature)` forever, so R13 refused every adoption of
+/// another publisher's app.
+///
+/// ⭐ **D24-exempt, and for a stated reason rather than the hash one.** The
+/// pointer `system/signature/{release-hex}` is keyed by the **target's** hash,
+/// not its own (`feed_fetch`'s table: *"a publisher can re-sign an entry, and
+/// the key does not move"*), so it *is* a mutable pointer. But what the reader
+/// needs from it is **a** valid signature by the release's own publisher over
+/// that release — and any signature that verifies is exactly as good as the
+/// newest. So: hop 1 for the pointer, hop 2 by hash, and `accept` (the R13
+/// verification, the convention's) runs **before** the write. A signature
+/// that does not verify is not stored, and a stored one never goes stale.
+pub async fn ensure_signature(
+    src: &dyn BinSource,
+    writer: &WriterHandle,
+    origin: &str,
+    publisher: &str,
+    signature_key: &str,
+    accept: impl Fn(&Entity) -> Result<(), String>,
+) -> Result<HashedEntity, PollError> {
+    let at = http_poll::fetch_pointer(src, &http_poll::tree_bin_url(origin, publisher, signature_key)).await?;
+    let entity = http_poll::fetch_content(src, origin, &at).await?;
+    if let Err(why) = accept(&entity) {
+        return Ok(HashedEntity::Refused(why));
+    }
+    writer.put(format!("/{publisher}/{signature_key}"), entity);
+    Ok(HashedEntity::Stored)
+}
+
 /// **Every outcome lands in the refresh ledger, on the way out.**
 ///
 /// This used to be three `refresh_ledger::record` calls in the Apps window —
@@ -593,6 +624,31 @@ mod tests {
 
     fn pointer_requests(seen: &Rc<RefCell<Vec<String>>>) -> usize {
         seen.borrow().iter().filter(|u| u.ends_with(".bin")).count()
+    }
+
+    /// `B-81`: a signature is fetched by its pointer, kept only if `accept`
+    /// (R13's verification, the caller's) passes, and stored at the publisher's
+    /// own invariant path.
+    #[test]
+    fn a_signature_is_stored_only_when_it_verifies() {
+        let (peers, me, writer) = me_with_writer();
+        let foreign = foreign_peer();
+        let key = format!("system/signature/{}", Hash::compute("test/x", b"release").to_hex());
+        let sig = Entity::new("test/sig", vec![0xa0]).unwrap();
+        let mut fx = PublishedFixture::new(ORIGIN);
+        fx.publish(&format!("{foreign}/{key}.bin"), &sig);
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let src = RecordingSource { fx, seen: seen.clone(), dead: false };
+
+        let refused = block_on(ensure_signature(&src, &writer, ORIGIN, &foreign, &key, |_| Err("does not verify".into())));
+        assert!(matches!(refused, Ok(HashedEntity::Refused(_))));
+        assert!(peers.get_entity(&me, &format!("/{foreign}/{key}")).is_none(), "an unverified signature is not kept");
+
+        let ok = block_on(ensure_signature(&src, &writer, ORIGIN, &foreign, &key, |e| {
+            (e.entity_type == "test/sig").then_some(()).ok_or_else(|| "wrong".to_string())
+        }));
+        assert!(matches!(ok, Ok(HashedEntity::Stored)));
+        assert_eq!(peers.get_entity(&me, &format!("/{foreign}/{key}")), Some(sig));
     }
 
     // ── P — the positive case ─────────────────────────────────────────────

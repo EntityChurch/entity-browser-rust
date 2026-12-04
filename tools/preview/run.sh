@@ -19,15 +19,16 @@ ctr="${PREVIEW_CTR:-ebr-preview}"
 slot="${PREVIEW_RTC_SLOT:-7}"
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
-plan="$repo/.preview/$name/preview.json"
+out="$repo/${PREVIEW_OUT:-.preview/$ctr}"
+plan="$out/$name/preview.json"
 rig="$repo/tools/e2e/webrtc-rung1/rung1_repro.sh"
-log="$repo/.preview/$name.log"
-mkdir -p "$repo/.preview"
+log="$out/$name.log"
+mkdir -p "$out"
 
 # 1. Wait for the static checks: `static.rc`, a file preview.py writes on the shared
 #    mount. NOT the container's log stream — journald handed back nothing for a whole
 #    run (2026-11-12), and a loop reading it waited forever. Bounded: PREVIEW_TIMEOUT.
-rcfile="$repo/.preview/$name/static.rc"
+rcfile="$out/$name/static.rc"
 rm -f "$rcfile"
 timeout="${PREVIEW_TIMEOUT:-900}"; waited=0
 while [ ! -s "$rcfile" ]; do

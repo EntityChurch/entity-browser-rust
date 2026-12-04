@@ -369,7 +369,25 @@ def sync_phases(checks, sa, sb, pa, pb, folder_id):
     n_conf = ex(B_BASE, sb, q('[data-field="files-kept"]') + "return e?e.getAttribute('data-conflicts'):null;")
     print(f"  conflicts on B: {n_conf}  row text={text(B_BASE, sb, conflict)!r}")
     checks["an edit on both sides surfaces as ONE conflict on B"] = raised and n_conf == "1"
+    if not raised:
+        # No conflict is one of two very different things: the edits were
+        # ordered (one side synced the other's before editing — no loss), or
+        # one was silently overwritten (a release blocker). Say which.
+        for side, base, sid in (("A", A_BASE, sa), ("B", B_BASE, sb)):
+            print(f"  {side}'s {NOTE} row: {text(base, sid, row_sel(NOTE))!r}")
+            keep = ("folder-sync: pulled", "folder-sync: following", "files: placed")
+            for l in [l for l in meet.log_lines(base, sid) if any(k in l for k in keep) and "already_in_sync" not in l][-12:]:
+                print(f"    {side} @edit: {l[:900]}")
     if raised:
+        # ⛔ While B's conflict is OPEN, A syncs from B. B's head is now the
+        # kernel's merge version, holding B's side of the conflicted file as
+        # its provisional content; a person does not pick in 3 s, and A's
+        # follow-back runs every 30 s. A must still have A's own edit after it.
+        a_size = lambda: text(A_BASE, sa, row_sel(NOTE)) or ""
+        flipped = sync_until(A_BASE, sa, lambda: "4.9 KB" not in a_size(), budget=40,
+                             label=f"A's {NOTE} replaced while B's conflict is open")
+        print(f"  A's {NOTE} with B's conflict open: {a_size()!r:.60}")
+        checks["while B's conflict is open, A keeps its own edit"] = not flipped
         click(B_BASE, sb, conflict + ' [data-field="files-conflict-theirs"]')
         gone = poll(lambda: not exists(B_BASE, sb, conflict), 60)
         print(f"  after keeping A's: conflict gone={bool(gone)}  notice={notice(B_BASE, sb)!r}")
@@ -422,7 +440,7 @@ def sync_phases(checks, sa, sb, pa, pb, folder_id):
     outcome = poll(save_outcome, 60)
     print(f"  save outcome: {outcome!r}")
     checks["B saves the file with A gone (its bytes are B's own)"] = outcome == "saved"
-    return report(checks, sa, None)
+    return report(checks, None, sb)  # A's session was deleted above
 
 
 def report(checks, sa, sb):

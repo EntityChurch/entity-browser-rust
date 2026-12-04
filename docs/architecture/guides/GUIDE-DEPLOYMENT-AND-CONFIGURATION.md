@@ -183,6 +183,8 @@ what it names and inherits the rest. Unknown keys are ignored.
 | `site_mode.locked` | `bool` | Kiosk lock — `true` removes every chrome↔site escape (the escapable⇄locked axis). |
 | `fast_paint` | `bool` | Phase-1 fast-paint kill switch (paints the site shell before peers boot, for site-first deployments). Leave default unless debugging a paint flash. |
 | `peer_creation_enabled` | `bool` | Capability gate — set `false` to forbid minting new peers **independent of surface** (so a `chrome` deployment can still disable creation, and a locked kiosk sets it `false` here). |
+| `startup` | `[{ "open": target } \| { "layout": name }, …]` | **What a visitor's first visit opens**, in order, after the surface — the same steps a `?open=` / `?layout=` link takes (see [§9](#9-gotchas--escape-hatches-read-before-shipping)). First visit only: a returning visitor's own windows win. Set with `publish --startup='open=app:<id>&layout=<name>'`. A step this build does not know is skipped. |
+| `layouts` | `{ name: [steps] }` | **Named step lists** that `?layout=<name>`, a `startup` step, or another layout applies (names `[a-z0-9-]`). Read on every visit, so editing one changes what the next link opens. Set with `publish --layout=<name>='open=…&open=…'` (repeatable); merged by name. |
 | `superseded` | `{ retiredPeerId: replacementPeerId }` | **Which of your peers was replaced by which** — see [§3.3](#33-declaring-that-a-peer-was-replaced). Set it with `publish --supersede=OLD=NEW`; you do not need it for the peer named in `home_site`. |
 
 ### 3.2 Precedence (highest wins)
@@ -706,6 +708,18 @@ The three ways content reaches the desktop app:
 - **`?chrome=1`** escapes any locked deployment (operator break-glass).
 - **`?site=<peer>/<site>/<page>`** deep-links the overlay to a specific page
   (ephemeral, never persisted) — useful for showcase links.
+- **`?open=app:<id>`** opens the Apps window running that app, from whichever
+  publisher this site carries it from; **`?open=app:<id>@<publisher-peer-id>`**
+  names the publisher; **`?open=entity+ref://<peer>/<path>`** opens any address
+  in the window that shows it. Repeat `open=` to open several windows, in order.
+  Ephemeral like `?site=`: nothing is saved, and a link can only open windows —
+  it never grants an app access to files, adds a publisher, or changes a
+  setting. An app's details view shows its link, ready to copy. Reloading a
+  link re-points the window it opened rather than opening another.
+- **`?layout=<name>`** applies a layout your `/entity-deployment.json`
+  declares under `layouts` — several windows from one short link, mixed in
+  order with any `open=`. A name the document does not declare opens nothing.
+  A layout may include another, up to four deep and twelve windows per link.
 - **Never bake a loopback origin** (`LIVE=http://localhost…`) into a shipped
   bundle — publish warns loudly, but it serves a content-less shell.
 - **A publish needs at least one site** — apps-only deployments still publish a

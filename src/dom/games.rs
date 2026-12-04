@@ -227,6 +227,24 @@ pub struct GridView<'a> {
     /// A card whose publisher is absent from the map draws no line.
     pub publisher_lines:
         &'a std::collections::BTreeMap<String, crate::apps::sources::PublisherLine>,
+    /// ⭐ **While browsing a publisher: put them in my list, or take them out**
+    /// (`B-133`, §2.6's *source*). `None` when there is nothing to decide —
+    /// the person's own list, or a publisher the site already carries.
+    pub list_control: Option<ListControl>,
+    /// ⭐ **The publisher chip row** (`B-133`'s *by publisher*, a filter in the
+    /// one view). Drawn only with two or more; empty while browsing.
+    pub publishers: &'a [crate::apps::sources::PublisherChip],
+    /// The publisher the grid is narrowed to, already resolved against
+    /// `publishers` — `""` = all.
+    pub publisher_filter: &'a str,
+}
+
+/// The browse's one durable verb — see [`GridView::list_control`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListControl {
+    pub publisher: String,
+    /// `true` → the person added them, so the control removes.
+    pub added: bool,
 }
 
 /// The launcher grid: a control row over one card per catalog entry.
@@ -240,6 +258,9 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
         empty_msg,
         back_label,
         publisher_lines,
+        list_control: _,
+        publishers,
+        publisher_filter,
     } = *view;
     // Resolve the persisted selection against the chips that will actually be
     // drawn: a key whose chip is absent from this catalog shows everything
@@ -272,6 +293,17 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
                 "",
             ),
         );
+        if let Some(control) = view.list_control.as_ref() {
+            let (key, event, kind) = if control.added {
+                ("apps.remove_source", crate::views::games::REMOVE_SOURCE_EVENT, crate::dom::components::ButtonKind::Secondary)
+            } else {
+                ("apps.add_source", crate::views::games::ADD_SOURCE_EVENT, crate::dom::components::ButtonKind::Primary)
+            };
+            let b = crate::dom::components::button_value(ctx, &crate::i18n::t(key, &[]), kind, event, &control.publisher);
+            util::set_attr(&b, "data-field", "apps-list-control");
+            util::set_attr(&b, "data-added", if control.added { "true" } else { "false" });
+            util::append(&row, &b);
+        }
         util::append(&wrap, &row);
         // ⭐⭐ **The sentence the operator asked for twice.** A heading that
         // names a publisher says where you are; it does not say that being here
@@ -302,6 +334,9 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
     // them behind "no apps available" would make the user's own data
     // unreachable from the only surface that manages it.
     util::append(&wrap, &controls_row(ctx, chips, filter, chrome));
+    if publishers.len() >= 2 {
+        util::append(&wrap, &publisher_row(ctx, publishers, publisher_filter));
+    }
 
     if entries.is_empty() {
         let hint = util::create_element("div");
@@ -429,6 +464,8 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
             // Marks it a control rather than a tile, for anything scanning the
             // grid's buttons — the same reason the Saves entry carries one.
             util::set_attr(&details, "data-control", "details");
+            // Which app, for a gate that has to pick one (`install_check`).
+            util::set_attr(&details, "data-selection", &selection);
             util::append(&foot, &details);
             util::append(&holder, &foot);
             util::append(&grid, &holder);
@@ -498,6 +535,22 @@ pub fn render_refusal(container: &Element, ctx: &DomCtx, back_label: &str, name:
 /// the entry point with it. Built from the shared filter atoms
 /// (`components::filter_bar` / `filter_chip`) so it cannot drift from any other
 /// filter in the app.
+/// The publisher chips: *All publishers* first, then one per publisher.
+fn publisher_row(ctx: &DomCtx, publishers: &[crate::apps::sources::PublisherChip], active: &str) -> Element {
+    use crate::dom::components;
+    let row = components::filter_bar();
+    util::set_attr(&row, "data-field", "apps-publisher-chips");
+    let total = publishers.iter().map(|p| p.count).sum();
+    let all = crate::i18n::t("apps.filter.all_publishers", &[]);
+    util::append(&row, &components::filter_chip(ctx, &all, total, active.is_empty(), crate::views::games::PUBLISHER_FILTER_EVENT, ""));
+    for p in publishers {
+        let chip = components::filter_chip(ctx, &p.label, p.count, p.publisher == active, crate::views::games::PUBLISHER_FILTER_EVENT, &p.publisher);
+        util::set_attr(&chip, "data-publisher", &p.publisher);
+        util::append(&row, &chip);
+    }
+    row
+}
+
 fn controls_row(
     ctx: &DomCtx,
     chips: &[crate::apps::category::Chip],

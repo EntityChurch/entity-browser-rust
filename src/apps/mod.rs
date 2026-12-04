@@ -58,6 +58,8 @@
 // referenced by the de-risk slice (which loads a single bundled fixture).
 #![allow(dead_code)]
 
+pub mod added;
+pub mod adoption;
 pub mod assets;
 pub mod catalog;
 pub mod category;

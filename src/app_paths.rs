@@ -205,6 +205,23 @@ pub fn feed_follow_path(app_id: &str, peer_id: &str, subject_peer_id: &str) -> S
     format!("{}{}", feed_follows_prefix(app_id, peer_id), subject_peer_id)
 }
 
+/// Prefix for the publishers a person **added** to their Apps list —
+/// `APP-CONVENTION-APPLICATION` §2.6's *sources* (`B-133`). e.g.
+/// `"/{pid}/app/entity-browser/app-sources/"`
+///
+/// ⚠ **Host-private by the convention's own words** (§2.6: *"sources stay the
+/// host's for now … pinned beside [the adoption record] once a second host
+/// wants to share them"*), and app-scoped for `feed_follows_prefix`'s reason:
+/// two Apps windows agree about what is in the list.
+pub fn app_sources_prefix(app_id: &str, peer_id: &str) -> String {
+    format!("/{}/app/{}/app-sources/", peer_id, app_id)
+}
+
+/// One added publisher, keyed by its peer id.
+pub fn app_source_path(app_id: &str, peer_id: &str, publisher: &str) -> String {
+    format!("{}{}", app_sources_prefix(app_id, peer_id), publisher)
+}
+
 /// Prefix for the **gatherer** registry — peers this profile will read OTHER
 /// authors through (`APP-CONVENTION-FEED` §6). e.g.
 /// `"/{pid}/app/entity-browser/feed-gatherers/"`

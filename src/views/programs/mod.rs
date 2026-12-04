@@ -235,6 +235,9 @@ impl WindowView for ProgramsWindow {
                     // launcher's own title so it could never be wrong.
                     back_label: &title,
                     publisher_lines: &std::collections::BTreeMap::new(),
+                    list_control: None,
+                    publishers: &[],
+                    publisher_filter: "",
                 },
             );
             return;

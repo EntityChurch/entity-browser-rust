@@ -46,7 +46,8 @@ struct Pick {
     kind: PickKind,
     mode: Mode,
     accept: Vec<String>,
-    /// `None` at the top (the list of the person's folders).
+    /// `None` only before My files' root exists (or for an open pick on a
+    /// profile that has none): the list of the person's folders.
     folder: Option<String>,
     /// The directory inside `folder` being shown.
     at: String,
@@ -70,6 +71,12 @@ struct PickerUi {
     choose: web_sys::Element,
     save: web_sys::Element,
     newdir: web_sys::Element,
+    /// The new folder's name — drawn when *New folder* is pressed, the Files
+    /// window's own inline form (`dom::files` `Form::NewFolder`). Before it the
+    /// picker made a folder called *New folder* and asked nothing (operator,
+    /// 2026-11-12: *"new folder not letting me choose name"*).
+    dirname: web_sys::Element,
+    dirmake: web_sys::Element,
     up: web_sys::Element,
 }
 
@@ -90,6 +97,34 @@ pub struct FsHost {
     /// `(folder, old, new)` for the moves since the last [`Self::poll`], so a
     /// notice can name each end (§6.5).
     moves: RefCell<Vec<(String, String, String)>>,
+    /// The launch offer went out — from then on an Open with is `x-fs-open`.
+    offered: Cell<bool>,
+}
+
+thread_local! {
+    /// How many mounted hosts each app (by R12's key) has right now. DOM-layer
+    /// liveness, not state: it answers *is this app running*, for Open with to
+    /// hand a file to the running app instead of launching a second one (§8).
+    static RUNNING: RefCell<BTreeMap<String, usize>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+/// Is an app with this state key running, with its files hosted, in this tab?
+pub fn is_running(app_key: &str) -> bool {
+    RUNNING.with(|r| r.borrow().get(app_key).is_some_and(|n| *n > 0))
+}
+
+impl Drop for FsHost {
+    fn drop(&mut self) {
+        RUNNING.with(|r| {
+            let mut r = r.borrow_mut();
+            if let Some(n) = r.get_mut(&self.source.app_key) {
+                *n = n.saturating_sub(1);
+                if *n == 0 {
+                    r.remove(&self.source.app_key);
+                }
+            }
+        });
+    }
 }
 
 /// The picker classes, appended to the player's stylesheet.
@@ -105,7 +140,7 @@ color:var(--text, #e2e2ea);}\
 .gm-fs-list>button{text-align:start;}\
 .gm-fs-list>button[disabled]{opacity:.5;cursor:default;}\
 .gm-fs-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;}\
-.gm-fs-actions [hidden]{display:none;}";
+.gm-fs-actions [hidden]{display:none !important;}";
 
 impl FsHost {
     /// `None` when this profile cannot host `x-fs` here (the Worker arm, or no
@@ -142,7 +177,9 @@ impl FsHost {
             queue: RefCell::new(VecDeque::new()),
             draining: Cell::new(false),
             moves: RefCell::new(Vec::new()),
+            offered: Cell::new(false),
         });
+        RUNNING.with(|r| *r.borrow_mut().entry(host.source.app_key.clone()).or_insert(0) += 1);
         host.wire(ctx);
         tracing::info!(app = %host.source.app_key, "app fs: mounted");
         Some(host)
@@ -155,7 +192,44 @@ impl FsHost {
         set(&o, "pick", &JsValue::TRUE);
         set(&o, "watch", &JsValue::TRUE);
         set(&o, "label", &JsValue::from_str(&t("files.place_my_files", &[])));
+        // §8: launched by Open with — the file rides in the offer.
+        if let Some(item) = self.take_open() {
+            set(&o, "open", &js_sys::Array::of1(&item));
+        }
+        self.offered.set(true);
         o.into()
+    }
+
+    /// ⭐ **Open with (§8), the app's half**: an open request the Files window
+    /// wrote for THIS app, as the item an `x-fs-picked` would carry — and the
+    /// request removed, so it is handed over once. `None` when there is none,
+    /// or it names a grant that is gone (a half request reaches nothing).
+    fn take_open(&self) -> Option<JsValue> {
+        let path = app_fs::open_request_path(&self.me, &self.source.app_key);
+        let handle = self.tree_get(&path).and_then(|e| app_fs::open_request_handle(&e))?;
+        self.writer.remove(path);
+        let grant = self.grant(&handle).ok()?;
+        let (snap, label) = self.folder(&grant.folder).ok()?;
+        let node = snap.get(&grant.root).cloned();
+        tracing::info!(app = %self.source.app_key, mode = grant.mode.as_str(), "app fs: open with");
+        Some(self.item(&grant, &label, node.as_ref().map_or(0, |n| n.size), node.and_then(|n| n.version)).into())
+    }
+
+    /// The item a pick answers with (§4) — for a pick and for Open with.
+    fn item(&self, grant: &Grant, folder_label: &str, size: u64, version: Option<String>) -> js_sys::Object {
+        let name = if grant.root.is_empty() {
+            folder_label.to_string()
+        } else {
+            grant.root.rsplit('/').next().unwrap_or(&grant.root).to_string()
+        };
+        let item = js_sys::Object::new();
+        set(&item, "handle", &JsValue::from_str(&grant.handle));
+        set(&item, "name", &JsValue::from_str(&name));
+        set(&item, "kind", &JsValue::from_str(grant.kind.as_str()));
+        set(&item, "mode", &JsValue::from_str(grant.mode.as_str()));
+        set(&item, "size", &JsValue::from_f64(size as f64));
+        set(&item, "version", &version.as_deref().map(JsValue::from_str).unwrap_or(JsValue::NULL));
+        item
     }
 
     pub fn handle(self: &Rc<Self>, mtype: &str, data: &JsValue) {
@@ -498,6 +572,17 @@ impl FsHost {
     /// Called on the window's frame tick. Cheap unless a watch is open AND the
     /// person's files changed since the last call.
     pub fn poll(self: &Rc<Self>) {
+        // §8: Open with, to an app that is already running. Only after the
+        // offer went out — before it, the request rides in the offer instead.
+        if self.offered.get() {
+            if let Some(item) = self.take_open() {
+                let msg = js_sys::Object::new();
+                set(&msg, "source", &JsValue::from_str("entity-host"));
+                set(&msg, "type", &JsValue::from_str(app_fs::MSG_OPEN));
+                set(&msg, "items", &js_sys::Array::of1(&item));
+                self.post(&msg, None);
+            }
+        }
         if self.watches.borrow().is_empty() || !self.files_watch.take_dirty() {
             return;
         }
@@ -631,7 +716,49 @@ impl FsHost {
         *self.pick.borrow_mut() = Some(Pick { id: field(data, "id").unwrap_or(JsValue::NULL), kind, mode, accept, folder: None, at: String::new(), replace: None });
         let _ = self.ui.overlay.remove_attribute("hidden");
         let _ = self.frame.set_attribute("data-app-fs-picking", "1");
+        self.enter_root(kind);
+    }
+
+    /// The root of My files, if this profile has one.
+    fn root_id(&self) -> Option<String> {
+        self.tree_get(&person_files::root_pointer_path(&self.me)).and_then(|e| person_files::root_from_entity(&e))
+    }
+
+    /// ⭐ **Open the picker IN My files, as the Files window does** (B-132).
+    /// The picker used to open on a list of folders with the name field and
+    /// Save hidden, so an app's *Save as* showed no way to save until the
+    /// person guessed to click a row — and on a profile that had never
+    /// uploaded there was no root to click (operator: *"the save at top level
+    /// is all messed up and doesn't show save as"*). A save or folder pick
+    /// makes the root if it is missing, exactly as Files' first upload does
+    /// (`ensure_root_folder`); an open pick writes nothing and shows the list.
+    fn enter_root(self: &Rc<Self>, kind: PickKind) {
+        if let Some(root) = self.root_id() {
+            if let Some(p) = self.pick.borrow_mut().as_mut() {
+                p.folder = Some(root);
+            }
+            self.render_pick();
+            return;
+        }
         self.render_pick();
+        if kind == PickKind::Open {
+            return;
+        }
+        let host = self.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            match person_files::ensure_root_folder(&host.dispatch, &t("files.place_my_files", &[])).await {
+                Ok(id) => {
+                    if let Some(p) = host.pick.borrow_mut().as_mut() {
+                        if p.folder.is_none() {
+                            p.folder = Some(id);
+                            p.at.clear();
+                        }
+                    }
+                    host.render_pick();
+                }
+                Err(why) => tracing::warn!(%why, "app fs: no root folder for the picker"),
+            }
+        });
     }
 
     fn answer_cancelled(&self, id: &JsValue) {
@@ -645,6 +772,7 @@ impl FsHost {
 
     fn close_pick(&self) {
         *self.pick.borrow_mut() = None;
+        self.hide_folder_form();
         let _ = self.ui.overlay.set_attribute("hidden", "");
         let _ = self.frame.remove_attribute("data-app-fs-picking");
     }
@@ -660,9 +788,7 @@ impl FsHost {
             .collect();
         ids.sort();
         ids.dedup();
-        let root = self
-            .tree_get(&person_files::root_pointer_path(&self.me))
-            .and_then(|e| person_files::root_from_entity(&e));
+        let root = self.root_id();
         let mut out: Vec<(String, String)> = ids
             .into_iter()
             .map(|id| {
@@ -711,6 +837,19 @@ impl FsHost {
                 let (snap, label) = self.folder(folder).unwrap_or_default();
                 util::set_text(&self.ui.place, &if p.at.is_empty() { label } else { format!("{label} / {}", p.at) });
                 let mut any = false;
+                // At the top of My files the person's other folders are listed
+                // inside it — `file_tree::lift_root`'s shape, so the picker and
+                // the Files window show one hierarchy.
+                let at_root_top = p.at.is_empty() && self.root_id().as_deref() == Some(folder.as_str());
+                if at_root_top {
+                    for (id, label) in self.my_folders().into_iter().filter(|(id, _)| id != folder) {
+                        any = true;
+                        let row = components::button_el(&format!("\u{1F4C1} {label}"), ButtonKind::Secondary); // i18n-ignore — a glyph beside an already-localized label
+                        util::set_attr(&row, "data-fs-row", "folder");
+                        util::set_attr(&row, "data-fs-value", &id);
+                        util::append(&self.ui.list, &row);
+                    }
+                }
                 for (path, node) in snap.iter().filter(|(path, _)| !path.is_empty()) {
                     let child = if p.at.is_empty() { Some(path.as_str()) } else { path.strip_prefix(&format!("{}/", p.at)) };
                     let Some(name) = child.filter(|c| !c.contains('/')) else { continue };
@@ -736,8 +875,15 @@ impl FsHost {
                 if !any {
                     util::append(&self.ui.list, &components::empty(&t("files.empty", &[])));
                 }
-                show(&self.ui.up, true);
+                show(&self.ui.up, !at_root_top);
                 show(&self.ui.choose, p.kind == PickKind::Folder);
+                // At the top of My files, Choose grants ALL of it — say so. The
+                // bare "Choose this folder" there read as "the folder the app
+                // names" beside a line promising "nothing else in My files".
+                util::set_text(
+                    &self.ui.choose,
+                    &if at_root_top { t("appfs.choose_all", &[("place", &t("files.place_my_files", &[]))]) } else { t("appfs.choose_folder", &[]) },
+                );
                 show(&self.ui.save, p.kind == PickKind::Save);
                 show(&self.ui.name, p.kind == PickKind::Save);
                 let save_label = match &p.replace {
@@ -752,19 +898,7 @@ impl FsHost {
     /// Mint (or reuse, §3) the grant and answer the pick.
     fn finish(&self, folder: &str, root: &str, kind: Kind, size: u64, version: Option<String>) {
         let Some(p) = self.pick.borrow_mut().take() else { return };
-        let grants = self.grants();
-        let grant = match app_fs::existing(&grants, folder, root, kind) {
-            Some(g) if g.mode == Mode::Write || p.mode == Mode::Read => g.clone(),
-            Some(g) => Grant { mode: Mode::Write, ..g.clone() },
-            None => Grant {
-                handle: app_fs::mint_handle(),
-                folder: folder.to_string(),
-                root: root.to_string(),
-                kind,
-                mode: p.mode,
-                granted_at: js_sys::Date::now() as u64,
-            },
-        };
+        let grant = app_fs::grant_for(&self.grants(), folder, root, kind, p.mode, js_sys::Date::now() as u64);
         let msg = js_sys::Object::new();
         set(&msg, "source", &JsValue::from_str("entity-host"));
         set(&msg, "type", &JsValue::from_str(app_fs::MSG_PICKED));
@@ -772,18 +906,8 @@ impl FsHost {
         match grant.to_entity() {
             Ok(entity) => {
                 self.writer.put(app_fs::grant_path(&self.me, &self.source.app_key, &grant.handle), entity);
-                let name = if root.is_empty() {
-                    self.folder(folder).map(|(_, l)| l).unwrap_or_default()
-                } else {
-                    root.rsplit('/').next().unwrap_or(root).to_string()
-                };
-                let item = js_sys::Object::new();
-                set(&item, "handle", &JsValue::from_str(&grant.handle));
-                set(&item, "name", &JsValue::from_str(&name));
-                set(&item, "kind", &JsValue::from_str(kind.as_str()));
-                set(&item, "mode", &JsValue::from_str(grant.mode.as_str()));
-                set(&item, "size", &JsValue::from_f64(size as f64));
-                set(&item, "version", &version.as_deref().map(JsValue::from_str).unwrap_or(JsValue::NULL));
+                let label = self.folder(folder).map(|(_, l)| l).unwrap_or_default();
+                let item = self.item(&grant, &label, size, version);
                 set(&msg, "ok", &JsValue::TRUE);
                 set(&msg, "items", &js_sys::Array::of1(&item));
                 tracing::info!(app = %self.source.app_key, kind = kind.as_str(), mode = grant.mode.as_str(), "app fs: granted");
@@ -866,13 +990,38 @@ impl FsHost {
         }
     }
 
+    /// *New folder*: draw the name field (or, already drawn, make the folder
+    /// with what is typed). Enter in the field and *Create* make it too.
     fn on_new_folder(self: &Rc<Self>) {
+        if self.ui.dirname.has_attribute("hidden") {
+            set_input(&self.ui.dirname, "");
+            let _ = self.ui.dirname.remove_attribute("hidden");
+            let _ = self.ui.dirmake.remove_attribute("hidden");
+            if let Some(i) = self.ui.dirname.dyn_ref::<web_sys::HtmlElement>() {
+                let _ = i.focus();
+            }
+            return;
+        }
+        self.make_folder();
+    }
+
+    fn hide_folder_form(&self) {
+        let _ = self.ui.dirname.set_attribute("hidden", "");
+        let _ = self.ui.dirmake.set_attribute("hidden", "");
+    }
+
+    /// Make the folder the name field names — *New folder* when it is empty,
+    /// numbered past one that exists. A `/` cannot be typed into a name: it
+    /// would make a folder inside a folder the person never asked for.
+    fn make_folder(self: &Rc<Self>) {
+        let typed = input_of(&self.ui.dirname).replace('/', " ").trim().to_string();
+        self.hide_folder_form();
         let (folder, at) = {
             let pick = self.pick.borrow();
             let Some(p) = pick.as_ref() else { return };
             (p.folder.clone(), p.at.clone())
         };
-        let label = t("files.new_folder", &[]);
+        let label = if typed.is_empty() { t("files.new_folder", &[]) } else { typed };
         match folder {
             None => {
                 let host = self.clone();
@@ -901,11 +1050,14 @@ impl FsHost {
     }
 
     fn on_up(self: &Rc<Self>) {
+        let root = self.root_id();
         if let Some(p) = self.pick.borrow_mut().as_mut() {
             p.replace = None;
             match p.at.rsplit_once('/') {
                 Some((parent, _)) => p.at = parent.to_string(),
                 None if !p.at.is_empty() => p.at.clear(),
+                // A top-level folder's parent is My files, where it is listed.
+                None if root.is_some() && p.folder != root => p.folder = root,
                 None => p.folder = None,
             }
         }
@@ -940,6 +1092,23 @@ impl FsHost {
         ctx.listen(&self.ui.choose, "click", with(|h| h.on_choose()));
         ctx.listen(&self.ui.save, "click", with(|h| h.on_save()));
         ctx.listen(&self.ui.newdir, "click", with(|h| h.on_new_folder()));
+        ctx.listen(&self.ui.dirmake, "click", with(|h| h.make_folder()));
+        ctx.listen(&self.ui.dirname, "keydown", {
+            let weak = Rc::downgrade(self);
+            move |ev| {
+                let key = ev.dyn_ref::<web_sys::KeyboardEvent>().map(|k| k.key());
+                let Some(h) = weak.upgrade() else { return };
+                match key.as_deref() {
+                    Some("Enter") => h.make_folder(),
+                    // Escape closes the form, not the whole pick.
+                    Some("Escape") => {
+                        ev.stop_propagation();
+                        h.hide_folder_form();
+                    }
+                    _ => {}
+                }
+            }
+        });
         ctx.listen(&self.ui.up, "click", with(|h| h.on_up()));
         let cancel = self.ui.overlay.query_selector("[data-field=\"app-fs-cancel\"]").ok().flatten();
         if let Some(cancel) = cancel {
@@ -989,6 +1158,12 @@ fn build_picker(ctx: &util::DomCtx, stage: &web_sys::Element) -> PickerUi {
     util::set_attr(&up, "data-field", "app-fs-up");
     let newdir = components::button_el(&t("files.new_folder", &[]), ButtonKind::Small);
     util::set_attr(&newdir, "data-field", "app-fs-new-folder");
+    let dirname = components::text_input(ctx, "app-fs-new-folder-name", "", &t("files.new_folder_here", &[]));
+    util::set_attr(&dirname, "data-field", "app-fs-new-folder-name");
+    util::set_attr(&dirname, "hidden", "");
+    let dirmake = components::button_el(&t("btn.create", &[]), ButtonKind::Small);
+    util::set_attr(&dirmake, "data-field", "app-fs-new-folder-create");
+    util::set_attr(&dirmake, "hidden", "");
     let name = components::text_input(ctx, "app-fs-name", "", &t("label.name", &[]));
     util::set_attr(&name, "data-field", "app-fs-name");
     let save = components::button_el(&t("appfs.save_here", &[]), ButtonKind::Primary);
@@ -997,14 +1172,14 @@ fn build_picker(ctx: &util::DomCtx, stage: &web_sys::Element) -> PickerUi {
     util::set_attr(&choose, "data-field", "app-fs-choose");
     let cancel = components::button_el(&t("btn.cancel", &[]), ButtonKind::Secondary);
     util::set_attr(&cancel, "data-field", "app-fs-cancel");
-    for el in [&up, &newdir, &name, &save, &choose, &cancel] {
+    for el in [&up, &newdir, &dirname, &dirmake, &name, &save, &choose, &cancel] {
         util::append(&actions, el);
     }
     for el in [&title, &why, &place, &list, &actions] {
         util::append(&overlay, el);
     }
     util::append(stage, &overlay);
-    PickerUi { overlay, title, why, place, list, name, choose, save, newdir, up }
+    PickerUi { overlay, title, why, place, list, name, choose, save, newdir, dirname, dirmake, up }
 }
 
 fn entry_js(e: &app_fs::EntryOut) -> js_sys::Object {

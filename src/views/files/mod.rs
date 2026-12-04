@@ -95,8 +95,11 @@ pub const EXPORT_ZIP_EVENT: &str = "files_export_zip";
 /// (`value` = the folder's path in the place, as a crumb carries it).
 pub const EXPORT_FOLDER_EVENT: &str = "files_export_folder";
 /// ⭐ `B-131` — open the inline form at the foot: `"new-folder"`,
-/// `"rename|{entry}"`, `"delete|{entry}"`, or `""` to close it.
+/// `"rename|{entry}"`, `"delete|{entry}"`, `"openwith|{entry}"`, or `""` to close it.
 pub const FORM_EVENT: &str = "files_form";
+/// Open the file the open *Open with…* form names with this app (`value` = the
+/// app's selection key). HOST-FILES §8.
+pub const OPEN_WITH_EVENT: &str = "files_open_with";
 /// Rename what the open rename form names (`value` = the new name).
 pub const RENAME_EVENT: &str = "files_rename";
 /// Delete what the open delete form names — the confirm press (`value` = the
@@ -268,6 +271,27 @@ pub struct FilesWindow {
     /// The last event was typing in the search box: the rebuild it causes must
     /// hand the box its focus back, or every keystroke ends the typing.
     searching: Cell<bool>,
+    /// Releases *Open with* has asked for this session (`{publisher}:{hex}`),
+    /// so a render does not ask twice — the Apps window's `refreshed` rule.
+    #[allow(dead_code)] // filled on the wasm render path
+    releases_asked: Rc<RefCell<std::collections::BTreeSet<String>>>,
+    /// Kept folders whose engine conflicts this window has subscribed
+    /// (`D27`). Subscription bookkeeping, not state: see
+    /// [`FilesWindow::watch_kept_conflicts`].
+    conflicts_watched: std::collections::BTreeSet<String>,
+    /// When `tick` last looked for a newly kept folder (ms, wasm clock).
+    #[allow(dead_code)] // read on the wasm tick
+    kept_checked_at: f64,
+}
+
+/// Is the app with this R12 key running in this tab with its files hosted?
+#[cfg(target_arch = "wasm32")]
+fn app_running(app_key: &str) -> bool {
+    crate::dom::app_fs::is_running(app_key)
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn app_running(_app_key: &str) -> bool {
+    false
 }
 
 impl FilesWindow {
@@ -290,6 +314,28 @@ impl FilesWindow {
             search: RefCell::new(String::new()),
             find: Cell::new(None),
             searching: Cell::new(false),
+            releases_asked: Rc::new(RefCell::new(std::collections::BTreeSet::new())),
+            conflicts_watched: std::collections::BTreeSet::new(),
+            kept_checked_at: 0.0,
+        }
+    }
+
+    /// ⛔⛔ **`D27` for every kept folder, including one kept AFTER this window
+    /// opened.** The panel reads the engine's open conflicts synchronously
+    /// ([`crate::folder_sync::conflicts`]); on the Worker arm that read sees
+    /// only a subscribed prefix. Subscribing once, at construction, left a
+    /// folder kept from this very window with a cold mirror — and the cost was
+    /// not a stale panel: the kernel reported `merged_with_conflicts`, the panel
+    /// showed none and said *up to date*, the owner's follow-back then
+    /// fast-forwarded onto the merge, and the other side's edit was gone with
+    /// nothing shown to either person (`B-123`, `MODE=worker`, 2026-11-12).
+    /// A late `observe` snapshots what is already there, so this backfills.
+    fn watch_kept_conflicts(&mut self, peers: &Peers) {
+        for (id, _) in crate::folder_sync::list_kept(peers, &self.peer_id) {
+            if self.conflicts_watched.insert(id.clone()) {
+                peers.watch_prefix(&mut self.watch, &self.peer_id, crate::folder_sync::conflicts_prefix(&self.peer_id, &id));
+                self.watch.mark_dirty();
+            }
         }
     }
 
@@ -346,14 +392,11 @@ impl FilesWindow {
                 );
                 // ⭐ `D27` for the kept-folder panel: which folders follow
                 // another peer's, what their last sync found, and the engine's
-                // open conflicts for each. ⚠ A folder kept after this window
-                // opened has its conflicts read without a subscription — exact
-                // on Direct, a cold mirror on the Worker arm until reopened.
+                // open conflicts for each — and for a folder kept later, from
+                // `tick` and after every action (`watch_kept_conflicts`).
                 pm.watch_prefix(&mut window.watch, peer_id, crate::folder_sync::kept_prefix(peer_id));
                 pm.watch_prefix(&mut window.watch, peer_id, crate::folder_sync::status_prefix(peer_id));
-                for (id, _) in crate::folder_sync::list_kept(pm, peer_id) {
-                    pm.watch_prefix(&mut window.watch, peer_id, crate::folder_sync::conflicts_prefix(peer_id, &id));
-                }
+                window.watch_kept_conflicts(pm);
                 // The cold read; `hydrate_durable` is the authoritative
                 // correction. No subscription on the state path: this window is
                 // its only writer and renders the choice from memory.
@@ -475,7 +518,10 @@ impl FilesWindow {
             .unwrap_or_default();
         let folder_sharing = open.as_ref().map(|(id, _)| self.folder_sharing(peers, id, &folder_labels));
         let kept = crate::folder_sync::list_kept(peers, &self.peer_id);
-        let browse = self.browse(place, &rows, &folder, &cwd, &folder_labels, root.as_deref());
+        let mut browse = self.browse(place, &rows, &folder, &cwd, &folder_labels, root.as_deref());
+        if let Some(output::Form::OpenWith { name, .. }) = &browse.form {
+            browse.open_with = Some(self.open_with_choices(peers, name));
+        }
         FilesOutput {
             peer_id: self.peer_id.clone(),
             place,
@@ -727,10 +773,139 @@ impl FilesWindow {
             search,
             find,
             form: self.form.borrow().clone(),
+            open_with: None,
             moving,
             can_drop_here,
             searching: self.searching.get(),
         }
+    }
+
+    /// ⭐ **Who can open `name`** (HOST-FILES §8) — every app whose release
+    /// declares the file's ending, the remembered one first.
+    ///
+    /// ⚠ **`x-opens` lives only on a release**, and a visitor holds a foreign
+    /// publisher's releases only once something fetched them. So this asks for
+    /// the ones it lacks — once per session each, through the Apps window's own
+    /// fetch — and says how many it is still waiting on rather than showing a
+    /// list that silently omits them.
+    fn open_with_choices(&self, peers: &Peers, name: &str) -> output::OpenWith {
+        use crate::apps::launcher::AppPin;
+        let ext = crate::app_fs::ext_of(name);
+        let launcher = crate::views::games::resolve_launcher(peers, &self.peer_id);
+        let remembered = peers
+            .get_entity(&self.peer_id, &crate::app_fs::remembered_path(&self.peer_id))
+            .map(|e| crate::app_fs::remembered_from_entity(&e))
+            .unwrap_or_default();
+        let mut known = Vec::new();
+        let mut pending = 0;
+        for app in &launcher.apps {
+            let AppPin::Release(hash) = app.pin else { continue };
+            let entry = crate::apps::catalog::CatalogEntry {
+                id: app.id.clone(),
+                release: hash,
+                name: None,
+                glyph: None,
+                category: None,
+                description: None,
+            };
+            match crate::apps::view::read_app(peers, &self.peer_id, &app.publisher, &entry) {
+                Ok(v) => known.push((app, v.release.requests.opens.clone())),
+                Err(crate::apps::view::ViewError::ReleaseMissing(_)) if app.origin.is_some() => {
+                    pending += 1;
+                    self.ask_release(peers, app, hash);
+                }
+                Err(_) => {}
+            }
+        }
+        let openers: Vec<crate::app_fs::Opener<'_>> = known
+            .iter()
+            .map(|(a, opens)| crate::app_fs::Opener { selection: a.selection_key(), name: a.name.clone(), opens })
+            .collect();
+        let candidates = ext
+            .as_deref()
+            .map(|x| crate::app_fs::candidates(x, &openers, remembered.get(x).map(String::as_str)))
+            .unwrap_or_default();
+        let choices = candidates
+            .into_iter()
+            .filter_map(|c| {
+                let app = launcher.find(&c.selection)?;
+                let AppPin::Release(hash) = app.pin else { return None };
+                let release = crate::apps::foreign::ReleaseRef { publisher: app.publisher.clone(), id: app.id.clone(), hash };
+                let launch = (!app_running(&app.state_key()))
+                    .then(|| crate::entity_ref::EntityRef::live(&app.publisher, format!("/{}", release.tree_key())));
+                Some(output::OpenChoice { selection: c.selection, name: c.name, edit: c.edit, launch })
+            })
+            .collect();
+        output::OpenWith { ext, choices, pending }
+    }
+
+    /// Fetch one release *Open with* needs, once per session.
+    #[cfg(target_arch = "wasm32")]
+    fn ask_release(&self, peers: &Peers, app: &crate::apps::launcher::LauncherApp, hash: entity_hash::Hash) {
+        let Some(origin) = app.origin.clone() else { return };
+        let key = format!("{}:{}", app.publisher, hash.to_hex());
+        if !self.releases_asked.borrow_mut().insert(key) {
+            return;
+        }
+        let Some(writer) = peers.writer_handle_for(&self.peer_id) else { return };
+        let rref = crate::apps::foreign::ReleaseRef { publisher: app.publisher.clone(), id: app.id.clone(), hash };
+        let dirty = self.watch.flag();
+        let window_id = self.window_id;
+        wasm_bindgen_futures::spawn_local(async move {
+            if crate::views::games::fetch_release(&writer, &origin, &rref, Some(window_id)).await {
+                dirty.mark();
+            }
+        });
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn ask_release(&self, _peers: &Peers, _app: &crate::apps::launcher::LauncherApp, _hash: entity_hash::Hash) {}
+
+    /// ⭐ **Open with, the host's half** (§8): the person's choice IS the pick.
+    /// Grant the file as an open pick would (write for `edit`, read for
+    /// `view`, the same handle again for the same file), leave the app an open
+    /// request for its host to take, and remember the choice for this ending.
+    /// Launching the app is the DOM's half — the same press also carries the
+    /// [`output::OpenChoice::launch`] action, or nothing when it is running.
+    fn open_with(&self, peers: &Peers, selection: &str) {
+        if let Err(why) = self.try_open_with(peers, selection) {
+            // A refusal only a log shows is a silence (desktop-tauri's rule).
+            tracing::warn!(%selection, %why, "files: open with refused");
+            self.say(FilesNotice::Error(why));
+        }
+    }
+
+    fn try_open_with(&self, peers: &Peers, selection: &str) -> Result<(), String> {
+        let Some(output::Form::OpenWith { entry, name }) = self.form.borrow().clone() else {
+            return Err("the Open with list was closed".into()); // i18n-ignore — a log detail
+        };
+        let (folder, rel) = entry.in_folder().ok_or("not a file in one of your folders")?; // i18n-ignore
+        let choices = self.open_with_choices(peers, &name);
+        let choice = choices.choices.iter().find(|c| c.selection == selection).ok_or("that app no longer opens this file")?; // i18n-ignore
+        let launcher = crate::views::games::resolve_launcher(peers, &self.peer_id);
+        let app = launcher.find(selection).ok_or("that app is not installed here")?; // i18n-ignore
+        let writer = peers.writer_handle_for(&self.peer_id).ok_or("this profile cannot write")?; // i18n-ignore
+        let app_key = app.state_key();
+        let me = &self.peer_id;
+        let prefix = crate::app_fs::grants_prefix(me, &app_key);
+        let grants: Vec<crate::app_fs::Grant> = crate::apps::workspace::WorkStore::list(&writer, &prefix)
+            .into_iter()
+            .filter_map(|p| crate::apps::workspace::WorkStore::get(&writer, &p))
+            .filter_map(|e| crate::app_fs::Grant::from_entity(&e).ok())
+            .collect();
+        let mode = if choice.edit { crate::app_fs::Mode::Write } else { crate::app_fs::Mode::Read };
+        let grant = crate::app_fs::grant_for(&grants, folder, rel, crate::app_fs::Kind::File, mode, crate::share::now_epoch_ms());
+        writer.put(crate::app_fs::grant_path(me, &app_key, &grant.handle), grant.to_entity()?);
+        writer.put(crate::app_fs::open_request_path(me, &app_key), crate::app_fs::open_request_entity(&grant.handle)?);
+        if let Some(ext) = &choices.ext {
+            let path = crate::app_fs::remembered_path(me);
+            let mut map = peers.get_entity(me, &path).map(|e| crate::app_fs::remembered_from_entity(&e)).unwrap_or_default();
+            map.insert(ext.clone(), selection.to_string());
+            writer.put(path, crate::app_fs::remembered_entity(&map)?);
+        }
+        tracing::info!(app = %app_key, mode = mode.as_str(), "files: open with");
+        *self.form.borrow_mut() = None;
+        Ok(())
     }
 
     /// What a person calls `entry` — for the form that asks about it.
@@ -1811,7 +1986,24 @@ impl WindowView for FilesWindow {
         crate::window_hydration::spawn_hydration(self.hydration_job(_peers));
     }
 
+    /// Pick up a folder kept since the last look — by this window's *Keep*,
+    /// or by a follow-back the background sync recorded — at most once a
+    /// second, since this runs every frame.
+    fn tick(&mut self, peers: &Peers) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let now = js_sys::Date::now();
+            if now - self.kept_checked_at >= 1000.0 {
+                self.kept_checked_at = now;
+                self.watch_kept_conflicts(peers);
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = peers;
+    }
+
     fn handle_action(&mut self, action: &Action, peers: &Peers) {
+        self.watch_kept_conflicts(peers);
         let Action::WindowEvent { event, value, .. } = action else {
             return;
         };
@@ -1910,11 +2102,16 @@ impl WindowView for FilesWindow {
                         let name = self.entry_name(peers, &entry);
                         output::Form::Delete { entry, name }
                     }),
+                    Some(("openwith", e)) => output::Entry::decode(e).filter(|e| matches!(e, output::Entry::File(FileRef::InFolder { .. }))).map(|entry| {
+                        let name = self.entry_name(peers, &entry);
+                        output::Form::OpenWith { entry, name }
+                    }),
                     _ => None,
                 };
                 *self.form.borrow_mut() = form;
             }
             RENAME_EVENT => self.rename(peers, value),
+            OPEN_WITH_EVENT => self.open_with(peers, value),
             DELETE_EVENT => {
                 if let Some(entry) = output::Entry::decode(value) {
                     self.delete(peers, &entry);

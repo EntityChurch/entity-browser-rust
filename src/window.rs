@@ -777,6 +777,17 @@ impl WindowManager {
             .map(|w| w.id)
     }
 
+    /// Every open window of `(type, peer)`, in spawn order — [`Self::find_open`]
+    /// for a caller that needs all of them.
+    pub fn open_of(&self, type_name: &str, peer_id: &str) -> Vec<WindowId> {
+        let type_name = canonical_window_type(type_name);
+        self.windows
+            .iter()
+            .filter(|w| w.open && w.view.type_name() == type_name && w.view.peer_id() == peer_id)
+            .map(|w| w.id)
+            .collect()
+    }
+
     /// Close a specific window instance.
     pub fn close(&mut self, id: WindowId) {
         if let Some(win) = self.windows.iter_mut().find(|w| w.id == id) {

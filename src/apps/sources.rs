@@ -116,6 +116,27 @@ pub fn sources_for(
     me: &str,
     scope: &AppScope,
 ) -> Vec<(String, Option<String>)> {
+    sources_for_added(rows, me, scope, &Added::new())
+}
+
+/// The publishers a person **added** to their own list (`crate::apps::added`,
+/// §2.6's *sources*) — by peer id.
+pub type Added = std::collections::BTreeSet<String>;
+
+/// [`sources_for`], with the publishers the person **added** (§2.6, `B-133`).
+///
+/// ⭐ **An added publisher is in the estate whatever its route row says** — a
+/// `user`-marked address (they looked the name up, then pressed *Add*) is
+/// fetched from; a publisher with no row at all is still listed, as
+/// `(them, None)`, for the [`AppScope::Publisher`] arm's reason: what is held
+/// still renders. ⛔ **Looking a name up still adds nothing** — only the
+/// record does, which is `B-79`'s line kept.
+pub fn sources_for_added(
+    rows: &[(String, String, String)],
+    me: &str,
+    scope: &AppScope,
+    added: &Added,
+) -> Vec<(String, Option<String>)> {
     match scope {
         AppScope::Publisher(them) if them == me => vec![(me.to_string(), None)],
         AppScope::Publisher(them) => {
@@ -155,7 +176,7 @@ pub fn sources_for(
                 // in the estate. That is the direction to be wrong in: the
                 // marks were added after those rows were written, and every
                 // one of them was written by a deployment adopt.
-                .filter(|(_, _, source)| source != SOURCE_USER)
+                .filter(|(peer, _, source)| source != SOURCE_USER || added.contains(peer))
                 .filter(|(peer, _, _)| peer != me)
                 .map(|(peer, origin, _)| (peer.clone(), Some(origin.clone())))
                 .collect();
@@ -163,6 +184,12 @@ pub fn sources_for(
             // surprised to see at the top, and the old fallback made this the
             // whole list anyway.
             out.extend(estate);
+            // Added with no address at all: what is held still renders.
+            for peer in added {
+                if peer != me && !out.iter().any(|(p, _)| p == peer) {
+                    out.push((peer.clone(), None));
+                }
+            }
             out
         }
     }
@@ -188,6 +215,12 @@ pub enum AppRoute {
     /// `register_route` wrote as a routing fact. ⛔ It does **not** put their
     /// apps in this profile's list, and that split is `B-79`.
     Person,
+    /// ⭐ **The person ADDED this publisher to their list** (`B-133`, §2.6's
+    /// *source*) — a record they wrote by pressing *Add*, not an address they
+    /// happened to look up. Decided before [`Self::Person`] and [`Self::NoRoute`],
+    /// never before [`Self::Deployment`]: a publisher the site already carries
+    /// is the site's, and adding it changes nothing.
+    Added,
     /// No registered address at all: a catalog cached on an earlier visit whose
     /// origin row is gone. ⚠ Not an error — `sources_for`'s own
     /// `(them, None)` row renders exactly this case.
@@ -202,6 +235,7 @@ impl AppRoute {
             Self::Mine => "mine",             // i18n-ignore — a diagnostic key
             Self::Deployment => "deployment", // i18n-ignore
             Self::Person => "person",         // i18n-ignore
+            Self::Added => "added",           // i18n-ignore
             Self::NoRoute => "no-route",      // i18n-ignore
         }
     }
@@ -214,6 +248,7 @@ impl AppRoute {
             Self::Mine => crate::i18n::t("apps.route_mine", &[]),
             Self::Deployment => crate::i18n::t("apps.route_deployment", &[]),
             Self::Person => crate::i18n::t("apps.route_person", &[]),
+            Self::Added => crate::i18n::t("apps.route_added", &[]),
             Self::NoRoute => crate::i18n::t("apps.route_none", &[]),
         }
     }
@@ -223,7 +258,15 @@ impl AppRoute {
     /// cannot drift — gated by
     /// [`the_route_and_the_estate_are_the_same_decision`](tests).
     pub fn in_my_list(&self) -> bool {
-        matches!(self, Self::Mine | Self::Deployment)
+        matches!(self, Self::Mine | Self::Deployment | Self::Added)
+    }
+
+    /// **Every visitor to this site has this publisher in their list** — the
+    /// deployment's route, and only it. What a shared `?open=app:<id>` may rely
+    /// on (`B-134`): [`Self::Mine`] and [`Self::Added`] are in *my* list, and a
+    /// bare id resolved in somebody else's opens nothing.
+    pub fn shared_by_the_site(&self) -> bool {
+        matches!(self, Self::Deployment)
     }
 }
 
@@ -237,14 +280,20 @@ impl AppRoute {
 /// a different question: there, an origin means *that is where the bytes came
 /// from*.)
 pub fn route_for(rows: &[(String, String, String)], me: &str, publisher: &str) -> AppRoute {
+    route_for_added(rows, me, publisher, &Added::new())
+}
+
+/// [`route_for`], knowing which publishers the person added.
+pub fn route_for_added(rows: &[(String, String, String)], me: &str, publisher: &str, added: &Added) -> AppRoute {
     if publisher == me {
         return AppRoute::Mine;
     }
     match rows.iter().find(|(peer, _, _)| peer == publisher) {
         // An **unmarked** legacy row decodes as `SOURCE_DEPLOYMENT` upstream
         // (`origins::decode_source`), so only the explicit mark is a person's.
-        Some((_, _, source)) if source == SOURCE_USER => AppRoute::Person,
-        Some(_) => AppRoute::Deployment,
+        Some((_, _, source)) if source != SOURCE_USER => AppRoute::Deployment,
+        _ if added.contains(publisher) => AppRoute::Added,
+        Some(_) => AppRoute::Person,
         None => AppRoute::NoRoute,
     }
 }
@@ -286,6 +335,18 @@ pub fn source_rows(
     me: &str,
     held: &std::collections::BTreeMap<String, usize>,
 ) -> Vec<SourceRow> {
+    source_rows_added(rows, me, held, &Added::new())
+}
+
+/// [`source_rows`], knowing which publishers the person added — an added
+/// publisher with no address and nothing held yet still gets its row, so the
+/// way to remove it is never missing.
+pub fn source_rows_added(
+    rows: &[(String, String, String)],
+    me: &str,
+    held: &std::collections::BTreeMap<String, usize>,
+    added: &Added,
+) -> Vec<SourceRow> {
     let mut out: Vec<SourceRow> = Vec::new();
     let push = |publisher: &str, origin: Option<&str>, out: &mut Vec<SourceRow>| {
         if out.iter().any(|r| r.publisher == publisher) {
@@ -294,7 +355,7 @@ pub fn source_rows(
         out.push(SourceRow {
             publisher: publisher.to_string(),
             origin: origin.map(str::to_string),
-            route: route_for(rows, me, publisher),
+            route: route_for_added(rows, me, publisher, added),
             heading: publisher_heading(publisher, origin),
             held: held.get(publisher).copied().unwrap_or(0),
         });
@@ -310,6 +371,9 @@ pub fn source_rows(
     }
     // Held with no row of any kind — the cached-and-unaddressed case above.
     for publisher in held.keys() {
+        push(publisher, None, &mut out);
+    }
+    for publisher in added {
         push(publisher, None, &mut out);
     }
 
@@ -485,6 +549,50 @@ pub fn publisher_line(publisher: &str, origin: Option<&str>, me: &str) -> Publis
     }
 }
 
+/// One chip of the Apps grid's **publisher row** (`B-133`'s *by publisher*, a
+/// filter in the one view rather than a mode).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublisherChip {
+    /// Peer id — the chip's value.
+    pub publisher: String,
+    /// What the cards' own publisher line says ([`PublisherLine::text`]).
+    pub label: String,
+    pub count: usize,
+}
+
+/// **The publisher row** over the cards' publishers — one chip per publisher
+/// in `lines`, labelled with the line its cards carry, counted. Empty when
+/// `lines` is ([`publisher_lines`] is empty for a single publisher: nothing to
+/// tell apart).
+pub fn publisher_chips<'a>(
+    card_publishers: impl IntoIterator<Item = &'a str>,
+    lines: &std::collections::BTreeMap<String, PublisherLine>,
+) -> Vec<PublisherChip> {
+    let mut counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for p in card_publishers {
+        *counts.entry(p).or_default() += 1;
+    }
+    lines
+        .iter()
+        .map(|(publisher, line)| PublisherChip {
+            publisher: publisher.clone(),
+            label: line.text(),
+            count: counts.get(publisher.as_str()).copied().unwrap_or(0),
+        })
+        .collect()
+}
+
+/// The publisher filter as drawn: `chosen` when the row offers it, else `""`
+/// (all) — a publisher who left the list must not leave an empty grid nobody
+/// can explain ([`crate::apps::category::effective`]'s rule, one row down).
+pub fn effective_publisher<'a>(chips: &[PublisherChip], chosen: &'a str) -> &'a str {
+    if !chosen.is_empty() && chips.iter().any(|c| c.publisher == chosen) {
+        chosen
+    } else {
+        ""
+    }
+}
+
 /// **Which publisher each card names, decided over the WHOLE list.**
 ///
 /// ⭐ **Empty when the list has one publisher, and that is the design.** *"Who
@@ -628,12 +736,64 @@ mod tests {
         assert!(!AppRoute::NoRoute.in_my_list());
     }
 
+    /// ⭐ *By publisher* is a chip row over the one list: a chip per publisher
+    /// with its count, none for one publisher, and a filter naming a publisher
+    /// who left the list draws all of it.
+    #[test]
+    fn the_publisher_row_counts_each_publisher_and_a_stale_choice_draws_all() {
+        let cards = ["2KA", "2KA", "2KB", ME];
+        let lines = publisher_lines(
+            [("2KA", Some("https://a.example")), ("2KB", Some("https://b.example")), (ME, None)],
+            ME,
+        );
+        let chips = publisher_chips(cards, &lines);
+        let counts: Vec<(&str, usize)> = chips.iter().map(|c| (c.publisher.as_str(), c.count)).collect();
+        assert_eq!(counts, [("2KA", 2), ("2KB", 1), (ME, 1)]);
+        assert_eq!(effective_publisher(&chips, "2KB"), "2KB");
+        assert_eq!(effective_publisher(&chips, "2KGone"), "", "a publisher no longer here: all");
+        assert_eq!(effective_publisher(&chips, ""), "");
+        let one = publisher_lines([("2KA", Some("https://a.example"))], ME);
+        assert!(publisher_chips(["2KA"], &one).is_empty(), "one publisher: no row");
+    }
+
+    /// ⭐ **`B-133`: a publisher the person ADDED is in their list — and only
+    /// the adding does it.** The same agreement as above, with the record:
+    /// a looked-up address the person then added, an added publisher with no
+    /// address, and a deployment publisher the person also added (still the
+    /// deployment's — adding changes nothing there).
+    #[test]
+    fn an_added_publisher_is_in_the_list_and_the_route_says_so() {
+        let rows = [
+            row("2KDeployedA", "https://a.example", SOURCE_DEPLOYMENT),
+            row("2KLookedUp", "https://looked.example", SOURCE_USER),
+            row("2KLookedUpAdded", "https://added.example", SOURCE_USER),
+        ];
+        let added: Added = ["2KLookedUpAdded", "2KNoAddress", "2KDeployedA"].iter().map(|s| s.to_string()).collect();
+        let listed = sources_for_added(&rows, ME, &AppScope::Estate, &added);
+        let peers = peers_of(&listed);
+        for peer in ["2KDeployedA", "2KLookedUp", "2KLookedUpAdded", "2KNoAddress", "2KGhost"] {
+            assert_eq!(
+                route_for_added(&rows, ME, peer, &added).in_my_list(),
+                peers.contains(&peer.to_string()),
+                "{peer}: the route says one thing and the grid shows another"
+            );
+        }
+        assert_eq!(route_for_added(&rows, ME, "2KLookedUpAdded", &added), AppRoute::Added);
+        assert_eq!(route_for_added(&rows, ME, "2KNoAddress", &added), AppRoute::Added);
+        assert_eq!(route_for_added(&rows, ME, "2KDeployedA", &added), AppRoute::Deployment);
+        assert_eq!(route_for_added(&rows, ME, "2KLookedUp", &added), AppRoute::Person, "looking up is not adding");
+        assert!(listed.contains(&("2KLookedUpAdded".to_string(), Some("https://added.example".to_string()))), "fetched from its address");
+        assert!(listed.contains(&("2KNoAddress".to_string(), None)), "held, no address: listed, not fetched");
+        let shown = source_rows_added(&rows, ME, &std::collections::BTreeMap::new(), &added);
+        assert!(shown.iter().any(|r| r.publisher == "2KNoAddress" && r.route == AppRoute::Added), "an added row always has a row to remove it from");
+    }
+
     /// Every arm carries its own word and its own sentence — the
     /// `PublisherLine::word` rule, applied to the route.
     #[test]
     fn every_route_arm_has_a_distinct_word_and_a_sentence() {
         let arms =
-            [AppRoute::Mine, AppRoute::Deployment, AppRoute::Person, AppRoute::NoRoute];
+            [AppRoute::Mine, AppRoute::Deployment, AppRoute::Person, AppRoute::Added, AppRoute::NoRoute];
         let mut words: Vec<&str> = arms.iter().map(|r| r.word()).collect();
         words.sort_unstable();
         let before = words.len();

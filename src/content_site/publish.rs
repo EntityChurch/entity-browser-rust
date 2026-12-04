@@ -102,6 +102,17 @@ const INFO_SITE_ID: &str = "entity-info";
 ///   the key that signed it; naming an origin authorizes nothing. The thing
 ///   that *would* be a trust decision — a person adding a publisher the
 ///   deployment did not supply — is a different surface entirely.
+/// - `--startup=STEPS` (with `--deployment-config`) — what a visitor's **first**
+///   visit opens, spelled as a link's query: `open=app:sudoku&layout=reading`
+///   (`B-134`; [`crate::open_link`]). Replaces the domain's `startup`; a
+///   publish without the flag keeps it (to drop it, edit the document).
+/// - `--layout=NAME=STEPS` (repeatable, with `--deployment-config`) — a named
+///   step list a `?layout=NAME` link applies. `NAME` is `[a-z0-9-]`; merged by
+///   name onto the domain's `layouts`, so another publish's layouts stay.
+///
+///   ⚠ Both refuse a step that opens nothing (an unparseable target, an
+///   address no window shows): one the client would skip is refused where the
+///   operator can read it (audit F9's rule).
 /// - `--supersede=OLD=NEW` (repeatable, with `--deployment-config`) — declare
 ///   that peer `OLD` was replaced by `NEW`. A returning profile adopts it on the
 ///   next warm boot and rewrites its stored references to `OLD`.
@@ -195,6 +206,11 @@ pub fn run(args: &[String]) -> ExitCode {
     // says it (`DESIGN-RESILIENCE…` §1.1f item 1).
     let supersede_raw: Vec<String> =
         args.iter().filter_map(|a| a.strip_prefix("--supersede=").map(str::to_string)).collect();
+    // `--startup=STEPS` / `--layout=NAME=STEPS` (repeatable) — the link
+    // vocabulary's two document carriers (`B-134` inc. 2). Validated below with
+    // the other refusals, before anything is written.
+    let startup_raw: Option<String> = args.iter().find_map(|a| a.strip_prefix("--startup=").map(str::to_string));
+    let layout_raw: Vec<String> = args.iter().filter_map(|a| a.strip_prefix("--layout=").map(str::to_string)).collect();
     // `--register-origin=PEER_ID@ORIGIN` (repeatable) — where somebody ELSE's
     // published artifacts live. Same `PEER_ID@ORIGIN` spelling as
     // `--registry-pin` and `registry --bind`, for the same reason: it is the
@@ -520,6 +536,13 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let (startup, layouts) = match parse_step_flags(startup_raw.as_deref(), &layout_raw) {
+        Ok(v) => v,
+        Err(msg) => {
+            eprintln!("publish --startup/--layout: {msg}");
+            return ExitCode::FAILURE;
+        }
+    };
     // **"No sites" stopped meaning "nothing to publish" when the third axis
     // landed.** The two site-shaped modes still require one — `--bare-root`
     // renders a single site AT the domain root and `--html-only` emits the
@@ -685,6 +708,8 @@ pub fn run(args: &[String]) -> ExitCode {
                 registry_pin,
                 set_home: config_set_home,
                 superseded,
+                startup,
+                layouts,
                 registered_origins,
             }
         });
@@ -814,6 +839,81 @@ struct DeployConfigSpec {
     /// because the emitter writes it from `origin` and two answers to *where
     /// are my bytes* is a split brain.
     registered_origins: std::collections::BTreeMap<String, String>,
+    /// **`--startup=STEPS` — what a first visit opens** ([`parse_step_flags`],
+    /// `B-134`). `None` = the flag was not given: the domain's existing
+    /// `startup` stays.
+    startup: Option<Vec<crate::open_link::Step>>,
+    /// **`--layout=NAME=STEPS`, repeatable — named step lists**, merged by
+    /// name onto the domain's `layouts`.
+    layouts: std::collections::BTreeMap<String, Vec<crate::open_link::Step>>,
+}
+
+/// **`--startup=STEPS` and `--layout=NAME=STEPS`, read and refused here** —
+/// `STEPS` is a link's query spelling (`open=app:a&layout=b`,
+/// [`crate::open_link::steps_from_query`]), so a deployer writes the same
+/// thing they would share.
+///
+/// Refuses, before anything is written: an empty step list, a layout name
+/// outside `[a-z0-9-]` (it rides in `?layout=NAME`), a name given twice, and an
+/// `open` that opens nothing — the client would skip it with a log line nobody
+/// reads, and the deployer would ship a startup that opens less than they wrote.
+/// A `layout` step naming a layout is checked at emit, against the merged
+/// document, because another publish may have declared it.
+fn parse_step_flags(
+    startup: Option<&str>,
+    layouts: &[String],
+) -> Result<(Option<Vec<crate::open_link::Step>>, std::collections::BTreeMap<String, Vec<crate::open_link::Step>>), String> {
+    use crate::open_link::{one, steps_from_query, OpenLink, Step};
+    let read = |what: &str, raw: &str| -> Result<Vec<Step>, String> {
+        let steps = steps_from_query(raw);
+        if steps.is_empty() {
+            return Err(format!("{what}: {raw:?} names no step — spell it as a link's query, `open=app:<id>&layout=<name>`"));
+        }
+        for step in &steps {
+            match step {
+                // Any peer stands in for "this visitor": what is checked is
+                // that the step opens a window, not whose.
+                Step::Open(v) => {
+                    if let OpenLink::Refused { why, .. } = one(v, "2KCheck") {
+                        return Err(format!("{what}: open={v:?} opens nothing ({why})"));
+                    }
+                }
+                Step::Layout(n) if n.is_empty() => return Err(format!("{what}: a `layout=` with no name")),
+                Step::Layout(_) => {}
+            }
+        }
+        Ok(steps)
+    };
+    let startup = startup.map(|raw| read("--startup", raw)).transpose()?;
+    let mut out = std::collections::BTreeMap::new();
+    for item in layouts {
+        let Some((name, raw)) = item.split_once('=') else {
+            return Err(format!("--layout: expected NAME=STEPS, got {item:?}"));
+        };
+        let name = name.trim();
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
+            return Err(format!("--layout: {name:?} is not a layout name — `[a-z0-9-]`, since it is typed into `?layout=`"));
+        }
+        if out.contains_key(name) {
+            return Err(format!("--layout: {name:?} is given twice, and a map would keep the last one silently"));
+        }
+        out.insert(name.to_string(), read(&format!("--layout={name}"), raw)?);
+    }
+    Ok((startup, out))
+}
+
+/// Steps as the document carries them: `[{"open": "…"}, {"layout": "…"}]`.
+fn steps_json(steps: &[crate::open_link::Step]) -> serde_json::Value {
+    use crate::open_link::{Step, LAYOUT_PARAM, OPEN_PARAM};
+    serde_json::Value::Array(
+        steps
+            .iter()
+            .map(|s| match s {
+                Step::Open(v) => serde_json::json!({ OPEN_PARAM: v }),
+                Step::Layout(n) => serde_json::json!({ LAYOUT_PARAM: n }),
+            })
+            .collect(),
+    )
 }
 
 /// Parse `--register-origin=PEER_ID@ORIGIN` occurrences into foreign `origins`
@@ -3413,6 +3513,14 @@ fn emit_deployment_config(
                         }
                     }
                 }
+                // `startup` and `layouts` (`B-134`) are kept unless this publish
+                // restates them (below): a republish that forgot `--startup`
+                // must not silently ship a domain whose links open less.
+                for key in ["startup", "layouts"] {
+                    if let Some(v) = prior.get(key) {
+                        out.insert(key.into(), v.clone());
+                    }
+                }
             }
             out
         }
@@ -3456,6 +3564,46 @@ fn emit_deployment_config(
         let map = origins.as_object_mut().expect("origins is an object");
         for (peer, origin) in &spec.registered_origins {
             map.insert(peer.clone(), serde_json::Value::String(origin.clone()));
+        }
+    }
+
+    // ⭐ `--startup` / `--layout` (`B-134` inc. 2), onto `merged` for the
+    // `--register-origin` reason above. `startup` is replaced whole — it is one
+    // list — while `layouts` merges by name, so another publish's stay.
+    if let Some(startup) = &spec.startup {
+        merged.insert("startup".into(), steps_json(startup));
+    }
+    if !spec.layouts.is_empty() {
+        let layouts = merged.entry("layouts").or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+        if !layouts.is_object() {
+            *layouts = serde_json::Value::Object(serde_json::Map::new());
+        }
+        let map = layouts.as_object_mut().expect("layouts is an object");
+        for (name, steps) in &spec.layouts {
+            map.insert(name.clone(), steps_json(steps));
+        }
+    }
+    // D13: read the steps back off the merged document, as the client will —
+    // a `layout` naming one nobody declared is reported here, not discovered
+    // by a visitor whose link opens nothing.
+    if spec.startup.is_some() || !spec.layouts.is_empty() {
+        let as_doc = serde_json::Value::Object(merged.clone()).to_string();
+        if let Some(read) = crate::deployment_config::DeploymentConfig::parse(&as_doc) {
+            let mut carriers: Vec<(String, &Vec<crate::open_link::Step>)> = vec![("startup".into(), &read.startup)];
+            carriers.extend(read.layouts.iter().map(|(n, s)| (format!("layout {n}"), s)));
+            for (what, steps) in carriers {
+                if steps.is_empty() {
+                    continue;
+                }
+                let links = crate::open_link::expand(steps, &read.layouts, "2KCheck");
+                let opens = links.iter().filter(|l| matches!(l, crate::open_link::OpenLink::Window { .. })).count();
+                println!("  deployment config: {what} opens {opens} window(s)");
+                for l in &links {
+                    if let crate::open_link::OpenLink::Refused { value, why } = l {
+                        eprintln!("⚠️  publish --deployment-config: {what}: {value} opens nothing — {why}");
+                    }
+                }
+            }
         }
     }
 
@@ -8107,6 +8255,8 @@ mod tests {
             registry_pin: None,
             set_home: false,
             superseded: Default::default(),
+            startup: None,
+            layouts: Default::default(),
             registered_origins: Default::default(),
         };
         let path = emit_deployment_config(dir.path(), &peer_id, &sites, &spec).unwrap();
@@ -8245,6 +8395,8 @@ mod tests {
             registry_pin: None,
             set_home: false,
             superseded: Default::default(),
+            startup: None,
+            layouts: Default::default(),
             registered_origins: got.clone(),
         };
         let path = emit_deployment_config(dir.path(), &peer_id, &sites, &spec).unwrap();
@@ -8278,6 +8430,8 @@ mod tests {
         // fourth publisher.)
         let games = pid(0xE4);
         let spec2 = DeployConfigSpec {
+            startup: None,
+            layouts: Default::default(),
             registered_origins: [(games.clone(), "https://games.example".to_string())]
                 .into_iter()
                 .collect(),
@@ -8303,6 +8457,65 @@ mod tests {
         assert_eq!(cfg2.origins[&editors], "https://editors.example", "inherited, not clobbered");
         assert_eq!(cfg2.origins[&second.peer_id], "/second");
         assert_eq!(cfg2.origins[&peer_id], "", "the first publisher's own origin survives too");
+    }
+
+    /// ⭐ **`--startup` / `--layout` (`B-134` inc. 2)**: refused where the
+    /// operator reads it, emitted in the link's steps, read back by the client;
+    /// `startup` replaces, `layouts` merges by name across publishes.
+    #[test]
+    fn startup_and_layouts_are_refused_emitted_and_merged() {
+        use crate::deployment_config::DeploymentConfig;
+        use crate::open_link::Step;
+        let (startup, layouts) = parse_step_flags(
+            Some("open=app:sudoku&layout=reading"),
+            &["reading=open=entity%2Bref%3A%2F%2F2KPub%2Fsites%2Fblog&open=app:radio".to_string()],
+        )
+        .unwrap();
+        assert_eq!(startup, Some(vec![Step::Open("app:sudoku".into()), Step::Layout("reading".into())]));
+        assert_eq!(layouts["reading"].len(), 2);
+        for (startup, layout, says) in [
+            (Some(""), None, "names no step"),
+            (Some("open=nonsense"), None, "opens nothing"),
+            (Some("open=entity+ref://2KPub/nowhere"), None, "opens nothing"),
+            (None, Some("Reading=open=app:a"), "not a layout name"),
+            (None, Some("reading"), "NAME=STEPS"),
+        ] {
+            let layout: Vec<String> = layout.into_iter().map(str::to_string).collect();
+            let err = parse_step_flags(startup, &layout).unwrap_err();
+            assert!(err.contains(says), "{startup:?} {layout:?}: {err}");
+        }
+        let twice = parse_step_flags(None, &["a=open=app:x".into(), "a=open=app:y".into()]).unwrap_err();
+        assert!(twice.contains("twice"), "{twice}");
+
+        let dir = tempfile::tempdir().unwrap();
+        let PublishSource { peer_id, sites, .. } =
+            resolve_publish_source(entity_crypto::Keypair::from_seed(DEMO_PUBLISH_SEED), &SiteSource::Demo, None, None).unwrap();
+        let spec = DeployConfigSpec {
+            surface: "chrome".to_string(),
+            window_type: String::new(),
+            window_target: String::new(),
+            locked: false,
+            site: None,
+            origin: String::new(),
+            registry_pin: None,
+            set_home: false,
+            superseded: Default::default(),
+            startup,
+            layouts,
+            registered_origins: Default::default(),
+        };
+        let path = emit_deployment_config(dir.path(), &peer_id, &sites, &spec).unwrap();
+        let cfg = DeploymentConfig::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(cfg.startup, [Step::Open("app:sudoku".into()), Step::Layout("reading".into())]);
+        assert_eq!(cfg.layouts["reading"][0], Step::Open("entity+ref://2KPub/sites/blog".into()));
+
+        // A second publish, its own layout and no --startup: the first's stay.
+        let (_, more) = parse_step_flags(None, &["tools=open=app:pixel".to_string()]).unwrap();
+        let spec2 = DeployConfigSpec { startup: None, layouts: more, ..spec };
+        let path2 = emit_deployment_config(dir.path(), &peer_id, &sites, &spec2).unwrap();
+        let cfg2 = DeploymentConfig::parse(&std::fs::read_to_string(&path2).unwrap()).unwrap();
+        assert_eq!(cfg2.startup.len(), 2, "no --startup leaves the domain's alone");
+        assert_eq!(cfg2.layouts.keys().collect::<Vec<_>>(), ["reading", "tools"], "merged by name");
     }
 
     /// The body of [`a_registry_pin_is_validated_at_the_emitter_and_survives_to_the_consumer`],
@@ -8370,6 +8583,8 @@ mod tests {
             registry_pin: Some(pin.clone()),
             set_home: false,
             superseded: Default::default(),
+            startup: None,
+            layouts: Default::default(),
             registered_origins: Default::default(),
         };
         let path = emit_deployment_config(dir.path(), &peer_id, &sites, &spec).unwrap();
@@ -8392,6 +8607,8 @@ mod tests {
             registry_pin: None,
             set_home: false,
             superseded: Default::default(),
+            startup: None,
+            layouts: Default::default(),
             registered_origins: Default::default(),
         };
         let path = emit_deployment_config(dir.path(), &peer_id, &sites, &spec_none).unwrap();
@@ -8428,6 +8645,8 @@ mod tests {
             registry_pin: None,
             set_home: false,
             superseded: Default::default(),
+            startup: None,
+            layouts: Default::default(),
             registered_origins: Default::default(),
         };
         let path = emit_deployment_config(dir.path(), &peer_id, &sites, &spec).unwrap();
@@ -8482,6 +8701,8 @@ mod tests {
             registry_pin: None,
             set_home: false,
             superseded: Default::default(),
+            startup: None,
+            layouts: Default::default(),
             registered_origins: Default::default(),
         };
         let path = emit_deployment_config(dir.path(), &peer_id, &sites, &spec).unwrap();
@@ -8535,6 +8756,8 @@ mod tests {
             registry_pin: None,
             set_home: false,
             superseded: Default::default(),
+            startup: None,
+            layouts: Default::default(),
             registered_origins: Default::default(),
         };
         let path = emit_deployment_config(dir.path(), &peer_id, &sites, &spec).unwrap();

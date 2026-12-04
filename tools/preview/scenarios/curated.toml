@@ -1,0 +1,44 @@
+# A domain with a CURATED app list, and a publisher a visitor finds on their own.
+#
+# The operator's model for apps, 2026-11-12 (B-133): "similar to the way sites work,
+# there will be some preloaded/setup for a particular domain and then they can browse
+# registry and add others." The landing domain carries its own apps and registers
+# `media` — that is the preloaded list. `games` is NOT registered: it is only a name in
+# the registry, so a visitor's Apps list starts at landing + media, and games' apps
+# reach that list only when the person looks the name up, browses, and presses
+# "Add to my apps". `tools/e2e/apps-sweep/estate_check.py` walks exactly that.
+# The landing also declares a `startup` and a `layouts` entry (below).
+shape = "federated"
+about = "A curated app list (landing + media) and a publisher (games) a visitor finds in the registry and adds."
+
+[registry]
+seed = "e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0"
+ttl_days = 30
+
+[[origin]]
+id = "landing"
+seed = "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"
+names = ["landing.example"]
+spa = true
+sites = "demo"
+apps = ["wordsmith", "slides", "spreadsheets"]
+surface = "chrome"
+register = ["media"]
+# B-134 inc. 2: a FIRST visit opens the landing's site; `?layout=tour` opens two
+# apps from two publishers. `tools/e2e/apps-sweep/layout_check.py` walks both.
+startup = "open=entity+ref://{peer:landing}/sites/demo"
+layouts = { tour = "open=app:wordsmith&open=app:radio@{peer:media}" }
+
+[[origin]]
+id = "media"
+seed = "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2"
+names = ["media.example"]
+sites = "demo"
+apps = ["weather", "radio"]
+
+[[origin]]
+id = "games"
+seed = "e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3"
+names = ["games.example"]
+sites = "none"
+apps = ["sudoku", "solitaire", "pixel"]

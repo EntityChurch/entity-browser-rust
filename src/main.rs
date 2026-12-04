@@ -156,6 +156,8 @@ mod publish_axes;
 // two callers that knew what a reader wanted to look at used a side channel.
 mod obtained;
 mod open_target;
+// `?open=` — a link that opens a window aimed at an address (B-134).
+mod open_link;
 // …and the question NEITHER of those two answers: given a publisher, what do
 // they publish? A registry binding says who and where and nothing about what,
 // so the Registry Browser guessed `sites`. Asked of the publisher's own signed

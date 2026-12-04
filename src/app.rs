@@ -2847,6 +2847,52 @@ impl EntityApp {
         crate::deployment_config::read_document().await
     }
 
+    /// **Open what the steps name** — `startup`'s or a link's, already read
+    /// by [`crate::open_link::expand`]; `carrier` says which, for the log.
+    ///
+    /// ⛔ **A window already open is re-aimed, not stacked on** (`SpawnWindow`'s
+    /// *an aim is a navigation*): a link stays in the address bar, so a reload
+    /// of `?open=app:x` must not add an Apps window per reload. One open window
+    /// per `open`, so a link that opens two still gets two.
+    #[cfg(target_arch = "wasm32")]
+    fn apply_open_links(&mut self, links: Vec<crate::open_link::OpenLink>, system_pid: &str, carrier: &'static str) {
+        let mut reusable: Vec<(&'static str, Vec<crate::window::WindowId>)> = Vec::new();
+        for link in links {
+            match link {
+                crate::open_link::OpenLink::Window { window_type, target } => {
+                    if !reusable.iter().any(|(t, _)| *t == window_type) {
+                        reusable.push((window_type, self.window_manager.open_of(window_type, system_pid)));
+                    }
+                    let open = reusable
+                        .iter_mut()
+                        .find(|(t, _)| *t == window_type)
+                        .and_then(|(_, ids)| (!ids.is_empty()).then(|| ids.remove(0)));
+                    let (id, reused) = match open.and_then(|id| self.window_manager.get_mut(id).map(|w| (id, w))) {
+                        Some((id, win)) => {
+                            win.view.aim(&target, &self.peer_manager);
+                            (Some(id), true)
+                        }
+                        None => (self.window_manager.spawn_at(window_type, system_pid, Some(&target), &self.peer_manager), false),
+                    };
+                    tracing::info!(
+                        carrier,
+                        window_type,
+                        aimed_at = %crate::open_target::write(Some(&target)),
+                        window_id = ?id,
+                        reused,
+                        "boot_load: a step opened a window"
+                    );
+                }
+                crate::open_link::OpenLink::Refused { value, why } => {
+                    tracing::warn!(carrier, %value, why, "boot_load: a step names nothing this build can open; skipped");
+                    crate::diagnostics::note(format!(
+                        "A {carrier} step asked to open {value:?}, and nothing was opened for it: {why}." // i18n-ignore — diagnostics sink
+                    ));
+                }
+            }
+        }
+    }
+
     #[cfg(target_arch = "wasm32")]
     pub async fn boot_phase2(
         &mut self,
@@ -3836,7 +3882,30 @@ impl EntityApp {
             // claim on its own `(type, peer)` pair: the skip below then leaves
             // it alone instead of opening a second window of that type behind
             // the maximized one.
+            // A FIRST visit: no durable config and nothing to put back. Taken
+            // before the restore consumes the list.
+            let first_visit = config_was_absent && restorable.is_empty();
             self.restore_windows(restorable, &system_pid);
+
+            // ⭐ **Steps — the deployment's `startup`, then a link's `?open=` /
+            // `?layout=`** (`B-134`, `crate::open_link`, design §4). After the
+            // restore, so the window a link names is the last one opened and the
+            // one in front. A link is ephemeral like `?site=`: read here, written
+            // nowhere. `layouts` are the document's, read live, never stored.
+            //
+            // `startup` runs on a first visit only — afterwards the windows are
+            // the person's, and the restore above is what a return visit does.
+            let no_layouts = std::collections::BTreeMap::new();
+            let layouts = document.as_ref().map_or(&no_layouts, |d| &d.layouts);
+            if first_visit {
+                if let Some(startup) = document.as_ref().map(|d| &d.startup).filter(|s| !s.is_empty()) {
+                    let links = crate::open_link::expand(startup, layouts, &system_pid);
+                    self.apply_open_links(links, &system_pid, "startup");
+                }
+            }
+            let search = web_sys::window().and_then(|w| w.location().search().ok()).unwrap_or_default();
+            let links = crate::open_link::expand(&crate::open_link::steps_from_query(&search), layouts, &system_pid);
+            self.apply_open_links(links, &system_pid, "link");
         }
         // (1.5) Deep-link override: `?site={peer}/{site}/{page}` boots straight
         // into the site overlay at that page — the static→live round-trip ([F3]).

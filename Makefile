@@ -313,8 +313,8 @@ reclaim: prune-incremental core-pin-clean-builds
 # read that line, not make's exit status (make exits 2 on any failure).
 #
 # The app is the RELEASE build (`wasm-release`, a 2 s no-op through the wasm-opt
-# cache); PREVIEW_WASM=debug serves the debug build instead. Built into .preview/spa,
-# so dist/ is untouched. APPS_SRC is mounted read-only only when it exists.
+# cache); PREVIEW_WASM=debug serves the debug build instead. Built into
+# .preview/<container>/spa, so dist/ is untouched. APPS_SRC is mounted read-only only when it exists.
 # The bundle must be NAMEABLE — made of the two commits on disk, neither dirty — or
 # the preview refuses, as the e2e gates do (dist-pair-check --strict); a preview of
 # bytes no commit reproduces is a walk nobody can repeat. DIST_PAIR_OK=1 waives it.
@@ -323,6 +323,12 @@ PREVIEW_DIR       := .preview
 PREVIEW_PORT_BASE ?= 8600
 PREVIEW_WASM      ?= release
 PREVIEW_CTR       := ebr-preview
+# Everything one preview builds and serves lives under its CONTAINER's name, which
+# _preview-scenario already requires to be unique among running previews. It was
+# .preview/<scenario>, so a second preview of the same scenario on other ports
+# rewrote the files the first one was serving, deployment document included
+# (2026-11-12, B-132).
+PREVIEW_OUT        = $(PREVIEW_DIR)/$(PREVIEW_CTR)
 # A [live] scenario addresses its origins by this host's short hostname: the host
 # resolves it to itself, and the rig's browsers reach it through --add-host (B-132).
 PREVIEW_HOST_LIVE ?= $(shell hostname -s)
@@ -338,10 +344,10 @@ _preview-scenario:
 	@$(if $(filter $(SCENARIO),$(PREVIEW_SCENARIOS)),,echo "preview: SCENARIO= one of: $(PREVIEW_SCENARIOS)  (make preview-list)" >&2; exit 2)
 	@! podman container exists $(PREVIEW_CTR) || { echo "preview: a preview is already running — make preview-stop" >&2; exit 2; }
 preview: _preview-scenario
-	@$(MAKE) --no-print-directory $(if $(filter debug,$(PREVIEW_WASM)),wasm,wasm-release) DIST=$(PREVIEW_DIR)/spa
-	@./tools/dist-pair-check.sh $(PREVIEW_DIR)/spa --strict
-	@$(call RUN,cargo build --quiet --bin entity-browser && python3 tools/preview/preview.py build tools/preview/scenarios/$(SCENARIO).toml $(PREVIEW_DIR)/$(SCENARIO) $(PREVIEW_DIR)/spa && python3 tools/preview/preview.py serve $(PREVIEW_DIR)/$(SCENARIO),-d --log-driver k8s-file --name $(PREVIEW_CTR) --network host $(_preview_apps_mount) -e PREVIEW_PORT_BASE=$(PREVIEW_PORT_BASE) -e "PREVIEW_APPS_EXCLUDE=$(APPS_EXCLUDE)" -e PREVIEW_HOST_LIVE=$(PREVIEW_HOST_LIVE) $(if $(PREVIEW_HOST),-e PREVIEW_HOST=$(PREVIEW_HOST),)) >/dev/null
-	@PREVIEW_CTR=$(PREVIEW_CTR) PREVIEW_RTC_SLOT=$(PREVIEW_RTC_SLOT) CHECK=$(CHECK) ./tools/preview/run.sh $(SCENARIO) $(if $(EXIT),--exit,)
+	@$(MAKE) --no-print-directory $(if $(filter debug,$(PREVIEW_WASM)),wasm,wasm-release) DIST=$(PREVIEW_OUT)/spa
+	@./tools/dist-pair-check.sh $(PREVIEW_OUT)/spa --strict
+	@$(call RUN,cargo build --quiet --bin entity-browser && python3 tools/preview/preview.py build tools/preview/scenarios/$(SCENARIO).toml $(PREVIEW_OUT)/$(SCENARIO) $(PREVIEW_OUT)/spa && python3 tools/preview/preview.py serve $(PREVIEW_OUT)/$(SCENARIO),-d --log-driver k8s-file --name $(PREVIEW_CTR) --network host $(_preview_apps_mount) -e PREVIEW_PORT_BASE=$(PREVIEW_PORT_BASE) -e "PREVIEW_APPS_EXCLUDE=$(APPS_EXCLUDE)" -e PREVIEW_HOST_LIVE=$(PREVIEW_HOST_LIVE) $(if $(PREVIEW_HOST),-e PREVIEW_HOST=$(PREVIEW_HOST),)) >/dev/null
+	@PREVIEW_CTR=$(PREVIEW_CTR) PREVIEW_OUT=$(PREVIEW_OUT) PREVIEW_RTC_SLOT=$(PREVIEW_RTC_SLOT) CHECK=$(CHECK) ./tools/preview/run.sh $(SCENARIO) $(if $(EXIT),--exit,)
 preview-stop:
 	@podman rm -f $(PREVIEW_CTR) >/dev/null 2>&1 && echo "preview: stopped" || echo "preview: none running"
 	@RTC_SLOT=$(PREVIEW_RTC_SLOT) bash tools/e2e/webrtc-rung1/rung1_repro.sh teardown >/dev/null 2>&1 && echo "preview: live rig (slot $(PREVIEW_RTC_SLOT)) torn down" || true

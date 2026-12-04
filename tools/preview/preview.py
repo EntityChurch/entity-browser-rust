@@ -26,7 +26,8 @@ Scenario keys (every key is checked; an unknown one is an error, not a default):
     about, shape                     prose; `shape` names the deployment shape
     [registry] seed, served_by, ttl_days
     [[origin]] id, seed, names, spa, sites, apps (ids, or "catalog"), deployment, surface,
-               register, set_home, builds_keep
+               register, set_home, builds_keep, startup ("open=…&layout=…"),
+               layouts ({ name = "open=…" }) — `{peer:<origin-id>}` names an origin's peer
     [live]     at, check, engines   two real browsers + a signaling node, run by the
                WebRTC rig (tools/e2e/webrtc-rung1) against origin `at`. `check` names
                one of LIVE_CHECKS, or is a list of them run in order against the same
@@ -37,6 +38,7 @@ Scenario keys (every key is checked; an unknown one is an error, not a default):
 """
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -71,7 +73,7 @@ LIVE_CHECKS = {
 }
 REGISTRY_KEYS = {"seed", "served_by", "ttl_days"}
 ORIGIN_KEYS = {"id", "seed", "names", "spa", "sites", "apps", "deployment", "surface",
-               "register", "set_home", "builds_keep"}
+               "register", "set_home", "builds_keep", "startup", "layouts"}
 
 
 def live_checks(live):
@@ -244,6 +246,14 @@ def build(scenario_path, out, spa):
                 args.append(f"--register-origin={peer[r]}@{url[r]}")
             if o.get("set_home"):
                 args.append("--set-home")
+            # The link vocabulary's document carriers (B-134 inc. 2), spelled as
+            # a link's query; `{peer:<origin-id>}` is that origin's peer id.
+            def peers_in(v):
+                return re.sub(r"\{peer:([a-z0-9_-]+)\}", lambda m: peer[m.group(1)], v)
+            if o.get("startup"):
+                args.append(f"--startup={peers_in(o['startup'])}")
+            for name, steps in o.get("layouts", {}).items():
+                args.append(f"--layout={name}={peers_in(steps)}")
         out_text = run(args)
         got = next((ln.split()[1] for ln in out_text.splitlines() if ln.startswith("  peer:")), None)
         if got != peer[oid]:

@@ -1119,8 +1119,38 @@ pub async fn place_bytes(
     };
     if needs_rebind(bound, &record.content) {
         dispatch.put(file_path(&peer_id, folder_id, &rel), record.to_entity()?).await?;
+        // The head read is a dispatch; pay it only when someone is tracing.
+        if tracing::enabled!(tracing::Level::DEBUG) {
+            tracing::debug!(
+                folder_id, %rel, size = record.size, head = ?folder_head(dispatch, folder_id).await, at_ms = now_ms(),
+                "files: placed"
+            );
+        }
     }
     Ok(record)
+}
+
+/// The version this peer's copy of a folder is at — `…/system/revision/{ph}/head`
+/// (`EXTENSION-REVISION` §3.1), short. A diagnostic: which version a write or a
+/// pull left the folder at is the first fact a sync that lost an edit has to
+/// answer, and it is otherwise invisible from the window.
+pub(crate) async fn folder_head(dispatch: &DispatchHandle, folder_id: &str) -> Option<String> {
+    let me = dispatch.local_peer_id();
+    let ph = entity_revision::prefix_hash(&folder_prefix(&me, folder_id));
+    let entity = read_own_entity(dispatch, &format!("/{me}/system/revision/{ph}/head")).await.ok().flatten()?;
+    Some(entity.content_hash.to_hex().chars().take(16).collect())
+}
+
+/// Wall-clock milliseconds, for ordering two peers' logs; 0 off the browser.
+pub(crate) fn now_ms() -> u64 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        js_sys::Date::now() as u64
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        0
+    }
 }
 
 /// ⭐⭐ **Read a folder somebody has shared with us** — the consumer half of

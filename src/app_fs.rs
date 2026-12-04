@@ -32,7 +32,7 @@
 //! |---|---|
 //! | `x-fs-move` rename-in-place (`name`, no `to`) | `bad-path` — MAY (§4); the app says to rename it in the host's window |
 //! | `x-fs-blob-get` | `unavailable` — optional (§4); the app reads ranges |
-//! | Open with (`x-opens`, `init.open`) | not offered — `B-57` |
+//! | Open with (`x-opens`, `init.open`, `x-fs-open`) | built (§8, B-132): [`candidates`], [`grant_for`], [`open_request_path`] |
 //!
 //! A refusal is always an answer (§1: *every verb a host receives MUST be
 //! answered*). `media` is the record's **declared** type, else
@@ -61,6 +61,8 @@ pub const INIT_KEY: &str = "x-fs";
 
 pub const MSG_PICK: &str = "x-fs-pick";
 pub const MSG_PICKED: &str = "x-fs-picked";
+/// §8: Open with, to an app that is already running.
+pub const MSG_OPEN: &str = "x-fs-open";
 pub const MSG_LIST: &str = "x-fs-list";
 pub const MSG_LISTING: &str = "x-fs-listing";
 pub const MSG_STAT: &str = "x-fs-stat";
@@ -350,6 +352,134 @@ pub fn mint_handle() -> String {
 /// handle*: the grant already on this exact thing, if any.
 pub fn existing<'a>(grants: &'a [Grant], folder: &str, root: &str, kind: Kind) -> Option<&'a Grant> {
     grants.iter().find(|g| g.folder == folder && g.root == root && g.kind == kind)
+}
+
+/// The grant a pick answers with — **the one rule, for the app's own picker
+/// and for Open with** (§8: *the grant is the one an open pick would make*).
+/// §3: the same thing picked again by the same app is the same handle; a read
+/// grant asked for write is widened, never narrowed.
+pub fn grant_for(existing_grants: &[Grant], folder: &str, root: &str, kind: Kind, mode: Mode, now_ms: u64) -> Grant {
+    match existing(existing_grants, folder, root, kind) {
+        Some(g) if g.mode == Mode::Write || mode == Mode::Read => g.clone(),
+        Some(g) => Grant { mode: Mode::Write, ..g.clone() },
+        None => Grant {
+            handle: mint_handle(),
+            folder: folder.to_string(),
+            root: root.to_string(),
+            kind,
+            mode,
+            granted_at: now_ms,
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Open with (§8) — a pick the person makes in the HOST's files window
+// ---------------------------------------------------------------------------
+
+/// *Hand this grant's file to this app* — written by the Files window, taken
+/// (and removed) by the app's host: in the launch offer (`init['x-fs'].open`)
+/// or, if the app is already running, as `x-fs-open`. **State in the tree, not
+/// a hand-off between two windows' Rust**, so it works whichever of the two
+/// happens first and survives a reload in between.
+pub const OPEN_TYPE: &str = "app/entity-browser/fs-open";
+
+/// One per app (by R12's state key): a second Open with before the first is
+/// taken replaces it — the person's latest choice is the one they meant.
+pub fn open_request_path(me: &str, app_key: &str) -> String {
+    format!("/{me}/app/{}/apps/fs-open/{app_key}", crate::app_paths::APP_ID)
+}
+
+pub fn open_request_entity(handle: &str) -> Result<Entity, String> {
+    let data = to_ecf(&Value::Map(vec![(text("handle"), text(handle))]));
+    Entity::new(OPEN_TYPE, data).map_err(|e| e.to_string())
+}
+
+/// The handle an open request names, or `None` for anything else.
+pub fn open_request_handle(entity: &Entity) -> Option<String> {
+    if entity.entity_type != OPEN_TYPE {
+        return None;
+    }
+    let value: Value = ciborium::from_reader(entity.data.as_slice()).ok()?;
+    value.as_map()?.iter().find(|(k, _)| k.as_text() == Some("handle")).and_then(|(_, v)| v.as_text()).map(str::to_string)
+}
+
+/// *Open this kind with that app next time* — §8: *the remembered app first;
+/// choosing one remembers it*. One record, extension → the app's selection key.
+pub const REMEMBERED_TYPE: &str = "app/entity-browser/open-with";
+
+pub fn remembered_path(me: &str) -> String {
+    crate::app_paths::settings_path(crate::app_paths::APP_ID, me, "open-with")
+}
+
+pub fn remembered_from_entity(entity: &Entity) -> BTreeMap<String, String> {
+    if entity.entity_type != REMEMBERED_TYPE {
+        return BTreeMap::new();
+    }
+    let Ok(value) = ciborium::from_reader::<Value, _>(entity.data.as_slice()) else { return BTreeMap::new() };
+    value
+        .as_map()
+        .map(|m| m.iter().filter_map(|(k, v)| Some((k.as_text()?.to_string(), v.as_text()?.to_string()))).collect())
+        .unwrap_or_default()
+}
+
+pub fn remembered_entity(map: &BTreeMap<String, String>) -> Result<Entity, String> {
+    let data = to_ecf(&Value::Map(map.iter().map(|(k, v)| (text(k.as_str()), text(v.as_str()))).collect()));
+    Entity::new(REMEMBERED_TYPE, data).map_err(|e| e.to_string())
+}
+
+/// A file name's ending, as Open with compares it: lowercased, no dot.
+pub fn ext_of(name: &str) -> Option<String> {
+    let (stem, ext) = name.rsplit_once('.')?;
+    (!stem.is_empty() && !ext.is_empty()).then(|| ext.to_lowercase())
+}
+
+/// One app that can open a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidate {
+    /// The launcher's selection key (`{set}/{id}@{publisher}`).
+    pub selection: String,
+    pub name: String,
+    /// `edit` (the grant is write) or `view` (read) — §8.
+    pub edit: bool,
+}
+
+/// An installed app and what it declared it opens.
+pub struct Opener<'a> {
+    pub selection: String,
+    pub name: String,
+    pub opens: &'a [crate::apps::requests::Open],
+}
+
+/// ⭐ **Who is listed for `ext`** (§8): every app whose `x-opens` names the
+/// ending, the remembered app first, then the ones that EDIT it, then by name.
+///
+/// ⚠ **The comparison rule lives here, where both sides are in hand** —
+/// `AppRequests::opens_for_ext` deliberately compares verbatim. A publisher's
+/// `"CSV"` or `".csv"` names the same ending as a file called `data.csv`; an app
+/// that lists an ending twice (once `edit`, once `view`) edits it.
+pub fn candidates(ext: &str, apps: &[Opener<'_>], remembered: Option<&str>) -> Vec<Candidate> {
+    let want = ext.trim_start_matches('.').to_lowercase();
+    let mut out: Vec<Candidate> = apps
+        .iter()
+        .filter_map(|a| {
+            let matching: Vec<_> = a
+                .opens
+                .iter()
+                .filter(|o| o.ext.iter().any(|e| e.trim_start_matches('.').to_lowercase() == want))
+                .collect();
+            (!matching.is_empty()).then(|| Candidate {
+                selection: a.selection.clone(),
+                name: a.name.clone(),
+                edit: matching.iter().any(|o| o.mode == crate::apps::requests::AccessMode::Write),
+            })
+        })
+        .collect();
+    out.sort_by(|x, y| {
+        let first = |c: &Candidate| Some(c.selection.as_str()) != remembered;
+        (first(x), !x.edit, x.name.to_lowercase()).cmp(&(first(y), !y.edit, y.name.to_lowercase()))
+    });
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -849,6 +979,67 @@ mod tests {
     use super::*;
     use crate::person_files::FolderFile;
     use entity_hash::Hash;
+
+    // ── Open with (§8) ────────────────────────────────────────────────────
+
+    fn opens(ext: &[&str], write: bool) -> crate::apps::requests::Open {
+        crate::apps::requests::Open {
+            media: None,
+            ext: ext.iter().map(|e| e.to_string()).collect(),
+            mode: if write { crate::apps::requests::AccessMode::Write } else { crate::apps::requests::AccessMode::Read },
+        }
+    }
+
+    #[test]
+    fn open_with_lists_every_app_naming_the_ending_remembered_first_then_editors() {
+        let words = [opens(&["docx", "TXT"], true)];
+        let code = [opens(&[".txt", "md"], true)];
+        let viewer = [opens(&["txt"], false)];
+        let sheets = [opens(&["csv"], true)];
+        let apps = [
+            Opener { selection: "apps/wordsmith@P".into(), name: "Wordsmith".into(), opens: &words },
+            Opener { selection: "apps/viewer@P".into(), name: "A viewer".into(), opens: &viewer },
+            Opener { selection: "apps/code-editor@P".into(), name: "Code Editor".into(), opens: &code },
+            Opener { selection: "apps/spreadsheets@P".into(), name: "Spreadsheets".into(), opens: &sheets },
+        ];
+        let names = |r: Option<&str>| candidates("txt", &apps, r).into_iter().map(|c| c.name).collect::<Vec<_>>();
+        // Case and a leading dot are the publisher's spelling, not a different ending.
+        assert_eq!(names(None), ["Code Editor", "Wordsmith", "A viewer"], "editors first, then by name; no Spreadsheets");
+        assert_eq!(names(Some("apps/viewer@P")), ["A viewer", "Code Editor", "Wordsmith"], "the remembered app first");
+        assert!(!candidates("txt", &apps, None)[2].edit, "a view-only app gets a read grant");
+        assert!(candidates("pdf", &apps, None).is_empty());
+    }
+
+    #[test]
+    fn an_ending_is_lowercased_and_a_dotfile_has_none() {
+        assert_eq!(ext_of("Notes.TXT").as_deref(), Some("txt"));
+        assert_eq!(ext_of("archive.tar.gz").as_deref(), Some("gz"));
+        assert_eq!(ext_of(".bashrc"), None);
+        assert_eq!(ext_of("README"), None);
+    }
+
+    #[test]
+    fn open_with_reuses_the_handle_a_pick_made_and_widens_read_to_write() {
+        let first = grant_for(&[], FOLDER, "a.txt", Kind::File, Mode::Read, 5);
+        let again = grant_for(std::slice::from_ref(&first), FOLDER, "a.txt", Kind::File, Mode::Read, 9);
+        assert_eq!(again, first, "§3: the same file again is the same handle");
+        let widened = grant_for(std::slice::from_ref(&first), FOLDER, "a.txt", Kind::File, Mode::Write, 9);
+        assert_eq!((widened.handle.as_str(), widened.mode), (first.handle.as_str(), Mode::Write));
+        let kept = grant_for(std::slice::from_ref(&widened), FOLDER, "a.txt", Kind::File, Mode::Read, 9);
+        assert_eq!(kept.mode, Mode::Write, "never narrowed");
+    }
+
+    #[test]
+    fn an_open_request_and_the_remembered_apps_round_trip_and_refuse_other_types() {
+        let e = open_request_entity("habc").unwrap();
+        assert_eq!(open_request_handle(&e).as_deref(), Some("habc"));
+        let mut m = BTreeMap::new();
+        m.insert("txt".to_string(), "apps/code-editor@P".to_string());
+        let r = remembered_entity(&m).unwrap();
+        assert_eq!(remembered_from_entity(&r), m);
+        assert_eq!(open_request_handle(&r), None, "a remembered-apps record is not an open request");
+        assert!(remembered_from_entity(&e).is_empty());
+    }
 
     const FOLDER: &str = "0123456789abcdef0123456789abcdef";
 

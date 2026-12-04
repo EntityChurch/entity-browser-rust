@@ -18,10 +18,14 @@
 //! It is **not** a holdings record (§2.5's adoption, `B-81`), and it must not
 //! read like one. Every number here is *what this profile HOLDS from that
 //! publisher right now*, counted off the launcher read — not what they publish
-//! (we cannot know without asking), and not what anybody **took** (nothing has
-//! recorded an act yet). ⛔ So there is no *remove* and no *add*: the two
-//! verbs this surface looks like it should carry are the two that write durable
-//! state, and they wait for the record that makes them meaningful.
+//! (we cannot know without asking), and not what anybody **took** (§2.5's
+//! adoption, still unbuilt).
+//!
+//! ⭐ **Add and Remove are about the PUBLISHER, not an app** (`B-133`, §2.6's
+//! *sources*): an address the person looked up can be added to their list, and
+//! one they added can be taken out — `crate::apps::added`'s record, the one
+//! thing these two presses write. A publisher the site carries has neither:
+//! the deployer decided that, and it is not the person's to undo here.
 //!
 //! ## The one verb it does carry
 //!
@@ -130,6 +134,19 @@ fn source_row(ctx: &DomCtx, row: &SourceRow, me: &str) -> Element {
                 &row.publisher,
             ),
         );
+    }
+
+    let list_verb = match row.route {
+        crate::apps::sources::AppRoute::Added => Some(("apps.remove_source", crate::views::games::REMOVE_SOURCE_EVENT)),
+        crate::apps::sources::AppRoute::Person | crate::apps::sources::AppRoute::NoRoute => {
+            Some(("apps.add_source", crate::views::games::ADD_SOURCE_EVENT))
+        }
+        _ => None,
+    };
+    if let (Some((key, event)), false) = (list_verb, is_me) {
+        let b = components::button_value(ctx, &crate::i18n::t(key, &[]), ButtonKind::Small, event, &row.publisher);
+        util::set_attr(&b, "data-field", "apps-list-control");
+        util::append(&actions, &b);
     }
 
     components::tr(vec![components::td_text(&heading), route, components::td(&actions)])
