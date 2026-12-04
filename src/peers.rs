@@ -4678,6 +4678,59 @@ pub(crate) mod memory_transport_tests {
     /// in `file_offer` names one, and the two-browser gate is what proves that
     /// claim), grants (`debug_open_grants` posture, so this says nothing about
     /// what a *stranger* may pull), and the UI.
+    /// `make e2e-webrtc-file`'s red, in-memory: B connects FIRST, then A makes
+    /// its first offer — the order a person does it in. The offer list's grant
+    /// is a share written on that first offer (`B-102`), so B's handshake grant
+    /// predates it and the plain listing is refused; the product's listing
+    /// renews once and asks again (`B-104`'s road, now on File Transfer too).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_offer_made_after_connecting_is_listed_after_one_renew() {
+        use crate::file_offer;
+
+        let registry = MemoryTransportRegistry::new();
+        let (peers_a, pid_a, h_a) = spawn_peer_on_registry(registry.clone());
+        let (peers_b, pid_b, h_b) = spawn_peer_on_registry(registry.clone());
+        tokio::task::yield_now().await;
+
+        let connect = peers_b.connect_peer(&pid_b, format!("memory://{pid_a}"));
+        tokio::time::timeout(Duration::from_secs(2), connect)
+            .await
+            .expect("connect timed out")
+            .expect("B connects to A");
+        let dispatch_a = peers_a.dispatch_handle(&pid_a).expect("A dispatch handle");
+        let dispatch_b = peers_b.dispatch_handle(&pid_b).expect("B dispatch handle");
+
+        let offer = file_offer::offer_file(&dispatch_a, "after.bin", b"made after the handshake")
+            .await
+            .expect("A offers");
+        author_offer_policy(&peers_a, &pid_a).await;
+
+        // Before a renew: the handshake's grant predates the offer list's share.
+        match file_offer::list_offers(&dispatch_b, &pid_a).await {
+            Err(e) => assert!(e.contains("has not shared"), "expected a not-shared refusal, got {e}"),
+            Ok(found) => panic!(
+                "B listed {found:?} on the handshake's grant — the share reached a connected \
+                 peer without a renew, so this test no longer measures the renew"
+            ),
+        }
+
+        // The product's road: refused, one renew, ask again — no re-dial.
+        let listed = file_offer::list_offers_renewing(
+            &dispatch_b,
+            &pid_a,
+            peers_b.renew_peer(&pid_b, &pid_a),
+        )
+        .await
+        .expect("after a renew the offer list is readable");
+        assert_eq!(listed, vec![offer.clone()]);
+        let pulled = file_offer::pull_offer(&dispatch_b, &pid_a, &offer.blob).await.expect("B pulls");
+        assert_eq!(pulled, b"made after the handshake");
+
+        for h in [h_a, h_b] {
+            h.abort();
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_file_offered_by_one_peer_is_pulled_byte_for_byte_by_another() {
         use crate::file_offer;
@@ -4695,11 +4748,14 @@ pub(crate) mod memory_transport_tests {
             .expect("connect timed out")
             .expect("B connects to A");
 
-        // Two full chunks and a tail: enough that the closure walk is exercised
-        // and a single-response shortcut cannot pass.
-        let raw: Vec<u8> = (0..(file_offer::CHUNK_SIZE * 2 + 129))
+        // More chunks than one `FETCH_BATCH`, so the closure walk takes more
+        // than one round trip and a single-response shortcut cannot pass. A
+        // periodic pattern gives FastCDC no boundary, so it cuts at its max.
+        let raw: Vec<u8> = (0..(file_offer::CHUNK_TARGET * 9 + 129))
             .map(|i| (i.wrapping_mul(31) % 251) as u8)
             .collect();
+        let n = file_offer::chunk_bytes(&raw).unwrap().1.len();
+        assert!(n > file_offer::FETCH_BATCH, "{n} chunks must exceed one batch");
 
         // The handles are what a spawned UI action would hold: owned, so the
         // flows keep dispatching after their first await.
@@ -4741,10 +4797,11 @@ pub(crate) mod memory_transport_tests {
         .expect("B pulls the closure");
         assert_eq!(pulled, raw, "the file must arrive byte for byte");
         let seen = seen.into_inner().unwrap();
-        assert_eq!(seen.first(), Some(&(0, 3)), "the job's size is known up front");
+        assert_eq!(seen.first(), Some(&(0, n)), "the job's size is known up front");
+        assert!(seen.len() > 2, "more than one batch was fetched, got {seen:?}");
         assert_eq!(
             seen.last(),
-            Some(&(3, 3)),
+            Some(&(n, n)),
             "progress must finish at every chunk held, got {seen:?}"
         );
 
@@ -4855,7 +4912,7 @@ pub(crate) mod memory_transport_tests {
         let source = OfferSource { set: "apps".into(), app: "kolibri".into(), name: "KolibriOS".into() };
 
         // 1. Keep: private.
-        let raw: Vec<u8> = (0..(file_offer::CHUNK_SIZE * 2 + 9)).map(|i| (i * 7 % 253) as u8).collect();
+        let raw: Vec<u8> = (0..(file_offer::CHUNK_TARGET * 2 + 9)).map(|i| (i * 7 % 253) as u8).collect();
         let kept = kept_files::keep(&dispatch_a, "diary.txt", &raw, source.clone()).await.expect("keep");
         assert!(
             file_offer::list_offers(&dispatch_b, &pid_a).await.expect("B can ask").is_empty(),
@@ -4919,7 +4976,7 @@ pub(crate) mod memory_transport_tests {
         let dispatch_a = peers_a.dispatch_handle(&pid_a).expect("A dispatch");
         let dispatch_b = peers_b.dispatch_handle(&pid_b).expect("B dispatch");
 
-        let raw: Vec<u8> = (0..(file_offer::CHUNK_SIZE + 17)).map(|i| (i * 11 % 241) as u8).collect();
+        let raw: Vec<u8> = (0..(file_offer::CHUNK_TARGET + 17)).map(|i| (i * 11 % 241) as u8).collect();
         let mine = user_files::keep(&dispatch_a, "holiday/photo.jpg", &raw).await.expect("keep");
         assert_eq!(mine.name, "photo.jpg", "listed by its file name, never a path");
         assert!(file_offer::list_offers(&dispatch_b, &pid_a).await.expect("B can ask").is_empty(),
@@ -4961,7 +5018,7 @@ pub(crate) mod memory_transport_tests {
         tokio::task::yield_now().await;
         let dispatch = peers.dispatch_handle(&pid).expect("dispatch handle");
 
-        let raw: Vec<u8> = (0..(file_offer::CHUNK_SIZE * 2 + 5))
+        let raw: Vec<u8> = (0..(file_offer::CHUNK_TARGET * 2 + 5))
             .map(|i| (i.wrapping_mul(13) % 251) as u8)
             .collect();
         let source = OfferSource {
@@ -5024,11 +5081,14 @@ pub(crate) mod memory_transport_tests {
         tokio::task::yield_now().await;
         let dispatch = peers.dispatch_handle(&pid).expect("dispatch handle");
 
-        // Three full chunks and a tail — four chunks, so "one per chunk" is a
-        // count and not a coincidence of a single-chunk file.
-        let raw: Vec<u8> = (0..(file_offer::CHUNK_SIZE * 3 + 11))
+        // Several chunks, so "one per chunk" is a count and not a coincidence
+        // of a single-chunk file. The count is read off the blob: FastCDC's
+        // boundaries are the bytes', not a function of the size.
+        let raw: Vec<u8> = (0..(file_offer::CHUNK_TARGET * 3 + 11))
             .map(|i| (i.wrapping_mul(17) % 251) as u8)
             .collect();
+        let chunks = file_offer::chunk_bytes(&raw).unwrap().1.len();
+        assert!(chunks >= 2, "a multi-chunk file, got {chunks}");
         let offer = file_offer::offer_file(&dispatch, "big.bin", &raw)
             .await
             .expect("offer");
@@ -5037,9 +5097,10 @@ pub(crate) mod memory_transport_tests {
         let bound = |peers: &Peers| peers.tree_listing(&pid, &bindings_prefix).len();
         let after_offer = bound(&peers);
         assert_eq!(
-            after_offer, 5,
-            "a 4-chunk offer binds the blob plus every chunk (§6.4.2, written per \
-             ingested entity) — got {after_offer}"
+            after_offer,
+            chunks + 1,
+            "a {chunks}-chunk offer binds the blob plus every chunk (§6.4.2, written \
+             per ingested entity) — got {after_offer}"
         );
 
         let writer = peers.writer_handle_for(&pid).expect("writer");

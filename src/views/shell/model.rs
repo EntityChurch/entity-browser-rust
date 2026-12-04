@@ -258,6 +258,12 @@ fn all_verbs() -> Vec<&'static str> {
 /// walk pass. It is deterministic on purpose: the same `size=` yields the same
 /// bytes, hence the same blob hash and the same offer id, so a gate can assert
 /// on an id it computed itself. Capped, because this allocates in a browser tab.
+///
+/// ⚠ **Noise, not a pattern** (an LCG, mirrored byte-for-byte in the WebRTC
+/// rigs' `Math.imul` loop). Until 2026-11-11 it was `(i * 31) % 251`, which a
+/// content-defined chunker sees as boundary-free and cuts at its 2 MiB max, so
+/// under FastCDC (`B-60`) the "several chunks" this generator exists for
+/// silently became one or two.
 fn parse_offer_payload(rest: &str) -> Result<Vec<u8>, String> {
     const MAX_GENERATED: usize = 8 * 1024 * 1024;
     let rest = rest.trim();
@@ -273,7 +279,13 @@ fn parse_offer_payload(rest: &str) -> Result<Vec<u8>, String> {
     if n == 0 || n > MAX_GENERATED {
         return Err(format!("size= must be 1..={MAX_GENERATED} bytes")); // i18n-ignore — dev-facing CLI
     }
-    Ok((0..n).map(|i| (i.wrapping_mul(31) % 251) as u8).collect())
+    let mut x: u32 = 0x9e37_79b9;
+    Ok((0..n)
+        .map(|_| {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (x >> 24) as u8
+        })
+        .collect())
 }
 
 /// Sub-commands of the app-local `connector` verb. Kept next to
@@ -1908,12 +1920,34 @@ impl ShellModel {
                 push(ScrollbackEntry::Info(format!(
                     "offering {name} ({n} bytes)…" // i18n-ignore — dev-facing CLI
                 )));
+                let share_writer = peers.writer_handle_for(&self.peer_id);
+                let share_pid = self.peer_id.clone();
                 spawn_task(async move {
                     report(match file_offer::offer_file(&dispatch, &name, &bytes).await {
-                        Ok(o) => ScrollbackEntry::Info(format!(
-                            "offered {} {} bytes  id {}", // i18n-ignore — dev-facing CLI
-                            o.name, o.size, o.id()
-                        )),
+                        Ok(o) => {
+                            // The same two share rows the window writes — without
+                            // them nobody is granted the listing (`B-102`).
+                            let failed = match &share_writer {
+                                Some(w) => file_offer::publish_offer_shares(
+                                    w,
+                                    &share_pid,
+                                    &o,
+                                    crate::share::now_epoch_ms(),
+                                ),
+                                None => vec!["no writer for this peer — offered, but not shared".into()], // i18n-ignore — dev-facing CLI
+                            };
+                            match failed.is_empty() {
+                                true => ScrollbackEntry::Info(format!(
+                                    "offered {} {} bytes  id {}", // i18n-ignore — dev-facing CLI
+                                    o.name, o.size, o.id()
+                                )),
+                                false => ScrollbackEntry::ErrorText(format!(
+                                    "offered {} but could not share it: {}", // i18n-ignore — dev-facing CLI
+                                    o.name,
+                                    failed.join("; ")
+                                )),
+                            }
+                        }
                         Err(e) => ScrollbackEntry::ErrorText(format!("offer failed: {e}")), // i18n-ignore — dev-facing CLI
                     });
                 });
@@ -1930,8 +1964,9 @@ impl ShellModel {
                     "asking {} what it offers…", // i18n-ignore — dev-facing CLI
                     crate::views::short_pid(&peer)
                 )));
+                let renew = peers.renew_peer(&self.peer_id, &peer);
                 spawn_task(async move {
-                    match file_offer::list_offers(&dispatch, &peer).await {
+                    match file_offer::list_offers_renewing(&dispatch, &peer, renew).await {
                         Ok(list) if list.is_empty() => {
                             report(ScrollbackEntry::Info("no files offered".into())) // i18n-ignore — dev-facing CLI
                         }
@@ -1966,8 +2001,9 @@ impl ShellModel {
                     "pulling {sel} from {}…", // i18n-ignore — dev-facing CLI
                     crate::views::short_pid(&peer)
                 )));
+                let renew = peers.renew_peer(&self.peer_id, &peer);
                 spawn_task(async move {
-                    let listed = match file_offer::list_offers(&dispatch, &peer).await {
+                    let listed = match file_offer::list_offers_renewing(&dispatch, &peer, renew).await {
                         Ok(l) => l,
                         Err(e) => {
                             report(ScrollbackEntry::ErrorText(format!("pull failed: {e}"))); // i18n-ignore — dev-facing CLI
@@ -4241,6 +4277,15 @@ mod tests {
         // And they are NOT all one byte value; a constant fill would chunk to
         // identical chunks and hide an ordering bug in reassembly.
         assert!(a.iter().collect::<std::collections::HashSet<_>>().len() > 200);
+        // And a content-defined chunker finds real boundaries in them — the
+        // gates' "several chunks" premise. A periodic fill cuts at the max.
+        let big = parse_offer_payload("size=6500000").unwrap();
+        let (_, chunks) = crate::file_offer::chunk_bytes(&big).unwrap();
+        assert!(
+            chunks.len() > crate::file_offer::FETCH_BATCH,
+            "6.5 MB of generated bytes must span more than one fetch batch, got {} chunks",
+            chunks.len()
+        );
 
         assert!(parse_offer_payload("   ").is_err(), "empty content is a usage error");
         assert!(parse_offer_payload("size=nonsense").is_err());

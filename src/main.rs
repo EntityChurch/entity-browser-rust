@@ -83,6 +83,9 @@ mod user_files;
 // is moved, because a migration moves a person's bytes (`R8`) and is its own
 // increment with its own read-back gate.
 mod person_files;
+// ⭐⭐ Keep a folder another peer shared, on this peer: `pull` + a byte pass,
+// and *kept* only when every byte is here (`B-122`).
+mod folder_sync;
 mod file_kinds;
 // ⭐ The directory noun over the five places (`B-83`) — pure, derived, and the
 // thing `dom::files` renders instead of a flat row list. Folders live INSIDE a
@@ -103,6 +106,7 @@ mod monitor;
 // app via the catalog's `x-files`, landing as a `file_offer`. A local extension
 // until entity-apps rules on the contract (ROUTING-2026-09-11-q).
 mod app_files;
+mod app_fs;
 // Reading something out of ANOTHER peer's tree, over whatever transport reaches
 // them. Extracted from `file_offer` — where every line of it was about a remote
 // read and none about a file — when `feed_peer` became the second consumer.

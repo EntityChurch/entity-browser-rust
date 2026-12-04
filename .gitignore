@@ -24,6 +24,7 @@
 # APPS_DIST / INGEST here so the publish container (which mounts only this repo)
 # can see them, then removes them. Never committed.
 /.apps-stage
+/.apps-slim*
 /.ingest-stage
 /.feed-stage
 /.gather-stage
@@ -112,3 +113,7 @@ AGENTS.local.md
 # committed once by accident — which put eleven pages of another repo's content
 # in this tree, under our name, on the way to the published surface.
 /.feedproof-staged-sites/
+
+# Native build output. Swept into git by accident in 5fae37b5 (2026-11-04), untracked 2026-11-11.
+/target-native
+/.build.lock

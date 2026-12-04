@@ -702,8 +702,11 @@ pub use crate::app_sandbox::AppDelivery;
 pub struct GamesHostConfig {
     /// The peer whose tree holds this app's save-state.
     pub peer_id: String,
-    /// The app-set (`games`/`apps`) — keys the save path so ids don't collide.
+    /// The app-set (`games`/`apps`) — **presentation only** since `S-1`: the
+    /// stage caps and nothing else. State is keyed by [`Self::state_key`].
     pub set: String,
+    /// ⭐ R12's `{id}-{h}` (`S-1`) — what this app's save is written under.
+    pub state_key: String,
     /// The label heading the back button ("← Apps") — the launcher's own title,
     /// not the set's: one window now hosts both sets, and a running game
     /// returning to "← Games" would name a window that no longer exists.
@@ -764,6 +767,9 @@ pub struct GamesHostConfig {
     /// [`crate::apps::workspace`]). `None` and the app runs against exactly the
     /// host it always had.
     pub workspace: Option<crate::apps::workspace::WorkspaceSource>,
+    /// The person's files (`x-fs`, see [`crate::app_fs`]). `None` and the app is
+    /// offered none — it uses the device's own picker and downloads.
+    pub fs: Option<crate::app_fs::FsSource>,
     /// The window's size key while this app runs ([`crate::window_size::size_key`])
     /// — what the player files a fitted height under. It must be the key the
     /// renderer's reconcile computes for the same window, or a fit is never
@@ -789,6 +795,19 @@ pub struct HostListener {
     /// Disconnected on teardown — its callback is owned here, and an observer
     /// that outlived it would call a dropped closure.
     resize: Option<(web_sys::ResizeObserver, Closure<dyn FnMut()>)>,
+    /// The person's files for this app (`x-fs`), when it declared them and this
+    /// arm can host them. Polled from the window's frame tick for its watches.
+    fs: Option<Rc<crate::dom::app_fs::FsHost>>,
+}
+
+impl HostListener {
+    /// Tell the app's `x-fs` watches what changed. Called every frame; cheap
+    /// unless a watch is open and the person's files changed.
+    pub fn poll_fs(&self) {
+        if let Some(fs) = &self.fs {
+            fs.poll();
+        }
+    }
 }
 
 /// Render the player: a back bar + the sandboxed iframe running the bundle, with
@@ -804,7 +823,7 @@ pub fn render_player(
 
     // Layout rules (root-scoped <style>; see GAMES_PLAYER_CSS).
     let style = util::create_element("style");
-    util::set_text(&style, GAMES_PLAYER_CSS);
+    util::set_text(&style, &format!("{GAMES_PLAYER_CSS}{}", crate::dom::app_fs::PICKER_CSS));
     util::append(container, &style);
 
     // The player. Classed (not just inline-styled) because it is the element
@@ -1236,6 +1255,13 @@ pub fn render_player(
         .workspace
         .clone()
         .and_then(|source| crate::dom::app_workspace::WorkspaceHost::mount(peers, &cfg.peer_id, source, &frame_iframe));
+    // `x-fs`: the person's files, behind a grant the person makes in a picker
+    // drawn over this stage (`crate::app_fs`).
+    let fs_host = cfg
+        .fs
+        .clone()
+        .and_then(|source| crate::dom::app_fs::FsHost::mount(ctx, peers, &cfg.peer_id, source, &frame_iframe, &stage));
+    let fs_for_listener = fs_host.clone();
     let files_declared = cfg.files;
     // Taken once, here, for the same reason `AppWindow::send_save` does: the
     // offer is a sequence of dispatched calls that must survive its first await.
@@ -1260,8 +1286,7 @@ pub fn render_player(
 
     let writer = peers.writer_handle_for(&cfg.peer_id);
     let peer_id = cfg.peer_id.clone();
-    let set = cfg.set.clone();
-    let game_id = cfg.game_id.clone();
+    let state_key = cfg.state_key.clone();
     let init_state = cfg.init_state.clone();
 
     // --- Save-state debounce + bounded-retention reclaim ---------------------
@@ -1272,7 +1297,7 @@ pub fn render_player(
     // falls out of the window (binding-safe). Teardown flushes any pending
     // write so the latest save is never lost.
     let save_path =
-        crate::app_paths::app_save_path(crate::app_paths::APP_ID, &peer_id, &set, &game_id);
+        crate::app_paths::app_save_path(crate::app_paths::APP_ID, &peer_id, &state_key);
     let ring = Rc::new(RefCell::new(SaveRing::seeded(DEFAULT_RETAIN, cfg.init_save_hash)));
     let pending: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
     let timer_id: Rc<Cell<Option<i32>>> = Rc::new(Cell::new(None));
@@ -1462,6 +1487,11 @@ pub fn render_player(
                         &JsValue::from_bool(true),
                     );
                 }
+                // `x-fs`: an OBJECT (HOST-FILES §1 — `true` reads as absent).
+                // Absent when not hosted here, so the app uses the device.
+                if let Some(fs) = &fs_host {
+                    let _ = js_sys::Reflect::set(&out, &JsValue::from_str(crate::app_fs::INIT_KEY), &fs.offer());
+                }
                 let _ = content.post_message(&out, "*");
                 // Record what locale we initialized this app with — a debug
                 // affordance + the e2e's observable that the host delivered it.
@@ -1553,6 +1583,11 @@ pub fn render_player(
                     "app workspace: request from an app that declares no workspace — ignored"
                 ),
             },
+            Some(t) if t.starts_with("x-fs-") => match &fs_host {
+                Some(fs) => fs.handle(t, &data),
+                // Not offered: dropped without a reply, the `x-files` rule.
+                None => tracing::warn!(app = %app_label, kind = %t, "app fs: request from an app this host offers no files to — ignored"),
+            },
             Some(crate::app_files::MSG_FILE) => {
                 receive_file(
                     &data,
@@ -1609,6 +1644,7 @@ pub fn render_player(
         _timer_cb: timer_cb,
         flush,
         resize,
+        fs: fs_for_listener,
     })
 }
 

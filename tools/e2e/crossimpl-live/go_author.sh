@@ -98,7 +98,7 @@ case "$SLOT" in ''|*[!0-9]*) echo "!! XI_SLOT must be 0-9 (got '$SLOT')" >&2; ex
 [ "$SLOT" -gt 9 ] && { echo "!! XI_SLOT must be 0-9 (got $SLOT)" >&2; exit 1; }
 SFX=""; [ "$SLOT" -ne 0 ] && SFX="-$SLOT"
 
-# 9311 is clear of every port this repo binds (8081 serve, 8092+ e2e dist,
+# 9311 is clear of every port this repo binds (8480 serve, 8092+ e2e dist,
 # 4071+ signaling, 4444/4446+ grids, 9201 http-poll) with the ×10 stride applied.
 GO_PORT=$(( 9311 + SLOT * 10 ))
 STATE="$PWD/target/crossimpl-live/slot$SLOT"

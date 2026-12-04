@@ -297,6 +297,16 @@ impl FilesWindow {
                     &sys_pid,
                     crate::app_paths::connections_prefix(crate::app_paths::APP_ID, &sys_pid),
                 );
+                // ⭐ `D27` for the kept-folder panel: which folders follow
+                // another peer's, what their last sync found, and the engine's
+                // open conflicts for each. ⚠ A folder kept after this window
+                // opened has its conflicts read without a subscription — exact
+                // on Direct, a cold mirror on the Worker arm until reopened.
+                pm.watch_prefix(&mut window.watch, peer_id, crate::folder_sync::kept_prefix(peer_id));
+                pm.watch_prefix(&mut window.watch, peer_id, crate::folder_sync::status_prefix(peer_id));
+                for (id, _) in crate::folder_sync::list_kept(pm, peer_id) {
+                    pm.watch_prefix(&mut window.watch, peer_id, crate::folder_sync::conflicts_prefix(peer_id, &id));
+                }
                 // The cold read; `hydrate_durable` is the authoritative
                 // correction. No subscription on the state path: this window is
                 // its only writer and renders the choice from memory.
@@ -373,9 +383,14 @@ impl FilesWindow {
         // cannot produce on its own — an EMPTY folder has no rows, and a label
         // is not a path. Only in *My files*, which is the place the person's own
         // files are a lens over.
+        let root = crate::person_files::root_folder_id(peers, &self.peer_id);
         let folder_labels = if place == Place::MyFiles {
             let labels = crate::person_files::display_labels(&crate::person_files::list_folders(peers, &self.peer_id));
             crate::file_tree::label_folders(&mut tree, &labels);
+            // ⭐ `S-2`: the root folder's contents are the top of My files.
+            if let Some(root) = &root {
+                crate::file_tree::lift_root(&mut tree, root);
+            }
             labels
         } else {
             Vec::new()
@@ -397,13 +412,15 @@ impl FilesWindow {
         };
         let cwd = folder.path.clone();
         // F-8's report, for the folder a person is actually looking into.
-        let unreadable = self
-            .open_folder_id(&cwd, &folder_labels)
-            .map(|id| crate::person_files::read_folder(peers, &self.peer_id, &id).unreadable)
+        let open = (place == Place::MyFiles)
+            .then(|| self.open_folder(&cwd, &folder_labels, root.as_deref()))
+            .flatten();
+        let unreadable = open
+            .as_ref()
+            .map(|(id, _)| crate::person_files::read_folder(peers, &self.peer_id, id).unreadable)
             .unwrap_or_default();
-        let folder_sharing = self
-            .open_folder_id(&cwd, &folder_labels)
-            .map(|id| self.folder_sharing(peers, &id, &folder_labels));
+        let folder_sharing = open.as_ref().map(|(id, _)| self.folder_sharing(peers, id, &folder_labels));
+        let kept = crate::folder_sync::list_kept(peers, &self.peer_id);
         FilesOutput {
             peer_id: self.peer_id.clone(),
             place,
@@ -417,10 +434,25 @@ impl FilesWindow {
             notice: self.notice.borrow().clone(),
             shared: {
                 let state = self.shared.borrow();
-                state
-                    .showing
-                    .then(|| shared::SharedOutput::from_state(&state, |pid| crate::views::display_name(peers, pid)))
+                state.showing.then(|| {
+                    let mut out =
+                        shared::SharedOutput::from_state(&state, |pid| crate::views::display_name(peers, pid));
+                    out.open_kept_as = out.open.as_ref().and_then(|(f, _, _)| {
+                        crate::folder_sync::kept_as(&kept, &f.owner, &f.folder_id)
+                    });
+                    out
+                })
             },
+            kept: open.as_ref().and_then(|(id, _)| {
+                let (_, k) = kept.iter().find(|(kid, _)| kid == id)?;
+                Some(output::KeptView {
+                    folder_id: id.clone(),
+                    from_name: crate::views::display_name(peers, &k.from),
+                    status: crate::folder_sync::status(peers, &self.peer_id, id),
+                    syncing: crate::folder_sync::is_syncing(id),
+                    conflicts: crate::folder_sync::conflicts(peers, &self.peer_id, id),
+                })
+            }),
         }
     }
 
@@ -458,7 +490,8 @@ impl FilesWindow {
             .or_else(|| candidates.first())
             .map(|(pid, _)| pid.clone())
             .unwrap_or_default();
-        output::FolderSharing { folder_id: folder_id.to_string(), label, shared_with, candidates, selected }
+        let syncable = self.folder_share(peers, folder_id).is_some_and(|s| s.versions);
+        output::FolderSharing { folder_id: folder_id.to_string(), label, shared_with, candidates, selected, syncable }
     }
 
     /// This folder's share record, if one has been authored — found by the id
@@ -497,9 +530,18 @@ impl FilesWindow {
         })
     }
 
-    fn open_folder_id(&self, cwd: &str, folders: &[(String, String)]) -> Option<String> {
-        let first = cwd.split('/').next().unwrap_or("");
-        folders.iter().find(|(id, _)| id == first).map(|(id, _)| id.clone())
+    /// Which of the person's folders `cwd` is inside, and the path within it.
+    ///
+    /// A first segment naming one of the folders is that folder; **anything
+    /// else is the root folder** (`S-2`), whose contents are shown at the top —
+    /// so `""` is the root itself and `trip/day1` is `{root}/trip/day1`. `None`
+    /// only when there is no root yet and `cwd` names no folder.
+    fn open_folder(&self, cwd: &str, folders: &[(String, String)], root: Option<&str>) -> Option<(String, String)> {
+        let (first, rest) = cwd.split_once('/').unwrap_or((cwd, ""));
+        if let Some((id, _)) = folders.iter().find(|(id, _)| id == first && Some(id.as_str()) != root) {
+            return Some((id.clone(), rest.to_string()));
+        }
+        root.map(|r| (r.to_string(), cwd.to_string()))
     }
 
     fn remove(&self, peers: &Peers, file: &FileRef) {
@@ -524,8 +566,8 @@ impl FilesWindow {
                 writer.remove(crate::person_files::file_path(&self.peer_id, folder, rel));
                 self.say(FilesNotice::Info(crate::i18n::t("files.removed_kept", &[])));
             }
-            FileRef::Backup { set, id, stamp } => {
-                crate::apps::saves::drop_backup(peers, &writer, &self.peer_id, set, id, *stamp);
+            FileRef::Backup { key, stamp } => {
+                crate::apps::saves::drop_backup(peers, &writer, &self.peer_id, key, *stamp);
                 self.say(FilesNotice::Info(crate::i18n::t("saves.backup_dropped", &[])));
             }
             // Refused by `FileRef::actions`; a hand-made event is ignored.
@@ -536,13 +578,13 @@ impl FilesWindow {
     /// A save or a backup as the bundle a `.entitysave` file holds.
     fn save_bundle(&self, peers: &Peers, file: &FileRef) -> Option<crate::apps::saves::SaveBundle> {
         match file {
-            FileRef::Save { set, id } => {
-                let name = crate::views::games::catalog_name(peers, &self.peer_id, set, id);
-                crate::apps::saves::bundle_live(peers, &self.peer_id, set, id, &name, now_ms())
+            FileRef::Save { key } => {
+                let name = crate::views::games::state_key_name(peers, &self.peer_id, key);
+                crate::apps::saves::bundle_live(peers, &self.peer_id, key, &name, now_ms())
             }
-            FileRef::Backup { set, id, stamp } => {
-                let name = crate::views::games::catalog_name(peers, &self.peer_id, set, id);
-                crate::apps::saves::bundle_backup(peers, &self.peer_id, set, id, &name, *stamp)
+            FileRef::Backup { key, stamp } => {
+                let name = crate::views::games::state_key_name(peers, &self.peer_id, key);
+                crate::apps::saves::bundle_backup(peers, &self.peer_id, key, &name, *stamp)
             }
             _ => None,
         }
@@ -551,7 +593,16 @@ impl FilesWindow {
     fn import(&self, peers: &Peers) {
         let Some((name, bytes)) = self.inbox.borrow_mut().take() else { return };
         let Some(writer) = peers.writer_handle_for(&self.peer_id) else { return };
-        let outcome = crate::apps::saves::import_file(peers, &writer, &self.peer_id, &name, &bytes, now_ms());
+        let me = self.peer_id.clone();
+        let outcome = crate::apps::saves::import_file(
+            peers,
+            &writer,
+            &self.peer_id,
+            &name,
+            &bytes,
+            |id| crate::views::games::publishers_of_id(peers, &me, id),
+            now_ms(),
+        );
         let msg = outcome.message();
         self.say(if outcome.is_error() { FilesNotice::Error(msg) } else { FilesNotice::Info(msg) });
     }
@@ -591,20 +642,22 @@ impl FilesWindow {
                         (format!("{}/{}", row.owner, row.name), secs, stored(crate::kept_files::NAMESPACE, blob_hex))
                     }
                     FileRef::Offer { blob_hex } => (row.name.clone(), secs, stored(crate::file_offer::NAMESPACE, blob_hex)),
-                    FileRef::Save { set, id } => {
-                        let path = crate::app_paths::app_save_path(crate::app_paths::APP_ID, &self.peer_id, set, id);
+                    // Under the KEY, not the id: two publishers' `calc` must not
+                    // overwrite each other inside one archive (R1).
+                    FileRef::Save { key } => {
+                        let path = crate::app_paths::app_save_path(crate::app_paths::APP_ID, &self.peer_id, key);
                         let state = peers.get_entity(&self.peer_id, &path).map(|e| crate::apps::format::AppSave::from_entity(&e).state);
-                        (format!("{set}-{id}.json"), secs, state.map(|s| ExportSource::Inline(s.into_bytes())).unwrap_or_else(|| ExportSource::Unreadable("gone".into())))
+                        (format!("{key}.json"), secs, state.map(|s| ExportSource::Inline(s.into_bytes())).unwrap_or_else(|| ExportSource::Unreadable("gone".into())))
                     }
-                    FileRef::Backup { set, id, stamp } => {
-                        let path = crate::app_paths::app_backup_path(crate::app_paths::APP_ID, &self.peer_id, set, id, *stamp);
+                    FileRef::Backup { key, stamp } => {
+                        let path = crate::app_paths::app_backup_path(crate::app_paths::APP_ID, &self.peer_id, key, *stamp);
                         let state = peers.get_entity(&self.peer_id, &path).map(|e| crate::apps::format::AppSave::from_entity(&e).state);
-                        (format!("backups/{set}-{id}-{stamp}.json"), secs, state.map(|s| ExportSource::Inline(s.into_bytes())).unwrap_or_else(|| ExportSource::Unreadable("gone".into())))
+                        (format!("backups/{key}-{stamp}.json"), secs, state.map(|s| ExportSource::Inline(s.into_bytes())).unwrap_or_else(|| ExportSource::Unreadable("gone".into())))
                     }
-                    FileRef::Work { set, app, path } => {
+                    FileRef::Work { key, path } => {
                         let source = match &writer {
                             Some(w) => {
-                                let prefix = crate::app_paths::app_workspace_prefix(crate::app_paths::APP_ID, &self.peer_id, set, app);
+                                let prefix = crate::app_paths::app_workspace_prefix(crate::app_paths::APP_ID, &self.peer_id, key);
                                 match crate::apps::workspace::read(w, &prefix, path) {
                                     Ok(bytes) => ExportSource::Inline(bytes),
                                     Err(why) => ExportSource::Unreadable(why.to_string()),
@@ -612,7 +665,7 @@ impl FilesWindow {
                             }
                             None => ExportSource::Unreadable(crate::file_offer::not_routed_message(&self.peer_id)),
                         };
-                        (format!("{set}/{app}/{path}"), secs, source)
+                        (format!("{key}/{path}"), secs, source)
                     }
                 }
             })
@@ -771,12 +824,14 @@ impl FilesWindow {
     fn share_folder(&self, peers: &Peers, value: &str) {
         let Some((verb, grantee)) = value.split_once('|') else { return };
         let (verb, grantee) = (verb.to_string(), grantee.to_string());
+        // `sync` carries `on`/`off` where the others carry a peer.
         if grantee.is_empty() {
             return;
         }
         let cwd = self.cwd.borrow().clone();
         let labels = crate::person_files::display_labels(&crate::person_files::list_folders(peers, &self.peer_id));
-        let Some(folder_id) = self.open_folder_id(&cwd, &labels) else { return };
+        let root = crate::person_files::root_folder_id(peers, &self.peer_id);
+        let Some((folder_id, _)) = self.open_folder(&cwd, &labels, root.as_deref()) else { return };
         let label = labels
             .iter()
             .find(|(id, _)| *id == folder_id)
@@ -808,29 +863,36 @@ impl FilesWindow {
     }
 
     /// Where a picked file lands: **the person's folder they are looking into**,
-    /// or My files' flat legacy store at the root.
+    /// and at the top of My files, **the root folder** (`S-2`) — never the
+    /// legacy flat store, which is read but no longer written.
     ///
-    /// ⛔ This is `B-106` step 2's whole behavioural claim — *both sources are
-    /// live* — and it is a pure function of where the person is, so it is
-    /// testable on native where the dispatch half is not.
-    ///
-    /// `Some((folder id, path inside the folder))`: the path keeps the
-    /// directories the person has walked into, so dropping a file while looking
-    /// at `trip/` puts it in `trip/`.
-    fn add_target(&self, peers: &Peers, name: &str) -> Option<(String, String)> {
+    /// A pure function of where the person is, so it is testable on native
+    /// where the dispatch half is not. The path keeps the directories the
+    /// person has walked into, so dropping a file while looking at `trip/` puts
+    /// it in `trip/`.
+    fn add_target(&self, peers: &Peers, name: &str) -> AddTarget {
+        let leaf = crate::user_files::clean_name(name);
         // ⛔ The place first: a drop lands in My files whichever place is
         // showing, and a `cwd` from another place is not a folder of the
-        // person's however much it looks like one.
+        // person's however much it looks like one — so it lands at the root.
+        let root = crate::person_files::root_folder_id(peers, &self.peer_id);
         if self.showing_place(&file_kinds::list(peers, &self.peer_id)) != Place::MyFiles {
-            return None;
+            return match root {
+                Some(root) => AddTarget::Folder { folder: root, rel: leaf },
+                None => AddTarget::NewRoot { rel: leaf },
+            };
         }
         let cwd = self.cwd.borrow().clone();
         let labels = crate::person_files::display_labels(&crate::person_files::list_folders(peers, &self.peer_id));
-        let folder = self.open_folder_id(&cwd, &labels)?;
-        let within = cwd.strip_prefix(&folder).unwrap_or("").trim_start_matches('/');
-        let leaf = crate::user_files::clean_name(name);
-        let rel = if within.is_empty() { leaf } else { format!("{within}/{leaf}") };
-        Some((folder, rel))
+        match self.open_folder(&cwd, &labels, root.as_deref()) {
+            Some((folder, within)) => {
+                let within = within.trim_matches('/');
+                let rel = if within.is_empty() { leaf } else { format!("{within}/{leaf}") };
+                AddTarget::Folder { folder, rel }
+            }
+            // No root yet, at the top of My files: the root is made on the way.
+            None => AddTarget::NewRoot { rel: leaf },
+        }
     }
 
     /// Keep what was picked or dropped in My files. Each file is its own
@@ -858,14 +920,17 @@ impl FilesWindow {
             // The bound record is read HERE, synchronously, because F-3's
             // decision needs it and a `DispatchHandle` has no tree read.
             let target = self.add_target(peers, &name);
-            let _bound = target.as_ref().and_then(|(folder, rel)| {
-                peers
+            let _bound = match &target {
+                AddTarget::Folder { folder, rel } => peers
                     .get_entity(&self.peer_id, &crate::person_files::file_path(&self.peer_id, folder, rel))
-                    .and_then(|e| crate::person_files::FileRecord::from_entity(&e).ok())
-            });
+                    .and_then(|e| crate::person_files::FileRecord::from_entity(&e).ok()),
+                // A root that does not exist yet binds nothing.
+                AddTarget::NewRoot { .. } => None,
+            };
             #[cfg(target_arch = "wasm32")]
             {
                 let dispatch = dispatch.clone().expect("checked above");
+                let root_label = crate::i18n::t("files.place_my_files", &[]);
                 let notice = self.notice.clone();
                 let flag = self.watch.flag();
                 wasm_bindgen_futures::spawn_local(async move {
@@ -875,31 +940,25 @@ impl FilesWindow {
                     // `modified_at: None` for the same shape of reason: absent
                     // means *nobody declared one*, which is true, and a
                     // replica's own observation is what the rule forbids.
-                    let said = match &target {
-                        Some((folder, rel)) => match crate::person_files::place_bytes(
-                            &dispatch,
-                            folder,
-                            rel,
-                            &bytes,
-                            None,
-                            None,
-                            _bound.as_ref(),
-                        )
-                        .await
-                        {
-                            Ok(_) => FilesNotice::Info(crate::i18n::t("files.added", &[("name", rel)])),
-                            Err(why) => FilesNotice::Error(crate::i18n::t(
-                                "files.add_failed",
-                                &[("name", &name), ("why", &why)],
-                            )),
-                        },
-                        None => match crate::user_files::keep(&dispatch, &name, &bytes).await {
-                            Ok(file) => FilesNotice::Info(crate::i18n::t("files.added", &[("name", &file.name)])),
-                            Err(why) => FilesNotice::Error(crate::i18n::t(
-                                "files.add_failed",
-                                &[("name", &name), ("why", &why)],
-                            )),
-                        },
+                    // ⭐ `S-2`: every file lands in one of the person's folders —
+                    // the root when none is open — never the legacy `user-file`.
+                    let placed = async {
+                        let (folder, rel) = match &target {
+                            AddTarget::Folder { folder, rel } => (folder.clone(), rel.clone()),
+                            AddTarget::NewRoot { rel } => (
+                                crate::person_files::ensure_root_folder(&dispatch, &root_label).await?,
+                                rel.clone(),
+                            ),
+                        };
+                        crate::person_files::place_bytes(&dispatch, &folder, &rel, &bytes, None, None, _bound.as_ref())
+                            .await
+                            .map(|_| rel)
+                    };
+                    let said = match placed.await {
+                        Ok(rel) => FilesNotice::Info(crate::i18n::t("files.added", &[("name", &rel)])),
+                        Err(why) => {
+                            FilesNotice::Error(crate::i18n::t("files.add_failed", &[("name", &name), ("why", &why)]))
+                        }
                     };
                     *notice.borrow_mut() = Some(said);
                     flag.mark();
@@ -1004,6 +1063,119 @@ impl FilesWindow {
         let _ = (owner, record, name);
     }
 
+    /// ⭐ **Keep the open shared folder on this peer** — [`crate::folder_sync::keep`],
+    /// then its first sync, and the notice says *kept* only off that sync's answer.
+    fn keep_shared(&self, peers: &Peers, value: &str) {
+        let Some(folder) = self.shared.borrow().find(value) else { return };
+        let Some(_dispatch) = peers.dispatch_handle(&self.peer_id) else {
+            self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
+            return;
+        };
+        let owner = crate::views::display_name(peers, &folder.owner);
+        let renew = peers.renew_peer(&self.peer_id, &folder.owner);
+        self.say(FilesNotice::Info(crate::i18n::t("files.keeping", &[("name", &folder.label)])));
+        #[cfg(target_arch = "wasm32")]
+        {
+            let (notice, flag) = (self.notice.clone(), self.watch.flag());
+            wasm_bindgen_futures::spawn_local(async move {
+                use crate::folder_sync::KeepRefused;
+                let said = match crate::folder_sync::keep(&_dispatch, &folder).await {
+                    Ok(id) => {
+                        let kept = crate::folder_sync::Kept { from: folder.owner.clone(), folder: folder.folder_id.clone() };
+                        match crate::folder_sync::sync_once(&_dispatch, &id, &kept, renew).await {
+                            Some((r, status)) => sync_notice(&folder.label, &owner, &r, &status),
+                            None => FilesNotice::Info(crate::i18n::t("files.keeping", &[("name", &folder.label)])),
+                        }
+                    }
+                    Err(KeepRefused::LiveViewOnly) => {
+                        FilesNotice::Error(crate::i18n::t("files.keep_live_only", &[("name", &owner)]))
+                    }
+                    Err(KeepRefused::NoVersioning(why) | KeepRefused::Failed(why)) => FilesNotice::Error(
+                        crate::i18n::t("files.keep_failed", &[("name", &folder.label), ("why", &why)]),
+                    ),
+                };
+                *notice.borrow_mut() = Some(said);
+                flag.mark();
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (folder, owner, renew);
+    }
+
+    /// *Sync now* on one kept folder.
+    fn sync_now(&self, peers: &Peers, folder_id: &str) {
+        let kept = crate::folder_sync::list_kept(peers, &self.peer_id);
+        let Some((_, k)) = kept.into_iter().find(|(id, _)| id == folder_id) else { return };
+        let Some(_dispatch) = peers.dispatch_handle(&self.peer_id) else {
+            self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
+            return;
+        };
+        let label = crate::person_files::display_labels(&crate::person_files::list_folders(peers, &self.peer_id))
+            .into_iter()
+            .find(|(id, _)| id == folder_id)
+            .map(|(_, l)| l)
+            .unwrap_or_else(|| folder_id.to_string());
+        let owner = crate::views::display_name(peers, &k.from);
+        let renew = peers.renew_peer(&self.peer_id, &k.from);
+        *self.notice.borrow_mut() = None;
+        self.watch.mark_dirty();
+        #[cfg(target_arch = "wasm32")]
+        {
+            let (notice, flag, id) = (self.notice.clone(), self.watch.flag(), folder_id.to_string());
+            flag.mark();
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Some((r, status)) = crate::folder_sync::sync_once(&_dispatch, &id, &k, renew).await {
+                    *notice.borrow_mut() = Some(sync_notice(&label, &owner, &r, &status));
+                }
+                flag.mark();
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (k, label, owner, renew);
+    }
+
+    /// The person picked one version of a file changed on both peers.
+    fn resolve_conflict(&self, peers: &Peers, value: &str) {
+        let mut parts = value.splitn(3, '|');
+        let (Some(side), Some(folder_id), Some(path)) = (parts.next(), parts.next(), parts.next()) else { return };
+        let side = match side {
+            "ours" => crate::folder_sync::Side::Ours,
+            "theirs" => crate::folder_sync::Side::Theirs,
+            _ => return,
+        };
+        let Some((_, kept)) =
+            crate::folder_sync::list_kept(peers, &self.peer_id).into_iter().find(|(id, _)| id == folder_id)
+        else {
+            return;
+        };
+        let Some(conflict) =
+            crate::folder_sync::conflicts(peers, &self.peer_id, folder_id).into_iter().find(|c| c.path == path)
+        else {
+            return;
+        };
+        let Some(_dispatch) = peers.dispatch_handle(&self.peer_id) else {
+            self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
+            return;
+        };
+        #[cfg(target_arch = "wasm32")]
+        {
+            let (notice, flag, id) = (self.notice.clone(), self.watch.flag(), folder_id.to_string());
+            wasm_bindgen_futures::spawn_local(async move {
+                let said = match crate::folder_sync::resolve(&_dispatch, &id, &kept, &conflict, side).await {
+                    Ok(()) => FilesNotice::Info(crate::i18n::t("files.conflict_settled", &[("name", &conflict.path)])),
+                    Err(why) => FilesNotice::Error(crate::i18n::t(
+                        "files.conflict_failed",
+                        &[("name", &conflict.path), ("why", &why)],
+                    )),
+                };
+                *notice.borrow_mut() = Some(said);
+                flag.mark();
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (kept, conflict, side);
+    }
+
     #[cfg(target_arch = "wasm32")]
     fn download(&self, name: &str, bytes: &[u8]) {
         match crate::ops::download::save_bytes(name, bytes) {
@@ -1019,6 +1191,36 @@ impl FilesWindow {
     fn download(&self, name: &str, _bytes: &[u8]) {
         self.say(FilesNotice::Info(crate::i18n::t("files.downloaded", &[("name", name)])));
     }
+}
+
+/// What one sync says, **kept only off the byte pass** (`B-122`).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+fn sync_notice(
+    label: &str,
+    owner: &str,
+    r: &crate::folder_sync::SyncReport,
+    status: &crate::folder_sync::Status,
+) -> FilesNotice {
+    let t = crate::i18n::t;
+    if !r.conflicts.is_empty() {
+        return FilesNotice::Error(t("files.sync_conflicts", &[("name", label), ("n", &r.conflicts.len().to_string())]));
+    }
+    match (status.kept, status.current) {
+        (true, true) => FilesNotice::Info(t("files.sync_current", &[("name", label), ("owner", owner)])),
+        (true, false) => FilesNotice::Info(t("files.sync_kept_not_current", &[("name", label), ("owner", owner)])),
+        (false, _) => FilesNotice::Error(t(
+            "files.sync_missing",
+            &[("name", label), ("n", &r.missing.len().to_string()), ("owner", owner)],
+        )),
+    }
+}
+
+/// Where a picked or dropped file goes (`S-2`): one of the person's folders, or
+/// the root of My files when it does not exist yet and must be made first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum AddTarget {
+    Folder { folder: String, rel: String },
+    NewRoot { rel: String },
 }
 
 /// ⭐⭐ **The folder-share decision, as one function** — so `make test` gates it
@@ -1064,11 +1266,22 @@ pub(crate) fn apply_folder_share(
             ))
         }
     };
+    let current_exists = current.is_some();
     let base = current
         .unwrap_or_else(|| crate::share::Share::folder(peer_id, folder_id, label, Vec::new(), now));
     let updated = match verb {
         "add" => base.with_member(grantee, now),
         "drop" => base.without_member(grantee),
+        // ⭐ F-12's versions grant — *let them keep it in sync*. Only on a share
+        // that exists: a sync grant with nobody on it is a sentence nobody asked
+        // for, and the control is drawn only once somebody is.
+        "sync" if current_exists => Ok(base.with_versions(grantee == "on")),
+        "sync" => {
+            return FilesNotice::Error(crate::i18n::t(
+                "files.share_failed",
+                &[("name", label), ("why", &crate::i18n::t("files.sync_share_first", &[]))],
+            ))
+        }
         other => return FilesNotice::Error(format!("unknown share verb {other:?}")), // i18n-ignore — a hand-made event value, not a person's sentence
     };
     let updated = match updated {
@@ -1089,6 +1302,10 @@ pub(crate) fn apply_folder_share(
     }
     match crate::share::publish_share(writer, peer_id, &updated) {
         Ok(()) if verb == "drop" => FilesNotice::Info(crate::i18n::t("files.share_stopped", &[("name", label)])),
+        Ok(()) if verb == "sync" && updated.versions => {
+            FilesNotice::Info(crate::i18n::t("files.sync_allowed", &[("name", label)]))
+        }
+        Ok(()) if verb == "sync" => FilesNotice::Info(crate::i18n::t("files.sync_disallowed", &[("name", label)])),
         Ok(()) => FilesNotice::Info(crate::i18n::t("files.shared", &[("name", label)])),
         Err(why) => FilesNotice::Error(crate::i18n::t("files.share_failed", &[("name", label), ("why", &why)])),
     }
@@ -1178,6 +1395,15 @@ impl WindowView for FilesWindow {
             }
             shared::SHARED_OPEN_EVENT => self.open_shared(peers, value),
             shared::SHARED_SAVE_EVENT => self.save_shared(peers, value),
+            shared::KEEP_EVENT => self.keep_shared(peers, value),
+            shared::SYNC_NOW_EVENT => self.sync_now(peers, value),
+            shared::STOP_KEEP_EVENT => {
+                if let Some(writer) = peers.writer_handle_for(&self.peer_id) {
+                    crate::folder_sync::stop_keeping(&writer, &self.peer_id, value);
+                    self.say(FilesNotice::Info(crate::i18n::t("files.stopped_keeping", &[])));
+                }
+            }
+            shared::RESOLVE_EVENT => self.resolve_conflict(peers, value),
             // ⭐ `B-83`. No validation here: an unresolvable path is handled in
             // `output`, which is the only place that knows the current tree, and
             // a second check here would be a second answer to one question.
@@ -1195,9 +1421,9 @@ impl WindowView for FilesWindow {
                 None => self.say(FilesNotice::Error(crate::i18n::t("saves.err_no_save", &[("app", value)]))),
             },
             DOWNLOAD_WORK_EVENT => {
-                if let Some(FileRef::Work { set, app, path }) = FileRef::decode(value) {
+                if let Some(FileRef::Work { key, path }) = FileRef::decode(value) {
                     let Some(writer) = peers.writer_handle_for(&self.peer_id) else { return };
-                    let prefix = crate::app_paths::app_workspace_prefix(crate::app_paths::APP_ID, &self.peer_id, &set, &app);
+                    let prefix = crate::app_paths::app_workspace_prefix(crate::app_paths::APP_ID, &self.peer_id, &key);
                     match crate::apps::workspace::read(&writer, &prefix, &path) {
                         Ok(bytes) => {
                             let name = path.rsplit('/').next().unwrap_or(&path).to_string();
@@ -1238,6 +1464,8 @@ impl WindowView for FilesWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// An R12 state key for the fixtures (`S-1`).
+    const CHESS: &str = "chess-0123456789abcdef";
     use crate::apps::format::AppSave;
     use crate::apps::paths;
     use crate::app_paths::{self, APP_ID};
@@ -1266,6 +1494,7 @@ mod tests {
         let bundle = crate::apps::saves::SaveBundle {
             set: paths::GAMES_SET.into(),
             id: "chess".into(),
+            key: CHESS.into(),
             app_name: "Chess".into(),
             state: "{\"board\":\"e4\"}".into(),
             saved_at_ms: 1,
@@ -1273,7 +1502,7 @@ mod tests {
         *w.inbox.borrow_mut() = Some((bundle.file_name(), bundle.to_bytes()));
         w.handle_action(&event(IMPORT_EVENT, ""), &peers);
         assert!(matches!(w.notice.borrow().clone(), Some(FilesNotice::Info(_))));
-        let live = peers.get_entity(&pid, &app_paths::app_save_path(APP_ID, &pid, paths::GAMES_SET, "chess"));
+        let live = peers.get_entity(&pid, &app_paths::app_save_path(APP_ID, &pid, CHESS));
         assert_eq!(live.map(|e| AppSave::from_entity(&e).state), Some("{\"board\":\"e4\"}".into()));
         assert!(w.inbox.borrow().is_none(), "the inbox is emptied");
     }
@@ -1289,7 +1518,7 @@ mod tests {
             blob: entity_hash::Hash::sha256_over_bytes(bytes),
         }
         .to_entity();
-        let prefix = app_paths::app_workspace_prefix(APP_ID, pid, paths::APPS_SET, app);
+        let prefix = app_paths::app_workspace_prefix(APP_ID, pid, &format!("{app}-0123456789abcdef"));
         peers.seed_write(pid, format!("{prefix}{path}"), entity);
     }
 
@@ -1370,8 +1599,8 @@ mod tests {
     async fn a_place_with_no_stored_paths_shows_its_files_at_the_root() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
-        peers.seed_write(&pid, app_paths::app_save_path(APP_ID, &pid, paths::GAMES_SET, "chess"), AppSave::new("live").to_entity());
-        peers.seed_write(&pid, app_paths::app_backup_path(APP_ID, &pid, paths::GAMES_SET, "chess", 5), AppSave::new("old").to_entity());
+        peers.seed_write(&pid, app_paths::app_save_path(APP_ID, &pid, CHESS), AppSave::new("live").to_entity());
+        peers.seed_write(&pid, app_paths::app_backup_path(APP_ID, &pid, CHESS, 5), AppSave::new("old").to_entity());
         let mut w = FilesWindow::new(1, pid.clone());
         w.handle_action(&event(PLACE_EVENT, Place::Saves.key()), &peers);
 
@@ -1502,35 +1731,91 @@ mod tests {
     /// keeping the directory walked into; anywhere else it falls to the legacy
     /// flat store. Pure, so it is checked on native where the dispatch is not.
     #[tokio::test]
-    async fn a_picked_file_lands_in_the_folder_you_are_looking_at_and_otherwise_in_the_legacy_store() {
+    async fn a_picked_file_lands_in_the_folder_you_are_looking_at_and_otherwise_in_the_root_folder() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
         let id = seed_person_folder(&peers, &pid, "Holiday", &[("trip/b.txt", b"bb")]);
         let mut w = FilesWindow::new(1, pid.clone());
         w.handle_action(&event(PLACE_EVENT, Place::MyFiles.key()), &peers);
 
-        // At the root of the place: the legacy store, as before.
-        assert_eq!(w.add_target(&peers, "photo.jpg"), None);
+        // ⭐ `S-2`: at the top of My files with no root yet, the root is made on
+        // the way — never the legacy store.
+        assert_eq!(w.add_target(&peers, "photo.jpg"), AddTarget::NewRoot { rel: "photo.jpg".into() });
 
         // In the folder: placed in it.
         w.handle_action(&event(FOLDER_EVENT, &id), &peers);
-        assert_eq!(w.add_target(&peers, "photo.jpg"), Some((id.clone(), "photo.jpg".into())));
+        assert_eq!(w.add_target(&peers, "photo.jpg"), AddTarget::Folder { folder: id.clone(), rel: "photo.jpg".into() });
 
         // Deeper: the directory the person walked into is kept.
         w.handle_action(&event(FOLDER_EVENT, &format!("{id}/trip")), &peers);
-        assert_eq!(w.add_target(&peers, "photo.jpg"), Some((id.clone(), "trip/photo.jpg".into())));
+        assert_eq!(
+            w.add_target(&peers, "photo.jpg"),
+            AddTarget::Folder { folder: id.clone(), rel: "trip/photo.jpg".into() }
+        );
         // A browser hands over whatever the OS called it; the name is the LAST
         // segment, never a path (`user_files::clean_name`, F-2).
         assert_eq!(
             w.add_target(&peers, "C:\\Users\\me\\photo.jpg"),
-            Some((id.clone(), "trip/photo.jpg".into()))
+            AddTarget::Folder { folder: id.clone(), rel: "trip/photo.jpg".into() }
         );
 
-        // ⛔ And a place that is NOT My files never places into a folder, even
-        // at a path that looks like one.
+        // With a root: the top of My files IS the root folder, and a directory
+        // in it is walked into by the path a person sees.
+        let root = seed_person_folder(&peers, &pid, "My files", &[("scans/a.pdf", b"aa")]);
+        seed_root_pointer(&peers, &pid, &root);
+        w.handle_action(&event(FOLDER_EVENT, ""), &peers);
+        assert_eq!(w.add_target(&peers, "notes.txt"), AddTarget::Folder { folder: root.clone(), rel: "notes.txt".into() });
+        w.handle_action(&event(FOLDER_EVENT, "scans"), &peers);
+        assert_eq!(
+            w.add_target(&peers, "b.pdf"),
+            AddTarget::Folder { folder: root.clone(), rel: "scans/b.pdf".into() }
+        );
+
+        // ⛔ And a place that is NOT My files never places into a folder by its
+        // `cwd`, even at a path that looks like one — it lands at the root.
         w.handle_action(&event(PLACE_EVENT, Place::Workspace.key()), &peers);
         w.handle_action(&event(FOLDER_EVENT, &id), &peers);
-        assert_eq!(w.add_target(&peers, "photo.jpg"), None, "a non-id segment resolved as a folder");
+        assert_eq!(
+            w.add_target(&peers, "photo.jpg"),
+            AddTarget::Folder { folder: root.clone(), rel: "photo.jpg".into() },
+            "a non-id segment resolved as a folder"
+        );
+    }
+
+    fn seed_root_pointer(peers: &Peers, pid: &str, root: &str) {
+        peers.seed_write(
+            pid,
+            crate::person_files::root_pointer_path(pid),
+            crate::person_files::root_pointer_entity_for_test(root),
+        );
+    }
+
+    /// ⭐ `S-2`, as a person sees it: the root folder's files are at the TOP of
+    /// My files, its directories are top-level folders, the folder itself is
+    /// not a row, and the other folders and the legacy flat files sit beside.
+    #[tokio::test]
+    async fn the_root_folders_files_are_the_top_of_my_files() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let holiday = seed_person_folder(&peers, &pid, "Holiday", &[("b.txt", b"bb")]);
+        let root = seed_person_folder(&peers, &pid, "My files", &[("notes.txt", b"n"), ("scans/a.pdf", b"aa")]);
+        seed_root_pointer(&peers, &pid, &root);
+        let mut w = FilesWindow::new(1, pid.clone());
+        w.handle_action(&event(PLACE_EVENT, Place::MyFiles.key()), &peers);
+
+        let out = w.output(&peers);
+        let files: Vec<&str> = out.folder.files.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(files, ["notes.txt"], "the root's own file is at the top");
+        let folders: Vec<(&str, &str)> = out.folder.folders.iter().map(|f| (f.path.as_str(), f.shown())).collect();
+        assert!(folders.contains(&("scans", "scans")), "the root's directory is a top-level folder: {folders:?}");
+        assert!(folders.contains(&(holiday.as_str(), "Holiday")), "another folder sits beside: {folders:?}");
+        assert!(!folders.iter().any(|(p, _)| *p == root), "the root folder is not a row of its own: {folders:?}");
+
+        // Walking into the root's directory, by the path a person sees.
+        w.handle_action(&event(FOLDER_EVENT, "scans"), &peers);
+        let out = w.output(&peers);
+        assert_eq!(out.cwd, "scans");
+        assert_eq!(out.folder.files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["a.pdf"]);
     }
 
     /// ⛔ **F-8, through the window**: an entity of another type inside one of
@@ -1847,7 +2132,7 @@ mod tests {
     async fn walking_into_a_folder_writes_nothing_durable() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
-        peers.seed_write(&pid, app_paths::app_save_path(APP_ID, &pid, paths::GAMES_SET, "chess"), AppSave::new("live").to_entity());
+        peers.seed_write(&pid, app_paths::app_save_path(APP_ID, &pid, CHESS), AppSave::new("live").to_entity());
         seed_work(&peers, &pid, "iade", "src/main.rs", b"fn main() {}");
         let mut w = FilesWindow::new(1, pid.clone());
         w.handle_action(&event(PLACE_EVENT, Place::Workspace.key()), &peers);
@@ -1878,15 +2163,16 @@ mod tests {
     async fn an_export_plan_names_every_file_in_the_place_with_distinct_paths() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
-        peers.seed_write(&pid, app_paths::app_save_path(APP_ID, &pid, paths::GAMES_SET, "chess"), AppSave::new("{\"a\":1}").to_entity());
-        peers.seed_write(&pid, app_paths::app_backup_path(APP_ID, &pid, paths::GAMES_SET, "chess", 5_000), AppSave::new("old").to_entity());
+        peers.seed_write(&pid, app_paths::app_save_path(APP_ID, &pid, CHESS), AppSave::new("{\"a\":1}").to_entity());
+        peers.seed_write(&pid, app_paths::app_backup_path(APP_ID, &pid, CHESS, 5_000), AppSave::new("old").to_entity());
         let w = FilesWindow::new(1, pid.clone());
         let plan = w.export_plan(&peers, Place::Saves);
         assert_eq!(
             plan,
             vec![
-                ("games-chess.json".to_string(), 0, ExportSource::Inline(b"{\"a\":1}".to_vec())),
-                ("backups/games-chess-5000.json".to_string(), 5, ExportSource::Inline(b"old".to_vec())),
+                // Named by the R12 key (`S-1`), so two publishers' `chess` stay two members.
+                (format!("{CHESS}.json"), 0, ExportSource::Inline(b"{\"a\":1}".to_vec())),
+                (format!("backups/{CHESS}-5000.json"), 5, ExportSource::Inline(b"old".to_vec())),
             ]
         );
         assert!(w.export_plan(&peers, Place::MyFiles).is_empty());
@@ -1896,8 +2182,8 @@ mod tests {
     async fn places_filter_the_rows_and_a_backup_is_removable_but_a_live_save_is_not() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
-        peers.seed_write(&pid, app_paths::app_save_path(APP_ID, &pid, paths::GAMES_SET, "chess"), AppSave::new("live").to_entity());
-        peers.seed_write(&pid, app_paths::app_backup_path(APP_ID, &pid, paths::GAMES_SET, "chess", 5), AppSave::new("old").to_entity());
+        peers.seed_write(&pid, app_paths::app_save_path(APP_ID, &pid, CHESS), AppSave::new("live").to_entity());
+        peers.seed_write(&pid, app_paths::app_backup_path(APP_ID, &pid, CHESS, 5), AppSave::new("old").to_entity());
         let mut w = FilesWindow::new(1, pid.clone());
         assert_eq!(w.output(&peers).place, Place::Saves, "opens on the first place that holds a file");
         assert_eq!(FilesWindow::new(1, pid.clone()).output(&Peers::new_direct()).place, Place::MyFiles,
@@ -1911,8 +2197,8 @@ mod tests {
         assert_eq!(out.counts.iter().find(|(p, _)| *p == Place::Saves).map(|c| c.1), Some(2));
 
         // A hand-made remove of the live save is ignored, not obeyed.
-        w.handle_action(&event(REMOVE_EVENT, &FileRef::Save { set: paths::GAMES_SET.into(), id: "chess".into() }.encode()), &peers);
-        w.handle_action(&event(REMOVE_EVENT, &FileRef::Backup { set: paths::GAMES_SET.into(), id: "chess".into(), stamp: 5 }.encode()), &peers);
+        w.handle_action(&event(REMOVE_EVENT, &FileRef::Save { key: CHESS.into() }.encode()), &peers);
+        w.handle_action(&event(REMOVE_EVENT, &FileRef::Backup { key: CHESS.into(), stamp: 5 }.encode()), &peers);
         let out = w.output(&peers);
         assert_eq!(out.rows.len(), 1, "{:?}", out.rows);
         assert!(matches!(out.rows[0].file, FileRef::Save { .. }), "the live save stays");
@@ -1927,7 +2213,7 @@ mod tests {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
         // A file in Saves, so the fallback would land there.
-        peers.seed_write(&pid, app_paths::app_save_path(APP_ID, &pid, paths::GAMES_SET, "chess"), AppSave::new("live").to_entity());
+        peers.seed_write(&pid, app_paths::app_save_path(APP_ID, &pid, CHESS), AppSave::new("live").to_entity());
 
         let mut w = FilesWindow::new(1, pid.clone());
         assert_eq!(w.output(&peers).place, Place::Saves, "the fallback would choose Saves");
@@ -1950,7 +2236,7 @@ mod tests {
     async fn the_computed_place_is_never_recorded() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
-        peers.seed_write(&pid, app_paths::app_save_path(APP_ID, &pid, paths::GAMES_SET, "chess"), AppSave::new("live").to_entity());
+        peers.seed_write(&pid, app_paths::app_save_path(APP_ID, &pid, CHESS), AppSave::new("live").to_entity());
 
         let w = FilesWindow::new(1, pid.clone());
         assert_eq!(w.output(&peers).place, Place::Saves, "the fallback ran");
@@ -1979,7 +2265,7 @@ mod tests {
     async fn a_render_during_the_hydration_round_trip_does_not_supersede_it() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
-        peers.seed_write(&pid, app_paths::app_save_path(APP_ID, &pid, paths::GAMES_SET, "chess"), AppSave::new("live").to_entity());
+        peers.seed_write(&pid, app_paths::app_save_path(APP_ID, &pid, CHESS), AppSave::new("live").to_entity());
         peers.seed_write(
             &pid,
             app_paths::window_state_path(APP_ID, &pid, 1),

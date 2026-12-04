@@ -100,7 +100,8 @@ fn saves_card(ctx: &DomCtx, view: &SavesView) -> Element {
         "",
     ]);
     for (row, name, backup_count) in &view.saves {
-        let key = format!("{}/{}", row.set, row.id);
+        // R12's state key (`S-1`) — what every event on this row names.
+        let key = row.key.clone();
         let expanded = view.focus == key;
 
         let actions = util::create_element("div");
@@ -212,8 +213,8 @@ fn backups_cell(ctx: &DomCtx, view: &SavesView, key: &str) -> Element {
     cell
 }
 
-/// "Download save file" for a save (`{set}/{id}`) or a backup
-/// (`{set}/{id}/{stamp}`) — the same words the Files window uses for the same act.
+/// "Download save file" for a save (its state key) or a backup
+/// (`{key}/{stamp}`) — the same words the Files window uses for the same act.
 fn download_button(ctx: &DomCtx, reference: &str) -> Element {
     let b = components::button_value(
         ctx,
@@ -301,12 +302,12 @@ fn import_card(ctx: &DomCtx, view: &SavesView) -> Element {
         return card;
     }
     let (table, body) = components::table(&[&crate::i18n::t("label.name", &[]), ""]);
-    for (offer_id, app_name, set, id) in &view.found {
-        // The set/id the bundle names rides in the row's tooltip rather than a
-        // column: it is what the import files by, so it must be inspectable,
-        // but it is a slug and does not deserve a column of its own.
+    for (offer_id, app_name, files_by, _id) in &view.found {
+        // What the bundle files by (its R12 key, or a pre-`S-1` bundle's id)
+        // rides in the row's tooltip rather than a column: it must be
+        // inspectable, but it is a slug and does not deserve a column.
         let name = components::td_text(app_name);
-        util::set_attr(&name, "title", &format!("{set}/{id}"));
+        util::set_attr(&name, "title", files_by);
         util::append(
             &body,
             &components::tr(vec![

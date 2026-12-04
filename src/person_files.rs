@@ -72,13 +72,33 @@
 //! them alone **where the record could have been bound by another party**.
 //!
 //! ⇒ **It does not bite here yet, and here is why, stated so it can be
-//! checked rather than believed:** every record under `files/` in this tree is
-//! written by [`place_bytes`], whose caller supplies the bytes, and **no share
-//! this host authors takes writes** — `share::policy_entries` grants `fetch` /
-//! `fetch-entities`, never `put`, on a files prefix. The day that stops being
-//! true, this paragraph is false and [`read_bytes`] needs the delivery check.
-//! **The grep is `policy_entries` + `ShareTarget::Prefix`**, and the row that
-//! owns it is `B-106`.
+//! checked rather than believed.** A record under `files/` in this tree arrives
+//! one of two ways:
+//!
+//! 1. [`place_bytes`], whose caller supplies the bytes;
+//! 2. ⚠ **since 2026-11-11, a `pull` into a folder this peer keeps**
+//!    (`crate::folder_sync`), which binds the *owner's* records. Their bytes
+//!    are held only through `file_offer::hold_from`, which fetches them **from
+//!    that owner** and verifies them by reassembly before ingest, so a kept
+//!    record's bytes were delivered by the party whose folder it is. A record
+//!    whose bytes did not arrive stays unheld, and `folder_sync` says *not
+//!    kept* instead of serving it.
+//! 3. ⚠ **since 2026-11-11 (two-way), a `pull` into a folder of OUR OWN from
+//!    a peer's kept copy of it** (`folder_sync::follow_back_for`). Those
+//!    records were bound by **another party**, which is exactly F-6's case.
+//!    What holds it: the owner follows only a copy it itself let that peer
+//!    sync (its own share, read from its own tree, never the peer's claim
+//!    alone), and the bytes come only through `hold_from` **from that peer**,
+//!    verified by reassembly — so the party that bound a record delivered its
+//!    bytes, and is one the person chose to sync with. ⇒ *Sync it with them*
+//!    **is** write authority over the folder, and its copy says so.
+//!
+//! And **no share this host authors takes writes**: `share::policy_entries`
+//! grants `fetch` / `fetch-entities`, never `put`, on a files prefix. The day
+//! either of those stops being true, this paragraph is false and
+//! [`read_bytes`] needs the delivery check. **The greps are `policy_entries` +
+//! `ShareTarget::Prefix`, and `hold_from`'s callers**; the row that owns it is
+//! `B-106`.
 //!
 //! ## Where the bytes live, and why that is not a new namespace
 //!
@@ -603,6 +623,115 @@ pub fn display_labels(folders: &[FolderEntry]) -> Vec<(String, String)> {
 }
 
 // ---------------------------------------------------------------------------
+// The root of *My files* — one of the person's folders, and nothing more
+// ---------------------------------------------------------------------------
+
+/// Entity type of the pointer naming which folder is the root of *My files*.
+/// **App tier, not the convention**: `APP-CONVENTION-FILES` has no notion of a
+/// root, so which folder this host shows at the top is this host's setting —
+/// the folder itself is an ordinary F-1 folder, shareable and syncable like any.
+pub const ROOT_POINTER_TYPE: &str = "app/entity-browser/files-root";
+
+/// `/{peer_id}/app/entity-browser/settings/files-root` — the pointer's path.
+pub fn root_pointer_path(peer_id: &str) -> String {
+    crate::app_paths::settings_path(crate::app_paths::APP_ID, peer_id, "files-root")
+}
+
+fn root_pointer_entity(folder_id: &str) -> Result<Entity, String> {
+    let data = to_ecf(&Value::Map(vec![(text("folder"), text(folder_id))]));
+    Entity::new(ROOT_POINTER_TYPE, data).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+pub(crate) fn root_pointer_entity_for_test(folder_id: &str) -> Entity {
+    root_pointer_entity(folder_id).unwrap()
+}
+
+/// The folder id a pointer names, or `None` for anything that is not one.
+pub fn root_from_entity(entity: &Entity) -> Option<String> {
+    let value = body_of(entity, ROOT_POINTER_TYPE).ok()?;
+    let id = field(&value, "folder")?.as_text()?.to_string();
+    (!id.is_empty()).then_some(id)
+}
+
+/// The root folder's id, read **synchronously** for a render.
+///
+/// ⛔ `D27`: a read of a SUBSCRIPTION — `file_kinds::watch_prefixes` carries the
+/// pointer's path (app tier, so not this module's [`watch_prefixes`]), so the Worker arm's mirror holds it while a Files window is open. A
+/// write path must not decide *there is no root* off this read; that is
+/// [`ensure_root_folder`]'s job, which reads awaited.
+pub fn root_folder_id(peers: &crate::peers::Peers, peer_id: &str) -> Option<String> {
+    peers.get_entity(peer_id, &root_pointer_path(peer_id)).as_ref().and_then(root_from_entity)
+}
+
+/// Roots this process has already resolved, and the peers whose root is being
+/// made right now. **Global, not thread-local**: native tests run multi-thread.
+static ROOTS: std::sync::Mutex<Option<std::collections::HashMap<String, String>>> = std::sync::Mutex::new(None);
+static MAKING_ROOT: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
+
+fn known_root(peer_id: &str) -> Option<String> {
+    ROOTS.lock().unwrap().as_ref().and_then(|m| m.get(peer_id).cloned())
+}
+
+/// The root of *My files*, made on first need — `S-2`: every file the person
+/// keeps is a record in one of their folders (F-1/F-2), never the legacy
+/// `user-file`.
+///
+/// ⛔⛔ **One root, even when two drops race.** Two files dropped at once both
+/// reach here before either has written the pointer; without the in-flight set
+/// each would mint a folder and the person would get two roots, one of them
+/// orphaned behind a pointer that names the other. The second caller waits for
+/// the first. The read of the pointer is **awaited** (`AP41`): a synchronous
+/// read on the Worker arm can answer from an unseeded mirror and say *no root*
+/// about a profile that has one.
+pub async fn ensure_root_folder(dispatch: &DispatchHandle, label: &str) -> Result<String, String> {
+    let peer_id = dispatch.local_peer_id();
+    once_per_peer(&peer_id, || async {
+        if let Some(id) = read_own_entity(dispatch, &root_pointer_path(&peer_id)).await?.as_ref().and_then(root_from_entity) {
+            return Ok(id);
+        }
+        let id = create_folder(dispatch, label).await?.id;
+        dispatch.put(root_pointer_path(&peer_id), root_pointer_entity(&id)?).await?;
+        Ok(id)
+    })
+    .await
+}
+
+/// The guard [`ensure_root_folder`] rests on: run `make` for `peer_id` at most
+/// once at a time, and remember what it returned. A second caller that arrives
+/// while the first is running waits for it instead of running `make` again.
+async fn once_per_peer<F, Fut>(peer_id: &str, make: F) -> Result<String, String>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<String, String>>,
+{
+    loop {
+        if let Some(id) = known_root(peer_id) {
+            return Ok(id);
+        }
+        let mine = {
+            let mut making = MAKING_ROOT.lock().unwrap();
+            making.get_or_insert_with(Default::default).insert(peer_id.to_string())
+        };
+        if mine {
+            break;
+        }
+        crate::dispatch_handle::delay_ms(25).await;
+    }
+    let made = make().await;
+    if let Ok(id) = &made {
+        ROOTS.lock().unwrap().get_or_insert_with(Default::default).insert(peer_id.to_string(), id.clone());
+    }
+    MAKING_ROOT.lock().unwrap().get_or_insert_with(Default::default).remove(peer_id);
+    made
+}
+
+/// One entity from this peer's OWN tree, read awaited (`system/tree:get`, local).
+pub(crate) async fn read_own_entity(dispatch: &DispatchHandle, path: &str) -> Result<Option<Entity>, String> {
+    tree_get(dispatch, None, path).await.map_err(|e| e.to_string())
+}
+
+// ---------------------------------------------------------------------------
 // Writing — the person's acts (F-1, F-9)
 // ---------------------------------------------------------------------------
 
@@ -1010,7 +1139,69 @@ pub async fn read_peer_folder(
     peer: &str,
     folder_id: &str,
 ) -> Result<PeerFolderListing, crate::remote_read::RemoteReadError> {
-    let root = folder_prefix(peer, folder_id);
+    walk_folder(dispatch, Some(peer), folder_id).await
+}
+
+/// [`read_peer_folder`] over **this** peer's own tree, awaited — for a spawned
+/// job that holds a dispatch handle and no `Peers` (`folder_sync`'s byte pass).
+/// A local dispatch, not `entity://{self}/…`, for [`read_own_entity`]'s reason.
+pub async fn read_own_folder(
+    dispatch: &DispatchHandle,
+    folder_id: &str,
+) -> Result<PeerFolderListing, crate::remote_read::RemoteReadError> {
+    walk_folder(dispatch, None, folder_id).await
+}
+
+/// One `system/tree:get` — at `peer`, or locally for `None`.
+async fn tree_get(
+    dispatch: &DispatchHandle,
+    peer: Option<&str>,
+    path: &str,
+) -> Result<Option<Entity>, crate::remote_read::RemoteReadError> {
+    use crate::remote_read::{classify, empty_params, resource_opts, ReadOutcome, RemoteReadError};
+    let Some(peer) = peer else {
+        let result = dispatch
+            .execute("system/tree".to_string(), "get".to_string(), empty_params(), resource_opts(path))
+            .await
+            .map_err(|detail| RemoteReadError::Unreachable { detail })?;
+        return match classify(result.status, path) {
+            ReadOutcome::Served => Ok(Some(result.result)),
+            ReadOutcome::Absent => Ok(None),
+            ReadOutcome::Refused(e) => Err(e),
+        };
+    };
+    crate::remote_read::read_entity_at(dispatch, peer, path).await
+}
+
+async fn list_keys(
+    dispatch: &DispatchHandle,
+    peer: Option<&str>,
+    prefix: &str,
+) -> Result<Vec<String>, crate::remote_read::RemoteReadError> {
+    match peer {
+        Some(peer) => crate::remote_read::list_keys_at(dispatch, peer, prefix).await,
+        None => {
+            use crate::remote_read::{classify, empty_params, resource_opts, ReadOutcome, RemoteReadError};
+            let result = dispatch
+                .execute("system/tree".to_string(), "get".to_string(), empty_params(), resource_opts(prefix))
+                .await
+                .map_err(|detail| RemoteReadError::Unreachable { detail })?;
+            match classify(result.status, prefix) {
+                ReadOutcome::Served => Ok(crate::backend_auth::parse_listing_keys(&result.result)),
+                ReadOutcome::Absent => Ok(Vec::new()),
+                ReadOutcome::Refused(e) => Err(e),
+            }
+        }
+    }
+}
+
+async fn walk_folder(
+    dispatch: &DispatchHandle,
+    peer: Option<&str>,
+    folder_id: &str,
+) -> Result<PeerFolderListing, crate::remote_read::RemoteReadError> {
+    let owner = peer.map(str::to_string).unwrap_or_else(|| dispatch.local_peer_id());
+    let root = folder_prefix(&owner, folder_id);
     // ⛔⛔ **A LISTING IS IMMEDIATE CHILDREN, SO THIS WALKS — measured, not
     // assumed.** The first version read one level and asserted the folder's
     // files; the listing came back `[".folder", "notes.md", "trip"]` and the
@@ -1031,7 +1222,7 @@ pub async fn read_peer_folder(
             out.truncated = true;
             continue;
         }
-        for key in crate::remote_read::list_keys_at(dispatch, peer, &prefix).await? {
+        for key in list_keys(dispatch, peer, &prefix).await? {
             // The listing answers a child's own segment; the path is ours to
             // build, from the prefix we asked about.
             let path = format!("{prefix}{key}");
@@ -1043,7 +1234,7 @@ pub async fn read_peer_folder(
             // refusal on the *listing* is fatal (above); a single unreadable
             // record is not, and dropping the listing for it would hide every
             // readable file.
-            let entity = crate::remote_read::read_entity_at(dispatch, peer, &path).await.ok().flatten();
+            let entity = tree_get(dispatch, peer, &path).await.ok().flatten();
             match entity.as_ref().map(read_record) {
                 Some(Ok(Record::File(record))) => {
                     out.files.push(FolderFile { rel: rel.to_string(), record })
@@ -1080,6 +1271,9 @@ pub struct SharedFolder {
     pub label: String,
     /// Does the share carry the folder's versions (F-12)?
     pub versions: bool,
+    /// The sharer's claim that this is its kept copy of somebody's folder
+    /// ([`crate::share::Share::copy_of`]). A claim, never a fact on its own.
+    pub copy_of: Option<crate::share::CopyOf>,
 }
 
 /// ⭐ **Which of `owner`'s folders are shared with `me`** — discovered through
@@ -1122,6 +1316,7 @@ pub async fn folders_shared_with(
             folder_id: folder_id.to_string(),
             label: share.title.clone(),
             versions: share.versions,
+            copy_of: share.copy_of.clone(),
         });
     }
     out.sort_by(|a, b| a.label.cmp(&b.label).then(a.folder_id.cmp(&b.folder_id)));
@@ -1296,13 +1491,13 @@ mod two_peer_tests {
             let mut wrote: Vec<(String, u32)> = Vec::new();
             for _ in 0..4 {
                 wrote.extend(sync.sync_awaited(owner).await);
-                if wrote.iter().any(|(k, _)| *k == pid_reader) {
+                if wrote.iter().any(|(k, _)| *k == crate::share::policy_key_for(&pid_reader)) {
                     break;
                 }
                 crate::dispatch_handle::delay_ms(20).await;
             }
             assert!(
-                wrote.iter().any(|(k, _)| *k == pid_reader),
+                wrote.iter().any(|(k, _)| *k == crate::share::policy_key_for(&pid_reader)),
                 "the reconcile authored no entry for the reader: {wrote:?}"
             );
 
@@ -1420,7 +1615,7 @@ mod two_peer_tests {
         for (key, status) in &wrote {
             assert!(*status < 300, "the policy write for {key} was refused: {status}");
         }
-        assert!(wrote.iter().any(|(k, _)| *k == pid_reader), "no entry for the reader: {wrote:?}");
+        assert!(wrote.iter().any(|(k, _)| *k == crate::share::policy_key_for(&pid_reader)), "no entry for the reader: {wrote:?}");
 
         // ── B dials A.
         let connect = reader.connect_peer(&pid_reader, format!("memory://{pid_owner}"));
@@ -1513,12 +1708,12 @@ mod two_peer_tests {
         let mut wrote: Vec<(String, u32)> = Vec::new();
         for _ in 0..8 {
             wrote.extend(sync.sync_awaited(&owner).await);
-            if wrote.iter().any(|(k, _)| *k == pid_reader) && wrote.iter().any(|(k, _)| *k == pid_other) {
+            if wrote.iter().any(|(k, _)| *k == crate::share::policy_key_for(&pid_reader)) && wrote.iter().any(|(k, _)| *k == crate::share::policy_key_for(&pid_other)) {
                 break;
             }
             crate::dispatch_handle::delay_ms(20).await;
         }
-        assert!(wrote.iter().any(|(k, _)| *k == pid_reader), "no entry for the reader: {wrote:?}");
+        assert!(wrote.iter().any(|(k, _)| *k == crate::share::policy_key_for(&pid_reader)), "no entry for the reader: {wrote:?}");
 
         let connect = reader.connect_peer(&pid_reader, format!("memory://{pid_owner}"));
         tokio::time::timeout(Duration::from_secs(2), connect)
@@ -1537,6 +1732,7 @@ mod two_peer_tests {
                 folder_id: mine.clone(),
                 label: "Holiday".into(),
                 versions: false,
+                copy_of: None,
             }],
             "B must find the folder shared with B — and not C's, and not the private one"
         );
@@ -1554,6 +1750,74 @@ mod two_peer_tests {
     /// **Falsify** by making `folders_shared_with_renewing` skip the renew: the
     /// second read stays `not-shared` — measured — which is the bug a person met
     /// before this existed.
+    /// Run the owner's reconcile until it has caught up with every share.
+    async fn settle(sync: &mut crate::share::ShareSync, owner: &Peers) {
+        for _ in 0..4 {
+            crate::dispatch_handle::delay_ms(20).await;
+            sync.sync_awaited(owner).await;
+        }
+    }
+
+    /// ⛔⛔ **A SECOND folder shared with a peer we already reached is found too**
+    /// — the reconcile authors the kernel's canonical policy key
+    /// (`share::policy_key_for`), not the Base58 pre-contact form the kernel
+    /// re-keys on first match and never reads again. Before that, the first
+    /// share reached the peer and every later change to what we share with them
+    /// was shadowed: a second folder, *let them keep it in sync*.
+    #[tokio::test]
+    async fn a_second_folder_shared_with_a_peer_already_reached_is_found_after_one_renew() {
+        let registry = MemoryTransportRegistry::new();
+        let (owner, pid_owner, h_a) = spawn_peer_on_registry(registry.clone());
+        let (reader, pid_reader, h_b) = spawn_peer_on_registry(registry.clone());
+        tokio::task::yield_now().await;
+        let dispatch_a = owner.dispatch_handle(&pid_owner).expect("the owner is routed");
+        let writer = owner.writer_handle_for(&pid_owner).expect("a writer");
+        let mut sync = crate::share::ShareSync::new(&owner, &pid_owner);
+        let share_one = |id: &str, label: &str| {
+            crate::share::Share::folder(
+                &pid_owner,
+                id,
+                label,
+                vec![crate::share::AudienceMember::direct(&pid_reader, NOW)],
+                NOW,
+            )
+        };
+        // ── The first folder, shared before B connects: the ordinary road.
+        let first = create_folder(&dispatch_a, "Holiday").await.expect("a folder").id;
+        crate::share::publish_share(&writer, &pid_owner, &share_one(&first, "Holiday")).expect("encodes");
+        settle(&mut sync, &owner).await;
+        tokio::time::timeout(Duration::from_secs(2), reader.connect_peer(&pid_reader, format!("memory://{pid_owner}")))
+            .await
+            .expect("connect_peer timed out")
+            .expect("connect_peer must succeed");
+        let dispatch_b = reader.dispatch_handle(&pid_reader).expect("the reader is routed");
+        let found = folders_shared_with(&dispatch_b, &pid_owner, &pid_reader).await.expect("the first share lists");
+        assert_eq!(found.len(), 1);
+
+        // ── THEN a second folder. Renewed, B must find both.
+        let second = create_folder(&dispatch_a, "Work").await.expect("a folder").id;
+        crate::share::publish_share(&writer, &pid_owner, &share_one(&second, "Work")).expect("encodes");
+        settle(&mut sync, &owner).await;
+        reader.renew_peer(&pid_reader, &pid_owner).await.expect("renew");
+        let mut ids: Vec<String> = folders_shared_with(&dispatch_b, &pid_owner, &pid_reader)
+            .await
+            .expect("both shares list")
+            .into_iter()
+            .map(|f| f.folder_id)
+            .collect();
+        ids.sort();
+        let mut want = vec![first.clone(), second.clone()];
+        want.sort();
+        assert_eq!(ids, want, "the renewed grant does not carry the second folder");
+        read_peer_folder(&dispatch_b, &pid_owner, &second)
+            .await
+            .expect("the second folder's files list — its grant reached the kernel");
+
+        for h in [h_a, h_b] {
+            h.abort();
+        }
+    }
+
     #[tokio::test]
     async fn a_folder_shared_after_the_connection_is_found_after_one_renew() {
         let registry = MemoryTransportRegistry::new();
@@ -1585,12 +1849,12 @@ mod two_peer_tests {
         let mut wrote: Vec<(String, u32)> = Vec::new();
         for _ in 0..8 {
             wrote.extend(sync.sync_awaited(&owner).await);
-            if wrote.iter().any(|(k, _)| *k == pid_reader) {
+            if wrote.iter().any(|(k, _)| *k == crate::share::policy_key_for(&pid_reader)) {
                 break;
             }
             crate::dispatch_handle::delay_ms(20).await;
         }
-        assert!(wrote.iter().any(|(k, _)| *k == pid_reader), "no entry for the reader: {wrote:?}");
+        assert!(wrote.iter().any(|(k, _)| *k == crate::share::policy_key_for(&pid_reader)), "no entry for the reader: {wrote:?}");
 
         // ── Before a renew: B holds the old grant and is refused.
         match folders_shared_with(&dispatch_b, &pid_owner, &pid_reader).await {
@@ -1694,13 +1958,13 @@ mod two_peer_tests {
         let mut wrote: Vec<(String, u32)> = Vec::new();
         for _ in 0..4 {
             wrote.extend(sync.sync_awaited(&owner).await);
-            if wrote.iter().any(|(k, _)| *k == pid_follower) {
+            if wrote.iter().any(|(k, _)| *k == crate::share::policy_key_for(&pid_follower)) {
                 break;
             }
             crate::dispatch_handle::delay_ms(20).await;
         }
         assert!(
-            wrote.iter().any(|(k, _)| *k == pid_follower),
+            wrote.iter().any(|(k, _)| *k == crate::share::policy_key_for(&pid_follower)),
             "the reconcile authored no entry for the follower: {wrote:?}"
         );
 
@@ -1928,6 +2192,54 @@ mod versioning_tests {
     use super::*;
     use crate::peers::Peers;
     use entity_handler::ExecuteOptions;
+
+    /// ⭐ The guard under [`ensure_root_folder`]: two callers that overlap run
+    /// the operation ONCE. ⚠ Measured with a `make` that yields, because a
+    /// Direct-arm dispatch completes without yielding and so cannot race in a
+    /// native test at all — the race is the Worker arm's and a browser's.
+    /// **Falsified** by deleting the in-flight wait: `ran` is 2.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn two_overlapping_callers_run_the_root_making_once() {
+        let ran = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let make = |ran: std::sync::Arc<std::sync::atomic::AtomicUsize>| move || async move {
+            ran.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            crate::dispatch_handle::delay_ms(60).await;
+            Ok::<String, String>("root-id".to_string())
+        };
+        let pid = format!("once-{}", mint_folder_id());
+        let (a, b) = tokio::join!(once_per_peer(&pid, make(ran.clone())), once_per_peer(&pid, make(ran.clone())));
+        assert_eq!((a.unwrap(), b.unwrap()), ("root-id".to_string(), "root-id".to_string()));
+        assert_eq!(ran.load(std::sync::atomic::Ordering::SeqCst), 1, "two overlapping callers ran it twice");
+    }
+
+    /// ⭐ `S-2`: a root made through the product is one ordinary folder, the
+    /// pointer names it, and a later session that has forgotten it finds the
+    /// same one in the tree rather than minting a second.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn two_racing_drops_make_one_root_and_a_fresh_session_finds_it() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let dispatch = peers.dispatch_handle(&pid).expect("the primary peer is routed");
+
+        let (a, b) = tokio::join!(
+            ensure_root_folder(&dispatch, "My files"),
+            ensure_root_folder(&dispatch, "My files")
+        );
+        let (a, b) = (a.expect("a root"), b.expect("a root"));
+        assert_eq!(a, b, "two racing callers made two roots");
+        assert_eq!(list_folders(&peers, &pid).len(), 1, "exactly one folder exists");
+        assert_eq!(root_folder_id(&peers, &pid).as_deref(), Some(a.as_str()), "the pointer names it");
+
+        // A fresh session: the process cache is gone, the tree is not.
+        ROOTS.lock().unwrap().get_or_insert_with(Default::default).remove(&pid);
+        assert_eq!(ensure_root_folder(&dispatch, "My files").await.expect("a root"), a);
+        assert_eq!(list_folders(&peers, &pid).len(), 1, "a fresh session did not mint a second root");
+
+        // And a file placed at the root is an ordinary F-2 record in it.
+        place_bytes(&dispatch, &a, "notes.txt", b"hello", None, None, None).await.expect("placed");
+        let listed = read_folder(&peers, &pid, &a);
+        assert_eq!(listed.files.iter().map(|f| f.rel.as_str()).collect::<Vec<_>>(), ["notes.txt"]);
+    }
 
     /// The version walk for a prefix, **as `revision:log` reports it** (§4.4.2).
     /// Empty when the prefix has never been committed.

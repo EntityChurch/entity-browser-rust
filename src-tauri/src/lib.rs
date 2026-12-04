@@ -560,21 +560,17 @@ async fn start_backend_peer(
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
     let host = if loopback_only { "127.0.0.1" } else { "0.0.0.0" };
-    let port = if has_running_peer { "0" } else { "4041" };
+    // **The first backend peer gets its port or does not start (2026-11-12).** It
+    // used to slide to a random port when 4041 was taken, logged at info, so the
+    // address a person paired against was sometimes 4041 and sometimes not —
+    // the same silent move the app server stopped making on 2026-09-07. Moving
+    // is now something a caller asks for (`ENTITY_BROWSER_PEER_PORT=0`), never
+    // something a bind decides. Second and later peers still take any port.
+    let port = if has_running_peer { 0 } else { peer_port()? };
     let bind_addr = format!("{host}:{port}");
-    let listener = match WebSocketListener::bind(&bind_addr).await {
-        Ok(l) => l,
-        Err(_) if bind_addr.ends_with(":4041") => {
-            // Well-known port in use — fall back to a dynamic port on the
-            // same host (same interface scope as the primary bind).
-            log::info!("Port 4041 in use, falling back to dynamic port");
-            let dynamic = format!("{host}:0");
-            WebSocketListener::bind(&dynamic)
-                .await
-                .map_err(|e| format!("Failed to bind WS listener: {}", e))?
-        }
-        Err(e) => return Err(format!("Failed to bind WS listener: {}", e)),
-    };
+    let listener = WebSocketListener::bind(&bind_addr)
+        .await
+        .map_err(|e| port_refusal("peer listener", port, PEER_PORT_VAR, &e.to_string()))?;
     let bound_addr = listener.local_addr();
     // Reported / connect address: listener.local_addr() returns the
     // bound address, which uses 0.0.0.0 when binding to all
@@ -582,8 +578,8 @@ async fn start_backend_peer(
     // substitute the loopback address for the reported value.
     let ws_addr = connectable_addr(&bound_addr);
     // The port the router is asked to forward. Parsed from the BOUND address,
-    // never from the requested one: the 4041 bind falls back to a dynamic port
-    // when it is taken, and mapping the port we wanted rather than the one we
+    // never from the requested one: a second peer, or `ENTITY_BROWSER_PEER_PORT=0`,
+    // asks for any port, and mapping the port we wanted rather than the one we
     // got would forward strangers to somebody else's listener.
     //
     // `Option`, not `unwrap_or(0)`: port 0 means "any port" to a bind and
@@ -1165,18 +1161,75 @@ fn ensure_spa_server(app: &tauri::AppHandle, spa: &SpaServer, peers: &BackendPee
             *running = Some(server);
             *spa.error.lock().unwrap() = None;
         }
+        // **At launch, a port we cannot bind STOPS the application (2026-11-11, `B-130`).**
+        // This used to record the error for one System Overview row and carry on; the
+        // operator's two browsers then loaded a six-day-old build from the process that
+        // held the port, and nothing on screen said so. A desktop that is not serving
+        // what it says it serves is not a degraded desktop, it is a wrong one.
         Err(e) => {
             log::error!("app-server: {e}");
-            *spa.error.lock().unwrap() = Some(e);
+            eprintln!("\n!! entity-browser-tauri: refusing to run. {e}\n");
+            app.exit(1);
         }
     }
 }
 
 fn start_spa_server(app: &tauri::AppHandle) -> Result<app_server::AppServer, String> {
     let handle = app.clone();
-    app_server::start(app.clone(), app_server::DEFAULT_PORT, move || {
+    let port = configured_port(APP_PORT_VAR, app_server::DEFAULT_PORT)?;
+    app_server::start(app.clone(), port, move || {
         current_node_hint(&handle.state::<BackendPeers>())
     })
+}
+
+/// The peer listener's port when nothing overrides it.
+const DEFAULT_PEER_PORT: u16 = 4041;
+/// Overrides for the two fixed ports. `0` means "any free port" — a caller
+/// asking to move, which is the only way either port moves.
+const APP_PORT_VAR: &str = "ENTITY_BROWSER_APP_PORT";
+const PEER_PORT_VAR: &str = "ENTITY_BROWSER_PEER_PORT";
+
+fn peer_port() -> Result<u16, String> {
+    configured_port(PEER_PORT_VAR, DEFAULT_PEER_PORT)
+}
+
+fn configured_port(var: &str, default: u16) -> Result<u16, String> {
+    parse_port(var, std::env::var(var).ok().as_deref(), default)
+}
+
+/// An unset variable is the default; anything set must be a port. A typo must
+/// not quietly become the default, or the person who set it tests one port and
+/// believes another.
+fn parse_port(var: &str, raw: Option<&str>, default: u16) -> Result<u16, String> {
+    match raw.map(str::trim) {
+        None | Some("") => Ok(default),
+        Some(v) => v.parse::<u16>().map_err(|_| format!("{var}={v:?} is not a port number")),
+    }
+}
+
+/// The sentence a held port produces. It names the port and the knob, because
+/// *"could not bind"* alone sends a person to the log to find out which.
+fn port_refusal(what: &str, port: u16, var: &str, cause: &str) -> String {
+    format!(
+        "the {what} could not take port {port} ({cause}). Something else is holding it — \
+         find it with `ss -ltnp 'sport = :{port}'` and stop it, or set {var} to another port \
+         (0 = any free port)."
+    )
+}
+
+/// Refuse at launch when the peer listener's port is already taken.
+///
+/// The listener itself binds later — the WebView's `ensure_system_backend`
+/// creates the peer after boot — so without this the refusal would arrive as a
+/// failed call inside the app rather than as a desktop that did not start.
+fn preflight_peer_port() -> Result<(), String> {
+    let port = peer_port()?;
+    if port == 0 {
+        return Ok(());
+    }
+    std::net::TcpListener::bind(("0.0.0.0", port))
+        .map(drop)
+        .map_err(|e| port_refusal("peer listener", port, PEER_PORT_VAR, &e.to_string()))
 }
 
 /// One identity present in the machine-wide store that Tori does not manage.
@@ -1549,6 +1602,14 @@ pub fn run() {
             // Covers a RETURNING install, whose peers are already on disk. A
             // first launch has none yet and is covered by
             // `ensure_system_backend` — see `ensure_spa_server`.
+            // Both fixed ports are checked before anything binds: a desktop
+            // that cannot listen where it says it listens refuses to run.
+            if let Err(e) = preflight_peer_port() {
+                log::error!("{e}");
+                eprintln!("\n!! entity-browser-tauri: refusing to run. {e}\n");
+                app.handle().exit(1);
+                return Ok(());
+            }
             ensure_spa_server(
                 app.handle(),
                 &app.state::<SpaServer>(),
@@ -1621,6 +1682,25 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The two fixed ports move only when asked: unset is the default, `0` is
+    /// "any port", and a typo is a refusal rather than a quiet default.
+    #[test]
+    fn a_port_override_is_a_port_or_a_refusal() {
+        assert_eq!(parse_port("V", None, 4041), Ok(4041));
+        assert_eq!(parse_port("V", Some(""), 4041), Ok(4041));
+        assert_eq!(parse_port("V", Some("0"), 4041), Ok(0));
+        assert_eq!(parse_port("V", Some(" 9000 "), 8081), Ok(9000));
+        let e = parse_port("ENTITY_BROWSER_PEER_PORT", Some("404l"), 4041).unwrap_err();
+        assert!(e.contains("ENTITY_BROWSER_PEER_PORT") && e.contains("404l"), "{e}");
+        assert!(parse_port("V", Some("70000"), 4041).is_err());
+    }
+
+    #[test]
+    fn a_held_port_names_the_port_and_the_knob() {
+        let m = port_refusal("peer listener", 4041, PEER_PORT_VAR, "Address in use");
+        assert!(m.contains("4041") && m.contains(PEER_PORT_VAR), "{m}");
+    }
 
     /// ⭐⭐ **`B-107`: the default is ENFORCE, and nothing ambiguous reaches the
     /// open posture.**

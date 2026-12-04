@@ -442,6 +442,7 @@ pub fn mint_release(
         // named here so the destructure stays exhaustive.
         files: _,
         workspace: _,
+        fs: _,
         reach: _,
         // `x-assets` → §2.3 `datasets`, placed from `assets` below rather than
         // from these names: the names alone cannot carry an index.
@@ -821,6 +822,7 @@ mod tests {
             files: true,
             assets: vec!["image".into()],
             workspace: true,
+            fs: true,
             reach: Reach {
                 connect: Some(Origins::Listed(vec!["https://mirror.example".into()])),
                 media: None,

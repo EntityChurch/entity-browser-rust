@@ -145,9 +145,10 @@ pub enum FileRef {
     /// has to carry (F-1).
     InFolder { folder: String, rel: String },
     Kept { set: String, app: String, blob_hex: String },
-    Save { set: String, id: String },
-    Backup { set: String, id: String, stamp: u64 },
-    Work { set: String, app: String, path: String },
+    /// `key` is R12's `{id}-{h}` (`S-1`) for this and the two below.
+    Save { key: String },
+    Backup { key: String, stamp: u64 },
+    Work { key: String, path: String },
     Offer { blob_hex: String },
 }
 
@@ -190,9 +191,9 @@ impl FileRef {
             FileRef::Mine { blob_hex } => app_paths::user_file_path(APP_ID, peer_id, blob_hex),
             FileRef::InFolder { folder, rel } => crate::person_files::file_path(peer_id, folder, rel),
             FileRef::Kept { set, app, blob_hex } => app_paths::app_file_path(APP_ID, peer_id, set, app, blob_hex),
-            FileRef::Save { set, id } => app_paths::app_save_path(APP_ID, peer_id, set, id),
-            FileRef::Backup { set, id, stamp } => format!("{}{stamp}", app_paths::app_backups_for(APP_ID, peer_id, set, id)),
-            FileRef::Work { set, app, path } => format!("{}{path}", app_paths::app_workspace_prefix(APP_ID, peer_id, set, app)),
+            FileRef::Save { key } => app_paths::app_save_path(APP_ID, peer_id, key),
+            FileRef::Backup { key, stamp } => app_paths::app_backup_path(APP_ID, peer_id, key, *stamp),
+            FileRef::Work { key, path } => format!("{}{path}", app_paths::app_workspace_prefix(APP_ID, peer_id, key)),
             FileRef::Offer { blob_hex } => app_paths::offer_path(APP_ID, peer_id, blob_hex),
         }
     }
@@ -209,9 +210,9 @@ impl FileRef {
             // admits, and `|` is not a control character.
             FileRef::InFolder { folder, rel } => format!("infolder|{folder}|{rel}"),
             FileRef::Kept { set, app, blob_hex } => format!("kept|{set}|{app}|{blob_hex}"),
-            FileRef::Save { set, id } => format!("save|{set}|{id}"),
-            FileRef::Backup { set, id, stamp } => format!("backup|{set}|{id}|{stamp}"),
-            FileRef::Work { set, app, path } => format!("work|{set}|{app}|{path}"),
+            FileRef::Save { key } => format!("save|{key}"),
+            FileRef::Backup { key, stamp } => format!("backup|{key}|{stamp}"),
+            FileRef::Work { key, path } => format!("work|{key}|{path}"),
             FileRef::Offer { blob_hex } => format!("offer|{blob_hex}"),
         }
     }
@@ -228,13 +229,9 @@ impl FileRef {
             "kept" => fields(3).and_then(|f| {
                 (!f[2].contains('|')).then(|| FileRef::Kept { set: f[0].clone(), app: f[1].clone(), blob_hex: f[2].clone() })
             }),
-            "save" => fields(2).and_then(|f| {
-                (!f[1].contains('|')).then(|| FileRef::Save { set: f[0].clone(), id: f[1].clone() })
-            }),
-            "backup" => fields(3).and_then(|f| {
-                Some(FileRef::Backup { set: f[0].clone(), id: f[1].clone(), stamp: f[2].parse().ok()? })
-            }),
-            "work" => fields(3).map(|f| FileRef::Work { set: f[0].clone(), app: f[1].clone(), path: f[2].clone() }),
+            "save" => fields(1).and_then(|f| (!f[0].contains('|')).then(|| FileRef::Save { key: f[0].clone() })),
+            "backup" => fields(2).and_then(|f| Some(FileRef::Backup { key: f[0].clone(), stamp: f[1].parse().ok()? })),
+            "work" => fields(2).map(|f| FileRef::Work { key: f[0].clone(), path: f[1].clone() }),
             "offer" => fields(1).and_then(|f| (!f[0].contains('|')).then(|| FileRef::Offer { blob_hex: f[0].clone() })),
             _ => None,
         }
@@ -247,7 +244,7 @@ pub struct FileRow {
     pub name: String,
     pub size: u64,
     /// Who the file belongs to, in a person's words: the app's name for a kept
-    /// file, `set/id` for a save or a workspace file. Empty for an offer.
+    /// file, the app's id for a save or a workspace file. Empty for an offer.
     pub owner: String,
     /// Epoch ms when that is known (a backup's stamp, a workspace file's mtime).
     pub when_ms: Option<u64>,
@@ -326,53 +323,53 @@ pub fn list(peers: &Peers, peer_id: &str) -> Vec<FileRow> {
     }
 
     for save in crate::apps::saves::list_all_saves(peers, peer_id) {
+        let id = save.id().to_string();
         rows.push(FileRow {
-                        name: format!("{}.json", save.id), // i18n-ignore — a file name
+            name: format!("{id}.json"), // i18n-ignore — a file name
             size: save.bytes as u64,
-            owner: format!("{}/{}", save.set, save.id), // i18n-ignore — an address
+            owner: id.clone(),
             when_ms: None,
             blob_hex: None,
-            file: FileRef::Save { set: save.set.clone(), id: save.id.clone() },
+            file: FileRef::Save { key: save.key.clone() },
         });
-        for b in crate::apps::saves::list_backups(peers, peer_id, &save.set, &save.id) {
+        for b in crate::apps::saves::list_backups(peers, peer_id, &save.key) {
             rows.push(FileRow {
-                                name: format!("{}.json", save.id), // i18n-ignore — a file name
+                name: format!("{id}.json"), // i18n-ignore — a file name
                 size: b.bytes as u64,
-                owner: format!("{}/{}", save.set, save.id), // i18n-ignore — an address
+                owner: id.clone(),
                 when_ms: Some(b.stamp_ms),
                 blob_hex: None,
-                file: FileRef::Backup { set: save.set.clone(), id: save.id.clone(), stamp: b.stamp_ms },
+                file: FileRef::Backup { key: save.key.clone(), stamp: b.stamp_ms },
             });
         }
     }
 
-    for set in crate::apps::paths::APP_SETS {
-        let prefix = format!("/{peer_id}/app/{APP_ID}/apps/{set}/work/");
-        let mut work: Vec<FileRow> = peers
-            .tree_listing(peer_id, &prefix)
-            .into_iter()
-            .filter_map(|entry| {
-                let rest = entry.path.strip_prefix(&prefix)?;
-                let (app, path) = rest.split_once('/')?;
-                if app.is_empty() || path.is_empty() {
-                    return None;
-                }
-                let file = WorkFile::from_entity(&peers.get_entity(peer_id, &entry.path)?).ok()?;
-                Some(FileRow {
-                                        name: path.to_string(),
-                    size: file.size,
-                    owner: format!("{set}/{app}"), // i18n-ignore — an address
-                    // `mtime` is Unix SECONDS (the guest's clock, as a FAT/POSIX
-                    // stamp); a row's `when_ms` is milliseconds.
-                    when_ms: (file.mtime > 0).then(|| file.mtime.saturating_mul(1000)),
-                    blob_hex: None,
-                    file: FileRef::Work { set: set.to_string(), app: app.to_string(), path: path.to_string() },
-                })
+    // Working files, one prefix per app's state key (`S-1`).
+    let work_root = format!("/{peer_id}/app/{APP_ID}/apps/work/");
+    let mut work: Vec<FileRow> = peers
+        .tree_listing(peer_id, &work_root)
+        .into_iter()
+        .filter_map(|entry| {
+            let rest = entry.path.strip_prefix(&work_root)?;
+            let (key, path) = rest.split_once('/')?;
+            if key.is_empty() || path.is_empty() {
+                return None;
+            }
+            let file = WorkFile::from_entity(&peers.get_entity(peer_id, &entry.path)?).ok()?;
+            Some(FileRow {
+                name: path.to_string(),
+                size: file.size,
+                owner: crate::apps::identity::id_of_state_key(key).unwrap_or(key).to_string(),
+                // `mtime` is Unix SECONDS (the guest's clock, as a FAT/POSIX
+                // stamp); a row's `when_ms` is milliseconds.
+                when_ms: (file.mtime > 0).then(|| file.mtime.saturating_mul(1000)),
+                blob_hex: None,
+                file: FileRef::Work { key: key.to_string(), path: path.to_string() },
             })
-            .collect();
-        work.sort_by(|a, b| a.owner.cmp(&b.owner).then(a.name.cmp(&b.name)));
-        rows.extend(work);
-    }
+        })
+        .collect();
+    work.sort_by(|a, b| a.owner.cmp(&b.owner).then(a.name.cmp(&b.name)));
+    rows.extend(work);
 
     let mut offered: Vec<FileRow> = file_offer::read_own_offers(peers, peer_id)
         .into_iter()
@@ -398,9 +395,15 @@ pub fn watch_prefixes(peer_id: &str) -> Vec<String> {
     // domain's prefix belongs here or the Worker arm's cache mirror answers
     // empty after a reload and the person's folders are "gone".
     out.extend(crate::person_files::watch_prefixes(peer_id));
+    // …and which of those folders is the root of My files (`S-2`), app tier.
+    out.push(crate::person_files::root_pointer_path(peer_id));
     for set in crate::apps::paths::APP_SETS {
         out.push(format!("/{peer_id}/app/{APP_ID}/apps/{set}/"));
     }
+    // `S-1`: saves, backups and working files keyed by R12's state key.
+    out.push(app_paths::app_saves_prefix(APP_ID, peer_id));
+    out.push(app_paths::app_backups_prefix(APP_ID, peer_id));
+    out.push(format!("/{peer_id}/app/{APP_ID}/apps/work/"));
     out
 }
 
@@ -410,16 +413,19 @@ mod tests {
     use crate::apps::format::AppSave;
     use crate::apps::paths;
 
+    /// An R12 state key for the fixtures (`S-1`).
+    const CHESS: &str = "chess-0123456789abcdef";
+
     #[test]
     fn every_ref_round_trips_through_its_encoding_and_joins_a_kind() {
         let refs = [
             FileRef::Mine { blob_hex: "00ef".into() },
             FileRef::Kept { set: "apps".into(), app: "kolibri".into(), blob_hex: "00ab".into() },
-            FileRef::Save { set: "games".into(), id: "chess".into() },
-            FileRef::Backup { set: "games".into(), id: "chess".into(), stamp: 1_700_000_000_000 },
-            FileRef::Work { set: "apps".into(), app: "alpine".into(), path: "root/notes.md".into() },
+            FileRef::Save { key: "chess-0123456789abcdef".into() },
+            FileRef::Backup { key: "chess-0123456789abcdef".into(), stamp: 1_700_000_000_000 },
+            FileRef::Work { key: "alpine-0123456789abcdef".into(), path: "root/notes.md".into() },
             // `assets::valid_key` admits `|`, so a path may carry one.
-            FileRef::Work { set: "apps".into(), app: "alpine".into(), path: "a|b/c|d".into() },
+            FileRef::Work { key: "alpine-0123456789abcdef".into(), path: "a|b/c|d".into() },
             FileRef::Offer { blob_hex: "00cd".into() },
         ];
         for r in refs {
@@ -427,11 +433,11 @@ mod tests {
             assert!(kind_for(r.type_tag()).is_some(), "{r:?} has no kind");
             assert!(!r.actions().is_empty(), "{r:?} permits nothing");
         }
-        assert_eq!(FileRef::decode("save|games"), None, "short");
-        assert_eq!(FileRef::decode("backup|games|chess|soon"), None, "stamp not a number");
-        assert_eq!(FileRef::decode("save||chess"), None, "empty field");
+        assert_eq!(FileRef::decode("backup|chess-0123456789abcdef"), None, "short");
+        assert_eq!(FileRef::decode("backup|chess-0123456789abcdef|soon"), None, "stamp not a number");
+        assert_eq!(FileRef::decode("save|"), None, "empty field");
         assert_eq!(FileRef::decode("elsewhere|x"), None, "unknown tag");
-        assert_eq!(FileRef::decode("save|games|chess|extra"), None, "too many fields");
+        assert_eq!(FileRef::decode("save|chess-0123456789abcdef|extra"), None, "too many fields");
         assert_eq!(FileRef::decode("save"), None, "no fields");
     }
 
@@ -439,8 +445,8 @@ mod tests {
     /// state out from under a running game. Only a backup is removable here.
     #[test]
     fn a_live_save_cannot_be_removed_and_a_backup_can() {
-        let live = FileRef::Save { set: "games".into(), id: "chess".into() };
-        let backup = FileRef::Backup { set: "games".into(), id: "chess".into(), stamp: 1 };
+        let live = FileRef::Save { key: "chess-0123456789abcdef".into() };
+        let backup = FileRef::Backup { key: "chess-0123456789abcdef".into(), stamp: 1 };
         assert!(!live.actions().contains(&FileAction::Remove));
         assert!(backup.actions().contains(&FileAction::Remove));
         assert!(live.actions().contains(&FileAction::DownloadSaveFile));
@@ -468,16 +474,16 @@ mod tests {
     async fn list_finds_saves_and_backups_by_type_and_skips_what_is_not_a_file() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
-        peers.seed_write(&pid, app_paths::app_save_path(APP_ID, &pid, paths::GAMES_SET, "chess"), AppSave::new("{}").to_entity());
+        peers.seed_write(&pid, app_paths::app_save_path(APP_ID, &pid, CHESS), AppSave::new("{}").to_entity());
         peers.seed_write(
             &pid,
-            app_paths::app_backup_path(APP_ID, &pid, paths::GAMES_SET, "chess", 1_700_000_000_000),
+            app_paths::app_backup_path(APP_ID, &pid, CHESS, 1_700_000_000_000),
             AppSave::new("{\"a\":1}").to_entity(),
         );
         // Under a place a file could live, but not a file type: not listed.
         peers.seed_write(
             &pid,
-            format!("/{pid}/app/{APP_ID}/apps/{}/work/alpine/notes.md", paths::APPS_SET),
+            format!("/{pid}/app/{APP_ID}/apps/work/alpine-0123456789abcdef/notes.md"),
             entity_entity::Entity::new("app/something-else", entity_ecf::to_ecf(&entity_ecf::Value::Map(vec![]))).unwrap(),
         );
         let rows = list(&peers, &pid);
@@ -495,10 +501,10 @@ mod tests {
     async fn every_listed_file_names_the_tree_path_its_entity_is_at() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
-        peers.seed_write(&pid, app_paths::app_save_path(APP_ID, &pid, paths::GAMES_SET, "chess"), AppSave::new("{}").to_entity());
+        peers.seed_write(&pid, app_paths::app_save_path(APP_ID, &pid, CHESS), AppSave::new("{}").to_entity());
         peers.seed_write(
             &pid,
-            app_paths::app_backup_path(APP_ID, &pid, paths::GAMES_SET, "chess", 1_700_000_000_000),
+            app_paths::app_backup_path(APP_ID, &pid, CHESS, 1_700_000_000_000),
             AppSave::new("{\"a\":1}").to_entity(),
         );
         let rows = list(&peers, &pid);
@@ -511,8 +517,8 @@ mod tests {
         // The rest are built by the same builders their writers call; pinned by shape.
         assert_eq!(FileRef::Mine { blob_hex: "00ef".into() }.tree_path(&pid), app_paths::user_file_path(APP_ID, &pid, "00ef"));
         assert_eq!(
-            FileRef::Work { set: "apps".into(), app: "alpine".into(), path: "root/n.md".into() }.tree_path(&pid),
-            format!("/{pid}/app/{APP_ID}/apps/apps/work/alpine/root/n.md")
+            FileRef::Work { key: "alpine-0123456789abcdef".into(), path: "root/n.md".into() }.tree_path(&pid),
+            format!("/{pid}/app/{APP_ID}/apps/work/alpine-0123456789abcdef/root/n.md")
         );
         assert_eq!(FileRef::Offer { blob_hex: "00cd".into() }.tree_path(&pid), app_paths::offer_path(APP_ID, &pid, "00cd"));
     }

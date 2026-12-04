@@ -96,8 +96,12 @@ use std::sync::{
 
 use tauri::{AppHandle, Runtime};
 
-/// The port we ask for. Matches `make serve` / `make pair-serve` so the URL a
-/// person has already seen in this project is the URL that works here.
+/// The port we ask for: **8081**, the one the operator types on every other
+/// device. For months it matched `make serve`'s, which is how a leftover dev
+/// server came to answer for the desktop twice (2026-09-07, 2026-11-11,
+/// `B-130`); `make serve` is 8480 now, so the two cannot take each other's port.
+/// (2026-11-11 moved this to 8470 on a misread ruling; the operator put it back
+/// 2026-11-12.) `ENTITY_BROWSER_APP_PORT` overrides it.
 pub const DEFAULT_PORT: u16 = 8081;
 
 /// A running SPA server. Dropping the handle stops the accept loop.

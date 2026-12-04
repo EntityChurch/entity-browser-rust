@@ -146,7 +146,7 @@ mod tests {
         // Seed a save-state entity and a non-save app entity.
         peers.seed_write(
             &pid,
-            crate::app_paths::app_save_path(crate::app_paths::APP_ID, &pid, "games", "war"),
+            crate::app_paths::app_save_path(crate::app_paths::APP_ID, &pid, "war-0123456789abcdef"),
             crate::apps::format::AppSave::new("{\"pile\":3}").to_entity(),
         );
 

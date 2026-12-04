@@ -1002,7 +1002,7 @@ fn await_server_ready(
 
 /// Tauri subprocess running with `ENTITY_BROWSER_AUTOSTART_LISTENER=1`.
 /// Boots a native backend peer with a WebSocket listener bound to
-/// 127.0.0.1:4041 (or a fallback port if 4041 is taken) and prints a
+/// 127.0.0.1 on any free port (`ENTITY_BROWSER_PEER_PORT=0`) and prints a
 /// single `ENTITY_BACKEND_LISTENER_READY peer_id=X ws_addr=Y` line to
 /// stdout. Phase 14 uses ws_addr as the ConnectPeer target.
 ///
@@ -1221,6 +1221,10 @@ fn start_tauri_listener() -> Result<Option<TauriListener>, Box<dyn std::error::E
         // default now binds 0.0.0.0 and reports the LAN IP (phone
         // pairing), but this suite asserts against a same-host connect.
         .env("ENTITY_BROWSER_LOOPBACK_ONLY", "1")
+        // Any free port for both: the operator's own desktop may be running
+        // on 8081/4041, and the desktop refuses a held fixed port.
+        .env("ENTITY_BROWSER_APP_PORT", "0")
+        .env("ENTITY_BROWSER_PEER_PORT", "0")
         .stdout(Stdio::piped())
         .stderr(Stdio::from(stderr_file))
         .spawn()
@@ -8420,12 +8424,14 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
                 }}
                 const inp = sec.querySelector('[data-field="ft-offer-input"]');
                 if (!inp) return 'no-offer-input';
-                // Two full chunks and a tail: a one-chunk offer would ingest in a
-                // single entity and prove less about the envelope crossing the
-                // worker boundary.
-                const n = 600000;
+                // Several chunks: a one-chunk offer would ingest in a single
+                // entity and prove less about the envelope crossing the worker
+                // boundary. > 2 × the 2 MiB FastCDC max, and noise rather than a
+                // pattern so the chunker finds real boundaries (B-60).
+                const n = 4500000;
                 const a = new Uint8Array(n);
-                for (let i = 0; i < n; i++) a[i] = (i * 31) % 251;
+                let x = 0x9e3779b9;
+                for (let i = 0; i < n; i++) {{ x = (Math.imul(x, 1664525) + 1013904223) >>> 0; a[i] = x >>> 24; }}
                 const f = new File([a], '{offer_name}', {{ type: 'application/octet-stream' }});
                 const dt = new DataTransfer();
                 dt.items.add(f);
@@ -22652,13 +22658,17 @@ async fn the_saves_panel_downloads_a_save_and_imports_one_from_a_file(
         (ciborium::Value::Text("id".into()), ciborium::Value::Text("war".into())),
         (ciborium::Value::Text("state".into()), ciborium::Value::Text(state.into())),
     ]), &mut bundle)?;
+    // ⭐ `S-1`: a PRE-S-1 save file (no `key`) — filed only because this profile
+    // lists exactly one publisher of `war` (R12's `rekey_decision`), under that
+    // publisher's `war-{h}`. A ref is R12's key: `war-` + 16 hex.
+    let is_war_key = |r: &str| r.strip_prefix("war-").is_some_and(|h| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()));
     assert_eq!(client.execute(&pick("games-war.entitysave", &bundle), vec![]).await?.as_str(), Some("picked"));
     let listed = poll_json(&client, &panel, ASYNC_ROUND_TRIP_BUDGET, |v| {
-        v["downloads"].as_array().is_some_and(|d| d.iter().any(|r| r.as_str() == Some("games/war")))
+        v["downloads"].as_array().is_some_and(|d| d.iter().any(|r| r.as_str().is_some_and(is_war_key)))
     }).await?;
     println!("  imported: {}", listed["downloads"]);
-    assert!(listed["downloads"].as_array().is_some_and(|d| d.iter().any(|r| r.as_str() == Some("games/war"))),
-        "the imported save is not listed with a Download save file: {listed}");
+    let war_key = listed["downloads"].as_array().and_then(|d| d.iter().filter_map(|r| r.as_str()).find(|r| is_war_key(r)).map(str::to_string))
+        .ok_or(format!("the imported save is not listed under an R12 key with a Download save file: {listed}"))?;
 
     // ── 2
     let capture = r#"
@@ -22674,15 +22684,15 @@ async fn the_saves_panel_downloads_a_save_and_imports_one_from_a_file(
         };
     "#;
     let pressed = client.execute(&format!(r#"{APPS} {capture}
-        const b = Array.from(sec.querySelectorAll('[data-field="saves-download"]')).find(b => b.getAttribute('data-save-ref') === 'games/war');
+        const b = Array.from(sec.querySelectorAll('[data-field="saves-download"]')).find(b => b.getAttribute('data-save-ref') === {wk});
         if (!b) return 'no-button'; b.click(); return 'clicked';
-    "#), vec![]).await?;
+    "#, wk = serde_json::to_string(&war_key)?), vec![]).await?;
     assert_eq!(pressed.as_str(), Some("clicked"), "{pressed}");
     let saved = poll_json(&client, "return window.__savesSaved || [];", ASYNC_ROUND_TRIP_BUDGET, |v| {
         v.as_array().and_then(|a| a.first()).and_then(|r| r.get("bytes")).and_then(|b| b.as_array()).is_some()
     }).await?;
     let first = saved.as_array().and_then(|a| a.first()).cloned().unwrap_or_default();
-    assert_eq!(first["download"].as_str(), Some("games-war.entitysave"), "{saved}");
+    assert_eq!(first["download"].as_str(), Some(format!("{war_key}.entitysave").as_str()), "{saved}");
     let downloaded: Vec<u8> = first["bytes"].as_array().map(|a| a.iter().filter_map(|n| n.as_u64()).map(|n| n as u8).collect()).unwrap_or_default();
     let decoded: ciborium::Value = ciborium::from_reader(downloaded.as_slice())
         .map_err(|e| format!("the downloaded save file is not CBOR ({} bytes): {e}", downloaded.len()))?;
@@ -22691,6 +22701,7 @@ async fn the_saves_panel_downloads_a_save_and_imports_one_from_a_file(
     assert_eq!(field("state").as_deref(), Some(state), "{decoded:?}");
     assert_eq!(field("app_name").as_deref(), Some("War"),
         "the downloaded save is named by its id, not by the catalog's name for the app: {decoded:?}");
+    assert_eq!(field("key").as_deref(), Some(war_key.as_str()), "a downloaded save file names its R12 key: {decoded:?}");
 
     // ── 3
     assert_eq!(client.execute(&pick("games-war.entitysave", &downloaded), vec![]).await?.as_str(), Some("picked"));
@@ -22704,10 +22715,10 @@ async fn the_saves_panel_downloads_a_save_and_imports_one_from_a_file(
         panic!("importing over the live save made no backup: {expanded} — panel: {now}");
     }
     let backups = poll_json(&client, &panel, ASYNC_ROUND_TRIP_BUDGET, |v| {
-        v["downloads"].as_array().is_some_and(|d| d.iter().any(|r| r.as_str().is_some_and(|s| s.starts_with("games/war/"))))
+        v["downloads"].as_array().is_some_and(|d| d.iter().any(|r| r.as_str().is_some_and(|s| s.starts_with(&format!("{war_key}/")))))
     }).await?;
     println!("  with backups expanded: {}", backups["downloads"]);
-    assert!(backups["downloads"].as_array().is_some_and(|d| d.iter().any(|r| r.as_str().is_some_and(|s| s.starts_with("games/war/")))),
+    assert!(backups["downloads"].as_array().is_some_and(|d| d.iter().any(|r| r.as_str().is_some_and(|s| s.starts_with(&format!("{war_key}/"))))),
         "the backup has no Download save file: {backups}");
 
     client.close().await.ok();
@@ -22783,7 +22794,10 @@ async fn a_file_from_this_device_is_kept_in_my_files_and_shared_only_on_purpose(
     }).await?;
     println!("  added: {added}");
     let diary = added["rows"].as_array().and_then(|r| r.iter().find(|x| x["name"].as_str() == Some("diary.txt")).cloned()).unwrap_or_default();
-    assert!(diary["ref"].as_str().is_some_and(|r| r.starts_with("mine|")), "the picked file is not in My files: {added}");
+    // ⭐ `S-2`: a record in the root folder of My files (`infolder|{folder}|{rel}`),
+    // never the legacy `user-file` (`mine|…`), and at the TOP — its rel is its name.
+    assert!(diary["ref"].as_str().is_some_and(|r| r.starts_with("infolder|") && r.ends_with("|diary.txt")),
+        "the picked file is not a root-folder record in My files: {added}");
     assert!(diary["text"].as_str().is_some_and(|t| t.contains(&format!("{} B", body.len()))), "not listed at its size: {added}");
     assert!(added["chips"]["offered"]["text"].as_str().is_some_and(|t| !t.contains('1')),
         "adding a file to My files offered it: {added}");
@@ -22918,7 +22932,8 @@ async fn a_file_from_this_device_is_kept_in_my_files_and_shared_only_on_purpose(
         return {{ path }};
     "#), vec![]).await?;
     let tree_path = shown["path"].as_str().ok_or(format!("the diary row has no Show in Entity Tree: {shown}"))?.to_string();
-    assert!(tree_path.ends_with(diary["ref"].as_str().unwrap_or("?").trim_start_matches("mine|")) && tree_path.starts_with('/'),
+    let folder = diary["ref"].as_str().unwrap_or("?").split('|').nth(1).unwrap_or("?").to_string();
+    assert!(tree_path.ends_with(&format!("/files/{folder}/diary.txt")) && tree_path.starts_with('/'),
         "the button does not name the file's own tree path: {tree_path}");
     let selected = poll_json(&client, &format!(r#"
         const layer = document.getElementById('dom-layer');
@@ -23113,12 +23128,34 @@ async fn a_save_leaves_the_files_window_as_a_file_and_comes_back_in_as_one(
     assert_eq!(refused.get("rows").and_then(|r| r.as_array()).map(|r| r.len()), Some(0),
         "refusing a non-save still added a row: {refused}");
 
-    // ── 2: a save file, built independently of the code under test
+    // ── 1b: ⛔ `S-1` — a PRE-S-1 save file (no `key`) for an app no publisher
+    // here lists is NOT filed by its id (R12/R18): refused, by name, no row.
+    let mut keyless = Vec::new();
+    ciborium::into_writer(&ciborium::Value::Map(vec![
+        (ciborium::Value::Text("set".into()), ciborium::Value::Text("games".into())),
+        (ciborium::Value::Text("id".into()), ciborium::Value::Text("chess".into())),
+        (ciborium::Value::Text("app_name".into()), ciborium::Value::Text("Chess".into())),
+        (ciborium::Value::Text("state".into()), ciborium::Value::Text("{}".into())),
+    ]), &mut keyless)?;
+    assert_eq!(client.execute(&pick("old-chess.entitysave", &keyless), vec![]).await?.as_str(), Some("picked"));
+    let unfiled = poll_json(&client, &state_of, ASYNC_ROUND_TRIP_BUDGET, |v| {
+        v.get("notice").and_then(|n| n.as_str()).is_some_and(|n| n.contains("older version"))
+    }).await?;
+    println!("  keyless: {unfiled}");
+    assert!(unfiled.get("notice").and_then(|n| n.as_str()).is_some_and(|n| n.contains("older version") && n.contains("Chess")),
+        "a key-less save file was not refused by name: {unfiled}");
+    assert_eq!(unfiled.get("rows").and_then(|r| r.as_array()).map(|r| r.len()), Some(0), "a refused save file added a row: {unfiled}");
+
+    // ── 2: a save file, built independently of the code under test. Its key is
+    // R12's `{id}-{h}`, `h` = the first 8 bytes of SHA-256 over the publisher's
+    // text, computed outside the product for a publisher nothing here lists.
+    const CHESS_KEY: &str = "chess-2dd9bd6d70cbe611"; // publisher "2KE2eTestPublisher" + 28 × "x"
     let state = r#"{"board":"e4 e5","turn":3}"#;
     let mut bundle = Vec::new();
     ciborium::into_writer(&ciborium::Value::Map(vec![
         (ciborium::Value::Text("set".into()), ciborium::Value::Text("games".into())),
         (ciborium::Value::Text("id".into()), ciborium::Value::Text("chess".into())),
+        (ciborium::Value::Text("key".into()), ciborium::Value::Text(CHESS_KEY.into())),
         (ciborium::Value::Text("app_name".into()), ciborium::Value::Text("Chess".into())),
         (ciborium::Value::Text("state".into()), ciborium::Value::Text(state.into())),
         (ciborium::Value::Text("saved_at_ms".into()), ciborium::Value::Integer(1_755_630_000_000u64.into())),
@@ -23130,7 +23167,7 @@ async fn a_save_leaves_the_files_window_as_a_file_and_comes_back_in_as_one(
     println!("  imported: {imported}");
     let rows = imported.get("rows").and_then(|r| r.as_array()).cloned().unwrap_or_default();
     assert_eq!(rows.len(), 1, "the imported save is not listed: {imported}");
-    assert_eq!(rows[0].get("ref").and_then(|s| s.as_str()), Some("save|games|chess"), "{imported}");
+    assert_eq!(rows[0].get("ref").and_then(|s| s.as_str()), Some(format!("save|{CHESS_KEY}").as_str()), "{imported}");
     assert!(rows[0].get("text").and_then(|s| s.as_str()).is_some_and(|t| t.contains(&format!("{} B", state.len()))),
         "the save is not listed at the size of the state it carries ({} B): {imported}", state.len());
     assert!(!rows[0].get("remove").and_then(|b| b.as_bool()).unwrap_or(true),
@@ -23157,7 +23194,7 @@ async fn a_save_leaves_the_files_window_as_a_file_and_comes_back_in_as_one(
         v.as_array().and_then(|a| a.first()).and_then(|r| r.get("bytes")).and_then(|b| b.as_array()).is_some()
     }).await?;
     let first = saved.as_array().and_then(|a| a.first()).cloned().unwrap_or_default();
-    assert_eq!(first.get("download").and_then(|s| s.as_str()), Some("games-chess.entitysave"),
+    assert_eq!(first.get("download").and_then(|s| s.as_str()), Some(format!("{CHESS_KEY}.entitysave").as_str()),
         "Download save file did not hand the browser a .entitysave named for the app: {saved}");
     let downloaded: Vec<u8> = first.get("bytes").and_then(|b| b.as_array())
         .map(|a| a.iter().filter_map(|n| n.as_u64()).map(|n| n as u8).collect())
@@ -23167,7 +23204,7 @@ async fn a_save_leaves_the_files_window_as_a_file_and_comes_back_in_as_one(
     let field = |k: &str| decoded.as_map().and_then(|m| m.iter().find(|(key, _)| key.as_text() == Some(k)))
         .and_then(|(_, v)| v.as_text().map(str::to_string));
     assert_eq!(field("state").as_deref(), Some(state), "the downloaded file does not carry the save's state: {decoded:?}");
-    assert_eq!((field("set").as_deref(), field("id").as_deref()), (Some("games"), Some("chess")), "{decoded:?}");
+    assert_eq!((field("id").as_deref(), field("key").as_deref()), (Some("chess"), Some(CHESS_KEY)), "{decoded:?}");
 
     // ── 4: those downloaded bytes, imported over the live save, back it up first
     assert_eq!(client.execute(&pick("games-chess.entitysave", &downloaded), vec![]).await?.as_str(), Some("picked"));
@@ -23176,7 +23213,7 @@ async fn a_save_leaves_the_files_window_as_a_file_and_comes_back_in_as_one(
     }).await?;
     println!("  imported again: {replaced}");
     let rows = replaced.get("rows").and_then(|r| r.as_array()).cloned().unwrap_or_default();
-    let backup = rows.iter().find(|r| r.get("ref").and_then(|s| s.as_str()).is_some_and(|s| s.starts_with("backup|games|chess|")));
+    let backup = rows.iter().find(|r| r.get("ref").and_then(|s| s.as_str()).is_some_and(|s| s.starts_with(&format!("backup|{CHESS_KEY}|"))));
     assert!(backup.is_some(), "importing over a live save did not back it up first: {replaced}");
     assert!(backup.and_then(|b| b.get("remove")).and_then(|b| b.as_bool()).unwrap_or(false),
         "a backup offers no Remove: {replaced}");
@@ -23200,7 +23237,7 @@ async fn a_save_leaves_the_files_window_as_a_file_and_comes_back_in_as_one(
     assert!(asked.as_str().is_some_and(|q| q.contains("chess")), "Remove did not ask first, naming the file: {asked}");
     let rows = after.get("rows").and_then(|r| r.as_array()).cloned().unwrap_or_default();
     assert_eq!(rows.len(), 1, "the backup was not removed: {after}");
-    assert_eq!(rows[0].get("ref").and_then(|s| s.as_str()), Some("save|games|chess"), "the live save must stay: {after}");
+    assert_eq!(rows[0].get("ref").and_then(|s| s.as_str()), Some(format!("save|{CHESS_KEY}").as_str()), "the live save must stay: {after}");
 
     client.close().await.ok();
     Ok(())

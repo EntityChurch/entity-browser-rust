@@ -495,7 +495,7 @@ if ss -ltn "sport = :$DISTPORT" 2>/dev/null | grep -q LISTEN; then
   echo "   Run in another slot:   make <target> RTC_SLOT=1"
   exit 1
 fi
-nohup python3 -m http.server $DISTPORT --directory dist >"$DIST_LOG" 2>&1 &
+nohup python3 -m http.server $DISTPORT --directory "${RIG_DIST:-dist}" >"$DIST_LOG" 2>&1 &
 record_pid dist $!
 sleep 1
 # And confirm it is actually up — `record_pid` records what we spawned, not what

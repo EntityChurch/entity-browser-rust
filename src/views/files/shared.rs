@@ -7,9 +7,9 @@
 //! is its own, **session-only** (it is a cache of another party's answers, not
 //! a fact about the profile), and every load carries its three outcomes apart.
 //!
-//! ⚠ **View only.** Nothing here copies into this tree: opening a file reads its
-//! bytes from the owner, now. *Keep on this device* is F-11's pull and is the
-//! next increment; until it exists this view must never say *kept*.
+//! ⚠ **Opening is view only**: a file's bytes are read from the owner, now.
+//! *Keep on this peer* is the one act that copies — F-11's pull plus the byte
+//! pass, in [`crate::folder_sync`] — and *kept* is said only off its answer.
 
 use std::collections::BTreeMap;
 
@@ -24,6 +24,14 @@ pub const SHARED_OPEN_EVENT: &str = "files_shared_open";
 /// Save one file of the open shared folder to this device (`value` = its path
 /// inside the folder).
 pub const SHARED_SAVE_EVENT: &str = "files_shared_save";
+/// ⭐ Keep the open shared folder on this peer (`value` = `"{owner}|{folder_id}"`).
+pub const KEEP_EVENT: &str = "files_keep";
+/// Sync one kept folder now (`value` = our folder id).
+pub const SYNC_NOW_EVENT: &str = "files_sync_now";
+/// Stop syncing one kept folder (`value` = our folder id). The folder stays.
+pub const STOP_KEEP_EVENT: &str = "files_stop_keep";
+/// Settle one conflict (`value` = `"{ours|theirs}|{folder_id}|{path}"`).
+pub const RESOLVE_EVENT: &str = "files_resolve";
 
 /// One remote answer, with its outcomes kept apart: a refusal is not an empty
 /// answer, and neither is a peer that never answered.
@@ -92,6 +100,8 @@ pub struct SharedOutput {
     pub owners: Vec<(String, String, Load<Vec<SharedFolder>>)>,
     /// `(the folder, what to call its owner, its listing)`.
     pub open: Option<(SharedFolder, String, Load<PeerFolderListing>)>,
+    /// ⭐ The open folder is already kept here, as this folder of ours.
+    pub open_kept_as: Option<String>,
 }
 
 impl SharedOutput {
@@ -99,6 +109,7 @@ impl SharedOutput {
         SharedOutput {
             owners: state.owners.iter().map(|(pid, load)| (pid.clone(), name(pid), load.clone())).collect(),
             open: state.open.as_ref().map(|(f, l)| (f.clone(), name(&f.owner), l.clone())),
+            open_kept_as: None,
         }
     }
 
@@ -127,7 +138,7 @@ mod tests {
     use super::*;
 
     fn folder(owner: &str, id: &str, label: &str) -> SharedFolder {
-        SharedFolder { owner: owner.into(), folder_id: id.into(), label: label.into(), versions: false }
+        SharedFolder { owner: owner.into(), folder_id: id.into(), label: label.into(), versions: false, copy_of: None }
     }
 
     #[test]

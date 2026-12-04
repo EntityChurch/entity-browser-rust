@@ -101,22 +101,46 @@ pub const SAVES_SEND_EVENT: &str = "apps_saves_send";
 pub const SAVES_SCAN_EVENT: &str = "apps_saves_scan";
 /// Pull one of those and file it. Value = the offer id.
 pub const SAVES_IMPORT_EVENT: &str = "apps_saves_import";
-/// Download a save (`"{set}/{id}"`) or a backup (`"{set}/{id}/{stamp}"`) as a
+/// Download a save (its R12 state key) or a backup (`"{key}/{stamp}"`) as a
 /// `.entitysave` file.
 pub const SAVES_DOWNLOAD_EVENT: &str = "apps_saves_download";
 /// A save file was picked from this device; its bytes wait in
 /// [`SavesUi::picked`].
 pub const SAVES_PICKED_EVENT: &str = "apps_saves_picked";
 
-/// Split a `"{set}/{id}/{stamp}"` backup reference. The id is taken from the
-/// LEFT of the last `/` so an id containing a slash cannot swallow the stamp.
-pub fn parse_backup_ref(value: &str) -> Option<(&str, &str, u64)> {
-    let (set, rest) = value.split_once('/')?;
-    let (id, stamp) = rest.rsplit_once('/')?;
-    if set.is_empty() || id.is_empty() {
+/// Split a `"{key}/{stamp}"` backup reference (`S-1`: `key` is R12's
+/// `{id}-{h}`, which holds no `/`).
+pub fn parse_backup_ref(value: &str) -> Option<(&str, u64)> {
+    let (key, stamp) = value.rsplit_once('/')?;
+    if key.is_empty() || key.contains('/') {
         return None;
     }
-    Some((set, id, stamp.parse().ok()?))
+    Some((key, stamp.parse().ok()?))
+}
+
+/// The display name of the app a state key belongs to, among the apps this
+/// profile lists — else the id the key was derived from. Display only.
+pub fn state_key_name(peers: &Peers, me: &str, key: &str) -> String {
+    resolve_launcher(peers, me)
+        .apps
+        .iter()
+        .find(|a| a.state_key() == key)
+        .map(|a| a.name.clone())
+        .unwrap_or_else(|| crate::apps::identity::id_of_state_key(key).unwrap_or(key).to_string())
+}
+
+/// Every publisher this profile lists an app with `id` from — the fact R12's
+/// `rekey_decision` needs to file a pre-`S-1` save file (exactly one, or not).
+pub fn publishers_of_id(peers: &Peers, me: &str, id: &str) -> Vec<String> {
+    let mut out: Vec<String> = resolve_launcher(peers, me)
+        .apps
+        .iter()
+        .filter(|a| a.id == id)
+        .map(|a| a.publisher.clone())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// Epoch milliseconds. Backup stamps are the only clock this window reads.
@@ -550,11 +574,11 @@ pub fn ensure_demo_workspace(peers: &Peers, peer_id: &str) {
         tracing::debug!(%why, "demo workspace: this arm cannot hold working files — nothing seeded");
         return;
     }
+    // Not in any catalog, so this profile is its publisher (R12's key needs one).
     let prefix = crate::app_paths::app_workspace_prefix(
         crate::app_paths::APP_ID,
         peer_id,
-        paths::APPS_SET,
-        APP,
+        &crate::apps::identity::state_key_segment(peer_id, APP),
     );
     // Idempotent: a save of the same bytes is the same blob and the same
     // version, but re-running it on every window open would still rewrite two
@@ -989,15 +1013,6 @@ pub fn publisher_label(peers: &Peers, me: &str, publisher: &str) -> String {
     crate::apps::sources::heading_among(publisher, origin.as_deref(), &population)
 }
 
-/// An app's display name from whichever catalog still lists it, else its id —
-/// a save outlives its catalog, and a file named by id is still a file.
-pub fn catalog_name(peers: &Peers, me: &str, set: &str, id: &str) -> String {
-    resolve_launcher(peers, me)
-        .find(&format!("{set}/{id}"))
-        .map(|a| a.name.clone())
-        .unwrap_or_else(|| id.to_string())
-}
-
 /// The grid's input: one card per app, display copies only
 /// ([`crate::dom::games::GridCard`] has why it is not an `AppEntry`).
 #[cfg(target_arch = "wasm32")]
@@ -1163,63 +1178,70 @@ impl AppWindow {
     }
 
     /// Snapshot the live save under a fresh timestamp (`saves::backup_live`).
-    fn backup_save(&self, peers: &Peers, set: &str, id: &str) {
+    fn backup_save(&self, peers: &Peers, key: &str) {
         let Some(writer) = peers.writer_handle_for(&self.peer_id) else {
             return;
         };
         use crate::apps::saves::BackupOutcome;
         // Unchanged is said rather than silently doing nothing, which reads as a
         // dead button.
-        let key = match crate::apps::saves::backup_live(peers, &writer, &self.peer_id, set, id, now_ms()) {
+        let msg = match crate::apps::saves::backup_live(peers, &writer, &self.peer_id, key, now_ms()) {
             BackupOutcome::BackedUp => "saves.backed_up",
             BackupOutcome::Unchanged => "saves.unchanged",
             BackupOutcome::NoSave => "saves.err_no_save",
         };
-        self.say(crate::i18n::t(key, &[("app", id)]));
+        self.say(crate::i18n::t(msg, &[("app", &self.app_display_name(peers, key))]));
     }
 
     /// Copy a snapshot back over the live save (`saves::restore_backup`).
-    fn restore_save(&self, peers: &Peers, set: &str, id: &str, stamp: u64) {
+    fn restore_save(&self, peers: &Peers, key: &str, stamp: u64) {
         let Some(writer) = peers.writer_handle_for(&self.peer_id) else {
             return;
         };
         // The backup list is rendered from the tree it lives in, so a missing
         // backup is reachable only if it went away between paint and click — the
         // same sentence as a missing save.
-        let key = if crate::apps::saves::restore_backup(peers, &writer, &self.peer_id, set, id, stamp) {
+        let msg = if crate::apps::saves::restore_backup(peers, &writer, &self.peer_id, key, stamp) {
             "saves.restored"
         } else {
             "saves.err_no_save"
         };
-        self.say(crate::i18n::t(key, &[("app", id)]));
+        self.say(crate::i18n::t(msg, &[("app", &self.app_display_name(peers, key))]));
     }
 
     /// Forget a snapshot, and reclaim its bytes if nothing else binds them.
-    fn drop_backup(&self, peers: &Peers, set: &str, id: &str, stamp: u64) {
+    fn drop_backup(&self, peers: &Peers, key: &str, stamp: u64) {
         let Some(writer) = peers.writer_handle_for(&self.peer_id) else {
             return;
         };
-        crate::apps::saves::drop_backup(peers, &writer, &self.peer_id, set, id, stamp);
+        crate::apps::saves::drop_backup(peers, &writer, &self.peer_id, key, stamp);
         self.say(crate::i18n::t("saves.backup_dropped", &[]));
     }
 
     /// The display name the catalogs give an app, else its id. Advisory — it
     /// rides along in a bundle so the far end can show a word rather than a
     /// slug, and is never what the far end files by.
-    fn app_display_name(&self, peers: &Peers, set: &str, id: &str) -> String {
-        catalog_name(peers, &self.peer_id, set, id)
+    fn app_display_name(&self, peers: &Peers, key: &str) -> String {
+        state_key_name(peers, &self.peer_id, key)
     }
 
     /// Hand a save or a backup to this device as a `.entitysave` file.
     fn download_save(&self, peers: &Peers, value: &str) {
-        let name_of = |set: &str, id: &str| self.app_display_name(peers, set, id);
         let bundle = match parse_backup_ref(value) {
-            Some((set, id, stamp)) => {
-                crate::apps::saves::bundle_backup(peers, &self.peer_id, set, id, &name_of(set, id), stamp)
-            }
-            None => parse_selection(value).and_then(|(set, id)| {
-                crate::apps::saves::bundle_live(peers, &self.peer_id, set, id, &name_of(set, id), now_ms())
-            }),
+            Some((key, stamp)) => crate::apps::saves::bundle_backup(
+                peers,
+                &self.peer_id,
+                key,
+                &self.app_display_name(peers, key),
+                stamp,
+            ),
+            None => crate::apps::saves::bundle_live(
+                peers,
+                &self.peer_id,
+                value,
+                &self.app_display_name(peers, value),
+                now_ms(),
+            ),
         };
         let Some(bundle) = bundle else {
             self.say(crate::i18n::t("saves.err_no_save", &[("app", value)]));
@@ -1241,7 +1263,16 @@ impl AppWindow {
     fn import_picked(&self, peers: &Peers) {
         let Some((name, bytes)) = self.saves_ui.borrow_mut().picked.take() else { return };
         let Some(writer) = peers.writer_handle_for(&self.peer_id) else { return };
-        let outcome = crate::apps::saves::import_file(peers, &writer, &self.peer_id, &name, &bytes, now_ms());
+        let me = self.peer_id.clone();
+        let outcome = crate::apps::saves::import_file(
+            peers,
+            &writer,
+            &self.peer_id,
+            &name,
+            &bytes,
+            |id| publishers_of_id(peers, &me, id),
+            now_ms(),
+        );
         self.say(outcome.message());
     }
 
@@ -1254,27 +1285,29 @@ impl AppWindow {
     /// other file this browser serves.
     #[cfg(target_arch = "wasm32")]
     fn send_save(&self, peers: &Peers, value: &str) {
-        let Some((set, id)) = parse_selection(value) else {
+        // `value` is the save's R12 state key (`S-1`).
+        let key = value;
+        if key.is_empty() {
             return;
-        };
+        }
         let target = self.saves_target(peers);
         if target.is_empty() {
             self.say(crate::i18n::t("saves.err_no_peer", &[]));
             return;
         }
-        let live =
-            crate::app_paths::app_save_path(crate::app_paths::APP_ID, &self.peer_id, set, id);
+        let live = crate::app_paths::app_save_path(crate::app_paths::APP_ID, &self.peer_id, key);
         let Some(ent) = peers.get_entity(&self.peer_id, &live) else {
-            self.say(crate::i18n::t("saves.err_no_save", &[("app", id)]));
+            self.say(crate::i18n::t("saves.err_no_save", &[("app", key)]));
             return;
         };
         let Some(dispatch) = peers.dispatch_handle(&self.peer_id) else {
             return;
         };
         let bundle = crate::apps::saves::SaveBundle {
-            set: set.to_string(),
-            id: id.to_string(),
-            app_name: self.app_display_name(peers, set, id),
+            set: String::new(),
+            id: crate::apps::identity::id_of_state_key(key).unwrap_or(key).to_string(),
+            key: key.to_string(),
+            app_name: self.app_display_name(peers, key),
             state: crate::apps::format::AppSave::from_entity(&ent).state,
             saved_at_ms: now_ms(),
         };
@@ -1323,13 +1356,16 @@ impl AppWindow {
             return;
         };
         crate::reach_keeper::global().want(&self.peer_id, &target);
+        let renew = peers.renew_peer(&self.peer_id, &target);
         let ui = self.saves_ui.clone();
         let dirty = self.watch.flag();
         ui.borrow_mut().busy = true;
         dirty.mark();
         wasm_bindgen_futures::spawn_local(async move {
             let mut found = Vec::new();
-            let said = match crate::file_offer::list_offers(&dispatch, &target).await {
+            // Renew once on a refusal: an offer made after we connected is
+            // under a grant our connection predates (`B-104`, as File Transfer).
+            let said = match crate::file_offer::list_offers_renewing(&dispatch, &target, renew).await {
                 Ok(offers) => {
                     for offer in offers
                         .iter()
@@ -1378,11 +1414,13 @@ impl AppWindow {
         let Some(writer) = peers.writer_handle_for(&self.peer_id) else {
             return;
         };
-        let key = match crate::apps::saves::import_bundle(peers, &writer, &self.peer_id, &bundle, now_ms()) {
+        let held = if bundle.key.is_empty() { publishers_of_id(peers, &self.peer_id, &bundle.id) } else { Vec::new() };
+        let msg = match crate::apps::saves::import_bundle(peers, &writer, &self.peer_id, &bundle, &held, now_ms()) {
             crate::apps::saves::ImportOutcome::ImportedReplacing => "saves.imported_replacing",
             crate::apps::saves::ImportOutcome::Imported => "saves.imported",
+            crate::apps::saves::ImportOutcome::Unattributed => "saves.import_unattributed",
         };
-        self.say(crate::i18n::t(key, &[("app", &bundle.app_name)]));
+        self.say(crate::i18n::t(msg, &[("app", &bundle.app_name)]));
     }
 
     /// Assemble and draw the Saves panel.
@@ -1401,27 +1439,30 @@ impl AppWindow {
         launcher: &crate::apps::launcher::Launcher,
         back_label: &str,
     ) {
-        let name_of = |set: &str, id: &str| -> String {
+        let name_of = |row: &crate::apps::saves::SaveRow| -> String {
             launcher
-                .find(&format!("{set}/{id}"))
+                .apps
+                .iter()
+                .find(|a| a.state_key() == row.key)
                 .map(|a| a.name.clone())
-                .unwrap_or_else(|| id.to_string())
+                .unwrap_or_else(|| row.id().to_string())
         };
 
         let saves: Vec<_> = crate::apps::saves::list_all_saves(peers, &self.peer_id)
             .into_iter()
             .map(|row| {
-                let name = name_of(&row.set, &row.id);
-                let backups = crate::apps::saves::list_backups(peers, &self.peer_id, &row.set, &row.id).len();
+                let name = name_of(&row);
+                let backups = crate::apps::saves::list_backups(peers, &self.peer_id, &row.key).len();
                 (row, name, backups)
             })
             .collect();
 
-        let backups = match parse_selection(&view.focus) {
-            Some((set, id)) if !set.is_empty() => {
-                crate::apps::saves::list_backups(peers, &self.peer_id, set, id)
-            }
-            _ => Vec::new(),
+        // `focus` is the expanded row's state key (`S-1`); a value persisted
+        // before it (`set/id`) names no save and lists nothing.
+        let backups = if view.focus.is_empty() || view.focus.contains('/') {
+            Vec::new()
+        } else {
+            crate::apps::saves::list_backups(peers, &self.peer_id, &view.focus)
         };
 
         let target = self.saves_target(peers);
@@ -1443,7 +1484,7 @@ impl AppWindow {
                 (
                     offer_id.clone(),
                     b.app_name.clone(),
-                    b.set.clone(),
+                    if b.key.is_empty() { b.id.clone() } else { b.key.clone() },
                     b.id.clone(),
                 )
             })
@@ -2068,6 +2109,7 @@ impl AppWindow {
                     .collect(),
             }),
             workspace: entry.workspace,
+            fs: entry.fs,
         })
     }
 
@@ -2189,6 +2231,8 @@ impl AppWindow {
                 bundles: release_view.bundles.clone(),
             }),
             workspace: release_view.release.requests.declares(&Service::Workspace),
+            // DRAFT 4's `folder_pick` is `x-fs`'s successor (`B-56`).
+            fs: release_view.release.requests.folder_pick.is_some(),
         }))
     }
 }
@@ -2232,6 +2276,7 @@ struct Runnable {
     files: bool,
     assets: Option<crate::apps::assets::AssetSource>,
     workspace: bool,
+    fs: bool,
 }
 
 /// How many times the Apps window asks a **retryable** failure again.
@@ -2403,20 +2448,18 @@ fn create_apps(id: WindowId, peer_id: &str, pm: &Peers) -> Box<dyn WindowView> {
     // while a player is mounted. Backups are gated with them for symmetry:
     // nothing writes one while a player is up today, and an autosave-backup
     // would otherwise arrive at exactly this bug wearing a new name.
-    for set in paths::APP_SETS {
-        pm.watch_prefix_gated(
-            &mut window.watch,
-            &window.peer_id,
-            crate::app_paths::app_saves_prefix(crate::app_paths::APP_ID, &window.peer_id, set),
-            Some(window.player_gate.clone()),
-        );
-        pm.watch_prefix_gated(
-            &mut window.watch,
-            &window.peer_id,
-            crate::app_paths::app_backups_prefix(crate::app_paths::APP_ID, &window.peer_id, set),
-            Some(window.player_gate.clone()),
-        );
-    }
+    pm.watch_prefix_gated(
+        &mut window.watch,
+        &window.peer_id,
+        crate::app_paths::app_saves_prefix(crate::app_paths::APP_ID, &window.peer_id),
+        Some(window.player_gate.clone()),
+    );
+    pm.watch_prefix_gated(
+        &mut window.watch,
+        &window.peer_id,
+        crate::app_paths::app_backups_prefix(crate::app_paths::APP_ID, &window.peer_id),
+        Some(window.player_gate.clone()),
+    );
     // ⭐⭐ **THE ORIGINS REGISTRY ITSELF — D27, and `B-76` is what made it bite.**
     //
     // This window READS `list_origins` (twice: here, to build the foreign watch
@@ -2531,6 +2574,11 @@ impl WindowView for AppWindow {
     /// Cheap by construction: one `Cell` compare per frame in the common case.
     #[cfg(target_arch = "wasm32")]
     fn tick(&mut self, _peers: &Peers) {
+        // `x-fs` watches: told off the player's own subscription, every frame,
+        // whether or not this window repaints (it does not while a player is up).
+        if let Some(listener) = self.listener.borrow().as_ref() {
+            listener.poll_fs();
+        }
         let generation = crate::refresh_ledger::retry_generation();
         if self.retry_seen.get() == generation {
             return;
@@ -2692,18 +2740,18 @@ impl WindowView for AppWindow {
 
             // -- local save management ---------------------------------------
             SAVES_BACKUP_EVENT => {
-                if let Some((set, id)) = parse_selection(value) {
-                    self.backup_save(peers, set, id);
+                if !value.is_empty() && !value.contains('/') {
+                    self.backup_save(peers, value);
                 }
             }
             SAVES_RESTORE_EVENT => {
-                if let Some((set, id, stamp)) = parse_backup_ref(value) {
-                    self.restore_save(peers, set, id, stamp);
+                if let Some((key, stamp)) = parse_backup_ref(value) {
+                    self.restore_save(peers, key, stamp);
                 }
             }
             SAVES_DROP_EVENT => {
-                if let Some((set, id, stamp)) = parse_backup_ref(value) {
-                    self.drop_backup(peers, set, id, stamp);
+                if let Some((key, stamp)) = parse_backup_ref(value) {
+                    self.drop_backup(peers, key, stamp);
                 }
             }
 
@@ -2933,18 +2981,13 @@ impl WindowView for AppWindow {
         // hash seeds the retention ring (so the host loop's first reclaim drops
         // the prior session's superseded blob — see `apps::save_retention`).
         //
-        // ⚠ **Keyed by `{set}/{id}`, which is why the set survives the
-        // cutover** (`apps::launcher::set_for_release`): a release says nothing
-        // about sets, and an app that changed set here would look for its save
-        // where nothing put one.
+        // ⭐ **Keyed by R12's `{id}-{h}`** (`S-1`): the publisher's, never the
+        // set — so a regrouping never moves a save and two publishers' same-id
+        // apps never share one.
+        let state_key = app.state_key();
         let save_ent = peers.get_entity(
             &self.peer_id,
-            &crate::app_paths::app_save_path(
-                crate::app_paths::APP_ID,
-                &self.peer_id,
-                app.set,
-                &app.id,
-            ),
+            &crate::app_paths::app_save_path(crate::app_paths::APP_ID, &self.peer_id, &state_key),
         );
         let init_save_hash = save_ent.as_ref().map(|e| e.content_hash);
         let init_state = save_ent
@@ -2980,17 +3023,15 @@ impl WindowView for AppWindow {
             // published the app (`crate::apps::workspace`).
             workspace: runnable.workspace.then(|| crate::apps::workspace::WorkspaceSource {
                 app_id: app.id.clone(),
-                prefix: crate::app_paths::app_workspace_prefix(
-                    crate::app_paths::APP_ID,
-                    &self.peer_id,
-                    app.set,
-                    &app.id,
-                ),
+                prefix: crate::app_paths::app_workspace_prefix(crate::app_paths::APP_ID, &self.peer_id, &state_key),
             }),
-            size_key: crate::window_size::size_key(TYPE_NAME, Some(&app.key())),
+            // Grants are filed under R12's key, in THIS profile's tree.
+            fs: runnable.fs.then(|| crate::app_fs::FsSource { app_key: state_key.clone(), app_name: app.name.clone() }),
+            size_key: crate::window_size::size_key(TYPE_NAME, Some(&state_key)),
+            state_key: state_key.clone(),
         };
         self.running.replace(Some(cfg.game_name.clone()));
-        self.running_key.replace(Some(format!("{}/{}", cfg.set, cfg.game_id)));
+        self.running_key.replace(Some(cfg.state_key.clone()));
         debug_assert_eq!(
             cfg.size_key,
             crate::window_size::size_key(TYPE_NAME, self.running_key.borrow().as_deref()),
@@ -3324,13 +3365,14 @@ mod tests {
     }
 
     #[test]
-    fn a_backup_reference_names_a_set_an_id_and_a_stamp() {
+    fn a_backup_reference_names_a_state_key_and_a_stamp() {
         assert_eq!(
-            parse_backup_ref("games/chess/1755630000000"),
-            Some(("games", "chess", 1_755_630_000_000))
+            parse_backup_ref("chess-0123456789abcdef/1755630000000"),
+            Some(("chess-0123456789abcdef", 1_755_630_000_000))
         );
-        assert_eq!(parse_backup_ref("games/chess"), None);
-        assert_eq!(parse_backup_ref("games/chess/not-a-stamp"), None);
+        assert_eq!(parse_backup_ref("chess-0123456789abcdef"), None);
+        assert_eq!(parse_backup_ref("chess-0123456789abcdef/not-a-stamp"), None);
+        assert_eq!(parse_backup_ref("games/chess/1755630000000"), None, "a pre-S-1 set/id ref names nothing");
         assert_eq!(parse_backup_ref(""), None);
     }
 
@@ -3347,8 +3389,8 @@ mod tests {
         let a = AppWindow::apps_window_type();
         let mut w = (a.create)(1, &pid, &peers);
 
-        let save_path =
-            crate::app_paths::app_save_path(crate::app_paths::APP_ID, &pid, paths::GAMES_SET, "chess");
+        const CHESS: &str = "chess-0123456789abcdef";
+        let save_path = crate::app_paths::app_save_path(crate::app_paths::APP_ID, &pid, CHESS);
         let fire = |w: &mut Box<dyn WindowView>, peers: &Peers, event: &str, value: &str| {
             w.handle_action(
                 &Action::WindowEvent {
@@ -3362,8 +3404,8 @@ mod tests {
 
         // Move one: a position worth keeping.
         peers.seed_write(&pid, save_path.clone(), AppSave::new("position-A").to_entity());
-        fire(&mut w, &peers, SAVES_BACKUP_EVENT, "games/chess");
-        let backups = saves::list_backups(&peers, &pid, paths::GAMES_SET, "chess");
+        fire(&mut w, &peers, SAVES_BACKUP_EVENT, CHESS);
+        let backups = saves::list_backups(&peers, &pid, CHESS);
         assert_eq!(backups.len(), 1, "one snapshot: {backups:?}");
         let stamp = backups[0].stamp_ms;
 
@@ -3378,7 +3420,7 @@ mod tests {
             &mut w,
             &peers,
             SAVES_RESTORE_EVENT,
-            &format!("games/chess/{stamp}"),
+            &format!("{CHESS}/{stamp}"),
         );
         assert_eq!(
             AppSave::from_entity(&peers.get_entity(&pid, &save_path).unwrap()).state,
@@ -3388,7 +3430,7 @@ mod tests {
         // …and the snapshot is still there: restoring is a copy, not a move, so
         // it can be done twice.
         assert_eq!(
-            saves::list_backups(&peers, &pid, paths::GAMES_SET, "chess").len(),
+            saves::list_backups(&peers, &pid, CHESS).len(),
             1
         );
 
@@ -3396,9 +3438,9 @@ mod tests {
             &mut w,
             &peers,
             SAVES_DROP_EVENT,
-            &format!("games/chess/{stamp}"),
+            &format!("{CHESS}/{stamp}"),
         );
-        assert!(saves::list_backups(&peers, &pid, paths::GAMES_SET, "chess").is_empty());
+        assert!(saves::list_backups(&peers, &pid, CHESS).is_empty());
         // Dropping a backup must not touch the live save — even when the live
         // save was restored FROM it and the two share one content blob.
         assert_eq!(

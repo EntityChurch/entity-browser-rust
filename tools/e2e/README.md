@@ -130,7 +130,7 @@ Before landing anything, run the suite unfiltered.
 
 The test starts its **own** `python3 -m http.server` on **port 8092**
 (override with `E2E_HTTP_PORT`). This is deliberately *not* 8081 —
-`make serve` uses 8081 for phone/manual testing, and the e2e is built
+`make serve` uses 8480 (8081 is the operator's own port and nothing here binds it) for phone/manual testing, and the e2e is built
 so the two can run **in parallel** without colliding. (Earlier docs
 said 8081 / "don't run make serve in parallel" — no longer true.)
 

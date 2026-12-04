@@ -54,6 +54,10 @@ impl PrivateStore {
 
 /// Keep `raw` in My files under `name`. Refuses over the offer ceiling (one
 /// number, [`MAX_OFFER_BYTES`]) before allocating anything in the store.
+// ⛔ `S-2` (2026-11-11): no product path writes a `user-file` any more — every
+// kept file is a record in one of the person's folders. Kept for the tests that
+// seed LEGACY rows, which the product still reads and lists.
+#[cfg_attr(not(test), allow(dead_code))]
 pub async fn keep(dispatch: &DispatchHandle, name: &str, raw: &[u8]) -> Result<FileOffer, String> {
     if raw.len() as u64 > MAX_OFFER_BYTES {
         return Err(file_offer::too_large_message(name, raw.len() as u64));

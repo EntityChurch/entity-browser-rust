@@ -77,7 +77,7 @@ publish that peer's tree. They are distinct steps.
 ```bash
 # Both sites → static HTML + .bin distribution, then serve:
 make site INGEST=examples/entity-demo OUT=dist/demo
-make serve                       # → http://localhost:8081/sites/
+make serve                       # → http://localhost:8480/sites/
 
 # Sites AND the feed, one publish, one signed root:
 make site INGEST=examples/entity-demo FEED=examples/entity-demo/feed OUT=dist/demo
@@ -101,7 +101,7 @@ Publishing a feed and *seeing* it are two steps, because a reader follows a
 publisher by peer id rather than by origin. After `make site-serve … FEED=…`:
 
 1. the closing output names the peer id the publish signed under;
-2. open the app at `http://localhost:8081`, open the **Feed** window;
+2. open the app at `http://localhost:8480`, open the **Feed** window;
 3. paste that peer id and follow it.
 
 The origin comes from the deployment document's `origins` map, which the publish

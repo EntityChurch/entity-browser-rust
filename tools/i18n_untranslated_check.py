@@ -61,6 +61,49 @@ LOCALES = ROOT / "locales"
 # translation-policy choice; making the list longer to get to green is the
 # failure mode it exists to prevent.
 ALLOWLIST: dict[str, str] = {
+    # ⛔ DEBT, not a policy: the operator's 2026-11-11 ruling — new strings ship
+    # English-only until the release, and the drift baseline marks them
+    # `stale`. Translate and DELETE these entries at the release sweep.
+    "saves.import_unattributed": "English-only until release (operator ruling 2026-11-11, S-1)",
+    "files.sync_share_first": "English-only until release (operator ruling 2026-11-11, B-122 keep)",
+    "files.sync_allowed": "English-only until release (operator ruling 2026-11-11, B-122 keep)",
+    "files.sync_disallowed": "English-only until release (operator ruling 2026-11-11, B-122 keep)",
+    "files.sync_on_note": "English-only until release (operator ruling 2026-11-11, B-122 keep)",
+    "files.sync_off_note": "English-only until release (operator ruling 2026-11-11, B-122 keep)",
+    "files.sync_toggle_on": "English-only until release (operator ruling 2026-11-11, B-122 keep)",
+    "files.sync_toggle_off": "English-only until release (operator ruling 2026-11-11, B-122 keep)",
+    "files.keep_here": "English-only until release (operator ruling 2026-11-11, B-122 keep)",
+    "files.kept_here": "English-only until release (operator ruling 2026-11-11, B-122 keep)",
+    "files.keep_live_only": "English-only until release (operator ruling 2026-11-11, B-122 keep)",
+    "files.keeping": "English-only until release (operator ruling 2026-11-11, B-122 keep)",
+    "files.keep_failed": "English-only until release (operator ruling 2026-11-11, B-122 keep)",
+    "files.kept_from": "English-only until release (operator ruling 2026-11-11, B-122 keep)",
+    "files.sync_now": "English-only until release (operator ruling 2026-11-11, B-122 keep)",
+    "files.syncing": "English-only until release (operator ruling 2026-11-11, B-122 keep)",
+    "files.kept_status_none": "English-only until release (operator ruling 2026-11-11, B-122 keep)",
+    "files.kept_status_current": "English-only until release (operator ruling 2026-11-11, B-122 keep)",
+    "files.kept_status_away": "English-only until release (operator ruling 2026-11-11, B-122 keep)",
+    "files.kept_status_missing": "English-only until release (operator ruling 2026-11-11, B-122 keep)",
+    "files.sync_current": "English-only until release (operator ruling 2026-11-11, B-122 keep)",
+    "files.sync_kept_not_current": "English-only until release (operator ruling 2026-11-11, B-122 keep)",
+    "files.sync_missing": "English-only until release (operator ruling 2026-11-11, B-122 keep)",
+    "files.sync_conflicts": "English-only until release (operator ruling 2026-11-11, B-122 keep)",
+    "files.conflict_row": "English-only until release (operator ruling 2026-11-11, B-122 keep)",
+    "files.conflict_keep_ours": "English-only until release (operator ruling 2026-11-11, B-122 keep)",
+    "files.conflict_keep_theirs": "English-only until release (operator ruling 2026-11-11, B-122 keep)",
+    "files.conflict_settled": "English-only until release (operator ruling 2026-11-11, B-122 keep)",
+    "files.conflict_failed": "English-only until release (operator ruling 2026-11-11, B-122 keep)",
+    "files.stop_keeping": "English-only until release (operator ruling 2026-11-11, B-122 keep)",
+    "appfs.pick_folder": "English-only until release (operator ruling 2026-11-11, B-56 x-fs picker)",
+    "appfs.pick_open": "English-only until release (operator ruling 2026-11-11, B-56 x-fs picker)",
+    "appfs.pick_save": "English-only until release (operator ruling 2026-11-11, B-56 x-fs picker)",
+    "appfs.reach_write": "English-only until release (operator ruling 2026-11-11, B-56 x-fs picker)",
+    "appfs.reach_read": "English-only until release (operator ruling 2026-11-11, B-56 x-fs picker)",
+    "appfs.choose_folder": "English-only until release (operator ruling 2026-11-11, B-56 x-fs picker)",
+    "appfs.save_here": "English-only until release (operator ruling 2026-11-11, B-56 x-fs picker)",
+    "appfs.replace": "English-only until release (operator ruling 2026-11-11, B-56 x-fs picker)",
+    "appfs.not_this_kind": "English-only until release (operator ruling 2026-11-11, B-56 x-fs picker)",
+    "files.stopped_keeping": "English-only until release (operator ruling 2026-11-11, B-122 keep)",
     # `src/i18n.rs` already states this policy where the themes are declared:
     # the descriptive words are translated, the scheme proper nouns name a
     # specific published palette and stay as written, the way a typeface would.

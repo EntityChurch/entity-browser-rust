@@ -64,6 +64,10 @@ pub struct AppEntry {
     /// [`crate::apps::workspace::MANIFEST_KEY`], `x-workspace`). A **local
     /// extension**, like `files`; `false` encodes to the pre-existing bytes.
     pub workspace: bool,
+    /// The app asks for the person's files (catalog key
+    /// [`crate::app_fs::MANIFEST_KEY`], `x-fs`; entity-apps `HOST-FILES.md`).
+    /// `false` encodes to the pre-existing bytes, like `files`.
+    pub fs: bool,
     /// The network origins the app intends to contact, per element kind
     /// ([`REACH_KEY`]). **[`crate::app_reach::Reach::DENY`] for every catalog
     /// that does not carry the key, which is every catalog shipped today** —
@@ -238,6 +242,13 @@ fn encode_entry(e: &AppEntry) -> entity_ecf::Value {
             entity_ecf::Value::Bool(true),
         ));
     }
+    // Only when TRUE, like `files`.
+    if e.fs {
+        fields.push((
+            entity_ecf::Value::Text(crate::app_fs::MANIFEST_KEY.into()),
+            entity_ecf::Value::Bool(true),
+        ));
+    }
     // Last, and only when the app declared some reach: an app that reaches no
     // network is the overwhelming majority (33 of the 37 apps `entity-apps`
     // master catalogues use no network API at all), and those must keep the
@@ -299,6 +310,7 @@ fn decode_entry(item: &ciborium::Value) -> AppEntry {
                 Some(crate::app_files::MANIFEST_KEY) => e.files = v.as_bool().unwrap_or(false),
                 Some(crate::apps::assets::MANIFEST_KEY) => e.assets = decode_bundle_names(v),
                 Some(crate::apps::workspace::MANIFEST_KEY) => e.workspace = v.as_bool().unwrap_or(false),
+                Some(crate::app_fs::MANIFEST_KEY) => e.fs = v.as_bool().unwrap_or(false),
                 Some(REACH_KEY) => {
                     e.reach = crate::app_reach::decode(v).unwrap_or(crate::app_reach::Reach::DENY)
                 }
@@ -475,6 +487,7 @@ mod tests {
                     files: true,
                     assets: vec!["guest".into(), "packages".into()],
                     workspace: true,
+                    fs: true,
                     reach: crate::app_reach::Reach::DENY,
                     requires: crate::app_reach::Requires { eval: true, ..crate::app_reach::Requires::NONE },
                 },

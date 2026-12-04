@@ -318,6 +318,8 @@ help:
 	@echo "  desktop (containerized display passthrough — Wayland/X11):"
 	@echo "    tauri-run            run the app; HOST_HOME=1 uses your real \$$HOME,"
 	@echo "                         SHARE_DIR=<dir> shares a host folder over local/files"
+	@echo "    tauri-apps-run       the desktop with the entity-apps baked in (FRESH=1: clean"
+	@echo "                         profile; APPS_SRC=<dist>, APPS_EXCLUDE= the VM apps)"
 	@echo "    host-run             run the container-built binary NATIVE (mutable hosts only)"
 	@echo "    appimage             portable self-contained AppImage (single bundle)"
 	@echo "  dist (ADR-0023 Mode 1 — the shippable artifacts):"
@@ -584,7 +586,8 @@ HOST_HOME ?=
 TAURI_RUN_ENV = $(foreach v,\
   ENTITY_BROWSER_OPEN_GRANTS ENTITY_BROWSER_ENFORCE \
   ENTITY_BROWSER_LOOPBACK_ONLY ENTITY_BROWSER_PORT_MAPPING \
-  ENTITY_BROWSER_SIGNALING_NODE ENTITY_BROWSER_AUTOSTART_LISTENER ENTITY_DATA_DIR,\
+  ENTITY_BROWSER_SIGNALING_NODE ENTITY_BROWSER_AUTOSTART_LISTENER ENTITY_DATA_DIR \
+  ENTITY_BROWSER_APP_PORT ENTITY_BROWSER_PEER_PORT,\
   $(if $($(v)),-e $(v)=$($(v)),))
 
 # Launch a WebKitGTK/GTK binary ($(1)) from INSIDE the image onto the host's
@@ -1044,7 +1047,10 @@ endif
 # and Worker (`?worker=1`) modes — capability detection at boot picks
 # Worker automatically when available and falls back to Direct on
 # failure (Stage 1B). `DEMO=1` bakes the demo apps (incl. the L5 demos).
-wasm: image
+wasm:
+	@DIST='$(DIST)' TARGET_DIR='$(TARGET_DIR)' EXTRA_RUN_ENV='$(EXTRA_RUN_ENV)' ./tools/build-lock.sh $(MAKE) --no-print-directory _wasm
+
+_wasm: image
 	$(call RUN,trunk build $(WASM_FEATURES) --dist $(DIST) && ./tools/check-dist.sh $(DIST) && ./tools/build-stamp.sh $(DIST))
 
 # Alias — `make build` is the conventional bare-box entry point across the repo group.
@@ -1054,8 +1060,12 @@ build: wasm
 # `dist-web` run the SAME frontend build through the NATIVE-aware runner —
 # one definition, so a release artifact can never be built from a different
 # frontend command than `make wasm-release` produces.
-WASM_RELEASE_CMD := trunk build --release --dist $(DIST) && ./tools/check-dist.sh $(DIST) && ./tools/build-stamp.sh $(DIST)
-wasm-release: image
+# WASM_OPT=0: skip trunk's `wasm-opt -Oz` (desktop builds; ~337 s of 419, B-130).
+WASM_RELEASE_CMD := $(if $(filter 0,$(WASM_OPT)),PATH=/src/entity-systems/$(notdir $(CURDIR))/tools/wasm-opt-off:$$PATH ,)trunk build --release --dist $(DIST) && ./tools/check-dist.sh $(DIST) && ./tools/build-stamp.sh $(DIST)
+wasm-release:
+	@DIST='$(DIST)' TARGET_DIR='$(TARGET_DIR)' EXTRA_RUN_ENV='$(EXTRA_RUN_ENV)' ./tools/build-lock.sh $(MAKE) --no-print-directory _wasm-release
+
+_wasm-release: image
 	$(call RUN,$(WASM_RELEASE_CMD))
 
 # Execute the upstream wasm-worker-protocol crate's `#[wasm_bindgen_test]`
@@ -1091,8 +1101,8 @@ wasm-measurement: image
 # socket is accessible without it — verified on this Wayland host). With no
 # display this expands empty and the Tauri phases self-skip LOUDLY
 # (display-gated in tests/e2e_worker.rs) instead of failing the suite red;
-# the port is never an issue either way (the listener falls back to a
-# dynamic port when 4041 is taken, and the test reads ws_addr from the
+# the port is never an issue either way (the test launches the desktop with
+# both ENTITY_BROWSER_*_PORT=0 — any free port — and reads ws_addr from the
 # READY line).
 E2E_DISPLAY_ARGS = $(shell \
   if [ -n "$$WAYLAND_DISPLAY" ] && [ -S "$$XDG_RUNTIME_DIR/$$WAYLAND_DISPLAY" ]; then \
@@ -2099,7 +2109,7 @@ endif
 	 else echo ">>> e2e-webrtc-feed: FAIL (rc=$$rc) — read the via line FIRST: entries served by 'feed.via.published' is this gate working, not failing"; fi; \
 	 exit $$rc
 
-FILE_SIZE ?= 700000
+FILE_SIZE ?= 4500000
 e2e-webrtc-file:
 	@command -v podman >/dev/null 2>&1 || { echo ">>> e2e-webrtc-file SKIPPED: podman not found on host"; exit 0; }
 ifneq ($(strip $(BUILD)),)
@@ -2120,6 +2130,35 @@ endif
 # again on the SAME connection (connect:renew under it — B-104), opens it, saves
 # the file. Window-only: no Shell verb, no hand-built grant.
 .PHONY: e2e-webrtc-shared-folder
+# The operator's sentence end to end (`B-130`, HANDOFF-2026-11-11-f next-ready 1):
+# two browsers loaded the way the desktop's app server hands them out, meeting
+# in Peer Connections (no Shell), a folder shared and kept, Wordsmith saving on
+# A through `x-fs`, B opening and editing its kept copy, and A's still-open app
+# reloading with B's words. Needs a dist that CARRIES THE APPS, built here with
+# the desktop's own publish settings (BUILD=1), into $(DOC_DIST) so dist/ is
+# untouched.
+#   make e2e-webrtc-doc-app BUILD=1 DIST_PAIR_OK=1    build + run
+#   DOC_APP=notebook|spreadsheets|code-editor          another DocLink app
+DOC_DIST ?= dist-docflow
+.PHONY: e2e-webrtc-doc-app
+e2e-webrtc-doc-app:
+	@command -v podman >/dev/null 2>&1 || { echo ">>> e2e-webrtc-doc-app SKIPPED: podman not found on host"; exit 0; }
+ifneq ($(strip $(BUILD)),)
+	@$(MAKE) --no-print-directory wasm DIST=$(DOC_DIST)
+	@python3 tools/apps-slim.py $(APPS_SRC) $(APPS_SLIM)-docflow $(APPS_EXCLUDE)
+	@$(MAKE) --no-print-directory site OUT=$(DOC_DIST) APPS_DIST=$(APPS_SLIM)-docflow NO_SITES=1 DEPLOY_CONFIG=1 SURFACE=chrome ALLOW_DIRTY=1; rc=$$?; rm -rf $(APPS_SLIM)-docflow; exit $$rc
+endif
+	@test -f $(DOC_DIST)/entity-worker_bg.wasm || { echo "!! $(DOC_DIST)/ not built — run 'make e2e-webrtc-doc-app BUILD=1'"; exit 1; }
+	@./tools/dist-pair-check.sh $(DOC_DIST) --strict
+	@echo ">>> e2e-webrtc-doc-app: two browsers, Peer Connections, Files, $${DOC_APP:-wordsmith} — the whole sentence"
+	@bash tools/e2e/webrtc-rung1/rung1_repro.sh teardown >/dev/null 2>&1 || true
+	@rc=0; RIG_DIST=$(DOC_DIST) SPIKE=spike_doc_app_round_trip.py SPIKE_ARGS="" \
+	   bash tools/e2e/webrtc-rung1/rung1_repro.sh || rc=$$?; \
+	 bash tools/e2e/webrtc-rung1/rung1_repro.sh teardown >/dev/null 2>&1 || true; \
+	 echo; if [ $$rc -eq 0 ]; then echo ">>> e2e-webrtc-doc-app: PASS"; \
+	 else echo ">>> e2e-webrtc-doc-app: FAIL (rc=$$rc) — the checks table names the step"; fi; \
+	 exit $$rc
+
 e2e-webrtc-shared-folder:
 	@command -v podman >/dev/null 2>&1 || { echo ">>> e2e-webrtc-shared-folder SKIPPED: podman not found on host"; exit 0; }
 ifneq ($(strip $(BUILD)),)
@@ -2184,8 +2223,8 @@ endif
 #   · `ENGINE_B=chrome` — MIXED, not Chrome↔Chrome. A same-engine pair of either
 #     kind agrees with itself; the ceiling that bit us is the one two DIFFERENT
 #     engines negotiate, and it is also what a phone talking to a laptop is.
-#   · `FILE_SIZE` defaults to the operator's actual file (6.5 MB, 26 chunks),
-#     not the 700 000 the Firefox gate uses. That spans several `GET_BATCH_SIZE`
+#   · `FILE_SIZE` defaults to the operator's actual file (6.5 MB, several FastCDC chunks),
+#     not the 700 000 the Firefox gate uses. That spans more than one `file_offer::FETCH_BATCH`
 #     batches, so it exercises repeated multi-megabyte responses rather than one.
 #
 # Slower and heavier than the Firefox gate (it pulls a second Selenium image and
@@ -2359,7 +2398,10 @@ endif
 # worker-mode automatically via capability detection. Tracked in
 # WORKER-MODE-LIVING-DOC §3.6.
 TAURI_WASM ?= wasm
-tauri: $(TAURI_WASM)
+tauri:
+	@DIST='$(DIST)' TARGET_DIR='$(TARGET_DIR)' EXTRA_RUN_ENV='$(EXTRA_RUN_ENV)' ./tools/build-lock.sh $(MAKE) --no-print-directory _tauri
+
+_tauri: $(TAURI_WASM)
 	# Re-embed the freshly-built frontend. `tauri::generate_context!()`
 	# (src-tauri/src/lib.rs) reads ../dist at macro-expansion time, but
 	# cargo's incremental compiler can't see that dependency — so when only
@@ -2379,7 +2421,7 @@ tauri: $(TAURI_WASM)
 # Host needs only make + podman (webkit2gtk lives in the image); it does need a
 # display to present the window (Wayland or X11). rm -rf .tauri-home for a fresh
 # cold-boot profile. See the RUN_GUI macro for the passthrough mechanics.
-tauri-run: tauri
+tauri-run: tauri-port-preflight tauri
 	$(call RUN_GUI,./src-tauri/target/debug/entity-browser-tauri)
 
 # Build in the container, RUN NATIVELY on the host — the conventional desktop
@@ -2394,7 +2436,7 @@ tauri-run: tauri
 # Kinoite) you can't layer a lib onto the host cheaply — there, don't use this;
 # use `make tauri-run HOST_HOME=1` (the container supplies webkit like a Flatpak,
 # HOST_HOME gives it your real filesystem). This target is for mutable hosts.
-host-run: tauri
+host-run: tauri-port-preflight tauri
 	@if ! ldconfig -p 2>/dev/null | grep -q libwebkit2gtk-4.1.so.0; then \
 	  echo "native run needs the WebKitGTK 4.1 runtime the binary links against."; \
 	  if [ -f /run/ostree-booted ]; then \
@@ -2548,8 +2590,11 @@ SITE_ARM_FLAG = $(if $(VERIFY),,$(if $(INGEST),--ingest=$(INGEST_STAGE),$(if $(D
 APPS_STAGED_FLAG   = $(if $(APPS_DIST),--ingest-apps=$(APPS_STAGE),)
 FEED_STAGED_FLAG   = $(if $(FEED),--ingest-feed=$(FEED_STAGE),)
 GATHER_STAGED_FLAG = $(foreach g,$(GATHER),--gather=$(call gather_peer,$(g))@$(GATHER_STAGE)/$(call gather_peer,$(g)))
-tauri-bundle: EXTRA_RUN_ENV := -e ENTITY_DATA_DIR=/src/entity-systems/$(notdir $(CURDIR))/$(PUBLISH_DATA_DIR)
-tauri-bundle: wasm-release
+_tauri-bundle: EXTRA_RUN_ENV := -e ENTITY_DATA_DIR=/src/entity-systems/$(notdir $(CURDIR))/$(PUBLISH_DATA_DIR)
+tauri-bundle:
+	@DIST='$(DIST)' TARGET_DIR='$(TARGET_DIR)' EXTRA_RUN_ENV='$(EXTRA_RUN_ENV)' ./tools/build-lock.sh $(MAKE) --no-print-directory _tauri-bundle
+
+_tauri-bundle: wasm-release
 	@mkdir -p $(PUBLISH_DATA_DIR)
 	$(stage_publish_sources)
 	$(call RUN,cargo run --quiet --bin entity-browser -- publish dist $(SITE_ARM_FLAG) $(APPS_STAGED_FLAG) $(FEED_STAGED_FLAG) $(GATHER_STAGED_FLAG) $(if $(LIVE),--live=$(LIVE),) --deployment-config $(if $(REGISTRY_PIN),--registry-pin=$(REGISTRY_PIN),) $(REGISTER_ORIGIN_FLAGS) $(if $(ALLOW_OUT_OF_SET_LINKS),--allow-out-of-set-links,) $(if $(SURFACE),--surface=$(SURFACE),) $(if $(WINDOW_TYPE),--window-type=$(WINDOW_TYPE),) $(if $(WINDOW_TARGET),--window-target=$(WINDOW_TARGET),) $(if $(LOCKED),--locked,) $(if $(CONFIG_SITE),--config-site=$(CONFIG_SITE),) $(if $(SET_HOME),--set-home,) $(if $(IDENTITY_SEED),--identity-seed=$(IDENTITY_SEED),) $(if $(DEMO_IDENTITY),--demo-identity,))
@@ -2560,6 +2605,40 @@ tauri-bundle: wasm-release
 	@echo "Launch: make tauri-bundle-run  (or run the binary directly on a desktop session)"
 
 tauri-bundle-run: tauri-bundle
+	$(call RUN_GUI,./src-tauri/target/debug/entity-browser-tauri)
+
+# The desktop with the entity-apps baked in — the apps demo in one command.
+# Rendezvous and the app server are on by default (memory/desktop-tauri), so a
+# browser on another machine opens the URL System Overview shows and gets the
+# same apps.
+#
+#   make tauri-apps-run            build + launch
+#   make tauri-apps-run FRESH=1    from a clean desktop profile (.tauri-home)
+#   make tauri-apps                build only
+#
+# APPS_EXCLUDE drops the VM apps: the full dist is 1.6 GB, 1.4 GB of it their
+# disk images, and baking that in OOMs the build container (rustc SIGKILL,
+# 2026-11-11). Set APPS_EXCLUDE= to try the full set on a bigger CAP_MEM.
+APPS_SRC     ?= ../../<archive-tree>/entity-apps/dist
+APPS_EXCLUDE ?= eterm 9front reactos alpine tinycore tinkeros nix
+APPS_SLIM    := .apps-slim
+.PHONY: tauri-apps tauri-apps-run tauri-port-preflight _tauri-apps _tauri-bundle _tauri _wasm _wasm-release
+# Refuse BEFORE the multi-minute build if the app-server port is held — the
+# desktop will not serve there, and a visitor gets whatever holds it instead
+# (2026-11-11: a six-day-old dist-site container; tools/port-preflight.sh).
+# Listed first so a serial make checks it before building anything.
+tauri-port-preflight:
+	@./tools/port-preflight.sh $(or $(ENTITY_BROWSER_APP_PORT),8081) $(or $(ENTITY_BROWSER_PEER_PORT),4041)
+tauri-apps:
+	@DIST='$(DIST)' TARGET_DIR='$(TARGET_DIR)' EXTRA_RUN_ENV='$(EXTRA_RUN_ENV)' ./tools/build-lock.sh $(MAKE) --no-print-directory _tauri-apps
+
+_tauri-apps:
+	@python3 tools/apps-slim.py $(APPS_SRC) $(APPS_SLIM) $(APPS_EXCLUDE)
+	$(MAKE) tauri-bundle APPS_DIST=$(APPS_SLIM) NO_SITES=1 SURFACE=chrome WASM_OPT=$(or $(WASM_OPT),0)
+	@rm -rf $(APPS_SLIM)
+
+tauri-apps-run: tauri-port-preflight tauri-apps
+	$(if $(FRESH),rm -rf $(TAURI_HOME),)
 	$(call RUN_GUI,./src-tauri/target/debug/entity-browser-tauri)
 
 # Regenerate the compute-program fixture bundles (assets/programs/*.json)
@@ -3067,7 +3146,7 @@ registry: image
 # `.bin`) INTO `dist/` itself with the live banner pointed at the SPA, then
 # serves `dist/` on a SINGLE port:
 #
-#   ▶ live entity browser (the SPA)  → http://localhost:PORT/              (default 8081)
+#   ▶ live entity browser (the SPA)  → http://localhost:PORT/              (default 8480)
 #   ▶ static published sites         → http://localhost:PORT/sites/        (same origin)
 #
 # Same origin: the SPA owns `/`, the static projection owns `/sites/…` (its
@@ -3078,7 +3157,7 @@ registry: image
 # link" share controls round-trip the other way. Publishing into `dist/` writes
 # only `sites/`, `content/`, `<peer>/` — it never touches the SPA's index.html
 # or bundles.
-#   PORT=<n>   the one serve + banner port (default 8081)
+#   PORT=<n>   the one serve + banner port (default 8480)
 #   LIVE=<origin>  ADVANCED. Default EMPTY = same-origin: the published config
 #                  and the static→live banner are RELATIVE, so the SAME `dist/`
 #                  works at localhost here AND dropped on any CDN/R2 ROOT with no
@@ -3086,7 +3165,7 @@ registry: image
 #                  Set LIVE=https://host ONLY to pin a deliberate cross-origin
 #                  banner. NEVER set LIVE=http://localhost for a bundle you ship
 #                  (it serves a content-less shell off your machine — guarded).
-PORT ?= 8081
+PORT ?= 8480
 LIVE ?=
 # The serving target (site-serve) publishes into an ISOLATED
 # copy of the SPA bundle here — NOT the shared, git-ignored `dist/`. `make wasm`

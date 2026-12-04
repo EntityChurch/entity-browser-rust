@@ -201,6 +201,13 @@ impl LauncherApp {
         format!("{}/{}", self.set, self.id)
     }
 
+    /// ⭐ R12's state key, `{id}-{h}` — what this app's saves, backups,
+    /// workspace and window size hang off (`S-1`). A function of `{publisher,
+    /// id}` only: never the set, never the release.
+    pub fn state_key(&self) -> String {
+        crate::apps::identity::state_key_segment(&self.publisher, &self.id)
+    }
+
     /// `"{set}/{id}@{publisher}"` — **what names ONE app when several
     /// publishers are listed** (R1: *two publishers' apps with the same `id`
     /// are different apps*).

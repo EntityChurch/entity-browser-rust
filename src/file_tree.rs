@@ -170,6 +170,34 @@ pub fn label_folders(root: &mut Folder, folders: &[(String, String)]) {
     root.folders.sort_by(|a, b| a.shown().cmp(b.shown()));
 }
 
+/// ⭐ `S-2`: **the root of *My files* is one of the person's folders, and its
+/// contents ARE the top of the place.** A file at `{root}/notes.txt` is shown at
+/// the top as `notes.txt`; a directory `{root}/trip` is the top-level `trip`.
+/// Directory-tree semantics: there is a root, and files are in it — the folder
+/// that holds them is not a row of its own.
+///
+/// Paths are rebased so a crumb, `cwd` and [`Folder::at`] all speak the path a
+/// person sees. The other folders stay where they are, beside the root's own
+/// files.
+pub fn lift_root(tree: &mut Folder, root_id: &str) {
+    let Some(i) = tree.folders.iter().position(|f| f.name == root_id) else { return };
+    let mut root = tree.folders.remove(i);
+    let prefix = format!("{root_id}/");
+    fn rebase(f: &mut Folder, prefix: &str) {
+        for sub in &mut f.folders {
+            if let Some(rest) = sub.path.strip_prefix(prefix) {
+                sub.path = rest.to_string();
+            }
+            rebase(sub, prefix);
+        }
+    }
+    rebase(&mut root, &prefix);
+    tree.folders.append(&mut root.folders);
+    tree.files.append(&mut root.files);
+    tree.folders.sort_by(|a, b| a.shown().cmp(b.shown()));
+    tree.files.sort_by(|a, b| a.name.cmp(&b.name).then(a.when_ms.cmp(&b.when_ms)));
+}
+
 /// The path a row occupies **within its place** — *the file's own path*, and
 /// nothing else.
 ///
@@ -358,11 +386,8 @@ mod tests {
             owner: format!("{set}/{app}"),
             when_ms: None,
             blob_hex: None,
-            file: FileRef::Work {
-                set: set.to_string(),
-                app: app.to_string(),
-                path: path.to_string(),
-            },
+            // Any key will do here: the tree is derived from the PATH.
+            file: FileRef::Work { key: format!("{set}-{app}"), path: path.to_string() },
         }
     }
 
@@ -434,11 +459,7 @@ mod tests {
         // press acts on.
         assert_eq!(
             src.files[0].file,
-            FileRef::Work {
-                set: "apps".into(),
-                app: "iade".into(),
-                path: "src/main.rs".into()
-            }
+            FileRef::Work { key: "apps-iade".into(), path: "src/main.rs".into() }
         );
         // …and the app it belongs to is still on the row, which is what makes
         // dropping the `{set}/{app}` folders safe.
@@ -507,7 +528,7 @@ mod tests {
                 owner: "games/chess".into(),
                 when_ms: None,
                 blob_hex: None,
-                file: FileRef::Save { set: "games".into(), id: "chess".into() },
+                file: FileRef::Save { key: "chess-0123456789abcdef".into() },
             },
             FileRow {
                 name: "shared.txt".into(),

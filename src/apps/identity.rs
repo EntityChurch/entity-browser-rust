@@ -107,6 +107,18 @@ pub fn state_key_segment(publisher: &str, id: &str) -> String {
     format!("{id}-{}", publisher_digest(publisher))
 }
 
+/// The app `id` a state key was derived from — for display only (a Saves row
+/// names `chess`, not `chess-1a2b…`). `None` for anything not of R12's shape.
+///
+/// ⚠ **Never the inverse for routing**: `-` is legal inside an id, so this
+/// strips exactly the fixed-width `-{16 hex}` tail and nothing else, and a
+/// caller that needs the app must carry the KEY, not this.
+pub fn id_of_state_key(key: &str) -> Option<&str> {
+    let (id, h) = key.rsplit_once('-')?;
+    (h.len() == 16 && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) && !id.is_empty())
+        .then_some(id)
+}
+
 /// R12's `h` on its own — the publisher half of the key.
 ///
 /// Separate from [`state_key_segment`] because a host that wants to ask *"is

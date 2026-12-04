@@ -151,8 +151,9 @@ impl FileTransferWindow {
         let ticket = cache.begin_offers();
         let dirty = self.watch.flag();
         let target = target.to_string();
+        let renew = peers.renew_peer(&self.peer_id, &target);
         wasm_bindgen_futures::spawn_local(async move {
-            match crate::file_offer::list_offers(&dispatch, &target).await {
+            match crate::file_offer::list_offers_renewing(&dispatch, &target, renew).await {
                 // An EMPTY answer is applied too, and that is the point: a peer
                 // that withdrew an offer answers with a shorter list, and a
                 // cache that only merges would keep showing the file it just

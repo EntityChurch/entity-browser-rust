@@ -102,7 +102,7 @@ make wasm          # WASM debug → dist/   ← MANDATORY after every change
 make build-pair    # which two commits is this build made of — and is dist/ made of them?
                    # **BRACKET EVERY MEASUREMENT CAMPAIGN WITH IT** (the false regression
                    # that earned it: memory/build-and-release)
-make serve         # serve dist/ on :8081. Every serve target goes through
+make serve         # serve dist/ on :8480. Every serve target goes through
                    # `tools/cors-serve.py`, never `python3 -m http.server`
 make tauri-run     # build WASM + Tauri, launch with stdout logs (active desktop path)
 make e2e-grid      # FRESH Selenium node, correctly configured. Run this FIRST
@@ -222,6 +222,7 @@ new area file, not for an appendix here.
 - ⭐ `person_files.rs` — **the person's files at the convention's address** (`APP-CONVENTION-FILES`:
   `files/{id}/` + `.folder`, `B-106`). The records, the id, F-2/F-3/F-4/F-8. Written BESIDE the two
   below; nothing is migrated yet.
+- ⭐ `folder_sync.rs` — **keep a shared folder on this peer** (`B-122`): `pull` + a byte pass; *kept* only off the bytes.
 - `file_kinds.rs` + `user_files.rs` + `kept_files.rs` — the File Manager's legacy model. **Its
   *private* vs *shared* is a second permission system (AP57)** — three types with one body, three
   content namespaces, sharing by copy — being unwound onto grants (`B-9`, `AUDIT-2026-09-14-d-…`).

@@ -72,27 +72,27 @@ pub fn window_state_path(app_id: &str, peer_id: &str, window_id: WindowId) -> St
     workspace_path(app_id, peer_id, &format!("windows/{}/state", window_id))
 }
 
-/// Per-game save-state path (app-tier — frontend persistence under OUR peer,
-/// keyed by game id). The embedding contract makes save persistence the host's
-/// job; we store the app's opaque `serialize()` output here. Keyed by app-set
-/// so a game and an app sharing an id don't collide.
-/// e.g. `app_save_path(APP_ID, pid, "games", "chess")` →
-/// `"/{pid}/app/entity-browser/apps/games/state/chess"`
-pub fn app_save_path(app_id: &str, peer_id: &str, set: &str, app_id_in_set: &str) -> String {
-    format!(
-        "/{}/app/{}/apps/{}/state/{}",
-        peer_id, app_id, set, app_id_in_set
-    )
+/// ⭐ **The app's state key** (`S-1`, APPLICATION **R12**): every piece of an
+/// app's private state hangs off `{id}-{h}`, `h` from the PUBLISHER — never the
+/// app-set, never the version (`crate::apps::identity::state_key_segment`).
+/// A host's grouping (`games`/`apps`) is presentation and stays out of the key,
+/// so regrouping an app never moves its saves and two publishers' `calc` never
+/// share one. ⚠ State written before 2026-11-11 is at the legacy
+/// `apps/{set}/state/{id}` — kept in the tree (R8), not read: the operator's
+/// one-time save reset.
+///
+/// One app's live save. e.g. `app_save_path(APP_ID, pid, "chess-1a2b…")` →
+/// `"/{pid}/app/entity-browser/apps/state/chess-1a2b…"`
+pub fn app_save_path(app_id: &str, peer_id: &str, state_key: &str) -> String {
+    format!("{}{}", app_saves_prefix(app_id, peer_id), state_key)
 }
 
-/// Prefix holding every live save for one app-set — [`app_save_path`]'s parent.
-/// Listed by the Saves panel, and **watched** by the Apps window: on the Worker
-/// arm a read only lands in the cache mirror for a subscribed prefix, so an
-/// unwatched save prefix reads empty after a reload.
-/// e.g. `app_saves_prefix(APP_ID, pid, "games")` →
-/// `"/{pid}/app/entity-browser/apps/games/state/"`
-pub fn app_saves_prefix(app_id: &str, peer_id: &str, set: &str) -> String {
-    format!("/{}/app/{}/apps/{}/state/", peer_id, app_id, set)
+/// Prefix holding every live save — [`app_save_path`]'s parent. Listed by the
+/// Saves panel, and **watched** by the Apps window: on the Worker arm a read
+/// only lands in the cache mirror for a subscribed prefix, so an unwatched save
+/// prefix reads empty after a reload.
+pub fn app_saves_prefix(app_id: &str, peer_id: &str) -> String {
+    format!("/{}/app/{}/apps/state/", peer_id, app_id)
 }
 
 /// Prefix holding one app's **working files** (`crate::apps::workspace`), one
@@ -101,10 +101,9 @@ pub fn app_saves_prefix(app_id: &str, peer_id: &str, set: &str) -> String {
 /// watches those, and a watch covering this prefix would rebuild the player —
 /// restarting the running app — on every save
 /// (`the_workspace_is_outside_every_prefix_the_apps_window_watches`).
-/// e.g. `app_workspace_prefix(APP_ID, pid, "apps", "alpine")` →
-/// `"/{pid}/app/entity-browser/apps/apps/work/alpine/"`
-pub fn app_workspace_prefix(app_id: &str, peer_id: &str, set: &str, app_id_in_set: &str) -> String {
-    format!("/{}/app/{}/apps/{}/work/{}/", peer_id, app_id, set, app_id_in_set)
+/// e.g. `"/{pid}/app/entity-browser/apps/work/alpine-1a2b…/"`
+pub fn app_workspace_prefix(app_id: &str, peer_id: &str, state_key: &str) -> String {
+    format!("/{}/app/{}/apps/work/{}/", peer_id, app_id, state_key)
 }
 
 /// Prefix holding the files **apps in one set handed the host** (`x-file`,
@@ -138,20 +137,16 @@ pub fn user_file_path(app_id: &str, peer_id: &str, file_id: &str) -> String {
     format!("{}{}", user_files_prefix(app_id, peer_id), file_id)
 }
 
-/// Prefix holding every backup of every app in one set.
-/// e.g. `"/{pid}/app/entity-browser/apps/games/backups/"`
-pub fn app_backups_prefix(app_id: &str, peer_id: &str, set: &str) -> String {
-    format!("/{}/app/{}/apps/{}/backups/", peer_id, app_id, set)
+/// Prefix holding every backup of every app.
+/// e.g. `"/{pid}/app/entity-browser/apps/backups/"`
+pub fn app_backups_prefix(app_id: &str, peer_id: &str) -> String {
+    format!("/{}/app/{}/apps/backups/", peer_id, app_id)
 }
 
 /// Prefix holding one app's backups.
-/// e.g. `"/{pid}/app/entity-browser/apps/games/backups/chess/"`
-pub fn app_backups_for(app_id: &str, peer_id: &str, set: &str, app_id_in_set: &str) -> String {
-    format!(
-        "{}{}/",
-        app_backups_prefix(app_id, peer_id, set),
-        app_id_in_set
-    )
+/// e.g. `"/{pid}/app/entity-browser/apps/backups/chess-1a2b…/"`
+pub fn app_backups_for(app_id: &str, peer_id: &str, state_key: &str) -> String {
+    format!("{}{}/", app_backups_prefix(app_id, peer_id), state_key)
 }
 
 /// One backup of one app's save, keyed by epoch-millisecond stamp.
@@ -160,19 +155,9 @@ pub fn app_backups_for(app_id: &str, peer_id: &str, set: &str, app_id_in_set: &s
 /// listing order IS chronological order — otherwise `999…` sorts after
 /// `1000…` and the panel shows backups in an order the user cannot explain.
 /// 13 digits covers epoch-ms through the year 2286.
-/// e.g. `"/{pid}/app/entity-browser/apps/games/backups/chess/1755630000000"`
-pub fn app_backup_path(
-    app_id: &str,
-    peer_id: &str,
-    set: &str,
-    app_id_in_set: &str,
-    stamp_ms: u64,
-) -> String {
-    format!(
-        "{}{:013}",
-        app_backups_for(app_id, peer_id, set, app_id_in_set),
-        stamp_ms
-    )
+/// e.g. `"/{pid}/app/entity-browser/apps/backups/chess-1a2b…/1755630000000"`
+pub fn app_backup_path(app_id: &str, peer_id: &str, state_key: &str, stamp_ms: u64) -> String {
+    format!("{}{:013}", app_backups_for(app_id, peer_id, state_key), stamp_ms)
 }
 
 /// Prefix for the site-origin registry — a bootstrap/override cache of
@@ -417,6 +402,32 @@ pub fn shares_prefix(app_id: &str, peer_id: &str) -> String {
 /// idempotent overwrite rather than a duplicate row.
 pub fn share_path(app_id: &str, peer_id: &str, share_id: &str) -> String {
     format!("{}{}", shares_prefix(app_id, peer_id), share_id)
+}
+
+/// The folders this peer keeps from other peers (`B-122`): one record per kept
+/// folder, keyed by **our** folder id, naming whose folder it follows.
+///
+/// App-tier and provisional for `shares_prefix`'s reason: *which folder a
+/// folder follows* is a fact the convention should own (`A-141`, routed), and
+/// until arch rules it lives here behind these two helpers alone.
+pub fn kept_folders_prefix(app_id: &str, peer_id: &str) -> String {
+    format!("/{}/app/{}/kept-folders/", peer_id, app_id)
+}
+
+/// One kept-folder record — `folder_id` is the local folder id, a single segment.
+pub fn kept_folder_path(app_id: &str, peer_id: &str, folder_id: &str) -> String {
+    format!("{}{}", kept_folders_prefix(app_id, peer_id), folder_id)
+}
+
+/// What the last sync of a kept folder found — one record per kept folder, written
+/// only when the answer changes. A cache of an observation, never a choice: losing
+/// it costs one sync.
+pub fn folder_sync_status_prefix(app_id: &str, peer_id: &str) -> String {
+    format!("/{}/app/{}/folder-sync/", peer_id, app_id)
+}
+
+pub fn folder_sync_status_path(app_id: &str, peer_id: &str, folder_id: &str) -> String {
+    format!("{}{}", folder_sync_status_prefix(app_id, peer_id), folder_id)
 }
 
 /// Build a per-window results path.
@@ -710,11 +721,11 @@ mod tests {
     /// the player and restarts the running app — the asset-index bug again.
     #[test]
     fn the_workspace_is_outside_every_prefix_the_apps_window_watches() {
-        let work = app_workspace_prefix(APP_ID, "P", "apps", "alpine");
-        assert_eq!(work, "/P/app/entity-browser/apps/apps/work/alpine/");
+        let work = app_workspace_prefix(APP_ID, "P", "alpine-0123456789abcdef");
+        assert_eq!(work, "/P/app/entity-browser/apps/work/alpine-0123456789abcdef/");
         let mut watched = vec![
-            app_saves_prefix(APP_ID, "P", "apps"),
-            app_backups_prefix(APP_ID, "P", "apps"),
+            app_saves_prefix(APP_ID, "P"),
+            app_backups_prefix(APP_ID, "P"),
             window_state_path(APP_ID, "P", 1),
         ];
         watched.extend(crate::apps::paths::launcher_watch_prefixes("P", "apps"));

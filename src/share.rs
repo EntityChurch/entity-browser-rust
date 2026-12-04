@@ -399,6 +399,30 @@ pub struct Share {
     /// day** — `EXTENSION-HISTORY` is a different extension and F-12's own
     /// subject is REVISION's version DAG (`A-139`).
     pub versions: bool,
+    /// ⭐ **This folder is the sharer's kept copy of `peer`'s folder `folder`** —
+    /// the second direction of a sync (`crate::folder_sync`'s *follow back*).
+    ///
+    /// A follower that keeps a folder shares its copy back to the owner, and
+    /// this field is how the owner knows which of **its** folders the copy is
+    /// of, since a kept folder has a new id (`B-114`). It is the sharer's
+    /// **claim**, and is treated as one: the owner follows it only when the
+    /// folder it names is the owner's own and the owner shares that folder
+    /// with this sharer **with versions** — the owner's own consent, read from
+    /// the owner's own records (`folder_sync::follow_back_for`).
+    ///
+    /// ⚠ **Provisionally named, like [`Self::versions`] was** — not in
+    /// `APP-CONVENTION-SHARE`; routed to arch as an amendment. Absent on the
+    /// wire when `None`, and a malformed value decodes to `None`: the
+    /// fail-closed reading is *not a copy of anything*, which makes the owner
+    /// follow nothing.
+    pub copy_of: Option<CopyOf>,
+}
+
+/// [`Share::copy_of`]: whose folder a shared folder is the kept copy of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CopyOf {
+    pub peer: String,
+    pub folder: String,
 }
 
 impl Share {
@@ -699,6 +723,7 @@ impl Share {
             size: Some(offer.size),
             from: offer.from.clone(),
             versions: false, // F-12: the person's act; default NO
+            copy_of: None,
         }
     }
 
@@ -752,6 +777,7 @@ impl Share {
             from: owner.to_string(),
             // F-12: the person's act, so the default is NO.
             versions: false,
+            copy_of: None,
         }
     }
 
@@ -819,6 +845,7 @@ impl Share {
             from: owner.to_string(),
             // F-12: the person's act, so the default is NO.
             versions: false,
+            copy_of: None,
         }
     }
 
@@ -839,6 +866,12 @@ impl Share {
     /// a builder and not a policy, and why `B-103` still owns the row.
     pub fn with_versions(&self, versions: bool) -> Share {
         Share { versions, ..self.clone() }
+    }
+
+    /// The same share, claiming to be the kept copy of `peer`'s `folder`
+    /// ([`Self::copy_of`]).
+    pub fn with_copy_of(&self, peer: &str, folder: &str) -> Share {
+        Share { copy_of: Some(CopyOf { peer: peer.to_string(), folder: folder.to_string() }), ..self.clone() }
     }
 
     /// Add a grantee to this share's audience, **idempotently** — the same peer
@@ -929,6 +962,7 @@ impl Share {
             from: owner.to_string(),
             // F-12: the person's act, so the default is NO.
             versions: false,
+            copy_of: None,
         }
     }
 
@@ -966,6 +1000,7 @@ impl Share {
             from: owner.to_string(),
             // F-12: the person's act, so the default is NO.
             versions: false,
+            copy_of: None,
         }
     }
 
@@ -1183,6 +1218,13 @@ pub fn share_entity(share: &Share) -> Result<Entity, String> {
     if share.versions {
         fields.push((text("versions"), Value::Bool(true)));
     }
+    if let Some(of) = &share.copy_of {
+        // ECF order inside: `peer` < `folder` by length.
+        fields.push((
+            text("copy_of"),
+            Value::Map(vec![(text("peer"), text(of.peer.clone())), (text("folder"), text(of.folder.clone()))]),
+        ));
+    }
 
     Entity::new(share.audience.entity_type(), to_ecf(&Value::Map(fields)))
         .map_err(|e| format!("share entity: {e}"))
@@ -1263,6 +1305,16 @@ pub fn decode_share(entity: &Entity, publisher: &str) -> Result<Share, ShareDeco
     // boolean `true`: a stranger's tree is untrusted input, and the one
     // direction a malformed value must never take is *grant the versions*.
     let versions = field("versions").and_then(|v| v.as_bool()).unwrap_or(false);
+    // `copy_of`: a claim, and anything short of both fields is no claim.
+    let copy_of = field("copy_of").and_then(|v| v.as_map()).and_then(|m| {
+        let get = |k: &str| m.iter().find(|(key, _)| key.as_text() == Some(k)).and_then(|(_, v)| v.as_text());
+        match (get("peer"), get("folder")) {
+            (Some(peer), Some(folder)) if !peer.is_empty() && !folder.is_empty() => {
+                Some(CopyOf { peer: peer.to_string(), folder: folder.to_string() })
+            }
+            _ => None,
+        }
+    });
 
     Ok(Share {
         title,
@@ -1274,6 +1326,7 @@ pub fn decode_share(entity: &Entity, publisher: &str) -> Result<Share, ShareDeco
         size: None,
         from: publisher.to_string(),
         versions,
+        copy_of,
     })
 }
 
@@ -1314,11 +1367,30 @@ pub fn decode_share(entity: &Entity, publisher: &str) -> Result<Share, ShareDeco
 /// A **self-only** audience returns no keys at all: there is nobody to author a
 /// policy for, and writing an entry keyed by our own id would be authorizing
 /// ourselves against our own tree.
+///
+/// ⛔⛔ **A member is keyed by their IDENTITY HASH, not their PeerID, whenever the
+/// PeerID derives one** — and this is not a style choice. The kernel reads the
+/// hex form first and treats a Base58 entry as the **pre-contact** affordance:
+/// on first match after a handshake it re-binds that entry under the hex key
+/// and deletes the Base58 one (V7 §3.6 v7.65, `lookup_policy_entry`). So a
+/// writer that keys by PeerID authors exactly once: every later change — a
+/// second folder, *let them keep it in sync* — lands under a Base58 key the
+/// kernel no longer reads, shadowed for good by the hex entry it made from our
+/// first write. Measured (`folder_sync::two_peer_tests`): reconcile `200`,
+/// renew `Ok`, the renewed grant without the new entry, `revision:fetch` `403`.
+///
+/// A PeerID that does not derive locally (SHA-256 form, or a test's fake id)
+/// keeps the Base58 form, which is what that form exists for.
 pub fn policy_keys(audience: &Audience) -> Vec<String> {
     match audience {
         Audience::Public => vec![POLICY_FALLBACK_SEGMENT.to_string()],
-        Audience::Direct(members) => members.iter().map(|m| m.grantee.clone()).collect(),
+        Audience::Direct(members) => members.iter().map(|m| policy_key_for(&m.grantee)).collect(),
     }
+}
+
+/// The policy path segment the kernel reads for `peer_id` — see [`policy_keys`].
+pub fn policy_key_for(peer_id: &str) -> String {
+    entity_crypto::PeerId::from(peer_id).identity_hex_local().unwrap_or_else(|| peer_id.to_string())
 }
 
 /// Group every share into the policy entries they collectively imply:
@@ -2045,6 +2117,7 @@ mod tests {
             size: Some(4096),
             from: ME.to_string(),
             versions: false, // F-12: the person's act; default NO
+            copy_of: None,
         }
     }
 
@@ -2059,6 +2132,7 @@ mod tests {
             size: None,
             from: ME.to_string(),
             versions: false, // F-12: the person's act; default NO
+            copy_of: None,
         }
     }
 

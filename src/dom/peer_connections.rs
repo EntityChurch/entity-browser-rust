@@ -629,6 +629,8 @@ fn render_meet(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomCtx) {
         &crate::i18n::t("peerconn.meet_start", &[]),
         components::ButtonKind::Primary,
     );
+    // A probe finds the press by id, never by its (translated) words.
+    go.set_attribute("data-field", "meet-start").ok();
     {
         let queue = ctx.actions.clone();
         let rp = ctx.repaint.clone();

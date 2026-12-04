@@ -21,7 +21,7 @@
 //! is the app playing" a question with one answer.
 //!
 //! **A save crossing to another peer carries what it is.** [`SaveBundle`] wraps
-//! the opaque state with the set and id it belongs to, so the receiving side
+//! the opaque state with the R12 key it belongs to, so the receiving side
 //! files it against the right app instead of trusting a filename. The bytes
 //! ride the ordinary file-offer path ([`crate::file_offer`]) — pull, never
 //! push: a stranger does not write into your tree.
@@ -47,8 +47,10 @@ pub const BUNDLE_SUFFIX: &str = ".entitysave";
 /// One app's live save.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SaveRow {
-    pub set: String,
-    pub id: String,
+    /// R12's `{id}-{h}` (`S-1`) — what the save is keyed by, and what every
+    /// operation on it takes. Carry THIS, never the id: two publishers' `calc`
+    /// share an id.
+    pub key: String,
     /// Size of the opaque state, in bytes of its serialized form.
     pub bytes: usize,
     /// Content hash of the save entity — the identity a backup dedups against.
@@ -64,20 +66,28 @@ pub struct BackupRow {
     pub hash: Hash,
 }
 
-/// Every live save under one app-set, in listing (id) order.
+impl SaveRow {
+    /// The app id the key was derived from — display only.
+    pub fn id(&self) -> &str {
+        super::identity::id_of_state_key(&self.key).unwrap_or(&self.key)
+    }
+}
+
+/// Every live save, in key order.
 ///
 /// Reads the save prefix directly — see the module note on why this is not
 /// joined against the catalog. A row whose entity is missing or is not a save
-/// is skipped rather than surfaced as an empty save.
-pub fn list_saves(peers: &Peers, peer_id: &str, set: &str) -> Vec<SaveRow> {
-    let prefix = app_paths::app_saves_prefix(APP_ID, peer_id, set);
+/// is skipped rather than surfaced as an empty save. ⚠ Saves written before
+/// `S-1` (keyed `apps/{set}/state/{id}`) are not listed: kept, not read.
+pub fn list_all_saves(peers: &Peers, peer_id: &str) -> Vec<SaveRow> {
+    let prefix = app_paths::app_saves_prefix(APP_ID, peer_id);
     let mut out = Vec::new();
     for entry in peers.tree_listing(peer_id, &prefix) {
-        let Some(id) = entry.path.strip_prefix(&prefix) else {
+        let Some(key) = entry.path.strip_prefix(&prefix) else {
             continue;
         };
         // The prefix is one level deep; anything below it is not a save.
-        if id.is_empty() || id.contains('/') {
+        if key.is_empty() || key.contains('/') {
             continue;
         }
         let Some(ent) = peers.get_entity(peer_id, &entry.path) else {
@@ -87,22 +97,13 @@ pub fn list_saves(peers: &Peers, peer_id: &str, set: &str) -> Vec<SaveRow> {
             continue;
         }
         out.push(SaveRow {
-            set: set.to_string(),
-            id: id.to_string(),
+            key: key.to_string(),
             bytes: AppSave::from_entity(&ent).state.len(),
             hash: ent.content_hash,
         });
     }
-    out.sort_by(|a, b| a.id.cmp(&b.id));
+    out.sort_by(|a, b| a.key.cmp(&b.key));
     out
-}
-
-/// Every live save across every set, in [`super::paths::APP_SETS`] order.
-pub fn list_all_saves(peers: &Peers, peer_id: &str) -> Vec<SaveRow> {
-    super::paths::APP_SETS
-        .iter()
-        .flat_map(|set| list_saves(peers, peer_id, set))
-        .collect()
 }
 
 /// One app's backups, **newest first**.
@@ -110,8 +111,8 @@ pub fn list_all_saves(peers: &Peers, peer_id: &str) -> Vec<SaveRow> {
 /// A path segment that is not a number is skipped: the stamp is the ordering
 /// key, and a row that cannot be placed in time is worse than absent — it would
 /// sort somewhere arbitrary and read as a backup from 1970.
-pub fn list_backups(peers: &Peers, peer_id: &str, set: &str, id: &str) -> Vec<BackupRow> {
-    let prefix = app_paths::app_backups_for(APP_ID, peer_id, set, id);
+pub fn list_backups(peers: &Peers, peer_id: &str, key: &str) -> Vec<BackupRow> {
+    let prefix = app_paths::app_backups_for(APP_ID, peer_id, key);
     let mut out = Vec::new();
     for entry in peers.tree_listing(peer_id, &prefix) {
         let Some(stamp) = entry.path.strip_prefix(&prefix) else {
@@ -142,12 +143,11 @@ pub fn list_backups(peers: &Peers, peer_id: &str, set: &str, id: &str) -> Vec<Ba
 /// content the store already holds, and give the user two rows that differ only
 /// by a timestamp. Content addressing makes the *blob* free; the binding is
 /// not, and nothing in the app reclaims one (buildout item 21).
-pub fn already_backed_up(peers: &Peers, peer_id: &str, set: &str, id: &str) -> bool {
-    let Some(live) = peers.get_entity(peer_id, &app_paths::app_save_path(APP_ID, peer_id, set, id))
-    else {
+pub fn already_backed_up(peers: &Peers, peer_id: &str, key: &str) -> bool {
+    let Some(live) = peers.get_entity(peer_id, &app_paths::app_save_path(APP_ID, peer_id, key)) else {
         return false;
     };
-    list_backups(peers, peer_id, set, id)
+    list_backups(peers, peer_id, key)
         .first()
         .map(|b| b.hash == live.content_hash)
         .unwrap_or(false)
@@ -156,8 +156,15 @@ pub fn already_backed_up(peers: &Peers, peer_id: &str, set: &str, id: &str) -> b
 /// A save packaged for another peer: the opaque state plus enough to file it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SaveBundle {
+    /// Advisory — the host grouping at the sending end, kept so an older
+    /// reader still gets the field it required. Never filed by.
     pub set: String,
     pub id: String,
+    /// ⭐ R12's `{id}-{h}` (`S-1`): what the receiver files by, and the only
+    /// thing that names ONE app — `h` is the publisher's. Empty in a bundle
+    /// written before 2026-11-11, which [`import_bundle`] files only through
+    /// R12's rule ([`super::identity::rekey_decision`]), never by its id.
+    pub key: String,
     /// The app's display name at the sending end — shown while choosing what to
     /// import, and the only human-readable thing in the envelope. Advisory: the
     /// receiver files by `set`/`id`, never by this.
@@ -172,7 +179,7 @@ impl SaveBundle {
     /// apps in different sets may share an id and a person choosing between two
     /// offered files should be able to tell them apart.
     pub fn file_name(&self) -> String {
-        format!("{}-{}{}", self.set, self.id, BUNDLE_SUFFIX)
+        format!("{}{}", if self.key.is_empty() { &self.id } else { &self.key }, BUNDLE_SUFFIX)
     }
 
     pub fn to_entity(&self) -> Entity {
@@ -184,6 +191,10 @@ impl SaveBundle {
             (
                 entity_ecf::Value::Text("id".into()),
                 entity_ecf::text(&self.id),
+            ),
+            (
+                entity_ecf::Value::Text("key".into()),
+                entity_ecf::text(&self.key),
             ),
             (
                 entity_ecf::Value::Text("app_name".into()),
@@ -221,6 +232,7 @@ impl SaveBundle {
             match k.as_text() {
                 Some("set") => out.set = v.as_text()?.to_string(),
                 Some("id") => out.id = v.as_text()?.to_string(),
+                Some("key") => out.key = v.as_text().unwrap_or("").to_string(),
                 Some("app_name") => out.app_name = v.as_text().unwrap_or("").to_string(),
                 Some("state") => out.state = v.as_text()?.to_string(),
                 Some("saved_at_ms") => {
@@ -233,8 +245,12 @@ impl SaveBundle {
             }
         }
         // A bundle that names no app cannot be filed, which is the one thing a
-        // bundle exists to make possible.
-        (!out.set.is_empty() && !out.id.is_empty()).then_some(out)
+        // bundle exists to make possible. A key that does not derive from its
+        // own id is not trusted to name anything.
+        if !out.key.is_empty() && super::identity::id_of_state_key(&out.key) != Some(out.id.as_str()) {
+            out.key.clear();
+        }
+        (!out.id.is_empty()).then_some(out)
     }
 }
 
@@ -265,18 +281,17 @@ pub fn backup_live(
     peers: &Peers,
     writer: &crate::writer_handle::WriterHandle,
     peer_id: &str,
-    set: &str,
-    id: &str,
+    key: &str,
     now_ms: u64,
 ) -> BackupOutcome {
-    let live = app_paths::app_save_path(APP_ID, peer_id, set, id);
+    let live = app_paths::app_save_path(APP_ID, peer_id, key);
     let Some(ent) = peers.get_entity(peer_id, &live) else {
         return BackupOutcome::NoSave;
     };
-    if already_backed_up(peers, peer_id, set, id) {
+    if already_backed_up(peers, peer_id, key) {
         return BackupOutcome::Unchanged;
     }
-    writer.put(app_paths::app_backup_path(APP_ID, peer_id, set, id, now_ms), ent);
+    writer.put(app_paths::app_backup_path(APP_ID, peer_id, key, now_ms), ent);
     BackupOutcome::BackedUp
 }
 
@@ -286,15 +301,14 @@ pub fn restore_backup(
     peers: &Peers,
     writer: &crate::writer_handle::WriterHandle,
     peer_id: &str,
-    set: &str,
-    id: &str,
+    key: &str,
     stamp: u64,
 ) -> bool {
-    let from = app_paths::app_backup_path(APP_ID, peer_id, set, id, stamp);
+    let from = app_paths::app_backup_path(APP_ID, peer_id, key, stamp);
     let Some(ent) = peers.get_entity(peer_id, &from) else {
         return false;
     };
-    writer.put(app_paths::app_save_path(APP_ID, peer_id, set, id), ent);
+    writer.put(app_paths::app_save_path(APP_ID, peer_id, key), ent);
     true
 }
 
@@ -305,11 +319,10 @@ pub fn drop_backup(
     peers: &Peers,
     writer: &crate::writer_handle::WriterHandle,
     peer_id: &str,
-    set: &str,
-    id: &str,
+    key: &str,
     stamp: u64,
 ) {
-    let path = app_paths::app_backup_path(APP_ID, peer_id, set, id, stamp);
+    let path = app_paths::app_backup_path(APP_ID, peer_id, key, stamp);
     let hash = peers.get_entity(peer_id, &path).map(|e| e.content_hash);
     writer.remove(path);
     if let Some(h) = hash {
@@ -318,12 +331,17 @@ pub fn drop_backup(
 }
 
 /// What [`import_bundle`] did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImportOutcome {
     /// There was no save for that app; this is now it.
     Imported,
     /// A save was replaced — and backed up first, so it is in the backup list.
     ImportedReplacing,
+    /// ⛔ R12/R18: a bundle written before `S-1` names an `id` and no
+    /// publisher, and this profile does not hold exactly one publisher of that
+    /// id — so which app it belongs to is NOT a fact, and filing it by its id
+    /// would be the impersonation R18 forbids. Nothing is written.
+    Unattributed,
 }
 
 /// File a bundle as this peer's save for the app it names.
@@ -333,17 +351,31 @@ pub enum ImportOutcome {
 /// about the incoming one — so the outgoing one is snapshotted on the way past.
 /// Where the bundle came from (a peer's offer, a file off a USB stick) is not
 /// this function's business; the bundle carries what it is.
+///
+/// `publishers_of_id` — the publishers this profile holds an app with the
+/// bundle's id from. Read only for a key-less (pre-`S-1`) bundle, through
+/// [`super::identity::rekey_decision`]: exactly one is a fact, anything else
+/// is [`ImportOutcome::Unattributed`].
 pub fn import_bundle(
     peers: &Peers,
     writer: &crate::writer_handle::WriterHandle,
     peer_id: &str,
     bundle: &SaveBundle,
+    publishers_of_id: &[String],
     now_ms: u64,
 ) -> ImportOutcome {
-    let live = app_paths::app_save_path(APP_ID, peer_id, &bundle.set, &bundle.id);
+    let key = if !bundle.key.is_empty() {
+        bundle.key.clone()
+    } else {
+        match super::identity::rekey_decision(&bundle.id, publishers_of_id) {
+            super::identity::RekeyDecision::ReKey { segment, .. } => segment,
+            super::identity::RekeyDecision::LeaveUnattributed(_) => return ImportOutcome::Unattributed,
+        }
+    };
+    let live = app_paths::app_save_path(APP_ID, peer_id, &key);
     let replaced = peers.get_entity(peer_id, &live).is_some();
     if replaced {
-        backup_live(peers, writer, peer_id, &bundle.set, &bundle.id, now_ms);
+        backup_live(peers, writer, peer_id, &key, now_ms);
     }
     writer.put(live, AppSave::new(&bundle.state).to_entity());
     if replaced {
@@ -358,18 +390,18 @@ pub fn import_bundle(
 pub fn bundle_live(
     peers: &Peers,
     peer_id: &str,
-    set: &str,
-    id: &str,
+    key: &str,
     app_name: &str,
     now_ms: u64,
 ) -> Option<SaveBundle> {
-    let ent = peers.get_entity(peer_id, &app_paths::app_save_path(APP_ID, peer_id, set, id))?;
+    let ent = peers.get_entity(peer_id, &app_paths::app_save_path(APP_ID, peer_id, key))?;
     if ent.entity_type != APP_SAVE_TYPE {
         return None;
     }
     Some(SaveBundle {
-        set: set.to_string(),
-        id: id.to_string(),
+        set: String::new(),
+        id: super::identity::id_of_state_key(key).unwrap_or(key).to_string(),
+        key: key.to_string(),
         app_name: app_name.to_string(),
         state: AppSave::from_entity(&ent).state,
         saved_at_ms: now_ms,
@@ -382,18 +414,18 @@ pub fn bundle_live(
 pub fn bundle_backup(
     peers: &Peers,
     peer_id: &str,
-    set: &str,
-    id: &str,
+    key: &str,
     app_name: &str,
     stamp_ms: u64,
 ) -> Option<SaveBundle> {
-    let ent = peers.get_entity(peer_id, &app_paths::app_backup_path(APP_ID, peer_id, set, id, stamp_ms))?;
+    let ent = peers.get_entity(peer_id, &app_paths::app_backup_path(APP_ID, peer_id, key, stamp_ms))?;
     if ent.entity_type != APP_SAVE_TYPE {
         return None;
     }
     Some(SaveBundle {
-        set: set.to_string(),
-        id: id.to_string(),
+        set: String::new(),
+        id: super::identity::id_of_state_key(key).unwrap_or(key).to_string(),
+        key: key.to_string(),
         app_name: app_name.to_string(),
         state: AppSave::from_entity(&ent).state,
         saved_at_ms: stamp_ms,
@@ -411,6 +443,9 @@ pub enum FileImport {
     NotASave { file_name: String },
     Imported { app: String },
     ImportedReplacing { app: String },
+    /// A pre-`S-1` save file whose app is not a fact here — see
+    /// [`ImportOutcome::Unattributed`].
+    Unattributed { app: String },
 }
 
 impl FileImport {
@@ -420,11 +455,12 @@ impl FileImport {
             FileImport::NotASave { file_name } => crate::i18n::t("files.not_a_save", &[("name", file_name)]),
             FileImport::Imported { app } => crate::i18n::t("saves.imported", &[("app", app)]),
             FileImport::ImportedReplacing { app } => crate::i18n::t("saves.imported_replacing", &[("app", app)]),
+            FileImport::Unattributed { app } => crate::i18n::t("saves.import_unattributed", &[("app", app)]),
         }
     }
 
     pub fn is_error(&self) -> bool {
-        matches!(self, FileImport::NotASave { .. })
+        matches!(self, FileImport::NotASave { .. } | FileImport::Unattributed { .. })
     }
 }
 
@@ -435,77 +471,119 @@ pub fn import_file(
     peer_id: &str,
     file_name: &str,
     bytes: &[u8],
+    publishers_of_id: impl FnOnce(&str) -> Vec<String>,
     now_ms: u64,
 ) -> FileImport {
     let Some(bundle) = SaveBundle::from_bytes(bytes) else {
         return FileImport::NotASave { file_name: file_name.to_string() };
     };
-    // The bundle's advisory name, else its id: a save is filed by set/id.
+    // The bundle's advisory name, else its id: a save is filed by its key.
     let app = if bundle.app_name.is_empty() { bundle.id.clone() } else { bundle.app_name.clone() };
-    match import_bundle(peers, writer, peer_id, &bundle, now_ms) {
+    let held = if bundle.key.is_empty() { publishers_of_id(&bundle.id) } else { Vec::new() };
+    match import_bundle(peers, writer, peer_id, &bundle, &held, now_ms) {
         ImportOutcome::ImportedReplacing => FileImport::ImportedReplacing { app },
         ImportOutcome::Imported => FileImport::Imported { app },
+        ImportOutcome::Unattributed => FileImport::Unattributed { app },
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::apps::paths;
+    use crate::apps::identity::state_key_segment;
+
+    const PUB_A: &str = "2KPublisherAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    const PUB_B: &str = "2KPublisherBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+
+    fn k(id: &str) -> String {
+        state_key_segment(PUB_A, id)
+    }
+
+    fn none(_: &str) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn seed_save(peers: &Peers, pid: &str, key: &str, state: &str) {
+        peers.seed_write(pid, app_paths::app_save_path(APP_ID, pid, key), AppSave::new(state).to_entity());
+    }
 
     #[tokio::test]
     async fn a_backup_bundles_with_its_own_stamp_and_a_picked_non_save_says_so() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
         let writer = peers.writer_handle_for(&pid).expect("writer");
-        peers.seed_write(&pid, app_paths::app_backup_path(APP_ID, &pid, paths::GAMES_SET, "chess", 42), AppSave::new("old").to_entity());
-        let b = bundle_backup(&peers, &pid, paths::GAMES_SET, "chess", "Chess", 42).expect("a backup bundles");
+        peers.seed_write(&pid, app_paths::app_backup_path(APP_ID, &pid, &k("chess"), 42), AppSave::new("old").to_entity());
+        let b = bundle_backup(&peers, &pid, &k("chess"), "Chess", 42).expect("a backup bundles");
         assert_eq!((b.state.as_str(), b.saved_at_ms, b.app_name.as_str()), ("old", 42, "Chess"));
-        assert!(bundle_backup(&peers, &pid, paths::GAMES_SET, "chess", "Chess", 43).is_none());
+        assert_eq!((b.id.as_str(), b.key.as_str()), ("chess", k("chess").as_str()), "a bundle names its key");
+        assert!(bundle_backup(&peers, &pid, &k("chess"), "Chess", 43).is_none());
 
         assert_eq!(
-            import_file(&peers, &writer, &pid, "photo.jpg", b"\xff\xd8", 1),
+            import_file(&peers, &writer, &pid, "photo.jpg", b"\xff\xd8", none, 1),
             FileImport::NotASave { file_name: "photo.jpg".into() }
         );
         assert_eq!(
-            import_file(&peers, &writer, &pid, "x.entitysave", &b.to_bytes(), 1),
+            import_file(&peers, &writer, &pid, "x.entitysave", &b.to_bytes(), none, 1),
             FileImport::Imported { app: "Chess".into() }
         );
         assert_eq!(
-            import_file(&peers, &writer, &pid, "x.entitysave", &b.to_bytes(), 2),
+            import_file(&peers, &writer, &pid, "x.entitysave", &b.to_bytes(), none, 2),
             FileImport::ImportedReplacing { app: "Chess".into() }
         );
     }
 
     /// The USB flow end to end at the data layer: a save leaves one profile as
-    /// bytes, arrives in another, and the second profile's save is backed up on
-    /// the way past rather than lost.
+    /// bytes, arrives in another under the SAME key (derive-to-meet), and the
+    /// second profile's save is backed up on the way past rather than lost.
     #[tokio::test]
     async fn a_save_leaves_as_bytes_and_an_import_backs_up_what_it_replaces() {
         let from = Peers::new_direct();
         let from_pid = from.primary_peer_id().to_string();
-        seed_save(&from, &from_pid, paths::GAMES_SET, "chess", "{\"board\":\"e4\"}");
-        let bytes = bundle_live(&from, &from_pid, paths::GAMES_SET, "chess", "Chess", 7)
-            .expect("a live save bundles")
-            .to_bytes();
+        seed_save(&from, &from_pid, &k("chess"), "{\"board\":\"e4\"}");
+        let bytes = bundle_live(&from, &from_pid, &k("chess"), "Chess", 7).expect("a live save bundles").to_bytes();
 
         let to = Peers::new_direct();
         let to_pid = to.primary_peer_id().to_string();
         let writer = to.writer_handle_for(&to_pid).expect("writer");
         let bundle = SaveBundle::from_bytes(&bytes).expect("the bytes are a bundle");
 
-        assert_eq!(import_bundle(&to, &writer, &to_pid, &bundle, 1_000), ImportOutcome::Imported);
-        assert!(list_backups(&to, &to_pid, paths::GAMES_SET, "chess").is_empty(), "nothing replaced, nothing backed up");
+        assert_eq!(import_bundle(&to, &writer, &to_pid, &bundle, &[], 1_000), ImportOutcome::Imported);
+        assert!(list_backups(&to, &to_pid, &k("chess")).is_empty(), "nothing replaced, nothing backed up");
 
-        seed_save(&to, &to_pid, paths::GAMES_SET, "chess", "{\"board\":\"d4\"}");
-        assert_eq!(
-            import_bundle(&to, &writer, &to_pid, &bundle, 2_000),
-            ImportOutcome::ImportedReplacing
-        );
-        let backups = list_backups(&to, &to_pid, paths::GAMES_SET, "chess");
-        assert_eq!(backups.len(), 1, "the replaced save was backed up first");
-        let saves = list_saves(&to, &to_pid, paths::GAMES_SET);
+        seed_save(&to, &to_pid, &k("chess"), "{\"board\":\"d4\"}");
+        assert_eq!(import_bundle(&to, &writer, &to_pid, &bundle, &[], 2_000), ImportOutcome::ImportedReplacing);
+        assert_eq!(list_backups(&to, &to_pid, &k("chess")).len(), 1, "the replaced save was backed up first");
+        let saves = list_all_saves(&to, &to_pid);
+        assert_eq!(saves[0].key, k("chess"));
         assert_eq!(saves[0].bytes, "{\"board\":\"e4\"}".len(), "the imported state is live");
+    }
+
+    /// ⛔ R12/R18 — a save file written before `S-1` names an id and no
+    /// publisher. It is filed only when the publisher is a FACT here (exactly
+    /// one holds that id), never by matching the id.
+    #[tokio::test]
+    async fn a_keyless_save_file_is_filed_only_when_one_publisher_is_a_fact() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let writer = peers.writer_handle_for(&pid).expect("writer");
+        let old = SaveBundle { set: "games".into(), id: "chess".into(), state: "s".into(), ..Default::default() };
+        let bytes = old.to_bytes();
+        assert_eq!(SaveBundle::from_bytes(&bytes).map(|b| b.key), Some(String::new()), "an old bundle has no key");
+
+        assert_eq!(import_bundle(&peers, &writer, &pid, &old, &[], 1), ImportOutcome::Unattributed);
+        assert_eq!(
+            import_bundle(&peers, &writer, &pid, &old, &[PUB_A.into(), PUB_B.into()], 1),
+            ImportOutcome::Unattributed,
+            "two publishers of `chess`: filing by id would hand the save to either"
+        );
+        assert!(list_all_saves(&peers, &pid).is_empty(), "a refusal writes nothing");
+
+        assert_eq!(import_bundle(&peers, &writer, &pid, &old, &[PUB_A.into()], 1), ImportOutcome::Imported);
+        assert_eq!(list_all_saves(&peers, &pid).iter().map(|r| r.key.clone()).collect::<Vec<_>>(), [k("chess")]);
+        assert_eq!(
+            import_file(&peers, &writer, &pid, "chess.entitysave", &bytes, |_| vec![PUB_A.into(), PUB_B.into()], 2),
+            FileImport::Unattributed { app: "chess".into() }
+        );
     }
 
     #[tokio::test]
@@ -513,18 +591,10 @@ mod tests {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
         let writer = peers.writer_handle_for(&pid).expect("writer");
-        assert_eq!(backup_live(&peers, &writer, &pid, paths::GAMES_SET, "chess", 1), BackupOutcome::NoSave);
-        seed_save(&peers, &pid, paths::GAMES_SET, "chess", "s");
-        assert_eq!(backup_live(&peers, &writer, &pid, paths::GAMES_SET, "chess", 2), BackupOutcome::BackedUp);
-        assert_eq!(backup_live(&peers, &writer, &pid, paths::GAMES_SET, "chess", 3), BackupOutcome::Unchanged);
-    }
-
-    fn seed_save(peers: &Peers, pid: &str, set: &str, id: &str, state: &str) {
-        peers.seed_write(
-            pid,
-            app_paths::app_save_path(APP_ID, pid, set, id),
-            AppSave::new(state).to_entity(),
-        );
+        assert_eq!(backup_live(&peers, &writer, &pid, &k("chess"), 1), BackupOutcome::NoSave);
+        seed_save(&peers, &pid, &k("chess"), "s");
+        assert_eq!(backup_live(&peers, &writer, &pid, &k("chess"), 2), BackupOutcome::BackedUp);
+        assert_eq!(backup_live(&peers, &writer, &pid, &k("chess"), 3), BackupOutcome::Unchanged);
     }
 
     #[tokio::test]
@@ -533,32 +603,39 @@ mod tests {
         let pid = peers.primary_peer_id().to_string();
         // No catalog is seeded anywhere here — that is the point. An app whose
         // publisher went away still has a save the user owns.
-        seed_save(&peers, &pid, paths::GAMES_SET, "chess", "{\"board\":1}");
-        seed_save(&peers, &pid, paths::APPS_SET, "synth", "{\"bpm\":120}");
+        seed_save(&peers, &pid, &k("chess"), "{\"board\":1}");
+        seed_save(&peers, &pid, &k("synth"), "{\"bpm\":120}");
 
         let all = list_all_saves(&peers, &pid);
-        assert_eq!(all.len(), 2, "one per set: {all:?}");
-        assert_eq!(all[0].set, paths::GAMES_SET);
-        assert_eq!(all[0].id, "chess");
+        assert_eq!(all.iter().map(|r| r.id()).collect::<Vec<_>>(), ["chess", "synth"]);
         assert_eq!(all[0].bytes, "{\"board\":1}".len());
-        assert_eq!(all[1].set, paths::APPS_SET);
-        assert_eq!(all[1].id, "synth");
     }
 
-    /// Ids collide across sets — the reason `app_save_path` is set-keyed — so
-    /// two saves for "the same" id must stay two rows with two states.
+    /// ⭐ R1 — **two publishers' apps with the same id are different apps**, so
+    /// they are two saves (the reason `S-1` exists; the set never was enough).
     #[tokio::test]
-    async fn the_same_id_in_two_sets_is_two_independent_saves() {
+    async fn the_same_id_from_two_publishers_is_two_independent_saves() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
-        seed_save(&peers, &pid, paths::GAMES_SET, "loom", "game-state");
-        seed_save(&peers, &pid, paths::APPS_SET, "loom", "tool-state");
+        seed_save(&peers, &pid, &state_key_segment(PUB_A, "loom"), "a-state");
+        seed_save(&peers, &pid, &state_key_segment(PUB_B, "loom"), "b-state");
 
         let all = list_all_saves(&peers, &pid);
         assert_eq!(all.len(), 2);
+        assert!(all.iter().all(|r| r.id() == "loom"));
         assert_ne!(all[0].hash, all[1].hash, "different states, different blobs");
-        assert_eq!(all[0].bytes, "game-state".len());
-        assert_eq!(all[1].bytes, "tool-state".len());
+    }
+
+    /// ⚠ The operator's one-time reset: a save at the pre-`S-1` path is KEPT in
+    /// the tree (R8) and not listed.
+    #[tokio::test]
+    async fn a_pre_s1_save_is_kept_in_the_tree_and_not_listed() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let legacy = format!("/{pid}/app/{APP_ID}/apps/games/state/chess");
+        peers.seed_write(&pid, legacy.clone(), AppSave::new("old").to_entity());
+        assert!(list_all_saves(&peers, &pid).is_empty());
+        assert!(peers.get_entity(&pid, &legacy).is_some(), "the legacy save is still there");
     }
 
     /// Backups are newest-first and keyed by a stamp that sorts chronologically
@@ -571,13 +648,9 @@ mod tests {
         // 999_999_999_999 is 12 digits, 1_000_000_000_000 is 13: unpadded, the
         // shorter one sorts AFTER the longer and the panel lies about order.
         for (stamp, state) in [(999_999_999_999u64, "older"), (1_000_000_000_000u64, "newer")] {
-            peers.seed_write(
-                &pid,
-                app_paths::app_backup_path(APP_ID, &pid, paths::GAMES_SET, "chess", stamp),
-                AppSave::new(state).to_entity(),
-            );
+            peers.seed_write(&pid, app_paths::app_backup_path(APP_ID, &pid, &k("chess"), stamp), AppSave::new(state).to_entity());
         }
-        let backups = list_backups(&peers, &pid, paths::GAMES_SET, "chess");
+        let backups = list_backups(&peers, &pid, &k("chess"));
         assert_eq!(backups.len(), 2);
         assert_eq!(backups[0].stamp_ms, 1_000_000_000_000);
         assert_eq!(backups[1].stamp_ms, 999_999_999_999);
@@ -589,15 +662,15 @@ mod tests {
     async fn a_backup_is_not_listed_as_a_live_save() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
-        seed_save(&peers, &pid, paths::GAMES_SET, "chess", "live");
+        seed_save(&peers, &pid, &k("chess"), "live");
         peers.seed_write(
             &pid,
-            app_paths::app_backup_path(APP_ID, &pid, paths::GAMES_SET, "chess", 1_700_000_000_000),
+            app_paths::app_backup_path(APP_ID, &pid, &k("chess"), 1_700_000_000_000),
             AppSave::new("snapshot").to_entity(),
         );
-        let saves = list_saves(&peers, &pid, paths::GAMES_SET);
+        let saves = list_all_saves(&peers, &pid);
         assert_eq!(saves.len(), 1);
-        assert_eq!(saves[0].id, "chess");
+        assert_eq!(saves[0].id(), "chess");
         assert_eq!(saves[0].bytes, "live".len());
     }
 
@@ -605,34 +678,40 @@ mod tests {
     async fn a_second_backup_of_an_unchanged_save_is_recognised_as_redundant() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
-        seed_save(&peers, &pid, paths::GAMES_SET, "chess", "same");
-        assert!(
-            !already_backed_up(&peers, &pid, paths::GAMES_SET, "chess"),
-            "no backups yet"
-        );
+        seed_save(&peers, &pid, &k("chess"), "same");
+        assert!(!already_backed_up(&peers, &pid, &k("chess")), "no backups yet");
         peers.seed_write(
             &pid,
-            app_paths::app_backup_path(APP_ID, &pid, paths::GAMES_SET, "chess", 1_700_000_000_000),
+            app_paths::app_backup_path(APP_ID, &pid, &k("chess"), 1_700_000_000_000),
             AppSave::new("same").to_entity(),
         );
-        assert!(already_backed_up(&peers, &pid, paths::GAMES_SET, "chess"));
+        assert!(already_backed_up(&peers, &pid, &k("chess")));
         // …and a move since the backup makes it worth taking another.
-        seed_save(&peers, &pid, paths::GAMES_SET, "chess", "moved");
-        assert!(!already_backed_up(&peers, &pid, paths::GAMES_SET, "chess"));
+        seed_save(&peers, &pid, &k("chess"), "moved");
+        assert!(!already_backed_up(&peers, &pid, &k("chess")));
     }
 
     #[test]
     fn a_bundle_round_trips_through_the_bytes_that_cross_the_wire() {
         let b = SaveBundle {
-            set: paths::GAMES_SET.into(),
+            set: String::new(),
             id: "chess".into(),
+            key: k("chess"),
             app_name: "Chess".into(),
             state: "{\"board\":\"e4\"}".into(),
             saved_at_ms: 1_755_630_000_000,
         };
         assert_eq!(SaveBundle::from_bytes(&b.to_bytes()), Some(b.clone()));
-        assert_eq!(b.file_name(), "games-chess.entitysave");
+        assert_eq!(b.file_name(), format!("{}.entitysave", k("chess")));
         assert_eq!(b.to_entity().entity_type, SAVE_BUNDLE_TYPE);
+    }
+
+    /// A key that does not derive from the bundle's own id names nothing — it
+    /// is dropped, and the bundle is then a key-less one (R12's rule decides).
+    #[test]
+    fn a_key_that_is_not_the_ids_own_is_not_trusted() {
+        let b = SaveBundle { id: "chess".into(), key: k("synth"), state: "s".into(), ..Default::default() };
+        assert_eq!(SaveBundle::from_bytes(&b.to_bytes()).map(|b| b.key), Some(String::new()));
     }
 
     /// The import surface pulls from a list of everything a peer offers, so it

@@ -279,7 +279,7 @@ container like everything else, and are listed here only because this is where
 people look for them:
 
 ```bash
-make serve         # serve dist/ on :8081 (plain browser, no Tauri)
+make serve         # serve dist/ on :8480 (plain browser, no Tauri)
 make build-serve   # build release WASM then serve the latest
 make tauri-run     # build WASM + Tauri shell, launch with stdout logs
 make site-serve    # publish all demo sites + serve one origin

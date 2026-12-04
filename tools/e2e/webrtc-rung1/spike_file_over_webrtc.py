@@ -14,7 +14,7 @@ Why that is a different claim from chat, and worth its own gate:
     **hash-addressed content**: the sender ingests a blob + chunks into
     `system/content`, and the receiver has to walk the closure — fetch the blob,
     decode the chunk list it names, fetch the chunks, reassemble. The payload
-    here is deliberately **multi-chunk** (`SIZE` spans several 256 KiB chunks),
+    here is deliberately **multi-chunk** (`SIZE` spans several FastCDC chunks),
     so a receiver that only handled a single self-contained response fails.
   - Until now the serving side of a transfer was native-only: every transfer op
     targets `entity://{peer}/local/files`, whose handler is
@@ -42,18 +42,20 @@ import os, re, sys, time
 
 import spike_meet_then_chat as meet
 
-# Bytes to offer. 700 000 > 2 × 256 KiB, so the blob names three chunks and the
-# receiver's closure walk (blob → chunk list → chunks) is genuinely exercised.
+# Bytes to offer. 4 500 000 > 2 × the 2 MiB FastCDC max chunk, so the blob names
+# at least three chunks whatever the bytes, and the receiver's closure walk
+# (blob → chunk list → chunks) is genuinely exercised. (It was 700 000 while the
+# chunker was fixed 256 KiB; at 1 MiB FastCDC that became ONE chunk — B-60.)
 # A one-chunk payload would pass with the walk deleted, which is the whole
 # failure this size exists to prevent.
-SIZE = int(os.environ.get("FILE_SIZE", "700000") or 700000)
+SIZE = int(os.environ.get("FILE_SIZE", "4500000") or 4500000)
 NAME = os.environ.get("FILE_NAME", "report.bin").strip()
 
 # The second file, offered from the WINDOW's picker instead of the Shell. A
 # different size (so a different content id) and a different name, so nothing in
 # phases 7–9 can pass on the strength of the Shell's offer still being there.
 # Still multi-chunk, for the same reason `SIZE` is.
-WINDOW_SIZE = int(os.environ.get("WINDOW_FILE_SIZE", "700001") or 700001)
+WINDOW_SIZE = int(os.environ.get("WINDOW_FILE_SIZE", "4500001") or 4500001)
 WINDOW_NAME = os.environ.get("WINDOW_FILE_NAME", "from-window.bin").strip()
 
 A_BASE, B_BASE = meet.A_BASE, meet.B_BASE
@@ -119,14 +121,14 @@ def OFFER_VIA_PICKER(name, size):
     `files` and dispatches `change` — the exact point a real choice enters the
     app, with the whole `array_buffer()` → `Action::OfferFile` path downstream
     of it unchanged. The bytes match the Shell verb's generator
-    (`(i * 31) % 251`, `parse_offer_payload`), so a size here yields the same
+    (the LCG in `parse_offer_payload`), so a size here yields the same
     content id it would there — which keeps this phase's offer id checkable
     against the model's own arithmetic if it ever needs to be."""
     return _root() + (
         "const inp=r.querySelector('[data-field=\"ft-offer-input\"]');"
         "if(!inp)return 'no-input';"
         f"const n={size};const a=new Uint8Array(n);"
-        "for(let i=0;i<n;i++)a[i]=(i*31)%251;"
+        "let x=0x9e3779b9;for(let i=0;i<n;i++){x=(Math.imul(x,1664525)+1013904223)>>>0;a[i]=x>>>24;}"
         f"const f=new File([a],'{name}',{{type:'application/octet-stream'}});"
         "const dt=new DataTransfer();dt.items.add(f);inp.files=dt.files;"
         "inp.dispatchEvent(new Event('change'));return 'sent';"
@@ -193,7 +195,7 @@ def wait_for(base, sid, pattern, budget=90, label=""):
 def main():
     node_peer = sys.argv[1]
     print(f"MODE={meet.MODE}   file: {NAME} ({SIZE} bytes, "
-          f"~{-(-SIZE // (256 * 1024))} chunks)")
+          f"≥{-(-SIZE // (2 * 1024 * 1024))} chunks)")
     print(f"signaling node: {node_peer}   tag: {meet.TAG!r}")
     print("NOTE: the browsers are handed no addresses — the ONLY path between "
           "them is the §6.5 data channel.\n")

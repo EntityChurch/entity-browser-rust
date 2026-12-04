@@ -28,7 +28,7 @@
 #
 # PORTS ARE DISJOINT FROM EVERY OTHER RIG HERE, deliberately: 8095 (dist), 4458
 # (grid), 9311 (the Go author). `make e2e-worker` holds 8092, the WebRTC rig
-# 8092/4071/4446/4447, `make serve` 8081, http-poll 9201. The WebRTC rig's
+# 8092/4071/4446/4447, `make serve` 8480, http-poll 9201. The WebRTC rig's
 # `RTC_SLOT` note is the reason — a shared port between two gates is not a
 # collision hazard, it is a demolition one, and the victim reads it as a product
 # defect. `XI_SLOT=1..9` moves all three ports, all three container names and the

@@ -710,6 +710,7 @@ impl AppRequests {
             // The four that are requests:
             files,
             workspace,
+            fs,
             reach,
             assets,
         } = entry;
@@ -727,11 +728,11 @@ impl AppRequests {
                 // §6's rename went the right way.
                 files: *files,
                 workspace: *workspace,
-                // ⛔ Not on the deployed entry, and not derivable from it:
-                // `x-fs` is what DRAFT 4 calls `folder_pick`, and nothing in
-                // this repo has ever read it (`B-56`). It comes from the source
-                // manifest at ingest, like `opens` and `mounts`.
-                folder_pick: None,
+                // `x-fs` is what DRAFT 4 calls `folder_pick` (`B-56`), read off
+                // the deployed entry since 2026-11-11. It declares no mode —
+                // HOST-FILES asks one per pick — so the declaration is the
+                // widest a pick may ask for, which is `write`.
+                folder_pick: fs.then_some(AccessMode::Write),
                 // `x-opens` / `x-mounts` are not on the deployed entry at all —
                 // nothing in this repo has ever read them (`B-57`). They come
                 // from the source manifest at ingest, not from here.

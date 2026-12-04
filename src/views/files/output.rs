@@ -56,6 +56,23 @@ pub struct FilesOutput {
     /// ⭐ *Shared with me*, when that is what the window is showing — drawn
     /// **instead of** the place. `None` otherwise.
     pub shared: Option<super::shared::SharedOutput>,
+    /// ⭐⭐ The open folder **follows another peer's** (`B-122`): whose, what the
+    /// last sync found, and what is waiting for the person. `None` for a folder
+    /// that is only ours.
+    pub kept: Option<KeptView>,
+}
+
+/// A kept folder, as its panel draws it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptView {
+    pub folder_id: String,
+    /// What to call the peer it follows.
+    pub from_name: String,
+    /// The last recorded sync; `None` before the first one lands.
+    pub status: Option<crate::folder_sync::Status>,
+    pub syncing: bool,
+    /// Files changed on both peers, waiting for the person.
+    pub conflicts: Vec<crate::folder_sync::Conflict>,
 }
 
 /// ⭐⭐ **Who can see one of the person's folders** (`APP-CONVENTION-FILES` F-7,
@@ -83,4 +100,7 @@ pub struct FolderSharing {
     pub candidates: Vec<(String, String)>,
     /// Which candidate the picker is pointing at.
     pub selected: String,
+    /// ⭐ May the people it is shared with **keep it in sync** — F-12's versions
+    /// grant, on the one share record, so it is one answer for the whole list.
+    pub syncable: bool,
 }

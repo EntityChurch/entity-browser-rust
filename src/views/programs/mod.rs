@@ -250,6 +250,10 @@ impl WindowView for ProgramsWindow {
             // Keys the save path; `programs` keeps it distinct from the games /
             // apps sets even though programs don't persist save-state yet.
             set: PROGRAMS_SET.to_string(),
+            // ⚠ Not an R12 key: a built-in program has no publisher and writes
+            // no save (`init_state` is empty, nothing posts `state`). Distinct
+            // from every `{id}-{h}` so it can never alias one.
+            state_key: format!("program:{}", program.key),
             back_label: title,
             size: None,
             game_id: program.key.to_string(),
@@ -280,6 +284,7 @@ impl WindowView for ProgramsWindow {
             files: false,
             assets: None,
             workspace: None,
+            fs: None,
             // Programs report no running-app key, so the window's size key is
             // its type — the one the renderer computes for it.
             size_key: crate::window_size::size_key("Programs", None), // i18n-ignore — stable type identifier

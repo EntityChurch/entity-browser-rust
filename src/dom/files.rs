@@ -161,6 +161,11 @@ pub fn render(container: &Element, output: &FilesOutput, ctx: &DomCtx, inbox: In
     // ⭐⭐ **Who can see this folder** (`B-9`, F-7) — drawn inside one of the
     // person's folders and nowhere else, because a *place* is a lens and has no
     // audience to speak of.
+    // ⭐⭐ A folder that follows another peer's says whose, and what its last
+    // sync found — above who-can-see-it, because it is the more surprising fact.
+    if let Some(kept) = &output.kept {
+        util::append(&wrapper, &render_kept(kept, ctx));
+    }
     if let Some(sharing) = &output.folder_sharing {
         util::append(&wrapper, &render_folder_sharing(sharing, ctx));
     }
@@ -508,6 +513,30 @@ fn render_folder_sharing(
         }
     }
 
+    // ⭐ F-12's versions grant: *may they keep it in sync*. One answer for the
+    // whole list (it is on the one share record), so it is drawn once, and only
+    // once somebody is on the list to be allowed.
+    if !sharing.shared_with.is_empty() {
+        let row = util::create_element("div");
+        row.set_attribute("style", theme::ROW_INLINE).ok();
+        let _ = row.set_attribute("data-field", "files-share-sync");
+        let _ = row.set_attribute("data-syncable", if sharing.syncable { "on" } else { "off" });
+        let line = util::create_element("span");
+        line.set_attribute("style", theme::HINT).ok();
+        let (said, press, value) = if sharing.syncable {
+            ("files.sync_on_note", "files.sync_toggle_off", "sync|off")
+        } else {
+            ("files.sync_off_note", "files.sync_toggle_on", "sync|on")
+        };
+        util::set_text(&line, &crate::i18n::t(said, &[]));
+        util::append(&row, &line);
+        let toggle = components::button_el(&crate::i18n::t(press, &[]), ButtonKind::Small);
+        let _ = toggle.set_attribute("data-field", "files-share-sync-toggle");
+        ctx.on_window_event(&toggle, "click", files::SHARE_FOLDER_EVENT, value);
+        util::append(&row, &toggle);
+        util::append(&box_el, &row);
+    }
+
     // The act. No candidates means nobody to offer it to, and a picker with no
     // options plus a button that cannot work is the dead-control disease.
     if !sharing.candidates.is_empty() {
@@ -533,6 +562,95 @@ fn render_folder_sharing(
         util::append(&box_el, &row);
     }
     box_el
+}
+
+/// ⭐⭐ **A kept folder** (`B-122`): whose it follows, what the last sync found,
+/// *Sync now*, and every file changed on both peers with its two choices.
+///
+/// ⛔ The status line says *on this peer* only off the byte pass
+/// ([`crate::folder_sync::Status::kept`]); a pull that ran is never enough.
+fn render_kept(kept: &crate::views::files::output::KeptView, ctx: &DomCtx) -> Element {
+    let t = crate::i18n::t;
+    let card = components::card("");
+    let _ = card.set_attribute("data-field", "files-kept");
+    let _ = card.set_attribute("data-folder-id", &kept.folder_id);
+    let state = match &kept.status {
+        None => "none",
+        Some(s) if !s.kept => "missing",
+        Some(s) if !s.current => "away",
+        Some(_) => "current",
+    };
+    let _ = card.set_attribute("data-kept-state", state);
+    let _ = card.set_attribute("data-conflicts", &kept.conflicts.len().to_string());
+
+    let row = util::create_element("div");
+    row.set_attribute("style", theme::ROW_INLINE).ok();
+    let head = util::create_element("span");
+    util::set_text(&head, &t("files.kept_from", &[("name", &kept.from_name)]));
+    util::append(&row, &head);
+    let now = components::button_el(
+        &t(if kept.syncing { "files.syncing" } else { "files.sync_now" }, &[]),
+        ButtonKind::Small,
+    );
+    let _ = now.set_attribute("data-field", "files-sync-now");
+    if kept.syncing {
+        let _ = now.set_attribute("disabled", "");
+    }
+    ctx.on_window_event(&now, "click", files::shared::SYNC_NOW_EVENT, &kept.folder_id);
+    util::append(&row, &now);
+    let stop = components::button_el(&t("files.stop_keeping", &[]), ButtonKind::Small);
+    let _ = stop.set_attribute("data-field", "files-stop-keeping");
+    ctx.on_window_event(&stop, "click", files::shared::STOP_KEEP_EVENT, &kept.folder_id);
+    util::append(&row, &stop);
+    util::append(&card, &row);
+
+    let status = match &kept.status {
+        None => t("files.kept_status_none", &[]),
+        Some(s) if !s.kept => t(
+            "files.kept_status_missing",
+            &[
+                ("held", &s.held.to_string()),
+                ("files", &s.files.to_string()),
+                ("names", &s.missing.join(", ")), // i18n-ignore — a separator between file paths
+            ],
+        ),
+        Some(s) if !s.current => t("files.kept_status_away", &[("name", &kept.from_name)]),
+        Some(_) => t("files.kept_status_current", &[("name", &kept.from_name)]),
+    };
+    let line = components::hint_line(&status);
+    line.set_attribute("data-field", "files-kept-status").ok();
+    // The engine's own reason, for whoever asks — `F3` without putting a
+    // transport error in the sentence a person reads.
+    if let Some(why) = kept.status.as_ref().and_then(|s| s.why.as_deref()) {
+        line.set_attribute("title", why).ok();
+    }
+    util::append(&card, &line);
+
+    for c in &kept.conflicts {
+        let row = util::create_element("div");
+        row.set_attribute("style", theme::ROW_INLINE).ok();
+        let _ = row.set_attribute("data-field", "files-conflict");
+        let _ = row.set_attribute("data-file-name", &c.path);
+        let what = util::create_element("span");
+        util::set_text(&what, &t("files.conflict_row", &[("name", &c.path)]));
+        util::append(&row, &what);
+        for (side, label, field) in [
+            ("ours", t("files.conflict_keep_ours", &[]), "files-conflict-ours"),
+            ("theirs", t("files.conflict_keep_theirs", &[("name", &kept.from_name)]), "files-conflict-theirs"),
+        ] {
+            let b = components::button_el(&label, ButtonKind::Small);
+            let _ = b.set_attribute("data-field", field);
+            ctx.on_window_event(
+                &b,
+                "click",
+                files::shared::RESOLVE_EVENT,
+                &format!("{side}|{}|{}", kept.folder_id, c.path),
+            );
+            util::append(&row, &b);
+        }
+        util::append(&card, &row);
+    }
+    card
 }
 
 /// A sub-folder, as a row in the same table as the files — one list, so a
@@ -727,7 +845,7 @@ fn render_shared(parent: &Element, shared: &SharedOutput, ctx: &DomCtx) {
     let section = util::create_element("div");
     section.set_attribute("data-field", "files-shared").ok();
     match &shared.open {
-        Some(open) => render_shared_folder(&section, open, ctx),
+        Some(open) => render_shared_folder(&section, open, shared.open_kept_as.as_deref(), ctx),
         None => render_shared_list(&section, shared, ctx),
     }
     util::append(parent, &section);
@@ -837,6 +955,7 @@ fn render_shared_list(section: &Element, shared: &SharedOutput, ctx: &DomCtx) {
 fn render_shared_folder(
     section: &Element,
     (folder, owner_name, listing): &(crate::person_files::SharedFolder, String, Load<crate::person_files::PeerFolderListing>),
+    kept_as: Option<&str>,
     ctx: &DomCtx,
 ) {
     let crumbs = util::create_element("div");
@@ -855,6 +974,27 @@ fn render_shared_folder(
     let note = components::hint_line(&crate::i18n::t("files.shared_live_note", &[("name", owner_name)]));
     note.set_attribute("data-field", "files-shared-live-note").ok();
     util::append(section, &note);
+
+    // ⭐ *Keep on this peer* — or why it cannot be, or that it already is.
+    if kept_as.is_some() {
+        let el = components::hint_line(&crate::i18n::t("files.kept_here", &[]));
+        el.set_attribute("data-field", "files-shared-kept").ok();
+        util::append(section, &el);
+    } else if folder.versions {
+        let keep = components::button_el(&crate::i18n::t("files.keep_here", &[]), ButtonKind::Primary);
+        keep.set_attribute("data-field", "files-shared-keep").ok();
+        ctx.on_window_event(
+            &keep,
+            "click",
+            files::shared::KEEP_EVENT,
+            &format!("{}|{}", folder.owner, folder.folder_id),
+        );
+        util::append(section, &keep);
+    } else {
+        let el = components::hint_line(&crate::i18n::t("files.keep_live_only", &[("name", owner_name)]));
+        el.set_attribute("data-field", "files-shared-live-only").ok();
+        util::append(section, &el);
+    }
 
     let listing = match listing {
         Load::Loading => {

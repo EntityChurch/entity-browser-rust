@@ -392,6 +392,8 @@ pub fn read_dist(dir: &Path) -> Result<IngestedSets, String> {
                 .get(crate::apps::workspace::MANIFEST_KEY)
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
+            // `x-fs`: only a JSON `true`, like `files`.
+            fs: item.get(crate::app_fs::MANIFEST_KEY).and_then(|v| v.as_bool()).unwrap_or(false),
             // §7's reach declaration. **A declared origin we cannot parse
             // stops the ingest**, unlike every optional hint above, and unlike
             // the reader in `app_reach::decode` which drops it: a publisher who

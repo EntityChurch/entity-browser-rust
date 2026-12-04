@@ -1,0 +1,18 @@
+#!/bin/sh
+# A pass-through wasm-opt for DESKTOP builds (WASM_OPT=0). Trunk runs
+# `wasm-opt -Oz` on every release build and it measured ~337 s of a 419 s
+# `make tauri-apps` (2026-11-11, `B-130`): 80% of the build, to shrink a bundle
+# the desktop reads from its own disk. Release/site builds never use this.
+# Answers --version from the real binary so trunk's version check is unchanged.
+for a; do [ "$a" = "--version" ] && exec /usr/local/bin/wasm-opt --version; done
+out=""; in=""
+for a; do
+  case "$a" in
+    --output=*) out="${a#--output=}" ;;
+    -o) : ;;
+    -*) : ;;
+    *) in="$a" ;;
+  esac
+done
+[ -n "$in" ] && [ -n "$out" ] || { echo "wasm-opt-off: could not parse: $*" >&2; exit 2; }
+exec cp "$in" "$out"

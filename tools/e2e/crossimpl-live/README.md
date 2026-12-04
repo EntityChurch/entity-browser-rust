@@ -97,7 +97,7 @@ Read the `connect` line **first**.
 
 `8095` dist · `4458` grid · `9311` their peer, `×10` per `XI_SLOT`. Disjoint from
 every other rig here by construction: `make e2e-worker` holds 8092, the WebRTC
-rig 8092/4071/4446/4447, `make serve` 8081, http-poll 9201. The WebRTC rig's
+rig 8092/4071/4446/4447, `make serve` 8480, http-poll 9201. The WebRTC rig's
 `RTC_SLOT` note is the reason — a shared port between two gates is not a
 collision hazard, it is a demolition one, and the victim reads it as a product
 defect.

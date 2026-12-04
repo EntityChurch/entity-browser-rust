@@ -218,6 +218,10 @@ pub struct EntityApp {
     /// Takes back any offer an app's file became (an earlier build offered app
     /// files to peers; `crate::kept_files`). Per-frame, one atomic check.
     kept_take_back: crate::kept_files::TakeBack,
+    /// ⭐⭐ Syncs every folder this peer keeps from another, on a timer, whatever
+    /// window is open (`B-122`, `crate::folder_sync`). System peer only: a
+    /// folder kept by another local peer syncs on keep and on *Sync now*.
+    kept_sync: crate::folder_sync::KeptSync,
     /// ⭐⭐ **Is a device waiting to be authorized** (`B-107` step 3).
     ///
     /// App-lifetime, because the question has to be asked whatever window is
@@ -1697,6 +1701,10 @@ impl EntityApp {
             let pid = peer_manager.system_peer_id().to_string();
             crate::kept_files::TakeBack::new(&peer_manager, &pid)
         };
+        let kept_sync = {
+            let pid = peer_manager.system_peer_id().to_string();
+            crate::folder_sync::KeptSync::new(&peer_manager, &pid)
+        };
         // Subscribe the backend-auth prefix at boot, so the pending count is
         // readable before any window asks for it (`B-107` step 3, `D27`).
         let device_auth = crate::device_authorizations::PendingDevices::new(&peer_manager);
@@ -1907,6 +1915,7 @@ impl EntityApp {
             user_themes,
             share_sync,
             kept_take_back,
+            kept_sync,
             device_auth,
             connectors,
             #[cfg(target_arch = "wasm32")]
@@ -4256,6 +4265,7 @@ impl EntityApp {
         // converges (each seed event re-dirties the watch).
         self.share_sync.sync(&self.peer_manager);
         self.kept_take_back.sync(&self.peer_manager);
+        self.kept_sync.tick(&self.peer_manager);
         // ⭐⭐ **`B-107` step 3 — ask whether a device is waiting, whatever window
         // is open.** This used to be a push from System Overview's `render_dom`,
         // which made the one surface that could tell a person about a refused
@@ -5749,7 +5759,7 @@ impl EntityApp {
                 };
                 // Progress, because a closure walk is N round trips and the
                 // whole of it happens between "↓ pulling" and "✓ saved". One
-                // line per batch (16 chunks ≈ 4 MiB), and the first fires as
+                // line per batch (`file_offer::FETCH_BATCH` chunks ≈ 4 MiB), and the first fires as
                 // soon as the blob names its chunks — so the user learns the
                 // size of the job before waiting for it. `last` suppresses the
                 // repeat when a batch adds nothing (the stall path reports
@@ -5854,10 +5864,10 @@ impl EntityApp {
         // are one synchronous pass with nothing to report from inside, so the
         // count is the only honest progress an offer has.
         log.log(format!(
-            "↑ offering {} ({}, {} chunks)…",
+            "↑ offering {} ({}, ~{} chunks)…",
             filename,
             crate::file_offer::human_bytes(len),
-            crate::file_offer::chunk_count(len)
+            crate::file_offer::chunk_estimate(len)
         ));
         // The generalized row is a plain write, so it rides the same spawned
         // task — no deferral needed. Its grant is authored by
@@ -5996,6 +6006,7 @@ impl EntityApp {
             match outcome {
                 Ok(n) => {
                     log.log(format!("✓ saved {filename} to this device ({n} bytes)"));
+                    tracing::info!(file = %filename, bytes = n, "saved to this device");
                     attempt.set_saved(&filename, n as u64);
                 }
                 Err(why) => {
@@ -6027,7 +6038,16 @@ impl EntityApp {
                     let log = log.clone();
                     let report = report.clone();
                     wasm_bindgen_futures::spawn_local(async move {
-                        match crate::user_files::keep(&dispatch, &filename, &bytes).await {
+                        // ⭐ `S-2`: a kept pull is a file at the root of My
+                        // files — one of the person's folders, never the legacy
+                        // `user-file`. Same name again is a new version of it.
+                        let kept = async {
+                            let label = crate::i18n::t("files.place_my_files", &[]);
+                            let root = crate::person_files::ensure_root_folder(&dispatch, &label).await?;
+                            let rel = crate::user_files::clean_name(&filename);
+                            crate::person_files::place_bytes(&dispatch, &root, &rel, &bytes, None, None, None).await
+                        };
+                        match kept.await {
                             Ok(_) => {
                                 log.log(format!("✓ kept {filename} in My files ({n} bytes)"));
                                 report.iter().for_each(PullReport::done);
@@ -8199,24 +8219,10 @@ async fn offer_and_publish(
             attempt.set_offered(&offer.name, offer.size);
             wake(&watchers);
             if let Some(writer) = share_writer {
+                // Both share rows, the offer's and the offer LIST's (`B-102`).
                 let now = crate::share::now_epoch_ms();
-                let share = crate::share::Share::from_file_offer(&offer, now);
-                if let Err(e) = crate::share::publish_share(&writer, &share_pid, &share) {
-                    tracing::warn!(error = %e, "share publish failed");
-                }
-                // ⭐⭐ **And the offer LIST's own share** (`B-102`). The row
-                // above grants a counterpart the *share manifest*; the live
-                // listing a puller performs is `file_offer::list_offers`
-                // against `offers_prefix`, which that grant does not name — so
-                // before this, every offer was authorized to be read by
-                // somebody who had no authorized way to discover it (403 under
-                // enforcement, invisible before `I-1`).
-                //
-                // Idempotent: the id is a slug of the prefix, so re-offering
-                // overwrites one row rather than accumulating.
-                let list = crate::share::Share::offer_list(&share_pid, now);
-                if let Err(e) = crate::share::publish_share(&writer, &share_pid, &list) {
-                    tracing::warn!(error = %e, "offer-list share publish failed");
+                for e in crate::file_offer::publish_offer_shares(&writer, &share_pid, &offer, now) {
+                    tracing::warn!(error = %e, "offer share publish failed");
                 }
             }
         }
