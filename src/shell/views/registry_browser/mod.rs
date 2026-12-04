@@ -27,7 +27,6 @@ use model::RegistryBrowserModel;
 pub struct RegistryBrowserWindow {
     window_id: WindowId,
     peer_id: String,
-    #[allow(dead_code)]
     model: RegistryBrowserModel,
     watch: WindowWatch,
 }
@@ -37,7 +36,7 @@ impl RegistryBrowserWindow {
         Self {
             window_id,
             peer_id,
-            model: RegistryBrowserModel::new(window_id),
+            model: RegistryBrowserModel::new(),
             watch: WindowWatch::new(),
         }
     }
@@ -45,7 +44,6 @@ impl RegistryBrowserWindow {
     pub fn window_type() -> WindowType {
         WindowType {
             name: "Registry Browser", // i18n-ignore — identity key; display via window.registry_browser
-            description: "Pinned name registries, what they carry, and what a resolve checked", // i18n-ignore — dead_code
             scope: crate::shell::windowing::window::WindowScope::System,
             create: |id, peer_id, _pm| {
                 Box::new(RegistryBrowserWindow::new(id, peer_id.to_string()))

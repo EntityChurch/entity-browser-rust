@@ -363,7 +363,7 @@ fn render_draft_form(parent: &Element, draft: &DraftInitial, ctx: &DomCtx) {
             let title = read_field_value(&parent_ref, "title");
             let content = read_field_value(&parent_ref, "content");
             let packed = format!("{}{}{}", title, SAVE_FIELD_SEP, content);
-            actions.borrow_mut().push(crate::shell::action::Action::WindowEvent {
+            actions.push(crate::shell::action::Action::WindowEvent {
                 window_id: wid,
                 event: "save".into(),
                 value: packed,

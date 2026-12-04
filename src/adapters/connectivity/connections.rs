@@ -109,7 +109,6 @@ impl ConnectionsWriter {
     }
 
     /// Remove a connection record. No-op if not present.
-    #[allow(dead_code)] // wired up when the app learns to detect disconnects
     pub fn remove(&self, remote_pid: &str) {
         let Some(handle) = &self.handle else { return };
         let path = app_paths::connection_entry_path(app_paths::APP_ID, &self.system_peer_id, remote_pid);
@@ -128,7 +127,7 @@ impl ConnectionsWriter {
     }
 
     /// Clear a peer's authorization mirror (revoke). No-op if not present.
-    #[allow(dead_code)] // wired up with the revoke UI (later increment)
+    #[cfg(test)] // the revoke UI is a later increment; only its test calls this today
     pub fn clear_authorized(&self, remote_pid: &str) {
         let Some(handle) = &self.handle else { return };
         let path = app_paths::authz_entry_path(app_paths::APP_ID, &self.system_peer_id, remote_pid);

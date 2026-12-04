@@ -287,12 +287,6 @@ pub fn is_slot_name(s: &str) -> bool {
 /// *which* ask it could not read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestKind {
-    /// ⚠ Kept although DRAFT 4 has no `services` array: the deployed shape is
-    /// still dual-read until [`crate::domain::apps::catalog::DUAL_READ_UNTIL`], and a
-    /// drop recorded under the old shape still has to name which list it came
-    /// out of. It stops being reachable when the dual read ends, not now.
-    #[allow(dead_code)] // kept until `DUAL_READ_UNTIL`, per the note above
-    Service,
     Mount,
     /// §6.3, renamed from `Handle` with the key (DRAFT 4 §6).
     Open,
@@ -942,8 +936,8 @@ impl std::fmt::Display for LegacyGap {
 
 /// `{slot}:/{relative path}` — how an app addresses a file in a mounted folder
 /// (§6.2), parsed and checked.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))] // read by tests only
 pub struct SlotRef {
     pub slot: String,
     /// The path segments, each already checked. Never empty, never `.`, `..`
@@ -951,10 +945,10 @@ pub struct SlotRef {
     pub segments: Vec<String>,
 }
 
+#[cfg(test)]
 impl SlotRef {
     /// The relative path, re-joined — what a host appends to the folder bound
     /// to the slot.
-    #[cfg(test)]
     pub fn relative(&self) -> String {
         self.segments.join("/")
     }
@@ -963,8 +957,8 @@ impl SlotRef {
 /// Why a slot-relative reference was refused. **Each names whose problem it
 /// is** — `app_files::Refusal`'s rule — because an app author and a person go
 /// to different places for each.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))] // read by tests only
 pub enum SlotPathError {
     /// No `:/` at all — not a slot reference. The app's defect.
     NotSlotRelative,
@@ -985,6 +979,7 @@ pub enum SlotPathError {
     DotDotSegment,
 }
 
+#[cfg(test)]
 impl std::fmt::Display for SlotPathError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

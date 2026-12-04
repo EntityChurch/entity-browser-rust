@@ -510,53 +510,41 @@ impl SiteEditorModel {
         // The save mark, BEFORE the writes (`save_ack::Written`).
         let mark = peers.written_so_far(peer_id);
         let prefix = paths::site_prefix(peer_id, site_id);
-        // The sync `tree_listing` here is DELIBERATE, and swapping it for the
-        // async listing is a known trap — tried, measured, reverted
-        // (2026-08-13 third session).
-        //
-        // ⭐ `B-93`(2): **this comment is the EARLIEST of the three places we
-        // wrote the two-semantics finding down** (here 2026-08-13,
-        // `peer_supersession.rs` 2026-09-22, then a browser probe 2026-11-05
-        // after a packet had been spent asking a sibling seat). The async
-        // immediate-children read is now `tree_children_async` and says so in
-        // its own name; the raw asymmetric one is `tree_scan_async` and has
-        // exactly one licensed caller. `AP87`.
-        //
-        // The standing advice was that an
-        // enumeration deciding a delete should be an authoritative round-trip
-        // rather than a cache read, which is true in principle; the problem is
-        // that the two are **not the same operation**:
-        //
-        //   - sync `tree_listing` → `cache_list` → `path.starts_with(prefix)`:
-        //     a RECURSIVE scan, every descendant at any depth.
-        //   - `tree_children_async` → L1 `List` → `handle_listing`: the
-        //     IMMEDIATE CHILDREN only ("List children under prefix").
-        //
-        // A site is `…/sites/{id}/manifest` plus `…/sites/{id}/pages/**`, so
-        // the children listing returns the manifest and stops. Measured on the
-        // Worker arm via Phase 2-SE: `authoritative = 1, cached = 3` — the two
-        // pages survived, and the e2e caught it red. That converts a
-        // *hypothetical* orphan (a mirror that might be incomplete) into a
-        // *guaranteed* one, which is strictly worse.
-        //
-        // Recursing manually doesn't rescue it on this arm either: a directory
-        // child is reported with `hash: None` + `has_children: true`, and the
-        // worker wire type (`WireListingEntry` = path + content_hash) carries
-        // neither — so directory entries are structurally unrepresentable
-        // across the worker boundary and are dropped before this code could see
-        // them. Fixing this properly is an upstream change to
-        // `entity-wasm-worker-protocol` (a bindings crate — ours to fix), not
-        // a call-site swap here.
-        //
-        // The residual risk that motivated the change is real but unobserved:
-        // on the Worker arm this is a subscription mirror, so an entity the
-        // mirror never saw would not be removed. This window subscribes the
-        // whole `sites/` prefix, which is why it holds in practice.
-        let paths_to_remove: Vec<String> =
-            peers.tree_listing(peer_id, &prefix).into_iter().map(|e| e.path).collect();
-        for path in paths_to_remove {
-            reclaim_path(peers, peer_id, &path);
-        }
+        // ⭐ Every binding under the site, read awaited at any depth (`B-193`
+        // R6). History, because it was a trap three times: until
+        // PROTOCOL_VERSION=19 the async listing answered immediate children
+        // and the worker wire dropped directory-shaped ones, so `pages/` was
+        // invisible to it (measured 2026-08-13: `authoritative = 1, cached = 3`,
+        // the pages survived). This read sat on the sync mirror instead, which
+        // misses a page this tab's mirror never saw (`B-93`, `AP87`).
+        // `bound_paths_under` walks the children listing level by level, so a
+        // directory is listed in turn rather than dropped.
+        // A whole-subtree delete is the intent, so each removal is not bound to
+        // the hash listed; the blob reclaim is binding-safe (D9).
+        let (Some(writer), Some(dispatch)) = (peers.writer_handle_for(peer_id), peers.dispatch_handle(peer_id)) else {
+            return self.set_notice(crate::i18n::t("siteeditor.select_site", &[]), true);
+        };
+        let site = site_id.to_string();
+        crate::adapters::entity::writer_handle::fence::spawn_tracked(async move {
+            let bound = match writer.bound_paths_under(&prefix).await {
+                Ok(b) => b,
+                Err(e) => {
+                    tracing::warn!(site = %site, error = %e, "site editor: the site could not be listed; nothing was deleted");
+                    return false;
+                }
+            };
+            let mut all = true;
+            for (path, hash) in bound {
+                match dispatch.remove(path.clone()).await {
+                    Ok(()) => writer.content_remove(hash),
+                    Err(e) => {
+                        tracing::warn!(path = %path, error = %e, "site editor: a path of the deleted site was not removed");
+                        all = false;
+                    }
+                }
+            }
+            all
+        });
         {
             let mut inner = self.inner.lock().unwrap();
             if inner.selected_site.as_deref() == Some(site_id) {
@@ -585,7 +573,7 @@ impl SiteEditorModel {
     /// `pending`: the page changes this pass made, which the tree does not show
     /// yet ([`Pending`]).
     fn rebuild_nav(&self, peers: &Peers, peer_id: &str, site_id: &str, pending: &[Pending]) {
-        rewrite_manifest(peers, peer_id, site_id, nav_pages(peers, peer_id, site_id, pending), None);
+        spawn_nav(peers, peer_id, site_id, pending, None);
     }
 
 
@@ -677,8 +665,7 @@ impl SiteEditorModel {
         // renders; fold that together with the nav refresh in one manifest write,
         // bound to the manifest as it is when it lands (`B-184`).
         let pending = [Pending { slug: &to, page: Some(&moved) }, Pending { slug: from, page: None }];
-        let pages = nav_pages(peers, peer_id, &site, &pending);
-        rewrite_manifest(peers, peer_id, &site, pages, Some((from.to_string(), to.clone())));
+        spawn_nav(peers, peer_id, &site, &pending, Some((from.to_string(), to.clone())));
 
         {
             let mut inner = self.inner.lock().unwrap();
@@ -837,46 +824,30 @@ struct Pending<'a> {
     page: Option<&'a Entity>,
 }
 
-/// What a nav is derived from, gathered from the tree BEFORE the manifest
-/// write: the page set as it will be (the tree's, with this pass's changes on
-/// it) and each top-level page's title where it can be read now. ⛔ Not the
-/// root and not the previous nav — those are the manifest's, and they are read
-/// inside the write ([`rewrite_manifest`], `B-184`).
+/// What a nav is derived from: the page set as it will be (the store's, with
+/// this pass's changes on it) and each top-level page's title. ⛔ Not the root
+/// and not the previous nav — those are the manifest's, and they are read
+/// inside the write ([`spawn_nav`], `B-184`).
 struct NavPages {
     slugs: Vec<String>,
     titles: std::collections::BTreeMap<String, String>,
 }
 
-fn nav_pages(peers: &Peers, peer_id: &str, site_id: &str, pending: &[Pending]) -> NavPages {
-    let prefix = paths::pages_prefix(peer_id, site_id);
-    let mut slugs: std::collections::BTreeSet<String> = peers
-        .tree_listing(peer_id, &prefix)
-        .into_iter()
-        .filter_map(|e| e.path.strip_prefix(&prefix).map(|r| r.trim_start_matches('/').to_string()))
+/// The page set with this pass's changes on it: `bound` is every page path
+/// under `prefix` the store holds.
+fn nav_slugs(bound: &[(String, Hash)], prefix: &str, pending: &[(String, Option<Entity>)]) -> Vec<String> {
+    let mut slugs: std::collections::BTreeSet<String> = bound
+        .iter()
+        .filter_map(|(path, _)| path.strip_prefix(prefix).map(|r| r.trim_start_matches('/').to_string()))
         .filter(|s| !s.is_empty())
         .collect();
-    for p in pending {
-        match p.page {
-            Some(_) => slugs.insert(p.slug.to_string()),
-            None => slugs.remove(p.slug),
+    for (slug, page) in pending {
+        match page {
+            Some(_) => slugs.insert(slug.clone()),
+            None => slugs.remove(slug),
         };
     }
-    let slugs: Vec<String> = slugs.into_iter().collect();
-    // Only a leaf page's label is its title (`nav_for`), so only those are read.
-    let titles = discovery::children_from_slugs(&slugs, "")
-        .into_iter()
-        .filter(|c| c.is_page && !c.is_section)
-        .filter_map(|c| {
-            let title = pending
-                .iter()
-                .find(|p| p.slug == c.name)
-                .and_then(|p| p.page)
-                .map(|e| title_or_slug(e, &c.name))
-                .or_else(|| page_title(peers, peer_id, site_id, &c.name))?;
-            Some((c.name, title))
-        })
-        .collect();
-    NavPages { slugs, titles }
+    slugs.into_iter().collect()
 }
 
 /// Derive the manifest nav menu from a site's **top-level** structure: one
@@ -912,21 +883,59 @@ fn nav_for(pages: &NavPages, root: &str, previous: &[NavItem]) -> Vec<NavItem> {
         .collect()
 }
 
-/// ⭐ **The manifest, written over what it holds NOW** (`B-184`). The nav and a
-/// root repoint (`from → to`, a rename of the root page) are applied inside the
-/// write, on the manifest as it is when the write binds, never on an earlier
-/// read of it: a root another window set — or this window's previous pass,
-/// still being kept — survives. The old manifest blob is reclaimed once the
-/// new one is kept, when it is unbound (D9); reclaimed at the call it is still
-/// bound and leaks. No manifest is no write (a site mid-delete).
-fn rewrite_manifest(peers: &Peers, peer_id: &str, site_id: &str, pages: NavPages, repoint: Option<(String, String)>) {
-    let old = std::rc::Rc::new(std::cell::Cell::new(None::<Hash>));
-    let seen = old.clone();
-    let writer = peers.writer_handle_for(peer_id);
-    peers.rewrite_then(
-        peer_id,
-        paths::manifest_path(peer_id, site_id),
-        move |now| {
+/// ⭐ **The nav, derived from the page set the STORE holds, and the manifest
+/// written over what it holds NOW** (`B-184`, `B-193` R6).
+///
+/// The page set is read awaited ([`WriterHandle::bound_paths_under`]), never
+/// from the mirror: a page another tab added that this tab has not seen yet is
+/// in the nav, where the sync listing republished the nav without it until
+/// the next save. `pending` is this pass's own changes, which the store may not
+/// show yet (`B-178` step 5: a write is kept before it is seen).
+///
+/// A top-level page's title is read awaited too (`load_at`), so a large page
+/// on disk is its title, not its slug (`B-153`); one that cannot be read keeps
+/// the label the nav has now. The nav and a root repoint (`from → to`, a rename
+/// of the root page) are applied inside the write, on the manifest as it is
+/// when the write binds: a root another window set survives. The old manifest
+/// blob is reclaimed once the new one is kept (D9). No manifest is no write (a
+/// site mid-delete). A page set that cannot be listed is no write either: a
+/// nav derived from part of it would drop sections.
+fn spawn_nav(peers: &Peers, peer_id: &str, site_id: &str, pending: &[Pending], repoint: Option<(String, String)>) {
+    let Some(writer) = peers.writer_handle_for(peer_id) else { return };
+    let prefix = paths::pages_prefix(peer_id, site_id);
+    let pending: Vec<(String, Option<Entity>)> =
+        pending.iter().map(|p| (p.slug.to_string(), p.page.cloned())).collect();
+    let (peer_id, site_id) = (peer_id.to_string(), site_id.to_string());
+    crate::adapters::entity::writer_handle::fence::spawn_tracked(async move {
+        let bound = match writer.bound_paths_under(&prefix).await {
+            Ok(b) => b,
+            Err(e) => {
+                tracing::warn!(site = %site_id, error = %e, "site editor: the pages could not be listed; the nav is left as it is");
+                return false;
+            }
+        };
+        let slugs = nav_slugs(&bound, &prefix, &pending);
+        // Only a leaf page's label is its title (`nav_for`), so only those are read.
+        let mut titles = std::collections::BTreeMap::new();
+        for c in discovery::children_from_slugs(&slugs, "") {
+            if !c.is_page || c.is_section {
+                continue;
+            }
+            let title = match pending.iter().find(|(slug, _)| *slug == c.name) {
+                Some((_, Some(page))) => Some(title_or_slug(page, &c.name)),
+                _ => match writer.load_at(&paths::page_path(&peer_id, &site_id, &c.name)).await {
+                    Ok(Some(e)) => Some(title_or_slug(&e, &c.name)),
+                    Ok(None) => Some(humanize(&c.name)),
+                    Err(_) => None,
+                },
+            };
+            if let Some(t) = title {
+                titles.insert(c.name, t);
+            }
+        }
+        let pages = NavPages { slugs, titles };
+        let old = std::cell::Cell::new(None::<Hash>);
+        let derive = |now: Option<&Entity>| {
             let now = now?;
             let mut manifest = SiteManifest::from_entity(now);
             let mut changed = false;
@@ -944,29 +953,21 @@ fn rewrite_manifest(peers: &Peers, peer_id: &str, site_id: &str, pages: NavPages
             if !changed {
                 return None;
             }
-            seen.set(Some(entity_content_hash(now)));
+            old.set(Some(entity_content_hash(now)));
             Some(manifest.to_entity())
-        },
-        move || {
-            if let (Some(h), Some(w)) = (old.take(), writer) {
-                w.content_remove(h);
+        };
+        let manifest = paths::manifest_path(&peer_id, &site_id);
+        match crate::adapters::entity::peers::rewrite_awaited(writer.clone(), manifest, derive).await {
+            Rewrite::Wrote => {
+                if let Some(h) = old.take() {
+                    writer.content_remove(h);
+                }
+                true
             }
-        },
-    );
-}
-
-/// The human title of a top-level page: its frontmatter `title`, falling back
-/// to the humanized slug when unset. `None` when the page cannot be read
-/// synchronously (a large body on disk), so the caller keeps what it had.
-fn page_title(peers: &Peers, peer_id: &str, site_id: &str, slug: &str) -> Option<String> {
-    let path = paths::page_path(peer_id, site_id, slug);
-    // B-161: a page still being read, or unreadable, keeps what the caller had;
-    // one that is not there is its humanized slug.
-    match peers.entity_read(peer_id, &path) {
-        entity_sdk::body_copy::HeldRead::Ready(e) => Some(title_or_slug(&e, slug)),
-        entity_sdk::body_copy::HeldRead::NotHeld => Some(humanize(slug)),
-        _ => None,
-    }
+            Rewrite::Sent | Rewrite::Left => true,
+            Rewrite::NotYet | Rewrite::Refused => false,
+        }
+    });
 }
 
 fn title_or_slug(e: &Entity, slug: &str) -> String {
@@ -1639,6 +1640,38 @@ mod tests {
     /// pass's writes. `spawn_after` holds every spawned write until the act
     /// returns, as IndexedDB does. Under the listing alone the nav kept none of
     /// the three changes.
+    /// ⛔ `B-193` R6: **the nav is derived from the page set the store holds
+    /// when it is written**, not from a listing taken when the save began. A page
+    /// another tab bound in between (on Worker: one this tab's mirror had not
+    /// seen) was left out, and the published nav dropped it until the next save.
+    /// A section with no page of its own is walked through, not missed.
+    #[test]
+    fn a_page_another_tab_added_is_in_the_nav_this_save_writes() {
+        use crate::adapters::entity::writer_handle::deferred::spawn_after;
+        let peers = Peers::new_direct();
+        let me = peers.primary_peer_id().to_string();
+        let m = SiteEditorModel::new();
+        m.create_site(&peers, &me, "s", "S");
+        let theirs = SitePage::markdown("Their Team", "# Team").to_entity();
+        let section = SitePage::markdown("Intro", "# Intro").to_entity();
+        spawn_after(|| {
+            // Another tab's pages: in the store before this save's nav is
+            // written, and not yet seen by any read made during the save (they
+            // are kept after it, as a write this tab's mirror has not delivered).
+            peers.seed_write(&me, paths::page_path(&me, "s", "team"), theirs);
+            peers.seed_write(&me, paths::page_path(&me, "s", "guide/intro"), section);
+            assert!(!peers.has_entity(&me, &paths::page_path(&me, "s", "team")), "the fixture: not seen during the save");
+            m.add_page(&peers, &me, "about");
+        });
+        let nav = SiteManifest::from_entity(&peers.get_entity(&me, &paths::manifest_path(&me, "s")).unwrap()).nav;
+        assert!(nav.iter().any(|n| n.target == "/about"), "this save's own page: {nav:?}");
+        assert!(
+            nav.iter().any(|n| n.target == "/team" && n.label == "Their Team"),
+            "the page another tab added was left out of the nav: {nav:?}"
+        );
+        assert!(nav.iter().any(|n| n.target == "/guide"), "a section with no page of its own: {nav:?}");
+    }
+
     #[test]
     fn a_page_added_saved_or_renamed_reaches_the_nav_while_its_write_is_not_seen() {
         use crate::adapters::entity::writer_handle::deferred::spawn_after;

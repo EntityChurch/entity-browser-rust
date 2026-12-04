@@ -24,6 +24,9 @@ pub fn render(container: &Element, output: &ChatOutput, ctx: &DomCtx) {
     render_header(&wrapper, output);
     if output.bound {
         render_leave(&wrapper, ctx);
+        if output.taken_back {
+            render_taken_back(&wrapper, ctx);
+        }
     } else {
         render_start_picker(&wrapper, output, ctx);
     }
@@ -61,6 +64,23 @@ fn render_leave(parent: &Element, ctx: &DomCtx) {
     util::append(&bar, &btn);
 
     util::append(parent, &bar);
+}
+
+/// ⛔ The person stopped sharing this conversation (in Sharing): what is written
+/// here is not readable by the other side. Said, with the one way back —
+/// opening the chat does not re-grant it (`B-193` R7).
+fn render_taken_back(parent: &Element, ctx: &DomCtx) {
+    let line = crate::shell::dom::components::notice(&crate::i18n::t("chat.taken_back", &[]));
+    line.set_attribute("data-field", "chat-taken-back").ok();
+    let btn = crate::shell::dom::components::button_action(
+        ctx,
+        &crate::i18n::t("chat.share_again", &[]),
+        crate::shell::dom::components::ButtonKind::Small,
+        Action::ChatShareAgain { window_id: ctx.window_id },
+    );
+    btn.set_attribute("data-field", "chat-share-again").ok();
+    util::append(&line, &btn);
+    util::append(parent, &line);
 }
 
 /// The start-a-chat picker, shown on the default single-peer conversation: a
@@ -166,9 +186,7 @@ fn render_start_by_id(parent: &Element, ctx: &DomCtx) {
         util::set_text(&error_el, "");
         target.set_value("");
         drafts.borrow_mut().remove(field_id);
-        actions
-            .borrow_mut()
-            .push(Action::ChatStartWith { window_id, peer_id });
+        actions.push(Action::ChatStartWith { window_id, peer_id });
         rp();
     });
 
@@ -365,7 +383,7 @@ fn render_compose(parent: &Element, ctx: &DomCtx) {
         // box with the text we already sent.
         target.set_value("");
         drafts.borrow_mut().remove(field_id);
-        actions.borrow_mut().push(Action::ChatSend { window_id, body });
+        actions.push(Action::ChatSend { window_id, body });
         rp();
     });
 

@@ -127,7 +127,7 @@ pub fn blob_closure(
     store: &Arc<dyn ContentStore>,
     blob_hash: &Hash,
 ) -> Result<Vec<Entity>, String> {
-    blob_closure_via(blob_hash, |h| crate::adapters::entity::writer_handle::held_now(store.as_ref(), h))
+    blob_closure_via(blob_hash, |h| crate::adapters::storage::blob::held_now(store.as_ref(), h))
 }
 
 /// [`blob_closure`] against an arbitrary lookup — the same walk where the
@@ -144,7 +144,7 @@ where
 {
     let blob = lookup(blob_hash)
         .ok_or_else(|| format!("blob {} is not held", blob_hash.to_hex()))?;
-    let chunks = chunk_hashes_of(&blob)?;
+    let chunks = crate::adapters::storage::blob::chunk_hashes_of(&blob)?;
     let mut out = Vec::with_capacity(chunks.len() + 1);
     out.push(blob);
     for ch in chunks {
@@ -153,28 +153,6 @@ where
         out.push(e);
     }
     Ok(out)
-}
-
-/// The chunk hashes a `system/content/blob` entity names, in order.
-///
-/// **The one place that reads the blob wire shape, and it does not read it.**
-/// The entity is staged into a scratch store and handed to the kernel's
-/// `blob_chunk_hashes`, whose doc comment exists so downstream handlers can
-/// enumerate a blob *"without re-implementing the wire decode"*. Every arm
-/// here — the publisher, the browser store, the HTTP consumer — goes through
-/// this, so there is one expression of that schema in this crate rather than
-/// three that agree until one of them does not (C15).
-pub fn chunk_hashes_of(blob: &Entity) -> Result<Vec<Hash>, String> {
-    let hash = blob.content_hash;
-    let scratch = MemoryContentStore::new();
-    scratch.put(blob.clone()).map_err(|e| format!("stage blob: {e}"))?;
-    let scratch: Arc<dyn ContentStore> = Arc::new(scratch);
-    // A scratch memory store: the awaited decode answers at once (step 5).
-    let (_total, chunks) =
-        crate::adapters::entity::writer_handle::poll_now(entity_content::blob_chunk_hashes_async(&scratch, &hash))
-            .ok_or_else(|| "blob decode over a scratch store would wait".to_string())?
-            .map_err(|e| format!("blob {} decodes: {e}", hash.to_hex()))?;
-    Ok(chunks)
 }
 
 /// Resolve an asset against a **slice of content entities** — the shape a
@@ -329,7 +307,7 @@ where
     F: Fn(&Hash) -> Option<Entity>,
 {
     let blob = lookup(&blob_hash).ok_or(ResolveError::BlobMissing(blob_hash))?;
-    let chunks = chunk_hashes_of(&blob).map_err(ResolveError::Malformed)?;
+    let chunks = crate::adapters::storage::blob::chunk_hashes_of(&blob).map_err(ResolveError::Malformed)?;
     let scratch = MemoryContentStore::new();
     scratch
         .put(blob)
@@ -343,7 +321,7 @@ where
     }
     // The scratch store is memory, so the awaited reassembly answers at once
     // (K-57: the synchronous `reassemble` goes in step 5).
-    crate::adapters::entity::writer_handle::poll_now(entity_content::reassemble_async(&scratch, &blob_hash))
+    crate::adapters::storage::blob::poll_now(entity_content::reassemble_async(&scratch, &blob_hash))
         .ok_or_else(|| ResolveError::Malformed("reassembly over a scratch store would wait".into()))?
         .map_err(|e| ResolveError::Malformed(e.to_string()))
 }
@@ -352,7 +330,7 @@ where
 /// browser shape.
 #[cfg_attr(not(test), allow(dead_code))] // only tests and test fixtures resolve against a store today
 pub fn resolve_in(asset: &SiteAsset, store: &Arc<dyn ContentStore>) -> Result<Vec<u8>, ResolveError> {
-    resolve(asset, |h| crate::adapters::entity::writer_handle::held_now(store.as_ref(), h))
+    resolve(asset, |h| crate::adapters::storage::blob::held_now(store.as_ref(), h))
 }
 
 #[cfg(test)]

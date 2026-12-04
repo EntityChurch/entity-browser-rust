@@ -59,7 +59,6 @@ pub struct PullAttempt {
     inner: Arc<Mutex<Option<PullRecord>>>,
 }
 
-#[allow(dead_code)] // the writers are WASM-only (the app's pull path)
 impl PullAttempt {
     pub fn new() -> Self {
         Self::default()

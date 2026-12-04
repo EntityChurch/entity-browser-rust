@@ -45,7 +45,7 @@ D12–D16 here are ours, earned on our own bugs.
   points and converse — read the entry, never this line**, and the converse is half of several of
   them (D27's: an uncovered read is **not** automatically a defect). The per-diff review
   questions (**nine + 5b, and candidate 10: NAME THE OPERATION this verb is**), anti-pattern
-  catalog **AP1–AP96** (the index is the charter's §5; the entries are in `memory/anti-patterns/`). ⛔ **One-liners for them lived
+  catalog **AP1–AP97** (the index is the charter's §5; the entries are in `memory/anti-patterns/`). ⛔ **One-liners for them lived
   here and were removed 2026-11-10** — tier-0 names triggers and does not carry content, and a
   one-liner was being cited in place of the entry. **Look `AP<n>` up in the charter's §5 index.** The four that
   bite at design time: **AP77** derive the population · **AP82** take the FACT · **AP83** COUNTS
@@ -307,6 +307,11 @@ the same ladder in seven finer steps, and **design happens only at step 7.**
   EXISTS** ([`memory/method-how-we-measure`](docs/agents/memory/method-how-we-measure.md)).
 - ⛔ **Do not conclude absence from `docs/architecture/specs/ENTITY-SDK-API.md`** — ours, 43 KB,
   June, and it says `revision` **once**. STALE-bannered for this reason.
+- ⛔⛔ **A *device* is real, and it is never an authority.** People think in devices; a peer runs on one, and a host
+  presents it as a surface over peers, agent certificates and grants (`B-138`). What is wrong is a *device*, *mine* or
+  *owner* that DECIDES what a peer may do, minted into an extension or a kernel: authority is a grant. Object to that
+  usage and its layer, never to the word (operator, 11-03, 11-25, and 11-26 correcting our over-reading;
+  [`memory/substrate-ops-and-the-sdk`](docs/agents/memory/substrate-ops-and-the-sdk.md)).
 - ⛔ **In a report, never write *we have no X* where X is a composition — write which call is
   missing.** Earned: `revision:pull` ships, is in arch's catalog and in our own `B-103`, and two
   summaries said *"there is no sync"* (`AUDIT-2026-11-10-e`).

@@ -31,8 +31,14 @@ const HOME_FILE: &str = "src/adapters/entity/peers.rs";
 /// `Peers::seed_write` and no longer touch the hatch. The sole remaining
 /// caller is genuinely Direct-only and degrades gracefully on Worker.
 const DIRECT_PEER_CONTEXT_ALLOWED: &[&str] = &[
-    "src/shell/views/shell/binding.rs", // shell identity ops: Direct-only, return "not supported on Worker-arm peer"
-    "src/shell/views/chat/delivery.rs", // chat delivery subscribe_at: Direct-only (main-thread PeerContext); no-ops on Worker (proxy-routed remote subscribe is a TODO)
+    // Shell identity ops (bootstrap / status / export / restore): the SDK's L0
+    // ceremony signs with the peer's keypair, which on Worker lives in the
+    // worker, so a Worker road is new worker-protocol requests, not a wrapper.
+    // Until then it refuses ("not supported on Worker-arm peer"), never a wrong
+    // answer. Reviewed and kept, `B-193` risk 4 step 2 (2026-11-25).
+    "src/shell/views/shell/binding.rs",
+    // (`views/chat/delivery.rs` left 2026-11-25, `B-193`: its follow goes
+    // through `Peers::follow_remote`, which answers `None` on Worker.)
 ];
 
 /// Files allowed to call `Peers::direct_peer_shared` (Direct-only
@@ -266,4 +272,58 @@ fn the_owner_face_is_held_only_at_the_composition_root() {
          If the file IS the composition root, add it to OWNER_FACE_ALLOWED WITH a one-line reason."
     );
     assert!(stale.is_empty(), "OWNER_FACE_ALLOWED lists files that no longer name `{OWNER_FACE}`: {stale:?} — prune them.");
+}
+
+/// ⛔ **`B-193` risk 4: `WriterHandle::Direct(ctx)` is the same L0 `PeerContext` as
+/// [`direct_peer_context`](DIRECT_PEER_CONTEXT_ALLOWED), by a road that budget never saw.** The variant is
+/// public, so any holder of a writer was one `match` from the raw store. Every shipped file outside
+/// `adapters/entity/` (which builds the handle) that BINDS the context is named here; a new one is red.
+/// An arm query, `WriterHandle::Direct(_)`, binds nothing and is not counted.
+///
+/// ⛔⛔ **And no file under `src/shell/views/` may ever be on this list** — the operator's 11-18 rule, *the
+/// STRUCTURE enforces this, not memory*. A view takes its tree through `ctx.store()` or the router, where
+/// the opt-out is visible at the call site.
+const WRITER_DIRECT: &str = "WriterHandle::Direct(";
+const WRITER_DIRECT_HOME: &str = "src/adapters/entity/";
+const WRITER_DIRECT_ALLOWED: &[&str] = &[
+    "src/adapters/storage/event_log_writer.rs", // the event log's own writer: Direct writes its entries in place
+    "src/domain/apps/workspace.rs",             // an app workspace's sync reads (`get`/`has`/`list`) on Direct
+    "src/shell/app/mod.rs",                     // the composition root installs the files handler on the Direct peer
+];
+
+#[test]
+fn the_writer_handles_peer_context_is_bound_only_where_budgeted() {
+    assert!(
+        !WRITER_DIRECT_ALLOWED.iter().any(|f| f.starts_with("src/shell/views/")),
+        "a view is on WRITER_DIRECT_ALLOWED; views may not hold the raw PeerContext (`B-193` risk 4)"
+    );
+    let mut live = BTreeSet::new();
+    for (rel, body) in rust_sources() {
+        if rel.starts_with(WRITER_DIRECT_HOME) {
+            continue;
+        }
+        let code = shipped(&rel, &body);
+        let hit = code.lines().any(|line| {
+            let t = line.trim_start();
+            !(t.starts_with("//") || t.starts_with('*'))
+                && line.match_indices(WRITER_DIRECT).any(|(i, _)| {
+                    let rest = line[i + WRITER_DIRECT.len()..].trim_start();
+                    !rest.starts_with('_')
+                })
+        });
+        if hit {
+            live.insert(rel);
+        }
+    }
+    let allowed: BTreeSet<String> = WRITER_DIRECT_ALLOWED.iter().map(|s| s.to_string()).collect();
+    let unexpected: Vec<_> = live.difference(&allowed).cloned().collect();
+    let stale: Vec<_> = allowed.difference(&live).cloned().collect();
+    assert!(
+        unexpected.is_empty(),
+        "NEW `{WRITER_DIRECT}ctx)` in shipped code: {unexpected:?}\nThat is the raw L0 `PeerContext`, and on \
+         the Worker arm there is none. Use `WriterHandle::put` / `put_wait`, `ctx.store()` or the `Peers` \
+         router. If the file is genuinely Direct-only, add it to WRITER_DIRECT_ALLOWED WITH a one-line reason \
+         (never a file under src/shell/views/)."
+    );
+    assert!(stale.is_empty(), "WRITER_DIRECT_ALLOWED lists files that no longer bind it: {stale:?} — prune them.");
 }

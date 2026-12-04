@@ -128,9 +128,20 @@ pub(crate) async fn remote_execute(
         }
     }
     Err(format!(
-        "{last} (gave up after {ESTABLISH_TRIES} attempts — no path to the peer was \
-         established; if you met by name, check both sides installed an establisher)"
+        "{last} (gave up after {ESTABLISH_TRIES} attempts — {NO_PATH}; if you met by \
+         name, check both sides installed an establisher)"
     ))
+}
+
+/// ⛔ **The phrase every [`remote_execute`] give-up carries**, and so the one
+/// test for *we could not reach them*, as against an answer they gave. Read it
+/// through [`is_unreachable`]: a caller that goes on asking the same peer after
+/// this has paid the ten tries again for each ask (`B-200` 2).
+pub(crate) const NO_PATH: &str = "no path to the peer was established";
+
+/// Did this remote dispatch give up for want of a path to the peer?
+pub(crate) fn is_unreachable(why: &str) -> bool {
+    why.contains(NO_PATH)
 }
 
 /// Why a remote read did not return an entity — **never why it returned none.**

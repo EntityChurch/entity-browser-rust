@@ -45,7 +45,6 @@ impl WireRecorderWindow {
     pub fn window_type() -> WindowType {
         WindowType {
             name: "Wire Recorder", // i18n-ignore — identity key; display via window.wire_recorder
-            description: "Inspect: live wire-frame stream for the bound peer", // i18n-ignore — dead_code
             scope: crate::shell::windowing::window::WindowScope::Peer,
             create: |id, peer_id, pm| {
                 let mut window = WireRecorderWindow::new(id, peer_id.to_string());

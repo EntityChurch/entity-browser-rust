@@ -147,12 +147,6 @@ impl<T> Obtained<T> {
         Self { decoded: f(self.decoded), source: self.source }
     }
 
-    /// The decoded view, dropping the bytes. Named to be greppable: a call site
-    /// is asserting it does not need fidelity.
-    #[cfg_attr(not(test), allow(dead_code))] // greppable drop of fidelity; only tests use it today
-    pub fn into_view(self) -> T {
-        self.decoded
-    }
 }
 
 impl<T: Encodes> Obtained<T> {

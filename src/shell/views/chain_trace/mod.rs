@@ -29,7 +29,6 @@ use model::ChainTraceModel;
 pub struct ChainTraceWindow {
     window_id: WindowId,
     peer_id: String,
-    #[allow(dead_code)]
     model: ChainTraceModel,
     watch: WindowWatch,
 }
@@ -48,7 +47,6 @@ impl ChainTraceWindow {
     pub fn window_type() -> WindowType {
         WindowType {
             name: "Chain Trace", // i18n-ignore — identity key; display via window.chain_trace
-            description: "Inspect: walk a continuation chain by chain_id", // i18n-ignore — dead_code
             scope: crate::shell::windowing::window::WindowScope::Peer,
             create: |id, peer_id, pm| {
                 let mut window = ChainTraceWindow::new(id, peer_id.to_string());

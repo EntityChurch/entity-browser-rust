@@ -28,7 +28,6 @@ use web_sys::Element;
 /// Button emphasis (S3): exactly one `Primary` per group; `Destructive` is
 /// never a group's primary.
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // variants adopted as windows migrate (WASM render path)
 pub enum ButtonKind {
     Primary,
     Secondary,
@@ -69,7 +68,6 @@ pub fn button_el(label: &str, kind: ButtonKind) -> Element {
 }
 
 /// THE button: standard look, dispatches a `WindowEvent` on click.
-#[allow(dead_code)] // consumed as windows migrate (WASM render path)
 pub fn button(ctx: &util::DomCtx, label: &str, kind: ButtonKind, event: &str) -> Element {
     let b = button_el(label, kind);
     ctx.on_window_event(&b, "click", event, "");
@@ -347,7 +345,6 @@ pub fn choice_hint(text: &str) -> Element {
 
 /// Connection status — the one connection vocabulary (S4).
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // consumed as System Backend / Peer Connections adopt S4
 pub enum ConnState {
     Connected,
     Connecting,
@@ -385,7 +382,6 @@ impl ConnState {
 /// different states — but both render through this one table so the word/color
 /// never drifts.
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // `Pending` awaits the inbound-device surface (System Backend, 3b)
 pub enum AuthState {
     Authorized,
     Pending,
@@ -436,7 +432,6 @@ fn chip(glyph: &str, word_key: &str, color: &str) -> Element {
 }
 
 /// Connection-status chip (S4). Use everywhere a connection state is shown.
-#[allow(dead_code)] // consumed as System Backend / Peer Connections adopt S4
 pub fn conn_chip(state: ConnState) -> Element {
     let (g, w, c) = state.parts();
     chip(g, w, c)
@@ -459,7 +454,6 @@ pub fn conn_chip(state: ConnState) -> Element {
 /// The word is passed in rather than looked up, because these strings live with
 /// the rest of the section's copy in `doctor::Verdict::chip` — one file to
 /// extract when this surface is translated.
-#[allow(dead_code)] // wasm-only consumer
 pub fn health_chip(word: &str, tone: HealthTone) -> Element {
     let (glyph, color) = match tone {
         HealthTone::Attention => ("\u{26a0}", "var(--status-warn,#fc9)"), // ⚠
@@ -486,7 +480,6 @@ pub fn health_chip(word: &str, tone: HealthTone) -> Element {
 /// how much of the user's attention this deserves. The distinction survives in
 /// the words beside it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // wasm-only consumer
 pub enum HealthTone {
     /// Something is wrong and the user can see the effects.
     Attention,

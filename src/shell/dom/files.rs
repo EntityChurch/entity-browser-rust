@@ -252,7 +252,7 @@ fn render_toolbar(main: &Element, output: &FilesOutput, ctx: &DomCtx, inbox: Inb
                 .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
                 .map(|i| i.value())
                 .unwrap_or_default();
-            actions.borrow_mut().push(Action::WindowEvent { window_id, event: files::SEARCH_EVENT.into(), value });
+            actions.push(Action::WindowEvent { window_id, event: files::SEARCH_EVENT.into(), value });
             rp();
         });
     }
@@ -321,7 +321,7 @@ fn render_add(parent: &Element, ctx: &DomCtx, adds: AddInbox) {
             pick,
             move |picked| {
                 adds.borrow_mut().extend(picked.into_iter().map(|(name, file)| lazy(name, file)));
-                actions.borrow_mut().push(Action::WindowEvent {
+                actions.push(Action::WindowEvent {
                     window_id,
                     event: files::ADD_EVENT.into(),
                     value: String::new(),
@@ -426,7 +426,7 @@ fn render_form(
             let initial = initial.to_string();
             move || {
                 let value = drafts.borrow_mut().remove(&field).unwrap_or_else(|| initial.clone());
-                actions.borrow_mut().push(Action::WindowEvent { window_id, event: event.into(), value });
+                actions.push(Action::WindowEvent { window_id, event: event.into(), value });
                 rp();
             }
         };
@@ -440,7 +440,7 @@ fn render_form(
             match ev.dyn_ref::<web_sys::KeyboardEvent>().map(|k| k.key()).as_deref() {
                 Some("Enter") => submit(),
                 Some("Escape") => {
-                    actions.borrow_mut().push(Action::WindowEvent { window_id, event: files::FORM_EVENT.into(), value: String::new() });
+                    actions.push(Action::WindowEvent { window_id, event: files::FORM_EVENT.into(), value: String::new() });
                     rp();
                 }
                 _ => {}
@@ -588,7 +588,7 @@ fn wire_drop(wrapper: &Element, ctx: &DomCtx, adds: AddInbox) {
             let actions = actions.clone();
             let rp = rp.clone();
             move || {
-                actions.borrow_mut().push(Action::WindowEvent {
+                actions.push(Action::WindowEvent {
                     window_id,
                     event: files::ADD_EVENT.into(),
                     value: String::new(),
@@ -626,7 +626,7 @@ fn render_import(parent: &Element, ctx: &DomCtx, inbox: Inbox) {
             // the window's own notice takes over.
             attempt.clear();
             *inbox.borrow_mut() = Some((name, bytes));
-            actions.borrow_mut().push(Action::WindowEvent {
+            actions.push(Action::WindowEvent {
                 window_id,
                 event: files::IMPORT_EVENT.into(),
                 value: String::new(),
@@ -1285,7 +1285,7 @@ fn action_button(action: FileAction, row: &FileRow, output: &FilesOutput, ctx: &
                     .and_then(|w| w.confirm_with_message(&question).ok())
                     .unwrap_or(false);
                 if yes {
-                    actions.borrow_mut().push(Action::WindowEvent {
+                    actions.push(Action::WindowEvent {
                         window_id,
                         event: files::REMOVE_EVENT.into(),
                         value: value.clone(),

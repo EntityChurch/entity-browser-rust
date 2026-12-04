@@ -37,7 +37,6 @@
 //! (`a_dispatched_write_on_indexeddb_is_read_back_only_once_it_is_kept`). Same
 //! uncompiled two-file shape as `share_probe`: **grep both together.**
 
-#![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 
 use entity_entity::Entity;
 

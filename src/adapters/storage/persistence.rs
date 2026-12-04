@@ -614,7 +614,6 @@ mod wasm {
         seed
     }
 
-
     /// Every identity this profile holds the **authoring key** for.
     ///
     /// ⭐⭐ **THERE ARE TWO DRAWERS AND THE PROFILE'S OWN PEER IS IN THE SECOND
@@ -821,20 +820,6 @@ mod wasm {
         {
             tracing::warn!("identity keep: could not restore the peer vault to localStorage");
         }
-    }
-
-    /// Legacy loader — returns `PersistedPeer` only, dropping mode
-    /// info. Kept for parity with the native module's public surface;
-    /// WASM bootstrap paths now use [`load_all_peer_entries`] so they
-    /// can dispatch per-peer mode. `dead_code` allowed because nothing
-    /// in WASM calls it today; the symbol is part of the cross-target
-    /// API surface.
-    #[allow(dead_code)]
-    pub fn load_all_peers() -> Vec<PersistedPeer> {
-        load_all_peer_entries()
-            .into_iter()
-            .map(|e| e.persisted)
-            .collect()
     }
 
     /// The raw persisted-vault string (empty when absent). The cheap

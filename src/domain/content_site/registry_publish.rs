@@ -1458,7 +1458,7 @@ mod tests {
 
         // A warmed memory store: the awaited walk answers at once.
         let recovered =
-            crate::adapters::entity::writer_handle::poll_now(recovered_names(cs.as_ref(), root.root_hash, &report.registry_peer_id))
+            crate::adapters::storage::blob::poll_now(recovered_names(cs.as_ref(), root.root_hash, &report.registry_peer_id))
                 .expect("a memory store answers at once");
         let want: BTreeSet<String> = names.iter().map(|n| (*n).to_string()).collect();
         assert_eq!(
@@ -1810,7 +1810,7 @@ mod tests {
         );
         let root = client.fetch_root().expect("root verifies");
         let victim =
-            crate::adapters::entity::writer_handle::poll_now(hiding_link_below_root(cs.as_ref(), root.root_hash, &report.registry_peer_id))
+            crate::adapters::storage::blob::poll_now(hiding_link_below_root(cs.as_ref(), root.root_hash, &report.registry_peer_id))
                 .expect("a memory store answers at once")
                 .expect("a 24-name registry has such a link");
         let removed = remove_blob(dir.path(), &victim);

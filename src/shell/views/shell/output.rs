@@ -70,7 +70,7 @@ impl ScrollbackEntry {
     /// Concatenated rendered text — convenience for tests and the
     /// CLI fallback renderer. Streaming variants flatten to their
     /// per-chunk text; multi-row results join with newlines.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn render_text(&self) -> String {
         match self {
             Self::PromptEcho { wd, line } => format!("{} > {}", wd, line),

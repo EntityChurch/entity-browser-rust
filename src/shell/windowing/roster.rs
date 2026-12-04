@@ -122,14 +122,12 @@ impl RosterEntry {
 /// Upsert one roster entry into the system peer's tree. Public-only; the
 /// caller supplies the handle (works on both arms). Content-addressed, so
 /// re-putting an unchanged entry is idempotent at the store level.
-#[allow(dead_code)] // Brick 4: wired into create/mode-change identity ops
 pub fn put_entry(handle: &WriterHandle, system_peer_id: &str, entry: &RosterEntry) {
     let path = app_paths::roster_entry_path(app_paths::APP_ID, system_peer_id, &entry.peer_id);
     handle.put(path, entry.to_entity());
 }
 
 /// Remove one roster entry (on delete). Keyed on the seed-derived id.
-#[allow(dead_code)] // Brick 4: wired into the delete path (checkpoint-flushed)
 pub fn remove_entry(handle: &WriterHandle, system_peer_id: &str, peer_id: &str) {
     let path = app_paths::roster_entry_path(app_paths::APP_ID, system_peer_id, peer_id);
     handle.remove(path);
@@ -142,7 +140,7 @@ pub fn remove_entry(handle: &WriterHandle, system_peer_id: &str, peer_id: &str) 
 /// against the live host set — it IS the authoritative source of which peers
 /// *should* be hosted (boot reads it to decide spawns). Reconciliation runs
 /// the other way: the live set is built from this roster + the vault.
-#[allow(dead_code)] // Brick 4: boot reads spawns from here
+#[cfg(test)] // boot reads spawns through `read_roster_async`; the sync form is the tests'
 pub fn read_roster(peers: &Peers) -> Vec<RosterEntry> {
     let sys = peers.system_peer_id();
     let prefix = app_paths::roster_prefix(app_paths::APP_ID, sys);
@@ -167,13 +165,10 @@ pub fn read_roster(peers: &Peers) -> Vec<RosterEntry> {
 /// L1 `List` round-trip (`Peers::tree_children_async`) + per-entry
 /// `get_entity_async`, which are subscription-independent.
 ///
-/// ✅ **`B-93`(2): the roster prefix is FLAT** — every child is a leaf binding
-/// one level down — so the immediate-children listing is complete on **both**
-/// arms and this must not branch on `directories_visible`. The converse half of
-/// the rule: an uncovered directory read is not automatically a defect.
+/// The roster prefix is flat — every child is a leaf binding one level down —
+/// so the immediate-children listing is the whole roster.
 ///
 /// Sorted by peer id. Decode failures drop the offending entry with a warn.
-#[allow(dead_code)] // Brick 3: reconcile gate + backfill; Brick 4: boot-flip spawn source
 pub async fn read_roster_async(peers: &Peers) -> Vec<RosterEntry> {
     let sys = peers.system_peer_id().to_string();
     let prefix = app_paths::roster_prefix(app_paths::APP_ID, &sys);
@@ -205,7 +200,6 @@ pub async fn read_roster_async(peers: &Peers) -> Vec<RosterEntry> {
 /// The set-A-derived `(seed-derived id, mode)` pairs — the comparison side
 /// for [`reconcile_report`]. ALWAYS re-derives the id from the keypair, never
 /// the stored `peer_id` field (the BUG-A drift surface).
-#[allow(dead_code)] // Brick 3: reconcile gate
 pub fn spawn_list_derived() -> Vec<(String, PeerMode)> {
     crate::adapters::storage::persistence::load_all_peer_entries()
         .into_iter()
@@ -239,7 +233,6 @@ impl RosterReconcile {
 /// pairs (see [`spawn_list_derived`]); `roster` is from [`read_roster`] /
 /// [`read_roster_async`]. Compares the spawn-critical facts (id + mode);
 /// labels are display-only and intentionally not gated on.
-#[allow(dead_code)] // Brick 3: reconcile gate
 pub fn reconcile_report(
     roster: &[RosterEntry],
     spawn_list: &[(String, PeerMode)],

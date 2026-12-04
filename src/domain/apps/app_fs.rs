@@ -430,11 +430,11 @@ pub fn remembered_entity(map: &BTreeMap<String, String>) -> Result<Entity, Strin
 /// *Choosing one remembers it*: `selection` becomes the opener for `ext`, and
 /// every other ending's choice is kept. ⛔ `B-178`: the whole map is written,
 /// so it is written over what was read, and a choice another window made
-/// meanwhile is re-read and kept. ⛔ `B-161`: a map still being read is left
-/// alone (the open goes ahead; this choice is not remembered).
+/// meanwhile is re-read and kept. ⛔ `B-161`: a map still being read is read
+/// awaited and the choice added to it (`Peers::rewrite_act`).
 pub fn remember_opener(peers: &crate::adapters::entity::peers::Peers, me: &str, ext: &str, selection: &str) -> crate::adapters::entity::peers::Rewrite {
     let (ext, selection) = (ext.to_string(), selection.to_string());
-    peers.rewrite(me, remembered_path(me), move |now| {
+    peers.rewrite_act(me, remembered_path(me), move |now| {
         let mut map = now.map(remembered_from_entity).unwrap_or_default();
         map.insert(ext.clone(), selection.clone());
         remembered_entity(&map)
@@ -799,7 +799,18 @@ pub trait FsTree {
     fn list(&self, prefix: &str) -> Vec<String>;
     fn put(&self, path: String, entity: Entity);
     fn remove(&self, path: String);
+    /// ⛔ **A bound remove** (`B-198`): `path` is unbound only while `expected`
+    /// is what is bound there. `Ok(false)` = something else is there now (a
+    /// newer version folder sync or another window landed), and nothing was
+    /// removed.
+    fn remove_over(&self, path: String, expected: entity_hash::Hash) -> CreateFuture;
+    /// ⛔ **A create**: `entity` lands at `path` only while nothing is bound
+    /// there. `Ok(false)` = something was, and nothing was written.
+    fn create(&self, path: String, entity: Entity) -> CreateFuture;
 }
+
+/// [`FsTree::create`]'s and [`FsTree::remove_over`]'s answer: `Ok(true)` = done.
+pub type CreateFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, String>>>>;
 
 impl FsTree for crate::adapters::entity::writer_handle::WriterHandle {
     fn get(&self, path: &str) -> Option<Entity> {
@@ -814,6 +825,125 @@ impl FsTree for crate::adapters::entity::writer_handle::WriterHandle {
     fn remove(&self, path: String) {
         crate::adapters::entity::writer_handle::WriterHandle::remove(self, path)
     }
+    fn remove_over(&self, path: String, expected: entity_hash::Hash) -> CreateFuture {
+        use crate::adapters::entity::writer_handle::Over;
+        let remove = crate::adapters::entity::writer_handle::WriterHandle::remove_over(self, path, expected);
+        Box::pin(async move { remove.await.map(|over| over == Over::Bound) })
+    }
+    fn create(&self, path: String, entity: Entity) -> CreateFuture {
+        use crate::adapters::entity::writer_handle::Over;
+        let put = self.put_over(path, entity, None);
+        Box::pin(async move { put.await.map(|over| over == Over::Bound) })
+    }
+}
+
+/// What a change to the person's files writes, decided from one snapshot and
+/// carried out by [`apply`].
+///
+/// ⛔ **The snapshot is the mirror, and the mirror can be behind** (`B-193`
+/// R2): a file another tab, or folder sync, has just bound is not in it. So a
+/// write AT a new path is never a put — it is a create, and a create that
+/// finds the path taken refuses the whole change and writes nothing else.
+#[derive(Debug, Default)]
+#[must_use = "a change does nothing until it is applied"]
+pub struct Change {
+    /// Each lands only where nothing is bound. One that finds its path taken
+    /// is `exists`, and the ones before it are taken back.
+    creates: Vec<(String, Entity)>,
+    /// The records to unbind, once every create has landed — each only while it
+    /// is still the record the plan read (`B-198`).
+    removes: Vec<Remove>,
+    /// The apps' grants that follow a move (§3).
+    grants: Vec<(String, Entity)>,
+    /// A directory record a move leaves behind for its emptied parent, created
+    /// if nothing is there. Losing that race is not a refusal.
+    keep: Option<(String, Entity)>,
+}
+
+/// One record a [`Change`] unbinds: `path`, while `expected` is bound there.
+/// A move's remove names the `copy` it made of the record, which is taken back
+/// if the original turns out to have changed.
+#[derive(Debug)]
+struct Remove {
+    path: String,
+    expected: entity_hash::Hash,
+    copy: Option<String>,
+}
+
+/// The version of the file bound at `path` now, for a [`Reason::Conflict`].
+fn version_at<T: FsTree + ?Sized>(t: &T, path: &str) -> Option<String> {
+    use crate::domain::files::person_files::{read_record, Record};
+    match read_record(&t.get(path)?) {
+        Ok(Record::File(record)) => Some(version_of(&record)),
+        _ => None,
+    }
+}
+
+/// Carry out `change`: the creates first, awaited; then, only if all of them
+/// landed, the removes and the grants. ⛔ In that order — a moved record is
+/// bound at its new path before its old one goes.
+///
+/// ⛔ **`B-198`: every remove is bound to the record the plan read.** Folder sync
+/// or another window can land a newer version between the person's press and
+/// the remove. That version stays where it is; a move's copy of the older one
+/// is taken back, so nothing is lost and nothing is doubled; and the change
+/// answers [`Reason::Conflict`] with what is there now. If nothing was removed
+/// at all, the grants and the directory record are not written either: the
+/// change did not happen. If part of a directory moved, they are.
+pub async fn apply<T: FsTree + ?Sized>(t: &T, change: Change) -> Result<(), Reason> {
+    let Change { creates, removes, grants, keep } = change;
+    let mut landed = Vec::new();
+    for (path, entity) in creates {
+        let hash = entity.content_hash;
+        match t.create(path.clone(), entity).await {
+            Ok(true) => landed.push((path, hash)),
+            refused => {
+                // Ours, created a moment ago, and taken back only while they are
+                // still ours. The originals were never touched.
+                for (p, h) in landed {
+                    let _ = t.remove_over(p, h).await;
+                }
+                return Err(match refused {
+                    Ok(_) => Reason::Exists,
+                    Err(why) => Reason::Unavailable(why),
+                });
+            }
+        }
+    }
+    let (mut removed, mut changed, mut failed) = (removes.is_empty(), None::<Option<String>>, None);
+    for Remove { path, expected, copy } in removes {
+        match t.remove_over(path.clone(), expected).await {
+            Ok(true) => removed = true,
+            not_removed => {
+                if let Some(copy) = copy {
+                    let _ = t.remove_over(copy, expected).await;
+                }
+                match not_removed {
+                    Ok(_) => {
+                        changed.get_or_insert_with(|| version_at(t, &path));
+                    }
+                    Err(why) => failed = Some(why),
+                }
+            }
+        }
+    }
+    let refusal = match (changed, failed) {
+        (Some(now), _) => Some(Reason::Conflict(now)),
+        (None, Some(why)) => Some(Reason::Unavailable(why)),
+        (None, None) => None,
+    };
+    if !removed {
+        return Err(refusal.unwrap_or(Reason::Conflict(None)));
+    }
+    if let Some((path, dir)) = keep {
+        if let Err(why) = t.create(path, dir).await {
+            tracing::warn!(%why, "files: the emptied directory's record was not written");
+        }
+    }
+    for (path, entity) in grants {
+        t.put(path, entity);
+    }
+    refusal.map_or(Ok(()), Err)
 }
 
 /// Every app's grants, across every app — what a move must re-root.
@@ -844,50 +974,58 @@ pub fn folder_snapshot(t: &dyn FsTree, me: &str, folder: &str) -> Result<Snapsho
 }
 
 /// Make a directory at `at` inside `folder` (F-5's empty-directory record). An
-/// existing directory is not an error; an existing FILE there is `not-folder`.
-pub fn make_directory(t: &dyn FsTree, me: &str, folder: &str, at: &str) -> Result<(), Reason> {
+/// existing directory is not an error (an empty [`Change`]); an existing FILE
+/// there is `not-folder`. Carry it out with [`apply`].
+pub fn make_directory(t: &dyn FsTree, me: &str, folder: &str, at: &str) -> Result<Change, Reason> {
     if at.is_empty() || !valid_rel(at) {
         return Err(Reason::BadPath);
     }
     let snap = folder_snapshot(t, me, folder)?;
     match snap.get(at) {
-        Some(n) if n.kind == Kind::Folder => Ok(()),
+        Some(n) if n.kind == Kind::Folder => Ok(Change::default()),
         Some(_) => Err(Reason::NotFolder),
         None => {
             if parent_is_file(&snap, at) {
                 return Err(Reason::NotFolder);
             }
             let dir = crate::domain::files::person_files::directory_entity().map_err(Reason::Unavailable)?;
-            t.put(crate::domain::files::person_files::file_path(me, folder, at), dir);
-            Ok(())
+            Ok(Change { creates: vec![(crate::domain::files::person_files::file_path(me, folder, at), dir)], ..Change::default() })
         }
     }
 }
 
 /// Remove the file or directory at `at` inside `folder`, and everything under
 /// it. ⚠ *Unbind*, as everywhere in this convention: the bytes stay in the
-/// content store until storage reclaim exists.
-pub fn remove_entry(t: &dyn FsTree, me: &str, folder: &str, at: &str) -> Result<(), Reason> {
+/// content store until storage reclaim exists. Carry it out with [`apply`]:
+/// each record goes only while it is the one this snapshot read (`B-198`).
+pub fn remove_entry(t: &dyn FsTree, me: &str, folder: &str, at: &str) -> Result<Change, Reason> {
     if at.is_empty() {
         return Err(Reason::BadPath);
     }
     let snap = folder_snapshot(t, me, folder)?;
     let node = snap.get(at).ok_or(Reason::NotFound)?;
     let prefix = crate::domain::files::person_files::folder_prefix(me, folder);
-    if node.kind == Kind::Folder {
-        for p in t.list(&format!("{prefix}{at}/")) {
-            t.remove(p);
-        }
+    let mut paths = if node.kind == Kind::Folder { t.list(&format!("{prefix}{at}/")) } else { Vec::new() };
+    // A directory only implied by the paths under it has no record of its own.
+    let own = format!("{prefix}{at}");
+    if t.get(&own).is_some() {
+        paths.push(own);
     }
-    t.remove(format!("{prefix}{at}"));
-    keep_parent(t, me, folder, &snap, at);
-    Ok(())
+    let mut change = Change { keep: keep_parent(t, me, folder, &snap, at), ..Change::default() };
+    for path in paths {
+        let Some(entity) = t.get(&path) else {
+            return Err(Reason::Unavailable(format!("{path} is still being read"))); // i18n-ignore — log detail, never the wire
+        };
+        change.removes.push(Remove { path, expected: entity.content_hash, copy: None });
+    }
+    Ok(change)
 }
 
 /// Move `at` in `from_folder` to `to` in `to_folder` — a rename when both
 /// folders are one and only the last segment differs. The records move, so every
 /// file keeps its version (§6.5), and **every app's grant under `at` follows**
-/// (§3). Returns the `(old, new)` paths moved.
+/// (§3). Returns the `(old, new)` paths it plans to move, and the [`Change`]
+/// that moves them: carry it out with [`apply`].
 pub fn move_entry(
     t: &dyn FsTree,
     me: &str,
@@ -895,7 +1033,7 @@ pub fn move_entry(
     at: &str,
     to_folder: &str,
     to: &str,
-) -> Result<Vec<(String, String)>, Reason> {
+) -> Result<(Vec<(String, String)>, Change), Reason> {
     if !valid_rel(to) {
         return Err(Reason::BadPath);
     }
@@ -905,29 +1043,27 @@ pub fn move_entry(
     let plan = plan_move(&src, at, &dst, to, same)?;
     let src_prefix = crate::domain::files::person_files::folder_prefix(me, from_folder);
     let dst_prefix = crate::domain::files::person_files::folder_prefix(me, to_folder);
-    let mut moved = Vec::new();
+    let mut change = Change::default();
     for (old, new) in &plan {
         if let Some(entity) = t.get(&format!("{src_prefix}{old}")) {
-            t.put(format!("{dst_prefix}{new}"), entity);
-            moved.push(format!("{src_prefix}{old}"));
+            let (old, new) = (format!("{src_prefix}{old}"), format!("{dst_prefix}{new}"));
+            change.removes.push(Remove { path: old, expected: entity.content_hash, copy: Some(new.clone()) });
+            change.creates.push((new, entity));
         }
-    }
-    for old in moved {
-        t.remove(old);
     }
     let parent_of = |p: &str| p.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default();
     if !(same && parent_of(at) == parent_of(to)) {
-        keep_parent(t, me, from_folder, &src, at);
+        change.keep = keep_parent(t, me, from_folder, &src, at);
     }
     for path in t.list(&all_grants_prefix(me)) {
         let Some(g) = t.get(&path).and_then(|e| Grant::from_entity(&e).ok()) else { continue };
         if let Some(next) = follow(&g, from_folder, at, to_folder, to) {
             if let Ok(entity) = next.to_entity() {
-                t.put(path, entity);
+                change.grants.push((path, entity));
             }
         }
     }
-    Ok(plan)
+    Ok((plan, change))
 }
 
 fn parent_is_file(snap: &Snapshot, at: &str) -> bool {
@@ -943,18 +1079,17 @@ fn parent_is_file(snap: &Snapshot, at: &str) -> bool {
 
 /// Taking the last thing out of a directory leaves the directory, as every
 /// file manager does — so a directory only implied by `at` gets its own record.
-fn keep_parent(t: &dyn FsTree, me: &str, folder: &str, before: &Snapshot, at: &str) {
-    let Some((parent, _)) = at.rsplit_once('/') else { return };
+fn keep_parent(t: &dyn FsTree, me: &str, folder: &str, before: &Snapshot, at: &str) -> Option<(String, Entity)> {
+    let (parent, _) = at.rsplit_once('/')?;
     let path = crate::domain::files::person_files::file_path(me, folder, parent);
     if t.get(&path).is_some() {
-        return;
+        return None;
     }
     let others = before.keys().any(|k| under(k, parent).is_some_and(|r| !r.is_empty()) && under(k, at).is_none());
-    if !others {
-        if let Ok(dir) = crate::domain::files::person_files::directory_entity() {
-            t.put(path, dir);
-        }
+    if others {
+        return None;
     }
+    crate::domain::files::person_files::directory_entity().ok().map(|dir| (path, dir))
 }
 
 #[cfg(test)]
@@ -1235,6 +1370,30 @@ mod tests {
         fn remove(&self, path: String) {
             self.0.borrow_mut().remove(&path);
         }
+        fn remove_over(&self, path: String, expected: Hash) -> CreateFuture {
+            let bound = self.0.borrow().get(&path).is_some_and(|e| e.content_hash == expected);
+            if bound {
+                self.0.borrow_mut().remove(&path);
+            }
+            Box::pin(std::future::ready(Ok(bound)))
+        }
+        fn create(&self, path: String, entity: Entity) -> CreateFuture {
+            let free = !self.0.borrow().contains_key(&path);
+            if free {
+                self.0.borrow_mut().insert(path, entity);
+            }
+            Box::pin(std::future::ready(Ok(free)))
+        }
+    }
+
+    /// Plan a move and carry it out.
+    async fn mv(m: &Mem, from: &str, at: &str, to_folder: &str, to: &str) -> Result<(), Reason> {
+        let (_, change) = move_entry(m, ME, from, at, to_folder, to)?;
+        apply(m, change).await
+    }
+
+    async fn mkdir(m: &Mem, folder: &str, at: &str) -> Result<(), Reason> {
+        apply(m, make_directory(m, ME, folder, at)?).await
     }
 
     const ME: &str = "2KaME";
@@ -1252,15 +1411,15 @@ mod tests {
         m.list(&prefix).into_iter().map(|p| p.strip_prefix(&prefix).unwrap().to_string()).collect()
     }
 
-    #[test]
-    fn a_rename_keeps_the_version_and_the_apps_grant_follows() {
+    #[tokio::test]
+    async fn a_rename_keeps_the_version_and_the_apps_grant_follows() {
         let m = mem(&[("f1", "trip/a.txt"), ("f1", "trip/b.txt")]);
         let before = m.get(&crate::domain::files::person_files::file_path(ME, "f1", "trip/a.txt")).unwrap();
         let g = Grant { handle: "h9".into(), folder: "f1".into(), root: "trip".into(), kind: Kind::Folder, mode: Mode::Write, granted_at: 1 };
         let gpath = grant_path(ME, "wordsmith-0123", "h9");
         m.put(gpath.clone(), g.to_entity().unwrap());
 
-        move_entry(&m, ME, "f1", "trip", "f1", "holiday").unwrap();
+        mv(&m, "f1", "trip", "f1", "holiday").await.unwrap();
 
         assert_eq!(paths(&m, "f1"), vec!["holiday/a.txt", "holiday/b.txt"]);
         assert_eq!(m.get(&crate::domain::files::person_files::file_path(ME, "f1", "holiday/a.txt")), Some(before), "the record moves, so the version is kept");
@@ -1268,35 +1427,115 @@ mod tests {
         assert_eq!(followed.root, "holiday", "an app's grant follows a rename made by the person");
     }
 
-    #[test]
-    fn moving_the_last_file_out_leaves_its_directory_and_a_move_across_folders_lands() {
+    #[tokio::test]
+    async fn moving_the_last_file_out_leaves_its_directory_and_a_move_across_folders_lands() {
         let m = mem(&[("f1", "trip/a.txt"), ("f2", "keep.txt")]);
-        move_entry(&m, ME, "f1", "trip/a.txt", "f2", "a.txt").unwrap();
+        mv(&m, "f1", "trip/a.txt", "f2", "a.txt").await.unwrap();
         assert_eq!(paths(&m, "f1"), vec!["trip"], "the emptied directory stays, as a record");
         assert_eq!(paths(&m, "f2"), vec!["a.txt", "keep.txt"]);
-        assert_eq!(move_entry(&m, ME, "f2", "a.txt", "f2", "keep.txt"), Err(Reason::Exists));
-        assert_eq!(move_entry(&m, ME, "f1", "trip", "f1", "trip/inner"), Err(Reason::BadPath));
+        assert_eq!(mv(&m, "f2", "a.txt", "f2", "keep.txt").await, Err(Reason::Exists));
+        assert_eq!(mv(&m, "f1", "trip", "f1", "trip/inner").await, Err(Reason::BadPath));
     }
 
-    #[test]
-    fn a_rename_in_place_writes_no_record_for_the_parent() {
+    #[tokio::test]
+    async fn a_rename_in_place_writes_no_record_for_the_parent() {
         let m = mem(&[("f1", "trip/a.txt")]);
-        move_entry(&m, ME, "f1", "trip/a.txt", "f1", "trip/b.txt").unwrap();
+        mv(&m, "f1", "trip/a.txt", "f1", "trip/b.txt").await.unwrap();
         assert_eq!(paths(&m, "f1"), vec!["trip/b.txt"]);
     }
 
-    #[test]
-    fn a_directory_is_made_and_removed_with_everything_under_it() {
+    #[tokio::test]
+    async fn a_directory_is_made_and_removed_with_everything_under_it() {
         let m = mem(&[("f1", "a.txt")]);
-        make_directory(&m, ME, "f1", "new").unwrap();
-        make_directory(&m, ME, "f1", "new").unwrap();
-        assert_eq!(make_directory(&m, ME, "f1", "a.txt"), Err(Reason::NotFolder));
-        assert_eq!(make_directory(&m, ME, "f1", "a.txt/x"), Err(Reason::NotFolder));
+        mkdir(&m, "f1", "new").await.unwrap();
+        mkdir(&m, "f1", "new").await.unwrap();
+        assert_eq!(mkdir(&m, "f1", "a.txt").await, Err(Reason::NotFolder));
+        assert_eq!(mkdir(&m, "f1", "a.txt/x").await, Err(Reason::NotFolder));
         assert_eq!(paths(&m, "f1"), vec!["a.txt", "new"]);
         m.put(crate::domain::files::person_files::file_path(ME, "f1", "new/b.txt"), rec(b"b").to_entity().unwrap());
-        remove_entry(&m, ME, "f1", "new").unwrap();
+        apply(&m, remove_entry(&m, ME, "f1", "new").unwrap()).await.unwrap();
         assert_eq!(paths(&m, "f1"), vec!["a.txt"]);
-        assert_eq!(remove_entry(&m, ME, "f1", "gone"), Err(Reason::NotFound));
-        assert_eq!(remove_entry(&m, ME, "nope", "a.txt"), Err(Reason::NotFound));
+        assert_eq!(remove_entry(&m, ME, "f1", "gone").err(), Some(Reason::NotFound));
+        assert_eq!(remove_entry(&m, ME, "nope", "a.txt").err(), Some(Reason::NotFound));
+    }
+    /// ⛔ `B-193` R2: a file bound by another tab, or by folder sync, after this
+    /// tab's snapshot — the mirror has not caught up — is never written over.
+    #[tokio::test]
+    async fn a_file_bound_after_the_snapshot_is_never_written_over() {
+        let theirs = rec(b"theirs").to_entity().unwrap();
+        let notes = crate::domain::files::person_files::file_path(ME, "f1", "notes.md");
+
+        let m = mem(&[("f1", "draft.md")]);
+        let (_, change) = move_entry(&m, ME, "f1", "draft.md", "f1", "notes.md").unwrap();
+        m.put(notes.clone(), theirs.clone());
+        assert_eq!(apply(&m, change).await, Err(Reason::Exists));
+        assert_eq!(m.get(&notes), Some(theirs.clone()), "the other tab's file is still bound");
+        assert_eq!(paths(&m, "f1"), vec!["draft.md", "notes.md"], "and nothing moved");
+
+        let m = mem(&[("f1", "a.txt")]);
+        let change = make_directory(&m, ME, "f1", "notes.md").unwrap();
+        m.put(notes.clone(), theirs.clone());
+        assert_eq!(apply(&m, change).await, Err(Reason::Exists));
+        assert_eq!(m.get(&notes), Some(theirs), "a directory record never goes over a file");
+    }
+
+    /// A directory move that meets a taken path part-way takes back what it
+    /// had already created: all of it moves, or none of it does.
+    #[tokio::test]
+    async fn a_move_that_meets_a_taken_path_part_way_moves_nothing() {
+        let m = mem(&[("f1", "trip/a.txt"), ("f1", "trip/b.txt")]);
+        let (_, change) = move_entry(&m, ME, "f1", "trip", "f1", "holiday").unwrap();
+        m.put(crate::domain::files::person_files::file_path(ME, "f1", "holiday/b.txt"), rec(b"theirs").to_entity().unwrap());
+        assert_eq!(apply(&m, change).await, Err(Reason::Exists));
+        assert_eq!(paths(&m, "f1"), vec!["holiday/b.txt", "trip/a.txt", "trip/b.txt"]);
+    }
+
+    /// ⛔ **`B-198`, red first:** folder sync lands a newer version of the file
+    /// after the person pressed Move. It stays where it is, the move takes back
+    /// its copy of the older one, and the change answers what is there now.
+    #[tokio::test]
+    async fn a_move_never_unbinds_a_version_that_landed_after_the_press() {
+        let draft = crate::domain::files::person_files::file_path(ME, "f1", "draft.md");
+        let m = mem(&[("f1", "draft.md")]);
+        let (_, change) = move_entry(&m, ME, "f1", "draft.md", "f1", "notes.md").unwrap();
+        let newer = rec(b"newer, from the other end");
+        m.put(draft.clone(), newer.to_entity().unwrap());
+        assert_eq!(apply(&m, change).await, Err(Reason::Conflict(Some(version_of(&newer)))));
+        assert_eq!(m.get(&draft), Some(newer.to_entity().unwrap()), "the newer version is still bound");
+        assert_eq!(paths(&m, "f1"), vec!["draft.md"], "and the older copy was taken back");
+    }
+
+    /// ⛔ `B-198`: a directory move where one file changed part-way moves the
+    /// rest, leaves the changed one where it is, and says so.
+    #[tokio::test]
+    async fn a_directory_move_leaves_a_file_that_changed_where_it_is() {
+        let b = crate::domain::files::person_files::file_path(ME, "f1", "trip/b.txt");
+        let m = mem(&[("f1", "trip/a.txt"), ("f1", "trip/b.txt")]);
+        let (_, change) = move_entry(&m, ME, "f1", "trip", "f1", "holiday").unwrap();
+        let newer = rec(b"b, edited at the other end");
+        m.put(b.clone(), newer.to_entity().unwrap());
+        assert_eq!(apply(&m, change).await, Err(Reason::Conflict(Some(version_of(&newer)))));
+        assert_eq!(paths(&m, "f1"), vec!["holiday/a.txt", "trip/b.txt"]);
+        assert_eq!(m.get(&b), Some(newer.to_entity().unwrap()));
+    }
+
+    /// ⛔ `B-198`: removing a file, or a directory, unbinds only what the
+    /// person saw. A version that landed since is kept.
+    #[tokio::test]
+    async fn a_remove_never_unbinds_a_version_that_landed_after_the_press() {
+        let a = crate::domain::files::person_files::file_path(ME, "f1", "a.txt");
+        let m = mem(&[("f1", "a.txt"), ("f1", "keep.txt")]);
+        let change = remove_entry(&m, ME, "f1", "a.txt").unwrap();
+        let newer = rec(b"a, newer");
+        m.put(a.clone(), newer.to_entity().unwrap());
+        assert_eq!(apply(&m, change).await, Err(Reason::Conflict(Some(version_of(&newer)))));
+        assert_eq!(m.get(&a), Some(newer.to_entity().unwrap()), "the newer version is still bound");
+
+        let b = crate::domain::files::person_files::file_path(ME, "f1", "dir/b.txt");
+        let m = mem(&[("f1", "dir/a.txt"), ("f1", "dir/b.txt"), ("f1", "keep.txt")]);
+        let change = remove_entry(&m, ME, "f1", "dir").unwrap();
+        m.put(b.clone(), rec(b"b, newer").to_entity().unwrap());
+        assert!(matches!(apply(&m, change).await, Err(Reason::Conflict(Some(_)))));
+        assert_eq!(paths(&m, "f1"), vec!["dir/b.txt", "keep.txt"], "the rest went, the newer file stayed");
     }
 }

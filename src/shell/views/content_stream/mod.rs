@@ -44,7 +44,6 @@ impl ContentStreamWindow {
     pub fn window_type() -> WindowType {
         WindowType {
             name: "Content Stream", // i18n-ignore — identity key; display via window.content_stream
-            description: "Inspect: live binding-event stream for the bound peer", // i18n-ignore — dead_code
             scope: crate::shell::windowing::window::WindowScope::Peer,
             create: |id, peer_id, pm| {
                 let mut window = ContentStreamWindow::new(id, peer_id.to_string());

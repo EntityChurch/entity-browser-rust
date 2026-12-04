@@ -100,7 +100,6 @@ impl SharingWindow {
     pub fn window_type() -> WindowType {
         WindowType {
             name: TYPE_NAME,
-            description: "What this peer has shared, with whom, and how to take it back", // i18n-ignore — dead_code
             scope: WindowScope::Peer,
             create: |_id, peer_id, pm| {
                 let mut window = SharingWindow::new(peer_id.to_string());
@@ -158,7 +157,6 @@ impl SharingWindow {
         rows
     }
 
-    #[allow(dead_code)] // called from the WASM render path
     pub fn render_output(&self, peers: &Peers) -> SharingOutput {
         SharingOutput {
             rows: Self::rows_of(crate::domain::share::read_own_shares(peers, &self.peer_id), &self.peer_id),

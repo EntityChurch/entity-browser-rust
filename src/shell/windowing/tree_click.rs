@@ -15,7 +15,6 @@ use crate::shell::windowing::window::WindowId;
 /// - Otherwise a row body (`data-path`): always `Navigate` (select). A
 ///   **directory** row (`data-has-children`) ALSO toggles expansion, so the
 ///   whole row — not just the tiny glyph — is a toggle target (touch-friendly).
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn click_actions(
     wid: WindowId,
     data_action: Option<&str>,

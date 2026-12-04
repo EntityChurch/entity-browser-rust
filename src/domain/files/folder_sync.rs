@@ -452,21 +452,133 @@ where
         }
     };
     report.files = listing.files.len();
-    for file in &listing.files {
-        match hold(dispatch, kept, folder_id, &file.rel, &file.record).await {
+    let files: Vec<(String, FileRecord)> = listing.files.iter().map(|f| (f.rel.clone(), f.record.clone())).collect();
+    let pass = byte_pass(&files, HOLD_GIVE_UP_MS, |rel, record, ask| async move {
+        if ask {
+            hold_verified(dispatch, record.clone(), hold(dispatch, kept, folder_id, &rel, &record)).await
+        } else {
+            held_here(dispatch, &record).await
+        }
+    })
+    .await;
+    for (rel, why) in &pass.missing {
+        tracing::info!(folder_id, %rel, %why, "folder-sync: not held");
+    }
+    report.held = pass.held;
+    report.fetched_chunks = pass.fetched_chunks;
+    report.chunks = pass.chunks;
+    report.missing = pass.missing;
+    mark_unsettled(dispatch, folder_id).await;
+    report
+}
+
+/// How long ONE file's bytes may take to arrive before the holder is taken to
+/// be away for the rest of the pass (`B-200` 1). Sized for the largest file we
+/// keep (16 MiB, [`crate::base::bytes::MAX_OFFER_BYTES`]) at under 1 Mbit/s;
+/// a 15 MB file took well under a minute in a browser.
+const HOLD_GIVE_UP_MS: u32 = 3 * 60 * 1000;
+
+/// What one byte pass found, file by file.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Pass {
+    held: usize,
+    fetched_chunks: usize,
+    chunks: usize,
+    missing: Vec<(String, String)>,
+}
+
+/// ⭐ **The byte pass: every listed file held, and the holder asked until it is
+/// found away** (`B-200` 1, 2).
+///
+/// `hold(rel, record, ask)` holds one file; with `ask` false it may look only
+/// here. **The first file whose hold gives up for want of a path, or does not
+/// finish in `bound_ms`, ends the asking**: every file after it is checked in
+/// our own store only. Before this a holder that never answered wedged the pass
+/// for the whole sync's give-up, and an unreachable one cost every unheld file
+/// its full establish ladder, so about sixty files reached the ten-minute
+/// give-up each cycle. What is already here still counts as held, so *kept,
+/// not current* survives the holder being away.
+async fn byte_pass<F, Fut>(files: &[(String, FileRecord)], bound_ms: u32, mut hold: F) -> Pass
+where
+    F: FnMut(String, FileRecord, bool) -> Fut,
+    Fut: std::future::Future<Output = Result<crate::domain::files::file_offer::Held, String>>,
+{
+    let mut pass = Pass::default();
+    let mut away: Option<String> = None;
+    for (rel, record) in files {
+        let ask = away.is_none();
+        // Boxed: a hold is the deepest future in a sync, and inline it overflowed
+        // a test thread's stack in a debug build once `within` wrapped it.
+        let (answer, wedged) = match within(bound_ms, Box::pin(hold(rel.clone(), record.clone(), ask))).await {
+            Some(answer) => (answer, false),
+            None => (Err(format!("its bytes did not arrive within {} s", bound_ms / 1000)), true), // i18n-ignore — a diagnostic; the surface's sentence is translated
+        };
+        match answer {
             Ok(held) => {
-                report.held += 1;
-                report.fetched_chunks += held.fetched;
-                report.chunks += held.total;
+                pass.held += 1;
+                pass.fetched_chunks += held.fetched;
+                pass.chunks += held.total;
             }
             Err(why) => {
-                tracing::info!(folder_id, rel = %file.rel, %why, "folder-sync: not held");
-                report.missing.push((file.rel.clone(), why));
+                if ask && (wedged || crate::adapters::entity::remote_read::is_unreachable(&why)) {
+                    away = Some(why.clone());
+                }
+                let why = match (&away, ask) {
+                    (Some(first), false) => format!("not asked: the holder was away this sync ({first})"), // i18n-ignore — a diagnostic
+                    _ => why,
+                };
+                pass.missing.push((rel.clone(), why));
             }
         }
     }
-    mark_unsettled(dispatch, folder_id).await;
-    report
+    pass
+}
+
+thread_local! {
+    /// ⭐ **Blobs this session has walked whole into this peer's store**, by
+    /// `(peer, blob)`, with their chunk count (`B-200` 3). A hold of one of these
+    /// reads nothing: before this, every sync re-read every held chunk to decide
+    /// it was held, so a sync cost the whole folder, as often as the doorbell's
+    /// gap allows.
+    ///
+    /// ⛔ **Why a session's own walk, and not *the manifest is here*:**
+    /// `system/content:ingest` stores an envelope's root BEFORE its chunks and
+    /// checks no closure, and [`crate::domain::files::file_offer::ingest_stream`]
+    /// sends the manifest with the last batch, so a write that failed half way can
+    /// leave a manifest whose tail is not here. A walk is the only proof we have.
+    /// It stays true: we never reclaim a kept file's bytes (`B-200`'s design limits),
+    /// and a browser that evicts storage evicts the session's store with it.
+    static VERIFIED: std::cell::RefCell<std::collections::HashMap<(String, Hash), usize>> = Default::default();
+}
+
+/// [`hold`], or nothing at all if this session already walked `record`'s blob
+/// whole here; a hold that succeeds is remembered.
+async fn hold_verified(
+    dispatch: &DispatchHandle,
+    record: FileRecord,
+    hold: impl std::future::Future<Output = Result<crate::domain::files::file_offer::Held, String>>,
+) -> Result<crate::domain::files::file_offer::Held, String> {
+    let key = (dispatch.local_peer_id(), record.content);
+    if let Some(total) = VERIFIED.with(|v| v.borrow().get(&key).copied()) {
+        return Ok(crate::domain::files::file_offer::Held { fetched: 0, total });
+    }
+    let held = hold.await?;
+    VERIFIED.with(|v| v.borrow_mut().insert(key, held.total));
+    Ok(held)
+}
+
+/// Is `record`'s blob whole in our own store? Asks nobody else: the walk is a
+/// rebind from our namespace into itself, so a chunk not here is reported, never
+/// fetched. Remembered as [`hold_verified`] is.
+async fn held_here(dispatch: &DispatchHandle, record: &FileRecord) -> Result<crate::domain::files::file_offer::Held, String> {
+    use crate::domain::files::file_offer::{hold_into, Holder};
+    let ns = person_files::NAMESPACE;
+    hold_verified(dispatch, record.clone(), async {
+        hold_into(dispatch, Holder::Local, ns, ns, &record.content)
+            .await
+            .map_err(|e| format!("its bytes are not here ({e})")) // i18n-ignore — a diagnostic
+    })
+    .await
 }
 
 /// ⭐ **Does the peer we follow have conflicts open on its copy?** Read off its
@@ -2205,6 +2317,79 @@ mod two_peer_tests {
         assert!(crate::domain::files::file_offer::is_not_served(&err), "refused as not served: {err}");
     }
 
+    /// ⭐ `B-200` 3: **a sync of a folder already held here reads no bytes.**
+    /// Before, every sync re-read every held chunk to decide it was held. The
+    /// control: an edit on the owner's side costs that one file's chunks, not the
+    /// folder's.
+    #[tokio::test]
+    async fn a_second_sync_of_a_held_folder_reads_no_bytes_and_an_edit_reads_only_its_own() {
+        use crate::domain::files::file_offer::fetched_so_far;
+        let w = two_way().await;
+        for i in 0..3u32 {
+            person_files::place_bytes(&w.dispatch_a, &w.folder_a, &format!("f{i}.bin"), &noise(600_000, 0xb200 + i), None, None, None)
+                .await
+                .expect("placed");
+        }
+        let k = Kept { from: w.pid_a.clone(), folder: w.folder_a.clone() };
+        let renew = || w.follower.renew_peer(&w.pid_b, &w.pid_a);
+        let first = sync(&w.dispatch_b, &w.folder_b, &k, renew()).await;
+        assert!(first.kept() && first.files == 4, "fixture: all four held: {first:?}");
+
+        let before = fetched_so_far();
+        let second = sync(&w.dispatch_b, &w.folder_b, &k, renew()).await;
+        let asked = fetched_so_far() - before;
+        assert!(second.kept(), "{second:?}");
+        assert_eq!(second.chunks, first.chunks, "the held files' chunk counts were not carried");
+        assert_eq!(asked, 0, "a sync with nothing new asked for {asked} hashes");
+
+        let edited = person_files::place_bytes(&w.dispatch_a, &w.folder_a, "f0.bin", &noise(600_000, 0xb2ff), None, None, None)
+            .await
+            .expect("edited");
+        let third = sync(&w.dispatch_b, &w.folder_b, &k, renew()).await;
+        assert!(third.kept(), "{third:?}");
+        let asked = fetched_so_far() - before;
+        let (_, chunks) = crate::domain::files::file_offer::chunk_bytes(&noise(600_000, 0xb2ff)).unwrap();
+        let _ = edited;
+        // Its manifest and its chunks, each asked here and then there.
+        assert_eq!(asked, 2 * (chunks.len() + 1), "an edit to one file cost {asked} hashes, not its own walk");
+        assert!(bytes_here(&w.dispatch_b, &w.follower, &w.pid_b, &w.folder_b, "f0.bin").await.is_some());
+    }
+
+    /// ⭐ `B-200` 2: **with the holder away, one file pays the establish ladder,
+    /// not every unheld file.** The records arrive, the owner goes, and four
+    /// files' bytes are not here: the first ask gives up for want of a path, and
+    /// the rest are checked here only. What was held before stays held.
+    #[tokio::test]
+    async fn with_the_holder_away_one_file_pays_the_ladder_and_the_rest_are_not_asked() {
+        let w = two_way().await;
+        for i in 0..4u32 {
+            person_files::place_bytes(&w.dispatch_a, &w.folder_a, &format!("u{i}.bin"), &noise(2_000, 0xa7 + i), None, None, None)
+                .await
+                .expect("placed");
+        }
+        let k = Kept { from: w.pid_a.clone(), folder: w.folder_a.clone() };
+        let (rule, _) = agreed_rule(&w.dispatch_b, &w.folder_b, &k).await;
+        // The records only, as a pull lands them, and then the owner goes.
+        let pulled = person_files::pull_folder(&w.dispatch_b, &w.pid_a, &w.folder_a, &w.folder_b, &rule).await;
+        assert!(matches!(pulled, PullOutcome::Merged { .. }), "fixture: the records came over: {pulled:?}");
+        let TwoWay { owner, _hosts: (h_a, _h_b), dispatch_b, folder_b, follower, pid_b, pid_a, .. } = w;
+        h_a.abort();
+        let _ = h_a.await;
+        drop(owner);
+
+        let started = std::time::Instant::now();
+        let away = sync(&dispatch_b, &folder_b, &k, follower.renew_peer(&pid_b, &pid_a)).await;
+        let took = started.elapsed();
+        eprintln!("[away] {took:?} {:?}", away.missing);
+        assert_eq!(away.files, 5, "{away:?}");
+        assert_eq!(away.held, 1, "notes.md was held before the owner went: {away:?}");
+        let (asked, not_asked): (Vec<_>, Vec<_>) = away.missing.iter().partition(|(_, why)| !why.starts_with("not asked"));
+        assert_eq!(asked.len(), 1, "more than one file asked an absent holder: {:?}", away.missing);
+        assert!(crate::adapters::entity::remote_read::is_unreachable(&asked[0].1), "the one ask gave up for a path: {}", asked[0].1);
+        assert_eq!(not_asked.len(), 3, "{:?}", away.missing);
+        assert!(took < Duration::from_secs(25), "one ladder is ~10 s; four would be ~40 s: {took:?}");
+    }
+
     /// A real wall clock natively (`person_files::now_ms` is 0 off the browser).
     fn clock_ms() -> f64 {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("clock").as_millis() as f64
@@ -2864,6 +3049,65 @@ mod within_tests {
     async fn a_future_that_never_finishes_is_given_up_and_one_that_does_is_kept() {
         assert_eq!(super::within(20, std::future::pending::<u8>()).await, None);
         assert_eq!(super::within(5_000, async { 7u8 }).await, Some(7));
+    }
+
+    fn files(n: usize) -> Vec<(String, super::FileRecord)> {
+        (0..n)
+            .map(|i| {
+                let (blob, _) = crate::domain::files::file_offer::chunk_bytes(format!("file {i}").as_bytes()).unwrap();
+                (format!("f{i}"), super::FileRecord { content: blob.content_hash, size: 6, media_type: None, modified_at: None })
+            })
+            .collect()
+    }
+
+    /// ⭐ `B-200` 1: **a hold that never returns costs one bound, and the
+    /// holder is not asked again this pass.** Before, it held the whole sync to
+    /// its ten-minute give-up. File 0 is held here; file 1 wedges; file 2 is
+    /// held here and must still count; file 3 is not.
+    #[tokio::test]
+    async fn a_hold_that_never_returns_ends_the_asking_and_what_is_here_still_counts() {
+        use crate::domain::files::file_offer::Held;
+        let asked = std::cell::RefCell::new(Vec::new());
+        let pass = super::byte_pass(&files(4), 50, |rel, _, ask| {
+            asked.borrow_mut().push((rel.clone(), ask));
+            async move {
+                match (rel.as_str(), ask) {
+                    ("f0", _) | ("f2", false) => Ok(Held { fetched: 0, total: 1 }),
+                    ("f1", true) => std::future::pending().await,
+                    _ => Err("its bytes are not here".to_string()),
+                }
+            }
+        })
+        .await;
+        assert_eq!(pass.held, 2, "{pass:?}");
+        assert_eq!(
+            asked.into_inner(),
+            [("f0", true), ("f1", true), ("f2", false), ("f3", false)].map(|(r, a)| (r.to_string(), a)).to_vec()
+        );
+        assert!(pass.missing[0].1.contains("did not arrive within"), "{:?}", pass.missing);
+        assert!(pass.missing[1].1.starts_with("not asked"), "{:?}", pass.missing);
+    }
+
+    /// The other way the asking ends: a give-up for want of a path. A refusal
+    /// is an answer, and the holder is asked about the next file.
+    #[tokio::test]
+    async fn an_unreachable_holder_ends_the_asking_and_a_refusal_does_not() {
+        let unreachable = format!("x (gave up after 10 attempts — {})", crate::adapters::entity::remote_read::NO_PATH);
+        let asked = std::cell::RefCell::new(Vec::new());
+        let pass = super::byte_pass(&files(4), 5_000, |rel, _, ask| {
+            asked.borrow_mut().push(ask);
+            let unreachable = unreachable.clone();
+            async move {
+                match rel.as_str() {
+                    "f0" => Err("get-request refused: status 403".to_string()),
+                    "f1" => Err(unreachable),
+                    _ => Err("its bytes are not here".to_string()),
+                }
+            }
+        })
+        .await;
+        assert_eq!(asked.into_inner(), [true, true, false, false]);
+        assert_eq!(pass.missing.len(), 4);
     }
 }
 

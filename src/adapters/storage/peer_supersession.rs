@@ -335,9 +335,8 @@ pub fn decode(entity: &Entity) -> Option<String> {
 ///
 /// Flat, one-level prefix, so the immediate-children semantics of
 /// `tree_children_async` are exactly right here (see the module note on why a
-/// deeper sweep is not) and this must not branch on `directories_visible` —
-/// `B-93`(2)'s converse half. A read failure leaves the map empty, which
-/// degrades to today's behaviour rather than to a wrong answer.
+/// deeper sweep is not). A read failure leaves the map empty, which degrades to
+/// today's behaviour rather than to a wrong answer.
 pub async fn load(peers: &Peers, our_peer_id: &str) -> usize {
     let prefix = app_paths::peer_supersessions_prefix(APP_ID, our_peer_id);
     let entries = match peers.tree_children_async(our_peer_id, &prefix).await {

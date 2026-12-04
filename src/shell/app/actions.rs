@@ -270,7 +270,6 @@ impl EntityApp {
                 Action::Navigate(id, _)
                 | Action::NavigateUp(id)
                 | Action::EntityTreeToggleExpand(id, _)
-                | Action::EntityTreeSetSearch(id, _)
                 | Action::SetSelectionSource(id, _)
                 | Action::ShellClear(id) => {
                     if let Some(win) = self.window_manager.get_mut(*id) {
@@ -284,7 +283,8 @@ impl EntityApp {
                 | Action::ShellTail { window_id, .. }
                 | Action::ChatSend { window_id, .. }
                 | Action::ChatStartWith { window_id, .. }
-                | Action::ChatLeave { window_id, .. } => {
+                | Action::ChatLeave { window_id, .. }
+                | Action::ChatShareAgain { window_id, .. } => {
                     match self.window_manager.get_mut(*window_id) {
                         Some(win) => win.view.handle_action(action, &self.peer_manager),
                         // A dropped action here is a **submitted command that
@@ -672,11 +672,6 @@ impl EntityApp {
                     tracing::info!(peer = %peer_id, uri = %handler_uri, op = %operation, resource = ?resource, "Action::Execute");
                     self.handle_execute(peer_id.clone(), handler_uri.clone(), operation.clone(), resource.clone(), params.clone());
                 }
-                Action::DownloadFile { peer_id, handler_uri, path, filename } => {
-                    tracing::info!(peer = %peer_id, uri = %handler_uri, path = %path, "Action::DownloadFile");
-                    let finish = self.pull_finisher(None, None);
-                    self.handle_download_file(peer_id.clone(), handler_uri.clone(), path.clone(), filename.clone(), finish, None);
-                }
                 Action::PullFile { peer_id, target, plan, keep } => {
                     tracing::info!(peer = %peer_id, target = %target, plan = ?plan, keep, "Action::PullFile");
                     self.handle_pull_file(peer_id.clone(), target.clone(), plan.clone(), *keep);
@@ -712,10 +707,6 @@ impl EntityApp {
                 Action::Count { peer_id, expression } => {
                     tracing::info!(peer = %peer_id, expr_type = %expression.entity_type, "Action::Count");
                     self.handle_count(peer_id.clone(), expression.clone());
-                }
-                Action::RefreshBackendAuth { local_peer_id, backend_pid } => {
-                    tracing::info!(local = %local_peer_id, backend = %backend_pid, "Action::RefreshBackendAuth");
-                    self.handle_refresh_backend_auth(local_peer_id.clone(), backend_pid.clone());
                 }
                 Action::AuthorizePeer { local_peer_id, backend_pid, target_pid, profile } => {
                     tracing::info!(local = %local_peer_id, backend = %backend_pid, target = %target_pid, profile = %profile, "Action::AuthorizePeer");

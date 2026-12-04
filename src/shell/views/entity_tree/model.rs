@@ -409,6 +409,10 @@ impl EntityTreeModel {
             STATE_TYPE,
             self.hydrated.clone(),
             move || Self::hydration_witness(&w),
+            {
+                let s = self.inner.clone();
+                move || Self::persisted(&s)
+            },
             move |e| Self::apply_persisted(&inner, EntityTreeState::from_entity(e)),
         )
     }
@@ -477,25 +481,30 @@ impl EntityTreeModel {
             .map(|e| EntityTreeState::from_entity(&e))
     }
 
+    /// The persisted half, as [`Self::persist_state`] writes it.
+    fn persisted(inner: &Arc<Mutex<EntityTreeInner>>) -> Entity {
+        let inner = inner.lock().unwrap();
+        let expanded_paths: Vec<String> = collect_expanded(&inner.root).into_iter().collect();
+        EntityTreeState {
+            current_path: inner.current_path.clone(),
+            search: inner.search.clone(),
+            expanded_paths,
+            selection_source: inner.selection_source.to_wire(),
+        }
+        .to_entity()
+    }
+
     fn persist_state(&self, peers: &Peers) {
-        let entity = {
-            let inner = self.inner.lock().unwrap();
-            let expanded_paths: Vec<String> =
-                collect_expanded(&inner.root).into_iter().collect();
-            EntityTreeState {
-                current_path: inner.current_path.clone(),
-                search: inner.search.clone(),
-                expanded_paths,
-                selection_source: inner.selection_source.to_wire(),
-            }
-            .to_entity()
-        };
         let path = crate::app_paths::window_state_path(
             crate::app_paths::APP_ID,
             &self.peer_id,
             self.window_id,
         );
-        peers.dispatch_write(&self.peer_id, path, entity);
+        // ⛔ Held while the hydration read is out (`B-193` R8).
+        if crate::shell::windowing::window_hydration::held(&path) {
+            return;
+        }
+        peers.dispatch_write(&self.peer_id, path, Self::persisted(&self.inner));
     }
 
     // -- Action methods --
@@ -539,15 +548,6 @@ impl EntityTreeModel {
         if toggle_expanded(&mut inner.root, path) {
             rebuild_visible(&mut inner);
         }
-    }
-
-    /// Update search filter. (Stage A2: filter rendering itself not
-    /// yet implemented — for now the filter is stored but
-    /// `visible_rows` ignores it.)
-    pub fn set_search(&self, query: &str) {
-        let mut inner = self.inner.lock().unwrap();
-        inner.search = query.to_string();
-        rebuild_visible(&mut inner);
     }
 
     /// Set the selection source from the dropdown's wire value.
@@ -791,10 +791,7 @@ impl EntityTreeModel {
             })
             .collect();
 
-        let footer = TreeFooter {
-            entity_count: peers.entity_count(&self.peer_id),
-            path_count: peers.path_count(&self.peer_id),
-        };
+        let footer = TreeFooter { counts: peers.store_counts(&self.peer_id) };
 
         let document = build_document_view(current_path.as_deref(), selected_entity_clone.as_ref(), waiting);
         let inspector = build_inspector_view(current_path.as_deref(), selected_entity_clone.as_ref(), waiting);

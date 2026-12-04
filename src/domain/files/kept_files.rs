@@ -188,7 +188,12 @@ impl TakeBack {
             wasm_bindgen_futures::spawn_local(async move {
                 match take_back_app_offers(&dispatch, &writer, offers).await {
                     Ok(n) => tracing::info!(moved = n, "kept files: app files taken back from the offers list"),
-                    Err(e) => tracing::warn!(error = %e, "kept files: could not take an app file back; it stays offered and is retried"),
+                    Err(e) => {
+                        tracing::warn!(error = %e, "kept files: could not take an app file back; it stays offered and is retried");
+                        // Pause before the retry, as `ShareSync` does: without it a pass that keeps
+                        // failing re-runs on every tick (and, since the duty clock, in a hidden tab).
+                        crate::adapters::entity::dispatch_handle::delay_ms(5_000).await;
+                    }
                 }
                 busy.set(false);
                 flag.mark();

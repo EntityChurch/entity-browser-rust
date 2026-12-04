@@ -1622,15 +1622,34 @@ pub fn lobby_constant_for(ad: &entity_signaling::Advertisement) -> &str {
 #[cfg(target_arch = "wasm32")]
 pub fn write_selection_mirror(p: Option<&WebRtcProvisioning>) {
     if let Some(Ok(Some(storage))) = web_sys::window().map(|w| w.local_storage()) {
-        match p {
-            Some(p) => {
-                let _ = storage.set_item(SELECTION_MIRROR_KEY, &pack_mirror(p));
+        let before = storage.get_item(SELECTION_MIRROR_KEY).ok().flatten();
+        let after = p.map(pack_mirror);
+        if before == after {
+            return;
+        }
+        match &after {
+            Some(packed) => {
+                let _ = storage.set_item(SELECTION_MIRROR_KEY, packed);
             }
             None => {
                 let _ = storage.remove_item(SELECTION_MIRROR_KEY);
             }
         }
+        MIRROR_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
+}
+
+/// Bumped each time [`write_selection_mirror`] changes what the mirror holds. The reconcile writes it
+/// off the frame (a dispatched read, `B-192`), and the reload notice reads the mirror in a render, so
+/// the renderer folds this into its force-rebuild the way it does the reachability generation;
+/// without it the notice lagged the click that caused it until something else repainted.
+#[cfg(target_arch = "wasm32")]
+static MIRROR_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// See [`MIRROR_GENERATION`].
+#[cfg(target_arch = "wasm32")]
+pub fn mirror_generation() -> u64 {
+    MIRROR_GENERATION.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Read the pre-peer mirror. `None` when absent or half-written.

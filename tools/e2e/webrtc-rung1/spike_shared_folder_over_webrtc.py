@@ -86,7 +86,10 @@ WITHDRAW = "" if WITHDRAW == "0" else WITHDRAW
 # background and A adds a file; B must PULL it while hidden. Only the duty
 # clock (`domain::peer_duties`) can start that sync: requestAnimationFrame does
 # not run in a hidden tab, and a sync is started by a tick, not by the doorbell.
-# Falsify: unarm the clock (`start.rs`); no pull lands before B is visible.
+# ⛔ RUN IT WITH ENGINE_B=chrome. Firefox throttles a hidden tab's frames but
+# does not stop them, so on Firefox it passes with the clock unarmed (measured
+# twice). Chromium stops them: falsified at (383f9cc2, ef620b9) by unarming the
+# clock (`start.rs`), and exactly this one check went red.
 SYNC_HIDDEN = os.environ.get("SYNC_HIDDEN", "").strip() not in ("", "0")
 LATE = "after.bin"
 # Several files just under the 16 MiB ceiling, picked at once: one alone syncs in

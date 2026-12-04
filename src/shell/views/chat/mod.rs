@@ -68,11 +68,15 @@ impl ChatWindow {
         // messages prefix. The grant itself is the reconcile's
         // (`share::ShareSync`) — this is a write, which is all a publish is.
         //
-        // ⚠ **`bind` is the authoring moment, and it is deliberately not
-        // `send`.** A person who opens a conversation and types nothing has
-        // still said *I am talking to you*, and the other side's delivery
-        // pipeline starts polling and subscribing at bind, not at the first
-        // message.
+        // ⚠ **`bind` is the authoring moment, not `send`.** A person who opens a
+        // conversation and types nothing has still said *I am talking to you*,
+        // and the other side's delivery pipeline starts polling and subscribing
+        // at bind, not at the first message.
+        //
+        // ⛔ **Once per conversation** (`B-193` R7). It re-published on every
+        // bind, so a share the person took back in Sharing came back the next
+        // time the chat was opened. Now the default is applied once and a
+        // take-back stands; the window says so and offers *share again*.
         //
         // ⚠⚠ **An already-open connection does not see it.**
         // `assemble_inbound_grants` unions the matched policy entry at
@@ -80,16 +84,15 @@ impl ChatWindow {
         // re-handshake. That is a product behaviour, not a test artefact —
         // `B-104`.
         if let Some(writer) = peers.writer_handle_for(&self.peer_id) {
-            let share = crate::domain::share::Share::conversation(
-                &self.peer_id,
-                &conversation_id,
-                other,
-                crate::domain::share::now_epoch_ms(),
+            let (owner, room, other) = (self.peer_id.clone(), conversation_id.clone(), other.to_string());
+            let now = crate::domain::share::now_epoch_ms();
+            crate::adapters::entity::writer_handle::fence::spawn_tracked(
+                crate::domain::share::conversation::apply_default(writer, owner, room, other, now),
             );
-            if let Err(e) = crate::domain::share::publish_share(&writer, &self.peer_id, &share) {
-                tracing::warn!(error = %e, "conversation share publish failed");
-            }
         }
+        // What `taken_back` reads, subscribed (D27).
+        peers.watch_prefix(&mut self.watch, &self.peer_id, crate::app_paths::shares_prefix(crate::app_paths::APP_ID, &self.peer_id));
+        peers.watch_prefix(&mut self.watch, &self.peer_id, crate::domain::share::conversation::markers_prefix(&self.peer_id));
         self.model = ChatModel::with_conversation(
             self.peer_id.clone(),
             conversation_id.clone(),
@@ -141,7 +144,6 @@ impl ChatWindow {
     /// The current render projection (message list + `mine` flags + conversation
     /// id) — what the window paints. Pure data, so it is what the native
     /// full-flow test asserts on; `render_dom` projects the same thing to DOM.
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub fn render_output(
         &self,
         peers: &Peers,
@@ -153,7 +155,6 @@ impl ChatWindow {
     pub fn window_type() -> WindowType {
         WindowType {
             name: "Chat", // i18n-ignore — identity key; display via window.chat
-            description: "Conversational messaging over the app/chat convention", // i18n-ignore — dead_code
             scope: crate::shell::windowing::window::WindowScope::Peer,
             create: |id, peer_id, pm| {
                 let mut window = ChatWindow::new(id, peer_id.to_string());
@@ -263,6 +264,20 @@ impl WindowView for ChatWindow {
             // talk to exactly one peer for the rest of its life.
             Action::ChatLeave { window_id } if *window_id == self.window_id => {
                 self.unbind();
+            }
+            Action::ChatShareAgain { window_id } if *window_id == self.window_id => {
+                let Some(writer) = peers.writer_handle_for(&self.peer_id) else { return };
+                let me = self.peer_id.clone();
+                let room = self.model.conversation_id().to_string();
+                for other in self.model.participants().iter().filter(|p| **p != me) {
+                    crate::adapters::entity::writer_handle::fence::spawn_tracked(crate::domain::share::conversation::publish(
+                        writer.clone(),
+                        me.clone(),
+                        room.clone(),
+                        other.clone(),
+                        crate::domain::share::now_epoch_ms(),
+                    ));
+                }
             }
             _ => {}
         }

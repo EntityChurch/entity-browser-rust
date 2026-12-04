@@ -2660,7 +2660,7 @@ fn verify_signed_root(
         // pointer to a chunk list nobody can follow, and the window scan
         // reports it as clean.
         if entity.entity_type == entity_types::TYPE_CONTENT_BLOB {
-            match crate::adapters::storage::asset_store::chunk_hashes_of(&entity) {
+            match crate::adapters::storage::blob::chunk_hashes_of(&entity) {
                 Ok(chunks) => {
                     for c in chunks {
                         if fetcher.content(&c).is_ok() {
@@ -5469,7 +5469,7 @@ mod tests {
         )
         .unwrap();
         let blob_hash = staged.asset.pointer().expect("an oversized body chunks");
-        let chunk_hash = crate::adapters::storage::asset_store::chunk_hashes_of(&staged.content[0])
+        let chunk_hash = crate::adapters::storage::blob::chunk_hashes_of(&staged.content[0])
             .unwrap()
             .first()
             .copied()

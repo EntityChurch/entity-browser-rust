@@ -88,7 +88,7 @@
 //! it does not stop trying. The slow rate (~30s) is two orders of magnitude
 //! below chat's poll, and it applies only while a peer is *not* connected.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::adapters::entity::peers::Peers;
@@ -317,8 +317,8 @@ impl ReachKeeper {
     }
 
     /// Every remote we currently hold intent for, for diagnostics.
-    #[allow(dead_code)]
-    pub fn targets(&self) -> BTreeSet<String> {
+    #[cfg(test)]
+    pub fn targets(&self) -> std::collections::BTreeSet<String> {
         self.inner
             .lock()
             .map(|m| m.keys().map(|(_, r)| r.clone()).collect())

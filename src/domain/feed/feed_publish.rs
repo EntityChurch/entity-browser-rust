@@ -1273,7 +1273,7 @@ pub(crate) mod tests {
         let src = Origin(origin.path.clone());
         let blob = block_on(fetch_content(&src, "", &pointer))
             .expect("the blob the body points at is in the projection");
-        let chunks = crate::adapters::storage::asset_store::chunk_hashes_of(&blob).unwrap();
+        let chunks = crate::adapters::storage::blob::chunk_hashes_of(&blob).unwrap();
         assert!(!chunks.is_empty(), "the control: an oversized body really did chunk");
         let held = MemoryContentStore::new();
         held.put(blob).unwrap();

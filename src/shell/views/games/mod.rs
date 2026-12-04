@@ -1813,7 +1813,6 @@ impl AppWindow {
     /// ⚠ **Not `cfg`-gated, and that is deliberate** (`AP79`): it is a pure
     /// read plus a count, so `make test` can reach it on the native target.
     /// Only its one call site is wasm.
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     fn source_rows(&self, peers: &Peers) -> Vec<crate::domain::apps::sources::SourceRow> {
         let rows = crate::domain::content_site::origins::list_origins_marked(peers, &self.peer_id);
 
@@ -2137,7 +2136,6 @@ impl AppWindow {
     pub fn apps_window_type() -> WindowType {
         WindowType {
             name: TYPE_NAME, // i18n-ignore — identity key; display via window.apps
-            description: "Run embedded self-contained HTML games and tools in a sandbox", // i18n-ignore — dead_code
             scope: crate::shell::windowing::window::WindowScope::Peer,
             create: create_apps,
         }
@@ -2839,7 +2837,6 @@ pub(crate) async fn fetch_release(
 /// different advice, and the ledger already keeps them apart one layer down
 /// (`RefreshOutcome::{Withheld, Unreachable}`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 enum LadderStep {
     /// Retryable, and the ladder has attempts left: wait this long, ask again.
     Retry { backoff_ms: u32 },
@@ -2863,7 +2860,6 @@ enum LadderStep {
 ///
 /// The terminal check comes **first**, deliberately: a withheld artifact on
 /// attempt 1 must stop on attempt 1, which is the whole point.
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 fn ladder_step(e: &crate::domain::content_site::http_poll::PollError, attempt: u32) -> LadderStep {
     if e.is_terminal() {
         return LadderStep::Withheld;
@@ -3261,13 +3257,14 @@ impl WindowView for AppWindow {
             // action taken inside it.
             SELECT_EVENT | FILTER_EVENT | PUBLISHER_FILTER_EVENT | SAVES_PANEL_EVENT | SAVES_FOCUS_EVENT
             | SUBJECT_EVENT | DETAIL_EVENT | SOURCES_PANEL_EVENT => {
-                // ⛔ B-161: a state still being read is left alone (the window
-                // drew from defaults, and its next frame draws what is there).
-                // ⛔ B-178: the state is one entity written whole, so it is
-                // written over what was read, and every arm SETS a field from
-                // the event, so re-applying it on a fresh read is the same act.
+                // ⛔ B-161: a state still being read is read awaited, and the
+                // press applied to it — never dropped (`rewrite_act`: on Worker
+                // under load, picking War here wrote nothing, and the app never
+                // mounted). ⛔ B-178: the state is one entity written whole, so
+                // it is written over what was read, and every arm SETS a field
+                // from the event, so re-applying it on a fresh read is the same act.
                 let (event, value) = (event.clone(), value.clone());
-                peers.rewrite(&self.peer_id, self.state_path(), move |now| {
+                peers.rewrite_act(&self.peer_id, self.state_path(), move |now| {
                     let mut st = now.map(AppViewState::from_entity).unwrap_or_default();
                     st.apply_event(&event, &value);
                     Some(st.to_entity())

@@ -19,7 +19,6 @@ impl SystemPeersModel {
         Self
     }
 
-    #[allow(dead_code)] // called from the WASM render path
     pub fn render_output(&self, peers: &Peers) -> SystemPeersOutput {
         let sys = peers.system_peer_id().to_string();
         let modes = crate::adapters::storage::persistence::peer_modes();

@@ -507,9 +507,15 @@ impl FsHost {
                     // does (`DESIGN-2026-11-16-b` §1b). A refusal is §10's
                     // `unavailable` — no new code; the change is held and retried.
                     // The mark is taken BEFORE the change (`save_ack::Written`).
-                    app_fs::MSG_MKDIR => host.on_disk(host.disk.mark(), host.mkdir(&data)).await,
-                    app_fs::MSG_MOVE => host.on_disk(host.disk.mark(), host.move_to(&data)).await,
-                    _ => host.on_disk(host.disk.mark(), host.remove(&data)).await,
+                    app_fs::MSG_MKDIR => {
+                        let mark = host.disk.mark();
+                        host.on_disk(mark, host.mkdir(&data).await).await
+                    }
+                    app_fs::MSG_MOVE => {
+                        let mark = host.disk.mark();
+                        host.on_disk(mark, host.move_to(&data).await).await
+                    }
+                    _ => host.on_disk(host.disk.mark(), host.remove(&data).await).await,
                 };
                 match outcome {
                     Ok(fields) => {
@@ -566,20 +572,20 @@ impl FsHost {
         Ok(fields)
     }
 
-    fn mkdir(&self, data: &JsValue) -> Result<js_sys::Object, Reason> {
+    async fn mkdir(&self, data: &JsValue) -> Result<js_sys::Object, Reason> {
         let (grant, at) = self.addressed(data)?;
         grant.writable()?;
-        app_fs::make_directory(&self.writer, &self.me, &grant.folder, &at)?;
+        app_fs::apply(&self.writer, app_fs::make_directory(&self.writer, &self.me, &grant.folder, &at)?).await?;
         Ok(js_sys::Object::new())
     }
 
-    fn remove(&self, data: &JsValue) -> Result<js_sys::Object, Reason> {
+    async fn remove(&self, data: &JsValue) -> Result<js_sys::Object, Reason> {
         let (grant, at) = self.addressed(data)?;
         grant.writable()?;
         if at == grant.root {
             return Err(Reason::BadPath); // §3: a grant's own root is not the app's to remove
         }
-        app_fs::remove_entry(&self.writer, &self.me, &grant.folder, &at)?;
+        app_fs::apply(&self.writer, app_fs::remove_entry(&self.writer, &self.me, &grant.folder, &at)?).await?;
         Ok(js_sys::Object::new())
     }
 
@@ -587,7 +593,7 @@ impl FsHost {
     /// Files window moves with: the records move, so every file keeps its
     /// version (§6.5), and every app's grant under `at` follows it (§3). Rename
     /// in place (`name`, no `to`) is a MAY and is refused `bad-path` here.
-    fn move_to(&self, data: &JsValue) -> Result<js_sys::Object, Reason> {
+    async fn move_to(&self, data: &JsValue) -> Result<js_sys::Object, Reason> {
         let (from_grant, at) = self.addressed(data)?;
         from_grant.writable()?;
         let to_addr = field(data, "to").and_then(|v| v.as_string()).ok_or(Reason::BadPath)?;
@@ -598,7 +604,8 @@ impl FsHost {
         if at == from_grant.root {
             return Err(Reason::BadPath); // §3: a grant's own root is not the app's to move
         }
-        let plan = app_fs::move_entry(&self.writer, &self.me, &from_grant.folder, &at, &to_grant.folder, &to)?;
+        let (plan, change) = app_fs::move_entry(&self.writer, &self.me, &from_grant.folder, &at, &to_grant.folder, &to)?;
+        app_fs::apply(&self.writer, change).await?;
         for w in self.watches.borrow_mut().values_mut() {
             if let Some(next) = app_fs::follow(&w.grant, &from_grant.folder, &at, &to_grant.folder, &to) {
                 w.grant = next;

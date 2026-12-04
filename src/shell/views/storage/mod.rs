@@ -38,7 +38,6 @@ use output::{BackendStoreView, EstimateUnavailable, OriginEstimate};
 pub const REFRESH_EVENT: &str = "refresh_storage";
 
 pub struct StorageWindow {
-    #[allow(dead_code)] // bound peer (system); window enumerates all hosted peers
     peer_id: String,
     model: StorageModel,
     watch: WindowWatch,
@@ -80,7 +79,6 @@ impl StorageWindow {
     pub fn window_type() -> WindowType {
         WindowType {
             name: "Storage", // i18n-ignore — identity key; display via window.storage
-            description: "Per-peer content-store / tree usage and disk estimate", // i18n-ignore — dead_code
             scope: crate::shell::windowing::window::WindowScope::System,
             create: |_id, peer_id, pm| {
                 let mut window = StorageWindow::new(peer_id.to_string());

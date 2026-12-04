@@ -70,17 +70,22 @@ fn render_tree_panel(container: &Element, output: &EntityTreeOutput, ctx: &DomCt
     // Two independent counts, each pluralized in its own locale rules, then
     // joined by the app's language-neutral separator (same shape as the status
     // bar's `status_summary`).
-    let entities = crate::i18n::t_plural(
-        "entitytree.entity_count",
-        output.footer.entity_count as i64,
-        &[("n", &output.footer.entity_count.to_string())],
-    );
-    let paths = crate::i18n::t_plural(
-        "entitytree.path_count",
-        output.footer.path_count as i64,
-        &[("n", &output.footer.path_count.to_string())],
-    );
-    util::set_text(&footer, &format!("{entities} · {paths}")); // i18n-ignore — slot-only composition; parts localized above
+    let paths_text = |n: usize| crate::i18n::t_plural("entitytree.path_count", n as i64, &[("n", &n.to_string())]);
+    let text = match output.footer.counts {
+        crate::adapters::entity::peers::StoreCounts::Exact { entities, paths } => {
+            let entities = crate::i18n::t_plural(
+                "entitytree.entity_count",
+                entities as i64,
+                &[("n", &entities.to_string())],
+            );
+            format!("{entities} · {}", paths_text(paths)) // i18n-ignore — slot-only composition; parts localized above
+        }
+        // ⛔ Worker (`B-193`, AP83): the mirror's one number, said to be the mirror's.
+        crate::adapters::entity::peers::StoreCounts::Mirrored { cached_paths } => {
+            format!("{} {}", paths_text(cached_paths), crate::i18n::t("entitytree.counts_mirrored", &[])) // i18n-ignore — slot-only composition; parts localized above
+        }
+    };
+    util::set_text(&footer, &text);
     util::append(container, &footer);
 
     // Single delegated click handler. Distinguishes:
@@ -122,11 +127,7 @@ fn render_tree_panel(container: &Element, output: &EntityTreeOutput, ctx: &DomCt
         }
 
         if !to_push.is_empty() {
-            let mut q = actions.borrow_mut();
-            for a in to_push {
-                q.push(a);
-            }
-            drop(q);
+            actions.extend(to_push);
             rp();
         }
     });
@@ -170,9 +171,7 @@ fn render_selection_source(container: &Element, output: &EntityTreeOutput, ctx: 
             .dyn_ref::<web_sys::HtmlSelectElement>()
             .map(|s| s.value())
             .unwrap_or_else(|| "none".to_string());
-        actions
-            .borrow_mut()
-            .push(Action::SetSelectionSource(wid, val));
+        actions.push(Action::SetSelectionSource(wid, val));
         rp();
     });
     util::append(container, &select);

@@ -124,7 +124,9 @@ impl EntityApp {
     /// string compare, and only a transition writes or logs (AP43: an idempotent
     /// operation reported as an event is a bug one layer up).
     ///
-    /// The resolve goes through `resolve_provisioning_quietly` — the one
+    /// `resolved_with_source` is this frame's `resolve_provisioning_quietly`,
+    /// taken once by the caller and shared with the reload notice (`B-193` item
+    /// 3: the frame resolved it twice). It is the one
     /// expression of selection mirror > URL > build knob, the same one boot uses
     /// — so this and `connectors::node_in_force` (what `meet` dials) can never
     /// name two different nodes. They did, until 2026-09-16, and the session it
@@ -135,9 +137,10 @@ impl EntityApp {
     /// effect**, which is why the selection is above the URL rather than below
     /// it: a `?webrtc_node=` the app server put in the address bar would
     /// otherwise outrank every later choice for the life of the tab.
-    pub(super) fn arm_webrtc_if_provisioned(&mut self) -> LateArm {
-        let resolved_with_source =
-            crate::adapters::connectivity::connectors::resolve_provisioning_quietly(&webrtc_url_query());
+    pub(super) fn arm_webrtc_if_provisioned(
+        &mut self,
+        resolved_with_source: Option<(crate::base::webrtc::WebRtcProvisioning, &'static str)>,
+    ) -> LateArm {
         let resolved = resolved_with_source.clone().map(|(p, _)| p);
         let outcome = decide_late_arm(
             self.connectivity.late_establisher.is_some() && self.connectivity.webrtc_seed.is_some(),
@@ -1054,7 +1057,6 @@ pub fn decide_late_arm(
 /// here: answering it costs a registry read, so it belongs in the caller's
 /// second pass, where a miss can charge a backoff instead of re-asking every
 /// frame.
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 fn maintain_candidates(
     bindings: &[(String, Vec<String>)],
     engines: &std::collections::HashMap<String, crate::adapters::entity::peers::EnginesStart>,
@@ -1092,7 +1094,6 @@ fn maintain_candidates(
 ///    id, so on a single-local-peer desktop a chat bound to B shares B's
 ///    session with the backend drain; releasing it would kill the backend's
 ///    reconnect graph while everything still looked connected.
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 fn release_candidates(
     maintained: impl Iterator<Item = ((String, String), bool, bool)>,
     bound_now: &std::collections::HashSet<(String, String)>,

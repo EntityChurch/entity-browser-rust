@@ -109,7 +109,6 @@ impl SystemOverviewModel {
     /// of a local native process. The IPC poll now only *supplements*:
     /// native-process-local facts not in the tree (lifecycle status string,
     /// logs, share path, log level).
-    #[allow(dead_code)] // called from the WASM render path
     pub fn render_output(
         &self,
         peers: &Peers,

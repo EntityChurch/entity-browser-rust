@@ -58,6 +58,7 @@ use std::rc::Rc;
 
 use wasm_bindgen::JsCast;
 
+use crate::base::inbox::Inbox;
 use crate::shell::action::Action;
 use crate::adapters::entity::peers::Peers;
 use crate::shell::windowing::window::{
@@ -149,7 +150,6 @@ enum SectionGeom {
 
 /// DOM renderer with Shadow DOM encapsulation.
 pub struct DomRenderer {
-    #[allow(dead_code)]
     shadow_root: ShadowRoot,
     /// `.window-manager` — the flex container the palette, the window area and
     /// the taskbar are children of. Held because **the arrangement is a
@@ -160,7 +160,7 @@ pub struct DomRenderer {
     root: Element,
     palette: Element,
     window_area: Element,
-    pending_actions: Rc<RefCell<Vec<Action>>>,
+    pending_actions: Inbox<Action>,
     /// Per-group disclosure open/closed state, keyed by
     /// [`WindowCategory::key`]. Seeded from `open_by_default()` and updated by
     /// each group's `<details>` toggle so rebuilds preserve what the user
@@ -348,6 +348,8 @@ pub struct DomRenderer {
     /// once lands off this loop, with no tree write, so this compare is how
     /// the window that drew *loading* draws the body.
     last_body_copy_generation: u64,
+    /// [`crate::adapters::connectivity::connectors::mirror_generation`] at the last frame.
+    last_mirror_generation: u64,
 }
 
 impl DomRenderer {
@@ -424,7 +426,7 @@ impl DomRenderer {
         // rebuild clears.
         let palette_dismiss_closures = crate::shell::windowing::window::new_closure_vec();
 
-        let pending_actions = Rc::new(RefCell::new(Vec::new()));
+        let pending_actions = Inbox::new();
         let group_open: HashMap<&'static str, bool> = crate::shell::windowing::window::WindowCategory::all()
             .iter()
             .map(|c| (c.key(), c.open_by_default()))
@@ -498,6 +500,7 @@ impl DomRenderer {
             last_locale_generation: crate::i18n::locale_generation(),
             last_reachability_generation: crate::adapters::connectivity::reachability::generation(),
             last_body_copy_generation: entity_sdk::body_copy::generation(),
+            last_mirror_generation: crate::adapters::connectivity::connectors::mirror_generation(),
         })
     }
 
@@ -505,7 +508,7 @@ impl DomRenderer {
     /// [`render`](Self::render). Light-DOM controls outside the shadow
     /// root (the status-bar Site Mode toggle) push here so their actions
     /// flow through the normal frame-loop dispatch.
-    pub fn action_sink(&self) -> Rc<RefCell<Vec<Action>>> {
+    pub fn action_sink(&self) -> Inbox<Action> {
         self.pending_actions.clone()
     }
 
@@ -564,9 +567,7 @@ impl DomRenderer {
         provisioning_drifted: bool,
     ) {
         // Always drain pending actions.
-        let mut pending = self.pending_actions.borrow_mut();
-        actions.append(&mut *pending);
-        drop(pending);
+        actions.extend(self.pending_actions.drain());
 
         let frame_start = js_sys::Date::now();
 
@@ -1675,7 +1676,7 @@ impl DomRenderer {
                     &btn,
                     "click",
                     move |_| {
-                        actions_rc.borrow_mut().push(Action::SpawnWindow {
+                        actions_rc.push(Action::SpawnWindow {
                             type_name: name,
                             peer_id: Some(pid.clone()),
                             // The palette names a window, never a subject.
@@ -1695,7 +1696,7 @@ impl DomRenderer {
                     "click",
                     move |_| {
                         let pid = sp.borrow().clone();
-                        actions_rc.borrow_mut().push(Action::SpawnWindow {
+                        actions_rc.push(Action::SpawnWindow {
                             type_name: name,
                             peer_id: if pid.is_empty() { None } else { Some(pid) },
                             target: None,
@@ -2215,7 +2216,7 @@ impl DomRenderer {
                 &btn,
                 "click",
                 move |ev| {
-                    actions_rc.borrow_mut().push(Action::SetTilePreset(next));
+                    actions_rc.push(Action::SetTilePreset(next));
                     ev.stop_propagation();
                     repaint();
                 },
@@ -2310,7 +2311,7 @@ impl DomRenderer {
                     &close_btn,
                     "click",
                     move |_| {
-                        actions_rc.borrow_mut().push(Action::CloseWindow(wid));
+                        actions_rc.push(Action::CloseWindow(wid));
                         rp();
                     },
                     &self.palette_closures,
@@ -2372,6 +2373,12 @@ impl DomRenderer {
         let copy_gen = entity_sdk::body_copy::generation();
         let force_all = force_all || copy_gen != self.last_body_copy_generation;
         self.last_body_copy_generation = copy_gen;
+
+        // And for the connector mirror the reload notice reads: rewritten off this loop since the
+        // reconcile reads by dispatch (`B-192`).
+        let mirror_gen = crate::adapters::connectivity::connectors::mirror_generation();
+        let force_all = force_all || mirror_gen != self.last_mirror_generation;
+        self.last_mirror_generation = mirror_gen;
 
         // Determine which windows are currently open.
         let open_ids: HashSet<WindowId> = window_manager
@@ -2603,7 +2610,7 @@ impl DomRenderer {
                             // "unset" — see `SoloFocus`.
                             *focus.borrow_mut() = crate::shell::windowing::windowing_mode::SoloFocus::Backdrop;
                         } else {
-                            actions_rc.borrow_mut().push(Action::ToggleMaximizeWindow(wid));
+                            actions_rc.push(Action::ToggleMaximizeWindow(wid));
                         }
                         rp();
                     },
@@ -2626,7 +2633,7 @@ impl DomRenderer {
                     &close_btn,
                     "click",
                     move |_| {
-                        actions_rc.borrow_mut().push(Action::CloseWindow(wid));
+                        actions_rc.push(Action::CloseWindow(wid));
                         rp();
                     },
                     &state.closures,
@@ -2831,7 +2838,7 @@ fn build_size_grip(
     axis: GripAxis,
     section: &Element,
     wid: WindowId,
-    actions: &Rc<RefCell<Vec<Action>>>,
+    actions: &Inbox<Action>,
     repaint: &crate::shell::windowing::window::RepaintFn,
     closures: &crate::shell::windowing::window::ClosureVec,
 ) -> Element {
@@ -2972,7 +2979,7 @@ fn build_size_grip(
                     // the rebuild the drag held back runs on the next frame, and
                     // if that comes before the action it drew the OLD size — the
                     // window snapped back, then jumped to where it was dropped.
-                    actions.borrow_mut().push(remember(wid, Some(px)));
+                    actions.push(remember(wid, Some(px)));
                 } else {
                     set_live(wid, None);
                 }
@@ -2987,7 +2994,7 @@ fn build_size_grip(
             &grip,
             "dblclick",
             move |_| {
-                actions.borrow_mut().push(remember(wid, None));
+                actions.push(remember(wid, None));
                 rp();
             },
             closures,
@@ -3016,7 +3023,7 @@ fn build_size_grip(
                     _ => return,
                 };
                 ev.prevent_default();
-                actions.borrow_mut().push(remember(wid, px));
+                actions.push(remember(wid, px));
                 rp();
             },
             closures,

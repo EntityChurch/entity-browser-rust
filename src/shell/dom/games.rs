@@ -561,7 +561,7 @@ fn search_row(ctx: &DomCtx, query: &str) -> (Element, Element) {
                 .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
                 .map(|i| i.value())
                 .unwrap_or_default();
-            actions.borrow_mut().push(crate::shell::action::Action::WindowEvent {
+            actions.push(crate::shell::action::Action::WindowEvent {
                 window_id,
                 event: crate::shell::views::games::SEARCH_EVENT.into(),
                 value,

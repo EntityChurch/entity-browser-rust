@@ -524,7 +524,7 @@ pub fn trie_closure(store: &dyn ContentStore, root: Hash) -> Result<BTreeSet<Has
 /// is refused rather than dropped half done.
 fn run_to_end<F: std::future::Future>(fut: F) -> Result<F::Output, String> {
     if tokio::runtime::Handle::try_current().is_ok() {
-        return crate::adapters::entity::writer_handle::poll_now(fut)
+        return crate::adapters::storage::blob::poll_now(fut)
             .ok_or_else(|| "publishing would wait: publish runs over a native store".to_string());
     }
     tokio::runtime::Builder::new_current_thread()
@@ -538,7 +538,7 @@ fn run_to_end<F: std::future::Future>(fut: F) -> Result<F::Output, String> {
 /// would make it wait is refused rather than read as *not held*, and a held
 /// entity that cannot be read is an error.
 fn load_now(store: &dyn ContentStore, hash: &Hash) -> Result<Option<Entity>, String> {
-    crate::adapters::entity::writer_handle::poll_now(store.load(hash))
+    crate::adapters::storage::blob::poll_now(store.load(hash))
         .ok_or_else(|| format!("reading {} would wait: publish runs over a native store", hash.to_hex()))?
         .map_err(|e| format!("{} could not be read: {e}", hash.to_hex()))
 }

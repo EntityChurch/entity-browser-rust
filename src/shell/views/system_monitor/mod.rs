@@ -145,7 +145,6 @@ impl SystemMonitorWindow {
     pub fn window_type() -> WindowType {
         WindowType {
             name: TYPE_NAME,
-            description: "Live CPU, memory and storage figures for this tab, and what the browser will not tell it", // i18n-ignore — dead_code
             scope: crate::shell::windowing::window::WindowScope::System,
             create: |id, peer_id, pm| {
                 let mut window = SystemMonitorWindow::new(id, peer_id.to_string());
@@ -191,6 +190,10 @@ impl SystemMonitorWindow {
             STATE_TYPE,
             self.hydrated.clone(),
             move || witness.lock().unwrap().to_entity().data,
+            {
+                let s = self.state.clone();
+                move || s.lock().unwrap().to_entity()
+            },
             move |e| *adopt.lock().unwrap() = MonitorViewState::from_entity(e),
         )
     }
@@ -268,7 +271,10 @@ impl WindowView for SystemMonitorWindow {
                 state.about_open = !state.about_open;
                 let entity = state.to_entity();
                 drop(state);
-                peers.dispatch_write(&self.peer_id, self.state_path(), entity);
+                // ⛔ Held while the hydration read is out (`B-193` R8).
+                if !crate::shell::windowing::window_hydration::held(&self.state_path()) {
+                    peers.dispatch_write(&self.peer_id, self.state_path(), entity);
+                }
             }
         }
         self.watch.mark_dirty();

@@ -7,10 +7,7 @@ pub mod connections;
 pub mod connectors;
 pub mod dial_markers;
 // Piece A (DESIGN-CONNECTIVITY-UX): the subscribed connection-liveness facet of
-// the unified Peer read-model. `allow(dead_code)` while it's staged — the
-// consumers (window renders) wire up across Pieces B/C; today only the WASM
-// shadow-parity probe uses it. Tighten when the mirror migration lands.
-#[allow(dead_code)]
+// the unified Peer read-model, which every surface showing connection state reads.
 pub mod peer_liveness;
 pub mod late_establish;
 pub mod reach_keeper;

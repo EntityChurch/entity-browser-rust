@@ -23,7 +23,7 @@ use model::ThemeEditorModel;
 use crate::adapters::entity::window_watch::WindowWatch;
 
 pub struct ThemeEditorWindow {
-    #[allow(dead_code)]
+    #[allow(dead_code)] // the window's identity, per the window-struct shape (`window_id` + `peer_id`); its model reads its own copy
     window_id: WindowId,
     peer_id: String,
     model: ThemeEditorModel,
@@ -41,7 +41,6 @@ impl ThemeEditorWindow {
     pub fn window_type() -> WindowType {
         WindowType {
             name: "Theme Editor", // i18n-ignore — identity key; display via window.theme_editor
-            description: "Create and edit user-defined color themes", // i18n-ignore — dead_code
             scope: crate::shell::windowing::window::WindowScope::System,
             create: |id, peer_id, pm| {
                 let mut window = ThemeEditorWindow::new(id, peer_id.to_string());

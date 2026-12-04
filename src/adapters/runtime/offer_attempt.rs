@@ -80,7 +80,6 @@ pub struct OfferAttempt {
     inner: Arc<Mutex<Option<(String, OfferOutcome)>>>,
 }
 
-#[allow(dead_code)] // the writers are WASM-only (DOM picker + app action path)
 impl OfferAttempt {
     pub fn new() -> Self {
         Self::default()

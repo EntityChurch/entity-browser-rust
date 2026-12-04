@@ -160,7 +160,7 @@ impl Facts {
     /// A `Facts` with nothing known — the native/test starting point. Every
     /// field is set explicitly by callers; this only exists so a test can state
     /// the two fields it is about instead of all twelve.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn blank() -> Self {
         Self {
             secure_context: None,

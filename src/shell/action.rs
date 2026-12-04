@@ -7,7 +7,6 @@ use crate::shell::windowing::window::WindowId;
 
 /// Actions produced by renderers.
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub enum Action {
     // -- Window management --
     /// Spawn a new window of the given type name, optionally bound to a specific
@@ -69,8 +68,6 @@ pub enum Action {
     /// Toggle the expanded state of a tree group at `path` in the
     /// Entity Tree window. Panel-local action (Stage A).
     EntityTreeToggleExpand(WindowId, String),
-    /// Set the Entity Tree search filter. Panel-local action (Stage A).
-    EntityTreeSetSearch(WindowId, String),
     /// Set a consumer panel's selection source (wire form: `none` /
     /// `app` / `panel:{id}`). Panel-local; persists in window state.
     SetSelectionSource(WindowId, String),
@@ -102,20 +99,6 @@ pub enum Action {
         operation: String,
         resource: Option<String>,
         params: Option<entity_entity::Entity>,
-    },
-    /// Pull a file from a (typically remote) peer and materialize its
-    /// bytes onto *this* device via a browser download. Unlike
-    /// [`Action::Execute`], this captures the response — it reassembles
-    /// the `local/files:read` result's content blob and hands the bytes
-    /// to the browser as a download — rather than logging a summary.
-    /// `peer_id` is the dispatch origin (bound local peer); `handler_uri`
-    /// is the remote `entity://{target}/local/files`; `path` is the
-    /// resource (`local/files/shared/…`); `filename` the suggested name.
-    DownloadFile {
-        peer_id: String,
-        handler_uri: String,
-        path: String,
-        filename: String,
     },
     /// Pull the file a File Transfer row points at, whatever kind of peer is
     /// serving it, and materialize it onto this device.
@@ -209,17 +192,6 @@ pub enum Action {
         file_id: String,
         filename: String,
         store: crate::domain::files::user_files::PrivateStore,
-    },
-    /// Refresh the **backend-auth observability** surface for one backend
-    /// (`DESIGN-AUTHORIZE-GATE-INCREMENT-3 §3 Step 3`). Reads B's
-    /// `system/peer/session/*` (connected peers) and
-    /// `system/capability/policy/*` (authorized) over the wire via S's manager
-    /// grant, derives pending (`session ∧ ¬policy`), and writes the derived rows
-    /// to the local watchable mirror the Peer Connections window renders.
-    /// `local_peer_id` is the dispatch origin (S); `backend_pid` the remote B.
-    RefreshBackendAuth {
-        local_peer_id: String,
-        backend_pid: String,
     },
     /// Authorize a connected peer on a backend under a grant **profile**
     /// (`§2.2`, `§3 Step 3.3`). Authors `system/capability/policy/{target}` on B
@@ -352,6 +324,10 @@ pub enum Action {
     /// leaves the connection up), and it deletes nothing — the messages stay in
     /// the tree and re-binding the same peer shows them again.
     ChatLeave { window_id: WindowId },
+    /// Share the bound conversation again, after the person took it back in
+    /// Sharing (`B-193` R7) — the only road back, since opening the chat no
+    /// longer re-grants it.
+    ChatShareAgain { window_id: WindowId },
 
     // -- Shell actions (entity-shell window) --
     /// User pressed Enter in the shell prompt. `line` is the raw input.

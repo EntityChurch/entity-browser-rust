@@ -208,6 +208,10 @@ impl PeerConnectionsModel {
             STATE_TYPE,
             self.hydrated.clone(),
             move || w.lock().unwrap().to_entity().data,
+            {
+                let s = self.inner.clone();
+                move || s.lock().unwrap().to_entity()
+            },
             move |e| *inner.lock().unwrap() = PeerConnectionsState::from_entity(e),
         )
     }
@@ -259,6 +263,10 @@ impl PeerConnectionsModel {
     fn persist_state(&self, peers: &Peers) {
         let entity = self.inner.lock().unwrap().to_entity();
         let path = self.state_path(peers);
+        // ⛔ Held while the hydration read is out (`B-193` R8).
+        if crate::shell::windowing::window_hydration::held(&path) {
+            return;
+        }
         peers.dispatch_write(&self.peer_id, path, entity);
     }
 
@@ -276,7 +284,6 @@ impl PeerConnectionsModel {
 
     // -- Pure read API --
 
-    #[allow(dead_code)] // called from WASM render path
     pub fn render_output(
         &self,
         peers: &Peers,
@@ -1123,7 +1130,6 @@ mod tests {
 
 /// Generate an SVG for the given QR payload. Pure utility — used by
 /// the renderer.
-#[allow(dead_code)] // called from WASM render path only
 pub fn generate_qr_svg(payload: &str) -> String {
     match qrcode::QrCode::new(payload.as_bytes()) {
         Ok(code) => code

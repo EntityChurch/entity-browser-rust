@@ -189,7 +189,18 @@ async fn derive_and_record_backend_auth(
 ) {
     let session_keys = match session_fut.await {
         Ok(resp) if resp.result.status == entity_handler::STATUS_OK => {
-            crate::adapters::desktop::backend_auth::parse_listing_keys(&resp.result.result)
+            match crate::adapters::desktop::backend_auth::parse_listing_keys(&resp.result.result) {
+                Ok(keys) => keys,
+                Err(why) => {
+                    return record_auth_failure(
+                        &writer,
+                        &log,
+                        &backend_pid,
+                        format!("session read was not a listing: {why}"), // i18n-ignore — auth-failure diagnostic detail (dev log surface)
+                        &prev,
+                    )
+                }
+            }
         }
         Ok(resp) => {
             return record_auth_failure(
@@ -212,7 +223,18 @@ async fn derive_and_record_backend_auth(
     };
     let policy_keys = match policy_fut.await {
         Ok(resp) if resp.result.status == entity_handler::STATUS_OK => {
-            crate::adapters::desktop::backend_auth::parse_listing_keys(&resp.result.result)
+            match crate::adapters::desktop::backend_auth::parse_listing_keys(&resp.result.result) {
+                Ok(keys) => keys,
+                Err(why) => {
+                    return record_auth_failure(
+                        &writer,
+                        &log,
+                        &backend_pid,
+                        format!("policy read was not a listing: {why}"), // i18n-ignore — auth-failure diagnostic detail (dev log surface)
+                        &prev,
+                    )
+                }
+            }
         }
         Ok(resp) => {
             return record_auth_failure(

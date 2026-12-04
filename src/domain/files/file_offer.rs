@@ -484,7 +484,7 @@ pub fn chunk_bytes(raw: &[u8]) -> Result<(Entity, Vec<Entity>), String> {
         .get(&blob_hash)
         .cloned()
         .ok_or_else(|| "chunker did not store its own blob".to_string())?;
-    let (_total, chunk_hashes) = crate::adapters::entity::writer_handle::poll_now(blob_chunk_hashes_async(&store, &blob_hash))
+    let (_total, chunk_hashes) = crate::adapters::storage::blob::poll_now(blob_chunk_hashes_async(&store, &blob_hash))
         .ok_or_else(|| "blob decode over a scratch store would wait".to_string())?
         .map_err(|e| format!("blob decode: {e}"))?;
     let chunks = chunk_hashes
@@ -1437,9 +1437,16 @@ pub fn withdraw_offer(writer: &crate::adapters::entity::writer_handle::WriterHan
 ///    grant over an empty prefix.
 ///
 /// ⚠ **The remaining count excludes `offer_id`**, because step 1's write is
-/// dispatched and this read may still see it. It is a local read of
-/// `offers_prefix`, so on the Worker arm that prefix must be subscribed by a
-/// live surface — both callers are windows that subscribe it (`D27`).
+/// dispatched and this read may still see it. ⛔ **It is an awaited listing**
+/// (`tree_children_async`), not the mirror: the Sharing window lists from the
+/// shares prefix and never subscribed `offers_prefix`, so on a cold Worker
+/// mirror the sync count read 0 and withdrew the list share while offers
+/// remained, listed and unreadable (`B-193` risk 2, R4). Direct answers at the
+/// call; Worker finishes in a spawned task ([`write_now`]). A listing that
+/// fails keeps the list share: a grant over a prefix is the smaller wrong than
+/// offers nobody can list.
+///
+/// [`write_now`]: crate::adapters::entity::writer_handle::write_now
 ///
 /// **What none of it does is delete bytes.** Content is hash-addressed and
 /// `handle_get` serves by hash, so a peer holding the content id can still
@@ -1452,14 +1459,21 @@ pub fn withdraw_offer_fully(
 ) {
     withdraw_offer(writer, peer_id, offer_id);
     crate::domain::share::withdraw_share(writer, peer_id, offer_id);
-    let remaining = read_own_offers(peers, peer_id)
-        .into_iter()
-        .filter(|o| o.id() != offer_id)
-        .count();
-    if remaining == 0 {
-        let list = crate::domain::share::Share::offer_list(peer_id, crate::domain::share::now_epoch_ms());
-        crate::domain::share::withdraw_share(writer, peer_id, &list.id());
-    }
+    let listing = peers.tree_children_async(peer_id, &offers_prefix(APP_ID, peer_id));
+    let (writer, peer_id, offer_id) = (writer.clone(), peer_id.to_string(), offer_id.to_string());
+    crate::adapters::entity::writer_handle::write_now(async move {
+        let remaining = match listing.await {
+            Ok(listing) => listing.bound().filter(|e| e.name() != offer_id).count(),
+            Err(e) => {
+                tracing::warn!(error = %e, "withdraw_offer_fully: the offers listing failed; the list share stays");
+                return;
+            }
+        };
+        if remaining == 0 {
+            let list = crate::domain::share::Share::offer_list(&peer_id, crate::domain::share::now_epoch_ms());
+            crate::domain::share::withdraw_share(&writer, &peer_id, &list.id());
+        }
+    });
 }
 
 /// **Start offering** — [`withdraw_offer_fully`]'s twin, and the ONE place an
@@ -1497,6 +1511,12 @@ pub fn publish_offer_shares(
 thread_local! {
     /// Hashes asked for by [`fetch_into`] on this thread: what a read cost.
     static FETCHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// [`FETCHED`] so far, for a gate in another module on what a pass cost.
+#[cfg(test)]
+pub(crate) fn fetched_so_far() -> usize {
+    FETCHED.with(|f| f.get())
 }
 
 /// A `system/content/blob` that DECLARES `total_size` over `chunks` — whatever

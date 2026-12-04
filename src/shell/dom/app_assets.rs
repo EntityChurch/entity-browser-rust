@@ -276,7 +276,7 @@ impl AssetHost {
             Ok(None) => return Ok(vec![entry.blob]),
             Err(e) => return Err(Refusal::Unreadable(format!("the file's bytes are held and could not be read: {e}"))),
         };
-        let chunks = crate::adapters::storage::asset_store::chunk_hashes_of(&blob).map_err(Refusal::Unreadable)?;
+        let chunks = crate::adapters::storage::blob::chunk_hashes_of(&blob).map_err(Refusal::Unreadable)?;
         let mut missing = Vec::new();
         for ch in chunks {
             // No answer is not *not held*; fetching then is a verified refetch.

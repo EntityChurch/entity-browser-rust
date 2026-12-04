@@ -63,7 +63,6 @@ impl EntityTreeWindow {
     pub fn window_type() -> WindowType {
         WindowType {
             name: TYPE_NAME,
-            description: "Navigate entity tree, inspect content and metadata", // i18n-ignore — dead_code
             scope: crate::shell::windowing::window::WindowScope::Peer,
             create: |id, peer_id, pm| {
                 let mut window = EntityTreeWindow::new(id, peer_id.to_string());
@@ -144,10 +143,6 @@ impl WindowView for EntityTreeWindow {
             }
             Action::EntityTreeToggleExpand(id, path) if *id == self.window_id => {
                 self.model.toggle_expand(path);
-                true
-            }
-            Action::EntityTreeSetSearch(id, query) if *id == self.window_id => {
-                self.model.set_search(query);
                 true
             }
             Action::SetSelectionSource(id, wire) if *id == self.window_id => {

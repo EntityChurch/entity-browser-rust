@@ -45,13 +45,10 @@ use crate::adapters::entity::window_watch::WindowWatch;
 use model::FeedModel;
 
 pub struct FeedWindow {
-    #[allow(dead_code)]
     model: FeedModel,
     watch: WindowWatch,
-    #[allow(dead_code)]
     window_id: WindowId,
     /// The peer whose tree holds the follow registry — this window's bound peer.
-    #[allow(dead_code)]
     peer_id: String,
 }
 
@@ -66,7 +63,6 @@ impl FeedWindow {
     pub fn window_type() -> WindowType {
         WindowType {
             name: "Feed", // i18n-ignore — identity key; display via window.feed
-            description: "Follow publishers and read what they posted", // i18n-ignore — dead_code
             scope: crate::shell::windowing::window::WindowScope::Peer,
             create: |id, peer_id, pm| {
                 let mut window = FeedWindow::new(id, peer_id, Default::default());

@@ -188,9 +188,11 @@ chat.reach_no_counterpart f6b2a2e8d19744ec translated
 chat.reach_no_direct_path cceff9dd69ed1497 translated
 chat.reach_no_reflector 4d6881c5c82cd520 translated
 chat.reach_reflector_unreachable 93a3d62b18d11644 translated
+chat.share_again 7172bd11035e038b translated
 chat.start_by_id_placeholder 5e7116c0a3629dbe translated
 chat.start_hint e48539dd279454aa translated
 chat.start_prompt a7eb34089eaec4cd translated
+chat.taken_back a3ec7622996cf734 translated
 chip.authorized 3718c6fa1f19830c translated
 chip.connected 40770b10d14a53e7 translated
 chip.connecting 26b15372b4a44676 translated
@@ -301,6 +303,7 @@ durability.save_full 1902f2c1562ab589 translated
 durability.secondary_tab 7d0fdc8912b4173e translated
 durability.storage_unavailable e19e15df83f5e37f translated
 entitytree.bytes 467224e3c6c65661 translated
+entitytree.counts_mirrored 200de1610025a7f5 translated
 entitytree.empty a0ed735d255dda34 translated
 entitytree.entity_count 6a1db1a1b618c7ba translated
 entitytree.field_algorithm f0955ce715c18dac translated
@@ -430,6 +433,7 @@ files.download_save 1e59b449fcf51698 translated
 files.downloaded 3541e1613f15d206 translated
 files.drop_hint 1c9fb22c94f69486 translated
 files.empty 5a95dc04967c6022 translated
+files.err_changed 9bec8f8bdb361313 translated
 files.err_exists 3d4f525b8999a58e translated
 files.err_gone d54b25af9fa21516 translated
 files.err_into_itself 9818e3186c3691a0 translated
@@ -517,6 +521,7 @@ files.renamed a2f428d7cac3aae1 translated
 files.search_placeholder 16cfa9cba129ba1c translated
 files.share_failed c120b3c1d821cad2 translated
 files.share_folder 76da342a1cd8a3c2 translated
+files.share_refused 3867cd8ce188dd73 translated
 files.share_stopped 9e97089abe701287 translated
 files.share_with e6c21d8706c68527 translated
 files.shared d10402b8f613fe3a translated
@@ -1150,6 +1155,7 @@ storage.backend_native 659dbf647331de6a translated
 storage.backend_stopped 725738aecca9e577 translated
 storage.by_file_place 89fa6070fc9ca091 translated
 storage.by_path ed5a435736286c03 translated
+storage.cached_paths ec9e6e352099d8f1 translated
 storage.content_blobs 6c5aa4ccf6ea311c translated
 storage.live_bytes 1cc03c92e56d7e1d translated
 storage.live_paths c4314e2f0771b5c4 translated

@@ -217,7 +217,7 @@ fn render_prompt(parent: &Element, output: &ShellOutput, ctx: &DomCtx) {
                 .target()
                 .and_then(|t| t.dyn_into::<HtmlInputElement>().ok())
             else { return };
-            actions.borrow_mut().push(Action::WindowEvent {
+            actions.push(Action::WindowEvent {
                 window_id,
                 event: "set_draft".into(),
                 value: target.value(),
@@ -241,7 +241,7 @@ fn render_prompt(parent: &Element, output: &ShellOutput, ctx: &DomCtx) {
                 kev.prevent_default();
                 let line = target.value();
                 target.set_value("");
-                actions.borrow_mut().push(Action::ShellSubmit {
+                actions.push(Action::ShellSubmit {
                     window_id,
                     line,
                 });
@@ -249,7 +249,7 @@ fn render_prompt(parent: &Element, output: &ShellOutput, ctx: &DomCtx) {
             }
             "ArrowUp" => {
                 kev.prevent_default();
-                actions.borrow_mut().push(Action::ShellHistoryPrev {
+                actions.push(Action::ShellHistoryPrev {
                     window_id,
                     current: target.value(),
                 });
@@ -257,7 +257,7 @@ fn render_prompt(parent: &Element, output: &ShellOutput, ctx: &DomCtx) {
             }
             "ArrowDown" => {
                 kev.prevent_default();
-                actions.borrow_mut().push(Action::ShellHistoryNext {
+                actions.push(Action::ShellHistoryNext {
                     window_id,
                     current: target.value(),
                 });
@@ -266,7 +266,7 @@ fn render_prompt(parent: &Element, output: &ShellOutput, ctx: &DomCtx) {
             "Tab" => {
                 kev.prevent_default();
                 let partial = target.value();
-                actions.borrow_mut().push(Action::ShellTabComplete {
+                actions.push(Action::ShellTabComplete {
                     window_id,
                     partial,
                 });
@@ -274,7 +274,7 @@ fn render_prompt(parent: &Element, output: &ShellOutput, ctx: &DomCtx) {
             }
             "l" | "L" if kev.ctrl_key() => {
                 kev.prevent_default();
-                actions.borrow_mut().push(Action::ShellClear(window_id));
+                actions.push(Action::ShellClear(window_id));
                 rp();
             }
             _ => {}

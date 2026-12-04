@@ -23,15 +23,13 @@ use crate::adapters::entity::window_watch::WindowWatch;
 
 pub struct PeerManagementWindow {
     peer_id: String,
-    // Used only on the WASM render path; native sees it as unused.
-    #[allow(dead_code)]
     model: PeerManagementModel,
     watch: WindowWatch,
 }
 
 impl PeerManagementWindow {
     pub fn new(peer_id: String) -> Self {
-        let model = PeerManagementModel::new(peer_id.clone());
+        let model = PeerManagementModel::new();
         Self {
             peer_id,
             model,
@@ -42,7 +40,6 @@ impl PeerManagementWindow {
     pub fn window_type() -> WindowType {
         WindowType {
             name: "Peers", // i18n-ignore — identity key; display via window.peers
-            description: "Manage local peers — create, delete, inspect", // i18n-ignore — dead_code, never rendered
             scope: crate::shell::windowing::window::WindowScope::System,
             create: |_id, peer_id, pm| {
                 let mut window = PeerManagementWindow::new(peer_id.to_string());

@@ -276,3 +276,95 @@ async fn a_feed_share_reaches_no_bytes_once_nothing_is_offered() {
     let after = pull().await;
     assert!(after.is_err(), "a withdrawn offer's bytes were read through the public feed share: {after:?}");
 }
+
+/// Every `system/capability` operation this crate dispatches, read from the
+/// source rather than listed by hand (`AP77`): the string literal that follows
+/// each `"system/capability"` argument. Comments are skipped.
+fn capability_ops_dispatched() -> std::collections::BTreeSet<String> {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("read_dir") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+    let mut ops = std::collections::BTreeSet::new();
+    for file in files {
+        let text = std::fs::read_to_string(&file).expect("read");
+        let code: String = text
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        for (at, _) in code.match_indices("\"system/capability\"") {
+            let rest = &code[at + "\"system/capability\"".len()..];
+            // `.into(), "op"` or `.to_string(),\n "op".to_string()`: the next literal.
+            let Some(open) = rest.find('"') else { continue };
+            let between: String = rest[..open].chars().filter(|c| !c.is_whitespace()).collect();
+            if between != ".into()," && between != ".to_string()," {
+                continue;
+            }
+            let lit = &rest[open + 1..];
+            if let Some(close) = lit.find('"') {
+                ops.insert(lit[..close].to_string());
+            }
+        }
+    }
+    ops
+}
+
+/// ⛔ workbench-go `-23-a` (1): **every `system/capability` operation we
+/// dispatch is one the peer has**, asked the way a surface asks
+/// (`composition::supports` over the binding-keyed listing). Their SHARE-6 took
+/// three sessions because a handler was not registered and every dispatch read
+/// as a refusal. Here a missing op is named before any share is attempted.
+///
+/// Falsify: add `"system/capability".into(), "no-such-op"` to any `src/` file;
+/// this names `no-such-op`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_capability_operation_we_dispatch_is_installed_on_the_peer() {
+    let ops = capability_ops_dispatched();
+    for expected in ["configure", "revoke"] {
+        assert!(ops.contains(expected), "the source scan lost `{expected}`; it reads {ops:?}");
+    }
+    let registry = MemoryTransportRegistry::new();
+    let (peers, pid, handle) = spawn_peer_on_registry(registry);
+    let bindings = peers.discover_handler_bindings_async(&pid).await.expect("the peer lists its handlers");
+    let missing: Vec<&String> = ops
+        .iter()
+        .filter(|op| !crate::adapters::entity::composition::supports(&bindings, "system/capability", op))
+        .collect();
+    handle.abort();
+    assert!(missing.is_empty(), "dispatched but not installed on system/capability: {missing:?}");
+}
+
+/// ⛔ workbench-go `-23-a` (2): **records we cannot read are not "nothing to
+/// revoke"** (*a failure is never an absence*). An issued record that does not
+/// decode as a token fails the withdrawal step, which stays unsettled and
+/// resumes, rather than counting zero revoked and settling.
+///
+/// Falsify: make `revoke_withdrawn` `continue` on a record that does not decode;
+/// this reads `Ok(0)`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_issued_record_we_cannot_read_is_not_nothing_to_revoke() {
+    let registry = MemoryTransportRegistry::new();
+    let (peers, pid, handle) = spawn_peer_on_registry(registry);
+    let dispatch = peers.dispatch_handle(&pid).expect("routed");
+    assert_eq!(
+        super::reconcile::revoke_withdrawn(&dispatch, &pid, "any-key", &[], &[]).await,
+        Ok(0),
+        "control: an empty issued prefix is nothing to revoke"
+    );
+    let not_a_token = Entity::new("app/test/not-a-token", to_ecf(&Value::Map(vec![]))).expect("entity");
+    let path = format!("{}unreadable", entity_sdk::capability::issued_prefix(&pid));
+    peers.put_entity(&pid, &path, not_a_token).await.expect("bound");
+    let out = super::reconcile::revoke_withdrawn(&dispatch, &pid, "any-key", &[], &[]).await;
+    handle.abort();
+    let err = out.expect_err("an issued record that is not a token read as nothing to revoke");
+    assert!(err.contains("not a token we can judge"), "the failure names the record: {err}");
+}

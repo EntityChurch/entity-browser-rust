@@ -47,19 +47,6 @@ pub enum BootClass {
     /// unavailable), so it re-defaults every boot. Identity persists; the
     /// tree does not.
     WarmIdColdTree,
-    /// Intentionally ephemeral: a multi-tab secondary or a Worker→Direct
-    /// downgrade. Identity may be restored; the tree is empty on purpose.
-    /// (Set by the caller that *knows* it downgraded; `classify` never
-    /// returns this on its own.)
-    ///
-    /// Not yet constructed: `main.rs` already detects these postures via
-    /// `BootStorageStatus` (multi-tab secondary / downgrade-to-Direct), but
-    /// threading that into the boot class is deferred to the §2.3 / §2.4
-    /// hardening step (session-restore + banner wiring, decision #5). The
-    /// variant exists now so the vocabulary is complete and that wiring is a
-    /// pure addition, not a re-shape.
-    #[allow(dead_code)]
-    Ephemeral,
 }
 
 impl BootClass {
@@ -67,9 +54,6 @@ impl BootClass {
     /// config was already persisted, and the keypair is not consulted. Off
     /// one, it means a keypair (a Frontend entry) existed before this boot
     /// generated one.
-    ///
-    /// Never returns [`BootClass::Ephemeral`] — that is a caller-known
-    /// downgrade/multi-tab posture, applied on top.
     pub fn classify(
         durable_substrate: bool,
         config_was_absent: bool,
@@ -100,7 +84,6 @@ impl BootClass {
             BootClass::Cold => "cold",
             BootClass::WarmDurable => "warm-durable",
             BootClass::WarmIdColdTree => "warm-id/cold-tree",
-            BootClass::Ephemeral => "ephemeral",
         }
     }
 }

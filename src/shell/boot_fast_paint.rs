@@ -229,7 +229,7 @@ async fn paint(loc: Location, origin: String) {
         window_id: FAST_PAINT_WINDOW_ID,
         // Throwaway sink: clicks before the peer is up push here and are never
         // drained (read-only). The live overlay rewires real handlers.
-        actions: Rc::new(RefCell::new(Vec::new())),
+        actions: crate::base::inbox::Inbox::new(),
         repaint: noop_repaint,
         closures: closures.clone(),
         drafts: Rc::new(RefCell::new(std::collections::HashMap::new())),

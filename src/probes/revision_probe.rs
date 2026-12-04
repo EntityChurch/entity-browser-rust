@@ -619,19 +619,16 @@ pub async fn run_one(peers: &Peers, peer_id: &str, prefix_form: PrefixForm) -> P
         };
         report.notes.push(format!("{label} bindings after config set: {n} [{shown}]"));
 
-        // ⭐ `B-93`(2)'s gate, recorded beside the raw reading rather than
+        // ⭐ `B-93`'s gate, recorded beside the raw reading rather than
         // replacing it: the SAME prefix through the immediate-children
-        // semantics. This records a SHAPE, not a count — `dirs=false` is the
-        // Worker arm admitting it cannot see a directory-shaped child, which is
-        // the fact `B-93`(1) flips. A reading of `n=0 dirs=true` and one of
-        // `n=0 dirs=false` are different answers, and conflating them is the
-        // whole defect.
+        // semantics. This records a SHAPE, not a count — a directory-shaped
+        // child is named with a trailing `/`, which the Worker arm could not do
+        // until PROTOCOL_VERSION=19 (`B-93`(1)).
         let children = peers.tree_children_async(peer_id, &p).await;
         let kids = match &children {
             Ok(l) => format!(
-                "n={} dirs={} [{}]",
+                "n={} [{}]",
                 l.entries.len(),
-                l.directories_visible,
                 l.entries
                     .iter()
                     .take(4)

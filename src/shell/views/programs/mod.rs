@@ -81,7 +81,6 @@ impl ProgramsWindow {
     pub fn window_type() -> WindowType {
         WindowType {
             name: "Programs", // i18n-ignore — identity key; display via window.programs
-            description: "Launch transferable compute programs (EXTENSION-COMPUTE) behind the app boundary", // i18n-ignore — dead_code
             scope: crate::shell::windowing::window::WindowScope::Peer,
             create: |id, peer_id, pm| {
                 let mut window = ProgramsWindow::new(id, peer_id.to_string());

@@ -254,7 +254,7 @@ fn file_card(ctx: &DomCtx, view: &SavesView) -> Element {
             // on, and let the panel's own status line take over.
             attempt.clear();
             ui.borrow_mut().picked = Some((name, bytes));
-            actions.borrow_mut().push(crate::shell::action::Action::WindowEvent {
+            actions.push(crate::shell::action::Action::WindowEvent {
                 window_id,
                 event: SAVES_PICKED_EVENT.into(),
                 value: String::new(),

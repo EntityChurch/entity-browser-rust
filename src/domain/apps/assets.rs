@@ -445,7 +445,7 @@ where
     let Some(blob) = lookup(&entry.blob) else {
         return Ok(vec![entry.blob]);
     };
-    let chunks = asset_store::chunk_hashes_of(&blob).map_err(Refusal::Unreadable)?;
+    let chunks = crate::adapters::storage::blob::chunk_hashes_of(&blob).map_err(Refusal::Unreadable)?;
     Ok(chunks.into_iter().filter(|h| !held(h)).collect())
 }
 

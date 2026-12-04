@@ -39,7 +39,6 @@ pub struct ExecuteResponse {
     /// (Phase 4) consumes the structured payload — `handle_execute`
     /// reads `summary` only. Kept on the type so consumers can pull
     /// status / type / included data without re-parsing the summary.
-    #[allow(dead_code)]
     pub result: HandlerResult,
     pub summary: String,
 }

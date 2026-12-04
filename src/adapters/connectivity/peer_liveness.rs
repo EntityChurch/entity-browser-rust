@@ -107,20 +107,6 @@ impl PeerLiveness {
         })
     }
 
-    /// Calm, non-alarming display label (`DESIGN-CONNECTIVITY-UX §4c`). The
-    /// failure reason is surfaced only on a real disconnect; colour / severity
-    /// is the renderer's job (Piece C) — this is the vocabulary.
-    pub fn label(&self) -> String {
-        match self.status {
-            LiveStatus::Connected => "Connected".to_string(),
-            LiveStatus::Suspect => "Reconnecting…".to_string(),
-            LiveStatus::Disconnected => match &self.reason {
-                Some(r) => format!("Offline · {r}"),
-                None => "Offline".to_string(),
-            },
-            LiveStatus::Unknown => "—".to_string(),
-        }
-    }
 }
 
 /// The fully-qualified tree prefix where `vantage_pid`'s view of remote-peer
@@ -349,7 +335,6 @@ mod tests {
         assert_eq!(row.remote_pid, "REMOTE_B");
         assert_eq!(row.status, LiveStatus::Connected);
         assert_eq!(row.reason, None);
-        assert_eq!(row.label(), "Connected");
     }
 
     #[test]
@@ -363,7 +348,6 @@ mod tests {
         let row = PeerLiveness::from_status_entity(&e).expect("decodes");
         assert_eq!(row.status, LiveStatus::Disconnected);
         assert_eq!(row.reason.as_deref(), Some("keepalive-miss"));
-        assert_eq!(row.label(), "Offline · keepalive-miss");
     }
 
     #[test]
@@ -375,7 +359,6 @@ mod tests {
         );
         let row = PeerLiveness::from_status_entity(&e).unwrap();
         assert_eq!(row.status, LiveStatus::Suspect);
-        assert_eq!(row.label(), "Reconnecting…");
     }
 
     #[test]

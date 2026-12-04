@@ -484,7 +484,6 @@ pub fn agreed_rule(
 /// F-5's empty-directory record — **no fields**. Bound at a directory's path
 /// only to hold a directory with nothing in it; a reader treats a recorded
 /// directory and an inferred one as the same directory.
-#[cfg_attr(not(test), allow(dead_code))] // next feature's building block; tests exercise it today
 pub fn directory_entity() -> Result<Entity, String> {
     Entity::new(DIRECTORY_TYPE, to_ecf(&Value::Map(vec![]))).map_err(|e| e.to_string())
 }
@@ -1017,7 +1016,6 @@ pub enum PullOutcome {
 impl PullOutcome {
     /// Did both devices edit the same file? The merge kept both sides' work and
     /// these are the paths a person has to look at.
-    #[cfg_attr(not(test), allow(dead_code))] // next feature's building block; tests exercise it today
     pub fn conflicts(&self) -> &[String] {
         match self {
             PullOutcome::Merged { conflicts, .. } => conflicts,
@@ -1070,7 +1068,6 @@ impl PullOutcome {
 /// namespace and are fetched by hash. See
 /// `two_peer_tests::a_folder_pulled_from_another_device_arrives_with_its_files`,
 /// which measures exactly where that line falls.
-#[cfg_attr(not(test), allow(dead_code))] // next feature's building block; tests exercise it today
 pub async fn pull_folder(
     dispatch: &DispatchHandle,
     remote_peer_id: &str,

@@ -35,7 +35,7 @@ pub type DraftsMap = Rc<RefCell<std::collections::HashMap<String, String>>>;
 #[derive(Clone)]
 pub struct DomCtx {
     pub window_id: crate::shell::windowing::window::WindowId,
-    pub actions: Rc<RefCell<Vec<crate::shell::action::Action>>>,
+    pub actions: crate::base::inbox::Inbox<crate::shell::action::Action>,
     pub repaint: crate::shell::windowing::window::RepaintFn,
     pub closures: ClosureVec,
     /// In-flight input drafts for this window section. New
@@ -89,7 +89,7 @@ impl DomCtx {
         let ev: String = event.into();
         let val: String = value.into();
         listen(el, dom_event, move |_| {
-            actions.borrow_mut().push(crate::shell::action::Action::WindowEvent {
+            actions.push(crate::shell::action::Action::WindowEvent {
                 window_id: wid,
                 event: ev.clone(),
                 value: val.clone(),
@@ -111,7 +111,7 @@ impl DomCtx {
                 .dyn_ref::<web_sys::HtmlSelectElement>()
                 .map(|s| s.value())
                 .unwrap_or_default();
-            actions.borrow_mut().push(crate::shell::action::Action::WindowEvent {
+            actions.push(crate::shell::action::Action::WindowEvent {
                 window_id: wid,
                 event: ev.clone(),
                 value: val,
@@ -125,7 +125,7 @@ impl DomCtx {
         let actions = self.actions.clone();
         let rp = self.repaint.clone();
         listen(el, dom_event, move |_| {
-            actions.borrow_mut().push(action.clone());
+            actions.push(action.clone());
             rp();
         }, &self.closures);
     }
@@ -717,7 +717,7 @@ pub fn set_site_toggle(show: bool, active: bool) {
 /// alive in `closures` (owned by the app for the page lifetime) per the
 /// two-heap discipline (D12) — never `forget()`.
 pub fn wire_site_toggle(
-    sink: Rc<RefCell<Vec<crate::shell::action::Action>>>,
+    sink: crate::base::inbox::Inbox<crate::shell::action::Action>,
     repaint: crate::shell::windowing::window::RepaintFn,
     closures: &ClosureVec,
 ) {
@@ -728,7 +728,7 @@ pub fn wire_site_toggle(
         &btn,
         "click",
         move |_| {
-            sink.borrow_mut().push(crate::shell::action::Action::ToggleSiteMode);
+            sink.push(crate::shell::action::Action::ToggleSiteMode);
             repaint();
         },
         closures,

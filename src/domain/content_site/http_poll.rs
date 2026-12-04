@@ -537,7 +537,7 @@ pub async fn fetch_blob_closure(
     // reads — so fetch the blob first, ask what it names, then fetch those.
     // Two awaited passes rather than one closure.
     let blob_ent = fetch_content(src, origin, blob).await?;
-    let chunks = crate::adapters::storage::asset_store::chunk_hashes_of(&blob_ent).map_err(PollError::Decode)?;
+    let chunks = crate::adapters::storage::blob::chunk_hashes_of(&blob_ent).map_err(PollError::Decode)?;
     let mut out = Vec::with_capacity(chunks.len() + 1);
     out.push(blob_ent);
     for ch in chunks {

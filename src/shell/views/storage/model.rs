@@ -1,7 +1,8 @@
 //! Storage-overview model — reads the live stores into a [`StorageOutput`].
 //!
 //! Read-only. Per peer it pulls the two O(1) totals
-//! (`entity_count` = content-store blobs, `path_count` = live paths) and one
+//! (`entity_count` = content-store blobs, `path_count` = live paths; on Worker
+//! only the mirror's cached-path count, `Peers::store_counts`) and one
 //! `tree_listing` pass bucketed by top-level segment. The origin disk
 //! estimate is fetched asynchronously by the window and threaded in here.
 
@@ -54,8 +55,7 @@ impl Default for StorageModel {
 }
 
 fn build_peer(peers: &Peers, pid: &str, sizes: &mut std::collections::HashMap<entity_hash::Hash, u64>) -> PeerStorage {
-    let content_blobs = peers.entity_count(pid);
-    let live_paths = peers.path_count(pid);
+    let counts = peers.store_counts(pid);
     let is_backend = peers.is_backend_hosted(pid);
 
     // One listing pass over the peer's whole namespace, bucketed by the
@@ -104,8 +104,7 @@ fn build_peer(peers: &Peers, pid: &str, sizes: &mut std::collections::HashMap<en
     PeerStorage {
         peer_id: pid.to_string(),
         is_backend,
-        content_blobs,
-        live_paths,
+        counts,
         buckets: buckets
             .into_iter()
             .map(|(label, (count, bytes))| PrefixCount { label, count, bytes })
@@ -169,8 +168,12 @@ mod tests {
         assert!(me.live_bytes >= app.bytes);
         let saves = me.files.iter().find(|f| f.place == crate::domain::files::file_kinds::Place::Saves).expect("saves listed");
         assert_eq!(saves.files, 1);
-        // Content store holds at least as many blobs as live paths.
-        assert!(me.content_blobs >= 1);
-        assert!(me.live_paths >= 1);
+        // Direct reads the store's own totals (`B-193`): never the mirror's one number.
+        let crate::adapters::entity::peers::StoreCounts::Exact { entities, paths } = me.counts else {
+            panic!("a Direct peer's counts are the store's: {:?}", me.counts);
+        };
+        assert!(entities >= 1);
+        assert!(paths >= 1);
+        assert_eq!(me.approx_orphans(), Some(entities.saturating_sub(paths)));
     }
 }

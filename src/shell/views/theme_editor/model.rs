@@ -229,8 +229,10 @@ impl ThemeEditorModel {
     /// Transition to a new (editing, status) pair, bumping the revision so
     /// the renderer re-initializes the draft inputs.
     ///
-    /// ⛔ Over what is in the tree NOW, never over a read taken earlier: this was a sync read (a
-    /// default on a body not read yet after a reload, AP96) and an unbound write.
+    /// ⛔ The revision is bumped over what is in the tree NOW, never over a read taken earlier: this
+    /// was a sync read (a default on a body not read yet after a reload, AP96) and an unbound write.
+    /// `editing` and `status` are the caller's (what the person acted on), so they are assigned.
+    /// A state still being read is read first, and the click applied to it (`WindowState::update`).
     fn transition(&self, peers: &Peers, editing: String, status: String) {
         self.state().update(peers, move |state| {
             state.editing = editing.clone();

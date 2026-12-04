@@ -1089,6 +1089,7 @@ impl Share {
 // above are the share; each file below re-exports into this one, so every `crate::domain::share::X`
 // path is unchanged.
 mod codec;
+pub mod conversation;
 mod policy;
 mod publish;
 mod reconcile;

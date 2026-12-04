@@ -183,7 +183,6 @@ pub fn display_title(view: &dyn WindowView) -> String {
 }
 
 /// A window view that renders into web-sys DOM.
-#[allow(dead_code)]
 pub trait WindowView {
     /// Display title (may include instance context, e.g., current path).
     fn title(&self) -> String;
@@ -488,8 +487,6 @@ pub enum WindowScope {
 #[derive(Clone)]
 pub struct WindowType {
     pub name: &'static str,
-    #[allow(dead_code)]
-    pub description: &'static str,
     /// System vs Peer scope. Read by the command palette (System-scoped spawn
     /// buttons bind the system peer; Peer-scoped bind the selected peer) and by
     /// the startup-surface settings control, which filters the window-type
@@ -785,7 +782,6 @@ impl WindowManager {
     }
 
     /// Get a window by ID.
-    #[allow(dead_code)]
     pub fn get(&self, id: WindowId) -> Option<&WindowInstance> {
         self.windows.iter().find(|w| w.id == id)
     }
@@ -829,7 +825,6 @@ mod tests {
     fn dummy_type() -> WindowType {
         WindowType {
             name: "Dummy",
-            description: "Test window",
             scope: WindowScope::System,
             create: |_id, _peer_id, _pm| Box::new(DummyView {
                 name: "Dummy".into(),
@@ -892,13 +887,11 @@ mod tests {
         let mut mgr = WindowManager::new();
         mgr.register_type(WindowType {
             name: "Alpha",
-            description: "Test window A",
             scope: WindowScope::System,
             create: make_alpha,
         });
         mgr.register_type(WindowType {
             name: "Beta",
-            description: "Test window B",
             scope: WindowScope::System,
             create: make_beta,
         });
@@ -1245,7 +1238,6 @@ mod tests {
         let mut mgr = WindowManager::new();
         mgr.register_type(WindowType {
             name: "Hydrating",
-            description: "Test window that records its hydration",
             scope: WindowScope::System,
             create: |_id, _peer_id, _pm| {
                 Box::new(HydratingView {
@@ -1327,7 +1319,6 @@ mod tests {
         let mut mgr = WindowManager::new();
         mgr.register_type(WindowType {
             name: "Aimable",
-            description: "Test window that records being aimed",
             scope: WindowScope::System,
             create: |_id, _peer_id, _pm| {
                 Box::new(AimableView {
@@ -1468,13 +1459,11 @@ mod tests {
         let mut mgr = WindowManager::new();
         mgr.register_type(WindowType {
             name: "TypeA",
-            description: "",
             scope: WindowScope::System,
             create: |_, _, _| Box::new(DummyView { name: "A".into(), watch: crate::adapters::entity::window_watch::WindowWatch::new() }),
         });
         mgr.register_type(WindowType {
             name: "TypeB",
-            description: "",
             scope: WindowScope::Peer,
             create: |_, _, _| Box::new(DummyView { name: "B".into(), watch: crate::adapters::entity::window_watch::WindowWatch::new() }),
         });

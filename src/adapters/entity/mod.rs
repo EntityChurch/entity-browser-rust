@@ -5,8 +5,7 @@
 
 pub mod inspect_router;
 // Owned, arm-agnostic dispatch handle for spawned multi-step L1 flows (the
-// awaited twin of `writer_handle`). Staged with its first consumer.
-#[allow(dead_code)]
+// awaited twin of `writer_handle`).
 pub mod dispatch_handle;
 // Reading something out of ANOTHER peer's tree, over whatever transport reaches
 // them. Extracted from `file_offer` — where every line of it was about a remote

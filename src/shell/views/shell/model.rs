@@ -552,6 +552,9 @@ pub struct ShellModel {
     /// the in-process store is authoritative, so a surface hydrated there is
     /// fully hydrated and [`ShellModel::hydrate_durable`] has nothing to do.
     pub(super) hydrated: Arc<AtomicBool>,
+    /// A durable read is in flight and has not answered: `persist` holds
+    /// (`B-193` risk 2, R1). Set when [`ShellModel::hydration_job`] builds one.
+    pub(super) hydration_pending: Arc<AtomicBool>,
 }
 
 /// A running `meet` plus what this shell has already told the user about it, so
@@ -574,6 +577,7 @@ impl ShellModel {
             tails: Arc::new(Mutex::new(Vec::new())),
             meet: Arc::new(Mutex::new(None)),
             hydrated: Arc::new(AtomicBool::new(false)),
+            hydration_pending: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -662,7 +666,8 @@ impl ShellModel {
     /// * [`Hydration::Unheard`] — the round-trip failed. Changed nothing. A
     ///   read that cannot answer must never reset a surface to its default.
     /// * [`Hydration::Superseded`] — the state changed during the await and is
-    ///   newer than this read.
+    ///   newer than this read. `wd` and `draft` stay; the stored `history` goes
+    ///   in front of this session's, and the merge is written.
     /// * [`Hydration::AlreadyResolved`] — **not attempted**: the sync read
     ///   already answered, which is the normal Direct-arm path. Distinct from
     ///   `Superseded` since 2026-08-31, because the D13 line printed one word
@@ -725,17 +730,52 @@ impl ShellModel {
         // update.
         let witness = self.inner.lock().unwrap().to_entity().data;
         let state_fut = peers.get_entity_async(&self.peer_id, &self.state_path());
+        let writer = peers.writer_handle_for(&self.peer_id);
         let inner = self.inner.clone();
         let hydrated = self.hydrated.clone();
+        let pending = self.hydration_pending.clone();
+        pending.store(true, Ordering::SeqCst);
         let path = self.state_path();
         let peer_id = self.peer_id.clone();
         Some(async move {
             let read = state_fut.await;
+            // An answer releases `persist`; a failed read keeps it held (AP30).
+            if read.is_ok() {
+                pending.store(false, Ordering::SeqCst);
+            }
             if inner.lock().unwrap().to_entity().data != witness {
                 // Something changed across the await. What is on screen is
-                // newer than this read; leave it alone. Deliberately NOT marked
-                // hydrated — the change is in memory, so there is nothing to
-                // adopt.
+                // newer than this read for `wd` and `draft`, so those stay.
+                // ⛔ **But `history` is a list, and the commands typed here are
+                // only the ones since this window opened** (an un-hydrated cache
+                // started from the default). Discarding the read used to leave
+                // the stored history to the next `persist`, which wrote this
+                // session's commands over it (`B-193` risk 2, R1). So the stored
+                // history goes first, and the merge is written, since `persist`
+                // held while this read was pending.
+                let stored = match &read {
+                    Ok(Some(entity)) if entity.entity_type == STATE_TYPE => {
+                        Some(ShellState::from_entity(entity).history)
+                    }
+                    Ok(_) => Some(Vec::new()),
+                    // Unheard: nothing to merge, and nothing may be written
+                    // over what we could not read (AP30).
+                    Err(_) => None,
+                };
+                if let Some(stored) = stored {
+                    let merged = {
+                        let mut guard = inner.lock().unwrap();
+                        let mine = std::mem::take(&mut guard.history);
+                        guard.history = stored.into_iter().chain(mine).collect();
+                        guard.history_cursor = None;
+                        guard.to_entity()
+                    };
+                    hydrated.store(true, Ordering::SeqCst);
+                    match writer {
+                        Some(w) => w.put(path.clone(), merged),
+                        None => tracing::warn!(path = %path, "shell: no writer for the merged state"),
+                    }
+                }
                 return crate::shell::windowing::window_hydration::report(
                     "shell",
                     &path,
@@ -795,7 +835,16 @@ impl ShellModel {
         })
     }
 
+    /// ⛔ **Holds while a hydration read is in flight.** Until it answers, the cache is the default plus this session's commands, not a
+    /// statement about the store, and writing it put `history = [cmd]` over the
+    /// stored history (`B-193` risk 2, R1). The hydration writes the merge
+    /// itself when a command landed first. If the read fails, nothing is written
+    /// this session (AP30): a reload loses this session's commands, never the
+    /// stored ones.
     fn persist(&self, peers: &Peers) {
+        if self.hydration_pending.load(Ordering::SeqCst) {
+            return;
+        }
         let entity = self.inner.lock().unwrap().to_entity();
         peers.dispatch_write(&self.peer_id, self.state_path(), entity);
     }
@@ -2822,6 +2871,29 @@ mod tests {
             format!("/{pid}/stale-place/"),
             "the older durable read must not drag the shell backwards"
         );
+    }
+
+    /// `B-193` risk 2, R1: a command typed before the read answers must not
+    /// cost the stored history. `persist` held, and the hydration merged and
+    /// wrote, so both the screen and the store hold the old command then the new.
+    #[tokio::test]
+    async fn a_command_before_hydration_keeps_the_stored_history() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let m = ShellModel::new(5, pid.clone());
+        let mut stored = ShellState::initial(&pid);
+        stored.record_submit("ls old");
+        peers.seed_write(&pid, m.state_path(), stored.to_entity());
+
+        let job = m.hydration_job(&peers).expect("un-hydrated shell has a job");
+        m.handle_submit("pwd", &peers, 5, flag());
+        m.save_state(&peers); // what the window does after every submit
+        assert_eq!(job.await, Hydration::Superseded);
+
+        let want = vec!["ls old".to_string(), "pwd".to_string()];
+        assert_eq!(m.state_snapshot().history, want, "on screen");
+        let kept = peers.get_entity(&pid, &m.state_path()).expect("state written");
+        assert_eq!(ShellState::from_entity(&kept).history, want, "in the store");
     }
 
     /// **AP42, reported honestly.** Window ids restart at 1 and a reload is not

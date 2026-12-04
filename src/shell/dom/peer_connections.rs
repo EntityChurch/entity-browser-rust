@@ -306,8 +306,7 @@ fn render_connect(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomCtx
                 // typed and left them retyping an address they could no longer
                 // see. The outcome line below reports what happened to it; the
                 // user clears the field when they're done with it, not us.
-                let mut acts = actions.borrow_mut();
-                acts.push(Action::ConnectPeer { peer_id: from_pid.clone(), addr });
+                actions.push(Action::ConnectPeer { peer_id: from_pid.clone(), addr });
                 rp();
             }
         });
@@ -335,7 +334,7 @@ fn render_connect(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomCtx
                 .unwrap_or_else(|| initial.clone());
             // Dispatched even when empty: the add refuses an empty address with
             // a sentence, and a silently ignored press is a dead button.
-            actions.borrow_mut().push(Action::WindowEvent {
+            actions.push(Action::WindowEvent {
                 window_id: wid,
                 event: "find_peers".to_string(),
                 value: addr,
@@ -641,7 +640,7 @@ fn render_meet(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomCtx) {
             // is wrong (a tag with nothing to meet at, a lobby with a stray
             // input) and the notice shows it — a silently ignored press is the
             // dead-button disease.
-            queue.borrow_mut().push(Action::WindowEvent {
+            queue.push(Action::WindowEvent {
                 window_id: wid,
                 event: "meet_start".to_string(),
                 value: format!("{chosen}\u{1f}{input}"),
@@ -1024,7 +1023,7 @@ fn render_add_node_form(card: &Element, output: &PeerConnectionsOutput, ctx: &Do
             // count. An empty submit still dispatches — the refusal comes back
             // as a notice, because a press that does nothing at all is the
             // dead-button disease.
-            actions.borrow_mut().push(Action::WindowEvent {
+            actions.push(Action::WindowEvent {
                 window_id: wid,
                 event: "connector_add".to_string(),
                 value: [

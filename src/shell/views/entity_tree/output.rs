@@ -60,10 +60,11 @@ pub struct TreeRow {
     pub is_selected: bool,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// The footer's counts: the store's on Direct, the mirror's on Worker
+/// (`B-193`, `AP83`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TreeFooter {
-    pub entity_count: usize,
-    pub path_count: usize,
+    pub counts: crate::adapters::entity::peers::StoreCounts,
 }
 
 /// Document panel view — what the renderer should show in the main

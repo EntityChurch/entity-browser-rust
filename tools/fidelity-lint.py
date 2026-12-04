@@ -82,7 +82,9 @@ BASELINE = ROOT / "tools" / "fidelity-lint-baseline.txt"
 # closure decodes what is there and re-encodes it, so it is a write, and every
 # read-modify-write moves onto it. Without it here this gate went blind the
 # commit the first site moved, and read the blindness as a retired row.
-WRITES = ("seed_write", "dispatch_write", "seed_content", "put_and_wait", "content_put", ".put(", ".rewrite(")
+# `.rewrite_act(` is the same write for a person's act (`B-193`), and it went
+# blind the same way the day three sites moved onto it.
+WRITES = ("seed_write", "dispatch_write", "seed_content", "put_and_wait", "content_put", ".put(", ".rewrite(", ".rewrite_act(")
 
 
 def product_only(text: str) -> str:

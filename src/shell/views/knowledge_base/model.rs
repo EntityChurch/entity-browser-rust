@@ -220,6 +220,17 @@ pub fn encode_article(title: &str, content: &str) -> Entity {
     Entity::new(ARTICLE_TYPE, data).unwrap()
 }
 
+/// `slug`, or the first of `slug-2`, `slug-3`, … not in `taken`.
+fn free_slug(slug: &str, taken: &HashSet<String>) -> String {
+    if !taken.contains(slug) {
+        return slug.to_string();
+    }
+    (2..)
+        .map(|n| format!("{slug}-{n}"))
+        .find(|s| !taken.contains(s))
+        .expect("an unbounded range finds a free slug")
+}
+
 pub fn article_path(peer_id: &str, slug: &str) -> String {
     format!("/{}/{}/{}", peer_id, ARTICLES_SUBPATH, slug)
 }
@@ -359,6 +370,10 @@ impl KnowledgeBaseModel {
             STATE_TYPE,
             self.hydrated.clone(),
             move || w.lock().unwrap().state.to_entity().data,
+            {
+                let s = self.inner.clone();
+                move || s.lock().unwrap().state.to_entity()
+            },
             move |e| inner.lock().unwrap().state = KnowledgeBaseState::from_entity(e),
         )
     }
@@ -508,6 +523,10 @@ impl KnowledgeBaseModel {
         let entity = inner.state.to_entity();
         drop(inner);
         let path = crate::app_paths::window_state_path(crate::app_paths::APP_ID, &self.peer_id, self.window_id);
+        // ⛔ Held while the hydration read is out (`B-193` R8).
+        if crate::shell::windowing::window_hydration::held(&path) {
+            return;
+        }
         peers.dispatch_write(&self.peer_id, path, entity);
     }
 
@@ -572,7 +591,7 @@ impl KnowledgeBaseModel {
         content: String,
         peers: &Peers,
     ) -> Result<String, String> {
-        let (target_slug, path, entity) = self.prepare_save(title, content)?;
+        let (target_slug, path, entity, _creates) = self.prepare_save(title, content)?;
         peers.dispatch_write(&self.peer_id, path, entity);
         self.commit_view_after_save(target_slug.clone());
         Ok(target_slug)
@@ -581,14 +600,15 @@ impl KnowledgeBaseModel {
     /// Sync prep step for a save. Validates the title, computes the
     /// target slug from current in-memory state, and encodes the
     /// article entity. Returns `(target_slug, article_path,
-    /// article_entity)` ready for the controller to dispatch via
+    /// article_entity, creates)` — `creates` for a new article, which the
+    /// controller writes as a create, never a put — ready for the controller to dispatch via
     /// `peers.put_and_wait`. Does **not** mutate state — call
     /// `commit_view_after_save` once the write is in flight.
     pub fn prepare_save(
         &self,
         title: String,
         content: String,
-    ) -> Result<(String, String, Entity), String> {
+    ) -> Result<(String, String, Entity, bool), String> {
         let title = title.trim().to_string();
         if title.is_empty() {
             return Err(crate::i18n::t("kb.err_title_empty", &[]));
@@ -602,19 +622,25 @@ impl KnowledgeBaseModel {
                     if s.is_empty() {
                         return Err(crate::i18n::t("kb.err_title_alnum", &[]));
                     }
-                    s
+                    // ⛔ **A new article never takes an existing one's slug.** "Setup"
+                    // used to be written at `setup` over the article already there
+                    // (`B-193` risk 2). `known_slugs` is this window's subscription
+                    // (`apply_change`), and the write is a create, so a slug it has
+                    // not heard of yet is still not written over.
+                    (free_slug(&s, &inner.known_slugs), true)
                 }
                 ViewMode::Editor => match &inner.state.current_slug {
-                    Some(s) => s.clone(),
+                    Some(s) => (s.clone(), false),
                     None => return Err(crate::i18n::t("kb.err_no_selection", &[])),
                 },
                 _ => return Err(crate::i18n::t("kb.err_not_editable", &[])),
             }
         };
+        let (target_slug, creates) = target_slug;
 
         let path = article_path(&self.peer_id, &target_slug);
         let entity = encode_article(&title, &content);
-        Ok((target_slug, path, entity))
+        Ok((target_slug, path, entity, creates))
     }
 
     /// Mutate in-memory state to reflect a completed save: switch to
@@ -672,7 +698,6 @@ impl KnowledgeBaseModel {
     /// the current article) to O(missing-from-cache) — typically 0
     /// after the subscription seed completes. Resync fallback path
     /// runs only after `ChangeOp::Resync` (Worker overflow).
-    #[allow(dead_code)] // called from WASM render path and tests
     pub fn render_output(&self, peers: &Peers) -> KnowledgeBaseOutput {
         // Resync fallback. Rare — fires after a Worker EventChannel
         // overflow forced ChangeOp::Resync.
@@ -925,6 +950,13 @@ mod tests {
     }
 
     // -- Pure helpers --
+
+    #[test]
+    fn a_new_article_never_takes_a_known_slug() {
+        let taken: HashSet<String> = ["setup", "setup-2"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(free_slug("setup", &taken), "setup-3");
+        assert_eq!(free_slug("other", &taken), "other");
+    }
 
     #[test]
     fn slug_from_title_basic() {

@@ -84,7 +84,6 @@ impl FreezeVerdict {
 ///
 /// *Installed* is not *resumed*. Until the tab has actually come back to the
 /// foreground there is nothing to be racing, so the grace must not apply.
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn ms_since_resume(last_resume_ms: Option<f64>, now_ms: f64) -> f64 {
     match last_resume_ms {
         Some(resumed) => now_ms - resumed,
@@ -99,7 +98,6 @@ pub fn ms_since_resume(last_resume_ms: Option<f64>, now_ms: f64) -> f64 {
 /// Order is cheapest-first and the arms are mutually exclusive by construction;
 /// where more than one holds, the more specific claim wins — being backgrounded
 /// explains the gap without needing to reason about its size.
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn classify_freeze_report(hidden: bool, ms_since_resume: f64, gap_ms: f64) -> FreezeVerdict {
     if hidden {
         FreezeVerdict::Backgrounded

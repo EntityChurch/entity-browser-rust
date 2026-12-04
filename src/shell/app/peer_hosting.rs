@@ -560,21 +560,13 @@ impl EntityApp {
     pub(super) fn drain_pending_backend_peers(&mut self) {
         let pending: Vec<crate::adapters::desktop::tauri_ipc::BackendPeerInfo> = self.hosting.pending_backend_peers.drain();
         for info in pending {
-            if self.peer_manager.sdk_primary().peer_metadata(&info.peer_id).is_some() {
-                // Existing peer — update metadata (addresses changed on start/stop).
-                self.peer_manager.sdk_mut_primary().set_metadata(&info.peer_id, entity_sdk::sdk::PeerMetadata {
-                    label: info.label.clone(),
-                    persisted: true,
-                    listen_addresses: info.listen_addresses(),
-                });
-            } else {
-                // New peer — register it.
-                self.peer_manager.register_backend_peer_primary(
-                    info.peer_id.clone(),
-                    info.label.clone(),
-                    info.listen_addresses(),
-                );
-            }
+            // Either arm (`B-193`): the Direct-only calls here panicked on a
+            // Worker primary, every frame a backend peer was queued.
+            self.peer_manager.upsert_backend_peer_primary(
+                info.peer_id.clone(),
+                info.label.clone(),
+                info.listen_addresses(),
+            );
             self.adopt_backend_rendezvous(&info);
         }
         // No signal bump: the end-of-frame `peer_registry.sync()`

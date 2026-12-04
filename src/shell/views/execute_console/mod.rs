@@ -35,7 +35,6 @@ impl ExecuteConsoleWindow {
     pub fn window_type() -> WindowType {
         WindowType {
             name: "Execute Console", // i18n-ignore — identity key; display via window.execute_console
-            description: "Execute handler operations on local or remote peers", // i18n-ignore — dead_code
             scope: crate::shell::windowing::window::WindowScope::Peer,
             create: |id, peer_id, pm| {
                 let mut window = ExecuteConsoleWindow::new(id, peer_id.to_string());

@@ -45,26 +45,25 @@ pub const BACKEND_AUTH_TYPE: &str = "app/entity-browser/backend-auth";
 /// `{count, entries: {name: {has_children, hash}}, offset, path}`).
 ///
 /// Used to read the peer-id keys under B's `session/*` and `policy/*`. Returns
-/// the `entries` map keys, sorted; an empty vec for a wrong type or any decode
-/// failure (a malformed remote result must read as "no peers", never panic).
-pub fn parse_listing_keys(listing: &Entity) -> Vec<String> {
+/// the `entries` map keys, sorted.
+///
+/// ⛔ **A listing that is not one is an `Err`, never "no peers"** (`B-193` item 4).
+/// An empty prefix is still a listing with an empty `entries` map (core `tree`'s
+/// `listing_of` always builds one), so `Ok(vec![])` means *nobody is waiting* and
+/// an `Err` means *we could not tell*: the caller records it as a failed read, the
+/// same as a refused one. Reading a malformed answer as absence would show an
+/// operator an empty authorization list while a peer waited.
+pub fn parse_listing_keys(listing: &Entity) -> Result<Vec<String>, String> {
     if listing.entity_type != TYPE_TREE_LISTING {
-        return Vec::new();
+        return Err(format!("not a tree listing ({})", listing.entity_type)); // i18n-ignore — auth-failure diagnostic detail (dev log surface)
     }
-    let value: ciborium::Value = match ciborium::from_reader(listing.data.as_slice()) {
-        Ok(v) => v,
-        Err(_) => return Vec::new(),
-    };
-    let Some(map) = value.as_map() else {
-        return Vec::new();
-    };
-    let entries = map
-        .iter()
-        .find(|(k, _)| k.as_text() == Some("entries"))
-        .and_then(|(_, v)| v.as_map());
-    let Some(entries) = entries else {
-        return Vec::new();
-    };
+    let value: ciborium::Value =
+        ciborium::from_reader(listing.data.as_slice()).map_err(|e| format!("the listing did not decode ({e})"))?; // i18n-ignore — auth-failure diagnostic detail (dev log surface)
+    let entries = value
+        .as_map()
+        .and_then(|map| map.iter().find(|(k, _)| k.as_text() == Some("entries")))
+        .and_then(|(_, v)| v.as_map())
+        .ok_or_else(|| "the listing has no `entries` map".to_string())?; // i18n-ignore — auth-failure diagnostic detail (dev log surface)
     let mut keys: Vec<String> = entries
         .iter()
         .filter_map(|(k, _)| k.as_text().map(|s| s.to_string()))
@@ -72,7 +71,7 @@ pub fn parse_listing_keys(listing: &Entity) -> Vec<String> {
         .collect();
     keys.sort();
     keys.dedup();
-    keys
+    Ok(keys)
 }
 
 // ---------------------------------------------------------------------------
@@ -445,19 +444,21 @@ mod tests {
     #[test]
     fn parse_listing_returns_sorted_child_keys() {
         let e = listing(&["CCCC", "AAAA", "BBBB"]);
-        assert_eq!(parse_listing_keys(&e), vec!["AAAA", "BBBB", "CCCC"]);
+        assert_eq!(parse_listing_keys(&e).unwrap(), vec!["AAAA", "BBBB", "CCCC"]);
     }
 
     #[test]
-    fn parse_listing_wrong_type_is_empty() {
+    fn parse_listing_wrong_type_is_a_failure_not_no_peers() {
         let e = Entity::new("system/empty", to_ecf(&Value::Null)).unwrap();
-        assert!(parse_listing_keys(&e).is_empty());
+        assert!(parse_listing_keys(&e).is_err(), "a wrong type read as 'no peers'");
+        let e = Entity::new(TYPE_TREE_LISTING, to_ecf(&Value::Map(vec![]))).unwrap();
+        assert!(parse_listing_keys(&e).is_err(), "a listing with no `entries` read as 'no peers'");
     }
 
     #[test]
     fn parse_listing_empty_entries_is_empty() {
         let e = listing(&[]);
-        assert!(parse_listing_keys(&e).is_empty());
+        assert_eq!(parse_listing_keys(&e), Ok(vec![]), "an empty prefix is nobody waiting, not a failure");
     }
 
     #[test]

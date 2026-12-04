@@ -220,19 +220,15 @@ impl ChatDelivery {
 
     /// Follow every remote participant's messages prefix, awaiting each.
     /// For test / awaitable contexts; the live window uses [`start`](Self::start).
-    /// Direct arm only: on the Worker arm `direct_peer_context` yields
-    /// `WorkerArm` and we skip (poll covers delivery there).
+    /// Direct arm only: on the Worker arm `Peers::follow_remote` answers
+    /// `None` and we skip (poll covers delivery there).
     pub async fn subscribe(&self, peers: &Peers) {
         for participant in &self.remote {
-            let ctx = match peers.direct_peer_context(&self.local_pid) {
-                Ok(ctx) => ctx,
-                Err(_) => return,
-            };
             let prefix = conversation_messages_prefix(participant, &self.conversation_id);
-            match ctx
-                .follow(participant.clone(), prefix, FollowOptions::payload())
-                .await
-            {
+            let Some(follow) = peers.follow_remote(&self.local_pid, participant, prefix, FollowOptions::payload()) else {
+                return;
+            };
+            match follow.await {
                 Ok(handle) => self.follows.borrow_mut().push(handle),
                 Err(e) => {
                     tracing::warn!(peer = %participant, error = %e, "chat delivery: follow failed")
@@ -248,12 +244,10 @@ impl ChatDelivery {
     #[cfg(target_arch = "wasm32")]
     pub fn start(&self, peers: &Peers) {
         for participant in &self.remote {
-            let ctx = match peers.direct_peer_context(&self.local_pid) {
-                Ok(ctx) => ctx,
-                Err(_) => return,
-            };
             let prefix = conversation_messages_prefix(participant, &self.conversation_id);
-            let fut = ctx.follow(participant.clone(), prefix, FollowOptions::payload());
+            let Some(fut) = peers.follow_remote(&self.local_pid, participant, prefix, FollowOptions::payload()) else {
+                return;
+            };
             let follows = self.follows.clone();
             let participant = participant.clone();
             wasm_bindgen_futures::spawn_local(async move {

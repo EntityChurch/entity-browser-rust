@@ -364,7 +364,7 @@ impl PublishLayout {
     /// when it emitted. Returns `None` when the URL belongs to some other
     /// origin, which is a layout this directory cannot serve and is worth saying
     /// rather than silently reading the wrong file.
-    #[cfg_attr(not(test), allow(dead_code))] // read by the cross-impl tests only
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // native-only: rooted_at and signed_root map a gathered tree
     pub fn relative_to_origin<'a>(url: &'a str, origin: &str) -> Option<&'a str> {
         let origin = origin.trim_end_matches('/');
         url.strip_prefix(origin).map(|r| r.trim_start_matches('/'))

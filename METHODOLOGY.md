@@ -158,6 +158,14 @@ Two corollaries, both learned the hard way:
   (workbench-go §5.)
 - **Assistants honor candidates pre-ratification.** A candidate is not "not yet a rule" — it is
   a rule whose *generality* is unproven. Apply it; just don't yet claim it generalizes.
+- **A named enforcement point that does not resolve is no enforcement point.** A gate renamed or
+  deleted under a rule leaves the rule reading enforced and enforcing nothing, and no review sees
+  it, because the sentence still names something. Check that every named gate resolves, by a lint
+  over the charter, not by the session that wrote it. (browser-rust: a ratified rule's two named
+  tests, one deleted and one renamed by another seat, months before anything noticed.)
+- **An early promotion carries its review.** A rule promoted under the exception below records
+  what it will be reviewed against and by when, and the review either discharges the terms or
+  demotes the rule. Terms with no review are a ratification nobody signed.
 
 There is one sanctioned exception to second-incident: a candidate may promote early when a
 **second distinct shape** of the same class is identified even without a second outage — e.g.
@@ -407,6 +415,16 @@ Cross-repo anti-patterns worth knowing by name everywhere:
   APIs and code, never the outcome the user sees. Generalizes well beyond pixels: any claim whose
   observable is outside what the harness can reach needs either a real gate or an **explicit
   disclosure in the commit body**.
+- **Error read as absence** — a read that could not establish a fact (not loaded yet, unreadable,
+  refused, not synced) answers *nothing there*, and something acts on it: a default written over the
+  real value, a boot mirror cleared, a grant revoked from a partial set. A two-valued read
+  (`Option`) of a four-valued fact is the shape. Fix shape: the read answers *here / absent / not
+  yet / unreadable*, and **an actor that cannot establish a fact acts on neither answer.** The
+  first symptom is often one boot or one reload later than the read, which is why it is misread.
+- **A gate named for a mechanism it does not exercise** — the gate passes with the mechanism
+  removed, because something upstream of it already did the work (a pass spawned before the
+  condition the gate sets up). Falsify the gate by removing its subject **before** naming what it
+  gates; a gate that stays green is a regression row under another name.
 
 ---
 
@@ -580,6 +598,11 @@ recursively, Codex has no import syntax and concatenates only files *named* `AGE
 
 **A tier that is declared but not wired is a control that does not exist.** If you add a tier-0
 file, wire it and say how it loads — do not write it into this table and assume a mechanism.
+
+**A tier-2 or tier-3 file is addressable by section, or it is capped.** "Opened by trigger" only
+saves context if the trigger opens *part* of the file. A looked-up file that must be read whole to
+find one entry is tier 0 by another route. Give it an index (an area file per topic, an `INDEX.md`
+with counts, stable anchors), or cap it.
 
 **And then go and read the actual area.** The doctrines tell you the shape of the work; they
 do not tell you the domain. Once the matching doctrine is open, the next move is research on

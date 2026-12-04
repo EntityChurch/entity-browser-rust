@@ -213,6 +213,10 @@ impl AccessLogModel {
             // all three and nothing else writes them — contrast `entity_tree`,
             // whose persisted form is partly derived from the live tree.
             move || w.lock().unwrap().to_entity().data,
+            {
+                let s = self.inner.clone();
+                move || s.lock().unwrap().to_entity()
+            },
             move |e| *inner.lock().unwrap() = AccessLogViewState::from_entity(e),
         )
     }
@@ -247,7 +251,10 @@ impl AccessLogModel {
         }
         let entity = state.to_entity();
         drop(state);
-        peers.dispatch_write(&self.peer_id, self.state_path(), entity);
+        // ⛔ Held while the hydration read is out (`B-193` R8).
+        if !crate::shell::windowing::window_hydration::held(&self.state_path()) {
+            peers.dispatch_write(&self.peer_id, self.state_path(), entity);
+        }
         true
     }
 
@@ -700,5 +707,28 @@ mod tests {
         let map2 = model.capability_map(&peers);
         let ung = map2.peers.iter().find(|p| p.actor_key == "UNGRANTED_ACTOR_1").unwrap();
         assert!(ung.authorized.is_none(), "no grant recorded → no authored pairing");
+    }
+    /// ⛔ `B-193` R8, through this window's own persist: a filter changed while
+    /// the hydration read is out keeps the other two stored choices.
+    #[tokio::test]
+    async fn a_filter_changed_before_hydration_keeps_the_other_stored_choices() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let stored = AccessLogViewState { view: AccessView::Capabilities, filter: DirectionFilter::Inbound, peer_filter: "PEER_KEPT".into() };
+        let path = crate::app_paths::window_state_path(crate::app_paths::APP_ID, &pid, 1);
+        peers.seed_write(&pid, path.clone(), stored.to_entity());
+
+        // A cold start: the sync read did not answer (the Worker arm).
+        let model = AccessLogModel::new(1, pid.clone());
+        let job = model.hydration_job(&peers).expect("an un-hydrated surface has a job");
+        assert!(model.apply(&peers, |s| s.filter = DirectionFilter::Local));
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        job.await;
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+        let want = AccessLogViewState { filter: DirectionFilter::Local, ..stored };
+        assert_eq!(model.view_state(), want, "on screen");
+        let now = peers.get_entity(&pid, &path).map(|e| AccessLogViewState::from_entity(&e));
+        assert_eq!(now, Some(want), "the defaults went over the stored choices");
     }
 }

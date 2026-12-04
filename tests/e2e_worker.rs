@@ -35939,13 +35939,13 @@ async fn revision_probe_scenario(
          counting in `revision_probe` can both be simplified: {text}"
     );
 
-    // 3c: ⭐ `B-93`'s gate. (2) renamed the two read semantics apart; (1) — the
-    // `WireListingEntry` patch — is what makes the Worker arm able to NAME a
-    // directory-shaped child. This pins the SHAPE rather than a count, which is
-    // the whole point: `n=0 dirs=true` and `n=0 dirs=false` are different
-    // answers, and reading the second as the first is what made
-    // `window_index::sweep_unreachable` a silent no-op on this arm every boot.
-    let want_dirs = if want_arm == "worker" { "dirs=false" } else { "dirs=true" };
+    // 3c: ⭐ `B-93`'s gate, flipped at PROTOCOL_VERSION=19 when (1) landed: the
+    // Worker arm's `List` carries a directory-shaped child, so the children
+    // reading is the same SHAPE on both arms. A count cannot show this (Direct's
+    // count did not move when (2) landed either); the trailing `/` on a named
+    // child can. Until v19 this read `n=0 []` on the Worker arm (the listing
+    // carried `dirs=false` then), and `window_index::sweep_unreachable` swept
+    // nothing there, every boot.
     let children_notes: Vec<&str> = rel["notes"]
         .as_array()
         .map(|a| a.iter().filter_map(|n| n.as_str()).filter(|n| n.contains("CHILDREN")).collect())
@@ -35955,13 +35955,14 @@ async fn revision_probe_scenario(
         "[{label}] the B-93 children reading is missing from the probe report \
          entirely — the gate cannot fail, which is worse than failing: {text}"
     );
+    let revision_root = children_notes
+        .iter()
+        .find(|n| n.starts_with("system/revision CHILDREN"))
+        .copied();
     assert!(
-        children_notes.iter().all(|n| n.contains(want_dirs)),
-        "[{label}] expected every children reading to report {want_dirs} on the \
-         {want_arm} arm. ⭐ If this flipped to dirs=true on the worker arm, \
-         `B-93`(1) has LANDED — good news: `ChildListing::directories_visible` \
-         is no longer arm-dependent, `window_index`'s two withholds can go, and \
-         so can this assertion. Readings: {children_notes:?}"
+        revision_root.is_some_and(|n| n.contains("n=1 ") && n.contains("/]")),
+        "[{label}] `system/revision/`'s one child is the directory-shaped `{{ph}}/`, and \
+         the {want_arm} arm must NAME it (`n=1 … [{{ph}}/]`). Got: {revision_root:?}"
     );
 
     // 4: ✅✅ **`K-19` IS FIXED ON THIS LEG TOO — and this assertion is the

@@ -535,13 +535,14 @@ impl SettingsModel {
                 // there is none to preserve, and otherwise do not touch it —
                 // which also keeps the provenance field honest, because not
                 // writing is the only way to not claim authorship.
-                let cfg = session_config::read(peers, &self.peer_id);
-                if cfg.home_site.id.is_empty() {
+                // ⛔ Decided INSIDE the write (`set_home_site_if_none`), on the config it builds on:
+                // a check on a separate read let a home that landed in between be written over.
+                if session_config::read(peers, &self.peer_id).home_site.id.is_empty() {
                     let id = crate::domain::content_site::discovery::list_sites(peers, &peer)
                         .into_iter()
                         .next()
                         .unwrap_or_default();
-                    session_config::set_home_site(peers, &self.peer_id, &peer, &id);
+                    session_config::set_home_site_if_none(peers, &self.peer_id, &peer, &id);
                 }
                 session_config::set_boot_surface(peers, &self.peer_id, BootSurface::Site);
                 // Refresh the owned+cached site index so the target picker is
@@ -624,10 +625,25 @@ impl SettingsModel {
     }
 
     /// Change the TARGET (site id or window type) within the current kind.
+    ///
+    /// ⛔ **The value must fit the branch the sync read picks, or nothing is written.**
+    /// The kind comes from `session_config::read`, which on Worker is the tab's mirror,
+    /// and the option the person clicked was built from the read of an earlier render.
+    /// If the mirror moves in between, the value belongs to the other kind: a
+    /// `{peer}/{site}` became a window type, and a window type became a bare site id
+    /// that the old fallback wrote as `set_home_site(home_site.peer_id, "Feed")`. That
+    /// is a `HomeSource::User` home nobody chose (`B-19b`'s class, `B-193` risk 3).
+    /// A stale click writes nothing, and the next render shows the real kind.
     pub fn set_boot_target(&self, value: &str, peers: &Peers) {
         let cfg = session_config::read(peers, &self.peer_id);
         match &cfg.boot_surface {
             BootSurface::Window { peer_id, .. } => {
+                // The same list the picker offers for this binding (`render_output`).
+                let valid =
+                    self.scope_valid_window_types(peers, &self.resolve_binding(peers, peer_id));
+                if !valid.contains(&value) {
+                    return;
+                }
                 session_config::set_boot_surface(
                     peers,
                     &self.peer_id,
@@ -644,15 +660,15 @@ impl SettingsModel {
                 );
             }
             BootSurface::Site => {
-                // The Site target carries its OWN peer now (the picker lists
-                // owned + cached sites across the universal tree): value is
-                // `{peer}/{site}`. Fall back to the current home_site peer for a
-                // bare site id (backward compat / owned-only callers).
-                let (peer, id) = match value.split_once('/') {
-                    Some((p, s)) => (p.to_string(), s.to_string()),
-                    None => (cfg.home_site.peer_id.clone(), value.to_string()),
-                };
-                session_config::set_home_site(peers, &self.peer_id, &peer, &id);
+                // The Site target carries its OWN peer (the picker lists owned +
+                // cached sites across the universal tree): value is `{peer}/{site}`,
+                // and every option is built that way (an empty peer is the system
+                // peer). A value with no `/` or no site id is not one it offered.
+                let Some((peer, id)) = value.split_once('/') else { return };
+                if id.is_empty() {
+                    return;
+                }
+                session_config::set_home_site(peers, &self.peer_id, peer, id);
             }
             BootSurface::Chrome => {}
         }
@@ -687,7 +703,6 @@ impl SettingsModel {
     /// Materialize the renderer-neutral output. Pull-based: reads the
     /// tree on demand. Returns a struct with no peer references —
     /// renderer can build DOM without further I/O.
-    #[allow(dead_code)] // called from WASM render path
     pub fn render_output(&self, peers: &Peers) -> SettingsOutput {
         let state = self.read_state(peers);
         let state_path = self.state_path(peers);
@@ -1289,6 +1304,42 @@ mod tests {
         assert_eq!(st.language, "fr", "the other window's choice was written over");
     }
 
+    /// ⛔ **The re-review's risk 3, red first** (`B-193`): choosing the *site* kind derives a home only
+    /// when none is set, and another window sets one between this window's read and its write. The
+    /// re-derive after the conflict wrote the derived home over it, stamped `User`.
+    ///
+    /// Falsify: call `set_home_site` (unconditional) instead of `set_home_site_if_none`.
+    #[tokio::test]
+    async fn a_home_set_meanwhile_is_not_written_over_by_the_site_kind() {
+        let pm = pm();
+        let pid = pm.primary_peer_id().to_string();
+        let model = SettingsModel::new(1, pid.clone());
+        model.ensure_state(&pm);
+        // The premise: no home. The default config HAS one (`home_site_default`), and with it the
+        // site kind writes no home at all and this row would race nothing (measured: green both ways).
+        let path = crate::shell::session_config::state_path(&pid);
+        let mut homeless = crate::shell::session_config::SessionConfig::default();
+        homeless.home_site.peer_id.clear();
+        homeless.home_site.id.clear();
+        pm.seed_write(&pid, path.clone(), homeless.to_entity());
+        flush_writes().await;
+        assert!(crate::shell::session_config::read(&pm, &pid).home_site.id.is_empty(), "fixture: no home set");
+        let other = pm.writer_handle_for(&pid).unwrap();
+        let raced = crate::adapters::entity::peers::race::between_read_and_write(move |at| {
+            if at == path {
+                let mut cfg = crate::shell::session_config::SessionConfig::default();
+                cfg.home_site.peer_id = "2KTheirs".into();
+                cfg.home_site.id = "their-site".into();
+                other.put(at.to_string(), cfg.to_entity());
+            }
+        });
+        model.set_boot_kind("site", &pm);
+        flush_writes().await;
+        assert!(raced.fired(), "the home's write is not bound to what it read");
+        let cfg = crate::shell::session_config::read(&pm, &pid);
+        assert_eq!(cfg.home_site.id, "their-site", "a home set meanwhile was written over");
+    }
+
     /// ⛔ **B-178, red first**: two windows both turn the inspector off at once.
     /// A flip inside the write re-flipped it on.
     #[tokio::test]
@@ -1632,10 +1683,35 @@ mod tests {
         assert_eq!(cfg.home_site.peer_id, "FOREIGNPEER");
         assert_eq!(cfg.home_site.id, "labs");
 
-        // A bare site id (owned-only / backward compat) keeps the current peer.
+        // A bare value is not a site this picker offers: nothing is written.
         model.set_boot_target("aboutme", &pm);
         let cfg = crate::shell::session_config::read(&pm, &pid);
-        assert_eq!(cfg.home_site.peer_id, "FOREIGNPEER", "bare id keeps current peer");
-        assert_eq!(cfg.home_site.id, "aboutme");
+        assert_eq!(cfg.home_site.peer_id, "FOREIGNPEER");
+        assert_eq!(cfg.home_site.id, "labs");
+    }
+
+    /// `B-193` risk 3, both directions of the render/click race: the kind moved
+    /// under an option built for the other kind. Neither click may write.
+    #[test]
+    fn a_target_from_the_other_kind_writes_nothing() {
+        let pm = pm();
+        let pid = pm.system_peer_id().to_string();
+        let model = SettingsModel::new(1, pid.clone());
+
+        // A window-type option clicked after the config became Site: the old
+        // bare-id fallback stamped `home_site = {current}/Feed`, `HomeSource::User`.
+        model.set_boot_kind("site", &pm);
+        let before = crate::shell::session_config::read(&pm, &pid);
+        model.set_boot_target("Feed", &pm);
+        let after = crate::shell::session_config::read(&pm, &pid);
+        assert_eq!(after.home_site, before.home_site, "a window type was written as a home site");
+        assert_eq!(after.home_site_source, before.home_site_source);
+
+        // A site option clicked after the config became Window.
+        model.set_boot_kind("window", &pm);
+        let before = crate::shell::session_config::read(&pm, &pid);
+        model.set_boot_target("FOREIGNPEER/labs", &pm);
+        let after = crate::shell::session_config::read(&pm, &pid);
+        assert_eq!(after.boot_surface, before.boot_surface, "a site was written as a window type");
     }
 }

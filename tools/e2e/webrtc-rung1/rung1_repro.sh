@@ -381,19 +381,29 @@ done
 # stable worker wasm + index.html — the rig is worker-mode, so both are needed.)
 [ -n "$RIG_APP_EXTERNAL" ] || { [ -f dist/entity-worker_bg.wasm ] && [ -f dist/index.html ]; } || \
   { echo "!! dist/ not built — run 'make wasm' first (both peers load it)"; exit 1; }
-CORE_SHA=$(git -C "$CORE" rev-parse --short HEAD 2>/dev/null || echo "unknown")
-CORE_DIRTY=$(git -C "$CORE" status --porcelain 2>/dev/null | head -1)
+# ⛔ Under `CORE_RUST_REF` the node is built from the PIN, never from the checkout next door
+# (2026-11-25 (f)): dist/ was pinned and the node was not, so four gate runs measured a
+# node built from another seat's uncommitted `core/peer` edits while the posture line
+# said "8057d58". `make e2e-signaling-node` already honours the pin (in the image, the
+# export mounted over the sibling path), so a pinned run always takes that road.
+if [ -n "${CORE_RUST_REF:-}" ]; then
+  CORE_SHA="$CORE_RUST_REF (CORE_RUST_REF pin)"
+  CORE_DIRTY=""
+else
+  CORE_SHA=$(git -C "$CORE" rev-parse --short HEAD 2>/dev/null || echo "unknown")
+  CORE_DIRTY=$(git -C "$CORE" status --porcelain 2>/dev/null | head -1)
+fi
 if [ "${SKIP_NODE_BUILD:-}" = "1" ]; then
   echo ">> SKIP_NODE_BUILD=1 — reusing existing node binary (ensure it matches dist/'s core-rust build)"
   [ -x "$SIG" ] || { echo "!! $SIG missing and build skipped"; exit 1; }
 else
-  if command -v cargo >/dev/null 2>&1; then
+  if [ -z "${CORE_RUST_REF:-}" ] && command -v cargo >/dev/null 2>&1; then
     echo ">> rebuilding signaling node from core-rust HEAD ($CORE_SHA) to match dist/"
     ( cd "$CORE" && cargo build -p entity-signaling-node 2>&1 | tail -2 )
   else
     # A make+podman host has no cargo. Build the same crate inside the image,
     # into this repo's target dir, from the same sibling checkout dist/ links.
-    echo ">> no host cargo — building the signaling node in the image ($CORE_SHA)"
+    echo ">> building the signaling node in the image ($CORE_SHA)"
     make --no-print-directory e2e-signaling-node || exit 1
     SIG="$PWD/target/e2e-node/debug/entity-signaling-node"
   fi

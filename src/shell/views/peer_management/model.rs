@@ -13,9 +13,8 @@ use crate::adapters::entity::peers::Peers;
 
 use super::output::{AddressDisplay, BackendButton, CreateOption, PeerManagementOutput, PeerRow};
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct PeerManagementModel {
-    peer_id: String,
     /// Ephemeral UI state (S8 create affordance): is the "Add a peer" card open?
     /// In-model (not tree-backed) — a pure UI toggle, like Site Creator's
     /// `create_open`. Lives here so it survives snapshot rebuilds; the window
@@ -24,8 +23,8 @@ pub struct PeerManagementModel {
 }
 
 impl PeerManagementModel {
-    pub fn new(peer_id: String) -> Self {
-        Self { peer_id, create_open: false }
+    pub fn new() -> Self {
+        Self { create_open: false }
     }
 
     /// Flip the create-card open/closed (the collapsible header was clicked).
@@ -39,12 +38,6 @@ impl PeerManagementModel {
         self.create_open = false;
     }
 
-    #[allow(dead_code)] // accessed for symmetry; not currently used
-    pub fn peer_id(&self) -> &str {
-        &self.peer_id
-    }
-
-    #[allow(dead_code)] // called from WASM render path
     pub fn render_output(&self, peers: &Peers) -> PeerManagementOutput {
         let recs = read_registry(peers);
         let mut rows = Vec::with_capacity(recs.len());

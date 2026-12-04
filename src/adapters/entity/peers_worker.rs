@@ -36,7 +36,7 @@ use crate::adapters::entity::window_watch::WindowWatch;
 
 /// Per-peer info mirrored on the main thread for synchronous palette /
 /// peer-selector reads. Populated from `InitParams` at boot; extended
-/// when `Request::RegisterBackendPeer` fires (Phase 3.x — not in v1).
+/// by [`WorkerPeerStore::upsert_backend_peer`] (`Request::RegisterBackendPeer`).
 #[derive(Debug, Clone)]
 pub struct PeerInfo {
     pub peer_id: String,
@@ -68,7 +68,6 @@ pub struct WorkerPeerStore {
     /// loud — the cache mirror only holds subscribed prefixes, so an
     /// uncovered read is the `list_child_pages`/site-mode-toggle bug class
     /// (`feedback_worker_cache_get_needs_subscription`, bitten twice).
-    #[cfg_attr(not(feature = "audit-worker-reads"), allow(dead_code))]
     subscribed_prefixes: Rc<std::cell::RefCell<Vec<String>>>,
     /// De-dupe so an uncovered read in a render loop warns once per path,
     /// not every frame (audit lamp only).
@@ -400,6 +399,10 @@ impl WorkerPeerStore {
     /// unsubscribed prefix). Issues a `List` round-trip so callers can
     /// enumerate a prefix they never subscribed to (boot-time roster read /
     /// reconcile). Returns a `'static` future for `spawn_local`.
+    ///
+    /// Bound children only: the probe's raw scan (`Sdk::tree_scan_async`) is its
+    /// one caller. Product reads take [`Self::children_async`].
+    #[cfg(any(test, feature = "probes"))]
     pub fn list_async(
         &self,
         peer_id: String,
@@ -413,14 +416,51 @@ impl WorkerPeerStore {
                 .map_err(|e| format!("proxy.list: {e:?}"))?;
             Ok(wire
                 .into_iter()
-                .filter_map(|w| match Hash::try_from(&w.content_hash) {
-                    Ok(hash) => Some(LocationEntry { path: w.path, hash }),
-                    Err(err) => {
-                        tracing::warn!(path = %w.path, error = %err, "list_async: WireHash→Hash conversion failed");
-                        None
+                .filter_map(|w| {
+                    // A directory-shaped child (v19) binds nothing, so it is not
+                    // a `LocationEntry`. `children_async` is the read that keeps it.
+                    let h = w.content_hash.as_ref()?;
+                    match Hash::try_from(h) {
+                        Ok(hash) => Some(LocationEntry { path: w.path, hash }),
+                        Err(err) => {
+                            tracing::warn!(path = %w.path, error = %err, "list_async: WireHash→Hash conversion failed");
+                            None
+                        }
                     }
                 })
                 .collect())
+        }
+    }
+
+    /// L1 `list` through the worker in `EXTENSION-TREE` §2's shape: every
+    /// immediate child of `prefix`, a directory-shaped one included (no hash,
+    /// `has_children`). Since PROTOCOL_VERSION=19 (`B-93`(1)); before it the
+    /// host dropped those on the wire.
+    pub fn children_async(
+        &self,
+        peer_id: String,
+        prefix: String,
+    ) -> impl std::future::Future<Output = Result<Vec<crate::adapters::entity::tree_children::ChildEntry>, String>> + 'static
+    {
+        let proxy = self.proxy.clone();
+        async move {
+            let wire = proxy
+                .list(peer_id, prefix)
+                .await
+                .map_err(|e| format!("proxy.list: {e:?}"))?;
+            wire.into_iter()
+                .map(|w| {
+                    let hash = match &w.content_hash {
+                        Some(h) => Some(Hash::try_from(h).map_err(|e| format!("{}: {e}", w.path))?),
+                        None => None,
+                    };
+                    Ok(crate::adapters::entity::tree_children::ChildEntry {
+                        path: w.path,
+                        hash,
+                        has_children: w.has_children,
+                    })
+                })
+                .collect()
         }
     }
 
@@ -582,7 +622,6 @@ impl WorkerPeerStore {
     /// `CreatePeerOk` (worker calls `sdk.set_metadata` internally),
     /// so this method exists for future rename / label-edit UI
     /// surfaces, not for any current consumer call site.
-    #[allow(dead_code)]
     pub fn set_metadata(
         &self,
         peer_id: String,
@@ -609,6 +648,52 @@ impl WorkerPeerStore {
                 .find(|p| p.peer_id == peer_id)
             {
                 info.metadata = metadata;
+            }
+            Ok(())
+        }
+    }
+
+    /// ⛔ **A Tauri backend peer on the Worker primary**: register it, or update
+    /// its metadata if the worker already knows it (`B-193`, the Worker arm of
+    /// `drain_pending_backend_peers`, which used to panic here). Register first,
+    /// then fall back to `set_metadata`: the inbox can hold the same peer twice
+    /// before the first register answers (`list_backend_peers` and
+    /// `ensure_system_backend` both push), so the mirror alone cannot say
+    /// which call the worker needs. The mirror gains the peer as `local: false`.
+    pub fn upsert_backend_peer(
+        &self,
+        peer_id: String,
+        label: Option<String>,
+        listen_addresses: Vec<String>,
+    ) -> impl std::future::Future<Output = Result<(), String>> + 'static {
+        let proxy = self.proxy.clone();
+        let peers_mirror = self.peers.clone();
+        async move {
+            // As the Direct arm: a register records `persisted: false`
+            // (`PeerManager::register_backend_peer`), and an update `true`.
+            let mut metadata = PeerMetadata {
+                label: label.clone(),
+                persisted: false,
+                listen_addresses: listen_addresses.clone(),
+            };
+            let registered = proxy
+                .register_backend_peer(peer_id.clone(), label, listen_addresses)
+                .await;
+            if let Err(register_err) = registered {
+                metadata.persisted = true;
+                let wire = WirePeerMetadata {
+                    label: metadata.label.clone(),
+                    persisted: metadata.persisted,
+                    listen_addresses: metadata.listen_addresses.clone(),
+                };
+                proxy.set_metadata(peer_id.clone(), wire).await.map_err(|e| {
+                    format!("proxy.register_backend_peer: {register_err:?}; then proxy.set_metadata: {e:?}")
+                })?;
+            }
+            let mut mirror = peers_mirror.borrow_mut();
+            match mirror.iter_mut().find(|p| p.peer_id == peer_id) {
+                Some(info) => info.metadata = metadata,
+                None => mirror.push(PeerInfo { peer_id, metadata, local: false }),
             }
             Ok(())
         }

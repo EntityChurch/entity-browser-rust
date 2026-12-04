@@ -20,15 +20,13 @@ use crate::adapters::entity::window_watch::WindowWatch;
 
 pub struct KeyManagerWindow {
     peer_id: String,
-    // Used only on the WASM render path; native sees it as unused.
-    #[allow(dead_code)]
     model: KeyManagerModel,
     watch: WindowWatch,
 }
 
 impl KeyManagerWindow {
     pub fn new(peer_id: String) -> Self {
-        let model = KeyManagerModel::new(peer_id.clone());
+        let model = KeyManagerModel::new();
         Self {
             peer_id,
             model,
@@ -39,7 +37,6 @@ impl KeyManagerWindow {
     pub fn window_type() -> WindowType {
         WindowType {
             name: "Key Manager", // i18n-ignore — identity key; display via window.key_manager
-            description: "Hosted-peer public identities and roles", // i18n-ignore — dead_code
             scope: crate::shell::windowing::window::WindowScope::System,
             create: |_id, peer_id, pm| {
                 let mut window = KeyManagerWindow::new(peer_id.to_string());

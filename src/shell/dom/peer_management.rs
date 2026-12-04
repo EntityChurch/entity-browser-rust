@@ -120,10 +120,10 @@ fn render_header(container: &Element, output: &PeerManagementOutput, ctx: &DomCt
                 // than default-create the wrong kind of peer.
                 return;
             };
-            actions.borrow_mut().push(action);
+            actions.push(action);
             // Collapse the create card now that the peer is queued (S8) — you're
             // back to the list. Model-held close, routed via handle_action.
-            actions.borrow_mut().push(Action::WindowEvent {
+            actions.push(Action::WindowEvent {
                 window_id: wid,
                 event: crate::shell::views::peer_management::EV_CLOSE_CREATE.to_string(),
                 value: String::new(),

@@ -28,19 +28,6 @@ pub enum PeerMode {
 }
 
 impl PeerMode {
-    #[allow(dead_code)] // Stage 2C will consume this for fallback-cascade logic.
-    pub fn is_worker_hosted(self) -> bool {
-        matches!(self, PeerMode::BackendMemory | PeerMode::BackendOpfs)
-    }
-
-    /// True for modes whose tree survives reload (data durability — axis B).
-    /// `FrontendIdb` (IndexedDB) and `BackendOpfs` (OPFS); NOT the two
-    /// in-memory modes.
-    #[allow(dead_code)] // consumed by the multi-tab gate (step 4) + storage banner
-    pub fn is_durable(self) -> bool {
-        matches!(self, PeerMode::FrontendIdb | PeerMode::BackendOpfs)
-    }
-
     pub fn wants_opfs(self) -> bool {
         matches!(self, PeerMode::BackendOpfs)
     }

@@ -58,7 +58,6 @@ pub struct RebuildGate {
     open: Arc<AtomicBool>,
 }
 
-#[allow(dead_code)] // consumers are WASM-only (dom render paths)
 impl RebuildGate {
     /// A gate that starts open — writes mark the window dirty as usual.
     pub fn open() -> Self {
@@ -105,7 +104,6 @@ impl std::fmt::Debug for DirtyFlag {
     }
 }
 
-#[allow(dead_code)] // public surface; not used on native (dom is WASM-only)
 impl DirtyFlag {
     /// Mark the watch dirty so the next frame rebuilds the window's section.
     /// A closed [`RebuildGate`] suppresses the mark.

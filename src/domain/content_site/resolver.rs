@@ -834,7 +834,6 @@ pub struct HttpPollResolver {
     cache: Rc<RefCell<HashMap<Location, CacheState>>>,
     lists: Rc<RefCell<HashMap<SiteKey, ListState>>>,
     repaint: RepaintCell,
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     note: Option<super::http_poll::FetchNote>,
 }
 

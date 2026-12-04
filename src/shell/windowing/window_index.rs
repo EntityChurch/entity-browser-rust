@@ -390,19 +390,13 @@ pub async fn load(peers: &Peers, peer_id: &str, path: &str) -> (WindowIndex, Ind
 /// (unreachable, because ids are floored above the index) rather than wrong,
 /// and it costs bytes, not correctness.
 ///
-/// # ⛔ `B-93`(2) — this had been a silent no-op on `?worker=1` since it shipped
+/// # `B-93` — this was a silent no-op on `?worker=1` until PROTOCOL_VERSION=19
 ///
 /// Every binding under this prefix is at `…/windows/{id}/state`, so **every
-/// immediate child of it is directory-shaped.** The old read went through
-/// `tree_listing_async`, whose Worker arm drops hashless entries on the wire:
-/// the listing came back `Ok(vec![])`, `ids_in_listing` found nothing, and the
-/// sweep reclaimed **nothing, silently, every boot** — indistinguishable from a
-/// clean workspace. `AP87`, and our own `peer_supersession.rs` module note had
-/// described the mechanism 45 days before the probe found it.
-///
-/// The fix is not a count: it is reading `directories_visible` and **withholding
-/// out loud**. A sweep driven by a listing that cannot see its subjects is the
-/// same hazard as a sweep driven by an index we could not read.
+/// immediate child of it is directory-shaped**, and the worker wire dropped
+/// those: the listing came back `Ok(vec![])` and the sweep reclaimed nothing,
+/// silently, every boot (`AP87`). `B-93`(2) made it withhold out loud; `B-93`(1)
+/// carries the child across the wire, so both arms sweep.
 pub async fn sweep_unreachable(
     peers: &Peers,
     peer_id: &str,
@@ -423,19 +417,7 @@ pub async fn sweep_unreachable(
             return 0;
         }
     };
-    // ⛔ `None` = this arm cannot see directory-shaped children, so the entry
-    // set is bound-children-only and every window slot is missing from it.
-    // Withhold, and SAY SO — the bug was that this read as "nothing to sweep".
-    let Some(children) = listing.all() else {
-        tracing::warn!(
-            prefix = %prefix,
-            bound_children = listing.entries.len(),
-            "window-state listing cannot see directory-shaped children on this arm \
-             (B-93(1), WireListingEntry requires a content_hash) — sweeping nothing \
-             rather than reading an incomplete listing as an empty one"
-        );
-        return 0;
-    };
+    let children = listing.all();
     let mut swept = 0;
     for id in ids_in_listing(&children.iter().map(|e| e.path.clone()).collect::<Vec<_>>(), &prefix) {
         if live.contains(&id) {
@@ -508,40 +490,15 @@ pub async fn resolve_at_boot(peers: &Peers, peer_id: &str, app_id: &str) -> Reso
     // (whose `windows/` is full and whose index does not exist yet) through its
     // one transitional boot without landing a new window on old state.
     //
-    // ⛔ `B-93`(2): on `?worker=1` this read could not see its subjects either —
-    // and here the consequence is **worse than the sweep's**. An incomplete
-    // listing read as empty yields floor 1, which is precisely the *"new window
-    // opens onto a stranger's state"* outcome the paragraph above exists to
-    // prevent. It is bounded in blast radius only because this branch runs
-    // solely when no index was readable (`NoIndex` / `Malformed` / `Unheard`),
-    // i.e. the transitional boot — a profile with an index never reaches it.
-    //
-    // There is no second authority to fall back to, so a blind arm lands on the
-    // same floor 1 it always did. The change is that it is now **named and
-    // logged** instead of looking like a confident answer. `B-95` is the row for
-    // deriving a floor that does not need a directory listing.
+    // `B-93`: until PROTOCOL_VERSION=19 the Worker arm could not see these
+    // directory-shaped children, so this floor was 1 on no authority there,
+    // which is a fresh window opened onto persisted state.
     let prefix = crate::app_paths::windows_prefix(app_id, peer_id);
     let floor = match peers.tree_children_async(peer_id, &prefix).await {
-        Ok(listing) => match listing.all() {
-            Some(children) => {
-                let paths: Vec<String> = children.iter().map(|e| e.path.clone()).collect();
-                ids_in_listing(&paths, &prefix)
-                    .into_iter()
-                    .max()
-                    .map_or(1, |m| m + 1)
-            }
-            None => {
-                tracing::warn!(
-                    prefix = %prefix,
-                    bound_children = listing.entries.len(),
-                    "no readable window index AND this arm cannot see directory-shaped \
-                     children (B-93(1)) — the id floor is 1 on no authority at all, so a \
-                     fresh window may land on persisted state; AP42's type guard is what \
-                     stands behind it"
-                );
-                1
-            }
-        },
+        Ok(listing) => {
+            let paths: Vec<String> = listing.all().iter().map(|e| e.path.clone()).collect();
+            ids_in_listing(&paths, &prefix).into_iter().max().map_or(1, |m| m + 1)
+        }
         // Neither authority answered. The floor stays at 1 — which is exactly
         // the behaviour that shipped before this module existed, so it is a
         // known limit rather than a regression, and AP42's type guard is what
@@ -1048,41 +1005,6 @@ mod tests {
         let children = ids_in_listing(&[format!("{prefix}1"), format!("{prefix}12")], prefix);
         assert_eq!(recursive, children, "the two listing shapes must name the same windows");
         assert_eq!(children.into_iter().collect::<Vec<_>>(), vec![1, 12]);
-    }
-
-    /// ⛔ The distinction whose absence was the defect: a listing that is empty
-    /// because the prefix is empty, and one that is empty because the arm cannot
-    /// see directory-shaped children, are **different answers**. `sweep_
-    /// unreachable` and the floor derivation both branch on this, so the type
-    /// has to make the second one impossible to read as the first.
-    #[test]
-    fn a_blind_arms_empty_listing_is_not_an_empty_prefix() {
-        use crate::adapters::entity::tree_children::ChildListing;
-        let blind = ChildListing {
-            entries: Vec::new(),
-            directories_visible: false,
-        };
-        let genuinely_empty = ChildListing {
-            entries: Vec::new(),
-            directories_visible: true,
-        };
-        assert!(
-            blind.all().is_none(),
-            "a Worker-arm listing of …/windows/ must not license a sweep"
-        );
-        assert_eq!(
-            genuinely_empty.all().map(ids_from),
-            Some(std::collections::BTreeSet::new()),
-            "an arm that CAN see directories and found nothing has answered: zero windows"
-        );
-    }
-
-    #[cfg(test)]
-    fn ids_from(children: &[crate::adapters::entity::tree_children::ChildEntry]) -> std::collections::BTreeSet<WindowId> {
-        ids_in_listing(
-            &children.iter().map(|e| e.path.clone()).collect::<Vec<_>>(),
-            "/PEER1/app/entity-browser/workspace/windows/",
-        )
     }
 
     /// Every outcome gets its own word, and the **count** is asserted so a

@@ -327,7 +327,7 @@ pub async fn gather_timeline(
                 Ok(Some(blob)) => {
                     if blob.entity_type == entity_types::TYPE_CONTENT_BLOB {
                         if let Ok(chunks) =
-                            crate::adapters::storage::asset_store::chunk_hashes_of(&blob)
+                            crate::adapters::storage::blob::chunk_hashes_of(&blob)
                         {
                             queue.extend(chunks);
                         }

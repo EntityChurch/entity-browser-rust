@@ -964,7 +964,7 @@ fn append_pending_row(body: &Element, auth: &AuthorizationsView, row: &AuthRow, 
                 .dyn_into::<web_sys::HtmlSelectElement>()
                 .map(|s| s.value())
                 .unwrap_or_else(|_| GrantProfile::FileTransfer.as_str().to_string());
-            actions.borrow_mut().push(Action::AuthorizePeer {
+            actions.push(Action::AuthorizePeer {
                 local_peer_id: local.clone(),
                 backend_pid: backend.clone(),
                 target_pid: target.clone(),

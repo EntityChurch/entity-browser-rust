@@ -10,14 +10,9 @@ use ciborium::Value;
 
 /// Descriptor entity type.
 pub const INTERFACE_TYPE: &str = "app/program/interface";
-/// Pinned well-known descriptor leaf under a program root.
-#[allow(dead_code)] // descriptor-ABI constant; bundles carry an explicit descriptor_path, so the leaf is spec surface, uncalled here
-pub const DESCRIPTOR_LEAF: &str = "/interface";
 
 /// Port roles (hints; `shape` is the driver selector).
 pub const ROLE_DISPLAY: &str = "display";
-#[allow(dead_code)] // role-ABI constant (the input-port hint); the driver selects on shape, so this is spec surface
-pub const ROLE_INPUT: &str = "input";
 
 /// Well-known name of a program's one-line **status** readout port (shape
 /// `text`, role `display`) — the program-owned score/state line the host relays
@@ -330,7 +325,7 @@ pub fn scene_text<'a>(scene: Option<&'a Value>, field: &str) -> Option<&'a str> 
 }
 
 /// A `scene` field as bool.
-#[allow(dead_code)] // scene accessor completing the u64/text/bool set; used by descriptor tests, no bool scene field on the render path yet
+#[cfg(test)] // completes the u64/text/bool accessor set; no bool scene field on the render path yet
 pub fn scene_bool(scene: Option<&Value>, field: &str) -> Option<bool> {
     scene?.as_map()?.iter().find_map(|(k, v)| {
         if k.as_text() == Some(field) {

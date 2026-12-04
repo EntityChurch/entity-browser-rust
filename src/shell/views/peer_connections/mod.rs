@@ -35,7 +35,6 @@ impl PeerConnectionsWindow {
     pub fn window_type() -> WindowType {
         WindowType {
             name: "Peer Connections", // i18n-ignore — identity key; display via window.peer_connections
-            description: "Manage peer network connections and pairing", // i18n-ignore — dead_code, never rendered
             scope: crate::shell::windowing::window::WindowScope::Peer,
             create: |id, peer_id, pm| {
                 let mut window = PeerConnectionsWindow::new(id, peer_id.to_string());

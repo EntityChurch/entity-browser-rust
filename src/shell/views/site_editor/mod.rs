@@ -82,7 +82,6 @@ impl SiteEditorWindow {
     pub fn window_type() -> WindowType {
         WindowType {
             name: "Site Creator", // i18n-ignore — identity key; display via window.site_creator
-            description: "Create and edit your own content sites (markdown)", // i18n-ignore — dead_code
             scope: crate::shell::windowing::window::WindowScope::Peer,
             create: |_id, peer_id, pm| {
                 let mut window = SiteEditorWindow::new(peer_id.to_string());

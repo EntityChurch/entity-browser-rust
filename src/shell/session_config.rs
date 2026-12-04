@@ -1253,6 +1253,23 @@ pub fn set_home_site(peers: &Peers, peer_id: &str, target_peer: &str, id: &str) 
     });
 }
 
+/// [`set_home_site`], **only if no home is set** — decided on the config the write builds on, not on
+/// a read taken before it. For the Settings *site* kind, whose rule is "derive a home only when there
+/// is none to preserve" (`B-19b`): a home that lands between a separate check and the write would
+/// otherwise be written over, and stamped [`HomeSource::User`]. Returns whether it wrote.
+pub fn set_home_site_if_none(peers: &Peers, peer_id: &str, target_peer: &str, id: &str) -> bool {
+    let (target_peer, id) = (target_peer.to_string(), id.to_string());
+    changed(change(peers, peer_id, move |cfg| {
+        if !cfg.home_site.id.is_empty() {
+            return false;
+        }
+        cfg.home_site.peer_id = target_peer.clone();
+        cfg.home_site.id = id.clone();
+        cfg.home_site_source = HomeSource::User;
+        true
+    }))
+}
+
 /// Set the whole boot surface (`Chrome` / `Site` / `Window{peer,type}`),
 /// preserving everything else — INCLUDING the runtime `active` overlay flag.
 /// This is the **"Startup surface"** picker: it changes where the *next boot*

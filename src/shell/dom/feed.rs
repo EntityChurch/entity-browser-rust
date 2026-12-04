@@ -319,7 +319,7 @@ fn render_composer(parent: &Element, output: &FeedOutput, ctx: &DomCtx) {
             let rp = ctx.repaint.clone();
             let wid = output.window_id;
             ctx.listen(&dismiss, "click", move |_| {
-                actions.borrow_mut().push(Action::WindowEvent {
+                actions.push(Action::WindowEvent {
                     window_id: wid,
                     event: "feed_dismiss_caveat".to_string(),
                     value: String::new(),
@@ -368,7 +368,7 @@ fn render_composer(parent: &Element, output: &FeedOutput, ctx: &DomCtx) {
             let wid = output.window_id;
             let asked = asked.to_string();
             ctx.listen(&toggle, "click", move |_| {
-                actions.borrow_mut().push(Action::WindowEvent {
+                actions.push(Action::WindowEvent {
                     window_id: wid,
                     event: "feed_set_public".to_string(),
                     value: asked.clone(),
@@ -413,7 +413,7 @@ fn render_composer(parent: &Element, output: &FeedOutput, ctx: &DomCtx) {
             // An empty press still dispatches, for the Follow button's reason:
             // the refusal is a real, distinct sentence and a button that does
             // nothing at all is worse than one that says why.
-            actions.borrow_mut().push(Action::WindowEvent {
+            actions.push(Action::WindowEvent {
                 window_id: wid,
                 event: "feed_post".to_string(),
                 value: typed,
@@ -718,7 +718,7 @@ fn render_follow_form(parent: &Element, output: &FeedOutput, ctx: &DomCtx) {
             // notice, because a button that does nothing at all is the
             // dead-button disease this app has been bitten by before — and
             // `FollowOutcome::NotAPeerId` is a real, distinct sentence.
-            actions.borrow_mut().push(Action::WindowEvent {
+            actions.push(Action::WindowEvent {
                 window_id: wid,
                 event: "feed_follow".to_string(),
                 value: typed,
@@ -834,7 +834,7 @@ fn render_follow_list(parent: &Element, output: &FeedOutput, ctx: &DomCtx) {
             let key = draft_key.clone();
             ctx.listen(&save, "click", move |_| {
                 let typed = drafts.borrow().get(&key).cloned().unwrap_or_default();
-                actions.borrow_mut().push(Action::WindowEvent {
+                actions.push(Action::WindowEvent {
                     window_id: wid,
                     event: "feed_set_label".to_string(),
                     value: format!("{peer}\u{1f}{typed}"),
@@ -888,7 +888,7 @@ fn render_gatherers(parent: &Element, output: &FeedOutput, ctx: &DomCtx) {
             let typed = drafts.borrow().get(GATHERER_FIELD).cloned().unwrap_or_default();
             // An empty press still dispatches — the refusal is a real sentence,
             // and a button that does nothing is the dead-button disease.
-            actions.borrow_mut().push(Action::WindowEvent {
+            actions.push(Action::WindowEvent {
                 window_id: wid,
                 event: "feed_add_gatherer".to_string(),
                 value: typed,

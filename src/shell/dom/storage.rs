@@ -197,18 +197,27 @@ fn peer_card(peer: &PeerStorage) -> Element {
     util::append(&card, &title);
 
     // Headline stats.
-    util::append(&card, &stat_row(&crate::i18n::t("storage.content_blobs", &[]), &peer.content_blobs.to_string()));
-    util::append(&card, &stat_row(&crate::i18n::t("storage.live_paths", &[]), &peer.live_paths.to_string()));
+    match peer.counts {
+        crate::adapters::entity::peers::StoreCounts::Exact { entities, paths } => {
+            util::append(&card, &stat_row(&crate::i18n::t("storage.content_blobs", &[]), &entities.to_string()));
+            util::append(&card, &stat_row(&crate::i18n::t("storage.live_paths", &[]), &paths.to_string()));
+        }
+        // ⛔ Worker (`B-193`, AP83): one number, labelled as the mirror's.
+        crate::adapters::entity::peers::StoreCounts::Mirrored { cached_paths } => {
+            util::append(&card, &stat_row(&crate::i18n::t("storage.cached_paths", &[]), &cached_paths.to_string()));
+        }
+    }
     util::append(&card, &stat_row(&crate::i18n::t("storage.live_bytes", &[]), &format_bytes(peer.live_bytes as f64)));
-    let orphans = peer.approx_orphans();
-    util::append(
-        &card,
-        &stat_row_colored(
-            &crate::i18n::t("storage.orphaned_blobs", &[]),
-            &orphans.to_string(),
-            if orphans > 0 { Some(crate::base::theme_tokens::STATUS_INFO) } else { None },
-        ),
-    );
+    if let Some(orphans) = peer.approx_orphans() {
+        util::append(
+            &card,
+            &stat_row_colored(
+                &crate::i18n::t("storage.orphaned_blobs", &[]),
+                &orphans.to_string(),
+                if orphans > 0 { Some(crate::base::theme_tokens::STATUS_INFO) } else { None },
+            ),
+        );
+    }
     util::append(
         &card,
         &stat_row_colored(

@@ -302,15 +302,6 @@ pub fn wellknown_one_to_one_id(a: &str, b: &str) -> String {
 #[allow(dead_code)]
 pub const MEMBERSHIP_OP_TYPE: &str = "app/chat/membership-op";
 
-/// Prefix under an actor's namespace holding their membership-ops for one
-/// conversation (§3 dispatch keys). Trailing slash — a subscribe/list prefix.
-///
-/// `/{actor}/app/chat/{conversation_id}/membership/`
-#[allow(dead_code)]
-pub fn conversation_membership_prefix(actor: &str, conversation_id: &str) -> String {
-    format!("/{}/app/chat/{}/membership/", actor, conversation_id)
-}
-
 /// What a [`MembershipOp`] does to the roster (§3 `op` field).
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -649,9 +640,6 @@ impl ChatModel {
     /// its own view, so it is folded in if the roster omits it — the union then
     /// covers our own complete namespace plus every other participant's cached
     /// copies (§1.4).
-    // Consumed by the delivery slice (a bound genesis) + the native union tests;
-    // no production caller binds a real conversation yet.
-    #[allow(dead_code)]
     pub fn with_conversation(
         peer_id: String,
         conversation_id: String,
@@ -678,9 +666,13 @@ impl ChatModel {
     }
 
     /// The active conversation id.
-    #[allow(dead_code)]
     pub fn conversation_id(&self) -> &str {
         &self.conversation_id
+    }
+
+    /// Everyone in the conversation, this peer included.
+    pub fn participants(&self) -> &[String] {
+        &self.participants
     }
 
     /// The per-participant subscribe/list prefixes composing this conversation's
@@ -801,7 +793,6 @@ impl ChatModel {
                 author_label: crate::shell::views::display_name(peers, &m.author),
                 author: m.author,
                 body: m.body,
-                sent_at: m.sent_at,
             })
             .collect();
         // "Bound" = a real conversation (a content-hash id), not the default
@@ -871,6 +862,14 @@ impl ChatModel {
                 .map(|r| crate::adapters::connectivity::reachability::verdict_for(&r.peer_id)),
         );
 
+        // ⛔ `B-193` R7: the person stopped sharing this conversation, so the
+        // other side cannot read what is written here. Said, never re-granted
+        // behind their back.
+        let taken_back = bound
+            && self.participants.iter().filter(|p| p.as_str() != me).any(|other| {
+                crate::domain::share::conversation::taken_back(peers, me, &self.conversation_id, other)
+            });
+
         ChatOutput {
             conversation_id: self.conversation_id.clone(),
             messages,
@@ -879,6 +878,7 @@ impl ChatModel {
             reachability,
             no_establisher,
             reachability_advice,
+            taken_back,
         }
     }
 }

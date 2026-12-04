@@ -30,7 +30,6 @@ impl EventLogModel {
 
     /// Read the event log into a pure output. The renderer
     /// touches no peers state.
-    #[allow(dead_code)] // called from WASM render path
     pub fn render_output(&self, peers: &Peers) -> EventLogOutput {
         let events = self
             .cache

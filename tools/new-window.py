@@ -96,7 +96,6 @@ impl {camel}Window {{
     pub fn window_type() -> WindowType {{
         WindowType {{
             name: "{title}", // i18n-ignore — identity key; display via window.{name}
-            description: "{title}", // i18n-ignore — dead_code
             scope: crate::shell::windowing::window::WindowScope::Peer,
             create: |id, peer_id, pm| {{
                 let mut window = {camel}Window {{ window_id: id, peer_id: peer_id.to_string(), watch: WindowWatch::new() }};
@@ -295,9 +294,15 @@ def main(argv):
         print("usage: make new-window NAME=<snake_case> [TITLE=\"Title Case\"]")
         return 2
     title = args.get("TITLE", "").strip() or " ".join(p.capitalize() for p in name.split("_"))
-    if os.path.exists(os.path.join(ROOT, "src/shell/views", name)):
-        print(f"new-window: src/shell/views/{name}/ exists — refusing to write over it")
-        return 1
+    for taken in (f"src/shell/views/{name}", f"src/shell/dom/{name}.rs", f"src/shell/dom/{name}"):
+        if os.path.exists(os.path.join(ROOT, taken)):
+            # `dom/` holds renderers with no view of their own (`theme`, `util`, `components`, `mod`):
+            # a name that matches one would replace it.
+            print(f"new-window: {taken} exists — refusing to write over it; pick another NAME")
+            return 1
+    if '"' in title or "\\" in title:
+        print("new-window: TITLE goes into Rust string literals; leave out quotes and backslashes")
+        return 2
     bad = check_anchors()
     if bad:
         print("\n".join(bad))

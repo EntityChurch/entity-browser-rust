@@ -19,6 +19,7 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use crate::base::inbox::Inbox;
 use crate::shell::action::Action;
 use crate::shell::dom::content_site::SiteNavHost;
 use crate::shell::dom::{util, DomCtx};
@@ -216,7 +217,7 @@ impl SiteOverlay {
     pub fn render(
         &mut self,
         peers: &Peers,
-        sink: Rc<RefCell<Vec<Action>>>,
+        sink: Inbox<Action>,
         repaint: RepaintFn,
     ) {
         let Some(layer) = util::get_element_by_id("site-layer") else {

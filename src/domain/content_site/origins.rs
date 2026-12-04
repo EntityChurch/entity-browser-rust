@@ -475,8 +475,7 @@ pub async fn list_origins_async(
     our_peer_id: &str,
 ) -> Result<Vec<(String, String, String)>, String> {
     let prefix = app_paths::site_origins_prefix(APP_ID, our_peer_id);
-    // `B-93`(2): flat prefix, every child a leaf binding — complete on both
-    // arms, so no `directories_visible` branch. The `target.contains('/')` skip
+    // Flat prefix, every child a leaf binding. The `target.contains('/')` skip
     // below was the old recursive shape's guard and is now redundant; it stays
     // as a cheap assertion that the shape has not moved under us.
     let listing = peers

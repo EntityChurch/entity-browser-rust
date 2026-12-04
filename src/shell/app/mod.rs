@@ -1791,7 +1791,7 @@ impl EntityApp {
                 // the normal frame-loop dispatch.
                 let (sink, repaint) = (dom.action_sink(), dom.repaint_handle());
                 let on_review: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(move || {
-                    sink.borrow_mut().push(crate::shell::action::Action::OpenWindow {
+                    sink.push(crate::shell::action::Action::OpenWindow {
                         type_name: crate::shell::views::system_overview::TYPE_NAME,
                     });
                     repaint();
@@ -1805,14 +1805,11 @@ impl EntityApp {
                 self.save_watch.due(js_sys::Date::now(), &self.peer_manager);
             }
         }
-        // **This order IS load-bearing now** — it was not when this call landed,
-        // and the note that said so was true at the time: the mirror's only
-        // consumer was the next reload's PRE-peer boot path, so nothing in a
-        // render read it. The reload notice changed that. `render` below now
-        // asks the mirror what a reload WOULD resolve, so a sync after it would
-        // compare against a mirror one frame stale and the notice would lag the
-        // click that caused it. Same class as `user_themes.sync` above; keep
-        // both above the render, and check the mechanism before moving either.
+        // The reload notice below reads the mirror this reconciles. Since `B-192` the reconcile is a
+        // dispatched read and writes the mirror a round-trip LATER, so this call's position no longer
+        // makes the notice current: `connectors::mirror_generation` does, by forcing a rebuild when
+        // the mirror changes (`dom::update_window_sections`). Kept above the render anyway, beside
+        // `user_themes.sync`, so a mirror already written is read this frame.
         self.connectors.sync(&self.peer_manager);
 
         // **The node this page was served by becomes a row the user can see.**
@@ -1825,8 +1822,14 @@ impl EntityApp {
         // **Arm the §6.5 seam if a rendezvous node has appeared since boot.**
         // This is what makes the ordinary flow — open the app, add a connector,
         // meet someone — work without a reload. See `crate::adapters::connectivity::late_establish`.
+        //
+        // Resolved ONCE per frame, here, and handed to both the arm and the
+        // reload notice below: neither writes a resolver input, so a second
+        // resolve could only repeat the first (`B-193` item 3).
         #[cfg(target_arch = "wasm32")]
-        let _ = self.arm_webrtc_if_provisioned();
+        let provisioning = crate::adapters::connectivity::connectors::resolve_provisioning_quietly(&webrtc_url_query());
+        #[cfg(target_arch = "wasm32")]
+        let _ = self.arm_webrtc_if_provisioned(provisioning.clone());
 
         // Would a reload change what this session is rendezvousing through?
         // Computed here, where the app owns the boot-time value, and handed to
@@ -1845,9 +1848,7 @@ impl EntityApp {
         #[cfg(target_arch = "wasm32")]
         let provisioning_drifted = crate::adapters::connectivity::connectors::provisioning_drifted(
             self.connectivity.applied(),
-            crate::adapters::connectivity::connectors::resolve_provisioning_quietly(&webrtc_url_query())
-                .map(|(p, _)| p)
-                .as_ref(),
+            provisioning.map(|(p, _)| p).as_ref(),
         );
 
         let mut actions = Vec::new();

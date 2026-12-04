@@ -1412,7 +1412,7 @@ fn wire_nav(ctx: &DomCtx, el: &Element, target: String, host: SiteNavHost) {
     let rp = ctx.repaint.clone();
     ctx.listen(el, "click", move |evt: web_sys::Event| {
         evt.prevent_default();
-        actions.borrow_mut().push(host.nav_action(target.clone()));
+        actions.push(host.nav_action(target.clone()));
         rp();
     });
 }

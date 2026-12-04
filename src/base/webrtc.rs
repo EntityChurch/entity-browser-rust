@@ -77,11 +77,9 @@ impl WebRtcProvisioning {
     /// §8C item 27 — but it is the other half of [`Self::has_reflector`] and the
     /// two must be read off the same discriminator.
     ///
-    /// Deliberately built and left unwired: shipping it with `has_reflector`
-    /// keeps the pair symmetric and means the `RelayUnreachable` arm is a
-    /// classifier change alone. Allowed rather than deleted per the standing
-    /// rule on no-caller surfaces.
-    #[allow(dead_code)]
+    /// Shipping it with `has_reflector` keeps the pair symmetric and means the
+    /// `RelayUnreachable` arm is a classifier change alone; today the readiness
+    /// report reads it.
     pub fn has_relay(&self) -> bool {
         self.ice_servers.iter().any(|s| s.is_relay())
     }

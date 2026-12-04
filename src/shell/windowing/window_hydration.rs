@@ -137,6 +137,65 @@ pub fn report(surface: &str, path: &str, outcome: Hydration) -> Hydration {
     outcome
 }
 
+thread_local! {
+    /// The state paths whose hydration read is in flight. See [`held`].
+    static HELD: std::cell::RefCell<std::collections::BTreeSet<String>> = const { std::cell::RefCell::new(std::collections::BTreeSet::new()) };
+}
+
+/// ⛔ **A persist at `path` holds while its hydration read is in flight**
+/// (`B-193` R8). Until the read answers, the cache is the default plus this
+/// session's changes, not a statement about the store: written whole, one
+/// filter changed before the read landed put the defaults for every other
+/// field over the stored ones, and the read then reported `Superseded` and
+/// never adopted. The job writes the three-way merge itself when a change came
+/// first. If the read fails, nothing is written this session (AP30).
+///
+/// Every surface that hydrates through [`durable_hydration_job`] asks this in
+/// its persist, before its write.
+pub fn held(path: &str) -> bool {
+    HELD.with(|h| h.borrow().contains(path))
+}
+
+fn hold(path: &str, on: bool) {
+    HELD.with(|h| {
+        let mut h = h.borrow_mut();
+        if on {
+            h.insert(path.to_string());
+        } else {
+            h.remove(path);
+        }
+    });
+}
+
+/// The three-way merge of a state map, field by field: a field this session
+/// changed (it differs from `base`, the state when the read began) keeps this
+/// session's value; every other field takes what the store holds. `None` when
+/// any of the three is not a map.
+fn merge_fields(base: &[u8], mine: &[u8], stored: &[u8]) -> Option<Vec<u8>> {
+    use entity_ecf::Value;
+    let map = |bytes: &[u8]| match ciborium::from_reader::<Value, _>(bytes).ok()? {
+        Value::Map(m) => Some(m),
+        _ => None,
+    };
+    let (base, mine, stored) = (map(base)?, map(mine)?, map(stored)?);
+    let get = |m: &[(Value, Value)], k: &Value| m.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone());
+    let mut merged: Vec<(Value, Value)> = stored
+        .iter()
+        .map(|(k, v)| {
+            let ours = get(&mine, k);
+            let changed = ours != get(&base, k);
+            (k.clone(), if changed { ours } else { Some(v.clone()) })
+        })
+        .filter_map(|(k, v)| v.map(|v| (k, v)))
+        .collect();
+    for (k, v) in &mine {
+        if get(&stored, k).is_none() && get(&base, k).as_ref() != Some(v) {
+            merged.push((k.clone(), v.clone()));
+        }
+    }
+    Some(entity_ecf::to_ecf(&Value::Map(merged)))
+}
+
 /// Build the durable-hydration future for one window surface, or `None` if the
 /// surface is already hydrated and there is nothing to correct.
 ///
@@ -158,20 +217,25 @@ pub fn report(surface: &str, path: &str, outcome: Hydration) -> Hydration {
 /// * `witness` — returns the bytes of the persisted half **as the user can
 ///   affect it**. Called twice: once before the round-trip, once after. See the
 ///   module docs for why `entity_tree`'s is narrower than its `to_entity`.
+/// * `snapshot` — the whole persisted state, as the surface's persist writes
+///   it. What a `Superseded` read is merged with, field by field ([`held`]).
 /// * `adopt` — applies the decoded entity. Merge or assign; see the module
-///   docs. Runs only when the read produced *this surface's* state and nothing
-///   changed underneath it.
-pub fn durable_hydration_job<W, A>(
+///   docs. Runs when the read produced *this surface's* state: as read when
+///   nothing changed underneath it, merged when something did.
+#[allow(clippy::too_many_arguments)] // each is a distinct fact the call site already holds
+pub fn durable_hydration_job<W, S, A>(
     peers: &Peers,
     peer_id: &str,
     path: String,
     state_type: &'static str,
     hydrated: Arc<AtomicBool>,
     witness: W,
+    snapshot: S,
     adopt: A,
 ) -> Option<impl std::future::Future<Output = Hydration> + 'static>
 where
     W: Fn() -> Vec<u8> + 'static,
+    S: Fn() -> Entity + 'static,
     A: FnOnce(&Entity) + 'static,
 {
     if hydrated.load(Ordering::SeqCst) {
@@ -182,16 +246,39 @@ where
         return None;
     }
     let before = witness();
+    let base = snapshot().data;
     // Created here, from `&Peers`, and `'static` once boxed. Creating a future
     // does not start it, so this costs nothing on the path that returned above.
     let read_fut = peers.get_entity_async(peer_id, &path);
+    let writer = peers.writer_handle_for(peer_id);
+    hold(&path, true);
     Some(async move {
         let read = read_fut.await;
+        if read.is_ok() {
+            // An answer releases the persist; a failed read keeps it held (AP30).
+            hold(&path, false);
+        }
         if witness() != before {
-            // Something the user drove changed across the await. What is on
-            // screen is newer than this read; leave it alone. Deliberately NOT
-            // marked hydrated — the change is in memory, so there is nothing
-            // left to adopt.
+            // Something the user drove changed across the await, and the
+            // persist held it. What is on screen is newer than this read for
+            // the fields it changed; every other field is the store's.
+            let mine = snapshot();
+            let write = match &read {
+                Ok(Some(entity)) if entity.entity_type == state_type => {
+                    merge_fields(&base, &mine.data, &entity.data).and_then(|data| Entity::new(state_type, data).ok()).inspect(|merged| adopt(merged))
+                }
+                // Nothing of ours stored: this session's state is the whole of it.
+                Ok(_) => Some(mine),
+                // Unheard: nothing may be written over what we could not read.
+                Err(_) => None,
+            };
+            if let Some(entity) = write {
+                hydrated.store(true, Ordering::SeqCst);
+                match writer {
+                    Some(w) => w.put(path.clone(), entity),
+                    None => tracing::warn!(path = %path, "window state: no writer for the merged state"),
+                }
+            }
             return report(state_type, &path, Hydration::Superseded);
         }
         let outcome = match read {
@@ -290,7 +377,11 @@ mod tests {
             path(peer),
             STATE_TYPE,
             hydrated.clone(),
-            move || witness.lock().unwrap().to_entity().data,
+            {
+                let w = witness.clone();
+                move || w.lock().unwrap().to_entity().data
+            },
+            move || witness.lock().unwrap().to_entity(),
             move |e| *adopt.lock().unwrap() = ChainTraceState::from_entity(e),
         )
     }
@@ -357,10 +448,48 @@ mod tests {
             "what-the-user-just-typed",
             "the older durable read must not drag the surface backwards"
         );
-        assert!(
-            !hydrated.load(Ordering::SeqCst),
-            "a superseded read leaves nothing adopted, so the surface is not hydrated"
+        assert_eq!(
+            peers.get_entity(&pid, &path(&pid)).map(|e| ChainTraceState::from_entity(&e).chain_id).as_deref(),
+            Some("what-the-user-just-typed"),
+            "the persist held during the read, so the job writes the change"
         );
+        assert!(hydrated.load(Ordering::SeqCst), "the merge is an answer: the surface is hydrated");
+        assert!(!held(&path(&pid)), "an answered read releases the persist");
+    }
+
+    /// ⛔ `B-193` R8: one field changed before the read landed keeps the
+    /// store's value for every other field. The persist holds meanwhile, so
+    /// nothing writes the defaults over them.
+    #[tokio::test]
+    async fn a_change_during_the_read_keeps_every_other_stored_field() {
+        use entity_ecf::{text, Value};
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let two = |a: &str, b: &str| {
+            Entity::new(STATE_TYPE, entity_ecf::to_ecf(&Value::Map(vec![(text("a"), text(a)), (text("b"), text(b))]))).unwrap()
+        };
+        peers.seed_write(&pid, path(&pid), two("stored-a", "stored-b"));
+        let cell = Arc::new(std::sync::Mutex::new(two("default-a", "default-b")));
+        let (w, s, adopt) = (cell.clone(), cell.clone(), cell.clone());
+        let job = durable_hydration_job(
+            &peers,
+            &pid,
+            path(&pid),
+            STATE_TYPE,
+            Arc::new(AtomicBool::new(false)),
+            move || w.lock().unwrap().data.clone(),
+            move || s.lock().unwrap().clone(),
+            move |e| *adopt.lock().unwrap() = e.clone(),
+        )
+        .expect("job");
+
+        // The person changes `a` while the read is out.
+        assert!(held(&path(&pid)), "the persist holds while the read is in flight");
+        *cell.lock().unwrap() = two("mine-a", "default-b");
+
+        assert_eq!(job.await, Hydration::Superseded);
+        assert_eq!(*cell.lock().unwrap(), two("mine-a", "stored-b"), "on screen");
+        assert_eq!(peers.get_entity(&pid, &path(&pid)), Some(two("mine-a", "stored-b")), "and in the store");
     }
 
     /// **AP42** — window ids are reused, so the entity in our slot may have been

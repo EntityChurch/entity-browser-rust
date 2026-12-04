@@ -1,11 +1,10 @@
 //! ⭐ **A spawned task's result, handed to the next frame** — the shape of
 //! `EntityApp`'s spawned-task queues (`PLAN-2026-11-20-a` P6).
 //!
-//! Not every push-then-drain queue in the crate is on it yet: the DOM's action
-//! sink (`Rc<RefCell<Vec<Action>>>` in `dom/util.rs`, `dom/mod.rs` and two
-//! windows; `Arc<Mutex<Vec<Action>>>` in `views/shell/model.rs`) is the same
-//! shape and the next candidate. ⚠ `views::files::Inbox` is a different type
-//! (one picked file awaiting its read), not this one.
+//! The DOM's action sink is on it too (`DomCtx::actions`, `DomRenderer::action_sink`,
+//! drained at the top of each render). `views/shell/model.rs`'s `pending_out`
+//! (`Arc<Mutex<Vec<Action>>>`) is the same shape and is not. ⚠ `views::files::Inbox`
+//! is a different type (one picked file awaiting its read), not this one.
 //!
 //! A `spawn_local` task cannot hold `&mut EntityApp` across an `.await`, so it
 //! pushes what it learned into an [`Inbox`] and the frame loop drains it under

@@ -65,7 +65,6 @@ impl AccessLogWindow {
     pub fn window_type() -> WindowType {
         WindowType {
             name: "Access Log", // i18n-ignore — identity key; display via window.access_log
-            description: "Live access log: who accessed what, and allow/deny outcomes", // i18n-ignore — dead_code
             scope: crate::shell::windowing::window::WindowScope::System,
             create: |id, peer_id, pm| {
                 let mut window = AccessLogWindow::new(id, peer_id.to_string());

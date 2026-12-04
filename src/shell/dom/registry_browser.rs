@@ -152,7 +152,7 @@ fn render_pin_form(card: &Element, output: &RegistryBrowserOutput, ctx: &DomCtx)
             // `\x1f`-packed, the repo's idiom for a multi-field save: an origin
             // cannot contain it, and splitting on it keeps an empty origin
             // (same-origin) distinguishable from an absent second field.
-            actions.borrow_mut().push(crate::shell::action::Action::WindowEvent {
+            actions.push(crate::shell::action::Action::WindowEvent {
                 window_id: wid,
                 event: "registry_pin".into(),
                 value: format!("{peer_id}\u{1f}{}", read(PIN_ORIGIN_FIELD)),
@@ -297,7 +297,7 @@ fn render_resolve(
             if value.trim().is_empty() {
                 return;
             }
-            actions.borrow_mut().push(crate::shell::action::Action::WindowEvent {
+            actions.push(crate::shell::action::Action::WindowEvent {
                 window_id: wid,
                 event: "registry_resolve".into(),
                 value,

@@ -290,7 +290,6 @@ pub enum Routing {
 /// First match wins and the segments are disjoint today; if two ever overlap the
 /// longer one must come first, which is why this iterates the table in order
 /// rather than collecting matches.
-#[cfg_attr(not(test), allow(dead_code))] // the routing table is pinned by tests; no caller routes by it yet
 pub fn route(target: &EntityRef) -> Routing {
     let EntityRef::Live { path, .. } = target else {
         return Routing::Unaddressed;

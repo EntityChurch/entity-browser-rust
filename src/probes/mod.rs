@@ -53,6 +53,11 @@ mod crossimpl_go;
 /// C-7 / `COHORT-OPEN-ITEMS` §1b. Skips loudly without the rig; `make crossimpl-go`.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod crossimpl_go_live;
+/// **`FILES-READ-THROUGH-THE-FOLDER` between two hosts** (`A-23b-3`): our reader
+/// against an `entity-workbench-go` files host, every road to an unshared
+/// folder's bytes refused. Needs the host; `make crossimpl-files`.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod crossimpl_files;
 /// **`G-PIN-4` — one fixture, two publishers, identical site root.** The other
 /// direction from [`crossimpl_go`]: not *can we read their bytes* but *do the
 /// two publishers produce the same root from the same content*. Runs against

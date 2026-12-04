@@ -209,6 +209,10 @@ impl ExecuteConsoleModel {
             STATE_TYPE,
             self.hydrated.clone(),
             move || w.lock().unwrap().to_entity().data,
+            {
+                let s = self.inner.clone();
+                move || s.lock().unwrap().to_entity()
+            },
             move |e| *inner.lock().unwrap() = ExecuteState::from_entity(e),
         )
     }
@@ -292,6 +296,10 @@ impl ExecuteConsoleModel {
     fn persist_state(&self, peers: &Peers) {
         let entity = self.inner.lock().unwrap().to_entity();
         let path = self.state_path(peers);
+        // ⛔ Held while the hydration read is out (`B-193` R8).
+        if crate::shell::windowing::window_hydration::held(&path) {
+            return;
+        }
         peers.dispatch_write(&self.peer_id, path, entity);
     }
 
@@ -336,7 +344,6 @@ impl ExecuteConsoleModel {
 
     // -- Pure read API --
 
-    #[allow(dead_code)] // called from WASM render path
     pub fn render_output(&self, peers: &Peers) -> ExecuteConsoleOutput {
         let state = self.inner.lock().unwrap().clone();
         let mode = if state.is_guided() {

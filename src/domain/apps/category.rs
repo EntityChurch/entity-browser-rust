@@ -274,7 +274,7 @@ where
 /// order. Not rendered yet — this is the seam a sub-chip row inside Games
 /// (`cards` · `strategy` · `puzzle` · …) is built from, kept here so the two
 /// levels stay in one module rather than growing a second taxonomy in the view.
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn fine_labels_in<'a, I>(entries: I, coarse: &str) -> Vec<String>
 where
     I: IntoIterator<Item = (&'a str, Option<&'a str>)>,

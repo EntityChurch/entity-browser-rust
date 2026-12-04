@@ -118,16 +118,20 @@ define their own namespace.
    memory): render an empty or loading state, and the subscription
    repaints when the body lands.
 3. **Interact** — a DOM event handler pushes an `Action` →
-   `handle_action` asks `peers.read_for_write(path)` what the write
-   may build on (`Here` / `Absent` / `NotYet`), writes nothing on
-   `NotYet`, and otherwise writes the modified state with
-   `peers.dispatch_write` (a dispatched, capability-checked put,
-   spawned rather than awaited).
+   `handle_action` changes the state with `WindowState::update`
+   (`src/shell/windowing/window_state.rs`): a read-modify-write over
+   `Peers::rewrite` that builds on what is in the tree now, writes
+   nothing while the stored value is still being read, binds the write
+   to the version it read, and leaves a record it cannot decode rather
+   than replacing it with a default.
 4. **Refresh** — every `put` (local or remote, via the event bridge)
    fires the matching subscription callbacks, which flip the
    relevant window's dirty flag. Next frame the DOM renderer
-   rebuilds **only the dirty section** — there is no global
-   generation counter and no full-tree snapshot.
+   rebuilds **only the dirty section**. There is no full-tree snapshot.
+   A few changes land with no tree write: a locale switch, a
+   reachability verdict, a body finishing its load, the boot-time
+   connector record. Each bumps a generation counter, and a change
+   rebuilds every open window once.
 5. **Close** — `process_actions` in `app.rs` removes the per-window
    tree paths and drops the watch (subscriptions cancel automatically).
 
@@ -485,18 +489,22 @@ Map entity types to render functions with a degradation hierarchy:
 
 See `../guides/DEVELOPER-GUIDE.md` for the step-by-step guide. Summary:
 
-1. Create `src/shell/views/my_window.rs` with state struct + WindowView impl
-2. Register module in `src/shell/views/mod.rs`
-3. Register type in `src/shell/app/mod.rs` (`build_wasm_app`; there is no native path)
-4. Define state struct with `from_entity()` / `to_entity()` for CBOR
-5. Read through `peers.get_entity` (render) and `peers.read_for_write`
-   (before a write); write through `peers.dispatch_write`
-6. Implement `render_dom()` using DomCtx helpers and theme constants
-7. Implement `handle_action()` — `read_for_write`, modify, write back;
-   nothing on `NotYet`
-8. Factory subscribes the window's `WindowWatch` and seeds initial
-   state with `peers.seed_state_if_absent`; implement `hydrate_durable`
-   if the window restores persisted state
+1. Run `make new-window NAME=snake_name [TITLE="Title Case"]`. It writes
+   `src/shell/views/<name>/{mod,model}.rs` and `src/shell/dom/<name>.rs`,
+   and registers the window: the module lists, `standard_window_types`
+   (`src/shell/windowing/window_registry.rs`), a menu group, the title in
+   the i18n catalog, and the hydration census.
+2. The state is a `StateRecord` (entity type plus codec) behind
+   `WindowState`. Render reads `WindowState::read`, and changes go
+   through `WindowState::update`.
+3. Implement `render_dom()` from the `components` atoms, theme tokens
+   and `t(key)`. Implement `handle_action()` as calls to `update`.
+4. Translate the title into every locale (`make lint` names what is
+   missing).
+5. A window that keeps an in-memory session cache instead (the Query
+   Console's shape) seeds with `peers.seed_state_if_absent` and
+   implements `hydrate_durable`, the authoritative async read that
+   corrects the cache.
 
 ## Source Files
 

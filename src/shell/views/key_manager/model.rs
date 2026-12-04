@@ -11,22 +11,14 @@ use crate::adapters::entity::peers::Peers;
 
 use super::output::{KeyEntry, KeyManagerOutput};
 
-#[derive(Debug)]
-pub struct KeyManagerModel {
-    peer_id: String,
-}
+#[derive(Debug, Default)]
+pub struct KeyManagerModel {}
 
 impl KeyManagerModel {
-    pub fn new(peer_id: String) -> Self {
-        Self { peer_id }
+    pub fn new() -> Self {
+        Self {}
     }
 
-    #[allow(dead_code)] // accessed for symmetry; not currently used
-    pub fn peer_id(&self) -> &str {
-        &self.peer_id
-    }
-
-    #[allow(dead_code)] // called from WASM render path
     pub fn render_output(&self, peers: &Peers) -> KeyManagerOutput {
         let keys = read_registry(peers)
             .into_iter()

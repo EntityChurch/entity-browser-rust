@@ -121,7 +121,6 @@ impl QueryState {
 /// Build a `system/query/expression` entity from raw field values.
 /// Pure — used both at execute-click time (with live DOM values) and
 /// in tests.
-#[allow(dead_code)]
 pub fn build_expression_from_fields(
     type_filter: &str,
     path_prefix: &str,
@@ -177,7 +176,6 @@ pub fn build_expression_from_fields(
     Entity::new("system/query/expression", data).unwrap()
 }
 
-#[allow(dead_code)]
 pub fn hex_to_bytes(hex: &str) -> Option<Vec<u8>> {
     let hex = hex.trim();
     if hex.is_empty() || !hex.len().is_multiple_of(2) {
@@ -250,6 +248,10 @@ impl QueryConsoleModel {
             STATE_TYPE,
             self.hydrated.clone(),
             move || w.lock().unwrap().to_entity().data,
+            {
+                let s = self.inner.clone();
+                move || s.lock().unwrap().to_entity()
+            },
             move |e| *inner.lock().unwrap() = QueryState::from_entity(e),
         )
     }
@@ -301,6 +303,10 @@ impl QueryConsoleModel {
     fn persist_state(&self, peers: &Peers) {
         let entity = self.inner.lock().unwrap().to_entity();
         let path = self.state_path(peers);
+        // ⛔ Held while the hydration read is out (`B-193` R8).
+        if crate::shell::windowing::window_hydration::held(&path) {
+            return;
+        }
         peers.dispatch_write(&self.peer_id, path, entity);
     }
 
@@ -337,7 +343,6 @@ impl QueryConsoleModel {
 
     // -- Pure read API --
 
-    #[allow(dead_code)] // called from WASM render path
     pub fn render_output(&self, peers: &Peers) -> QueryConsoleOutput {
         let state = self.inner.lock().unwrap().clone();
 

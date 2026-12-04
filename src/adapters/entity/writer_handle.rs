@@ -270,6 +270,61 @@ impl WriterHandle {
         }
     }
 
+    /// ⭐ **Every binding under `prefix`, at any depth, read awaited** — the deep
+    /// listing a flow that must not miss a descendant makes (`B-193` R6: a
+    /// site's pages, for its nav and its delete). Walked over the L1 `list` on
+    /// both arms, one level at a time: a child with a hash is a binding, and a
+    /// child with `has_children` is listed in turn, so a section with no page of
+    /// its own is walked through rather than missed. On Worker that needs
+    /// PROTOCOL_VERSION=19 (`B-93`(1)); before it the wire dropped such a child.
+    ///
+    /// Not a mirror read: a binding another tab made is here once the store has
+    /// it. `(path, hash)`, sorted by path. `Err` = a level could not be listed,
+    /// and the caller says so rather than acting on part of the set.
+    pub async fn bound_paths_under(&self, prefix: &str) -> Result<Vec<(String, entity_hash::Hash)>, String> {
+        let mut out = Vec::new();
+        let mut levels = vec![if prefix.ends_with('/') { prefix.to_string() } else { format!("{prefix}/") }];
+        while let Some(level) = levels.pop() {
+            for (path, hash, has_children) in self.children_at(&level).await? {
+                if let Some(h) = hash {
+                    out.push((path.clone(), h));
+                }
+                if has_children {
+                    levels.push(format!("{path}/"));
+                }
+            }
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(out)
+    }
+
+    /// One level of [`Self::bound_paths_under`]: the L1 `list`, rooted paths.
+    async fn children_at(&self, level: &str) -> Result<Vec<(String, Option<entity_hash::Hash>, bool)>, String> {
+        match self {
+            WriterHandle::Direct(ctx) => Ok(ctx
+                .list(level)
+                .await
+                .map_err(|e| format!("list {level}: {e}"))?
+                .into_iter()
+                .map(|e| (format!("{level}{}", e.name), e.hash, e.has_children))
+                .collect()),
+            #[cfg(target_arch = "wasm32")]
+            WriterHandle::Worker { proxy, peer_id } => proxy
+                .list(peer_id.clone(), level.to_string())
+                .await
+                .map_err(|e| format!("list {level}: {e:?}"))?
+                .into_iter()
+                .map(|w| {
+                    let hash = match &w.content_hash {
+                        Some(h) => Some(entity_hash::Hash::try_from(h).map_err(|e| format!("{}: {e}", w.path))?),
+                        None => None,
+                    };
+                    Ok((w.path, hash, w.has_children))
+                })
+                .collect(),
+        }
+    }
+
     /// A blob and every chunk of it this peer holds, read with
     /// [`Self::content_load`] — **the async step before a synchronous
     /// reassembly.** Hand the result to a `lookup` closure
@@ -299,7 +354,7 @@ impl WriterHandle {
                 return ClosureLoad::Unreadable;
             }
         };
-        let chunks = crate::adapters::storage::asset_store::chunk_hashes_of(&blob_entity).unwrap_or_default();
+        let chunks = crate::adapters::storage::blob::chunk_hashes_of(&blob_entity).unwrap_or_default();
         let mut out = Vec::with_capacity(chunks.len() + 1);
         out.push(blob_entity);
         for ch in &chunks {
@@ -334,7 +389,7 @@ impl WriterHandle {
             return false;
         }
         match self.content_get(blob) {
-            Some(blob_entity) => crate::adapters::storage::asset_store::chunk_hashes_of(&blob_entity)
+            Some(blob_entity) => crate::adapters::storage::blob::chunk_hashes_of(&blob_entity)
                 .is_ok_and(|chunks| chunks.iter().all(|h| self.content_has(h))),
             None => true,
         }
@@ -355,7 +410,7 @@ impl WriterHandle {
         let Ok(Some(blob_entity)) = self.content_load(blob).await else {
             return true;
         };
-        let Ok(chunks) = crate::adapters::storage::asset_store::chunk_hashes_of(&blob_entity) else {
+        let Ok(chunks) = crate::adapters::storage::blob::chunk_hashes_of(&blob_entity) else {
             return true;
         };
         for ch in &chunks {
@@ -970,33 +1025,6 @@ pub fn copy_entity(writer: &WriterHandle, from: String, to: String, done: impl F
 /// A lookup over a loaded closure, for the synchronous resolvers.
 pub fn closure_lookup(closure: &[Entity]) -> impl Fn(&entity_hash::Hash) -> Option<Entity> + '_ {
     move |h| closure.iter().find(|e| &e.content_hash == h).cloned()
-}
-
-/// Poll `fut` once: its answer if it has one now, `None` if it would wait.
-/// For a synchronous caller over a store that answers at once (memory, a
-/// scratch store, native SQLite) — never a substitute for awaiting on wasm.
-pub(crate) fn poll_now<F: std::future::Future>(fut: F) -> Option<F::Output> {
-    let mut fut = std::pin::pin!(fut);
-    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-    match fut.as_mut().poll(&mut cx) {
-        std::task::Poll::Ready(v) => Some(v),
-        std::task::Poll::Pending => None,
-    }
-}
-
-/// The entity `hash` names from `store`, for a synchronous lookup closure:
-/// the awaited `load` polled once ([`poll_now`]). `None` when not held, when
-/// the read would wait (a cold body on IndexedDB, which the synchronous `get`
-/// it replaces also answered `None`), or when it failed — that last logged, as
-/// a lookup's `None` is reported by its caller as *missing*, never silently.
-pub(crate) fn held_now(store: &dyn entity_store::ContentStore, hash: &entity_hash::Hash) -> Option<Entity> {
-    match poll_now(store.load(hash))? {
-        Ok(found) => found,
-        Err(e) => {
-            tracing::warn!(hash = %hash.to_hex(), error = %e, "a held entity could not be read");
-            None
-        }
-    }
 }
 
 /// Run an awaited **write** now: polled once at the call, so a binding the

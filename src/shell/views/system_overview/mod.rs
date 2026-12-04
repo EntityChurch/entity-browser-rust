@@ -82,8 +82,6 @@ struct HealthState {
 }
 
 pub struct SystemOverviewWindow {
-    // Used only on the WASM render path; native sees it as unused.
-    #[allow(dead_code)]
     model: SystemOverviewModel,
     watch: WindowWatch,
     peer_id: String,
@@ -123,7 +121,6 @@ impl SystemOverviewWindow {
             // back-compat alias). Per-window state keys on the numeric id, not
             // this, so no state was stranded. See TERMINOLOGY-AND-WINDOWS.md.
             name: TYPE_NAME,
-            description: "Govern the System peer and System backend: status, authorizations, share, live logs", // i18n-ignore — dead_code
             scope: crate::shell::windowing::window::WindowScope::System,
             create: |id, _peer_id, pm| {
                 let sys_pid = pm.system_peer_id().to_string();

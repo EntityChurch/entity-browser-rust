@@ -35,7 +35,6 @@
 //! `tests/e2e_worker.rs` (`a_remote_subscriber_hears_nothing_of_a_write_whose_commit_failed`).
 //! Same uncompiled two-file shape as `share_probe`: **grep both together.**
 
-#![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 
 use entity_entity::Entity;
 

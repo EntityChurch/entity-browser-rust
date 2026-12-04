@@ -126,6 +126,10 @@ impl ChainTraceModel {
             STATE_TYPE,
             self.hydrated.clone(),
             move || w.lock().unwrap().to_entity().data,
+            {
+                let s = self.inner.clone();
+                move || s.lock().unwrap().to_entity()
+            },
             move |e| *inner.lock().unwrap() = ChainTraceState::from_entity(e),
         )
     }
@@ -175,6 +179,10 @@ impl ChainTraceModel {
     }
 
     fn persist_state(&self, peers: &Peers) {
+        // ⛔ Held while the hydration read is out (`B-193` R8).
+        if crate::shell::windowing::window_hydration::held(&self.state_path()) {
+            return;
+        }
         let entity = self.inner.lock().unwrap().to_entity();
         peers.dispatch_write(&self.peer_id, self.state_path(), entity);
     }

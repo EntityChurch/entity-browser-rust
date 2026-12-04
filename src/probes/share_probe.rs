@@ -36,7 +36,6 @@
 //! `tests/e2e_worker.rs`. Same uncompiled two-file shape as the revision probe,
 //! the routing mirror and the frame wedge — **grep both together.**
 
-#![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 
 use entity_entity::Entity;
 use entity_handler::ExecuteOptions;

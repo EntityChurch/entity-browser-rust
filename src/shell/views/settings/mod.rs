@@ -28,7 +28,7 @@ use model::{SettingsModel, SETTINGS_PATH};
 use crate::adapters::entity::window_watch::WindowWatch;
 
 pub struct SettingsWindow {
-    #[allow(dead_code)]
+    #[allow(dead_code)] // the window's identity, per the window-struct shape (`window_id` + `peer_id`); its model reads its own copy
     window_id: WindowId,
     peer_id: String,
     model: SettingsModel,
@@ -49,7 +49,6 @@ impl SettingsWindow {
     pub fn window_type() -> WindowType {
         WindowType {
             name: "Settings", // i18n-ignore — identity key; display via window.settings
-            description: "Application settings and preferences", // i18n-ignore — dead_code, never rendered
             scope: crate::shell::windowing::window::WindowScope::System,
             create: |id, peer_id, pm| {
                 let mut window = SettingsWindow::new(id, peer_id.to_string());

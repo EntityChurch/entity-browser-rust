@@ -73,7 +73,6 @@ pub fn format_day(ms: u64) -> String {
 /// This is what windows/panels show so a peer can be tracked by name
 /// instead of by comparing hash prefixes. The label is the
 /// already-system-backed `PeerMetadata.label` — not a UI-only shadow.
-#[allow(dead_code)]
 pub fn display_name(peers: &crate::adapters::entity::peers::Peers, pid: &str) -> String {
     peers
         .peer_metadata(pid)
@@ -87,7 +86,6 @@ pub fn display_name(peers: &crate::adapters::entity::peers::Peers, pid: &str) ->
 /// to color-code entries. Pre-classifying in the model keeps the
 /// renderer pure (no string heuristics in DOM code).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
 pub enum EventCategory {
     /// Success: connections established, OK results, remote types fetched.
     Success,
@@ -103,7 +101,6 @@ impl EventCategory {
     /// Classify a raw event-log message into a semantic category.
     /// Same heuristics that were previously inlined in event_log,
     /// execute_console, and query_console DOM renderers.
-    #[allow(dead_code)]
     pub fn classify(msg: &str) -> Self {
         if msg.starts_with('\u{2190}') // ←
             || msg.starts_with("Connected") // i18n-ignore — log-prefix match key, not UI text
@@ -131,7 +128,6 @@ impl EventCategory {
 
 /// One pre-classified event-log entry ready for rendering.
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct EventEntry {
     pub message: String,
     pub category: EventCategory,

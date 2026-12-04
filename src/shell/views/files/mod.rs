@@ -295,9 +295,7 @@ pub struct FilesWindow {
     /// repaints on its own clock instead ([`UPLOAD_REPAINT_MS`]) and once at
     /// the end. Gates only the `files/` domain subscription.
     upload_gate: crate::adapters::entity::window_watch::RebuildGate,
-    #[allow(dead_code)] // read on the wasm render path
     inbox: Inbox,
-    #[allow(dead_code)] // filled on the wasm render path
     adds: AddInbox,
     /// ⭐ `B-148`: the running upload, and a big one waiting on the person's yes.
     upload: Rc<upload::Batch>,
@@ -314,7 +312,6 @@ pub struct FilesWindow {
     find: Cell<Option<crate::base::file_types::Find>>,
     /// Releases *Open with* has asked for this session (`{publisher}:{hex}`),
     /// so a render does not ask twice — the Apps window's `refreshed` rule.
-    #[allow(dead_code)] // filled on the wasm render path
     releases_asked: Rc<RefCell<std::collections::BTreeSet<String>>>,
     /// Kept folders whose engine conflicts this window has subscribed
     /// (`D27`). Subscription bookkeeping, not state: see
@@ -324,7 +321,6 @@ pub struct FilesWindow {
     /// shared with the read that fills it (`B-136`).
     compare: Rc<RefCell<Option<(String, output::CompareView)>>>,
     /// When `tick` last looked for a newly kept folder (ms, wasm clock).
-    #[allow(dead_code)] // read on the wasm tick
     kept_checked_at: f64,
 }
 
@@ -345,13 +341,11 @@ struct FilesSlot {
 }
 
 /// [`FilesWindow::saying`]'s result: say a flow's outcome against its mark.
-#[cfg(target_arch = "wasm32")]
 struct Saying {
     written: crate::shell::monitor::save_ack::Written,
     slot: FilesSlot,
 }
 
-#[cfg(target_arch = "wasm32")]
 impl Saying {
     /// A done notice once its writes are on disk (*Saving…* until then, *Not
     /// saved yet* while the disk refuses, *not saved* for a refusal); an error
@@ -434,7 +428,6 @@ impl FilesWindow {
     pub fn window_type() -> WindowType {
         WindowType {
             name: TYPE_NAME,
-            description: "This device's own files: kept by apps, saves, working files, offers", // i18n-ignore — dead_code
             scope: crate::shell::windowing::window::WindowScope::Peer,
             create: |id, peer_id, pm| {
                 // E2e-only, and OPT-IN by `?demo_workspace`: a workspace with a
@@ -540,6 +533,10 @@ impl FilesWindow {
             STATE_TYPE,
             self.hydrated.clone(),
             move || witness.lock().unwrap().to_entity().data,
+            {
+                let s = self.chosen.clone();
+                move || s.lock().unwrap().to_entity()
+            },
             move |e| *adopt.lock().unwrap() = FilesViewState::from_entity(e),
         )
     }
@@ -573,9 +570,23 @@ impl FilesWindow {
     /// once the disk has it ([`Saying::say`]). A dispatched write is kept before
     /// it answers; the mark is for any L0 write the flow makes beside it, which
     /// the store still queues.
-    #[cfg(target_arch = "wasm32")]
     fn saying(&self, peers: &Peers) -> Saying {
         Saying { written: peers.written_so_far(&self.peer_id), slot: self.notice_slot() }
+    }
+
+    /// Carry out a change planned from this window's snapshot, then say `done`
+    /// once it is on disk — or why it was refused, naming `name`.
+    ///
+    /// ⛔ The change creates at its new paths (`B-193` R2): a file bound there
+    /// since the snapshot was taken refuses it, never is written over.
+    fn apply(&self, peers: &Peers, fs: &PeersFs<'_>, change: crate::domain::apps::app_fs::Change, done: String, name: String) {
+        let (saying, writer) = (self.saying(peers), fs.writer.clone());
+        crate::adapters::entity::writer_handle::run_local(async move {
+            saying.say(match crate::domain::apps::app_fs::apply(&writer, change).await {
+                Ok(()) => FilesNotice::Info(done),
+                Err(r) => FilesNotice::Error(reason_text(&r, &name)),
+            });
+        });
     }
 
     /// The notice line, where a save's outcome lands once it is on disk.
@@ -1221,7 +1232,7 @@ impl FilesWindow {
                 };
                 let at = if within.is_empty() { name.clone() } else { format!("{within}/{name}") };
                 match crate::domain::apps::app_fs::make_directory(&fs, &self.peer_id, &folder, &at) {
-                    Ok(()) => self.say_saved(peers, crate::i18n::t("files.folder_added", &[("name", &name)])),
+                    Ok(change) => self.apply(peers, &fs, change, crate::i18n::t("files.folder_added", &[("name", &name)]), name),
                     Err(r) => self.say(FilesNotice::Error(reason_text(&r, &name))),
                 }
             }
@@ -1269,7 +1280,7 @@ impl FilesWindow {
                     return self.say(FilesNotice::Error(crate::domain::files::file_offer::not_routed_message(&self.peer_id)));
                 };
                 match crate::domain::apps::app_fs::move_entry(&fs, &self.peer_id, folder, rel, folder, &to) {
-                    Ok(_) => self.say_saved(peers, crate::i18n::t("files.renamed", &[("name", &new_name)])),
+                    Ok((_, change)) => self.apply(peers, &fs, change, crate::i18n::t("files.renamed", &[("name", &new_name)]), new_name),
                     Err(r) => self.say(FilesNotice::Error(reason_text(&r, &new_name))),
                 }
             }
@@ -1296,6 +1307,9 @@ impl FilesWindow {
                     .find(|(i, _)| i == id)
                     .map(|(_, l)| l)
                     .unwrap_or_else(|| id.clone());
+                // Unbound on purpose, unlike `remove_entry` (`B-198`): the person
+                // deleted the folder and everything in it, which covers a file
+                // that landed in it a moment ago.
                 use crate::domain::apps::app_fs::FsTree;
                 for p in fs.list(&crate::domain::files::person_files::folder_prefix(&self.peer_id, id)) {
                     fs.remove(p);
@@ -1317,7 +1331,7 @@ impl FilesWindow {
                     return self.say(FilesNotice::Error(crate::domain::files::file_offer::not_routed_message(&self.peer_id)));
                 };
                 match crate::domain::apps::app_fs::remove_entry(&fs, &self.peer_id, folder, rel) {
-                    Ok(()) => self.say_saved(peers, crate::i18n::t("files.deleted", &[("name", &name)])),
+                    Ok(change) => self.apply(peers, &fs, change, crate::i18n::t("files.deleted", &[("name", &name)]), name),
                     Err(r) => self.say(FilesNotice::Error(reason_text(&r, &name))),
                 }
             }
@@ -1335,7 +1349,7 @@ impl FilesWindow {
             return self.say(FilesNotice::Error(crate::domain::files::file_offer::not_routed_message(&self.peer_id)));
         };
         match crate::domain::apps::app_fs::move_entry(&fs, &self.peer_id, from, rel, &to, &dest) {
-            Ok(_) => self.say_saved(peers, crate::i18n::t("files.moved", &[("name", &name)])),
+            Ok((_, change)) => self.apply(peers, &fs, change, crate::i18n::t("files.moved", &[("name", &name)]), name),
             Err(r) => self.say(FilesNotice::Error(reason_text(&r, &name))),
         }
     }
@@ -1744,8 +1758,7 @@ impl FilesWindow {
         };
         // The row's own path, computable without reading anything: the id is
         // derived from the target prefix.
-        let share_id = crate::domain::share::Share::folder(&self.peer_id, &folder_id, &label, Vec::new(), 0).id();
-        let path = crate::app_paths::share_path(crate::app_paths::APP_ID, &self.peer_id, &share_id);
+        let path = crate::app_paths::share_path(crate::app_paths::APP_ID, &self.peer_id, &folder_share_id(&self.peer_id, &folder_id, &label));
         let existing = peers.get_entity_async(&self.peer_id, &path);
         let (peer_id, slot, written) = (self.peer_id.clone(), self.notice_slot(), peers.written_so_far(&self.peer_id));
         let share_ack = self.share_ack.clone();
@@ -1760,7 +1773,8 @@ impl FilesWindow {
             let (keys, withdraws) = folder_share_effect(&verb, &grantee, &existing, &peer_id);
             let said = crate::shell::views::files::apply_folder_share(
                 &writer, &peer_id, &folder_id, &label, &verb, &grantee, existing, now,
-            );
+            )
+            .await;
             // ⛔ *Shared* once the PERMISSION carries it, and a withdrawal said
             // only as far as the tree shows (`B-176` item 4). The render follows
             // the ack; nothing here waits.
@@ -2220,6 +2234,12 @@ impl crate::domain::apps::app_fs::FsTree for PeersFs<'_> {
     fn remove(&self, path: String) {
         self.writer.remove(path)
     }
+    fn remove_over(&self, path: String, expected: entity_hash::Hash) -> crate::domain::apps::app_fs::CreateFuture {
+        crate::domain::apps::app_fs::FsTree::remove_over(&self.writer, path, expected)
+    }
+    fn create(&self, path: String, entity: Entity) -> crate::domain::apps::app_fs::CreateFuture {
+        crate::domain::apps::app_fs::FsTree::create(&self.writer, path, entity)
+    }
 }
 
 /// A refusal in the person's words, naming the thing.
@@ -2230,6 +2250,7 @@ fn reason_text(r: &crate::domain::apps::app_fs::Reason, name: &str) -> String {
         Reason::NotFound => "files.err_gone",
         Reason::BadPath => "files.err_into_itself",
         Reason::NotFolder => "files.err_not_folder",
+        Reason::Conflict(_) => "files.err_changed",
         _ => "files.err_other",
     };
     let why = match r {
@@ -2240,7 +2261,6 @@ fn reason_text(r: &crate::domain::apps::app_fs::Reason, name: &str) -> String {
 }
 
 /// What one sync says, **kept only off the byte pass** (`B-122`).
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 fn sync_notice(
     label: &str,
     owner: &str,
@@ -2306,8 +2326,14 @@ fn folder_share_effect(
 /// nobody*, and then adding one peer silently un-shares the folder with everyone
 /// else. The row would still be there, still look shared, and name one person.
 /// (`AP30`'s corollary: an errored round trip is not an answer.)
+///
+/// ⛔ **And the write is bound to that read** (`B-193` R3). Two adds at once
+/// (two tabs, or Files and Sharing) each read `[A]`; a blind put of `[A, B]`
+/// and one of `[A, C]` dropped a member the person had just been told was on
+/// it. The decision is re-made on whatever landed in between, so an add is a
+/// SET over the audience as it is now, never over the one first read.
 #[allow(clippy::too_many_arguments)] // each argument is a distinct fact the caller already holds; a params struct would be built once and destructured once
-pub(crate) fn apply_folder_share(
+pub(crate) async fn apply_folder_share(
     writer: &crate::adapters::entity::writer_handle::WriterHandle,
     peer_id: &str,
     folder_id: &str,
@@ -2317,31 +2343,79 @@ pub(crate) fn apply_folder_share(
     existing: Result<Option<Entity>, String>,
     now: u64,
 ) -> FilesNotice {
+    use crate::adapters::entity::peers::{Change, Rewrite};
+    let failed = |why: &str| FilesNotice::Error(crate::i18n::t("files.share_failed", &[("name", label), ("why", why)]));
     let existing = match existing {
         Ok(found) => found,
-        Err(why) => {
-            return FilesNotice::Error(crate::i18n::t(
-                "files.share_failed",
-                &[("name", label), ("why", &why)],
-            ))
-        }
+        Err(why) => return failed(&why),
     };
+    let decide = |now_at: Option<&Entity>| folder_share_decision(peer_id, folder_id, label, verb, grantee, now_at, now);
+    // What the write that landed was decided as: the derive runs again on every
+    // re-read, and the notice says what was written, not what was first planned.
+    let decided: RefCell<Result<FolderShare, String>> = RefCell::new(Err(String::new()));
+    let derive = |now_at: Option<&Entity>| {
+        let d = decide(now_at);
+        let change = match &d {
+            Ok(FolderShare::Publish(share)) => crate::domain::share::share_entity(share).ok().map(Change::Put),
+            Ok(FolderShare::Withdraw) => Some(Change::Remove),
+            Err(_) => None,
+        };
+        *decided.borrow_mut() = d;
+        change
+    };
+    let path = crate::app_paths::share_path(crate::app_paths::APP_ID, peer_id, &folder_share_id(peer_id, folder_id, label));
+    let wrote = crate::adapters::entity::peers::change_from(writer.clone(), path, existing.as_ref(), derive).await;
+    let decided = decided.into_inner();
+    match (wrote, decided) {
+        (_, Err(why)) => failed(&why),
+        (Rewrite::Refused | Rewrite::NotYet, _) => failed(&crate::i18n::t("files.share_refused", &[])),
+        // `Left` from a withdrawal is a row that was not there: stopped either way.
+        (_, Ok(FolderShare::Withdraw)) => FilesNotice::Info(crate::i18n::t("files.share_stopped", &[("name", label)])),
+        (Rewrite::Left, Ok(FolderShare::Publish(_))) => failed(&crate::i18n::t("files.share_refused", &[])),
+        (_, Ok(FolderShare::Publish(share))) => FilesNotice::Info(match verb {
+            "drop" => crate::i18n::t("files.share_stopped", &[("name", label)]),
+            "sync" if share.versions => crate::i18n::t("files.sync_allowed", &[("name", label)]),
+            "sync" => crate::i18n::t("files.sync_disallowed", &[("name", label)]),
+            _ => crate::i18n::t("files.shared", &[("name", label)]),
+        }),
+    }
+}
+
+/// What one folder-share press writes over the row as it is now.
+enum FolderShare {
+    Publish(Box<crate::domain::share::Share>),
+    /// ⚠ **The last member leaving WITHDRAWS the row**, rather than leaving a
+    /// record with nobody on it. `Audience::is_self_only` is a legitimate state
+    /// (§2.2: *an authored share with no members yet*) and it is the wrong one to
+    /// land in from here — *stop sharing* means the folder is not shared, and a
+    /// row in the Sharing window saying it is shared with nobody is a sentence
+    /// nobody asked for.
+    Withdraw,
+}
+
+/// The folder's share id, computable without reading anything: it is derived
+/// from the target prefix.
+fn folder_share_id(peer_id: &str, folder_id: &str, label: &str) -> String {
+    crate::domain::share::Share::folder(peer_id, folder_id, label, Vec::new(), 0).id()
+}
+
+/// [`apply_folder_share`]'s decision over one read of the row. `Err` writes
+/// nothing, and is said.
+fn folder_share_decision(
+    peer_id: &str,
+    folder_id: &str,
+    label: &str,
+    verb: &str,
+    grantee: &str,
+    existing: Option<&Entity>,
+    now: u64,
+) -> Result<FolderShare, String> {
     // A row of another type at our own share path is also *not an answer* — it
     // is somebody else's entity, and overwriting it from an audience we could
     // not read is the same defect one step along.
-    let current = match existing.as_ref().map(|e| crate::domain::share::decode_share(e, peer_id)) {
-        None => None,
-        Some(Ok(share)) => Some(share),
-        Some(Err(e)) => {
-            return FilesNotice::Error(crate::i18n::t(
-                "files.share_failed",
-                &[("name", label), ("why", &e.to_string())],
-            ))
-        }
-    };
+    let current = existing.map(|e| crate::domain::share::decode_share(e, peer_id)).transpose().map_err(|e| e.to_string())?;
     let current_exists = current.is_some();
-    let base = current
-        .unwrap_or_else(|| crate::domain::share::Share::folder(peer_id, folder_id, label, Vec::new(), now));
+    let base = current.unwrap_or_else(|| crate::domain::share::Share::folder(peer_id, folder_id, label, Vec::new(), now));
     let updated = match verb {
         "add" => base.with_member(grantee, now),
         "drop" => base.without_member(grantee),
@@ -2349,39 +2423,13 @@ pub(crate) fn apply_folder_share(
         // that exists: a sync grant with nobody on it is a sentence nobody asked
         // for, and the control is drawn only once somebody is.
         "sync" if current_exists => Ok(base.with_versions(grantee == "on")),
-        "sync" => {
-            return FilesNotice::Error(crate::i18n::t(
-                "files.share_failed",
-                &[("name", label), ("why", &crate::i18n::t("files.sync_share_first", &[]))],
-            ))
-        }
-        other => return FilesNotice::Error(format!("unknown share verb {other:?}")), // i18n-ignore — a hand-made event value, not a person's sentence
-    };
-    let updated = match updated {
-        Ok(s) => s,
-        Err(why) => {
-            return FilesNotice::Error(crate::i18n::t("files.share_failed", &[("name", label), ("why", &why)]))
-        }
-    };
-    // ⚠ **The last member leaving WITHDRAWS the row**, rather than leaving a
-    // record with nobody on it. `Audience::is_self_only` is a legitimate state
-    // (§2.2: *an authored share with no members yet*) and it is the wrong one to
-    // land in from here — *stop sharing* means the folder is not shared, and a
-    // row in the Sharing window saying it is shared with nobody is a sentence
-    // nobody asked for.
+        "sync" => return Err(crate::i18n::t("files.sync_share_first", &[])),
+        other => return Err(format!("unknown share verb {other:?}")), // i18n-ignore — a hand-made event value, not a person's sentence
+    }?;
     if verb == "drop" && updated.grantees().is_empty() {
-        crate::domain::share::withdraw_share(writer, peer_id, &updated.id());
-        return FilesNotice::Info(crate::i18n::t("files.share_stopped", &[("name", label)]));
+        return Ok(FolderShare::Withdraw);
     }
-    match crate::domain::share::publish_share(writer, peer_id, &updated) {
-        Ok(()) if verb == "drop" => FilesNotice::Info(crate::i18n::t("files.share_stopped", &[("name", label)])),
-        Ok(()) if verb == "sync" && updated.versions => {
-            FilesNotice::Info(crate::i18n::t("files.sync_allowed", &[("name", label)]))
-        }
-        Ok(()) if verb == "sync" => FilesNotice::Info(crate::i18n::t("files.sync_disallowed", &[("name", label)])),
-        Ok(()) => FilesNotice::Info(crate::i18n::t("files.shared", &[("name", label)])),
-        Err(why) => FilesNotice::Error(crate::i18n::t("files.share_failed", &[("name", label), ("why", &why)])),
-    }
+    Ok(FolderShare::Publish(Box::new(updated)))
 }
 
 /// `YYYY-MM-DD` in the device's local time, for an archive's file name.
@@ -2469,7 +2517,10 @@ impl WindowView for FilesWindow {
                         state.chosen = Some(place);
                         let entity = state.to_entity();
                         drop(state);
-                        peers.dispatch_write(&self.peer_id, self.state_path(), entity);
+                        // ⛔ Held while the hydration read is out (`B-193` R8).
+                        if !crate::shell::windowing::window_hydration::held(&self.state_path()) {
+                            peers.dispatch_write(&self.peer_id, self.state_path(), entity);
+                        }
                     }
                     // ⚠ A folder path belongs to the place it came from. Not
                     // clearing it would carry `apps/iade` from Workspace into
@@ -3177,7 +3228,7 @@ mod tests {
         assert!(sharing.shared_with.is_empty());
 
         // Share with A.
-        let said = apply_folder_share(&writer, &pid, &id, "Holiday", "add", "2KPeerA", Ok(None), 10);
+        let said = apply_folder_share(&writer, &pid, &id, "Holiday", "add", "2KPeerA", Ok(None), 10).await;
         assert!(matches!(said, FilesNotice::Info(_)), "{said:?}");
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         let share = read_back().expect("the folder's share row");
@@ -3186,7 +3237,7 @@ mod tests {
 
         // ⛔ Share with B — reading the CURRENT row first, which is what keeps A.
         let current = peers.get_entity(&pid, &share_path(&share));
-        let said = apply_folder_share(&writer, &pid, &id, "Holiday", "add", "2KPeerB", Ok(current.clone()), 11);
+        let said = apply_folder_share(&writer, &pid, &id, "Holiday", "add", "2KPeerB", Ok(current.clone()), 11).await;
         assert!(matches!(said, FilesNotice::Info(_)), "{said:?}");
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         assert_eq!(read_back().unwrap().grantees(), vec!["2KPeerA", "2KPeerB"], "the audience is authored order");
@@ -3197,7 +3248,7 @@ mod tests {
         let said = apply_folder_share(
             &writer, &pid, &id, "Holiday", "add", "2KPeerC",
             Err("the mirror has not seeded".into()), 12,
-        );
+        ).await;
         assert!(matches!(said, FilesNotice::Error(_)), "an unreadable read reported success: {said:?}");
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         assert_eq!(
@@ -3208,7 +3259,7 @@ mod tests {
 
         // …and so does an entity of another type at our own share path.
         let foreign = Entity::new("app/something-else", entity_ecf::to_ecf(&entity_ecf::Value::Map(vec![]))).unwrap();
-        let said = apply_folder_share(&writer, &pid, &id, "Holiday", "add", "2KPeerC", Ok(Some(foreign)), 13);
+        let said = apply_folder_share(&writer, &pid, &id, "Holiday", "add", "2KPeerC", Ok(Some(foreign)), 13).await;
         assert!(matches!(said, FilesNotice::Error(_)), "{said:?}");
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         assert_eq!(read_back().unwrap().grantees(), before.grantees());
@@ -3216,9 +3267,37 @@ mod tests {
         // Adding the same peer twice is one member — `policy_entries` keys by
         // grantee and a duplicate says nothing new.
         let current = peers.get_entity(&pid, &share_path(&before));
-        apply_folder_share(&writer, &pid, &id, "Holiday", "add", "2KPeerA", Ok(current), 14);
+        apply_folder_share(&writer, &pid, &id, "Holiday", "add", "2KPeerA", Ok(current), 14).await;
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         assert_eq!(read_back().unwrap().grantees(), vec!["2KPeerA", "2KPeerB"]);
+    }
+
+    /// ⛔ `B-193` R3: two adds at once. This one read `[A]`; another tab adds C
+    /// between that read and this write. Neither grantee is dropped.
+    #[tokio::test]
+    async fn two_adds_at_once_keep_both_members() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let writer = peers.writer_handle_for(&pid).expect("a local writer");
+        let id = seed_person_folder(&peers, &pid, "Holiday", &[]);
+        apply_folder_share(&writer, &pid, &id, "Holiday", "add", "2KPeerA", Ok(None), 10).await;
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let path = app_paths::share_path(APP_ID, &pid, &folder_share_id(&pid, &id, "Holiday"));
+        let read = peers.get_entity(&pid, &path);
+
+        let (other, theirs) = (writer.clone(), read.clone().unwrap());
+        let (p, q) = (pid.clone(), id.clone());
+        let raced = crate::adapters::entity::peers::race::between_read_and_write(move |at| {
+            let with_c = crate::domain::share::decode_share(&theirs, &p).unwrap().with_member("2KPeerC", 11).unwrap();
+            let _ = &q;
+            other.put(at.to_string(), crate::domain::share::share_entity(&with_c).unwrap());
+        });
+        let said = apply_folder_share(&writer, &pid, &id, "Holiday", "add", "2KPeerB", Ok(read), 12).await;
+        assert!(raced.fired(), "the write was never raced");
+        assert!(matches!(said, FilesNotice::Info(_)), "{said:?}");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let share = crate::domain::share::decode_share(&peers.get_entity(&pid, &path).unwrap(), &pid).unwrap();
+        assert_eq!(share.grantees(), vec!["2KPeerA", "2KPeerC", "2KPeerB"], "a member added at the same time was dropped");
     }
 
     /// ⭐ **Stopping with the last person WITHDRAWS the row** rather than leaving
@@ -3238,20 +3317,20 @@ mod tests {
                 .find(|s| matches!(&s.target, crate::domain::share::ShareTarget::Prefix(p) if p.contains(&id)))
         };
 
-        apply_folder_share(&writer, &pid, &id, "Work", "add", "2KPeerA", Ok(None), 10);
+        apply_folder_share(&writer, &pid, &id, "Work", "add", "2KPeerA", Ok(None), 10).await;
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         let one = find().expect("a share");
         let path = app_paths::share_path(APP_ID, &pid, &one.id());
-        apply_folder_share(&writer, &pid, &id, "Work", "add", "2KPeerB", Ok(peers.get_entity(&pid, &path)), 11);
+        apply_folder_share(&writer, &pid, &id, "Work", "add", "2KPeerB", Ok(peers.get_entity(&pid, &path)), 11).await;
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
 
         // Drop one: the row stays, with the other person on it.
-        apply_folder_share(&writer, &pid, &id, "Work", "drop", "2KPeerA", Ok(peers.get_entity(&pid, &path)), 12);
+        apply_folder_share(&writer, &pid, &id, "Work", "drop", "2KPeerA", Ok(peers.get_entity(&pid, &path)), 12).await;
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         assert_eq!(find().unwrap().grantees(), vec!["2KPeerB"]);
 
         // Drop the last: the row goes.
-        let said = apply_folder_share(&writer, &pid, &id, "Work", "drop", "2KPeerB", Ok(peers.get_entity(&pid, &path)), 13);
+        let said = apply_folder_share(&writer, &pid, &id, "Work", "drop", "2KPeerB", Ok(peers.get_entity(&pid, &path)), 13).await;
         assert!(matches!(said, FilesNotice::Info(_)), "{said:?}");
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         assert!(find().is_none(), "a share with nobody on it was left behind");
@@ -3309,7 +3388,7 @@ mod tests {
         assert_eq!(sharing.candidates.len(), 2, "{:?}", sharing.candidates);
         assert!(sharing.shared_with.is_empty());
 
-        apply_folder_share(&writer, &pid, &id, "Holiday", "add", "2KPeerA", Ok(None), 10);
+        apply_folder_share(&writer, &pid, &id, "Holiday", "add", "2KPeerA", Ok(None), 10).await;
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         let sharing = w.output(&peers).folder_sharing.expect("inside a folder");
         assert_eq!(sharing.shared_with.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), ["2KPeerA"]);

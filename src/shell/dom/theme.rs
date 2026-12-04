@@ -11,13 +11,13 @@
 pub const SP_1: &str = "4px";
 pub const SP_2: &str = "8px";
 pub const SP_3: &str = "12px";
-// The larger steps are part of the published scale; consumers adopt them as
-// windows migrate off ad-hoc pixel values (S1). Kept so the scale is complete.
-#[allow(dead_code)]
+// The larger steps are the published scale (`REFERENCE-UI-DESIGN.md` S1,
+// `SP_1..SP_6`), and a window migrating off ad-hoc pixels takes them from here.
+#[allow(dead_code)] // the documented scale (S1); no window has migrated onto this step yet
 pub const SP_4: &str = "16px";
-#[allow(dead_code)]
+#[allow(dead_code)] // the documented scale (S1); no window has migrated onto this step yet
 pub const SP_5: &str = "24px";
-#[allow(dead_code)]
+#[allow(dead_code)] // the documented scale (S1); no window has migrated onto this step yet
 pub const SP_6: &str = "32px";
 
 /// Window section padding wrapper.
@@ -254,7 +254,6 @@ pub const TREE_NODE_SELECTED: &str = "flex:1 1 auto;text-align:start;background:
     overflow:hidden;text-overflow:ellipsis";
 
 /// Section grouping.
-#[allow(dead_code)] // layout token kept for the shared set's completeness (siblings BTN_ROW/HEADER_ROW are used)
 pub const SECTION_GROUP: &str = "margin-bottom:12px";
 
 // NOTE: every shared flex row carries `flex-wrap:wrap`. These are
@@ -269,9 +268,6 @@ pub const BTN_ROW: &str = "margin:8px 0;display:flex;flex-wrap:wrap;gap:4px";
 /// Header with space-between layout.
 pub const HEADER_ROW: &str = "display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px";
 
-/// Checkbox row.
-#[allow(dead_code)] // layout token kept for the shared set's completeness (siblings BTN_ROW/HEADER_ROW are used)
-pub const CHECKBOX_ROW: &str = "margin:6px 0;display:flex;flex-wrap:wrap;align-items:center;gap:6px";
 
 // --- System Monitor (DESIGN-2026-09-14-c §3) --------------------------------
 //

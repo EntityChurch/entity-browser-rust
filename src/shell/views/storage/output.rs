@@ -28,12 +28,12 @@ pub struct PeerStorage {
     /// True for Worker/OPFS-hosted backend peers; false for the Direct/IDB
     /// main-thread peer(s). Drives the arm label + the breakdown caveat.
     pub is_backend: bool,
-    /// Total blobs in the content store (content-addressed). **Includes
-    /// superseded / orphaned values** — this is the number that grows
-    /// unbounded under save-state churn (the append-only store never reaps).
-    pub content_blobs: usize,
-    /// Live paths in the location index — the "size of the current tree".
-    pub live_paths: usize,
+    /// Direct: total blobs in the content store (content-addressed), which
+    /// **includes superseded / orphaned values** and is the number that grows
+    /// unbounded under save-state churn (the append-only store never reaps),
+    /// plus the live paths in the location index, the "size of the current
+    /// tree". ⛔ Worker: only the mirror's cached paths (`B-193`, `AP83`).
+    pub counts: crate::adapters::entity::peers::StoreCounts,
     /// Per-top-level-segment breakdown of the live paths.
     pub buckets: Vec<PrefixCount>,
     /// Bytes of every live entity's own data (the sum of the buckets).
@@ -51,8 +51,14 @@ impl PeerStorage {
     /// (shared bytes) and ref-graph reachability mean the true reachable set
     /// can differ; see GUIDE-GC §2. Still the clearest "is bloat
     /// accumulating?" number we can compute app-side, O(1).
-    pub fn approx_orphans(&self) -> usize {
-        self.content_blobs.saturating_sub(self.live_paths)
+    /// `None` on Worker: the mirror holds no blob count to subtract from.
+    pub fn approx_orphans(&self) -> Option<usize> {
+        match self.counts {
+            crate::adapters::entity::peers::StoreCounts::Exact { entities, paths } => {
+                Some(entities.saturating_sub(paths))
+            }
+            crate::adapters::entity::peers::StoreCounts::Mirrored { .. } => None,
+        }
     }
 }
 

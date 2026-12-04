@@ -1,11 +1,9 @@
 //! Query Console DOM renderer — pure consumer of
 //! [`QueryConsoleOutput`](crate::shell::views::query_console::output::QueryConsoleOutput).
 
-use std::cell::RefCell;
-use std::rc::Rc;
-
 use wasm_bindgen::JsCast;
 
+use crate::base::inbox::Inbox;
 use crate::shell::action::Action;
 use crate::shell::dom::components;
 use crate::shell::dom::event_log;
@@ -168,9 +166,9 @@ fn bind_query_click(
         );
         // Both `find` and `count` go through their typed L1 helpers.
         match operation {
-            "find" => actions.borrow_mut().push(Action::Query { peer_id, expression }),
-            "count" => actions.borrow_mut().push(Action::Count { peer_id, expression }),
-            _ => actions.borrow_mut().push(Action::Execute {
+            "find" => actions.push(Action::Query { peer_id, expression }),
+            "count" => actions.push(Action::Count { peer_id, expression }),
+            _ => actions.push(Action::Execute {
                 peer_id,
                 handler_uri: "system/query".into(),
                 operation: operation.into(),
@@ -241,8 +239,7 @@ fn read_fields_from_dom(wrapper: &Element) -> QueryFields {
 /// Sync DOM field values back to tree state via `WindowEvent`s. The
 /// click handler reads the live DOM for the query expression; these
 /// events ensure the next render reflects the same values.
-fn push_sync_events(actions: &Rc<RefCell<Vec<Action>>>, window_id: WindowId, fields: &QueryFields) {
-    let mut q = actions.borrow_mut();
+fn push_sync_events(actions: &Inbox<Action>, window_id: WindowId, fields: &QueryFields) {
     for (event, value) in [
         ("set_type_filter", &fields.type_filter),
         ("set_path_prefix", &fields.path_prefix),
@@ -250,7 +247,7 @@ fn push_sync_events(actions: &Rc<RefCell<Vec<Action>>>, window_id: WindowId, fie
         ("set_path_filter", &fields.path_filter),
         ("set_limit", &fields.limit),
     ] {
-        q.push(Action::WindowEvent {
+        actions.push(Action::WindowEvent {
             window_id,
             event: event.into(),
             value: value.clone(),

@@ -110,14 +110,6 @@ pub enum PeerRuntime {
 }
 
 impl PeerRuntime {
-    #[allow(dead_code)] // display helper kept beside the enum; no current caller on the wasm path
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::MainThread => "main thread", // i18n-ignore — identity token; display twin below
-            Self::Worker => "worker",
-            Self::Native => "native",
-        }
-    }
 
     /// The localized chip text (Peers, System Overview). Separate from
     /// [`Self::label`], which stays a stable identity token for the registry
@@ -148,15 +140,6 @@ pub enum PeerStorage {
 }
 
 impl PeerStorage {
-    #[allow(dead_code)] // display helper kept beside the enum; no current caller on the wasm path
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::InMemory => "in-memory",
-            Self::IndexedDb => "IndexedDB",
-            Self::Opfs => "OPFS",
-            Self::NativeStore => "native store", // i18n-ignore — identity token; display twin below
-        }
-    }
 
     /// The localized chip text. `IndexedDB` and `OPFS` are product names and
     /// stay as written in every locale (audit §"Technical labels": translate
@@ -175,7 +158,7 @@ impl PeerStorage {
     }
 
     /// Whether the tree survives a reload. `false` only for [`Self::InMemory`].
-    #[allow(dead_code)] // Phase 2: the create-peer form + a durability hint consume this.
+    #[cfg(test)] // the create-peer form's durability hint is not built yet; only tests ask
     pub fn is_durable(self) -> bool {
         !matches!(self, Self::InMemory)
     }
@@ -345,10 +328,6 @@ pub fn resolve_role(
 ///
 /// Application policy: the primary (default) peer is never user-deletable
 /// because the SDK relies on it always being present.
-///
-/// Only called from the WASM DOM render path (`render_dom`), so native
-/// builds would flag it as unused without the allow attribute.
-#[allow(dead_code)]
 pub fn is_user_deletable(peers: &Peers, peer_id: &str) -> bool {
     peer_id != peers.default_peer_id()
 }

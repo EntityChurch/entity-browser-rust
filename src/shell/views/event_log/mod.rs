@@ -15,8 +15,6 @@ use model::EventLogModel;
 use crate::adapters::entity::window_watch::WindowWatch;
 
 pub struct EventLogWindow {
-    // Used only on the WASM render path; native sees it as unused.
-    #[allow(dead_code)]
     model: EventLogModel,
     watch: WindowWatch,
     /// The peer this window was spawned against.
@@ -44,7 +42,6 @@ impl EventLogWindow {
     pub fn window_type() -> WindowType {
         WindowType {
             name: "Event Log", // i18n-ignore — identity key; display via window.event_log
-            description: "Connection events, execute results, and errors", // i18n-ignore — dead_code
             scope: crate::shell::windowing::window::WindowScope::System,
             create: |_id, peer_id, pm| {
                 let mut window = EventLogWindow::new(peer_id);

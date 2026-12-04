@@ -36,7 +36,6 @@ impl ShellWindow {
     pub fn window_type() -> WindowType {
         WindowType {
             name: "Shell", // i18n-ignore — identity key; display via window.shell
-            description: "Entity shell — verbs, paths, exec", // i18n-ignore — dead_code
             scope: crate::shell::windowing::window::WindowScope::Peer,
             create: |id, peer_id, pm| {
                 let mut window = ShellWindow::new(id, peer_id.to_string());
@@ -254,7 +253,7 @@ impl WindowView for ShellWindow {
         // shared queue. Two-frame propagation; cheap.
         let pending = self.model.drain_pending_actions();
         if !pending.is_empty() {
-            ctx.actions.borrow_mut().extend(pending);
+            ctx.actions.extend(pending);
         }
         let output = self.model.render_output();
         crate::shell::dom::shell::render(container, &output, ctx);

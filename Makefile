@@ -1609,6 +1609,22 @@ crossimpl-go: image
 crossimpl-go-run:
 	$(call RUN,cargo test crossimpl_go_live -- --include-ignored --nocapture --test-threads=1,--network $(GO_FED_NET))
 
+# === crossimpl-files — FILES-READ-THROUGH-THE-FOLDER between two hosts =======
+# `A-23b-3`. An entity-workbench-go files host (`tools/crossimpl/files-host`,
+# their shell's own substrate) grants our reader ONE of its two folders, with
+# A5-1's grant and no `-open-access`; our reader dials it over ws and asks for
+# the other folder's file through every road. No road may return its bytes, and
+# the shared folder's must arrive. One direction: their reader against our host
+# is not built. The pair is printed first. `XI_FILES_PORT` moves the port.
+.PHONY: crossimpl-files
+XI_FILES_PORT ?= 9321
+crossimpl-files: image
+	@set -e; trap 'XI_FILES_PORT=$(XI_FILES_PORT) bash tools/crossimpl/files-host/rig.sh down' EXIT; \
+	 XI_FILES_PORT=$(XI_FILES_PORT) bash tools/crossimpl/files-host/rig.sh up; \
+	 $(MAKE) --no-print-directory crossimpl-files-run
+crossimpl-files-run:
+	$(call RUN,cargo test crossimpl_files -- --include-ignored --nocapture --test-threads=1,--network host -e XI_FILES_STATE=target/crossimpl-files -e XI_FILES_WS=ws://127.0.0.1:$(XI_FILES_PORT)/ws)
+
 # === crossimpl-wb-feed-live — the FIRST live cross-impl connection ===========
 # ============================================================================
 # A real browser dials a real `entity-workbench-go` peer over WebSocket and
@@ -2450,7 +2466,8 @@ endif
 # 1 h ttl), then B's renew finds nothing. WITHDRAW=reload reloads A's page straight
 # after the press, so the next boot's pass has to finish the withdrawal; WITHDRAW=hidden
 # puts A's tab in the background after it (a regression row; the duty clock's gate is
-# `SYNC_HIDDEN=1 make e2e-webrtc-shared-folder`). Both arms:
+# `SYNC_HIDDEN=1 ENGINE_B=chrome make e2e-webrtc-shared-folder` — Chromium, because Firefox
+# keeps a hidden tab's frames running, throttled). Both arms:
 # MODE=direct (default) / MODE=worker. The native rows are `share::withdrawal_tests`.
 .PHONY: e2e-webrtc-share-withdrawal
 WITHDRAW ?= 1

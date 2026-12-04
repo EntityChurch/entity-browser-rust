@@ -33,7 +33,6 @@ use super::output::{
     ResolvedName,
 };
 use crate::adapters::entity::peers::Peers;
-use crate::shell::windowing::window::WindowId;
 
 /// The trie prefix a registry publishes its by-name index under. The trie's key
 /// set under this prefix **is** the name set (`EXTENSION-TREE` §3.1: a leaf is
@@ -41,8 +40,6 @@ use crate::shell::windowing::window::WindowId;
 const BY_NAME_PREFIX: &str = "system/registry/binding/by-name/";
 
 pub struct RegistryBrowserModel {
-    #[allow(dead_code)]
-    window_id: WindowId,
     listing: Rc<RefCell<Phase<NameListing>>>,
     resolved: Rc<RefCell<Phase<ResolvedName>>>,
     changed: Rc<Cell<bool>>,
@@ -56,10 +53,15 @@ pub struct RegistryBrowserModel {
     published: Rc<RefCell<Phase<Publications>>>,
 }
 
+impl Default for RegistryBrowserModel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl RegistryBrowserModel {
-    pub fn new(window_id: WindowId) -> Self {
+    pub fn new() -> Self {
         Self {
-            window_id,
             listing: Rc::new(RefCell::new(Phase::Idle)),
             resolved: Rc::new(RefCell::new(Phase::Idle)),
             changed: Rc::new(Cell::new(false)),
@@ -557,7 +559,7 @@ mod tests {
     /// cost is a person concluding a registry carries no names.
     #[test]
     fn idle_is_not_an_empty_result() {
-        let m = RegistryBrowserModel::new(1);
+        let m = RegistryBrowserModel::new();
         assert!(matches!(m.listing.borrow().clone(), Phase::Idle));
         assert!(matches!(m.resolved.borrow().clone(), Phase::Idle));
 
@@ -593,7 +595,7 @@ mod tests {
     #[deny(unused_variables)]
     fn every_registry_scoped_slot_is_cleared() {
         let peers = Peers::new_direct();
-        let m = RegistryBrowserModel::new(1);
+        let m = RegistryBrowserModel::new();
         m.seed_every_slot_for_test();
 
         // Anti-vacuity: if the seed did not take, the clear below proves nothing.
@@ -630,7 +632,7 @@ mod tests {
     /// "Searching…").
     #[test]
     fn the_change_flag_is_set_on_mutation_and_consumed_once() {
-        let m = RegistryBrowserModel::new(1);
+        let m = RegistryBrowserModel::new();
         assert!(!m.take_changed(), "a fresh model has nothing to repaint");
         m.mark();
         assert!(m.take_changed(), "a mutation must be announced");
@@ -641,7 +643,7 @@ mod tests {
     /// broken registry. The fetch is `window.fetch`, whose futures are `!Send`.
     #[test]
     fn the_native_build_reports_that_it_cannot_fetch() {
-        let m = RegistryBrowserModel::new(1);
+        let m = RegistryBrowserModel::new();
         m.browse();
         let phase = m.listing.borrow().clone();
         match phase {
@@ -665,7 +667,7 @@ mod tests {
     /// exactly the shape that let two slots drift apart.
     #[test]
     fn a_pin_set_in_one_surface_is_the_pin_every_surface_reads() {
-        let m = RegistryBrowserModel::new(1);
+        let m = RegistryBrowserModel::new();
         crate::shell::session_config::set_user_registry_pin(None);
         crate::shell::session_config::set_active_registry_pin(None);
 
@@ -707,7 +709,7 @@ mod tests {
     /// the operator-surface failure this repo keeps meeting.
     #[test]
     fn a_peer_id_that_carries_no_key_is_refused_with_its_reason() {
-        let m = RegistryBrowserModel::new(1);
+        let m = RegistryBrowserModel::new();
         crate::shell::session_config::set_user_registry_pin(None);
         crate::shell::session_config::set_active_registry_pin(None);
 
@@ -745,7 +747,7 @@ mod tests {
     #[test]
     fn the_open_writes_into_the_same_store_the_spawned_window_reads() {
         let peers = Peers::new_direct();
-        let m = RegistryBrowserModel::new(1);
+        let m = RegistryBrowserModel::new();
         let target = ResolvedName {
             name: "pub.example".to_string(),
             peer_id: "PUBPEER".to_string(),
@@ -790,7 +792,7 @@ mod tests {
     #[test]
     fn adding_a_resolved_publisher_to_the_feed_keeps_the_name_that_was_resolved() {
         let peers = Peers::new_direct();
-        let m = RegistryBrowserModel::new(1);
+        let m = RegistryBrowserModel::new();
         let pid = entity_crypto::Keypair::from_seed([77; 32]);
         let peer_id = entity_crypto::PeerId::from_public_key(&pid.public_key_bytes()).to_string();
         let target = ResolvedName {
@@ -835,7 +837,7 @@ mod tests {
     #[test]
     fn a_publisher_we_resolved_but_cannot_reach_is_not_added_to_the_feed() {
         let peers = Peers::new_direct();
-        let m = RegistryBrowserModel::new(1);
+        let m = RegistryBrowserModel::new();
         let pid = entity_crypto::Keypair::from_seed([78; 32]);
         let peer_id = entity_crypto::PeerId::from_public_key(&pid.public_key_bytes()).to_string();
         let target = ResolvedName {
@@ -887,7 +889,7 @@ mod tests {
     #[test]
     fn a_publisher_bound_same_origin_is_still_routable_after_the_open() {
         let peers = Peers::new_direct();
-        let m = RegistryBrowserModel::new(1);
+        let m = RegistryBrowserModel::new();
         let target = ResolvedName {
             name: "billslab.com".to_string(),
             peer_id: "PUBPEER".to_string(),

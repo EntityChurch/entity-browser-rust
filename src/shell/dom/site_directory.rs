@@ -350,7 +350,7 @@ fn wire_open(ctx: &DomCtx, el: &Element, entry: &SiteEntry, window_id: WindowId)
     let site = entry.site.clone();
     ctx.listen(el, "click", move |evt: web_sys::Event| {
         evt.prevent_default();
-        actions.borrow_mut().push(Action::SiteOpen {
+        actions.push(Action::SiteOpen {
             window_id,
             peer: peer.clone(),
             site: site.clone(),

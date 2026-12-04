@@ -14,16 +14,14 @@
 //! the browser/mobile build — which runs Worker mode — showed an empty
 //! Knowledge Base while Tauri (Direct) was fine. Now:
 //!
-//! - **Direct** (Tauri, native tests): synchronous in-process L0 puts
-//!   with a cheap per-path skip. Fast, no round trips, immediately
-//!   consistent.
+//! - **Direct** (Tauri, native tests): a create per article, every
+//!   boot — an article that is there is never written over.
 //! - **Worker** (browser/mobile): the tree lives in the worker and is
 //!   OPFS-persisted, so re-seeding every reload would be pure
 //!   round-trip waste. A localStorage fingerprint of the embedded
 //!   corpus gates the seed; a docs rebuild changes the fingerprint, so
-//!   "get the latest data" still works. Writes go through the
-//!   mode-agnostic fire-and-forget `dispatch_write`; the KB window's
-//!   subscription surfaces them as they land.
+//!   "get the latest data" still works — over the articles the seed
+//!   wrote itself, never over one the person edited ([`seed`]).
 
 use crate::adapters::entity::peers::Peers;
 
@@ -73,33 +71,103 @@ fn store_seed_fingerprint(fp: &str) {
     }
 }
 
-/// localStorage key holding the newline-joined list of article keys
-/// written by the last successful Worker seed. We track this app-side
-/// because the worker's OPFS-persisted tree isn't readable from the
-/// app at boot — without it, a corpus change would *union* the new
-/// docs on top of stale ones (the "still showing the old docs root"
-/// bug) instead of replacing them.
+/// localStorage key holding what the last successful Worker seed wrote: one
+/// `rel_path<TAB>content-hash` line per article. We track this app-side
+/// because the worker's OPFS-persisted tree isn't readable from the app at
+/// boot — without it, a corpus change would *union* the new docs on top of
+/// stale ones (the "still showing the old docs root" bug) instead of replacing
+/// them. A line with no hash is the older key-only form: that article is
+/// never written over, since what was seeded there cannot be told from an edit.
 #[cfg(target_arch = "wasm32")]
 const SEEDED_KEYS_KEY: &str = "kb_seeded_keys";
 
 #[cfg(target_arch = "wasm32")]
-fn load_seeded_keys() -> Vec<String> {
+fn load_seeded() -> Seeded {
     local_storage()
         .and_then(|s| s.get_item(SEEDED_KEYS_KEY).ok().flatten())
         .map(|v| {
             v.split('\n')
-                .filter(|k| !k.is_empty())
-                .map(String::from)
+                .filter(|l| !l.is_empty())
+                .map(|l| match l.split_once('\t') {
+                    Some((k, h)) => (k.to_string(), crate::base::entity_ref::hash_from_hex(h)),
+                    None => (l.to_string(), None),
+                })
                 .collect()
         })
         .unwrap_or_default()
 }
 
 #[cfg(target_arch = "wasm32")]
-fn store_seeded_keys(keys: &[&str]) {
+fn store_seeded(seeded: &std::collections::BTreeMap<String, entity_hash::Hash>) {
     if let Some(s) = local_storage() {
-        let _ = s.set_item(SEEDED_KEYS_KEY, &keys.join("\n"));
+        let lines: Vec<String> = seeded.iter().map(|(k, h)| format!("{k}\t{}", h.to_hex())).collect();
+        let _ = s.set_item(SEEDED_KEYS_KEY, &lines.join("\n"));
     }
+}
+
+/// What a previous seed wrote: each article's key, and the hash it wrote there
+/// when that is known.
+type Seeded = std::collections::BTreeMap<String, Option<entity_hash::Hash>>;
+
+/// ⛔ **Seed the corpus without writing over the person's edits** (`B-193` R5).
+///
+/// The seed is authoritative only over what it wrote itself. An article goes
+/// down as a write bound to the hash the last seed left there (`previous`), or
+/// as a create where nothing was seeded before; an article the person edited
+/// is bound to something else, and is left. Likewise a key the corpus dropped
+/// is removed only while it still holds the seeded bytes. Before this the
+/// Worker seed removed and rewrote every article at each corpus change, and an
+/// edited article was lost.
+///
+/// Returns what is now seeded, for the next pass's `previous`.
+async fn seed(
+    writer: crate::adapters::entity::writer_handle::WriterHandle,
+    pid: String,
+    docs: &[(&str, &str, &str)],
+    previous: Seeded,
+) -> std::collections::BTreeMap<String, entity_hash::Hash> {
+    use crate::adapters::entity::writer_handle::Over;
+    let (mut written, mut kept, mut failed) = (0usize, 0usize, 0usize);
+    for (key, seeded) in &previous {
+        if docs.iter().any(|d| d.0 == key.as_str()) {
+            continue;
+        }
+        if let Some(h) = seeded {
+            // `Moved` = edited since, or gone: either way not ours to remove.
+            let _ = writer.remove_over(article_path(&pid, key), *h).await;
+        }
+    }
+    let mut now = std::collections::BTreeMap::new();
+    for &(rel_path, title, content) in docs {
+        let path = article_path(&pid, rel_path);
+        let entity = encode_article(title, content);
+        let hash = entity.content_hash;
+        // Seeded before with no hash recorded: what is there cannot be told
+        // from an edit, so only a create.
+        let expected = previous.get(rel_path).copied().flatten();
+        match writer.put_over(path.clone(), entity, expected).await {
+            Ok(Over::Bound) => {
+                written += 1;
+                now.insert(rel_path.to_string(), hash);
+            }
+            Ok(Over::Moved) => {
+                // Already the corpus's bytes (an unchanged article) is still
+                // ours; anything else is the person's.
+                match writer.load_at(&path).await {
+                    Ok(Some(e)) if e.content_hash == hash => {
+                        now.insert(rel_path.to_string(), hash);
+                    }
+                    _ => kept += 1,
+                }
+            }
+            Err(e) => {
+                failed += 1;
+                tracing::warn!(rel_path = %rel_path, error = %e, "knowledge_base ingest: the article was not written");
+            }
+        }
+    }
+    tracing::info!(total = docs.len(), written, kept_edited = kept, failed, "knowledge_base ingest: complete");
+    now
 }
 
 /// Write all embedded docs into the system peer's knowledge base.
@@ -109,52 +177,27 @@ fn store_seeded_keys(keys: &[&str]) {
 /// call on either arm.
 pub fn ingest_embedded_docs(peers: &Peers) {
     let pid = peers.primary_peer_id().to_string();
+    let Some(writer) = peers.writer_handle_for(&pid) else {
+        tracing::warn!("knowledge_base ingest: no writer routes the primary; nothing is seeded");
+        return;
+    };
 
-    // Direct arm (in-process tree; also the native unit-test path): dispatched
-    // puts (`B-178` step 5), each awaited in turn, through `write_now` —
-    // complete here on native, and on wasm the rest runs after the call —
-    // idempotent via a per-path existence check.
+    // Direct arm (in-process tree; also the native unit-test path): every boot,
+    // create-only — the Direct arm keeps no record of what it seeded, so an
+    // article that is there is never written over.
     if peers.primary_is_direct() {
-        let writer = peers
-            .writer_handle_for(&pid)
-            .expect("knowledge_base ingest: primary present on Direct arm");
-        // Presence, not a read: an article over the large-body line is on disk
-        // and reads as absent, so it was rewritten at every boot (`B-153`).
-        let todo: Vec<(&'static str, String)> = EMBEDDED_DOCS
-            .iter()
-            .map(|&(rel_path, _, _)| (rel_path, article_path(&pid, rel_path)))
-            .collect();
-        let skipped = todo.iter().filter(|(_, path)| peers.has_entity(&pid, path)).count();
-        let todo: Vec<_> = todo.into_iter().filter(|(_, path)| !peers.has_entity(&pid, path)).collect();
         crate::adapters::entity::writer_handle::write_now(async move {
-            let (mut written, mut failed) = (0usize, 0usize);
-            for (rel_path, path) in todo {
-                let Some(&(_, title, content)) = EMBEDDED_DOCS.iter().find(|d| d.0 == rel_path) else {
-                    continue;
-                };
-                match writer.put_wait(path, encode_article(title, content)).await {
-                    Ok(_) => written += 1,
-                    Err(e) => {
-                        failed += 1;
-                        tracing::warn!(rel_path = %rel_path, error = %e, "knowledge_base ingest: tree_put failed");
-                    }
-                }
-            }
-            tracing::info!(
-                total = EMBEDDED_DOCS.len(),
-                written,
-                skipped,
-                failed,
-                "knowledge_base ingest (direct): complete"
-            );
+            let _ = seed(writer, pid, EMBEDDED_DOCS, Seeded::new()).await;
         });
+        #[cfg(target_arch = "wasm32")]
+        return;
     }
 
-    // Worker arm (browser/mobile). fingerprint-gated fire-and-forget.
-    // `primary_as_direct().is_none()` ⇒ Worker; native is always
-    // Direct so this block is also compile-gated to wasm.
+    // Worker arm (browser/mobile). Fingerprint-gated: the tree is
+    // OPFS-persisted, so re-seeding every reload would be round trips for
+    // nothing. Native is always Direct, so this is compile-gated to wasm.
     #[cfg(target_arch = "wasm32")]
-    if !peers.primary_is_direct() {
+    {
         let fp = corpus_fingerprint();
         if seed_fingerprint_matches(&fp) {
             tracing::info!(
@@ -163,35 +206,12 @@ pub fn ingest_embedded_docs(peers: &Peers) {
             );
             return;
         }
-        let t0 = js_sys::Date::now();
-
-        // Corpus changed → the seed is authoritative. Remove the
-        // previously-seeded articles (tracked in localStorage; the
-        // worker's persisted OPFS tree isn't app-readable at boot) so
-        // a root/filter change *replaces* rather than unions onto the
-        // stale set. NOTE: if a prior seed predates this tracking
-        // (empty list), the old set can't be located here — a one-time
-        // "Clear site data" is the only way to drop it.
-        let prev_keys = load_seeded_keys();
-        for old_key in &prev_keys {
-            peers.dispatch_remove(&pid, article_path(&pid, old_key));
-        }
-
-        let mut keys: Vec<&str> = Vec::with_capacity(EMBEDDED_DOCS.len());
-        for &(rel_path, title, content) in EMBEDDED_DOCS {
-            let path = article_path(&pid, rel_path);
-            peers.dispatch_write(&pid, path, encode_article(title, content));
-            keys.push(rel_path);
-        }
-        let dispatch_ms = js_sys::Date::now() - t0;
-        tracing::info!(
-            docs = EMBEDDED_DOCS.len(),
-            removed_stale = prev_keys.len(),
-            dispatch_ms,
-            "knowledge_base ingest (worker): re-seeded (authoritative; writes flush async via the proxy)"
-        );
-        store_seeded_keys(&keys);
-        store_seed_fingerprint(&fp);
+        let previous = load_seeded();
+        crate::adapters::entity::writer_handle::write_now(async move {
+            let now = seed(writer, pid, EMBEDDED_DOCS, previous).await;
+            store_seeded(&now);
+            store_seed_fingerprint(&fp);
+        });
     }
 }
 
@@ -254,5 +274,37 @@ mod tests {
         ingest_embedded_docs(&pm);
         let count_after_second = pm.tree_listing(&pid, &prefix).len();
         assert_eq!(count_after_first, count_after_second);
+    }
+    /// ⛔ `B-193` R5: a corpus change replaces what the seed wrote, and never
+    /// an article the person edited — whether it changed, stayed or was dropped.
+    #[tokio::test]
+    async fn a_new_corpus_never_writes_over_an_edited_article() {
+        let pm = Peers::new_direct();
+        let pid = pm.primary_peer_id().to_string();
+        let writer = pm.writer_handle_for(&pid).unwrap();
+        let body = |key: &str| pm.get_entity(&pid, &article_path(&pid, key)).map(|e| super::super::model::decode_article(&e).1);
+
+        let v1 = [("a", "A", "a one"), ("b", "B", "b one"), ("c", "C", "c one"), ("d", "D", "d one"), ("e", "E", "e one")];
+        let seeded = seed(writer.clone(), pid.clone(), &v1, Seeded::new()).await;
+        assert_eq!(seeded.len(), 5);
+
+        // The person edits `a` and `c`.
+        for key in ["a", "c"] {
+            writer.put_wait(article_path(&pid, key), encode_article("mine", "my edit")).await.unwrap();
+        }
+        // `d` was seeded by an older build that kept no hash.
+        let mut previous: Seeded = seeded.into_iter().map(|(k, h)| (k, Some(h))).collect();
+        previous.insert("d".into(), None);
+
+        // The new corpus changes `a`, `b` and `d`, and drops `c` and `e`.
+        let v2 = [("a", "A", "a two"), ("b", "B", "b two"), ("d", "D", "d two")];
+        let now = seed(writer.clone(), pid.clone(), &v2, previous).await;
+
+        assert_eq!(body("a").as_deref(), Some("my edit"), "a changed article was written over the person's edit");
+        assert_eq!(body("b").as_deref(), Some("b two"), "an unedited article takes the new corpus");
+        assert_eq!(body("c").as_deref(), Some("my edit"), "a dropped article the person edited was removed");
+        assert_eq!(body("d").as_deref(), Some("d one"), "with no hash recorded, what is there is left");
+        assert_eq!(body("e"), None, "a dropped article nobody edited goes");
+        assert_eq!(now.keys().collect::<Vec<_>>(), ["b"]);
     }
 }

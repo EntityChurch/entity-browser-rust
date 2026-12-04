@@ -10,7 +10,6 @@ use std::sync::{Arc, Mutex};
 
 use crate::adapters::entity::peers::Peers;
 use crate::shell::views::{EventCategory, EventEntry};
-use crate::shell::windowing::window::WindowId;
 
 use super::browse::{FsBrowseCache, FsChild};
 use super::output::{FileTransferOutput, OwnOffer, TargetAccess, TargetOption};
@@ -149,10 +148,6 @@ struct FileTransferState {
 
 #[derive(Debug)]
 pub struct FileTransferModel {
-    /// Retained for the later tree-persisted window state (§0); unused
-    /// while Slice 0 keeps state ephemeral.
-    #[allow(dead_code)]
-    window_id: WindowId,
     peer_id: String,
     inner: Arc<Mutex<FileTransferState>>,
     event_log: crate::shell::event_log_cache::EventLogCache,
@@ -161,9 +156,8 @@ pub struct FileTransferModel {
 }
 
 impl FileTransferModel {
-    pub fn new(window_id: WindowId, peer_id: String) -> Self {
+    pub fn new(peer_id: String) -> Self {
         Self {
-            window_id,
             peer_id,
             inner: Arc::new(Mutex::new(FileTransferState {
                 selected_target: String::new(),
@@ -202,7 +196,6 @@ impl FileTransferModel {
 
     // -- Pure read API --
 
-    #[allow(dead_code)] // called from the WASM render path
     pub fn render_output(
         &self,
         peers: &Peers,

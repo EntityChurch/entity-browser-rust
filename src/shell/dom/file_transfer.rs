@@ -380,7 +380,7 @@ fn render_pull_selected(parent: &Element, output: &FileTransferOutput, ctx: &Dom
                     if target.is_empty() {
                         return;
                     }
-                    actions.borrow_mut().push(Action::PullFile {
+                    actions.push(Action::PullFile {
                         peer_id: peer_id.clone(),
                         target: target.clone(),
                         plan: plan.clone(),
@@ -502,7 +502,7 @@ fn picker_shell(
     let actions = ctx.actions.clone();
     let window_id = ctx.window_id;
     let wake = move || {
-        actions.borrow_mut().push(Action::WindowEvent {
+        actions.push(Action::WindowEvent {
             window_id,
             event: "ft_wake".into(),
             value: String::new(),
@@ -711,7 +711,7 @@ fn render_upload_controls(parent: &Element, output: &FileTransferOutput, ctx: &D
             if target.is_empty() {
                 return;
             }
-            actions.borrow_mut().push(Action::UploadFile {
+            actions.push(Action::UploadFile {
                 peer_id: peer_id.clone(),
                 handler_uri: crate::domain::files::local_files::handler_uri(&target),
                 path: format!("{}{}", prefix, filename),
@@ -759,7 +759,7 @@ fn render_offer_controls(parent: &Element, output: &FileTransferOutput, ctx: &Do
             components::ButtonKind::Primary,
             "ft-offer",
             move |filename, bytes| {
-                actions.borrow_mut().push(Action::OfferFile {
+                actions.push(Action::OfferFile {
                     peer_id: peer_id.clone(),
                     filename,
                     bytes,
@@ -798,7 +798,7 @@ fn render_offer_controls(parent: &Element, output: &FileTransferOutput, ctx: &Do
                 let offer_id = offer.id.clone();
                 let filename = offer.name.clone();
                 ctx.listen(&save, "click", move |_| {
-                    actions.borrow_mut().push(Action::SaveOwnOffer {
+                    actions.push(Action::SaveOwnOffer {
                         peer_id: peer_id.clone(),
                         offer_id: offer_id.clone(),
                         filename: filename.clone(),
@@ -821,7 +821,7 @@ fn render_offer_controls(parent: &Element, output: &FileTransferOutput, ctx: &Do
             let offer_id = offer.id.clone();
             let filename = offer.name.clone();
             ctx.listen(&stop, "click", move |_| {
-                actions.borrow_mut().push(Action::WithdrawOffer {
+                actions.push(Action::WithdrawOffer {
                     peer_id: peer_id.clone(),
                     offer_id: offer_id.clone(),
                     filename: filename.clone(),

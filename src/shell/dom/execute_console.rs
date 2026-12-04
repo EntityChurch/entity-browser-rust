@@ -201,7 +201,7 @@ fn render_execute_button(parent: &Element, output: &ExecuteConsoleOutput, ctx: &
             // bring state.resource / raw_uri / raw_op up to date for
             // the subsequent re-render.
             let push = |event: &str, value: String| {
-                actions.borrow_mut().push(Action::WindowEvent {
+                actions.push(Action::WindowEvent {
                     window_id,
                     event: event.into(),
                     value,
@@ -213,7 +213,7 @@ fn render_execute_button(parent: &Element, output: &ExecuteConsoleOutput, ctx: &
                 push("set_raw_operation", op.clone());
             }
 
-            actions.borrow_mut().push(Action::Execute {
+            actions.push(Action::Execute {
                 peer_id: exec_peer_id.clone(),
                 handler_uri: uri,
                 operation: op,

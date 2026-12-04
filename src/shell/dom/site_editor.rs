@@ -65,7 +65,7 @@ fn on_confirmed_event(ctx: &DomCtx, el: &Element, confirm_msg: Option<String>, e
                 return;
             }
         }
-        actions.borrow_mut().push(Action::WindowEvent {
+        actions.push(Action::WindowEvent {
             window_id: wid,
             event: event.clone(),
             value: value.clone(),
@@ -194,7 +194,7 @@ fn create_block(ctx: &DomCtx) -> Element {
         ctx.listen(&create, "click", move |_| {
             let id = drafts.borrow().get("new_site_id").cloned().unwrap_or_default();
             let title = drafts.borrow().get("new_site_title").cloned().unwrap_or_default();
-            actions.borrow_mut().push(Action::WindowEvent {
+            actions.push(Action::WindowEvent {
                 window_id: wid,
                 event: EV_CREATE.to_string(),
                 value: format!("{id}\n{title}"),
@@ -313,7 +313,7 @@ fn add_controls(ctx: &DomCtx) -> Element {
         let event = event.to_string();
         ctx.listen(&btn, "click", move |_| {
             let value = drafts.borrow().get(field).cloned().unwrap_or_default();
-            actions.borrow_mut().push(Action::WindowEvent { window_id: wid, event: event.clone(), value });
+            actions.push(Action::WindowEvent { window_id: wid, event: event.clone(), value });
             drafts.borrow_mut().remove(field);
             rp();
         });
@@ -553,7 +553,7 @@ fn page_editor(
                 (title, body)
             };
             // Pack "{title}\n{body}" — the title is one line, the body follows.
-            actions.borrow_mut().push(Action::WindowEvent {
+            actions.push(Action::WindowEvent {
                 window_id: wid,
                 event: EV_SAVE_PAGE.to_string(),
                 value: format!("{}\n{}", title.replace('\n', " "), body),
@@ -617,7 +617,7 @@ fn page_editor(
                 return;
             }
             let to = drafts.borrow().get(&key).cloned().unwrap_or_default();
-            actions.borrow_mut().push(Action::WindowEvent {
+            actions.push(Action::WindowEvent {
                 window_id: wid,
                 event: EV_RENAME_PAGE.to_string(),
                 value: format!("{from}\n{}", to.replace('\n', " ")),

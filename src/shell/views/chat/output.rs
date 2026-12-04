@@ -52,6 +52,10 @@ pub struct ChatOutput {
     /// ran, so there is no verdict to carry. That is asserted rather than
     /// assumed (`no_establisher_and_a_network_verdict_are_never_both_shown`).
     pub reachability_advice: Option<crate::adapters::connectivity::reachability::Reachability>,
+    /// ⛔ The person took this conversation's share back (in Sharing), so the
+    /// other side cannot read what is written here. The window says so and
+    /// offers *share again*; opening the chat does not re-grant it (`B-193` R7).
+    pub taken_back: bool,
 }
 
 /// One other participant's reachability, as the header paints it.
@@ -84,12 +88,5 @@ pub struct ChatMessageView {
     /// (`views::display_name`). What the renderer paints — never the raw id.
     pub author_label: String,
     pub body: String,
-    /// Author send time, projected for the renderer. Not shown yet — the DOM
-    /// renderer paints author + body only; a timestamp / relative-time display
-    /// is the same §4.3 display-ordering debt noted in the handoff (`sent_at` is
-    /// a display heuristic, never a causal authority). Carried now so that pass
-    /// needs no model change.
-    #[allow(dead_code)]
-    pub sent_at: u64,
     pub mine: bool,
 }

@@ -30,7 +30,7 @@ pub struct FileTransferWindow {
 
 impl FileTransferWindow {
     pub fn new(window_id: WindowId, peer_id: String) -> Self {
-        let model = FileTransferModel::new(window_id, peer_id.clone());
+        let model = FileTransferModel::new(peer_id.clone());
         Self {
             window_id,
             peer_id,
@@ -187,7 +187,6 @@ impl FileTransferWindow {
     pub fn window_type() -> WindowType {
         WindowType {
             name: "File Transfer", // i18n-ignore — identity key; display via window.file_transfer
-            description: "Move files between this device and a paired peer", // i18n-ignore — dead_code
             scope: crate::shell::windowing::window::WindowScope::System,
             create: |id, peer_id, pm| {
                 let mut window = FileTransferWindow::new(id, peer_id.to_string());

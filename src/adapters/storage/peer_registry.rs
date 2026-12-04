@@ -115,7 +115,6 @@ impl PeerRecord {
             .expect("peer registry entity construction is infallible")
     }
 
-    #[allow(dead_code)] // Phase 2: peer-aware windows decode the roster here
     pub fn from_entity(entity: &Entity) -> Option<Self> {
         let value: ciborium::Value = ciborium::from_reader(entity.data.as_slice()).ok()?;
         let map = value.as_map()?;
@@ -280,7 +279,6 @@ impl PeerRegistry {
 
 /// Read the hosted-peer roster from the system peer's tree, sorted by
 /// peer id. The consumer surface windows migrate onto in Phase 2+.
-#[allow(dead_code)] // Phase 2: Peers/Connections/Key Manager read via this
 pub fn read_registry(peers: &Peers) -> Vec<PeerRecord> {
     let sys = peers.system_peer_id();
     let prefix = app_paths::peers_registry_prefix(app_paths::APP_ID, sys);

@@ -84,9 +84,10 @@ impl<T: StateRecord> WindowState<T> {
 
     /// ⭐ **Change the state**: `change` is applied to what is in the tree now (the default if nothing,
     /// or another window type's leftover, is there) and the result written bound to what was read.
-    /// Returns the [`Rewrite`] outcome; `NotYet` and `Refused` wrote nothing.
+    /// A state still being read is read awaited first ([`Peers::rewrite_act`]): the change is never
+    /// dropped, and never applied to a read that did not happen. `Refused` wrote nothing.
     pub fn update(&self, peers: &Peers, change: impl Fn(&mut T) + 'static) -> Rewrite {
-        peers.rewrite(&self.peer_id, self.path.clone(), move |now| {
+        peers.rewrite_act(&self.peer_id, self.path.clone(), move |now| {
             let mut state = match now {
                 None => T::default(),
                 Some(e) if e.entity_type != T::ENTITY_TYPE => T::default(),
@@ -184,15 +185,18 @@ mod tests {
         assert_eq!(peers.get_entity(&me, state.path()).map(|e| e.content_hash), Some(hash), "a record of ours was overwritten");
     }
 
-    /// A held body not read yet: the update writes nothing (`NotYet`, AP96).
+    /// A held body not read yet is never written over from a default (AP96): the update is read
+    /// awaited first and applied to what it reads (`Rewrite::Sent`, in flight), never dropped.
     #[tokio::test]
     async fn a_held_record_is_not_written_over() {
         let store = std::sync::Arc::new(crate::adapters::entity::writer_handle::tests::WaitsOnceStore::default());
         let (peers, me) = Peers::new_direct_over_store(store.clone());
         let state = WindowState::<Count>::for_window(&me, 10);
         let held = Count { n: 41 }.to_entity();
-        store.keep_on_medium(held.content_hash);
+        let hash = held.content_hash;
+        store.keep_on_medium(hash);
         peers.seed_write(&me, state.path().to_string(), held);
-        assert!(matches!(state.update(&peers, |c| c.n += 1), Rewrite::NotYet));
+        assert!(matches!(state.update(&peers, |c| c.n += 1), Rewrite::Sent));
+        assert_eq!(peers.entity_hash(&me, state.path()), Some(hash), "a default went over the held record");
     }
 }

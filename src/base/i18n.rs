@@ -721,6 +721,7 @@ pub const EN: &[(&str, Message)] = &[
     ("files.err_into_itself", Message::Simple("A folder can\u{2019}t go inside itself.")),
     ("files.err_not_folder", Message::Simple("{name} can\u{2019}t go inside a file.")),
     ("files.err_other", Message::Simple("Could not change {name}: {why}")),
+    ("files.err_changed", Message::Simple("{name} changed somewhere else while this was happening, so it was left as it is now. Nothing was lost. Have a look, then try again.")),
     ("files.kind_folder", Message::Simple("Folder")),
     ("files.kind_picture", Message::Simple("Picture")),
     ("files.kind_document", Message::Simple("Document")),
@@ -849,6 +850,7 @@ pub const EN: &[(&str, Message)] = &[
     ("files.stop_keeping", Message::Simple("Stop syncing")),
     ("files.stopped_keeping", Message::Simple("Stopped syncing. The folder and its files stay on this peer.")),
     ("files.share_failed", Message::Simple("Could not change who can see {name}: {why}")),
+    ("files.share_refused", Message::Simple("it kept changing while this was being saved, so nothing was changed. Try again")),
     ("files.folder_name", Message::Simple("What should this folder be called?")),
     ("files.folder_added", Message::Simple("Made the folder {name}.")),
     // ⛔ The degraded half of the same act, and it exists because `create_folder`
@@ -1206,6 +1208,11 @@ pub const EN: &[(&str, Message)] = &[
             (PluralCategory::One, "{n} path"),
             (PluralCategory::Other, "{n} paths"),
         ]),
+    ),
+    // Worker arm: the footer shows the mirror's path count with this beside it.
+    (
+        "entitytree.counts_mirrored",
+        Message::Simple("(mirrored in this tab, not the store's totals)"),
     ),
     (
         "entitytree.bytes",
@@ -1835,6 +1842,8 @@ pub const EN: &[(&str, Message)] = &[
     ("chat.start_by_id_placeholder", Message::Simple("…or paste a peer id, then Enter")),
     ("chat.invalid_peer_id", Message::Simple("Not a valid peer id — paste the peer’s full id.")),
     ("chat.leave", Message::Simple("Chat with someone else")),
+    ("chat.taken_back", Message::Simple("You stopped sharing this conversation, so they cannot read what you write here.")),
+    ("chat.share_again", Message::Simple("Share again")),
     (
         "chat.no_establisher",
         Message::Simple(
@@ -2489,6 +2498,9 @@ pub const EN: &[(&str, Message)] = &[
     ("storage.on_disk_sqlite", Message::Simple("On-disk (SQLite)")),
     ("storage.content_blobs", Message::Simple("Content-store blobs")),
     ("storage.live_paths", Message::Simple("Live tree paths")),
+    // ⛔ Worker arm (`B-193`, AP83): the only count there is the mirror's, so
+    // it is labelled as that and not as the store's blobs or paths.
+    ("storage.cached_paths", Message::Simple("Paths mirrored in this tab")),
     ("storage.live_bytes", Message::Simple("Live entity data")),
     ("storage.by_file_place", Message::Simple("Files, by File Manager place")),
     (
@@ -4131,7 +4143,6 @@ pub fn t(key: &str, args: &[(&str, &str)]) -> String {
 ///
 /// The plural half of the P1 string seam — unit-tested, with no non-test caller
 /// until the P4 extraction routes count strings (`"{n} peers"`) through it.
-#[allow(dead_code)] // P1 seam; first consumed at P4 (preserve the public surface).
 pub fn t_plural(key: &str, n: i64, args: &[(&str, &str)]) -> String {
     let active = active_id();
     let pseudo = resolve(active).pseudo;
@@ -4167,7 +4178,6 @@ pub fn t_plural(key: &str, n: i64, args: &[(&str, &str)]) -> String {
 ///
 /// An unknown locale falls through to the `en` rule — documented, not silent —
 /// until its own rule lands here.
-#[allow(dead_code)] // reached via t_plural (the plural seam); live once counts route through it.
 fn plural_category(locale_id: &str, n: i64) -> PluralCategory {
     use PluralCategory::*;
     let base = locale_id.split('-').next().unwrap_or(locale_id);

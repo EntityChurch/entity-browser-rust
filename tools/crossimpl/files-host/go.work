@@ -1,0 +1,27 @@
+// Their modules, used in place. Each one's own `replace` to entity-core-go
+// resolves relative to it, so the sibling layout every seat here has is the
+// only requirement.
+go 1.25.0
+
+use (
+	.
+	../../../../entity-workbench-go/entitysdk
+	../../../../entity-workbench-go/shellcmd
+	../../../../entity-workbench-go/shellboot
+	../../../../entity-workbench-go/shellpanel
+	../../../../entity-workbench-go/shell
+	../../../../entity-workbench-go/workbench
+	../../../../entity-workbench-go/programs
+	../../../../entity-workbench-go/console
+	../../../../entity-workbench-go/perfreview
+	../../../../entity-workbench-go/inspect
+	../../../../entity-workbench-go/publish
+	../../../../entity-workbench-go/entity-publish
+	../../../../entity-workbench-go/vcs
+	../../../../entity-workbench-go/entity-vcs
+	../../../../entity-workbench-go/fetch
+	../../../../entity-workbench-go/entity-fetch
+	../../../../entity-workbench-go/entity-seed-site
+	../../../../entity-workbench-go/entity-serve-cors
+	../../../../entity-workbench-go/avalonia/bridge
+)

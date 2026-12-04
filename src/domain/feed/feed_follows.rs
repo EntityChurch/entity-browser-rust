@@ -228,7 +228,7 @@ pub fn set_label(
 fn amend(peers: &Peers, our_peer_id: &str, subject: &str, change: impl Fn(&mut Follow) + 'static) {
     let path = app_paths::feed_follow_path(APP_ID, our_peer_id, subject);
     let subject = subject.to_string();
-    peers.rewrite(our_peer_id, path, move |now| {
+    peers.rewrite_act(our_peer_id, path, move |now| {
         let mut follow = match Follow::from_entity(now?) {
             Ok(f) => f,
             Err(_) => {

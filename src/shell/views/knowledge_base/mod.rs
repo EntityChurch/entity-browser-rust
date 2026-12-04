@@ -36,6 +36,13 @@ use crate::shell::windowing::window::{WindowId, WindowType, WindowView};
 
 use model::KnowledgeBaseModel;
 
+/// The article write of a save, as `Peers::put_and_wait` hands it out on each
+/// target (`Send` where the native test runtime spawns it).
+#[cfg(not(target_arch = "wasm32"))]
+type SaveFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>;
+#[cfg(target_arch = "wasm32")]
+type SaveFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>>>>;
+
 use crate::adapters::entity::window_watch::WindowWatch;
 
 /// Separator between title and content in the packed `save` event value.
@@ -70,7 +77,6 @@ impl KnowledgeBaseWindow {
     pub fn window_type() -> WindowType {
         WindowType {
             name: "Knowledge Base", // i18n-ignore — identity key; display via window.knowledge_base
-            description: "Browse, read, and edit knowledge articles", // i18n-ignore — dead_code
             scope: crate::shell::windowing::window::WindowScope::Peer,
             create: |id, peer_id, pm| {
                 let mut window = KnowledgeBaseWindow::new(id, peer_id.to_string());
@@ -178,17 +184,25 @@ impl WindowView for KnowledgeBaseWindow {
                 let title = parts.next().unwrap_or("").to_string();
                 let content = parts.next().unwrap_or("").to_string();
                 match self.model.prepare_save(title, content) {
-                    Ok((target_slug, article_path, article_entity)) => {
-                        // Build the article put_and_wait future from
-                        // the peers borrow before we drop it. The
-                        // future itself is 'static and can be moved
-                        // into spawn_local.
-                        let article_future = peers.put_and_wait(
-                            &self.peer_id,
-                            article_path,
-                            article_entity,
-                            500,
-                        );
+                    Ok((target_slug, article_path, article_entity, creates)) => {
+                        // Build the article future from the peers borrow
+                        // before we drop it. The future itself is 'static
+                        // and can be moved into spawn_local. A new article
+                        // is a CREATE: `Ok(false)` means a slug this window
+                        // had not heard of was taken, and it is not written
+                        // over (`B-193` risk 2).
+                        let article_future: SaveFuture = if creates {
+                            let create = peers.put_if_absent(&self.peer_id, article_path.clone(), article_entity, 500);
+                            Box::pin(async move {
+                                match create.await {
+                                    Ok(true) => Ok(()),
+                                    Ok(false) => Err(format!("{article_path} already holds an article; not written over")), // i18n-ignore — logged, never shown
+                                    Err(e) => Err(e),
+                                }
+                            })
+                        } else {
+                            peers.put_and_wait(&self.peer_id, article_path, article_entity, 500)
+                        };
 
                         // Transition view state in memory. Render sees
                         // ViewMode::Reader immediately; the cache
@@ -346,6 +360,26 @@ mod tests {
         assert_eq!(content, "# Hello\n\nThe body.");
 
         assert_eq!(window.model.state_snapshot().view_mode, ViewMode::Reader);
+    }
+
+    /// `B-193` risk 2: a new article titled like an existing one, which this
+    /// window has not heard of (no subscription runs here), is a create and
+    /// writes nothing over it.
+    #[tokio::test]
+    async fn a_new_article_does_not_write_over_an_existing_slug() {
+        let pm = pm();
+        let pid = pm.primary_peer_id().to_string();
+        let path = article_path(&pid, "setup");
+        pm.seed_write(&pid, path.clone(), encode_article("Setup", "the original"));
+        let mut window = KnowledgeBaseWindow::new(13, pid.clone());
+        window.model.initialize(&pm);
+
+        dispatch(&mut window, &pm, "new", "");
+        dispatch(&mut window, &pm, "save", &format!("Setup{}a newer one", SAVE_FIELD_SEP));
+        flush_writes().await;
+
+        let (_, content) = decode_article(&pm.get_entity(&pid, &path).unwrap());
+        assert_eq!(content, "the original", "a new article was written over an existing one");
     }
 
     #[test]

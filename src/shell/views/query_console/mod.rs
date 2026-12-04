@@ -35,7 +35,6 @@ impl QueryConsoleWindow {
     pub fn window_type() -> WindowType {
         WindowType {
             name: "Query Console", // i18n-ignore — identity key; display via window.query_console
-            description: "Find and count entities by type, path, and reference filters", // i18n-ignore — dead_code
             scope: crate::shell::windowing::window::WindowScope::Peer,
             create: |id, peer_id, pm| {
                 let mut window = QueryConsoleWindow::new(id, peer_id.to_string());

@@ -20,9 +20,9 @@ pub const DEMO_SITE_ID: &str = "demo";
 /// forgiving than the kiosk-like overlay. The overlay (`BootSurface::Site`) is
 /// reserved for the locked-kiosk posture (surface=site + `site_mode.locked`).
 // Native publish (`--window-type` default) + tests reference it; the wasm
-// runtime doesn't call it directly anymore (the old `Profile::Site` preset did),
-// so it reads as dead on wasm32 — keep it as the canonical name, don't inline it.
-#[allow(dead_code)]
+// runtime doesn't call it directly anymore (the old `Profile::Site` preset did) —
+// keep it as the canonical name, don't inline it.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))] // native-only: the publisher's `--window-type` default
 // identity key: a WindowType name, displayed via `window.<slug>`
 pub const SITE_BROWSER_WINDOW: &str = "Site Browser"; // i18n-ignore
 

@@ -363,7 +363,7 @@ pub async fn ensure_content(
             b
         }
     };
-    let chunks = crate::adapters::storage::asset_store::chunk_hashes_of(&blob)
+    let chunks = crate::adapters::storage::blob::chunk_hashes_of(&blob)
         .map_err(PollError::Decode)?;
     for ch in chunks {
         // No answer is not *not held*: fetching then is only a refetch of a

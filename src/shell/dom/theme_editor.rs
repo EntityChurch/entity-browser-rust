@@ -119,7 +119,7 @@ fn render_picker(parent: &Element, output: &ThemeEditorOutput, ctx: &DomCtx) {
             // No empty-name early-out: the model's validation reports
             // "theme name is empty" through the status line (D13 — a
             // click that does nothing is a silent no-op).
-            actions.borrow_mut().push(crate::shell::action::Action::WindowEvent {
+            actions.push(crate::shell::action::Action::WindowEvent {
                 window_id,
                 event: "create_theme".into(),
                 value: format!("{base}{SEP}{name}"),
@@ -259,7 +259,7 @@ fn render_editor(parent: &Element, editing: &EditingTheme, output: &ThemeEditorO
             for (token, value) in token_values(&card_ref) {
                 parts.push(format!("{token}={value}"));
             }
-            actions.borrow_mut().push(crate::shell::action::Action::WindowEvent {
+            actions.push(crate::shell::action::Action::WindowEvent {
                 window_id,
                 event: "save_theme".into(),
                 value: parts.join(SEP),

@@ -505,7 +505,7 @@ impl EntityApp {
                     // S5 write-refresh: the file just landed — re-list the share
                     // so it shows up without the user hitting Refresh.
                     if let Some((sink, repaint)) = &refresh_handle {
-                        sink.borrow_mut().push(crate::shell::action::Action::WindowEvent {
+                        sink.push(crate::shell::action::Action::WindowEvent {
                             window_id,
                             event: "ft_refresh".into(),
                             value: String::new(),

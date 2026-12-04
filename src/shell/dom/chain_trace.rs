@@ -1,11 +1,9 @@
 //! Chain Trace DOM renderer — pure consumer of
 //! [`ChainTraceOutput`](crate::shell::views::chain_trace::output::ChainTraceOutput).
 
-use std::cell::RefCell;
-use std::rc::Rc;
-
 use wasm_bindgen::JsCast;
 
+use crate::base::inbox::Inbox;
 use crate::shell::action::Action;
 use crate::shell::dom::theme;
 use crate::shell::dom::util::{self, DomCtx};
@@ -54,7 +52,7 @@ fn render_input_row(parent: &Element, output: &ChainTraceOutput, ctx: &DomCtx) {
     let repaint = ctx.repaint.clone();
     let field_id_for_click = field_id.clone();
     let initial_for_click = output.chain_id.clone();
-    let actions_ref: Rc<RefCell<Vec<Action>>> = actions;
+    let actions_ref: Inbox<Action> = actions;
     util::listen(
         &button,
         "click",
@@ -64,7 +62,7 @@ fn render_input_row(parent: &Element, output: &ChainTraceOutput, ctx: &DomCtx) {
                 .get(&field_id_for_click)
                 .cloned()
                 .unwrap_or_else(|| initial_for_click.clone());
-            actions_ref.borrow_mut().push(Action::WindowEvent {
+            actions_ref.push(Action::WindowEvent {
                 window_id,
                 event: "set_chain_id".into(),
                 value,
@@ -94,7 +92,7 @@ fn render_input_row(parent: &Element, output: &ChainTraceOutput, ctx: &DomCtx) {
                 .get(&field_id_for_enter)
                 .cloned()
                 .unwrap_or_else(|| initial_for_enter.clone());
-            actions2.borrow_mut().push(Action::WindowEvent {
+            actions2.push(Action::WindowEvent {
                 window_id,
                 event: "set_chain_id".into(),
                 value,

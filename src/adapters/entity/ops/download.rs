@@ -42,13 +42,13 @@ pub fn materialize(result: &HandlerResult) -> Result<Vec<u8>, String> {
         .included
         .keys()
         .find(|h| {
-            crate::adapters::entity::writer_handle::poll_now(blob_chunk_hashes_async(&store, h)).is_some_and(|r| r.is_ok())
+            crate::adapters::storage::blob::poll_now(blob_chunk_hashes_async(&store, h)).is_some_and(|r| r.is_ok())
         })
         .copied()
         .ok_or_else(|| "no content blob in read response".to_string())?;
 
     // A scratch memory store: the awaited reassembly answers at once (K-57).
-    let bytes = crate::adapters::entity::writer_handle::poll_now(entity_content::reassemble_async(&store, &blob_hash))
+    let bytes = crate::adapters::storage::blob::poll_now(entity_content::reassemble_async(&store, &blob_hash))
         .ok_or_else(|| "reassembly over a scratch store would wait".to_string())?
         .map_err(|e| {
         format!(
