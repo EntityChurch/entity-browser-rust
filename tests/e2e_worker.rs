@@ -2377,6 +2377,575 @@ async fn typing_in_a_search_box_keeps_its_focus() -> Result<(), Box<dyn std::err
     Ok(())
 }
 
+/// Where the column is, and whether `title`'s window shows in it.
+const COLUMN_JS: &str = r#"
+    const [title, field] = arguments;
+    const layer = document.getElementById('dom-layer');
+    const root = layer.shadowRoot || layer;
+    const area = root.querySelector('.window-area');
+    if (!area) return { ok: false, why: 'no-area' };
+    const a = area.getBoundingClientRect();
+    let shows = null, focused = null;
+    for (const sec of root.querySelectorAll('section.window')) {
+        const h3 = sec.querySelector('header h3');
+        if (!h3 || h3.textContent.trim() !== title) continue;
+        const r = sec.getBoundingClientRect();
+        shows = r.bottom > a.top && r.top < a.bottom;
+        const box = field ? sec.querySelector(`[data-field="${field}"]`) : null;
+        focused = !!box && root.activeElement === box;
+    }
+    return { ok: true, top: area.scrollTop, scrollable: area.scrollHeight - area.clientHeight,
+             layout: root.querySelector('.window-manager')?.getAttribute('data-layout'),
+             shows, focused };
+"#;
+
+/// Switch the language through Settings' real control: every open window
+/// rebuilds (`force_all`), the same full pass an async read landing anywhere
+/// causes (`body_copy::generation`).
+async fn rebuild_every_window(client: &Client, lang: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let r = client
+        .execute(
+            r#"
+            const [lang] = arguments;
+            const layer = document.getElementById('dom-layer');
+            const root = layer.shadowRoot || layer;
+            const s = root.querySelector('select[name^="language-"]');
+            if (!s) return 'no-select';
+            s.value = lang;
+            s.dispatchEvent(new Event('change', { bubbles: true }));
+            return 'changed';
+            "#,
+            vec![lang.into()],
+        )
+        .await?;
+    assert_eq!(r.as_str(), Some("changed"), "the Settings language control must be on screen");
+    sleep(Duration::from_millis(1500)).await;
+    Ok(())
+}
+
+/// `B-237`: **nothing but the person moves the column.** A window rebuild put
+/// focus back with a plain `focus()`, which scrolls every ancestor — so a search
+/// box the person had scrolled away from, or the Shell's prompt after they had
+/// clicked elsewhere, pulled the column to it whenever anything rebuilt (and an
+/// async read landing anywhere rebuilds every window).
+#[tokio::test(flavor = "current_thread")]
+async fn a_rebuild_never_moves_the_column() -> Result<(), Box<dyn std::error::Error>> {
+    let (client, _server) = setup().await?;
+    client.set_window_size(1200, 760).await?;
+    let url = format!("http://localhost:{}/?worker=0&log=trace", http_server_port());
+    client.goto(&url).await?;
+    wipe_all_storage(&client).await?;
+    client.goto(&url).await?;
+    wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+    // Newest first: the first spawned sit lowest, below the fold.
+    for w in ["+ Apps", "+ Shell", "+ Entity Tree", "+ Access Log", "+ Settings"] {
+        spawn_window_labeled(&client, w).await?;
+    }
+    sleep(Duration::from_millis(1200)).await;
+    let read = |title: &'static str, field: &'static str| {
+        let c = client.clone();
+        async move { c.execute(COLUMN_JS, vec![title.into(), field.into()]).await }
+    };
+    let set_top = |top: i64| {
+        let c = client.clone();
+        async move {
+            c.execute(
+                r#"const layer = document.getElementById('dom-layer');
+                   const root = layer.shadowRoot || layer;
+                   root.querySelector('.window-area').scrollTop = arguments[0];"#,
+                vec![top.into()],
+            )
+            .await
+        }
+    };
+
+    // ── Leg 1: the person's field keeps focus off-screen, and the column stays.
+    let focus = client
+        .execute(
+            r#"const layer = document.getElementById('dom-layer');
+               const root = layer.shadowRoot || layer;
+               for (const sec of root.querySelectorAll('section.window')) {
+                   if (sec.querySelector('header h3')?.textContent.trim() !== 'Apps') continue;
+                   const box = sec.querySelector('[data-field="apps-search"]');
+                   if (!box) return 'no-box';
+                   box.focus({ preventScroll: true });
+                   return root.activeElement === box ? 'focused' : 'not-focused';
+               }
+               return 'no-window';"#,
+            vec![],
+        )
+        .await?;
+    assert_eq!(focus.as_str(), Some("focused"), "staging: could not focus Apps' search box");
+    set_top(0).await?;
+    let before = read("Apps", "apps-search").await?;
+    assert_eq!(before["layout"], "scroll", "staging: the cold layout must be the scrolling column: {before}");
+    assert!(before["scrollable"].as_f64().unwrap_or(0.0) > 200.0, "staging: the column does not scroll, so nothing can move it: {before}");
+    assert_eq!(before["shows"], false, "staging: Apps must be below the fold, or a jump to it is invisible: {before}");
+    rebuild_every_window(&client, "es").await?;
+    let after = read("Apps", "apps-search").await?;
+    assert_eq!(after["top"].as_f64(), Some(0.0), "a rebuild scrolled the column to the field holding focus. Before {before}, after {after}");
+    assert_eq!(after["focused"], true, "the search box must keep its focus across the rebuild (11-16): {after}");
+    rebuild_every_window(&client, "en").await?;
+
+    // ── Leg 2: nobody holds focus (the person clicked a tile or blank space).
+    client
+        .execute(
+            r#"const layer = document.getElementById('dom-layer');
+               const root = layer.shadowRoot || layer;
+               root.activeElement?.blur();"#,
+            vec![],
+        )
+        .await?;
+    set_top(0).await?;
+    let before = read("Shell", "shell-input").await?;
+    assert_eq!(before["shows"], false, "staging: the Shell must be below the fold: {before}");
+    rebuild_every_window(&client, "es").await?;
+    let after = read("Shell", "shell-input").await?;
+    assert_eq!(after["top"].as_f64(), Some(0.0), "a rebuild took focus for the Shell's prompt and scrolled the column to it. Before {before}, after {after}");
+    assert_eq!(after["focused"], false, "the Shell took focus the person had left: {after}");
+    rebuild_every_window(&client, "en").await?;
+    client.close().await.ok();
+    Ok(())
+}
+
+/// ⭐ S9 (`B-239`): a window narrower than `theme::NARROW_CONTENT_PX` shows a
+/// shared table as one labelled card per record — and a wide one keeps the
+/// dense table. The Peers roster is the subject: it always has the system
+/// peer, a 5-column table with a long id, and it was a hand-built table until
+/// 2026-12-01. The window is narrowed by setting its content's width, which
+/// is what a container query reads; the browser's own size is not touched
+/// (headless Firefox clamps it near 500 px). Red on the old body: the rows
+/// stay `table-row` and the cells carry no `data-label`.
+#[tokio::test(flavor = "current_thread")]
+async fn a_narrow_window_stacks_its_tables_as_labelled_cards() -> Result<(), Box<dyn std::error::Error>> {
+    let (client, _server) = setup().await?;
+    let url = format!("http://localhost:{}/?log=trace", http_server_port());
+    client.goto(&url).await?;
+    wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+    assert_eq!(click_spawn_btn(&client, "+ Peers").await?, "clicked", "couldn't open Peers");
+    let probe = |width: &str| format!(r#"
+        const layer = document.getElementById('dom-layer');
+        const root = layer.shadowRoot || layer;
+        let sec = null;
+        for (const s of root.querySelectorAll('section.window')) if (s.querySelector('table.peer-table')) {{ sec = s; break; }}
+        if (!sec) return {{ state: 'no-table' }};
+        const content = sec.querySelector('.window-content');
+        content.style.width = '{width}';
+        const wrap = sec.querySelector('.eb-table-wrap');
+        const row = [...sec.querySelectorAll('table.eb-table tbody tr')].find(r => !r.classList.contains('peer-group'));
+        if (!row) return {{ state: 'no-row' }};
+        const cell = row.querySelector('td');
+        const out = {{
+            state: 'ok',
+            display: getComputedStyle(row).display,
+            label: cell.getAttribute('data-label'),
+            before: getComputedStyle(cell, '::before').content,
+            overflow: wrap.scrollWidth - wrap.clientWidth,
+            pageOverflow: content.scrollWidth - content.clientWidth,
+        }};
+        content.style.width = '';
+        return out;
+    "#);
+    let narrow = poll_json(&client, &probe("360px"), ASYNC_ROUND_TRIP_BUDGET, |v| v["state"].as_str() == Some("ok")).await?;
+    println!("  narrow: {narrow}");
+    assert_eq!(narrow["state"].as_str(), Some("ok"), "no Peers table to measure: {narrow}");
+    assert_eq!(narrow["display"].as_str(), Some("block"), "at 360 px the rows are still table rows — the table did not stack: {narrow}");
+    assert!(narrow["label"].as_str().is_some_and(|l| !l.is_empty()), "a cell carries no data-label — the card cannot name its value: {narrow}");
+    assert!(narrow["before"].as_str().is_some_and(|b| b.len() > 2 && b != "none"), "the cell's label is not drawn above it: {narrow}");
+    assert!(narrow["overflow"].as_i64().unwrap_or(1) <= 0, "the narrow table still scrolls sideways: {narrow}");
+    assert!(narrow["pageOverflow"].as_i64().unwrap_or(1) <= 0, "the narrow window's content is wider than the window: {narrow}");
+    let wide = poll_json(&client, &probe("900px"), ASYNC_ROUND_TRIP_BUDGET, |v| v["state"].as_str() == Some("ok")).await?;
+    println!("  wide: {wide}");
+    assert_eq!(wide["display"].as_str(), Some("table-row"), "at 900 px the table must stay dense (S7): {wide}");
+    client.close().await.ok();
+    Ok(())
+}
+
+/// ⭐ S9's sweep (`B-239`): EVERY window, at every phone width, fits.
+///
+/// The palette is read live, so a new window rides this gate without an edit
+/// (the same discovery as `worker_boots_and_opens_all_windows`). Each window is
+/// narrowed by setting its `section`'s width — what the container queries read;
+/// headless Firefox will not make the browser itself phone-wide — and at each of
+/// `PHONE_WIDTHS` four facts are read:
+///
+/// - **sideways** — the window or its content scrolls sideways;
+/// - **sticks out** — an element's right edge passes the window's, outside any
+///   scroller that owns it (reported at the outermost such element only);
+/// - **crushed** — text of four or more characters squeezed narrower than 2.5
+///   of its own `em`s and taller than 2.5 lines: the *column of single letters*;
+/// - **scrollers** — an inner element that scrolls sideways. Listed, never
+///   failed: a meter strip or a code block may scroll by design (S9).
+///
+/// The first three fail the gate. Each finding names the window, the width and
+/// the element, so the report is the work list.
+#[tokio::test(flavor = "current_thread")]
+async fn every_window_fits_a_phone() -> Result<(), Box<dyn std::error::Error>> {
+    const PHONE_WIDTHS: [u32; 4] = [320, 360, 390, 430];
+    let (client, _server) = setup().await?;
+    let url = format!("http://localhost:{}/?worker=0&log=trace", http_server_port());
+    client.goto(&url).await?;
+    wipe_all_storage(&client).await?;
+    client.goto(&url).await?;
+    wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+
+    let labels: Vec<String> = client
+        .execute(
+            r#"const layer = document.getElementById('dom-layer');
+               const root = layer.shadowRoot || layer;
+               return [...root.querySelectorAll('button.spawn-btn')]
+                   .map(b => b.textContent.trim()).filter(t => t.startsWith('+ ')).map(t => t.slice(2));"#,
+            vec![],
+        )
+        .await?
+        .as_array()
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+        .unwrap_or_default();
+    assert!(labels.len() >= 20, "the palette listed only {} windows: {labels:?}", labels.len());
+
+    const MEASURE: &str = r#"
+        const [label, widths] = arguments;
+        const layer = document.getElementById('dom-layer');
+        const root = layer.shadowRoot || layer;
+        window.__phoneSeen = window.__phoneSeen || new Set();
+        const sec = [...root.querySelectorAll('section.window')].find(s => !window.__phoneSeen.has(s));
+        if (!sec) return { state: 'no-new-window' };
+        for (const s of root.querySelectorAll('section.window')) window.__phoneSeen.add(s);
+        const title = sec.querySelector('header h3')?.textContent.trim() || label;
+        const describe = el => {
+            let d = el.tagName.toLowerCase();
+            if (el.classList.length) d += '.' + [...el.classList].slice(0, 3).join('.');
+            const f = el.getAttribute('data-field'); if (f) d += `[data-field=${f}]`;
+            const t = (el.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 40);
+            return t ? `${d} "${t}"` : d;
+        };
+        const scrollsX = el => { const o = getComputedStyle(el).overflowX; return o === 'auto' || o === 'scroll'; };
+        const saved = sec.getAttribute('style') || '';
+        const out = { state: 'ok', title, widths: {} };
+        for (const w of widths) {
+            sec.setAttribute('style', saved + `;width:${w}px;max-width:${w}px;min-width:0;flex:0 0 auto`);
+            const sr = sec.getBoundingClientRect();
+            const content = sec.querySelector('.window-content') || sec;
+            const fails = [], scrollers = [];
+            if (sec.scrollWidth - sec.clientWidth > 1) fails.push(`sideways: the window, by ${sec.scrollWidth - sec.clientWidth}px`);
+            if (content !== sec && content.scrollWidth - content.clientWidth > 1)
+                fails.push(`sideways: the content, by ${content.scrollWidth - content.clientWidth}px`);
+            const out_of = new Set();
+            for (const el of sec.querySelectorAll('*')) {
+                const r = el.getBoundingClientRect();
+                if (!r.width || !r.height) continue;
+                if (el !== content && scrollsX(el) && el.scrollWidth - el.clientWidth > 1) {
+                    scrollers.push(`${describe(el)} (+${el.scrollWidth - el.clientWidth}px)`);
+                }
+                let owned = false;
+                for (let p = el.parentElement; p && p !== sec; p = p.parentElement) {
+                    if (p !== content && scrollsX(p)) { owned = true; break; }
+                }
+                if (!owned && r.right > sr.right + 1) {
+                    out_of.add(el);
+                    if (!out_of.has(el.parentElement)) fails.push(`sticks out: ${describe(el)} by ${Math.round(r.right - sr.right)}px`);
+                }
+                const own = [...el.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent.trim()).join('');
+                if (own.length >= 4) {
+                    const cs = getComputedStyle(el);
+                    const em = parseFloat(cs.fontSize) || 14;
+                    const lh = parseFloat(cs.lineHeight) || em * 1.3;
+                    if (r.width < em * 2.5 && r.height > lh * 2.5) fails.push(`crushed: ${describe(el)} at ${Math.round(r.width)}px wide`);
+                }
+            }
+            out.widths[w] = { actual: Math.round(sr.width), fails, scrollers };
+        }
+        sec.setAttribute('style', saved);
+        return out;
+    "#;
+
+    let mut failing: Vec<String> = Vec::new();
+    for name in &labels {
+        if click_spawn_btn(&client, &format!("+ {name}")).await? != "clicked" {
+            failing.push(format!("{name}: could not open"));
+            continue;
+        }
+        sleep(Duration::from_millis(900)).await;
+        let report = client
+            .execute(MEASURE, vec![serde_json::json!(name), serde_json::json!(PHONE_WIDTHS)])
+            .await?;
+        if report["state"].as_str() != Some("ok") {
+            println!("  {name}: {report}");
+            continue;
+        }
+        let title = report["title"].as_str().unwrap_or(name);
+        for w in PHONE_WIDTHS {
+            let at = &report["widths"][w.to_string()];
+            let fails: Vec<&str> = at["fails"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).collect()).unwrap_or_default();
+            let scrollers: Vec<&str> = at["scrollers"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).collect()).unwrap_or_default();
+            println!("  {title} @{w} (actual {}): {} failing, {} scrolling", at["actual"], fails.len(), scrollers.len());
+            for f in &fails { println!("      ✗ {f}"); failing.push(format!("{title} @{w}: {f}")); }
+            for s in &scrollers { println!("      ↔ {s}"); }
+        }
+    }
+    client.close().await.ok();
+    assert!(failing.is_empty(), "{} finding(s) at phone widths:\n{}", failing.len(), failing.join("\n"));
+    Ok(())
+}
+
+/// ONE PRESS ON GROW MAKES THE BOTTOM WINDOW HALF A SCREEN TALLER, AND ITS BOTTOM
+/// STAYS IN VIEW (BACKLOG B-240).
+///
+/// The grip gains only the pixels left below it, so the last window in the column
+/// took many drags, each ending with the grip off-screen. What each step proves:
+///
+///  1. in the column (`stack`) the height button shows and the width one does not;
+///  2. one press adds half the viewport's height (the grip's own action), and once
+///     the smooth scroll settles the window's bottom edge is inside the window
+///     area — **red with `reveal_far_edge_after_frame` removed** (the bottom sits
+///     below the area);
+///  3. in `rows` it is the width button that shows, and a press widens the window
+///     by half of what the row shows.
+#[tokio::test(flavor = "current_thread")]
+async fn one_press_on_grow_makes_the_bottom_window_half_a_screen_taller_and_keeps_its_bottom_in_view(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (client, _server) = setup().await?;
+    let url = format!("http://localhost:{}/?worker=0&log=trace", http_server_port());
+    client.goto(&url).await?;
+    wipe_all_storage(&client).await?;
+    client.goto(&url).await?;
+    wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+    for w in ["+ Settings", "+ File Manager", "+ Shell"] {
+        spawn_window_labeled(&client, w).await?;
+        sleep(Duration::from_millis(600)).await;
+    }
+
+    const PROBE: &str = r#"
+        const layer = document.getElementById('dom-layer');
+        const root = layer.shadowRoot || layer;
+        const sec = Array.from(root.querySelectorAll('section.window'))
+            .find(s => { const h = s.querySelector('header h3'); return h && h.textContent.trim() === 'Shell'; });
+        if (!sec) return { window: false };
+        const shown = a => { const b = sec.querySelector(`[data-field="window-grow"][data-axis="${a}"]`);
+            return !!b && getComputedStyle(b).display !== 'none'; };
+        const area = sec.parentElement.getBoundingClientRect();
+        const r = sec.getBoundingClientRect();
+        return { window: true, y: shown('y'), x: shown('x'), h: sec.offsetHeight, w: sec.offsetWidth,
+            bottom: r.bottom, area_bottom: area.bottom, area_w: sec.parentElement.clientWidth,
+            vh: innerHeight, layout: root.querySelector('.window-manager')?.getAttribute('data-layout') };
+    "#;
+    let press = |axis: &'static str| {
+        let c = client.clone();
+        async move {
+            c.execute(&format!(r#"
+                const layer = document.getElementById('dom-layer');
+                const root = layer.shadowRoot || layer;
+                const sec = Array.from(root.querySelectorAll('section.window'))
+                    .find(s => {{ const h = s.querySelector('header h3'); return h && h.textContent.trim() === 'Shell'; }});
+                const b = sec && sec.querySelector('[data-field="window-grow"][data-axis="{axis}"]');
+                if (!b) return 'no-button';
+                b.click(); return 'clicked';"#), vec![]).await
+        }
+    };
+
+    // ── 1
+    let before = poll_json(&client, PROBE, ASYNC_ROUND_TRIP_BUDGET, |v| v.get("window") == Some(&serde_json::Value::Bool(true))).await?;
+    println!("  column, before: {before}");
+    assert_eq!(before.get("y").and_then(|b| b.as_bool()), Some(true), "no Grow (height) in the column: {before}");
+    assert_eq!(before.get("x").and_then(|b| b.as_bool()), Some(false), "a width Grow shows in the column: {before}");
+
+    // ── 2
+    let h0 = before["h"].as_f64().unwrap_or(0.0);
+    let want = h0 + before["vh"].as_f64().unwrap_or(0.0) / 2.0;
+    assert_eq!(press("y").await?.as_str(), Some("clicked"));
+    let grown = poll_json(&client, PROBE, ASYNC_ROUND_TRIP_BUDGET, |v| {
+        v["h"].as_f64().is_some_and(|h| (h - want).abs() <= 3.0)
+    }).await?;
+    sleep(Duration::from_millis(1200)).await; // the smooth scroll settles
+    let settled = client.execute(PROBE, vec![]).await?;
+    println!("  column, after one press (want {want}): {grown} → {settled}");
+    assert!(grown["h"].as_f64().is_some_and(|h| (h - want).abs() <= 3.0),
+        "one press did not add half a screen ({h0} → want {want}): {grown}");
+    assert!(settled["bottom"].as_f64().zip(settled["area_bottom"].as_f64()).is_some_and(|(b, a)| b <= a + 1.0),
+        "the grown window's bottom is out of view: {settled}");
+
+    // ── 3: rows
+    let picked = client.execute(r#"const layer = document.getElementById('dom-layer');
+        const root = layer.shadowRoot || layer;
+        const hit = [...root.querySelectorAll('input[type=radio]')].find(r => r.value === 'rows');
+        if (!hit) return 'no-radio'; hit.click(); return 'picked';"#, vec![]).await?;
+    assert_eq!(picked.as_str(), Some("picked"), "staging: no rows radio in Settings");
+    let row = poll_json(&client, PROBE, ASYNC_ROUND_TRIP_BUDGET, |v| v["layout"].as_str() == Some("row")).await?;
+    println!("  row, before: {row}");
+    assert_eq!(row.get("x").and_then(|b| b.as_bool()), Some(true), "no Grow (width) in the row: {row}");
+    assert_eq!(row.get("y").and_then(|b| b.as_bool()), Some(false), "a height Grow shows in the row: {row}");
+    let w0 = row["w"].as_f64().unwrap_or(0.0);
+    assert_eq!(press("x").await?.as_str(), Some("clicked"));
+    let wider = poll_json(&client, PROBE, ASYNC_ROUND_TRIP_BUDGET, |v| v["w"].as_f64().is_some_and(|w| w > w0 + 20.0)).await?;
+    println!("  row, after one press: {wider}");
+    let want_w = w0 + row["area_w"].as_f64().unwrap_or(0.0) / 2.0;
+    assert!(wider["w"].as_f64().is_some_and(|w| (w - want_w).abs() <= 3.0),
+        "one press did not widen the window by half the row ({w0} → want {want_w}): {wider}");
+    client.close().await.ok();
+    Ok(())
+}
+
+/// Rests the driver's pointer on the focused window's ⊞ toggle — arranging.
+async fn hover_split_toggle(client: &Client) -> Result<(), Box<dyn std::error::Error>> {
+    use fantoccini::actions::{InputSource, MouseActions, PointerAction};
+    let at = client
+        .execute(
+            r#"const layer = document.getElementById('dom-layer');
+               const root = layer.shadowRoot || layer;
+               const sec = root.querySelector('section.window[data-slot-focus]');
+               const t = sec && sec.querySelector('.split-toggle');
+               if (!t) return null;
+               const r = t.getBoundingClientRect();
+               return { x: r.x + r.width / 2, y: r.y + r.height / 2 };"#,
+            vec![],
+        )
+        .await?;
+    let (x, y) = (
+        at.get("x").and_then(|v| v.as_f64()).ok_or("no ⊞ toggle on the focused window")?,
+        at.get("y").and_then(|v| v.as_f64()).ok_or("no ⊞ toggle on the focused window")?,
+    );
+    let seq = MouseActions::new("mouse".to_string())
+        .then(PointerAction::MoveTo { duration: None, x, y });
+    client.perform_actions(seq).await?;
+    sleep(Duration::from_millis(200)).await;
+    Ok(())
+}
+
+/// `B-241`: in desks, the focused slot's ring is an outline on the window's own
+/// section, and maximize is CSS on that same section — so the ring framed the
+/// whole screen around a maximized app.
+#[tokio::test(flavor = "current_thread")]
+async fn a_maximized_window_wears_no_desk_ring() -> Result<(), Box<dyn std::error::Error>> {
+    let (client, _server) = setup().await?;
+    let url = format!("http://localhost:{}/?worker=0&log=trace", http_server_port());
+    client.goto(&url).await?;
+    wipe_all_storage(&client).await?;
+    client.goto(&url).await?;
+    wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+    spawn_window_labeled(&client, "+ Settings").await?;
+    sleep(Duration::from_millis(900)).await;
+    let picked = client
+        .execute(
+            r#"const layer = document.getElementById('dom-layer');
+               const root = layer.shadowRoot || layer;
+               const hit = [...root.querySelectorAll('input[type=radio]')].find(r => r.value === 'desks');
+               if (!hit) return 'no-radio';
+               hit.click();
+               return 'picked';"#,
+            vec![],
+        )
+        .await?;
+    assert_eq!(picked.as_str(), Some("picked"), "staging: no desks radio in Settings");
+    sleep(Duration::from_millis(1500)).await;
+    let ring = |press: bool| {
+        let c = client.clone();
+        async move {
+            c.execute(
+                r#"const [press] = arguments;
+                   const layer = document.getElementById('dom-layer');
+                   const root = layer.shadowRoot || layer;
+                   const sec = root.querySelector('section.window[data-slot-focus]');
+                   if (!sec) return { ok: false, why: 'no focused window',
+                       layout: root.querySelector('.window-manager')?.getAttribute('data-layout') };
+                   if (press) {
+                       const b = [...sec.querySelectorAll('button.winctl')].find(b => b.textContent.trim() === '▢');
+                       if (!b) return { ok: false, why: 'no maximize button' };
+                       b.click();
+                   }
+                   return { ok: true, maximized: sec.classList.contains('maximized'),
+                            outline: getComputedStyle(sec).outlineStyle };"#,
+                vec![press.into()],
+            )
+            .await
+        }
+    };
+    // `B-249`: the ring shows only while arranging — a ⊞ control under the
+    // pointer. Idle first, then hovered with the driver (`:hover` needs a real
+    // pointer; a script cannot set it).
+    let idle = ring(false).await?;
+    assert_eq!(idle["outline"], "none", "the desk ring shows while nobody is arranging (B-249): {idle}");
+    hover_split_toggle(&client).await?;
+    let tiled = ring(false).await?;
+    assert_eq!(tiled["outline"], "solid", "staging: hovering ⊞ shows no ring, so its absence below proves nothing: {tiled}");
+    ring(true).await?;
+    sleep(Duration::from_millis(1200)).await;
+    hover_split_toggle(&client).await?;
+    let max = ring(false).await?;
+    assert_eq!(max["maximized"], true, "staging: the window did not maximize: {max}");
+    assert_eq!(max["outline"], "none", "the desk ring is drawn around a maximized window: {max}");
+    client.close().await.ok();
+    Ok(())
+}
+
+/// ⭐ `B-238`: a picked app that is not here yet SAYS so — the grid it was
+/// picked from is never drawn again while it loads.
+///
+/// The Worker arm is the subject because there the payload is warmed with an
+/// await, so at least one render sees the app picked and its bytes not yet
+/// read — the render that used to draw the unchanged grid. A `MutationObserver`
+/// installed before the click records what each rebuild of the Apps window
+/// drew (`grid` = the chip row, `opening` = `[data-field=app-opening]`,
+/// `frame` = the sandboxed iframe) until the frame mounts. Red on the old body:
+/// a `grid` after the click and before the frame.
+#[tokio::test(flavor = "current_thread")]
+async fn a_picked_app_says_it_is_opening_and_never_redraws_the_grid() -> Result<(), Box<dyn std::error::Error>> {
+    let (client, _server) = setup().await?;
+    let url = format!("http://localhost:{}/?worker=1&log=trace", http_server_port());
+    client.goto(&url).await?;
+    wipe_all_storage(&client).await?;
+    client.goto(&url).await?;
+    wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+    spawn_window_labeled(&client, "+ Apps").await?;
+    poll_json(&client, READ_APPS_JS, ASYNC_ROUND_TRIP_BUDGET, |v| {
+        v["cards"].as_array().is_some_and(|c| c.iter().any(|s| s.as_str().is_some_and(|s| s.contains("Release Probe"))))
+    })
+    .await?;
+    let clicked = client
+        .execute(
+            r#"const layer = document.getElementById('dom-layer');
+               const root = layer.shadowRoot || layer;
+               const sec = [...root.querySelectorAll('section.window')]
+                   .find(s => s.querySelector('header h3')?.textContent.trim() === 'Apps');
+               if (!sec) return 'no-apps-window';
+               const states = window.__openStates = [];
+               const read = () => sec.querySelector('iframe[sandbox]') ? 'frame'
+                   : sec.querySelector('[data-field="app-opening"]') ? 'opening'
+                   : sec.querySelector('button[data-chip]') ? 'grid' : 'other';
+               const t0 = performance.now();
+               window.__openTimes = [];
+               new MutationObserver(() => {
+                   const s = read();
+                   if (states[states.length - 1] !== s) {
+                       states.push(s);
+                       window.__openTimes.push(`${s}@${Math.round(performance.now() - t0)}ms`);
+                   }
+               }).observe(sec, { childList: true, subtree: true });
+               const card = [...sec.querySelectorAll('button')]
+                   .find(b => !b.hasAttribute('data-chip') && b.textContent.includes('Release Probe'));
+               if (!card) return 'no-card';
+               card.click();
+               return 'clicked';"#,
+            vec![],
+        )
+        .await?;
+    assert_eq!(clicked.as_str(), Some("clicked"), "could not pick Release Probe: {clicked}");
+    let seen = poll_json(&client, "return window.__openStates || [];", ASYNC_ROUND_TRIP_BUDGET, |v| {
+        v.as_array().is_some_and(|a| a.iter().any(|s| s == "frame"))
+    })
+    .await?;
+    println!("  what each rebuild drew after the click: {seen}");
+    // The first leg (`B-238`: measure before building more): how long the tap
+    // goes unanswered, and how long the app takes to mount.
+    println!("  when: {}", client.execute("return window.__openTimes || [];", vec![]).await?);
+    let states: Vec<&str> = seen.as_array().map(|a| a.iter().filter_map(|s| s.as_str()).collect()).unwrap_or_default();
+    let until_frame: Vec<&str> = states.iter().copied().take_while(|s| *s != "frame").collect();
+    assert!(states.contains(&"frame"), "the app never mounted: {states:?}");
+    assert!(!until_frame.contains(&"grid"),
+        "the picked app's window drew the grid again while it loaded — a press that looks like nothing happened: {states:?}");
+    client.close().await.ok();
+    Ok(())
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_release_read_app_runs_on_the_direct_arm() -> Result<(), Box<dyn std::error::Error>> {
     let (client, _server) = setup().await?;
@@ -2466,7 +3035,9 @@ async fn a_release_read_app_runs_on_the_direct_arm() -> Result<(), Box<dyn std::
             if (!h3 || h3.textContent.trim() !== 'Apps') continue;
             const fr = sec.querySelector('iframe[sandbox]');
             const chips = sec.querySelectorAll('button[data-chip]').length;
-            if (!fr) return { settled: chips === 0, found: false, text: (sec.innerText || '') };
+            // *Opening…* (`B-238`) has no chips either, and is a wait, not an outcome.
+            const opening = !!sec.querySelector('[data-field="app-opening"]');
+            if (!fr) return { settled: chips === 0 && !opening, found: false, text: (sec.innerText || '') };
             const doc = fr.getAttribute('srcdoc') || '';
             return {
                 settled: true,
@@ -4060,8 +4631,10 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
             // immediately and the phase reads the launcher as the outcome. The
             // chip row is the tell — only the grid draws `data-chip` buttons.
             const chips = sec.querySelectorAll('button[data-chip]').length;
+            // *Opening…* (`B-238`) has no chips either, and is a wait, not an outcome.
+            const opening = !!sec.querySelector('[data-field="app-opening"]');
             return {
-                settled: !!fr || chips === 0,
+                settled: !!fr || (chips === 0 && !opening),
                 framed: !!fr,
                 carries_marker: doc.includes('release-probe-ran'),
                 text: txt,
@@ -5521,7 +6094,9 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
                     has_iframe: !!fr,
                     src: fr ? (fr.getAttribute('src') || '') : null,
                     sandbox: fr ? (fr.getAttribute('sandbox') || '') : null,
-                    back: back ? back.textContent.trim() : null,
+                    // `B-249`: in a window the back is an icon (`←`) whose words are
+                    // its accessible name — read what a person (or a reader) gets.
+                    back: back ? (back.getAttribute('aria-label') || back.textContent).trim() : null,
                 };
             }
             return { has_iframe: false };
@@ -5856,7 +6431,7 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
                 const stage = sec.querySelector('.gm-stage');
                 const fr = sec.querySelector('iframe[sandbox]');
                 return {
-                    back: back ? back.textContent.trim() : null,
+                    back: back ? (back.getAttribute('aria-label') || back.textContent).trim() : null, // `B-249`: an icon; its words are its name
                     stage_style: stage ? (stage.getAttribute('style') || '') : null,
                     has_iframe: !!fr,
                     host_locale: fr ? (fr.getAttribute('data-host-locale') || '') : null,
@@ -22028,6 +22603,113 @@ async fn a_running_app_survives_another_window_opening() -> Result<(), Box<dyn s
     Ok(())
 }
 
+/// ⛔ **`B-247` — a running app survives windows opening when reads go to the disk.**
+/// The operator's desk: a radio playing, then *"after three or four apps, every new
+/// window reloads every app"*. Cause: the frame loop's every-window pass
+/// (`force_all`) fires when a body read as *loading* lands
+/// (`entity_sdk::body_copy::generation`), and it ignored the player's
+/// `RebuildGate` — so the Apps window rebuilt and `render_player` minted a new
+/// iframe. With few apps the new window's reads hit the store's memory cache and
+/// never land late, which is why it began at three or four.
+///
+/// `?storecache=0` reproduces that state on a fresh profile: every read after a
+/// drain goes to the disk, so opening any window lands reads off the loop. The
+/// sibling `a_running_app_survives_another_window_opening` runs with the cache
+/// warm and stayed green through the defect — which is why this is its own test.
+#[tokio::test]
+async fn a_running_app_survives_windows_opening_when_reads_go_to_the_disk(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (client, _server) = setup().await?;
+    let url = format!("http://localhost:{}/?log=trace&storecache=0", http_server_port());
+    client.goto(&url).await?;
+    wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+
+    assert_eq!(click_spawn_btn(&client, "+ Apps").await?, "clicked", "couldn't open Apps");
+    const LAUNCH: &str = r#"
+        const layer = document.getElementById('dom-layer');
+        const root = layer.shadowRoot || layer;
+        for (const sec of root.querySelectorAll('section.window')) {
+            const h3 = sec.querySelector('header h3');
+            if (!h3 || h3.textContent.trim() !== 'Apps') continue;
+            const card = Array.from(sec.querySelectorAll('button'))
+                .find(b => !b.hasAttribute('data-chip') && b.textContent.includes('War'));
+            if (!card) return { clicked: false };
+            card.click();
+            return { clicked: true };
+        }
+        return { clicked: false };
+    "#;
+    let launched = poll_json(&client, LAUNCH, ASYNC_ROUND_TRIP_BUDGET, |v| {
+        v.get("clicked").and_then(|b| b.as_bool()).unwrap_or(false)
+    })
+    .await?;
+    assert!(
+        launched.get("clicked").and_then(|b| b.as_bool()).unwrap_or(false),
+        "the Apps launcher never listed the War demo. Got: {launched:?}"
+    );
+
+    // The probe is an expando on the iframe: a replaced element loses it.
+    const MARK: &str = r#"
+        const layer = document.getElementById('dom-layer');
+        const root = layer.shadowRoot || layer;
+        for (const sec of root.querySelectorAll('section.window')) {
+            const h3 = sec.querySelector('header h3');
+            if (!h3 || h3.textContent.trim() !== 'Apps') continue;
+            const f = sec.querySelector('iframe[sandbox]');
+            if (!f || !f.contentWindow) return { mounted: false };
+            f.__aliveProbe = 'b247';
+            return { mounted: true };
+        }
+        return { mounted: false };
+    "#;
+    const READ: &str = r#"
+        const layer = document.getElementById('dom-layer');
+        const root = layer.shadowRoot || layer;
+        let players = 0, alive = false;
+        for (const sec of root.querySelectorAll('section.window')) {
+            const f = sec.querySelector('iframe[sandbox]');
+            if (!f) continue;
+            players += 1;
+            if (f.__aliveProbe === 'b247') alive = true;
+        }
+        return { players, alive, windows: root.querySelectorAll('section.window').length };
+    "#;
+    let marked = poll_json(&client, MARK, ASYNC_ROUND_TRIP_BUDGET, |v| {
+        v.get("mounted").and_then(|b| b.as_bool()).unwrap_or(false)
+    })
+    .await?;
+    assert!(
+        marked.get("mounted").and_then(|b| b.as_bool()).unwrap_or(false),
+        "War never mounted its iframe. Got: {marked:?}"
+    );
+
+    let mut torn = Vec::new();
+    for label in ["+ File Manager", "+ Peers", "+ Entity Tree", "+ Settings", "+ System Monitor"] {
+        assert_eq!(click_spawn_btn(&client, label).await?, "clicked", "couldn't open {label}");
+        let after = poll_json(&client, READ, Duration::from_secs(3), |v| {
+            !v.get("alive").and_then(|b| b.as_bool()).unwrap_or(false)
+        })
+        .await?;
+        println!("  after '{label}': {after}");
+        if !after.get("alive").and_then(|b| b.as_bool()).unwrap_or(false) {
+            torn.push(label);
+            // Re-mark the new frame so the next step measures its own window.
+            let _ = poll_json(&client, MARK, ASYNC_ROUND_TRIP_BUDGET, |v| {
+                v.get("mounted").and_then(|b| b.as_bool()).unwrap_or(false)
+            })
+            .await?;
+        }
+    }
+    assert!(
+        torn.is_empty(),
+        "the running app's iframe was replaced (the app restarted) when these windows \
+         opened: {torn:?}. A read that lands off the frame loop forces every window to \
+         rebuild; a window holding a live document must be skipped (B-247)."
+    );
+    client.close().await.ok();
+    Ok(())
+}
+
 /// A **trusted** left click at viewport coordinates.
 ///
 /// Necessary rather than stylistic: our windows render inside a shadow root, so
@@ -22086,7 +22768,8 @@ const READ_PLAYER_CHROME: &str = r#"
             expand_label: expand ? expand.textContent.trim() : null,
             full_present: !!full,
             full_offered: shown(full),
-            full_label: full ? full.textContent.trim() : null,
+            // In the title bar (`B-249`) the words are the aria-label.
+            full_label: full ? (full.getAttribute('aria-label') || full.textContent).trim() : null,
             alive: !!(frame && frame.__aliveProbe === 'war-still-running'),
         };
     }
@@ -22108,15 +22791,15 @@ const READ_PLAYER_CHROME: &str = r#"
 ///     the keep is async, so only both proves the wait is not just the fast one;
 ///  2. the frame stamps and the status line agree (a person and a gate must be
 ///     able to see the same fact);
-///  3. File Transfer lists `probe-out.txt` at **33 B** under **Kept by apps**, and
-///     **not** under the files being offered — pulling a file out of an app must
-///     not share it (field report 2026-09-14) — the name had its directory
+///  3. the person's files list `probe-out.txt` at **33 B** in **App output ›
+///     File Probe** (`B-244`; *Kept by apps* until 2026-12-01), and File
+///     Transfer does **not** offer it — pulling a file out of an app must not
+///     share it (field report 2026-09-14) — the name had its directory
 ///     stripped, and a host that read the view's `.buffer` would list 64 B;
 ///  4. a file given to the app through the host's picker arrives byte-exact;
 ///  5. and an app that did NOT declare the key (Calculator) draws no control;
-///  6. the kept row says it came from File Probe, and **Save to this device**
-///     — in File Transfer and in the player bar (2b) — hands the browser the
-///     same 33 bytes under the same name.
+///  6. **Download** — on the file's row and in the player bar
+///     (2b) — hands the browser the same 33 bytes under the same name.
 ///
 /// The picker is driven by assigning `input.files` and dispatching `change`,
 /// because WebDriver cannot drive a native chooser on a remote grid. That is the
@@ -22215,8 +22898,10 @@ async fn an_app_that_declares_files_can_send_one_to_the_host_and_receive_one_bac
     let status = stamped.get("status").and_then(|s| s.as_str()).unwrap_or("");
     assert!(status.contains("probe-out.txt"),
         "the status line does not name the kept file — a person cannot see what the gate saw: {stamped}");
+    assert!(status.contains("App output"),
+        "the status line does not say WHERE the file went (`B-244`: App output › File Probe): {stamped}");
 
-    // ── 2b: the player's own "Save to this device" appears for the kept file and
+    // ── 2b: the player's own "Download" appears for the kept file and
     // hands the browser its 33 bytes — the phone's way out without leaving the
     // app. Captured at the object URL and the anchor, not performed (see 6).
     let pressed = client.execute(&format!(r#"{APPS}
@@ -22229,7 +22914,7 @@ async fn an_app_that_declares_files_can_send_one_to_the_host_and_receive_one_bac
             return {{ state: 'clicked', named }};
         "#), vec![]).await?;
     assert_eq!(pressed.get("state").and_then(|s| s.as_str()), Some("clicked"),
-        "the player offers no Save to this device for the file it just kept: {pressed}");
+        "the player offers no Download for the file it just kept: {pressed}");
     assert_eq!(pressed.get("named").and_then(|s| s.as_str()), Some("probe-out.txt"), "{pressed}");
     let saved = poll_json(&client, "return window.__ftSaved || [];", ASYNC_ROUND_TRIP_BUDGET, |v| {
         v.as_array().and_then(|a| a.first()).and_then(|r| r.get("text")).and_then(|t| t.as_str()).is_some()
@@ -22237,7 +22922,7 @@ async fn an_app_that_declares_files_can_send_one_to_the_host_and_receive_one_bac
     println!("  player saved to device: {saved}");
     let first = saved.as_array().and_then(|a| a.first()).cloned().unwrap_or_default();
     assert_eq!(first.get("download").and_then(|s| s.as_str()), Some("probe-out.txt"),
-        "the player's Save to this device never handed the browser a download: {saved}");
+        "the player's Download never handed the browser a download: {saved}");
     assert_eq!(first.get("text").and_then(|s| s.as_str()), Some("file probe: made inside the app\n!"),
         "the player downloaded bytes that are not the file the app sent: {saved}");
 
@@ -22290,118 +22975,68 @@ async fn an_app_that_declares_files_can_send_one_to_the_host_and_receive_one_bac
         "the app never heard its `../` refused — a refusal the app cannot see is the silent failure: {inside}");
     assert_eq!(kept.and_then(|r| r.get("name")).and_then(|s| s.as_str()), Some("probe-out.txt"),
         "the app never heard its file kept, or under the wrong name: {inside}");
-    assert!(kept.and_then(|r| r.get("id")).and_then(|s| s.as_str()).map(|s| s.len() > 16).unwrap_or(false),
-        "a kept file must carry the id the app can refer to: {inside}");
     let got = inside.get("received").and_then(|r| r.as_array()).and_then(|r| r.first()).cloned().unwrap_or_default();
     assert_eq!(got.get("name").and_then(|s| s.as_str()), Some("given.bin"), "{inside}");
     assert_eq!(got.get("length").and_then(|n| n.as_u64()), Some(12 + 256),
         "the file given to the app did not arrive byte-exact in length: {inside}");
 
-    // ── 3: the kept file is PRIVATE — listed in File Manager under Kept by apps at
-    // its real size, and nowhere among the files File Transfer offers to peers.
-    // File Transfer only points at File Manager for it.
+    // ── 3 (`B-244`, 2026-12-01): the file is in the PERSON'S files, at
+    // `App output/File Probe/`, a folder made because an app needed one — an
+    // ordinary file they can open, move and share. Not offered to peers:
+    // pulling a file out of an app does not share it.
     assert_eq!(click_spawn_btn(&client, "+ File Transfer").await?, "clicked", "couldn't open File Transfer");
     assert_eq!(click_spawn_btn(&client, "+ File Manager").await?, "clicked", "couldn't open File Manager");
-    let listed = poll_json(&client, r#"
-            const layer = document.getElementById('dom-layer');
-            const root = layer.shadowRoot || layer;
-            let row = null, offered = false, pointer = false, oldCard = false;
-            for (const s of root.querySelectorAll('section.window')) {
-                if (s.querySelector('.file-transfer')) {
-                    offered = !!s.querySelector('[data-field="ft-offer-row"][data-offer-name="probe-out.txt"]');
-                    pointer = !!s.querySelector('[data-field="ft-open-files"]');
-                    oldCard = !!s.querySelector('[data-field="ft-kept-row"]');
-                }
-                if (s.querySelector('[data-field="files-window"]')) {
-                    row = s.querySelector('[data-field="files-row"][data-file-name="probe-out.txt"]');
-                }
-            }
-            return { row: !!row, offered, pointer, oldCard, text: row ? row.textContent : null };
-        "#, ASYNC_ROUND_TRIP_BUDGET, |v| v.get("row").and_then(|b| b.as_bool()).unwrap_or(false)
-            && v.get("pointer").and_then(|b| b.as_bool()).unwrap_or(false)).await?;
-    println!("  kept row: {listed}");
+    const FILES: &str = r#"
+        const layer = document.getElementById('dom-layer');
+        const root = layer.shadowRoot || layer;
+        let sec = null, offered = false;
+        for (const s of root.querySelectorAll('section.window')) {
+            if (s.querySelector('.file-transfer'))
+                offered = !!s.querySelector('[data-field="ft-offer-row"][data-offer-name="probe-out.txt"]');
+            if (s.querySelector('[data-field="files-window"]')) sec = s;
+        }
+    "#;
+    for dir in ["App output", "App output/File Probe"] {
+        let entered = poll_json(&client, &format!(r#"{FILES}
+            const b = sec && sec.querySelector('[data-field="files-folder-row"][data-folder-path="{dir}"] [data-field="files-folder"]');
+            if (!b) return {{ state: 'no-folder', folders: sec ? Array.from(sec.querySelectorAll('[data-field="files-folder-row"]')).map(r => r.getAttribute('data-folder-path')) : null }};
+            b.click(); return {{ state: 'clicked' }};
+        "#), ASYNC_ROUND_TRIP_BUDGET, |v| v["state"].as_str() == Some("clicked")).await?;
+        assert_eq!(entered["state"].as_str(), Some("clicked"),
+            "no `{dir}` folder in the person's files — the app's output did not land where a person can see it: {entered}");
+    }
+    let listed = poll_json(&client, &format!(r#"{FILES}
+            const row = sec && sec.querySelector('[data-field="files-row"][data-file-name="probe-out.txt"]');
+            return {{ row: !!row, offered, text: row ? row.textContent : null }};
+        "#), ASYNC_ROUND_TRIP_BUDGET, |v| v.get("row").and_then(|b| b.as_bool()).unwrap_or(false)).await?;
+    println!("  placed row: {listed}");
     assert!(listed.get("row").and_then(|b| b.as_bool()).unwrap_or(false),
-        "the host said `kept` and File Manager lists no kept `probe-out.txt`: {listed}");
-    assert!(listed.get("pointer").and_then(|b| b.as_bool()).unwrap_or(false) && !listed.get("oldCard").and_then(|b| b.as_bool()).unwrap_or(true),
-        "File Transfer should point at File Manager for kept files, not list them itself: {listed}");
+        "the host said `kept` and App output/File Probe lists no `probe-out.txt`: {listed}");
     assert!(!listed.get("offered").and_then(|b| b.as_bool()).unwrap_or(true),
         "an app's file is listed as OFFERED to peers — pulling a file out of an app shared it: {listed}");
     let text = listed.get("text").and_then(|s| s.as_str()).unwrap_or("");
     assert!(text.contains("33 B"),
-        "the kept file is not 33 bytes — 64 B means the host read the view's whole `.buffer`: {listed}");
+        "the placed file is not 33 bytes — 64 B means the host read the view's whole `.buffer`: {listed}");
 
-    // ── 6: the row names the app it came from, and saving it to this device
-    // hands the browser the file's own 33 bytes under its own name. The download
-    // is captured at the object URL and the anchor, not performed.
-    let source = poll_json(&client, r#"
-            const layer = document.getElementById('dom-layer');
-            const root = layer.shadowRoot || layer;
-            for (const s of root.querySelectorAll('section.window')) {
-                if (!s.querySelector('[data-field="files-window"]')) continue;
-                const row = s.querySelector('[data-field="files-row"][data-file-name="probe-out.txt"]');
-                const btn = row && row.querySelector('[data-field="files-save"]');
-                return { source: row ? row.querySelector('td').textContent : null, button: !!btn };
-            }
-            return { source: null, button: false };
-        "#, ASYNC_ROUND_TRIP_BUDGET, |v| v.get("source").and_then(|s| s.as_str()).is_some()).await?;
-    println!("  kept source: {source}");
-    assert!(source.get("source").and_then(|s| s.as_str()).unwrap_or("").contains("File Probe"),
-        "the row does not say the file came from File Probe — app output reads as something the person offered: {source}");
-    assert!(source.get("button").and_then(|b| b.as_bool()).unwrap_or(false),
-        "no Save to this device button on the app's file: {source}");
+    // ── 6: Download on the row hands the browser the file's own 33
+    // bytes under its own name. Captured at the object URL and the anchor.
     let pressed = client.execute(&format!(r#"
             {CAPTURE_DOWNLOADS}
-            const layer = document.getElementById('dom-layer');
-            const root = layer.shadowRoot || layer;
-            for (const s of root.querySelectorAll('section.window')) {{
-                if (!s.querySelector('[data-field="files-window"]')) continue;
-                const btn = s.querySelector('[data-field="files-save"][data-file-name="probe-out.txt"]');
-                if (!btn) return 'no-button';
-                btn.click(); return 'clicked';
-            }}
-            return 'no-window';
+            {FILES}
+            const btn = sec && sec.querySelector('[data-field="files-save"][data-file-name="probe-out.txt"]');
+            if (!btn) return 'no-button';
+            btn.click(); return 'clicked';
         "#), vec![]).await?;
-    assert_eq!(pressed.as_str(), Some("clicked"), "could not press Save to this device: {pressed}");
+    assert_eq!(pressed.as_str(), Some("clicked"), "could not press Download: {pressed}");
     let saved = poll_json(&client, "return window.__ftSaved || [];", ASYNC_ROUND_TRIP_BUDGET, |v| {
         v.as_array().and_then(|a| a.first()).and_then(|r| r.get("text")).and_then(|t| t.as_str()).is_some()
     }).await?;
     println!("  saved to device: {saved}");
     let first = saved.as_array().and_then(|a| a.first()).cloned().unwrap_or_default();
     assert_eq!(first.get("download").and_then(|s| s.as_str()), Some("probe-out.txt"),
-        "Save to this device never handed the browser a download named probe-out.txt: {saved}");
+        "Download never handed the browser a download named probe-out.txt: {saved}");
     assert_eq!(first.get("text").and_then(|s| s.as_str()), Some("file probe: made inside the app\n!"),
         "the downloaded bytes are not the file the app sent: {saved}");
-
-    // ── 7: sharing is a DELIBERATE act. "Offer to peers" on the kept file puts it
-    // among the offers — and it stays there: the take-back (`kept_files::TakeBack`)
-    // reverts only offers that name an app, and a person's offer names none.
-    let pressed = client.execute(r#"
-            const layer = document.getElementById('dom-layer');
-            const root = layer.shadowRoot || layer;
-            for (const s of root.querySelectorAll('section.window')) {
-                if (!s.querySelector('[data-field="files-window"]')) continue;
-                const btn = s.querySelector('[data-field="files-offer"][data-file-name="probe-out.txt"]');
-                if (!btn) return 'no-button';
-                btn.click(); return 'clicked';
-            }
-            return 'no-window';
-        "#, vec![]).await?;
-    assert_eq!(pressed.as_str(), Some("clicked"), "no Offer to peers on the kept file: {pressed}");
-    const OFFERED: &str = r#"
-            const layer = document.getElementById('dom-layer');
-            const root = layer.shadowRoot || layer;
-            for (const s of root.querySelectorAll('section.window')) {
-                if (!s.querySelector('.file-transfer')) continue;
-                return !!s.querySelector('[data-field="ft-offer-row"][data-offer-name="probe-out.txt"]');
-            }
-            return false;
-        "#;
-    let offered = poll_json(&client, OFFERED, ASYNC_ROUND_TRIP_BUDGET, |v| v.as_bool() == Some(true)).await?;
-    assert_eq!(offered.as_bool(), Some(true), "Offer to peers did not put the kept file among the offers");
-    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
-    let still = client.execute(OFFERED, vec![]).await?;
-    assert_eq!(still.as_bool(), Some(true),
-        "a file the person CHOSE to offer was taken back — the take-back must only revert offers that name an app");
 
     client.close().await.ok();
     Ok(())
@@ -22480,6 +23115,142 @@ async fn a_folder_an_app_was_just_handed_can_be_listed_in_the_same_pass() -> Res
     Ok(())
 }
 
+/// ⭐ **`B-242` + `B-244`: an app on BOTH file contracts** — as 15 of
+/// entity-apps' apps are — gets the person's files where it asks for a file and
+/// the person's choice where it exports one.
+///  1. the `x-fs` offer carries `device: true` (HOST-FILES §1), so the SDK sends
+///     exports through the save picker instead of falling to `x-file`;
+///  2. a save pick with `device: true` shows *Download*; chosen, the
+///     app's one write is a download of its own bytes, answered `where: 'device'`;
+///  3. `x-request-file` opens the host's picker over the app (not a lit *Send a
+///     file* to go and find) with *From this device…* in it; a file chosen there
+///     arrives in the app as `x-file`, byte-exact.
+/// Red on the old body: 1 (`device` absent), 2 (no `app-fs-device`), 3 (the
+/// picker stays hidden and `gm-file-requested` is set).
+#[tokio::test(flavor = "current_thread")]
+async fn an_app_on_both_file_contracts_exports_by_choice_and_asks_through_the_picker() -> Result<(), Box<dyn std::error::Error>> {
+    let (client, _server) = setup().await?;
+    // x-fs is Direct-only (`dom::app_fs`).
+    client.goto(&format!("http://localhost:{}/?worker=0&log=trace", http_server_port())).await?;
+    wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+    assert_eq!(click_spawn_btn(&client, "+ Apps").await?, "clicked", "couldn't open the Apps window");
+    const APPS: &str = r#"
+        const layer = document.getElementById('dom-layer');
+        const root = layer.shadowRoot || layer;
+        let sec = null;
+        for (const s of root.querySelectorAll('section.window')) {
+            const h3 = s.querySelector('header h3');
+            if (h3 && h3.textContent.trim() === 'Apps') { sec = s; break; }
+        }
+        const pk = sec && sec.querySelector('[data-field="app-fs-picker"]');
+        const open = !!(pk && !pk.hasAttribute('hidden'));
+        const shown = f => { const e = pk && pk.querySelector('[data-field="' + f + '"]'); return !!(e && !e.hasAttribute('hidden')); };
+    "#;
+    let launched = poll_json(&client, &format!(r#"{APPS}
+            if (!sec) return 'no-window';
+            const b = Array.from(sec.querySelectorAll('button'))
+                .find(b => !b.hasAttribute('data-chip') && b.textContent.includes('Folder Probe'));
+            if (!b) return 'no-card';
+            b.click(); return 'clicked';
+        "#), ASYNC_ROUND_TRIP_BUDGET, |v| v.as_str() == Some("clicked")).await?;
+    assert_eq!(launched.as_str(), Some("clicked"), "could not launch Folder Probe: {launched}");
+    // The probe's own first pick (a folder) — answered, so the root exists.
+    let chose = poll_json(&client, &format!(r#"{APPS}
+            if (!open) return 'closed';
+            const c = pk.querySelector('[data-field="app-fs-choose"]');
+            if (!c || c.hasAttribute('hidden')) return 'no-choose';
+            c.click(); return 'chose';
+        "#), ASYNC_ROUND_TRIP_BUDGET, |v| v.as_str() == Some("chose")).await?;
+    assert_eq!(chose.as_str(), Some("chose"), "the probe's folder pick never offered Choose: {chose}");
+
+    // ── 0 (their F-4, EMBEDDING §4): `viewport` again when the frame's size
+    // changes, not only once after init. The window's content is narrowed;
+    // the frame follows it, and the host must post a second one.
+    let resized = poll_json(&client, &format!(r#"{APPS}
+            const fr = sec && sec.querySelector('iframe[sandbox]');
+            if (!fr) return {{ n: -1 }};
+            const n = +(fr.getAttribute('data-app-viewports') || 0);
+            if (n === 1) sec.querySelector('.window-content').style.width = '420px';
+            return {{ n }};
+        "#), ASYNC_ROUND_TRIP_BUDGET, |v| v["n"].as_i64().unwrap_or(0) >= 2).await?;
+    client.execute(&format!("{APPS} sec.querySelector('.window-content').style.width = ''; return 1;"), vec![]).await?;
+    assert!(resized["n"].as_i64().unwrap_or(0) >= 2,
+        "the frame changed size and the app was not sent a new viewport (entity-apps F-4: on change, not once): {resized}");
+
+    // ── 1
+    client.enter_frame(0).await?;
+    let offer = client.execute("return window.__fsProbe ? window.__fsProbe.device : 'no-probe';", vec![]).await?;
+    client.enter_parent_frame().await?;
+    assert_eq!(offer.as_bool(), Some(true),
+        "the x-fs offer has no `device: true` — every export the SDK makes falls to `x-file` (B-244): {offer}");
+
+    // ── 2: download
+    client.enter_frame(0).await?;
+    client.execute("window.__fsProbe.saveOut(); return 1;", vec![]).await?;
+    client.enter_parent_frame().await?;
+    let pressed = poll_json(&client, &format!(r#"{APPS}
+            {CAPTURE_DOWNLOADS}
+            if (!open) return {{ state: 'closed' }};
+            if (!shown('app-fs-device')) return {{ state: 'no-device-row' }};
+            pk.querySelector('[data-field="app-fs-device"]').click();
+            return {{ state: 'clicked' }};
+        "#), ASYNC_ROUND_TRIP_BUDGET, |v| v["state"].as_str() == Some("clicked")).await?;
+    assert_eq!(pressed["state"].as_str(), Some("clicked"), "a save pick with device:true has no This device row: {pressed}");
+    let saved = poll_json(&client, "return window.__ftSaved || [];", ASYNC_ROUND_TRIP_BUDGET, |v| {
+        v.as_array().and_then(|a| a.first()).and_then(|r| r.get("text")).and_then(|t| t.as_str()).is_some()
+    }).await?;
+    let first = saved.as_array().and_then(|a| a.first()).cloned().unwrap_or_default();
+    assert_eq!(first["download"].as_str(), Some("out.txt"), "This device handed the browser no `out.txt`: {saved}");
+    assert_eq!(first["text"].as_str(), Some("folder probe wrote this\n"), "the download is not the app's bytes: {saved}");
+    client.enter_frame(0).await?;
+    let heard = poll_json(&client, "return window.__fsProbe.written['w-save-out'] || null;", ASYNC_ROUND_TRIP_BUDGET, |v| !v.is_null()).await?;
+    client.enter_parent_frame().await?;
+    assert_eq!(heard["ok"].as_bool(), Some(true), "the device write was refused: {heard}");
+    assert_eq!(heard["where"].as_str(), Some("device"), "the device write's reply does not say where: 'device' (§5): {heard}");
+
+    // ── 3: a file in the person's files to hand over, then x-request-file
+    client.enter_frame(0).await?;
+    client.execute("window.__fsProbe.saveHere(); return 1;", vec![]).await?;
+    client.enter_parent_frame().await?;
+    let here = poll_json(&client, &format!(r#"{APPS}
+            if (!open) return 'closed';
+            if (!shown('app-fs-save')) return 'no-save';
+            pk.querySelector('[data-field="app-fs-save"]').click(); return 'saved';
+        "#), ASYNC_ROUND_TRIP_BUDGET, |v| v.as_str() == Some("saved")).await?;
+    assert_eq!(here.as_str(), Some("saved"), "the save pick offered no Save here: {here}");
+    client.enter_frame(0).await?;
+    let wrote = poll_json(&client, "return window.__fsProbe.written['w-save-here'] || null;", ASYNC_ROUND_TRIP_BUDGET, |v| !v.is_null()).await?;
+    client.execute("window.__fsProbe.ask(); return 1;", vec![]).await?;
+    client.enter_parent_frame().await?;
+    assert_eq!(wrote["ok"].as_bool(), Some(true), "probe.txt was not written into the person's files: {wrote}");
+    let asked = poll_json(&client, &format!(r#"{APPS}
+            const btn = sec && sec.querySelector('[data-field="app-file-send"]');
+            const row = pk && pk.querySelector('[data-fs-row="file"][data-fs-value="probe.txt"]');
+            return {{ open, device: shown('app-fs-device'), deviceText: open ? pk.querySelector('[data-field="app-fs-device"]').textContent : null,
+                      raised: !!(btn && btn.classList.contains('gm-file-requested')), row: !!row }};
+        "#), ASYNC_ROUND_TRIP_BUDGET, |v| v["row"].as_bool() == Some(true)).await?;
+    println!("  x-request-file: {asked}");
+    assert_eq!(asked["open"].as_bool(), Some(true), "x-request-file did not open the host's picker (B-242): {asked}");
+    assert_eq!(asked["raised"].as_bool(), Some(false), "x-request-file still lights up Send a file: {asked}");
+    assert_eq!(asked["device"].as_bool(), Some(true), "the picker has no From this device… for a request: {asked}");
+    assert_eq!(asked["row"].as_bool(), Some(true), "probe.txt is not choosable in the request's picker: {asked}");
+    client.execute(&format!(r#"{APPS}
+            pk.querySelector('[data-fs-row="file"][data-fs-value="probe.txt"]').click(); return 1;
+        "#), vec![]).await?;
+    client.enter_frame(0).await?;
+    let got = poll_json(&client, "return window.__fsProbe.received;", ASYNC_ROUND_TRIP_BUDGET, |v| {
+        v.as_array().is_some_and(|a| !a.is_empty())
+    }).await?;
+    client.enter_parent_frame().await?;
+    let file = got.as_array().and_then(|a| a.first()).cloned().unwrap_or_default();
+    assert_eq!(file["name"].as_str(), Some("probe.txt"), "the chosen file never reached the app as x-file: {got}");
+    assert_eq!(file["text"].as_str(), Some("folder probe wrote this\n"), "the app was handed other bytes: {got}");
+    let closed = client.execute(&format!("{APPS} return open;"), vec![]).await?;
+    assert_eq!(closed.as_bool(), Some(false), "the picker stayed up after the file was chosen");
+    client.close().await.ok();
+    Ok(())
+}
+
 /// ⛔ **`B-184` item 2: Open with hands an app the file ONCE.** The host takes
 /// the open request, hands it over, and removes it. Since `B-178` step 5 the
 /// remove is kept before it is seen, and `FsHost::poll` runs every frame — so
@@ -22525,6 +23296,22 @@ async fn open_with_hands_the_app_the_file_once() -> Result<(), Box<dyn std::erro
             b.click(); return 'clicked';
         "#), ASYNC_ROUND_TRIP_BUDGET, |v| v.as_str() == Some("clicked")).await?;
     assert_eq!(asked.as_str(), Some("clicked"), "note.txt has no Open with: {asked}");
+    // `B-251`: with a known app listed, the other apps wait behind *Try another app…*.
+    let listed = poll_json(&client, &format!(r#"{FILES}
+            const known = sec ? sec.querySelectorAll('[data-field="files-open-with-app"]').length : 0;
+            const others = sec ? Array.from(sec.querySelectorAll('[data-field="files-open-with-other"]')) : [];
+            return {{ known, others: others.length,
+                      others_shown: others.filter(b => b.getClientRects().length > 0).length,
+                      more: !!(sec && sec.querySelector('[data-field="files-open-with-more"]')) }};
+        "#), ASYNC_ROUND_TRIP_BUDGET, |v| v.get("known").and_then(|n| n.as_u64()).unwrap_or(0) > 0).await?;
+    println!("  Open with list: {listed}");
+    // The collapse itself is `OpenWith::others_collapsed` (native): no fixture app
+    // is both known for one ending and *other* for it. What this list can show is
+    // the two halves around it.
+    let others = listed["others"].as_u64().unwrap_or(0);
+    assert_eq!(listed["more"].as_bool(), Some(others > 0),
+        "B-251: Try another app… must exist exactly when there are other apps to reveal: {listed}");
+    assert_eq!(listed["others_shown"].as_u64(), Some(0), "B-251: other apps are drawn beside a known one: {listed}");
     let chose = poll_json(&client, &format!(r#"{FILES}
             const bs = sec ? Array.from(sec.querySelectorAll('[data-field="files-open-with-app"]')) : [];
             const b = bs.find(b => b.textContent.includes('Release Probe'));
@@ -22552,6 +23339,345 @@ async fn open_with_hands_the_app_the_file_once() -> Result<(), Box<dyn std::erro
     let total = settled.get("init").and_then(|n| n.as_u64()).unwrap_or(0) + settled.get("later").and_then(|n| n.as_u64()).unwrap_or(0);
     assert_eq!(total, 1,
         "B-184: Open with handed the app the file {total} times — the request was read again before its remove was kept: {settled}");
+    client.close().await.ok();
+    Ok(())
+}
+
+/// ⭐ **BR-10: an app watching a file hears its NEW NAME when the person renames
+/// it in Files** (HOST-FILES §3–§4). Release Probe is opened with `note.txt`
+/// and watches it; the person renames it `renamed.txt` from the Files window.
+/// The stored grant follows the move (`app_fs::move_entry`); what this proves
+/// is that the app's WATCH follows it too:
+///
+///  1. the app is told its root `appeared` with `name: 'renamed.txt'` —
+///     **red before `app_fs::regrant`**, when the watch held its own copy of
+///     the grant and was told only…
+///  2. …a root `disappeared`, which an app reads as *the file is gone*. None;
+///  3. the person presses *Apps* on the row, sees Release Probe, presses
+///     *Remove* (`B-128` item 2): the app is told its root `disappeared` with
+///     `why: 'not-granted'`, and the row's *Apps* is gone.
+#[tokio::test(flavor = "current_thread")]
+async fn an_app_watching_a_file_hears_its_new_name_and_hears_when_the_person_takes_it_back() -> Result<(), Box<dyn std::error::Error>> {
+    let (client, _server) = setup().await?;
+    client.goto(&format!("http://localhost:{}/?worker=0&log=trace", http_server_port())).await?;
+    wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+    assert_eq!(click_spawn_btn(&client, "+ Apps").await?, "clicked", "couldn't open the Apps window");
+    assert_eq!(click_spawn_btn(&client, "+ File Manager").await?, "clicked", "couldn't open the File Manager");
+
+    const FILES: &str = r#"
+        const layer = document.getElementById('dom-layer');
+        const root = layer.shadowRoot || layer;
+        let sec = null;
+        for (const s of root.querySelectorAll('section.window')) {
+            if (s.querySelector('[data-field="files-window"]')) { sec = s; break; }
+        }
+    "#;
+    let ready = poll_json(&client, &format!(r#"{FILES}
+            return !!(sec && sec.querySelector('[data-field="files-add-input"]'));
+        "#), ASYNC_ROUND_TRIP_BUDGET, |v| v.as_bool() == Some(true)).await?;
+    assert_eq!(ready.as_bool(), Some(true), "the File Manager has no way to add a file");
+    client.execute(&format!(r#"{FILES}
+            const inp = sec.querySelector('[data-field="files-add-input"]');
+            const dt = new DataTransfer();
+            dt.items.add(new File([new TextEncoder().encode('watch me\n')], 'note.txt', {{ type: 'text/plain' }}));
+            inp.files = dt.files; inp.dispatchEvent(new Event('change'));
+            return 'picked';
+        "#), vec![]).await?;
+    let asked = poll_json(&client, &format!(r#"{FILES}
+            const b = sec && sec.querySelector('tr[data-file-name="note.txt"] [data-field="files-open-with"]');
+            if (!b) return 'no-row';
+            b.click(); return 'clicked';
+        "#), ASYNC_ROUND_TRIP_BUDGET, |v| v.as_str() == Some("clicked")).await?;
+    assert_eq!(asked.as_str(), Some("clicked"), "note.txt has no Open with: {asked}");
+    let chose = poll_json(&client, &format!(r#"{FILES}
+            const bs = sec ? Array.from(sec.querySelectorAll('[data-field="files-open-with-app"]')) : [];
+            const b = bs.find(b => b.textContent.includes('Release Probe'));
+            if (!b) return {{ state: 'no-choice' }};
+            b.click(); return {{ state: 'clicked' }};
+        "#), ASYNC_ROUND_TRIP_BUDGET, |v| v.get("state").and_then(|s| s.as_str()) == Some("clicked")).await?;
+    assert_eq!(chose["state"].as_str(), Some("clicked"), "Release Probe is not offered for note.txt: {chose}");
+    let mounted = poll_json(&client, r#"
+            const layer = document.getElementById('dom-layer');
+            const root = layer.shadowRoot || layer;
+            return root.querySelectorAll('iframe[sandbox]').length;
+        "#, ASYNC_ROUND_TRIP_BUDGET, |v| v.as_u64().unwrap_or(0) > 0).await?;
+    assert!(mounted.as_u64().unwrap_or(0) > 0, "the app never mounted");
+    client.enter_frame(0).await?;
+    let watching = poll_json(&client, "return window.__fsWatch || null;", ASYNC_ROUND_TRIP_BUDGET,
+        |v| v.as_str().is_some_and(|s| s != "asked")).await?;
+    client.enter_parent_frame().await?;
+    assert_eq!(watching.as_str(), Some("watching"), "the app could not watch the file it was opened with: {watching}");
+
+    // The person renames it, in Files.
+    let renamed = poll_json(&client, &format!(r#"{FILES}
+            const b = sec && sec.querySelector('tr[data-file-name="note.txt"] [data-field="files-rename"]');
+            if (!b) return 'no-rename';
+            b.click(); return 'clicked';
+        "#), ASYNC_ROUND_TRIP_BUDGET, |v| v.as_str() == Some("clicked")).await?;
+    assert_eq!(renamed.as_str(), Some("clicked"), "note.txt has no Rename: {renamed}");
+    let typed = poll_json(&client, &format!(r#"{FILES}
+            const form = sec && sec.querySelector('[data-field="files-form"]');
+            const inp = form && form.querySelector('input');
+            const ok = sec && sec.querySelector('[data-field="files-rename-confirm"]');
+            if (!inp || !ok) return 'no-form';
+            inp.value = 'renamed.txt'; inp.dispatchEvent(new Event('input'));
+            ok.click(); return 'renamed';
+        "#), ASYNC_ROUND_TRIP_BUDGET, |v| v.as_str() == Some("renamed")).await?;
+    assert_eq!(typed.as_str(), Some("renamed"), "the rename form did not open: {typed}");
+
+    client.enter_frame(0).await?;
+    let told = poll_json(&client, "return window.__fsChanged || [];", ASYNC_ROUND_TRIP_BUDGET,
+        |v| v.as_array().is_some_and(|a| !a.is_empty())).await?;
+    // Longer than a pass, so a late `disappeared` would show.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let told_all = client.execute("return window.__fsChanged || [];", vec![]).await?;
+    client.enter_parent_frame().await?;
+    println!("  first told: {told}; after 1.5 s: {told_all}");
+    let items = told_all.as_array().cloned().unwrap_or_default();
+    // ── 1
+    assert!(items.iter().any(|i| i["path"].as_str() == Some("") && i["change"].as_str() == Some("appeared")
+            && i["name"].as_str() == Some("renamed.txt")),
+        "BR-10: the app was not told its file's new name (a root `appeared` with `name`): {told_all}");
+    // ── 2
+    assert!(!items.iter().any(|i| i["change"].as_str() == Some("disappeared")),
+        "BR-10: the app was told its file DISAPPEARED when the person only renamed it — its watch kept the old grant: {told_all}");
+
+    // ── 3 (`B-128` item 2): the person takes it back from Files — the row says
+    // an app can open it, the list names Release Probe, *Remove* — and the
+    // running app is told `not-granted` on its root, not that the file is gone.
+    let listed = poll_json(&client, &format!(r#"{FILES}
+            const b = sec && sec.querySelector('tr[data-file-name="renamed.txt"] [data-field="files-access"]');
+            if (!b) return {{ state: 'no-apps-button' }};
+            b.click();
+            const apps = Array.from(sec.querySelectorAll('[data-field="files-access-app"]')).map(e => e.textContent.replace(/[\u2068\u2069]/g, ''));
+            const rm = sec.querySelector('[data-field="files-access-remove"]');
+            if (!rm) return {{ state: 'no-remove', apps }};
+            rm.click(); return {{ state: 'removed', apps }};
+        "#), ASYNC_ROUND_TRIP_BUDGET, |v| v["state"].as_str() == Some("removed")).await?;
+    assert_eq!(listed["state"].as_str(), Some("removed"), "renamed.txt has no Apps list with Remove: {listed}");
+    assert!(listed["apps"].as_array().is_some_and(|a| a.iter().any(|x| x.as_str().is_some_and(|s| s.contains("Release Probe")))),
+        "the list does not name the app that can open it: {listed}");
+    client.enter_frame(0).await?;
+    let after = poll_json(&client, "return window.__fsChanged || [];", ASYNC_ROUND_TRIP_BUDGET,
+        |v| v.as_array().is_some_and(|a| a.iter().any(|i| i["why"].as_str() == Some("not-granted")))).await?;
+    client.enter_parent_frame().await?;
+    println!("  after Remove: {after}");
+    assert!(after.as_array().is_some_and(|a| a.iter().any(|i| i["path"].as_str() == Some("") && i["change"].as_str() == Some("disappeared")
+            && i["why"].as_str() == Some("not-granted"))),
+        "B-128/BR-10: the running app was not told its permission was taken back: {after}");
+    let gone = poll_json(&client, &format!(r#"{FILES}
+            return !(sec && sec.querySelector('tr[data-file-name="renamed.txt"] [data-field="files-access"]'));
+        "#), ASYNC_ROUND_TRIP_BUDGET, |v| v.as_bool() == Some(true)).await?;
+    assert_eq!(gone.as_bool(), Some(true), "the row still says an app can open it after Remove");
+    client.close().await.ok();
+    Ok(())
+}
+
+/// ⭐ **`B-243`: Open with is an escape hatch — every app that takes files is
+/// offered, under *Other apps*, for an ending no app names.** Release Probe
+/// declares `x-fs` and opens `.txt`; a `.csv` is named by nothing installed, so
+/// before this the list was empty and the file had no way into any app. What
+/// each step proves:
+///
+///  1. the declared list is empty and says so honestly (*says it opens*), and
+///     Release Probe sits under the *Other apps* heading, view only —
+///     **red with `app_fs::others` returning nothing**;
+///  2. the press hands the app the file (the same open request as a declared
+///     choice, a read grant).
+#[tokio::test(flavor = "current_thread")]
+async fn open_with_offers_every_app_that_takes_files_for_an_ending_nobody_names() -> Result<(), Box<dyn std::error::Error>> {
+    let (client, _server) = setup().await?;
+    client.goto(&format!("http://localhost:{}/?worker=0&log=trace", http_server_port())).await?;
+    wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+    assert_eq!(click_spawn_btn(&client, "+ Apps").await?, "clicked", "couldn't open the Apps window");
+    assert_eq!(click_spawn_btn(&client, "+ File Manager").await?, "clicked", "couldn't open the File Manager");
+
+    const FILES: &str = r#"
+        const layer = document.getElementById('dom-layer');
+        const root = layer.shadowRoot || layer;
+        let sec = null;
+        for (const s of root.querySelectorAll('section.window')) {
+            if (s.querySelector('[data-field="files-window"]')) { sec = s; break; }
+        }
+    "#;
+    let ready = poll_json(&client, &format!(r#"{FILES}
+            return !!(sec && sec.querySelector('[data-field="files-add-input"]'));
+        "#), ASYNC_ROUND_TRIP_BUDGET, |v| v.as_bool() == Some(true)).await?;
+    assert_eq!(ready.as_bool(), Some(true), "the File Manager has no way to add a file");
+    client.execute(&format!(r#"{FILES}
+            const inp = sec.querySelector('[data-field="files-add-input"]');
+            const dt = new DataTransfer();
+            dt.items.add(new File([new TextEncoder().encode('a,b\n1,2\n')], 'data.csv', {{ type: 'text/csv' }}));
+            inp.files = dt.files; inp.dispatchEvent(new Event('change'));
+            return 'picked';
+        "#), vec![]).await?;
+    let asked = poll_json(&client, &format!(r#"{FILES}
+            const b = sec && sec.querySelector('tr[data-file-name="data.csv"] [data-field="files-open-with"]');
+            if (!b) return 'no-row';
+            b.click(); return 'clicked';
+        "#), ASYNC_ROUND_TRIP_BUDGET, |v| v.as_str() == Some("clicked")).await?;
+    assert_eq!(asked.as_str(), Some("clicked"), "data.csv has no Open with: {asked}");
+
+    // ── 1
+    let list = poll_json(&client, &format!(r#"{FILES}
+            // Slot values arrive wrapped in bidi isolates (U+2068/U+2069); read the text as a person does.
+            const t = s => Array.from(sec.querySelectorAll(`[data-field="${{s}}"]`)).map(e => e.textContent.replace(/[\u2068\u2069]/g, ''));
+            return {{ declared: t('files-open-with-app'), other: t('files-open-with-other'),
+                      heading: t('files-open-with-others-heading'), note: t('files-open-with-note') }};
+        "#), ASYNC_ROUND_TRIP_BUDGET, |v| v["other"].as_array().is_some_and(|a| a.iter().any(|x| x.as_str().is_some_and(|s| s.contains("Release Probe"))))).await?;
+    println!("  open with data.csv: {list}");
+    assert_eq!(list["declared"].as_array().map(|a| a.len()), Some(0), "an app is listed as opening .csv: {list}");
+    assert!(list["note"].as_array().is_some_and(|a| a.iter().any(|x| x.as_str().is_some_and(|s| s.contains("says it opens .csv")))),
+        "the empty declared list does not say so honestly: {list}");
+    assert_eq!(list["heading"].as_array().map(|a| a.len()), Some(1), "no Other apps heading: {list}");
+    assert!(list["other"].as_array().is_some_and(|a| a.iter().any(|x| x.as_str().is_some_and(|s| s.contains("Release Probe") && s.contains("view only")))),
+        "Release Probe (takes files, never named .csv) is not offered view only under Other apps (B-243): {list}");
+    // `B-251`: with no known app the others are the whole answer — drawn, no toggle.
+    let open = client.execute(&format!(r#"{FILES}
+            const others = Array.from(sec.querySelectorAll('[data-field="files-open-with-other"]'));
+            return {{ shown: others.filter(b => b.getClientRects().length > 0).length,
+                      more: !!sec.querySelector('[data-field="files-open-with-more"]') }};
+        "#), vec![]).await?;
+    assert!(open["shown"].as_u64().unwrap_or(0) > 0 && open["more"].as_bool() == Some(false),
+        "B-251: with no known app the other apps must be shown at once, without a toggle: {open}");
+
+    // ── 2
+    let chose = client.execute(&format!(r#"{FILES}
+            const b = Array.from(sec.querySelectorAll('[data-field="files-open-with-other"]')).find(b => b.textContent.includes('Release Probe'));
+            b.click(); return 'clicked';
+        "#), vec![]).await?;
+    assert_eq!(chose.as_str(), Some("clicked"));
+    let mounted = poll_json(&client, r#"
+            const layer = document.getElementById('dom-layer');
+            const root = layer.shadowRoot || layer;
+            return root.querySelectorAll('iframe[sandbox]').length;
+        "#, ASYNC_ROUND_TRIP_BUDGET, |v| v.as_u64().unwrap_or(0) > 0).await?;
+    assert!(mounted.as_u64().unwrap_or(0) > 0, "the app never mounted");
+    client.enter_frame(0).await?;
+    let opens = poll_json(&client, "return window.__opens || null;", ASYNC_ROUND_TRIP_BUDGET, |v| {
+        v.get("init").and_then(|n| n.as_u64()).unwrap_or(0) + v.get("later").and_then(|n| n.as_u64()).unwrap_or(0) > 0
+    }).await?;
+    client.enter_parent_frame().await?;
+    println!("  delivered: {opens}");
+    let total = opens.get("init").and_then(|n| n.as_u64()).unwrap_or(0) + opens.get("later").and_then(|n| n.as_u64()).unwrap_or(0);
+    assert_eq!(total, 1, "the app chosen under Other apps was not handed data.csv: {opens}");
+    client.close().await.ok();
+    Ok(())
+}
+
+/// ⭐ **`B-250`: one app hands an item to the app the person picks, and hears
+/// ONE answer.** Hand Probe (release-pinned, `x-hands: open .txt`, no `x-fs`)
+/// hands a `.txt` inline on init; Release Probe (`x-handles: open`, inheriting
+/// its `x-opens` `.txt`) answers each request with the text's length. What each
+/// step proves:
+///
+///  1. the host's chooser is drawn over the SENDER and lists Release Probe —
+///     and only as *open a new window* (nothing is running yet) — **red with
+///     no `x-hand` offer, or with `x-handles` not read off the release**;
+///  2. the press opens Release Probe in a NEW Apps window (the sender's window
+///     keeps running, `B-248`), the request rides in its init, and the
+///     sender's frame is stamped with exactly one answer, `ok` — **red if the
+///     record never reaches the new window, or the answer is posted twice**;
+///  3. the probe hands a second one: Release Probe now runs and listens, so the
+///     chooser offers THAT window first (the remembered app, the operator's
+///     target rule), and choosing it hands the request over as
+///     `x-hand-request` with no third window opened.
+///
+/// Written against the stamps the host sets (`data-app-hand-*` on each frame);
+/// red on its first run for a test defect (it read the receiver's hidden
+/// chooser), green since.
+#[tokio::test(flavor = "current_thread")]
+async fn an_app_hands_another_app_an_item_and_hears_one_answer() -> Result<(), Box<dyn std::error::Error>> {
+    let (client, _server) = setup().await?;
+    // The hand, like x-fs, is Direct-only (`dom::app_hand`).
+    client.goto(&format!("http://localhost:{}/?worker=0&log=trace", http_server_port())).await?;
+    wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+    assert_eq!(click_spawn_btn(&client, "+ Apps").await?, "clicked", "couldn't open the Apps window");
+
+    // Both frames, by the marker their own documents carry.
+    const FRAMES: &str = r#"
+        const layer = document.getElementById('dom-layer');
+        const root = layer.shadowRoot || layer;
+        const frames = Array.from(root.querySelectorAll('iframe[sandbox]'));
+        const by = m => frames.find(f => (f.getAttribute('srcdoc') || '').includes(m));
+        const sender = by('hand-probe-ran'), receiver = by('release-probe-ran');
+        const at = (f, a) => f ? f.getAttribute(a) : null;
+        // The chooser is drawn in the SENDER's window, and every player has one:
+        // the visible one is the question (the receiver's, hidden, comes first
+        // once it opens — the newest window is placed at the top).
+        const shown = () => Array.from(root.querySelectorAll('[data-field="app-hand-chooser"]')).find(c => !c.hasAttribute('hidden'));
+        const chooser = () => {
+            const c = shown();
+            if (!c) return null;
+            return Array.from(c.querySelectorAll('[data-field="app-hand-choice"]'))
+                .map(b => ({ key: b.getAttribute('data-app-key'), target: b.getAttribute('data-target'), text: b.textContent }));
+        };
+    "#;
+    let launched = poll_json(&client, r#"
+            const layer = document.getElementById('dom-layer');
+            const root = layer.shadowRoot || layer;
+            for (const sec of root.querySelectorAll('section.window')) {
+                const h3 = sec.querySelector('header h3');
+                if (!h3 || h3.textContent.trim() !== 'Apps') continue;
+                const card = Array.from(sec.querySelectorAll('button'))
+                    .find(b => !b.hasAttribute('data-chip') && b.textContent.includes('Hand Probe'));
+                if (!card) return 'no-card';
+                card.click();
+                return 'clicked';
+            }
+            return 'no-apps-window';
+        "#, ASYNC_ROUND_TRIP_BUDGET, |v| v.as_str() == Some("clicked")).await?;
+    assert_eq!(launched.as_str(), Some("clicked"), "Hand Probe is not on the launcher (`ensure_demo_release`): {launched}");
+
+    // ── 1
+    let asked = poll_json(&client, &format!("{FRAMES} return chooser();"), ASYNC_ROUND_TRIP_BUDGET, |v| v.as_array().is_some_and(|a| !a.is_empty())).await?;
+    println!("  chooser (first hand): {asked}");
+    let first = asked.as_array().cloned().unwrap_or_default();
+    assert!(
+        first.iter().any(|c| c["key"].as_str().is_some_and(|k| k.starts_with("release-probe")) && c["target"].as_str() == Some("new")),
+        "the chooser does not offer Release Probe in a new window: {asked}"
+    );
+    assert!(!first.iter().any(|c| c["key"].as_str().is_some_and(|k| k.starts_with("hand-probe"))), "the sender is offered to itself: {asked}");
+    let pressed = client.execute(&format!(r#"{FRAMES}
+            const c = shown();
+            const b = Array.from(c.querySelectorAll('[data-field="app-hand-choice"]'))
+                .find(b => (b.getAttribute('data-app-key') || '').startsWith('release-probe') && b.getAttribute('data-target') === 'new');
+            b.click(); return 'pressed';
+        "#), vec![]).await?;
+    assert_eq!(pressed.as_str(), Some("pressed"));
+
+    // ── 2
+    let one = poll_json(&client, &format!(r#"{FRAMES}
+            return {{ frames: frames.length, results: at(sender, 'data-app-hand-results'), last: at(sender, 'data-app-hand-last'),
+                      requests: at(receiver, 'data-app-hand-requests'), done: at(receiver, 'data-app-hand-done') }};
+        "#), ASYNC_ROUND_TRIP_BUDGET, |v| v["results"].as_str().is_some()).await?;
+    println!("  after the first hand: {one}");
+    assert_eq!(one["frames"].as_u64(), Some(2), "the receiver did not open beside the running sender: {one}");
+    assert_eq!(one["last"].as_str(), Some("ok"), "the sender's answer is not ok: {one}");
+    assert_eq!(one["requests"].as_str(), Some("1"), "the receiver was not handed exactly one request: {one}");
+    assert_eq!(one["done"].as_str(), Some("1"), "the receiver's answer never reached the host: {one}");
+
+    // ── 3
+    let again = poll_json(&client, &format!("{FRAMES} return chooser();"), ASYNC_ROUND_TRIP_BUDGET, |v| v.as_array().is_some_and(|a| !a.is_empty())).await?;
+    println!("  chooser (second hand): {again}");
+    let second = again.as_array().cloned().unwrap_or_default();
+    assert_eq!(second.first().and_then(|c| c["target"].as_str()), Some("window"), "the open, listening window is not the first choice: {again}");
+    assert!(second.iter().any(|c| c["target"].as_str() == Some("new")), "Open new is not offered beside the open window: {again}");
+    client.execute(&format!(r#"{FRAMES}
+            shown().querySelector('[data-field="app-hand-choice"]').click(); return 1;
+        "#), vec![]).await?;
+    let two = poll_json(&client, &format!(r#"{FRAMES}
+            return {{ frames: frames.length, results: at(sender, 'data-app-hand-results'), last: at(sender, 'data-app-hand-last'),
+                      requests: at(receiver, 'data-app-hand-requests'), dropped: at(receiver, 'data-app-hand-dropped') }};
+        "#), ASYNC_ROUND_TRIP_BUDGET, |v| v["results"].as_str() == Some("2")).await?;
+    println!("  after the second hand: {two}");
+    assert_eq!(two["frames"].as_u64(), Some(2), "choosing the open window opened another: {two}");
+    assert_eq!((two["requests"].as_str(), two["last"].as_str()), (Some("2"), Some("ok")), "the running receiver was not handed the second request: {two}");
+    assert!(two["dropped"].is_null(), "an answer was dropped: {two}");
+    // Many frames later, still one answer each.
+    tokio::time::sleep(Duration::from_millis(2000)).await;
+    let settled = client.execute(&format!("{FRAMES} return at(sender, 'data-app-hand-results');"), vec![]).await?;
+    assert_eq!(settled.as_str(), Some("2"), "an answer was posted more than once: {settled}");
     client.close().await.ok();
     Ok(())
 }
@@ -22757,7 +23883,7 @@ async fn the_system_monitor_counts_a_stall_and_closes_a_window() -> Result<(), B
 
     // ── 8: Show restores a maximized monitor that covers the window
     let maxed = client.execute(&format!(r#"{MON}
-        const b = sec && sec.querySelector('header button.winctl');
+        const b = sec && sec.querySelector('header [data-field="window-surface"]');
         if (!b) return 'no-button'; b.click(); return 'clicked';
     "#), vec![]).await?;
     assert_eq!(maxed.as_str(), Some("clicked"), "{maxed}");
@@ -23005,7 +24131,7 @@ async fn a_window_keeps_the_height_it_was_given_and_an_apps_screen_fits_its_wind
 
     // ── 7: a new window is not opened behind a maximized one
     let maxed = client.execute(&format!(r#"{ROOT}
-        const b = byTitle('Apps').querySelector('header button.winctl');
+        const b = byTitle('Apps').querySelector('header [data-field="window-surface"]');
         if (!b) return 'no-button'; b.click(); return 'clicked';
     "#), vec![]).await?;
     assert_eq!(maxed.as_str(), Some("clicked"), "{maxed}");
@@ -23634,7 +24760,7 @@ async fn the_saves_panel_downloads_a_save_and_imports_one_from_a_file(
 ///     at its size — and it is **not** in Offered;
 ///  3. files **dropped** onto the window land there too, even while another
 ///     place is showing (the window switches to nothing; the count moves);
-///  4. **Save to this device** hands the browser the same bytes;
+///  4. **Download** hands the browser the same bytes;
 ///  5. **Offer to peers** makes it an offer — the one deliberate sharing act —
 ///     and it stays in My files;
 ///  6. **Remove** asks, then takes it off the list.
@@ -23822,7 +24948,7 @@ async fn a_file_from_this_device_is_kept_in_my_files_and_shared_only_on_purpose(
     let rec = saved.as_array().and_then(|a| a.first()).cloned().unwrap_or_default();
     let got: Vec<u8> = rec["bytes"].as_array().map(|a| a.iter().filter_map(|n| n.as_u64()).map(|n| n as u8).collect()).unwrap_or_default();
     assert_eq!(rec["download"].as_str(), Some("diary.txt"), "{saved}");
-    assert_eq!(got, body.to_vec(), "Save to this device did not hand over the file's bytes");
+    assert_eq!(got, body.to_vec(), "Download did not hand over the file's bytes");
 
     // ── 4b: where is it in the tree? The row names its path and opens the
     // Entity Tree on it — a file you cannot find there is not in the system.
@@ -24287,16 +25413,16 @@ async fn full_screen_fills_the_screen_and_the_app_keeps_running(
          beside Expand, which names the window, and the glyphs alone do not \
          carry the difference. Got: {before:?}"
     );
+    // `B-249`: one bar, and the stage is always edge to edge — Expand is gone.
     assert_eq!(
-        before.get("expand_label").and_then(|v| v.as_str()),
-        Some("\u{2922} Expand"),
-        "Expand should be offered in its collapsed state on a fresh mount. \
-         Got: {before:?}"
+        before.get("expand_offered").and_then(|b| b.as_bool()),
+        Some(false),
+        "Expand is offered again; the stage is always full-bleed (B-249). Got: {before:?}"
     );
     assert_eq!(
         before.get("expanded").and_then(|b| b.as_bool()),
-        Some(false),
-        "a freshly mounted stage is capped and centered, not full-bleed. \
+        Some(true),
+        "a freshly mounted stage must fill its window edge to edge (B-249). \
          Got: {before:?}"
     );
 
@@ -24400,7 +25526,7 @@ async fn full_screen_fills_the_screen_and_the_app_keeps_running(
     // Same two-step as the entry, in reverse — wait for our own reconcile.
     let left = poll_json(&client, READ_PLAYER_CHROME, ASYNC_ROUND_TRIP_BUDGET, |v| {
         let b = |k: &str| v.get(k).and_then(|x| x.as_bool()).unwrap_or(true);
-        !b("fullscreen") && !b("expanded")
+        !b("fullscreen") && v.get("full_label").and_then(|x| x.as_str()) == Some("\u{26f6} Full screen")
     })
     .await?;
     assert_eq!(
@@ -24410,15 +25536,8 @@ async fn full_screen_fills_the_screen_and_the_app_keeps_running(
     );
     assert_eq!(
         left.get("expanded").and_then(|b| b.as_bool()),
-        Some(false),
-        "leaving full screen must return the stage to the size it had in the \
-         window — the trip is not a decision about how big the app should be \
-         inside its window. Got: {left:?}"
-    );
-    assert_eq!(
-        left.get("expand_offered").and_then(|b| b.as_bool()),
         Some(true),
-        "Expand must come back when the player returns to the window. \
+        "back in the window the stage is full-bleed, as before the trip (B-249). \
          Got: {left:?}"
     );
     assert_eq!(
@@ -24440,6 +25559,63 @@ async fn full_screen_fills_the_screen_and_the_app_keeps_running(
     Ok(())
 }
 
+
+/// ⭐ **`B-252` (entity-apps `BR-12`): served as a deployment serves it, the page
+/// is cross-origin isolated, and so is an app running in it** — what lets an app
+/// share memory between threads (Nix on every CPU instead of one). Served
+/// through `tools/cors-serve.py` (the suite's own server is a plain
+/// `http.server`, which sends no header), on `localhost`: off a secure origin no
+/// browser isolates, whatever the headers say (measured on the LAN address).
+/// **Red if a serve path drops one of the three headers** (`backend`'s
+/// `isolation_headers`, mirrored in `cors-serve.py`), or if the app frame
+/// stops delegating `cross-origin-isolated` where an engine needs it.
+#[tokio::test(flavor = "current_thread")]
+async fn served_as_deployed_the_page_and_a_running_app_are_cross_origin_isolated() -> Result<(), Box<dyn std::error::Error>> {
+    let (client, _server) = setup().await?;
+    let port = pick_free_port()?;
+    let server = Command::new("python3")
+        .args(["tools/cors-serve.py", "dist", &port.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn()?;
+    let _serving = FederationServer(server);
+    sleep(Duration::from_millis(400)).await;
+    client.goto(&format!("http://localhost:{port}/?worker=0&log=trace")).await?;
+    wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+    let page = client.execute("return self.crossOriginIsolated === true;", vec![]).await?;
+    assert_eq!(page.as_bool(), Some(true), "B-252: the page is not cross-origin isolated — a serve path dropped a header");
+
+    assert_eq!(click_spawn_btn(&client, "+ Apps").await?, "clicked", "couldn't open the Apps window");
+    let launched = poll_json(&client, r#"
+            const layer = document.getElementById('dom-layer');
+            const root = layer.shadowRoot || layer;
+            for (const sec of root.querySelectorAll('section.window')) {
+                const h3 = sec.querySelector('header h3');
+                if (!h3 || h3.textContent.trim() !== 'Apps') continue;
+                const card = Array.from(sec.querySelectorAll('button'))
+                    .find(b => !b.hasAttribute('data-chip') && b.textContent.includes('War'));
+                if (!card) return 'no-war-card';
+                card.click();
+                return 'clicked';
+            }
+            return 'no-apps-window';
+        "#, ASYNC_ROUND_TRIP_BUDGET, |v| v.as_str() == Some("clicked")).await?;
+    assert_eq!(launched.as_str(), Some("clicked"), "War launch failed: {launched}");
+    let mounted = poll_json(&client, r#"
+            const layer = document.getElementById('dom-layer');
+            const root = layer.shadowRoot || layer;
+            const fr = root.querySelector('iframe[sandbox]');
+            return { has_cw: !!(fr && fr.contentWindow), allow: fr ? fr.getAttribute('allow') : null };
+        "#, ASYNC_ROUND_TRIP_BUDGET, |v| v["has_cw"].as_bool() == Some(true)).await?;
+    client.enter_frame(0).await?;
+    let frame = poll_json(&client, "return self.crossOriginIsolated === true;", ASYNC_ROUND_TRIP_BUDGET, |v| v.as_bool() == Some(true)).await?;
+    client.enter_parent_frame().await?;
+    println!("  isolated: page {page}, app frame {frame} (allow={})", mounted["allow"]);
+    assert_eq!(frame.as_bool(), Some(true),
+        "B-252: the page is isolated but the app inside it is not — it cannot share memory between threads: {mounted}");
+    client.close().await.ok();
+    Ok(())
+}
 /// WAKE LOCK — a running app can keep the screen awake, through our sandbox.
 ///
 /// An idle-watchable app (Warlord with the AI driving, a long turn, anything
@@ -24618,7 +25794,7 @@ async fn a_running_app_can_hold_a_screen_wake_lock() -> Result<(), Box<dyn std::
     // dropped, and it fails with the reason rather than with a denied promise.
     assert_eq!(
         mounted.get("allow").and_then(|v| v.as_str()),
-        Some("screen-wake-lock *"),
+        Some("screen-wake-lock *; speaker-selection *; cross-origin-isolated *"),
         "the app frame's Permissions Policy delegation changed. Got: {mounted:?}"
     );
 

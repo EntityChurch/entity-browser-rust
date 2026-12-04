@@ -34,6 +34,8 @@ src/probes/same_pass_probe.rs read_back measure-decides-no-write
 src/shell/dom/app_fs.rs drop false-match-running-map-remove
 src/shell/dom/app_fs.rs read false-match-ranges-cache-remove
 src/shell/dom/app_fs.rs unwatch false-match-watches-map-remove
+src/shell/dom/app_fs.rs poll false-match-watches-map-remove
+src/shell/dom/app_fs.rs write_to_device false-match-device-handles-map-remove
 src/adapters/entity/writer_handle.rs warm false-match-loading-set-remove
 # not-deciding: the read picks an in-memory choice, or a mirror the next refresh fixes.
 src/shell/app/actions.rs process_actions not-deciding-settings-window-spawn
@@ -53,6 +55,11 @@ src/shell/dom/app_fs.rs finish answer-grant-kept-before-picked
 src/domain/apps/saves.rs drop_backup guard-hash-decides-blob-reclaim
 src/domain/content_site/resolver.rs resolve_page guard-cache-miss-decides-writethrough
 src/shell/dom/app_fs.rs make_folder guard-snapshot-decides-folder-name
+# `B-250`: the synchronous listing only picks which hand records to look at; each
+# write re-reads its record awaited, one at a time (`dom::app_hand::enqueue`).
+src/shell/dom/app_hand.rs close guard-listing-picks-records-each-write-rereads-awaited
+# Only ENDED records go, and an ended record is never reopened (`HandRecord::end`).
+src/shell/dom/app_hand.rs prune guard-listing-picks-ended-records-never-reopened
 src/shell/views/files/mod.rs try_open_with guard-grants-decide-open-grant
 src/shell/views/games/mod.rs ensure_signature guard-release-gates-signature-fetch
 src/shell/views/games/mod.rs handle_action guard-launcher-gates-adopt-offer

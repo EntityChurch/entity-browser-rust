@@ -15,6 +15,8 @@ pub mod file_offer;
 #[cfg(target_arch = "wasm32")]
 pub mod device_save;
 pub mod kept_files;
+// ⭐ Output an app hands over with no place lands in the person's files (`B-244`).
+pub mod app_output;
 pub mod user_files;
 // ⭐⭐ `APP-CONVENTION-FILES`' records — **the person's files at the address the
 // convention gives them** (`B-106` step 1): `files/{id}/` with its label record

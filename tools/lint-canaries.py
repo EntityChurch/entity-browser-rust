@@ -77,6 +77,8 @@ CANARIES = {
         ("raw atom in views/", [("new", "src/shell/views/" + C, ATOM)], C),
         ("inline style string in views/", [("new", "src/shell/views/" + C, 'fn lint_canary(e: &web_sys::Element) { let _ = e.set_attribute("style", "color: red"); }\n')], C),
         ("raw hex colour in dom/", [("new", "src/shell/dom/" + C, 'const LINT_CANARY: &str = "#ff00aa";\n')], C),
+        ("a scrolling focus() in views/", [("new", "src/shell/views/" + C, 'fn lint_canary(e: &web_sys::HtmlElement) { let _ = e.focus(); }\n')], C),
+        ("autofocus in dom/", [("new", "src/shell/dom/" + C, 'fn lint_canary(e: &web_sys::Element) { let _ = e.set_attribute("autofocus", ""); }\n')], C),
         ("a second file listing in dom/", [("new", "src/shell/dom/" + C, 'const LINT_CANARY: &str = "fm-list";\nfn lint_canary() { let _ = ("class", "fm-list"); }\n')], C),
     ],
     "./tools/net-lint.sh": [

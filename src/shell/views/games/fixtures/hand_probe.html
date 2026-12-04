@@ -1,0 +1,42 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Hand Probe</title>
+<body style="font:14px system-ui;padding:24px">
+<h1 id="marker">hand-probe-ran</h1>
+<p id="said">waiting for the host's offer…</p>
+<script>
+// The SENDER of the hand between apps (`B-250`, entity-apps EMBEDDING §8
+// *hand*): an e2e-only fixture (`ensure_demo_release`). It declares
+// `x-hands: [{ verb: 'open', ext: ['txt'] }]`, so the host offers `give`.
+//
+//  1. on init, it hands a `.txt` INLINE to `open`, asking for the result;
+//  2. on the first answer it hands a second one — by then the receiver is
+//     running and listens, so the host's chooser offers that window first;
+//  3. every answer is kept in window.__handResults and its outcome in the
+//     title; the host stamps the frame too (`data-app-hand-results`,
+//     `data-app-hand-last`), which is what a gate reads from outside.
+var R = window.__handResults = [];
+function give(n) {
+  parent.postMessage({
+    source: 'entity-app', type: 'x-hand', id: 'hp-' + n, verb: 'open',
+    item: { name: 'handed-' + n + '.txt', media: 'text/plain', text: 'handed over ' + n + '\n' },
+    args: {}, want_result: true
+  }, '*');
+}
+window.addEventListener('message', function (e) {
+  var d = e.data || {};
+  if (d.source !== 'entity-host') return;
+  if (d.type === 'init') {
+    var h = d['x-hand'];
+    document.getElementById('said').textContent = h ? ('offer: give=' + h.give) : 'no hand offered';
+    if (h && h.give) give(1);
+  }
+  if (d.type === 'x-hand-result') {
+    R.push({ id: d.id, ok: d.ok, to: d.to, reason: d.reason, result: d.result });
+    document.title = 'hand-' + (d.ok ? 'ok' : d.reason) + '-' + R.length;
+    document.getElementById('said').textContent = d.id + ': ' + (d.ok ? 'answered by ' + d.to : d.reason);
+    if (R.length === 1 && d.ok) give(2);
+  }
+});
+parent.postMessage({ source: 'entity-app', type: 'ready-for-init' }, '*');
+</script>

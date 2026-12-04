@@ -22,7 +22,15 @@ const INDENT_PX: usize = 14;
 
 /// Build the Entity Tree window's three panels and return them appended
 /// to `container`.
+///
+/// One `.entity-browser` root holds them, never `container` directly: the
+/// window's content is the S9 container, and a container query can restyle
+/// only what is inside it — so the row that stacks when the window is narrow
+/// has to be a box of our own (`B-239`).
 pub fn render(container: &Element, output: &EntityTreeOutput, ctx: &DomCtx) {
+    let root = util::create_element_with_class("div", "entity-browser");
+    util::append(container, &root);
+    let container = &root;
     let tree_panel = util::create_element_with_class("nav", "tree-panel");
     // The tree panel scrolls (`overflow-y:auto`); mark it so its scroll position
     // survives the section rebuild that an expand/collapse triggers (otherwise

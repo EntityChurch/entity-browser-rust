@@ -192,7 +192,6 @@ fn render_prompt(parent: &Element, output: &ShellOutput, ctx: &DomCtx) {
     // the run-env terminal, which types cleanly on Android where this did not.
     input.set_attribute("autocapitalize", "off").ok();
     input.set_attribute("autocorrect", "off").ok();
-    input.set_attribute("autofocus", "").ok();
     input
         .set_attribute(
             "style",
@@ -284,11 +283,11 @@ fn render_prompt(parent: &Element, output: &ShellOutput, ctx: &DomCtx) {
     util::append(&row, &input);
     util::append(parent, &row);
 
-    // Restore focus to the input if the previous rebuild orphaned it.
-    // `autofocus` only fires reliably on the first connection of an
-    // element; subsequent rebuilds (Enter, history nav, exec
-    // completion) lose focus because the prior input was detached.
-    util::refocus_when_attached(&input);
+    // The prompt takes focus when the Shell first opens. Across later rebuilds
+    // (Enter, history nav, exec completion) the section's `capture_focus` keeps
+    // it on `data-field="shell-input"`; taking it back after the person clicked
+    // elsewhere scrolled the column to the Shell on every rebuild (`B-237`).
+    util::focus_once_per_window(&input);
 }
 
 fn render_footer(parent: &Element, output: &ShellOutput) {

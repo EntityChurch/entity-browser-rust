@@ -69,6 +69,9 @@ pub mod script_pin;
 // until entity-apps rules on the contract (ROUTING-2026-09-11-q).
 pub mod app_files;
 pub mod app_fs;
+// One app hands an item to the app the person picks (`x-hand`, `B-250`) — the
+// broker's pure half; `dom::app_hand` is the player's.
+pub mod app_hand;
 pub mod program_host;
 
 // The catalog/bundle formats and the `/{peer}/apps/{set}/…` path helpers are the

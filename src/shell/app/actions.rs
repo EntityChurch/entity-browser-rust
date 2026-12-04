@@ -37,47 +37,54 @@ impl EntityApp {
                     // about window count: two Feed windows bound to two
                     // different peers stay two windows.
                     let is_aimed = target.is_some();
-                    if self.singleton_windows_enabled() || is_aimed {
-                        if let Some(existing) = self.window_manager.find_open(type_name, pid) {
-                            tracing::info!(
-                                type_name = %type_name,
-                                peer_id = %pid,
-                                existing,
-                                // Which rule reused it. A log that said only
-                                // "focusing existing" could not tell a profile
-                                // with singleton windows on from an aimed open
-                                // — and only one of them owes the window an
-                                // address afterwards.
-                                reason = if is_aimed { "aimed" } else { "singleton" },
-                                "SpawnWindow: focusing existing"
-                            );
-                            if self.maximized_window.is_some_and(|m| m != existing) {
-                                self.maximized_window = None;
-                            }
-                            if let Some(dom) = self.dom.as_ref() {
-                                dom.focus_window(existing);
-                            }
-                            // **Focusing is not opening, and a focused window is
-                            // still owed the address.** Singleton mode reuses the
-                            // open instance, so a second *Open* click at a
-                            // different publisher would otherwise focus a window
-                            // still showing the first one — the button doing
-                            // nothing, which is the defect `open_target` was
-                            // built to fix arriving through the other arm.
-                            if let (Some(target), Some(win)) =
-                                (target.as_ref(), self.window_manager.get_mut(existing))
-                            {
-                                let outcome = win.view.aim(target, &self.peer_manager);
-                                tracing::info!(
-                                    window_type = %type_name,
-                                    window_id = existing,
-                                    subject_peer = %target.peer(),
-                                    outcome = outcome.label(),
-                                    "focused window re-aimed at a target"
-                                );
-                            }
-                            continue;
+                    // An aimed open never re-points a window running an app: the
+                    // aim replaced the app the person had laid out (`B-248`).
+                    let reusable = if is_aimed {
+                        self.window_manager.find_aimable(type_name, pid)
+                    } else if self.singleton_windows_enabled() {
+                        self.window_manager.find_open(type_name, pid)
+                    } else {
+                        None
+                    };
+                    if let Some(existing) = reusable {
+                        tracing::info!(
+                            type_name = %type_name,
+                            peer_id = %pid,
+                            existing,
+                            // Which rule reused it. A log that said only
+                            // "focusing existing" could not tell a profile
+                            // with singleton windows on from an aimed open
+                            // — and only one of them owes the window an
+                            // address afterwards.
+                            reason = if is_aimed { "aimed" } else { "singleton" },
+                            "SpawnWindow: focusing existing"
+                        );
+                        if self.maximized_window.is_some_and(|m| m != existing) {
+                            self.maximized_window = None;
                         }
+                        if let Some(dom) = self.dom.as_ref() {
+                            dom.focus_window(existing);
+                        }
+                        // **Focusing is not opening, and a focused window is
+                        // still owed the address.** Singleton mode reuses the
+                        // open instance, so a second *Open* click at a
+                        // different publisher would otherwise focus a window
+                        // still showing the first one — the button doing
+                        // nothing, which is the defect `open_target` was
+                        // built to fix arriving through the other arm.
+                        if let (Some(target), Some(win)) =
+                            (target.as_ref(), self.window_manager.get_mut(existing))
+                        {
+                            let outcome = win.view.aim(target, &self.peer_manager);
+                            tracing::info!(
+                                window_type = %type_name,
+                                window_id = existing,
+                                subject_peer = %target.peer(),
+                                outcome = outcome.label(),
+                                "focused window re-aimed at a target"
+                            );
+                        }
+                        continue;
                     }
                     tracing::info!(type_name = %type_name, peer_id = %pid, open_windows = open, "SpawnWindow");
                     // A maximized window covers the whole viewport, so a window

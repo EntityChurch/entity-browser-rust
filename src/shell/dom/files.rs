@@ -128,7 +128,7 @@ pub fn render(container: &Element, output: &FilesOutput, ctx: &DomCtx, inbox: In
 
     let mut form_input = None;
     if let Some(form) = &b.form {
-        let (el, input) = render_form(form, b.open_with.as_ref(), ctx);
+        let (el, input) = render_form(form, b.open_with.as_ref(), &b.access, ctx);
         util::append(&main, &el);
         form_input = input;
     }
@@ -204,6 +204,13 @@ fn render_sidebar(output: &FilesOutput, ctx: &DomCtx) -> Element {
     util::set_text(&group, &crate::i18n::t("files.app_storage", &[]));
     util::append(&side, &group);
     for p in [Place::AppFiles, Place::Saves, Place::Workspace, Place::Offered] {
+        // `B-244`: an app's output now lands in the person's files (App
+        // output), so *Kept by apps* only holds what landed before; with
+        // nothing there it is not drawn — one place a person cannot explain
+        // fewer.
+        if p == Place::AppFiles && count_of(p) == 0 && !showing(p) {
+            continue;
+        }
         util::append(&side, &entry(&place_label(p), Some(count_of(p)), showing(p), files::PLACE_EVENT, p.key(), None));
     }
     side
@@ -390,6 +397,7 @@ fn render_upload_progress(parent: &Element, p: &files::upload::Progress, ctx: &D
 fn render_form(
     form: &crate::shell::views::files::output::Form,
     open_with: Option<&crate::shell::views::files::output::OpenWith>,
+    access: &[crate::shell::views::files::output::AccessRow],
     ctx: &DomCtx,
 ) -> (Element, Option<Element>) {
     use crate::shell::views::files::output::Form;
@@ -478,22 +486,55 @@ fn render_form(
             let text = util::create_element_with_class("span", "fm-foot-text");
             util::set_text(&text, &crate::i18n::t("files.open_with_title", &[("name", name)]));
             util::append(&foot, &text);
-            let ow = open_with.cloned().unwrap_or(crate::shell::views::files::output::OpenWith { ext: None, choices: Vec::new(), pending: 0 });
-            for c in &ow.choices {
-                let label = if c.edit { c.name.clone() } else { crate::i18n::t("files.open_with_view", &[("app", &c.name)]) };
-                let b = components::button_el(&label, ButtonKind::Secondary);
-                b.set_attribute("data-field", "files-open-with-app").ok();
-                b.set_attribute("data-app", &c.selection).ok();
-                ctx.on_window_event(&b, "click", files::OPEN_WITH_EVENT, &c.selection);
-                if let Some(target) = &c.launch {
-                    ctx.on_action(
-                        &b,
-                        "click",
-                        Action::SpawnWindow { type_name: crate::shell::views::games::TYPE_NAME, peer_id: None, target: Some(target.clone()) },
-                    );
-                }
-                util::append(&foot, &b);
+            let ow = open_with.cloned().unwrap_or(crate::shell::views::files::output::OpenWith { ext: None, choices: Vec::new(), others: Vec::new(), pending: 0 });
+            // The declared openers, then (`B-243`) every other app that takes
+            // files under its own heading — the escape hatch, view only.
+            // ⭐ `B-251`: the escape hatch is BEHIND *Try another app…* while any
+            // app is known to open the file (operator: *"it would typically only
+            // show the apps that are known"*); open from the start when none is.
+            // A DOM toggle, no rebuild: the form is a draft-free footer.
+            let others_box = util::create_element_with_class("span", "fm-open-with-others"); // i18n-ignore — CSS class name
+            others_box.set_attribute("data-field", "files-open-with-others").ok();
+            let collapsed = ow.others_collapsed();
+            if collapsed {
+                others_box.set_attribute("hidden", "").ok();
             }
+            let lists = [(&ow.choices, "files-open-with-app"), (&ow.others, "files-open-with-other")];
+            for (list, field) in lists {
+                let into = if field == "files-open-with-other" { &others_box } else { &foot };
+                if field == "files-open-with-other" && !list.is_empty() {
+                    if collapsed {
+                        let more = components::button_el(&crate::i18n::t("files.open_with_more", &[]), ButtonKind::Secondary);
+                        more.set_attribute("data-field", "files-open-with-more").ok();
+                        let (box_, me) = (others_box.clone(), more.clone());
+                        ctx.listen(&more, "click", move |_| {
+                            let _ = box_.remove_attribute("hidden");
+                            me.remove();
+                        });
+                        util::append(&foot, &more);
+                    }
+                    let h = util::create_element_with_class("span", "fm-foot-text");
+                    h.set_attribute("data-field", "files-open-with-others-heading").ok();
+                    util::set_text(&h, &crate::i18n::t("files.open_with_other_apps", &[]));
+                    util::append(into, &h);
+                }
+                for c in list {
+                    let label = if c.edit { c.name.clone() } else { crate::i18n::t("files.open_with_view", &[("app", &c.name)]) };
+                    let b = components::button_el(&label, ButtonKind::Secondary);
+                    b.set_attribute("data-field", field).ok();
+                    b.set_attribute("data-app", &c.selection).ok();
+                    ctx.on_window_event(&b, "click", files::OPEN_WITH_EVENT, &c.selection);
+                    if let Some(target) = &c.launch {
+                        ctx.on_action(
+                            &b,
+                            "click",
+                            Action::SpawnWindow { type_name: crate::shell::views::games::TYPE_NAME, peer_id: None, target: Some(target.clone()) },
+                        );
+                    }
+                    util::append(into, &b);
+                }
+            }
+            util::append(&foot, &others_box);
             let note = match (&ow.ext, ow.choices.is_empty(), ow.pending) {
                 (_, _, n) if n > 0 => Some(crate::i18n::t("files.open_with_pending", &[("n", &n.to_string())])),
                 (None, _, _) => Some(crate::i18n::t("files.open_with_no_ext", &[("name", name)])),
@@ -505,6 +546,26 @@ fn render_form(
                 el.set_attribute("data-field", "files-open-with-note").ok();
                 util::set_text(&el, &note);
                 util::append(&foot, &el);
+            }
+        }
+        // ⭐ `B-128` item 2 (HOST-FILES §3): who can open it, and *Remove*.
+        Form::AppAccess { name, .. } => {
+            foot.set_attribute("data-form", "app-access").ok();
+            let text = util::create_element_with_class("span", "fm-foot-text");
+            let title = if access.is_empty() { "files.access_none" } else { "files.access_title" };
+            util::set_text(&text, &crate::i18n::t(title, &[("name", name)]));
+            util::append(&foot, &text);
+            for row in access {
+                let what = util::create_element_with_class("span", "fm-foot-text");
+                what.set_attribute("data-field", "files-access-app").ok();
+                let says = if row.edit { "files.access_can_edit" } else { "files.access_can_view" };
+                util::set_text(&what, &crate::i18n::t(says, &[("app", &row.app)]));
+                util::append(&foot, &what);
+                let b = components::button_el(&crate::i18n::t("files.access_remove", &[]), ButtonKind::Secondary);
+                b.set_attribute("data-field", "files-access-remove").ok();
+                b.set_attribute("title", &crate::i18n::t("files.access_remove_hint", &[("app", &row.app), ("name", name)])).ok();
+                ctx.on_window_event(&b, "click", files::TAKE_BACK_EVENT, &row.key);
+                util::append(&foot, &b);
             }
         }
         // ⭐ `B-148`: a big upload is asked about, never refused.
@@ -1238,6 +1299,13 @@ fn render_actions(item: &crate::shell::views::files::output::Item, output: &File
             let b = components::button_el(&crate::i18n::t("files.rename", &[]), ButtonKind::Plain);
             b.set_attribute("data-field", "files-rename").ok();
             ctx.on_window_event(&b, "click", files::FORM_EVENT, &format!("rename|{encoded}"));
+            util::append(&acts, &b);
+        }
+        // ⭐ `B-128` item 2: only on what an app was given — no empty list.
+        if item.apps > 0 {
+            let b = components::button_el(&crate::i18n::t("files.access", &[("n", &item.apps.to_string())]), ButtonKind::Plain);
+            b.set_attribute("data-field", "files-access").ok();
+            ctx.on_window_event(&b, "click", files::FORM_EVENT, &format!("access|{encoded}"));
             util::append(&acts, &b);
         }
         if output.browse.editable && entry.movable() {

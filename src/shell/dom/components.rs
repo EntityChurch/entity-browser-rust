@@ -840,14 +840,16 @@ pub fn carry_line(ctx: &util::DomCtx, label: &str, value: &str, hint: Option<&st
 /// `data-field` on it, and every selector in the gates reaches rows by
 /// descendant, so neither notices the wrapper.
 pub fn table(headers: &[&str]) -> (Element, Element) {
-    let wrap = util::create_element("div");
+    // ⭐ S9 (`B-239`): the wrapper is the size container, so a window narrower
+    // than `windowing_mode::NARROW_CONTENT_PX` stacks the rows as cards (`style.rs`
+    // `.eb-table`), each cell labelled by its header ([`label_table_cells`]).
+    // ⛔ No `overflow-wrap:anywhere` on the table: it dropped every cell's
+    // minimum width to one character, so the table never overflowed, never
+    // scrolled, and a phone showed single-letter columns.
+    let wrap = util::create_element_with_class("div", "eb-table-wrap");
     wrap.set_attribute("style", "max-width:100%;overflow-x:auto").ok();
-    let t = util::create_element("table");
-    t.set_attribute(
-        "style",
-        "width:100%;border-collapse:collapse;font-size:12px;overflow-wrap:anywhere",
-    )
-    .ok();
+    let t = util::create_element_with_class("table", "eb-table");
+    t.set_attribute("style", "width:100%;border-collapse:collapse;font-size:12px").ok();
 
     let thead = util::create_element("thead");
     let hrow = util::create_element("tr");
@@ -884,6 +886,16 @@ pub fn tr(cells: Vec<Element>) -> Element {
         util::append(&row, &c);
     }
     row
+}
+
+/// A `<td>` holding an id or an address — monospace, and the ONE cell that may
+/// break anywhere (S9): a 44-character peer id must not widen a table past its
+/// window, and no other cell may break a word a character at a time.
+pub fn td_mono(text: &str) -> Element {
+    let cell = td_text(text);
+    let style = cell.get_attribute("style").unwrap_or_default();
+    cell.set_attribute("style", &format!("{style};font-family:var(--font-mono,monospace);overflow-wrap:anywhere")).ok();
+    cell
 }
 
 /// A text `<td>`.
@@ -957,6 +969,9 @@ pub struct FileRowEls {
 /// [`FileCell`]; the acts' column is added. Returns `(table, tbody)` for
 /// [`file_row`]s.
 pub fn file_list(name: &str, columns: &[(&str, bool)]) -> (Element, Element) {
+    // The wrapper is the size container (S9): a file list in any window — not
+    // only inside Files' `.fm-wrap` — answers its own width.
+    let wrap = util::create_element_with_class("div", "fm-list-wrap");
     let table = util::create_element_with_class("table", "fm-list");
     let thead = util::create_element("thead");
     let htr = util::create_element("tr");
@@ -973,7 +988,45 @@ pub fn file_list(name: &str, columns: &[(&str, bool)]) -> (Element, Element) {
     util::append(&table, &thead);
     let tbody = util::create_element("tbody");
     util::append(&table, &tbody);
-    (table, tbody)
+    util::append(&wrap, &table);
+    (wrap, tbody)
+}
+
+/// ⭐ S9: give every body cell of every [`table`] under `root` its column's
+/// header as `data-label`, which the narrow layout shows above the value.
+/// Run once per window rebuild by the shell (`dom::mod`), so no window has to
+/// remember it. A cell that already carries a label keeps it; a column whose
+/// header is empty (actions) gets none.
+pub fn label_table_cells(root: &Element) {
+    use wasm_bindgen::JsCast;
+    let Ok(tables) = root.query_selector_all("table.eb-table") else { return };
+    for i in 0..tables.length() {
+        let Some(table) = tables.item(i).and_then(|n| n.dyn_into::<Element>().ok()) else { continue };
+        let heads: Vec<String> = match table.query_selector_all("thead th") {
+            Ok(ths) => (0..ths.length())
+                .map(|j| ths.item(j).and_then(|n| n.text_content()).unwrap_or_default().trim().to_string())
+                .collect(),
+            Err(_) => continue,
+        };
+        let Ok(rows) = table.query_selector_all("tbody > tr") else { continue };
+        for r in 0..rows.length() {
+            let Some(row) = rows.item(r).and_then(|n| n.dyn_into::<Element>().ok()) else { continue };
+            let Ok(cells) = row.query_selector_all(":scope > td") else { continue };
+            for c in 0..cells.length() {
+                let Some(cell) = cells.item(c).and_then(|n| n.dyn_into::<Element>().ok()) else { continue };
+                // A spanning cell is a group label, not a column's value.
+                if cell.has_attribute("colspan") {
+                    continue;
+                }
+                match heads.get(c as usize) {
+                    Some(h) if !h.is_empty() && !cell.has_attribute("data-label") => {
+                        cell.set_attribute("data-label", h).ok();
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
 }
 
 /// The box a row's acts go in — plain buttons, revealed on the row pointed at

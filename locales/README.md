@@ -9,9 +9,13 @@ compiled-in data with **no runtime JSON parser**.
 - **Default build bakes every file here** (`I18N_LOCALES_ROOT` defaults to this
   dir). Set `I18N_LOCALES_ROOT=""` for a lean `en`-only build; set it to another
   path to bake a different set. `en.json` here is ignored — `en` is the base.
-- **Partial is fine.** A locale need only carry the keys it translates; any key
-  it omits falls back to the `en` template (never a raw key or a blank — D13).
-  Start with the shared **base vocabulary**; extend per-surface over time.
+- **At runtime a missing key falls back** to the `en` template (never a raw key
+  or a blank — D13). ⛔ **The gate does not allow it:** `make lint`'s
+  `i18n-locale-check` refuses any locale missing a key the `en` base has, and
+  `i18n-drift` refuses a new `en` string with no row in
+  `tools/i18n-drift-baseline.txt` (`python3 tools/i18n_drift_check.py --write`
+  records one). A new string ships in all 30 overlays. (This line said *"partial
+  is fine"*; it was written before the gate.)
 - A locale must appear in `LOCALES` (`src/i18n.rs`) to be pickable in Settings —
   the roster row also declares its `dir` (`ltr`/`rtl`).
 

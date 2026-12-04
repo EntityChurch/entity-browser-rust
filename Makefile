@@ -2940,7 +2940,7 @@ appimage: wasm-release
 # them into repo-local dirs first, because the publish runs in a container that
 # only bind-mounts this repo (so an external path isn't visible inside). You do
 # NOT copy anything by hand:
-#   make tauri-bundle-run APPS_DIST=../../entity-systems/entity-apps/dist CONFIG_SITE=demo
+#   make tauri-bundle-run APPS_DIST=../entity-apps/dist CONFIG_SITE=demo
 #
 # NOTE: a returning desktop app keeps its DURABLE config, which wins over the
 # baked deployment config (persisted > fetched > build-time). A fresh install
@@ -3080,11 +3080,15 @@ tauri-bundle-run: tauri-bundle
 #   make tauri-apps-run FRESH=1    from a clean desktop profile (.tauri-home)
 #   make tauri-apps                build only
 #
-# APPS_EXCLUDE drops the VM apps: the full dist is 1.6 GB, 1.4 GB of it their
-# disk images, and baking that in OOMs the build container (rustc SIGKILL,
-# 2026-11-11). Set APPS_EXCLUDE= to try the full set on a bigger CAP_MEM.
-APPS_SRC     ?= ../../<archive-tree>/entity-apps/dist
-APPS_EXCLUDE ?= eterm 9front reactos alpine tinycore tinkeros nix
+# APPS_SRC is the live entity-apps checkout (BR-9); the archive under
+# <archive-tree> lacked every app added since, Nix (unkernel) among them.
+# APPS_EXCLUDE drops the disk-image VMs: the full dist is 1.7 GB, ~1.3 GB of it
+# those six, and baking that in OOMs the build container (rustc SIGKILL,
+# 2026-11-11). Both Nix machines stay in — they fetch packages from
+# cache.nixos.org, so they are small (66 MB; the slim set is 331 MB, measured
+# 2026-12-01). Set APPS_EXCLUDE= to try the full set on a bigger CAP_MEM.
+APPS_SRC     ?= ../entity-apps/dist
+APPS_EXCLUDE ?= eterm 9front reactos alpine tinycore tinkeros
 APPS_SLIM    := .apps-slim
 .PHONY: tauri-apps tauri-apps-run tauri-port-preflight _tauri-apps _tauri-bundle _tauri-bundle-args _tauri _wasm _wasm-release
 # Refuse BEFORE the multi-minute build if the app-server port is held — the

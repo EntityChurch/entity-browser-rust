@@ -131,6 +131,10 @@ pub struct SourceDeclarations {
     pub opens: Option<serde_json::Value>,
     /// `x-mounts` → §6.2's mounts.
     pub mounts: Option<serde_json::Value>,
+    /// ⏳ entity-apps' `x-handles` — what the app takes from a hand (`B-250`).
+    pub handles: Option<serde_json::Value>,
+    /// ⏳ entity-apps' `x-hands` — what the app hands on (`B-250`).
+    pub hands: Option<serde_json::Value>,
     /// ⭐ §5.1's `requires` **list**, authored where a publisher can say the
     /// thing the deployed catalog cannot: *I speak this vocabulary and I need
     /// none of it.*
@@ -188,6 +192,8 @@ impl SourceDeclarations {
             version: manifest.get("version").and_then(|v| v.as_str()).map(str::to_string),
             opens: manifest.get(OPENS_KEY).cloned(),
             mounts: manifest.get(MOUNTS_KEY).cloned(),
+            handles: manifest.get(crate::domain::apps::app_hand::HANDLES_KEY).cloned(),
+            hands: manifest.get(crate::domain::apps::app_hand::HANDS_KEY).cloned(),
             // ⚠ `null` is ABSENT, which is `parse_reach`'s `B-69` lesson one
             // key over: a producer that emits every key in a closed list writes
             // `null` for the ones the manifest does not carry, and reading that
@@ -500,6 +506,22 @@ pub fn mint_release(
     requests.mounts = mounts;
     for d in dropped_opens.into_iter().chain(dropped_mounts) {
         notes.push(MintNote::DroppedRequest(d));
+    }
+    // ⏳ `B-250`: the hand's two declarations ride beside `x-opens`, which an
+    // `open` row that names no type inherits at read.
+    for (key, raw, slot) in [
+        (crate::domain::apps::app_hand::HANDLES_KEY, decls.handles.as_ref(), &mut requests.handles),
+        (crate::domain::apps::app_hand::HANDS_KEY, decls.hands.as_ref(), &mut requests.hands),
+    ] {
+        let (rows, dropped) = crate::domain::apps::app_hand::decls_from_json(raw);
+        *slot = rows;
+        for _ in 0..dropped {
+            notes.push(MintNote::DroppedRequest(DroppedRequest {
+                kind: crate::domain::apps::requests::RequestKind::Hand,
+                named: Some(key.to_string()),
+                why: crate::domain::apps::requests::RequestError::MissingField("verb"),
+            }));
+        }
     }
     // ⚠ `requests.dropped` is a READER's field and is never encoded; a mint
     // reports its drops as notes instead, where the publisher can act.
@@ -905,7 +927,9 @@ mod tests {
                   "id": "tinycore",
                   "version": "3.1.0",
                   "x-opens": [{ "ext": ["iso"], "media": "application/x-iso9660-image", "as": "view" }],
-                  "x-mounts": [{ "name": "shared", "mode": "write", "suggest": "Shared", "why": "9p" }]
+                  "x-mounts": [{ "name": "shared", "mode": "write", "suggest": "Shared", "why": "9p" }],
+                  "x-handles": [{ "verb": "run", "ext": ["recipe.json"], "out": true }, { "verb": "open" }],
+                  "x-hands": [{ "verb": "open", "ext": ["*"] }]
                 }"#,
             )
             .unwrap(),
@@ -964,6 +988,14 @@ mod tests {
         assert_eq!(r.requests.mounts.len(), 1);
         assert_eq!(r.requests.mounts[0].name, "shared");
         assert_eq!(r.requests.mounts[0].mode, AccessMode::Write);
+        // ⏳ `B-250`: entity-apps' hand, beside `x-opens` — and through the
+        // release's own bytes, so a reader of the published tree has it too.
+        assert_eq!(r.requests.handles.iter().map(|h| h.verb.as_str()).collect::<Vec<_>>(), ["run", "open"]);
+        assert!(r.requests.handles[0].out);
+        assert_eq!(r.requests.hands[0].ext, ["*"]);
+        let back = AppRelease::from_entity(&app.entity).expect("the minted release reads back");
+        assert_eq!((back.requests.handles.clone(), back.requests.hands.clone()), (r.requests.handles.clone(), r.requests.hands.clone()));
+        assert!(back.requests.unknown.is_empty(), "the hand's keys are KNOWN to this reader: {:?}", back.requests.unknown);
 
         // `x-eval` → §5.1 `requires`, and the cutover's two words beside it.
         assert_eq!(r.requires_words, ["eval", "wasm", "worker"]);
@@ -1483,12 +1515,12 @@ mod tests {
     /// report what happened.**
     ///
     /// ```text
-    /// MINT_CORPUS_DIST=../../<archive-tree>/entity-apps/dist \
+    /// MINT_CORPUS_DIST=../entity-apps/dist \
     ///   cargo test --bin entity-browser mint_the_whole_corpus -- --nocapture --ignored
     /// ```
     ///
-    /// ⚠ **Why it cannot be a gate**: the corpus lives in a sibling repo under
-    /// a *different* meta root, so the build container does not mount it — a
+    /// ⚠ **Why it cannot be a gate**: the corpus is another seat's build output,
+    /// present on one host and absent on the next — a
     /// test that asserted over it would pass or fail depending on the host's
     /// directory layout, which is `method-how-we-measure`'s own rule about
     /// measuring somebody else's tree. `#[ignore]`d so an unset run is not a

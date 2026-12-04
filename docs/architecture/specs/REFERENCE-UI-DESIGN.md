@@ -183,6 +183,48 @@ every window calls. You do not hand-roll a second look for the same job.
   mid-entry snaps the form shut under the user. Read fields at submit time (not
   tree-backed), so collapsing loses nothing.
 
+### S9 — Narrow is a WINDOW width, and the component answers it (added 2026-12-01, `B-239`)
+A window is narrow on a phone, and it is just as narrow in a column on a laptop. So narrow is
+decided by **the window's own width** — a CSS container query on the window body — never by
+the screen (`@media`), and **the component decides, not the window**: a window that calls
+`components::table` gets the narrow behaviour without writing a rule. Before this rule there
+were three mechanisms (`@media 768`, `@media 640`, `@container 560` in Files alone) and no
+statement of the rule; tables collapsed to single-letter columns on a phone.
+- **Every window body is a container** (`.window-content`), so any surface can write a
+  narrow rule against its own window without becoming one. A surface whose root is the
+  window body itself wraps its content in a box of its own — a container query restyles
+  only what is inside the container. A renderer that also mounts outside a window (the
+  site renderer's overlay) makes its own wrapper the container. **No screen-width `@media`
+  decides a surface's layout**; the two left are the window-MODE switch and the games grid.
+- **One breakpoint token**, read by every container rule. Below it, a table **stacks as
+  cards**: one record per card, each cell on its own line with its column header as its label,
+  actions on their own line (operator, 2026-12-01: *"we don't want them flying off the
+  screen"*). Above it, S7's dense table.
+- **A row either wraps or scrolls; it never overflows** (entity-apps' I4). Nothing in a
+  window scrolls the PAGE sideways. A long id ellipsizes with a copy affordance; it never
+  wraps a character at a time (`overflow-wrap:anywhere` belongs on an id cell, never a table
+  and never a window body — it lowers every box's minimum width to one character, so a column
+  beside a fixed one is squeezed instead of wrapping; the window body uses `break-word`).
+- **Touch:** every control is **≥ 44 CSS px** on a coarse pointer (entity-apps' I3, from
+  `TOUCH-TARGETS.md`: 44 is the floor, WCAG's 24 is rejected); a hover-only reveal is visible
+  under `(hover:none)`; a `title` tooltip carries nothing a person needs (*"titles do not exist
+  on a phone"*).
+- **Swept, not sampled:** a narrow gate renders each window at **320 / 360 / 390 / 430** and
+  asserts `scrollWidth ≤ clientWidth` and no cell narrower than a word — built as
+  `every_window_fits_a_phone` (every palette window, read live). ⚠ It runs on a **fresh
+  profile**, so a window is measured with little in it; long-data cases stay with their own
+  gates (`a_narrow_window_stacks_its_tables_as_labelled_cards`). ⚠ Headless Firefox
+  clamps the window to ~500 px — a "390 px" screenshot from it is 500 px wide; size the
+  **window body**, which a container query reads, rather than the browser.
+- **The phone viewport is the host's job for apps** (entity-apps `EMBEDDING` §4): `100dvh`
+  not `100vh`, the safe-area insets clipped to the frame's box and sent in `viewport`, and
+  `viewport` sent **again on every resize, rotation and fullscreen change**, not once.
+
+Ground: entity-apps' phone work (`docs/MOBILE_UI.md`, `docs/plans/warlord/MOBILE-STRATEGY.md`
+I1–I5, `docs/plans/odins-maze/TOUCH-TARGETS.md`, `docs/EMBEDDING.md` §4), read 2026-12-01 at
+their `dev` @ `92d8b0388`. Their apps each run in their own frame, so a viewport `@media` IS
+the window there; ours share one page, which is why ours is a container query.
+
 ---
 
 ## §3 Primitives to add (so following the rules is the easy path)

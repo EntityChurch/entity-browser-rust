@@ -200,7 +200,7 @@ same session, and when you land something that spends a stated concession, grep 
   card/table/chips/states) — never raw `create_element("button"|"input"|…)` in a
   view. Gate: `tools/ui-lint.sh` in `make lint` (baseline-ratcheted; migrations
   lower `tools/ui-lint-baseline.txt` in the same commit). Any new/changed window
-  surface closes against **S1–S8** (`REFERENCE-UI-DESIGN.md` §2, Doctrine F5.5).
+  surface closes against **S1–S9** (`REFERENCE-UI-DESIGN.md` §2, Doctrine F5.5).
 - **State lives in the entity tree, not Rust struct fields** — window structs
   hold only `window_id` + `peer_id`; the tree is the single source of truth.
   Don't build parallel data structures.
@@ -224,8 +224,8 @@ one (`tools/part-map.py --check`). **What each holds and where new code goes:
 `DEVELOPER-GUIDE.md` §Inside `src/`. Below, only the modules with a rule to know first.
 
 - ⭐ `domain/files/person_files.rs` — **the person's files at the convention's address** (`APP-CONVENTION-FILES`:
-  `files/{id}/` + `.folder`, `B-106`). The records, the id, F-2/F-3/F-4/F-8. Written BESIDE the two
-  below; nothing is migrated yet.
+  `files/{id}/` + `.folder`, `B-106`). The records, the id, F-2/F-3/F-4/F-8. ⛔ **A new place a
+  file lives: `specs/MODEL-WHERE-FILES-LIVE.md` first.**
 - ⭐ `domain/files/folder_sync.rs` — **keep a shared folder on this peer** (`B-122`): `pull` + a byte pass; *kept* only off the bytes.
 - ⭐ **Both bodies, with `file_offer` and `share`, are in `files-host/`** (the loop, page and B) over
   `convention/` (paths); the app keeps the `Peers`-bound half and re-exports (`DESIGN-27-a` slice 5).

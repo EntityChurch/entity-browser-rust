@@ -190,10 +190,11 @@ fn kind_description(value: &str) -> String {
 }
 
 fn render_table(container: &Element, output: &PeerManagementOutput, ctx: &DomCtx) {
-    // Wrapper scrolls horizontally on narrow screens instead of
-    // squashing the 5-column table (or pushing the header off-screen).
-    let wrap = util::create_element_with_class("div", "peer-table-wrap");
-    let table = util::create_element_with_class("table", "peer-table");
+    // S9 (`B-239`): the shared table's narrow layout — the wrapper is the size
+    // container and the rows stack as labelled cards below the narrow token.
+    // The `peer-*` classes keep this roster's own column styling.
+    let wrap = util::create_element_with_class("div", "peer-table-wrap eb-table-wrap");
+    let table = util::create_element_with_class("table", "peer-table eb-table");
 
     let thead = util::create_element("thead");
     let hrow = util::create_element("tr");

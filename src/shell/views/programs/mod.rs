@@ -292,6 +292,7 @@ impl WindowView for ProgramsWindow {
             assets: None,
             workspace: None,
             fs: None,
+            hand: None,
             // Programs report no running-app key, so the window's size key is
             // its type — the one the renderer computes for it.
             size_key: crate::shell::windowing::window_size::size_key("Programs", None), // i18n-ignore — stable type identifier

@@ -273,7 +273,7 @@ self-review stop:
 
 ### Step F5.5 — UI close-check (any change that adds or modifies a window/view surface)
 
-Run the **S1–S8 checklist** (`REFERENCE-UI-DESIGN.md` §2 — the rules are
+Run the **S1–S9 checklist** (`REFERENCE-UI-DESIGN.md` §2 — the rules are
 phrased yes/no; don't duplicate them here) against every surface the change
 touched, **before** F6. This step exists because it was skipped twice
 (`AUDIT-UI-STANDARDIZATION-2026-07-14` §2: *"we have the standard; we built
@@ -286,7 +286,9 @@ without re-checking against it"*) — a standard without a gate is a suggestion.
   user's terms · S7 repeated records are tables · S8 recurring affordances
   consumed from `dom/components.rs` — the atoms included (`button` /
   `button_action` / `text_input` (draft-tracked) / `select` / `field`), never
-  a hand-rolled twin.
+  a hand-rolled twin · S9 narrow is the WINDOW's width, answered by the
+  component (stacks below one token; nothing scrolls the page sideways; 44 px
+  on touch).
 - **The mechanical gate:** `make lint` runs `tools/ui-lint.sh` — per-file
   counts of raw atom `create_element`s, inline style literals, and
   untokenized hex must match `tools/ui-lint-baseline.txt`. New drift fails

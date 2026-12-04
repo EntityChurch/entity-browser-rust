@@ -381,6 +381,16 @@ impl Entry {
         }
     }
 
+    /// Where an app's grant on it would be rooted — `(folder, path)`, `""` for
+    /// a folder itself — or `None` for what no app is granted (an app's own
+    /// save, an offer). `B-128` item 2.
+    pub fn granted_at(&self) -> Option<(&str, &str)> {
+        match self {
+            Entry::Folder { id } => Some((id, "")),
+            _ => self.in_folder(),
+        }
+    }
+
     /// May the person rename it? Their folders, directories and files — not an
     /// app's save, offer or working file, which belong to their app.
     pub fn renamable(&self) -> bool {
@@ -419,6 +429,9 @@ pub struct Item {
     pub open_path: Option<String>,
     /// The source row, for a file — its own actions (save, offer, …) read it.
     pub row: Option<FileRow>,
+    /// ⭐ `B-128` item 2: how many apps the person let open THIS (a grant
+    /// rooted here). The row's *Apps* is drawn only when there are some.
+    pub apps: usize,
 }
 
 /// The inline form at the foot of the list — never `prompt()` / `confirm()`.
@@ -435,6 +448,20 @@ pub enum Form {
     /// ⭐ `B-232` item 7: *what do you call them?* — the person's own name for
     /// a peer, asked from that peer's row.
     NamePeer { peer: String, shown: String },
+    /// ⭐ `B-128` item 2 (HOST-FILES §3): *apps that can open this*, each with
+    /// *Remove* — the person sees and takes back what an app was given.
+    AppAccess { entry: Entry, name: String },
+}
+
+/// One app that can open what an open [`Form::AppAccess`] names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccessRow {
+    /// The app's name as the launcher shows it.
+    pub app: String,
+    /// It may change it (a write grant), not only read it.
+    pub edit: bool,
+    /// What *Remove* sends back: `{app_key}|{handle}`.
+    pub key: String,
 }
 
 /// The *Open with…* list for the file the form names — computed each render,
@@ -444,8 +471,19 @@ pub struct OpenWith {
     /// The file's ending, as matched (`None`: the name has none).
     pub ext: Option<String>,
     pub choices: Vec<OpenChoice>,
+    /// Every other app that takes files, view only (`B-243`, `app_fs::others`).
+    pub others: Vec<OpenChoice>,
     /// Apps whose release is still being fetched, so whose `x-opens` is unknown.
     pub pending: usize,
+}
+
+impl OpenWith {
+    /// `B-251`: the other apps wait behind *Try another app…* while a known one
+    /// is listed — and only then: with no known app they are the whole answer,
+    /// and with no other app there is nothing to reveal.
+    pub fn others_collapsed(&self) -> bool {
+        !self.choices.is_empty() && !self.others.is_empty()
+    }
 }
 
 /// One app that can open the file.
@@ -476,6 +514,8 @@ pub struct Browse {
     pub form: Option<Form>,
     /// The choices for an open [`Form::OpenWith`].
     pub open_with: Option<OpenWith>,
+    /// The apps for an open [`Form::AppAccess`].
+    pub access: Vec<AccessRow>,
     /// Something picked up to move: what, and its name.
     pub moving: Option<(Entry, String)>,
     /// Can what is being moved be put down here?
@@ -697,5 +737,31 @@ mod kept_state_tests {
         let away = Status { current: false, ..CURRENT };
         assert_eq!(kept(vec![member("x", Some(away.clone())), member("y", None)]).state(), "away");
         assert_eq!(kept(vec![member("x", None)]).state(), "none");
+    }
+}
+
+#[cfg(test)]
+mod open_with_tests {
+    use super::{OpenChoice, OpenWith};
+
+    fn app(n: &str) -> OpenChoice {
+        OpenChoice { selection: n.into(), name: n.into(), edit: false, launch: None }
+    }
+    fn list(choices: &[&str], others: &[&str]) -> OpenWith {
+        OpenWith {
+            ext: Some("txt".into()),
+            choices: choices.iter().map(|n| app(n)).collect(),
+            others: others.iter().map(|n| app(n)).collect(),
+            pending: 0,
+        }
+    }
+
+    /// `B-251`: the other apps are behind *Try another app…* exactly when a known
+    /// app is listed AND there is another to reveal.
+    #[test]
+    fn other_apps_wait_behind_a_toggle_only_beside_a_known_one() {
+        assert!(list(&["editor"], &["viewer"]).others_collapsed(), "beside a known app");
+        assert!(!list(&[], &["viewer"]).others_collapsed(), "no known app: they are the answer");
+        assert!(!list(&["editor"], &[]).others_collapsed(), "nothing to reveal: no empty toggle");
     }
 }

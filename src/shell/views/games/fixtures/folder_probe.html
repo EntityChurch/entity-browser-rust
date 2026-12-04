@@ -14,12 +14,24 @@
 
   Every answer is recorded in window.__fsProbe, which the gate reads by
   entering this frame.
+
+  It ALSO declares `x-files`, as 15 of entity-apps' apps do (B-242/B-244), and
+  the gate drives three more calls from inside the frame:
+    saveHere()  — a save pick, answered by Save here; writes probe.txt
+    saveOut()   — a save pick with `device: true`, answered by This device;
+                  the write is a download (HOST-FILES §5)
+    ask()       — `x-request-file`; the host answers with its picker, and the
+                  chosen file arrives as `x-file`
 -->
 <style>body{font:13px monospace;background:#111;color:#ddd;margin:8px}</style>
 <pre id="out">waiting for the host…</pre>
 <script>
 const APP = 'entity-app', HOST = 'entity-host';
-const P = window.__fsProbe = { init: false, offered: null, picked: null, listing: null };
+const P = window.__fsProbe = { init: false, offered: null, device: null, picked: null, listing: null, saves: {}, written: {}, received: [] };
+const BYTES = new TextEncoder().encode('folder probe wrote this\n');
+P.saveHere = () => send('x-fs-pick', { id: 'save-here', kind: 'save', mode: 'write', name: 'probe.txt' });
+P.saveOut = () => send('x-fs-pick', { id: 'save-out', kind: 'save', mode: 'write', name: 'out.txt', device: true });
+P.ask = () => send('x-request-file', { accept: '.txt' });
 const send = (type, extra) => parent.postMessage(Object.assign({ source: APP, type }, extra || {}), '*');
 const show = () => { document.getElementById('out').textContent = JSON.stringify(P, null, 1); };
 
@@ -30,7 +42,16 @@ addEventListener('message', e => {
     P.init = true;
     // §1: the host answers with an OBJECT; `true` echoed back reads as absent.
     P.offered = !!m['x-fs'] && typeof m['x-fs'] === 'object';
+    P.device = P.offered ? m['x-fs'].device === true : null;
     if (P.offered) send('x-fs-pick', { id: 'pick-1', kind: 'folder', mode: 'read' });
+  } else if (m.type === 'x-fs-picked' && m.id !== 'pick-1') {
+    const item = (m.items || [])[0] || null;
+    P.saves[m.id] = { ok: m.ok, reason: m.reason || null, where: item ? (item.where || null) : null };
+    if (m.ok && item) send('x-fs-write', { id: 'w-' + m.id, at: item.handle + ':/', data: BYTES.slice().buffer });
+  } else if (m.type === 'x-fs-written') {
+    P.written[m.id] = { ok: m.ok, reason: m.reason || null, where: m.where || null };
+  } else if (m.type === 'x-file') {
+    P.received.push({ name: m.name, text: m.data ? new TextDecoder().decode(m.data) : null });
   } else if (m.type === 'x-fs-picked') {
     const item = (m.items || [])[0] || null;
     P.picked = { ok: m.ok, reason: m.reason || null, handle: item ? item.handle : null };

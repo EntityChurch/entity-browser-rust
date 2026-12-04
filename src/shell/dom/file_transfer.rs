@@ -821,7 +821,7 @@ fn render_offer_controls(parent: &Element, output: &FileTransferOutput, ctx: &Do
             &[(&crate::i18n::t("filetransfer.col_size", &[]), true)],
         );
         for offer in &output.own_offers {
-            // Save to this device: how a file an app handed the host leaves a
+            // Download: how a file an app handed the host leaves a
             // phone. Same hook convention as the stop button below.
             let save = components::file_action(&crate::i18n::t("filetransfer.save_to_device", &[]));
             save.set_attribute("data-field", "ft-save-offer").ok();

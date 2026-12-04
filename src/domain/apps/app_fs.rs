@@ -464,6 +464,9 @@ pub struct Opener<'a> {
     pub selection: String,
     pub name: String,
     pub opens: &'a [crate::domain::apps::requests::Open],
+    /// Its release asks for `folder_pick` (`x-fs`), so it is offered the person's
+    /// files and takes an open request — whatever endings it names (`B-243`).
+    pub takes_files: bool,
 }
 
 /// ⭐ **Who is listed for `ext`** (§8): every app whose `x-opens` names the
@@ -494,6 +497,24 @@ pub fn candidates(ext: &str, apps: &[Opener<'_>], remembered: Option<&str>) -> V
         let first = |c: &Candidate| Some(c.selection.as_str()) != remembered;
         (first(x), !x.edit, x.name.to_lowercase()).cmp(&(first(y), !y.edit, y.name.to_lowercase()))
     });
+    out
+}
+
+/// ⭐ **Open with's escape hatch** (`B-243`): every app that can be handed a
+/// file at all and is not already in `listed` — by name, view only. The person
+/// may know an app reads an ending its publisher never named.
+///
+/// ⚠ **"Every app" means every app that TAKES files**, not every app installed:
+/// one without `folder_pick` is never offered the person's files, so it would
+/// never see the open request, and its button would be a press that does
+/// nothing (`AP83`, counts and shows agree).
+pub fn others(apps: &[Opener<'_>], listed: &[Candidate]) -> Vec<Candidate> {
+    let mut out: Vec<Candidate> = apps
+        .iter()
+        .filter(|a| a.takes_files && !listed.iter().any(|c| c.selection == a.selection))
+        .map(|a| Candidate { selection: a.selection.clone(), name: a.name.clone(), edit: false })
+        .collect();
+    out.sort_by_key(|c| c.name.to_lowercase());
     out
 }
 
@@ -731,6 +752,44 @@ pub struct ChangeOut {
     /// appeared, `to` on what disappeared.
     pub from: Option<String>,
     pub to: Option<String>,
+    /// Why a root `disappeared` when it is still in the person's files:
+    /// `"not-granted"`, the grant was taken back (§3, §4). `None` otherwise.
+    pub why: Option<&'static str>,
+    /// On a root (`path: ""`) `appeared`: the held thing was renamed or moved,
+    /// and this is its name now (§3, §4).
+    pub name: Option<String>,
+}
+
+/// What a watch is told when its GRANT changed under it, rather than the
+/// files (§3): re-read from the tree on every pass, so a take-back or a move
+/// made anywhere — the person's Files window, another app, a hand that gave
+/// up — reaches the app the same way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Regrant {
+    /// The grant is as the watch holds it.
+    Same,
+    /// The grant is gone: the root `disappeared` with `why: 'not-granted'`,
+    /// then the watch is dropped.
+    TakenBack(ChangeOut),
+    /// The grant followed a move (§3): watch `at` under `grant` from now on;
+    /// the root `appeared` with its new `name`.
+    Moved { grant: Grant, at: String, item: ChangeOut },
+}
+
+/// [`Regrant`] for a watch on `at` holding `held`, given the grant record
+/// now in the tree (`None` when there is none).
+pub fn regrant(held: &Grant, now: Option<Grant>, at: &str) -> Regrant {
+    let root = |kind, change, why, name| ChangeOut { path: String::new(), kind, change, version: None, from: None, to: None, why, name };
+    match now {
+        None => Regrant::TakenBack(root(held.kind, "disappeared", Some(Reason::NotGranted.code()), None)),
+        Some(g) if g.folder == held.folder && g.root == held.root => Regrant::Same,
+        Some(g) => {
+            let at = join(&g.root, under(at, &held.root).unwrap_or(""));
+            let name = g.root.rsplit('/').next().unwrap_or_default().to_string();
+            let item = root(g.kind, "appeared", None, Some(name));
+            Regrant::Moved { grant: g, at, item }
+        }
+    }
 }
 
 /// Everything that differs between two snapshots under the watched `at`, in
@@ -773,6 +832,8 @@ pub fn changes(before: &Snapshot, after: &Snapshot, grant: &Grant, at: &str, mov
             version: if change == "disappeared" { None } else { n.version },
             from: if change == "appeared" { end.clone() } else { None },
             to: if change == "disappeared" { end } else { None },
+            why: None,
+            name: None,
         })
     };
     gone.into_iter()
@@ -956,6 +1017,28 @@ pub async fn apply<T: FsTree + ?Sized>(t: &T, change: Change) -> Result<(), Reas
 /// Every app's grants, across every app — what a move must re-root.
 pub fn all_grants_prefix(me: &str) -> String {
     format!("/{me}/app/{}/apps/fs/", crate::app_paths::APP_ID)
+}
+
+/// ⭐ Every app's grant on this peer, as `(app_key, grant)` — what the person's
+/// *Apps that can open this* lists (`B-128` item 2, HOST-FILES §3: *the person
+/// can see and take back every grant*).
+pub fn all_grants(t: &dyn FsTree, me: &str) -> Vec<(String, Grant)> {
+    let prefix = all_grants_prefix(me);
+    t.list(&prefix)
+        .into_iter()
+        .filter_map(|path| {
+            let (app_key, _handle) = path.strip_prefix(&prefix)?.split_once('/')?;
+            let grant = Grant::from_entity(&t.get(&path)?).ok()?;
+            Some((app_key.to_string(), grant))
+        })
+        .collect()
+}
+
+/// The grants rooted exactly at `at` in `folder` (`""`: the folder itself) —
+/// one row's *Apps*. A grant on a folder above it is that folder's row, so
+/// each permission shows once, where it was given.
+pub fn grants_at<'a>(all: &'a [(String, Grant)], folder: &'a str, at: &'a str) -> impl Iterator<Item = &'a (String, Grant)> + 'a {
+    all.iter().filter(move |(_, g)| g.folder == folder && g.root == at)
 }
 
 /// One folder's snapshot, or `NotFound` when nothing is bound under it.
@@ -1202,10 +1285,10 @@ mod tests {
         let viewer = [opens(&["txt"], false)];
         let sheets = [opens(&["csv"], true)];
         let apps = [
-            Opener { selection: "apps/wordsmith@P".into(), name: "Wordsmith".into(), opens: &words },
-            Opener { selection: "apps/viewer@P".into(), name: "A viewer".into(), opens: &viewer },
-            Opener { selection: "apps/code-editor@P".into(), name: "Code Editor".into(), opens: &code },
-            Opener { selection: "apps/spreadsheets@P".into(), name: "Spreadsheets".into(), opens: &sheets },
+            Opener { selection: "apps/wordsmith@P".into(), name: "Wordsmith".into(), opens: &words, takes_files: true },
+            Opener { selection: "apps/viewer@P".into(), name: "A viewer".into(), opens: &viewer, takes_files: true },
+            Opener { selection: "apps/code-editor@P".into(), name: "Code Editor".into(), opens: &code, takes_files: true },
+            Opener { selection: "apps/spreadsheets@P".into(), name: "Spreadsheets".into(), opens: &sheets, takes_files: true },
         ];
         let names = |r: Option<&str>| candidates("txt", &apps, r).into_iter().map(|c| c.name).collect::<Vec<_>>();
         // Case and a leading dot are the publisher's spelling, not a different ending.
@@ -1213,6 +1296,25 @@ mod tests {
         assert_eq!(names(Some("apps/viewer@P")), ["A viewer", "Code Editor", "Wordsmith"], "the remembered app first");
         assert!(!candidates("txt", &apps, None)[2].edit, "a view-only app gets a read grant");
         assert!(candidates("pdf", &apps, None).is_empty());
+    }
+
+    #[test]
+    fn every_other_app_that_takes_files_is_offered_view_only_and_one_that_cannot_is_not() {
+        let txt = [opens(&["txt"], true)];
+        let none: [crate::domain::apps::requests::Open; 0] = [];
+        let apps = [
+            Opener { selection: "apps/editor@P".into(), name: "Editor".into(), opens: &txt, takes_files: true },
+            Opener { selection: "apps/zviewer@P".into(), name: "zViewer".into(), opens: &none, takes_files: true },
+            Opener { selection: "apps/hex@P".into(), name: "Hex".into(), opens: &none, takes_files: true },
+            Opener { selection: "games/war@P".into(), name: "War".into(), opens: &none, takes_files: false },
+        ];
+        let listed = candidates("txt", &apps, None);
+        let other = others(&apps, &listed);
+        let names: Vec<_> = other.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["Hex", "zViewer"], "the declared opener is not repeated, by name, and War takes no files");
+        assert!(other.iter().all(|c| !c.edit), "an app that never said it reads the ending gets a read grant");
+        // A file no app names: every app that takes files, still.
+        assert_eq!(others(&apps, &candidates("pdf", &apps, None)).len(), 3);
     }
 
     #[test]
@@ -1372,6 +1474,53 @@ mod tests {
             [("edit.txt", "disappeared", None, Some("renamed.txt")), ("renamed.txt", "appeared", Some("edit.txt"), None)],
             "§6.5: each end of a move names the other"
         );
+    }
+
+    /// BR-10 (HOST-FILES §3, §4): a watch re-reads its grant; a take-back and
+    /// a move made anywhere reach the app as the two root items.
+    #[test]
+    fn a_watch_is_told_when_its_grant_is_taken_back_or_follows_a_move() {
+        let held = Grant { kind: Kind::File, ..folder_grant("notes/a.txt", Mode::Read) };
+        assert_eq!(regrant(&held, Some(held.clone()), "notes/a.txt"), Regrant::Same);
+        match regrant(&held, None, "notes/a.txt") {
+            Regrant::TakenBack(c) => {
+                assert_eq!((c.path.as_str(), c.change, c.why, c.kind), ("", "disappeared", Some("not-granted"), Kind::File));
+                assert_eq!(c.name, None);
+            }
+            other => panic!("a missing grant is a take-back: {other:?}"),
+        }
+        let moved = Grant { root: "archive/b.txt".into(), ..held.clone() };
+        match regrant(&held, Some(moved.clone()), "notes/a.txt") {
+            Regrant::Moved { grant, at, item } => {
+                assert_eq!((grant, at.as_str()), (moved, "archive/b.txt"));
+                assert_eq!((item.path.as_str(), item.change, item.name.as_deref(), item.why), ("", "appeared", Some("b.txt"), None));
+            }
+            other => panic!("a re-rooted grant is a move: {other:?}"),
+        }
+        // A folder grant watched below its root keeps the same place under the new root.
+        let dir = folder_grant("src", Mode::Write);
+        let to = Grant { folder: "other".into(), root: "code/src".into(), ..dir.clone() };
+        match regrant(&dir, Some(to), "src/lib") {
+            Regrant::Moved { at, item, .. } => assert_eq!((at.as_str(), item.name.as_deref()), ("code/src/lib", Some("src"))),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// `B-128` item 2: the person sees each app's grant on the row it was given
+    /// for — once, never on the rows under it.
+    #[test]
+    fn a_grant_is_listed_on_the_row_it_was_given_for() {
+        let all = vec![
+            ("pub-editor".to_string(), Grant { kind: Kind::File, ..folder_grant("notes/a.txt", Mode::Write) }),
+            ("pub-viewer".to_string(), folder_grant("notes", Mode::Read)),
+            ("pub-viewer".to_string(), folder_grant("", Mode::Read)),
+            ("pub-other".to_string(), Grant { folder: "elsewhere".into(), ..folder_grant("notes", Mode::Read) }),
+        ];
+        let keys = |at| grants_at(&all, FOLDER, at).map(|(k, _)| k.as_str()).collect::<Vec<_>>();
+        assert_eq!(keys("notes/a.txt"), ["pub-editor"]);
+        assert_eq!(keys("notes"), ["pub-viewer"], "the other folder's `notes` is not this one");
+        assert_eq!(keys(""), ["pub-viewer"]);
+        assert!(keys("notes/b.txt").is_empty(), "a folder grant above is that folder's row");
     }
 
     #[test]

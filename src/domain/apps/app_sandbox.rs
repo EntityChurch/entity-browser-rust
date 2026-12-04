@@ -56,6 +56,22 @@ pub fn sandbox_tokens(delivery: &AppDelivery) -> &'static str {
     }
 }
 
+/// The app frame's Permissions Policy delegation (`allow`), every tier. The
+/// why of `screen-wake-lock *` — and of the `*`, the only spelling that names an
+/// opaque origin — is at the call site in `dom::games`.
+///
+/// `speaker-selection *` (BR-11, entity-apps' World Radio sends its cue to a
+/// second output): `setSinkId` to a device the page did not pick is refused in
+/// a frame without it. ⚠ It is needed and not enough — Firefox refuses the
+/// device PICKER (`selectAudioOutput`) to an opaque-origin frame whatever the
+/// token (their `ROUTING-2026-11-20-a-…-FIREFOX-REFUSES-THE-DEVICE-PICKER-…`).
+///
+/// `cross-origin-isolated *` (`B-252`, their `BR-12`): the page's isolation
+/// reaches the app frame — Chrome needs the token, Firefox does not (measured)
+/// — so an app may share memory between threads; Nix builds on every CPU.
+/// The page's half is the backend's `isolation_headers`.
+pub const FRAME_ALLOW: &str = "screen-wake-lock *; speaker-selection *; cross-origin-isolated *"; // i18n-ignore — Permissions Policy
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,5 +131,12 @@ mod tests {
         for d in [AppDelivery::Srcdoc, AppDelivery::Src("x".into())] {
             assert!(sandbox_tokens(&d).contains("allow-scripts"), "{d:?}");
         }
+    }
+
+    /// BR-11: both delegations, each with the `*` an opaque origin needs.
+    #[test]
+    fn the_frame_delegates_wake_lock_and_speaker_selection_to_any_origin() {
+        let parts: Vec<&str> = FRAME_ALLOW.split(';').map(str::trim).collect();
+        assert_eq!(parts, ["screen-wake-lock *", "speaker-selection *", "cross-origin-isolated *"]);
     }
 }

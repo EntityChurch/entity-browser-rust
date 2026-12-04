@@ -82,6 +82,31 @@ if [[ -n "$listing" ]]; then
     exit 1
 fi
 
+# ⭐ S9 (`B-239`): a table is `components::table` or `components::file_list`,
+# the two that answer a narrow window. A hand-built `<table>` was how three
+# windows missed the fix that every other table got (operator, 2026-12-01:
+# fix it once, in the component). A hard rule.
+tables=$(grep -rnE 'create_element(_with_class)?\("table"|<table' src/shell/dom src/shell/views --include='*.rs' \
+    | grep -vE '^src/shell/dom/(components|content_site)\.rs:' | grep -v 'eb-table' || true)
+if [[ -n "$tables" ]]; then
+    echo "$tables" >&2
+    echo "ui-lint: FAIL — a table built outside components::table / file_list (above). S9: the component answers narrow; a hand-built table does not." >&2
+    exit 1
+fi
+
+# ⭐ Focus and scrolling go through `util` (`focus_in_place`, `reveal`,
+# `refocus_when_attached`, `focus_once_per_window`). A plain `focus()` and
+# `autofocus` scroll every ancestor to the element, and `scroll_into_view()` jumps:
+# a rebuild putting focus back pulled the whole column 2850px to a search box the
+# person had scrolled away from (B-237, operator 2026-12-01). A hard rule.
+jumps=$(grep -rnE '\.focus\(\)|scroll_into_view\(\)|"autofocus"' src/shell/dom src/shell/views --include='*.rs' \
+    | grep -vE '^src/shell/dom/util\.rs:' | grep -vE '\b(desk|d|here|self\.current\(\)|current\(\))\.focus\(\)' || true)
+if [[ -n "$jumps" ]]; then
+    echo "$jumps" >&2
+    echo "ui-lint: FAIL — a scrolling focus()/scroll_into_view()/autofocus (above). Use util::focus_in_place or util::reveal." >&2
+    exit 1
+fi
+
 current=$(report)
 if ! diff_out=$(diff -u "$BASELINE" <(printf '%s\n' "$current")); then
     echo "$diff_out" >&2

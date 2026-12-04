@@ -394,6 +394,12 @@ web-sys = { version = "0.3", features = [
     "Document",
     "Window",
     "HtmlElement",
+    # Focus and reveal without a jump (`util::focus_in_place`, `util::reveal`, B-237).
+    "FocusOptions",
+    "ScrollIntoViewOptions",
+    "ScrollBehavior",
+    "ScrollLogicalPosition",
+    "MediaQueryList",
     "HtmlDivElement",
     "HtmlCanvasElement",
     "Element",

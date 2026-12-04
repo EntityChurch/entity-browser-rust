@@ -51,6 +51,7 @@ pub mod backend_log;
 
 /// The HTTP server that hands the app to another device on the network.
 pub mod app_server;
+mod isolation_headers;
 
 /// `~/.entity/peers/{name}/{keypair,config.toml,store.db}` — B's own memory of
 /// itself, and the one store that must be readable **before B exists**

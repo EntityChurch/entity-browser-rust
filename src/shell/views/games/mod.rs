@@ -57,6 +57,19 @@ use entity_entity::Entity;
 /// the wasm-only `dom` module) so the native `handle_action` can match on it.
 pub const SELECT_EVENT: &str = "select_game";
 
+/// The once-per-window key of a release fetch (`ensure_release`), and of the
+/// give-up that turns *Opening…* into an answer (`B-238`).
+#[cfg(target_arch = "wasm32")]
+fn release_fetch_key(app: &crate::domain::apps::launcher::LauncherApp, hash: entity_hash::Hash) -> String {
+    format!("{}:release:{}", app.publisher, hash.to_hex())
+}
+
+/// [`release_fetch_key`]'s twin for the payload blob (`ensure_payload`).
+#[cfg(target_arch = "wasm32")]
+fn payload_fetch_key(app: &crate::domain::apps::launcher::LauncherApp, payload: entity_hash::Hash) -> String {
+    format!("{}:payload:{}", app.publisher, payload.to_hex())
+}
+
 /// `WindowEvent` name a category chip emits. Value = the chip key
 /// ([`crate::domain::apps::category`]), `"all"` for no filter.
 pub const FILTER_EVENT: &str = "filter_apps";
@@ -368,8 +381,8 @@ fn demo_tokens(set: &str) -> &'static [Token] {
                 fs: false,
                 tags: &[],
             },
-            // The app side of the host's `x-file` verbs — the ONE fixture that
-            // declares `x-files`, so the others double as the not-declared case.
+            // The app side of the host's `x-file` verbs — with Folder Probe, the
+            // fixtures that declare `x-files`; the others double as the not-declared case.
             Token {
                 id: "file-probe",
                 name: "File Probe", // i18n-ignore — e2e-only demo fixture, not in production builds
@@ -397,7 +410,8 @@ fn demo_tokens(set: &str) -> &'static [Token] {
                 glyph: "📂",
                 html: include_str!("fixtures/folder_probe.html"),
                 app_type: "",
-                files: false,
+                // Both contracts, as entity-apps' own apps declare them (`B-242`).
+                files: true,
                 fs: true,
                 tags: &[],
             },
@@ -520,6 +534,31 @@ pub fn ensure_demo_release(peers: &Peers, peer_id: &str) {
         SourceDeclarations {
             version: Some("1.0.0".into()),
             opens: Some(serde_json::json!([{ "ext": ["txt"], "as": "view" }])),
+            // ⭐ `B-250`: it TAKES a hand — an `open` row naming no type takes
+            // its `x-opens` (`.txt`), so Hand Probe's text reaches it.
+            handles: Some(serde_json::json!([{ "verb": "open" }])),
+            ..Default::default()
+        },
+    );
+    // ⭐ `B-250`: the hand's SENDER — a second release-pinned fixture, because
+    // the declarations live on a release and a sender is never offered itself.
+    // It hands a `.txt` inline (no `x-fs`, so Open with's *Other apps* — which
+    // lists apps that take files — is unchanged), and `utility` keeps the chip
+    // row the phases before it assert.
+    let sender = AppEntry {
+        id: "hand-probe".into(),
+        name: "Hand Probe".into(), // i18n-ignore — e2e-only demo fixture
+        description: "Hands a text to another app and shows the one answer.".into(), // i18n-ignore — e2e-only demo fixture
+        category: Some("utility".into()),
+        glyph: Some("🤝".into()),
+        ..Default::default()
+    };
+    ing.bundles.push((sender.id.clone(), AppBundle::new(include_str!("fixtures/hand_probe.html"))));
+    decls.insert(
+        sender.id.clone(),
+        SourceDeclarations {
+            version: Some("1.0.0".into()),
+            hands: Some(serde_json::json!([{ "verb": "open", "ext": ["txt"] }])),
             ..Default::default()
         },
     );
@@ -545,6 +584,7 @@ pub fn ensure_demo_release(peers: &Peers, peer_id: &str) {
     let mut entry = entry;
     entry.assets = vec![DATASET_BUNDLE.to_string()];
     ing.catalog.entries.push(entry);
+    ing.catalog.entries.push(sender);
 
     // A §2.4 `publisher_name` is a publisher's CLAIM about itself (R15), never
     // host text — this one is the fixture's own.
@@ -1273,6 +1313,12 @@ pub struct AppWindow {
     /// sees newly-published apps. One-shot (not per-render) to avoid a storm.
     #[cfg(target_arch = "wasm32")]
     refreshed: std::cell::RefCell<std::collections::HashSet<String>>,
+    /// Release and payload fetches that gave up this window-open (`B-238`).
+    /// A picked app whose bytes cannot come is an ANSWER — *Opening…* for good
+    /// would be a wait nobody ends. Cleared, with the matching `refreshed`
+    /// keys, by the next pick, which is how a person retries.
+    #[cfg(target_arch = "wasm32")]
+    gave_up: std::rc::Rc<std::cell::RefCell<std::collections::HashSet<String>>>,
     /// The selected app's payload closure, read ahead of the render when its
     /// chunks are held but kept on disk (B-153 P2c). Held while the app is the
     /// selection; swept on the first render that does not ask for it.
@@ -1323,6 +1369,8 @@ impl AppWindow {
             fetching: std::rc::Rc::new(std::cell::RefCell::new(std::collections::HashSet::new())),
             #[cfg(target_arch = "wasm32")]
             refreshed: std::cell::RefCell::new(std::collections::HashSet::new()),
+            #[cfg(target_arch = "wasm32")]
+            gave_up: std::rc::Rc::new(std::cell::RefCell::new(std::collections::HashSet::new())),
             #[cfg(target_arch = "wasm32")]
             warm: crate::adapters::entity::writer_handle::WarmClosures::new(),
             // Start at the CURRENT generation, not zero: a window opened after
@@ -2371,7 +2419,7 @@ impl AppWindow {
             id: app.id.clone(),
             hash,
         };
-        let key = format!("{}:release:{}", app.publisher, hash.to_hex());
+        let key = release_fetch_key(app, hash);
         // Once per window-open, like the catalog and the bundle — and
         // recoverable the same way: `tick` clears `refreshed` when the Problems
         // card's *retry failed refreshes* remedy bumps the generation. Without
@@ -2390,13 +2438,15 @@ impl AppWindow {
         };
         self.fetching.borrow_mut().insert(key.clone());
         let fetching = self.fetching.clone();
+        let gave_up = self.gave_up.clone();
         let dirty = self.watch.flag();
         let window_id = self.window_id;
         wasm_bindgen_futures::spawn_local(async move {
-            if fetch_release(&writer, &origin, &rref, Some(window_id)).await {
-                dirty.mark();
+            if !fetch_release(&writer, &origin, &rref, Some(window_id)).await {
+                gave_up.borrow_mut().insert(key.clone());
             }
             fetching.borrow_mut().remove(&key);
+            dirty.mark();
         });
     }
 
@@ -2410,7 +2460,7 @@ impl AppWindow {
     #[cfg(target_arch = "wasm32")]
     fn ensure_payload(&self, peers: &Peers, app: &crate::domain::apps::launcher::LauncherApp, payload: entity_hash::Hash) {
         let Some(origin) = app.origin.clone() else { return };
-        let key = format!("{}:payload:{}", app.publisher, payload.to_hex());
+        let key = payload_fetch_key(app, payload);
         // Once per window-open and retry-generation-recoverable — `ensure_release`
         // above has the reasoning.
         if !self.refreshed.borrow_mut().insert(key.clone()) {
@@ -2425,6 +2475,7 @@ impl AppWindow {
         };
         self.fetching.borrow_mut().insert(key.clone());
         let fetching = self.fetching.clone();
+        let gave_up = self.gave_up.clone();
         let dirty = self.watch.flag();
         let warm = self.warm.clone();
         let window_id = self.window_id;
@@ -2450,6 +2501,8 @@ impl AppWindow {
                                 app = %app_id, attempts = attempt, error = ?e,
                                 "apps: payload fetch gave up — the app stays listed and unopened"
                             );
+                            gave_up.borrow_mut().insert(key.clone());
+                            dirty.mark();
                             break;
                         }
                     },
@@ -2561,13 +2614,16 @@ impl AppWindow {
             }),
             workspace: entry.workspace,
             fs: entry.fs,
+            // A deployed entry carries neither `x-hands` nor `x-handles`
+            // (source manifest only, `B-250`): it neither gives nor takes.
+            hand: None,
         }))
     }
 
     /// What the player needs from a **§2.1 release** — `B-62` increment 6b.
     ///
     /// `Ok(None)` is *not here yet*: the release or its payload is missing, a
-    /// fetch has been kicked, and the grid is what a person sees until the
+    /// fetch has been kicked, and *Opening ‹app›…* is what a person sees until the
     /// write flips this window dirty. `Err` is an **answer** — the refusal
     /// surface, with the reason (`crate::shell::dom::games::render_refusal`).
     ///
@@ -2601,13 +2657,16 @@ impl AppWindow {
         let release_view = match view::read_app(peers, &self.peer_id, &app.publisher, &entry) {
             Ok(v) => v,
             // ⚠ **A wait only if somebody can answer.** With an origin this is
-            // the ordinary cold state and the grid is what a person sees while
+            // the ordinary cold state and *Opening ‹app›…* is what a person sees while
             // the fetch runs; with none, *we* are the publisher and the release
             // the catalog pins is simply not in this profile — an answer, and
             // the same `AP40` split the payload arm makes below.
             Err(e @ ViewError::ReleaseMissing(_)) => {
                 if app.origin.is_none() {
                     return Err(e.to_string());
+                }
+                if self.gave_up.borrow().contains(&release_fetch_key(app, hash)) {
+                    return Err(crate::i18n::t("apps.fetch_gave_up", &[]));
                 }
                 self.ensure_release(peers, app, hash);
                 return Ok(None);
@@ -2618,7 +2677,7 @@ impl AppWindow {
         let requires = release_view.requires.clone().map_err(|u| u.to_string())?;
         // ⭐ A payload held in full is read with an await, off this render: its
         // chunks may be ones the store keeps on disk, which a synchronous read
-        // answers *not held* (B-153 P2c). The grid shows until it lands and the
+        // answers *not held* (B-153 P2c). *Opening ‹app›…* shows until it lands and the
         // window is marked dirty. Not held at all: the arms below decide.
         let payload = release_view.release.payload;
         // ⛔ `B-153` M9: a payload held and NOT readable is an answer, not a wait —
@@ -2652,7 +2711,7 @@ impl AppWindow {
             // `?worker=1` every §2 app was **listable and not openable**
             // (measured by `2h.2r`); it now holds it through the proxy.
             //
-            // ⇒ three facts, not one `None`: fetchable (wait, grid, the write
+            // ⇒ three facts, not one `None`: fetchable (wait, *Opening…*, the write
             // flips this window dirty) · this arm cannot hold it (an answer,
             // and the remedy is the storage mode) · nothing to fetch from (an
             // answer: we are the publisher and our own bytes are gone).
@@ -2662,6 +2721,9 @@ impl AppWindow {
                 }
                 match &app.origin {
                     Some(_) => {
+                        if self.gave_up.borrow().contains(&payload_fetch_key(app, release_view.release.payload)) {
+                            return Err(crate::i18n::t("apps.fetch_gave_up", &[]));
+                        }
                         self.ensure_payload(peers, app, release_view.release.payload);
                         return Ok(None);
                     }
@@ -2708,6 +2770,20 @@ impl AppWindow {
             workspace: release_view.release.requests.declares(&Service::Workspace),
             // DRAFT 4's `folder_pick` is `x-fs`'s successor (`B-56`).
             fs: release_view.release.requests.folder_pick.is_some(),
+            // ⏳ entity-apps' hand (`B-250`): what it takes and hands on, off
+            // the release. An app that declares neither is offered nothing.
+            hand: {
+                let r = &release_view.release.requests;
+                let me = crate::domain::apps::app_hand::HandApp {
+                    key: app.state_key(),
+                    name: app.name.clone(),
+                    takes_files: r.folder_pick.is_some(),
+                    opens: r.opens.clone(),
+                    hands: r.hands.clone(),
+                    handles: r.handles.clone(),
+                };
+                me.declares_any().then_some(me)
+            },
         }))
     }
 }
@@ -2754,6 +2830,7 @@ struct Runnable {
     assets: Option<crate::domain::apps::assets::AssetSource>,
     workspace: bool,
     fs: bool,
+    hand: Option<crate::domain::apps::app_hand::HandApp>,
 }
 
 /// How many times the Apps window asks a **retryable** failure again.
@@ -3105,6 +3182,10 @@ impl WindowView for AppWindow {
         self.running_key.borrow().clone()
     }
 
+    fn holds_live_document(&self) -> bool {
+        !self.player_gate.is_open()
+    }
+
     fn type_name(&self) -> &'static str {
         TYPE_NAME
     }
@@ -3257,6 +3338,15 @@ impl WindowView for AppWindow {
             // action taken inside it.
             SELECT_EVENT | FILTER_EVENT | PUBLISHER_FILTER_EVENT | SAVES_PANEL_EVENT | SAVES_FOCUS_EVENT
             | SUBJECT_EVENT | DETAIL_EVENT | SOURCES_PANEL_EVENT => {
+                // A pick — or the way back — is a person's retry of a fetch
+                // that gave up (`B-238`): forget it, and let it be kicked again.
+                #[cfg(target_arch = "wasm32")]
+                if event == SELECT_EVENT {
+                    let mut refreshed = self.refreshed.borrow_mut();
+                    for key in self.gave_up.borrow_mut().drain() {
+                        refreshed.remove(&key);
+                    }
+                }
                 // ⛔ B-161: a state still being read is read awaited, and the
                 // press applied to it — never dropped (`rewrite_act`: on Worker
                 // under load, picking War here wrote nothing, and the app never
@@ -3626,8 +3716,10 @@ impl WindowView for AppWindow {
                 return;
             }
         };
+        // ⭐ Not here yet: the picked app says so (`B-238`) — the grid it was
+        // picked from, drawn again unchanged, read as a press that did nothing.
         let Some(runnable) = runnable else {
-            grid();
+            crate::shell::dom::games::render_opening(container, ctx, &grid_title, &app.name);
             return;
         };
 
@@ -3652,10 +3744,10 @@ impl WindowView for AppWindow {
             crate::adapters::entity::writer_handle::ForRender::Absent => None,
             // ⛔⛔ A save that is HELD and not yet read is not an empty save.
             // Launching with an empty state here is how a large save was lost:
-            // the app's first save wrote over it (`B-153`). Wait for it: the grid
-            // shows until it lands.
+            // the app's first save wrote over it (`B-153`). Wait for it, and say
+            // so (`B-238`).
             crate::adapters::entity::writer_handle::ForRender::Loading => {
-                grid();
+                crate::shell::dom::games::render_opening(container, ctx, &grid_title, &app.name);
                 return;
             }
             // …and one that could not be read is said, never launched over
@@ -3709,6 +3801,7 @@ impl WindowView for AppWindow {
             }),
             // Grants are filed under R12's key, in THIS profile's tree.
             fs: runnable.fs.then(|| crate::domain::apps::app_fs::FsSource { app_key: state_key.clone(), app_name: app.name.clone() }),
+            hand: runnable.hand,
             size_key: crate::shell::windowing::window_size::size_key(TYPE_NAME, Some(&state_key)),
             state_key: state_key.clone(),
         };

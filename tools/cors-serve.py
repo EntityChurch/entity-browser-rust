@@ -122,6 +122,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, HEAD")
         self.send_header("Access-Control-Allow-Headers", "Range")
+        # Cross-origin isolation (B-252): the SAME three as
+        # backend/src/isolation_headers.rs, which says why each.
+        self.send_header("Cross-Origin-Opener-Policy", "same-origin")
+        self.send_header("Cross-Origin-Embedder-Policy", "credentialless")
+        self.send_header("Cross-Origin-Resource-Policy", "cross-origin")
         if is_immutable(self.path):
             self.send_header("Cache-Control", "public, max-age=31536000, immutable")
         else:

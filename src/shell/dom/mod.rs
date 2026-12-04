@@ -9,6 +9,7 @@ pub mod app_detail;
 pub mod app_sources;
 pub mod app_workspace;
 pub mod app_fs;
+pub mod app_hand;
 pub mod app_saves;
 pub mod chain_trace;
 pub mod chat;
@@ -383,7 +384,7 @@ impl DomRenderer {
         let style_el = util::document()
             .create_element("style")
             .map_err(|e| format!("create <style> element failed: {:?}", e))?;
-        style_el.set_text_content(Some(style::DOM_STYLES));
+        style_el.set_text_content(Some(&style::styles()));
         shadow_root
             .append_child(&style_el)
             .map_err(|e| format!("append <style> to shadow root failed: {:?}", e))?;
@@ -520,7 +521,8 @@ impl DomRenderer {
         self.repaint.clone()
     }
 
-    /// Scroll an existing window's section into view. Used by
+    /// Bring an existing window's section into view — smoothly, and not at all
+    /// when it is already wholly visible (`util::reveal`, `B-237`). Used by
     /// single-instance ("singleton") window mode to surface the already-open
     /// window instead of spawning a duplicate (mirrors the command palette's
     /// "Active" list click behavior).
@@ -534,7 +536,7 @@ impl DomRenderer {
             // (operator, 2026-11-12: *"window focusing being broken"*).
             .query_selector(&window_selector(id))
         {
-            el.scroll_into_view();
+            util::reveal(&el);
         }
     }
 
@@ -2292,7 +2294,7 @@ impl DomRenderer {
                         if let Ok(Some(el)) =
                             shadow.query_selector(&window_selector(wid))
                         {
-                            el.scroll_into_view();
+                            util::reveal(&el);
                         }
                         // Mobile: collapse the Open Windows panel after focusing
                         // so the chosen window isn't hidden behind it. Update the
@@ -2363,6 +2365,9 @@ impl DomRenderer {
         // (i18n P1, DESIGN §3.2 finding 1). Compared + consumed once per frame.
         let locale_gen = crate::i18n::locale_generation();
         let force_all = locale_gen != self.last_locale_generation;
+        // The one forced input a mounted app is rebuilt for: a running app learns
+        // its locale only at `init`, so a switch re-inits it on purpose.
+        let locale_switched = force_all;
         self.last_locale_generation = locale_gen;
 
         // Same shape, same reason, different input: a reachability verdict is
@@ -2432,7 +2437,12 @@ impl DomRenderer {
             // `take_dirty()` must run every iteration to clear the flag, even
             // when `force_all` or `first` will rebuild anyway.
             let dirty = watch.take_dirty() | self.deferred_rebuild.remove(&win.id);
-            if !dirty && !first && !force_all {
+            // A mounted app is not rebuilt by the every-window pass, a locale switch
+            // aside: that pass replaced its iframe and restarted it whenever a read
+            // landed — which, past the store's memory cache, is every window opened
+            // (`B-247`). Its own flag still rebuilds it.
+            let forced = locale_switched || (force_all && !win.view.holds_live_document());
+            if !dirty && !first && !forced {
                 continue;
             }
             // A rebuild replaces the grip, and a replaced grip ends a drag in
@@ -2573,6 +2583,13 @@ impl DomRenderer {
                 util::append(&header, &badge);
             }
 
+            // The tools slot (`B-249`): a view whose controls belong in the title
+            // bar fills it (the app player's back and actions), so an app window
+            // has ONE bar. Empty otherwise, and fresh at every rebuild.
+            let header_tools = util::create_element_with_class("div", "win-tools"); // i18n-ignore — CSS class name
+            util::set_attr(&header_tools, "data-field", "window-tools");
+            util::append(&header, &header_tools);
+
             // Right-side control cluster: split + maximize/restore + close.
             let is_max = maximized == Some(win.id);
             let ctls = util::create_element_with_class("div", "winctls");
@@ -2597,6 +2614,7 @@ impl DomRenderer {
             // The glyph is reconciled per frame in `render`, so this initial
             // value only has to be right for the first paint.
             let max_btn = util::create_element_with_class("button", "winctl");
+            util::set_attr(&max_btn, "data-field", "window-surface");
             // From the cell rather than a parameter: the reconcile sets it
             // before this runs, and it is the same value the click handler
             // below reads — one source, so the glyph and the behaviour cannot
@@ -2630,6 +2648,17 @@ impl DomRenderer {
                 );
             }
             util::append(&ctls, &max_btn);
+            // Grow (`B-240`), one per axis; the stylesheet shows the one this
+            // layout's grip has. ⚠ AFTER the surface button, never before: the
+            // first `.winctl` in a header has been the surface button for every
+            // gate and probe that predates a name for it (`desktop-probe`,
+            // `throttle-probe`, two e2e gates) — Grow first made them press Grow.
+            for axis in [GripAxis::Height, GripAxis::Width] {
+                util::append(
+                    &ctls,
+                    &build_grow_button(axis, &state.section_el, win.id, &pending_actions, &repaint, &state.closures),
+                );
+            }
             // Hold the button so the per-frame reconcile can flip its glyph
             // without rebuilding the section (the toggle no longer marks dirty).
             state.max_btn = max_btn;
@@ -2691,6 +2720,7 @@ impl DomRenderer {
                 offer_attempt: offer_attempt.clone(),
                 pull_attempt: pull_attempt.clone(),
                 provisioning_drifted,
+                header_tools: Some(header_tools),
             };
 
             #[cfg(feature = "measurement")]
@@ -2699,6 +2729,8 @@ impl DomRenderer {
             let counters_before = crate::base::frame_counters::snapshot();
 
             win.view.render_dom(&content, peers, &ctx);
+            // S9: every table's cells know their column, for the narrow layout.
+            crate::shell::dom::components::label_table_cells(&content);
 
             #[cfg(feature = "measurement")]
             {
@@ -2827,6 +2859,70 @@ impl GripAxis {
             GripAxis::Width => "tooltip.window_width_grip",
         }
     }
+}
+
+/// **Grow** (`B-240`): one press makes the window half a screen taller (or, in
+/// the row layout, wider), then brings its far edge into view. The grip only
+/// gains the pixels left below it, so the last window in the column took many
+/// drags, each ending with the grip off-screen.
+///
+/// The same remembered size the grip's release and its arrow keys write
+/// ([`Action::SetWindowSize`] / [`Action::SetWindowWidth`]); the live size bridges
+/// the frame before the action lands, as the grip's does. ⚠ **One button per
+/// axis, both always built**, shown by the stylesheet in exactly the layouts that
+/// show that axis's grip (`.win-grow[data-axis]`) — a mode switch must never be
+/// a structural change to the tree a running app's iframe lives in.
+fn build_grow_button(
+    axis: GripAxis,
+    section: &Element,
+    wid: WindowId,
+    actions: &Inbox<Action>,
+    repaint: &crate::shell::windowing::window::RepaintFn,
+    closures: &crate::shell::windowing::window::ClosureVec,
+) -> Element {
+    use crate::shell::windowing::window_size::{clamp_px, clamp_w, set_live, set_live_width, SizePref};
+    let btn = util::create_element_with_class("button", "winctl win-grow"); // i18n-ignore — CSS class names
+    util::set_attr(&btn, "data-field", "window-grow");
+    util::set_attr(&btn, "data-axis", axis.key());
+    let (glyph, tip) = match axis {
+        GripAxis::Height => ("\u{21d5}", "tooltip.window_grow"),
+        GripAxis::Width => ("\u{21d4}", "tooltip.window_grow_wide"),
+    };
+    util::set_text(&btn, glyph);
+    let label = crate::i18n::t(tip, &[]);
+    util::set_attr(&btn, "title", &label);
+    util::set_attr(&btn, "aria-label", &label);
+    let (actions, rp, section) = (actions.clone(), repaint.clone(), section.clone());
+    util::listen(
+        &btn,
+        "click",
+        move |_| {
+            let Some(el) = section.dyn_ref::<web_sys::HtmlElement>() else { return };
+            match axis {
+                GripAxis::Height => {
+                    let screen = web_sys::window()
+                        .and_then(|w| w.inner_height().ok())
+                        .and_then(|h| h.as_f64())
+                        .unwrap_or(0.0);
+                    let px = clamp_px(el.offset_height() as f64 + screen / 2.0);
+                    set_live(wid, Some(px));
+                    actions.push(Action::SetWindowSize(wid, Some(SizePref::Height(px))));
+                }
+                GripAxis::Width => {
+                    // Half of what the row shows, not of the screen: the row is
+                    // the scroller, and the taskbar or a side panel can narrow it.
+                    let shown = section.parent_element().map(|a| a.client_width() as f64).unwrap_or(0.0);
+                    let px = clamp_w(el.offset_width() as f64 + shown / 2.0);
+                    set_live_width(wid, Some(px));
+                    actions.push(Action::SetWindowWidth(wid, Some(px)));
+                }
+            }
+            rp();
+            util::reveal_far_edge_after_frame(&section, matches!(axis, GripAxis::Width));
+        },
+        closures,
+    );
+    btn
 }
 
 /// The grip along a window's bottom (or trailing) edge: drag to set the
@@ -3139,7 +3235,7 @@ fn build_split_strip(
                 // work on this box and nowhere else, which is the shape of a
                 // defect nobody local can reproduce.
                 if let Some(html) = toggle_el.dyn_ref::<web_sys::HtmlElement>() {
-                    let _ = html.focus();
+                    util::focus_in_place(html);
                 }
                 let slot = target.resolve(desks.borrow().current());
                 if let Some(slot) = slot {

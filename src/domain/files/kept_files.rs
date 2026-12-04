@@ -141,6 +141,123 @@ pub async fn take_back_app_offers(
     Ok(moved)
 }
 
+/// Move one kept file into the person's files, at `‹root›/‹output_dir›/‹app›/‹name›` — where
+/// an app's output has landed since 2026-12-01 (b) ([`crate::domain::files::app_output`]). The
+/// operator's decision, 2026-12-01 (e): *if it's yours, it's in My files*; *Kept by apps* empties
+/// and is no longer drawn (`B-244`, `B-106` step 3).
+///
+/// Same order as [`take_back_app_offers`], and for the same reason: the copy is written and read
+/// back byte for byte **before** the kept entry is removed, so a failure part-way leaves the file
+/// where it was. **Safe to run twice:** if a crash came between the write and the remove, the next
+/// pass finds the same bytes already under the name (or a ` (n)` of it) and only removes the kept
+/// entry — never a second copy. The bytes stay in this device's content store either way.
+#[allow(clippy::too_many_arguments)]
+pub async fn move_to_app_output(
+    dispatch: &DispatchHandle,
+    writer: &crate::adapters::entity::writer_handle::WriterHandle,
+    file: &FileOffer,
+    root_label: &str,
+    output_dir: &str,
+    now_ms: u64,
+) -> Result<String, String> {
+    use crate::domain::files::{app_output, person_files};
+    let src = file.source.as_ref().ok_or("a kept file must name the app it came from")?;
+    let raw = read_bytes(dispatch, &file.blob).await?;
+    let app_name = if src.name.is_empty() { &src.app } else { &src.name };
+    let folder = person_files::ensure_root_folder(dispatch, root_label).await?;
+    let me = dispatch.local_peer_id();
+    let dir = app_output::app_dir(output_dir, app_name);
+    let name = app_output::segment(&file.name, "file");
+    // Already moved by a pass that did not get as far as the remove?
+    let mut already = None;
+    for n in 1..=999 {
+        let rel = format!("{dir}/{}", app_output::numbered(&name, n));
+        let Some(entity) = person_files::read_own_entity(dispatch, &person_files::file_path(&me, &folder, &rel)).await? else {
+            break;
+        };
+        let Ok(record) = person_files::FileRecord::from_entity(&entity) else { continue };
+        if record.size == raw.len() as u64 && person_files::read_bytes(dispatch, &folder, &record).await.as_deref() == Ok(&raw[..]) {
+            already = Some(rel);
+            break;
+        }
+    }
+    let rel = match already {
+        Some(rel) => rel,
+        None => {
+            let placed = app_output::place(dispatch, root_label, output_dir, app_name, &file.name, &raw, None, now_ms).await?;
+            if person_files::read_bytes(dispatch, &placed.folder, &placed.record).await? != raw {
+                return Err(format!("the copy of {} in My files did not read back identically; left it in Kept by apps", file.name)); // i18n-ignore — log detail
+            }
+            placed.rel
+        }
+    };
+    writer.remove(app_file_path(APP_ID, &file.from, &src.set, &src.app, &file.id()));
+    Ok(rel)
+}
+
+/// The reconciler that runs [`move_to_app_output`] over everything in *Kept by apps*, beside
+/// [`TakeBack`] (which feeds it: an app's old offer becomes a kept file, then moves here). A
+/// reconcile, not a boot step, for `TakeBack`'s reason — the Worker mirror seeds asynchronously.
+pub struct MoveOut {
+    watch: crate::adapters::entity::window_watch::WindowWatch,
+    peer_id: String,
+    busy: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+impl MoveOut {
+    pub fn new(peers: &crate::adapters::entity::peers::Peers, peer_id: &str) -> Self {
+        let mut watch = crate::adapters::entity::window_watch::WindowWatch::new();
+        for set in crate::app_paths::APP_SETS {
+            peers.watch_prefix(&mut watch, peer_id, app_files_prefix(APP_ID, peer_id, set));
+        }
+        Self { watch, peer_id: peer_id.to_string(), busy: Default::default() }
+    }
+
+    /// One atomic check unless a kept-files prefix changed.
+    pub fn sync(&mut self, peers: &crate::adapters::entity::peers::Peers) {
+        if self.busy.get() || !self.watch.take_dirty() {
+            return;
+        }
+        let kept = read_kept(peers, &self.peer_id);
+        if kept.is_empty() {
+            return;
+        }
+        let (Some(dispatch), Some(writer)) =
+            (peers.dispatch_handle(&self.peer_id), peers.writer_handle_for(&self.peer_id))
+        else {
+            return;
+        };
+        #[cfg(target_arch = "wasm32")]
+        {
+            let busy = self.busy.clone();
+            let flag = self.watch.flag();
+            busy.set(true);
+            wasm_bindgen_futures::spawn_local(async move {
+                let root = crate::i18n::t("files.place_hub", &[]);
+                let dir = crate::i18n::t("files.app_output", &[]);
+                let mut failed = false;
+                for file in &kept {
+                    match move_to_app_output(&dispatch, &writer, file, &root, &dir, js_sys::Date::now() as u64).await {
+                        Ok(rel) => tracing::info!(name = %file.name, to = %rel, "kept files: moved into My files"),
+                        Err(e) => {
+                            failed = true;
+                            tracing::warn!(name = %file.name, error = %e, "kept files: could not move into My files; left where it is and retried");
+                        }
+                    }
+                }
+                if failed {
+                    // `TakeBack`'s pause: a pass that keeps failing must not re-run every tick.
+                    crate::adapters::entity::dispatch_handle::delay_ms(5_000).await;
+                }
+                busy.set(false);
+                flag.mark();
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (dispatch, writer, kept);
+    }
+}
+
 /// The per-frame reconciler that runs [`take_back_app_offers`]: watches our
 /// offers prefix and, whenever it holds an offer that names an app, moves it to a
 /// kept file. A reconcile rather than a one-shot boot step for the reason

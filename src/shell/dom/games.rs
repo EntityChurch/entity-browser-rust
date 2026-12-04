@@ -94,7 +94,7 @@ fn note_save_written() {
 /// parsed to **zero** rules while the standalone `:fullscreen` rule survived.
 const GAMES_PLAYER_CSS: &str = "\
 .gm-stage-area{flex:1;min-height:560px;display:flex;justify-content:center;\
-align-items:stretch;padding:16px;overflow:auto;background:var(--bg, #101018);}\
+align-items:stretch;padding:0;overflow:auto;background:var(--bg, #101018);}\
 .gm-stage{display:flex;flex-direction:column;width:100%;\
 max-width:var(--gm-max-w,680px);max-height:var(--gm-max-h,680px);\
 height:var(--gm-h,auto);align-self:var(--gm-align,stretch);\
@@ -622,6 +622,35 @@ pub fn render_refusal(container: &Element, ctx: &DomCtx, back_label: &str, name:
     util::append(container, &wrap);
 }
 
+/// An app a person picked that is not here yet — its release, its payload or
+/// its save is still arriving (`B-238`). Shaped like [`render_refusal`], with
+/// the same way back, so the press is answered in the frame that sees it
+/// rather than by the unchanged grid it was made from. The write that lands
+/// the bytes marks the window dirty, and the next render mounts the player.
+pub fn render_opening(container: &Element, ctx: &DomCtx, back_label: &str, name: &str) {
+    use crate::shell::dom::components;
+    util::clear_children(container);
+    let wrap = util::create_element("div");
+    util::set_attr(&wrap, "style", crate::shell::dom::theme::PANEL_SURFACE);
+    util::set_attr(&wrap, "data-field", "app-opening");
+    util::set_attr(&wrap, "aria-busy", "true");
+
+    let row = components::filter_bar();
+    util::append(
+        &row,
+        &components::button_value(ctx, &format!("\u{2190} {back_label}"), components::ButtonKind::Small, SELECT_EVENT, ""),
+    );
+    util::append(&wrap, &row);
+
+    let title = util::create_element("div");
+    util::set_attr(&title, "style", crate::shell::dom::theme::PANEL_TITLE);
+    util::set_text(&title, name);
+    util::append(&wrap, &title);
+
+    util::append(&wrap, &components::loading(&crate::i18n::t("apps.opening", &[("app", name)])));
+    util::append(container, &wrap);
+}
+
 /// The launcher's control row: the category chips, then the way into the Saves
 /// panel.
 ///
@@ -935,6 +964,9 @@ pub struct GamesHostConfig {
     /// The person's files (`x-fs`, see [`crate::domain::apps::app_fs`]). `None` and the app is
     /// offered none — it uses the device's own picker and downloads.
     pub fs: Option<crate::domain::apps::app_fs::FsSource>,
+    /// The hand between apps (`x-hand`, see [`crate::domain::apps::app_hand`]):
+    /// this app's own declarations. `None` and the app is offered none.
+    pub hand: Option<crate::domain::apps::app_hand::HandApp>,
     /// The window's size key while this app runs ([`crate::shell::windowing::window_size::size_key`])
     /// — what the player files a fitted height under. It must be the key the
     /// renderer's reconcile computes for the same window, or a fit is never
@@ -963,14 +995,21 @@ pub struct HostListener {
     /// The person's files for this app (`x-fs`), when it declared them and this
     /// arm can host them. Polled from the window's frame tick for its watches.
     fs: Option<Rc<crate::shell::dom::app_fs::FsHost>>,
+    /// The hand between apps (`x-hand`), when the app declared it and this arm
+    /// can host it. Polled with `fs`, closed on teardown.
+    hand: Option<Rc<crate::shell::dom::app_hand::HandHost>>,
 }
 
 impl HostListener {
-    /// Tell the app's `x-fs` watches what changed. Called every frame; cheap
-    /// unless a watch is open and the person's files changed.
+    /// Tell the app's `x-fs` watches what changed, and carry the hand's
+    /// requests and answers (`x-hand`). Called every frame; cheap unless a
+    /// watch is open and the person's files changed, or a hand record did.
     pub fn poll_fs(&self) {
         if let Some(fs) = &self.fs {
             fs.poll();
+        }
+        if let Some(hand) = &self.hand {
+            hand.poll();
         }
     }
 }
@@ -1001,19 +1040,39 @@ pub fn render_player(
          background:var(--bg, #101018);",
     );
 
-    // Back bar: "← Games" returns to the launcher grid (empty selection).
-    // `gm-bar` / `gm-back` / `gm-name`: the narrow-screen rules in GAMES_PLAYER_CSS.
-    // Measured at 390 px (2026-09-14): "← Apps" broke onto two lines, a two-word
-    // app name wrapped, and "Send a file" ran off the right edge.
-    let bar = util::create_element_with_class("div", "gm-bar"); // i18n-ignore — CSS class names
-    util::set_attr(
-        &bar,
-        "style",
-        "display:flex;align-items:center;gap:12px;flex-shrink:0;\
-         padding:8px 14px;border-bottom:1px solid var(--border, #2a2a3e);\
-         background:var(--surface, #15151f);\
-         font-family:system-ui,-apple-system,sans-serif;",
-    );
+    // ⭐ ONE bar (`B-249`): in a window, the player's controls go in the window's
+    // own title bar (`DomCtx::header_tools`) — the operator's desk of shells and
+    // editors lost ~94 px per window to a title bar, this bar and the stage's
+    // padding. The header already names the app (`.win-app`), so the name is not
+    // repeated, and every action is a glyph with its words in `title` and
+    // `aria-label`. With no header (a surface without windows) the old bar is
+    // drawn. `gm-bar` / `gm-back` / `gm-name`: the narrow rules in GAMES_PLAYER_CSS.
+    let in_header = ctx.header_tools.clone();
+    let bar = match &in_header {
+        Some(tools) => {
+            util::clear_children(tools);
+            tools.clone()
+        }
+        None => {
+            let bar = util::create_element_with_class("div", "gm-bar"); // i18n-ignore — CSS class names
+            util::set_attr(
+                &bar,
+                "style",
+                "display:flex;align-items:center;gap:12px;flex-shrink:0;\
+                 padding:8px 14px;border-bottom:1px solid var(--border, #2a2a3e);\
+                 background:var(--surface, #15151f);\
+                 font-family:system-ui,-apple-system,sans-serif;",
+            );
+            bar
+        }
+    };
+    let compact = in_header.is_some();
+    // A glyph button: the words go where a pointer and a screen reader find them.
+    let glyph = |el: &Element, glyph: &str, words: &str| {
+        util::set_text(el, glyph);
+        util::set_attr(el, "title", words);
+        util::set_attr(el, "aria-label", words);
+    };
     let back = util::create_element("button");
     util::set_attr(&back, "class", "gm-back"); // i18n-ignore — CSS class names
     util::set_attr(
@@ -1024,13 +1083,21 @@ pub fn render_player(
          background:var(--surface-hover, #22223a);color:var(--text, #e2e2ea);\
          font-family:inherit;font-size:13px;",
     );
-    util::set_text(&back, &format!("← {}", cfg.back_label));
+    if compact {
+        util::set_attr(&back, "class", "gm-back gm-bar-btn gm-icon"); // i18n-ignore — CSS class names
+        let _ = back.remove_attribute("style");
+        glyph(&back, "←", &format!("← {}", cfg.back_label));
+    } else {
+        util::set_text(&back, &format!("← {}", cfg.back_label));
+    }
     ctx.on_window_event(&back, "click", SELECT_EVENT, "");
     util::append(&bar, &back);
-    let name = util::create_element_with_class("div", "gm-name"); // i18n-ignore — CSS class names
-    util::set_attr(&name, "style", "font-size:14px;font-weight:600;color:var(--text, #e2e2ea);");
-    util::set_text(&name, &cfg.game_name);
-    util::append(&bar, &name);
+    if !compact {
+        let name = util::create_element_with_class("div", "gm-name"); // i18n-ignore — CSS class names
+        util::set_attr(&name, "style", "font-size:14px;font-weight:600;color:var(--text, #e2e2ea);");
+        util::set_text(&name, &cfg.game_name);
+        util::append(&bar, &name);
+    }
 
     // The two size controls. Both are pure CSS-class flips / a Fullscreen API
     // call — NO action / dirty-mark / rebuild, so the running iframe (and the
@@ -1043,16 +1110,21 @@ pub fn render_player(
     //                   is most of the vertical space a game was missing.
     let actions = util::create_element_with_class("div", "gm-bar-actions");
 
+    // ⤢ Expand is gone (`B-249`): the stage is always full-bleed — the operator's
+    // *"expand barely expands"* (it only dropped 16 px of padding and a border).
+    // Kept as a detached element so `paint` below stays one derivation.
     let expand_btn = util::create_element_with_class("button", "gm-bar-btn gm-expand-btn");
     util::set_attr(&expand_btn, "type", "button");
-    util::append(&actions, &expand_btn);
 
     // Offered only where the engine will grant it. A WebView built without the
     // Fullscreen API would otherwise carry a button whose entire behaviour is
     // to press in silence — the operator-surface failure this repo keeps
     // meeting, and the reason `readiness` grades by measured consequence.
     let fullscreen_available = util::fullscreen_supported();
-    let full_btn = util::create_element_with_class("button", "gm-bar-btn gm-full-btn");
+    let full_btn = util::create_element_with_class(
+        "button",
+        if compact { "gm-bar-btn gm-full-btn gm-icon" } else { "gm-bar-btn gm-full-btn" }, // i18n-ignore — CSS class names
+    );
     util::set_attr(&full_btn, "type", "button");
     if fullscreen_available {
         util::append(&actions, &full_btn);
@@ -1065,8 +1137,13 @@ pub fn render_player(
     util::set_attr(&fit_btn, "type", "button");
     util::set_attr(&fit_btn, "data-field", "app-fit-screen");
     util::set_attr(&fit_btn, "hidden", "");
-    util::set_text(&fit_btn, &format!("\u{2195} {}", crate::i18n::t("btn.fit_screen", &[])));
-    util::set_attr(&fit_btn, "title", &crate::i18n::t("tooltip.fit_screen", &[]));
+    if compact {
+        util::set_attr(&fit_btn, "class", "gm-bar-btn gm-fit-btn gm-icon"); // i18n-ignore — CSS class names
+        glyph(&fit_btn, "\u{2195}", &crate::i18n::t("tooltip.fit_screen", &[]));
+    } else {
+        util::set_text(&fit_btn, &format!("\u{2195} {}", crate::i18n::t("btn.fit_screen", &[])));
+        util::set_attr(&fit_btn, "title", &crate::i18n::t("tooltip.fit_screen", &[]));
+    }
     ctx.on_action(
         &fit_btn,
         "click",
@@ -1082,7 +1159,12 @@ pub fn render_player(
         let btn = util::create_element_with_class("button", "gm-bar-btn gm-file-btn"); // i18n-ignore — CSS class names
         util::set_attr(&btn, "type", "button");
         util::set_attr(&btn, "data-field", "app-file-send");
-        util::set_text(&btn, &crate::i18n::t("filetransfer.send_file", &[]));
+        if compact {
+            util::set_attr(&btn, "class", "gm-bar-btn gm-file-btn gm-icon"); // i18n-ignore — CSS class names
+            glyph(&btn, "\u{1f4ce}", &crate::i18n::t("filetransfer.send_file", &[]));
+        } else {
+            util::set_text(&btn, &crate::i18n::t("filetransfer.send_file", &[]));
+        }
         // The status line is the one place a file's fate is visible to a person.
         // Written DIRECTLY, never through a dirty mark: a section rebuild re-runs
         // this function, which replaces the iframe and restarts the app.
@@ -1106,7 +1188,9 @@ pub fn render_player(
     });
 
     util::append(&bar, &actions);
-    util::append(&wrapper, &bar);
+    if !compact {
+        util::append(&wrapper, &bar);
+    }
 
     // Scrollable, centering stage area (so a short window scrolls instead of
     // squashing the game, and a wide one centers it instead of stretching it).
@@ -1217,7 +1301,7 @@ pub fn render_player(
     // address, `navigator.wakeLock` is **undefined** at every tier above and
     // this attribute is inert. That is the `pair-serve` / desktop-app-server
     // path, and only https (or localhost) fixes it.
-    util::set_attr(&frame, "allow", "screen-wake-lock *"); // i18n-ignore — Permissions Policy
+    util::set_attr(&frame, "allow", crate::domain::apps::app_sandbox::FRAME_ALLOW);
     util::set_attr(&frame, "title", &cfg.game_id);
     util::set_attr(&frame, "class", "gm-frame");
     // Delivery: srcdoc keeps a self-contained bundle same-document (no fetch);
@@ -1265,7 +1349,8 @@ pub fn render_player(
     // did the user last choose for the windowed case. Everything else derives
     // (`views::games::stage::stage_chrome`, native-tested). State is DOM-side:
     // a fresh render starts collapsed and windowed.
-    let expanded_in_window = Rc::new(Cell::new(false));
+    // Always full-bleed in the window (`B-249`); full screen is the one other state.
+    let expanded_in_window = Rc::new(Cell::new(true));
     let paint: Rc<dyn Fn()> = {
         let wrapper = wrapper.clone();
         let area = stage_area.clone();
@@ -1293,9 +1378,14 @@ pub fn render_player(
             let expand_glyph = if chrome.expand_label_key == "btn.collapse" { "⤡" } else { "⤢" };
             util::set_text(&expand_btn, &label(expand_glyph, chrome.expand_label_key));
             util::set_attr(&expand_btn, "title", &crate::i18n::t(chrome.expand_title_key, &[]));
-            // ⛶ both ways — the label says which direction, and swapping the
-            // glyph for an "exit" one would collide with Expand's ⤡.
-            util::set_text(&full_btn, &label("\u{26f6}", chrome.full_label_key));
+            // ⛶ both ways — the label says which direction. In the title bar the
+            // label is the button's `aria-label` and the glyph is all it shows.
+            if compact {
+                util::set_text(&full_btn, "\u{26f6}");
+                util::set_attr(&full_btn, "aria-label", &label("\u{26f6}", chrome.full_label_key));
+            } else {
+                util::set_text(&full_btn, &label("\u{26f6}", chrome.full_label_key));
+            }
             util::set_attr(&full_btn, "title", &crate::i18n::t(chrome.full_title_key, &[]));
         })
     };
@@ -1383,10 +1473,19 @@ pub fn render_player(
             }
         })
     };
-    // The frame's width is what a fit depends on; follow it.
+    // The frame's width is what a fit depends on; follow it. The same change
+    // is the app's `viewport` (F-4): a rotation, a resize, full screen.
+    let inited: Rc<Cell<bool>> = Rc::new(Cell::new(false));
+    let viewport_last: Rc<Cell<Option<(i32, i32)>>> = Rc::new(Cell::new(None));
     let resize = {
         let refit = refit.clone();
-        let cb = Closure::wrap(Box::new(move || refit()) as Box<dyn FnMut()>);
+        let (frame, inited, last) = (frame_iframe.clone(), inited.clone(), viewport_last.clone());
+        let cb = Closure::wrap(Box::new(move || {
+            refit();
+            if inited.get() {
+                post_viewport(&frame, &last);
+            }
+        }) as Box<dyn FnMut()>);
         web_sys::ResizeObserver::new(cb.as_ref().unchecked_ref()).ok().map(|o| {
             o.observe(&frame_iframe);
             (o, cb)
@@ -1427,6 +1526,12 @@ pub fn render_player(
         .clone()
         .and_then(|source| crate::shell::dom::app_fs::FsHost::mount(ctx, peers, &cfg.peer_id, source, &frame_iframe, &stage));
     let fs_for_listener = fs_host.clone();
+    // `x-hand`: one app hands an item to the app the person picks (`B-250`).
+    let hand_host = cfg
+        .hand
+        .clone()
+        .and_then(|app| crate::shell::dom::app_hand::HandHost::mount(ctx, peers, &cfg.peer_id, app, &frame_iframe, &stage));
+    let hand_for_listener = hand_host.clone();
     let files_declared = cfg.files;
     // Taken once, here, for the same reason `AppWindow::send_save` does: the
     // offer is a sequence of dispatched calls that must survive its first await.
@@ -1665,6 +1770,10 @@ pub fn render_player(
                 if let Some(fs) = &fs_host {
                     let _ = js_sys::Reflect::set(&out, &JsValue::from_str(crate::domain::apps::app_fs::INIT_KEY), &fs.offer());
                 }
+                // `x-hand`: the offer, and what waits for this app (`B-250`).
+                if let Some(hand) = &hand_host {
+                    let _ = js_sys::Reflect::set(&out, &JsValue::from_str(crate::domain::apps::app_hand::INIT_KEY), &hand.offer());
+                }
                 let _ = content.post_message(&out, "*");
                 // Record what locale we initialized this app with — a debug
                 // affordance + the e2e's observable that the host delivered it.
@@ -1675,17 +1784,12 @@ pub fn render_player(
                 // canvas sizes itself via ResizeObserver; this is for the control
                 // bar's safe-area padding. The iframe is interior to our chrome, so
                 // device insets are 0 (our window/status-bar owns the screen edge).
-                let vp = js_sys::Object::new();
-                let _ = js_sys::Reflect::set(&vp, &JsValue::from_str("source"), &JsValue::from_str("entity-host"));
-                let _ = js_sys::Reflect::set(&vp, &JsValue::from_str("type"), &JsValue::from_str("viewport"));
-                let _ = js_sys::Reflect::set(&vp, &JsValue::from_str("width"), &JsValue::from_f64(frame_iframe.client_width() as f64));
-                let _ = js_sys::Reflect::set(&vp, &JsValue::from_str("height"), &JsValue::from_f64(frame_iframe.client_height() as f64));
-                let safe = js_sys::Object::new();
-                for side in ["top", "right", "bottom", "left"] {
-                    let _ = js_sys::Reflect::set(&safe, &JsValue::from_str(side), &JsValue::from_f64(0.0));
-                }
-                let _ = js_sys::Reflect::set(&vp, &JsValue::from_str("safe"), &safe);
-                let _ = content.post_message(&vp, "*");
+                // ⭐ And again on every size change from here on (their F-4,
+                // EMBEDDING §4: *"after init, and on resize/rotation"*) — the
+                // frame observer below posts it once `inited` is set.
+                viewport_last.set(None);
+                inited.set(true);
+                post_viewport(&frame_iframe, &viewport_last);
             }
             Some("state") => {
                 // "Persist this." Treat the state as opaque: stringify and hold
@@ -1756,6 +1860,11 @@ pub fn render_player(
                     "app workspace: request from an app that declares no workspace — ignored"
                 ),
             },
+            Some(t) if crate::shell::dom::app_hand::HandHost::handles(t) => match &hand_host {
+                Some(hand) => hand.handle(t, &data),
+                // Not offered: dropped without a reply, the `x-files` rule.
+                None => tracing::warn!(app = %app_label, kind = %t, "app hand: a message from an app this host offers no hand to — ignored"),
+            },
             Some(t) if t.starts_with("x-fs-") => match &fs_host {
                 Some(fs) => fs.handle(t, &data),
                 // Not offered: dropped without a reply, the `x-files` rule.
@@ -1780,6 +1889,18 @@ pub fn render_player(
                     );
                     return;
                 }
+                let accept = js_sys::Reflect::get(&data, &JsValue::from_str("accept"))
+                    .ok()
+                    .and_then(|v| v.as_string())
+                    .filter(|a| a.len() <= 256);
+                let _ = frame_iframe.set_attribute("data-app-file-requested", "1");
+                // ⭐ `B-242`: an app we also offer `x-fs` gets the person's files
+                // over it, with *From this device…* inside — not a lit button to
+                // go and find.
+                if let Some(fs) = &fs_host {
+                    fs.start_handoff(accept.as_deref(), file_input.clone());
+                    return;
+                }
                 // Raise the control; the person's tap is the gesture a chooser needs.
                 if let Some(btn) = &file_btn {
                     let _ = btn.class_list().add_1("gm-file-requested"); // i18n-ignore — CSS class name
@@ -1787,12 +1908,8 @@ pub fn render_player(
                 if let Some(input) = &file_input {
                     // `accept` narrows the chooser. Only a short string: it is a
                     // hint from a sandboxed page, and the attribute is ours.
-                    match js_sys::Reflect::get(&data, &JsValue::from_str("accept"))
-                        .ok()
-                        .and_then(|v| v.as_string())
-                        .filter(|a| a.len() <= 256)
-                    {
-                        Some(accept) => util::set_attr(input, "accept", &accept),
+                    match &accept {
+                        Some(accept) => util::set_attr(input, "accept", accept),
                         None => {
                             let _ = input.remove_attribute("accept");
                         }
@@ -1801,7 +1918,6 @@ pub fn render_player(
                 if let Some(status) = &file_status {
                     util::set_text(status, &crate::i18n::t("apps.file.requested", &[]));
                 }
-                let _ = frame_iframe.set_attribute("data-app-file-requested", "1");
             }
             _ => {}
         }
@@ -1818,6 +1934,7 @@ pub fn render_player(
         flush,
         resize,
         fs: fs_for_listener,
+        hand: hand_for_listener,
     })
 }
 
@@ -1826,7 +1943,7 @@ struct FileUi {
     input: Element,
     btn: Element,
     status: Element,
-    /// "Save to this device" for the most recently kept file; hidden until one is.
+    /// "Download" for the most recently kept file; hidden until one is.
     save: Element,
 }
 
@@ -1838,15 +1955,17 @@ fn wire_file_picker(
     frame: &web_sys::HtmlIFrameElement,
     dispatch: Result<crate::adapters::entity::dispatch_handle::DispatchHandle, String>,
 ) {
-    // "Save to this device": read the kept file back out of our own store and
+    // "Download": read the kept file back out of our own store and
     // hand it to the browser. The tap is the gesture; the read is local.
     {
         let save = ui.save.clone();
         let status = ui.status.clone();
         ctx.listen(&ui.save, "click", move |_| {
-            let (Some(id), Some(name)) =
-                (save.get_attribute("data-file-id"), save.get_attribute("data-file-name"))
-            else {
+            let (Some(folder), Some(blob), Some(name)) = (
+                save.get_attribute("data-file-folder"),
+                save.get_attribute("data-file-blob"),
+                save.get_attribute("data-file-name"),
+            ) else {
                 return;
             };
             let status = status.clone();
@@ -1862,12 +1981,12 @@ fn wire_file_picker(
                 Ok(d) => d,
                 Err(why) => return failed(why),
             };
-            let blob = match crate::domain::files::file_offer::hash_from_id(&id) {
+            let blob = match crate::domain::files::file_offer::hash_from_id(&blob) {
                 Ok(h) => h,
                 Err(e) => return failed(e),
             };
             wasm_bindgen_futures::spawn_local(async move {
-                let saved = match crate::domain::files::kept_files::read_bytes(&dispatch, &blob).await {
+                let saved = match crate::domain::files::person_files::read_blob(&dispatch, &folder, &blob).await {
                     Ok(bytes) => crate::adapters::entity::ops::download::save_bytes(&name, &bytes).map(|()| bytes.len()),
                     Err(e) => Err(e),
                 };
@@ -1980,9 +2099,10 @@ pub(crate) fn bytes_of(v: &JsValue) -> Option<js_sys::Uint8Array> {
     file_bytes(v)
 }
 
-/// App → host: decide on an `x-file`, keep it PRIVATELY (`crate::domain::files::kept_files` —
-/// never as an offer: a file pulled out of an app is not shared), and ALWAYS
-/// answer a declared app with `x-file-result`. See [`crate::domain::apps::app_files`].
+/// App → host: decide on an `x-file`, put it in the PERSON'S files
+/// (`crate::domain::files::app_output` — never as an offer: a file pulled out
+/// of an app is not shared), and ALWAYS answer a declared app with
+/// `x-file-result`. See [`crate::domain::apps::app_files`].
 fn receive_file(
     data: &JsValue,
     declared: bool,
@@ -1994,6 +2114,11 @@ fn receive_file(
 ) {
     let name = js_sys::Reflect::get(data, &JsValue::from_str("name")).ok().and_then(|v| v.as_string());
     let bytes = js_sys::Reflect::get(data, &JsValue::from_str("data")).ok().and_then(|v| file_bytes(&v));
+    // Declared by the app, the file's writer — so it may be recorded (`FileRecord::media_type`).
+    let media_type = js_sys::Reflect::get(data, &JsValue::from_str("media_type"))
+        .ok()
+        .and_then(|v| v.as_string())
+        .filter(|m| !m.is_empty() && m.len() <= 255);
     let size = bytes.as_ref().map(|b| b.length() as u64);
     let app = source.app.as_str();
 
@@ -2023,12 +2148,43 @@ fn receive_file(
     let source = source.clone();
     wasm_bindgen_futures::spawn_local(async move {
         let app = source.app.clone();
-        let outcome = crate::domain::files::kept_files::keep(&dispatch, &kept_name, &raw, source)
-            .await
-            .map(|offer| offer.id())
-            .map_err(crate::domain::apps::app_files::Refusal::StoreFailed);
+        let root = crate::i18n::t("files.place_hub", &[]);
+        let dir = crate::i18n::t("files.app_output", &[]);
+        let app_name = if source.name.is_empty() { &source.app } else { &source.name };
+        let outcome = crate::domain::files::app_output::place(
+            &dispatch,
+            &root,
+            &dir,
+            app_name,
+            &kept_name,
+            &raw,
+            media_type,
+            js_sys::Date::now() as u64,
+        )
+        .await
+        .map(|placed| Landed { root, placed })
+        .map_err(crate::domain::apps::app_files::Refusal::StoreFailed);
         file_result(&frame, status.as_ref(), save.as_ref(), &app, &kept_name, outcome);
     });
+}
+
+/// Where an app's file landed, for the reply and the player bar.
+struct Landed {
+    /// The root folder's label, as the person sees it.
+    root: String,
+    placed: crate::domain::files::app_output::Placed,
+}
+
+impl Landed {
+    /// `Files › App output › Doc Converter` — the folder, as a path a person follows.
+    fn place(&self) -> String {
+        let dir = self.placed.rel.rsplit_once('/').map_or("", |(d, _)| d);
+        std::iter::once(self.root.as_str()).chain(dir.split('/')).collect::<Vec<_>>().join(" \u{203A} ") // i18n-ignore — a separator glyph
+    }
+
+    fn file_name(&self) -> &str {
+        self.placed.rel.rsplit_once('/').map_or(self.placed.rel.as_str(), |(_, n)| n)
+    }
 }
 
 /// Report a file's fate in all three places it has to be visible: the app (the
@@ -2040,7 +2196,7 @@ fn file_result(
     save: Option<&Element>,
     app: &str,
     name: &str,
-    outcome: Result<String, crate::domain::apps::app_files::Refusal>,
+    outcome: Result<Landed, crate::domain::apps::app_files::Refusal>,
 ) {
     let msg = host_message(crate::domain::apps::app_files::MSG_FILE_RESULT);
     let _ = js_sys::Reflect::set(&msg, &JsValue::from_str("name"), &JsValue::from_str(name));
@@ -2049,17 +2205,19 @@ fn file_result(
     // the app too: an app with its own screen (a terminal) can only tell the
     // person where the file went if the host says so. Prose, never branched on.
     let (code, detail) = match &outcome {
-        Ok(id) => {
-            let _ = js_sys::Reflect::set(&msg, &JsValue::from_str("id"), &JsValue::from_str(id));
-            tracing::info!(app = %app, name = %name, file = %id, "app file: kept privately");
+        Ok(landed) => {
+            let place = landed.place();
+            let file = landed.file_name();
+            tracing::info!(app = %app, name = %name, folder = %landed.placed.folder, rel = %landed.placed.rel, "app file: placed in the person's files");
             // Point the save button at this file and show it. A refusal leaves
-            // it naming the previous kept file, which is still a real file.
+            // it naming the previous file, which is still a real file.
             if let Some(b) = save {
-                let _ = b.set_attribute("data-file-id", id);
-                let _ = b.set_attribute("data-file-name", name);
+                let _ = b.set_attribute("data-file-folder", &landed.placed.folder);
+                let _ = b.set_attribute("data-file-blob", &landed.placed.record.content.to_hex());
+                let _ = b.set_attribute("data-file-name", file);
                 let _ = b.remove_attribute("hidden");
             }
-            ("kept", crate::i18n::t("apps.file.kept", &[("name", name)]))
+            ("kept", crate::i18n::t("apps.file.placed", &[("name", file), ("place", &place)]))
         }
         Err(refusal) => {
             let _ = js_sys::Reflect::set(&msg, &JsValue::from_str("reason"), &JsValue::from_str(refusal.code()));
@@ -2088,6 +2246,28 @@ fn file_result(
     }
 }
 
+/// Tell the app its frame's size (`viewport`, EMBEDDING §4), when it changed
+/// since the last one sent. Safe-area insets are 0: the frame is interior to
+/// our chrome, which owns the screen's edges.
+fn post_viewport(frame: &web_sys::HtmlIFrameElement, last: &Cell<Option<(i32, i32)>>) {
+    let size = (frame.client_width(), frame.client_height());
+    if size.0 <= 0 || last.get() == Some(size) {
+        return;
+    }
+    let Some(content) = frame.content_window() else { return };
+    last.set(Some(size));
+    let vp = host_message("viewport");
+    let _ = js_sys::Reflect::set(&vp, &JsValue::from_str("width"), &JsValue::from_f64(size.0 as f64));
+    let _ = js_sys::Reflect::set(&vp, &JsValue::from_str("height"), &JsValue::from_f64(size.1 as f64));
+    let safe = js_sys::Object::new();
+    for side in ["top", "right", "bottom", "left"] {
+        let _ = js_sys::Reflect::set(&safe, &JsValue::from_str(side), &JsValue::from_f64(0.0));
+    }
+    let _ = js_sys::Reflect::set(&vp, &JsValue::from_str("safe"), &safe);
+    let _ = content.post_message(&vp, "*");
+    let _ = frame.set_attribute("data-app-viewports", &frame.get_attribute("data-app-viewports").and_then(|v| v.parse::<u32>().ok()).unwrap_or(0).wrapping_add(1).to_string());
+}
+
 /// Remove a previously-installed host loop (called on window drop / before
 /// reinstalling) so listeners don't accumulate. **Flushes any pending save**
 /// and cancels the debounce timer first, so the latest save is persisted on
@@ -2104,6 +2284,9 @@ pub fn remove_listener(listener: &HostListener) {
     }
     if let Some((observer, _)) = &listener.resize {
         observer.disconnect();
+    }
+    if let Some(hand) = &listener.hand {
+        hand.close();
     }
     (listener.flush)();
 }

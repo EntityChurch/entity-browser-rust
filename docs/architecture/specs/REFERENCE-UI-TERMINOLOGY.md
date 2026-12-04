@@ -140,14 +140,25 @@ place renames every sentence. Pinned: `files.add_to_my_files`, `files.save_copy`
 
 | Word | Key | Where the bytes go |
 |---|---|---|
-| **Save to this device** | `filetransfer.save_to_device` | Out of the browser, onto the device's disk (the browser's download) |
+| **Download** | `filetransfer.save_to_device` | Out of the browser, onto the device's own file system (the browser's download) |
 | **Add to {place}** | `files.add_to_my_files` | A *Can edit* shared folder joins the Files Hub, kept in sync both ways |
 | **Save a copy to {place}** | `files.save_copy` | A *Can view* folder is copied into the Files Hub, frozen |
 | **Download all (.zip)** · **Download save file** | `files.export_zip` · `files.download_save` | Out to the device, as one archive or one save file |
 
-**Open:** whether *Save to this device* becomes *Download*. Today the two words name the same
-destination. *Download* is used where the result is a packed file (zip, save file), and *Save to
-this device* where it is the file itself. A decision changes these keys together, never one.
+**Decided 2026-12-01 (operator): *Download* is the one word for bytes leaving the browser.** *Save to
+this device* was retired because *this device* also named our own storage (*Kept by apps — only on
+this device*, *Remove {name} from this device?*), so one phrase meant two places, and a person read
+"save to this device" as a save into the app. The rule, in both directions:
+
+- **Out of the browser, onto the device's own files** → *Download* (`filetransfer.save_to_device`,
+  `files.downloaded`, `files.exported`, `filetransfer.save_failed`, the zip and save-file exports).
+  The notice says *outside the browser* once, where the act completes.
+- **Into the browser from the device's own files** → *…from this device* (`files.add_file`,
+  `appfs.from_device`): the OS file chooser opens, so the place is self-evident.
+- **Our own storage** is never *this device*: it is *here*, *your files* or a place's name
+  (`filetransfer.kept_title`, `filetransfer.kept_moved`, `files.confirm_remove`, `files.removed_kept`).
+
+The key name `filetransfer.save_to_device` is kept (keys are not copy).
 
 ### 6.3 Sharing a folder
 

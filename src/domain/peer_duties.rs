@@ -3,13 +3,15 @@
 //! `ROUTING-2026-11-24-g-entity-browser-rust-a-review-of-your-folder-sync-the-standing-leg-belongs-in-the-peer-and-the-model-is-a-star`
 //! §2.1, §3).
 //!
-//! Three domain lifetimes, held as one:
+//! Four domain lifetimes, held as one:
 //! - [`ShareSync`](crate::domain::share::ShareSync) — re-authors the share policy and finishes a
 //!   withdrawal (`B-164`);
 //! - [`TakeBack`](crate::domain::files::kept_files::TakeBack) — takes back an app file an earlier build
 //!   offered;
 //! - [`KeptSync`](crate::domain::files::folder_sync::KeptSync) — syncs every folder this peer keeps
-//!   (`B-122`).
+//!   (`B-122`);
+//! - [`MoveOut`](crate::domain::files::kept_files::MoveOut) — moves what is left in *Kept by apps* into
+//!   My files › App output (`B-244`), legacy like `TakeBack`, and gone once the place is empty.
 //!
 //! ⛔ **They used to be three fields on `EntityApp`, ticked from `frame()`, and `frame()` runs on
 //! `requestAnimationFrame` — which the browser PAUSES in a hidden tab and a minimized window.** So a
@@ -32,7 +34,7 @@
 
 use crate::adapters::entity::peers::Peers;
 use crate::domain::files::folder_sync::KeptSync;
-use crate::domain::files::kept_files::TakeBack;
+use crate::domain::files::kept_files::{MoveOut, TakeBack};
 use crate::domain::share::ShareSync;
 
 /// The duties of one peer — the one whose shares this app publishes and whose kept folders it
@@ -41,6 +43,7 @@ use crate::domain::share::ShareSync;
 pub struct PeerDuties {
     share: ShareSync,
     take_back: TakeBack,
+    move_out: MoveOut,
     kept: KeptSync,
 }
 
@@ -52,6 +55,7 @@ impl PeerDuties {
         Self {
             share: ShareSync::new(peers, peer_id),
             take_back: TakeBack::new(peers, peer_id),
+            move_out: MoveOut::new(peers, peer_id),
             kept: KeptSync::new(&peers.folder_peer(peer_id)),
         }
     }
@@ -60,6 +64,7 @@ impl PeerDuties {
     pub fn tick(&mut self, peers: &Peers) {
         self.share.sync(peers);
         self.take_back.sync(peers);
+        self.move_out.sync(peers);
         // The page's clock and spawner. Natively the app drives no loop here
         // (its tests call `plan` themselves).
         #[cfg(target_arch = "wasm32")]

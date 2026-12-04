@@ -114,6 +114,22 @@ pub const MAX_SAVE_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_SAVE_PATHS: usize = 4096;
 /// Largest mode accepted: permission and set-id/sticky bits, never a file type.
 pub const MAX_MODE: u32 = 0o7777;
+/// The mode of a `put` entry that names none: `rw-r--r--`, as entity-apps' own
+/// launcher (`templates/index.html` `workSave`) writes it. `mode` is optional on
+/// the wire there; refusing its absence refused every save Nix makes (it sends
+/// `{path, data, mtime}`) as `bad-request`, operator 2026-12-01.
+pub const DEFAULT_MODE: u32 = 0o644;
+
+/// A `put` entry's `mode` as it arrived: absent is [`DEFAULT_MODE`]; a number
+/// that is not a whole `u32` is [`Refusal::BadMode`]. The range check against
+/// [`MAX_MODE`] stays per path, in the save.
+pub fn put_mode(raw: Option<f64>) -> Result<u32, Refusal> {
+    match raw {
+        None => Ok(DEFAULT_MODE),
+        Some(m) if (0.0..=u32::MAX as f64).contains(&m) && m.fract() == 0.0 => Ok(m as u32),
+        Some(_) => Err(Refusal::BadMode),
+    }
+}
 
 // ---------------------------------------------------------------------------
 // The file entity
@@ -735,6 +751,16 @@ mod tests {
         let codes: Vec<_> = r.failed.iter().map(|(p, why)| (p.as_str(), why.code())).collect();
         assert_eq!(codes, [("../escape", "bad-path"), ("/abs", "bad-path"), ("a//b", "bad-path")]);
         assert!(s.tree.borrow().keys().all(|k| k.starts_with(P)), "nothing may be written outside the prefix");
+    }
+
+    /// Nix (unkernel) keeps every download as `{path, data, mtime}`. Their own
+    /// launcher writes that as 0644; ours refused the batch as `bad-request`.
+    #[test]
+    fn a_put_with_no_mode_is_kept_as_0644_not_refused() {
+        assert_eq!(put_mode(None), Ok(0o644));
+        assert_eq!(put_mode(Some(493.0)), Ok(0o755));
+        assert_eq!(put_mode(Some(1.5)), Err(Refusal::BadMode));
+        assert_eq!(put_mode(Some(-1.0)), Err(Refusal::BadMode));
     }
 
     #[test]

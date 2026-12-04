@@ -37,6 +37,12 @@ const RECONCILERS: &[(&str, &str, &[&str], &str)] = &[
     ),
     ("TakeBack", "src/domain/files/kept_files.rs", &["offers_prefix"], "takes back an app file an earlier build offered"),
     (
+        "MoveOut",
+        "src/domain/files/kept_files.rs",
+        &["app_files_prefix"],
+        "moves what is left in Kept by apps into My files › App output (B-244)",
+    ),
+    (
         "KeptSync",
         "files-host/src/folder_sync.rs",
         &["members_prefix"],

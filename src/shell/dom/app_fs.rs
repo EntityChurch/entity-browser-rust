@@ -53,6 +53,13 @@ struct Pick {
     at: String,
     /// A save onto this path was pressed once; the second press replaces (§5).
     replace: Option<String>,
+    /// The app can say a file went to the device (§5 `device: true`), so the
+    /// save picker may offer *This device*.
+    device: bool,
+    /// An `x-request-file` (the older `x-files` contract) answered with this
+    /// picker (`B-242`): the chosen file is SENT as an `x-file`, nothing is
+    /// granted, and a cancel answers nothing (EMBEDDING §8).
+    handoff: bool,
 }
 
 struct Watch {
@@ -78,6 +85,8 @@ struct PickerUi {
     dirname: web_sys::Element,
     dirmake: web_sys::Element,
     up: web_sys::Element,
+    /// *Download* — a save pick that carries `device: true` (§5).
+    device: web_sys::Element,
 }
 
 pub struct FsHost {
@@ -110,6 +119,13 @@ pub struct FsHost {
     /// from the start every time (`B-153` H8). Content-addressed, so never
     /// stale; bounded by [`MAX_RANGED_FILES`].
     ranges: RefCell<BTreeMap<entity_hash::Hash, crate::domain::files::file_offer::ChunkLengths>>,
+    /// *This device* handles (§5): each good for ONE `x-fs-write`, which is a
+    /// download under the name it holds. This session only — no grant, nothing
+    /// remembered.
+    device_saves: RefCell<BTreeMap<String, String>>,
+    /// The player's own device file input, for a handoff's *From this
+    /// device…* — the person's tap on it is the gesture a chooser needs.
+    handoff_input: RefCell<Option<web_sys::Element>>,
 }
 
 /// Files whose chunk lengths a host remembers at once (a few bytes per chunk).
@@ -177,6 +193,9 @@ impl FsHost {
         for prefix in person_files::watch_prefixes(me) {
             peers.watch_prefix(&mut files_watch, me, prefix);
         }
+        // And this app's grants: a take-back or a move made anywhere is what
+        // a watch is told about too (§3, `app_fs::regrant`).
+        peers.watch_prefix(&mut files_watch, me, app_fs::grants_prefix(me, &source.app_key));
         let ui = build_picker(ctx, stage);
         let disk = peers.written_so_far(me);
         let host = Rc::new(Self {
@@ -196,6 +215,8 @@ impl FsHost {
             offered: Cell::new(false),
             taking: Cell::new(false),
             ranges: RefCell::new(BTreeMap::new()),
+            device_saves: RefCell::new(BTreeMap::new()),
+            handoff_input: RefCell::new(None),
         });
         RUNNING.with(|r| *r.borrow_mut().entry(host.source.app_key.clone()).or_insert(0) += 1);
         host.wire(ctx);
@@ -210,6 +231,10 @@ impl FsHost {
         set(&o, "pick", &JsValue::TRUE);
         set(&o, "watch", &JsValue::TRUE);
         set(&o, "label", &JsValue::from_str(&t("files.place_hub", &[])));
+        // §1/§5: the save picker has *This device* — an app's exports then go
+        // through the picker, and the person chooses their files or the disk.
+        // Without it every export fell to `x-file` (`B-244`).
+        set(&o, "device", &JsValue::TRUE);
         // §8: launched by Open with — the file rides in the offer.
         if let Some(item) = self.take_open() {
             set(&o, "open", &js_sys::Array::of1(&item));
@@ -531,6 +556,9 @@ impl FsHost {
     }
 
     async fn write(&self, data: &JsValue) -> Result<js_sys::Object, Reason> {
+        if let Some(done) = self.write_to_device(data).await {
+            return done;
+        }
         let (grant, at) = self.addressed(data)?;
         grant.writable()?;
         let (snap, _) = self.folder(&grant.folder)?;
@@ -558,6 +586,26 @@ impl FsHost {
         set(&o, "size", &JsValue::from_f64(record.size as f64));
         let _ = self.frame.set_attribute("data-app-fs-writes", &bump(&self.frame, "data-app-fs-writes"));
         Ok(o)
+    }
+
+    /// §5 *This device*: a write to a device handle is a download, once.
+    /// `None` when `at` is not one (the ordinary write runs).
+    async fn write_to_device(&self, data: &JsValue) -> Option<Result<js_sys::Object, Reason>> {
+        let at = field(data, "at").and_then(|v| v.as_string())?;
+        let handle = app_fs::parse_address(&at).ok()?.0;
+        let name = self.device_saves.borrow_mut().remove(&handle)?;
+        let done = async {
+            let bytes = bytes_from(field(data, "data").ok_or(Reason::BadRequest)?).await?;
+            crate::adapters::entity::ops::download::save_bytes(&name, &bytes).map_err(Reason::Unavailable)?;
+            tracing::info!(app = %self.source.app_key, %name, bytes = bytes.len(), "app fs: handed to this device");
+            let o = js_sys::Object::new();
+            set(&o, "where", &JsValue::from_str("device"));
+            set(&o, "version", &JsValue::NULL);
+            set(&o, "size", &JsValue::from_f64(bytes.len() as f64));
+            let _ = self.frame.set_attribute("data-app-fs-device-writes", &bump(&self.frame, "data-app-fs-device-writes"));
+            Ok(o)
+        };
+        Some(done.await)
     }
 
     /// `done`, once what this peer has queued since `mark` is on disk.
@@ -606,11 +654,8 @@ impl FsHost {
         }
         let (plan, change) = app_fs::move_entry(&self.writer, &self.me, &from_grant.folder, &at, &to_grant.folder, &to)?;
         app_fs::apply(&self.writer, change).await?;
-        for w in self.watches.borrow_mut().values_mut() {
-            if let Some(next) = app_fs::follow(&w.grant, &from_grant.folder, &at, &to_grant.folder, &to) {
-                w.grant = next;
-            }
-        }
+        // The grants it carried followed in the same change; each watch learns
+        // that on the next pass, from the tree, as for a move made anywhere.
         if from_grant.folder == to_grant.folder {
             self.moves.borrow_mut().extend(plan.into_iter().map(|(o, n)| (from_grant.folder.clone(), o, n)));
         }
@@ -660,7 +705,25 @@ impl FsHost {
         let moves = std::mem::take(&mut *self.moves.borrow_mut());
         let mut cache: BTreeMap<String, Option<Snapshot>> = BTreeMap::new();
         let mut out = Vec::new();
+        let mut taken_back = Vec::new();
         for (id, w) in self.watches.borrow_mut().iter_mut() {
+            match app_fs::regrant(&w.grant, self.grant(&w.grant.handle).ok(), &w.at) {
+                app_fs::Regrant::Same => {}
+                app_fs::Regrant::TakenBack(item) => {
+                    taken_back.push(id.clone());
+                    out.push((id.clone(), w.grant.handle.clone(), vec![item]));
+                    continue;
+                }
+                // What moved is told by its name, not as a diff across two
+                // places: the snapshot starts again at the new root.
+                app_fs::Regrant::Moved { grant, at, item } => {
+                    w.grant = grant;
+                    w.at = at;
+                    w.last = self.folder(&w.grant.folder).map(|(s, _)| s).unwrap_or_default();
+                    out.push((id.clone(), w.grant.handle.clone(), vec![item]));
+                    continue;
+                }
+            }
             let now = cache
                 .entry(w.grant.folder.clone())
                 .or_insert_with(|| self.folder(&w.grant.folder).ok().map(|(s, _)| s))
@@ -673,6 +736,9 @@ impl FsHost {
             if !changes.is_empty() {
                 out.push((id.clone(), w.grant.handle.clone(), changes));
             }
+        }
+        for id in &taken_back {
+            self.watches.borrow_mut().remove(id);
         }
         // **A change is announced when it can be READ here, not when its record lands
         // (2026-11-11, `B-130`).** A synced edit arrives as two acts: the pull writes
@@ -736,6 +802,12 @@ impl FsHost {
                 if let Some(to) = &c.to {
                     set(&o, "to", &JsValue::from_str(to));
                 }
+                if let Some(why) = c.why {
+                    set(&o, "why", &JsValue::from_str(why));
+                }
+                if let Some(name) = &c.name {
+                    set(&o, "name", &JsValue::from_str(name));
+                }
                 items.push(&o);
             }
             set(&msg, "items", &items);
@@ -766,7 +838,9 @@ impl FsHost {
             .unwrap_or_default();
         // §5 one question per app: a second pick replaces the first.
         if let Some(old) = self.pick.borrow_mut().take() {
-            self.answer_cancelled(&old.id);
+            if !old.handoff {
+                self.answer_cancelled(&old.id);
+            }
         }
         let name = field(data, "name").and_then(|v| v.as_string()).unwrap_or_default();
         set_input(&self.ui.name, &name);
@@ -786,10 +860,81 @@ impl FsHost {
             Mode::Read => t("appfs.reach_read", &[("app", &app), ("place", &place)]),
         };
         util::set_text(&self.ui.why, &if why.is_empty() { reach } else { format!("{why} \u{2014} {reach}") });
-        *self.pick.borrow_mut() = Some(Pick { id: field(data, "id").unwrap_or(JsValue::NULL), kind, mode, accept, folder: None, at: String::new(), replace: None });
+        // §5: only a save pick that says it can report `where: 'device'`.
+        let device = kind == PickKind::Save && field(data, "device").and_then(|v| v.as_bool()) == Some(true);
+        *self.pick.borrow_mut() = Some(Pick { id: field(data, "id").unwrap_or(JsValue::NULL), kind, mode, accept, folder: None, at: String::new(), replace: None, device, handoff: false });
         let _ = self.ui.overlay.remove_attribute("hidden");
         let _ = self.frame.set_attribute("data-app-fs-picking", "1");
         self.enter_root(kind);
+    }
+
+    /// ⭐ **`x-request-file`, answered with this picker** (`B-242`). The app asked
+    /// for a file on the older `x-files` contract; it used to light up the
+    /// player's *Send a file* and wait for the person to find it. Now the
+    /// person's files open over the app, with *From this device…* as one
+    /// choice — `input` is the player's device chooser, and the tap on that
+    /// button is the gesture it needs. `accept` is the request's own hint
+    /// (`.csv,.txt`).
+    pub fn start_handoff(self: &Rc<Self>, accept: Option<&str>, input: Option<web_sys::Element>) {
+        if let Some(old) = self.pick.borrow_mut().take() {
+            if !old.handoff {
+                self.answer_cancelled(&old.id);
+            }
+        }
+        *self.handoff_input.borrow_mut() = input;
+        let accept = accept
+            .map(|a| a.split(',').map(|x| x.trim().trim_start_matches('.').to_lowercase()).filter(|x| !x.is_empty() && !x.contains('/')).collect())
+            .unwrap_or_default();
+        set_input(&self.ui.name, "");
+        let app = self.source.app_name.clone();
+        util::set_text(&self.ui.title, &t("appfs.pick_open", &[("app", &app)]));
+        util::set_text(&self.ui.why, &t("appfs.handoff_why", &[("app", &app)]));
+        *self.pick.borrow_mut() = Some(Pick {
+            id: JsValue::NULL,
+            kind: PickKind::Open,
+            mode: Mode::Read,
+            accept,
+            folder: None,
+            at: String::new(),
+            replace: None,
+            device: false,
+            handoff: true,
+        });
+        let _ = self.ui.overlay.remove_attribute("hidden");
+        let _ = self.frame.set_attribute("data-app-fs-picking", "1");
+        self.enter_root(PickKind::Open);
+    }
+
+    /// A handoff's file chosen: read it and send it as `x-file` — the shape the
+    /// player's own chooser sends.
+    fn send_handoff(self: &Rc<Self>, folder: &str, rel: &str) {
+        self.close_pick();
+        let Some(record) = self.record_at(folder, rel) else { return };
+        let name = rel.rsplit('/').next().unwrap_or(rel).to_string();
+        let (host, folder) = (self.clone(), folder.to_string());
+        wasm_bindgen_futures::spawn_local(async move {
+            if record.size > crate::base::bytes::MAX_OFFER_BYTES {
+                tracing::warn!(app = %host.source.app_key, %name, size = record.size, "app file: a picked file is over the limit — not sent");
+                return;
+            }
+            let bytes = match person_files::read_bytes(&host.dispatch, &folder, &record).await {
+                Ok(b) => b,
+                Err(why) => {
+                    tracing::warn!(app = %host.source.app_key, %name, %why, "app file: a picked file could not be read — not sent");
+                    return;
+                }
+            };
+            let buf = js_sys::Uint8Array::from(bytes.as_slice()).buffer();
+            let msg = js_sys::Object::new();
+            set(&msg, "source", &JsValue::from_str("entity-host"));
+            set(&msg, "type", &JsValue::from_str(crate::domain::apps::app_files::MSG_FILE));
+            set(&msg, "name", &JsValue::from_str(&name));
+            set(&msg, "media_type", &JsValue::from_str(record.media_type.as_deref().unwrap_or("")));
+            set(&msg, "data", &buf);
+            host.post(&msg, Some(&buf));
+            let _ = host.frame.set_attribute("data-app-file-sent-seq", &bump(&host.frame, "data-app-file-sent-seq"));
+            tracing::info!(app = %host.source.app_key, %name, "app file: sent from the person's files");
+        });
     }
 
     /// The root of My files, if this profile has one.
@@ -888,6 +1033,11 @@ impl FsHost {
                 let _ = el.set_attribute("hidden", "");
             }
         };
+        show(&self.ui.device, p.device || p.handoff);
+        util::set_text(
+            &self.ui.device,
+            &if p.handoff { t("appfs.from_device", &[]) } else { t("filetransfer.save_to_device", &[]) },
+        );
         match &p.folder {
             None => {
                 util::set_text(&self.ui.place, &t("files.place_hub", &[]));
@@ -1024,10 +1174,10 @@ impl FsHost {
     }
 
     fn on_row(self: &Rc<Self>, kind: &str, value: &str) {
-        let (pk, folder) = {
+        let (pk, folder, handoff) = {
             let pick = self.pick.borrow();
             let Some(p) = pick.as_ref() else { return };
-            (p.kind, p.folder.clone())
+            (p.kind, p.folder.clone(), p.handoff)
         };
         match (kind, folder) {
             ("folder", _) => {
@@ -1045,6 +1195,7 @@ impl FsHost {
                 }
                 self.render_pick();
             }
+            ("file", Some(folder)) if pk == PickKind::Open && handoff => self.send_handoff(&folder, value),
             ("file", Some(folder)) if pk == PickKind::Open => {
                 let node = self.folder(&folder).ok().and_then(|(s, _)| s.get(value).cloned());
                 if let Some(n) = node {
@@ -1061,6 +1212,44 @@ impl FsHost {
             }
             _ => {}
         }
+    }
+
+    /// *Download* (§5): answer the pick with a one-write handle.
+    fn on_device(self: &Rc<Self>) {
+        if self.pick.borrow().as_ref().is_some_and(|p| p.handoff) {
+            self.close_pick();
+            let input = self.handoff_input.borrow().clone();
+            if let Some(el) = input.and_then(|i| i.dyn_into::<web_sys::HtmlElement>().ok()) {
+                if let Err(why) = util::show_file_picker(&el) {
+                    tracing::warn!(app = %self.source.app_key, %why, "app file: the device chooser was refused");
+                }
+            }
+            return;
+        }
+        let name = input_of(&self.ui.name).trim().to_string();
+        if name.is_empty() || name.contains('/') || !app_fs::valid_rel(&name) {
+            let _ = self.ui.name.set_attribute("aria-invalid", "true");
+            return;
+        }
+        let _ = self.ui.name.remove_attribute("aria-invalid");
+        let Some(p) = self.pick.borrow_mut().take() else { return };
+        let handle = format!("device-{}", app_fs::mint_handle());
+        self.device_saves.borrow_mut().insert(handle.clone(), name.clone());
+        let item = js_sys::Object::new();
+        set(&item, "handle", &JsValue::from_str(&handle));
+        set(&item, "name", &JsValue::from_str(&name));
+        set(&item, "kind", &JsValue::from_str("file"));
+        set(&item, "mode", &JsValue::from_str("write"));
+        set(&item, "version", &JsValue::NULL);
+        set(&item, "where", &JsValue::from_str("device"));
+        let msg = js_sys::Object::new();
+        set(&msg, "source", &JsValue::from_str("entity-host"));
+        set(&msg, "type", &JsValue::from_str(app_fs::MSG_PICKED));
+        set(&msg, "id", &p.id);
+        set(&msg, "ok", &JsValue::TRUE);
+        set(&msg, "items", &js_sys::Array::of1(&item));
+        self.close_pick();
+        self.post(&msg, None);
     }
 
     fn on_save(self: &Rc<Self>) {
@@ -1103,7 +1292,7 @@ impl FsHost {
             let _ = self.ui.dirname.remove_attribute("hidden");
             let _ = self.ui.dirmake.remove_attribute("hidden");
             if let Some(i) = self.ui.dirname.dyn_ref::<web_sys::HtmlElement>() {
-                let _ = i.focus();
+                util::focus_in_place(i);
             }
             return;
         }
@@ -1190,10 +1379,15 @@ impl FsHost {
     }
 
     fn on_cancel(&self) {
-        let id = self.pick.borrow().as_ref().map(|p| p.id.clone());
-        if let Some(id) = id {
-            self.close_pick();
-            self.answer_cancelled(&id);
+        let pick = self.pick.borrow().as_ref().map(|p| (p.id.clone(), p.handoff));
+        match pick {
+            // EMBEDDING §8: a cancelled `x-request-file` sends nothing.
+            Some((_, true)) => self.close_pick(),
+            Some((id, false)) => {
+                self.close_pick();
+                self.answer_cancelled(&id);
+            }
+            None => {}
         }
     }
 
@@ -1209,6 +1403,7 @@ impl FsHost {
         };
         ctx.listen(&self.ui.choose, "click", with(|h| h.on_choose()));
         ctx.listen(&self.ui.save, "click", with(|h| h.on_save()));
+        ctx.listen(&self.ui.device, "click", with(|h| h.on_device()));
         ctx.listen(&self.ui.newdir, "click", with(|h| h.on_new_folder()));
         ctx.listen(&self.ui.dirmake, "click", with(|h| h.make_folder()));
         ctx.listen(&self.ui.dirname, "keydown", {
@@ -1288,16 +1483,19 @@ fn build_picker(ctx: &util::DomCtx, stage: &web_sys::Element) -> PickerUi {
     util::set_attr(&save, "data-field", "app-fs-save");
     let choose = components::button_el(&t("appfs.choose_folder", &[]), ButtonKind::Primary);
     util::set_attr(&choose, "data-field", "app-fs-choose");
+    let device = components::button_el(&t("filetransfer.save_to_device", &[]), ButtonKind::Secondary);
+    util::set_attr(&device, "data-field", "app-fs-device");
+    util::set_attr(&device, "hidden", "");
     let cancel = components::button_el(&t("btn.cancel", &[]), ButtonKind::Secondary);
     util::set_attr(&cancel, "data-field", "app-fs-cancel");
-    for el in [&up, &newdir, &dirname, &dirmake, &name, &save, &choose, &cancel] {
+    for el in [&up, &newdir, &dirname, &dirmake, &name, &save, &device, &choose, &cancel] {
         util::append(&actions, el);
     }
     for el in [&title, &why, &place, &list, &actions] {
         util::append(&overlay, el);
     }
     util::append(stage, &overlay);
-    PickerUi { overlay, title, why, place, list, name, choose, save, newdir, dirname, dirmake, up }
+    PickerUi { overlay, title, why, place, list, name, choose, save, newdir, dirname, dirmake, up, device }
 }
 
 fn entry_js(e: &app_fs::EntryOut) -> js_sys::Object {

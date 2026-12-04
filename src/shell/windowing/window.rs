@@ -255,6 +255,15 @@ pub trait WindowView {
     /// republished catalog may change.
     fn running_app_key(&self) -> Option<String> { None }
 
+    /// A live document is mounted in this window — a running app's frame — and a
+    /// rebuild would replace it, restarting the app (`B-247`: the radio stopped
+    /// every time another window opened). The frame loop's *rebuild every window*
+    /// pass skips such a window for a reachability verdict, a body that landed and
+    /// the connector mirror — nothing a mounted player renders — and still rebuilds
+    /// it for a locale switch, which an app learns only at `init`. Its own dirty
+    /// flag still rebuilds it.
+    fn holds_live_document(&self) -> bool { false }
+
     /// Subscription-driven dirty flag for this window. The DOM renderer
     /// uses [`WindowWatch::take_dirty`] to decide whether to rebuild
     /// the section: dirty → rebuild and clear; clean → skip entirely
@@ -758,6 +767,23 @@ impl WindowManager {
             .map(|w| w.id)
     }
 
+    /// The open window an AIMED open may re-point: the first of `(type, peer)` that
+    /// holds no live document. A window running an app is never re-aimed — that
+    /// replaced the running app (`B-248`: *Open with* knocked out an app the person
+    /// had laid out) — so with every one busy the answer is `None`, a new window.
+    pub fn find_aimable(&self, type_name: &str, peer_id: &str) -> Option<WindowId> {
+        let type_name = canonical_window_type(type_name);
+        self.windows
+            .iter()
+            .find(|w| {
+                w.open
+                    && w.view.type_name() == type_name
+                    && w.view.peer_id() == peer_id
+                    && !w.view.holds_live_document()
+            })
+            .map(|w| w.id)
+    }
+
     /// Every open window of `(type, peer)`, in spawn order — [`Self::find_open`]
     /// for a caller that needs all of them.
     pub fn open_of(&self, type_name: &str, peer_id: &str) -> Vec<WindowId> {
@@ -881,6 +907,59 @@ mod tests {
             peer_id: peer_id.to_string(),
             watch: crate::adapters::entity::window_watch::WindowWatch::new(),
         })
+    }
+
+    thread_local! {
+        static NEXT_LIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    struct LiveDummy {
+        live: bool,
+        watch: crate::adapters::entity::window_watch::WindowWatch,
+    }
+
+    impl WindowView for LiveDummy {
+        fn title(&self) -> String {
+            "Player".into()
+        }
+        fn type_name(&self) -> &'static str {
+            "Player"
+        }
+        fn peer_id(&self) -> &str {
+            "p"
+        }
+        fn watch(&self) -> &crate::adapters::entity::window_watch::WindowWatch {
+            &self.watch
+        }
+        fn handle_action(&mut self, _action: &Action, _peers: &Peers) {}
+        fn holds_live_document(&self) -> bool {
+            self.live
+        }
+    }
+
+    /// `B-248`: an aimed open re-points only a window that runs nothing — with
+    /// the only window of the type running an app, it gets a new window.
+    #[test]
+    fn an_aimed_open_never_re_points_a_window_running_an_app() {
+        let mut mgr = WindowManager::new();
+        mgr.register_type(WindowType {
+            name: "Player",
+            scope: WindowScope::System,
+            create: |_id, _pid, _p| {
+                Box::new(LiveDummy {
+                    live: NEXT_LIVE.with(|c| c.get()),
+                    watch: crate::adapters::entity::window_watch::WindowWatch::new(),
+                })
+            },
+        });
+        let peers = test_peers();
+        NEXT_LIVE.with(|c| c.set(true));
+        let running = mgr.spawn("Player", "p", &peers).expect("spawned");
+        assert_eq!(mgr.find_open("Player", "p"), Some(running), "the plain lookup finds it");
+        assert_eq!(mgr.find_aimable("Player", "p"), None, "a running app is not re-aimed");
+        NEXT_LIVE.with(|c| c.set(false));
+        let idle = mgr.spawn("Player", "p", &peers).expect("spawned");
+        assert_eq!(mgr.find_aimable("Player", "p"), Some(idle), "the idle window is");
     }
 
     fn indexed_manager() -> WindowManager {

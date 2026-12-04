@@ -74,6 +74,7 @@
 //! misled the operator once already (`AP74`).
 
 use crate::domain::apps::app_reach::Reach;
+use crate::domain::apps::app_hand::{HANDLES_KEY, HANDS_KEY};
 #[cfg(any(feature = "demo-apps", not(target_arch = "wasm32")))]
 use entity_ecf::Value;
 
@@ -292,6 +293,8 @@ pub enum RequestKind {
     Open,
     /// §6.4 `folder_pick` — one value, so a drop names no list.
     FolderPick,
+    /// ⏳ entity-apps' `x-handles` / `x-hands` row (`B-250`) — `named` says which key.
+    Hand,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -392,6 +395,15 @@ pub struct AppRequests {
     pub folder_pick: Option<AccessMode>,
     pub mounts: Vec<Mount>,
     pub opens: Vec<Open>,
+    /// ⏳ entity-apps' `x-handles` — what the app TAKES from another app's
+    /// hand (`B-250`, [`crate::domain::apps::app_hand`]). **Not the
+    /// convention's vocabulary**: their launcher's extension, carried under its
+    /// own `x-` key so a reader that does not know it reports it as an unknown
+    /// key (DRAFT 4 §6: *reported, never refused*). Read off the source
+    /// manifest at mint, beside `x-opens`.
+    pub handles: Vec<crate::domain::apps::app_hand::HandDecl>,
+    /// ⏳ entity-apps' `x-hands` — what the app HANDS ON. Same terms.
+    pub hands: Vec<crate::domain::apps::app_hand::HandDecl>,
     /// §7, decoded by [`crate::domain::apps::app_reach`] — the same type the person's grant
     /// takes, because *"reach may be granted in part"* makes declaration and
     /// grant one shape.
@@ -413,6 +425,8 @@ impl AppRequests {
         folder_pick: None,
         mounts: Vec::new(),
         opens: Vec::new(),
+        handles: Vec::new(),
+        hands: Vec::new(),
         reach: Reach::DENY,
         unknown: Vec::new(),
         dropped: Vec::new(),
@@ -430,6 +444,8 @@ impl AppRequests {
             && self.folder_pick.is_none()
             && self.mounts.is_empty()
             && self.opens.is_empty()
+            && self.handles.is_empty()
+            && self.hands.is_empty()
             && self.reach.is_offline()
             && !self.reach.links
     }
@@ -560,6 +576,21 @@ impl AppRequests {
                 }
             }
         }
+        // ⏳ `B-250`: entity-apps' hand. A row we cannot read is dropped and
+        // reported, as a mount or an open is — never narrowed.
+        for key in [HANDLES_KEY, HANDS_KEY] {
+            let Some(v) = get(key) else { continue };
+            let rows = crate::domain::apps::app_hand::decode_decls(v);
+            let unread = v.as_array().map_or(1, |a| a.len()).saturating_sub(rows.len());
+            for _ in 0..unread {
+                out.dropped.push(DroppedRequest { kind: RequestKind::Hand, named: Some(key.to_string()), why: RequestError::MissingField("verb") });
+            }
+            if key == HANDLES_KEY {
+                out.handles = rows;
+            } else {
+                out.hands = rows;
+            }
+        }
         if let Some(r) = get("reach").and_then(crate::domain::apps::app_reach::decode) {
             out.reach = r;
         }
@@ -570,7 +601,7 @@ impl AppRequests {
         // would be reported as unknown while being read, which is why `KNOWN`
         // sits beside the reads rather than at the top of the file.
         const KNOWN: &[&str] =
-            &["files", "workspace", "folder_pick", "mounts", "opens", "reach"];
+            &["files", "workspace", "folder_pick", "mounts", "opens", HANDLES_KEY, HANDS_KEY, "reach"];
         for (k, _) in map.iter() {
             if let Some(name) = k.as_text() {
                 if !KNOWN.contains(&name) && !out.unknown.iter().any(|u| u == name) {
@@ -664,6 +695,15 @@ impl AppRequests {
                 ),
             ));
         }
+        // ⏳ `B-250`: entity-apps' hand, under its own `x-` keys — written only
+        // when declared, so a release that declares neither encodes to the
+        // bytes it had before these keys existed.
+        if !self.handles.is_empty() {
+            f.push((Value::Text(HANDLES_KEY.into()), crate::domain::apps::app_hand::encode_decls(&self.handles)));
+        }
+        if !self.hands.is_empty() {
+            f.push((Value::Text(HANDS_KEY.into()), crate::domain::apps::app_hand::encode_decls(&self.hands)));
+        }
         if !self.reach.is_offline() || self.reach.links {
             f.push((Value::Text("reach".into()), crate::domain::apps::app_reach::encode(&self.reach)));
         }
@@ -741,6 +781,9 @@ impl AppRequests {
                 // from the source manifest at ingest, not from here.
                 mounts: Vec::new(),
                 opens: Vec::new(),
+                // Nor are `x-handles` / `x-hands` (`B-250`): source manifest only.
+                handles: Vec::new(),
+                hands: Vec::new(),
                 reach: reach.clone(),
                 // A deployed entry is a fixed struct, so there is no key it
                 // could carry that we failed to recognize — unknown vocabulary
@@ -1210,6 +1253,13 @@ mod tests {
                 ext: vec!["png".into()],
                 mode: AccessMode::Write,
             }],
+            // ⏳ `B-250`: entity-apps' hand, under its own `x-` keys.
+            handles: crate::domain::apps::app_hand::decls_from_json(Some(&serde_json::json!([
+                { "verb": "run", "ext": ["recipe.json"], "media": ["application/x-recipe+json"], "args": { "line": "int" }, "result": "text/csv", "mode": "write", "out": true },
+                { "verb": "open" }
+            ])))
+            .0,
+            hands: crate::domain::apps::app_hand::decls_from_json(Some(&serde_json::json!([{ "verb": "open", "ext": ["*"] }]))).0,
             // ⚠ Never encoded, so it must round-trip to EMPTY rather than to
             // itself — a key we could not read is not re-emitted.
             unknown: Vec::new(),

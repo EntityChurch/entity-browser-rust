@@ -267,6 +267,7 @@ impl SiteOverlay {
             pull_attempt: crate::adapters::runtime::pull_attempt::PullAttempt::default(),
             // Site surface only — no connector card, so nothing reads this.
             provisioning_drifted: false,
+            header_tools: None,
         };
         let wake = ctx.repaint.clone();
         let ready: Rc<dyn Fn()> = Rc::new(move || wake());

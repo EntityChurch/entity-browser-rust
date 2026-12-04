@@ -332,11 +332,14 @@ fn render_draft_form(parent: &Element, draft: &DraftInitial, ctx: &DomCtx) {
         &draft.initial_title,
         &crate::i18n::t("kb.title_placeholder", &[]),
     );
-    util::set_attr(&title_input, "autofocus", "");
     util::append(
         parent,
         &components::field(&crate::i18n::t("label.title", &[]), "", &title_input),
     );
+    // The opened form's first field takes focus when nobody holds it — without
+    // scrolling (`util::focus_in_place`); `autofocus` scrolled and fired once
+    // per document (`B-237`).
+    util::refocus_when_attached(&title_input);
 
     // Content field block.
     let content_label = util::create_element("label");

@@ -206,6 +206,14 @@ fn urlencode(s: &str) -> String {
 mod cache_policy_rule;
 use cache_policy_rule::cache_control;
 
+// The three cross-origin-isolation headers (`B-252`), on every reply: the page
+// and every byte it loads must say so, or the page is not isolated.
+use crate::isolation_headers;
+
+fn isolation() -> String {
+    isolation_headers::ISOLATION_HEADERS.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect()
+}
+
 /// A parsed `GET`/`HEAD` request line.
 #[derive(Debug, PartialEq, Eq)]
 struct Request {
@@ -346,8 +354,9 @@ fn serialize(reply: &Reply) -> Vec<u8> {
             // rendezvous, and a permanent redirect would be cached past that.
             out.extend_from_slice(
                 format!(
-                    "HTTP/1.1 302 Found\r\nLocation: {target}\r\n\
-                     Cache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    "HTTP/1.1 302 Found\r\nLocation: {target}\r\n{}\
+                     Cache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    isolation()
                 )
                 .as_bytes(),
             );
@@ -355,9 +364,10 @@ fn serialize(reply: &Reply) -> Vec<u8> {
         Reply::Asset { bytes, mime, cache } => {
             out.extend_from_slice(
                 format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\n\
+                    "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\n{}\
                      Cache-Control: {cache}\r\nConnection: close\r\n\r\n",
-                    bytes.len()
+                    bytes.len(),
+                    isolation()
                 )
                 .as_bytes(),
             );
@@ -366,8 +376,9 @@ fn serialize(reply: &Reply) -> Vec<u8> {
         Reply::Status(code, text) => {
             out.extend_from_slice(
                 format!(
-                    "HTTP/1.1 {code} {text}\r\nContent-Type: text/plain\r\n\
+                    "HTTP/1.1 {code} {text}\r\nContent-Type: text/plain\r\n{}\
                      Content-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{text}",
+                    isolation(),
                     text.len()
                 )
                 .as_bytes(),
@@ -713,6 +724,10 @@ mod tests {
         assert!(r.starts_with("HTTP/1.1 200 OK"), "the parameterized URL serves: {r}");
         assert!(r.contains("<title>Tori</title>"), "and serves index.html: {r}");
         assert!(r.contains("Cache-Control: no-store"), "the shell must revalidate: {r}");
+        // `B-252`: the page is cross-origin isolated only if it says so.
+        for (k, v) in isolation_headers::ISOLATION_HEADERS {
+            assert!(r.contains(&format!("{k}: {v}\r\n")), "the shell must carry {k}: {r}");
+        }
 
         // The hashed bundle is the one thing pinned forever.
         let r = request(port, "GET /entity-browser-84dedeb6fa50b5bf_bg.wasm HTTP/1.1");

@@ -245,6 +245,7 @@ async fn paint(loc: Location, origin: String) {
         // Pre-peer: nothing has resolved provisioning yet, and this path
         // renders no connector surface — never a pending reload.
         provisioning_drifted: false,
+        header_tools: None,
     };
     // `render` clears the container first; show the site surface now that we
     // have content (only on success — a failed fetch leaves chrome as-is).

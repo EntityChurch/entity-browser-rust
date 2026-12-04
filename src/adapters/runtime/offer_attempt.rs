@@ -48,7 +48,7 @@ pub enum OfferOutcome {
     /// It did not happen. Carries the reason verbatim, because a bare "failed"
     /// leaves the user exactly as stuck as the silence did.
     Failed(String),
-    /// "Save to this device" on one of our own offers: reading its bytes back
+    /// "Download" on one of our own offers: reading its bytes back
     /// out of our own store. The same card, the same one status line — a press
     /// on a row is a press on this card, and only the latest is waited on.
     Saving,

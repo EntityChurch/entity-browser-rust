@@ -105,6 +105,11 @@ pub struct DomCtx {
     /// connector mid-session cannot reach the running establisher, so the choice
     /// is pending until reload and the UI has to say so.
     pub provisioning_drifted: bool,
+    /// The window header's tools slot (`.win-tools`), empty at each rebuild: a
+    /// view whose controls belong in the window's own title bar puts them here
+    /// rather than drawing a second bar (`B-249`, the app player). `None` on a
+    /// surface with no window header.
+    pub header_tools: Option<web_sys::Element>,
 }
 
 impl DomCtx {
@@ -583,6 +588,99 @@ pub fn capture_focus(section: &Element) -> Option<HeldFocus> {
     None
 }
 
+/// Take focus **without scrolling** (`preventScroll`). A plain `focus()` scrolls
+/// every ancestor until the element shows, and the window area is one: a
+/// rebuild that put focus back in a search box the person had scrolled away from
+/// pulled the whole column back to it (operator, 2026-12-01, `B-237`). Moving
+/// the page is [`reveal`]'s job, and only for something the person asked for.
+pub fn focus_in_place(el: &web_sys::HtmlElement) {
+    let opts = web_sys::FocusOptions::new();
+    opts.set_prevent_scroll(true);
+    let _ = el.focus_with_options(&opts);
+}
+
+/// Bring a window (or any element) into view the way a person can follow:
+/// **not at all** when it is already wholly visible in its scroller, otherwise a
+/// smooth scroll to its top edge — instant under `prefers-reduced-motion`.
+/// Never call it for something the person did not ask for: activity in another
+/// window must not move the page (`B-237`).
+pub fn reveal(el: &Element) {
+    let r = el.get_bounding_client_rect();
+    let (top, bottom) = match scroll_parent_rect(el) {
+        Some(p) => (p.top(), p.bottom()),
+        None => (0.0, web_sys::window().and_then(|w| w.inner_height().ok()).and_then(|h| h.as_f64()).unwrap_or(0.0)),
+    };
+    if r.top() >= top - 1.0 && r.bottom() <= bottom + 1.0 {
+        return;
+    }
+    let reduce = web_sys::window()
+        .and_then(|w| w.match_media("(prefers-reduced-motion: reduce)").ok().flatten())
+        .is_some_and(|m| m.matches());
+    let opts = web_sys::ScrollIntoViewOptions::new();
+    opts.set_behavior(if reduce { web_sys::ScrollBehavior::Instant } else { web_sys::ScrollBehavior::Smooth });
+    opts.set_block(web_sys::ScrollLogicalPosition::Start);
+    opts.set_inline(web_sys::ScrollLogicalPosition::Nearest);
+    el.scroll_into_view_with_scroll_into_view_options(&opts);
+}
+
+/// After the next frame has applied a new size, bring `el`'s FAR edge into view
+/// (its bottom, or its trailing edge when `horizontal`) — smoothly, instant under
+/// `prefers-reduced-motion`. For a control the person pressed to make `el`
+/// bigger (`B-240`), never for anything else (`B-237`).
+///
+/// ⚠ Two frames, not one: the press asks for a frame and the reconcile applies
+/// the size in it; a callback registered now could run *before* that one in the
+/// same frame and measure the old box.
+pub fn reveal_far_edge_after_frame(el: &Element, horizontal: bool) {
+    let Some(win) = web_sys::window() else { return };
+    let el = el.clone();
+    let outer = Closure::once_into_js(move || {
+        let inner = Closure::once_into_js(move || {
+            if !el.is_connected() {
+                return;
+            }
+            let reduce = web_sys::window()
+                .and_then(|w| w.match_media("(prefers-reduced-motion: reduce)").ok().flatten())
+                .is_some_and(|m| m.matches());
+            let opts = web_sys::ScrollIntoViewOptions::new();
+            opts.set_behavior(if reduce { web_sys::ScrollBehavior::Instant } else { web_sys::ScrollBehavior::Smooth });
+            let (block, inline) = if horizontal {
+                (web_sys::ScrollLogicalPosition::Nearest, web_sys::ScrollLogicalPosition::End)
+            } else {
+                (web_sys::ScrollLogicalPosition::End, web_sys::ScrollLogicalPosition::Nearest)
+            };
+            opts.set_block(block);
+            opts.set_inline(inline);
+            el.scroll_into_view_with_scroll_into_view_options(&opts);
+        });
+        if let Some(w) = web_sys::window() {
+            let _ = w.request_animation_frame(inner.unchecked_ref());
+        }
+    });
+    let _ = win.request_animation_frame(outer.unchecked_ref());
+}
+
+/// The nearest ancestor that scrolls (crossing a shadow root to its host), as
+/// a viewport rect — the box [`reveal`] judges *already visible* against.
+fn scroll_parent_rect(el: &Element) -> Option<web_sys::DomRect> {
+    let win = web_sys::window()?;
+    let mut cur = el.parent_element().or_else(|| {
+        el.get_root_node().dyn_into::<web_sys::ShadowRoot>().ok().map(|r| r.host())
+    });
+    while let Some(p) = cur {
+        if let Ok(Some(cs)) = win.get_computed_style(&p) {
+            let oy = cs.get_property_value("overflow-y").unwrap_or_default();
+            if (oy == "auto" || oy == "scroll") && p.scroll_height() > p.client_height() {
+                return Some(p.get_bounding_client_rect());
+            }
+        }
+        cur = p.parent_element().or_else(|| {
+            p.get_root_node().dyn_into::<web_sys::ShadowRoot>().ok().map(|r| r.host())
+        });
+    }
+    None
+}
+
 /// [`capture_focus`]'s other half: focus the rebuilt twin and put the cursor
 /// back (clamped to what the field now holds). Call it after the content is
 /// attached. A field the new render no longer draws is simply not found.
@@ -596,13 +694,13 @@ pub fn restore_focus(section: &Element, held: Option<HeldFocus>) {
     };
     let clamp = |len: usize, v: Option<u32>| v.map(|v| v.min(len as u32));
     if let Some(i) = el.dyn_ref::<web_sys::HtmlInputElement>() {
-        let _ = i.focus();
+        focus_in_place(i);
         let len = i.value().encode_utf16().count();
         if let (Some(a), Some(b)) = (clamp(len, held.start), clamp(len, held.end)) {
             let _ = i.set_selection_range(a, b);
         }
     } else if let Some(t) = el.dyn_ref::<web_sys::HtmlTextAreaElement>() {
-        let _ = t.focus();
+        focus_in_place(t);
         let len = t.value().encode_utf16().count();
         if let (Some(a), Some(b)) = (clamp(len, held.start), clamp(len, held.end)) {
             let _ = t.set_selection_range(a, b);
@@ -621,10 +719,39 @@ pub fn restore_focus(section: &Element, held: Option<HeldFocus>) {
 /// the document's `activeElement` is the host whenever anything in any window
 /// is focused, and reading that as *nobody* took focus from other windows.
 pub fn refocus_when_attached(el: &Element) {
+    take_focus_when_attached(el, false);
+}
+
+/// [`refocus_when_attached`] **once per window**: the first time the field
+/// appears in its window, never on a later rebuild. For a field that is drawn
+/// on every render (the Shell's prompt): the field a person is typing in keeps
+/// focus through [`capture_focus`], so a later *nobody holds focus* means the
+/// person clicked elsewhere — and taking it back then scrolled the column to
+/// the Shell whenever anything rebuilt it (`B-237`).
+pub fn focus_once_per_window(el: &Element) {
+    take_focus_when_attached(el, true);
+}
+
+/// Marks a window's `<section>` (which outlives its rebuilds) once
+/// [`focus_once_per_window`] has offered focus in it.
+const FOCUS_OFFERED_ATTR: &str = "data-focus-offered"; // i18n-ignore — attribute name
+
+fn take_focus_when_attached(el: &Element, once: bool) {
     let el = el.clone();
     let cb = Closure::once_into_js(move || {
         if !el.is_connected() {
             return;
+        }
+        if once {
+            match el.closest("section.window") {
+                Ok(Some(section)) => {
+                    if section.has_attribute(FOCUS_OFFERED_ATTR) {
+                        return;
+                    }
+                    let _ = section.set_attribute(FOCUS_OFFERED_ATTR, "");
+                }
+                _ => return,
+            }
         }
         let root = el.get_root_node().dyn_into::<web_sys::ShadowRoot>().ok();
         let active = match &root {
@@ -642,7 +769,7 @@ pub fn refocus_when_attached(el: &Element) {
             return;
         }
         if let Ok(input) = el.dyn_into::<web_sys::HtmlInputElement>() {
-            let _ = input.focus();
+            focus_in_place(&input);
             let end = input.value().encode_utf16().count() as u32;
             let _ = input.set_selection_range(end, end);
         }

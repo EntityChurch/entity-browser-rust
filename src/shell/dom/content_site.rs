@@ -165,11 +165,18 @@ pub fn make_asset_resolver<'a>(
 /// scoped to the containing root, so this also reaches the window's directory
 /// rail in the shadow DOM. Class names are `cs-*` to avoid collisions.
 ///
-/// Desktop: the body is a row with a fixed-width section sidebar (the
-/// current look). Narrow screens (≤768px, e.g. mobile in overlay mode):
-/// the body **stacks vertically**, the sidebar collapses behind a "Contents"
-/// toggle (default closed, so the page content is visible first instead of a
-/// side column eating half the screen), and the toggle reveals it inline.
+/// Wide: the body is a row with a fixed-width section sidebar. Narrow — S9's
+/// one width, `NARROW_CONTENT` (filled from `NARROW_CONTENT_PX`): the body
+/// **stacks vertically**, the sidebar collapses behind a "Contents" toggle
+/// (default closed, so the page content is visible first instead of a side
+/// column eating half the screen), and the toggle reveals it inline.
+///
+/// ⛔ **A container query, never the screen's width** (`B-239`). The renderer's
+/// wrapper is the container (the overlay, where it is the screen), and the
+/// window's content is the container for the rail row. These rules were a
+/// screen-width `@media` at 768px until 2026-12-01: a site in a 360px window on a
+/// laptop kept its sidebar and top links, and the phone sweep measured its
+/// prose squeezed to 10–15px — a column of single letters.
 const RESPONSIVE_CSS: &str = "\
 .cs-nav-desktop{display:flex;align-items:center;gap:14px;flex:1;min-width:0;}\
 .cs-nav-burger{display:none;}\
@@ -186,7 +193,7 @@ background:var(--site-sidebar-bg, #13131c);display:flex;\
 flex-direction:column;gap:2px;}\
 .cs-sidebar-toggle{display:none;}\
 .cs-sidebar-list{display:flex;flex-direction:column;gap:2px;}\
-@media (max-width:768px){\
+@container (max-width:NARROW_CONTENT){\
 .cs-nav-desktop{display:none;}\
 .cs-nav-burger{display:flex;align-items:center;justify-content:center;\
 margin-inline-start:auto;flex-shrink:0;background:var(--site-control-bg, #22223a);\
@@ -236,7 +243,7 @@ background:var(--site-rail-bg, #0d0d14);display:flex;\
 flex-direction:column;gap:3px;}\
 .cs-rail-toggle{display:none;}\
 .cs-rail-list{display:flex;flex-direction:column;gap:3px;}\
-@media (max-width:768px){\
+@container (max-width:NARROW_CONTENT){\
 .cs-window-row{flex-direction:column;overflow:auto;}\
 .cs-rail{width:auto;overflow:visible;padding:8px 10px;border-inline-end:none;\
 border-bottom:1px solid var(--site-border, #20202e);gap:0;}\
@@ -269,7 +276,10 @@ pub fn render(
     let css = OVERLAY_CSS.get_or_init(|| {
         format!(
             "{}{}{}",
-            RESPONSIVE_CSS,
+            RESPONSIVE_CSS.replace(
+                "NARROW_CONTENT",
+                &format!("{}px", crate::shell::windowing::windowing_mode::NARROW_CONTENT_PX),
+            ),
             crate::domain::content_site::doc_css::doc_css(
                 ".cs-doc",
                 crate::domain::content_site::doc_css::PaletteMode::Live
@@ -314,7 +324,7 @@ pub fn render(
     // window and covering the whole desktop. The wrapper's `overflow:hidden`
     // then clips it to the surface for free.
     let mut wrapper_style = String::from(
-        "position:relative;\
+        "position:relative;container-type:inline-size;\
          display:flex;flex-direction:column;height:100%;overflow:hidden;\
          background:var(--site-bg, #101018);\
          font-family:system-ui,-apple-system,sans-serif;",
@@ -497,7 +507,7 @@ fn open_zoom(zoom: &Element, src: &str, alt: &str) {
     let _ = zoom.class_list().add_1("cs-open");
     // Focus is what makes Escape reach the listener above.
     if let Some(el) = zoom.dyn_ref::<web_sys::HtmlElement>() {
-        let _ = el.focus();
+        util::focus_in_place(el);
     }
 }
 

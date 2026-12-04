@@ -1,5 +1,16 @@
 //! CSS for the DOM renderer, injected into the Shadow DOM.
 
+/// The stylesheet as injected: [`DOM_STYLES`] with S9's one narrow width
+/// (`windowing_mode::NARROW_CONTENT_PX`) put where every `@container` rule
+/// names `NARROW_CONTENT` — so a container rule cannot carry a width of its
+/// own (`the_narrow_token_is_the_only_container_width`).
+pub fn styles() -> String {
+    DOM_STYLES.replace(
+        "NARROW_CONTENT",
+        &format!("{}px", crate::shell::windowing::windowing_mode::NARROW_CONTENT_PX),
+    )
+}
+
 pub const DOM_STYLES: &str = r#"
 :host {
     display: block;
@@ -48,6 +59,7 @@ select optgroup {
    A sidebar of places beside one pane: toolbar, breadcrumb, list, foot.
    Standard OS shape on purpose — a person should not have to learn it. */
 .fm-wrap { container-type: inline-size; }
+.fm-list-wrap { container-type: inline-size; max-width: 100%; }
 .fm {
     display: grid;
     grid-template-columns: minmax(150px, 190px) 1fr;
@@ -164,12 +176,54 @@ select optgroup {
 .fm-foot-text { flex: 1 1 auto; }
 .fm-status { font-size: 12px; color: var(--text-dim, #888); }
 .fm-wrap[data-drop-over] .fm-main { outline: 2px dashed var(--accent, #7aa2f7); outline-offset: 4px; }
-@container (max-width: 560px) {
+@container (max-width: NARROW_CONTENT) {
     .fm { grid-template-columns: 1fr; }
     .fm-side { flex-direction: row; flex-wrap: wrap; border-inline-end: none; border-bottom: 1px solid var(--border, #333); padding: 0 0 6px; }
     .fm-side .btn-plain { width: auto; }
     .fm-side-group { display: none; }
+}
+/* S9 (`B-239`): a narrow file list — the name and the size on one line, the
+   actions on their own line below, wrapping; never a row wider than the window. */
+@container (max-width: NARROW_CONTENT) {
     .fm-list .fm-kind, .fm-list th.fm-kind { display: none; }
+    .fm-list thead { display: none; }
+    .fm-list, .fm-list tbody { display: block; }
+    .fm-list tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; border-bottom: 1px solid var(--border, #2a2a3e); }
+    .fm-list td { border-bottom: none; min-width: 0; overflow-wrap: anywhere; }
+    .fm-list td:last-child { grid-column: 1 / -1; width: auto; white-space: normal; }
+    .fm-list td:last-child .fm-actions { opacity: 1; flex-wrap: wrap; }
+}
+/* S9 (`B-239`): `components::table` below the narrow token — one card per
+   record, each cell on its own line under its column's name (`data-label`,
+   `components::label_table_cells`). `!important` because the cells carry
+   inline styles; nothing else here needs it. */
+.eb-table-wrap { container-type: inline-size; }
+@container (max-width: NARROW_CONTENT) {
+    .eb-table, .eb-table tbody, .eb-table tr, .eb-table td { display: block; }
+    .eb-table thead { display: none; }
+    .eb-table tr {
+        border: 1px solid var(--border, #333);
+        border-radius: 6px;
+        padding: 6px 8px;
+        margin-bottom: 8px;
+    }
+    .eb-table td {
+        border: none !important;
+        padding: 2px 0 !important;
+        white-space: normal !important;
+        overflow-wrap: anywhere;
+        min-width: 0;
+    }
+    .eb-table tr.peer-group { border: none; padding: 8px 0 0; margin: 0; }
+    .eb-table td[data-label]::before {
+        content: attr(data-label);
+        display: block;
+        font-size: 11px;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: var(--text-dim, #888);
+    }
 }
 
 .chat-start-error {
@@ -667,8 +721,15 @@ select optgroup {
 
 /* ⭐ The focused slot — where the next window will go, and what the ⊞ arrows
    act on. An INSET ring, not a border: a border would change the tile's box
-   and nudge the window inside it by 2px every time the focus moved. */
-.window-area[data-layout="parcel"] > .window[data-slot-focus] {
+   and nudge the window inside it by 2px every time the focus moved.
+   ⛔ Not on a MAXIMIZED window: maximize is CSS on this same section
+   (`position:fixed; inset:0`), so the ring followed it to the screen's edge and
+   framed a full-screen app (B-241).
+   ⭐ **Only while ARRANGING** (`B-249`): a ⊞ control under the pointer or the
+   keyboard, or a divider being dragged. Always on, it read as a highlight
+   nobody could explain (the operator could not tell what the ring around the
+   window meant) — it is about the arrangement, so it shows during one. */
+.window-area[data-layout="parcel"]:is(:has(.split-strip:hover, .split-strip:focus-within), .divider-drag) > .window[data-slot-focus]:not(.maximized) {
     outline: 2px solid var(--accent, #90d0ff);
     outline-offset: -2px;
 }
@@ -1467,11 +1528,91 @@ select optgroup {
     color: var(--text, #e0e0e0);
 }
 
+/* Grow (`B-240`, `build_grow_button`): default OFF, and on in exactly the layouts
+   whose grip has that axis — the grip rules' positive list, so a new layout says
+   whether it wants one. Deeper than `.window header .winctl`, which sets
+   `display` and would otherwise win the default. */
+.window header .winctl.win-grow {
+    display: none;
+}
+
+.window-area[data-layout="scroll"] .window:not(.maximized) header .winctl.win-grow[data-axis="y"],
+.window-area[data-layout="row"] .window:not(.maximized) header .winctl.win-grow[data-axis="x"] {
+    display: inline-flex;
+}
+
 /* Header right-side control cluster so title stays left, buttons group right.
    `gap` spreads maximize and close apart so they're not easy to mis-tap.
    ⚠ `flex: 0 0 auto` is load-bearing, not a default being restated: it is what
    makes the TITLE give way in a narrow tile instead of the buttons being
    pushed out of the header (see `.window header` above). */
+/* Files' *Open with* — the other apps behind *Try another app…* (`B-251`): a
+   wrapper that lays out as if absent, until it is `hidden`. */
+.fm-open-with-others {
+    display: contents;
+}
+
+.fm-open-with-others[hidden] {
+    display: none;
+}
+
+/* The tools slot (`B-249`): the app player's back and actions, in the title bar
+   so an app window has ONE bar. Between the labels and the window controls;
+   it gives way before the controls do (the controls are `flex: 0 0 auto`), and
+   its status line is the first thing to shrink. Empty for every other window. */
+.window header .win-tools {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 0 1 auto;
+    /* Beside the window controls, not floating mid-bar: `space-between` would
+       put the slot in the middle of the free space. */
+    margin-inline-start: auto;
+}
+
+.window header .win-tools:not(:empty) + .winctls {
+    margin-inline-start: 6px;
+}
+
+.window header .win-tools:empty {
+    display: none;
+}
+
+/* Its glyph buttons take the window controls' box, so the row reads as one. */
+.window header .win-tools .gm-icon {
+    background: none;
+    border: 1px solid var(--border-strong, #444);
+    border-radius: 3px;
+    color: var(--text-dim, #888);
+    width: 26px;
+    height: 22px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
+    line-height: 1;
+}
+
+.window header .win-tools .gm-icon[hidden] {
+    display: none;
+}
+
+.window header .win-tools .gm-icon:hover {
+    background: var(--surface-hover, #3a3a5e);
+    color: var(--text, #e0e0e0);
+}
+
+.window header .win-tools .gm-bar-btn:not(.gm-icon) {
+    padding: 2px 8px;
+    font-size: 12px;
+}
+
+.window header .win-tools .gm-bar-actions {
+    gap: 6px;
+}
+
 .window header .winctls {
     display: flex;
     align-items: center;
@@ -1487,10 +1628,21 @@ select optgroup {
     min-height: 0;
     /* A peer id or a ws:// address is one unbreakable token; on a phone it ran
        past its card (field report 2026-09-15) — in tables and in plain notices
-       like "✓ Added ws://…". `anywhere` breaks only a token that cannot fit
-       otherwise, and leaves nowrap and pre text alone. Tables also get a scroll
-       box (`components::table`) for cells that genuinely cannot wrap. */
-    overflow-wrap: anywhere;
+       like "✓ Added ws://…". `break-word` breaks a token that cannot fit its
+       line, and leaves nowrap and pre text alone.
+       ⛔ NOT `anywhere` (`B-239`): `anywhere` also drops every box's minimum
+       width to one character, so a flex or table column next to a fixed one is
+       squeezed instead of wrapping — the phone sweep measured a site's prose at
+       10–15px wide, a column of single letters. `break-word` breaks the same
+       tokens without lending them to the squeeze. An id cell that must break
+       inside a table says so itself (`components::td_mono`). */
+    overflow-wrap: break-word;
+    /* S9: EVERY window is a container, so a window's layout answers the
+       window's width — narrow in a phone, and narrow in a column on a laptop —
+       and no surface has to become one to get the narrow rules. Safe as a
+       containing block: everything positioned inside a window anchors to a
+       positioned ancestor inside it already, and this box already clips. */
+    container-type: inline-size;
 }
 
 /* Every window renders exactly one root wrapper into `.window-content`.
@@ -1653,6 +1805,25 @@ select optgroup {
     border-inline-start: 1px solid var(--border, #333);
     padding: 8px;
     flex-shrink: 0;
+}
+
+/* S9 (`B-239`): a narrow Entity Tree stacks — tree, document, inspector — as
+   the phone's `@media` block below does for the screen. Measured before: the
+   Inspector stuck out of a 360px window by 177px. */
+@container (max-width: NARROW_CONTENT) {
+    .entity-browser { flex-direction: column; overflow-y: auto; }
+    .entity-browser > .tree-panel {
+        width: auto; min-width: 0; border-inline-end: none;
+        border-bottom: 1px solid var(--border, #333); max-height: 200px;
+    }
+    .entity-browser > .inspector-panel {
+        width: auto; min-width: 0; border-inline-start: none;
+        border-top: 1px solid var(--border, #333); max-height: 200px;
+    }
+    /* A row holding a 44-character peer id scrolled the tree sideways by up
+       to 103px at 320px (the sweep). S9: a long id ellipsizes — the selected
+       row's whole path is the Inspector's. */
+    .entity-browser .tree-row { overflow: hidden; text-overflow: ellipsis; }
 }
 
 .inspector-panel h2 {
@@ -2067,7 +2238,8 @@ select optgroup {
     }
 
     /* Entity Browser: stack panels vertically */
-    .window-content {
+    .window-content,
+    .entity-browser {
         flex-direction: column;
     }
 

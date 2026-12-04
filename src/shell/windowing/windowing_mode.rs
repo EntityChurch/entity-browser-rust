@@ -215,6 +215,14 @@ pub enum WindowingMode {
 /// sentence and by `the_breakpoint_matches_the_stylesheet`.
 pub const NARROW_MAX_PX: u32 = 768;
 
+/// ⭐ S9 (`REFERENCE-UI-DESIGN`): below this WINDOW width a component answers
+/// narrow — a table stacks as cards, a file list drops its Kind column and puts
+/// its actions on their own line. A different question from [`NARROW_MAX_PX`]
+/// (the SCREEN width that forces Stack): a window is narrow in a column on a
+/// laptop too. Every `@container` rule in `dom/style.rs` uses it;
+/// `the_narrow_token_is_the_only_container_width` holds them together.
+pub const NARROW_CONTENT_PX: u32 = 560;
+
 impl WindowingMode {
     /// Stable key — what the settings entity stores. Never translated.
     ///
@@ -669,6 +677,54 @@ mod tests {
     /// without ever running. `include_str!` is resolved by the compiler on
     /// every target, which is the same reason `app_reach` reads its pinned
     /// policy that way.
+    /// ⭐ S9 (`B-239`): ONE narrow width for every component. Before it there
+    /// were three (`@media 768`, `@media 640`, `@container 560`), and a fourth
+    /// would have arrived with the next window. Every `@container (max-width:
+    /// …)` in `dom/style.rs` must be [`NARROW_CONTENT_PX`]. Source-read for
+    /// the reason the test below gives (`dom` is wasm-only).
+    #[test]
+    fn the_narrow_token_is_the_only_container_width() {
+        let css = include_str!("../dom/style.rs");
+        let widths: Vec<&str> = css
+            .match_indices("@container (max-width: ")
+            .map(|(i, m)| css[i + m.len()..].split(')').next().unwrap_or(""))
+            .collect();
+        assert!(!widths.is_empty(), "no @container rule in style.rs — the narrow layout is gone");
+        for w in &widths {
+            assert_eq!(
+                *w, "NARROW_CONTENT",
+                "a container rule at {w} — S9 has ONE narrow width: write `NARROW_CONTENT`, which \
+                 `style::styles()` fills from NARROW_CONTENT_PX ({NARROW_CONTENT_PX}px)"
+            );
+        }
+        assert!(css.contains("NARROW_CONTENT_PX"), "style::styles() no longer fills the token from the constant");
+        // A container query reads the nearest container; a component that
+        // stacks must BE one, or it answers whatever ancestor happens to be.
+        for c in [".eb-table-wrap { container-type: inline-size; }", ".fm-list-wrap { container-type: inline-size;"] {
+            assert!(css.contains(c), "style.rs lost `{c}` — that component no longer answers its own width");
+        }
+        // ⭐ Every window is one, so a window's layout answers the window
+        // (`B-239`: the Entity Tree's stacking lived only in the screen-width
+        // `@media` block, and a 360px window kept its Inspector 177px outside).
+        let window_content = css.split(".window-content {").nth(1).and_then(|b| b.split('}').next()).unwrap_or("");
+        assert!(window_content.contains("container-type: inline-size;"), "`.window-content` is no longer a container");
+        assert!(!window_content.contains("overflow-wrap: anywhere"),
+            "`.window-content` carries `overflow-wrap: anywhere` again — it lets every column be squeezed to one letter");
+
+        // The site renderer carries its own sheet (it also mounts outside the
+        // shadow root), so the same one width is checked there by name.
+        let site = include_str!("../dom/content_site.rs");
+        assert!(!site.contains("@media (max-width:"),
+            "content_site.rs went back to a screen-width rule — a site in a narrow window is not narrow to it");
+        let site_widths: Vec<&str> = site
+            .match_indices("@container (max-width:")
+            .map(|(i, m)| site[i + m.len()..].split(')').next().unwrap_or(""))
+            .collect();
+        assert!(!site_widths.is_empty(), "the site renderer has no narrow layout");
+        assert!(site_widths.iter().all(|w| *w == "NARROW_CONTENT"), "a site container rule with its own width: {site_widths:?}");
+        assert!(site.contains("container-type:inline-size;"), "the site wrapper is no longer a container");
+    }
+
     #[test]
     fn the_breakpoint_matches_the_stylesheet() {
         let css = include_str!("../dom/style.rs");

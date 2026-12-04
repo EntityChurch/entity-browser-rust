@@ -109,8 +109,12 @@ pub const EXPORT_ZIP_EVENT: &str = "files_export_zip";
 /// (`value` = the folder's path in the place, as a crumb carries it).
 pub const EXPORT_FOLDER_EVENT: &str = "files_export_folder";
 /// ⭐ `B-131` — open the inline form at the foot: `"new-folder"`,
-/// `"rename|{entry}"`, `"delete|{entry}"`, `"openwith|{entry}"`, or `""` to close it.
+/// `"rename|{entry}"`, `"delete|{entry}"`, `"openwith|{entry}"`, `"access|{entry}"`,
+/// or `""` to close it.
 pub const FORM_EVENT: &str = "files_form";
+/// ⭐ `B-128` item 2: take an app's permission back (`value` =
+/// [`output::AccessRow::key`], `{app_key}|{handle}`). HOST-FILES §3.
+pub const TAKE_BACK_EVENT: &str = "files_take_back";
 /// Open the file the open *Open with…* form names with this app (`value` = the
 /// app's selection key). HOST-FILES §8.
 pub const OPEN_WITH_EVENT: &str = "files_open_with";
@@ -525,6 +529,8 @@ impl FilesWindow {
                 // open conflicts for each — and for a folder kept later, from
                 // `tick` and after every action (`watch_kept_conflicts`).
                 pm.watch_prefix(&mut window.watch, peer_id, crate::domain::files::folder_sync::members_prefix(peer_id));
+                // ⭐ `D27`: every app's grant — each row's *Apps* (`B-128` item 2).
+                pm.watch_prefix(&mut window.watch, peer_id, crate::domain::apps::app_fs::all_grants_prefix(peer_id));
                 pm.watch_prefix(&mut window.watch, peer_id, crate::app_paths::folder_origin_prefix(crate::app_paths::APP_ID, peer_id));
                 pm.watch_prefix(&mut window.watch, peer_id, crate::domain::files::folder_sync::status_prefix(peer_id));
                 // *Syncing…* is memory, not the tree (`is_syncing`).
@@ -721,6 +727,34 @@ impl FilesWindow {
         }
         if let Some(output::Form::OpenWith { name, .. }) = &browse.form {
             browse.open_with = Some(self.open_with_choices(peers, name));
+        }
+        // ⭐ `B-128` item 2: which rows an app may open, and — with the form
+        // open — which apps, by the names the launcher shows.
+        if let Some(fs) = self.fs(peers) {
+            let grants = crate::domain::apps::app_fs::all_grants(&fs, &self.peer_id);
+            for item in browse.items.iter_mut() {
+                if let Some((folder, at)) = item.entry.as_ref().and_then(output::Entry::granted_at) {
+                    item.apps = crate::domain::apps::app_fs::grants_at(&grants, folder, at).count();
+                }
+            }
+            if let Some(output::Form::AppAccess { entry, .. }) = &browse.form {
+                if let Some((folder, at)) = entry.granted_at() {
+                    let launcher = crate::shell::views::games::resolve_launcher(peers, &self.peer_id);
+                    browse.access = crate::domain::apps::app_fs::grants_at(&grants, folder, at)
+                        .map(|(key, g)| output::AccessRow {
+                            app: launcher
+                                .apps
+                                .iter()
+                                .find(|a| a.state_key() == *key)
+                                .map(|a| a.name.clone())
+                                .unwrap_or_else(|| crate::i18n::t("files.access_unknown_app", &[])),
+                            edit: g.mode == crate::domain::apps::app_fs::Mode::Write,
+                            key: format!("{key}|{}", g.handle),
+                        })
+                        .collect();
+                    browse.access.sort_by_key(|r| r.app.to_lowercase());
+                }
+            }
         }
         // The folder's own facts — its sync, its keep-both rule — are at its
         // top; below it the sharing panel says which folder they belong to.
@@ -1051,6 +1085,7 @@ impl FilesWindow {
             detail,
             open_path: None,
             row: Some(row.clone()),
+            apps: 0,
         };
         let owner_detail = |row: &crate::domain::files::file_kinds::FileRow| -> Option<String> {
             let mut parts = Vec::new();
@@ -1107,6 +1142,7 @@ impl FilesWindow {
                     detail: None,
                     open_path: Some(f.path.clone()),
                     row: None,
+                    apps: 0,
                 })
                 .collect();
             out.extend(folder.files.iter().map(|r| file_item(r, owner_detail(r))));
@@ -1149,6 +1185,7 @@ impl FilesWindow {
             find,
             form: self.form.borrow().clone(),
             open_with: None,
+            access: Vec::new(),
             moving,
             can_drop_here,
             upload: Some(self.upload.progress()).filter(|p| p.running),
@@ -1185,7 +1222,7 @@ impl FilesWindow {
                 tags: Vec::new(),
             };
             match crate::domain::apps::view::read_app(peers, &self.peer_id, &app.publisher, &entry) {
-                Ok(v) => known.push((app, v.release.requests.opens.clone())),
+                Ok(v) => known.push((app, v.release.requests.opens.clone(), v.release.requests.folder_pick.is_some())),
                 Err(crate::domain::apps::view::ViewError::ReleaseMissing(_))
                     if app.origin.is_some() && !self.releases_failed.borrow().contains(&release_key(app, &hash)) =>
                 {
@@ -1197,24 +1234,31 @@ impl FilesWindow {
         }
         let openers: Vec<crate::domain::apps::app_fs::Opener<'_>> = known
             .iter()
-            .map(|(a, opens)| crate::domain::apps::app_fs::Opener { selection: a.selection_key(), name: a.name.clone(), opens })
+            .map(|(a, opens, takes_files)| crate::domain::apps::app_fs::Opener {
+                selection: a.selection_key(),
+                name: a.name.clone(),
+                opens,
+                takes_files: *takes_files,
+            })
             .collect();
         let candidates = ext
             .as_deref()
             .map(|x| crate::domain::apps::app_fs::candidates(x, &openers, remembered.get(x).map(String::as_str)))
             .unwrap_or_default();
-        let choices = candidates
-            .into_iter()
-            .filter_map(|c| {
-                let app = launcher.find(&c.selection)?;
-                let AppPin::Release(hash) = app.pin else { return None };
-                let release = crate::domain::apps::foreign::ReleaseRef { publisher: app.publisher.clone(), id: app.id.clone(), hash };
-                let launch = (!app_running(&app.state_key()))
-                    .then(|| crate::base::entity_ref::EntityRef::live(&app.publisher, format!("/{}", release.tree_key())));
-                Some(output::OpenChoice { selection: c.selection, name: c.name, edit: c.edit, launch })
-            })
-            .collect();
-        output::OpenWith { ext, choices, pending }
+        let others = crate::domain::apps::app_fs::others(&openers, &candidates);
+        let to_choices = |list: Vec<crate::domain::apps::app_fs::Candidate>| -> Vec<output::OpenChoice> {
+            list.into_iter()
+                .filter_map(|c| {
+                    let app = launcher.find(&c.selection)?;
+                    let AppPin::Release(hash) = app.pin else { return None };
+                    let release = crate::domain::apps::foreign::ReleaseRef { publisher: app.publisher.clone(), id: app.id.clone(), hash };
+                    let launch = (!app_running(&app.state_key()))
+                        .then(|| crate::base::entity_ref::EntityRef::live(&app.publisher, format!("/{}", release.tree_key())));
+                    Some(output::OpenChoice { selection: c.selection, name: c.name, edit: c.edit, launch })
+                })
+                .collect()
+        };
+        output::OpenWith { ext, choices: to_choices(candidates), others: to_choices(others), pending }
     }
 
     /// Fetch one release *Open with* needs, once per window.
@@ -1255,13 +1299,39 @@ impl FilesWindow {
         }
     }
 
+    /// ⭐ **Take an app's permission back** (`B-128` item 2, HOST-FILES §3):
+    /// the grant record goes, at once. A running app's next call with the
+    /// handle is refused `not-granted`, and its watch is told so and dropped
+    /// (`app_fs::regrant`). Only a grant the open form lists is removed.
+    fn take_back(&self, peers: &Peers, key: &str) {
+        let Some(output::Form::AppAccess { entry, name }) = self.form.borrow().clone() else { return };
+        let Some((app_key, handle)) = key.split_once('|') else { return };
+        let Some((folder, at)) = entry.granted_at() else { return };
+        let Some(fs) = self.fs(peers) else {
+            return self.say(FilesNotice::Error(crate::domain::files::file_offer::not_routed_message(&self.peer_id)));
+        };
+        let grants = crate::domain::apps::app_fs::all_grants(&fs, &self.peer_id);
+        if !crate::domain::apps::app_fs::grants_at(&grants, folder, at).any(|(k, g)| k == app_key && g.handle == handle) {
+            return;
+        }
+        crate::domain::apps::app_fs::FsTree::remove(&fs, crate::domain::apps::app_fs::grant_path(&self.peer_id, app_key, handle));
+        tracing::info!(app = %app_key, "files: an app's permission taken back");
+        self.say(FilesNotice::Info(crate::i18n::t("files.access_removed", &[("name", &name)])));
+        self.watch.mark_dirty();
+    }
+
     fn try_open_with(&self, peers: &Peers, selection: &str) -> Result<(), String> {
         let Some(output::Form::OpenWith { entry, name }) = self.form.borrow().clone() else {
             return Err("the Open with list was closed".into()); // i18n-ignore — a log detail
         };
         let (folder, rel) = entry.in_folder().ok_or("not a file in one of your folders")?; // i18n-ignore
         let choices = self.open_with_choices(peers, &name);
-        let choice = choices.choices.iter().find(|c| c.selection == selection).ok_or("that app no longer opens this file")?; // i18n-ignore
+        let choice = choices
+            .choices
+            .iter()
+            .chain(&choices.others)
+            .find(|c| c.selection == selection)
+            .ok_or("that app no longer opens this file")?; // i18n-ignore
         let launcher = crate::shell::views::games::resolve_launcher(peers, &self.peer_id);
         let app = launcher.find(selection).ok_or("that app is not installed here")?; // i18n-ignore
         let writer = peers.writer_handle_for(&self.peer_id).ok_or("this profile cannot write")?; // i18n-ignore
@@ -1277,7 +1347,10 @@ impl FilesWindow {
         let grant = crate::domain::apps::app_fs::grant_for(&grants, folder, rel, crate::domain::apps::app_fs::Kind::File, mode, crate::domain::share::now_epoch_ms());
         writer.put(crate::domain::apps::app_fs::grant_path(me, &app_key, &grant.handle), grant.to_entity()?);
         writer.put(crate::domain::apps::app_fs::open_request_path(me, &app_key), crate::domain::apps::app_fs::open_request_entity(&grant.handle)?);
-        if let Some(ext) = &choices.ext {
+        // Remembered only from the declared list: a press under *Other apps* is
+        // one try, not "the app for this ending" — it would put an app that never
+        // said it reads `.ext` first in every later list.
+        if let Some(ext) = choices.ext.as_ref().filter(|_| choices.choices.iter().any(|c| c.selection == selection)) {
             crate::domain::apps::app_fs::remember_opener(peers, me, ext, selection);
         }
         tracing::info!(app = %app_key, mode = mode.as_str(), "files: open with");
@@ -3036,6 +3109,10 @@ impl WindowView for FilesWindow {
                         let name = self.entry_name(peers, &entry);
                         output::Form::OpenWith { entry, name }
                     }),
+                    Some(("access", e)) => output::Entry::decode(e).filter(|e| e.granted_at().is_some()).map(|entry| {
+                        let name = self.entry_name(peers, &entry);
+                        output::Form::AppAccess { entry, name }
+                    }),
                     // ⭐ `B-232` item 7: name a person, from their row.
                     Some(("name", pid)) if !pid.is_empty() => Some(output::Form::NamePeer {
                         peer: pid.to_string(),
@@ -3064,6 +3141,7 @@ impl WindowView for FilesWindow {
                 }
             }
             OPEN_WITH_EVENT => self.open_with(peers, value),
+            TAKE_BACK_EVENT => self.take_back(peers, value),
             DELETE_EVENT => {
                 if let Some(entry) = output::Entry::decode(value) {
                     self.delete(peers, &entry);
@@ -3523,6 +3601,37 @@ mod tests {
         assert_eq!(w.output(&peers).cwd, format!("{id}/Day 1"), "the empty directory can be opened");
         let crumbs: Vec<String> = w.output(&peers).browse.crumbs.iter().map(|(_, l)| l.clone()).collect();
         assert_eq!(crumbs, vec![crate::i18n::t("files.place_hub", &[]), "Trip".into(), "Day 1".into()]);
+    }
+
+    /// ⭐ `B-128` item 2 (HOST-FILES §3): the person sees which apps can open a
+    /// file — only on the row it was given for — and takes it back.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_person_sees_which_apps_can_open_a_file_and_takes_it_back() {
+        use crate::domain::apps::app_fs::{grant_path, Grant, Kind, Mode};
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let trip = seed_person_folder(&peers, &pid, "Trip", &[("a.txt", b"a"), ("b.txt", b"b")]);
+        let writer = peers.writer_handle_for(&pid).unwrap();
+        let grant = Grant { handle: "h1".into(), folder: trip.clone(), root: "a.txt".into(), kind: Kind::File, mode: Mode::Write, granted_at: 1 };
+        writer.put(grant_path(&pid, "pub-gone", "h1"), grant.to_entity().unwrap());
+        let mut w = FilesWindow::new(1, pid.clone());
+        w.handle_action(&event(PLACE_EVENT, Place::MyFiles.key()), &peers);
+        w.handle_action(&event(FOLDER_EVENT, &trip), &peers);
+        let apps = |w: &FilesWindow| w.output(&peers).browse.items.iter().map(|i| (i.name.clone(), i.apps)).collect::<Vec<_>>();
+        assert_eq!(apps(&w), [("a.txt".to_string(), 1), ("b.txt".to_string(), 0)], "only the row the app was given");
+
+        let a = output::Entry::File(FileRef::InFolder { folder: trip.clone(), rel: "a.txt".into() });
+        w.handle_action(&event(FORM_EVENT, &format!("access|{}", a.encode())), &peers);
+        let access = w.output(&peers).browse.access;
+        assert_eq!(access.len(), 1);
+        assert!(access[0].edit, "a write grant reads *can change it*");
+        assert_eq!(access[0].app, crate::i18n::t("files.access_unknown_app", &[]), "an uninstalled app is said so, not by its key");
+
+        w.handle_action(&event(TAKE_BACK_EVENT, &access[0].key), &peers);
+        assert!(crate::domain::apps::workspace::WorkStore::get(&writer, &grant_path(&pid, "pub-gone", "h1")).is_none(), "the grant is gone at once");
+        assert!(w.output(&peers).browse.access.is_empty());
+        assert!(matches!(w.output(&peers).notice, Some(FilesNotice::Info(_))));
+        assert_eq!(apps(&w), [("a.txt".to_string(), 0), ("b.txt".to_string(), 0)]);
     }
 
     #[tokio::test]

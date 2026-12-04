@@ -23,14 +23,45 @@
 //     `x-fs` and opens `.txt`, so it is an Open with target: the file rides in
 //     `init`'s `x-fs.open`, and every later `x-fs-open` is a further delivery.
 //     A gate enters the frame and reads window.__opens.
+//
+//  4. take a HAND (`B-250`): it declares `x-handles: [{ verb: 'open' }]`, so
+//     Hand Probe's `.txt` reaches it — in `init['x-hand'].requests` when the
+//     hand opened it, and as `x-hand-request` once it said `x-hand-listen`.
+//     Each request is answered once, with the length of the text it carried.
+//
+//  5. WATCH the first file it is opened with (BR-10, HOST-FILES §3–§4): every
+//     `x-fs-changed` item lands in window.__fsChanged, so a gate can rename the
+//     file in Files and read what the app was told — a root `appeared` with its
+//     new `name`, never a `disappeared`.
 var O = window.__opens = { init: 0, later: 0 };
+var W = window.__fsChanged = [];
+window.__fsWatch = null;
+function watchFirst(items) {
+  if (window.__fsWatch || !items || !items.length || !items[0].handle) return;
+  window.__fsWatch = 'asked';
+  parent.postMessage({ source: 'entity-app', type: 'x-fs-watch', id: 'probe-watch', at: items[0].handle + ':/' }, '*');
+}
+var H = window.__hands = [];
+function answer(q) {
+  H.push({ request: q.request, verb: q.verb, from: q.from && q.from.name, name: q.item && q.item.name });
+  var text = (q.item && q.item.text) || '';
+  parent.postMessage({ source: 'entity-app', type: 'x-hand-done', request: q.request, ok: true, result: { length: text.length } }, '*');
+}
 window.addEventListener('message', function (e) {
   var d = e.data || {};
   if (d.source !== 'entity-host') return;
-  if (d.type === 'x-fs-open') O.later += ((d.items || []).length || 1);
+  if (d.type === 'x-fs-open') { O.later += ((d.items || []).length || 1); watchFirst(d.items); }
+  if (d.type === 'x-fs-done' && d.id === 'probe-watch') window.__fsWatch = d.ok ? 'watching' : ('refused-' + d.reason);
+  if (d.type === 'x-fs-changed') (d.items || []).forEach(function (i) { W.push(i); });
+  if (d.type === 'x-hand-request') answer(d);
   if (d.type === 'init') {
+    var hand = d['x-hand'];
+    if (hand && typeof hand === 'object') {
+      (hand.requests || []).forEach(answer);
+      parent.postMessage({ source: 'entity-app', type: 'x-hand-listen' }, '*');
+    }
     var fs = d['x-fs'];
-    if (fs && typeof fs === 'object' && fs.open) O.init += fs.open.length;
+    if (fs && typeof fs === 'object' && fs.open) { O.init += fs.open.length; watchFirst(fs.open); }
     parent.postMessage({
       source: 'entity-app', type: 'x-asset-get',
       id: 'probe-1', bundle: 'notes', key: 'hello.txt'

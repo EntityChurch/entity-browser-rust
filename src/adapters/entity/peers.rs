@@ -5888,6 +5888,56 @@ pub(crate) mod memory_transport_tests {
         handle_b.abort();
     }
 
+    /// **What is left in *Kept by apps* moves into My files › App output › ‹app›** (`B-244`,
+    /// operator 2026-12-01 (e): *if it's yours, it's in My files*). Each file lands under its app's
+    /// name, reads back byte for byte, and leaves *Kept by apps*. Then a crash between the write and
+    /// the remove, replayed: the file is kept again, and the next pass only removes the kept entry
+    /// — **no `(2)` copy**.
+    ///
+    /// **Mutation check:** drop the *already moved* scan in `move_to_app_output` and the replay
+    /// lands `diary (2).txt`; drop the `writer.remove` and `read_kept` is not empty.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn what_is_left_in_kept_by_apps_moves_into_my_files_once() {
+        use crate::domain::files::file_offer::{self, OfferSource};
+        use crate::domain::files::{kept_files, person_files};
+
+        let registry = MemoryTransportRegistry::new();
+        let (peers_a, pid_a, handle_a) = spawn_peer_on_registry(registry.clone());
+        tokio::task::yield_now().await;
+        let dispatch = peers_a.dispatch_handle(&pid_a).expect("dispatch");
+        let writer = peers_a.writer_handle_for(&pid_a).expect("writer");
+        let source = OfferSource { set: "apps".into(), app: "doc-converter".into(), name: "Doc Converter".into() };
+        let raw: Vec<u8> = (0..(file_offer::CHUNK_TARGET * 2 + 9)).map(|i| (i * 7 % 253) as u8).collect();
+        kept_files::keep(&dispatch, "diary.txt", &raw, source.clone()).await.expect("keep");
+        kept_files::keep(&dispatch, "note.pdf", b"%PDF-1.7", source.clone()).await.expect("keep");
+
+        let mut moved = Vec::new();
+        for f in kept_files::read_kept(&peers_a, &pid_a) {
+            moved.push(kept_files::move_to_app_output(&dispatch, &writer, &f, "Files", "App output", 1).await.expect("move"));
+        }
+        assert_eq!(moved, vec!["App output/Doc Converter/diary.txt".to_string(), "App output/Doc Converter/note.pdf".to_string()]);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(kept_files::read_kept(&peers_a, &pid_a).is_empty(), "Kept by apps is empty");
+        let folder = person_files::ensure_root_folder(&dispatch, "Files").await.expect("root");
+        let entity = person_files::read_own_entity(&dispatch, &person_files::file_path(&pid_a, &folder, &moved[0]))
+            .await
+            .expect("read")
+            .expect("the file is in My files");
+        let record = person_files::FileRecord::from_entity(&entity).expect("a file record");
+        assert_eq!(person_files::read_bytes(&dispatch, &folder, &record).await.expect("bytes"), raw, "byte for byte");
+
+        // The crash replayed: the same file is in Kept by apps again, and already in My files.
+        let again = kept_files::keep(&dispatch, "diary.txt", &raw, source).await.expect("keep again");
+        let rel = kept_files::move_to_app_output(&dispatch, &writer, &again, "Files", "App output", 2).await.expect("move");
+        assert_eq!(rel, "App output/Doc Converter/diary.txt", "found where it already is, not copied a second time");
+        let second = person_files::file_path(&pid_a, &folder, "App output/Doc Converter/diary (2).txt");
+        assert!(person_files::read_own_entity(&dispatch, &second).await.expect("read").is_none(), "no (2) copy");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(kept_files::read_kept(&peers_a, &pid_a).is_empty());
+
+        handle_a.abort();
+    }
+
     /// **A file a person adds to My files is theirs alone** — Files F2.
     ///
     /// It lists in My files, reads back byte for byte across chunks, is not an

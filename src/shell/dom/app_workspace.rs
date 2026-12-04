@@ -234,17 +234,19 @@ fn parse_save(data: &JsValue) -> Result<(Vec<PutFile>, Vec<String>, workspace::E
         let arr: js_sys::Array = arr.dyn_into().map_err(|_| bad("`put` is not an array"))?;
         for item in arr.iter() {
             let path = field(&item, "path").and_then(|v| v.as_string()).ok_or_else(|| bad("a `put` entry has no path"))?;
-            let mode = field(&item, "mode").and_then(|v| v.as_f64()).ok_or_else(|| bad("a `put` entry has no mode"))?;
+            // Absent is 0644 (`workspace::put_mode`); a present non-number is malformed.
+            let mode = match field(&item, "mode").filter(|v| !v.is_null()) {
+                None => None,
+                Some(v) => Some(v.as_f64().ok_or(Refusal::BadMode)?),
+            };
+            let mode = workspace::put_mode(mode)?;
             let mtime = field(&item, "mtime").and_then(|v| v.as_f64()).unwrap_or(0.0);
             let bytes = field(&item, "data")
                 .and_then(|v| crate::shell::dom::games::bytes_of(&v))
                 .ok_or_else(|| bad("a `put` entry has no data"))?;
-            if !(0.0..=u32::MAX as f64).contains(&mode) || mode.fract() != 0.0 {
-                return Err(Refusal::BadMode);
-            }
             put.push(PutFile {
                 path,
-                mode: mode as u32,
+                mode,
                 mtime: if mtime.is_finite() && mtime > 0.0 { mtime as u64 } else { 0 },
                 bytes: bytes.to_vec(),
             });
