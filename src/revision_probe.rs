@@ -460,6 +460,17 @@ pub async fn run_one(peers: &Peers, peer_id: &str, prefix_form: PrefixForm) -> P
     // ⚠ Recorded as a reading rather than asserted here: whether the extension
     // handlers actually appear in that listing on BOTH arms is a measurement,
     // and the whole design rests on it.
+    //
+    // ⛔ **This join is on the `pattern` FIELD, which is advertisement** (core
+    // §6.6). It was forced while the Worker arm had no binding-keyed read; since
+    // `K-29` (`beb1324`) both arms have one, and the probe stays on patterns
+    // only so its recorded rosters stay comparable with earlier readings.
+    // It is sound for exactly the three patterns below, whose manifests
+    // advertise their own binding; it would be wrong for `system/content` and
+    // `system/type/constraint`. ⇒ **a surface asks
+    // `composition::supports` over `discover_handler_bindings_async`**, not
+    // this. The probe is a diagnostic that reports a roster, not an affordance
+    // gate.
     let handlers = peers.discover_handlers_async(peer_id).await;
     report.notes.push(match &handlers {
         Ok(hs) => {
@@ -763,6 +774,145 @@ pub fn publish(reports: &[ProbeReport]) {
 /// The pair as one JSON array, for a gate to read off a JS hook.
 pub fn reports_to_json(reports: &[ProbeReport]) -> String {
     format!("[{}]", reports.iter().map(|r| r.to_json()).collect::<Vec<_>>().join(","))
+}
+
+#[cfg(test)]
+mod nested_config_tests {
+    use super::*;
+    use crate::peers::Peers;
+
+    /// ⭐⭐⭐ **CAN TWO REVISION CONFIGS OVERLAP? — measured, because the answer
+    /// decides whether *a repo inside a synced folder* is a design option or a
+    /// kernel ask.**
+    ///
+    /// The product question, 2026-11-10 (the operator): we use `EXTENSION-REVISION`
+    /// as the **sync engine** for a folder (`auto_version` + `pull`, the person
+    /// never sees a version) — and separately a person may want **their own
+    /// versioning** on a subtree, *"oh, I want a repo,"* with their own commits.
+    /// Those are two different products on one extension, and *"layered
+    /// repositories"* is the shape they make together.
+    ///
+    /// ## The spec's answer, and this gate is its local witness
+    ///
+    /// `EXTENSION-REVISION` §3's **Overlapping prefixes**: *"When a tree write
+    /// matches multiple revision configs (e.g., a nested prefix within a broader
+    /// one), auto-version fires **once per matching config**, producing one
+    /// version entry in each config's DAG (one head per config). Each DAG is
+    /// independent; the operator sees parallel version histories at different
+    /// granularities. If this is not the desired behavior, operators SHOULD
+    /// configure non-overlapping prefixes."*
+    ///
+    /// ⇒ **layered versioning is SPECIFIED, not a gap**, and the Rust kernel is
+    /// conformant: `engine.rs:145` collects **every** matching config
+    /// (`.filter(config_matches).collect()`) rather than selecting one.
+    ///
+    /// ⚠⚠ **And REVISION's rule is the OPPOSITE of HISTORY's, deliberately.**
+    /// `EXTENSION-HISTORY` §6.2 / `HIST-R13`: *"when multiple configurations
+    /// match a path, the **most specific** pattern wins"* — one chain, selected
+    /// by specificity, *"independent of enumeration order."* ⇒ **the same two
+    /// overlapping prefixes give you two parallel version DAGs and exactly one
+    /// history chain.** Anything built over both has to know that, and it is the
+    /// cleanest evidence that they are not two spellings of one feature.
+    ///
+    /// **Falsify** by making the inner prefix equal to the outer: the two
+    /// configs then share a `prefix_hash`, the second `set` overwrites the
+    /// first, and `distinct` collapses to 1 — which is `K-19`'s neighbour and
+    /// the reason this asserts on the **head paths the handler reports**, never
+    /// on a count of configs we wrote.
+    #[tokio::test]
+    async fn two_overlapping_revision_configs_each_keep_their_own_head() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+
+        // An outer prefix (what a sync engine would track) and an inner one
+        // (what a person's own repo would track), the inner strictly inside.
+        let outer = format!("/{pid}/app/entity-browser/probe/layered/");
+        let inner = format!("/{pid}/app/entity-browser/probe/layered/project/");
+
+        let mut claimed: Vec<String> = Vec::new();
+        for (name, prefix) in [("layered-outer", &outer), ("layered-inner", &inner)] {
+            let set = peers
+                .execute(
+                    &pid,
+                    "system/revision".into(),
+                    "config".into(),
+                    config_params(name, prefix, true),
+                    ExecuteOptions::default(),
+                )
+                .await
+                .expect("the revision handler is registered on a Direct peer");
+            assert!(set.status < 400, "config `{name}` refused: status {}", set.status);
+            // ⭐ The path the HANDLER says it wrote — never a `prefix_hash` we
+            // recompute, which would be a second expression of its derivation.
+            claimed.push(
+                read_text_field(&set.result, "config_path")
+                    .unwrap_or_else(|| panic!("config `{name}` reported no config_path")),
+            );
+        }
+        let distinct: std::collections::BTreeSet<&String> = claimed.iter().collect();
+        assert_eq!(
+            distinct.len(),
+            2,
+            "the two configs landed at ONE path, so this measured one config twice: {claimed:?}"
+        );
+
+        // ── One write, inside the INNER prefix — so it matches both configs.
+        let path = format!("{inner}notes");
+        peers
+            .put_and_wait(&pid, path.clone(), probe_entity(1), 5_000)
+            .await
+            .expect("the write lands");
+
+        // ── Both heads must exist and differ. The head path is derived from
+        //    each config's own reported `config_path`, per the module note.
+        let mut heads: Vec<(String, Option<String>)> = Vec::new();
+        for config_path in &claimed {
+            heads.push((config_path.clone(), head_hash(&peers, &pid, config_path).await));
+        }
+        for (config_path, head) in &heads {
+            assert!(
+                head.is_some(),
+                "a write inside both prefixes advanced no head for the config at \
+                 {config_path}. §3's *Overlapping prefixes* requires auto-version to fire ONCE \
+                 PER MATCHING CONFIG, so a single head here means this kernel selects one \
+                 config instead — which would make layered versioning unavailable and is a \
+                 cross-impl question, not a local fix. Heads: {heads:?}"
+            );
+        }
+        // ⭐⭐ The two DAGs are INDEPENDENT: same tree state, different trackeds
+        // roots, so the heads are not the same hash.
+        let (a, b) = (heads[0].1.as_ref().unwrap(), heads[1].1.as_ref().unwrap());
+        assert_ne!(
+            a, b,
+            "the outer and inner configs reported the SAME head hash, so they are one DAG \
+             wearing two names — §3 says each DAG is independent and at a different \
+             granularity"
+        );
+
+        println!(
+            "\n── layered versioning ── one write, two matching configs, two independent heads\n\
+             \x20  outer {outer}\n\x20    head {a}\n\
+             \x20  inner {inner}\n\x20    head {b}\n\
+             \x20  ⇒ EXTENSION-REVISION §3 holds here; HISTORY's §6.2 rule is the opposite \
+             (one chain, most specific wins)\n"
+        );
+
+        // Teardown: a probe that cannot turn auto-version back off leaves two
+        // prefixes versioning themselves.
+        for (name, prefix) in [("layered-outer", &outer), ("layered-inner", &inner)] {
+            let gone = peers
+                .execute(
+                    &pid,
+                    "system/revision".into(),
+                    "config".into(),
+                    config_delete_params(name, prefix),
+                    ExecuteOptions::default(),
+                )
+                .await
+                .expect("dispatch");
+            assert!(gone.status < 400, "teardown of `{name}` refused: {}", gone.status);
+        }
+    }
 }
 
 #[cfg(test)]

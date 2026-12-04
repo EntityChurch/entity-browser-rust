@@ -152,6 +152,7 @@ impl ReachKeeper {
     }
 
     /// Drop the intent — the conversation ended, the peer was forgotten.
+    #[cfg_attr(not(test), allow(dead_code))] // nothing ends an intent yet; its test does
     pub fn forget(&self, local: &str, remote: &str) {
         if let Ok(mut map) = self.inner.lock() {
             map.remove(&(local.to_string(), remote.to_string()));

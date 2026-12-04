@@ -1212,9 +1212,8 @@ mod tests {
         match resolution {
             Resolution::Served { leg, entries } => {
                 assert_eq!(leg.name(), "mirror", "the report named the wrong leg");
-                assert_eq!(
+                assert!(
                     matches!(&leg, Leg::Mirror { gatherer: g, .. } if g == gatherer),
-                    true,
                     "the resolution must name WHICH gatherer served — it is the one \
                      place §6.1 rule 3 lets a surface say so"
                 );

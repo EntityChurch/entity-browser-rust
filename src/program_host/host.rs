@@ -94,6 +94,17 @@ fn eval_future(
 
 /// Map an eval dispatch result to the produced value entity.
 /// `compute/error` arrives at HTTP 200 (F10) and is a fault to the host.
+///
+/// ⚠ **`compute/error` here is the COMPUTE EXTENSION's own result type**
+/// (`extensions/compute/src/types.rs` `TYPE_ERROR`), returned inside a 200 —
+/// not a dispatch refusal. Until `entity-core-rust` `6aaae7e` the two were
+/// indistinguishable by type string: `core/peer`'s `connection.rs` built every
+/// sub-dispatch refusal as `compute/error` too (our `-11-a` §6.1 — the bug there
+/// was the opposite direction, a blank code, because `decode_error_entity`
+/// reads only `system/protocol/error`). Checked when their fix landed: nothing
+/// here read a refusal off this branch, because the `status != 200` arm above
+/// takes every refusal first. ⇒ **the collision was real and latent, and the
+/// thing that kept it harmless was checking the status before the type.**
 pub fn eval_result_entity(
     r: Result<HandlerResult, String>,
     what: &str,

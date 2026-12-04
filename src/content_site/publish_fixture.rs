@@ -111,6 +111,7 @@ fn write_sites_lists(dir: &Path, sites: &[OwnedSite]) -> std::io::Result<()> {
 
 /// Emit `manifest` + `pages` as a published static site rooted at `dir`,
 /// addressed under `peer_id`/`site_id`. Creates parent dirs as needed.
+#[allow(clippy::too_many_arguments)] // each argument is a distinct fact the caller already holds; a params struct would be built once and destructured once
 pub fn emit_site(
     dir: &Path,
     peer_id: &str,
@@ -303,6 +304,7 @@ pub fn emit_application(
 /// still have to produce the old shape (a returning profile holds it for as
 /// long as `apps::catalog::DUAL_READ_UNTIL`), and it is deleted in the same
 /// commit as the dual read.
+#[allow(clippy::too_many_arguments)] // each argument is a distinct fact the caller already holds; a params struct would be built once and destructured once
 pub fn emit_app_set(
     dir: &Path,
     peer_id: &str,

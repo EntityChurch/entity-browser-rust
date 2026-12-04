@@ -299,9 +299,13 @@ mod multitab;
 mod net;
 // THE cache-immutability rule (C15) — one expression, four call sites, pinned
 // to tools/cache-policy-vectors.txt. A mis-cached mutable file is a deployment
-// nobody can correct for a year.
+// nobody can correct for a year. In THIS crate only tests read it; the shipped
+// Rust caller is src-tauri's app server, which `#[path]`-includes the rule.
+#[cfg(test)]
 mod cache_policy;
 // C9 — retained shells + /builds.json, the publisher half of rollback (row 10).
+// The `builds` verb of the native CLI; nothing in the WASM app reads it.
+#[cfg(not(target_arch = "wasm32"))]
 mod build_slots;
 #[cfg(target_arch = "wasm32")]
 mod diagnostics;
@@ -431,6 +435,9 @@ fn main() -> std::process::ExitCode {
     eprintln!("Native commands:");
     eprintln!("  entity-browser publish [OUT_DIR]  — render the site set to static HTML (make site)");
     eprintln!("      [--ingest=<dir>]              — source sites from a content-team render/ emit (disk→tree)");
+    eprintln!("      [--published-at=<unix-ms>]    — pin the signed root's `published_at` so the publish is");
+    eprintln!("                                      byte-reproducible (committed corpora). §3.3a reads it as");
+    eprintln!("                                      \"no earlier than T\": a PAST instant only. Omit for the clock");
     eprintln!("  entity-browser registry OUT_DIR --bind=NAME=PEER_ID@ORIGIN [--bind=...]");
     eprintln!("                                    — emit a static name registry (signed bindings + signed root)");
     eprintln!("      @ORIGIN is REQUIRED           — arch D10: a binding with no transports resolves to a");

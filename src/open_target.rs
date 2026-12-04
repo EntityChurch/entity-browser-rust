@@ -95,6 +95,7 @@ pub struct Viewer {
     pub open_key: &'static str,
     /// Why this viewer claims that segment — read by nobody, which is the point:
     /// a row that cannot say what it is for is a row nobody can audit.
+    #[allow(dead_code)] // read by nobody, by design (see above)
     pub why: &'static str,
 }
 
@@ -289,6 +290,7 @@ pub enum Routing {
 /// First match wins and the segments are disjoint today; if two ever overlap the
 /// longer one must come first, which is why this iterates the table in order
 /// rather than collecting matches.
+#[cfg_attr(not(test), allow(dead_code))] // the routing table is pinned by tests; no caller routes by it yet
 pub fn route(target: &EntityRef) -> Routing {
     let EntityRef::Live { path, .. } = target else {
         return Routing::Unaddressed;
@@ -334,6 +336,7 @@ pub fn payload<'a>(target: &'a EntityRef, segment: &str) -> Option<&'a str> {
 }
 
 /// A target naming one page of one site. `page` empty = the site's root page.
+#[cfg_attr(not(test), allow(dead_code))] // target builder; only tests build this one today
 pub fn site(peer: &str, site_id: &str, page: &str) -> EntityRef {
     let path = if page.is_empty() {
         format!("/sites/{site_id}")
@@ -345,6 +348,7 @@ pub fn site(peer: &str, site_id: &str, page: &str) -> EntityRef {
 
 /// A target naming a publisher's **sites** and not which one — the honest target
 /// for a name that resolved to a peer and an origin and nothing else.
+#[cfg_attr(not(test), allow(dead_code))] // target builder; only tests build this one today
 pub fn site_directory(peer: &str) -> EntityRef {
     EntityRef::live(peer, "/sites")
 }
@@ -365,6 +369,7 @@ pub fn directory(peer: &str, viewer: &Viewer) -> EntityRef {
 
 /// A target naming a publisher's feed — `APP-CONVENTION-FEED` §4.2's index head,
 /// which is where a reader holding no reference has to start.
+#[cfg_attr(not(test), allow(dead_code))] // target builder; only tests build this one today
 pub fn feed(peer: &str) -> EntityRef {
     EntityRef::live(peer, format!("/{}", crate::feed::index_head_key()))
 }

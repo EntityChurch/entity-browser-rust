@@ -138,8 +138,10 @@ impl GatheredTypes {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     /// Nothing has been tried for this peer yet.
+    #[cfg_attr(not(test), allow(dead_code))] // the type-level guard above; only tests construct it today
     NotAttempted,
     /// A negotiation is running. Candidates may still be gathering.
+    #[cfg_attr(not(test), allow(dead_code))] // the type-level guard above; only tests construct it today
     InFlight,
     /// A negotiation ran and no path was established.
     Failed,

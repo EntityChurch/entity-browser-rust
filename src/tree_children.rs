@@ -84,6 +84,7 @@ pub struct ChildListing {
 impl ChildListing {
     /// Bound children only — correct on both arms, and the only read a caller
     /// may make without branching on [`Self::directories_visible`].
+    #[cfg_attr(not(test), allow(dead_code))] // the arm-safe read; only tests make it today
     pub fn bound(&self) -> impl Iterator<Item = &ChildEntry> {
         self.entries.iter().filter(|e| e.hash.is_some())
     }

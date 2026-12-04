@@ -123,6 +123,7 @@ impl<T> Obtained<T> {
 
     /// The bytes as their author published them, if this value came from
     /// somebody else.
+    #[cfg_attr(not(test), allow(dead_code))] // fidelity accessor; only tests read it today
     pub fn source(&self) -> Option<&Entity> {
         self.source.as_ref()
     }
@@ -130,6 +131,7 @@ impl<T> Obtained<T> {
     /// Whether these are somebody else's bytes. Useful to a caller that must
     /// report which it is; **not** something a write path should branch on —
     /// use [`entity`](Self::entity), which already answers correctly for both.
+    #[cfg_attr(not(test), allow(dead_code))] // fidelity accessor; only tests read it today
     pub fn is_foreign(&self) -> bool {
         self.source.is_some()
     }
@@ -140,12 +142,14 @@ impl<T> Obtained<T> {
     /// entity and then *adjusts* the view for rendering (resolving a root slug,
     /// rewriting a relative link) without claiming the publisher wrote the
     /// adjusted version.
+    #[cfg_attr(not(test), allow(dead_code))] // for the resolver shape described above; only tests use it today
     pub fn map_view(self, f: impl FnOnce(T) -> T) -> Self {
         Self { decoded: f(self.decoded), source: self.source }
     }
 
     /// The decoded view, dropping the bytes. Named to be greppable: a call site
     /// is asserting it does not need fidelity.
+    #[cfg_attr(not(test), allow(dead_code))] // greppable drop of fidelity; only tests use it today
     pub fn into_view(self) -> T {
         self.decoded
     }

@@ -1453,6 +1453,7 @@ mod tests {
     /// least one** — so the publisher's own declaration is now readable as
     /// written, which is what we asked for and what we got.
     #[test]
+    #[allow(non_snake_case)] // the capitals are the emphasis the test name is read for
     fn the_only_x_opens_in_the_corpus_maps_IN_FULL_including_its_extension_only_entry() {
         let declared: serde_json::Value = serde_json::from_str(
             r#"[

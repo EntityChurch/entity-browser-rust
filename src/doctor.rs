@@ -453,6 +453,7 @@ impl Remedy {
     /// rather than a comment so the rule has an enforcement point: the gate
     /// below asserts it of every variant, so adding a destructive repair fails
     /// the build instead of a review.
+    #[cfg_attr(not(test), allow(dead_code))] // the predicate the variant-sweep test asserts
     pub fn is_non_destructive(&self) -> bool {
         match self {
             Remedy::RetryFailedRefreshes => true,

@@ -154,6 +154,7 @@ pub struct Ingested {
 /// a test that touches no tree.
 ///
 /// Returns the posts **and** the per-file notes, for [`Ingested`]'s reason.
+#[allow(clippy::type_complexity)] // a one-off tuple return, read at its one call site; an alias would only hide the shape
 pub(crate) fn read_post_dir(
     dir: &Path,
     author: &str,

@@ -334,6 +334,7 @@ impl SitePage {
 /// [`the_inline_ceiling_is_asserted_from_both_sides`] pins both.
 ///
 /// [`the_inline_ceiling_is_asserted_from_both_sides`]: self::tests
+#[cfg_attr(not(test), allow(unused_imports))] // the content-site spelling of the ceiling; only tests use this path today
 pub use crate::embed::INLINE_PAYLOAD_MAX;
 
 /// The canonical v1 publisher chunk size — content-site §6.1's

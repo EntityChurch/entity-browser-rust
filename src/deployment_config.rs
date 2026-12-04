@@ -553,6 +553,7 @@ pub fn expand_origin(origin: &str) -> Option<String> {
 /// efficiency it was reaching for is already delivered by boot's
 /// `!config_was_absent` guard, which stops the *second* read within one boot —
 /// the only re-probe that was ever real.
+#[allow(clippy::large_enum_variant)] // built once per boot read and matched immediately, never stored in bulk; boxing adds an allocation for nothing
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DocumentRead {
     /// The origin served a document that declares something we can use.
@@ -642,6 +643,7 @@ impl DocumentRead {
 
     /// **Did the origin answer at all?** Literally: was there an HTTP response.
     /// True for everything but [`Unheard`](Self::Unheard).
+    #[cfg_attr(not(test), allow(dead_code))] // the literal question, pinned by tests; no surface asks it yet
     pub fn origin_answered(&self) -> bool {
         !matches!(self, Self::Unheard)
     }
@@ -656,6 +658,7 @@ impl DocumentRead {
     /// Even then — see the module note — this may be **reported**, never
     /// cached: a deployment that adds `/entity-deployment.json` later must
     /// reach a returning profile (AP30).
+    #[cfg_attr(not(test), allow(dead_code))] // pinned by tests; no surface asks it yet
     pub fn declares_no_document(&self) -> bool {
         matches!(self, Self::NoDocument { .. })
     }
@@ -1314,10 +1317,12 @@ mod tests {
 
         // A returning profile that disagrees on all three — and whose user
         // actually set them, which is what now makes them theirs.
-        let mut profile = SessionConfig::default();
-        profile.boot_surface = crate::session_config::BootSurface::Chrome;
+        let mut profile = SessionConfig {
+            boot_surface: crate::session_config::BootSurface::Chrome,
+            peer_creation_enabled: true,
+            ..SessionConfig::default()
+        };
         profile.site_mode.show_toggle = true;
-        profile.peer_creation_enabled = true;
         profile.posture_overrides.mark(posture::SURFACE);
         profile.posture_overrides.mark(posture::SITE_MODE_SHOW_TOGGLE);
         profile.posture_overrides.mark(posture::PEER_CREATION_ENABLED);

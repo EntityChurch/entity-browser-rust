@@ -423,8 +423,8 @@ pub(crate) mod tests {
         )
     }
 
-    /// A whole tree in a map — the seam the module doc's §6 credits, and what
-    /// every *decision* test below runs against.
+    // A whole tree in a map — the seam the module doc's §6 credits, and what
+    // every *decision* test below runs against.
 
     /// A published directory, served the way an origin serves one.
     ///
@@ -561,7 +561,7 @@ pub(crate) mod tests {
         let (origin, report) = publish_signed_at(entries, page_size, updated_at);
         let author = author_id();
         let mut tree = Tree::default();
-        let mut take = |tree: &mut Tree, key: String| {
+        let take = |tree: &mut Tree, key: String| {
             if let Ok(Some(e)) = block_on(origin.get(key.clone())) {
                 tree.0.insert(key, e);
             }
@@ -1147,7 +1147,7 @@ pub(crate) mod tests {
     /// — collapsing any pair loses the only distinction that decides what to do.
     #[test]
     fn each_way_an_entry_fails_to_be_attributable_has_its_own_outcome() {
-        let mut root = RootProjector::new(identity()).unwrap();
+        let root = RootProjector::new(identity()).unwrap();
         let author = root.peer_id().to_string();
         let entry = FeedEntry::new(&author, NOW, body("mine")).to_entity().unwrap();
         let other_entry = FeedEntry::new(&author, NOW + 1, body("also mine")).to_entity().unwrap();
@@ -1702,9 +1702,9 @@ pub(crate) mod tests {
         );
     }
 
-    /// A head naming a page the publisher does not serve is **not** the same as
-    /// an entry going missing: the publisher committed to that page number in a
-    /// signed root. Different fact, different outcome.
+    // A head naming a page the publisher does not serve is **not** the same as
+    // an entry going missing: the publisher committed to that page number in a
+    // signed root. Different fact, different outcome.
     // -----------------------------------------------------------------------
     // §4.4 — the reader's cursor. Local state, and the thing that makes §4.3
     // rule 4's `O(new)` real rather than a sentence.
@@ -1973,7 +1973,7 @@ pub(crate) mod tests {
         );
         // …and took the site's name with it.
         assert_eq!(
-            resolve_at(dir.path(), &manifest_key).map(|_| "resolves").map_err(|e| e),
+            resolve_at(dir.path(), &manifest_key).map(|_| "resolves"),
             Err("Absent".to_string()),
             "the site should have been un-named by the second root — if this now \
              RESOLVES, the projection composes and the standalone-verb constraint \

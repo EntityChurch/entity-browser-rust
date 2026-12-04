@@ -262,9 +262,7 @@ impl Desk {
     /// Put a window in a slot, returning whoever was displaced. Takes the
     /// focus, because this is where the operator's attention now is.
     pub fn put(&mut self, slot: usize, w: WindowId) -> Option<WindowId> {
-        let Some(cell) = self.slots.get_mut(slot) else {
-            return None;
-        };
+        let cell = self.slots.get_mut(slot)?;
         let was = cell.replace(w);
         self.focus = slot;
         was.filter(|prev| *prev != w)

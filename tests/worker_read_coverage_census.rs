@@ -97,7 +97,7 @@
 //!  `tests/window_hydration_census.rs`, `tests/escape_hatch_budget.rs`]
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// How a shared registry's Worker-arm mirror gets primed.
 #[derive(Debug, Clone, Copy)]

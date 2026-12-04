@@ -63,6 +63,7 @@ impl OfferOutcome {
     /// Is something still happening? The two in-flight states render as one
     /// spinner — the distinction matters to a log reader, not to the person
     /// waiting.
+    #[cfg_attr(not(test), allow(dead_code))] // only its test reads it today
     pub fn in_flight(&self) -> bool {
         matches!(self, OfferOutcome::Reading | OfferOutcome::Preparing | OfferOutcome::Saving)
     }

@@ -98,12 +98,6 @@ pub struct LoadTicket {
     generation: u64,
 }
 
-impl LoadTicket {
-    pub fn relpath(&self) -> &str {
-        &self.relpath
-    }
-}
-
 /// The same for the offers half, which is one request per target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OffersTicket {
@@ -267,6 +261,7 @@ impl FsBrowseCache {
     /// offered files with the "Browse shared files" button. Reported from a real
     /// two-device run as *"I hit refresh and it deletes the file"*. The
     /// in-flight state is `loading`, which the renderer shows beside the rows.
+    #[cfg_attr(not(test), allow(dead_code))] // only tests call the clockless form today
     pub fn begin_load(&self, relpath: &str, force: bool) -> bool {
         self.begin_load_at(relpath, force, 0.0).is_some()
     }
@@ -611,6 +606,7 @@ impl FsBrowseCache {
     }
 
     /// Does the current listing hold any rows at all (share or offered)?
+    #[cfg_attr(not(test), allow(dead_code))] // only tests ask it today
     pub fn is_empty(&self) -> bool {
         self.inner.lock().unwrap().nodes.is_empty()
     }

@@ -345,6 +345,7 @@ impl Desks {
     /// reused so `id == 1` stops being true of it the day anything can remove
     /// it. (Nothing can today — that is `REFERENCE-WINDOW-PLACEMENT`'s G9 — and
     /// writing the question positionally is what keeps this correct when it can.)
+    #[cfg_attr(not(test), allow(dead_code))] // the positional question (G9); only tests ask it today
     pub fn on_home_desk(&self) -> bool {
         self.current == 0
     }

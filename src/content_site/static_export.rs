@@ -1522,6 +1522,7 @@ mod tests {
     /// smoke test (cross-site link rewriting is where a static exporter
     /// breaks). Builds, exports to a temp dir, asserts the file layout, the
     /// rendered bodies, and that every link form rewrote to a static href.
+    #[allow(clippy::type_complexity)] // a one-off tuple return, read at its one call site; an alias would only hide the shape
     fn two_demo_sites() -> (SiteManifest, Vec<(&'static str, SitePage)>, SiteManifest, Vec<(&'static str, SitePage)>)
     {
         let demo_manifest = SiteManifest::new(
@@ -1562,8 +1563,8 @@ mod tests {
     }
 
     /// **Live-tree emitter** — the honest [A]→[B1] path. Seeds two
-    /// cross-linked sites into a *real* `Peers` tree (the bundled deep demo
-    /// + a second `entity-info` site that links into it), reads them back
+    /// cross-linked sites into a *real* `Peers` tree (the bundled deep demo +
+    /// a second `entity-info` site that links into it), reads them back
     /// off the tree via [`read::read_all_sites`] (NOT in-memory fixtures),
     /// and exports the result. Proves multi-site browse / switch /
     /// click-through / cross-link works off the live tree as designed.

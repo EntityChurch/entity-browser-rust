@@ -370,6 +370,35 @@ pub struct Share {
     /// self-declared claim about their own identity. [`decode_share`] takes it
     /// as an argument for exactly that reason.
     pub from: String,
+    /// ⭐⭐⭐ **Does this share carry the folder's VERSIONS?** — `FILES` DRAFT 3
+    /// **F-12**, and arch's `A-131` ruling (`ROUTING-2026-11-10-d`).
+    ///
+    /// Reading a folder is `system/tree` + `system/content` **plus the watch**;
+    /// **following its versions is a separate grant** — `system/revision`
+    /// `fetch` + `fetch-entities` on the prefix — because it discloses every
+    /// retained past version **including files the person deleted**, as deep as
+    /// the granter's retention goes (`H-1`). **Fetched versions cannot be
+    /// recalled.**
+    ///
+    /// ⛔⛔ **It is a WIRE field and not a host flag, and that is F-12's third
+    /// MUST, not our preference:** *"A host's private flag is not an expression
+    /// of it, because another peer cannot read it."* One act of the person is
+    /// one record, and [`Share::grants`] **derives** the policy entries from it.
+    ///
+    /// ⚠ **`false` is the fail-closed direction and is ABSENT on the wire.**
+    /// A decoder that has never heard of this field reads a share as a *live
+    /// view* (F-12's term) rather than inventing a versions grant — and a
+    /// `false` we emitted would make *the person said no* and *we cannot tell*
+    /// the same bytes, which F-12's disclosure sentence has to be able to
+    /// distinguish.
+    ///
+    /// ⚠ **Provisionally named.** `APP-CONVENTION-SHARE` 0.2.2 has no field for
+    /// this; arch asked us to *"name it provisionally, build it, and send us the
+    /// shape"*, and it becomes the share convention's amendment. Routed in
+    /// `ROUTING-2026-11-10-f` as `history`, **renamed to `versions` the same
+    /// day** — `EXTENSION-HISTORY` is a different extension and F-12's own
+    /// subject is REVISION's version DAG (`A-139`).
+    pub versions: bool,
 }
 
 impl Share {
@@ -428,13 +457,26 @@ impl Share {
     /// namespace — four combinations, of which two are meaningless. Per-handler
     /// resources say what each handler may actually be asked for.
     ///
-    /// ⚠ **Whether the kernel's `any()` is the right reading of §3 is a
-    /// separate question and it is routed** (`K-24`): we *do* advertise both
-    /// handlers, so a union of our advertisements covers the old entry and the
-    /// discipline's own sentence is satisfied. `entity-core-go` reached the same
-    /// `any()` shape independently, so this is a cohort reading, not one seat's
-    /// bug — but a grant dropped **wholesale and silently** is a bad failure
-    /// mode whichever way it is ruled.
+    /// ✅ **`K-24` is ANSWERED, and one entry per handler is the CONFORMANT
+    /// shape rather than a workaround** (`entity-core-rust`, 2026-11-10). We had
+    /// asked whether the kernel's `any()` was the right reading of §3 or whether
+    /// the test should be against the **union** of the advertised set. It is
+    /// `any()`, and the passage decides it: core §5.6 — *"every child grant must
+    /// be covered by **some** parent grant"* — is the four-axis
+    /// `scope_subset` attenuation relation, and the 2026-08-05 contents ruling
+    /// chose **that** relation for the advertisement filter precisely so the
+    /// filter and the capability chain could not diverge.
+    ///
+    /// ⇒ a union would be a **different relation from attenuation**, and it
+    /// would also over-cover: each advertised entry carries **its own** handler's
+    /// operations, so a union would cover handler A with handler B's operations.
+    /// `entity-core-go` reached the same reading independently — two
+    /// implementations on one spec sentence, not a shared bug.
+    ///
+    /// ⇒ **so there is no pending ruling that could make the old single entry
+    /// legal again.** The half of `K-24` they did build is a `warn!` naming any
+    /// entry the filter drops, which is what makes the failure mode visible;
+    /// the drop itself is correct.
     pub fn grants(&self, owner: &str) -> Vec<GrantEntry> {
         // ── The TREE half: the manifest, the prefix it is discovered in, and
         //    (for a prefix share) the shared subtree itself.
@@ -506,7 +548,40 @@ impl Share {
             }
         };
 
-        vec![
+        // ── The VERSIONS half: *let me follow this folder's version DAG* —
+        //    `FILES` DRAFT 3 **F-12**, arch's `A-131` ruling.
+        //
+        // ⭐⭐⭐ **This is the one grant in this function that discloses bytes
+        // the person DELETED**, so it is derived from the record's own field and
+        // from nothing else. `revision:fetch` walks the version history from the
+        // head and `fetch-entities` serves what those versions name, so a
+        // reader holding it can reach **every retained past version of every
+        // file**, as deep as this peer's retention goes (`H-1`) — and **what is
+        // fetched cannot be recalled.**
+        //
+        // ⛔ **Absent field ⇒ no entry at all, not an empty one.** An empty
+        // entry is how `policy_entries` spells a *withdrawal*, so emitting one
+        // here would be a different statement; a share that never granted
+        // versions must simply not name the handler.
+        //
+        // ⚠ **`fetch` + `fetch-entities` and no more.** Not `pull` — that runs
+        // at the FOLLOWER's own peer and reaches out, so the granter never
+        // dispatches it (`handle_pull`, `entity-core-rust`) — and not `log`,
+        // `checkout` or `revert`, which this grant has no reason to authorize.
+        // The pair is exactly F-12's realization row.
+        //
+        // ⚠ A **blob** share has no version DAG to follow (a version is a
+        // prefix's), so the field is inert for `ShareTarget::Blob` rather than
+        // granting the peer's whole revision surface.
+        let versions = match (&self.target, self.versions) {
+            (ShareTarget::Prefix(p), true) => {
+                let p = if p.ends_with('/') { p.clone() } else { format!("{p}/") };
+                Some(format!("{p}*"))
+            }
+            _ => None,
+        };
+
+        let mut out = vec![
             self.grant_entry("system/tree", tree),
             self.grant_entry("system/content", content),
             self.grant_entry_ops(
@@ -514,7 +589,15 @@ impl Share {
                 subscription,
                 &["subscribe", "unsubscribe"],
             ),
-        ]
+        ];
+        if let Some(resource) = versions {
+            out.push(self.grant_entry_ops(
+                "system/revision",
+                vec![resource],
+                &["fetch", "fetch-entities"],
+            ));
+        }
+        out
     }
 
     /// Which `system/content` namespace **this share's** bytes are in.
@@ -615,6 +698,7 @@ impl Share {
             created_at,
             size: Some(offer.size),
             from: offer.from.clone(),
+            versions: false, // F-12: the person's act; default NO
         }
     }
 
@@ -666,6 +750,8 @@ impl Share {
             // A prefix share's size is not known without walking it (§2.2).
             size: None,
             from: owner.to_string(),
+            // F-12: the person's act, so the default is NO.
+            versions: false,
         }
     }
 
@@ -731,7 +817,28 @@ impl Share {
             // A prefix share's size is not known without walking it (§2.2).
             size: None,
             from: owner.to_string(),
+            // F-12: the person's act, so the default is NO.
+            versions: false,
         }
+    }
+
+    /// ⭐ **F-12's choice, as the person made it** — does this share carry the
+    /// folder's versions?
+    ///
+    /// ⛔ **A builder rather than a constructor argument, deliberately.** Every
+    /// existing caller keeps the fail-closed default, so adding the capability
+    /// cannot silently widen a share somebody already wrote — and the calls to
+    /// this one function are the complete list a reviewer has to read to find
+    /// every surface that can disclose a person's deleted files.
+    ///
+    /// ⚠ **Between the person's own two devices F-12 makes this a MUST rather
+    /// than a choice** — keeping a folder the same *is* following its versions
+    /// (F-11). What decides *own device* is the peer the person authorized as
+    /// theirs (`B-107`'s dialogue; our `A-133` position), never a string the
+    /// sender chose. ⇒ **that caller is not written yet**, which is why this is
+    /// a builder and not a policy, and why `B-103` still owns the row.
+    pub fn with_versions(&self, versions: bool) -> Share {
+        Share { versions, ..self.clone() }
     }
 
     /// Add a grantee to this share's audience, **idempotently** — the same peer
@@ -820,6 +927,8 @@ impl Share {
             // A prefix share's size is not known without walking it (§2.2).
             size: None,
             from: owner.to_string(),
+            // F-12: the person's act, so the default is NO.
+            versions: false,
         }
     }
 
@@ -855,6 +964,8 @@ impl Share {
             created_at,
             size: None,
             from: owner.to_string(),
+            // F-12: the person's act, so the default is NO.
+            versions: false,
         }
     }
 
@@ -1066,6 +1177,12 @@ pub fn share_entity(share: &Share) -> Result<Entity, String> {
         fields.push((text("note"), text(note.clone())));
     }
     fields.push((text("created_at"), uinteger(share.created_at)));
+    // F-12: emitted ONLY when the person granted it. Absent is the fail-closed
+    // reading (a live view), and an emitted `false` would collapse *they said
+    // no* into *we cannot tell* — see the field's own doc.
+    if share.versions {
+        fields.push((text("versions"), Value::Bool(true)));
+    }
 
     Entity::new(share.audience.entity_type(), to_ecf(&Value::Map(fields)))
         .map_err(|e| format!("share entity: {e}"))
@@ -1142,6 +1259,11 @@ pub fn decode_share(entity: &Entity, publisher: &str) -> Result<Share, ShareDeco
         (false, None) => Audience::self_only(),
     };
 
+    // F-12. ⚠ Absent reads `false`, and so does anything that is not the
+    // boolean `true`: a stranger's tree is untrusted input, and the one
+    // direction a malformed value must never take is *grant the versions*.
+    let versions = field("versions").and_then(|v| v.as_bool()).unwrap_or(false);
+
     Ok(Share {
         title,
         target,
@@ -1151,6 +1273,7 @@ pub fn decode_share(entity: &Entity, publisher: &str) -> Result<Share, ShareDeco
         // Never on the wire. See the struct's field docs.
         size: None,
         from: publisher.to_string(),
+        versions,
     })
 }
 
@@ -1921,6 +2044,7 @@ mod tests {
             created_at: CREATED,
             size: Some(4096),
             from: ME.to_string(),
+            versions: false, // F-12: the person's act; default NO
         }
     }
 
@@ -1934,6 +2058,7 @@ mod tests {
             created_at: CREATED,
             size: None,
             from: ME.to_string(),
+            versions: false, // F-12: the person's act; default NO
         }
     }
 
@@ -2508,7 +2633,7 @@ mod tests {
         let key = POLICY_FALLBACK_SEGMENT.to_string();
         let base = request_baseline();
 
-        let after = policy_writes_for(&[], ME, &[key.clone()], &base);
+        let after = policy_writes_for(&[], ME, std::slice::from_ref(&key), &base);
         assert_eq!(after.len(), 1);
         assert_eq!(after[0].0, key);
         assert_eq!(
@@ -2523,7 +2648,7 @@ mod tests {
         // removal verb, so reaching it is a convention question, routed rather
         // than decided here. This assertion exists so the day it is answered,
         // the answer has a test to change.
-        let unmitigated = policy_writes_for(&[], ME, &[key.clone()], &[]);
+        let unmitigated = policy_writes_for(&[], ME, std::slice::from_ref(&key), &[]);
         assert!(
             unmitigated[0].1.is_empty(),
             "today's behaviour, and the reason the baseline matters"
@@ -2978,7 +3103,7 @@ mod tests {
         // that follows it, "none required, pull-only", is delivered on a
         // substrate where a read still passes `check_permission`.
         assert!(
-            policy_entries(&[share.clone()], "MEPID", &[])
+            policy_entries(std::slice::from_ref(&share), "MEPID", &[])
                 .iter()
                 .any(|(k, g)| k == "default" && !g.is_empty()),
             "a publication is still reachable — authoring nothing would leave \
@@ -3030,7 +3155,7 @@ mod tests {
         let key = policy_keys(&alice.audience).remove(0);
 
         // Before: one grant for ALICE.
-        let before = policy_writes_for(&[alice], "MEPID", &[key.clone()], &[]);
+        let before = policy_writes_for(&[alice], "MEPID", std::slice::from_ref(&key), &[]);
         assert_eq!(before.len(), 1);
         assert_eq!(
             before[0].1.len(),
@@ -3040,7 +3165,7 @@ mod tests {
 
         // After withdrawing it, the share set is empty — but the write must
         // still happen, and it must say "granted nothing".
-        let after = policy_writes_for(&[], "MEPID", &[key.clone()], &[]);
+        let after = policy_writes_for(&[], "MEPID", std::slice::from_ref(&key), &[]);
         assert_eq!(
             after.len(),
             1,
@@ -3060,7 +3185,7 @@ mod tests {
         b.audience = Audience::Public;
         let key = "default".to_string();
 
-        let after = policy_writes_for(&[a.clone()], "MEPID", &[key.clone()], &[]);
+        let after = policy_writes_for(std::slice::from_ref(&a), "MEPID", std::slice::from_ref(&key), &[]);
         assert_eq!(after[0].1.len(), 3, "b withdrawn, a survives — all its handler entries");
         let res: Vec<String> = after[0].1.iter().flat_map(|g| g.resources.include.clone()).collect();
         assert!(

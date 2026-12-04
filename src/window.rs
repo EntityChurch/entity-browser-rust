@@ -164,6 +164,7 @@ impl Aim {
 
     /// The one fact a caller may branch on: is the window showing what was asked
     /// for?
+    #[cfg_attr(not(test), allow(dead_code))] // only its test branches on it today
     pub fn hit(self) -> bool {
         matches!(self, Aim::Aimed)
     }
@@ -1748,7 +1749,7 @@ mod tests {
                 if writer == reader {
                     continue;
                 }
-                let foreign = Entity::new(*writer, own.data.clone()).unwrap();
+                let foreign = Entity::new(writer, own.data.clone()).unwrap();
                 assert!(
                     !probe(&foreign),
                     "{reader} adopted state stamped {writer} — window ids are \

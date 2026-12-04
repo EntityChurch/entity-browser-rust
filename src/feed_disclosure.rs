@@ -198,6 +198,7 @@ mod tests {
             created_at: NOW,
             size: None,
             from: pid.clone(),
+            versions: false, // F-12: the person's act; default NO
         };
         share::publish_share(&writer, &pid, &named).expect("the share encodes");
         assert!(!is_public(&peers, &pid), "a per-peer share read as public");

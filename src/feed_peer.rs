@@ -361,6 +361,7 @@ mod live_tests {
             created_at: NOW,
             size: None,
             from: owner.to_string(),
+            versions: false, // F-12: the person's act; default NO
         };
         for (key, grants) in crate::share::policy_entries(&[share], owner, &[]) {
             let params = crate::share::build_configure_params(&key, &grants)

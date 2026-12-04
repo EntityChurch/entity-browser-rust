@@ -257,6 +257,7 @@ pub enum LegError {
 impl LegError {
     /// The detail, whichever kind this is — for the log line and the second
     /// line of a panel, never for a verdict.
+    #[cfg_attr(not(test), allow(dead_code))] // for the log line; only tests read it today
     pub fn detail(&self) -> &str {
         match self {
             LegError::NoFeed(d) | LegError::Failed(d) => d.as_str(),

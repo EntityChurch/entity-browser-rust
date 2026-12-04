@@ -13,8 +13,8 @@
 //!
 //! **Coverage today (SDK-surface checks):**
 //! - **B2** — subscribe to a sensitive-prefix pattern from a non-
-//!   operator scope fails with `403` per `GUIDE-CAPABILITIES.md` §10
-//!   + audit §2.1. Three families: capability, runtime, continuation.
+//!   operator scope fails with `403` per `GUIDE-CAPABILITIES.md` §10 +
+//!   audit §2.1. Three families: capability, runtime, continuation.
 //!   Plus a positive sanity check: non-sensitive prefixes succeed.
 //! - **R2** — execute against a dispatcher path with no registered
 //!   handler returns the 404 sync response per INBOX §3.6 option (A);

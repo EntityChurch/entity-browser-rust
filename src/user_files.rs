@@ -75,6 +75,7 @@ pub async fn keep(dispatch: &DispatchHandle, name: &str, raw: &[u8]) -> Result<F
 }
 
 /// The bytes of one of My files. Local: no peer, no connection.
+#[cfg_attr(not(test), allow(dead_code))] // only a test reads bytes back today
 pub async fn read_bytes(dispatch: &DispatchHandle, blob: &Hash) -> Result<Vec<u8>, String> {
     file_offer::read_own_in(dispatch, NAMESPACE, blob).await
 }

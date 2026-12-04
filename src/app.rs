@@ -232,33 +232,16 @@ pub struct EntityApp {
     /// boot provisions from). The watch is also what feeds the Worker-arm cache
     /// mirror for this prefix — without it `read_connectors` is silently empty.
     connectors: crate::connectors::ConnectorRegistry,
-    /// The §6.5 provisioning **this session actually booted with** — captured
-    /// once at construction and never written again.
-    ///
-    /// It is the fixed half of the reload notice: `InitParams.webrtc` is
-    /// Init-only upstream, so a selection made mid-session cannot reach the
-    /// running establisher, and the only way to tell the user their choice is
-    /// pending is to remember what we started with. Read at render against a
-    /// fresh resolve (`provisioning_drifted`).
-    ///
-    /// **Safe as a render input precisely because it never changes** — the trap
-    /// AGENTS records (a render reading in-memory state that mutates without
-    /// dirtying anything) needs a *moving* value. The moving side here is the
-    /// localStorage mirror, and its writers — the connectors prefix and the
-    /// selection path — are both watched by `ConnectorRegistry` and by the Peer
-    /// Connections window itself, so the dirty signal lives on the side that
-    /// actually moves.
-    #[cfg(target_arch = "wasm32")]
-    webrtc_booted: Option<crate::session_config::WebRtcProvisioning>,
     /// **What this session is actually running on** — the provisioning the §6.5
     /// slot was last armed from (or deliberately refused, `?webrtc_enable=0`).
     ///
-    /// Starts equal to [`Self::webrtc_booted`] and moves only when
+    /// Starts equal to what the session booted with
+    /// (`connectors::capture_booted`) and moves only when
     /// [`Self::arm_webrtc_if_provisioned`] acts, so on a profile with no slot
     /// (the Worker arm, the ephemeral fallback) it never moves and the reload
     /// notice keeps comparing against boot, which is still the truth there.
     ///
-    /// The notice used to compare against `webrtc_booted` on every arm, so
+    /// The notice used to compare against the boot capture on every arm, so
     /// adding a rendezvous node told the user *"takes effect on reload"* on the
     /// Direct arm, where late arming had already applied it — the reload people
     /// were then told to do was the one this whole mechanism exists to remove.
@@ -1927,9 +1910,7 @@ impl EntityApp {
             device_auth,
             connectors,
             #[cfg(target_arch = "wasm32")]
-            webrtc_applied: webrtc_booted.clone(),
-            #[cfg(target_arch = "wasm32")]
-            webrtc_booted,
+            webrtc_applied: webrtc_booted,
             // Filled by `new_wasm` right after this returns — the slot is built
             // in the same breath as the peer it is installed on, and threading
             // it through two builder signatures that no other caller needs would

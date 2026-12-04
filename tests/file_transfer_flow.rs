@@ -154,6 +154,7 @@ async fn dial(shared_a: &Arc<PeerShared>, addr: &str) -> String {
 /// An execute_fn bound to A's persistent shared — the pooled connection dispatch
 /// reads from (the single-`shared` discipline the SDK/app enforce). Returned as
 /// the `Arc<dyn Fn…>` `make_execute_fn` yields (directly callable).
+#[allow(clippy::type_complexity)] // spells out the Arc<dyn Fn…> make_execute_fn yields, which is what this asserts against
 fn execute_fn_for(
     shared_a: &Arc<PeerShared>,
 ) -> Arc<

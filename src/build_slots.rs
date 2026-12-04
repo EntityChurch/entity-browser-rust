@@ -232,221 +232,6 @@ pub fn shell_path(root: &Path, build_id: &str) -> PathBuf {
     root.join("builds").join(build_id).join("index.html")
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn entry(id: &str, idx: u64) -> BuildEntry {
-        BuildEntry {
-            build_id: id.into(),
-            commit: Some(format!("c{idx}")),
-            released_at: "2026-09-02T00:00:00Z".into(),
-            notes: format!("note {idx}"),
-            index: idx,
-        }
-    }
-
-    #[test]
-    fn a_new_build_lands_newest_first_and_takes_the_next_index() {
-        let mut m = BuildsManifest::default();
-        m.record(entry("aaa", 0));
-        m.record(entry("bbb", 0));
-        m.record(entry("ccc", 0));
-        assert_eq!(
-            m.builds.iter().map(|b| b.build_id.as_str()).collect::<Vec<_>>(),
-            vec!["ccc", "bbb", "aaa"]
-        );
-        assert_eq!(m.builds[0].index, 2);
-        assert_eq!(m.next_index(), 3);
-    }
-
-    /// The docs-only-commit case, which §4A.0 measured on the live fleet: two
-    /// commits, byte-identical wasm, one slot.
-    #[test]
-    fn republishing_the_same_build_id_updates_it_in_place_and_keeps_its_index() {
-        let mut m = BuildsManifest::default();
-        m.record(entry("aaa", 0));
-        m.record(entry("bbb", 0));
-        let mut again = entry("aaa", 0);
-        again.commit = Some("newer-commit".into());
-        again.notes = "docs only".into();
-        m.record(again);
-
-        assert_eq!(m.builds.len(), 2, "a republish must not add a slot");
-        let a = m.find("aaa").expect("still present");
-        assert_eq!(a.index, 0, "the index must not move for a republish");
-        assert_eq!(a.commit.as_deref(), Some("newer-commit"), "the label is refreshed");
-        assert_eq!(a.notes, "docs only");
-        assert_eq!(
-            m.builds[0].build_id, "bbb",
-            "and it must not be promoted to newest — the code did not change"
-        );
-    }
-
-    /// Pruning must not make a later publish reuse an index a client may already
-    /// hold as its anti-rollback floor.
-    #[test]
-    fn the_index_never_goes_backwards_after_entries_are_dropped() {
-        let mut m = BuildsManifest::default();
-        for id in ["a", "b", "c", "d"] {
-            m.record(entry(id, 0));
-        }
-        assert_eq!(m.next_index(), 4);
-        m.builds.truncate(1); // a prune
-        assert_eq!(
-            m.next_index(),
-            4,
-            "next_index is max+1, not len — a pruned manifest must not restart the counter"
-        );
-    }
-
-    #[test]
-    fn a_manifest_round_trips() {
-        let mut m = BuildsManifest {
-            min_rollback_index: 2,
-            ..Default::default()
-        };
-        m.record(entry("aaa", 0));
-        m.record(entry("bbb", 0));
-        let back = BuildsManifest::from_json(&m.to_json()).expect("parses");
-        assert_eq!(back, m);
-    }
-
-    /// *"There is none"* and *"there is one and I cannot read it"* decide
-    /// different things — the second must not silently restart the index.
-    #[test]
-    fn a_malformed_manifest_is_none_and_not_an_empty_one() {
-        assert!(BuildsManifest::from_json("not json").is_none());
-        assert!(BuildsManifest::from_json("{}").is_none(), "no builds key");
-        assert!(
-            BuildsManifest::from_json(r#"{"builds":[{"commit":"x"}]}"#).is_none(),
-            "an entry with no build_id fails the WHOLE manifest — a short manifest still \
-             authorizes a prune"
-        );
-        let empty = BuildsManifest::from_json(r#"{"builds":[]}"#).expect("an empty list is valid");
-        assert_eq!(empty.builds.len(), 0);
-    }
-
-    /// The floor gets the same `no-index` vs `malformed` split the `builds` array
-    /// already has, and it is the field where collapsing them is most expensive.
-    ///
-    /// **Absent** legitimately means zero — a first publish, or a publisher that
-    /// never set a floor. **Present and unreadable** establishes nothing, and
-    /// reading it as zero is not a neutral default: it is the one value that
-    /// disarms `--min-rollback-index`'s refuse-to-lower guard (which compares
-    /// against what was parsed) *and* silently rewrites the document with the
-    /// floor erased on the very next publish, no flag and no warning required.
-    /// Widening the floor's domain is the unsafe direction — AP40.
-    #[test]
-    fn a_floor_that_is_present_but_unreadable_is_malformed_not_zero() {
-        let with = |f: &str| format!(r#"{{"min_rollback_index":{f},"builds":[]}}"#);
-
-        assert_eq!(
-            BuildsManifest::from_json(&with("3")).expect("a u64 floor parses").min_rollback_index,
-            3
-        );
-        assert_eq!(
-            BuildsManifest::from_json(r#"{"builds":[]}"#).expect("absent parses").min_rollback_index,
-            0,
-            "absent is a REAL zero — a first publish must not be a hard stop"
-        );
-        assert_eq!(
-            BuildsManifest::from_json(&with("null")).expect("null parses").min_rollback_index,
-            0,
-            "an explicit null is 'no floor', the same fact as absent"
-        );
-
-        for bad in [r#""3""#, "3.5", "-1", "true", "[3]", "{}"] {
-            assert!(
-                BuildsManifest::from_json(&with(bad)).is_none(),
-                "a floor of {bad} is present and unreadable — that must fail the WHOLE \
-                 manifest, not silently become 0 and let the next publish erase it"
-            );
-        }
-    }
-
-    #[test]
-    fn unknown_fields_are_tolerated_so_an_older_publisher_can_read_a_newer_document() {
-        let doc = r#"{"min_rollback_index":1,"tomorrows_field":true,
-            "builds":[{"build_id":"aaa","commit":"c","released_at":"t","notes":"n",
-                       "index":0,"something_new":42}]}"#;
-        let m = BuildsManifest::from_json(doc).expect("parses");
-        assert_eq!(m.builds.len(), 1);
-        assert_eq!(m.min_rollback_index, 1);
-    }
-
-    /// A pruned shell must not be left named in the manifest.
-    ///
-    /// `builds.json` is the slot list C14 renders as *"Boot this version"*. An
-    /// entry whose shell has been removed is a button that 404s at exactly the
-    /// moment someone is falling back — and at that URL none of our code runs,
-    /// so C10's attempt counter can only heal it on a later visit to `/`. The
-    /// index must survive the drop, because `retained` keeps the newest and
-    /// `next_index` is max+1.
-    #[test]
-    fn dropping_pruned_entries_keeps_the_index_and_leaves_no_name_without_a_shell() {
-        let mut m = BuildsManifest::default();
-        for id in ["a", "b", "c", "d"] {
-            m.record(entry(id, 0));
-        }
-        assert_eq!(m.next_index(), 4);
-
-        // What `run` does under `--prune` with keep=2.
-        let keep_ids: BTreeSet<String> = m.retained(2).into_iter().collect();
-        assert_eq!(keep_ids.len(), 2, "the two newest");
-        m.builds.retain(|b| keep_ids.contains(&b.build_id));
-
-        assert_eq!(
-            m.builds.iter().map(|b| b.build_id.as_str()).collect::<Vec<_>>(),
-            vec!["d", "c"],
-            "only the shells that still exist may be named"
-        );
-        assert!(m.find("a").is_none() && m.find("b").is_none(), "a pruned shell is un-named");
-        assert_eq!(
-            m.next_index(),
-            4,
-            "dropping the OLDEST entries cannot move the counter — the max is what survives"
-        );
-        assert!(
-            BuildsManifest::from_json(&m.to_json()).expect("round-trips").find("a").is_none(),
-            "and the document written to disk carries the drop, not just the in-memory copy"
-        );
-    }
-
-    #[test]
-    fn retained_is_newest_first_and_capped() {
-        let mut m = BuildsManifest::default();
-        for id in ["a", "b", "c", "d"] {
-            m.record(entry(id, 0));
-        }
-        assert_eq!(m.retained(3), vec!["d", "c", "b"]);
-        assert_eq!(m.retained(99).len(), 4, "keep larger than the list is not an error");
-    }
-
-    #[test]
-    fn a_shells_asset_references_are_found_however_they_are_quoted() {
-        let html = r#"<html><head>
-            <link rel="preload" href="/entity-browser-ee8896686ebf0754_bg.wasm">
-            <script type="module" src='./entity-browser-ee8896686ebf0754.js'></script>
-            <script>var w = "entity-worker.js";</script>
-            <img src="/logo.png">
-        </head></html>"#;
-        let a = assets_named_by(html);
-        assert!(a.contains("entity-browser-ee8896686ebf0754_bg.wasm"));
-        assert!(a.contains("entity-browser-ee8896686ebf0754.js"));
-        assert!(a.contains("entity-worker.js"), "the worker pair is named too and is NOT hashed");
-        assert!(!a.iter().any(|p| p.ends_with(".png")), "only code assets are the prune hazard");
-    }
-
-    #[test]
-    fn shell_path_is_the_documented_location() {
-        assert_eq!(
-            shell_path(Path::new("/tmp/dist"), "abc123"),
-            Path::new("/tmp/dist/builds/abc123/index.html")
-        );
-    }
-}
-
 // ===========================================================================
 // The verb — `entity-browser builds <DIR> [flags]`
 // ===========================================================================
@@ -737,4 +522,219 @@ fn prune_shells(
         removed.push(name);
     }
     Ok(removed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(id: &str, idx: u64) -> BuildEntry {
+        BuildEntry {
+            build_id: id.into(),
+            commit: Some(format!("c{idx}")),
+            released_at: "2026-09-02T00:00:00Z".into(),
+            notes: format!("note {idx}"),
+            index: idx,
+        }
+    }
+
+    #[test]
+    fn a_new_build_lands_newest_first_and_takes_the_next_index() {
+        let mut m = BuildsManifest::default();
+        m.record(entry("aaa", 0));
+        m.record(entry("bbb", 0));
+        m.record(entry("ccc", 0));
+        assert_eq!(
+            m.builds.iter().map(|b| b.build_id.as_str()).collect::<Vec<_>>(),
+            vec!["ccc", "bbb", "aaa"]
+        );
+        assert_eq!(m.builds[0].index, 2);
+        assert_eq!(m.next_index(), 3);
+    }
+
+    /// The docs-only-commit case, which §4A.0 measured on the live fleet: two
+    /// commits, byte-identical wasm, one slot.
+    #[test]
+    fn republishing_the_same_build_id_updates_it_in_place_and_keeps_its_index() {
+        let mut m = BuildsManifest::default();
+        m.record(entry("aaa", 0));
+        m.record(entry("bbb", 0));
+        let mut again = entry("aaa", 0);
+        again.commit = Some("newer-commit".into());
+        again.notes = "docs only".into();
+        m.record(again);
+
+        assert_eq!(m.builds.len(), 2, "a republish must not add a slot");
+        let a = m.find("aaa").expect("still present");
+        assert_eq!(a.index, 0, "the index must not move for a republish");
+        assert_eq!(a.commit.as_deref(), Some("newer-commit"), "the label is refreshed");
+        assert_eq!(a.notes, "docs only");
+        assert_eq!(
+            m.builds[0].build_id, "bbb",
+            "and it must not be promoted to newest — the code did not change"
+        );
+    }
+
+    /// Pruning must not make a later publish reuse an index a client may already
+    /// hold as its anti-rollback floor.
+    #[test]
+    fn the_index_never_goes_backwards_after_entries_are_dropped() {
+        let mut m = BuildsManifest::default();
+        for id in ["a", "b", "c", "d"] {
+            m.record(entry(id, 0));
+        }
+        assert_eq!(m.next_index(), 4);
+        m.builds.truncate(1); // a prune
+        assert_eq!(
+            m.next_index(),
+            4,
+            "next_index is max+1, not len — a pruned manifest must not restart the counter"
+        );
+    }
+
+    #[test]
+    fn a_manifest_round_trips() {
+        let mut m = BuildsManifest {
+            min_rollback_index: 2,
+            ..Default::default()
+        };
+        m.record(entry("aaa", 0));
+        m.record(entry("bbb", 0));
+        let back = BuildsManifest::from_json(&m.to_json()).expect("parses");
+        assert_eq!(back, m);
+    }
+
+    /// *"There is none"* and *"there is one and I cannot read it"* decide
+    /// different things — the second must not silently restart the index.
+    #[test]
+    fn a_malformed_manifest_is_none_and_not_an_empty_one() {
+        assert!(BuildsManifest::from_json("not json").is_none());
+        assert!(BuildsManifest::from_json("{}").is_none(), "no builds key");
+        assert!(
+            BuildsManifest::from_json(r#"{"builds":[{"commit":"x"}]}"#).is_none(),
+            "an entry with no build_id fails the WHOLE manifest — a short manifest still \
+             authorizes a prune"
+        );
+        let empty = BuildsManifest::from_json(r#"{"builds":[]}"#).expect("an empty list is valid");
+        assert_eq!(empty.builds.len(), 0);
+    }
+
+    /// The floor gets the same `no-index` vs `malformed` split the `builds` array
+    /// already has, and it is the field where collapsing them is most expensive.
+    ///
+    /// **Absent** legitimately means zero — a first publish, or a publisher that
+    /// never set a floor. **Present and unreadable** establishes nothing, and
+    /// reading it as zero is not a neutral default: it is the one value that
+    /// disarms `--min-rollback-index`'s refuse-to-lower guard (which compares
+    /// against what was parsed) *and* silently rewrites the document with the
+    /// floor erased on the very next publish, no flag and no warning required.
+    /// Widening the floor's domain is the unsafe direction — AP40.
+    #[test]
+    fn a_floor_that_is_present_but_unreadable_is_malformed_not_zero() {
+        let with = |f: &str| format!(r#"{{"min_rollback_index":{f},"builds":[]}}"#);
+
+        assert_eq!(
+            BuildsManifest::from_json(&with("3")).expect("a u64 floor parses").min_rollback_index,
+            3
+        );
+        assert_eq!(
+            BuildsManifest::from_json(r#"{"builds":[]}"#).expect("absent parses").min_rollback_index,
+            0,
+            "absent is a REAL zero — a first publish must not be a hard stop"
+        );
+        assert_eq!(
+            BuildsManifest::from_json(&with("null")).expect("null parses").min_rollback_index,
+            0,
+            "an explicit null is 'no floor', the same fact as absent"
+        );
+
+        for bad in [r#""3""#, "3.5", "-1", "true", "[3]", "{}"] {
+            assert!(
+                BuildsManifest::from_json(&with(bad)).is_none(),
+                "a floor of {bad} is present and unreadable — that must fail the WHOLE \
+                 manifest, not silently become 0 and let the next publish erase it"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_fields_are_tolerated_so_an_older_publisher_can_read_a_newer_document() {
+        let doc = r#"{"min_rollback_index":1,"tomorrows_field":true,
+            "builds":[{"build_id":"aaa","commit":"c","released_at":"t","notes":"n",
+                       "index":0,"something_new":42}]}"#;
+        let m = BuildsManifest::from_json(doc).expect("parses");
+        assert_eq!(m.builds.len(), 1);
+        assert_eq!(m.min_rollback_index, 1);
+    }
+
+    /// A pruned shell must not be left named in the manifest.
+    ///
+    /// `builds.json` is the slot list C14 renders as *"Boot this version"*. An
+    /// entry whose shell has been removed is a button that 404s at exactly the
+    /// moment someone is falling back — and at that URL none of our code runs,
+    /// so C10's attempt counter can only heal it on a later visit to `/`. The
+    /// index must survive the drop, because `retained` keeps the newest and
+    /// `next_index` is max+1.
+    #[test]
+    fn dropping_pruned_entries_keeps_the_index_and_leaves_no_name_without_a_shell() {
+        let mut m = BuildsManifest::default();
+        for id in ["a", "b", "c", "d"] {
+            m.record(entry(id, 0));
+        }
+        assert_eq!(m.next_index(), 4);
+
+        // What `run` does under `--prune` with keep=2.
+        let keep_ids: BTreeSet<String> = m.retained(2).into_iter().collect();
+        assert_eq!(keep_ids.len(), 2, "the two newest");
+        m.builds.retain(|b| keep_ids.contains(&b.build_id));
+
+        assert_eq!(
+            m.builds.iter().map(|b| b.build_id.as_str()).collect::<Vec<_>>(),
+            vec!["d", "c"],
+            "only the shells that still exist may be named"
+        );
+        assert!(m.find("a").is_none() && m.find("b").is_none(), "a pruned shell is un-named");
+        assert_eq!(
+            m.next_index(),
+            4,
+            "dropping the OLDEST entries cannot move the counter — the max is what survives"
+        );
+        assert!(
+            BuildsManifest::from_json(&m.to_json()).expect("round-trips").find("a").is_none(),
+            "and the document written to disk carries the drop, not just the in-memory copy"
+        );
+    }
+
+    #[test]
+    fn retained_is_newest_first_and_capped() {
+        let mut m = BuildsManifest::default();
+        for id in ["a", "b", "c", "d"] {
+            m.record(entry(id, 0));
+        }
+        assert_eq!(m.retained(3), vec!["d", "c", "b"]);
+        assert_eq!(m.retained(99).len(), 4, "keep larger than the list is not an error");
+    }
+
+    #[test]
+    fn a_shells_asset_references_are_found_however_they_are_quoted() {
+        let html = r#"<html><head>
+            <link rel="preload" href="/entity-browser-ee8896686ebf0754_bg.wasm">
+            <script type="module" src='./entity-browser-ee8896686ebf0754.js'></script>
+            <script>var w = "entity-worker.js";</script>
+            <img src="/logo.png">
+        </head></html>"#;
+        let a = assets_named_by(html);
+        assert!(a.contains("entity-browser-ee8896686ebf0754_bg.wasm"));
+        assert!(a.contains("entity-browser-ee8896686ebf0754.js"));
+        assert!(a.contains("entity-worker.js"), "the worker pair is named too and is NOT hashed");
+        assert!(!a.iter().any(|p| p.ends_with(".png")), "only code assets are the prune hazard");
+    }
+
+    #[test]
+    fn shell_path_is_the_documented_location() {
+        assert_eq!(
+            shell_path(Path::new("/tmp/dist"), "abc123"),
+            Path::new("/tmp/dist/builds/abc123/index.html")
+        );
+    }
 }

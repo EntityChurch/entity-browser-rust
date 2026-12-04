@@ -78,6 +78,7 @@ pub struct StartablePeer {
 /// [`ChatMessage`]: super::model::ChatMessage
 pub struct ChatMessageView {
     /// The authoritative author peer-id (the path authority, not the body field).
+    #[cfg_attr(not(test), allow(dead_code))] // the authority the renderer must not re-derive; only tests read it today
     pub author: String,
     /// Human-friendly byline: the author's label if known, else a short id
     /// (`views::display_name`). What the renderer paints — never the raw id.

@@ -45,7 +45,6 @@
 //! get nothing, and cannot tell whether the deployment has no music apps or the
 //! filter is broken. Counts ride along for the same reason.
 
-use super::format::AppEntry;
 use super::paths;
 
 /// The coarse chip an entry belongs to. Stable keys — persisted as the selected
@@ -269,6 +268,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::apps::format::AppEntry;
 
     fn entry(id: &str, category: Option<&str>) -> AppEntry {
         AppEntry {
@@ -477,7 +477,7 @@ mod tests {
         let entries: Vec<(&str, Option<&str>)> = corpus
             .iter()
             .flat_map(|(ty, cat, n)| {
-                std::iter::repeat((paths::set_for_type(ty), Some(*cat))).take(*n)
+                std::iter::repeat_n((paths::set_for_type(ty), Some(*cat)), *n)
             })
             .collect();
         assert_eq!(entries.len(), 55, "the measured corpus is 55 releases");

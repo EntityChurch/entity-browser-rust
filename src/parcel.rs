@@ -224,6 +224,7 @@ impl Boundary {
     /// bounding box — and this converts it into the fraction of the *parent*
     /// that [`Parcel::resize`] wants. A zero-extent area (a degenerate parcel,
     /// or a surface not laid out yet) yields `None` rather than an infinity.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)] // deliberate: a NaN must take the early return, which the flipped comparison would not
     pub fn pos_from_surface(&self, along: f64) -> Option<f64> {
         let (origin, extent) = match self.presentation {
             Presentation::Row => (self.area.x, self.area.w),
@@ -1180,9 +1181,8 @@ mod tests {
                 assert!(p.remove_slot(index), "step {step}: remove {index} of {n}");
             } else {
                 let dir = Dir::ALL[rnd() % 4];
-                assert_eq!(
+                assert!(
                     p.split_slot(index, dir).is_some(),
-                    true,
                     "step {step}: split {index} of {n}"
                 );
             }
@@ -1596,7 +1596,7 @@ mod tests {
             let n = p.slot_count();
             deepest = deepest.max(n);
             match rnd() % 6 {
-                0 | 1 | 2 => {
+                0..=2 => {
                     p.split_slot(rnd() % n, Dir::ALL[rnd() % 4]);
                 }
                 3 => {

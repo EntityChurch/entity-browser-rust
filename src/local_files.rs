@@ -99,10 +99,12 @@ pub fn share_path(name: &str) -> String {
 
 // ── the vocabulary, theirs ───────────────────────────────────────────────────
 
+pub use entity_local_files::{DirectoryData, DirectoryEntryData, FileData, TYPE_DIRECTORY};
+// The rest of the type tags are read only by the tests that pin the vocabulary.
+#[cfg(test)]
 pub use entity_local_files::{
-    DeletedData, DirectoryData, DirectoryEntryData, FileData, RootConfigData, WatchRequestData,
-    WatcherConfigData, WriteRequestData, TYPE_DELETED, TYPE_DIRECTORY, TYPE_DIRECTORY_ENTRY,
-    TYPE_FILE, TYPE_ROOT_CONFIG, TYPE_WATCHER_CONFIG, TYPE_WATCH_REQUEST, TYPE_WRITE_REQUEST,
+    TYPE_DELETED, TYPE_DIRECTORY_ENTRY, TYPE_FILE, TYPE_ROOT_CONFIG, TYPE_WATCHER_CONFIG,
+    TYPE_WATCH_REQUEST, TYPE_WRITE_REQUEST,
 };
 
 // ── the READ half — ✅ `K-15` LANDED, and what stayed is a POLICY not a decoder ─

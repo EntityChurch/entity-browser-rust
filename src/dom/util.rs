@@ -204,8 +204,8 @@ fn call_consuming_promise(target: &wasm_bindgen::JsValue, names: &[&str]) -> boo
 /// **The whole point is the return type.** `HTMLElement::click()` on a hidden
 /// file input is fire-and-forget: if the engine declines to open a chooser
 /// there is no dialog, no `change` event, no exception and no console entry —
-/// which is exactly how this was reported from Android/Firefox, *"a broken ass
-/// button"* that works on desktop. `showPicker()` throws instead
+/// which is exactly how this was reported from Android/Firefox: a button that
+/// did nothing there and works on desktop. `showPicker()` throws instead
 /// (`NotAllowedError` without transient activation, `InvalidStateError`,
 /// `SecurityError`), so the same failure arrives as a sentence we can put on
 /// screen. It is also the API specified for programmatic opening, where
@@ -528,16 +528,6 @@ pub fn set_mode_class(mode_class: &str, mode_label: &str) {
     }
     if let Some(display) = get_element_by_id("mode-display") {
         set_text(&display, mode_label);
-    }
-}
-
-/// Update the status-bar live status text (`#mode-display`) — the
-/// at-a-glance summary (open windows · peers · durability). The caller
-/// guards on a change first, so this only writes to the DOM on a real
-/// delta rather than every frame.
-pub fn set_status_text(text: &str) {
-    if let Some(display) = get_element_by_id("mode-display") {
-        set_text(&display, text);
     }
 }
 

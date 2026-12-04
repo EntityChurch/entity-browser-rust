@@ -42,7 +42,7 @@ use entity_entity::Entity;
 use entity_hash::Hash;
 use entity_store::{ContentStore, MemoryContentStore};
 
-use super::format::{AssetPayload, SiteAsset, CANONICAL_CHUNK_SIZE, INLINE_PAYLOAD_MAX};
+use super::format::{AssetPayload, SiteAsset, CANONICAL_CHUNK_SIZE};
 use crate::embed::EmbedPayload;
 
 /// One staged asset: the wire entity's contents, plus the content-store
@@ -52,6 +52,7 @@ use crate::embed::EmbedPayload;
 /// itself — and holds the `system/content/blob` plus every
 /// `system/content/chunk` for a pointer one.
 #[derive(Debug, Clone)]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))] // native-only: built by stage(), for the ingest paths
 pub struct StagedAsset {
     pub asset: SiteAsset,
     /// The blob and its chunks, blob **first**. Order is not load-bearing for
@@ -61,7 +62,7 @@ pub struct StagedAsset {
 }
 
 /// Stage `bytes` as a site asset: the **inline arm inside
-/// `1..=`[`INLINE_PAYLOAD_MAX`]**, the pointer arm everywhere else.
+/// `1..=`[`INLINE_PAYLOAD_MAX`](super::format::INLINE_PAYLOAD_MAX)**, the pointer arm everywhere else.
 ///
 /// **A range, not a ceiling.** `inline-payload` is `bstr .size (1..16384)`, so
 /// 16,384 is the last conformant inline size *and* zero is not a conformant
@@ -78,6 +79,7 @@ pub struct StagedAsset {
 /// the divergence §6.1 exists to prevent, and the one legitimate consumer of
 /// a *different* size (`blob_chunk_size`, re-chunking someone else's blob
 /// against its own recorded parameters) is a read path, not this one.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))] // native-only: content_site::ingest and feed_ingest stage assets
 pub fn stage(
     media_type: impl Into<String>,
     bytes: Vec<u8>,
@@ -175,6 +177,7 @@ pub fn chunk_hashes_of(blob: &Entity) -> Result<Vec<Hash>, String> {
 /// Resolve an asset against a **slice of content entities** — the shape a
 /// self-contained site carries (`read::OwnedSite::content`, and what an
 /// `.entsite` bundle will hold).
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))] // native-only: static_export reads a self-contained site
 pub fn resolve_from(asset: &SiteAsset, content: &[Entity]) -> Result<Vec<u8>, ResolveError> {
     resolve(asset, |h| content.iter().find(|e| &e.content_hash == h).cloned())
 }
@@ -341,6 +344,7 @@ where
 
 /// [`resolve`] against a real content store — the publisher and Direct-arm
 /// browser shape.
+#[cfg_attr(not(test), allow(dead_code))] // only tests and test fixtures resolve against a store today
 pub fn resolve_in(asset: &SiteAsset, store: &Arc<dyn ContentStore>) -> Result<Vec<u8>, ResolveError> {
     resolve(asset, |h| store.get(h))
 }
@@ -348,6 +352,7 @@ pub fn resolve_in(asset: &SiteAsset, store: &Arc<dyn ContentStore>) -> Result<Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::content_site::format::INLINE_PAYLOAD_MAX;
 
     fn store() -> Arc<dyn ContentStore> {
         Arc::new(MemoryContentStore::new())

@@ -728,7 +728,7 @@ pub(crate) mod fixture {
         /// real content hotfix does (it does not prune), and the reason a stale
         /// cached copy still resolves instead of 404-ing.
         pub(crate) fn publish(&mut self, tree_path: &str, ent: &Entity) {
-            let h = ent.content_hash.clone();
+            let h = ent.content_hash;
             // content body = bare 2-key hashable pre-image (Go EncodeHashable parity).
             self.put(content_url(&self.origin, &h), entity_ecf::ecf_for_hash(&ent.entity_type, &ent.data));
             // .bin = bare 2-key system/hash pointer, data = CBOR bstr of 33 bytes.

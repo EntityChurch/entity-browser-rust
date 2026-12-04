@@ -68,7 +68,7 @@ fn blob_hash() -> Hash {
     let mut digest = [0u8; 32];
     digest[0..4].copy_from_slice(&[0xd0, 0xc5, 0x1e, 0x17]);
     digest[31] = 1;
-    Hash::new(0, &digest)
+    Hash::new(0, digest)
 }
 
 /// The fixture, as `(name, why it is here, share)`.
@@ -92,6 +92,7 @@ fn rows() -> Vec<(&'static str, &'static str, Share)> {
                 created_at: 1_757_462_400_000,
                 size: None,
                 from: PUBLISHER.into(),
+                versions: false, // F-12: the person's act; default NO
             },
         ),
         (
@@ -108,6 +109,7 @@ fn rows() -> Vec<(&'static str, &'static str, Share)> {
                 created_at: 1_757_466_000_000,
                 size: None,
                 from: PUBLISHER.into(),
+                versions: false, // F-12: the person's act; default NO
             },
         ),
         (
@@ -131,6 +133,7 @@ fn rows() -> Vec<(&'static str, &'static str, Share)> {
                 created_at: 1_757_469_600_000,
                 size: None,
                 from: PUBLISHER.into(),
+                versions: false, // F-12: the person's act; default NO
             },
         ),
         (
@@ -150,6 +153,7 @@ fn rows() -> Vec<(&'static str, &'static str, Share)> {
                 created_at: 1_757_473_200_000,
                 size: None,
                 from: PUBLISHER.into(),
+                versions: false, // F-12: the person's act; default NO
             },
         ),
         (
@@ -166,6 +170,7 @@ fn rows() -> Vec<(&'static str, &'static str, Share)> {
                 created_at: 1_757_476_800_000,
                 size: None,
                 from: PUBLISHER.into(),
+                versions: false, // F-12: the person's act; default NO
             },
         ),
     ]

@@ -974,7 +974,7 @@ mod tests {
         let data = entity_ecf::to_ecf(&Value::Map(vec![
             (
                 Value::Text("content_namespace".into()),
-                entity_ecf::text(&format!("/{me}/system/content")),
+                entity_ecf::text(format!("/{me}/system/content")),
             ),
             (Value::Text("entries".into()), Value::Array(entries)),
         ]));

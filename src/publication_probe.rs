@@ -481,8 +481,8 @@ mod tests {
     /// publisher's key set to answer a yes/no.
     #[test]
     fn the_probe_budget_is_tighter_than_a_browse() {
-        assert!(PROBE_BUDGET.max_nodes < DEFAULT_ENUMERATION_BUDGET.max_nodes);
-        assert!(PROBE_BUDGET.max_keys < DEFAULT_ENUMERATION_BUDGET.max_keys);
+        const { assert!(PROBE_BUDGET.max_nodes < DEFAULT_ENUMERATION_BUDGET.max_nodes) };
+        const { assert!(PROBE_BUDGET.max_keys < DEFAULT_ENUMERATION_BUDGET.max_keys) };
     }
 
     /// ⭐ **A node budget at or below the trie's branching factor is starved by

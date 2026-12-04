@@ -1568,7 +1568,7 @@ mod tests {
             let mut rest = *src;
             while let Some(pos) = rest.find("var(--site") {
                 rest = &rest[pos + 4..]; // past "var("
-                let end = rest.find(|c: char| c == ',' || c == ')').unwrap_or(rest.len());
+                let end = rest.find([',', ')']).unwrap_or(rest.len());
                 let token = rest[..end].trim();
                 // Only the fallback-bearing usages (have a `,`); generated blocks
                 // aren't in source, so every source usage should carry a fallback.

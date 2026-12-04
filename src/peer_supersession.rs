@@ -181,6 +181,7 @@ fn resolve_in(map: &BTreeMap<String, String>, peer_id: &str) -> String {
 ///
 /// An empty `publisher` is not an answer and drops nothing — see the module note
 /// on absence of evidence.
+#[cfg_attr(not(test), allow(dead_code))] // the undeclared form; product code passes the declared map
 pub fn stale_against(map: &BTreeMap<String, String>, publisher: &str) -> Vec<String> {
     stale_against_declared(map, publisher, &BTreeMap::new())
 }

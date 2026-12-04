@@ -411,6 +411,38 @@ impl WorkerPeerStore {
         }
     }
 
+    /// The same roster keyed by **binding** — the dispatch key (core §6.6).
+    /// `WireHandlerInfo.binding` is filled by the host from
+    /// `discover_handler_bindings()` since PROTOCOL_VERSION=14 (`K-29`,
+    /// `entity-core-rust` `beb1324`), so this is the Worker twin of
+    /// `EntitySDK::discover_handler_bindings`, not a reconstruction.
+    pub fn discover_handler_bindings(
+        &self,
+        peer_id: String,
+    ) -> impl std::future::Future<Output = Result<crate::composition::Bindings, String>> + 'static
+    {
+        let proxy = self.proxy.clone();
+        async move {
+            let wire = proxy
+                .discover_handlers(peer_id)
+                .await
+                .map_err(|e| format!("proxy.discover_handlers: {e:?}"))?;
+            Ok(wire
+                .into_iter()
+                .map(|w| {
+                    (
+                        w.binding,
+                        entity_sdk::HandlerInfo {
+                            pattern: w.pattern,
+                            name: w.name,
+                            operations: w.operations,
+                        },
+                    )
+                })
+                .collect())
+        }
+    }
+
     /// Create a new peer inside the worker. Awaits the proxy round
     /// trip, then registers the new peer in the main-thread mirror
     /// so palette / peer-selector reads pick it up immediately.
@@ -585,6 +617,23 @@ impl WorkerPeerStore {
         }
     }
 
+    /// `connect:renew` inside the worker (PROTOCOL_VERSION=15) — the Worker
+    /// twin of `entity_peer::remote::renew_held_grant`. The renewed token's
+    /// hash, hex.
+    pub fn renew_peer(
+        &self,
+        peer_id: String,
+        remote_peer_id: String,
+    ) -> impl std::future::Future<Output = Result<String, String>> + 'static {
+        let proxy = self.proxy.clone();
+        async move {
+            proxy
+                .renew_peer(peer_id, remote_peer_id)
+                .await
+                .map_err(|e| format!("proxy.renew_peer: {e:?}"))
+        }
+    }
+
     /// Awaitable write. Returns a future that resolves only after the
     /// proxy's per-prefix mirror reflects the new entity (or after the
     /// timeout elapses). Use this when an action handler must transition
@@ -704,12 +753,8 @@ impl WorkerPeerStore {
     /// the dirty flag on each notification. When the SubHandle drops
     /// (window close), `NotifyChannel.next().await` returns `None` and
     /// the task exits.
-    pub fn watch_prefix(&self, watch: &mut WindowWatch, peer_id: String, prefix: String) {
-        self.watch_prefix_gated(watch, peer_id, prefix, None);
-    }
-
-    /// [`watch_prefix`](Self::watch_prefix) whose **dirty-marking** is
-    /// conditional on `gate`. The `observe` subscription is registered either
+    ///
+    /// The **dirty-marking** is conditional on `gate`. The `observe` subscription is registered either
     /// way, so the cache mirror keeps filling for this prefix even while the
     /// gate is closed — which is the whole point (see
     /// [`crate::window_watch::RebuildGate`]).

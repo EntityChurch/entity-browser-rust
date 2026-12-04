@@ -427,10 +427,6 @@ impl EntityTreeModel {
             .map(|e| EntityTreeState::from_entity(&e))
     }
 
-    fn read_window_state(&self, peers: &Peers) -> EntityTreeState {
-        self.read_window_state_opt(peers).unwrap_or_default()
-    }
-
     fn persist_state(&self, peers: &Peers) {
         let entity = {
             let inner = self.inner.lock().unwrap();

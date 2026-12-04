@@ -370,6 +370,7 @@ pub async fn gather_timeline(
 /// `prior` is what this gatherer already published for this subject; `&[]` is a
 /// first gather. See [`gather_from_origin`]'s ⚠ for why the CLI passes `&[]`
 /// today and what that costs.
+#[allow(clippy::result_large_err)] // Err carries two inline 66-byte Hashes; returned once per gather plan, boxing would churn every match site
 pub fn plan_from_rows(
     gatherer: &str,
     author: &str,

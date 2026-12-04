@@ -571,8 +571,7 @@ async fn bootstrap_multi_signer_rejected_phase1() {
     use entity_sdk::{BootstrapOptions, SdkError};
 
     let ctx = make_ctx();
-    let mut opts = BootstrapOptions::default();
-    opts.quorum_threshold = 2;
+    let opts = BootstrapOptions { quorum_threshold: 2, ..BootstrapOptions::default() };
 
     let err = ctx
         .identity()

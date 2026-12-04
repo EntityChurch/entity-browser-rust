@@ -64,6 +64,7 @@ impl FreezeVerdict {
     /// Stated **positively** on purpose: a `!matches!(self, Freeze)` spelling
     /// would silently absorb every variant added later into "suppressed", which
     /// is the same defect `AppServerView::is_serving` shipped one subsystem over.
+    #[cfg_attr(not(test), allow(dead_code))] // only its variant-sweep test reads it today
     pub fn is_freeze(self) -> bool {
         matches!(self, FreezeVerdict::Freeze)
     }

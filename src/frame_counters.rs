@@ -21,11 +21,6 @@ thread_local! {
 const LOG_THRESHOLD: u32 = 1;
 
 #[inline]
-pub fn bump_get_entity() {
-    GET_ENTITY.with(|c| c.set(c.get() + 1));
-}
-
-#[inline]
 pub fn bump_tree_listing() {
     TREE_LISTING.with(|c| c.set(c.get() + 1));
 }

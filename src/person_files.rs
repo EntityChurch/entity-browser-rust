@@ -19,6 +19,38 @@
 //! own read-back gate, and the cheap half is this one: **the records are
 //! expressible before anything is migrated.**
 //!
+//! ## ⛔⛔ VOCABULARY — *versioning* is `EXTENSION-REVISION`; *history* is a DIFFERENT EXTENSION
+//!
+//! **Read this before naming anything in here, because this module got it wrong
+//! once and shipped it** (2026-11-10, corrected by the operator the same day).
+//! Two independent extensions, and `EXTENSION-HISTORY` §8.3 says so in as many
+//! words: *"A peer can have history without versioning (local audit and undo).
+//! A peer can have versioning without history (collaboration without per-write
+//! audit). **They're independent extensions** sharing the emit pathway as the
+//! integration point."*
+//!
+//! | | what it is | ops | what it is FOR |
+//! |---|---|---|---|
+//! | **versioning** — `EXTENSION-REVISION` | version entries: **multi-path snapshots with a parent DAG** over a *prefix* | `config` · `commit` · `log` · `fetch` · `fetch-entities` · `merge` · `pull` … (20) | keeping a folder the same on two devices — F-11, `pull`, sync |
+//! | **history** — `EXTENSION-HISTORY` | a **per-path transition chain**: who, when, under what capability, grouped by `chain_id` | **`query` · `rollback`** (two) | local audit, and **undo / redo** |
+//!
+//! ⇒ **What this module switches on is VERSIONING** ([`enable_versioning`]).
+//! `system/history` is **not installed here and is not called** — so *undo* is
+//! not a thing this file provides, and [`VersioningState`] is not a claim about
+//! one. ⚠ `EXTENSION-HISTORY` §8.1 is the bridge worth knowing: between two
+//! version entries, history is what says *which paths changed, by whom, under
+//! what authority* — so the two compose, and neither substitutes for the other.
+//!
+//! ⚠⚠ **And the collision is partly inherited, which is why it is written down
+//! rather than just fixed.** `APP-CONVENTION-FILES` F-7 calls an
+//! `auto_version` revision config *"a history"*, and F-12 calls a
+//! `system/revision` `fetch` + `fetch-entities` grant *"the **history**
+//! grant"* — while the extension named HISTORY is independent of both. Where
+//! this file says *history* (the F-7 attachment list, and [`needs_rebind`]'s
+//! note) it is **quoting the convention**, not naming the extension. Routed to
+//! arch, because a host reading F-12 cannot tell which extension it must
+//! install.
+//!
 //! ## The rules this file is the enforcement point for
 //!
 //! | rule | here |
@@ -346,7 +378,7 @@ impl FileRecord {
         let value = body_of(entity, FILE_TYPE)?;
         let content = field(&value, "content")
             .ok_or_else(|| "file record has no content".to_string())
-            .and_then(|v| entity_local_files::types::decode_hash_record(v))?;
+            .and_then(entity_local_files::types::decode_hash_record)?;
         let size = field(&value, "size")
             .and_then(entity_local_files::types::value_to_u64)
             .ok_or_else(|| "file record has no size".to_string())?;
@@ -362,6 +394,7 @@ impl FileRecord {
 /// F-5's empty-directory record — **no fields**. Bound at a directory's path
 /// only to hold a directory with nothing in it; a reader treats a recorded
 /// directory and an inferred one as the same directory.
+#[cfg_attr(not(test), allow(dead_code))] // next feature's building block; tests exercise it today
 pub fn directory_entity() -> Result<Entity, String> {
     Entity::new(DIRECTORY_TYPE, to_ecf(&Value::Map(vec![]))).map_err(|e| e.to_string())
 }
@@ -575,22 +608,336 @@ pub fn display_labels(folders: &[FolderEntry]) -> Vec<(String, String)> {
 
 /// Create a folder: mint an id, bind the label record inside the prefix, and
 /// return the id. **The person's act** (F-1).
-pub async fn create_folder(dispatch: &DispatchHandle, label: &str) -> Result<String, String> {
+pub async fn create_folder(dispatch: &DispatchHandle, label: &str) -> Result<FolderCreated, String> {
     let label = label.trim();
     if label.is_empty() {
         return Err("a folder needs a name".into());
     }
     let id = mint_folder_id();
     let peer_id = dispatch.local_peer_id();
+
+    // ⭐⭐ **The config comes BEFORE the record, and the order is the design.**
+    // `folder_record_path` is INSIDE `folder_prefix` (F-1, *"so it travels with
+    // the folder"*), so configuring first makes the label's own write the
+    // folder's **first version**. The other order leaves `.folder` outside
+    // versioning, and a `pull` would then deliver a folder with no name — the
+    // defect would show up two increments away, on another device, as an
+    // untitled folder.
+    let versioning = enable_versioning(dispatch, &id).await;
+
     dispatch
         .put(folder_record_path(&peer_id, &id), Folder { label: label.to_string() }.to_entity()?)
         .await?;
-    Ok(id)
+    Ok(FolderCreated { id, versioning })
+}
+
+/// What [`create_folder`] made, and **whether its versioning is on** (`B-103`
+/// increment 0).
+///
+/// ⛔ **Two fields rather than one id, because the degraded mode has to have a
+/// surface.** `F1` of the Feature Doctrine: *a state with no surface is an
+/// observability violation by construction.* A folder whose `revision:config`
+/// was refused is a **working folder that keeps no versions** — F-12 has a name for
+/// what a reader of one gets (*a live view*) — so the creation succeeds, and the
+/// caller is told what it does not have.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderCreated {
+    /// The folder id, as [`mint_folder_id`] minted it.
+    pub id: String,
+    /// Whether `auto_version` is tracking this folder's prefix.
+    pub versioning: VersioningState,
+}
+
+/// Is this folder's prefix versioned? [`VersioningState::Off`] **carries the
+/// reason**, never a bare flag (`F3`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VersioningState {
+    /// ⛔⛔ **`revision:config` ACCEPTED the config — which is not the same as
+    /// *versioning is on*, and the difference is `K-19` exactly.** All this variant
+    /// can honestly carry is a status below 400. **Measured, by falsifying the
+    /// gate:** building the very same call with `auto_version: false` still
+    /// yields `On` here, because the handler accepts that config too and simply
+    /// tracks nothing.
+    ///
+    /// ⇒ **acceptance is proven by the status; TRACKING is proven only by a
+    /// version existing**, which is
+    /// `versioning_tests::a_folder_made_through_the_product_is_versioned_and_a_placed_file_advances_it`'s
+    /// job and not this type's. A surface that needs *is versioning really on for
+    /// this folder* must ask `revision:log`, never this flag. Deliberately not
+    /// verified at creation: it would cost a second dispatch per folder, and the
+    /// property it would check is a standing one that a gate holds better than a
+    /// one-shot read.
+    On,
+    /// It did not, and this is what it said. ⚠ **The folder still exists** — see
+    /// [`FolderCreated`].
+    Off(String),
+}
+
+impl VersioningState {
+    pub fn is_on(&self) -> bool {
+        matches!(self, VersioningState::On)
+    }
+}
+
+/// The `name` a folder's revision config is labelled with.
+///
+/// ⚠ **A label, not an address.** `K-18`'s contract is that **`prefix`
+/// addresses a config and `name` labels it**, and the pair has to be the same on
+/// the `set` and on the `delete` or the delete resolves nothing (the round trip
+/// that returned 404 before `entity-core-rust` `bb7e56a` and 400 after). So it
+/// is derived from the folder id and nothing else — never from the label, which
+/// a relabel moves (F-1).
+pub fn versioning_config_name(folder_id: &str) -> String {
+    format!("files-{folder_id}")
+}
+
+/// ⭐ **Switch on a folder's versioning** — `system/revision:config` `set` with
+/// `auto_version` over `files/{id}/` (`EXTENSION-REVISION` §4.4.17, F-11).
+///
+/// **This is ladder step 1: the operation is the kernel's, the params builder is
+/// the SDK's, and what is ours is only *when* to call it.** Nothing here is a
+/// mechanism (`AGENTS.md`'s substrate-inventory rule; arch's
+/// `GUIDE-APPLICATION-COMPOSITION` §0).
+///
+/// ⚠ **`exclude` / `exclude_types` are empty, and that is a measured decision
+/// rather than a default.** The engine adopts the tracked root directly only
+/// when both are empty — an empty pair is the `O(1)` fast path, and a filtered
+/// config pays a **trie build per write**. `revision_probe::config_params`
+/// carries the same note and the measurement behind it.
+///
+/// ⭐⭐ **The prefix is the fully-qualified form, which is the house data model
+/// and is now also the form that works.** `K-19` was that an absolute prefix
+/// canonicalized to `{peer}/…` while the matcher compared a peer-relative event
+/// path, so an absolute config matched nothing: *status 200, a tracking config,
+/// and no version, ever.* Fixed in `entity-core-rust` `79f333b` (verified an
+/// ancestor of the tree this builds against), where one
+/// `local_canonical_prefix` came to feed all five readers of the prefix.
+/// ⇒ there is **one** prefix string in this system — the one `.folder` and every
+/// file path are built from — and not a second spelling for the versioner.
+///
+/// ## Which peer carries this
+///
+/// **The prefix names it, so this function has no opinion.** `files/` is a
+/// peer-concern domain and the config addresses `/{peer_id}/files/{id}/`, so
+/// moving the person's files to a peer of their own later changes **no record,
+/// no config shape and no line here** — only which peer the prefix names. The
+/// cost scales with *folders that are versioned × writes to them*, never with the
+/// size of the peer's tree.
+pub async fn enable_versioning(dispatch: &DispatchHandle, folder_id: &str) -> VersioningState {
+    if !valid_folder_id(folder_id) {
+        return VersioningState::Off(format!("not a folder id: {folder_id:?}"));
+    }
+    let peer_id = dispatch.local_peer_id();
+    let prefix = folder_prefix(&peer_id, folder_id);
+    let params = entity_sdk::revision::build_config_params(
+        versioning_config_name(folder_id),
+        "set",
+        Some(entity_sdk::revision::RevisionConfigInput {
+            prefix: prefix.clone(),
+            auto_version: true,
+            merge_order: None,
+            oscillation_depth: None,
+            exclude: Vec::new(),
+            exclude_types: Vec::new(),
+            checkout_under_auto_version: None,
+        }),
+        None,
+    );
+    match dispatch
+        .execute("system/revision".into(), "config".into(), params, Default::default())
+        .await
+    {
+        // ⚠ **A status is checked, not just an `Ok`.** A dispatch that reaches
+        // the handler and is refused returns `Ok` with a 4xx, and treating that
+        // as success is exactly how `K-19` hid for weeks.
+        Ok(result) if result.status < 400 => VersioningState::On,
+        Ok(result) => VersioningState::Off(format!("the peer refused it (status {})", result.status)),
+        Err(e) => VersioningState::Off(e),
+    }
+}
+
+/// ⭐⭐⭐ **What a `pull` did, in the only vocabulary a person's surface should
+/// carry** — `B-121`'s ruling: REVISION is our **sync engine**, not a
+/// version-control product, so nothing here exposes a version, a head or a DAG.
+/// The person's question is *are my files the same on both devices*, and the
+/// answer is one of these four.
+///
+/// ⚠ **`changed` and `removed` count PATHS the merge rebound, never versions.**
+/// A version count would be the engine's business and would also be a lie as a
+/// measure of work: `EXTENSION-REVISION` §3 lets a covering config produce
+/// intermediate entries that were never stable tree states.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PullOutcome {
+    /// The other device's work is now in this device's folder.
+    ///
+    /// `status` is the handler's own `merge-result.status` kept **verbatim**
+    /// (`fast_forward` · `merged` · `merged_with_conflicts`), because a
+    /// diagnostic surface and a log need what the engine actually did and we
+    /// cannot re-derive it from the counts.
+    Merged { status: String, changed: u64, removed: u64, conflicts: Vec<String> },
+    /// Nothing came over, **and that is the correct answer** — the two devices
+    /// are already the same (`already_in_sync`), or this one is ahead
+    /// (`already_ahead`). ⛔ Not an error, and not a failure state in any
+    /// surface: *nothing to do* is what success looks like most of the time.
+    NothingToBringOver { status: String },
+    /// The other device has no such folder — `remote_empty`, which the handler
+    /// answers **`200`** and not as an error (their `-10-d` §2.1). Distinct from
+    /// [`PullOutcome::Refused`] on purpose: *they have not got it* and *they
+    /// would not give it to us* are different things to tell a person.
+    RemoteEmpty,
+    /// It did not run, and this carries why (`F3` — a failure names its reason).
+    Refused(String),
+}
+
+impl PullOutcome {
+    /// Did both devices edit the same file? The merge kept both sides' work and
+    /// these are the paths a person has to look at.
+    #[cfg_attr(not(test), allow(dead_code))] // next feature's building block; tests exercise it today
+    pub fn conflicts(&self) -> &[String] {
+        match self {
+            PullOutcome::Merged { conflicts, .. } => conflicts,
+            _ => &[],
+        }
+    }
+}
+
+/// ⭐⭐⭐ **Bring a folder current from another device** — `system/revision:pull`
+/// (`EXTENSION-REVISION` §4.4.8), which is `APP-CONVENTION-FILES` **F-11**'s
+/// on-demand leg.
+///
+/// **Ladder step 1 again: the operation is the kernel's, the params builder is
+/// the SDK's, and what is ours is only *which two prefixes* and *when*.**
+///
+/// ## ⛔ Why this is the only road, so a later session does not go looking again
+///
+/// F-11 and arch's composition guide both describe `pull` as *"`fetch`, then
+/// `fetch-entities`, then `merge`"*, which reads as three dispatches this
+/// function could make itself. **It is not.** Between the two fetches
+/// `handle_pull` ingests `envelope.included` straight into the **local content
+/// store**, then runs `collect_missing_pull_hashes` — a recursive trie-closure
+/// walk over that store — re-issuing `fetch-entities` for up to
+/// `PULL_MAX_ROUNDS = 32` rounds. That is L0 store access plus the pull
+/// algorithm; reimplementing it here would hand the cohort a second
+/// implementation of convergence written by a UI seat (`A-140`, routed).
+///
+/// ## ⭐⭐ Why `remote_prefix` is ALWAYS sent, and never `None`
+///
+/// The SDK documents it as naming the counterpart's subtree *"when it differs
+/// from `prefix`"*. **Here it always differs**, because our tree paths are fully
+/// qualified — `/{peer_id}/files/{id}/` — so the two prefixes carry different
+/// peer-ids even when the folder id is identical on both devices. ⇒ the
+/// optionality in that signature never applies to this product, and a pull that
+/// omitted it would address **our own** prefix on the remote and find nothing.
+/// This is `K-26`'s whole reason: before `entity-core-rust` `d6db171` the SDK's
+/// only params builder (`build_fetch_params`) could express neither `remote` nor
+/// `remote_prefix`, so no consumer of this SDK could name the peer to pull from.
+///
+/// ## Which peer dispatches it
+///
+/// **This one** — `pull` runs at the **follower** and reaches out, so the
+/// granter never dispatches it and no grant of ours can cover it. What the
+/// *serving* side must grant is `system/revision` `fetch` + `fetch-entities` on
+/// the folder's prefix, which is exactly what `Share::with_versions(true)`
+/// derives (F-12, built).
+///
+/// ⚠ **What this brings is the folder's RECORDS, not its BYTES.** The version
+/// DAG covers the bindings under the prefix; a file's bytes live in the content
+/// namespace and are fetched by hash. See
+/// `two_peer_tests::a_folder_pulled_from_another_device_arrives_with_its_files`,
+/// which measures exactly where that line falls.
+#[cfg_attr(not(test), allow(dead_code))] // next feature's building block; tests exercise it today
+pub async fn pull_folder(
+    dispatch: &DispatchHandle,
+    remote_peer_id: &str,
+    remote_folder_id: &str,
+    local_folder_id: &str,
+) -> PullOutcome {
+    if remote_peer_id.trim().is_empty() {
+        return PullOutcome::Refused("no device to pull from".into());
+    }
+    if !valid_folder_id(remote_folder_id) {
+        return PullOutcome::Refused(format!("not a folder id: {remote_folder_id:?}"));
+    }
+    if !valid_folder_id(local_folder_id) {
+        return PullOutcome::Refused(format!("not a folder id: {local_folder_id:?}"));
+    }
+    let peer_id = dispatch.local_peer_id();
+    if remote_peer_id == peer_id {
+        return PullOutcome::Refused("a device cannot pull from itself".into());
+    }
+    let params = entity_sdk::revision::build_pull_params(
+        folder_prefix(&peer_id, local_folder_id),
+        remote_peer_id.to_string(),
+        Some(folder_prefix(remote_peer_id, remote_folder_id)),
+        None,
+        None,
+    );
+    let result = match dispatch
+        .execute("system/revision".into(), "pull".into(), params, Default::default())
+        .await
+    {
+        // ⚠ **The status is checked, not just the `Ok`** — a dispatch that
+        // reaches the handler and is refused comes back `Ok` with a 4xx, and
+        // treating that as success is `K-19`'s shape and increment 0's lesson
+        // (*a status proves acceptance, never effect*).
+        Ok(result) if result.status < 400 => result,
+        // ⚠ **The handler's own code and message are carried, not just the
+        // status** (`F3`). A bare *"status 502"* is unactionable: `502` here is
+        // `remote_fetch_failed`, which covers *no route*, *the grant refused the
+        // inner fetch* and *the remote has no such prefix* — three different
+        // things to tell a person, and the message is the only place they are
+        // distinguishable.
+        //
+        // ⭐ **And the INNER code now arrives too** — our `-11-a` §6.1 reported a
+        // `502 remote_fetch_failed … status=403 ` whose code was blank, and the
+        // cause was that `core/peer`'s `connection.rs` built every sub-dispatch
+        // refusal as type `compute/error` while `decode_error_entity` reads only
+        // `system/protocol/error`. Fixed at `entity-core-rust` `6aaae7e`: eight
+        // refusal sites now go through the shared `entity_handler::error_entity`.
+        // ⇒ the `(None, None)` arm below is no longer the one a capability
+        // refusal lands in; it is a real fallback again rather than the common
+        // case. ⚠ It stays — a handler is not obliged to attach an error entity,
+        // and a surface that assumed one would render *"refused: "*.
+        Ok(result) => {
+            let (code, message) = match entity_handler::decode_error_entity(&result.result) {
+                Some((code, message)) => (code, message),
+                None => (None, None),
+            };
+            return PullOutcome::Refused(match (code, message) {
+                (Some(code), Some(message)) => {
+                    format!("status {} {code}: {message}", result.status)
+                }
+                (Some(code), None) => format!("status {} {code}", result.status),
+                (None, Some(message)) => format!("status {}: {message}", result.status),
+                (None, None) => format!("the other device refused it (status {})", result.status),
+            });
+        }
+        Err(e) => return PullOutcome::Refused(e),
+    };
+    let merge = match entity_sdk::revision::decode_merge_result(&result.result) {
+        Ok(merge) => merge,
+        Err(e) => {
+            return PullOutcome::Refused(format!("the pull ran and its result did not decode: {e}"))
+        }
+    };
+    match merge.status.as_str() {
+        "remote_empty" => PullOutcome::RemoteEmpty,
+        "already_in_sync" | "already_ahead" => {
+            PullOutcome::NothingToBringOver { status: merge.status }
+        }
+        _ => PullOutcome::Merged {
+            status: merge.status,
+            changed: merge.merged_count,
+            removed: merge.deleted_count,
+            conflicts: merge.conflicts,
+        },
+    }
 }
 
 /// Rename a folder — **rewrites the label and nothing else** (F-1). Every
 /// attachment names the folder by its prefix, so a rename that moved the prefix
 /// would break each of them: the share, the app slot, the history, the mount.
+#[cfg_attr(not(test), allow(dead_code))] // next feature's building block; tests exercise it today
 pub async fn relabel(dispatch: &DispatchHandle, folder_id: &str, label: &str) -> Result<(), String> {
     let label = label.trim();
     if label.is_empty() {
@@ -721,6 +1068,95 @@ pub async fn read_peer_folder(
     Ok(out)
 }
 
+/// A folder another peer has shared with us, as **their share record** names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedFolder {
+    /// Whose folder it is — the namespace the record was read from, never a
+    /// field in its body (`decode_share`'s rule).
+    pub owner: String,
+    pub folder_id: String,
+    /// The share's title, which [`crate::share::Share::folder`] sets to the
+    /// folder's label. What the person who shared it calls it.
+    pub label: String,
+    /// Does the share carry the folder's versions (F-12)?
+    pub versions: bool,
+}
+
+/// ⭐ **Which of `owner`'s folders are shared with `me`** — discovered through
+/// the share records themselves, which is what a folder share's grant already
+/// covers: the shares prefix to list, and the one manifest that names us
+/// ([`crate::share::Share::grants`]). No second grant, no announcement.
+///
+/// ⛔ **The listing's refusal is fatal; a record's is not.** Every other
+/// share `owner` has published is listed to us too, and its manifest is
+/// refused — that is the grant working, so a refused row is skipped rather
+/// than reported. Only a record that both reads and **names `me` in its
+/// audience** counts: being able to read it is the grant's fact, being named
+/// in it is the person's.
+pub async fn folders_shared_with(
+    dispatch: &DispatchHandle,
+    owner: &str,
+    me: &str,
+) -> Result<Vec<SharedFolder>, crate::remote_read::RemoteReadError> {
+    let prefix = crate::app_paths::shares_prefix(crate::app_paths::APP_ID, owner);
+    let domain = domain_prefix(owner);
+    let mut out = Vec::new();
+    for key in crate::remote_read::list_keys_at(dispatch, owner, &prefix).await? {
+        if key.is_empty() || key.contains('/') {
+            continue;
+        }
+        let path = format!("{prefix}{key}");
+        let Ok(Some(entity)) = crate::remote_read::read_entity_at(dispatch, owner, &path).await else {
+            continue;
+        };
+        let Ok(share) = crate::share::decode_share(&entity, owner) else { continue };
+        let crate::share::ShareTarget::Prefix(p) = &share.target else { continue };
+        let Some(folder_id) = p.strip_prefix(&domain).and_then(|rest| rest.strip_suffix('/')) else {
+            continue;
+        };
+        if !valid_folder_id(folder_id) || !share.grantees().contains(&me) {
+            continue;
+        }
+        out.push(SharedFolder {
+            owner: owner.to_string(),
+            folder_id: folder_id.to_string(),
+            label: share.title.clone(),
+            versions: share.versions,
+        });
+    }
+    out.sort_by(|a, b| a.label.cmp(&b.label).then(a.folder_id.cmp(&b.folder_id)));
+    Ok(out)
+}
+
+/// [`folders_shared_with`], and on a `not-shared` **one `connect:renew` and one
+/// more ask** — so a folder `owner` shared after we connected is found without
+/// the person reconnecting (`B-104`; core §4.4).
+///
+/// `renew` is only awaited on that refusal, so a peer that answered costs no
+/// round trip. A renew that fails (not connected, an endpoint with no slot)
+/// leaves the **original** refusal standing: the person is told what the peer
+/// said, not why our retry could not run.
+pub async fn folders_shared_with_renewing<R>(
+    dispatch: &DispatchHandle,
+    owner: &str,
+    me: &str,
+    renew: R,
+) -> Result<Vec<SharedFolder>, crate::remote_read::RemoteReadError>
+where
+    R: std::future::Future<Output = Result<String, String>>,
+{
+    match folders_shared_with(dispatch, owner, me).await {
+        Err(refused @ crate::remote_read::RemoteReadError::NotShared { .. }) => match renew.await {
+            Ok(_) => folders_shared_with(dispatch, owner, me).await,
+            Err(why) => {
+                tracing::debug!(owner, %why, "shared-with-me: renew did not run; keeping the refusal");
+                Err(refused)
+            }
+        },
+        other => other,
+    }
+}
+
 /// How deep a walk of **somebody else's** folder goes, and how many rows it
 /// takes. Both are ours to bound: the shape is the other peer's to choose.
 const MAX_PEER_FOLDER_DEPTH: usize = 16;
@@ -769,6 +1205,7 @@ pub async fn read_peer_file_bytes(
 /// ⛔ See the module note on **F-6**: this serves a record's bytes from our own
 /// store, which is sound only while every record under `files/` in this tree was
 /// bound by us. No share this host authors takes writes.
+#[cfg_attr(not(test), allow(dead_code))] // next feature's building block; tests exercise it today
 pub async fn read_bytes(dispatch: &DispatchHandle, record: &FileRecord) -> Result<Vec<u8>, String> {
     file_offer::read_own_in(dispatch, NAMESPACE, &record.content).await
 }
@@ -780,10 +1217,142 @@ mod two_peer_tests {
     use super::*;
     use crate::peers::memory_transport_tests::spawn_peer_on_registry;
     use crate::peers::Peers;
+    use entity_handler::ExecuteOptions;
     use entity_peer::transport::MemoryTransportRegistry;
     use std::time::Duration;
 
     const NOW: u64 = 1_762_300_000_000;
+
+    /// ⭐⭐⭐ **`FILES-SHARE-NO-VERSIONS` — F-12's falsifier, and arch asked for
+    /// this one FIRST.**
+    ///
+    /// *"A person shares a folder read-only with another person and does not
+    /// grant [the versions]: the reader lists, reads and watches what the folder
+    /// holds now; its `system/revision:fetch` and `fetch-entities` on the prefix
+    /// are **refused**. With the [versions] grant, the same fetch succeeds."*
+    /// — `PROPOSAL-APP-CONVENTION-FILES` DRAFT 3 §6, named there as
+    /// `FILES-SHARE-NO-HISTORY`. ⚠ **Renamed here to `…-NO-VERSIONS`** because
+    /// the subject is REVISION's version DAG and `EXTENSION-HISTORY` is a
+    /// different extension (`A-139`, routed).
+    ///
+    /// ## Why it is two arms in one test and not two tests
+    ///
+    /// **The refusal is only evidence if the identical road succeeds under the
+    /// other grant.** A `403` on its own is indistinguishable from a folder
+    /// that was never versioned, a prefix spelled wrong, or a handler that is
+    /// not registered — and each of those would read as *F-12 is enforced*
+    /// while enforcing nothing. So the second arm re-authors the **same share**
+    /// to the **same peer** over the **same connection**, changing one boolean,
+    /// and requires the same dispatch to pass.
+    ///
+    /// ⚠ **The share is re-authored BEFORE the second dial, and that is `B-104`:**
+    /// `assemble_inbound_grants` unions the matched policy entry at
+    /// **authenticate** time, so a peer connected first and granted second keeps
+    /// reading `403` until it re-handshakes. The second arm therefore uses a
+    /// fresh reader peer rather than the first one — which is also the honest
+    /// shape, since a person deciding to include versions is a new act.
+    #[tokio::test]
+    async fn a_folder_share_grants_the_versions_only_when_the_person_said_so() {
+        let registry = MemoryTransportRegistry::new();
+        let (owner, pid_owner, h_a) = spawn_peer_on_registry(registry.clone());
+        tokio::task::yield_now().await;
+        let dispatch_a = owner.dispatch_handle(&pid_owner).expect("the owner is routed");
+
+        // A versioned folder with one file, through the product.
+        let made = create_folder(&dispatch_a, "Holiday").await.expect("a folder");
+        assert_eq!(made.versioning, VersioningState::On, "the folder is not versioned");
+        place_bytes(&dispatch_a, &made.id, "notes.md", b"the notes", None, None, None)
+            .await
+            .expect("placed");
+        let prefix = folder_prefix(&pid_owner, &made.id);
+
+        // One arm = one fresh reader, one share shape, one dial, one fetch.
+        async fn fetch_arm(
+            registry: &std::sync::Arc<MemoryTransportRegistry>,
+            owner: &Peers,
+            pid_owner: &str,
+            folder_id: &str,
+            prefix: &str,
+            with_versions: bool,
+        ) -> u32 {
+            let (reader, pid_reader, h_b) = spawn_peer_on_registry(registry.clone());
+            tokio::task::yield_now().await;
+
+            let writer = owner.writer_handle_for(pid_owner).expect("a writer");
+            let share = crate::share::Share::folder(
+                pid_owner,
+                folder_id,
+                "Holiday",
+                vec![crate::share::AudienceMember::direct(&pid_reader, NOW)],
+                NOW,
+            )
+            .with_versions(with_versions);
+            // ⭐ The record carries the choice, so the grant is DERIVED and not
+            // a second decision — F-12's third MUST.
+            assert_eq!(share.versions, with_versions);
+            crate::share::publish_share(&writer, pid_owner, &share).expect("the share encodes");
+
+            let mut sync = crate::share::ShareSync::new(owner, pid_owner);
+            let mut wrote: Vec<(String, u32)> = Vec::new();
+            for _ in 0..4 {
+                wrote.extend(sync.sync_awaited(owner).await);
+                if wrote.iter().any(|(k, _)| *k == pid_reader) {
+                    break;
+                }
+                crate::dispatch_handle::delay_ms(20).await;
+            }
+            assert!(
+                wrote.iter().any(|(k, _)| *k == pid_reader),
+                "the reconcile authored no entry for the reader: {wrote:?}"
+            );
+
+            let connect = reader.connect_peer(&pid_reader, format!("memory://{pid_owner}"));
+            tokio::time::timeout(Duration::from_secs(2), connect)
+                .await
+                .expect("connect timed out")
+                .expect("connect must succeed");
+            let dispatch_b = reader.dispatch_handle(&pid_reader).expect("the reader is routed");
+
+            // ⚠ Dispatched AT THE OWNER — `fetch` is the serving side, and it
+            // is the granter who authorizes it. (`pull` runs at the follower
+            // and reaches out, so it is not what a grant can cover.)
+            let status = dispatch_b
+                .execute(
+                    format!("entity://{pid_owner}/system/revision"),
+                    "fetch".into(),
+                    entity_sdk::revision::build_fetch_params(prefix.to_string(), None, None),
+                    ExecuteOptions::default(),
+                )
+                .await
+                .map(|r| r.status)
+                .unwrap_or(0);
+            h_b.abort();
+            status
+        }
+
+        // ── Arm 1: the person did NOT include the versions.
+        let without =
+            fetch_arm(&registry, &owner, &pid_owner, &made.id, &prefix, false).await;
+        assert_eq!(
+            without, 403,
+            "a share that does not carry the versions still let the reader `revision:fetch` the \
+             folder's prefix (status {without}) — every retained version, INCLUDING FILES THE \
+             PERSON DELETED, is reachable through that road (H-1). Expected 403; a 0 means the \
+             dispatch itself failed and this measured the transport, not the grant"
+        );
+
+        // ── Arm 2: the same share, the same folder, one boolean different.
+        let with = fetch_arm(&registry, &owner, &pid_owner, &made.id, &prefix, true).await;
+        assert!(
+            with < 400,
+            "the person DID include the versions and the identical fetch was still refused \
+             (status {with}) — so arm 1's 403 is no evidence about F-12. Check that \
+             `Share::grants` names `system/revision` with `fetch` + `fetch-entities` on the \
+             folder's prefix"
+        );
+
+        h_a.abort();
+    }
 
     /// ⭐⭐⭐ **A shares a folder with B, and B reads the files AND the bytes —
     /// through the product's own act, the product's own reconcile, and the
@@ -818,7 +1387,7 @@ mod two_peer_tests {
 
         // ── A makes a folder and places two files in it, through the product.
         let dispatch_a = owner.dispatch_handle(&pid_owner).expect("the owner is routed");
-        let id = create_folder(&dispatch_a, "Holiday").await.expect("a folder");
+        let id = create_folder(&dispatch_a, "Holiday").await.expect("a folder").id;
         let one = place_bytes(&dispatch_a, &id, "notes.md", b"the notes", None, None, None)
             .await
             .expect("the first file is placed");
@@ -885,7 +1454,7 @@ mod two_peer_tests {
         // ── ⛔ And NOT a folder nobody shared: the second folder is refused,
         // which is what makes the first result evidence about the grant rather
         // than about the transport.
-        let private = create_folder(&dispatch_a, "Private").await.expect("a second folder");
+        let private = create_folder(&dispatch_a, "Private").await.expect("a second folder").id;
         place_bytes(&dispatch_a, &private, "secret.txt", b"ssh", None, None, None)
             .await
             .expect("placed");
@@ -903,6 +1472,791 @@ mod two_peer_tests {
         for h in [h_a, h_b] {
             h.abort();
         }
+    }
+
+    /// ⭐ **Shared with me — discovered, not told.** A has three folders: one
+    /// shared with B, one shared with C, one with nobody. B finds exactly the
+    /// first, by reading A's share records over the grant the share itself
+    /// authored.
+    ///
+    /// **Falsify** by dropping the `grantees().contains(me)` check: C's folder
+    /// is still refused to B at the manifest read, so this stays green — the
+    /// audience check is the second line, and the first is the grant. Falsify
+    /// the grant instead by not publishing B's share: the listing of A's shares
+    /// prefix reds as `not-shared`, because nothing grants B the prefix.
+    #[tokio::test]
+    async fn a_peer_finds_the_folders_shared_with_it_and_no_others() {
+        let registry = MemoryTransportRegistry::new();
+        let (owner, pid_owner, h_a) = spawn_peer_on_registry(registry.clone());
+        let (reader, pid_reader, h_b) = spawn_peer_on_registry(registry.clone());
+        let (_other, pid_other, h_c) = spawn_peer_on_registry(registry.clone());
+        tokio::task::yield_now().await;
+
+        let dispatch_a = owner.dispatch_handle(&pid_owner).expect("the owner is routed");
+        let mine = create_folder(&dispatch_a, "Holiday").await.expect("a folder").id;
+        let theirs = create_folder(&dispatch_a, "Work").await.expect("a folder").id;
+        let _private = create_folder(&dispatch_a, "Private").await.expect("a folder").id;
+
+        let writer = owner.writer_handle_for(&pid_owner).expect("a writer");
+        for (id, label, grantee) in [(&mine, "Holiday", &pid_reader), (&theirs, "Work", &pid_other)] {
+            let share = crate::share::Share::folder(
+                &pid_owner,
+                id,
+                label,
+                vec![crate::share::AudienceMember::direct(grantee.as_str(), NOW)],
+                NOW,
+            );
+            crate::share::publish_share(&writer, &pid_owner, &share).expect("the share encodes");
+        }
+        // Both grants authored BEFORE the dial (`B-104`).
+        let mut sync = crate::share::ShareSync::new(&owner, &pid_owner);
+        let mut wrote: Vec<(String, u32)> = Vec::new();
+        for _ in 0..8 {
+            wrote.extend(sync.sync_awaited(&owner).await);
+            if wrote.iter().any(|(k, _)| *k == pid_reader) && wrote.iter().any(|(k, _)| *k == pid_other) {
+                break;
+            }
+            crate::dispatch_handle::delay_ms(20).await;
+        }
+        assert!(wrote.iter().any(|(k, _)| *k == pid_reader), "no entry for the reader: {wrote:?}");
+
+        let connect = reader.connect_peer(&pid_reader, format!("memory://{pid_owner}"));
+        tokio::time::timeout(Duration::from_secs(2), connect)
+            .await
+            .expect("connect_peer timed out")
+            .expect("connect_peer must succeed");
+        let dispatch_b = reader.dispatch_handle(&pid_reader).expect("the reader is routed");
+
+        let found = folders_shared_with(&dispatch_b, &pid_owner, &pid_reader)
+            .await
+            .expect("the shares prefix lists for a peer something is shared with");
+        assert_eq!(
+            found,
+            vec![SharedFolder {
+                owner: pid_owner.clone(),
+                folder_id: mine.clone(),
+                label: "Holiday".into(),
+                versions: false,
+            }],
+            "B must find the folder shared with B — and not C's, and not the private one"
+        );
+
+        for h in [h_a, h_b, h_c] {
+            h.abort();
+        }
+    }
+
+    /// ⭐⭐ **`B-104`, in the order a person actually does it** — B connects to
+    /// A FIRST (A can only share with a peer it knows), THEN A shares. B holds
+    /// the handshake's grant, minted before the share existed, so B is refused;
+    /// one `connect:renew` later, over the same connection, B finds the folder.
+    ///
+    /// **Falsify** by making `folders_shared_with_renewing` skip the renew: the
+    /// second read stays `not-shared` — measured — which is the bug a person met
+    /// before this existed.
+    #[tokio::test]
+    async fn a_folder_shared_after_the_connection_is_found_after_one_renew() {
+        let registry = MemoryTransportRegistry::new();
+        let (owner, pid_owner, h_a) = spawn_peer_on_registry(registry.clone());
+        let (reader, pid_reader, h_b) = spawn_peer_on_registry(registry.clone());
+        tokio::task::yield_now().await;
+
+        // ── B connects first.
+        let connect = reader.connect_peer(&pid_reader, format!("memory://{pid_owner}"));
+        tokio::time::timeout(Duration::from_secs(2), connect)
+            .await
+            .expect("connect_peer timed out")
+            .expect("connect_peer must succeed");
+        let dispatch_b = reader.dispatch_handle(&pid_reader).expect("the reader is routed");
+
+        // ── THEN A makes a folder and shares it with B.
+        let dispatch_a = owner.dispatch_handle(&pid_owner).expect("the owner is routed");
+        let id = create_folder(&dispatch_a, "Holiday").await.expect("a folder").id;
+        let writer = owner.writer_handle_for(&pid_owner).expect("a writer");
+        let share = crate::share::Share::folder(
+            &pid_owner,
+            &id,
+            "Holiday",
+            vec![crate::share::AudienceMember::direct(&pid_reader, NOW)],
+            NOW,
+        );
+        crate::share::publish_share(&writer, &pid_owner, &share).expect("the share encodes");
+        let mut sync = crate::share::ShareSync::new(&owner, &pid_owner);
+        let mut wrote: Vec<(String, u32)> = Vec::new();
+        for _ in 0..8 {
+            wrote.extend(sync.sync_awaited(&owner).await);
+            if wrote.iter().any(|(k, _)| *k == pid_reader) {
+                break;
+            }
+            crate::dispatch_handle::delay_ms(20).await;
+        }
+        assert!(wrote.iter().any(|(k, _)| *k == pid_reader), "no entry for the reader: {wrote:?}");
+
+        // ── Before a renew: B holds the old grant and is refused.
+        match folders_shared_with(&dispatch_b, &pid_owner, &pid_reader).await {
+            Err(e) => assert_eq!(e.kind(), "not-shared", "expected B-104's refusal, got {e}"),
+            Ok(found) => panic!(
+                "B found {found:?} on the handshake's grant — the share reached a connected \
+                 peer without a renew, so this test no longer measures B-104"
+            ),
+        }
+
+        // ── The product's road: refused, one renew, ask again.
+        let found = folders_shared_with_renewing(
+            &dispatch_b,
+            &pid_owner,
+            &pid_reader,
+            reader.renew_peer(&pid_reader, &pid_owner),
+        )
+        .await
+        .expect("after a renew, the shares prefix lists for the peer it was shared with");
+        assert_eq!(found.iter().map(|f| f.folder_id.as_str()).collect::<Vec<_>>(), [id.as_str()]);
+        // …and the folder's files, which is what a person opens next.
+        read_peer_folder(&dispatch_b, &pid_owner, &id).await.expect("the folder lists after a renew");
+
+        for h in [h_a, h_b] {
+            h.abort();
+        }
+    }
+
+    /// The whole two-device road, run once and reported, so that the gate pair
+    /// below measures **one** road and the two cannot drift apart.
+    struct PullRoad {
+        /// The app tier's own `revision:fetch` at the owner — the
+        /// discriminator, and the reason a `502` below is readable at all.
+        direct_fetch: u32,
+        outcome: PullOutcome,
+        /// The FOLLOWER's own folder, read by the product's own local reader.
+        listing: FolderListing,
+        bytes_local: Result<Vec<u8>, String>,
+        bytes_from_owner: Result<Vec<u8>, String>,
+    }
+
+    /// ⭐⭐⭐ **`B-103` increment 1's road, end to end between two real peers:**
+    /// a versioned folder with two files on one device, shared **with the
+    /// versions** (F-12), adopted on the other device (`B-114`), and pulled.
+    ///
+    /// Everything here is the product's own act — `create_folder`,
+    /// `place_bytes`, `Share::folder(...).with_versions(true)`, `ShareSync`,
+    /// `enable_versioning`, `relabel`, `pull_folder`. Nothing builds a
+    /// `GrantEntry`, calls `configure`, or computes a prefix hash.
+    ///
+    /// ## ⛔ Three steps a later session must not read as scaffolding
+    ///
+    /// 1. **The share is authored BEFORE the dial** — `assemble_inbound_grants`
+    ///    unions the matched policy entry at **authenticate** time, so a peer
+    ///    connected first and granted second reads `403` until it re-handshakes
+    ///    (`B-104`).
+    /// 2. **The follower ADOPTS the id** — a versioned prefix plus a local
+    ///    label, in increment 0's order (config before record). `handle_pull`
+    ///    merges the remote DAG *into* a local one, so a prefix never committed
+    ///    here has no head to merge into and the pull is **`400 no_head`**.
+    ///    Measured: that is the exact refusal without these two calls. This is
+    ///    `B-114`'s F-1 id adoption, standing in for the surface that will do it.
+    /// 3. **The app tier's own `fetch` runs first** — `handle_pull` reports
+    ///    every outbound failure as `502 remote_fetch_failed`, folding *no
+    ///    route*, *the grant refused us* and *the remote has nothing* into one
+    ///    status. Without this arm a `502` is unattributable.
+    async fn pull_road(registry: std::sync::Arc<MemoryTransportRegistry>) -> PullRoad {
+        let (owner, pid_owner, h_a) = spawn_peer_on_registry(registry.clone());
+        let (follower, pid_follower, h_b) = spawn_peer_on_registry(registry.clone());
+        tokio::task::yield_now().await;
+
+        // ── The owner's device: a versioned folder with two files.
+        let dispatch_a = owner.dispatch_handle(&pid_owner).expect("the owner is routed");
+        let made = create_folder(&dispatch_a, "Holiday").await.expect("a folder");
+        assert_eq!(
+            made.versioning,
+            VersioningState::On,
+            "the folder is not versioned, so there is no version DAG to pull"
+        );
+        place_bytes(&dispatch_a, &made.id, "notes.md", b"the notes", None, None, None)
+            .await
+            .expect("the first file is placed");
+        place_bytes(&dispatch_a, &made.id, "trip/photo.bin", b"PHOTOBYTES", None, None, None)
+            .await
+            .expect("the second file is placed");
+
+        // ── The share, WITH the versions: F-12's derived grant is what the
+        // `fetch` *inside* `handle_pull` is authorized by at the owner.
+        let writer = owner.writer_handle_for(&pid_owner).expect("a writer");
+        let share = crate::share::Share::folder(
+            &pid_owner,
+            &made.id,
+            "Holiday",
+            vec![crate::share::AudienceMember::direct(&pid_follower, NOW)],
+            NOW,
+        )
+        .with_versions(true);
+        crate::share::publish_share(&writer, &pid_owner, &share).expect("the share encodes");
+
+        let mut sync = crate::share::ShareSync::new(&owner, &pid_owner);
+        let mut wrote: Vec<(String, u32)> = Vec::new();
+        for _ in 0..4 {
+            wrote.extend(sync.sync_awaited(&owner).await);
+            if wrote.iter().any(|(k, _)| *k == pid_follower) {
+                break;
+            }
+            crate::dispatch_handle::delay_ms(20).await;
+        }
+        assert!(
+            wrote.iter().any(|(k, _)| *k == pid_follower),
+            "the reconcile authored no entry for the follower: {wrote:?}"
+        );
+
+        // ── The follower dials the owner.
+        let connect = follower.connect_peer(&pid_follower, format!("memory://{pid_owner}"));
+        tokio::time::timeout(Duration::from_secs(2), connect)
+            .await
+            .expect("connect_peer timed out")
+            .expect("connect_peer must succeed");
+        let dispatch_b = follower.dispatch_handle(&pid_follower).expect("the follower is routed");
+
+        // ── Step 2: the follower adopts the id (`B-114`).
+        let adopted = enable_versioning(&dispatch_b, &made.id).await;
+        assert_eq!(
+            adopted,
+            VersioningState::On,
+            "the follower could not version the prefix it is adopting"
+        );
+        relabel(&dispatch_b, &made.id, "Holiday").await.expect("the follower's own label");
+
+        // ── Step 3: the discriminator.
+        let direct_fetch = dispatch_b
+            .execute(
+                format!("entity://{pid_owner}/system/revision"),
+                "fetch".into(),
+                entity_sdk::revision::build_fetch_params(
+                    folder_prefix(&pid_owner, &made.id),
+                    None,
+                    None,
+                ),
+                ExecuteOptions::default(),
+            )
+            .await
+            .map(|r| r.status)
+            .unwrap_or(0);
+
+        // ── ⭐⭐ `K-27` §3's precondition, measured rather than assumed: the
+        // follower DOES hold a session for the owner. **This assertion is what
+        // made the second defect findable, and it stays for that reason.**
+        //
+        // `outbound_sub_dispatch_authorized` reads
+        // `/{pid}/system/peer/session/{identity-hex}` → `held_capability` to
+        // decide whether Dimension 4 may be relaxed by a target-minted
+        // credential. ⇒ so when the relax does not fire, it is **not** because
+        // there is no session: the row is here, and the question is what is
+        // inside it. That narrowing is the difference between *"the harness
+        // never handshook"* (ours) and *"the credential is absent from the
+        // session, or does not cover this handler"* (theirs, `core/peer`), and
+        // without this assertion the packet could not tell them apart.
+        //
+        // ⭐ **It was the second**, and they traced it one step further: the row
+        // was present and the credential covered `revision:fetch`, but
+        // `collect_chain_bundle` answered `Unreachable` on it — the capability
+        // was held without its granter's identity, because the explicit-dial
+        // road never ingested the chain. ⇒ *"the session exists"* and *"the
+        // session's contents are usable"* are two readings, and a listing count
+        // only ever answers the first.
+        let sessions =
+            follower.tree_listing(&pid_follower, &format!("/{pid_follower}/system/peer/session/"));
+        assert_eq!(
+            sessions.len(),
+            1,
+            "the follower holds {} session row(s) after a successful dial — `K-27` §3's reading \
+             assumes exactly one, for the owner. Zero means this harness never completed a \
+             handshake and every conclusion below is about the rig: {:?}",
+            sessions.len(),
+            sessions.iter().map(|r| r.path.clone()).collect::<Vec<_>>()
+        );
+
+        // ── ⭐⭐⭐ THE PULL. Dispatched at the FOLLOWER, naming the owner.
+        // The same folder id on both devices — two agents of one person (S4/S5)
+        // — so only the peer-id in the prefix differs, which is exactly why
+        // `remote_prefix` is never `None` here.
+        let outcome = pull_folder(&dispatch_b, &pid_owner, &made.id, &made.id).await;
+        eprintln!("[B-103/1] app-tier fetch at the owner = {direct_fetch}");
+        eprintln!("[B-103/1] pull outcome = {outcome:?}");
+
+        let listing = read_folder(&follower, &pid_follower, &made.id);
+        let record = listing.files.first().map(|f| f.record.clone());
+        let (bytes_local, bytes_from_owner) = match record {
+            Some(record) => (
+                read_bytes(&dispatch_b, &record).await,
+                read_peer_file_bytes(&dispatch_b, &pid_owner, &record).await,
+            ),
+            None => (Err("no record arrived".into()), Err("no record arrived".into())),
+        };
+
+        for h in [h_a, h_b] {
+            h.abort();
+        }
+        PullRoad { direct_fetch, outcome, listing, bytes_local, bytes_from_owner }
+    }
+
+    /// ⭐⭐⭐ **`FILES-PULL-ARRIVES` — a folder pulled from another device
+    /// arrives, with its files. THE ROW `entity-core-rust` ASKED US FOR, and it
+    /// is LIVE: no `#[ignore]`, no patch, their committed tip.**
+    ///
+    /// Their `ROUTING-2026-11-10-d` §2.2: *"What it does not show: a successful
+    /// two-peer `pull`. No row in this tree runs one through the SDK. That is
+    /// the measurement your two-device arm makes, and we would like to see its
+    /// number"*, and §6 records it as deliberately not done.
+    ///
+    /// ## ⭐ `K-27` IS CLOSED — and the second defect is the one worth keeping
+    ///
+    /// This row was `#[ignore]`d for one day, against a kernel where it could
+    /// not pass. `entity-core-rust` `6aaae7e` took the patch and found a
+    /// **second** defect underneath it, either one of which refuses every pull:
+    ///
+    /// 1. `system/revision` declared no `internal_scope()` — ours, patched,
+    ///    taken **at `peers: None`**, not the `["*"]` we shipped under protest.
+    /// 2. ⭐⭐ **The §6.5 dialer-side credential ingestion was written inline in
+    ///    the LAZY dial road (`adopt_transport_connection`) and missing from the
+    ///    EXPLICIT one (`connect_and_pool`) — which is the road this arm uses.**
+    ///    So the follower held the owner's capability without its granter's
+    ///    identity, `collect_chain_bundle` answered `Unreachable`, and
+    ///    `presented_credential_relaxes_peers` returned `false` before its
+    ///    coverage check ran. Now one function, `keep_the_held_connection_grant`,
+    ///    called by both roads.
+    ///
+    /// ⇒ **`peers: ["*"]` would have turned this row green while deleting the
+    /// Dimension-4 check and leaving every other explicit-dial sub-dispatch
+    /// unrelaxed.** The wildcard was the wrong half of the fix, and the thing
+    /// that found the right one was declining to take it.
+    ///
+    /// **Measured here 2026-11-11, `make test-one
+    /// T=a_folder_pulled_from_another_device CORE_RUST_REF=6aaae7e`, no patch:
+    /// `1 passed; 0 failed`**, outcome `Merged { status: "fast_forward",
+    /// changed: 0, removed: 0, conflicts: [] }`, and the follower's own folder
+    /// listing `["notes.md", "trip/photo.bin"]`.
+    ///
+    /// ## ⭐⭐ The two things this road taught that nothing else could
+    ///
+    /// 1. ⛔ **A pull transports the folder's RECORDS, not its BYTES.** Measured
+    ///    here in both directions: the record arrives and `read_bytes` on the
+    ///    follower says *the browser no longer holds the file's contents*, while
+    ///    `read_peer_file_bytes` at the owner returns them. The version DAG
+    ///    covers the bindings under the prefix; a file's bytes live in the
+    ///    content namespace and are reached by hash, which is a separate grant
+    ///    and a separate road. ⇒ **F-11's *"kept current"* is `pull` PLUS a byte
+    ///    pass**, and a surface reporting *"your folder is on both devices"* off
+    ///    a `fast_forward` alone would be untrue about every file the person
+    ///    then tried to open. That second leg is `B-122`.
+    /// 2. ⚠ **`changed` and `removed` are `0` on a fast-forward even when a
+    ///    whole folder arrived** — `merge_status_result("fast_forward", …, 0, 0,
+    ///    …)` passes literal zeroes. **Ruled by the kernel seat, and the ruling
+    ///    is that the values stay**: they are optional fields of their
+    ///    `merge-result` descriptor that **only the three-way merge writes**, and
+    ///    changing them would change what goes on the wire for a field §4.4.8's
+    ///    fast-forward does not define (their `-11-a` §4). ⇒ **the counts are
+    ///    `0` on `fast_forward`, `already_in_sync` and `remote_empty` by
+    ///    specification, so no surface may render them as *"n files updated"* —
+    ///    read the tree.** Nothing here asserts on them: the evidence that the
+    ///    folder landed is the follower's own listing.
+    #[tokio::test]
+    async fn a_folder_pulled_from_another_device_arrives_with_its_files() {
+        let road = pull_road(MemoryTransportRegistry::new()).await;
+
+        assert!(
+            road.direct_fetch < 400,
+            "the versions grant does not authorize `revision:fetch` at all (status {})",
+            road.direct_fetch
+        );
+
+        let status = match &road.outcome {
+            PullOutcome::Merged { status, .. } => status.clone(),
+            other => panic!(
+                "the pull did not merge: {other:?}. A `Refused` naming `502 \
+                 remote_fetch_failed … status=403 capability_denied` is `K-27` REGRESSED — \
+                 either `system/revision` has lost its `internal_scope()`, or a dial road has \
+                 stopped calling `keep_the_held_connection_grant`, and those are two different \
+                 reverts in `entity-core-rust` (their `-11-a` §1 names the mutation row for \
+                 each). `RemoteEmpty` means the two prefixes did not line up, so check that \
+                 `remote_prefix` is sent. `Refused` with `400 no_head` means the follower never \
+                 adopted the id (`B-114`)"
+            ),
+        };
+        assert!(
+            road.outcome.conflicts().is_empty(),
+            "a first pull into a freshly adopted folder reported conflicts: {:?}",
+            road.outcome.conflicts()
+        );
+
+        // ⭐⭐ The assertion that makes this a SYNC measurement rather than a
+        // dispatch measurement: a status proves the merge RAN (increment 0's
+        // lesson), and only the follower's own tree proves it LANDED.
+        let names: Vec<&str> = road.listing.files.iter().map(|f| f.rel.as_str()).collect();
+        assert_eq!(
+            names,
+            ["notes.md", "trip/photo.bin"],
+            "the pull reported `{status}` and the follower's own folder does not hold the \
+             owner's files. Unreadable: {:?}",
+            road.listing.unreadable
+        );
+
+        // ⭐⭐ Finding 1, asserted in BOTH directions so neither half can change
+        // silently: the bytes are not here, and they are reachable there.
+        assert!(
+            road.bytes_local.is_err(),
+            "the pull transported a file's BYTES into the local content store. That is a better \
+             world than the one measured — but `B-122` and F-11's copy are both written for the \
+             road where it does not, so re-read them before taking this as a win: {:?}",
+            road.bytes_local.as_ref().map(|b| b.len())
+        );
+        assert_eq!(
+            road.bytes_from_owner.as_deref(),
+            Ok(b"the notes".as_slice()),
+            "the record arrived and its bytes are not fetchable from the owner either, so the \
+             folder cannot be opened on this device at all — check the share's `system/content` \
+             resource"
+        );
+    }
+}
+
+/// ⭐⭐⭐ **`B-103` increment 0 — a folder's versioning, against the real handler.**
+///
+/// These run on a Direct peer with `system/revision` registered, and every
+/// reading is **the handler's own answer**: `revision:log` echoes the prefix and
+/// returns the version walk, so nothing here computes a `prefix_hash` or derives
+/// a head path. ⛔ That is not style — a hash we computed ourselves would be a
+/// second expression of the engine's derivation, able to be wrong in precisely
+/// the way that reads as *"no version"* (`memory/method-how-we-measure`, the
+/// `B-85` probe's lesson).
+#[cfg(test)]
+mod versioning_tests {
+    use super::*;
+    use crate::peers::Peers;
+    use entity_handler::ExecuteOptions;
+
+    /// The version walk for a prefix, **as `revision:log` reports it** (§4.4.2).
+    /// Empty when the prefix has never been committed.
+    async fn versions(peers: &Peers, pid: &str, prefix: &str) -> Vec<Hash> {
+        let result = peers
+            .execute(
+                pid,
+                "system/revision".into(),
+                "log".into(),
+                entity_sdk::revision::build_log_params(prefix.to_string(), None, None),
+                ExecuteOptions::default(),
+            )
+            .await
+            .expect("the revision handler is registered on a Direct peer");
+        assert!(result.status < 400, "revision:log refused the prefix: status {}", result.status);
+        let log = entity_sdk::revision::decode_log_result(&result.result).expect("the log decodes");
+        // ⚠ The handler echoes the prefix it walked. Asserting it here is what
+        // makes a zero-length walk mean *no versions* rather than *we asked
+        // about a different prefix* — the two are indistinguishable in a count.
+        assert_eq!(log.prefix, prefix, "revision:log walked a prefix we did not ask for");
+        log.versions
+    }
+
+    /// ⭐⭐⭐ **`FILES-FOLDER-HISTORY` — a folder made through the product is
+    /// versioned, its LABEL is inside the version chain, and a placed file advances
+    /// it.**
+    ///
+    /// Three assertions, and each one is a design decision's gate:
+    ///
+    /// 1. **`versioning` is `On`** — the real handler accepts `auto_version` over a
+    ///    `files/{id}/` prefix in the **fully-qualified** form. ⛔ This is
+    ///    `K-19`'s regression gate from the product side: before
+    ///    `entity-core-rust` `79f333b` an absolute prefix returned **status 200
+    ///    and matched nothing**, so a gate asserting only *the config was
+    ///    accepted* would have passed on the defect. Hence (2).
+    /// 2. **The walk is non-empty before any file is placed** — which is the
+    ///    gate on [`create_folder`]'s ordering: the config goes in *before* the
+    ///    `.folder` record, so the label's own write is the folder's first
+    ///    version. Reverse the two lines in `create_folder` and this reds.
+    ///    Without it, a `pull` would deliver a folder with no name.
+    /// 3. **A placed file ADVANCES the walk** — asserted as a **delta**, never
+    ///    as an absolute count (`AP83`): the number of versions a label write
+    ///    produces is the engine's business, and a gate pinning it would fail on
+    ///    a kernel that batches differently while the property still holds.
+    ///
+    /// **Falsified** by deleting the `enable_versioning` call: (1) reds on `Off`.
+    /// By swapping the config and the put: (2) reds with an empty walk. By
+    /// passing `auto_version: false`: (2) and (3) both red.
+    #[tokio::test]
+    async fn a_folder_made_through_the_product_is_versioned_and_a_placed_file_advances_it() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let dispatch = peers.dispatch_handle(&pid).expect("the primary peer is routed");
+
+        let made = create_folder(&dispatch, "Holiday").await.expect("a folder");
+        assert_eq!(
+            made.versioning,
+            VersioningState::On,
+            "the real handler refused auto-version over a folder prefix — read its status before \
+             touching `enable_versioning`; the params are the SDK's own builder"
+        );
+
+        let prefix = folder_prefix(&pid, &made.id);
+        let after_create = versions(&peers, &pid, &prefix).await;
+        assert!(
+            !after_create.is_empty(),
+            "the folder's own label write produced no version. Either the config landed AFTER the \
+             `.folder` put (so the label is outside the version chain and a pull delivers an untitled \
+             folder), or the prefix form stopped matching (`K-19`)"
+        );
+
+        // ── and a placed file advances it.
+        place_bytes(&dispatch, &made.id, "notes.md", b"the notes", None, None, None)
+            .await
+            .expect("the file is placed");
+        let after_place = versions(&peers, &pid, &prefix).await;
+        assert!(
+            after_place.len() > after_create.len(),
+            "a placed file did not advance the folder's version chain: {} version(s) before, {} after. \
+             The config is accepted and auto-version is not firing — which is exactly what `K-19` \
+             looked like, so re-read `engine::local_canonical_prefix` before suspecting this file",
+            after_create.len(),
+            after_place.len()
+        );
+    }
+
+    /// `enable_versioning` **refuses an unaddressable id without dispatching** —
+    /// the same guard every other writer here carries, so a bad id cannot put a
+    /// config at a prefix that is not a folder.
+    #[tokio::test]
+    async fn versioning_refuses_an_id_that_is_not_a_folder() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let dispatch = peers.dispatch_handle(&pid).expect("routed");
+        for bad in ["", "..", "a/b", FOLDER_RECORD] {
+            match enable_versioning(&dispatch, bad).await {
+                VersioningState::Off(why) => assert!(why.contains("not a folder id"), "{bad:?}: {why}"),
+                VersioningState::On => panic!("{bad:?} was configured as a folder prefix"),
+            }
+        }
+    }
+
+    /// ⭐⭐⭐ **THE MEASUREMENT `B-103` increment 0 owes — what a folder COSTS
+    /// once its versioning is on, and whether that cost grows.**
+    ///
+    /// A green that auto-version fires says nothing about what it costs, and the
+    /// cost is the open question: `H-1` makes a kept version retain every byte
+    /// it names **transitively**, so a folder's price is not its current
+    /// contents. ⚠ **The operator's standing question is which peer should carry
+    /// this** — it runs on the system peer today — and that is a decision about
+    /// this number, so the number is measured rather than asserted about.
+    ///
+    /// ## What makes it a measurement rather than an anecdote
+    ///
+    /// **A control arm.** The same `N` edits are run twice: once on a folder
+    /// whose versioning is on, once on a folder with **no config at all**. The
+    /// difference between the two is auto-version's price; the second arm is
+    /// what the bytes and the records would have cost anyway. ⛔ Without it this
+    /// would report the cost of *writing files* and attribute it to versioning.
+    ///
+    /// **And the shape, not just the total.** The deltas are reported for the
+    /// first half and the second half of the run separately, because *"what
+    /// happens as it grows"* is answered by whether edit 16 costs what edit 1
+    /// did — a linear cost is a capacity question, a super-linear one is a
+    /// design defect. That comparison is the assertion; the absolute numbers are
+    /// printed and deliberately **not** pinned, since the engine's internal
+    /// node count is its business and a gate on it would red on an unrelated
+    /// kernel improvement.
+    ///
+    /// ⚠ **Direct arm only, and that is a real limit.** `entity_count` /
+    /// `path_count` are exact on Direct and a **cache-derived estimate** on
+    /// Worker (`Sdk::entity_count`'s own caveat: *"accurate only for the
+    /// prefixes the consumer has subscribed to"*). So this measures the native
+    /// store, and the browser's OPFS cost is **not** covered here. Named rather
+    /// than implied.
+    ///
+    /// ## What it measured, 2026-11-10 (the reference point, not a budget)
+    ///
+    /// `make test-one T=what_a_folders_versioning_costs`, Direct arm, 16 edits of
+    /// one file, **byte-identical at `entity-core-rust` `a07efc0` and
+    /// `615103e`** (their tree moved mid-session; re-run at the second rather
+    /// than cited from the first):
+    ///
+    /// | arm | entities | first half | second half | paths |
+    /// |---|---|---|---|---|
+    /// | versioning on | **+80** (5.0/edit) | +40 | +40 | +33 |
+    /// | control (no config) | **+48** (3.0/edit) | +24 | +24 | +33 |
+    ///
+    /// ⇒ **versioning's own price is +32 entities over 16 edits — 2 per edit,
+    /// and FLAT.** The halves are identical in both arms, so the cost is linear
+    /// in the number of edits and **not** in the depth of the version chain already
+    /// there. The person's folder still holds exactly two paths. The `+33` is
+    /// the content store's own bookkeeping and is the same in both arms — see
+    /// assertion 3.
+    ///
+    /// ⚠ **What this does NOT answer**, said rather than left to be assumed:
+    /// how long a version is **kept**. `H-1` retains every byte a kept version
+    /// names, and no retention bound is specified anywhere (arch's hole #2) — so
+    /// *2 entities per edit* is a rate, and the total is that rate times a
+    /// horizon nobody has set. A folder edited daily for a year is the question
+    /// this measurement makes askable, not one it answers.
+    ///
+    /// Run it with the numbers:
+    /// `make test-one T=what_a_folders_versioning_costs -- --nocapture`
+    #[tokio::test]
+    async fn what_a_folders_versioning_costs_per_edit_and_whether_it_grows() {
+        /// Edits per arm. Two halves of eight, so the growth comparison has
+        /// something to compare.
+        const EDITS: usize = 16;
+
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let dispatch = peers.dispatch_handle(&pid).expect("routed");
+
+        // ── The arm under test: versioning on, through the product.
+        let versioned = create_folder(&dispatch, "Versioned").await.expect("a folder");
+        assert_eq!(versioned.versioning, VersioningState::On);
+
+        // ── The control: a folder with NO config. Written the way
+        //    `create_folder` writes its record, minus the one call.
+        let plain_id = mint_folder_id();
+        dispatch
+            .put(
+                folder_record_path(&pid, &plain_id),
+                Folder { label: "Plain".into() }.to_entity().unwrap(),
+            )
+            .await
+            .expect("the control folder's record");
+
+        // One edit = re-placing ONE path with distinct bytes, which is what a
+        // person editing a file does. F-3 makes an unchanged save not a write,
+        // so the bytes differ every round or the measurement measures nothing.
+        //
+        // ⛔⛔ **The folder id is IN the body, and that is a correction, not a
+        // flourish.** The first version of this measurement used
+        // `"revision {n}"` alone for both arms — so the control arm re-wrote
+        // bytes the versioned arm had already stored, **content addressing
+        // deduped every one of them**, and the control reported `+0 entities`
+        // for sixteen edits. The run then read as *versioning costs 80 entities
+        // and not versioning costs nothing*, which is the instrument's artefact
+        // and not the substrate's behaviour. ⇒ a control that shares an input
+        // with the arm it controls for is not a control (`memory/method-how-we-measure`:
+        // *two readings of one thing is not two arms*).
+        async fn edit(dispatch: &DispatchHandle, folder: &str, n: usize) {
+            let body = format!("revision {n} of {folder}, with enough bytes to be a real blob");
+            place_bytes(dispatch, folder, "notes.md", body.as_bytes(), None, None, None)
+                .await
+                .expect("the edit is placed");
+        }
+
+        let mut rows: Vec<(&str, usize, usize, usize, usize)> = Vec::new();
+        for (label, folder) in [("versioning on", &versioned.id), ("control", &plain_id)] {
+            let start = (peers.entity_count(&pid), peers.path_count(&pid));
+            for n in 0..EDITS / 2 {
+                edit(&dispatch, folder, n).await;
+            }
+            let mid = (peers.entity_count(&pid), peers.path_count(&pid));
+            for n in EDITS / 2..EDITS {
+                edit(&dispatch, folder, n).await;
+            }
+            let end = (peers.entity_count(&pid), peers.path_count(&pid));
+            rows.push((
+                label,
+                mid.0 - start.0, // entities, first half
+                end.0 - mid.0,   // entities, second half
+                end.1 - start.1, // paths, whole run
+                end.0 - start.0, // entities, whole run
+            ));
+        }
+
+        // ── The report. Printed, because the number is the deliverable.
+        println!("\n── what a folder's versioning costs ── {EDITS} edits of one file, Direct arm");
+        println!("   (entity_count/path_count are EXACT on Direct and an estimate on Worker)");
+        for (label, first, second, paths, total) in &rows {
+            println!(
+                "   {label:<12} entities +{total:<4} (first half +{first}, second half +{second})  \
+                 paths +{paths}  ⇒ {:.1} entities/edit",
+                *total as f64 / EDITS as f64
+            );
+        }
+        let (on, control) = (&rows[0], &rows[1]);
+        println!(
+            "   ⇒ versioning's own price: +{} entities over {EDITS} edits ({:.1} per edit)\n",
+            on.4 as i64 - control.4 as i64,
+            (on.4 as f64 - control.4 as f64) / EDITS as f64
+        );
+
+        // ── The assertions, which are about SHAPE and not about magnitude.
+        //
+        // 1. Versioning costs something. If this reds, auto-version is not
+        //    firing and the gate above is passing for the wrong reason.
+        assert!(
+            on.4 > control.4,
+            "a versioned folder cost no more than an unversioned one over {EDITS} edits \
+             ({} vs {}) — auto-version is not retaining anything",
+            on.4,
+            control.4
+        );
+        // 2. ⭐ **The growth question.** The second half must not cost
+        //    dramatically more than the first. A factor of 2 is the ceiling —
+        //    generous on purpose, because this is a defect detector, not a
+        //    budget: linear is `1.0`, and anything walking the whole version DAG per
+        //    write lands far above 2.
+        let (first, second) = (on.1.max(1) as f64, on.2 as f64);
+        assert!(
+            second / first <= 2.0,
+            "the cost per edit GROWS with the folder's version depth: first {} edits cost {} \
+             entities, the next {} cost {} — ratio {:.2}. A per-write walk of the whole \
+             version DAG is the shape that produces this, and it makes a folder's price \
+             quadratic in its own age",
+            EDITS / 2,
+            on.1,
+            EDITS / 2,
+            on.2,
+            second / first
+        );
+        // 3. ⭐⭐ **Arm zero: the PERSON still has one file in the folder.**
+        //
+        //    ⛔ **This assertion started out peer-wide and was wrong, and the
+        //    way it was wrong is the useful part.** It asserted that the control
+        //    arm touched **one** path for sixteen edits of one file; the run
+        //    reported **33**, in BOTH arms. That is not versioning and not a
+        //    defect: `place_bytes` ingests through
+        //    `file_offer::ingest_into`, which **chunks** the bytes, and
+        //    `system/content:ingest` binds the blob and each chunk at its own
+        //    path in the namespace — so one edit of a small file is two content
+        //    bindings, and 16 × 2 + 1 (the file record, bound once and re-bound
+        //    after) is exactly 33.
+        //
+        //    ⇒ the peer-wide path count is the right thing to REPORT and the
+        //    wrong thing to assert, because it counts the content store's
+        //    bookkeeping alongside the person's files. What a folder's versioning
+        //    must not do is multiply the **person's** paths, and that is what
+        //    this now checks, at the folder's own prefix.
+        for (label, folder) in [("versioning on", &versioned.id), ("control", &plain_id)] {
+            let paths: Vec<String> = peers
+                .tree_listing(&pid, &folder_prefix(&pid, folder))
+                .into_iter()
+                .map(|e| e.path)
+                .collect();
+            assert_eq!(
+                paths.len(),
+                2,
+                "{label}: the folder holds {} path(s) after {EDITS} edits of ONE file, not the \
+                 `.folder` record plus `notes.md`: {paths:?}. A version is not a new path in the \
+                 person's folder — if it has become one, the engine is writing versions INTO the \
+                 tracked prefix and a listing will show the person their own versions as files",
+                paths.len()
+            );
+        }
+    }
+
+    /// ⚠ **A named hole, not coverage.** The `Ok(status >= 400)` arm of
+    /// [`enable_versioning`] — *the handler reached us and refused* — has **no test
+    /// here**, because a Direct peer with the real handler accepts a narrow
+    /// `files/{id}/` config and nothing in reach makes it refuse one. The arm is
+    /// three lines and is read by the `FolderCreated` surface above it; what is
+    /// untested is the **refusal**, not the reporting. ⇒ `B-103` carries it, and
+    /// the cheap falsifier when somebody needs it is §6.1's required-exclude
+    /// validator, which refuses an un-excluded auto-version over a whole
+    /// namespace.
+    #[test]
+    fn the_handler_refusal_arm_is_a_declared_hole() {
+        // Deliberately asserts nothing about the substrate — it exists so the
+        // hole is in the test list rather than only in a comment, and so
+        // deleting the comment deletes a visible test.
+        assert!(matches!(VersioningState::Off("x".into()), VersioningState::Off(_)));
+        assert!(!VersioningState::Off("x".into()).is_on());
+        assert!(VersioningState::On.is_on());
     }
 }
 
@@ -1051,7 +2405,7 @@ mod tests {
         // repaired: an empty, trailing or doubled separator binds a name the
         // caller did not ask for.
         assert_eq!(normalize_relative("notes/cafe\u{301}.txt").unwrap(), format!("notes/{composed}"));
-        for bad in ["", "a/", "/a", "a//b", "a/./b", &format!("{FOLDER_RECORD}")] {
+        for bad in ["", "a/", "/a", "a//b", "a/./b", FOLDER_RECORD] {
             assert!(normalize_relative(bad).is_err(), "{bad:?} was accepted as a path");
         }
     }
@@ -1239,7 +2593,7 @@ mod tests {
         let pid = peers.primary_peer_id().to_string();
         let dispatch = peers.dispatch_handle(&pid).expect("the local peer is routed");
 
-        let id = create_folder(&dispatch, "  Holiday  ").await.expect("a folder is created");
+        let id = create_folder(&dispatch, "  Holiday  ").await.expect("a folder is created").id;
         assert!(valid_folder_id(&id));
         assert_eq!(
             Folder::from_entity(&peers.get_entity(&pid, &folder_record_path(&pid, &id)).expect("the label record"))

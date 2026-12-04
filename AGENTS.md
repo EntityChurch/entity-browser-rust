@@ -4,11 +4,10 @@ Read **AGENTS-STANDARD.md** first. This file adds entity-browser-rust specifics.
 
 ## Overview
 
-DOM-primary Rust/WASM application for entity-core: a window-manager / UI shell
-over the entity tree, rendered as HTML DOM in the browser and in a **Tauri**
-desktop WebView. Cargo package is `entity-browser-rust`. HTML DOM is the
-**only** render path — the legacy native/egui renderer is gone, `EntityApp` is
-wasm-only, and plain `cargo build` produces a deprecation stub.
+DOM-primary Rust/WASM application for entity-core: a window-manager / UI shell over the entity
+tree, rendered as HTML DOM in the browser and in a **Tauri** desktop WebView. Cargo package is
+`entity-browser-rust`. HTML DOM is the **only** render path — the legacy native/egui renderer is
+gone, `EntityApp` is wasm-only, and plain `cargo build` produces a deprecation stub.
 
 ### The public surface — what a version promises
 
@@ -21,15 +20,13 @@ tree shapes a returning profile is read back from (`app/entity-browser/…`,
 `app/state/*`), and the `?`-query affordances an operator is told to type
 (`?build=`, `?systemrecovery=`, `?worker=`).
 
-**OUT: every Rust symbol in this crate.** Nothing depends on `entity-browser-rust`
-as a library — it has no external consumer and no published crate — so the module
-layout, the window models, the DOM structure, `tests/`, `tools/` and the e2e
-harness move freely and never make a release breaking. The SDK is not ours either;
-it lives upstream in `entity-core-rust` and versions on its line, not this one.
+**OUT: every Rust symbol in this crate.** Nothing depends on this crate as a library — no external
+consumer, no published crate — so the module layout, window models, DOM structure, `tests/`,
+`tools/` and the e2e harness move freely and never make a release breaking. The SDK versions on
+`entity-core-rust`'s line, not ours.
 
-**So "breaking" here means:** an invocation, a deployment document, an authored
-source directory, a published tree or a stored profile that worked at the last
-version and does not now.
+**So "breaking" here means:** an invocation, a deployment document, an authored source directory, a
+published tree or a stored profile that worked at the last version and does not now.
 
 ## How we work here — Disciplines & Doctrines · tier **FULL**
 
@@ -41,48 +38,19 @@ worked instances the framework was reconciled from** — D1–D11 there are the 
 D12–D16 here are ours, earned on our own bugs.
 - **Disciplines** (invariants — the *what*):
   `docs/architecture/specs/DISCIPLINE-REFRAME-BROWSER-SUBSTRATE.md` —
-  D1–D16 and D19–D21 ratified, plus **D23** (no unbounded network await on the boot path)
-  **D24** (any durable copy of someone else's bytes is a cache and needs a currency trigger)
-  **D25** (a refreshable value carries who set it; a heuristic on the value is not
-  provenance — on the ladder's **early-promotion terms**, so it is removed if unearned
-  within a release cycle)
-  **D26** (a rig may not hand the product a premise that expired: a fixture that pins a
-  clock pins its validity window too, and writes the expiry where a person will see it)
-  and **D27** (a synchronous read of shared state is a read of a SUBSCRIPTION; coverage
-  belongs to the live subscription set, not to the surface reading — *"it works when I try
-  it"* is the symptom, because the usual reason is that **another window** subscribed the
-  prefix. ⚠ The converse is half the rule: an uncovered read is **not** automatically a
-  defect); candidates at D17, D18, D22. **Every entry carries its own ratification terms,
-  enforcement points and converse — read the entry, never this line.** The per-diff review
-  questions (nine + 5b), anti-pattern catalog AP1–AP94 (AP54–AP56 here; AP57–AP94 in the
-  charter — **AP74**: a cutover's new shape must express every old declaration
-  **and what the HOST derived from them**; **AP75**: slicing a `&str` at a *computed* offset panics
-  on the first multi-byte char; **AP76**: a capability is denied only when EVERY mechanism
-  delivering it is; **AP77**: a check keyed on an IDENTIFIER goes blind when it moves and prints
-  like a clean run — derive the population; **AP78**: adding a dimension to a cached thing — count
-  the keys that cover it; **AP79**: a pure decision inside an arm `cfg` is one no native gate
-  covers — move the code, not the test; **AP80**: a distinction carried in DATA is enforced
-  only where it is READ, so its two *writers* are interchangeable;
-  **AP81**: a disclosure surface shows what the host GRANTED, never what the publisher DECLARED;
-  **AP82**: N parallel booleans for one fact — take the FACT, or a swapped pair compiles and no
-  gate sees it; **AP83**: a surface that COUNTS and one that SHOWS must agree;
-  **AP84**: a hierarchy derived from an
-  IDENTIFIER's structure shows the system's addressing as a person's folders; **AP85**: a count is only
-  as good as the READ that produced it — a read blind on one arm reports the subject as broken;
-  **AP86**: a fixture that adds rows moves every COMPUTED default after it, elsewhere too; **AP87**: a one-sentence ask with TWO
-  hypotheses gets routed as the wrong one — run the reading that separates them first; **AP88**: a rule about how a value is PARTITIONED is invisible
-  to every assertion about its contents, so assert the COUNT and name what it buys; **AP89**: a doc
-  comment is an enforcement point with no COMPILER — discharging a deferral includes DELETING the
-  sentence that recorded it; **AP90**: a knob only a CONTAINER reads, that the only launcher does
-  not forward, does not exist; **AP91**: a safety predicate borrowed from a NEIGHBOURING domain is
-  stricter than the kernel's, and over-refusing breaks replication as under-refusing does —
-  assert what it ADMITS; **AP92**: a surface that drives the POLL it reads from is correct
-  only while somebody is looking at it, and the replacement owes `D27` a subscription of its own;
-  **AP93**: a grant's resources are DERIVED from its subject — a constant is right until there are
-  two subjects, and a partial grant fails on the second half of a two-step read, where it reads as
-  corruption rather than as permission; **AP94**: *end to end* sourced from a GATE is a claim about
-  the MODULE — grep the non-test caller before writing the sentence, and report the SCENARIO
-  ladder, not the rule ladder).
+  D1–D16 and D19–D21 ratified, plus **D23** boot-path network await · **D24** a durable copy of
+  foreign bytes is a cache · **D25** a refreshable value carries who set it (**early-promotion
+  terms** — removed if unearned within a release cycle) · **D26** a rig may not hand the product an
+  expired premise · **D27** a sync read of shared state is a read of a SUBSCRIPTION; candidates at
+  D17, D18, D22. ⛔ **These are NAMES. Every entry carries its own ratification terms, enforcement
+  points and converse — read the entry, never this line**, and the converse is half of several of
+  them (D27's: an uncovered read is **not** automatically a defect). The per-diff review
+  questions (**nine + 5b, and candidate 10: NAME THE OPERATION this verb is**), anti-pattern
+  catalog **AP1–AP94** (AP54–AP56 here; AP57–AP94 in the charter). ⛔ **One-liners for them lived
+  here and were removed 2026-11-10** — tier-0 names triggers and does not carry content, and a
+  one-liner was being cited in place of the entry. **Grep the charter for `AP<n>`.** The four that
+  bite at design time: **AP77** derive the population · **AP82** take the FACT · **AP83** COUNTS
+  and SHOWS must agree · **AP94** *end to end* from a GATE is about the module.
 - **Doctrines** (Feature/Audit procedures — the *how*):
   `docs/architecture/specs/DOCTRINES-BROWSER-SUBSTRATE.md` — open the Feature
   Development Doctrine (F0–F8) for "build X", the Audit Doctrine (A0–A12) for "Y is broken".
@@ -131,52 +99,30 @@ make test          # native unit/integration suite, all test binaries
 make test-tauri    # the src-tauri backend suite (workspace-excluded from `make test`)
 make lint          # Clippy + the UI/i18n/boot-fetch/tree-hygiene/agents-size linters
 make wasm          # WASM debug → dist/   ← MANDATORY after every change
-make wasm-release  # WASM release → dist/ (opt-level=z + LTO + wasm-opt -Oz)
-make serve         # serve dist/ on :8081 (plain browser, no Tauri). Every serve target
-                   # goes through `tools/cors-serve.py`, never `python3 -m http.server`
-make build-serve   # build OPTIMIZED release THEN serve :8081 (serve does NOT rebuild)
-make pair-serve    # build-serve with THIS machine's signaling node BAKED IN — a browser
-                   # that merely loads http://<this-ip>:8081 is paired
+make build-pair    # which two commits is this build made of — and is dist/ made of them?
+                   # **BRACKET EVERY MEASUREMENT CAMPAIGN WITH IT** (the false regression
+                   # that earned it: memory/build-and-release)
+make serve         # serve dist/ on :8081. Every serve target goes through
+                   # `tools/cors-serve.py`, never `python3 -m http.server`
 make tauri-run     # build WASM + Tauri, launch with stdout logs (active desktop path)
-make host-run      # build in the container, run the binary natively (needs webkit2gtk)
-make e2e-grid      # FRESH Selenium node, correctly configured (shm 2g). Run this FIRST.
+make e2e-grid      # FRESH Selenium node, correctly configured. Run this FIRST
 make e2e-worker    # Worker-mode E2E, headless Firefox; Selenium :4444, serves :8092
 make e2e-phases    # list the e2e test names + phase labels the filters accept
-make noscript-check # the apex as a NO-JS agent sees it (crawler/text browser). Needs the
-                   # same Selenium grid — do NOT run it beside e2e-worker
-make csp-probe     # is an app frame's network policy ENFORCED? Two engines + a CONTROL arm
-                   # (else INCONCLUSIVE=2). Needs the grid; never beside e2e-worker.
-make e2e-webrtc-*  # ELEVEN two-browser §6.5 targets, one per leg. Some exit
-                   # **2 = INCONCLUSIVE**, which is not a pass. Which one answers your
-                   # question: memory/connectivity-webrtc-and-liveness.
-make e2e-federation        # publisher, app origin and browser as three separate hosts
-make crossimpl-go          # OUR reader vs core-go's LIVE publisher, two hosts
-make crossimpl-wb-feed-live # a browser DIALS an entity-workbench-go peer and reads
-                   # its LIVE tree, not published bytes. Needs `go` on the host.
-                   # ⚠ PIN THEIR KERNEL: XI_CORE_GO_REF=<ref> — their app's named ref is
-                   # HALF a posture (memory/cross-repo-routing-and-claims).
-make dist          # RELEASE installers for THIS host → artifacts/ (ADR-0023 Mode 1)
-make dist-web      # the browser SPA as a release tarball → artifacts/
-make dist-native   # = make dist NATIVE=1 (host toolchain instead of the container)
-make dist DIST_OS=windows XWIN_ACCEPT_LICENSE=1   # Windows installer, FROM LINUX
-make site          # emit content sites (this was `make publish`; `publish` is reserved)
-make site-dist     # the UPLOADABLE production web tree → dist-site/ (SPA + content + apps
-                   # + deployment config). `make site` alone is the CONTENT HALF ONLY.
-                   # REFUSES on a dirty tree (memory/build-and-release for the knobs).
-make build-pair    # which two commits is this build made of — and is dist/ made of
-                   # them? **BRACKET EVERY MEASUREMENT CAMPAIGN WITH IT** (why, and the
-                   # false regression that earned it: memory/build-and-release).
-make registry BIND='--bind=NAME=PEER_ID@ORIGIN'   # publish a NAME REGISTRY + verify it
-make federation    # the whole chain locally: N domains + a registry → dist-federation/
 ```
 
-**Do not quote a test count from this file.** It goes stale in hours, the binary count
-moves too, and "the main binary" and "the full suite" are different denominators that
-session notes have quoted interchangeably. Re-measure, and say what you measured —
-**and with what invocation.** `make e2e-worker` unfiltered scores differently with and
-without a display on this host (the Tauri WebView phase is a standing red here, bisected
-2026-09-03), so a bare *"unfiltered, 64/0"* is not reproducible and cost a session a
-false regression. The headless spelling is `env -u WAYLAND_DISPLAY -u DISPLAY make e2e-worker`.
+⭐ **`make help` for the rest** — release/`dist`, `site`, the `e2e-webrtc-*` legs, `csp-probe`,
+`noscript-check`, `crossimpl-*`, `registry`, `federation`, `pair-serve`, and the knobs each takes.
+**The Makefile is the only complete list** (`grep -E '^[a-z][a-z0-9_-]*:' Makefile` ⇒ 97 targets,
+against `make help`'s ~40 — it is hand-maintained and drifts, `AP77`). ⛔ **Do NOT use
+`guides/TOOLS.md` for this**: it is declared *"every make target"* and covers **none** of nine
+checked (2026-11-10) — `B-115`. ⚠ Some e2e targets exit **2 = INCONCLUSIVE**, which is not a pass,
+and `crossimpl-wb-feed-live` needs `XI_CORE_GO_REF` pinned —
+`memory/connectivity-webrtc-and-liveness`, `memory/cross-repo-routing-and-claims`.
+
+⛔ **Do not quote a test count from this file, and never quote one without its invocation** — the
+denominators drift, and `make e2e-worker` scores differently with and without a display on this host.
+**Re-measure, and say what you measured with.** Why, and the headless spelling:
+[`memory/testing-and-the-gates`](docs/agents/memory/testing-and-the-gates.md).
 
 - **Always run `make wasm` after changes.** Native tests run against the Direct arm and
   the native target; they cannot catch WASM/Worker-only breakage (cfg-gated code, missing
@@ -206,6 +152,7 @@ verbatim and the dates are unchanged.
 
 | open this | when you are about to… |
 |---|---|
+| [`substrate-ops-and-the-sdk`](docs/agents/memory/substrate-ops-and-the-sdk.md) | **design a mechanism, or claim the substrate lacks one** |
 | [`method-how-we-measure`](docs/agents/memory/method-how-we-measure.md) | write a gate, falsify one, run a scripted edit, or make a claim about code |
 | [`boot-and-availability`](docs/agents/memory/boot-and-availability.md) | touch the boot path, `sw.js`, the build-update prompt, or a rollback slot |
 | [`recovery-and-diagnostics`](docs/agents/memory/recovery-and-diagnostics.md) | touch System Recovery, the kill switch, the Problems card, or a failure detector |
@@ -293,26 +240,81 @@ new area file, not for an appendix here.
 - `docs/architecture/{specs,guides,reviews}/`, `docs/plans/`, `docs/archive/`
   (read `docs/archive/INDEX.md` for swept history, not a session diary).
 
+## ⛔ Where the lines are — what is OURS, what is the kernel's
+
+**Read this before `## Boundaries`, and do not read either as *stay away from the SDK*.** That
+misreading cost a session (`AUDIT-2026-11-10-e`): *"No SDK-tier code in this repo"* says **write
+SDK code in `entity-core-rust`, not here.** It never said *do not use the SDK* — the SDK and the
+extension ops are the **first** thing to read when building anything.
+
+| | |
+|---|---|
+| ⭐ **`bindings/*` — the SDK** (`sdk` · `shell` · `worker-proxy` · `ffi` · `godot`) | **OURS. We are primarily responsible for it** — the operator, 2026-11-10: *"we are the ones who manage the SDK … we moved the SDK into entity-core-rust, but we're primarily the ones responsible for it."* It lives in their tree because the crate ships from there and **Godot consumes it too**, not because it is theirs. The arm-split and the subscription wiring are ours outright |
+| **`core/*` — the kernel** | **theirs**, and the spec governs it. A kernel defect is a `K-` row and a packet, never a local fix |
+| **`extensions/*`** | theirs to implement; **their ops are the parts we build with**, and arch's specs govern them |
+| **this repo** | the app tier and the veneer — windows, DOM, places, copy, app conventions (`app/entity-browser/…`) |
+
+**How an SDK change lands:** **patch + measure + route** (`K-13`/`K-14`/`K-17`; `K-13..K-21` landed
+in their tree as one commit by the accountable human). We write it and gate it; the commit is
+theirs to take. ⚠ `AGENTS-STANDARD`'s *stay in your tree* binds the **commit** — it never limited
+the **responsibility**.
+
+⛔⛔ **A SMALL FIX IS OURS TO TAKE, NOT TO SEND** — the operator, 2026-11-11: *"if it's just a
+reasonable size small little fix you're gonna have to take it yourself … we'll hold bigger changes
+for pulling in the core rust team."* **Do not spend a round trip of their attention on a three-site
+fix** — and it does **not** license deciding a `core/*` ruling for them. Its limits, and why a
+patch is still the artifact:
+[`memory/cross-repo-routing-and-claims`](docs/agents/memory/cross-repo-routing-and-claims.md).
+
+⇒ **So when something is missing the question is never *may we* — it is *where does it go*:** an
+**op** is the kernel's (packet) · a **wrapper or param builder** is **ours** (patch + route) · a
+**convention** is arch's (proposal) · a **window** is ours outright.
+
 ## Boundaries — do NOT modify
 
-- **No SDK-tier code in this repo.** `EntitySDK`, `PeerContext`, `PeerManager`,
-  `register_handler`, the `subscription` primitives live in the `entity-sdk`
-  crate at `../entity-core-rust/bindings/sdk/`. This app is a *consumer* (the
-  Godot binding consumes the same crate); SDK changes belong upstream so both
-  benefit. Likewise `entity-shell` lives at `../entity-core-rust/bindings/shell/`.
-- **Don't bake app conventions into the SDK** — path namespaces
-  (`app/entity-browser/...`), on-disk persistence locations, renderer/runtime
-  types stay here (`app_paths.rs`, `persistence.rs`). Don't add app-tier state
-  fields to `PeerManager` or any SDK type.
-- `bindings/*` (sdk / shell / worker-proxy) in entity-core-rust **is ours to fix**;
-  only `core/*` is the kernel. The arm-split + subscription wiring are ours.
-- **Upstream architecture docs win on overlap** — when an internal doc disagrees
-  with `../entity-core-architecture/...` specs/guides, the architecture docs are
-  authoritative. The `PEER-SDK-ARM-ARCHITECTURE-REVIEW.md` is the
-  authoritative arm model (prose arch docs on that topic are stale).
-- **Current storage model is main-thread IDB-default** (Worker + OPFS is opt-in
-  via `?worker=1`). Treat the old "Worker is the durable default / Direct is
-  ephemeral" framing as superseded — don't re-derive from it.
+- **No SDK-tier code in THIS repo** — it goes to `../entity-core-rust/bindings/sdk/`, which the
+  table above says is **ours, just not here**. `EntitySDK`, `PeerContext`, `PeerManager`,
+  `register_handler` and the `subscription` primitives live there, and Godot consumes the same
+  crate, so a change there serves both. Likewise `entity-shell` at `bindings/shell/`.
+- **Don't bake app conventions into the SDK** — path namespaces (`app/entity-browser/...`),
+  persistence locations, renderer/runtime types stay here (`app_paths.rs`, `persistence.rs`). No
+  app-tier state fields on `PeerManager` or any SDK type.
+- **Upstream architecture docs win on overlap** with an internal doc.
+  `PEER-SDK-ARM-ARCHITECTURE-REVIEW.md` is the authoritative arm model (prose arch docs on that
+  topic are stale).
+- **Storage is main-thread IDB-default**; Worker + OPFS is opt-in via `?worker=1`. The old *"Worker
+  is the durable default / Direct is ephemeral"* framing is superseded — don't re-derive from it.
+
+## ⛔⛔ Before you design a mechanism: inventory the substrate
+
+**We run the entity system; we do not re-implement it.** A kernel, **27 extensions** and an SDK
+that wraps them are the parts; a product verb is a **composition** of those plus a thin veneer, or
+it is a mistake. *Share folder* **is** a capability policy entry over a tree prefix. *Kept on your
+other devices* **is** `revision:config` + `revision:pull`.
+
+**The four questions, answered in writing before a design exists** — the operator's, 2026-11-10:
+**(1)** an **extension operation**? **(2)** an **SDK wrapper**? **(3)** does the **SDK need
+enhancing** (`bindings/*` is ours — patch + measure + route)? **(4)** only then is something
+genuinely missing — a **proposal**, not a feature. ⭐ Arch's `GUIDE-APPLICATION-COMPOSITION` §0 is
+the same ladder in seven finer steps, and **design happens only at step 7.**
+
+- ⭐ **The procedure and its commands:** `docs/architecture/guides/WORKFLOW-SUBSTRATE-INVENTORY.md`.
+- ⛔ **TWO QUESTIONS, TWO AUTHORITIES — never collapse them into one sentence (`A-136`).** *What is
+  **specified*** is the extension's own spec manifest — arch's, and `SDK-EXTENSION-OPERATIONS` §14 is
+  **derived** from them at 0.12 (`specs/sdk/SDK-OPERATIONS.md` · `guides/GUIDE-SDK-PATTERNS.md` too).
+  ⭐ *What can I **dispatch on THIS deployment*** is the live peer's `operations()` **alone**: the
+  deployer picks what installs, so no document answers it. Ask it — `composition::supports(bindings,
+  binding, op)` over `Peers::discover_handler_bindings_async`. ⛔ **Join on the BINDING PATH, never
+  the manifest's `pattern`** (§6.6: advertisement the dispatcher never reads; two handlers differ,
+  and `K-21`a was our own join pinned as their defect). **A surface asks for an OPERATION, never an
+  extension**, and never infers one from `Cargo.toml`. Both arms answer it since `K-29`
+  (`beb1324`). ⛔⛔ **And a probe over what we INSTALLED is silent — not wrong, silent — about what
+  EXISTS** ([`memory/method-how-we-measure`](docs/agents/memory/method-how-we-measure.md)).
+- ⛔ **Do not conclude absence from `docs/architecture/specs/ENTITY-SDK-API.md`** — ours, 43 KB,
+  June, and it says `revision` **once**. STALE-bannered for this reason.
+- ⛔ **In a report, never write *we have no X* where X is a composition — write which call is
+  missing.** Earned: `revision:pull` ships, is in arch's catalog and in our own `B-103`, and two
+  summaries said *"there is no sync"* (`AUDIT-2026-11-10-e`).
 
 ## Before you report the state of this repo: `git worktree list`
 
@@ -355,11 +357,9 @@ land something that spends a stated concession, grep for the sentence it retires
 
 **One tracker per seat we exchange work with, at `docs/status/TRACKER-<their-repo>.md`.** Seven
 exist: arch, `entity-core-{rust,go,py}`, `entity-workbench-go`, `<devops-tree>`,
-`entity-core-papers`, `entity-apps`. **They are the delivery** — arch reconciles against the tracker,
-not against a directory listing, so an ask that is open and unanswered needs no re-send. Four
-sections (Open — asks · Corrections we owe them · Filed, nothing owed back to us · Closed), **stable
-ids that are never renumbered**, one sentence per ask naming what must be *decided*.
-Per `SEAT-CLEANUP-INSTRUCTIONS-2026-09-09` (arch's tree).
+`entity-core-papers`, `entity-apps`. **They are the delivery** — arch reconciles against the
+tracker, not a directory listing, so an open unanswered ask needs no re-send. Per
+`SEAT-CLEANUP-INSTRUCTIONS-2026-09-09` (arch's tree).
 
 ⭐ **`AGENTS-STANDARD.md`'s `## Routing packets` section carries the whole convention** — outbox
 path and naming, the addressee block, full-stem citation, the four tracker sections, stable ids,

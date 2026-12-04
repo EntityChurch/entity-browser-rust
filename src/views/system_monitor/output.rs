@@ -94,6 +94,7 @@ pub const OTHER_WORK_NOTE_MS: f64 = 50.0;
 /// It names apps only where the substrate makes them the cause (Firefox runs
 /// app frames on this thread, measured); in Chrome their work is in another
 /// process and cannot freeze this tab, so naming them would be a false lead.
+#[allow(clippy::neg_cmp_op_on_partial_ord)] // deliberate: a NaN must take the early return, which the flipped comparison would not
 pub fn other_work(engine: Option<Engine>, other_ms: f64, running_apps: &[String]) -> OtherWork {
     if !(other_ms >= OTHER_WORK_NOTE_MS) {
         return OtherWork::Quiet;

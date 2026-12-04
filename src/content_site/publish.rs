@@ -701,6 +701,13 @@ pub fn run(args: &[String]) -> ExitCode {
             &mirrors,
             publisher_key,
             strict_links,
+            match published_at_arg(args) {
+                Ok(at) => at,
+                Err(e) => {
+                    eprintln!("publish: {e}");
+                    return ExitCode::FAILURE;
+                }
+            },
         )
     }
 }
@@ -3000,6 +3007,9 @@ fn run_projection(
     mirrors: &[crate::feed_mirror::MirrorPlan],
     publisher_key: entity_crypto::Keypair,
     strict_links: bool,
+    // `--published-at=<ms>`, or `None` for the wall clock — see
+    // `published_at_arg`.
+    published_at: Option<u64>,
 ) -> ExitCode {
     // Publish-safety: surface dangling nav links before we project (the nav is
     // authored separately from the pages, so a stale entry otherwise ships a
@@ -3154,7 +3164,9 @@ fn run_projection(
         // projector is fed by `write_entity` itself (the choke point), so a
         // future emitter that adds a subgraph gets committed to for free rather
         // than silently publishing content outside the root.
-        let mut root = match crate::content_site::signed_root::RootProjector::new(publisher_key) {
+        let mut root = match crate::content_site::signed_root::RootProjector::new(publisher_key)
+            .map(|p| p.with_published_at(published_at))
+        {
             Ok(p) => p,
             Err(e) => {
                 eprintln!("publish: signed-root publisher failed: {e}");
@@ -3591,6 +3603,47 @@ const DEMO_PUBLISH_SEED: [u8; 32] = *b"entity-demo-publisher-seed-v1\0\0\0";
 ///
 /// `--identity-seed` wins over `--demo-identity` (an explicit hex is the most
 /// specific request).
+/// ⭐ **`--published-at=<unix-ms>` — pin the §3.3a instant the signed root
+/// claims, making a publish BYTE-REPRODUCIBLE** (`entity-core-rust` `K-3`,
+/// landed at `65a3910`).
+///
+/// Omitted → the wall clock, which is every ordinary publish. With it, one key +
+/// one binding set + one instant give one head, because `seq` and
+/// `predecessor` come from the prior head and Ed25519 signing is deterministic.
+///
+/// ## What it is for, and the two things it is not
+///
+/// It exists for **committed corpora**: `make app-exchange-vectors` regenerates
+/// `tests/fixtures/app-exchange/`, and before this the published root, its
+/// signature and two content shards moved on every single run — so a
+/// counterpart diffing the corpus against git could not tell *the emitter
+/// changed* from *the clock ticked*, which is the whole job of `SHA256SUMS`.
+///
+/// - ⚠ **Not a timestamp of the signing.** `EXTENSION-TREE` §3.3a reads
+///   `published_at` as a signed *"no earlier than T"*. A **past** instant keeps
+///   that claim true; a **future** one makes it false, and nothing checks it —
+///   the claim is the publisher's own, exactly as in go's `publish.Opts.At`.
+///   ⇒ **do not point this at a future date to make a corpus look fresh.**
+/// - ⚠ **Not a way to make two implementations agree.** The cross-impl
+///   comparand is still the **trie root**, which has no clock in it by
+///   construction (§3.2 determinism rule 3: *"No timestamp — a snapshot is pure
+///   structural data"*). This makes OUR head reproducible run-to-run; it says
+///   nothing about theirs. `crossimpl_reproducible_publish`'s trap note stands.
+///
+/// Refuses a non-numeric value rather than defaulting, so a typo fails the
+/// publish instead of silently restoring the clock and reintroducing the drift
+/// this flag was added to remove.
+fn published_at_arg(args: &[String]) -> Result<Option<u64>, String> {
+    match args.iter().find_map(|a| a.strip_prefix("--published-at=")) {
+        None => Ok(None),
+        Some(raw) => raw.trim().parse::<u64>().map(Some).map_err(|_| {
+            format!(
+                "--published-at expects unix milliseconds (a non-negative integer), got {raw:?}"
+            )
+        }),
+    }
+}
+
 fn explicit_publish_seed(args: &[String]) -> Result<Option<[u8; 32]>, String> {
     if let Some(hex) = args.iter().find_map(|a| a.strip_prefix("--identity-seed=")) {
         return crate::vault_codec::hex_to_seed(hex.trim())
@@ -4033,8 +4086,8 @@ mod tests {
         // nothing rather than fake demo placeholders. (The baked war/calculator
         // fixtures are now an e2e-only `demo-apps` gate, never published.)
         use crate::apps::paths::{APPS_SET, GAMES_SET};
-        assert!(app_sets.get(GAMES_SET).is_none(), "no games without --ingest-apps");
-        assert!(app_sets.get(APPS_SET).is_none(), "no apps without --ingest-apps");
+        assert!(!app_sets.contains_key(GAMES_SET), "no games without --ingest-apps");
+        assert!(!app_sets.contains_key(APPS_SET), "no apps without --ingest-apps");
 
         // The bundled demo read with its nested guide page (recursive [A]).
         let demo = sites.iter().find(|s| s.site_id == "demo").unwrap();
@@ -6970,6 +7023,38 @@ mod tests {
         // Malformed (wrong length / non-hex) → Err, so a typo fails the build.
         assert!(explicit_publish_seed(&["--identity-seed=deadbeef".to_string()]).is_err());
         assert!(explicit_publish_seed(&["--identity-seed=not-hex".to_string()]).is_err());
+    }
+
+    /// ⭐ **`K-3`'s flag: absent means the wall clock, and a typo REFUSES.**
+    ///
+    /// The refusal is the assertion that matters. The whole point of
+    /// `--published-at` is that `tests/fixtures/app-exchange/` stops moving
+    /// between runs; a parse failure that fell back to `None` would restore the
+    /// clock silently and the corpus would drift again with the flag in the
+    /// command line, which is worse than never having had it — the operator
+    /// would read a diff as *the emitter changed*.
+    #[test]
+    fn published_at_is_opt_in_and_a_typo_is_refused() {
+        assert_eq!(published_at_arg(&[]).unwrap(), None, "absent ⇒ the wall clock");
+        assert_eq!(
+            published_at_arg(&["--published-at=1762300000000".to_string()]).unwrap(),
+            Some(1_762_300_000_000),
+            "unix milliseconds, parsed exactly"
+        );
+        // Surrounding whitespace is tolerated — a Makefile variable can carry it.
+        assert_eq!(
+            published_at_arg(&["--published-at= 42 ".to_string()]).unwrap(),
+            Some(42)
+        );
+        // ⛔ Every one of these must be an error, never `None`.
+        for bad in ["--published-at=", "--published-at=now", "--published-at=-1", "--published-at=1.5"] {
+            assert!(
+                published_at_arg(&[bad.to_string()]).is_err(),
+                "{bad} must refuse rather than fall back to the clock"
+            );
+        }
+        // Another publish flag is not this one — the prefix match is exact.
+        assert_eq!(published_at_arg(&["--prefix=5".to_string()]).unwrap(), None);
     }
 
     /// E2E fixture generator (run by `tests/e2e_worker.rs` Phase 27 via

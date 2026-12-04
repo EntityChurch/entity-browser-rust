@@ -139,7 +139,7 @@ impl std::fmt::Display for FileError {
 }
 
 impl WorkFile {
-    pub fn to_entity(&self) -> Entity {
+    pub fn to_entity(self) -> Entity {
         let data = to_ecf(&Value::Map(vec![
             (text("size"), integer(self.size as i64)),
             (text("mode"), integer(self.mode as i64)),
@@ -336,6 +336,7 @@ fn tree_path(prefix: &str, path: &str) -> Result<String, Refusal> {
 /// workspace is the person's work, and refusing to list twenty good files over
 /// one bad one would lose all twenty for this session. The bad paths are
 /// reported so they are not mistaken for absent ones.
+#[allow(clippy::type_complexity)] // a one-off tuple return, read at its one call site; an alias would only hide the shape
 pub fn list(store: &dyn WorkStore, prefix: &str) -> Result<(Vec<(String, WorkFile)>, Vec<String>), Refusal> {
     store.usable().map_err(Refusal::Unavailable)?;
     let mut files = Vec::new();

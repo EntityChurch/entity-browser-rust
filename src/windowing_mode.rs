@@ -788,7 +788,8 @@ mod tests {
             let needle = format!("data-layout=\"{key}\"");
             assert!(css.contains(&needle), "no stylesheet rule selects `{needle}`");
         }
-        for key in [ShellBar::Task.key()] {
+        {
+            let key = ShellBar::Task.key();
             let needle = format!("data-bar=\"{key}\"");
             assert!(css.contains(&needle), "no stylesheet rule selects `{needle}`");
         }

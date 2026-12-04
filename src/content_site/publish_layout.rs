@@ -172,6 +172,7 @@ impl PublishLayout {
     /// both call it, rather than each carrying a copy that can drift.
     ///
     /// [`DirFetcher`]: super::signed_root::DirFetcher
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // native-only: feed_gather reads a gathered tree
     pub fn advertised_for(bytes: &[u8], peer_id: &str) -> Option<Self> {
         if let Some(declared) = Self::profile_peer_id(bytes) {
             if declared != peer_id {
@@ -197,6 +198,7 @@ impl PublishLayout {
     /// that 404s on every blob — which presents as a withholding origin, the
     /// same misattribution [`Self::from_http_poll_profile`] refuses to make
     /// about an unknown `content_layout`.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // native-only: feed_gather reads a gathered tree
     pub fn rooted_at(&self, peer_id: &str, origin: &str) -> Option<Self> {
         let from = self.origin_for(peer_id);
         let to = origin.trim_end_matches('/');
@@ -362,6 +364,7 @@ impl PublishLayout {
     /// when it emitted. Returns `None` when the URL belongs to some other
     /// origin, which is a layout this directory cannot serve and is worth saying
     /// rather than silently reading the wrong file.
+    #[cfg_attr(not(test), allow(dead_code))] // read by the cross-impl tests only
     pub fn relative_to_origin<'a>(url: &'a str, origin: &str) -> Option<&'a str> {
         let origin = origin.trim_end_matches('/');
         url.strip_prefix(origin).map(|r| r.trim_start_matches('/'))

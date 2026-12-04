@@ -301,7 +301,7 @@ mod tests {
         // real neighbouring type rather than junk: the two registries are one
         // path segment apart and both are keyed by a peer id, so this is the
         // confusion that can actually happen.
-        let follow = crate::feed::Follow::new(&peer_id(56), NOW).to_entity().unwrap();
+        let follow = crate::feed::Follow::new(peer_id(56), NOW).to_entity().unwrap();
         p.seed_write(
             &me,
             app_paths::feed_gatherer_path(APP_ID, &me, "IMPOSTOR"),

@@ -437,6 +437,7 @@ impl std::fmt::Display for PayloadRefusal {
 /// Without the check, a lookup that returns the wrong entity fails deep inside
 /// reassembly as **`BlobMissing`**, and *"we do not have it"* is a different
 /// thing to tell a person than *"someone served us a different app"*.
+#[allow(clippy::result_large_err)] // Err carries two inline 66-byte Hashes; returned once per verify, boxing would churn every match site
 pub fn resolve_payload<F>(release: &AppRelease, lookup: F) -> Result<Vec<u8>, PayloadRefusal>
 where
     F: Fn(&Hash) -> Option<Entity>,

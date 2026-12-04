@@ -871,7 +871,7 @@ mod tests {
     /// and `verify_content` needs the expected hash to check against — so the
     /// name is parsed as a *claim* and the re-hash is what settles it.
     fn hash_from_hex(hex: &str) -> Option<Hash> {
-        if hex.len() % 2 != 0 {
+        if !hex.len().is_multiple_of(2) {
             return None;
         }
         let bytes: Option<Vec<u8>> = (0..hex.len())

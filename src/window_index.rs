@@ -1020,8 +1020,7 @@ mod tests {
                 format!("{prefix}12/state"),
                 format!("{prefix}notanumber/state"),
                 "/PEER1/app/entity-browser/settings/ui".to_string(),
-            ]
-            .to_vec(),
+            ],
             prefix,
         );
         assert_eq!(ids.into_iter().collect::<Vec<_>>(), vec![1, 12]);

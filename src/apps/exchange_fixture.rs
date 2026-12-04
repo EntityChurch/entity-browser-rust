@@ -13,17 +13,32 @@
 //! ## Why this exists beside `SHA256SUMS`
 //!
 //! `SHA256SUMS` detects **drift** — any byte moving, for any reason. It cannot
-//! say whether the bytes are **right**, and it has one unavoidable hole: the
-//! published root and its signature move on every run, because
-//! `PublishedRoot::publish` reads `now_ms()` inside itself and the Rust publish
-//! path exposes no seam for the instant (`entity-core-rust` `K-3`, open; the Go
-//! kernel exposes `publish.Opts.At`). So a reader of `SHA256SUMS` alone cannot
-//! tell *"the emitter changed"* from *"the clock moved"*.
+//! say whether the bytes are **right**.
 //!
-//! ⇒ **this module asserts the structural invariants a consumer depends on, and
-//! is clock-immune by construction** — it never reads the published root. It is
-//! the regression gate; `SHA256SUMS` is the drift detector. Both, because
+//! ⇒ **this module asserts the structural invariants a consumer depends on.** It
+//! is the regression gate; `SHA256SUMS` is the drift detector. Both, because
 //! neither alone is honest about the other's blind spot.
+//!
+//! ## ✅ `K-3` is closed, and `SHA256SUMS` no longer has a hole
+//!
+//! It used to: the published root and its signature moved on **every run**,
+//! because `PublishedRoot::publish` read `now_ms()` inside itself and the Rust
+//! publish path exposed no seam for the instant (the Go kernel always had
+//! `publish.Opts.At`). A reader of `SHA256SUMS` alone could not tell *"the
+//! emitter changed"* from *"the clock moved"*, so the regeneration command the
+//! corpus README promises a counterpart printed a standing *"expect 1 modified
+//! root per run"* caveat.
+//!
+//! `entity-core-rust` `65a3910` added `publish_root_with_prefix_at`; our
+//! `--published-at=` flag plumbs it ([`crate::content_site::publish`]), and
+//! `make app-exchange-vectors` pins `AX_VECTORS_AT`. ⇒ **the whole corpus is
+//! byte-stable across regenerations now, and any diff is the emitter.**
+//!
+//! ⚠ **This module is still clock-immune by construction and that has not
+//! changed** — it never reads the published root. Being independent of the
+//! instant is why it survived the hole, and it is not a property to spend now
+//! that the hole is closed: the pin is a *flag the regeneration passes*, and a
+//! run that forgot it would be back to a moving root with these rows still green.
 //!
 //! ## ⚠ What a green run here does NOT claim
 //!

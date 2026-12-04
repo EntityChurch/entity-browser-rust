@@ -565,6 +565,7 @@ pub trait FeedSource {
     /// convention's (§2 — *"the cross-impl contract is the type tag, not the
     /// path"*), so enumerating it reads a publisher running this implementation
     /// and is not yet a cross-impl mechanism.
+    #[allow(clippy::type_complexity)] // the boxed-future shape of a dyn-compatible async trait method; implementors spell the same type
     fn list(
         &self,
         relative_prefix: String,
@@ -593,6 +594,7 @@ pub trait FeedSource {
     /// reader drew such a post as its authored fallback — its title — while the
     /// bytes sat published and verified at the origin. See
     /// [`BodyBlob`](crate::feed_body::BodyBlob) for the corpus measurement.
+    #[allow(clippy::type_complexity)] // the boxed-future shape of a dyn-compatible async trait method; implementors spell the same type
     fn blob(
         &self,
         blob: Hash,

@@ -75,7 +75,7 @@ impl MonitorViewState {
         out
     }
 
-    pub fn to_entity(&self) -> Entity {
+    pub fn to_entity(self) -> Entity {
         let data = entity_ecf::to_ecf(&entity_ecf::Value::Map(vec![(
             entity_ecf::Value::Text("about_open".into()),
             entity_ecf::bool_val(self.about_open),

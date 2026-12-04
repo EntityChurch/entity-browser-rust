@@ -20,7 +20,7 @@
 //!
 //! | this peer | instrument | what it can tell you |
 //! |---|---|---|
-//! | we hold a local `PeerContext` (Direct in-process · a Worker peer, via the proxy) | `EntitySDK::discover_handlers` | the roster, **and nothing about refusal** |
+//! | we hold a local `PeerContext` (Direct in-process · a Worker peer, via the proxy) | `EntitySDK::discover_handler_bindings` | the roster, **and nothing about refusal** |
 //! | we do not (**the Tauri backend peer** · any WebRTC remote) | [`crate::remote_read`] over [`registry_prefix`] | the roster **and** the 403/404 split |
 //!
 //! `EntitySDK::discover_handlers` is `peer_or_err(peer_id).map(|pc| …)` over an
@@ -73,13 +73,39 @@
 //! [`op_drift`] over the whole registry now finds **zero**
 //! (`the_registry_advertises_what_every_handler_declares`).
 //!
-//! ⛔ **One class is NOT fixed and a caller must know it: the two expressions
-//! disagree on the PATTERN.** `system/content` and `system/type/constraint` are
-//! registered for dispatch under a bare key and advertised as `…/*`, and
-//! `system/protocol/connect` is advertised with nothing registered behind that
-//! key. ⇒ [`find`]`(…, "system/content")` is answered **no** by a peer that has
-//! it. Routed as `K-21`a; until it is ruled, **do not key an affordance on one of
-//! those three patterns** without checking both spellings.
+//! ## ⭐⭐ `K-21`a was OURS, and `K-28` closed the half that was theirs
+//!
+//! For one day this module carried a warning that *"the two expressions
+//! disagree on the PATTERN"* — `system/content` and `system/type/constraint`
+//! registered under a bare key and advertised as `…/*` — and told callers not to
+//! key an affordance on them. **Both halves of that are now resolved, and they
+//! resolved differently:**
+//!
+//! - **The disagreement was our JOIN, not their registry.** Core §6.6 makes the
+//!   `pattern` field advertisement-only glob notation that *"the dispatcher does
+//!   not interpret"*; the key is the path the manifest is **bound** at. Joined
+//!   on the path, the two populations agree exactly — 24 dispatchable, 25
+//!   advertised, zero invisible. We had pinned our own join's artifact as a
+//!   finding about their tree. `entity-core-rust` caught it in their gate first
+//!   and told us ours probably had it too; it did.
+//! - **But the local arm could not follow the rule**, because
+//!   `EntitySDK::discover_handlers` returns `HandlerInfo` alone and throws the
+//!   binding away. Routed as `K-28`; they built
+//!   `discover_handler_bindings()` (`6aaae7e`), and every lookup here now takes
+//!   a [`Bindings`] rather than a bare roster.
+//!
+//! ⇒ **a gate can pin a defect that is only its own join**, and it reads as a
+//! standing finding about somebody else's tree for as long as nobody re-derives
+//! it. `system/protocol/connect` is the one real asymmetry and it is specified
+//! (§4.7: the session answers `connect` frames, so it has a manifest and no
+//! dispatcher entry).
+//!
+//! **The Worker arm caught up at `K-29`** (`entity-core-rust` `beb1324`,
+//! PROTOCOL_VERSION=14): `WireHandlerInfo` carries the binding, filled by the
+//! host from `discover_handler_bindings()`. Until then
+//! `Peers::discover_handler_bindings_async` refused on that arm rather than
+//! hand back a pattern-keyed roster that would be wrong in exactly the two
+//! cases this module exists to get right.
 
 use entity_entity::Entity;
 use entity_sdk::HandlerInfo;
@@ -109,76 +135,105 @@ pub fn registry_prefix(peer_id: &str) -> String {
     format!("/{peer_id}/{HANDLER_REGISTRY_SUBTREE}")
 }
 
-/// Decode one handler *interface* entity — `{name, operations: {op: {}},
-/// pattern}`, written by `core/peer`'s `bootstrap_handler` — into the same
-/// [`HandlerInfo`] the local instrument returns.
+/// ⭐ **`K-22` LANDED, so the hand-rolled decode is gone.**
+/// `entity_sdk::HandlerInfo::from_entity` is `pub` as of `entity-core-rust`
+/// `d6db171` and is what `discover_handlers` itself calls — so the cross-peer
+/// registry read and the local instrument now decode through **one** function
+/// and can no longer drift. Our copy and its drift gate are deleted; the grep
+/// that was `decode_interface` is now `HandlerInfo::from_entity`.
 ///
-/// ⛔ **This is `entity_sdk`'s own `HandlerInfo::from_entity`, which is
-/// private.** `discover_handlers` calls it; a consumer reading the registry over
-/// the *cross-peer* path — the only path that answers for a backend-hosted or
-/// remote peer — cannot, and has to hand-roll the decode. **That is `K-17`'s
-/// shape a fourth time** (content: readable by hash, not writable · `local/files`:
-/// writable, not readable · revision: typed for one arm only · the handler
-/// registry: decodable locally, not remotely), and `bindings/sdk` is **ours** —
-/// so it is a patch, not an ask. Delete this function when that lands; the grep
-/// is `decode_interface`.
+/// It was `K-17`'s shape a fourth time (content: readable by hash, not writable ·
+/// `local/files`: writable, not readable · revision: typed for one arm only · the
+/// handler registry: decodable locally, not remotely) and all four are now
+/// closed.
 ///
-/// Returns `None` for anything without a `pattern`, matching the private
-/// original: a malformed registry entity must read as *"not a handler"* and
-/// never as a handler with no name.
-pub fn decode_interface(entity: &Entity) -> Option<HandlerInfo> {
-    let value: ciborium::Value = ciborium::from_reader(entity.data.as_slice()).ok()?;
-    let map = value.as_map()?;
-
-    let mut name = String::new();
-    let mut pattern = String::new();
-    let mut operations: Vec<String> = Vec::new();
-
-    for (k, v) in map {
-        match k.as_text() {
-            Some("name") => name = v.as_text().unwrap_or_default().to_string(),
-            Some("pattern") => pattern = v.as_text().unwrap_or_default().to_string(),
-            Some("operations") => {
-                if let Some(ops) = v.as_map() {
-                    operations
-                        .extend(ops.iter().filter_map(|(op, _)| op.as_text().map(String::from)));
-                }
-            }
-            _ => {}
-        }
-    }
-
-    if pattern.is_empty() {
+/// ⛔⛔ **But `HandlerInfo.pattern` IS NOT THE DISPATCH KEY, and that is the
+/// half of `K-21`a we had backwards.** Core §6.6: a manifest *"MAY carry
+/// advertisement-only glob notation in their `pattern` field … but the
+/// dispatcher does not interpret this field — the registration path at which the
+/// `system/handler` entity is bound is the literal prefix."* So the key a call
+/// resolves through is the **binding path**, minus `/{peer}/system/handler/`,
+/// and the `pattern` field is advertisement. Two handlers in a default build
+/// differ between the two (`system/content`, `system/type/constraint`), and we
+/// had pinned that difference as a defect.
+/// ⇒ **anything asking *is X installed* must join on the PATH** — see
+/// [`by_binding_path`], and the warning on [`find`].
+///
+/// `K-28` is open on the remaining half: `EntitySDK::discover_handlers` returns
+/// only `HandlerInfo`, so the **local** arm throws the binding path away and a
+/// consumer there cannot follow §6.6's rule at all.
+pub fn by_binding_path(peer_id: &str, path: &str, entity: &Entity) -> Option<(String, HandlerInfo)> {
+    let info = HandlerInfo::from_entity(entity)?;
+    let bare = path.strip_prefix(&registry_prefix(peer_id))?;
+    if bare.is_empty() {
         return None;
     }
-    operations.sort();
-    Some(HandlerInfo { pattern, name, operations })
+    Some((bare.to_string(), info))
 }
+
+/// ⭐ **A peer's composition as the DISPATCHER sees it: binding key → manifest.**
+///
+/// The key is the path the manifest is bound at, minus
+/// `/{peer}/system/handler/` — which is the key a call resolves through (core
+/// §6.6, `GUIDE-EXTENSION-DEVELOPMENT` §4.9). Produced by
+/// [`by_binding_path`] over a cross-peer registry read, or by
+/// `EntitySDK::discover_handler_bindings` on a peer we hold a context for
+/// (`entity-core-rust` `6aaae7e`, `K-28`).
+///
+/// ⛔ **Every lookup in this module takes one of these and nothing takes a
+/// bare `&[HandlerInfo]` any more.** That is the type system carrying
+/// `K-21`a's lesson: a roster that has lost its binding paths cannot answer
+/// *is X installed* at all, and the shape that could silently try is gone.
+pub type Bindings = Vec<(String, HandlerInfo)>;
 
 /// The handlers that are part of this peer's **composition** — everything the
 /// listing returned, minus the live subscription set ([`SUBSCRIPTION_PREFIX`]).
-pub fn installed(handlers: &[HandlerInfo]) -> Vec<&HandlerInfo> {
-    handlers
+///
+/// Filtered on the **binding**, not the pattern: a subscription's manifest is
+/// bound at `system/sdk/subs/{nanos}` and that is what makes it recognizable.
+pub fn installed(bindings: &[(String, HandlerInfo)]) -> Vec<&(String, HandlerInfo)> {
+    bindings
         .iter()
-        .filter(|h| !h.pattern.starts_with(SUBSCRIPTION_PREFIX))
+        .filter(|(binding, _)| !binding.starts_with(SUBSCRIPTION_PREFIX))
         .collect()
 }
 
-/// Is `pattern` installed on this peer — and nothing about whether we may call
+/// Is `binding` installed on this peer — and nothing about whether we may call
 /// it. See [`supports`] for the question a surface should actually ask.
-pub fn find<'a>(handlers: &'a [HandlerInfo], pattern: &str) -> Option<&'a HandlerInfo> {
-    handlers.iter().find(|h| h.pattern == pattern)
+///
+/// ⭐⭐ **`K-28` LANDED, so this joins on the BINDING and the trap is closed.**
+/// It used to compare against the manifest's `pattern` field, which core §6.6
+/// makes advertisement-only glob notation that *"the dispatcher does not
+/// interpret"* — so `find(…, "system/content")` answered **`None` on a peer
+/// that has it**, as `entity-core-rust` put it closing `K-21`a. Two handlers in
+/// a default build differ between the two spellings (`system/content`,
+/// `system/type/constraint`), and `B-120`'s `content:try` is one of them, so
+/// this was a latent trap wired to go off at the next surface.
+///
+/// The fix is the **type**, not the care: there is no overload taking a bare
+/// roster, so a caller cannot reach the wrong join by accident
+/// (`EntitySDK::discover_handler_bindings`, their `6aaae7e`).
+pub fn find<'a>(bindings: &'a [(String, HandlerInfo)], binding: &str) -> Option<&'a HandlerInfo> {
+    bindings.iter().find(|(b, _)| b == binding).map(|(_, info)| info)
 }
 
 /// ⭐ **The question a surface asks before offering an affordance:** does this
-/// peer advertise this *operation* of this handler?
+/// peer carry this *operation* of the handler bound at `binding`?
 ///
 /// Operation-granular on purpose — a peer carrying a partial or older build of
 /// an extension is distinguishable from one carrying none, which is what §0.1's
 /// independence constraint requires and what a boolean *"has revision"* throws
 /// away.
-pub fn supports(handlers: &[HandlerInfo], pattern: &str, operation: &str) -> bool {
-    find(handlers, pattern).is_some_and(|h| h.operations.iter().any(|op| op == operation))
+///
+/// ⚠ **The op list is still the manifest's**, so this remains an
+/// *advertisement* reading on the operation axis even though the handler axis
+/// is now the dispatch key. [`op_drift`] is the instrument for that second
+/// axis, and it reports **zero** across our whole feature closure
+/// (`the_registry_advertises_what_every_handler_declares`) — which is what
+/// makes an advertised op list trustworthy today, and a measurement that has to
+/// keep being re-run rather than a property.
+pub fn supports(bindings: &[(String, HandlerInfo)], binding: &str, operation: &str) -> bool {
+    find(bindings, binding).is_some_and(|h| h.operations.iter().any(|op| op == operation))
 }
 
 /// A disagreement between what the registry **advertises** for a handler and
@@ -227,12 +282,24 @@ pub fn op_drift(pattern: &str, advertised: &[String], declared: &[&str]) -> Opti
 mod tests {
     use super::*;
 
-    fn info(pattern: &str, ops: &[&str]) -> HandlerInfo {
-        HandlerInfo {
-            pattern: pattern.to_string(),
-            name: pattern.to_string(),
-            operations: ops.iter().map(|s| s.to_string()).collect(),
-        }
+    /// A binding whose manifest advertises the same spelling — the ordinary
+    /// case, 22 of the 24 handlers in our feature closure.
+    fn info(binding: &str, ops: &[&str]) -> (String, HandlerInfo) {
+        advertised_as(binding, binding, ops)
+    }
+
+    /// ⭐ A binding whose manifest advertises a **different** spelling — the
+    /// §6.6 case, and the one `K-21`a got backwards. `system/content` and
+    /// `system/type/constraint` are both this on a default build.
+    fn advertised_as(binding: &str, pattern: &str, ops: &[&str]) -> (String, HandlerInfo) {
+        (
+            binding.to_string(),
+            HandlerInfo {
+                pattern: pattern.to_string(),
+                name: binding.to_string(),
+                operations: ops.iter().map(|s| s.to_string()).collect(),
+            },
+        )
     }
 
     /// A count is not a composition. The ten `system/sdk/subs/{nanos}` entries
@@ -241,20 +308,20 @@ mod tests {
     /// as two arms disagreeing about what was installed.
     #[test]
     fn the_live_subscription_set_is_not_part_of_a_composition() {
-        let handlers = vec![
+        let bindings = vec![
             info("system/revision", &["config"]),
             info("system/sdk/subs/1762000000000000001", &["notify"]),
             info("system/sdk/subs/1762000000000000002", &["notify"]),
             info("system/tree", &["get"]),
         ];
-        let composition = installed(&handlers);
+        let composition = installed(&bindings);
         assert_eq!(composition.len(), 2, "two handlers installed, two subscriptions: {composition:?}");
         assert!(
-            composition.iter().all(|h| !h.pattern.starts_with("system/sdk/subs/")),
+            composition.iter().all(|(b, _)| !b.starts_with("system/sdk/subs/")),
             "a subscription leaked into the composition: {composition:?}"
         );
         // And the trap stated as the arithmetic that caused it.
-        assert_eq!(handlers.len(), 4, "the raw roster still counts them — which is why a COUNT answers nothing");
+        assert_eq!(bindings.len(), 4, "the raw roster still counts them — which is why a COUNT answers nothing");
     }
 
     /// ⭐ **Operation-granular, because a partial install is the normal case
@@ -263,19 +330,66 @@ mod tests {
     /// boolean *"has revision"* cannot express that.
     #[test]
     fn a_surface_asks_for_an_operation_and_not_for_an_extension() {
-        let handlers = vec![info("system/revision", &["config", "log", "checkout"])];
-        assert!(supports(&handlers, "system/revision", "log"));
+        let bindings = vec![info("system/revision", &["config", "log", "checkout"])];
+        assert!(supports(&bindings, "system/revision", "log"));
         assert!(
-            !supports(&handlers, "system/revision", "pull"),
+            !supports(&bindings, "system/revision", "pull"),
             "this peer's revision cannot follow another peer, and the listing says so"
         );
         assert!(
-            !supports(&handlers, "system/history", "log"),
+            !supports(&bindings, "system/history", "log"),
             "history is not installed here — revision being installed must not imply it"
         );
         // The independence constraint, as an assertion rather than a paragraph:
         // nothing in this module consults our own build.
-        assert!(find(&handlers, "system/continuation").is_none());
+        assert!(find(&bindings, "system/continuation").is_none());
+    }
+
+    /// ⭐⭐⭐ **`K-28`'s consumer half, and the case `entity-core-rust`'s own
+    /// row could not cover:** a lookup resolves a handler whose advertised
+    /// `pattern` DIFFERS from the binding it is bound at — and is **not**
+    /// resolved by the advertised spelling.
+    ///
+    /// Their `-11-a` §5 states the limit plainly: *"the SDK's test peer
+    /// bootstraps neither handler whose pattern differs from its binding, so our
+    /// row checks the population, uniqueness and order, not the two keys
+    /// diverging. Your feature closure has both."* It does — `system/content`
+    /// and `system/type/constraint` — so this is the row that owes the
+    /// divergence, and it is built out of the exact two spellings a default
+    /// build produces.
+    ///
+    /// ⛔ **Falsified** by reverting [`find`] to `h.pattern == binding`: the
+    /// first two assertions swap, which is precisely the live defect
+    /// `B-120`'s `content:try` would have hit.
+    #[test]
+    fn a_lookup_resolves_the_binding_and_refuses_the_advertised_glob() {
+        let bindings = vec![
+            advertised_as("system/content", "system/content/*", &["get", "put", "try"]),
+            advertised_as("system/type/constraint", "system/type/constraint/*", &["check"]),
+            info("system/revision", &["config", "fetch", "pull"]),
+        ];
+
+        // The question a surface actually asks, on the pattern that used to lie.
+        assert!(
+            supports(&bindings, "system/content", "try"),
+            "`B-120`'s affordance is offered by a peer that has it — this is the assertion that \
+             was false before `K-28`"
+        );
+        assert!(
+            !supports(&bindings, "system/content/*", "try"),
+            "the advertised glob must NOT resolve: it is not a key anything dispatches on, and \
+             accepting it would make both spellings work and hide which one is real"
+        );
+        assert!(supports(&bindings, "system/type/constraint", "check"));
+
+        // ⚠ And the advertisement is still carried, unaltered — it is the op
+        // list's source and a `pattern` we silently rewrote to match the binding
+        // would make `op_drift` compare a value against itself.
+        assert_eq!(
+            find(&bindings, "system/content").map(|h| h.pattern.as_str()),
+            Some("system/content/*"),
+            "the manifest's own `pattern` is kept as authored"
+        );
     }
 
     /// The two directions of drift are different defects and must not merge: one
@@ -298,36 +412,109 @@ mod tests {
         assert!(d.unadvertised.is_empty());
     }
 
-    /// ⛔ **`decode_interface` must agree with the instrument it is standing in
-    /// for.** It is a hand-rolled copy of a private `entity_sdk` function
-    /// (`HandlerInfo::from_entity`), so the risk is not that it fails — it is
-    /// that it drifts. This gates it against a registry entity built the way
-    /// `core/peer`'s `bootstrap_handler` builds one.
+    /// ⭐⭐ **The join is the PATH, and the `pattern` field is allowed to
+    /// disagree with it** — core §6.6. Built the way `core/peer`'s
+    /// `bootstrap_handler` builds one, with the glob notation §6.6 permits, so
+    /// this is the exact entity that produced `K-21`a's false finding.
+    ///
+    /// **Falsified** by making [`by_binding_path`] return `info.pattern` as the
+    /// key: the first assertion reds with `system/content/*`.
     #[test]
-    fn the_hand_rolled_registry_decode_reads_what_bootstrap_writes() {
+    fn the_registry_join_is_the_binding_path_and_not_the_advertised_pattern() {
         let data = entity_ecf::to_ecf(&entity_ecf::cbor_map! {
-            "name" => entity_ecf::text("revisions"),
+            "name" => entity_ecf::text("content"),
             "operations" => entity_ecf::Value::Map(vec![
-                (entity_ecf::text("log"), entity_ecf::Value::Map(vec![])),
-                (entity_ecf::text("config"), entity_ecf::Value::Map(vec![])),
+                (entity_ecf::text("put"), entity_ecf::Value::Map(vec![])),
+                (entity_ecf::text("get"), entity_ecf::Value::Map(vec![])),
             ]),
-            "pattern" => entity_ecf::text("system/revision")
+            // The advertisement-only glob §6.6 permits. The dispatcher never
+            // reads this field.
+            "pattern" => entity_ecf::text("system/content/*")
         });
         let entity = Entity::new(entity_types::TYPE_HANDLER_INTERFACE, data).expect("interface entity");
 
-        let decoded = decode_interface(&entity).expect("a well-formed interface decodes");
-        assert_eq!(decoded.pattern, "system/revision");
-        assert_eq!(decoded.name, "revisions");
-        assert_eq!(decoded.operations, vec!["config".to_string(), "log".to_string()], "sorted, like the original");
+        let (bare, info) = by_binding_path("PEERX", "/PEERX/system/handler/system/content", &entity)
+            .expect("a well-formed interface at a registry path decodes");
+        assert_eq!(bare, "system/content", "the dispatch key is the binding path");
+        assert_eq!(info.pattern, "system/content/*", "…and the advertisement is kept as authored");
+        assert_eq!(info.name, "content");
+        assert_eq!(info.operations, vec!["get".to_string(), "put".to_string()], "sorted by the SDK");
 
         // A body with no `pattern` is not a handler — never a handler with an
-        // empty name.
+        // empty name. (The SDK's own decode decides this; asserted here because
+        // the registry walk relies on it to skip malformed entities.)
         let no_pattern = Entity::new(
             entity_types::TYPE_HANDLER_INTERFACE,
             entity_ecf::to_ecf(&entity_ecf::cbor_map! { "name" => entity_ecf::text("x") }),
         )
         .expect("entity");
-        assert!(decode_interface(&no_pattern).is_none());
+        assert!(by_binding_path("PEERX", "/PEERX/system/handler/x", &no_pattern).is_none());
+
+        // ⚠ And a path outside the registry subtree is not a handler either —
+        // otherwise a stray entity elsewhere in the tree would join as one.
+        assert!(
+            by_binding_path("PEERX", "/PEERX/files/abc/.folder", &entity).is_none(),
+            "a path outside `/{{peer}}/system/handler/` must not produce a composition entry"
+        );
+    }
+
+    /// ⭐⭐⭐ **`K-28` END TO END on a REAL Direct peer, through the router a
+    /// surface actually calls** — `Peers::discover_handler_bindings_async`, over
+    /// `EntitySDK::discover_handler_bindings` (`entity-core-rust` `6aaae7e`).
+    ///
+    /// The row above asserts the join on a hand-built entity; this one asserts
+    /// that the **product's own road** to it exists and answers, on this
+    /// crate's feature closure. ⛔ **Both are needed and neither substitutes**
+    /// (`AP94`: *end to end* from a gate is about the module) — the first can
+    /// pass with no SDK call wired at all, and the second cannot say which key
+    /// the join used if the two spellings happen to agree.
+    ///
+    /// ⚠ **It asserts a divergent PAIR exists and not a count**, for the same
+    /// reason the drift row does: the population moves with every feature flag.
+    #[tokio::test]
+    async fn the_direct_arm_answers_a_binding_keyed_composition_read() {
+        let peers = crate::peers::Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+
+        let bindings = peers
+            .discover_handler_bindings_async(&pid)
+            .await
+            .expect("the Direct arm holds a PeerContext, so this is answerable");
+
+        let composition = installed(&bindings);
+        assert!(
+            composition.len() > 10,
+            "a default peer registers the system handlers; got {composition:?}"
+        );
+
+        // ⭐ The divergence, read off a real build rather than a fixture — the
+        // case their own row states it cannot cover.
+        let divergent: Vec<(&str, &str)> = composition
+            .iter()
+            .filter(|(binding, info)| &info.pattern != binding)
+            .map(|(binding, info)| (binding.as_str(), info.pattern.as_str()))
+            .collect();
+        assert!(
+            !divergent.is_empty(),
+            "no handler in this build advertises a pattern differing from its binding, so this \
+             row is no longer measuring `K-28`'s point. If §6.6's glob notation has gone out of \
+             use that is good news and this row should be retired deliberately — not left \
+             passing vacuously"
+        );
+        eprintln!("[composition] binding ≠ pattern: {divergent:?}");
+
+        // And the whole reason the key matters: the affordance question is
+        // answered YES on the diverging handler.
+        let (binding, pattern) = divergent[0];
+        assert!(
+            find(&bindings, binding).is_some(),
+            "the binding `{binding}` is not resolvable by its own key"
+        );
+        assert!(
+            find(&bindings, pattern).is_none(),
+            "the advertised spelling `{pattern}` resolved — it is not a dispatch key, and a \
+             lookup accepting it would make the wrong join look correct"
+        );
     }
 
     /// The cross-peer prefix is the one the default connection grant covers, and
@@ -415,14 +602,24 @@ mod tests {
             "a default peer should register the system handlers; got {dispatchable:?}"
         );
 
-        // Side 2 — ADVERTISEMENT. Read exactly the way a consumer reads it: the
-        // interface entities under the registry subtree, decoded by `pattern`.
+        // Side 2 — ADVERTISEMENT. Read the way a consumer reads it: the
+        // interface entities under the registry subtree.
+        //
+        // ⭐⭐ **Joined on the BINDING PATH, not on the `pattern` field** — core
+        // §6.6, and the correction `entity-core-rust` sent closing `K-21`a. The
+        // glob in a `pattern` field is advertisement the dispatcher never reads,
+        // so joining on it reports `system/content` and `system/type/constraint`
+        // as mismatches **for good**, which is exactly what this test used to
+        // pin as a defect below.
         let mut advertised: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for entry in shared.location_index.list(&registry_prefix(&pid)) {
             let Some(hash) = shared.location_index.get(&entry.path) else { continue };
             let Some(entity) = shared.content_store.get(&hash) else { continue };
-            let Some(info) = decode_interface(&entity) else { continue };
-            advertised.insert(info.pattern, info.operations);
+            let Some((bare, info)) = by_binding_path(&pid, &entry.path, &entity) else { continue };
+            if bare.starts_with(SUBSCRIPTION_PREFIX) {
+                continue;
+            }
+            advertised.insert(bare, info.operations);
         }
         assert!(
             !advertised.is_empty(),
@@ -497,29 +694,41 @@ mod tests {
              does not cover — and it needs routing rather than an exemption: {drifts:?}"
         );
 
-        // ⛔⛔ **And the third direction, which is worse than a drifted op list:
-        // the two expressions do not even agree on the PATTERN.** `system/content`
-        // and `system/type/constraint` are registered for dispatch under a bare
-        // key and advertised with a `/*` suffix, so a consumer that reads the
-        // composition and then dispatches what it found gets a 404 — and one that
-        // asks *"is `system/content` installed"* is told no by a peer that has it.
-        // `system/protocol/connect` is advertised with nothing registered behind
-        // that key at all.
+        // ⭐⭐ **`K-21`a IS WITHDRAWN, and this is where it was wrong.**
         //
-        // Recorded with the same "delete, do not widen" rule. ⚠ Not asserted as a
-        // defect of the kernel's *dispatch* — resolution may well be
-        // suffix-tolerant; what is measured here is that **the advertisement a
-        // stranger reads and the key a call needs are different strings.**
-        assert_eq!(
-            dispatch_only.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
-            vec!["system/content", "system/type/constraint"],
-            "the set of handlers that are dispatchable and invisible to every composition \
-             read has changed — re-route `K-21`b with the new table"
+        // This block used to pin `dispatch_only == ["system/content",
+        // "system/type/constraint"]` and `advertised_only ==
+        // ["system/content/*", "system/protocol/connect",
+        // "system/type/constraint/*"]`, and called the first two *"dispatchable
+        // and invisible to every composition read"*. They were never invisible:
+        // we were joining on the manifest's `pattern` FIELD, which core §6.6
+        // makes advertisement-only glob notation that *"the dispatcher does not
+        // interpret"*, while the real key is the path the manifest is bound at
+        // (`GUIDE-EXTENSION-DEVELOPMENT` §4.9). Joined on the path, the two
+        // populations agree exactly.
+        //
+        // ⇒ **a gate can pin a defect that is only its own join**, and it reads
+        // as a standing finding about somebody else's tree for as long as nobody
+        // re-derives it. `entity-core-rust` caught this in their own gate first
+        // and told us ours probably had it too (their `-10-e` §3); it did.
+        assert!(
+            dispatch_only.is_empty(),
+            "a handler is dispatchable with no manifest under its binding path — this is a real \
+             registry hole now that the join is on the path, not the `pattern` field: \
+             {dispatch_only:?}"
         );
+
+        // `system/protocol/connect` is the one real asymmetry and it is
+        // specified: the session answers `connect` frames (§4.7), so it has a
+        // manifest and no dispatcher entry. **Named, so it cannot quietly
+        // outlive its reason** — if it stops being advertised this reds, which
+        // is the direction that would matter.
         assert_eq!(
             advertised_only.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
-            vec!["system/content/*", "system/protocol/connect", "system/type/constraint/*"],
-            "the set of advertised-but-unregistered patterns has changed — same packet"
+            vec!["system/protocol/connect"],
+            "the advertised-but-unregistered set is no longer just `connect`. A new entry here \
+             is a manifest bound at a path nothing dispatches, which IS a defect — and \
+             `connect` going missing is also one"
         );
     }
 }

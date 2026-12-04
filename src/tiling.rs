@@ -66,16 +66,19 @@ impl TileRect {
     /// The whole surface — one window's answer in every preset.
     pub const FULL: TileRect = TileRect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 };
 
+    #[cfg(test)]
     fn from_edges(x0: f64, y0: f64, x1: f64, y1: f64) -> TileRect {
         TileRect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
     }
 
     /// Area, for the coverage gates. A layout that does not sum to 1 has either
     /// a gap or an overlap in it.
+    #[cfg(test)]
     pub fn area(self) -> f64 {
         self.w * self.h
     }
 
+    #[cfg(test)]
     fn overlaps(self, other: TileRect) -> bool {
         let x = (self.x + self.w).min(other.x + other.w) - self.x.max(other.x);
         let y = (self.y + self.h).min(other.y + other.h) - self.y.max(other.y);

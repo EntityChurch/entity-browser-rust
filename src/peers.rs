@@ -450,17 +450,7 @@ impl Sdk {
     /// `SubscriptionHandle` on `WindowWatch.handles`. Worker:
     /// `proxy.observe(prefix)` + a spawn_local task bridging
     /// `NotifyChannel` → dirty flag; `SubHandle` is stored on
-    /// `WindowWatch.worker_subs`.
-    pub fn watch_prefix(
-        &self,
-        watch: &mut WindowWatch,
-        peer_id: &str,
-        prefix: impl Into<String>,
-    ) {
-        self.watch_prefix_gated(watch, peer_id, prefix, None);
-    }
-
-    /// [`watch_prefix`](Self::watch_prefix) whose **dirty-marking** is
+    /// `WindowWatch.worker_subs`. Its **dirty-marking** is
     /// conditional on `gate`; the subscription is registered either way. See
     /// [`crate::window_watch::RebuildGate`].
     pub fn watch_prefix_gated(
@@ -1120,6 +1110,49 @@ impl Sdk {
             }
             #[cfg(target_arch = "wasm32")]
             Sdk::Worker(w) => Box::pin(w.discover_handlers(peer_id.to_string())),
+        }
+    }
+
+    /// ⭐ **The composition read a surface should use** — every handler on
+    /// `peer_id` keyed by its **binding**, which is the key a call resolves
+    /// through (core §6.6). `EntitySDK::discover_handler_bindings`,
+    /// `entity-core-rust` `6aaae7e` / `K-28`.
+    ///
+    /// Both arms answer it. The Worker arm reads `WireHandlerInfo.binding`
+    /// (`K-29`, `entity-core-rust` `beb1324`, PROTOCOL_VERSION=14); before
+    /// that it refused, because a pattern-keyed fallback would answer *no* for
+    /// `system/content` and `system/type/constraint` on a peer that has them —
+    /// on one arm only. ⛔ Never substitute `discover_handlers_async` here: its
+    /// `pattern` is advertisement.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn discover_handler_bindings_async(
+        &self,
+        peer_id: &str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<crate::composition::Bindings, String>> + Send>>
+    {
+        match self {
+            Sdk::Direct(pm) => {
+                let fut = pm.sdk().discover_handler_bindings(peer_id);
+                Box::pin(async move { fut.await.map_err(|e| e.to_string()) })
+            }
+        }
+    }
+
+    /// See the native twin for the Worker arm's refusal and why it is not a
+    /// fallback.
+    #[cfg(target_arch = "wasm32")]
+    pub fn discover_handler_bindings_async(
+        &self,
+        peer_id: &str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<crate::composition::Bindings, String>>>>
+    {
+        match self {
+            Sdk::Direct(pm) => {
+                let fut = pm.sdk().discover_handler_bindings(peer_id);
+                Box::pin(async move { fut.await.map_err(|e| e.to_string()) })
+            }
+            #[cfg(target_arch = "wasm32")]
+            Sdk::Worker(w) => Box::pin(w.discover_handler_bindings(peer_id.to_string())),
         }
     }
 
@@ -2108,6 +2141,34 @@ impl Peers {
         }
     }
 
+    /// `peer_id`'s composition keyed by binding path — see
+    /// [`Sdk::discover_handler_bindings_async`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn discover_handler_bindings_async(
+        &self,
+        peer_id: &str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<crate::composition::Bindings, String>> + Send>>
+    {
+        match self.sdk_for(peer_id) {
+            Ok(sdk) => sdk.discover_handler_bindings_async(peer_id),
+            Err(e) => Box::pin(async move { Err(e.to_string()) }),
+        }
+    }
+
+    /// See the native twin.
+    #[cfg(target_arch = "wasm32")]
+    #[allow(dead_code)] // the composition read a surface is told to ask; no wasm surface calls it yet
+    pub fn discover_handler_bindings_async(
+        &self,
+        peer_id: &str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<crate::composition::Bindings, String>>>>
+    {
+        match self.sdk_for(peer_id) {
+            Ok(sdk) => sdk.discover_handler_bindings_async(peer_id),
+            Err(e) => Box::pin(async move { Err(e.to_string()) }),
+        }
+    }
+
     /// On-demand async tree get, routed to the peer's owning SDK. Works
     /// on both arms (Direct = sync store read wrapped ready; Worker = `Get`
     /// round-trip). Used by `compute show`.
@@ -2699,6 +2760,38 @@ impl Peers {
         let writer = self.writer_handle_for(peer_id);
         let inner = direct_connect_future(pm.peer_shared(peer_id), peer_id, address.clone());
         publishing_transport_profile(inner, writer, peer_id.to_string(), address)
+    }
+
+    /// ⭐ **`connect:renew`** (core §4.4) — ask the already-connected `remote`
+    /// for the grant its policy gives `peer_id` **now**, and present it from
+    /// here on. `B-104`'s answer: a share authored after the handshake reaches
+    /// a peer that is already connected, with no re-dial and no address.
+    /// Resolves to the renewed token's hash, hex.
+    pub fn renew_peer(&self, peer_id: &str, remote: &str) -> ConnectPeerFuture<'static> {
+        let sdk = match self.sdk_for(peer_id) {
+            Ok(s) => s,
+            Err(e) => {
+                let m = e.to_string();
+                return Box::pin(async move { Err(m) });
+            }
+        };
+        match sdk {
+            Sdk::Direct(pm) => {
+                let Some(shared) = pm.peer_shared(peer_id) else {
+                    let m = format!("renew_peer: shared state for {peer_id} not found");
+                    return Box::pin(async move { Err(m) });
+                };
+                let remote = remote.to_string();
+                Box::pin(async move {
+                    entity_peer::remote::renew_held_grant(&shared, &remote)
+                        .await
+                        .map(|h| h.to_hex())
+                        .map_err(|e| e.to_string())
+                })
+            }
+            #[cfg(target_arch = "wasm32")]
+            Sdk::Worker(w) => Box::pin(w.renew_peer(peer_id.to_string(), remote.to_string())),
+        }
     }
 
     /// EXECUTE `maintain-peer` on `local_pid`'s own `/{local}/system/network`,

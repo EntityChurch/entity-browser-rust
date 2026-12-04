@@ -656,7 +656,7 @@ impl Requires {
 
     /// The §2.1 spelling, in the fixed order the vocabulary lists, for a
     /// release we mint.
-    pub fn to_entries(&self) -> Vec<&'static str> {
+    pub fn to_entries(self) -> Vec<&'static str> {
         let mut out = Vec::new();
         for (on, word) in [(self.eval, "eval"), (self.wasm, "wasm"), (self.worker, "worker")] {
             if on {
@@ -962,6 +962,7 @@ impl<'a> ScriptSources<'a> {
     /// Does this shape hand the payload a way to run code it does not contain —
     /// amendment 1's `eval`, whatever the tokens say? The predicate a
     /// conformance note has to be written against.
+    #[cfg_attr(not(test), allow(dead_code))] // the conformance predicate; only its tests read it today
     pub fn provides_eval(&self) -> bool {
         match self {
             Self::Unpinned => true,

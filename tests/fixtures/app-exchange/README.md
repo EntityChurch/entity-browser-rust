@@ -149,28 +149,47 @@ hand-copied table in prose is a second comparand, and this repo has already had
 a near-miss where its own recorded *signature* digests, read as *entry* digests,
 looked like disagreement with this very counterpart. One home per fact.
 
-### ⛔ One path legitimately moves on every run, and it is not ours to fix
+### ✅ Nothing moves any more — `K-3` landed, and the carve-out is retired
 
-`system/peer/published-root` and its signature move, and the two content blobs
-they hash to are renamed with them. **Everything else must be byte-identical:**
-the catalog, both releases, both R13 release signatures, both payload blobs.
+⭐ **Every byte of this corpus is now stable across regenerations, so ANY diff
+means the emitter changed.** That is what `SHA256SUMS` was committed to be able
+to say, and until 2026-11-11 it could not.
 
-The cause is `entity-core-rust` **`K-3`** (filed 2026-09-09, open):
-`PublishedRoot::publish` stamps `published_at: now_ms()` **read inside the
-function**, and `publish_root_with_prefix` takes a prefix and no instant — so a
-Rust publisher has no seam for the publish instant. `EXTENSION-TREE` §3.2's
-determinism rule 3 already says *"No timestamp — a snapshot is pure structural
-data."* `entity-core-go` **exposes the seam** (`publish.Opts.At` →
-`mintSignedRoot`), which is why a deterministic corpus of **theirs** is
-vendorable into our tree and one of ours is not vendorable into theirs. The same
-gap already costs `G-PIN-4` its comparand (arch `A-21`, `AZ-5`) and the
-`registry-federation` corpus five roots a run.
+**What it used to say, kept because a reader of the git history will meet it:**
+`system/peer/published-root` and its signature moved on **every single run**, and
+the two content blobs they hash to were renamed with them — so a diff could not
+distinguish *the emitter changed* from *the clock ticked*. The cause was
+`entity-core-rust` `K-3` (filed 2026-09-09): `PublishedRoot::publish` stamped
+`published_at: now_ms()` **read inside the function**, and
+`publish_root_with_prefix` took a prefix and no instant, so a Rust publisher had
+no seam for the publish instant at all. `entity-core-go` always exposed one
+(`publish.Opts.At` → `mintSignedRoot`), which is why a deterministic corpus of
+**theirs** was vendorable into our tree and one of ours was not vendorable into
+theirs.
 
-⚠ **Do not paper over it here.** The kernel's `publish()` is a no-op when
-`root_hash` is unchanged, so a regeneration that preserved the committed root
-would *look* deterministic — and the product still would not be, which is what
-their reader meets at a live origin. The carve-out is documented so the ask
-stays visible; it is retired by `K-3` landing, not by a local trick.
+**The fix, in both trees:** `entity-core-rust` added
+`Peer::publish_root_with_prefix_at(root, prefix, published_at)`; we plumbed it as
+`publish --published-at=<unix-ms>` → `RootProjector::with_published_at`, and
+`make app-exchange-vectors` pins `AX_VECTORS_AT`. One key + one binding set + one
+instant give one head, because `seq` and `predecessor` come from the prior head
+and Ed25519 signing is deterministic.
+
+⇒ **the one-off regeneration on 2026-11-11 moved those four paths a last time**
+(wall clock → the pinned instant) and 17 of 21 files were byte-identical through
+it. From here, zero.
+
+⛔ **The instant must stay a PAST one.** `EXTENSION-TREE` §3.3a reads
+`published_at` as a signed *"no earlier than T"*: a past instant keeps that claim
+true, a future one makes it false, and **nothing validates it** — so the lie
+would be ours. `AX_VECTORS_AT` is part of this fixture's identity, like its seed;
+moving it rewrites four files for no reason.
+
+⚠ **And it is still not a cross-impl lever.** The comparand between
+implementations remains the **trie root**, which has no clock in it by
+construction (§3.2 determinism rule 3: *"No timestamp — a snapshot is pure
+structural data"*). This makes **our** head reproducible run-to-run; it says
+nothing about anyone else's. `G-PIN-4`'s trap note stands
+(`src/content_site/crossimpl_reproducible_publish.rs`).
 
 ## The gate
 

@@ -86,7 +86,6 @@ pub fn render(segments: &[Segment], summary: &str) {
                 util::set_text(&words, text);
                 let _ = el.append_child(&words);
             }
-            SegmentBody::Text(t) => util::set_text(&el, t),
         }
         util::set_attr(&el, "aria-label", &seg.label);
         let _ = host.append_child(&el);

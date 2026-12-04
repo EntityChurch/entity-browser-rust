@@ -36,6 +36,7 @@
 //! over). The last notice stays session-only too.
 
 pub mod output;
+pub mod shared;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -167,7 +168,7 @@ impl FilesViewState {
         out
     }
 
-    pub fn to_entity(&self) -> Entity {
+    pub fn to_entity(self) -> Entity {
         let data = entity_ecf::to_ecf(&entity_ecf::Value::Map(vec![(
             entity_ecf::Value::Text("place".into()),
             entity_ecf::text(self.chosen.map(Place::key).unwrap_or("")),
@@ -222,6 +223,9 @@ pub struct FilesWindow {
     inbox: Inbox,
     #[allow(dead_code)] // filled on the wasm render path
     adds: AddInbox,
+    /// ⭐ *Shared with me* — session-only, and shared with the loads that fill
+    /// it ([`shared`]).
+    shared: Rc<RefCell<shared::SharedState>>,
 }
 
 impl FilesWindow {
@@ -238,6 +242,7 @@ impl FilesWindow {
             notice: Rc::new(RefCell::new(None)),
             inbox: Rc::new(RefCell::new(None)),
             adds: Rc::new(RefCell::new(Vec::new())),
+            shared: Rc::new(RefCell::new(shared::SharedState::default())),
         }
     }
 
@@ -410,6 +415,12 @@ impl FilesWindow {
             folder_sharing,
             unreadable,
             notice: self.notice.borrow().clone(),
+            shared: {
+                let state = self.shared.borrow();
+                state
+                    .showing
+                    .then(|| shared::SharedOutput::from_state(&state, |pid| crate::views::display_name(peers, pid)))
+            },
         }
     }
 
@@ -688,6 +699,8 @@ impl FilesWindow {
                 flag.mark();
             });
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = format;
     }
 
     /// ⭐ Make one of the person's folders — `APP-CONVENTION-FILES` F-1's
@@ -707,7 +720,27 @@ impl FilesWindow {
             let flag = self.watch.flag();
             wasm_bindgen_futures::spawn_local(async move {
                 let said = match crate::person_files::create_folder(&_dispatch, &label).await {
-                    Ok(_) => FilesNotice::Info(crate::i18n::t("files.folder_added", &[("name", &label)])),
+                    // ⛔⛔ **Two success surfaces, because there are two success
+                    // states.** `create_folder` switches the folder's history on
+                    // before it writes the label (`B-103` increment 0), and a
+                    // refused `revision:config` leaves a **working folder that
+                    // keeps no earlier versions.** Reporting both as *made the
+                    // folder* is how a feature silently does nothing — `K-19`'s
+                    // whole shape — and reporting the second as a failure would
+                    // be a lie about a folder that exists.
+                    Ok(made) if made.versioning.is_on() => {
+                        FilesNotice::Info(crate::i18n::t("files.folder_added", &[("name", &label)]))
+                    }
+                    Ok(made) => {
+                        let why = match &made.versioning {
+                            crate::person_files::VersioningState::Off(why) => why.clone(),
+                            crate::person_files::VersioningState::On => String::new(),
+                        };
+                        FilesNotice::Error(crate::i18n::t(
+                            "files.folder_added_no_versioning",
+                            &[("name", &label), ("why", &why)],
+                        ))
+                    }
                     Err(why) => {
                         FilesNotice::Error(crate::i18n::t("files.add_failed", &[("name", &label), ("why", &why)]))
                     }
@@ -877,6 +910,100 @@ impl FilesWindow {
         }
     }
 
+    /// ⭐ Show *Shared with me* and ask every known peer what it shares with us.
+    /// Each peer is its own load, so one that never answers does not hold the
+    /// others' folders back.
+    fn refresh_shared(&self, peers: &Peers) {
+        let owners = shared::owners_to_ask(peers, &self.peer_id);
+        {
+            let mut state = self.shared.borrow_mut();
+            state.showing = true;
+            state.open = None;
+            state.owners = owners.iter().map(|o| (o.clone(), shared::Load::Loading)).collect();
+        }
+        let Some(_dispatch) = peers.dispatch_handle(&self.peer_id) else {
+            self.shared.borrow_mut().owners.clear();
+            self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
+            return;
+        };
+        #[cfg(target_arch = "wasm32")]
+        for owner in owners {
+            let (dispatch, me, state, flag) =
+                (_dispatch.clone(), self.peer_id.clone(), self.shared.clone(), self.watch.flag());
+            // ⭐ `B-104`: a share made after we connected is refused on the
+            // handshake's grant; the helper renews once and asks again.
+            let renew = peers.renew_peer(&me, &owner);
+            wasm_bindgen_futures::spawn_local(async move {
+                let found = crate::person_files::folders_shared_with_renewing(&dispatch, &owner, &me, renew).await;
+                state.borrow_mut().owners.insert(owner, found.into());
+                flag.mark();
+            });
+        }
+    }
+
+    /// Open one folder from the list (`"{owner}|{id}"`), or go back (`""`).
+    fn open_shared(&self, peers: &Peers, value: &str) {
+        if value.is_empty() {
+            self.shared.borrow_mut().open = None;
+            return;
+        }
+        let Some(folder) = self.shared.borrow().find(value) else { return };
+        self.shared.borrow_mut().open = Some((folder.clone(), shared::Load::Loading));
+        let Some(_dispatch) = peers.dispatch_handle(&self.peer_id) else {
+            self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
+            return;
+        };
+        #[cfg(target_arch = "wasm32")]
+        {
+            let (state, flag) = (self.shared.clone(), self.watch.flag());
+            wasm_bindgen_futures::spawn_local(async move {
+                let listing =
+                    crate::person_files::read_peer_folder(&_dispatch, &folder.owner, &folder.folder_id).await;
+                state.borrow_mut().land_listing(&folder.owner, &folder.folder_id, listing.into());
+                flag.mark();
+            });
+        }
+    }
+
+    /// Save one file of the open shared folder to this device — its bytes read
+    /// from the owner, now. ⚠ Nothing is kept here.
+    fn save_shared(&self, peers: &Peers, rel: &str) {
+        let (owner, record) = {
+            let state = self.shared.borrow();
+            let Some((folder, shared::Load::Ready(listing))) = state.open.as_ref() else { return };
+            let Some(file) = listing.files.iter().find(|f| f.rel == rel) else { return };
+            (folder.owner.clone(), file.record.clone())
+        };
+        let Some(_dispatch) = peers.dispatch_handle(&self.peer_id) else {
+            self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
+            return;
+        };
+        let name = rel.rsplit('/').next().unwrap_or(rel).to_string();
+        #[cfg(target_arch = "wasm32")]
+        {
+            let (notice, flag) = (self.notice.clone(), self.watch.flag());
+            wasm_bindgen_futures::spawn_local(async move {
+                let said = match crate::person_files::read_peer_file_bytes(&_dispatch, &owner, &record).await {
+                    Ok(bytes) => match crate::ops::download::save_bytes(&name, &bytes) {
+                        Ok(()) => FilesNotice::Info(crate::i18n::t("files.downloaded", &[("name", &name)])),
+                        Err(why) => FilesNotice::Error(crate::i18n::t(
+                            "filetransfer.save_failed",
+                            &[("name", &name), ("why", &why)],
+                        )),
+                    },
+                    Err(why) => FilesNotice::Error(crate::i18n::t(
+                        "filetransfer.save_failed",
+                        &[("name", &name), ("why", &why)],
+                    )),
+                };
+                *notice.borrow_mut() = Some(said);
+                flag.mark();
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (owner, record, name);
+    }
+
     #[cfg(target_arch = "wasm32")]
     fn download(&self, name: &str, bytes: &[u8]) {
         match crate::ops::download::save_bytes(name, bytes) {
@@ -904,6 +1031,7 @@ impl FilesWindow {
 /// nobody*, and then adding one peer silently un-shares the folder with everyone
 /// else. The row would still be there, still look shared, and name one person.
 /// (`AP30`'s corollary: an errored round trip is not an answer.)
+#[allow(clippy::too_many_arguments)] // each argument is a distinct fact the caller already holds; a params struct would be built once and destructured once
 pub(crate) fn apply_folder_share(
     writer: &crate::writer_handle::WriterHandle,
     peer_id: &str,
@@ -1041,8 +1169,15 @@ impl WindowView for FilesWindow {
                     // — correct, but by accident and one render late.
                     self.cwd.borrow_mut().clear();
                     *self.notice.borrow_mut() = None;
+                    self.shared.borrow_mut().showing = false;
                 }
             }
+            shared::SHARED_EVENT => {
+                *self.notice.borrow_mut() = None;
+                self.refresh_shared(peers);
+            }
+            shared::SHARED_OPEN_EVENT => self.open_shared(peers, value),
+            shared::SHARED_SAVE_EVENT => self.save_shared(peers, value),
             // ⭐ `B-83`. No validation here: an unresolvable path is handled in
             // `output`, which is the only place that knows the current tree, and
             // a second check here would be a second answer to one question.
@@ -1455,6 +1590,7 @@ mod tests {
     /// on the list** — and nothing reports it, because the row is still there,
     /// still looks shared, and names one peer.
     #[tokio::test]
+    #[allow(non_snake_case)] // the capitals are the emphasis the test name is read for
     async fn sharing_a_folder_appends_to_the_audience_and_an_UNREADABLE_read_writes_nothing() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
@@ -1562,6 +1698,35 @@ mod tests {
     /// ⛔ **The picker never offers somebody who is already on the list**, and
     /// the two lists are derived by difference rather than filtered at the
     /// renderer — so *share with* and *stop sharing* cannot both name one peer.
+    /// ⭐ *Shared with me* asks the same population the share picker offers,
+    /// replaces the place while it shows, and a place press leaves it.
+    #[tokio::test]
+    async fn shared_with_me_asks_every_known_peer_and_a_place_press_leaves_it() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let connections = crate::connections::ConnectionsWriter::new(&peers);
+        for remote in ["2KPeerB", "2KPeerA"] {
+            connections.add(remote);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+        let mut w = FilesWindow::new(1, pid.clone());
+        assert!(w.output(&peers).shared.is_none(), "a fresh window shows a place");
+        w.handle_action(&event(shared::SHARED_EVENT, ""), &peers);
+        let out = w.output(&peers).shared.expect("Shared with me is showing");
+        let asked: Vec<&str> = out.owners.iter().map(|(p, _, _)| p.as_str()).collect();
+        assert_eq!(asked, ["2KPeerA", "2KPeerB"], "every known peer is asked, once, in order");
+        assert!(out.loading(), "nothing has answered yet, and the view must say so");
+        assert!(out.open.is_none());
+
+        // A value naming a folder no peer answered with opens nothing.
+        w.handle_action(&event(shared::SHARED_OPEN_EVENT, "2KPeerA|0123456789abcdef0123456789abcdef"), &peers);
+        assert!(w.output(&peers).shared.expect("still showing").open.is_none());
+
+        w.handle_action(&event(PLACE_EVENT, Place::MyFiles.key()), &peers);
+        assert!(w.output(&peers).shared.is_none(), "a place press leaves Shared with me");
+    }
+
     #[tokio::test]
     async fn the_share_picker_and_the_shared_with_list_are_disjoint_by_construction() {
         let peers = Peers::new_direct();
@@ -1617,7 +1782,7 @@ mod tests {
         // F-7's publication attachment and is the person's to make (`B-112`).
         let keys = crate::share::policy_keys(&share.audience);
         assert_eq!(keys, vec!["2KPeerA".to_string()]);
-        let entries = crate::share::policy_entries(&[share.clone()], &pid, &[]);
+        let entries = crate::share::policy_entries(std::slice::from_ref(&share), &pid, &[]);
         let (key, grants) = entries.iter().find(|(k, _)| k == "2KPeerA").expect("a grant for the peer");
         assert_eq!(key, "2KPeerA");
         assert!(!grants.is_empty());

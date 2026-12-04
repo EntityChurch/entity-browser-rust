@@ -807,9 +807,6 @@ impl DomRenderer {
         // as a slot when it is one of several, i.e. when the surface really has
         // been divided.
         let mut sole_empty_slot = false;
-        // The desk strip's contents, read in the same borrow as everything else
-        // so the bar cannot describe a desk roster one frame old.
-        let mut desk_roster: Vec<(crate::desk::DeskId, bool, usize)> = Vec::new();
         let mut desk_of: std::collections::HashMap<WindowId, crate::desk::DeskId> =
             std::collections::HashMap::new();
         if mode.parcelled() {
@@ -886,7 +883,6 @@ impl DomRenderer {
                 desks.arrange(preset, crate::tiling::MAIN_DEFAULT, order, policy.overflow);
             }
             desks.sync(order, newly_opened, policy);
-            desk_roster = desks.roster();
             for w in order {
                 if let Some(id) = desks.desk_of(*w) {
                     desk_of.insert(*w, id);

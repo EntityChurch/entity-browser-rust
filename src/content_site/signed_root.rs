@@ -65,6 +65,21 @@ pub struct RootProjector {
     /// fetch that entity has no public key to check against, so a signature
     /// without it verifies nothing.
     extra_blobs: BTreeSet<Hash>,
+    /// ⭐ **`K-3`'s seam: the §3.3a `published_at` this publish CLAIMS**, or
+    /// `None` to read the wall clock.
+    ///
+    /// `Some` makes a publish **byte-reproducible**: one key, one root and one
+    /// instant give one head, because `seq` and `predecessor` come from the
+    /// prior head and Ed25519 signing is deterministic. That is the whole
+    /// reason `tests/fixtures/app-exchange/` could not be diffed before —
+    /// `entity-core-rust` `65a3910` added `publish_root_with_prefix_at` for it.
+    ///
+    /// ⚠ **`published_at` is a signed claim, not a timestamp of the signing.**
+    /// `EXTENSION-TREE` §3.3a reads it as *"no earlier than T"*, so a **past**
+    /// instant keeps that true and a **future** one makes it false. Nothing
+    /// checks it (as in go's `publish.Opts.At`) — the claim is the publisher's
+    /// own, which is why this is a deliberate opt-in and not the default.
+    published_at: Option<u64>,
 }
 
 impl RootProjector {
@@ -78,7 +93,22 @@ impl RootProjector {
             .build()
             .map_err(|e| format!("publisher peer builds: {e}"))?;
         let peer_id = peer.peer_id().to_string();
-        Ok(Self { peer, peer_id, bindings: BTreeMap::new(), extra_blobs: BTreeSet::new() })
+        Ok(Self {
+            peer,
+            peer_id,
+            bindings: BTreeMap::new(),
+            extra_blobs: BTreeSet::new(),
+            published_at: None,
+        })
+    }
+
+    /// Pin the §3.3a `published_at` this publish claims — see the field's note.
+    /// A builder rather than a `new` argument so that every existing publish
+    /// keeps the wall clock and the call sites that pin an instant are the
+    /// complete list a reviewer reads.
+    pub fn with_published_at(mut self, published_at: Option<u64>) -> Self {
+        self.published_at = published_at;
+        self
     }
 
     pub fn peer_id(&self) -> &str {
@@ -296,10 +326,16 @@ impl RootProjector {
 
         let root = entity_tree::trie::build_trie(shared.content_store.as_ref(), &self.bindings)
             .map_err(|e| format!("trie builds: {e}"))?;
-        let head = self
-            .peer
-            .publish_root(root)
-            .map_err(|e| format!("publishes a signed root: {e}"))?;
+        // ⭐ `K-3`: pinned instant → byte-reproducible head. The prefix is the
+        // one `publish_root` itself defaults to, restated here because the `_at`
+        // variant has no defaulting overload.
+        let head = match self.published_at {
+            Some(at) => self
+                .peer
+                .publish_root_with_prefix_at(root, format!("/{}/", self.peer_id), at),
+            None => self.peer.publish_root(root),
+        }
+        .map_err(|e| format!("publishes a signed root: {e}"))?;
 
         // The manifest is the 3-key WIRE entity — `verify_signed_root` reads
         // its `content_hash`, which the bare hashable form does not carry.

@@ -110,18 +110,6 @@ pub struct ComposePlan {
     pub removals: Vec<String>,
 }
 
-impl ComposePlan {
-    /// Every key this plan touches, written or unbound. For a caller that needs
-    /// to subscribe, invalidate or simply show its work.
-    pub fn keys(&self) -> Vec<&str> {
-        self.writes
-            .iter()
-            .map(|(k, _)| k.as_str())
-            .chain(self.removals.iter().map(String::as_str))
-            .collect()
-    }
-}
-
 /// Why a verb refused. **Each names a different mistake**, because the four are
 /// made by different people: the first by the code calling this, the second by
 /// whoever typed an id, the third and fourth by a UI that lost track of what it
@@ -336,6 +324,7 @@ pub struct CollectionEdit {
 /// member"* does not name one binding. A remove-by-value that takes the first
 /// match will silently take the wrong one, and the author sees the right number
 /// of items with the wrong one gone.
+#[cfg_attr(not(test), allow(dead_code))] // no surface composes collections yet; tests drive them
 pub fn plan_add_to_collection(
     id: &CollectionId,
     collection: &FeedCollection,
@@ -370,6 +359,7 @@ pub fn plan_add_to_collection(
 ///
 /// Refuses an out-of-range position rather than clamping, and carries the length
 /// so the caller can tell *"the list moved under me"* from *"off by one"*.
+#[cfg_attr(not(test), allow(dead_code))] // no surface composes collections yet; tests drive them
 pub fn plan_remove_from_collection(
     id: &CollectionId,
     collection: &FeedCollection,

@@ -503,6 +503,7 @@ if ids:
 /// 2. Before this, stderr was piped and read **only** on the immediate-exit
 ///    path, so a server that died mid-run discarded its own explanation — the
 ///    same closed-pipe shape that cost a session on the Tauri listener.
+///
 /// ⚠ `child` is an `Option` because **not every handle owns a server.** A test
 /// that runs a subject phase and then a control calls `setup()` twice while the
 /// first handle is still in scope, so the second call finds the port held by our
@@ -552,6 +553,7 @@ impl Drop for DistServer {
 /// ours* rather than *is something there*. A foreign server can never appear
 /// here: a row is written only after one of our own children has answered 200,
 /// and removed by that child's `Drop`.
+#[allow(clippy::type_complexity)] // one registry of (port, that server's log); an alias would only hide the shape
 static OUR_SERVERS: Mutex<Vec<(u16, Arc<Mutex<Vec<String>>>)>> = Mutex::new(Vec::new());
 
 fn register_our_server(port: u16, log: &Arc<Mutex<Vec<String>>>) {
@@ -8739,25 +8741,23 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
     // budget is an upper bound — a healthy run returns on the first poll.
     let outcome = poll_json(
         &client,
-        &format!(
-            r#"
+        r#"
             const layer = document.getElementById('dom-layer');
             const root = layer.shadowRoot || layer;
-            for (const sec of root.querySelectorAll('section.window')) {{
+            for (const sec of root.querySelectorAll('section.window')) {
                 if (!sec.querySelector('.peer-connections')) continue;
                 const text = sec.innerText || '';
                 const input = sec.querySelector('input[data-field="address"]');
-                return {{
+                return {
                     found: true,
                     // The ✗ error line the renderer emits for a failed attempt.
                     reported: text.includes('✗'),
                     // The address must still be in the box to retry/read.
                     kept: input ? input.value : null,
-                }};
-            }}
-            return {{ found: false }};
-            "#
-        ),
+                };
+            }
+            return { found: false };
+            "#,
         Duration::from_secs(20),
         |v| v.get("reported").and_then(|r| r.as_bool()) == Some(true),
     )
@@ -13772,8 +13772,8 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
     // 15s, not 10×500ms: the old 5s bound was an observed flake under load, and
     // a bound that only matters on the failure path should be generous.
     let post_delete_deadline = Instant::now() + Duration::from_secs(15);
-    let mut post_delete = serde_json::Value::Null;
-    let mut post_options: Vec<String> = Vec::new();
+    let mut post_delete: serde_json::Value;
+    let mut post_options: Vec<String>;
     loop {
         sleep(Duration::from_millis(250)).await;
         post_delete = client
@@ -17820,8 +17820,8 @@ async fn shell_wd_survives_reload_scenario(
 /// per session, so the Shell always draws ordinal 1 and always lands on the slot
 /// it wrote last time. It passes *because of* the coincidence this gate exists
 /// to remove. Open a second window type and the coincidence goes:
-/// `{window_id}` is a per-session counter (`WindowManager::new` restarts it at
-/// 1) and `workspace/windows/{id}/state` is keyed by it, so which persisted
+/// `{window_id}` is a per-session counter (`WindowManager::new` restarts it
+/// at 1) and `workspace/windows/{id}/state` is keyed by it, so which persisted
 /// state a window reads is decided by **re-open order** and nothing else.
 ///
 /// The scenario is the smallest one that shows it:
@@ -23714,7 +23714,9 @@ async fn a_running_app_can_hold_a_screen_wake_lock() -> Result<(), Box<dyn std::
 async fn connect_browser() -> Result<Client, Box<dyn std::error::Error>> {
     arm_stall_watchdog();
     note_progress("setup");
-    reap_stale_sessions();
+    // The slot verdict is NOT acted on here, unlike `connect()`'s fail-fast;
+    // discarded explicitly, as it was implicitly before.
+    let _ = reap_stale_sessions();
 
     let mut caps = serde_json::Map::new();
     caps.insert(

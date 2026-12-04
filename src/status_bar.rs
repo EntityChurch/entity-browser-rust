@@ -221,6 +221,7 @@ impl AppSlot {
 /// How many apps the bar shows at its widest. The operator's ask was *"the top
 /// three by default"*; they drop one at a time as it narrows, so top-1 is a
 /// width tier rather than a second code path.
+#[cfg_attr(not(test), allow(dead_code))] // only the segment-count tests read it
 pub const APP_SLOTS: usize = AppSlot::ALL.len();
 
 /// A stable name for a segment. **Never positional** — settings, theming and
@@ -299,7 +300,6 @@ pub enum SegmentBody {
     Gauge(Gauge),
     /// A glyph and an already-localized value beside it.
     Icon { glyph: &'static str, text: String },
-    Text(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -354,7 +354,6 @@ impl Segment {
             SegmentBody::Icon { glyph, text } => {
                 glyph.chars().count() + 1 + text.chars().count()
             }
-            SegmentBody::Text(t) => t.chars().count(),
         };
         body + GAP
     }
@@ -758,7 +757,6 @@ mod tests {
                 app(2, "KolibriOS", &[50.0, 60.0, 70.0]),
                 app(3, "Tiny Core", &[10.0, 12.0, 14.0]),
             ],
-            ..Default::default()
         }
     }
 
@@ -1009,7 +1007,7 @@ mod tests {
             "one second over the line does not repaint the segment"
         );
         assert_eq!(
-            level_for_samples(&vec![over; LEVEL_WINDOW]),
+            level_for_samples(&[over; LEVEL_WINDOW]),
             Level::Warn,
             "a sustained one does — hysteresis that never yields is a gauge that stopped reporting"
         );
@@ -1040,7 +1038,7 @@ mod tests {
     /// happened to draw everything tall would pass a one-sided check.
     #[test]
     fn a_good_tab_draws_a_flat_line_and_the_first_dot_above_it_is_the_warn_boundary() {
-        let spark = |v: f64| graph::braille_axis(&vec![v; SPARK_CELLS * 2], HELD_SCALE_MS, SPARK_CELLS, 1);
+        let spark = |v: f64| graph::braille_axis(&[v; SPARK_CELLS * 2], HELD_SCALE_MS, SPARK_CELLS, 1);
         let idle = spark(0.0);
         assert_eq!(spark(STALL_MS), idle, "the top of Good is still the flat line");
         assert_ne!(spark(STALL_MS + 1.0), idle, "the first millisecond of Warn lifts off it");

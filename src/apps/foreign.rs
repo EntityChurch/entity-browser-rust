@@ -99,7 +99,7 @@ use entity_entity::Entity;
 use entity_hash::Hash;
 
 use crate::apps::catalog::APPLICATION_SUBPATH;
-use crate::apps::release::{is_app_id, AppRelease, ReleaseError};
+use crate::apps::release::{AppRelease, ReleaseError};
 use crate::feed_read::{attribute, Attribution, Unattributed};
 
 /// The peer-relative tree key of §2.4's catalog — `app/application/catalog`.
@@ -174,6 +174,7 @@ impl ReleaseRef {
     /// still not the one that was asked for — and nothing but this check stands
     /// between a catalog entry and a host launching the wrong app under the
     /// right name.
+    #[allow(clippy::result_large_err)] // Err carries two inline 66-byte Hashes; returned once per verify, boxing would churn every match site
     pub fn verify(&self, entity: &Entity) -> Result<AppRelease, ForeignReleaseError> {
         if entity.content_hash != self.hash {
             return Err(ForeignReleaseError::NotTheBytesNamed {
@@ -306,7 +307,7 @@ impl ExchangeDisposition {
 mod tests {
     use super::*;
     use crate::apps::catalog::{catalog_path, AppCatalog};
-    use crate::apps::release::PayloadKind;
+    use crate::apps::release::{is_app_id, PayloadKind};
     use crate::content_site::foreign_cache::ForeignArtifact;
 
     fn release(publisher: &str, id: &str) -> AppRelease {

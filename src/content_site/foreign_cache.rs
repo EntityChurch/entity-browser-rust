@@ -195,6 +195,7 @@ pub struct HeldHash(Option<Hash>);
 impl HeldHash {
     /// Nothing held — every fetch proceeds. Use when the caller has no `Peers`
     /// in hand (a fixture, a path we have deliberately never cached).
+    #[cfg_attr(not(test), allow(dead_code))] // for fixtures; only tests construct an empty hold today
     pub fn none() -> Self {
         Self(None)
     }
@@ -272,6 +273,7 @@ impl Currency {
     /// Whether the durable copy changed as a result of this call — i.e. whether
     /// a surface reading it needs to re-render. `Unchanged` and `Unavailable`
     /// are both "nothing moved", which is what keeps this off the render loop.
+    #[cfg_attr(not(test), allow(dead_code))] // only its test reads it today
     pub fn changed(&self) -> bool {
         matches!(self, Self::Fetched(_))
     }

@@ -256,10 +256,6 @@ impl PeerConnectionsModel {
             .map(|e| PeerConnectionsState::from_entity(&e))
     }
 
-    fn read_window_state(&self, peers: &Peers) -> PeerConnectionsState {
-        self.read_window_state_opt(peers).unwrap_or_default()
-    }
-
     fn persist_state(&self, peers: &Peers) {
         let entity = self.inner.lock().unwrap().to_entity();
         let path = self.state_path(peers);
@@ -1261,6 +1257,7 @@ pub enum MeetReach {
 
 impl MeetReach {
     /// Does the user need to be told anything?
+    #[cfg_attr(not(test), allow(dead_code))] // only its variant-sweep test reads it today
     pub fn warrants_notice(self) -> bool {
         !matches!(self, MeetReach::Reachable)
     }

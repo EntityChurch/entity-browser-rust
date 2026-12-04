@@ -152,11 +152,13 @@ pub struct ResolverPolicy {
 
 impl ResolverPolicy {
     /// No ceiling declared. Conformant, and the honest default.
+    #[cfg_attr(not(test), allow(dead_code))] // only tests build a policy today
     pub const fn undeclared() -> Self {
         Self { max_ttl_ms: None }
     }
 
     /// Declare a ceiling. From here on the MUST binds: every resolution clamps.
+    #[cfg_attr(not(test), allow(dead_code))] // only tests build a policy today
     pub const fn with_max_ttl_ms(ms: u64) -> Self {
         Self { max_ttl_ms: Some(ms) }
     }
@@ -454,6 +456,7 @@ fn rel(peer_id: &str, absolute: &str) -> String {
 /// must treat an unresolvable entry as a failure, never as the end of a branch.
 ///
 /// [`SignedSession`]: super::signed_fetch::SignedSession
+#[cfg_attr(not(test), allow(dead_code))] // no surface lists a registry yet; the tests do
 pub async fn list_names<S: BinSource + ?Sized>(
     src: &S,
     registry: &super::signed_fetch::PinnedPublisher,
@@ -623,7 +626,7 @@ mod tests {
             manifest: SiteManifest::new(slug, name, "index", vec![NavItem::new("Home", "/index")]),
             pages: vec![(
                 "index".into(),
-                SitePage::markdown(name, &format!("# {name}\n\nserved by {slug}")),
+                SitePage::markdown(name, format!("# {name}\n\nserved by {slug}")),
             )],
             assets: vec![],
             content: Vec::new(),
@@ -1788,7 +1791,7 @@ mod tests {
     fn the_host_served_pointers_are_not_in_the_resolution_path() {
         let root = tempfile::tempdir().unwrap();
         let base = serve_dir(root.path().to_path_buf());
-        let (registry_id, expected) = stand_up_at(root.path(), &base);
+        let (registry_id, _expected) = stand_up_at(root.path(), &base);
 
         let resolve_all = || {
             let web = HttpWeb::new(&base);
@@ -2004,7 +2007,7 @@ mod tests {
 
         let rolled_back = resolve(DOMAINS[3].0);
         assert!(
-            !matches!(rolled_back, Ok(_)),
+            rolled_back.is_err(),
             "an older signed root resurrected a withdrawn name: {rolled_back:?}"
         );
         // And it fails as a REGISTRY failure, not as an absence — the origin did

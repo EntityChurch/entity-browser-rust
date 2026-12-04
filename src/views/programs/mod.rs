@@ -157,9 +157,6 @@ impl WindowView for ProgramsWindow {
         peers: &Peers,
         ctx: &crate::dom::DomCtx,
     ) {
-        use crate::apps::format::AppEntry;
-        use crate::apps::paths;
-
         self.running.replace(None);
         // Drop any stale player listener before (re)building the section.
         if let Some(old) = self.listener.borrow_mut().take() {

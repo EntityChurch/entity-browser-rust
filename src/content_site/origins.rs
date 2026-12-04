@@ -1048,7 +1048,7 @@ mod tests {
                 "old".to_string(),
                 ("http://old.example".to_string(), SOURCE_USER.to_string()),
             )],
-            &resolve,
+            resolve,
         );
         assert_eq!(
             got,
@@ -1106,7 +1106,7 @@ mod tests {
                     ("old".into(), "http://old.example".into()),
                     ("new".into(), "http://new.example".into()),
                 ],
-                &resolve
+                resolve
             ),
             vec![("new".to_string(), "http://new.example".to_string())],
         );
@@ -1115,14 +1115,14 @@ mod tests {
         //    here is the tidy-looking answer and it loses the only row naming
         //    the origin the new publisher is actually served from.
         assert_eq!(
-            apply_supersession(vec![("old".into(), "http://shared.example".into())], &resolve),
+            apply_supersession(vec![("old".into(), "http://shared.example".into())], resolve),
             vec![("new".to_string(), "http://shared.example".to_string())],
             "a re-key at the same origin must stay reachable, not be tidied away"
         );
 
         // 3. Nothing superseded → verbatim, which is every boot but one.
         assert_eq!(
-            apply_supersession(vec![("other".into(), "http://other.example".into())], &resolve),
+            apply_supersession(vec![("other".into(), "http://other.example".into())], resolve),
             vec![("other".to_string(), "http://other.example".to_string())],
         );
     }
@@ -1142,7 +1142,7 @@ mod tests {
                     ("aaa".into(), "http://authoritative.example".into()),
                     ("zzz".into(), "http://stale.example".into()),
                 ],
-                &resolve
+                resolve
             ),
             vec![("aaa".to_string(), "http://authoritative.example".to_string())],
         );

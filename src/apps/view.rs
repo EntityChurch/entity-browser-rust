@@ -215,12 +215,14 @@ impl ReleaseView {
     /// Resolve the payload's bytes out of content, **verified against the hash
     /// the release names** (APP-3 — `resolve_payload` is the one place that
     /// check lives).
+    #[allow(clippy::result_large_err)] // Err carries two inline 66-byte Hashes; returned once per verify, boxing would churn every match site
     pub fn payload_bytes(&self, peers: &Peers, me: &str) -> Result<Vec<u8>, PayloadError> {
         crate::apps::release::resolve_payload(&self.release, |h| peers.content_by_hash(me, h))
             .map_err(PayloadError::Refused)
     }
 
     /// The document to hand a frame — `web-document` only.
+    #[allow(clippy::result_large_err)] // Err carries two inline 66-byte Hashes; returned once per verify, boxing would churn every match site
     pub fn html(&self, peers: &Peers, me: &str) -> Result<String, PayloadError> {
         if !matches!(self.release.payload_kind, PayloadKind::WebDocument) {
             return Err(PayloadError::NotAWebDocument(self.release.payload_kind.clone()));
@@ -242,6 +244,7 @@ impl ReleaseView {
 /// cached foreign release lives at the publisher's own paths in our tree (core
 /// §1.4), so there is one read path and the only thing that differs is what
 /// [`ExchangeDisposition`] comes back as.
+#[allow(clippy::result_large_err)] // Err carries two inline 66-byte Hashes; returned once per verify, boxing would churn every match site
 pub fn read_app(
     peers: &Peers,
     me: &str,

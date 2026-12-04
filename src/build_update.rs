@@ -138,6 +138,7 @@ impl UpdateCheck {
     /// does. The method exists so no call site re-derives it and so the
     /// question has one answer in the tree — `Verdict::warrants_attention`'s
     /// lesson, applied on the way in rather than after.
+    #[cfg_attr(not(test), allow(dead_code))] // only the decision tests read it today
     pub fn prompts(&self) -> bool {
         matches!(self, UpdateCheck::NewBuildAvailable { .. })
     }

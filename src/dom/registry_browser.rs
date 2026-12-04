@@ -369,7 +369,7 @@ fn render_evidence(
     published: &Phase<Publications>,
 ) {
     let (t, tbody) = c::table(&[&crate::i18n::t("registry.checked", &[]), ""]);
-    let mut row = |k: &str, v: String| {
+    let row = |k: &str, v: String| {
         util::append(&tbody, &c::tr(vec![c::td_text(k), c::td_text(&v)]));
     };
     row(&crate::i18n::t("label.name", &[]), target.name.clone());

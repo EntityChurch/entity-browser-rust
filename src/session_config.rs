@@ -81,6 +81,7 @@ pub const SITE_BROWSER_WINDOW: &str = "Site Browser"; // i18n-ignore
 /// an **empty `peer_id` means "the system peer, resolved at boot"** (presets
 /// are `const` and can't bake a runtime peer-id). `Chrome` has no target;
 /// `Site`'s peer rides on [`SessionConfig::home_site`].
+#[allow(clippy::large_enum_variant)] // one value per session config, never stored in bulk; boxing would churn every construct/match site
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BootSurface {
     /// The entity-browser window chrome (windows + status bar).
@@ -317,10 +318,12 @@ impl PostureOverrides {
         self.0.insert(field.to_string());
     }
 
+    #[cfg_attr(not(test), allow(dead_code))] // only tests ask today
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
+    #[cfg_attr(not(test), allow(dead_code))] // only tests ask today
     pub fn iter(&self) -> impl Iterator<Item = &str> {
         self.0.iter().map(String::as_str)
     }
@@ -1416,7 +1419,7 @@ impl SessionConfig {
             "home_site_source" => entity_ecf::text(self.home_site_source.as_str()),
             // Posture provenance, same rule as the mark above: which fields are
             // the USER's, so every other one stays refreshable by the deployer.
-            "posture_overrides" => entity_ecf::text(&self.posture_overrides.as_wire()),
+            "posture_overrides" => entity_ecf::text(self.posture_overrides.as_wire()),
             "site_enabled" => entity_ecf::bool_val(self.site_mode.enabled),
             "show_toggle" => entity_ecf::bool_val(self.site_mode.show_toggle),
             "locked" => entity_ecf::bool_val(self.site_mode.locked),
@@ -1968,9 +1971,13 @@ mod tests {
     /// to be trusted.
     #[test]
     fn an_origin_without_a_peer_id_is_not_a_pin() {
-        let mut cfg = SessionConfig::default();
-        cfg.name_registry_pin =
-            Some(RegistryPin { peer_id: String::new(), origin: "https://registry.example".into() });
+        let cfg = SessionConfig {
+            name_registry_pin: Some(RegistryPin {
+                peer_id: String::new(),
+                origin: "https://registry.example".into(),
+            }),
+            ..SessionConfig::default()
+        };
         assert_eq!(
             SessionConfig::from_entity(&cfg.to_entity()).name_registry_pin,
             None,
@@ -2208,8 +2215,7 @@ mod tests {
 
     #[test]
     fn active_derives_from_boot_surface() {
-        let mut cfg = SessionConfig::default();
-        cfg.boot_surface = BootSurface::Chrome;
+        let mut cfg = SessionConfig { boot_surface: BootSurface::Chrome, ..SessionConfig::default() };
         assert!(!cfg.active_from_boot_surface());
         cfg.boot_surface = BootSurface::Site;
         assert!(cfg.active_from_boot_surface());
@@ -2240,8 +2246,7 @@ mod tests {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
         assert_eq!(read(&peers, &pid), SessionConfig::default());
-        let mut mutated = SessionConfig::default();
-        mutated.active = true;
+        let mut mutated = SessionConfig { active: true, ..SessionConfig::default() };
         mutated.home_site.id = "church".into();
         write(&peers, &pid, &mutated);
         assert_eq!(read(&peers, &pid), mutated);
@@ -2305,16 +2310,17 @@ mod tests {
     // without Selenium.
 
     fn cfg_with(home_peer: &str, source: HomeSource) -> SessionConfig {
-        let mut cfg = SessionConfig::default();
-        cfg.home_site = SiteRef {
-            peer_id: home_peer.to_string(),
-            // NOT the build default's id — otherwise the whole-default compare
-            // fires and every case below reads as a first contact.
-            id: "chosen".into(),
-            loc: String::new(),
-        };
-        cfg.home_site_source = source;
-        cfg
+        SessionConfig {
+            home_site: SiteRef {
+                peer_id: home_peer.to_string(),
+                // NOT the build default's id — otherwise the whole-default compare
+                // fires and every case below reads as a first contact.
+                id: "chosen".into(),
+                loc: String::new(),
+            },
+            home_site_source: source,
+            ..SessionConfig::default()
+        }
     }
 
     /// **The finding this whole mechanism exists for.** A home the user chose
@@ -2639,8 +2645,7 @@ mod tests {
 
     #[test]
     fn peer_creation_enabled_round_trips() {
-        let mut cfg = SessionConfig::default();
-        cfg.peer_creation_enabled = false;
+        let mut cfg = SessionConfig { peer_creation_enabled: false, ..SessionConfig::default() };
         assert!(!SessionConfig::from_entity(&cfg.to_entity()).peer_creation_enabled);
         cfg.peer_creation_enabled = true;
         assert!(SessionConfig::from_entity(&cfg.to_entity()).peer_creation_enabled);

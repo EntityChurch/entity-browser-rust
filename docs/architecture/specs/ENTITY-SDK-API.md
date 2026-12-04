@@ -1,5 +1,27 @@
 # Entity SDK — Rust API Surface
 
+> # ⛔⛔ STALE — DO NOT CONCLUDE ABSENCE FROM THIS FILE (banner added 2026-11-10)
+>
+> **Last substantive edit 2026-06-24. Measured 2026-11-10: `grep -c revision` ⇒ 1.** The extension
+> that carries versioning, history and every cross-peer follow — nineteen operations including
+> `pull`, `fetch`, `fetch-entities`, `merge`, `config` — appears **once** in this 43 KB document.
+> A session that reached for the nearest-to-hand file (ours, in our own specs directory, titled
+> *the SDK API surface*) would conclude the SDK has nothing for versioning. **That happened**
+> (`AUDIT-2026-11-10-e`).
+>
+> ⇒ **Read the canonical catalog instead**, which is arch's and is maintained:
+> `entity-system-architecture/specs/sdk/SDK-EXTENSION-OPERATIONS.md` (§14 is the whole surface in
+> one table) · `specs/sdk/SDK-OPERATIONS.md` · `guides/GUIDE-SDK-PATTERNS.md`. ⚠ Believe the
+> kernel's own `operations()` where the catalog disagrees (`A-134`).
+> ⇒ **And ask the live peer**, which is the only per-deployment truth: `src/composition.rs`,
+> `cargo test the_registry_advertises_what_every_handler_declares -- --nocapture`.
+> The procedure is `docs/architecture/guides/WORKFLOW-SUBSTRATE-INVENTORY.md`.
+>
+> **Deliberately not rewritten.** 43 KB of hand-sync against a crate that moves daily is how it went
+> stale the first time (`D24`: a copy of somebody else's surface is a cache, and this one had no
+> currency trigger). What is below is kept for the consumer-view prose and the layering discussion,
+> **not as an inventory.**
+
 > **Drift note:** the canonical SDK lives in the
 > `entity-sdk` crate at `../entity-core-rust/bindings/sdk/` and is
 > consumed by both this app and the Godot binding. SDK changes

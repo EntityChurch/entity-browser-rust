@@ -67,7 +67,7 @@ use entity_entity::Entity;
 use entity_hash::Hash;
 use entity_peer::published_root::{ContentFetcher, PublishedRootClient, PublishedRootError};
 
-use super::http_poll::{content_url, crack_pointer, BinSource, Freshness, PollError};
+use super::http_poll::{crack_pointer, BinSource, Freshness, PollError};
 use super::publish_layout::PublishLayout;
 
 /// How many pump rounds before we give up. The walk is HAMT-depth deep and the
@@ -87,6 +87,7 @@ pub struct PinnedPublisher {
     /// *where we pinned this publisher*, which the first-origin-wins note in
     /// `session_cache` is about, and because the transport-trusted `.list`
     /// convenience surfaces still take an origin.
+    #[cfg_attr(not(test), allow(dead_code))] // kept as where we pinned this publisher (see above); only tests read it
     pub origin: String,
     pub peer_id: String,
     pub pubkey: Vec<u8>,
@@ -374,6 +375,7 @@ impl SignedSession {
     /// Costs one manifest fetch. Callers that resolve many keys should ask once
     /// and hold it for the walk — the prefix is a property of the root they are
     /// already pinned to, not of the key.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // native-only: feed_gather walks under the declared prefix
     pub async fn declared_prefix<S: BinSource + ?Sized>(
         &self,
         src: &S,
@@ -436,6 +438,7 @@ impl SignedSession {
     /// prefix*, and a declared prefix that the pinned path does not start with
     /// is left alone rather than mangled — that publisher simply does not carry
     /// this key, and reporting it as absent is the honest answer.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // native-only: feed_gather walks under the declared prefix
     pub fn key_under_prefix(pinned_peer_relative: &str, declared_prefix: &str) -> String {
         let p = declared_prefix.trim_start_matches('/');
         if p.is_empty() {
@@ -653,6 +656,7 @@ impl SignedSession {
     /// **Bounded** — see [`Self::enumerate_bounded`], which this calls with
     /// [`DEFAULT_ENUMERATION_BUDGET`]. A registry is not obliged to be small, and
     /// walking one is O(the whole trie): every interior node is a fetch.
+    #[cfg_attr(not(test), allow(dead_code))] // the default-budget form; only tests call it, product code passes a budget
     pub async fn enumerate<S: BinSource + ?Sized>(
         &self,
         src: &S,
@@ -957,6 +961,7 @@ pub struct Enumeration {
 /// One-shot convenience. **Prefer [`SignedSession`]** for anything that fetches
 /// more than once from the same publisher — see its docs for what a per-call
 /// client throws away.
+#[cfg_attr(not(test), allow(dead_code))] // one-shot convenience; only tests call it today
 pub async fn resolve_signed<S: BinSource + ?Sized>(
     src: &S,
     pin: &PinnedPublisher,
@@ -1015,7 +1020,7 @@ fn drain(set: &Arc<Mutex<BTreeSet<Hash>>>) -> Vec<Hash> {
 mod tests {
     use super::*;
     use crate::content_site::format::{NavItem, SiteManifest, SitePage};
-    use crate::content_site::http_poll::PollError;
+    use crate::content_site::http_poll::{content_url, PollError};
     use crate::content_site::publish_fixture::emit_owned_sites;
     use crate::content_site::read::OwnedSite;
     use crate::content_site::signed_root::RootProjector;

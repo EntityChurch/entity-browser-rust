@@ -106,7 +106,7 @@ fn fixture_dir() -> PathBuf {
 /// have here, so the bytes are parsed and handed to `from_bytes`, which is the
 /// same path a fetched pointer takes.
 fn hash_from_wire_hex(hex: &str) -> Option<Hash> {
-    if hex.len() % 2 != 0 {
+    if !hex.len().is_multiple_of(2) {
         return None;
     }
     let bytes: Option<Vec<u8>> = (0..hex.len() / 2)

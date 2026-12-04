@@ -298,10 +298,6 @@ impl QueryConsoleModel {
             .map(|e| QueryState::from_entity(&e))
     }
 
-    fn read_window_state(&self, peers: &Peers) -> QueryState {
-        self.read_window_state_opt(peers).unwrap_or_default()
-    }
-
     fn persist_state(&self, peers: &Peers) {
         let entity = self.inner.lock().unwrap().to_entity();
         let path = self.state_path(peers);

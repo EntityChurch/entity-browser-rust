@@ -97,6 +97,7 @@ fn with_session(
 /// Drop every session. Only for tests and an explicit "forget what I've seen" —
 /// note that forgetting a session **lowers the rollback floor to zero**, which is
 /// why there is no user-facing affordance for it.
+#[cfg_attr(not(test), allow(dead_code))] // tests only, by design: no user-facing affordance (see above)
 pub fn reset() {
     SESSIONS.with(|s| s.borrow_mut().clear());
 }

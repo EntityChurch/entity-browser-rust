@@ -916,6 +916,23 @@ federation-vectors:
 # identity forever.
 AX_VECTORS       := tests/fixtures/app-exchange
 AX_VECTORS_SEED  := 00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff
+# ⭐⭐ THE INSTANT THE CORPUS CLAIMS, PINNED — so regeneration is byte-stable and
+# `SHA256SUMS` means what the corpus README says it means. 2025-11-05T00:00:00Z.
+#
+# Until `entity-core-rust` `K-3` landed (`65a3910`, `publish_root_with_prefix_at`)
+# the Rust publish path read `now_ms()` inside itself and there was NO seam, so
+# the published root, its signature and two content shards moved on every run —
+# and a counterpart diffing the corpus against git could not tell *the emitter
+# changed* from *the clock ticked*. That is the entire job of `SHA256SUMS`, and
+# it could not do it.
+#
+# ⛔ **A PAST instant, and it must stay past.** `EXTENSION-TREE` §3.3a reads
+# `published_at` as a signed *"no earlier than T"*, so a past instant keeps the
+# claim true and a future one makes it false — and nothing checks it, so the lie
+# would be ours. Do not move this to "now" to make the corpus look fresh; it is
+# the fixture's identity, like `AX_VECTORS_SEED`, and moving it rewrites 4 files
+# for no reason.
+AX_VECTORS_AT    := 1762300800000
 # The hand-written corpus README, carried across the regeneration that wipes the
 # output directory — `federation-vectors` earned this the hard way: the
 # documented "regenerate with the same command" workflow deleted the one file
@@ -943,19 +960,18 @@ app-exchange-vectors:
 	@test -f $(AX_VECTORS)/README.md && cp $(AX_VECTORS)/README.md $(AX_VECTORS_DOC) || true
 	rm -rf $(AX_VECTORS)/published
 	$(MAKE) site OUT=$(AX_VECTORS)/published NO_SITES=1 ALLOW_DIRTY=1 \
-	  APPS_DIST=$(AX_VECTORS)/source IDENTITY_SEED=$(AX_VECTORS_SEED)
+	  APPS_DIST=$(AX_VECTORS)/source IDENTITY_SEED=$(AX_VECTORS_SEED) \
+	  PUBLISHED_AT=$(AX_VECTORS_AT)
 	@test -f $(AX_VECTORS_DOC) && mv $(AX_VECTORS_DOC) $(AX_VECTORS)/README.md || true
 	@cd $(AX_VECTORS)/published && find . -type f | LC_ALL=C sort \
 	  | xargs sha256sum > ../SHA256SUMS
 	@echo ""
 	@echo "  wrote $(AX_VECTORS)/published + SHA256SUMS — commit both."
-	@echo "  Regenerate with the SAME command; a diff means the emitter changed —"
-	@echo "  EXCEPT system/peer/published-root + its signature (and the two"
-	@echo "  content blobs they hash to), which carry a wall clock the Rust"
-	@echo "  publish path has no seam for (entity-core-rust K-3). Expect 1"
-	@echo "  modified root and 1 signature/blob rename per run; the catalog,"
-	@echo "  both releases and both R13 signatures must be byte-identical."
-	@echo "  Anything else moving is the emitter."
+	@echo "  Regenerate with the SAME command; ⭐ ANY diff now means the emitter"
+	@echo "  changed. entity-core-rust K-3 landed (publish_root_with_prefix_at),"
+	@echo "  AX_VECTORS_AT pins the instant, and the published root + signature"
+	@echo "  are byte-stable along with everything else — so SHA256SUMS finally"
+	@echo "  answers the question it was committed to answer."
 
 # Lint, in-container: clippy + the UI ratchet gate (raw atoms / inline style
 # literals / untokenized hex must match tools/ui-lint-baseline.txt — see
@@ -2099,6 +2115,26 @@ endif
 	 else echo ">>> e2e-webrtc-file: FAIL (rc=$$rc) — read which phase failed: offer (serving), offers (the manifest crossing), or pull (the closure walk)"; fi; \
 	 exit $$rc
 
+# Files' *Shared with me*, in two browsers, in the order a person does it: meet,
+# B looks (nothing shared), A makes a folder + file and shares it with B, B asks
+# again on the SAME connection (connect:renew under it — B-104), opens it, saves
+# the file. Window-only: no Shell verb, no hand-built grant.
+.PHONY: e2e-webrtc-shared-folder
+e2e-webrtc-shared-folder:
+	@command -v podman >/dev/null 2>&1 || { echo ">>> e2e-webrtc-shared-folder SKIPPED: podman not found on host"; exit 0; }
+ifneq ($(strip $(BUILD)),)
+	@$(MAKE) wasm
+endif
+	$(call require_fresh_dist,e2e-webrtc-shared-folder)
+	@echo ">>> e2e-webrtc-shared-folder: two browsers, Files' Shared with me, share after connect"
+	@bash tools/e2e/webrtc-rung1/rung1_repro.sh teardown >/dev/null 2>&1 || true
+	@rc=0; SPIKE=spike_shared_folder_over_webrtc.py SPIKE_ARGS="" \
+	   bash tools/e2e/webrtc-rung1/rung1_repro.sh || rc=$$?; \
+	 bash tools/e2e/webrtc-rung1/rung1_repro.sh teardown >/dev/null 2>&1 || true; \
+	 echo; if [ $$rc -eq 0 ]; then echo ">>> e2e-webrtc-shared-folder: PASS"; \
+	 else echo ">>> e2e-webrtc-shared-folder: FAIL (rc=$$rc) — the checks table names the phase"; fi; \
+	 exit $$rc
+
 # THE SAME TRANSFER FROM A COLD PROFILE — no reload, so nothing was ever read
 # out of localStorage at boot. This is the arm that matches what a person
 # actually does: open the app for the first time, add a rendezvous node, send
@@ -2855,7 +2891,7 @@ site: image
 	$(call CHECK_IN_TREE,site,$(OUT),OUT)
 	@mkdir -p $(PUBLISH_DATA_DIR)
 	$(stage_publish_sources)
-	$(call RUN,cargo run --quiet --bin entity-browser -- publish $(OUT) $(if $(PLAN),--plan,) $(if $(VERIFY),--verify,) $(SITE_ARM_FLAG) $(APPS_STAGED_FLAG) $(FEED_STAGED_FLAG) $(GATHER_STAGED_FLAG) $(if $(PREFIX),--prefix=$(PREFIX),) $(if $(LIVE),--live=$(LIVE),) $(if $(HTML_ONLY),--html-only,) $(if $(DEPLOY_CONFIG),--deployment-config,) $(if $(REGISTRY_PIN),--registry-pin=$(REGISTRY_PIN),) $(REGISTER_ORIGIN_FLAGS) $(if $(ALLOW_OUT_OF_SET_LINKS),--allow-out-of-set-links,) $(if $(SURFACE),--surface=$(SURFACE),) $(if $(WINDOW_TYPE),--window-type=$(WINDOW_TYPE),) $(if $(WINDOW_TARGET),--window-target=$(WINDOW_TARGET),) $(if $(LOCKED),--locked,) $(if $(CONFIG_SITE),--config-site=$(CONFIG_SITE),) $(if $(SET_HOME),--set-home,) $(if $(IDENTITY_SEED),--identity-seed=$(IDENTITY_SEED),) $(if $(DEMO_IDENTITY),--demo-identity,))
+	$(call RUN,cargo run --quiet --bin entity-browser -- publish $(OUT) $(if $(PLAN),--plan,) $(if $(VERIFY),--verify,) $(SITE_ARM_FLAG) $(APPS_STAGED_FLAG) $(FEED_STAGED_FLAG) $(GATHER_STAGED_FLAG) $(if $(PREFIX),--prefix=$(PREFIX),) $(if $(LIVE),--live=$(LIVE),) $(if $(HTML_ONLY),--html-only,) $(if $(DEPLOY_CONFIG),--deployment-config,) $(if $(REGISTRY_PIN),--registry-pin=$(REGISTRY_PIN),) $(REGISTER_ORIGIN_FLAGS) $(if $(ALLOW_OUT_OF_SET_LINKS),--allow-out-of-set-links,) $(if $(SURFACE),--surface=$(SURFACE),) $(if $(WINDOW_TYPE),--window-type=$(WINDOW_TYPE),) $(if $(WINDOW_TARGET),--window-target=$(WINDOW_TARGET),) $(if $(LOCKED),--locked,) $(if $(CONFIG_SITE),--config-site=$(CONFIG_SITE),) $(if $(SET_HOME),--set-home,) $(if $(IDENTITY_SEED),--identity-seed=$(IDENTITY_SEED),) $(if $(DEMO_IDENTITY),--demo-identity,) $(if $(PUBLISHED_AT),--published-at=$(PUBLISHED_AT),))
 	$(unstage_publish_sources)
 
 # ============================================================================

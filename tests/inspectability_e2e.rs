@@ -151,7 +151,7 @@ async fn demo_binding_hook_surfaces_tree_writes() {
     // Write three distinct entities to different paths.
     for n in 1..=3 {
         let entity =
-            Entity::new("app/demo/note", to_ecf(&text(&format!("note {n}")))).unwrap();
+            Entity::new("app/demo/note", to_ecf(&text(format!("note {n}")))).unwrap();
         ctx.put(format!("demo/notes/{n}"), entity)
             .await
             .expect("put dispatches");

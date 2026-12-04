@@ -173,6 +173,7 @@ mod tests {
 
     /// A recording delivery — the reusable target's write side without any DOM
     /// or peer, proving it is boundary/modality/platform-free.
+    #[allow(clippy::type_complexity)] // a one-off tuple return, read at its one call site; an alias would only hide the shape
     fn recorder() -> (Box<dyn Fn(u64, Entity)>, Rc<std::cell::RefCell<Vec<u64>>>) {
         let log = Rc::new(std::cell::RefCell::new(Vec::new()));
         let sink = log.clone();

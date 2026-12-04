@@ -126,6 +126,7 @@ impl Folder {
     }
 
     /// Is this folder, and everything under it, empty of files?
+    #[cfg_attr(not(test), allow(dead_code))] // only tests ask it today
     pub fn is_empty(&self) -> bool {
         self.file_count() == 0
     }
@@ -297,6 +298,7 @@ fn sort_folder(folder: &mut Folder) {
 /// `{slot}:/{path}` means — deliberately **not** a `/{peer}/…` tree path: an
 /// app learns nothing about where the folder actually is (`DESIGN-2026-11-05-c`
 /// §3, sentence 3).
+#[cfg_attr(not(test), allow(dead_code))] // the local/files projection; only tests call it today
 pub fn as_directory(folder: &Folder) -> crate::local_files::DirectoryData {
     use crate::local_files::DirectoryEntryData;
 
@@ -452,7 +454,6 @@ mod tests {
     /// address, it is already in the row's `owner`, and `e2e_worker` looks for
     /// `[data-field="files-row"][data-file-name="probe-out.txt"]` at the root of
     /// that place.
-    #[test]
     /// ⭐⭐ **`B-106` step 2 — `label_folders` does the two things a row-derived
     /// tree cannot**: it makes an EMPTY folder exist, and it separates the
     /// address (the id) from what a person reads (the label).

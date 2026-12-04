@@ -656,6 +656,7 @@ impl ShellModel {
     ///   `Superseded` since 2026-08-31, because the D13 line printed one word
     ///   for both and an incident could not tell a healthy boot from a guard
     ///   firing (AP40).
+    #[cfg(test)]
     pub async fn hydrate_durable(&self, peers: &Peers) -> Hydration {
         let Some(job) = self.hydration_job(peers) else {
             return Hydration::AlreadyResolved;
@@ -2424,6 +2425,66 @@ impl ShellModel {
     pub fn state_snapshot(&self) -> ShellState {
         self.inner.lock().unwrap().clone()
     }
+}
+
+/// How a rendezvous node is named to a person: the address they typed, the label
+/// they gave it, and — when we can say — why this one is in force.
+///
+/// ⭐ **`short_pid` alone was the whole of it until 2026-09-16**, and it is
+/// unmatchable against anything the user has on screen: they added a node by
+/// *address*, and `meet` answered with a Base58 fragment. The report, verbatim:
+/// *"the meet doesn't say meet at this particular signaling node — is it just
+/// pulling the last one I connected to?"* The peer-id stays, in brackets,
+/// because it is what correlates a line here with the node's own log.
+///
+/// The source is the half that answers the actual question. It comes from
+/// `connectors::applied_source`, i.e. from the arm — so it describes the node
+/// that makes us reachable, not a second resolve that could name a different
+/// one.
+fn describe_node(node: &crate::connectors::Connector) -> String {
+    let short = crate::views::short_pid(&node.node_peer_id);
+    let named = if node.label.trim().is_empty() {
+        format!("{} [{}]", node.node_addr, short)
+    } else {
+        format!("{} — {} [{}]", node.label.trim(), node.node_addr, short)
+    };
+    match source_note() {
+        Some(src) => format!("{named} ({src})"),
+        None => named,
+    }
+}
+
+/// The same name for a node we hold only an id for (a meet already running
+/// reports its node by id). Falls back to the id when the registry has no row,
+/// rather than inventing an address.
+fn describe_node_id(peers: &Peers, node_peer_id: &str) -> String {
+    let sys = peers.system_peer_id().to_string();
+    match crate::connectors::read_connectors(peers, &sys)
+        .into_iter()
+        .find(|c| c.node_peer_id == node_peer_id)
+    {
+        Some(row) => describe_node(&row),
+        None => crate::views::short_pid(node_peer_id),
+    }
+}
+
+/// Why this node is the one in force, in the fewest words that answer it.
+///
+/// Native returns `None`: there is no URL and no localStorage mirror off-wasm,
+/// so the registry is the only source and *"from the connector you selected"*
+/// would be saying the only thing that could be true.
+#[cfg(target_arch = "wasm32")]
+fn source_note() -> Option<&'static str> {
+    Some(match crate::connectors::applied_source()? {
+        s if s.contains("selected") => "the connector you selected", // i18n-ignore — dev-facing CLI
+        "URL query" => "from the page you opened", // i18n-ignore — dev-facing CLI
+        _ => "this build's default", // i18n-ignore — dev-facing CLI
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn source_note() -> Option<&'static str> {
+    None
 }
 
 #[cfg(test)]
@@ -4514,65 +4575,5 @@ mod tests {
              depend on the persisted entity changing"
         );
     }
-}
-
-/// How a rendezvous node is named to a person: the address they typed, the label
-/// they gave it, and — when we can say — why this one is in force.
-///
-/// ⭐ **`short_pid` alone was the whole of it until 2026-09-16**, and it is
-/// unmatchable against anything the user has on screen: they added a node by
-/// *address*, and `meet` answered with a Base58 fragment. The report, verbatim:
-/// *"the meet doesn't say meet at this particular signaling node — is it just
-/// pulling the last one I connected to?"* The peer-id stays, in brackets,
-/// because it is what correlates a line here with the node's own log.
-///
-/// The source is the half that answers the actual question. It comes from
-/// `connectors::applied_source`, i.e. from the arm — so it describes the node
-/// that makes us reachable, not a second resolve that could name a different
-/// one.
-fn describe_node(node: &crate::connectors::Connector) -> String {
-    let short = crate::views::short_pid(&node.node_peer_id);
-    let named = if node.label.trim().is_empty() {
-        format!("{} [{}]", node.node_addr, short)
-    } else {
-        format!("{} — {} [{}]", node.label.trim(), node.node_addr, short)
-    };
-    match source_note() {
-        Some(src) => format!("{named} ({src})"),
-        None => named,
-    }
-}
-
-/// The same name for a node we hold only an id for (a meet already running
-/// reports its node by id). Falls back to the id when the registry has no row,
-/// rather than inventing an address.
-fn describe_node_id(peers: &Peers, node_peer_id: &str) -> String {
-    let sys = peers.system_peer_id().to_string();
-    match crate::connectors::read_connectors(peers, &sys)
-        .into_iter()
-        .find(|c| c.node_peer_id == node_peer_id)
-    {
-        Some(row) => describe_node(&row),
-        None => crate::views::short_pid(node_peer_id),
-    }
-}
-
-/// Why this node is the one in force, in the fewest words that answer it.
-///
-/// Native returns `None`: there is no URL and no localStorage mirror off-wasm,
-/// so the registry is the only source and *"from the connector you selected"*
-/// would be saying the only thing that could be true.
-#[cfg(target_arch = "wasm32")]
-fn source_note() -> Option<&'static str> {
-    Some(match crate::connectors::applied_source()? {
-        s if s.contains("selected") => "the connector you selected", // i18n-ignore — dev-facing CLI
-        "URL query" => "from the page you opened", // i18n-ignore — dev-facing CLI
-        _ => "this build's default", // i18n-ignore — dev-facing CLI
-    })
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn source_note() -> Option<&'static str> {
-    None
 }
 

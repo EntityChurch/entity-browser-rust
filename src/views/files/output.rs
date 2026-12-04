@@ -53,6 +53,9 @@ pub struct FilesOutput {
     /// tell an empty folder from a folder whose listing failed.
     pub unreadable: Vec<(String, String)>,
     pub notice: Option<FilesNotice>,
+    /// ⭐ *Shared with me*, when that is what the window is showing — drawn
+    /// **instead of** the place. `None` otherwise.
+    pub shared: Option<super::shared::SharedOutput>,
 }
 
 /// ⭐⭐ **Who can see one of the person's folders** (`APP-CONVENTION-FILES` F-7,

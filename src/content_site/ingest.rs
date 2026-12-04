@@ -253,6 +253,7 @@ fn ingest_site_dir(peers: &Peers, peer_id: &str, dir: &Path) -> Result<String, S
 /// The content entities are **deduped by hash**: two sites embedding the same
 /// figure, or one site naming it twice, chunk to the same blob, and emitting
 /// it twice would inflate every projection that carries it.
+#[allow(clippy::type_complexity)] // a one-off tuple return, read at its one call site; an alias would only hide the shape
 fn collect_assets(
     assets_dir: &Path,
     store: &Arc<dyn ContentStore>,

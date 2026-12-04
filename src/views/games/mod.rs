@@ -43,7 +43,9 @@ use crate::peers::Peers;
 use crate::window::{WindowId, WindowType, WindowView};
 
 use crate::apps::category;
-use crate::apps::format::{AppBundle, AppCatalog, AppEntry};
+use crate::apps::format::{AppBundle, AppEntry};
+#[cfg(any(test, feature = "demo-apps"))]
+use crate::apps::format::AppCatalog;
 #[cfg(feature = "demo-apps")]
 use crate::apps::format::APP_CATALOG_TYPE;
 use crate::apps::paths;
@@ -654,6 +656,7 @@ pub fn ensure_demo_apps(peers: &Peers, peer_id: &str) {
 /// lives in the view-state as [`crate::apps::launcher::LauncherApp::selection_key`],
 /// which names its publisher, so a re-sorted origin list cannot move what is
 /// open.
+#[cfg_attr(not(test), allow(dead_code))] // the estate-scoped form; only tests call it today
 pub fn app_sources(peers: &Peers, me: &str) -> Vec<(String, Option<String>)> {
     scoped_app_sources(peers, me, &crate::apps::sources::AppScope::Estate)
 }

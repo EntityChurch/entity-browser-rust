@@ -274,8 +274,7 @@ async fn history_handler_registered() {
 
     // Dispatch: query history for a never-written path. Expect 200 + empty
     // result; a missing handler would return a non-200 dispatch error.
-    let mut params_map: Vec<(Value, Value)> = Vec::new();
-    params_map.push((text("path"), text("test/never-written")));
+    let params_map: Vec<(Value, Value)> = vec![(text("path"), text("test/never-written"))];
     let params = Entity::new(
         "system/history/query/params",
         to_ecf(&Value::Map(params_map)),

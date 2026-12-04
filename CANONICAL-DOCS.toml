@@ -398,6 +398,12 @@ publishes = false
 # the only way to say "durable" was to declare it canonical, which publishes it;
 # the honest answer was unavailable, so the answer given was silence.
 
+# Substrate/agent procedures that run under a doctrine's step (AGENTS-STANDARD tier 2).
+# Agent guidance, not a reader's document: durable, edited in place, never published.
+[[living]]
+glob     = "docs/architecture/guides/WORKFLOW-*.md"
+internal = true
+
 # Per-counterpart trackers: what is open between this repo and another one.
 [[living]]
 glob     = "docs/status/TRACKER-*.md"

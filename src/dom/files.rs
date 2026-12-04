@@ -14,6 +14,7 @@ use crate::dom::util::{self, DomCtx};
 use crate::file_kinds::{FileAction, FileRef, FileRow, Place};
 use crate::user_files::PrivateStore;
 use crate::views::files::output::{FilesNotice, FilesOutput};
+use crate::views::files::shared::{Load, SharedOutput};
 use crate::views::files::{self, AddInbox, Inbox};
 
 use web_sys::Element;
@@ -65,13 +66,47 @@ pub fn render(container: &Element, output: &FilesOutput, ctx: &DomCtx, inbox: In
             ctx,
             &place_label(*place),
             *count,
-            *place == output.place,
+            output.shared.is_none() && *place == output.place,
             files::PLACE_EVENT,
             place.key(),
         );
         util::append(&bar, &chip);
     }
+    // ⭐ *Shared with me* — last, because it is the one chip that is not this
+    // device's. ⛔ Its count is drawn only once every peer asked has answered:
+    // a `0` while they are still answering is a claim about their folders that
+    // nobody has made.
+    let label = crate::i18n::t("files.place_shared_with_me", &[]);
+    let found = output.shared.as_ref().map(|s| {
+        s.owners.iter().map(|(_, _, l)| if let Load::Ready(f) = l { f.len() } else { 0 }).sum::<usize>()
+    });
+    let chip = components::filter_chip(
+        ctx,
+        &label,
+        found.unwrap_or(0),
+        output.shared.is_some(),
+        files::shared::SHARED_EVENT,
+        "shared-with-me",
+    );
+    if output.shared.as_ref().map_or(true, |s| s.loading()) {
+        util::set_text(&chip, &label);
+    }
+    util::append(&bar, &chip);
     util::append(&wrapper, &bar);
+
+    if let Some(shared) = &output.shared {
+        if let Some(notice) = &output.notice {
+            let el = match notice {
+                FilesNotice::Info(msg) => components::success(msg),
+                FilesNotice::Error(msg) => components::error(msg),
+            };
+            el.set_attribute("data-field", "files-notice").ok();
+            util::append(&wrapper, &el);
+        }
+        render_shared(&wrapper, shared, ctx);
+        util::append(container, &wrapper);
+        return;
+    }
 
     let hint_row = util::create_element("div");
     hint_row.set_attribute("style", theme::ROW_INLINE).ok();
@@ -684,4 +719,197 @@ fn action_button(action: FileAction, row: &FileRow, output: &FilesOutput, ctx: &
         _ => return None,
     }
     Some(b)
+}
+
+/// ⭐ **Shared with me** — the folders other devices have shared with this one,
+/// or one of them opened. Everything here is read from the owner, live.
+fn render_shared(parent: &Element, shared: &SharedOutput, ctx: &DomCtx) {
+    let section = util::create_element("div");
+    section.set_attribute("data-field", "files-shared").ok();
+    match &shared.open {
+        Some(open) => render_shared_folder(&section, open, ctx),
+        None => render_shared_list(&section, shared, ctx),
+    }
+    util::append(parent, &section);
+}
+
+/// One sentence per refusal outcome, so a permission never reads as an outage.
+fn refusal(kind: &str, who: &str, why: &str) -> String {
+    match kind {
+        "not-shared" => crate::i18n::t("files.shared_not_shared", &[("name", who)]),
+        "unreachable" => crate::i18n::t("files.shared_unreachable", &[("name", who)]),
+        _ => crate::i18n::t("files.shared_faulted", &[("name", who), ("why", why)]),
+    }
+}
+
+fn render_shared_list(section: &Element, shared: &SharedOutput, ctx: &DomCtx) {
+    let hint_row = util::create_element("div");
+    hint_row.set_attribute("style", theme::ROW_INLINE).ok();
+    let hint = util::create_element("p");
+    hint.set_attribute("style", theme::HINT).ok();
+    hint.set_attribute("data-field", "files-place-hint").ok();
+    util::set_text(&hint, &crate::i18n::t("files.hint_shared_with_me", &[]));
+    util::append(&hint_row, &hint);
+    let again = components::button_el(&crate::i18n::t("files.shared_refresh", &[]), ButtonKind::Small);
+    again.set_attribute("data-field", "files-shared-refresh").ok();
+    ctx.on_window_event(&again, "click", files::shared::SHARED_EVENT, "");
+    util::append(&hint_row, &again);
+    util::append(section, &hint_row);
+
+    if shared.owners.is_empty() {
+        let empty = components::empty(&crate::i18n::t("files.shared_no_devices", &[]));
+        empty.set_attribute("data-field", "files-shared-no-devices").ok();
+        util::append(section, &empty);
+        return;
+    }
+
+    let folders: Vec<(&str, &crate::person_files::SharedFolder)> = shared
+        .owners
+        .iter()
+        .filter_map(|(_, name, l)| match l {
+            Load::Ready(fs) => Some(fs.iter().map(move |f| (name.as_str(), f))),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    if !folders.is_empty() {
+        let (table, tbody) = components::table(&[
+            &crate::i18n::t("files.col_folder", &[]),
+            &crate::i18n::t("files.col_from", &[]),
+        ]);
+        for (owner_name, f) in folders {
+            let open = components::button_el(&format!("{FOLDER_GLYPH} {}", f.label), ButtonKind::Small); // i18n-ignore — a glyph and the folder's own name
+            open.set_attribute("data-field", "files-shared-folder").ok();
+            let value = format!("{}|{}", f.owner, f.folder_id);
+            open.set_attribute("data-shared-folder", &value).ok();
+            ctx.on_window_event(&open, "click", files::shared::SHARED_OPEN_EVENT, &value);
+            let tr = components::tr(vec![components::td(&open), components::td_text(owner_name)]);
+            tr.set_attribute("data-field", "files-shared-row").ok();
+            util::append(&tbody, &tr);
+        }
+        util::append(section, &table);
+    }
+
+    let waiting = shared.owners.iter().filter(|(_, _, l)| matches!(l, Load::Loading)).count();
+    if waiting > 0 {
+        let el = components::loading(&crate::i18n::t("files.shared_asking", &[("n", &waiting.to_string())]));
+        el.set_attribute("data-field", "files-shared-asking").ok();
+        util::append(section, &el);
+    }
+
+    // ⚠ *Nothing from these devices* is ONE line, not a row per device: it is
+    // the common answer, and it carries the one thing a person can do about it
+    // (`B-104` — a share made after the connection reaches them on reconnect).
+    let names = |pick: &dyn Fn(&Load<Vec<crate::person_files::SharedFolder>>) -> bool| -> Vec<&str> {
+        shared.owners.iter().filter(|(_, _, l)| pick(l)).map(|(_, n, _)| n.as_str()).collect()
+    };
+    let nothing = names(&|l| match l {
+        Load::Ready(fs) => fs.is_empty(),
+        Load::Failed { kind, .. } => *kind == "not-shared",
+        Load::Loading => false,
+    });
+    if !nothing.is_empty() {
+        let el = components::hint_line(&crate::i18n::t(
+            "files.shared_nothing_from",
+            &[("names", &nothing.join(", "))], // i18n-ignore — a separator between device names
+        ));
+        el.set_attribute("data-field", "files-shared-nothing").ok();
+        util::append(section, &el);
+    }
+    let away = names(&|l| matches!(l, Load::Failed { kind: "unreachable", .. }));
+    if !away.is_empty() {
+        let el = components::hint_line(&crate::i18n::t(
+            "files.shared_away",
+            &[("names", &away.join(", "))], // i18n-ignore — a separator between device names
+        ));
+        el.set_attribute("data-field", "files-shared-away").ok();
+        util::append(section, &el);
+    }
+    for (_, name, l) in &shared.owners {
+        if let Load::Failed { kind: "faulted", why } = l {
+            let el = components::error(&refusal("faulted", name, why));
+            el.set_attribute("data-field", "files-shared-faulted").ok();
+            util::append(section, &el);
+        }
+    }
+}
+
+fn render_shared_folder(
+    section: &Element,
+    (folder, owner_name, listing): &(crate::person_files::SharedFolder, String, Load<crate::person_files::PeerFolderListing>),
+    ctx: &DomCtx,
+) {
+    let crumbs = util::create_element("div");
+    crumbs.set_attribute("style", theme::ROW_INLINE).ok();
+    crumbs.set_attribute("data-field", "files-crumbs").ok();
+    let back = components::button_el(&crate::i18n::t("files.place_shared_with_me", &[]), ButtonKind::Small);
+    back.set_attribute("data-field", "files-shared-back").ok();
+    ctx.on_window_event(&back, "click", files::shared::SHARED_OPEN_EVENT, "");
+    util::append(&crumbs, &back);
+    let here = util::create_element("span");
+    here.set_attribute("data-field", "files-crumb-here").ok();
+    util::set_text(&here, &crate::i18n::t("files.shared_folder_from", &[("folder", &folder.label), ("name", owner_name)]));
+    util::append(&crumbs, &here);
+    util::append(section, &crumbs);
+
+    let note = components::hint_line(&crate::i18n::t("files.shared_live_note", &[("name", owner_name)]));
+    note.set_attribute("data-field", "files-shared-live-note").ok();
+    util::append(section, &note);
+
+    let listing = match listing {
+        Load::Loading => {
+            let el = components::loading(&crate::i18n::t("files.shared_opening", &[("name", owner_name)]));
+            el.set_attribute("data-field", "files-shared-opening").ok();
+            util::append(section, &el);
+            return;
+        }
+        Load::Failed { kind, why } => {
+            let el = components::error(&refusal(kind, owner_name, why));
+            el.set_attribute("data-field", "files-shared-refused").ok();
+            el.set_attribute("data-kind", kind).ok();
+            util::append(section, &el);
+            return;
+        }
+        Load::Ready(l) => l,
+    };
+    // ⛔ A capped walk is a SHORT listing, and it says so.
+    if listing.truncated {
+        let el = components::error(&crate::i18n::t("files.shared_truncated", &[]));
+        el.set_attribute("data-field", "files-shared-truncated").ok();
+        util::append(section, &el);
+    }
+    if !listing.unreadable.is_empty() {
+        let el = components::error(&crate::i18n::t(
+            "files.unreadable_rows",
+            &[("n", &listing.unreadable.len().to_string()), ("names", &listing.unreadable.join(", "))], // i18n-ignore — a separator between file paths
+        ));
+        el.set_attribute("data-field", "files-unreadable").ok();
+        util::append(section, &el);
+    }
+    if listing.files.is_empty() {
+        let el = components::empty(&crate::i18n::t("files.empty", &[]));
+        el.set_attribute("data-field", "files-empty").ok();
+        util::append(section, &el);
+        return;
+    }
+    let (table, tbody) = components::table(&[
+        &crate::i18n::t("filetransfer.col_file", &[]),
+        &crate::i18n::t("filetransfer.col_size", &[]),
+        "",
+    ]);
+    for file in &listing.files {
+        let save = components::button_el(&crate::i18n::t("filetransfer.save_to_device", &[]), ButtonKind::Small);
+        save.set_attribute("data-field", "files-shared-save").ok();
+        save.set_attribute("data-file-name", &file.rel).ok();
+        ctx.on_window_event(&save, "click", files::shared::SHARED_SAVE_EVENT, &file.rel);
+        let tr = components::tr(vec![
+            components::td_text(&file.rel),
+            components::td_text(&crate::file_offer::human_bytes(file.record.size)),
+            components::td(&save),
+        ]);
+        tr.set_attribute("data-field", "files-shared-file").ok();
+        tr.set_attribute("data-file-name", &file.rel).ok();
+        util::append(&tbody, &tr);
+    }
+    util::append(section, &table);
 }

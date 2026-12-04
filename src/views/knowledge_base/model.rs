@@ -414,10 +414,6 @@ impl KnowledgeBaseModel {
             .map(|e| KnowledgeBaseState::from_entity(&e))
     }
 
-    fn read_window_state(&self, peers: &Peers) -> KnowledgeBaseState {
-        self.read_window_state_opt(peers).unwrap_or_default()
-    }
-
     /// Refill any cache entries that are missing for known slugs.
     /// Costs O(missing) `get_entity` calls per render — typically 0
     /// after the subscription seed populates the cache; non-zero only

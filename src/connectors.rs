@@ -1634,13 +1634,6 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// What this session booted with, for surfaces that hold no `EntityApp`
-/// reference (the Shell's verbs get `&Peers` and nothing else).
-#[cfg(target_arch = "wasm32")]
-pub fn booted_snapshot() -> Option<WebRtcProvisioning> {
-    BOOTED.with(|b| b.borrow().clone()).map(|(p, _)| p)
-}
-
 #[cfg(target_arch = "wasm32")]
 thread_local! {
     /// What the running session last ARMED from, once late arming has acted.
@@ -1659,7 +1652,7 @@ pub fn record_applied(p: Option<(WebRtcProvisioning, &'static str)>) {
 /// **What this session is actually running on** — the late-armed provisioning
 /// when there is one, else what it booted with.
 ///
-/// The `net` preflight used [`booted_snapshot`] for this and so kept reporting
+/// The `net` preflight used the boot snapshot for this and so kept reporting
 /// *"configured, none in effect this session — reload"* after late arming had
 /// already put the node in effect: the same stale reload advice the Peer
 /// Connections notice gave, one surface over.
@@ -2321,7 +2314,7 @@ pub(crate) mod tests {
     /// Native can only pin the half it has — off wasm there is no URL and no
     /// boot snapshot, so `node_in_force` *is* `selected_connector` and the
     /// property to hold is that it agrees with it exactly. The half that matters
-    /// (falling back to `booted_snapshot`) is `wasm32`-only and was measured in
+    /// (falling back to the boot snapshot) is `wasm32`-only and was measured in
     /// two real browsers instead: before, `meet` answered "no connector
     /// selected" one command after `net` printed `OK rendezvous`; after, both
     /// browsers met and learned each other's ids with nobody typing one.

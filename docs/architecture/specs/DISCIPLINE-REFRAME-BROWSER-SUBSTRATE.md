@@ -1077,6 +1077,19 @@ inherited, three substrate-native.
    bound peer's `peer_context`? (D15)
 8. **Can this panic in a frame?** If so, does it kill the rAF loop? (D13)
 9. **What persists, where, with what fallback and cold-return story?** (D16)
+10. ⭐ **(candidate, 2026-11-10) NAME THE OPERATION.** For any product verb —
+    *share*, *keep current*, *offer*, *open with*, *publish* — say which
+    **handler**, which **resource** and which **grant entry** it is. If that
+    sentence cannot be written, the code is either inventing a mechanism the
+    substrate already ships, or inventing one it should not have. **And in a
+    report: never write *we have no X* where X is a composition — write which
+    call is missing.** Earned by `REVIEW-2026-11-10-d`: a handoff said *"there
+    is no sync"* about `revision:pull`, which ships in the kernel with four of
+    its five param builders in the SDK; the real gap was **one grant entry, one
+    config call and one param builder**. Question 2 asks what we *reimplement*;
+    this asks the cheaper question first — *what does this verb already ARE*.
+    ⚠ Held at candidate: one instance. A second in a different shape promotes
+    it, and the natural second is a surface that cannot name its grant.
 
 > Started as Godot's six; grew to nine when the substrate disciplines were
 > promoted. The list IS the disciplines.

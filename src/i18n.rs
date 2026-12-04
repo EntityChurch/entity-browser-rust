@@ -674,12 +674,66 @@ pub const EN: &[(&str, Message)] = &[
     ("files.share_folder", Message::Simple("Let them see this folder")),
     ("files.share_with", Message::Simple("Share with")),
     ("files.shared_with_nobody", Message::Simple("Only this device can see this folder.")),
+    // ⭐ Shared with me — folders other peers share with this one, read live.
+    ("files.place_shared_with_me", Message::Simple("Shared with me")),
+    (
+        "files.hint_shared_with_me",
+        Message::Simple("Folders other peers have shared with you. Their files open from that peer; nothing is copied here."),
+    ),
+    ("files.shared_refresh", Message::Simple("Ask again")),
+    (
+        "files.shared_no_devices",
+        Message::Simple("No peers yet. Connect to one in Peer Connections, and folders it shares with you show up here."),
+    ),
+    ("files.col_folder", Message::Simple("Folder")),
+    ("files.col_from", Message::Simple("From")),
+    (
+        "files.shared_asking",
+        Message::Plural(&[
+            (PluralCategory::One, "Asking {n} peer\u{2026}"),
+            (PluralCategory::Other, "Asking {n} peers\u{2026}"),
+        ]),
+    ),
+    (
+        "files.shared_nothing_from",
+        Message::Simple("Nothing shared with you from: {names}."),
+    ),
+    ("files.shared_away", Message::Simple("Can\u{2019}t reach right now: {names}.")),
+    (
+        "files.shared_not_shared",
+        Message::Simple("{name} hasn\u{2019}t shared this with you."),
+    ),
+    ("files.shared_unreachable", Message::Simple("Can\u{2019}t reach {name} right now.")),
+    ("files.shared_faulted", Message::Simple("{name} answered with an error: {why}")),
+    ("files.shared_folder_from", Message::Simple("{folder}, from {name}")),
+    (
+        "files.shared_live_note",
+        Message::Simple("These files are on {name}. Saving one copies just that file here."),
+    ),
+    ("files.shared_opening", Message::Simple("Opening the folder on {name}\u{2026}")),
+    (
+        "files.shared_truncated",
+        Message::Simple("This folder is too large to list in full, so some files are not shown."),
+    ),
     ("files.shared_with", Message::Simple("Can see this folder:")),
     ("files.shared", Message::Simple("{name} is now shared.")),
     ("files.share_stopped", Message::Simple("Stopped sharing {name}.")),
     ("files.share_failed", Message::Simple("Could not change who can see {name}: {why}")),
     ("files.folder_name", Message::Simple("What should this folder be called?")),
     ("files.folder_added", Message::Simple("Made the folder {name}.")),
+    // ⛔ The degraded half of the same act, and it exists because `create_folder`
+    // can succeed with its VERSIONING switched off (`B-103`): a folder whose
+    // `revision:config` was refused is a working folder that keeps no earlier
+    // versions, and F-12 calls what a reader of one gets a *live view*. Said in
+    // what the person loses rather than in the mechanism that failed.
+    // ⚠ *versioning* (`EXTENSION-REVISION`), never *history* — a different
+    // extension, which is `query`/`rollback` and is what undo would rest on
+    // (`person_files`' vocabulary note). The COPY says "earlier versions"
+    // because that is what the person loses; the key says what we switched on.
+    (
+        "files.folder_added_no_versioning",
+        Message::Simple("Made the folder {name}. Earlier versions of its files will not be kept: {why}"),
+    ),
     (
         "files.unreadable_rows",
         Message::Simple("{n} item(s) here could not be read and are not listed: {names}"),
@@ -3728,6 +3782,7 @@ fn embedded_map() -> &'static HashMap<&'static str, HashMap<&'static str, &'stat
 /// `t()` renders a missing key as the key itself, so a typo ships as
 /// `feed.attr.signed` on screen rather than as a compile error or a red test.
 /// A surface that enumerates its own keys can assert them here instead.
+#[cfg_attr(not(test), allow(dead_code))] // for tests that enumerate their own keys
 pub fn catalog_has(locale_id: &str, key: &str) -> bool {
     catalog_entry(locale_id, key).is_some()
 }

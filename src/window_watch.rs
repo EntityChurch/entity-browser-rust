@@ -178,7 +178,7 @@ impl WindowWatch {
     }
 
     /// Returns a slot the bridging task can `attach` a worker SubHandle
-    /// into. Used by `peers_worker::WorkerPeerStore::watch_prefix`.
+    /// into. Used by `peers_worker::WorkerPeerStore::watch_prefix_gated`.
     #[cfg(target_arch = "wasm32")]
     pub fn worker_subs_slot(&self) -> WorkerSubsSlot {
         WorkerSubsSlot {

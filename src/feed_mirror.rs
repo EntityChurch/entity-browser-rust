@@ -302,6 +302,7 @@ impl std::fmt::Display for GatherError {
 /// the other end. That failure is silent at both ends, which is why `prior` is a
 /// required argument rather than an `Option` with a convenient default — a
 /// caller passing `&[]` is *saying* this is a first gather.
+#[allow(clippy::result_large_err)] // Err carries two inline 66-byte Hashes; returned once per gather plan, boxing would churn every match site
 pub fn plan_mirror(
     gathered_by: &str,
     subject: &MirrorSubject,
@@ -715,6 +716,7 @@ mod tests {
     /// under one page, so a helper hiding the page size hides nothing they
     /// assert, whereas §6.0a's whole content is what happens across pages and
     /// across rounds.
+    #[allow(clippy::result_large_err)] // Err carries two inline 66-byte Hashes; returned once per gather plan, boxing would churn every match site
     fn plan_fresh(
         gathered_by: &str,
         subject: &MirrorSubject,
@@ -978,7 +980,7 @@ mod tests {
         };
         let subject = thread(&author, rows[0].hash);
 
-        match plan_fresh("2Gatherer", &subject, &[row.clone()], &[], 9) {
+        match plan_fresh("2Gatherer", &subject, std::slice::from_ref(&row), &[], 9) {
             Err(GatherError::BodyClosureMissing { entry, blob }) => {
                 assert_eq!(entry, row.hash);
                 assert_eq!(blob, blob_hash);

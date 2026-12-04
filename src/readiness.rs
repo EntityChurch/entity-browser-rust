@@ -207,6 +207,7 @@ impl Report {
     /// The first thing to fix. Checks are emitted in causal order, so the first
     /// `Fail` is the root and everything after it may be a consequence — which
     /// is why this returns one line and not a list.
+    #[cfg_attr(not(test), allow(dead_code))] // only tests read it today
     pub fn headline(&self) -> Option<&Check> {
         self.checks.iter().find(|c| c.level == Level::Fail)
     }
@@ -233,6 +234,7 @@ impl Report {
     }
 
     /// [`Self::rows`] without the levels — the copy-pasteable block.
+    #[cfg_attr(not(test), allow(dead_code))] // only tests read it today
     pub fn lines(&self) -> Vec<String> {
         self.rows().into_iter().map(|(_, s)| s).collect()
     }

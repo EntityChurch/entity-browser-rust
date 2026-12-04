@@ -29,7 +29,7 @@ use web_sys::{Element, MessageEvent};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use crate::apps::format::{AppEntry, AppSave, AppSize};
+use crate::apps::format::{AppSave, AppSize};
 use crate::apps::paths::GAMES_SET;
 use crate::apps::save_retention::{SaveRing, DEFAULT_RETAIN};
 use crate::dom::util;
@@ -159,7 +159,8 @@ fn stage_style(size: Option<AppSize>, is_game: bool) -> String {
 
 /// One card's worth of an app — **display copies only.**
 ///
-/// ⭐ Not an [`AppEntry`], and that is the cutover in one type. §2.4's catalog
+/// ⭐ Not an [`AppEntry`](crate::apps::format::AppEntry), and that is the cutover
+/// in one type. §2.4's catalog
 /// entry carries `name`/`glyph`/`category`/`description` *"so a launcher renders
 /// without fetching every release"* and **nothing that decides what runs** (R3);
 /// the deployed entry carries both on the same struct. A grid keyed to

@@ -298,6 +298,7 @@ mod tests {
             created_at: T,
             size: None,
             from: ME.into(),
+            versions: false, // F-12: the person's act; default NO
         }
     }
 

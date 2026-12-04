@@ -86,6 +86,7 @@ impl ConnectAttempt {
     }
 
     /// Drop the outcome — the user dismissed it or started somewhere new.
+    #[cfg_attr(not(test), allow(dead_code))] // no surface dismisses an outcome yet; its test does
     pub fn clear(&self) {
         if let Ok(mut slot) = self.inner.lock() {
             *slot = None;
