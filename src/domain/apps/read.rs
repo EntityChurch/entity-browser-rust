@@ -66,7 +66,7 @@ fn read_asset_bundles(
     catalog: &AppCatalog,
 ) -> Vec<crate::apps::assets::IngestedBundle> {
     use crate::apps::assets::{AssetIndex, IngestedBundle};
-    use crate::content_site::asset_store::chunk_hashes_of;
+    use crate::asset_store::chunk_hashes_of;
     let mut out = Vec::new();
     for entry in &catalog.entries {
         for bundle in &entry.assets {

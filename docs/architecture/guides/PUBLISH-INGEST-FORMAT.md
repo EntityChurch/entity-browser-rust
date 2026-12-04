@@ -12,7 +12,7 @@ papers `render/` tool is merely *one producer* of it. Any process that lays down
 the directory shape below feeds the pipeline identically. This was verified by
 hand-authoring a site (no renderer) and publishing it — see §4.
 
-Consumer: `src/content_site/ingest.rs` (`ingest_path`). The format notes here are
+Consumer: `src/domain/content_site/ingest.rs` (`ingest_path`). The format notes here are
 the authoring-facing view of that module's contract — it is the source of truth.
 
 ---
@@ -254,7 +254,7 @@ generic core is the only path. What the cutover did:
 
 **KEPT — generic, ships, tool-agnostic:**
 - `entity-browser publish` + `--ingest=<dir>` and all the projection flags.
-- `src/content_site/ingest.rs` and this format. Producer-agnostic by construction.
+- `src/domain/content_site/ingest.rs` and this format. Producer-agnostic by construction.
 - `make site INGEST=<dir>` / `make site-bare` — the generic entry points.
 - This document + TOOLS.md §4 + the worked example `examples/entity-demo/`.
 

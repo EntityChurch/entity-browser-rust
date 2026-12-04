@@ -22,7 +22,7 @@ Output: one `path raw=N` line per file with N>0, LC_ALL=C sorted — the same
 baseline-ratchet contract as before (must EQUAL the baseline; ratchet DOWN as
 surfaces are extracted). Deterministic: no clock, no randomness, stable order.
 """
-import re, sys, glob
+import os, re, sys, glob
 
 STR = re.compile(r'"((?:[^"\\]|\\.)*)"')
 LOG_CTX = re.compile(
@@ -319,19 +319,26 @@ def scan(path):
     return count
 
 
+# The scanned directories. A glob of one that moved is EMPTY, not an error, so
+# each must exist — the same red the named files below already get (2026-11-23).
+SCAN_DIRS = ('src/shell/dom', 'src/shell/views', 'src/shell/app_host', 'src/shell/app')
+
+
 def files():
-    out = sorted(set(
-        glob.glob('src/shell/dom/**/*.rs', recursive=True) +
-        glob.glob('src/shell/views/**/*.rs', recursive=True) +
-        # app_host/* (the ?app-host= stripped boot) writes user-visible failure
-        # captions straight to the DOM — the program-refusal / boot-failure /
-        # tick-fault surfaces — from OUTSIDE the two render dirs, so it was
-        # invisible to this gate (AUDIT-L5-COMPUTE-HOST-FOUNDATION-2026-08-01
-        # #7: the drift that let mod.rs:175 ship untranslated). In-set now so it
-        # cannot silently grow prose. debug.rs self-excludes via
-        # `//! i18n-ignore-file` (a developer overlay); mod.rs's genuine prose
-        # goes through `t()`, its diagnostics carry `i18n-ignore`.
-        glob.glob('src/shell/app_host/**/*.rs', recursive=True)))
+    gone = [d for d in SCAN_DIRS if not os.path.isdir(d)]
+    if gone:
+        sys.exit(f"i18n-prose-scan: FAIL — scanned dir(s) missing: {', '.join(gone)} — moved? "
+                 "point SCAN_DIRS at the new home")
+    # `src/shell/app_host/` is in SCAN_DIRS because:
+    # app_host/* (the ?app-host= stripped boot) writes user-visible failure
+    # captions straight to the DOM — the program-refusal / boot-failure /
+    # tick-fault surfaces — from OUTSIDE the two render dirs, so it was
+    # invisible to this gate (AUDIT-L5-COMPUTE-HOST-FOUNDATION-2026-08-01
+    # #7: the drift that let mod.rs:175 ship untranslated). In-set now so it
+    # cannot silently grow prose. debug.rs self-excludes via
+    # `//! i18n-ignore-file` (a developer overlay); mod.rs's genuine prose
+    # goes through `t()`, its diagnostics carry `i18n-ignore`.
+    out = sorted(set(f for d in SCAN_DIRS for f in glob.glob(d + '/**/*.rs', recursive=True)))
     # top-level files that emit UI text outside the two render dirs — status
     # bar / durability banner (app, storage_durability), peer-mode & storage
     # display labels (peer_display), byte/size formatting (format), and the
@@ -350,7 +357,7 @@ def files():
     #
     #   boot_fast_paint.rs    ADDED  — writes the pre-WASM splash (0 prose today;
     #                                  in-set so it cannot silently grow prose)
-    #   content_site/render.rs ADDED — set_inner_html for rendered pages (0 prose)
+    #   domain/content_site/render.rs ADDED — set_inner_html for rendered pages (0 prose)
     #   theme_tokens.rs       ADDED  — `label:` fields ARE the Theme Editor's
     #                                  picker text (theme_editor renders
     #                                  `(t.name, t.label)`); scheme proper nouns
@@ -389,12 +396,12 @@ def files():
     #                          section ships English-first by the operator's
     #                          call (build it, look at it, then translate), and
     #                          the number only ratchets down.
-    for extra in ('src/shell/app.rs', 'src/shell/window.rs', 'src/adapters/peer_display.rs',
+    for extra in ('src/shell/window.rs', 'src/adapters/peer_display.rs',
                   'src/adapters/storage_durability/mod.rs', 'src/adapters/storage_durability/save.rs',
                   'src/adapters/storage_durability/web.rs', 'src/base/format.rs',
                   'src/adapters/backend_auth.rs', 'src/adapters/watchdog.rs',
                   'src/shell/session_config.rs', 'src/shell/boot_fast_paint.rs',
-                  'src/content_site/render.rs', 'src/base/theme_tokens.rs',
+                  'src/domain/content_site/render.rs', 'src/base/theme_tokens.rs',
                   'src/shell/doctor.rs'):
         out.append(extra)
     return sorted(set(out))

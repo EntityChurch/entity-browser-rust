@@ -79,8 +79,8 @@ flatten() {
 report() {
     find src -name '*.rs' | LC_ALL=C sort | while read -r f; do
         # The entry point itself, and the module that DEFINES these functions.
-        [[ "$f" == "src/content_site/foreign_cache.rs" ]] && continue
-        [[ "$f" == "src/content_site/http_poll.rs" ]] && continue
+        [[ "$f" == "src/domain/content_site/foreign_cache.rs" ]] && continue
+        [[ "$f" == "src/domain/content_site/http_poll.rs" ]] && continue
         flat=$(flatten "$f")
         raw=$(count "$PATTERN" "$flat")
         if ((raw > 0)); then

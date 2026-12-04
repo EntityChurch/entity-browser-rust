@@ -164,7 +164,7 @@ paths."*
 **3. The peer id and the keypair do not matter**, for the same reason — neither appears in a
 site-relative key or in a leaf's `(type, data)`.
 
-**4. The substrate is already known to agree.** `src/content_site/crossimpl_reproducible_publish.rs`
+**4. The substrate is already known to agree.** `src/probes/crossimpl_reproducible_publish.rs`
 runs the same comparison over workbench-go's vendored `entity-core-go` emission
 (`tests/fixtures/crossimpl-go-site/`) and is green: canonical ECF and the v4.0.2 HAMT produce
 identical hashes and an identical root across the two cores. What is **not** yet established, and

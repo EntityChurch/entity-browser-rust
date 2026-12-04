@@ -14,7 +14,7 @@
 //! |---|---|---|---|
 //! | 1 | `tools/cors-serve.py` | `"/content/" in path`, on the raw target *including the query* | hex must run to the extension |
 //! | 2 | `src-tauri/.../app_server.rs` | `starts_with("/content/")`, query stripped | strips `_bg`, requires a head |
-//! | 3 | `src/content_site/named_site.rs` | `contains("content/")` — **no leading slash** | hex run need not reach the extension |
+//! | 3 | `src/domain/content_site/named_site.rs` | `contains("content/")` — **no leading slash** | hex run need not reach the extension |
 //! | 4 | `PUBLISHING-QUICKSTART` §6.2 (what an operator copies) | `starts_with("/content/")` | hex must run to the extension |
 //!
 //! `GOTCHAS.md` asserted of 1 and 3 that they were *"duplicated deliberately …

@@ -752,7 +752,7 @@ mod tests {
     }
 
     fn fixture_site(peer_id: &str) -> OwnedSite {
-        use crate::content_site::format::{SiteManifest, SitePage};
+        use crate::site_format::{SiteManifest, SitePage};
         OwnedSite {
             peer_id: peer_id.to_string(),
             site_id: "demo".into(),

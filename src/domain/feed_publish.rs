@@ -1237,7 +1237,7 @@ pub(crate) mod tests {
         let long_post = vec![b'p'; crate::embed::INLINE_PAYLOAD_MAX + 4096];
         let scratch: Arc<dyn ContentStore> = Arc::new(MemoryContentStore::new());
         let staged =
-            crate::content_site::asset_store::stage("text/plain", long_post.clone(), &scratch)
+            crate::asset_store::stage("text/plain", long_post.clone(), &scratch)
                 .unwrap();
         let pointer = staged.asset.pointer().expect("oversized bytes take the pointer arm");
 
@@ -1277,7 +1277,7 @@ pub(crate) mod tests {
         let src = Origin(origin.path.clone());
         let blob = block_on(fetch_content(&src, "", &pointer))
             .expect("the blob the body points at is in the projection");
-        let chunks = crate::content_site::asset_store::chunk_hashes_of(&blob).unwrap();
+        let chunks = crate::asset_store::chunk_hashes_of(&blob).unwrap();
         assert!(!chunks.is_empty(), "the control: an oversized body really did chunk");
         let held = MemoryContentStore::new();
         held.put(blob).unwrap();
@@ -1337,7 +1337,7 @@ pub(crate) mod tests {
         );
 
         let scratch: Arc<dyn ContentStore> = Arc::new(MemoryContentStore::new());
-        let staged = crate::content_site::asset_store::stage(
+        let staged = crate::asset_store::stage(
             crate::feed_body::MARKDOWN_MEDIA_TYPE,
             long_md.clone().into_bytes(),
             &scratch,
@@ -1430,7 +1430,7 @@ pub(crate) mod tests {
         let long = vec![b'z'; crate::embed::INLINE_PAYLOAD_MAX + 64];
         let scratch: Arc<dyn ContentStore> = Arc::new(MemoryContentStore::new());
         let staged =
-            crate::content_site::asset_store::stage("text/plain", long, &scratch).unwrap();
+            crate::asset_store::stage("text/plain", long, &scratch).unwrap();
         let pointer = staged.asset.pointer().unwrap();
         let node = EmbedNode::new(
             "text/plain",
@@ -1485,7 +1485,7 @@ pub(crate) mod tests {
         let long = vec![b'q'; crate::embed::INLINE_PAYLOAD_MAX + 128];
         let scratch: Arc<dyn ContentStore> = Arc::new(MemoryContentStore::new());
         let staged =
-            crate::content_site::asset_store::stage("text/plain", long, &scratch).unwrap();
+            crate::asset_store::stage("text/plain", long, &scratch).unwrap();
         let pointer = staged.asset.pointer().unwrap();
         let node = EmbedNode::new(
             "text/plain",
@@ -1866,7 +1866,7 @@ pub(crate) mod tests {
     /// Emit a one-page site into `dir` under `author`, signed, the way `publish`
     /// does. Returns the site-relative manifest key.
     fn emit_signed_site(dir: &Path, site_id: &str) -> String {
-        use crate::content_site::format::{SiteManifest, SitePage};
+        use crate::site_format::{SiteManifest, SitePage};
         use crate::content_site::read::OwnedSite;
 
         let site = OwnedSite {

@@ -37,7 +37,7 @@ src/shell/dom/app_fs.rs unwatch false-match-watches-map-remove
 src/shell/views/site_editor/model.rs nav_pages false-match-slug-set-remove
 src/adapters/writer_handle.rs warm false-match-loading-set-remove
 # not-deciding: the read picks an in-memory choice, or a mirror the next refresh fixes.
-src/shell/app.rs process_actions not-deciding-settings-window-spawn
+src/shell/app/actions.rs process_actions not-deciding-settings-window-spawn
 # bound: the write is a rewrite, or idempotent over constant bytes.
 src/adapters/connectors.rs add_connector bound-rewrite-row-and-selection
 src/adapters/connectors.rs add_connector_by_address bound-awaited-rewrite-row-selection
@@ -50,7 +50,7 @@ src/shell/dom/app_fs.rs finish answer-grant-kept-before-picked
 # guard: a read of P decides a write of Q; stale costs a leak, a refetch, a
 # duplicate grant, or a visible retryable refusal — never a lost write.
 src/domain/apps/saves.rs drop_backup guard-hash-decides-blob-reclaim
-src/content_site/resolver.rs resolve_page guard-cache-miss-decides-writethrough
+src/domain/content_site/resolver.rs resolve_page guard-cache-miss-decides-writethrough
 src/shell/dom/app_fs.rs make_folder guard-snapshot-decides-folder-name
 src/shell/views/files/mod.rs try_open_with guard-grants-decide-open-grant
 src/shell/views/games/mod.rs ensure_signature guard-release-gates-signature-fetch

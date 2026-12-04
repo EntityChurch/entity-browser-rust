@@ -49,7 +49,7 @@
 //! the reason the **count** assertions exist: a reader that leaves this body has
 //! to change a number here, which puts a human on it.
 //!
-//! Runs in `make test` (it reads `src/shell/app.rs` as text), the same instrument and
+//! Runs in `make test` (it reads `src/shell/app/boot.rs` as text), the same instrument and
 //! for the same reason as `tests/window_hydration_census.rs` and
 //! `tests/e2e_phase2_barrier_census.rs`.
 
@@ -72,26 +72,43 @@ const EXPECT_READERS: usize = 1;
 fn boot_load_body(src: &str) -> &str {
     let start = src
         .find("async fn boot_load(")
-        .expect("census cannot find `async fn boot_load(` in src/shell/app.rs — it was renamed or \
+        .expect("census cannot find `async fn boot_load(` in src/shell/app/boot.rs — it was renamed or \
                  moved, and this census is switched off until it is re-pointed. A census that \
                  cannot find its subject must FAIL, never pass quietly");
-    // The next function definition at the same indent is the body's end.
-    // `apply_window_surface` is that function today; the search is for the
-    // generic shape so a rename of *it* does not silently widen our window.
-    let rest = &src[start + 1..];
-    let end = rest
-        .find("\n    fn ")
-        .or_else(|| rest.find("\n    async fn "))
-        .or_else(|| rest.find("\n    pub fn "))
-        .expect("census cannot find the end of `boot_load`'s body — refusing to assert over \
-                 the rest of the file, which would make this check mean something other than \
-                 what its name says");
+    // The body ends at its OWN closing brace: rustfmt puts a method's `}` alone
+    // at the impl's indent. ⛔ It used to end at the first private `fn` found
+    // anywhere after the start, so when P6 moved the next function out
+    // (2026-11-23) the "body" silently grew to `boot_document_read` and all of
+    // `boot_phase2`, and stayed green because the pinned counts did not change.
+    let rest = &src[start..];
+    let end = method_end(rest).expect(
+        "census cannot find the end of `boot_load`'s body — refusing to assert over \
+         the rest of the file, which would make this check mean something other than \
+         what its name says",
+    );
     &rest[..end]
+}
+
+/// Where the method starting at `rest[0]` ends: its closing `}` at four spaces.
+fn method_end(rest: &str) -> Option<usize> {
+    rest.find("\n    }\n").map(|i| i + "\n    }".len())
+}
+
+/// The window is the method, not the file: a following `pub async fn` (which the
+/// old end-search did not recognise) and a later private `fn` are both outside it.
+#[test]
+fn the_body_window_ends_at_its_own_closing_brace() {
+    let src = "    async fn boot_load(x) {\n        crate::peer_supersession::load(a);\n    }\n\n    \
+               pub async fn next() {\n        hydrate_durable(b);\n    }\n\n    fn later() {}\n";
+    let body = boot_load_body(src);
+    assert!(body.contains(INSTALL), "the body holds its own install");
+    assert!(!body.contains(READERS), "the next function's reader leaked into the window: {body:?}");
+    assert!(!body.contains("fn next"), "the window reached the next function");
 }
 
 #[test]
 fn the_supersession_records_are_installed_before_any_persisted_peer_is_read_back() {
-    let path = Path::new("src/shell/app.rs");
+    let path = Path::new("src/shell/app/boot.rs");
     let src = std::fs::read_to_string(path)
         .unwrap_or_else(|e| panic!("census could not read {}: {e}", path.display()));
     let body = boot_load_body(&src);

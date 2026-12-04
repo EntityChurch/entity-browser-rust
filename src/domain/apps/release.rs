@@ -469,13 +469,13 @@ where
     if blob.content_hash != named {
         return Err(PayloadRefusal::HashMismatch { named, got: blob.content_hash });
     }
-    crate::content_site::asset_store::reassemble_blob(named, |h| {
+    crate::asset_store::reassemble_blob(named, |h| {
         // Every chunk is checked the same way, for the same reason: a lookup
         // that lies about one chunk lies about the payload.
         lookup(h).filter(|e| e.content_hash == *h)
     })
     .map_err(|e| {
-        use crate::content_site::asset_store::ResolveError;
+        use crate::asset_store::ResolveError;
         match e {
             ResolveError::BlobMissing(h) | ResolveError::ChunkMissing(h) => {
                 PayloadRefusal::Unavailable(format!("content {} is not held", h.to_hex()))

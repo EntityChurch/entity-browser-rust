@@ -87,12 +87,12 @@ impl SiteOverlay {
         // CRITICAL (Worker arm = the browser default): `get_entity` reads
         // a cache mirror that is populated ONLY for SUBSCRIBED prefixes
         // (peers_worker::cache_get). Without these observes, in Worker
-        // mode both the session-config read (apply_site_mode) and the
+        // mode both the session-config read (`SiteSurface::apply`) and the
         // content resolve return None — so the toggle silently does nothing
         // until another window's broad subscription happens to flush the
         // cache. That was the reported "View Site does nothing until I open a
         // window" bug. We subscribe to exactly what we read:
-        //   - the session config path → apply_site_mode's per-frame read
+        //   - the session config path → `SiteSurface::apply`'s per-frame read
         //     reflects the toggle write;
         //   - the site content prefix → the page/manifest resolve.
         let mut watch = WindowWatch::new();
@@ -234,7 +234,7 @@ impl SiteOverlay {
         // toggle: shown iff the deployment exposes the chrome↔site toggle. In a
         // locked/strict-site deployment this is `false`, so no exit is rendered
         // and the user can't strand themselves in chrome (BUG-1). Read per frame
-        // (cheap L0 store read; `apply_site_mode` already reads the same config
+        // (cheap L0 store read; `SiteSurface::apply` already reads the same config
         // each frame).
         let cfg = crate::session_config::read(peers, &self.peer_id);
         let can_exit = cfg.site_mode.exposes_toggle();

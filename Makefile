@@ -1119,7 +1119,7 @@ LINT_CHECKS := ./tools/ui-lint.sh ./tools/net-lint.sh ./tools/foreign-cache-lint
   ./tools/i18n-lint.sh "python3 tools/i18n_locale_check.py" "python3 tools/i18n_callsite_check.py" \
   "python3 tools/i18n_untranslated_check.py" "python3 tools/i18n_drift_check.py" \
   ./tools/agents-size-lint.sh ./tools/tree-hygiene.sh ./tools/structure-lint.sh "python3 tools/part-map.py --check" \
-  "python3 tools/enforcement-lint.py" "python3 tools/src-path-lint.py"
+  "python3 tools/enforcement-lint.py" "python3 tools/src-path-lint.py" "python3 tools/doc-attr-lint.py"
 lint: image
 	$(call RUN,cargo clippy -- -D warnings && cargo clippy --tests -- -D warnings && cargo clippy --features e2e --tests -- -D warnings && ./tools/run-parallel.sh $(LINT_CHECKS))
 
@@ -2790,7 +2790,7 @@ endef
 #
 # ── THE SITE ARM HAS NO DEFAULT, HERE OR IN THE BINARY ────────────────────────
 # `publish` takes exactly one of `--ingest=` / `--demo-sites` / `--no-sites` and
-# REFUSES silence (`SiteSource`, src/content_site/publish.rs). The make spelling
+# REFUSES silence (`SiteSource`, src/domain/content_site/publish.rs). The make spelling
 # is deliberately the same three words, so a refusal naming `--demo-sites` is
 # read back here as `DEMO_SITES=1` without having to look anything up:
 #
@@ -3035,7 +3035,7 @@ pair-check:
 # container's throwaway /tmp and the result never reaches the host. Today the source is a fresh
 # peer seeded from whichever SITE ARM you name — publishing a
 # durable dedicated hosting peer's real tree is the deferred peer-source
-# seam (src/content_site/publish.rs). Serve the result with `make serve`
+# seam (src/domain/content_site/publish.rs). Serve the result with `make serve`
 # (open /static-demo/sites/<peer>/) or the printed python3 one-liner.
 # Emits BOTH forms into one dir: legacy-web `.html` (sites/{peer}/…, no-JS)
 # AND entity-native `.bin` content data (content/… + {peer}/sites/…, what a

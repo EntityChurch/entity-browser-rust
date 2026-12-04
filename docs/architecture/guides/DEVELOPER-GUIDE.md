@@ -42,7 +42,7 @@ There is **no native UI**: the only render path is DOM (WASM).
   crate, not this repo.
 - **`WindowManager` (`src/shell/window.rs`)** holds `Vec<WindowInstance>`;
   each has an id and a `Box<dyn WindowView>`.
-- **`EntityApp` (`src/shell/app.rs`)** is wasm-only. `frame()` runs on rAF:
+- **`EntityApp` (`src/shell/app/mod.rs`)** is wasm-only. `frame()` runs on rAF:
   drains DOM events → `Action` values → `process_actions()` (sync
   window ops handled inline; async peer ops `spawn_local`'d) →
   `handle_action(&Action, &Peers)` for window-targeted events.
@@ -177,7 +177,7 @@ type if the module pattern there does so).
 
 ### 3. Register the window type
 
-`src/shell/app.rs`, in `build_wasm_app` (the only constructor — there is no
+`src/shell/app/mod.rs`, in `build_wasm_app` (the only constructor — there is no
 native `build()` anymore):
 
 ```rust
@@ -317,7 +317,7 @@ src/
   dom/                 the DOM renderer — mod.rs (shadow DOM, palette, sections),
                        one builder per window, components.rs (the UI atoms),
                        theme.rs + style.rs (tokens), util.rs (DomCtx), icons.rs
-  content_site/        publishing and reading content sites: the signed root and
+  domain/content_site/        publishing and reading content sites: the signed root and
                        trust chain, asset/blob storage, ingest, static export,
                        name resolution
   apps/                the embedded-program catalog: ingest, releases, saves,

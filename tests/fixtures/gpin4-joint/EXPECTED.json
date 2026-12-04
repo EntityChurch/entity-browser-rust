@@ -1,5 +1,5 @@
 {
-  "_comment": "COMPUTED by entity-browser-rust from site.json. Not hand-editable — see the module doc on src/content_site/gpin4_joint_fixture.rs. `site_root` is the EXTENSION-TREE v4.0.2 trie root over `bindings`, keyed relative to the site subgraph root. It is NOT a published-root head: that entity carries `published_at` and is not comparable.",
+  "_comment": "COMPUTED by entity-browser-rust from site.json. Not hand-editable — see the module doc on src/probes/gpin4_joint_fixture.rs. `site_root` is the EXTENSION-TREE v4.0.2 trie root over `bindings`, keyed relative to the site subgraph root. It is NOT a published-root head: that entity carries `published_at` and is not comparable.",
   "bindings": {
     "manifest": "00350ae77c968a00ee14b8014c9fa753b98bffd4b565cb6cdae3b63fbc0a3015da",
     "pages/about": "00b33ffdc74ad4ffe377fa18102deac9ad24f487aca891cea8ae13cb34877b8881",

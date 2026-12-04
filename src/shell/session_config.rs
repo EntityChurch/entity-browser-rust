@@ -528,7 +528,7 @@ pub struct SiteModePosture {
 
 impl SiteModePosture {
     /// Whether the chrome↔site toggle is exposed to the user — the single
-    /// predicate for the status-bar toggle (`apply_site_mode`) AND the
+    /// predicate for the status-bar toggle (`SiteSurface::apply`) AND the
     /// overlay-side "Exit Site" control (`SiteOverlay::render` → `can_exit`).
     /// A locked/strict-site deployment (`show_toggle=false`) returns `false`,
     /// so neither affordance is rendered and the user can't strand themselves
@@ -562,7 +562,7 @@ pub struct SessionConfig {
     pub site_mode: SiteModePosture,
     /// Runtime surface flag — overlay showing now. Derived at boot from
     /// `boot_surface`; toggled live. Not part of the durable *config* proper,
-    /// but persisted so the per-frame `apply_site_mode` read and the toggle's
+    /// but persisted so the per-frame `SiteSurface::apply` read and the toggle's
     /// reactivity seam work.
     pub active: bool,
     /// Phase-1 fast paint (cut 2c) — paint the configured remote home over

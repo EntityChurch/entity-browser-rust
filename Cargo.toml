@@ -88,7 +88,7 @@ entity-local-files = { path = "../entity-core-rust/extensions/local-files" }
 
 # Peer runtime (WASM-safe with default-features=false). Direct because
 # `Peer`/`Connection`/`MemoryConnector` etc. are referenced by app-tier
-# (`src/adapters/peers.rs`, `src/shell/app.rs`, the integration tests).
+# (`src/adapters/peers.rs`, `src/shell/app/mod.rs`, the integration tests).
 entity-peer = { path = "../entity-core-rust/core/peer", default-features = false, features = [
     "inbox", "continuation", "subscription", "clock", "revision", "query",
     "attestation", "quorum", "identity", "role", "compute",

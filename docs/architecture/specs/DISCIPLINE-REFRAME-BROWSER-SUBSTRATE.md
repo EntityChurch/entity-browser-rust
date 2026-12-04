@@ -774,7 +774,7 @@ accumulation (D9), and on this surface it would replace a running app's
 `<iframe>` and restart it.
 
 *How / enforcement — both halves, as owed:*
-1. **`src/content_site/foreign_cache.rs`** — `ensure_current`, the one entry
+1. **`src/domain/content_site/foreign_cache.rs`** — `ensure_current`, the one entry
    point, owning presence **and** currency. `Currency` is
    `Fetched | Unchanged | Unavailable` and deliberately **has no variant meaning
    "I already had one, so I did not look."** `HeldHash` can only be produced by
@@ -1646,7 +1646,7 @@ these shipped in this repo.
     bundle pointer is the only thing that moves. The stale blob still resolves because a
     content hotfix does not prune, so nothing 404s and the failure is **completely silent**:
     `boot_load: complete`, frame loop armed, every fetch `ok`, week-old app on screen.
-  - **The deployment config** (`src/shell/app.rs` ~1875): `deployment_config::fetch()` runs only when
+  - **The deployment config** (`src/shell/app/mod.rs` ~1875): `deployment_config::fetch()` runs only when
     `durable.is_none()`. A warm boot therefore never re-reads `/entity-deployment.json` and
     **cannot report on its own routing document at any level** — no `applied`, no `unreachable`,
     no `not served`. The precedence rule it implements (persisted > fetched > build-time) is
@@ -1658,7 +1658,7 @@ these shipped in this repo.
     stared at the second instance, is the strongest argument in this catalog for promoting
     this from an anti-pattern to a discipline.
   **Incident 4, found by the audit these three triggered, and it is the one that indicts us.**
-  `content_site/cache.rs` exists *specifically* to answer "is my cache stale?" — its own doc
+  `domain/content_site/cache.rs` exists *specifically* to answer "is my cache stale?" — its own doc
   comment says so, and `manifest_hash_hex` is documented as *"what a later revalidation compares
   the re-fetched manifest against to decide unchanged-vs-changed."* **There is no later
   revalidation.** `read_provenance` has two non-test callers and both only render the value in
@@ -1690,8 +1690,8 @@ these shipped in this repo.
   guard *shape* this entry proposed: the shape rule is the true one and an unreliable grep, and
   **AP29** is this catalog's own entry for a gate that counts prose. The entry stays here as the
   incident record; **D24 is the rule.**
-  [D16, `src/shell/views/games/mod.rs`, `src/shell/app.rs`, `src/domain/apps/format.rs` `AppEntry`,
-  `src/content_site/cache.rs`, `reviews/AUDIT-2026-08-28-CACHE-FRESHNESS-EVERY-COPY-OF-SOMEONE-ELSES-BYTES.md`,
+  [D16, `src/shell/views/games/mod.rs`, `src/shell/app/mod.rs`, `src/domain/apps/format.rs` `AppEntry`,
+  `src/domain/content_site/cache.rs`, `reviews/AUDIT-2026-08-28-CACHE-FRESHNESS-EVERY-COPY-OF-SOMEONE-ELSES-BYTES.md`,
   meta `ROUTING-2026-08-28-THE-BUNDLE-IS-FETCHED-ONLY-WHEN-ABSENT.md`]
   *Closed 2026-08-27:* `peer_supersession::{forget, revalidate, stale_against}` +
   `Peers::remove_and_wait`, gated by `a_supersession_the_domain_contradicts_is_dropped` —
@@ -1801,7 +1801,7 @@ these shipped in this repo.
   [D13, D19, `src/base/i18n.rs` `contentsite.err_no_manifest_foreign` /
   `contentsite.offline_source_unreachable`, `a_pulled_demo_site_is_reported_not_blank`]
   **Incident 2 (2026-08-28) — the same defect in a LOG line, and it cost a reader two round
-  trips.** `boot_load: remote home has no registered origin` (`src/shell/app.rs` ~2384) fires
+  trips.** `boot_load: remote home has no registered origin` (`src/shell/app/mod.rs` ~2384) fires
   whenever there is no deployment-config entry and `ENTITY_HOME_ORIGIN` is unset — **including
   on a completely healthy profile**, where the origin was persisted on an earlier boot and
   every fetch succeeds. The warning *states its own escape hatch* (*"it will only resolve if
@@ -1960,7 +1960,7 @@ these shipped in this repo.
   When a variant exists to be told apart from another, no fixture may produce the two
   interchangeably. Check the doubles before changing the meaning of an error type, and prefer
   one shared constructor (`poll_error_for_io`) over per-fixture guesses.
-  [D18, `src/content_site/http_poll.rs` `FixtureBinSource`, `poll_error_for_io`]
+  [D18, `src/domain/content_site/http_poll.rs` `FixtureBinSource`, `poll_error_for_io`]
 - **AP40 — Splitting a collapsed value, and giving the strongest claim to the widest bucket.**
   A change exists to stop conflating outcomes; it introduces distinct variants; and its **own
   new mapping** then hands the most specific, most actionable statement to the `_ =>` arm. The
@@ -2819,7 +2819,7 @@ these shipped in this repo.
   emitted anything.** The wasm app and the worker install `tracing-wasm`; `src-tauri` carries
   `tracing-subscriber`; **the native binary — whose entire audience is a publisher at a desk who can
   still fix what it reports — installed neither.** Eight publisher-facing warnings were unreachable
-  (`apps/ingest.rs` ×3, `apps/read.rs` ×3, `content_site/static_export.rs` ×2). The same
+  (`apps/ingest.rs` ×3, `apps/read.rs` ×3, `domain/content_site/static_export.rs` ×2). The same
   `--ingest-apps` run printed **nothing** before the fix and **two warnings** after it.
   ⚠ **The cost of an unheard channel is not one missed warning, it is everything it ever carried.**
   The first run after a subscriber existed also surfaced `debug_open_grants is DEPRECATED (F27 §3.7,
@@ -2938,7 +2938,7 @@ these shipped in this repo.
   build, and held the whole exchange plane out of a release window on that basis. ⛔ **`entity-apps`
   mints no entities.** Their build emits `dist/index.json` + `dist/<id>.html`; **this repo authors
   every entity in §8's "deployed" column from them** — `publish --ingest-apps`
-  (`content_site/publish.rs:220`) → `apps/ingest.rs` → `apps/format.rs:16,18`. The two sides of that
+  (`domain/content_site/publish.rs:220`) → `apps/ingest.rs` → `apps/format.rs:16,18`. The two sides of that
   sentence are **our own publisher and our own reader**, the corpus cutover is **one republish of
   ours**, and the release-sequencing decision inverted once the file was opened
   (`REVIEW-2026-11-03-b` §2).
@@ -3229,7 +3229,7 @@ these shipped in this repo.
   *Per-diff question:* **this diff renames or adds an identifier that something matches on — what
   matches on it, and is the match's population DERIVED or LISTED? A listed population is a check
   that will go quiet.**
-  [`src/content_site/publish.rs`, `src/domain/apps/datasets.rs`, `src/domain/apps/release.rs`, `B-62` increment 6c]
+  [`src/domain/content_site/publish.rs`, `src/domain/apps/datasets.rs`, `src/domain/apps/release.rs`, `B-62` increment 6c]
 
 - **AP78 — A DE-DUP KEY must be keyed on everything the request varies by, and the only way to
   guarantee that is to make the key's own definition the only thing that decides. An opaque `scope`
@@ -3319,7 +3319,7 @@ these shipped in this repo.
   consumer of that data and say, for each, whether it READS the distinction or collapses it. Then
   check what the fixtures used to write it: if two writers were interchangeable before, at least one
   gate is naming the wrong party.**
-  [`src/shell/views/games/mod.rs`, `src/content_site/origins.rs`, `src/domain/apps/sources.rs`, `B-79`]
+  [`src/shell/views/games/mod.rs`, `src/domain/content_site/origins.rs`, `src/domain/apps/sources.rs`, `B-79`]
 
 - **AP81 — A DISCLOSURE SURFACE MUST SHOW WHAT WAS GRANTED, NOT WHAT WAS DECLARED. Wherever the
   host widens a declaration, the true sentence about the publisher is a false sentence about this
@@ -3683,7 +3683,7 @@ these shipped in this repo.
     same run would have been **zero**.
   *Per-diff question:* **would this poll still have to run with this window closed? Then it does
   not belong in the render — and its reader owes D27 a subscription of its own.**
-  [`src/adapters/device_authorizations.rs`, `src/shell/views/system_overview/{mod,model}.rs`, `src/shell/app.rs`, `B-107`]
+  [`src/adapters/device_authorizations.rs`, `src/shell/views/system_overview/{mod,model}.rs`, `src/shell/app/mod.rs`, `B-107`]
 
 - **AP93 — A GRANT'S RESOURCE LIST HAS TO BE DERIVED FROM ITS SUBJECT. A CONSTANT IS CORRECT
   UNTIL THERE ARE TWO SUBJECTS — AND A PARTIAL GRANT FAILS ON THE SECOND HALF OF A TWO-STEP

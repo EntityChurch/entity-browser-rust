@@ -161,9 +161,11 @@ banner) → `EntityApp::new_wasm_worker`:
    backend-OPFS peers (§5).
 2. **Load A**, `partition_entries`. **Fresh profile** (no frontends) → generate
    + persist a primary (the only `save` on the boot path).
-3. **`BootClass::classify`** computed *before* any cold-boot generate, so a
-   warm-durable returning identity is never treated as cold (boot reframe §2.2)
-   — this is what stops re-seeding defaults over a returning user's state.
+3. **The keypair fact** ("did A hold a Frontend") is taken *before* any cold-boot
+   generate and handed to `boot_load`, which classifies (`BootClass::classify`)
+   after its session-config read. On a durable arm the config read decides, and
+   it, with seed-only-if-absent, is what stops re-seeding defaults over a
+   returning user's state (boot reframe §2.2).
 4. **Spawn backend workers in parallel** with the boot worker handshake; build
    the main-thread **peer mirror** (B) from the derived ids.
 5. **Boot worker `InitParams`**: `primary_peer` + `additional_peers` (frontends)

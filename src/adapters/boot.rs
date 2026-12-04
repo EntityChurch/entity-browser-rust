@@ -4,32 +4,43 @@
 //! (does `entity_peers` localStorage hold a Frontend keypair? does
 //! `workers/{pid}/` OPFS exist? which arm are we on?). The clobber bug was
 //! precisely *treating a warm-durable boot as cold* and re-seeding defaults
-//! over persisted state. We now compute the boot class **once**, at the top
-//! of [`EntityApp::new_wasm`](crate::app::EntityApp::new_wasm) /
-//! [`new_wasm_worker`](crate::app::EntityApp::new_wasm_worker), and carry it
-//! into the owned boot-load step.
+//! over persisted state.
 //!
-//! Ratified internal-only for now (decision #5): it gates seeding
-//! observability today and will later drive the durability banner + a
-//! first-run experience. See §2.2 for the class table.
+//! The class is computed **once**, in `EntityApp::boot_load`
+//! (`shell/app/boot.rs`), right after the durable session-config read, from
+//! three facts:
+//!
+//! - **is the substrate durable** this session: Direct on IndexedDB (the
+//!   default arm) and Worker on OPFS both are; the ephemeral fallback and a
+//!   multi-tab secondary are not;
+//! - **was a session config already persisted**: on a durable substrate this
+//!   is what *returning* means. Not the keypair or the system seed, because the
+//!   multi-tab election persists the seed before the constructor can look, so
+//!   a seed-keyed class called a fresh IDB boot warm (fixed 2026-11-23);
+//! - **was a keypair persisted**: used only off a durable substrate, where the
+//!   tree is in memory and the identity is the one thing that returns.
+//!
+//! Ratified internal-only for now (decision #5): today it feeds the
+//! `boot_load` log line. The decisions that need warmth read the same facts
+//! directly (`durable_substrate`, `config_was_absent`). A first-run experience
+//! (`B-65`, `B-109`) is the consumer it is shaped for.
 
-/// Which class of startup this is. Computed once from "did a persisted
-/// keypair exist before this boot?" and "is the tree durable this session?"
-/// (the Worker arm with its replayed OPFS journal).
+/// Which class of startup this is, from the three facts in the module doc.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BootClass {
     /// First-ever launch on this profile: no persisted keypair existed, so
     /// one was just generated. The tree starts empty; seeding defaults is
     /// unconditionally correct (there is nothing to preserve).
     Cold,
-    /// Returning launch with a durable tree: keypair restored **and** the
-    /// Worker arm replayed an OPFS journal. Persisted state is
-    /// authoritative — defaults must be seeded *only if absent*.
+    /// Returning launch with a durable tree: the substrate is durable
+    /// (IndexedDB or OPFS) **and** a session config was already persisted.
+    /// Persisted state is authoritative — defaults must be seeded *only if
+    /// absent*.
     WarmDurable,
-    /// Returning identity, ephemeral tree: keypair restored but the arm is
-    /// Direct/Tauri, so the tree is in-memory by substrate constraint and
-    /// re-defaults every boot. Durable from the tree's point of view it is
-    /// not, but identity persists.
+    /// Returning identity, ephemeral tree: a keypair was restored but this
+    /// session's tree is in memory (the fallback when IndexedDB is
+    /// unavailable), so it re-defaults every boot. Identity persists; the
+    /// tree does not.
     WarmIdColdTree,
     /// Intentionally ephemeral: a multi-tab secondary or a Worker→Direct
     /// downgrade. Identity may be restored; the tree is empty on purpose.
@@ -47,17 +58,23 @@ pub enum BootClass {
 }
 
 impl BootClass {
-    /// Classify a boot from whether a persisted keypair (a Frontend entry)
-    /// existed *before* this boot generated one, and whether the tree is
-    /// durable this session (`true` only on the Worker arm).
+    /// Classify a boot. On a durable substrate, *returning* means a session
+    /// config was already persisted, and the keypair is not consulted. Off
+    /// one, it means a keypair (a Frontend entry) existed before this boot
+    /// generated one.
     ///
     /// Never returns [`BootClass::Ephemeral`] — that is a caller-known
     /// downgrade/multi-tab posture, applied on top.
-    pub fn classify(had_persisted_keypair: bool, durable_tree: bool) -> Self {
-        match (had_persisted_keypair, durable_tree) {
-            (false, _) => BootClass::Cold,
-            (true, true) => BootClass::WarmDurable,
-            (true, false) => BootClass::WarmIdColdTree,
+    pub fn classify(
+        durable_substrate: bool,
+        config_was_absent: bool,
+        had_persisted_keypair: bool,
+    ) -> Self {
+        match (durable_substrate, config_was_absent, had_persisted_keypair) {
+            (true, true, _) => BootClass::Cold,
+            (true, false, _) => BootClass::WarmDurable,
+            (false, _, true) => BootClass::WarmIdColdTree,
+            (false, _, false) => BootClass::Cold,
         }
     }
 
@@ -89,10 +106,21 @@ mod tests {
 
     #[test]
     fn classify_covers_the_matrix() {
-        assert_eq!(BootClass::classify(false, false), BootClass::Cold);
-        assert_eq!(BootClass::classify(false, true), BootClass::Cold);
-        assert_eq!(BootClass::classify(true, true), BootClass::WarmDurable);
-        assert_eq!(BootClass::classify(true, false), BootClass::WarmIdColdTree);
+        // Durable substrate: the config decides, the keypair does not.
+        assert_eq!(BootClass::classify(true, false, true), BootClass::WarmDurable);
+        assert_eq!(BootClass::classify(true, false, false), BootClass::WarmDurable);
+        // Ephemeral tree: the keypair is the only thing that returns.
+        assert_eq!(BootClass::classify(false, true, true), BootClass::WarmIdColdTree);
+        assert_eq!(BootClass::classify(false, true, false), BootClass::Cold);
+    }
+
+    /// The 2026-11-23 defect: on the default IndexedDB arm the multi-tab
+    /// election persists the system seed before the constructor looks, so a
+    /// seed-keyed class read a FRESH boot as warm. A fresh durable boot has
+    /// no session config yet, and that alone makes it cold.
+    #[test]
+    fn a_fresh_durable_boot_with_a_persisted_seed_is_cold() {
+        assert_eq!(BootClass::classify(true, true, true), BootClass::Cold);
     }
 
     #[test]

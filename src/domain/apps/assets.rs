@@ -63,8 +63,8 @@ use entity_store::ContentStore;
 #[cfg(not(target_arch = "wasm32"))]
 use entity_store::MemoryContentStore;
 
-use crate::content_site::asset_store::{self, ResolveError};
-use crate::content_site::format::CANONICAL_CHUNK_SIZE;
+use crate::asset_store::{self, ResolveError};
+use crate::site_format::CANONICAL_CHUNK_SIZE;
 
 /// The catalog key an app sets to the list of bundle names it reads.
 pub const MANIFEST_KEY: &str = "x-assets";

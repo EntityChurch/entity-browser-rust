@@ -1558,7 +1558,7 @@ mod tests {
             include_str!("../shell/dom/site_directory.rs"),
             include_str!("../shell/dom/site_editor.rs"),
         ];
-        // (The `.cs-doc` document rules moved to `content_site/doc_css.rs`,
+        // (The `.cs-doc` document rules moved to `domain/content_site/doc_css.rs`,
         // which BUILDS its fallbacks from SITE_TOKENS — correct by
         // construction, nothing to scan.)
         let default_for =

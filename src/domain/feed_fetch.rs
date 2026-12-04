@@ -313,7 +313,7 @@ impl<B: BinSource + 'static> FeedSource for OriginFeedSource<B> {
     /// ## Two functions reused rather than a third walk of the blob wire shape
     ///
     /// [`fetch_blob_closure`] is the same fetch the site's asset path makes, and
-    /// [`reassemble_blob`](crate::content_site::asset_store::reassemble_blob)
+    /// [`reassemble_blob`](crate::asset_store::reassemble_blob)
     /// is the same reassembly — whose own doc already says *"a site asset is not
     /// the only thing that points at a blob"* and anticipates a third caller.
     /// This is it. A second expression of either would be C15's drift, with the
@@ -362,7 +362,7 @@ pub(crate) async fn resolve_blob_over(
             Err(PollError::NotFound(_)) => return Err(BlobMiss::Absent),
             Err(e) => return Err(BlobMiss::Failed(format!("{e:?}"))),
         };
-    crate::content_site::asset_store::reassemble_blob(blob, |h| {
+    crate::asset_store::reassemble_blob(blob, |h| {
         entities.iter().find(|e| &e.content_hash == h).cloned()
     })
     .map(Some)

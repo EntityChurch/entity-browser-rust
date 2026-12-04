@@ -1,4 +1,3 @@
-src/shell/app.rs write_over_read=1
-src/content_site/resolver.rs write_over_read=1
+src/domain/content_site/resolver.rs write_over_read=1
 src/shell/views/files/mod.rs write_over_read=1
 src/shell/views/games/mod.rs write_over_read=2

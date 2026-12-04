@@ -1,5 +1,5 @@
-src/content_site/publish_writer.rs direct_foreign_fetch=4
-src/content_site/resolver.rs direct_foreign_fetch=1
+src/domain/content_site/publish_writer.rs direct_foreign_fetch=4
+src/domain/content_site/resolver.rs direct_foreign_fetch=1
 src/domain/feed_fetch.rs direct_foreign_fetch=2
 src/domain/feed_gather.rs direct_foreign_fetch=1
 src/domain/feed_publish.rs direct_foreign_fetch=2

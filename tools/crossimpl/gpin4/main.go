@@ -220,7 +220,7 @@ func main() {
 	// --- the report ----------------------------------------------------------
 	fmt.Printf("G-PIN-4 — one fixture, two publishers, one site root\n")
 	fmt.Printf("  fixture     %s\n", *fixtureDir)
-	fmt.Printf("  ours        entity-browser-rust  (EXPECTED.json, computed by src/content_site/format.rs)\n")
+	fmt.Printf("  ours        entity-browser-rust  (EXPECTED.json, computed by src/base/site_format.rs)\n")
 	fmt.Printf("  theirs      entity-workbench-go/entitysdk over entity-core-go/core\n\n")
 
 	width := 0

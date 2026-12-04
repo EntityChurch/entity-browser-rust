@@ -83,7 +83,7 @@ silently failed to land. A green unfiltered run on this tree is a run that won t
 is not evidence either defect is gone.
 
 **`i18n-lint raw=0` — the baseline file is empty, which is the floor.** It read `raw=90` earlier on
-2026-09-03 (`doctor.rs` 66 + `content_site/mod.rs` 24) and both halves are closed, differently and
+2026-09-03 (`doctor.rs` 66 + `domain/content_site/mod.rs` 24) and both halves are closed, differently and
 on purpose: the health checks were **translated into all 30 locales**, and the demo site's manifest
 title, nav labels and page titles moved into `demo_content.rs`, which carries a file-level
 `i18n-ignore-file` because **a published site's content is the publisher's words, not the app's
@@ -262,7 +262,7 @@ what shipped.
   cross-impl shared-shape question with `entity-workbench-go`.
 - ~~`src/action_event.rs` keep-or-delete~~ — **deleted 2026-11-22**: it was a second copy of the vocabulary
   `GUIDE-ENTITY-WORKBENCH-APP` §6 already holds, with no caller in any implementation.
-- Query / count / execute hard-code the primary peer in `src/shell/app.rs` — a latent peer-scoping bug. Fix
+- Query / count / execute hard-code the primary peer in `src/shell/app/mod.rs` — a latent peer-scoping bug. Fix
   is to thread the window's `peer_id` through `Action::Query` / `Count` / `Execute`.
 
 **Persistence**

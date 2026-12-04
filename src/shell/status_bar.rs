@@ -1260,4 +1260,24 @@ mod tests {
         };
         assert!(Metrics::from_history(&h2, 2, 1, true, &[]).apps.is_empty());
     }
+
+    /// Moved from `app.rs` with the wrapper it tested (P6): plural peers and
+    /// the zero counts, which the cases above do not reach.
+    #[test]
+    fn the_summary_pluralizes_and_labels_durability() {
+        // Counts route through t_plural, which bidi-isolates the {n} arg
+        // (U+2068 … U+2069) so numbers render correctly in RTL locales too.
+        assert_eq!(
+            summary_text(1, 1, true),
+            "\u{2068}1\u{2069} window · \u{2068}1\u{2069} peer · Saved"
+        );
+        assert_eq!(
+            summary_text(3, 2, true),
+            "\u{2068}3\u{2069} windows · \u{2068}2\u{2069} peers · Saved"
+        );
+        assert_eq!(
+            summary_text(0, 0, false),
+            "\u{2068}0\u{2069} windows · \u{2068}0\u{2069} peers · Not saved"
+        );
+    }
 }

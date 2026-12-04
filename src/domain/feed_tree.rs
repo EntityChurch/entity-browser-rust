@@ -144,7 +144,7 @@ pub fn read_owned_feed(peers: &Peers, peer_id: &str) -> Option<OwnedFeed> {
     let mut seen: BTreeSet<Hash> = BTreeSet::new();
     for (entry_hash, entry) in &decoded {
         for blob in body_blob_hashes(&entry.body) {
-            match crate::content_site::asset_store::blob_closure_via(&blob, |h| {
+            match crate::asset_store::blob_closure_via(&blob, |h| {
                 peers.content_by_hash(peer_id, h)
             }) {
                 Ok(entities) => {
@@ -367,7 +367,7 @@ mod tests {
         let big = vec![b'x'; crate::embed::INLINE_PAYLOAD_MAX + 1];
         let scratch: Arc<dyn entity_store::ContentStore> =
             Arc::new(entity_store::MemoryContentStore::new());
-        let staged = crate::content_site::asset_store::stage("text/plain", big, &scratch).unwrap();
+        let staged = crate::asset_store::stage("text/plain", big, &scratch).unwrap();
         let pointer = staged.asset.pointer().expect("an oversized body is a pointer");
         for e in &staged.content {
             crate::feed_read::block_on(peers.seed_content_kept(&pid, e.clone())).expect("kept");

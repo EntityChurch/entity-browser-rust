@@ -487,7 +487,7 @@ See `../guides/DEVELOPER-GUIDE.md` for the step-by-step guide. Summary:
 
 1. Create `src/shell/views/my_window.rs` with state struct + WindowView impl
 2. Register module in `src/shell/views/mod.rs`
-3. Register type in `src/shell/app.rs` (`build_wasm_app`; there is no native path)
+3. Register type in `src/shell/app/mod.rs` (`build_wasm_app`; there is no native path)
 4. Define state struct with `from_entity()` / `to_entity()` for CBOR
 5. Read through `peers.get_entity` (render) and `peers.read_for_write`
    (before a write); write through `peers.dispatch_write`

@@ -33,7 +33,7 @@ BASELINE=tools/ui-lint-baseline.txt
 # token / util definitions themselves — the place raw elements and literal
 # colours are SUPPOSED to live. (`demo_content.rs` was exempt here by name — its
 # colours are bundled demo CONTENT, data our `--site-*` tokens cannot reach — until
-# P4 moved it to `src/content_site/`, outside this scan, 2026-11-22.) Anything that
+# P4 moved it to `src/domain/content_site/`, outside this scan, 2026-11-22.) Anything that
 # renders through our own DOM does not belong in an exempt file.
 ALLOW='^src/shell/dom/(components|theme|style|util|content_site)\.rs$'
 

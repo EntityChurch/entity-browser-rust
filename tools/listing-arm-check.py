@@ -69,7 +69,7 @@ SCAN_LICENSED = {
 CHILDREN_FLAT = {
     "src/shell/roster.rs": "app_paths::roster_prefix",
     "src/adapters/peer_supersession.rs": "app_paths::peer_supersessions_prefix",
-    "src/content_site/origins.rs": "app_paths::site_origins_prefix",
+    "src/domain/content_site/origins.rs": "app_paths::site_origins_prefix",
     # The probe reads several prefixes on purpose and RECORDS `directories_visible`
     # rather than branching on it — that recording IS the B-93 gate.
     "src/probes/revision_probe.rs": "(the B-93 gate reading — records the flag, by design)",

@@ -95,8 +95,8 @@ pub fn make_asset_resolver<'a>(
     warm: &'a crate::writer_handle::WarmClosures,
     ready: std::rc::Rc<dyn Fn()>,
 ) -> impl Fn(&str) -> Option<(String, Vec<u8>)> + 'a {
-    use crate::content_site::asset_store;
-    use crate::content_site::format::{SiteAsset, SITE_ASSET_TYPE};
+    use crate::asset_store;
+    use crate::site_format::{SiteAsset, SITE_ASSET_TYPE};
     use crate::content_site::paths;
     let selector = bound_peer_id.to_string();
     let path_peer = output.peer.clone().unwrap_or_else(|| bound_peer_id.to_string());
@@ -108,7 +108,7 @@ pub fn make_asset_resolver<'a>(
             return None;
         }
         let asset = SiteAsset::from_entity(&entity);
-        if let crate::content_site::format::AssetPayload::Pointer(blob) = asset.payload {
+        if let crate::site_format::AssetPayload::Pointer(blob) = asset.payload {
             if let Some(closure) = warm.get(&blob) {
                 return match asset_store::resolve(&asset, crate::writer_handle::closure_lookup(&closure)) {
                     Ok(bytes) => Some((asset.media_type, bytes)),

@@ -25,7 +25,8 @@ inventory reached. So this also lists every production function that WRITES
 and reads synchronously (`get_entity` / `has_entity` / `entity_read` /
 `entity_hash` / `entity_header`, `.store().get|has|list`, `location_index`,
 `WorkStore::get|has|list`, `store.get|has|list`), directly or through a
-helper defined in the SAME file (transitively). Same key, same baseline.
+helper defined in the SAME file (transitively), or in the same UNIT where one type's impl is split
+across child modules (`UNIT_DIRS`: `src/shell/app/`). Same key, same baseline.
 
 A heuristic: it names a call by the function it sits in, and it cannot tell
 which write a read decides. That is why every row carries a reason someone
@@ -84,8 +85,21 @@ def fn_spans(text):
     return out
 
 
+# One type's methods split across child modules are one unit for helper lookup:
+# `app/` is `EntityApp`'s impl in several files, and inherent methods of one type
+# cannot share a name, so matching by name across its files brings back none of
+# the crate-wide collisions above. Without this, P6's cut of `app.rs` hid
+# `process_actions`' sync read behind a helper in a sibling file (2026-11-23).
+UNIT_DIRS = ("src/shell/app/",)
+
+
+def unit_of(rel):
+    return next((d for d in UNIT_DIRS if rel.startswith(d)), rel)
+
+
 def live():
     found = set()
+    units = collections.defaultdict(list)
     for dirpath, _dirs, files in os.walk(os.path.join(ROOT, "src")):
         for name in files:
             if not name.endswith(".rs"):
@@ -100,24 +114,27 @@ def live():
                 inside = [s for s in spans if s[1] <= call.start() <= s[2]]
                 fn = min(inside, key=lambda s: s[2] - s[1])[0] if inside else "<top>"
                 found.add(f"{rel} {fn}")
-            found |= sync_deciders(rel, text, spans)
+            units[unit_of(rel)].append((rel, text, spans))
+    for members in units.values():
+        found |= sync_deciders(members)
     return found
 
 
-def sync_deciders(rel, text, spans):
+def sync_deciders(members):
     """`<rel> <fn>` for every writing fn that reads synchronously, directly or
-    through a same-file helper (a non-writing fn that does, transitively)."""
+    through a helper in the same unit (a non-writing fn that does, transitively)."""
     fns = []
-    for name, start, end in spans:
-        body = text[start:end]
-        fns.append((name, bool(SYNC_READ.search(body)), bool(WRITE.search(body)), set(CALLS.findall(body))))
-    helpers = {n for n, rd, wr, _ in fns if rd and not wr} - GENERIC
+    for rel, text, spans in members:
+        for name, start, end in spans:
+            body = text[start:end]
+            fns.append((rel, name, bool(SYNC_READ.search(body)), bool(WRITE.search(body)), set(CALLS.findall(body))))
+    helpers = {n for _, n, rd, wr, _ in fns if rd and not wr} - GENERIC
     while True:
-        more = {n for n, _, wr, c in fns if not wr and n not in GENERIC and n not in helpers and c & helpers}
+        more = {n for _, n, _, wr, c in fns if not wr and n not in GENERIC and n not in helpers and c & helpers}
         if not more:
             break
         helpers |= more
-    return {f"{rel} {n}" for n, rd, wr, c in fns if wr and (rd or (c & helpers) - {n})}
+    return {f"{rel} {n}" for rel, n, rd, wr, c in fns if wr and (rd or (c & helpers) - {n})}
 
 
 def baseline():

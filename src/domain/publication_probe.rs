@@ -683,7 +683,7 @@ mod published {
     /// conventions', not ours.
     #[test]
     fn a_publisher_carrying_both_axes_reads_as_both_and_counts_its_sites() {
-        use crate::content_site::format::{NavItem, SiteManifest, SitePage};
+        use crate::site_format::{NavItem, SiteManifest, SitePage};
         use crate::content_site::publish_writer::emit_owned_sites;
         use crate::content_site::read::OwnedSite;
         use crate::content_site::signed_root::RootProjector;
@@ -738,7 +738,7 @@ mod published {
     /// the wrong reason, which is the trap the one-node fixture in
     /// `signed_fetch` fell into and caught itself.
     fn published_wide_site(pages: usize, with_feed: bool) -> (tempfile::TempDir, String, usize) {
-        use crate::content_site::format::{NavItem, SiteManifest, SitePage};
+        use crate::site_format::{NavItem, SiteManifest, SitePage};
         use crate::content_site::publish_writer::emit_owned_sites;
         use crate::content_site::read::OwnedSite;
         use crate::content_site::signed_root::RootProjector;

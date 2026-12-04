@@ -96,9 +96,12 @@ copies `assets/sw.js` (service worker) and `assets/entity-worker-loader.js`.
 
 ### Boot sequence (WASM/Tauri)
 
-Boot is classified once in `src/adapters/boot.rs` (`BootClass`: cold / warm / ephemeral —
-so a warm-durable boot is never re-seeded as cold) and carried into the owned
-`EntityApp::boot_load` step (`src/shell/app.rs`). In outline:
+Boot is classified once, in `EntityApp::boot_load` (`src/shell/app/boot.rs`), right after
+the durable session-config read (`BootClass` in `src/adapters/boot.rs`: cold / warm /
+ephemeral). On a durable substrate (IndexedDB or OPFS) a boot is *returning* when a session
+config was already persisted; off one, when a keypair was. What stops a returning boot being
+re-seeded as cold is that every default is seeded only if absent, and the overlay re-point is
+gated on the config read. The class records the same facts and is logged. In outline:
 
 1. Panic hook + WASM tracing (`configured_log_level()` honors `?log=` /
    `localStorage entity_log_level`, default INFO release / DEBUG dev).

@@ -100,7 +100,7 @@ gives a wrong picture of the other.
 to write it down somewhere else, link here instead. It is one function:
 
 ```
-                    ┌───────────── src/content_site/publish.rs, resolve_publish_source ─────────────┐
+                    ┌───────── src/domain/content_site/publish.rs, resolve_publish_source ──────────┐
   an authored   ──► │   ingest::ingest_path(disk)                        read_all_sites             │
   input             │   apps::ingest::ingest_into        ──► THE TREE ──► read_all_app_sets         │ ──► ONE projector
   (render/ dir,     │   feed_ingest::ingest_path                         read_owned_feed            │      → project + sign
@@ -401,7 +401,7 @@ cargo run --bin entity-browser -- publish dist \
 python3 -m http.server 8081 --directory dist
 ```
 
-### The `publish` verb — flag reference (`src/content_site/publish.rs`)
+### The `publish` verb — flag reference (`src/domain/content_site/publish.rs`)
 
 | Flag | Effect |
 |---|---|
@@ -526,7 +526,7 @@ entity system — used explicitly, not the default.
 
 1. Boot reads `entity-deployment.json`, resolves the home `SiteRef`, registers
    origins, boots into the site overlay.
-2. **Page fetch** — `http_poll` (`src/content_site/http_poll.rs`) GETs the page
+2. **Page fetch** — `http_poll` (`src/domain/content_site/http_poll.rs`) GETs the page
    entity `.bin` from the origin; the body is canonical `::embed` markdown.
    Cached-foreign content is written through to the local store
    (`resolver.rs::persist_to_cache`).
@@ -570,7 +570,7 @@ be short-TTL so a redeploy is picked up.
 
 ## 8. Code surface — the pieces it touches
 
-`src/content_site/` (**33 files** as of 2026-11-22) is the home of the pipeline. The table below
+`src/domain/content_site/` (**26 files** as of 2026-11-23) is the home of the pipeline. The table below
 names the load-bearing ones and is **not** an inventory:
 
 | File | Role |
@@ -581,15 +581,16 @@ names the load-bearing ones and is **not** an inventory:
 | `read.rs` | `OwnedSite` (+ `.assets` closure) — read a site subgraph back out |
 | `demo_content.rs` | `ensure_demo_site` — seeds the bundled `demo` + `demo-notes` sites that `--demo-sites` publishes |
 | `embed.rs` | the embed standard — `markdown_to_embed`, `embed_to_markdown_image`, `parse_embeds`/`embed_refs`, `base64_encode` |
-| `format.rs` | `SiteAsset` (content-addressed), manifests, `media_type_for_path` |
+| `site_format.rs` (`src/base/`) | `SiteAsset` (content-addressed), manifests, `media_type_for_path` — the wire vocabulary, below the domain |
+| `asset_store.rs` (`src/adapters/`) | bytes ⇄ `SiteAsset` across EMBED §3's payload union — the inline ceiling and the canonical chunker |
 | `render.rs` | markdown→sanitized HTML; `format:html`→a sandboxed document; `::embed` lowering |
 | `paths.rs` | tree path helpers + `asset_name_from_ref` (**the security gate**) |
 | `http_poll.rs` | remote fetch — pages + `asset_bin_url`/`fetch_asset` (the two-hop), `resolve_closure_via` |
 | `resolver.rs` | local/cached/remote resolution; `ResolvedPage.assets`; `persist_to_cache` write-through |
 | `static_export.rs` | legacy `.html` emit (`Layout::Projection` / `BareRoot`); rewrites **both** `href` (`rewrite_hrefs`) **and** `src` (`rewrite_srcs`), and emits the asset files — see §9 |
-| `deployment_config.rs` (`src/`) | parse/apply `entity-deployment.json` |
+| `deployment_config.rs` (`src/shell/`) | parse/apply `entity-deployment.json` |
 | `discovery.rs`, `origins.rs`, `cache.rs`, `prefs.rs`, `location.rs` | site enumeration, origin roster, foreign-site cache, prefs, link resolution |
-| `dom/content_site.rs` (`src/`) | the WASM DOM read path — `make_asset_resolver`, `rewrite_images`, `rewrite_links` |
+| `dom/content_site.rs` (`src/shell/`) | the WASM DOM read path — `make_asset_resolver`, `rewrite_images`, `rewrite_links` |
 
 ## 9. Proven vs deferred
 

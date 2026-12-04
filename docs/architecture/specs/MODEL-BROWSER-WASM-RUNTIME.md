@@ -75,7 +75,7 @@ fills the census.
 ## 3. Process-lifetime singletons — what lives the whole session
 
 What boots once and lives until the tab closes, in construction order
-(`EntityApp` boot, `src/shell/app.rs` + `src/main.rs`):
+(`EntityApp` boot, `src/shell/app/mod.rs` + `src/main.rs`):
 
 - `EntityApp` (the app `Rc<RefCell<…>>` held by the rAF closure).
 - The **rAF callback** itself (`main.rs:242-273`) — self-referential `Rc` so it
@@ -219,7 +219,7 @@ Each layer-crossing: the **currency** (data shape that crosses), the **seam**
 
 | Boundary | Currency | Seam | Bug-class |
 |---|---|---|---|
-| **A. DOM → app** | `Action` enum | `DomCtx` → `process_actions` (`src/shell/action.rs`, `src/shell/app.rs`) | wrong-peer routing; sync-vs-async action dispatch |
+| **A. DOM → app** | `Action` enum | `DomCtx` → `process_actions` (`src/shell/action.rs`, `src/shell/app/mod.rs`) | wrong-peer routing; sync-vs-async action dispatch |
 | **B. WASM ↔ JS** | `JsValue` / CBOR / `Closure` | wasm-bindgen | `Closure::forget` leak (AP1); stale DOM handle; relying on JS GC for Rust drop |
 | **C. main ↔ Worker** | `postMessage` + `MessagePort` + transferables | `xworker_broker` / `WebTransport::with_control_port` (`src/adapters/peers.rs`) | port lifecycle (D14); init-message race; unregister-on-delete (AP9) |
 | **D. app ↔ kernel** | L0 sync `store()` / L1 dispatched `get/put` | `PeerContext` (`Peers::peer_context*`) | L0 security opt-out (D2); **defaults-to-primary peer-scoping (AP2)**; spec drift (AP6) |

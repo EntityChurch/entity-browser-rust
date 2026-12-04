@@ -19,12 +19,6 @@ pub mod deployment_config;
 pub mod dom;
 pub mod event_log_cache;
 pub mod monitor;
-// Arch's verification ladder, EXECUTED against real published bytes rather
-// than restated: what survives detachment from the author's tree. Their §2
-// measurement (*"nothing signs individual entities"*) was taken at `d9cc645`
-// and our feed publisher landed rung 1 at `faf73cb`, four days later. Test-only
-// and native-only — it publishes real projections and deletes them.
-pub mod verification_ladder;
 pub mod roster;
 pub mod selection;
 pub mod session_config;

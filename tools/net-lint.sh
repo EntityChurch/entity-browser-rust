@@ -59,7 +59,7 @@
 #     afford it. Leave it, and the baseline carries it honestly rather than the
 #     whole file being exempted.
 #
-# The remaining allowlisted Rust call site (`content_site/http_poll.rs`) is not
+# The remaining allowlisted Rust call site (`domain/content_site/http_poll.rs`) is not
 # on the boot path — it runs behind a rendered surface, after the frame loop is
 # already running, where a slow fetch is a slow panel and not a blank page.
 set -euo pipefail

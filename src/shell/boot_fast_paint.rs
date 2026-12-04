@@ -78,7 +78,7 @@ thread_local! {
 pub fn maybe_paint_home() {
     // DISABLED for the site-surface consolidation arc. Fast-paint is a SECOND writer of
     // `#site-layer` + the `mode-site` class, out-of-band from the live
-    // `SiteOverlay`/`apply_site_mode` state machine — the "two modes fighting"
+    // `SiteOverlay`/`SiteSurface::apply` state machine — the "two modes fighting"
     // the user reported. While we consolidate on ONE owner of the site surface,
     // the pre-peer paint is off; the live overlay still paints the home one boot
     // beat later (no pre-peer flash-of-connecting). All the kill-switch /

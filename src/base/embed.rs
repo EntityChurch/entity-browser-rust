@@ -35,7 +35,7 @@
 //! ## The payload union has THREE arms and this is its one home
 //!
 //! [`EmbedPayload`] was already implemented here — once, in the wrong place, as
-//! `content_site::format::AssetPayload`: named for assets, codec-private, and
+//! `content_site::format::AssetPayload` (now `site_format`): named for assets, codec-private, and
 //! carrying a union that belongs to this convention. That file's own CDDL note
 //! said so (*"NOT a second payload union; the embed one, reused"*) while the
 //! code restated it. **This is a move, not a rewrite** — the encoding is

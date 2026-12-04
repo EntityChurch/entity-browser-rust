@@ -77,7 +77,7 @@ is the operator escape hatch (§11).
 
 ## 2. The data model (entity types + tree layout)
 
-### 2.1 Entity types (`src/content_site/format.rs`)
+### 2.1 Entity types (`src/base/site_format.rs`)
 
 | Type tag | Struct | Fields |
 |---|---|---|
@@ -90,7 +90,7 @@ header; `children` is emitted only when non-empty (a flat nav is byte-stable and
 back-compatible). Codec is `entity_ecf::to_ecf` + `ciborium`, decode is lossy
 (malformed → default, never panics).
 
-### 2.2 Tree placement (`src/content_site/paths.rs`) — a **free subgraph**
+### 2.2 Tree placement (`src/domain/content_site/paths.rs`) — a **free subgraph**
 
 ```
 /{peer_id}/sites/{site_id}/manifest
@@ -125,7 +125,7 @@ universal `system/query` filtered by `SITE_MANIFEST_TYPE`).
 
 ## 3. The link model (one resolver, three surfaces)
 
-All link logic lives in `src/content_site/location.rs` + `resolver.rs` and is
+All link logic lives in `src/domain/content_site/location.rs` + `resolver.rs` and is
 shared by **all three surfaces** (live window, live overlay, static export) so a
 link resolves identically everywhere.
 
@@ -174,7 +174,7 @@ rel="noopener noreferrer"` and keep default navigation (they leave the system).
 
 ## 4. Embeds & assets (the image story)
 
-### 4.1 The embed standard (`src/content_site/embed.rs`)
+### 4.1 The embed standard (`src/domain/content_site/embed.rs`)
 
 One canonical inline form: `::embed[fallback-text]{ref=assets/figures/x.png}`.
 Ingest **normalizes up** into it: markdown `![alt](src)` → `::embed[alt]{ref=src}`
@@ -201,7 +201,7 @@ Resolution is L0/sync (Direct reads the store; Worker reads the cache mirror).
 off-site/404 URL; the image degrades to its `alt`. Proven live with all three
 image origins (curated SVG, computed PNG, authored PNG).
 
-### 4.3 Render security (`src/content_site/render.rs`, F-CONTENT-1)
+### 4.3 Render security (`src/domain/content_site/render.rs`, F-CONTENT-1)
 
 `render_page` returns a **typed** `PageRender`, not a string, and the type *is*
 the enforcement point — a caller cannot mount one variant as the other by
@@ -541,22 +541,22 @@ are set alongside it:
 
 | Path | Role |
 |---|---|
-| `src/content_site/format.rs` | entity types (`SiteManifest`/`SitePage`/`SiteAsset`/`NavItem`) + media-type inference |
-| `src/content_site/paths.rs` | tree paths, URL projection, deep-link forms, `asset_name_from_ref` (security gate), prefix normalization |
-| `src/content_site/location.rs` | `Location`, `classify_link`, `LinkTarget`, `resolve_in_site` (the one in-site rule) |
-| `src/content_site/resolver.rs` | `ContentResolver` trait, `LocalTreeResolver`/`HttpPollResolver`/`MultiResolver`, cache-read-first + write-through, grace |
-| `src/content_site/http_poll.rs` | Amendment-6 two-hop fetch, `crack_pointer`/`verify_and_decode`, `*_bin_url`, `pages.list`/`sites.list` |
-| `src/content_site/discovery.rs` | `list_child_pages`, `children_from_slugs`, `list_sites`, `scan_local_sites`, async `list_all_sites`, `refresh_site_index` |
-| `src/content_site/cache.rs` | `CacheProvenance` ledger; `manifest_hash_hex`; provenance read/write |
-| `src/content_site/prefs.rs` | `SitePrefs` (visit/bookmark/home/keep_offline) read/write/update |
-| `src/content_site/origins.rs` | `peer-id → origin` registry (`set_origin`/`get_origin`/`list_origins`) |
-| `src/content_site/embed.rs` | embed standard; `markdown_to_embed`/`embed_to_markdown_image`/`embed_refs`; `base64_encode` |
-| `src/content_site/render.rs` | `render_page` → `PageRender::Markup` (markdown, sanitized) or `::Document` (`format:html`, sandboxed); `markdown_to_html` |
-| `src/content_site/read.rs` | recursive tree reader → `OwnedSite` |
-| `src/content_site/publish.rs` | `publish` CLI verb + flags |
-| `src/content_site/publish_writer.rs` | emit entity-native `.bin` + content blobs |
-| `src/content_site/static_export.rs` | legacy `.html` projection + link rewriting + `Layout::{Projection,BareRoot}` |
-| `src/content_site/ingest.rs` | disk site dir → tree entities (papers render output) |
+| `src/base/site_format.rs` | entity types (`SiteManifest`/`SitePage`/`SiteAsset`/`NavItem`) + media-type inference |
+| `src/domain/content_site/paths.rs` | tree paths, URL projection, deep-link forms, `asset_name_from_ref` (security gate), prefix normalization |
+| `src/domain/content_site/location.rs` | `Location`, `classify_link`, `LinkTarget`, `resolve_in_site` (the one in-site rule) |
+| `src/domain/content_site/resolver.rs` | `ContentResolver` trait, `LocalTreeResolver`/`HttpPollResolver`/`MultiResolver`, cache-read-first + write-through, grace |
+| `src/domain/content_site/http_poll.rs` | Amendment-6 two-hop fetch, `crack_pointer`/`verify_and_decode`, `*_bin_url`, `pages.list`/`sites.list` |
+| `src/domain/content_site/discovery.rs` | `list_child_pages`, `children_from_slugs`, `list_sites`, `scan_local_sites`, async `list_all_sites`, `refresh_site_index` |
+| `src/domain/content_site/cache.rs` | `CacheProvenance` ledger; `manifest_hash_hex`; provenance read/write |
+| `src/domain/content_site/prefs.rs` | `SitePrefs` (visit/bookmark/home/keep_offline) read/write/update |
+| `src/domain/content_site/origins.rs` | `peer-id → origin` registry (`set_origin`/`get_origin`/`list_origins`) |
+| `src/domain/content_site/embed.rs` | embed standard; `markdown_to_embed`/`embed_to_markdown_image`/`embed_refs`; `base64_encode` |
+| `src/domain/content_site/render.rs` | `render_page` → `PageRender::Markup` (markdown, sanitized) or `::Document` (`format:html`, sandboxed); `markdown_to_html` |
+| `src/domain/content_site/read.rs` | recursive tree reader → `OwnedSite` |
+| `src/domain/content_site/publish.rs` | `publish` CLI verb + flags |
+| `src/domain/content_site/publish_writer.rs` | emit entity-native `.bin` + content blobs |
+| `src/domain/content_site/static_export.rs` | legacy `.html` projection + link rewriting + `Layout::{Projection,BareRoot}` |
+| `src/domain/content_site/ingest.rs` | disk site dir → tree entities (papers render output) |
 | `src/shell/deployment_config.rs` | parse/apply/emit `entity-deployment.json`; `expand_origin` |
 | `src/shell/session_config.rs` | `SessionConfig`, `Profile`, `home_site`, `DEMO_SITE_ID`, site-mode state |
 | `src/shell/views/content_site/{mod,model,output}.rs` | window controller, `ContentSiteModel`, renderer-neutral output shapes; `ensure_demo_site` |

@@ -51,7 +51,7 @@ Keep that keypair; the peer-id *is* the site address (deep-links, `origins`).
 >
 > **`entity-browser publish` emits a signed root.** Every publish projects the
 > HAMT trie closure plus a signed `system/peer/published-root`
-> (`src/content_site/signed_root.rs`, `RootProjector`), carrying a monotonic
+> (`src/domain/content_site/signed_root.rs`, `RootProjector`), carrying a monotonic
 > `seq` chained off the previous publish and a signature at
 > `system/signature/{hex}`. `--verify` checks the closure and the trust anchor.
 > A consumer that pins the publisher's key therefore gets **origin-independent**
@@ -150,7 +150,7 @@ the entry removed, `grep -rl theory.html dist/` = 0.
 
 > **✅ IMPLEMENTED — this section's recommended ratchet landed and this guide did
 > not say so.** `warn_dangling_nav_links` runs at the top of `run_projection`
-> (`src/content_site/publish.rs`), before anything is written, and prints one
+> (`src/domain/content_site/publish.rs`), before anything is written, and prints one
 > line per offender:
 >
 > ```

@@ -12,161 +12,170 @@
 // `cfg(feature = …)`) or give it an item-level allow with its reason; never a file-wide one.
 #![cfg_attr(target_arch = "wasm32", deny(dead_code, unused_imports))]
 
-pub(crate) use adapters::access_log_store;
-pub(crate) use shell::action;
-pub(crate) use shell::app;
-#[cfg(target_arch = "wasm32")]
-pub(crate) use shell::app_host;
-pub(crate) use base::app_paths;
+// The five parts, lowest first (`tools/part-map.py --check`: a module may use its own part or a lower
+// one; probes are used by none). Each `use` keeps a moved module's old `crate::x` path working
+// (`PLAN-2026-11-20-a` P5); sorted by part so the list says where each one lives.
+
+// ── base: the vocabulary below every part: uses nothing of ours
 mod base;
-mod shell;
-mod probes;
-mod domain;
-mod adapters;
-pub(crate) use domain::app_reach;
-pub(crate) use domain::app_sandbox;
-pub(crate) use domain::script_pin;
-pub(crate) use base::archive;
-pub(crate) use domain::apps;
-pub(crate) use adapters::boot;
-pub(crate) use adapters::boot_diagnostics;
-pub(crate) use adapters::build_id;
-pub(crate) use shell::build_update;
-pub(crate) use shell::chain_trace_cache;
-pub(crate) use shell::deployment_config;
-#[cfg(target_arch = "wasm32")]
-pub(crate) use adapters::capabilities;
-pub(crate) use adapters::inspect_router;
 pub(crate) use base::ansi;
-pub(crate) use adapters::connections;
-pub(crate) use adapters::connect_attempt;
-pub(crate) use adapters::connectors;
-pub(crate) use adapters::dial_markers;
-pub(crate) use adapters::peer_liveness;
-pub(crate) use adapters::peer_supersession;
-mod content_site;
-pub(crate) use adapters::peer_auth;
-pub(crate) use adapters::backend_auth;
-pub(crate) use adapters::device_authorizations;
-#[cfg(target_arch = "wasm32")]
-pub(crate) use shell::dom;
-pub(crate) use adapters::dispatch_handle;
-pub(crate) use shell::event_log_cache;
-pub(crate) use adapters::event_log_writer;
-pub(crate) use domain::file_offer;
-pub(crate) use domain::kept_files;
-pub(crate) use domain::user_files;
-pub(crate) use domain::person_files;
-pub(crate) use domain::folder_sync;
-pub(crate) use base::line_diff;
-pub(crate) use domain::file_kinds;
-pub(crate) use domain::file_tree;
-pub(crate) use base::file_types;
-pub(crate) use domain::local_files;
-#[cfg(any(test, feature = "probes"))]
-pub(crate) use probes::revision_probe;
-#[cfg(any(test, feature = "probes"))]
-pub(crate) use probes::share_probe;
-#[cfg(any(test, feature = "probes"))]
-pub(crate) use probes::commit_probe;
-#[cfg(any(test, feature = "probes"))]
-pub(crate) use probes::same_pass_probe;
-pub(crate) use shell::monitor;
-pub(crate) use domain::app_files;
-pub(crate) use domain::app_fs;
-pub(crate) use adapters::remote_read;
-pub(crate) use adapters::composition;
-pub(crate) use domain::share;
-pub(crate) use base::entity_ref;
+pub(crate) use base::app_paths;
+pub(crate) use base::archive;
+#[cfg(test)]
+pub(crate) use base::cache_policy;
 pub(crate) use base::embed;
-pub(crate) use domain::feed;
-#[cfg(not(target_arch = "wasm32"))] // the file is `#![cfg(not(wasm32))]` itself
-pub(crate) use domain::feed_publish;
-pub(crate) use domain::feed_tree;
-#[cfg(not(target_arch = "wasm32"))] // the file is `#![cfg(not(wasm32))]` itself
-pub(crate) use domain::feed_ingest;
-#[cfg(not(target_arch = "wasm32"))] // the file is `#![cfg(not(wasm32))]` itself
-pub(crate) use domain::publish_axes;
-pub(crate) use base::obtained;
-pub(crate) use domain::open_target;
-pub(crate) use domain::open_link;
-pub(crate) use domain::publication_probe;
-pub(crate) use domain::feed_read;
-pub(crate) use domain::feed_fetch;
-pub(crate) use domain::feed_body;
-pub(crate) use domain::feed_compose;
-pub(crate) use domain::feed_disclosure;
-pub(crate) use domain::feed_follows;
-pub(crate) use domain::feed_gatherers;
-pub(crate) use domain::feed_peer;
-pub(crate) use domain::feed_route;
-pub(crate) use domain::feed_mirror;
-#[cfg(not(target_arch = "wasm32"))] // the file is `#![cfg(not(wasm32))]` itself
-pub(crate) use domain::feed_gather;
-pub(crate) use base::percent;
+pub(crate) use base::entity_ref;
+pub(crate) use base::file_types;
 pub(crate) use base::format;
 #[cfg(feature = "measurement")]
 pub(crate) use base::frame_counters;
 pub(crate) use base::i18n;
-pub(crate) use adapters::offer_attempt;
-pub(crate) use adapters::pull_attempt;
-pub(crate) use adapters::ops;
-pub(crate) use adapters::peers;
-pub(crate) use domain::program_host;
-#[cfg(target_arch = "wasm32")]
-pub(crate) use adapters::peers_worker;
-pub(crate) use adapters::late_establish;
+pub(crate) use base::inbox;
+pub(crate) use base::line_diff;
+pub(crate) use base::obtained;
 pub(crate) use base::peer_mode;
-pub(crate) use adapters::peer_registry;
-pub(crate) use adapters::reach_keeper;
-pub(crate) use adapters::peer_probe;
-pub(crate) use adapters::wake_probe;
-pub(crate) use adapters::reachability;
+pub(crate) use base::percent;
 pub(crate) use base::rebuild_attribution;
-pub(crate) use adapters::readiness;
-pub(crate) use adapters::rendezvous;
-pub(crate) use shell::roster;
-pub(crate) use adapters::transport_profiles;
-pub(crate) use adapters::window_watch;
-pub(crate) use adapters::writer_handle;
-pub(crate) use adapters::peer_display;
-pub(crate) use adapters::persistence;
-pub(crate) use base::vault_codec;
 pub(crate) use base::render_policy;
-pub(crate) use shell::selection;
-pub(crate) use shell::session_config;
-pub(crate) use shell::selection_source;
+pub(crate) use base::site_format;
 pub(crate) use base::theme_tokens;
-pub(crate) use shell::user_themes;
+pub(crate) use base::vault_codec;
+pub(crate) use base::watchdog_policy;
+
+// ── adapters: our code over the substrates (the SDK, the browser, Tauri); uses base
+mod adapters;
+pub(crate) use adapters::access_log_store;
+pub(crate) use adapters::asset_store;
+pub(crate) use adapters::backend_auth;
+pub(crate) use adapters::boot;
+pub(crate) use adapters::boot_diagnostics;
 #[cfg(target_arch = "wasm32")]
-pub(crate) use adapters::opfs_cleanup;
+pub(crate) use adapters::boot_progress;
+pub(crate) use adapters::build_id;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use adapters::capabilities;
+pub(crate) use adapters::composition;
+pub(crate) use adapters::connect_attempt;
+pub(crate) use adapters::connections;
+pub(crate) use adapters::connectors;
+pub(crate) use adapters::device_authorizations;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use adapters::diagnostics;
+pub(crate) use adapters::dial_markers;
+pub(crate) use adapters::dispatch_handle;
+pub(crate) use adapters::event_log_writer;
+pub(crate) use adapters::frame_wedge;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use adapters::idb_cleanup;
-pub(crate) use shell::status_bar;
-pub(crate) use adapters::storage_durability;
+pub(crate) use adapters::inspect_router;
+pub(crate) use adapters::late_establish;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use adapters::multitab;
 pub(crate) use adapters::net;
-#[cfg(test)]
-pub(crate) use base::cache_policy;
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) use shell::build_slots;
+pub(crate) use adapters::offer_attempt;
 #[cfg(target_arch = "wasm32")]
-pub(crate) use adapters::diagnostics;
+pub(crate) use adapters::opfs_cleanup;
+pub(crate) use adapters::ops;
+pub(crate) use adapters::peer_auth;
+pub(crate) use adapters::peer_display;
+pub(crate) use adapters::peer_liveness;
+pub(crate) use adapters::peer_probe;
+pub(crate) use adapters::peer_registry;
+pub(crate) use adapters::peer_supersession;
+pub(crate) use adapters::peers;
 #[cfg(target_arch = "wasm32")]
-pub(crate) use adapters::watchdog;
-pub(crate) use base::watchdog_policy;
-pub(crate) use adapters::frame_wedge;
-pub(crate) use shell::tree_click;
-pub(crate) use adapters::tree_children;
+pub(crate) use adapters::peers_worker;
+pub(crate) use adapters::persistence;
+pub(crate) use adapters::pull_attempt;
+pub(crate) use adapters::reach_keeper;
+pub(crate) use adapters::reachability;
+pub(crate) use adapters::readiness;
+pub(crate) use adapters::refresh_ledger;
+pub(crate) use adapters::remote_read;
+pub(crate) use adapters::rendezvous;
+pub(crate) use adapters::storage_durability;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use adapters::tauri_ipc;
+pub(crate) use adapters::transport_profiles;
+pub(crate) use adapters::tree_children;
+pub(crate) use adapters::wake_probe;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use adapters::watchdog;
+pub(crate) use adapters::window_watch;
+pub(crate) use adapters::writer_handle;
+
+// ── domain: the product's rules (feed, files, sharing, sites, apps); uses adapters and base
+mod domain;
+pub(crate) use domain::app_files;
+pub(crate) use domain::app_fs;
+pub(crate) use domain::app_reach;
+pub(crate) use domain::app_sandbox;
+pub(crate) use domain::apps;
+pub(crate) use domain::content_site;
+pub(crate) use domain::feed;
+pub(crate) use domain::feed_body;
+pub(crate) use domain::feed_compose;
+pub(crate) use domain::feed_disclosure;
+pub(crate) use domain::feed_fetch;
+pub(crate) use domain::feed_follows;
+#[cfg(not(target_arch = "wasm32"))] // the file is `#![cfg(not(wasm32))]` itself
+pub(crate) use domain::feed_gather;
+pub(crate) use domain::feed_gatherers;
+#[cfg(not(target_arch = "wasm32"))] // the file is `#![cfg(not(wasm32))]` itself
+pub(crate) use domain::feed_ingest;
+pub(crate) use domain::feed_mirror;
+pub(crate) use domain::feed_peer;
+#[cfg(not(target_arch = "wasm32"))] // the file is `#![cfg(not(wasm32))]` itself
+pub(crate) use domain::feed_publish;
+pub(crate) use domain::feed_read;
+pub(crate) use domain::feed_route;
+pub(crate) use domain::feed_tree;
+pub(crate) use domain::file_kinds;
+pub(crate) use domain::file_offer;
+pub(crate) use domain::file_tree;
+pub(crate) use domain::folder_sync;
+pub(crate) use domain::kept_files;
+pub(crate) use domain::local_files;
+pub(crate) use domain::open_link;
+pub(crate) use domain::open_target;
+pub(crate) use domain::person_files;
+pub(crate) use domain::program_host;
+pub(crate) use domain::publication_probe;
+#[cfg(not(target_arch = "wasm32"))] // the file is `#![cfg(not(wasm32))]` itself
+pub(crate) use domain::publish_axes;
+pub(crate) use domain::script_pin;
+pub(crate) use domain::share;
+pub(crate) use domain::user_files;
+
+// ── shell: windows, DOM and the app; uses any part below
+mod shell;
+pub(crate) use shell::action;
+pub(crate) use shell::app;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use shell::app_host;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use shell::boot_fast_paint;
-#[cfg(target_arch = "wasm32")]
-pub(crate) use adapters::boot_progress;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use shell::build_slots;
+pub(crate) use shell::build_update;
+pub(crate) use shell::chain_trace_cache;
+pub(crate) use shell::deployment_config;
+pub(crate) use shell::desk;
+pub(crate) use shell::desks;
 pub(crate) use shell::doctor;
-pub(crate) use adapters::refresh_ledger;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use shell::dom;
+pub(crate) use shell::event_log_cache;
+pub(crate) use shell::monitor;
+pub(crate) use shell::parcel;
+pub(crate) use shell::roster;
+pub(crate) use shell::selection;
+pub(crate) use shell::selection_source;
+pub(crate) use shell::session_config;
+pub(crate) use shell::status_bar;
+pub(crate) use shell::tiling;
+pub(crate) use shell::tree_click;
+pub(crate) use shell::user_themes;
 pub(crate) use shell::views;
 pub(crate) use shell::window;
 pub(crate) use shell::window_hydration;
@@ -175,10 +184,17 @@ pub(crate) use shell::window_order;
 pub(crate) use shell::window_registry;
 pub(crate) use shell::window_size;
 pub(crate) use shell::windowing_mode;
-pub(crate) use shell::tiling;
-pub(crate) use shell::parcel;
-pub(crate) use shell::desk;
-pub(crate) use shell::desks;
+
+// ── probes: test and measurement only; used by no part
+mod probes;
+#[cfg(any(test, feature = "probes"))]
+pub(crate) use probes::commit_probe;
+#[cfg(any(test, feature = "probes"))]
+pub(crate) use probes::revision_probe;
+#[cfg(any(test, feature = "probes"))]
+pub(crate) use probes::same_pass_probe;
+#[cfg(any(test, feature = "probes"))]
+pub(crate) use probes::share_probe;
 
 // Native binary — prints a deprecation message and exits. There is no
 // native UI: the active browser path is `make wasm` / `make serve` and

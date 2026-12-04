@@ -10,7 +10,7 @@
 //! feed off their live tree) the choice was to copy it or to move it, and C15's
 //! rule says which: **one expression, call sites gated against it.** The
 //! precedent is EMBED's payload union, which was implemented once under
-//! `content_site::format::AssetPayload` with a comment claiming the factoring
+//! `content_site::format::AssetPayload` (now `site_format`) with a comment claiming the factoring
 //! the code did not have. *A comment claiming a factoring is not the
 //! factoring* — so this is the extraction made at the moment a second caller
 //! proved the boundary, rather than a standalone rename.

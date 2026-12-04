@@ -1258,7 +1258,7 @@ impl ShellModel {
             let page = match page {
                 Some(p) => p,
                 None => match domain.resolve(&src, &format!("sites/{site}/manifest")).await {
-                    Ok(ent) => crate::content_site::format::SiteManifest::from_entity(&ent)
+                    Ok(ent) => crate::site_format::SiteManifest::from_entity(&ent)
                         .root()
                         .to_string(),
                     Err(e) => {

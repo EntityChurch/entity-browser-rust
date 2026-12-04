@@ -15,7 +15,13 @@ What it counts, per function body outside `#[cfg(test)]` modules: a synchronous
 (`dispatch_write(`, `seed_write(`, `.put(`, `put_entity(`). **And through one
 helper:** most of `B-161`'s writers defaulted the read in a helper
 (`fn read_x(..) { get_entity(..).unwrap_or_default() }`) and wrote in the
-caller, so a writing function that CALLS such a helper by name counts too. A heuristic on purpose: it cannot tell
+caller, so a writing function that CALLS such a helper by name counts too — **one hop, by
+measurement**: following helpers of helpers by name grew 15 helpers to 50 at depth 2 and 2429 at
+the fixpoint (common names, and writes through `change_state`/`rewrite` it does not see), so a
+refactor that adds a layer CAN retire a site. A ratchet-down therefore names its site:
+`--list` prints every counted site, and the commit says which left and why (2026-11-23, P6:
+`process_actions -> singleton_windows_enabled` left when the helper began calling
+`read_state_for`; it decides focus-or-spawn and writes nothing over the setting). A heuristic on purpose: it cannot tell
 a read the write depends on from one beside it, so it is baseline-ratcheted like
 `tools/ui-lint.sh`. The counts must EQUAL `tools/write-over-read-lint-baseline.txt`.
 
@@ -119,18 +125,24 @@ def defaulting_helpers(texts):
     return names
 
 
-def count(path, helpers=frozenset()):
+def sites(path, helpers=frozenset()):
+    """What `count` counts in one file: `(fn, "read", statement)` and `(fn, "helper", name)`,
+    each kind of site once per file (the fn is the first writer seen with it)."""
     text = read_text(path)
-    seen = set()
-    for _name, body in fn_bodies(text):
+    seen = {}
+    for name, body in fn_bodies(text):
         if not WRITE.search(body):
             continue
         for stmt in defaulted_reads(body):
-            seen.add(("read", stmt))
+            seen.setdefault(("read", " ".join(stmt.split())), name)
         for h in helpers:
             if re.search(r"\b" + re.escape(h) + r"\(", body):
-                seen.add(("helper", h))
-    return len(seen)
+                seen.setdefault(("helper", h), name)
+    return seen
+
+
+def count(path, helpers=frozenset()):
+    return len(sites(path, helpers))
 
 
 def measure():
@@ -150,7 +162,20 @@ def render(counts):
     return "".join(f"{p} {KEY}={c}\n" for p, c in sorted(counts.items()))
 
 
+def list_sites():
+    paths = []
+    for dirpath, _, files in os.walk(os.path.join(ROOT, "src")):
+        paths += [os.path.join(dirpath, n) for n in files if n.endswith(".rs")]
+    helpers = defaulting_helpers(read_text(p) for p in paths)
+    for p in sorted(paths):
+        for (kind, what), fn in sorted(sites(p, helpers).items()):
+            print(f"{os.path.relpath(p, ROOT)} {fn} {kind}: {what[:100]}")
+    return 0
+
+
 def main():
+    if "--list" in sys.argv:
+        return list_sites()
     counts = measure()
     if "--update-baseline" in sys.argv:
         with open(BASELINE, "w", encoding="utf-8") as f:

@@ -23,8 +23,11 @@ a brace group counted per item. Comments, strings and `#[cfg(test)]` modules are
 lexed out first, and so is any statement or item under a
 `#[cfg(...)]` naming `feature = "probes"` (not `not(...)`): a probe used
 behind its feature is where the map says one belongs, and it is not in a
-shipped build. `content_site` is mapped per file, which is why `super::` must
-be resolved: inside a split tree it crosses parts (BR-20d-2).
+shipped build. `content_site` keeps one unit per FILE (`SPLIT`), which is why
+`super::` must be resolved: it once crossed parts inside that tree (BR-20d-2),
+and since P5 moved its base, adapters and probes files out, the split is kept
+for resolution alone. Collapsed to one unit it would fold its 26 files into a
+node, and a cycle through two of them would read as a self-edge and vanish.
 
     python3 tools/part-map.py                    # summary: parts, cycles, wrong-way sites
     python3 tools/part-map.py --edges            # every wrong-way site, by symbol
@@ -48,9 +51,6 @@ SRC = os.path.join(ROOT, "src")
 BASELINE = os.path.join(ROOT, "tools", "part-map-baseline.txt")
 SPLIT = {"content_site"}
 
-def _cs(names):
-    return " ".join("content_site::" + n for n in names.split())
-
 # Lowest first. Placements that differ from the review's first cut are marked,
 # each measured to remove wrong-way sites and add none (2026-11-20 (f)).
 PARTS = [
@@ -59,13 +59,13 @@ PARTS = [
      "cache_policy_rule file_types frame_counters watchdog_policy render_policy rebuild_attribution "
      "app_paths entity_ref embed obtained base "
      "peer_mode "  # a two-arm enum, used by base codecs; no dependencies
-     + _cs("format")),  # the site wire vocabulary; uses only `embed` (BR-20d-2)
+     "site_format"),  # the site wire vocabulary; uses only `embed` (BR-20d-2)
     ("adapters",
      "adapters "  # the part's own directory (P5): its mod.rs declares the members, nothing else
      "peers peers_worker writer_handle dispatch_handle window_watch remote_read composition "
      "inspect_router persistence event_log_writer access_log_store late_establish tree_children "
      "boot net capabilities multitab diagnostics watchdog frame_wedge boot_diagnostics build_id "
-     "idb_cleanup opfs_cleanup storage_durability tauri_ipc ops " + _cs("asset_store") + " "
+     "idb_cleanup opfs_cleanup storage_durability tauri_ipc ops asset_store "
      "connectors rendezvous transport_profiles reach_keeper peer_liveness reachability readiness "
      "connections connect_attempt dial_markers offer_attempt pull_attempt wake_probe peer_probe "
      "backend_auth peer_auth device_authorizations peer_supersession peer_registry "
@@ -75,9 +75,8 @@ PARTS = [
      "refresh_ledger"),  # D25's who-set-it record; no DOM, read by the site cache
     ("domain",
      "domain "  # the part's own directory (P5)
-     "content_site open_link open_target script_pin " + _cs(
-         "demo_content resolver signed_fetch origins named_site discovery foreign_cache http_poll cache "
-         "session_cache read render doc_css location embed prefs paths signed_root") + " "
+     "content_site "  # and every file under it, born in `domain/` (the publisher and the readers)
+     "open_link open_target script_pin "
      "share feed_disclosure "
      "publication_probe "  # *what does this peer publish*, read off its signed root: a product
                            # read the Registry Browser ships, ungated; "probe" is the network sense
@@ -85,11 +84,10 @@ PARTS = [
      "feed feed_body feed_compose feed_fetch feed_follows feed_gather feed_gatherers feed_ingest "
      "feed_mirror feed_peer feed_publish feed_read feed_route feed_tree "
      "apps program_host app_fs app_reach app_sandbox "
-     "publish_axes " + _cs("publish static_export registry_publish publish_layout ingest name_dispatch "
-                          "publish_writer")),  # the published tree's writer, not a probe (BR-20d-2)
+     "publish_axes"),
     ("shell",
      "shell "  # the part's own directory (P5)
-     "doctor monitor verification_ladder build_slots build_update chain_trace_cache event_log_cache "
+     "doctor monitor build_slots build_update chain_trace_cache event_log_cache "
      "window window_hydration window_order windowing_mode desk desks parcel tiling status_bar action "
      "selection_source session_config deployment_config user_themes "
      "selection roster window_index window_size tree_click "  # windowing code: uses Peers and WindowId
@@ -97,9 +95,8 @@ PARTS = [
     ("probes",
      "probes "  # the part's own directory (P5)
      "commit_probe same_pass_probe share_probe revision_probe crossimpl_feed share_crossimpl_fixture "
-     "feed_joint_fixture " + _cs(
-         "multi_device_sequence crossimpl_go crossimpl_go_live "
-         "crossimpl_reproducible_publish gpin4_joint_fixture")),
+     "feed_joint_fixture multi_device_sequence verification_ladder crossimpl_go crossimpl_go_live "
+     "crossimpl_reproducible_publish gpin4_joint_fixture"),
 ]
 RANK = {name: r for r, (name, _) in enumerate(PARTS) if name != "probes"}
 PART = {m: name for name, mods in PARTS for m in mods.split()}
@@ -219,7 +216,7 @@ PART_DIRS = {"base", "adapters", "domain", "shell", "probes"}
 
 
 def unit_of(rel):
-    """`content_site/publish.rs` → `content_site::publish`; `views/chat/mod.rs` → `views`;
+    """`domain/content_site/publish.rs` → `content_site::publish`; `views/chat/mod.rs` → `views`;
     `adapters/peers.rs` → `peers`; `adapters/mod.rs` → `adapters`."""
     parts = rel[:-3].split("/")
     if parts[-1] == "mod":
@@ -239,7 +236,7 @@ def target_of(path):
 
 
 def module_of(rel):
-    """`content_site/publish.rs` → `["content_site", "publish"]`; `lib.rs` → `[]`."""
+    """`domain/content_site/publish.rs` → `["content_site", "publish"]`; `lib.rs` → `[]`."""
     parts = rel[:-3].split("/")
     if parts[-1] in ("mod", "lib", "main"):
         parts = parts[:-1]

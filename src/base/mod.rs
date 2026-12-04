@@ -7,6 +7,9 @@
 //! wrong-way callers and nothing else (`PLAN-2026-11-20-a` P4).
 
 pub mod addr;
+// A spawned task's result, handed to the next frame: the app's spawned-task queues (P6).
+// Generic and uses nothing of ours, so it is base (REVIEW-2026-11-23-b §3.2).
+pub mod inbox;
 pub mod bytes;
 pub mod clock;
 pub mod deployment;
@@ -35,6 +38,11 @@ pub mod embed;
 pub mod obtained;
 pub mod percent;
 pub mod format;
+// The content-site WIRE vocabulary — manifest, page, nav, asset and their CBOR
+// codec. Moved out of `content_site` (P5): it uses only `embed`, and the
+// publisher, the readers and the asset store below the domain all speak it.
+// Not `base::format`, which is the CBOR pretty-printer above.
+pub mod site_format;
 #[cfg(feature = "measurement")]
 pub mod frame_counters;
 pub mod i18n;

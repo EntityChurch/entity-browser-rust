@@ -2720,10 +2720,10 @@ impl AppWindow {
 /// `{reason}`) — the recorded shape `app_files::Refusal::describe` uses, and
 /// the reason these are `// i18n-ignore`: a translated frame with the specific
 /// reason dropped is worse than one English clause.
-#[cfg(target_arch = "wasm32")]
 ///
 /// Since `B-72` both storage modes hold content, so this is reached only for a
 /// peer no arm routes.
+#[cfg(target_arch = "wasm32")]
 const WHY_THIS_ARM_HOLDS_NO_PAYLOAD: &str = concat!(
     "this peer has no storage this window can reach, so a release's ", // i18n-ignore
     "payload cannot be opened here", // i18n-ignore

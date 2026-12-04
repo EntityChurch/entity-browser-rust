@@ -9655,7 +9655,7 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
     // -- Phase 11: reload page, OPFS-backed state must persist --------
     //
     // The persistence acceptance test. With `enable_opfs: true` in
-    // InitParams (src/shell/app.rs new_wasm_worker), the worker host builds
+    // InitParams (src/shell/app/mod.rs new_wasm_worker), the worker host builds
     // its SDK against `OpfsStore` instead of the in-memory default.
     // After a page reload the same primary peer keypair is loaded
     // from localStorage, the worker re-attaches to the same OPFS root,
@@ -16434,7 +16434,7 @@ fn run_rekey_fixture(name: &str, out_dir: &str) {
     // tests ran first — i.e. it read as a flaky monolith, in a phase that has
     // nothing to do with re-keying. A fixture that reaches into shared state is
     // not entitled to be convenient about it.
-    let full = format!("content_site::publish::tests::{name}");
+    let full = format!("domain::content_site::publish::tests::{name}");
     let data_dir = std::env::temp_dir().join(format!("entity-rekey-fixture-{name}"));
     let _ = std::fs::create_dir_all(&data_dir);
     let out = fixture_cmd(&full, &["--ignored", "--exact"])
@@ -27075,7 +27075,7 @@ fn log_has(lines: &[String], needles: &[&str]) -> bool {
 // origin records a `source` marker and replaced boot's `put_if_absent` with
 // `origins::adopt_deployment_origin`, so a deployment that moves a peer to a new
 // CDN under a STABLE publisher identity can actually move a returning profile.
-// Four unit tests in `src/content_site/origins.rs` pin that function's decision
+// Four unit tests in `src/domain/content_site/origins.rs` pin that function's decision
 // table exactly. **None of them tests that boot calls it** — and "a correct
 // mechanism plus a consumer free to skip it" is the precise shape D24 was
 // ratified over, one layer down. So this gate asserts the sequence, on the
@@ -30942,7 +30942,7 @@ fn stage_gathered_feed_spa(
     // entitled to be convenient about it.
     let data_dir = std::env::temp_dir().join("entity-gathered-feed-fixture");
     let _ = std::fs::create_dir_all(&data_dir);
-    let full = "content_site::publish::tests::emit_gathered_feed_fixture";
+    let full = "domain::content_site::publish::tests::emit_gathered_feed_fixture";
     let out = fixture_cmd(full, &["--ignored", "--exact"])
         .env("ENTITY_DATA_DIR", &data_dir)
         .env("ENTITY_GATHER_OUT", &root)
@@ -31315,7 +31315,7 @@ fn stage_published_feed_spa(
 
     let data_dir = std::env::temp_dir().join("entity-published-feed-fixture");
     let _ = std::fs::create_dir_all(&data_dir);
-    let full = "content_site::publish::tests::emit_published_feed_fixture";
+    let full = "domain::content_site::publish::tests::emit_published_feed_fixture";
     let out = fixture_cmd(full, &["--ignored", "--exact"])
         .env("ENTITY_DATA_DIR", &data_dir)
         .env("ENTITY_PUBLISHED_FEED_OUT", &root)
@@ -32060,7 +32060,7 @@ fn stage_registry_walk_spa(
 
     let data_dir = std::env::temp_dir().join("entity-registry-walk-fixture");
     let _ = std::fs::create_dir_all(&data_dir);
-    let full = "content_site::registry_publish::tests::emit_registry_walk_fixture";
+    let full = "domain::content_site::registry_publish::tests::emit_registry_walk_fixture";
     let out = fixture_cmd(full, &["--ignored", "--exact"])
         .env("ENTITY_DATA_DIR", &data_dir)
         .env("ENTITY_REGISTRY_WALK_OUT", &root)
@@ -34101,6 +34101,52 @@ fn attributed_value(line: &str) -> Option<&str> {
     Some(rest.split(';').next().unwrap_or(rest).trim())
 }
 
+/// The status bar's gauges, probed: how many sparks, and whether the three
+/// counts are there. Shared by the two gauge gates below.
+const GAUGE_SPARKS: &str = r#"
+    var host = document.getElementById('mode-display');
+    if (!host) return { present: false };
+    return {
+        present: true,
+        sparks: host.querySelectorAll('.status-spark').length,
+        counts: host.querySelectorAll('[data-seg="windows"],[data-seg="peers"],\
+[data-seg="durability"]').length
+    };
+"#;
+/// Set the gauge checkbox to `want` and fire the change the model listens for.
+const GAUGE_SET: &str = r#"
+    var [want] = arguments;
+    var layer = document.getElementById('dom-layer');
+    if (!layer) return 'no-dom-layer';
+    var root = layer.shadowRoot || layer;
+    var cb = root.querySelector('input[data-field="status_gauges"]');
+    if (!cb) return 'no-checkbox';
+    if (cb.checked === want) return 'already';
+    cb.checked = want;
+    cb.dispatchEvent(new Event('change', { bubbles: true }));
+    return 'set';
+"#;
+
+/// Poll for a spark count rather than sleeping a fixed budget: the setting is
+/// re-read once a second and the sampler rolls once a second, so the round
+/// trip is ~2s and a fixed settle is a threshold nobody earned.
+async fn wait_gauge_sparks(
+    client: &Client,
+    probe: &str,
+    want_any: bool,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let mut last = serde_json::Value::Null;
+    for _ in 0..40 {
+        last = client.execute(probe, vec![]).await?;
+        let n = last["sparks"].as_u64().unwrap_or(0);
+        if (n > 0) == want_any {
+            return Ok(last);
+        }
+        sleep(Duration::from_millis(250)).await;
+    }
+    Ok(last)
+}
+
 /// **The gauge switch turns them OFF and BACK ON** — the settings toggle,
 /// end to end, through the real checkbox.
 ///
@@ -34128,50 +34174,6 @@ fn attributed_value(line: &str) -> Option<&str> {
 #[tokio::test]
 async fn the_gauge_switch_turns_them_off_and_back_on(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    const SPARKS: &str = r#"
-        var host = document.getElementById('mode-display');
-        if (!host) return { present: false };
-        return {
-            present: true,
-            sparks: host.querySelectorAll('.status-spark').length,
-            counts: host.querySelectorAll('[data-seg="windows"],[data-seg="peers"],\
-[data-seg="durability"]').length
-        };
-    "#;
-    // Set the checkbox to `want` and fire the change the model listens for.
-    const SET: &str = r#"
-        var [want] = arguments;
-        var layer = document.getElementById('dom-layer');
-        if (!layer) return 'no-dom-layer';
-        var root = layer.shadowRoot || layer;
-        var cb = root.querySelector('input[data-field="status_gauges"]');
-        if (!cb) return 'no-checkbox';
-        if (cb.checked === want) return 'already';
-        cb.checked = want;
-        cb.dispatchEvent(new Event('change', { bubbles: true }));
-        return 'set';
-    "#;
-
-    // Poll for a spark count rather than sleeping a fixed budget: the setting
-    // is re-read once a second and the sampler rolls once a second, so the
-    // round trip is ~2s and a fixed settle is a threshold nobody earned.
-    async fn wait_sparks(
-        client: &Client,
-        probe: &str,
-        want_any: bool,
-    ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-        let mut last = serde_json::Value::Null;
-        for _ in 0..40 {
-            last = client.execute(probe, vec![]).await?;
-            let n = last["sparks"].as_u64().unwrap_or(0);
-            if (n > 0) == want_any {
-                return Ok(last);
-            }
-            sleep(Duration::from_millis(250)).await;
-        }
-        Ok(last)
-    }
-
     let (client, _server) = setup().await?;
     client.set_window_size(1400, 900).await?;
     let url = format!("http://localhost:{}/?log=trace", http_server_port());
@@ -34181,7 +34183,7 @@ async fn the_gauge_switch_turns_them_off_and_back_on(
         wait_for_boot(&client, BOOT_BUDGET_MS).await?;
 
         // ── ROW 1 — on by default, and really gauging ───────────────────────
-        let on = wait_sparks(&client, SPARKS, true).await?;
+        let on = wait_gauge_sparks(&client, GAUGE_SPARKS, true).await?;
         assert!(
             on["sparks"].as_u64().unwrap_or(0) > 0,
             "VACUOUS: no gauge ever appeared, so there is nothing for a switch \
@@ -34192,7 +34194,7 @@ async fn the_gauge_switch_turns_them_off_and_back_on(
 
         // ── ROW 2 — the checkbox exists and turns them off ──────────────────
         spawn_window_labeled(&client, "+ Settings").await?;
-        let set = client.execute(SET, vec![false.into()]).await?;
+        let set = client.execute(GAUGE_SET, vec![false.into()]).await?;
         assert_eq!(
             set.as_str().unwrap_or(""),
             "set",
@@ -34200,7 +34202,7 @@ async fn the_gauge_switch_turns_them_off_and_back_on(
              `input[data-field=status_gauges]`, so the switch this gate is about \
              is not reachable by a person."
         );
-        let off = wait_sparks(&client, SPARKS, false).await?;
+        let off = wait_gauge_sparks(&client, GAUGE_SPARKS, false).await?;
         assert_eq!(
             off["sparks"].as_u64().unwrap_or(0),
             0,
@@ -34215,18 +34217,18 @@ async fn the_gauge_switch_turns_them_off_and_back_on(
         );
 
         // ── ROW 3 — AND BACK ON. This is the row the one-way bug reds. ──────
-        let set = client.execute(SET, vec![true.into()]).await?;
+        let set = client.execute(GAUGE_SET, vec![true.into()]).await?;
         assert_eq!(
             set.as_str().unwrap_or(""),
             "set",
             "could not re-check the gauge setting: {set:?}"
         );
-        let back = wait_sparks(&client, SPARKS, true).await?;
+        let back = wait_gauge_sparks(&client, GAUGE_SPARKS, true).await?;
         assert!(
             back["sparks"].as_u64().unwrap_or(0) > 0,
             "THE SWITCH IS ONE-WAY: the gauges went off and never came back. \
              The preference re-read is gated on something the preference itself \
-             switches off — check what signal drives `sync_status_gauge_hold` \
+             switches off — check what signal drives `Status::sync_gauge_hold` \
              and whether that signal survives the sampler going dormant. \
              Probe: {back}"
         );
@@ -34244,6 +34246,128 @@ async fn the_gauge_switch_turns_them_off_and_back_on(
          counts never move."
     );
     Ok(())
+}
+
+/// ⭐ **A stored gauges-OFF survives a reload** — the status bar's half of the
+/// standing `settings/ui` subscription (`App::app_settings_watch`), gated the way
+/// [`stored_windowing_mode_survives_reload_scenario`] gates the windowing mode.
+///
+/// **Measured 2026-11-23 (P6 audit), and it is the DIRECT arm that reads a
+/// default.** On a warm boot the gauge preference's first-frame read answered
+/// the default, **on**, on Direct (the stored entity was not readable yet), and
+/// already answered **off** on Worker (the subscription's snapshot had seeded
+/// the mirror before frame 1). So what keeps a stored OFF off is the re-read
+/// after the first frame: today `settings_recheck_due`'s 1 Hz clock. A falsifier
+/// that dropped every `settings/ui` dirty flag for the first 800 ms and re-read
+/// only on a flag reded the Direct arm here and left Worker green, which is why
+/// the trigger stayed a clock: no signal is guaranteed to follow the cold read.
+///
+/// **Every window is closed before the reload**, for the windowing gate's
+/// reason: a restored Settings window subscribes `settings/ui` itself and
+/// masks the defect under test.
+async fn stored_gauges_off_survives_reload_scenario(
+    label: &str,
+    query: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (client, _server) = setup().await?;
+    client.set_window_size(1400, 900).await?;
+    let url = format!("http://localhost:{}/{query}", http_server_port());
+
+    let r = async {
+        client.goto(&url).await?;
+        wipe_all_storage(&client).await?;
+        client.goto(&url).await?;
+        wait_for_boot(&client, 30_000).await?;
+
+        let log = capture_log(&client).await?;
+        let want_arm =
+            if query.contains("worker=1") { "DurableWorker" } else { "DurableDirectIdb" };
+        assert!(
+            log.iter().any(|l| l.contains(want_arm)),
+            "[{label}] this run must boot on the {want_arm} arm"
+        );
+        assert!(
+            log.iter().any(|l| l.contains("app settings: standing subscription registered")),
+            "[{label}] boot took no standing subscription on the settings entity"
+        );
+
+        // Anti-vacuity: the cold default is ON and really gauging, or "no
+        // sparks after the reload" below would hold for any reason at all.
+        let on = wait_gauge_sparks(&client, GAUGE_SPARKS, true).await?;
+        assert!(
+            on["sparks"].as_u64().unwrap_or(0) > 0,
+            "[{label}] VACUOUS: no gauge appeared on a cold boot. Probe: {on}"
+        );
+
+        spawn_window_labeled(&client, "+ Settings").await?;
+        let set = client.execute(GAUGE_SET, vec![false.into()]).await?;
+        assert_eq!(set.as_str().unwrap_or(""), "set", "[{label}] could not uncheck the gauges");
+        let off = wait_gauge_sparks(&client, GAUGE_SPARKS, false).await?;
+        assert_eq!(
+            off["sparks"].as_u64().unwrap_or(0),
+            0,
+            "[{label}] staging: the gauges are still drawn after switching them off. Probe: {off}"
+        );
+
+        let closed = close_all_windows(&client).await?;
+        assert!(closed > 0, "[{label}] closed no windows before the reload");
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        let still_open = open_window_headers(&client).await?;
+        assert!(
+            still_open.is_empty(),
+            "[{label}] a window survived the close sweep: {still_open:?} — one that \
+             subscribes the settings prefix would mask the defect under test"
+        );
+
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        client.goto(&url).await?;
+        wait_for_boot(&client, 30_000).await?;
+
+        // Sample for four seconds. A gauge needs a second of history to draw,
+        // so a default left standing shows a spark well inside this window;
+        // ONE spark in any sample is the failure, not the last sample's count.
+        let mut worst = serde_json::Value::Null;
+        let mut seen_bar = false;
+        for _ in 0..16 {
+            let p = client.execute(GAUGE_SPARKS, vec![]).await?;
+            seen_bar |= p["counts"].as_u64().unwrap_or(0) == 3;
+            if p["sparks"].as_u64().unwrap_or(0) > 0 {
+                worst = p;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        assert!(
+            worst.is_null(),
+            "[{label}] the stored gauges-OFF did not survive the reload: a gauge was drawn \
+             after the warm boot. The first-frame read can answer the default (measured on \
+             Direct), and only the re-read after it corrects it — check what drives \
+             `Status::sync_gauge_hold` after the first frame. Probe: {worst}"
+        );
+        assert!(seen_bar, "[{label}] VACUOUS: the status bar never drew its three counts");
+        println!("  [{label}] gauges off before the reload stayed off after it, counts drawn");
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+
+    client.close().await.ok();
+    r
+}
+
+/// The Worker arm: its first read was already right when measured (the
+/// snapshot seeds the mirror before frame 1), so this row holds that ordering.
+#[tokio::test(flavor = "current_thread")]
+async fn a_stored_gauges_off_survives_a_reload_on_the_worker_arm(
+) -> Result<(), Box<dyn std::error::Error>> {
+    stored_gauges_off_survives_reload_scenario("gauges[worker]", "?log=trace&worker=1").await
+}
+
+/// ⭐ The Direct arm: the arm whose first read answers the default, so the row
+/// that reds when the re-read after it goes (measured, above).
+#[tokio::test(flavor = "current_thread")]
+async fn a_stored_gauges_off_survives_a_reload_on_the_direct_arm(
+) -> Result<(), Box<dyn std::error::Error>> {
+    stored_gauges_off_survives_reload_scenario("gauges[direct]", "?log=trace").await
 }
 
 /// **The status bar is a row of segments, and the gauges are live** —

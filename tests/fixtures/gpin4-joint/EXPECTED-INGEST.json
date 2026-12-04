@@ -1,5 +1,5 @@
 {
-  "_comment": "COMPUTED by entity-browser-rust's ingest from source/. Not hand-editable. This is OUR answer to G-PIN-4's first link, not the agreed one — a divergence here is routed, not corrected. See the module doc on src/content_site/gpin4_joint_fixture.rs.",
+  "_comment": "COMPUTED by entity-browser-rust's ingest from source/. Not hand-editable. This is OUR answer to G-PIN-4's first link, not the agreed one — a divergence here is routed, not corrected. See the module doc on src/probes/gpin4_joint_fixture.rs.",
   "bindings": {
     "assets/figures/big.svg": "00e0660d3283ac6f307b7c1b0a301120e9a78eb53165f16318226c757cbfbfbf98",
     "manifest": "0001924c4e9ab4a9a9cc190e924a5ff7753eadc7c6edaeb1d0ece9d453c3ee4bc0",

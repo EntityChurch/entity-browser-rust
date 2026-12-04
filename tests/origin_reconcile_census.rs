@@ -27,8 +27,8 @@ const ADOPT: &str = "adopt_deployment_origin(";
 const UNNAME: &str = "unname_withdrawn_origins(";
 
 fn app_source() -> String {
-    std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/shell/app.rs"))
-        .expect("src/shell/app.rs is readable from the test's manifest dir")
+    std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/shell/app/boot.rs"))
+        .expect("src/shell/app/boot.rs is readable from the test's manifest dir")
 }
 
 /// Every non-test call of the adopt has an un-name in the same function body.
@@ -76,14 +76,14 @@ fn the_boot_that_adopts_declared_origins_also_un_names_withdrawn_ones() {
         Ok((adopts, unnames)) => {
             println!("  origin reconcile: {adopts} adopt site(s), {unnames} un-name site(s)");
         }
-        Err(e) => panic!("src/shell/app.rs: {e}"),
+        Err(e) => panic!("src/shell/app/boot.rs: {e}"),
     }
 }
 
 /// **The census's own falsifier — both directions, on synthetic input.**
 ///
 /// Run against strings rather than the real file, so it keeps meaning something
-/// when `src/shell/app.rs` is correct. A census that only ever sees a passing input
+/// when `src/shell/app/boot.rs` is correct. A census that only ever sees a passing input
 /// has never demonstrated it can fail.
 #[test]
 fn the_census_catches_an_unpaired_adopt_and_a_reversed_order() {

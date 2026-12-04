@@ -1,6 +1,6 @@
 //! Entity formats for the embedded-app (games) convention.
 //!
-//! Mirrors `content_site::format`: each type is a thin CBOR wrapper over an
+//! Mirrors `site_format` (the content-site vocabulary): each type is a thin CBOR wrapper over an
 //! [`Entity`] with a stable `app/...` type tag, a lossy `from_entity` returning
 //! a default on garbage, and a deterministic `to_entity` (so identical bundles
 //! content-address to the same store blob and dedup).

@@ -38,7 +38,11 @@ const DIRECT_PEER_CONTEXT_ALLOWED: &[&str] = &[
 /// Files allowed to call `Peers::direct_peer_shared` (Direct-only
 /// `PeerShared`). All primary-bootstrap / engine-startup, `Option`-handled.
 const DIRECT_PEER_SHARED_ALLOWED: &[&str] = &[
-    "src/shell/app.rs",                 // engine startup + fetch wiring (primary)
+    // `handle_connect_peer`'s post-connect remote type fetch, Direct arm only
+    // (Worker goes through the proxy): `make_execute_fn` at `PeerRoot`, which is
+    // P7's owner road. Moved here from app/mod.rs with the method (P6); the old
+    // reason, "engine startup + fetch wiring", had outlived the engine half.
+    "src/shell/app/connectivity.rs",
     "src/shell/views/shell/model.rs",   // shell native ws-listen test/server path
 ];
 
@@ -149,7 +153,7 @@ fn direct_peer_shared_callers_are_budgeted() {
 const KERNEL_REACH: &[&str] = &[".peer_shared(", ".shared()", "content_store.put(", "location_index."];
 const KERNEL_REACH_ALLOWED: &[&str] = &[
     "src/adapters/peers.rs",                    // the roads' home: boot starts the engines (`start_engines`)
-    "src/content_site/signed_root.rs", // native `publish` only: the publisher signs its own root on its own peer
+    "src/domain/content_site/signed_root.rs", // native `publish` only: the publisher signs its own root on its own peer
     "src-tauri/src/lib.rs",            // the desktop node's boot starts its engines
 ];
 

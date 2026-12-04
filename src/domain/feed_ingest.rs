@@ -61,9 +61,9 @@
 //! stop.
 //!
 //! ⚠ That function is called `asset_store::stage` and lives under
-//! `content_site/`, and neither is a site concern — it is EMBED §3's chunker
+//! `domain/content_site/`, and neither is a site concern — it is EMBED §3's chunker
 //! wearing the name of its first caller. `AGENTS.md` already records that the
-//! transport and content layers under `content_site/` are misnamed; this is one
+//! transport and content layers under `domain/content_site/` are misnamed; this is one
 //! more instance and deliberately **not** fixed by writing a second chunker.
 
 // Native-only, for [`crate::content_site::ingest`]'s two reasons: a publisher
@@ -78,8 +78,8 @@ use std::sync::Arc;
 use entity_entity::Entity;
 use entity_store::{ContentStore, MemoryContentStore};
 
-use crate::content_site::asset_store;
-use crate::content_site::format::AssetPayload;
+use crate::asset_store;
+use crate::site_format::AssetPayload;
 use crate::embed::{EmbedData, EmbedNode, EmbedPayload};
 use crate::feed::{entry_key, FeedEntry};
 use crate::peers::Peers;

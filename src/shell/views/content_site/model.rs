@@ -2066,7 +2066,7 @@ mod tests {
             .iter()
             .find(|(slug, _)| slug == "document")
             .expect("the demo site seeds a `document` page");
-        assert_eq!(page.format, crate::content_site::format::HTML_PAGE_FORMAT);
+        assert_eq!(page.format, crate::site_format::HTML_PAGE_FORMAT);
         assert!(
             matches!(
                 crate::content_site::render_page(&page.format, &page.body),

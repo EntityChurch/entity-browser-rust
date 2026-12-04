@@ -364,7 +364,7 @@ theme consts in `theme_tokens.rs`. If this app ever grows an in-app
   style) and `src/shell/dom/site_directory.rs` (the directory rail rows).
 
 **Intentionally raw (NOT bugs — documented decisions):**
-- **Emitted static-export CSS** — `src/content_site/static_export.rs`
+- **Emitted static-export CSS** — `src/domain/content_site/static_export.rs`
   `page_css()` + the demo SVG. Published sites carry their **own** palette
   to *other people's* browsers with no runtime token layer — but since the
   S-T1 reconciliation the emitted literals are **derived** from the same
@@ -473,7 +473,7 @@ When adding or changing any style, it goes in exactly one place:
 | **`src/base/theme_tokens.rs`** | color/font/scheme **values**: the `THEMES` registry, `SITE_TOKENS`, `STATUS_*`. The only file where a themable value is *defined*. | selectors, layout, widget styles |
 | **`src/shell/dom/style.rs`** (`DOM_STYLES`) | chrome **layout classes** for the shadow root: window frames, palette, grid/flex scaffolding, responsive rules — things addressed by *class*. | color literals (reference `var(--token, #literal)`), per-widget one-offs |
 | **`src/shell/dom/theme.rs`** | shared **widget-level inline-style consts** (`BTN_*`, `INPUT`, `SELECT`, `TREE_*`, the `SP_*` spacing scale) consumed by `dom/components.rs` atoms and views. | new colors (tokens only), window-specific styles |
-| **`src/content_site/doc_css.rs`** | the **content-document** rules (`.cs-doc` family) — one table rendering the live overlay/preview form AND the exporter's frozen form. | chrome styles of any kind |
+| **`src/domain/content_site/doc_css.rs`** | the **content-document** rules (`.cs-doc` family) — one table rendering the live overlay/preview form AND the exporter's frozen form. | chrome styles of any kind |
 
 **Views hold only bespoke, fully-tokenized one-offs** — a style that is
 genuinely singular to that window, with every color a

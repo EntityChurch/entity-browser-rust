@@ -33,8 +33,8 @@ import sys
 from pathlib import Path
 
 DOC = Path("docs/architecture/specs/REFERENCE-PUBLISHING-PIPELINE.md")
-SRC = Path("src/content_site/publish.rs")
-CONTENT_SITE = Path("src/content_site")
+SRC = Path("src/domain/content_site/publish.rs")
+CONTENT_SITE = Path("src/domain/content_site")
 
 # The flag table lives between these two anchors. Scoped rather than
 # document-wide because flags are named in prose elsewhere in the file (§5, §7),
@@ -134,22 +134,26 @@ def main() -> None:
         )
 
     # The file count the document claims about itself.
+    # A glob of a directory that moved is EMPTY, not an error — and an empty count
+    # read as a real one (2026-11-23, P5). Absence is a red, never a zero.
+    if not CONTENT_SITE.is_dir():
+        fail(f"{CONTENT_SITE} is not a directory — the pipeline moved; point CONTENT_SITE at its home")
     actual_files = len(list(CONTENT_SITE.glob("*.rs")))
-    m = re.search(r"`src/content_site/`\s*\(\*\*(\d+) files\*\*", doc)
+    m = re.search(r"`src/domain/content_site/`\s*\(\*\*(\d+) files\*\*", doc)
     if not m:
         fail(
-            "§8's `src/content_site/` file-count claim is not in the expected "
+            "§8's `src/domain/content_site/` file-count claim is not in the expected "
             "form '(**N files** as of YYYY-MM-DD)' — it drifted or was reworded"
         )
     claimed = int(m.group(1))
     if claimed != actual_files:
         fail(
-            f"§8 claims src/content_site/ has {claimed} files; it has {actual_files}"
+            f"§8 claims src/domain/content_site/ has {claimed} files; it has {actual_files}"
         )
 
     print(
         f"publish-doc-check: OK — flag table matches publish.rs exactly "
-        f"({len(real)} flags), src/content_site/ file count {actual_files} agrees. "
+        f"({len(real)} flags), src/domain/content_site/ file count {actual_files} agrees. "
         f"NOTE: prose is NOT checked — the model statement, the 'deferred' rows and "
         f"the §4 dist/ layout can still go stale without failing this gate."
     )

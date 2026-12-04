@@ -2677,7 +2677,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   recording. **Any new surface naming a registry calls `pinned_registry()`; none keeps a slot.**
 - **A static publish carries a SIGNED ROOT now, and two of its shapes will bite you.** `make
   site` / `entity-browser publish` emits the HAMT trie closure plus a signed
-  `system/peer/published-root` (`src/content_site/signed_root.rs`, B14), so a consumer pins the
+  `system/peer/published-root` (`src/domain/content_site/signed_root.rs`, B14), so a consumer pins the
   publisher key and the *origin becomes untrusted*. Two things that are not obvious:
   **(1) trie interior nodes appear in NO location-index listing** — they are reachable only by
   hash from the signed root, so any projector that enumerates bindings emits a tree that cannot
@@ -2742,7 +2742,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   asserts (the §3.3a tree path), `manifest_url_prefix` says **where to GET it**, and
   `{origin}/manifest` is as conformant as `{origin}/{peer}/system/peer/published-root`. Ours derived
   it by convention, so the first real cross-impl run — workbench-go's fixture, vendored at
-  `tests/fixtures/crossimpl-go-site/`, walked by `src/content_site/crossimpl_go.rs` — **failed at
+  `tests/fixtures/crossimpl-go-site/`, walked by `src/probes/crossimpl_go.rs` — **failed at
   hop 0**, hiding every surface the two arms *do* agree on (content sharding, the bare-hashable body,
   the two-hop signature keyed on the published-root entity — all three confirmed once the door
   opened). `publish_layout.rs` reads the profile now; the convention survives **only** as a named
@@ -2782,7 +2782,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   the peer-id segment, so it was `ENOENT` on a file sitting right beside us — invalidated by a shared
   dependency bump, with neither side's code changing. The prediction was right about the *location*
   and stale about the *mechanism*; that is the argument for running it, not for reading harder.
-- **Consuming a signed root is a PUMP, and it needs a session — `src/content_site/signed_fetch.rs`
+- **Consuming a signed root is a PUMP, and it needs a session — `src/domain/content_site/signed_fetch.rs`
   (B15).** `PublishedRootClient::resolve` is sync and `fetch()` is async, with no async twin
   upstream, so the walk is *driven*: resolve → collect misses → await → resolve again,
   terminating because each round either resolves or strictly grows the cache. Three traps, each
@@ -2803,7 +2803,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   first page, 2 for the second**.
 - **A registry is the same emitter at different keys — `entity-browser registry` (B16a).** Signed
   `name → peer-id` bindings plus a signed root over the registry's own tree
-  (`src/content_site/registry_publish.rs`); §7.4's *"the registry is itself a coral reef"*. Three
+  (`src/domain/content_site/registry_publish.rs`); §7.4's *"the registry is itself a coral reef"*. Three
   rules learned on it: **the registry has its OWN durable identity** (`{ENTITY_DATA_DIR}/registry/`,
   not `publish/`) — a consumer pins name-issuer and content-publisher independently, and one key
   doing both means trusting a name-issuer to also be the thing it names; **the by-name index is
@@ -3204,7 +3204,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   `parse_registry_args` was rewritten for, and the reason an exit-code test cannot tell a good
   refusal from a misleading one.
 - **The full naming path is one call now — and a peer-id IS the pin.**
-  `src/content_site/named_site.rs::resolve_name` walks a pinned registry's **signed root** to
+  `src/domain/content_site/named_site.rs::resolve_name` walks a pinned registry's **signed root** to
   `binding/by-name/{name}`, checks `binding.name` (arch D1), refuses a null TTL (D3), probes the
   §6a.6 revocation key inside the signed tree, and hands back a peer-id plus `NameEvidence`
   saying what was checked. `make federation` stands the whole thing up locally (N domains + a
@@ -3271,7 +3271,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   moves, and let `GUIDE-DEPLOYMENT-AND-CONFIGURATION.md` stay authoritative for the `make site`
   knob table (the guide cross-references it rather than restating it).
 - **A `SignedSession` must outlive the call, and it is keyed on the PUBLISHER — never on
-  `(publisher, origin)`.** `src/content_site/session_cache.rs`. The `seq` floor lives in the session,
+  `(publisher, origin)`.** `src/domain/content_site/session_cache.rs`. The `seq` floor lives in the session,
   so a client per fetch lets an origin roll a site back *page by page* while every signature and hash
   still verifies; and keying on the origin hands a hostile **mirror** a fresh floor of zero by
   serving the same tree from a second URL — the same rollback wearing a hostname. One session per
@@ -3291,7 +3291,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   ruling, and a pin is explicit and fail-closed until then. When wiring a name-bar or the site
   window, extend this verb's path rather than re-deriving the two hops.
 - **`name_format_dispatch`: the catch-all is safe or not depending on the BACKEND, not the glob —
-  and our resolve never puts the name on the wire.** `src/content_site/name_dispatch.rs`, proposed in
+  and our resolve never puts the name on the wire.** `src/domain/content_site/name_dispatch.rs`, proposed in
   `PROPOSAL-NAME-FORMAT-DISPATCH-DEFAULTS-AND-THE-NAME-BLIND-BACKEND.md` (ours to draft, arch's to
   ratify). Two landed statements point opposite ways: `GUIDE-RESOLUTION` §6.1 wants bare `alice` to
   route via `*` to *"local-name, then default registry"*, while `EXTENSION-REGISTRY` §4.1 step 2
@@ -3814,7 +3814,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   said "neither is ours to fix" and was correct; it went stale the same week, and a seat acting on
   it would have widened a sandbox or vendored MathJax to solve a problem that no longer exists.
 - **THE STATIC EXPORT FLATTENED EVERY NESTED NAV INTO ONE ROW, AND THE MARKUP WAS NEVER THE
-  PROBLEM — `page_css`, `src/content_site/static_export.rs`.** Reported from the outside as *"the
+  PROBLEM — `page_css`, `src/domain/content_site/static_export.rs`.** Reported from the outside as *"the
   menu items just shoot off like every item across the top — it's a mess"*. `render_nav_items`
   has always emitted a correct tree (a child `<ul>` nested inside its parent's `<li>`); the
   stylesheet had `.site-nav ul` **and** `.site-nav li` both `display:flex` **unscoped by depth**,
@@ -5217,7 +5217,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   target and there is **no `rustfmt.toml`**, so it applies stock defaults to a tree that has never
   had them applied. One `cargo fmt` inside the build container, run to tidy ~40 edited lines in one
   file, rewrote the whole repository; recovered with `git checkout -- .` and the edits replayed from
-  a script. **`src/content_site/publish.rs` alone is a 790-line rustfmt delta at rest** — so even
+  a script. **`src/domain/content_site/publish.rs` alone is a 790-line rustfmt delta at rest** — so even
   the single-file spelling (`rustfmt <path>`) buries a change in unrelated churn.
   ⇒ **Wrap the lines you lengthened by hand.** Nothing gates formatting: `make lint` runs clippy,
   which does not check it. **Check before you believe the diff you are about to commit**
@@ -6465,7 +6465,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
     process or filesystem. That is §1b's *"two implementations on one chain"* clause discharged, and
     it is the first time anything in this tree has walked a **live** foreign signed root (the
     workbench-go gate is a vendored directory; `e2e-federation` is our emitter both ends).
-    `src/content_site/crossimpl_go_live.rs`; receipts `ROUTING-2026-08-20-h`, `-i`, `-j`.
+    `src/probes/crossimpl_go_live.rs`; receipts `ROUTING-2026-08-20-h`, `-i`, `-j`.
     - **IT WAS RED TWICE FIRST, AND THE SECOND RED IS THE ONE TO REMEMBER.** (1) `cd8564a` signed a
       literal `root_hash` (`digest[i] = 0xC0 + i`) the origin 404'd → `IncompleteWalk`. (2) `ec30e96`
       served a **real, verifying root that committed to nothing** — an empty CHAMP node

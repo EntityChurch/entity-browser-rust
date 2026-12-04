@@ -1425,7 +1425,7 @@ mod tests {
     /// evaluates `boot_load`'s own check.
     ///
     /// Why no gate caught it: `"targets a peer that no longer exists"` appears
-    /// in `src/shell/app.rs` and **nowhere in `tests/`**, and the declared path
+    /// in `src/shell/app/mod.rs` and **nowhere in `tests/`**, and the declared path
     /// (`deployment_config.rs` writing the sentinel) takes the arm that works,
     /// so every fixture and every fresh profile missed it.
     #[test]
@@ -1592,7 +1592,7 @@ mod tests {
         // as a target). A cached manifest physically in my store + its origin,
         // with NO async index refresh (plain #[test] = no runtime → the refresh
         // task is dropped), must still surface via the direct scan union.
-        use crate::content_site::format::SiteManifest;
+        use crate::site_format::SiteManifest;
         use crate::content_site::{origins, paths};
         let pm = pm();
         let pid = pm.system_peer_id().to_string();

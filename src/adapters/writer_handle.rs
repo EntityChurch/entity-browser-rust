@@ -299,7 +299,7 @@ impl WriterHandle {
                 return ClosureLoad::Unreadable;
             }
         };
-        let chunks = crate::content_site::asset_store::chunk_hashes_of(&blob_entity).unwrap_or_default();
+        let chunks = crate::asset_store::chunk_hashes_of(&blob_entity).unwrap_or_default();
         let mut out = Vec::with_capacity(chunks.len() + 1);
         out.push(blob_entity);
         for ch in &chunks {
@@ -334,7 +334,7 @@ impl WriterHandle {
             return false;
         }
         match self.content_get(blob) {
-            Some(blob_entity) => crate::content_site::asset_store::chunk_hashes_of(&blob_entity)
+            Some(blob_entity) => crate::asset_store::chunk_hashes_of(&blob_entity)
                 .is_ok_and(|chunks| chunks.iter().all(|h| self.content_has(h))),
             None => true,
         }
@@ -355,7 +355,7 @@ impl WriterHandle {
         let Ok(Some(blob_entity)) = self.content_load(blob).await else {
             return true;
         };
-        let Ok(chunks) = crate::content_site::asset_store::chunk_hashes_of(&blob_entity) else {
+        let Ok(chunks) = crate::asset_store::chunk_hashes_of(&blob_entity) else {
             return true;
         };
         for ch in &chunks {

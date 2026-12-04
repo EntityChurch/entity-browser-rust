@@ -2,9 +2,9 @@
 //! them — share, files, feed, apps and programs. It may use `adapters` and `base`, never the shell.
 //!
 //! Moved from the crate root, comments and all (`PLAN-2026-11-20-a` P5). `main.rs` re-exports
-//! each (`pub(crate) use domain::x`), so every `crate::x` path still names it. `content_site` is
-//! domain too but stays at the root for now: its files span four parts (`format` is base,
-//! `asset_store` adapters, the cross-impl fixtures probes), and a part's directory holds one part.
+//! each (`pub(crate) use domain::x`), so every `crate::x` path still names it. `content_site` moved
+//! last, after its files that belong elsewhere left it: `format` is `base::site_format`,
+//! `asset_store` is in `adapters`, and the five cross-impl fixtures are in `probes`.
 
 // An app's declared network reach and the per-frame content-security policy
 // derived from what was granted — the enforcement half of
@@ -17,6 +17,7 @@ pub mod app_sandbox;
 // `app_reach` because it is a fact about the HTML tokenizer, validated against
 // the publisher's own lockdown policies, not a fact about a grant.
 pub mod script_pin;
+pub mod content_site;
 pub mod apps;
 // The browser's serving side of a file transfer (`system/content` + an offer
 // manifest). Staged: the native proof and the window wiring land together with

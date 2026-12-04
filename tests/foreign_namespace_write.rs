@@ -5,7 +5,7 @@
 //! universal paths (V7 §1.4 Category A):
 //!
 //! - a **cached foreign content site** at `/{them}/sites/{S}/…`
-//!   (`src/content_site/paths.rs`, written by `src/content_site/discovery.rs`'s
+//!   (`src/domain/content_site/paths.rs`, written by `src/domain/content_site/discovery.rs`'s
 //!   `warm_peer_sites` and by the resolver's cache-on-read),
 //! - a **chat delivery mirror** at `/{them}/app/chat/{conv}/messages/…`
 //!   (`src/shell/views/chat/delivery.rs` — both the `follow(Payload)` reactive path

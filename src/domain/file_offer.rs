@@ -84,7 +84,7 @@ pub const NAMESPACE: &str = "files";
 /// 256 KiB, chosen for one-shot transfer and inherited by the Files hub through
 /// [`ingest_into`]: a person's files shared no chunk with anything else, and an
 /// edit in the middle of a file moved every chunk after it.
-pub const CHUNK_TARGET: usize = crate::content_site::format::CANONICAL_CHUNK_SIZE;
+pub const CHUNK_TARGET: usize = crate::site_format::CANONICAL_CHUNK_SIZE;
 
 /// Chunks asked for per `system/content:get`. Four at the 1 MiB target keeps a
 /// reply near ~4 MiB (8 MiB at the 2 MiB max), well inside the 16 MiB frame

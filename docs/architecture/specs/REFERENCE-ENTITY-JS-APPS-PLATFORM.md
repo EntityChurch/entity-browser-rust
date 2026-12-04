@@ -278,7 +278,7 @@ below — now unblocked).
 | DOM + host loop + sizing | `src/shell/dom/games.rs` (`render_grid`, `render_player`, `GAMES_PLAYER_CSS`, postMessage) |
 | Save-state path | `src/base/app_paths.rs::game_save_path` |
 | Registry | `src/shell/window_registry.rs` (16th type) |
-| Publish-emit | `src/content_site/publish_writer.rs::emit_games`; `src/content_site/publish.rs` (`--ingest-games`) |
-| Fetch transport | `src/content_site/http_poll.rs::{games_catalog_bin_url, games_bundle_bin_url, fetch_games_catalog, fetch_games_bundle}` |
+| Publish-emit | `src/domain/content_site/publish_writer.rs::emit_games`; `src/domain/content_site/publish.rs` (`--ingest-games`) |
+| Fetch transport | `src/domain/content_site/http_poll.rs::{games_catalog_bin_url, games_bundle_bin_url, fetch_games_catalog, fetch_games_bundle}` |
 | web-sys features | `Cargo.toml` (`HtmlIFrameElement`, `MessageEvent`) |
 | Demo fixtures | `src/shell/views/games/fixtures/` (all 11 `.html` + `index.json`) |

@@ -64,27 +64,37 @@ const EXPECT_REPORTS: usize = 1;
 
 fn boot_phase2_body(src: &str) -> &str {
     let start = src.find("pub async fn boot_phase2(").expect(
-        "census cannot find `pub async fn boot_phase2(` in src/shell/app.rs — it was renamed or \
+        "census cannot find `pub async fn boot_phase2(` in src/shell/app/boot.rs — it was renamed or \
          moved, and this census is switched off until it is re-pointed. A census that cannot \
          find its subject must FAIL, never pass quietly",
     );
-    let rest = &src[start + 1..];
-    let end = rest
-        .find("\n    fn ")
-        .or_else(|| rest.find("\n    async fn "))
-        .or_else(|| rest.find("\n    pub fn "))
-        .or_else(|| rest.find("\n    pub async fn "))
-        .expect(
-            "census cannot find the end of `boot_phase2`'s body — refusing to assert over the \
-             rest of the file, which would make this check mean something other than what its \
-             name says",
-        );
+    // The body ends at its OWN closing brace (rustfmt: a method's `}` alone at the
+    // impl's indent). ⛔ It used to end at the first private `fn` anywhere after
+    // the start, which in `app/boot.rs` — where `boot_phase2` is the last method —
+    // is nowhere, and in the old `app.rs` was only right by the order of its
+    // neighbours (2026-11-23, P6).
+    let rest = &src[start..];
+    let end = rest.find("\n    }\n").map(|i| i + "\n    }".len()).expect(
+        "census cannot find the end of `boot_phase2`'s body — refusing to assert over the \
+         rest of the file, which would make this check mean something other than what its \
+         name says",
+    );
     &rest[..end]
+}
+
+/// The window is the method: what follows it, `pub` or not, is outside.
+#[test]
+fn the_body_window_ends_at_its_own_closing_brace() {
+    let src = "    pub async fn boot_phase2(p) {\n        x.apply_posture_to(a);\n    }\n\n    \
+               pub async fn next() {\n        posture_not_adopted(b);\n    }\n\n    fn later() {}\n";
+    let body = boot_phase2_body(src);
+    assert!(body.contains(APPLY), "the body holds its own apply");
+    assert!(!body.contains(REPORT), "the next function's report leaked into the window: {body:?}");
 }
 
 #[test]
 fn a_warm_boot_applies_the_deployments_posture_before_reporting_what_it_withheld() {
-    let path = Path::new("src/shell/app.rs");
+    let path = Path::new("src/shell/app/boot.rs");
     let src = std::fs::read_to_string(path)
         .unwrap_or_else(|e| panic!("census could not read {}: {e}", path.display()));
     let body = boot_phase2_body(&src);

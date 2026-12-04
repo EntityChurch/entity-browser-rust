@@ -189,7 +189,7 @@ implementations remains the **trie root**, which has no clock in it by
 construction (§3.2 determinism rule 3: *"No timestamp — a snapshot is pure
 structural data"*). This makes **our** head reproducible run-to-run; it says
 nothing about anyone else's. `G-PIN-4`'s trap note stands
-(`src/content_site/crossimpl_reproducible_publish.rs`).
+(`src/probes/crossimpl_reproducible_publish.rs`).
 
 ## The gate
 

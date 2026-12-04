@@ -7,6 +7,10 @@
 //! stays a shim for good.
 
 pub mod access_log_store;
+/// Bytes ⇄ [`site_format::SiteAsset`](crate::site_format::SiteAsset) across EMBED §3's payload
+/// union — the inline ceiling, the canonical chunker, and the resolution every consumer arm
+/// shares. Moved out of `content_site` (P5): it sits in the adapters' writer cycle.
+pub mod asset_store;
 pub mod boot;
 pub mod boot_diagnostics;
 // Which build is this — read from the shell that loaded it (C5).

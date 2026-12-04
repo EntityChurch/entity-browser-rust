@@ -561,7 +561,7 @@ Higher-level convenience targets:
 
 **The surface determines the overlay posture; you do not hand-write it.** This is
 the one canonical statement of that mapping — §5's recipes show it applied.
-Emitted by `emit_deployment_config` (`src/content_site/publish.rs`), measured
+Emitted by `emit_deployment_config` (`src/domain/content_site/publish.rs`), measured
 against the emitter 2026-08-24:
 
 | `SURFACE` | emitted `site_mode` | also |
@@ -787,8 +787,8 @@ Code entry points:
 - Deployment config parse/apply/precedence — `src/shell/deployment_config.rs`
 - Profiles, posture presets, `BootSurface` — `src/shell/session_config.rs`
 - Publish command (CLI, `--deployment-config`, identity seed, `dist/` layout) —
-  `src/content_site/publish.rs`
+  `src/domain/content_site/publish.rs`
 - Runtime system-peer seed / per-browser identity — `src/adapters/persistence.rs`
   (`system_seed`)
-- Boot application of the config — `src/shell/app.rs` (`boot_load`) and
+- Boot application of the config — `src/shell/app/mod.rs` (`boot_load`) and
   `src/shell/boot_fast_paint.rs`

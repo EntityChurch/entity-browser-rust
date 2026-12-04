@@ -71,7 +71,9 @@ def definitions(root, parts):
     for dirpath, dirs, files in walk:
         FILES.update(files)
         dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith("target")]
-        if "/target" in dirpath:
+        # Relative to the root walked: on the absolute path, a checkout that sits under any
+        # `target*` directory skipped every file and resolved nothing (found by lint-canaries).
+        if any(c.startswith("target") for c in os.path.relpath(dirpath, root).split(os.sep)):
             continue
         for f in files:
             if not f.endswith(SRC_EXT):
