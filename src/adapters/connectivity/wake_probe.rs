@@ -206,11 +206,16 @@ fn probe_after_resume(peers: &crate::adapters::entity::peers::Peers, gap_ms: u64
         }
     }
     let intents_refreshed = crate::adapters::connectivity::reach_keeper::global().wake();
+    // Coming back is an action (B-272's rule): without a window the keeper's
+    // refreshed intents dial nothing, and a phone back from the background sat
+    // until someone pressed Reconnect (operator, 12-03 (j)).
+    let windows_opened = crate::adapters::connectivity::reach_window::resume(peers);
     tracing::info!(
         gap_ms,
         believed_connected,
         probes_sent,
         intents_refreshed,
+        windows_opened,
         "wake: frames resumed after a gap; re-checking every connection we believe in"
     );
 }

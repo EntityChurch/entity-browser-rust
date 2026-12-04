@@ -296,6 +296,9 @@ impl WindowView for FileTransferWindow {
                 let target = self.model.effective_target(peers);
                 self.model.browse().set_expanded("");
                 self.load_dir(peers, &target, "", false);
+                // A person chose this: two minutes of trying (`reach_window`, B-272).
+                // The auto-load in `render_dom` does not arm — it tries nothing.
+                crate::adapters::connectivity::reach_window::arm(&target);
                 self.load_offers(peers, &target);
             }
             // Re-list the share root (Browse / Refresh button).
@@ -303,6 +306,9 @@ impl WindowView for FileTransferWindow {
                 let target = self.model.effective_target(peers);
                 self.model.browse().set_expanded("");
                 self.load_dir(peers, &target, "", true);
+                // A person chose this: two minutes of trying (`reach_window`, B-272).
+                // The auto-load in `render_dom` does not arm — it tries nothing.
+                crate::adapters::connectivity::reach_window::arm(&target);
                 self.load_offers(peers, &target);
             }
             // Expand/collapse a directory; fetch its listing on first open.

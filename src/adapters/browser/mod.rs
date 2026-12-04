@@ -14,4 +14,8 @@ pub mod net;
 pub mod diagnostics;
 #[cfg(target_arch = "wasm32")]
 pub mod watchdog;
+// The on-screen keyboard: the page sized to what is visible, the focused field
+// kept in view.
+#[cfg(target_arch = "wasm32")]
+pub mod keyboard_viewport;
 pub mod frame_wedge;

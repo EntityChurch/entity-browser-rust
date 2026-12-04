@@ -110,6 +110,25 @@ impl Connectivity {
 
 #[cfg(target_arch = "wasm32")]
 impl EntityApp {
+    /// *Auto-connect to known peers on startup* (Settings → Network), applied
+    /// once at the first frame. The checkbox was saved and read by nothing until
+    /// 12-03 (i). On: every remembered peer gets one two-minute window and the
+    /// standing intent that puts this side at each mailbox. Off (the default):
+    /// nothing is tried until the person acts (`reach_window`, B-272).
+    pub(super) fn auto_connect_on_startup(&mut self) {
+        let sys = self.peer_manager.system_peer_id().to_string();
+        if !crate::shell::views::settings::model::read_state_for(&self.peer_manager, &sys).auto_connect {
+            tracing::info!("reach: auto-connect on startup is off — no peer is tried until you act");
+            return;
+        }
+        let remembered = crate::adapters::connectivity::connections::read_connected(&self.peer_manager);
+        for remote in &remembered {
+            crate::adapters::connectivity::reach_window::arm(remote);
+            crate::adapters::connectivity::reach_keeper::global().want(&sys, remote);
+        }
+        tracing::info!(peers = remembered.len(), "reach: auto-connect on startup — trying remembered peers for two minutes");
+    }
+
     /// Install the §6.5 establisher if a rendezvous node is now resolvable and
     /// the slot is not already pointed at it.
     ///

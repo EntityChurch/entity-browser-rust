@@ -440,6 +440,24 @@ fn rows_table(card: &Element, rows: &[&KnownPeer], output: &PeerConnectionsOutpu
                 let (owner, wid) = (ctx.connect_attempt.owner.clone(), ctx.window_id);
                 ctx.listen(&btn, "click", move |_| owner.claim(wid));
                 util::append(&wrap, &btn);
+            } else if kp.addr.is_empty()
+                && kp.status != crate::adapters::connectivity::peer_liveness::ConnDisplay::Connected
+            {
+                // No address to dial — a peer met and reached over WebRTC.
+                // Nothing tries it in the background any more (`reach_window`,
+                // B-272), so this is how a person asks: two minutes of trying.
+                util::append(
+                    &wrap,
+                    &components::button_action(
+                        ctx,
+                        &crate::i18n::t("peers.reconnect", &[]),
+                        components::ButtonKind::Secondary,
+                        Action::ReachPeer {
+                            local: output.bound_peer.peer_id.clone(),
+                            remote: kp.remote_pid.clone(),
+                        },
+                    ),
+                );
             }
             // Forget on every REMEMBERED row — a remembered link can read a
             // stale "Connected" (no liveness probe for arbitrary peers), so the

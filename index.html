@@ -44,7 +44,7 @@
          pad, the game fixtures) declare `touch-action` THEMSELVES, which is
          the scoped mechanism; a document-wide lock is redundant with every
          one of them and reaches the one surface that needs zoom most. -->
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content" />
     <title>Entity Browser</title>
     <!-- The apex is a WASM SPA, so an agent that does not run JavaScript sees an
          empty body: no description, no links, nothing to index. A description
@@ -2331,8 +2331,17 @@
             margin: 0;
             padding: 0;
             width: 100%;
-            height: 100%;
+            /* --vvh: the visible height, written by keyboard_viewport.rs, so the
+               page shrinks when a phone's keyboard opens (iOS ignores the
+               viewport tag's interactive-widget). 100% until it is set. */
+            height: var(--vvh, 100%);
             overflow: hidden;
+            /* clip, not only hidden: a `hidden` box can still be SCROLLED by
+               script (scrollIntoView scrolls every ancestor), and a scrolled
+               page box is the status bar and menu gone with no way back
+               (B-276). `hidden` stays as the fallback for an engine without
+               `clip`; keyboard_viewport.rs::unstrand covers the document. */
+            overflow: clip;
             background: var(--bg-body, #111);
             color: var(--text, #e0e0e0);
             font-family: var(--font-ui, system-ui, -apple-system, sans-serif);
@@ -2447,6 +2456,7 @@
             flex: 1;
             position: relative;
             overflow: hidden;
+            overflow: clip; /* never scrollable — see html, body (B-276) */
         }
 
         #dom-layer {
@@ -2455,6 +2465,7 @@
             border: 1px solid var(--border, #333);
             border-radius: 4px;
             overflow: hidden;
+            overflow: clip; /* never scrollable — see html, body (B-276) */
             /* ⚠ WITHOUT THIS THE PANE OVERFLOWS ITS PARENT BY 6px, measured
                2026-10-25 in Firefox at 1400x900: `inset: 4px` sizes the CONTENT
                box, so the 1px border is added on top and the result is taller

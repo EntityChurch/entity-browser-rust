@@ -93,6 +93,10 @@ pub enum Action {
     /// `expect`: the peer a **Reconnect** was pressed on; `None` for a typed
     /// Connect. See `connect_attempt::DialPlan` for why the two differ.
     ConnectPeer { peer_id: String, addr: String, expect: Option<String> },
+    /// Try to reach a peer that has no address (met, then WebRTC) for two
+    /// minutes — *Reconnect* on a row or a chat with no address to dial
+    /// (`reach_window`, B-272). `local` is the peer that does the reaching.
+    ReachPeer { local: String, remote: String },
     /// Forget a remembered connection — drop its known-devices row so a stale /
     /// dead backend stops cluttering the list. `remote_pid` is the entry to
     /// remove from the connections registry (+ its health mirror).

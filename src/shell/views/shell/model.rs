@@ -2009,6 +2009,7 @@ impl ShellModel {
                 // Talking to a peer is intent to reach it: keep our side of the
                 // §6.5 attempt alive even after this one command finishes.
                 crate::adapters::connectivity::reach_keeper::global().want(&self.peer_id, &peer);
+                crate::adapters::connectivity::reach_window::arm(&peer);
                 push(ScrollbackEntry::Info(format!(
                     "asking {} what it offers…", // i18n-ignore — dev-facing CLI
                     crate::shell::views::short_pid(&peer)
@@ -2046,6 +2047,7 @@ impl ShellModel {
                     return;
                 };
                 crate::adapters::connectivity::reach_keeper::global().want(&self.peer_id, &peer);
+                crate::adapters::connectivity::reach_window::arm(&peer);
                 push(ScrollbackEntry::Info(format!(
                     "pulling {sel} from {}…", // i18n-ignore — dev-facing CLI
                     crate::shell::views::short_pid(&peer)
@@ -2110,6 +2112,11 @@ impl ShellModel {
             // negotiates, the other never does, and a peer that only serves is
             // unreachable (`reach_keeper`'s module doc has the measurement).
             crate::adapters::connectivity::reach_keeper::global().want(&self.peer_id, &found.peer_id);
+            // While the meet runs, the peers it found are in a window; it
+            // closes two minutes after the meet settles (`reach_window`, B-272).
+            if !status.phase.is_settled() {
+                crate::adapters::connectivity::reach_window::arm(&found.peer_id);
+            }
             if run.reported.insert(found.peer_id.clone()) {
                 let mark = if found.verified { "" } else { "  (unverified claim)" }; // i18n-ignore — dev-facing CLI
                 self.inner.lock().unwrap().push(ScrollbackEntry::Info(format!(

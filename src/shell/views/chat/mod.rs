@@ -129,6 +129,12 @@ impl ChatWindow {
             return;
         }
         self.bind_one_to_one(peers, &with);
+        // A reload IS a drop, seen from this side: the other person's session
+        // saw the link go and opened its one window (`reach_window::observe`);
+        // this one never saw it live, so without this the two windows never
+        // overlap and the chat stays silent. ONE window, as for any drop — not a
+        // standing retry (B-272; found by the 12-03 (i) review).
+        self.arm_others();
         #[cfg(target_arch = "wasm32")]
         if let Some(delivery) = &self.delivery {
             delivery.start(peers);
@@ -195,6 +201,14 @@ impl ChatWindow {
         ));
         self.watch.mark_dirty();
         participants
+    }
+
+    /// Open a two-minute reach window toward every other participant — the
+    /// person acted in this conversation (`reach_window`, B-272).
+    fn arm_others(&self) {
+        for other in self.model.participants().iter().filter(|p| **p != self.peer_id) {
+            crate::adapters::connectivity::reach_window::arm(other);
+        }
     }
 
     /// Return the window to the default single-peer scratch, dropping the
@@ -340,11 +354,16 @@ impl WindowView for ChatWindow {
             // re-renders when the write lands — no manual dirty flag.
             Action::ChatSend { window_id, body } if *window_id == self.window_id => {
                 self.model.send(peers, body);
+                // Sending is asking to reach them: two minutes of trying
+                // (`reach_window`, B-272). A restored conversation gets one
+                // window at restore (a reload is a drop), and nothing after.
+                self.arm_others();
             }
             // Bind a 1:1 with the picked peer and start pulling their messages.
             Action::ChatStartWith { window_id, peer_id } if *window_id == self.window_id => {
                 self.bind_one_to_one(peers, peer_id);
                 self.persist(peers, peer_id);
+                self.arm_others();
                 // Start reactive delivery off the frame loop (Direct arm; can't
                 // await here). `tick` pumps the pipeline each frame — and its
                 // poll is what carries delivery on the Worker arm, where

@@ -60,7 +60,7 @@ src/shell/views/chain_trace/mod.rs dead=0 unused=3
 src/shell/views/chat/delivery.rs dead=1 unused=0
 src/shell/views/chat/mod.rs dead=1 unused=3
 src/shell/views/chat/model.rs dead=6 unused=0
-src/shell/views/chat/output.rs dead=2 unused=0
+src/shell/views/chat/output.rs dead=1 unused=0
 src/shell/views/content_site/mod.rs dead=0 unused=3
 src/shell/views/content_stream/mod.rs dead=1 unused=3
 src/shell/views/entity_tree/mod.rs dead=0 unused=3

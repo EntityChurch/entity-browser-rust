@@ -2165,6 +2165,41 @@ endif
 	 echo; if [ $$rc -eq 0 ]; then echo ">>> e2e-webrtc-chat: PASS"; else echo ">>> e2e-webrtc-chat: FAIL (rc=$$rc)"; fi; \
 	 exit $$rc
 
+# COMES BACK AFTER AWAY (B-275) — a chat reconnects with nobody pressing Reconnect.
+# Two browsers chat; B leaves for AWAY_S (200 s, past A's two-minute drop window),
+# comes back and sends. PASS = A receives it. RED at cfd9e96f (before the side that
+# stayed kept listening). ~8 min. The cut is marked for the §11.5 split.
+.PHONY: e2e-webrtc-comes-back e2e-webrtc-pause
+e2e-webrtc-comes-back:
+	@command -v podman >/dev/null 2>&1 || { echo ">>> e2e-webrtc-comes-back SKIPPED: podman not found on host"; exit 0; }
+ifneq ($(strip $(BUILD)),)
+	@$(MAKE) wasm
+endif
+	$(call require_fresh_dist,e2e-webrtc-comes-back)
+	@echo ">>> e2e-webrtc-comes-back: a chat comes back by itself after one side was away (host podman)"
+	@bash tools/e2e/webrtc-rung1/rung1_repro.sh teardown >/dev/null 2>&1 || true
+	@rc=0; SPIKE=spike_comes_back_after_away.py SPIKE_ARGS="" bash tools/e2e/webrtc-rung1/rung1_repro.sh || rc=$$?; \
+	 bash tools/e2e/webrtc-rung1/rung1_repro.sh teardown >/dev/null 2>&1 || true; \
+	 echo; if [ $$rc -eq 0 ]; then echo ">>> e2e-webrtc-comes-back: PASS"; else echo ">>> e2e-webrtc-comes-back: FAIL (rc=$$rc)"; fi; \
+	 exit $$rc
+
+# A PHONE BACK FROM THE BACKGROUND (B-277) — `podman pause` freezes B's browser
+# with its connection open (the phone in a pocket); gates how fast A notices, and
+# how fast B->A works again after the unpause, with nobody pressing Reconnect.
+# Budgets: NOTICE_BUDGET_S (12) · BACK_BUDGET_S (8) · AWAY_S (150). Same rig.
+e2e-webrtc-pause:
+	@command -v podman >/dev/null 2>&1 || { echo ">>> e2e-webrtc-pause SKIPPED: podman not found on host"; exit 0; }
+ifneq ($(strip $(BUILD)),)
+	@$(MAKE) wasm
+endif
+	$(call require_fresh_dist,e2e-webrtc-pause)
+	@echo ">>> e2e-webrtc-pause: a phone back from the background reconnects fast (host podman)"
+	@bash tools/e2e/webrtc-rung1/rung1_repro.sh teardown >/dev/null 2>&1 || true
+	@rc=0; SPIKE=spike_comes_back_after_pause.py SPIKE_ARGS="" bash tools/e2e/webrtc-rung1/rung1_repro.sh || rc=$$?; \
+	 bash tools/e2e/webrtc-rung1/rung1_repro.sh teardown >/dev/null 2>&1 || true; \
+	 echo; if [ $$rc -eq 0 ]; then echo ">>> e2e-webrtc-pause: PASS"; else echo ">>> e2e-webrtc-pause: FAIL (rc=$$rc)"; fi; \
+	 exit $$rc
+
 # MEET THEN CHAT — the whole product claim: name -> id -> connection -> message.
 # Same infra again, but nothing is handed to the browsers in the URL: they add the
 # signaling node to their own connector registry through the Shell, reload (so

@@ -10,7 +10,9 @@ pub mod dial_markers;
 // the unified Peer read-model, which every surface showing connection state reads.
 pub mod peer_liveness;
 pub mod late_establish;
+pub mod link_guard;
 pub mod reach_keeper;
+pub mod reach_window;
 // The one expression of "send the cheapest thing that goes through the full
 // dispatch ladder" — shared by `reach_keeper` (be present while disconnected)
 // and `wake_probe` (test a belief we hold while connected).

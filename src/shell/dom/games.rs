@@ -127,7 +127,11 @@ border:0;border-radius:0;}\
 .gm-bar-actions{flex-wrap:wrap;gap:6px;}\
 .gm-bar-btn{padding:5px 9px;}\
 .gm-file-status{order:10;flex-basis:100%;}\
-}";
+}\
+:host(.kb-open) .window:focus-within .gm-stage-area{min-height:0 !important;\
+max-height:calc(var(--vvh, 100vh) - 56px);}\
+:host(.kb-open) .window:focus-within .gm-stage{height:auto;\
+max-height:calc(var(--vvh, 100vh) - 56px);}";
 
 /// Inline `style` for the stage element — the per-axis size resolution. Sets the
 /// `--gm-*` custom props [`GAMES_PLAYER_CSS`] reads. Resolution:
@@ -1862,6 +1866,11 @@ pub fn render_player(
             // Fit is for the windowed case: full screen and maximized are the
             // screen's size, and measuring them would file the wrong height.
             if util::is_fullscreen(&wrapper) {
+                return;
+            }
+            // Nor while the on-screen keyboard is up: the stage is clamped to the
+            // visible area then, and that height is the keyboard's, not the app's.
+            if crate::adapters::browser::keyboard_viewport::keyboard_open() {
                 return;
             }
             let Ok(Some(section)) = frame.closest("section.window") else { return };

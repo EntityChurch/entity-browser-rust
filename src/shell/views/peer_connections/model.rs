@@ -902,8 +902,14 @@ impl PeerConnectionsModel {
         //
         // `reach_keeper` is idempotent per `(local, remote)`, so re-registering
         // every pump costs an enum compare once the peer reads `Connected`.
-        for found in &session.status().found {
+        let status = session.status();
+        for found in &status.found {
             crate::adapters::connectivity::reach_keeper::global().want(&self.peer_id, &found.peer_id);
+            // While the meet runs, the peers it found are in a window; it
+            // closes two minutes after the meet settles (`reach_window`, B-272).
+            if !status.phase.is_settled() {
+                crate::adapters::connectivity::reach_window::arm(&found.peer_id);
+            }
         }
         // Ask the session, do NOT diff the status around the pump: nearly every
         // change lands in a spawned round trip *between* frames, so a diff sees

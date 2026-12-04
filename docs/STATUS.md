@@ -61,16 +61,26 @@ other peer permission to call into this app.
 
 ## Known limits
 
-- **A publisher on 0.10.0 cannot push live updates to this version.** Reading what it shares still
-  works; its changes are no longer pushed as they happen. This follows the protocol's
-  deliver-token rule, which 0.10.0 predates.
-- **The experimental `?worker=1` mode does not serve a shared folder's files.** A peer running it
-  cannot hand out the files of a folder it shares.
+- **A peer on 0.10.0 cannot connect to this version at all**: the way two peers connect changed,
+  so chat, file transfer and live updates need both sides on 0.11.0. A site or feed a 0.10.0 peer
+  published can still be opened and read.
+- **Reaching a peer with no dialable address needs both sides trying within the same two
+  minutes.** After a working link drops, the side that stayed keeps listening continuously for
+  30 minutes, but only while the app is on screen: a browser pauses a tab in the background.
+- **In the experimental `?worker=1` mode, a phone back from the background can keep showing
+  *connected* to a peer that has stopped using the connection**, and neither side reconnects until
+  the page is reloaded. The default mode closes such a connection on both sides.
+- **A peer can read *connected* for a while after the other device has gone dark.** With a chat
+  open it shows *reconnecting* after about 30 seconds; with nothing being sent, possibly not
+  until something is. When the other device comes back the link is checked, and it reconnects
+  within about a second if it has to.
+- **Folder sync** has the limits listed under *Known limits — folder sync* in the 0.11.0 section
+  of [`CHANGELOG.md`](../CHANGELOG.md).
+- **In the experimental `?worker=1` mode, a saved Knowledge Base article can
+  be lost on a reload.** The default storage mode is not affected.
 - **A resolver that trusts the hosting server's index will serve a revoked registry binding if
   the host withholds the revocation.** This app's resolver walks the registry's signed root and
   is not affected. The registry emitter commits revocations to that root.
-- **Files a static registry stops naming stay on disk** in its output directory. Its signed root
-  does not cover them, so a resolver that checks the root ignores them.
 - **On the desktop, a device can still be listed as connected after it has gone,** if the desktop app
   was closed without a clean shutdown. The record of who is connected is not reset when the desktop starts
   again. Browser-to-browser connections are not affected.
@@ -89,7 +99,10 @@ None of these gates a release; each needs hardware or a person.
    Scoped to *picking a file to send*. `tools/picker-probe.html` is the nine-way probe.
 4. **Full screen and wake lock in the Tauri WebView.** Both degrade honestly when absent. The
    outcomes to tell apart are *absent* and *works*.
-5. **Two devices on two different networks.** Two devices on one network was run on real hardware.
+5. **The on-screen keyboard on a phone, and a phone returning from the background.** The page
+   shrinking to the area the keyboard leaves, and reconnecting after the phone was in the
+   background, are tested in a desktop browser that simulates both. A real phone is the check.
+6. **Two devices on two different networks.** Two devices on one network was run on real hardware.
    Crossing networks needs a second physical location.
 
 ## Why there are no commit pins

@@ -266,6 +266,9 @@ select optgroup {
     width: 100%;
     height: 100%;
     overflow: hidden;
+    /* Never scrollable: the menu lives in here, ABOVE the window area, so a
+       scrolled window-manager is the menu gone with no way back (B-276). */
+    overflow: clip;
     /* Containing block for a maximized window surface (inset:0 below), and for
        desktop mode's start-menu popup. */
     position: relative;

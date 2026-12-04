@@ -541,6 +541,8 @@ pub async fn start() -> Result<(), JsValue> {
     if let Some(threshold) = watchdog_threshold_ms() {
         crate::adapters::browser::watchdog::install(threshold, watchdog_banner_enabled());
     }
+    // The on-screen keyboard keeps the field being typed into in view (phones).
+    crate::adapters::browser::keyboard_viewport::install();
 
     let app = std::rc::Rc::new(std::cell::RefCell::new(app));
 

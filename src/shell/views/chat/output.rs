@@ -28,6 +28,9 @@ pub struct ChatOutput {
     /// second opinion here would be the `connection_health` mirror disease in a
     /// new window.
     pub reachability: Vec<ParticipantReach>,
+    /// The peer this window speaks as — who does the reaching when the person
+    /// presses *Reconnect* beside a participant (`Action::ReachPeer`).
+    pub local_peer: String,
     /// The likely *reason* nothing here is reachable: this window's own peer
     /// installs no §6.5 WebRTC establisher, so a counterpart met through
     /// rendezvous can find us but has no way to reach back (AP22 — discovery
@@ -60,7 +63,7 @@ pub struct ChatOutput {
 
 /// One other participant's reachability, as the header paints it.
 pub struct ParticipantReach {
-    #[allow(dead_code)] // the renderer paints `label`; the id is for tests/logs
+    /// Who to reach when *Reconnect* is pressed beside this participant.
     pub peer_id: String,
     /// Display label (`views::display_name`) — never the raw id.
     pub label: String,

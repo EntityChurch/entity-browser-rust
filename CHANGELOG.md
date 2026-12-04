@@ -19,7 +19,8 @@ downloading the artifact.
 A profile this version opens cannot be opened by 0.10.0 again, apps and games
 do not show the saves they made in 0.10.0, and a tree published by this
 version lists no apps in a 0.10.0 client. Each is explained in the two
-sections below. Nothing is deleted.
+sections below. Nothing is deleted. A 0.10.0 peer and a 0.11.0 peer also
+cannot connect to each other, so upgrade both (see *Changed*).
 
 ### ⚠ Upgrading from 0.10.0 is one way
 
@@ -115,10 +116,12 @@ to go back.
 - **Desktop mode.** Windows can be tiled, grouped onto desks and moved between
   them. A setting chooses where new windows open.
 - **A reload brings your whole workspace back.** Every window you had open
-  returns, each with what it was showing (three apps open is three apps back),
-  on the desks and in the splits you arranged them in, in the same order.
-  Chat's open conversation, the Shell's palette sections, and which sections
-  of Peer Connections you had open come back too. *Re-open my windows when I
+  returns (three apps open is three apps back), on the desks and in the
+  splits you arranged them in, in the same order. Chat's open conversation,
+  the Shell's palette sections, and which sections of Peer Connections you
+  had open come back too. Where you had gone inside some windows is not kept
+  yet: the folder and search in Files, the tab in Feed, and the search in
+  Apps start fresh. *Re-open my windows when I
   come back* (Settings → Windows) turned off starts you with fresh windows;
   nothing is deleted, so turning it back on returns them. *Reset window
   layout* in the same place puts every window on one desk without closing any.
@@ -186,6 +189,39 @@ to go back.
 
 ### Changed
 
+- **Reaching a peer directly is something you start, and it stops.** A peer
+  with no address you can dial (one you met with *Find peers* or *Meet at a
+  name*) is tried for two minutes after you act: *Reconnect*, *Find peers*,
+  starting or sending in a chat, offering or pulling a file. A connection that
+  was working and drops is tried again for two minutes, and so is a chat
+  that comes back after a reload. **After a drop, the app keeps listening for
+  that peer for 30 minutes** while it is on screen (a browser pauses a tab in
+  the background), continuously, so a returning peer finds it waiting, and
+  **coming back to the app counts as acting**: a phone back from the
+  background, or a laptop opened again, tries every peer it was connected to
+  for two minutes. So a phone that went to the background reconnects when it
+  comes back, with nobody pressing *Reconnect*. Outside those times the app
+  asks the signaling server nothing about that peer until you press
+  *Reconnect*, which now appears beside such a peer in Peer Connections and
+  in Chat. Before, a browser kept trying every peer it had met for as long as
+  the tab was open, about four requests a second each against a peer that was
+  gone. *Auto-connect to known peers on startup* (Settings → Network, off by
+  default) now works: it tries your remembered peers for two minutes at
+  startup. Both people must be trying within the same two minutes to connect.
+- **A connection one side stops using is closed on both sides.** When the app
+  gives up on a peer (a request it sent went unanswered for 30 seconds, or the
+  peer stopped answering keep-alive checks), it now closes the connection, so
+  the other side sees it end and reconnects. Before, the connection stayed
+  open on the other side, which went on showing *connected*; if that side was
+  the one that starts connections between the two, neither side ever
+  reconnected. A phone back from the background now shows the real state and
+  is reconnected about a second after it returns, whichever of the two started
+  the original connection. Not in the experimental `?worker=1` mode.
+- **On a phone, the on-screen keyboard no longer hides the text box you are
+  typing in.** The page shrinks to the part of the screen the keyboard leaves,
+  the field (or the app you are typing in) is moved into view, and an app is
+  told it has less room. The page returns to the full screen as soon as the
+  keyboard closes or you leave the browser.
 - **The desktop app enforces permissions by default.** A peer that connects to
   it reaches only what you shared with that peer. Before, every connected peer
   could reach everything. Set `ENTITY_BROWSER_OPEN_GRANTS=1` to go back to the
@@ -215,10 +251,14 @@ to go back.
   what you shared.** To deliver live updates, 0.10.0 gave every peer you
   shared with a permission to call into this app. A live update now carries
   its own authorization, so that permission is no longer granted, and the
-  Sharing window no longer lists *send you updates*. **A peer still on 0.10.0,
-  or on an entity kernel without deliver tokens, cannot send you live updates
-  any more**: what it shares with you still opens and reads, but its changes
-  are no longer pushed to you as they happen.
+  Sharing window no longer lists *send you updates*. **A peer still on 0.10.0
+  cannot connect to this version at all**: the way two peers connect changed
+  in this release, so you cannot reach each other, exchange updates, chat or
+  send files until both run 0.11.0. A site or feed it published can still be
+  opened and read. **A peer on an entity kernel without deliver tokens** can
+  still connect, but cannot send you live updates: what it shares with you
+  still opens and reads, and its changes are no longer pushed to you as they
+  happen.
 - **Apps open in the experimental `?worker=1` mode.** They previously failed
   to start there.
 - **An app may go full screen, copy to the clipboard, and open links in a new

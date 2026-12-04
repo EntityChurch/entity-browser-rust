@@ -404,6 +404,14 @@ impl EntityApp {
                     tracing::info!(peer_id = %peer_id, addr = %addr, expect = ?expect, "Action::ConnectPeer received");
                     self.handle_connect_peer(peer_id.clone(), addr.clone(), expect.clone());
                 }
+                // Reconnect to a peer with no address — one reached by meeting
+                // and WebRTC. Opens its two-minute window (`reach_window`,
+                // B-272) and puts this side at the pair's mailbox for it.
+                Action::ReachPeer { local, remote } => {
+                    tracing::info!(remote = %remote, "Action::ReachPeer");
+                    crate::adapters::connectivity::reach_window::arm(remote);
+                    crate::adapters::connectivity::reach_keeper::global().want(local, remote);
+                }
                 Action::ForgetConnection { remote_pid } => {
                     tracing::info!(remote_pid = %remote_pid, "Action::ForgetConnection");
                     // Drop the remembered row so a dead backend stops cluttering
@@ -426,6 +434,7 @@ impl EntityApp {
                     // somebody they told us to forget. Same rule as the route
                     // above, one direction over: teardown travels with it.
                     let dropped = crate::adapters::connectivity::reach_keeper::global().forget_remote(remote_pid);
+                    crate::adapters::connectivity::reach_window::forget(remote_pid);
                     tracing::debug!(remote_pid = %remote_pid, intents = dropped, "withdrawing reach intent");
                     // Drop any in-memory dial transient — a forgotten peer must
                     // not linger as "Connecting…"/Offline in the link chip.

@@ -21,7 +21,7 @@ pub fn render(container: &Element, output: &ChatOutput, ctx: &DomCtx) {
         )
         .ok();
 
-    render_header(&wrapper, output);
+    render_header(&wrapper, output, ctx);
     if output.bound {
         render_leave(&wrapper, ctx);
         if output.taken_back {
@@ -194,7 +194,7 @@ fn render_start_by_id(parent: &Element, ctx: &DomCtx) {
     util::append(parent, &error);
 }
 
-fn render_header(parent: &Element, output: &ChatOutput) {
+fn render_header(parent: &Element, output: &ChatOutput, ctx: &DomCtx) {
     let header = util::create_element("div");
     header
         .set_attribute(
@@ -214,7 +214,7 @@ fn render_header(parent: &Element, output: &ChatOutput) {
     );
     util::append(parent, &header);
 
-    render_reachability(parent, output);
+    render_reachability(parent, output, ctx);
 }
 
 /// Who is in this conversation and whether we can actually reach them — one
@@ -222,7 +222,7 @@ fn render_header(parent: &Element, output: &ChatOutput) {
 ///
 /// Nothing is painted for an unbound window: the self-conversation has no
 /// remote, so a chip there would be a status about nobody.
-fn render_reachability(parent: &Element, output: &ChatOutput) {
+fn render_reachability(parent: &Element, output: &ChatOutput, ctx: &DomCtx) {
     if output.reachability.is_empty() && !output.no_establisher {
         return;
     }
@@ -249,6 +249,19 @@ fn render_reachability(parent: &Element, output: &ChatOutput) {
                 util::set_text(&dash, "\u{2014}"); // — i18n-ignore — punctuation, not prose
                 util::append(&cell, &dash);
             }
+        }
+        // Not connected: nothing tries in the background any more
+        // (`reach_window`, B-272) — this is how the person asks. Two minutes.
+        if who.status != crate::adapters::connectivity::peer_liveness::ConnDisplay::Connected {
+            util::append(
+                &cell,
+                &crate::shell::dom::components::button_action(
+                    ctx,
+                    &crate::i18n::t("peers.reconnect", &[]),
+                    crate::shell::dom::components::ButtonKind::Secondary,
+                    Action::ReachPeer { local: output.local_peer.clone(), remote: who.peer_id.clone() },
+                ),
+            );
         }
 
         util::append(&row, &cell);

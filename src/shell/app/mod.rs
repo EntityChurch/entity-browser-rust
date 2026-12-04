@@ -548,7 +548,10 @@ fn build_direct_webrtc_establisher(
     // not answered — sending them to fix something they never configured.
     let reflectors_configured = p.has_reflector();
 
-    Some((p.node_peer_id.clone(), std::sync::Arc::new(
+    // ⛔ Behind `reach_window`'s gate: a negotiation runs only inside a
+    // two-minute window a person opened (B-272). Wrapped HERE so both install
+    // sites (boot and the late arm) get it from the one builder.
+    let establisher = std::sync::Arc::new(
         MainThreadWebRtcEstablisher::new(
             carrier,
             self_peer_id.to_string(),
@@ -567,8 +570,35 @@ fn build_direct_webrtc_establisher(
         // the NAT analysis are all indistinguishable from a closed laptop.
         .with_ice_observer(std::sync::Arc::new(
             crate::adapters::connectivity::reachability::EstablisherObserver::new(reflectors_configured),
-        )),
-    ) as std::sync::Arc<dyn entity_peer::live_establish::LiveEstablish>))
+        ))
+        // The other side ended a link: check it now, so this side's kernel
+        // records the drop instead of reading *connected* until it next sends.
+        .with_transport_over({
+            let vantage = self_peer_id.to_string();
+            std::sync::Arc::new(move |remote: &str| {
+                crate::adapters::connectivity::link_guard::note_transport_over(&vantage, remote)
+            })
+        }),
+    );
+    // B-277: a link this peer gives up on is closed through this establisher, so
+    // the other side learns it (`link_guard`). Held weakly: a rebuilt
+    // establisher unregisters the old closer.
+    struct CloseThrough(std::sync::Weak<MainThreadWebRtcEstablisher>);
+    impl crate::adapters::connectivity::link_guard::LinkCloser for CloseThrough {
+        fn close_peer(&self, remote: &str, before_ms: Option<u64>) -> Option<usize> {
+            self.0.upgrade().map(|e| e.close_peer_opened_before(remote, before_ms.map(|b| b as f64)))
+        }
+    }
+    crate::adapters::connectivity::link_guard::register_closer(
+        self_peer_id,
+        Box::new(CloseThrough(std::sync::Arc::downgrade(&establisher))),
+    );
+    let inner: std::sync::Arc<dyn entity_peer::live_establish::LiveEstablish> = establisher;
+    Some((
+        p.node_peer_id.clone(),
+        std::sync::Arc::new(crate::adapters::connectivity::reach_window::GatedEstablisher::new(inner))
+            as std::sync::Arc<dyn entity_peer::live_establish::LiveEstablish>,
+    ))
 }
 
 /// Free-function spawn dispatcher used by both fresh-create and reload
@@ -1715,6 +1745,9 @@ impl EntityApp {
     /// where `requestAnimationFrame` does not. Cheap when nothing is due.
     pub fn run_peer_duties(&mut self) {
         self.duties.tick(&self.peer_manager);
+        // A hidden tab draws no frames; the side that stayed must still close
+        // a link it gave up on (B-277).
+        crate::adapters::connectivity::link_guard::pump(&self.peer_manager);
     }
 
     /// Run one frame — drain actions, render DOM. Called from rAF loop.
@@ -1763,6 +1796,15 @@ impl EntityApp {
         // Chat hides this because both sides poll each other; nothing else does.
         // Costs one enum comparison per intent once the peer is connected.
         crate::adapters::connectivity::reach_keeper::global().pump(&self.peer_manager);
+        // ⛔ …and only while a person's two-minute window is open
+        // (`reach_window`, B-272): the first frame applies *Auto-connect on
+        // startup*, and a working link that drops is re-armed once.
+        if crate::adapters::connectivity::reach_window::take_startup() {
+            self.auto_connect_on_startup();
+        }
+        // A link this side gave up on is closed, so the other side knows (B-277).
+        crate::adapters::connectivity::link_guard::pump(&self.peer_manager);
+        crate::adapters::connectivity::reach_window::pump(&self.peer_manager);
 
         // Per-frame window tick — lets a window make progress every frame,
         // independent of the dirty-gated render (e.g. Chat draining its delivery

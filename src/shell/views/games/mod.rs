@@ -1886,6 +1886,7 @@ impl AppWindow {
         // something it is (`reach_keeper`). Registering the intent here is what
         // makes an offer to a peer we merely remember actually collectable.
         crate::adapters::connectivity::reach_keeper::global().want(&self.peer_id, &target);
+        crate::adapters::connectivity::reach_window::arm(&target); // a button press: two minutes (B-272)
 
         let ui = self.saves_ui.clone();
         let dirty = self.watch.flag();
@@ -1932,6 +1933,7 @@ impl AppWindow {
             return;
         };
         crate::adapters::connectivity::reach_keeper::global().want(&self.peer_id, &target);
+        crate::adapters::connectivity::reach_window::arm(&target); // a button press: two minutes (B-272)
         let renew = peers.renew_peer(&self.peer_id, &target);
         let ui = self.saves_ui.clone();
         let dirty = self.watch.flag();

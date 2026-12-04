@@ -88,6 +88,11 @@
 //! failed" state** — the bound exists one layer down, keyed and scoped correctly,
 //! and a second copy up here would be the `connection_health` mirror again.
 //!
+//! ⛔ **Since 12-03 (i) the retry has a window (`reach_window`, B-272).** The poll still runs at
+//! 5 Hz, but its dispatch reaches a negotiation only inside the two minutes a person opened
+//! (start, send, *Reconnect*) or after a working link dropped. Outside one the establisher
+//! declines locally, so a restored conversation asks the signaling node nothing.
+//!
 //! The **poll** feeds `notified_tx`; `pump` fetches each new path
 //! (`tree:get`) and caches it under `/{author}/…` in our own store
 //! (`dispatch_write` — the L1 path the union read reflects). A `seen` set makes

@@ -871,6 +871,7 @@ impl ChatModel {
             });
 
         ChatOutput {
+            local_peer: me.to_string(),
             conversation_id: self.conversation_id.clone(),
             messages,
             bound,

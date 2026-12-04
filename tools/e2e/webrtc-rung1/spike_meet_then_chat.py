@@ -781,9 +781,11 @@ def stall_preconditions():
     return True, "stale-offers", (
         f"stall {STALL_SECS}s sits between the wake threshold {WAKE_THRESHOLD}s "
         f"and the bucket TTL {BUCKET_TTL}s — the gap is noticed and the "
-        f"counterpart's offers are still in the bucket, but the link is up "
-        f"(nothing is declared gone until {LIVENESS_DEATH}s), so no negotiation "
-        "is started and H1 is NOT exercised")
+        f"counterpart's offers are still in the bucket. ⚠ Past the 30 s request "
+        f"deadline the side that stayed drops the link (one request timing out "
+        f"demotes it — not only the {LIVENESS_DEATH}s keepalive path) and closes "
+        "it (B-277), so the pair re-establishes: post-stall delivery is that "
+        "re-establishment")
 
 
 def set_script_timeout(base, sid, ms):
@@ -844,11 +846,14 @@ PID_RE = re.compile(r"[1-9A-HJ-NP-Za-km-z]{40,}")
 # Cell by cell, joined with spaces: `textContent` of the whole table runs the id
 # straight into the next cell ("…Xii" + "unverified"), and every letter of
 # "unverified" is Base58, so the id regex swallowed it and matched nobody.
+# Same failure again from 11-30 (`4c19316d`): the id cell became a short form + the
+# full id in a `<code>` + a *Copy* button, and "…Xk" + id + "Copy" is all Base58
+# too — red ever since, unrun. A cell holding a `<code>` is read through it.
 FOUND_TEXT = _windows("Peer Connections") + (
     "if(!out.length)return '';"
     "const t=out[out.length-1].querySelector('[data-field=\"meet-found\"]');"
     "if(!t)return '';"
-    "return Array.from(t.querySelectorAll('td')).map(c=>c.textContent).join(' ');")
+    "return Array.from(t.querySelectorAll('td')).map(c=>{const k=c.querySelector('code');return k?k.textContent:c.textContent;}).join(' ');")
 FIND_STATUS = field_text("Peer Connections", "find-status")
 PEERS_COUNT = _windows("Peer Connections") + "return out.length;"
 CLICK_FIND = _windows("Peer Connections") + (
@@ -1337,6 +1342,12 @@ def main():
             stall_inconclusive["the stall window put the mechanism at risk"] = ok_stall
             if ok_stall:
                 opens_a0, opens_b0 = channel_opens(A_BASE, sa), channel_opens(B_BASE, sb)
+                # The §11.5 one-establishment bound covers the first connection.
+                # A stall past the 30 s request deadline drops the link, the
+                # side that stayed closes it (`link_guard`, B-277) and the pair
+                # re-establishes: that re-reach is printed, not bounded.
+                from spike_comes_back_after_away import mark_departure
+                mark_departure("A stalls")
                 freeze_frames(A_BASE, sa, STALL_SECS, "A")
 
                 # THE ANTI-VACUITY GATE. Everything below is only evidence if
@@ -1379,6 +1390,15 @@ def main():
                 got_a3 = send_and_wait(B_BASE, sb, A_BASE, sa, msg_b3, "B->A post-stall")
                 checks["post-stall A->B delivered"] = got_b3
                 checks["post-stall B->A delivered"] = got_a3
+                # The bound on thrash after the §11.5 cut (which the rig prints
+                # but does not bound): a stall may cost a re-establishment, not a
+                # close / re-dial loop (B-277 review).
+                time.sleep(5)
+                opens_a4, opens_b4 = channel_opens(A_BASE, sa), channel_opens(B_BASE, sb)
+                print(f"  data-channel opens since the stall: A +{opens_a4 - opens_a0}, B +{opens_b4 - opens_b0}"
+                      " (bound: 2 each)")
+                checks["the stall cost at most two re-establishments"] = (
+                    opens_a4 - opens_a0 <= 2 and opens_b4 - opens_b0 <= 2)
 
                 # ── the diagnostic panel, printed on PASS as well as FAIL ────
                 # A run that does not say WHICH shape it saw cannot tell a

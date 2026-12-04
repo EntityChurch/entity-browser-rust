@@ -44,8 +44,8 @@
 //!
 //! `want(local, remote)` records an **intent**: "I have met this peer / I expect
 //! to exchange something with them; I should be reachable to them." While that
-//! peer is not `Connected`, the keeper dispatches one cheap read at it on a slow
-//! cadence. The read is not the point — **being present at the rendezvous while
+//! peer is not `Connected` and a window is open, the keeper dispatches one cheap
+//! read at it after another. The read is not the point — **being present at the rendezvous while
 //! the ladder consults is**. Once the kernel read-model says `Connected`, the
 //! keeper costs one enum comparison per pump.
 //!
@@ -80,45 +80,45 @@
 //! spelling of a well-known port, and is the minimal fix rather than merely a
 //! convenient one. Routed to arch as `ROUTING-2026-08-20-e` §1.1.
 //!
-//! ## Why it never gives up
+//! ## It gives up when the person's window closes (12-03 (i), `B-272`)
 //!
-//! A standing offer is a standing invitation. A peer that is offline now may be
-//! back in an hour, and the whole point of the serving side is that it does not
-//! need to be poked. So the fast cadence decays to a slow one and stops there —
-//! it does not stop trying. The slow rate (~30s) is two orders of magnitude
-//! below chat's poll, and it applies only while a peer is *not* connected.
+//! This section used to be *"Why it never gives up"*: a standing offer as a
+//! standing invitation, probing an unreachable peer every ~30 s forever. Each
+//! probe is a 15 s negotiation polling the signaling node 4×/s, so *forever*
+//! was ~4 requests a second per lost peer, measured on the operator's desktop.
+//! The operator's rule replaced it: **trying is something a person starts, and
+//! it ends.** An intent still lives for the session, but it probes only while
+//! [`reach_window`](crate::adapters::connectivity::reach_window) says a window
+//! is open — two minutes from an action, or once after a working link drops.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::adapters::entity::peers::Peers;
 
-/// Frames between probes while a peer is still fresh (~3s at 60fps).
-const FAST_EVERY: u32 = 180;
-/// Frames between probes once the fast phase is spent (~30s at 60fps).
-const SLOW_EVERY: u32 = 1_800;
-/// Probes at the fast cadence before decaying to the slow one (~1 minute).
-const FAST_PROBES: u32 = 20;
+/// Frames between the starts of two probes (~3 s at 60 fps).
+///
+/// **Inside a window this means back to back.** The countdown drains while a
+/// probe is in flight, and one probe is a negotiation of up to 15 s — so the
+/// next starts the frame the last one lands. Only a probe that fails at once
+/// (no path to try, a declined seam) waits out the 3 s.
+///
+/// There used to be a second, slow rate (~30 s after 20 probes), kept for the
+/// session and never reset on a drop or a wake. It bounded cost back when
+/// nothing else did. [`reach_window`](crate::adapters::connectivity::reach_window)
+/// bounds it now — no window, no probe — and inside a 30-minute listening
+/// window the slow rate left this side away from the mailbox two seconds in
+/// three, which a returning phone waited out (`B-277`).
+const EVERY: u32 = 180;
 
 #[derive(Default)]
 struct Intent {
     /// Frames until the next probe. Counted down per pump.
     countdown: u32,
-    probes: u32,
     in_flight: bool,
     /// Whether this peer has been written into the "ever connected" registry
     /// since it last came up. One write per connect, not one per frame.
     remembered: bool,
-}
-
-impl Intent {
-    fn interval(&self) -> u32 {
-        if self.probes < FAST_PROBES {
-            FAST_EVERY
-        } else {
-            SLOW_EVERY
-        }
-    }
 }
 
 /// Cheap-to-clone handle to the app's reach intents, keyed by
@@ -134,9 +134,8 @@ impl ReachKeeper {
     }
 
     /// Record intent to be reachable to/from `remote`, as `local`. Idempotent:
-    /// re-registering an existing pair does **not** reset its cadence, so a
-    /// surface that calls this every frame cannot turn the slow phase back into
-    /// a fast one.
+    /// re-registering an existing pair does not reset its countdown, so a
+    /// surface that calls this every frame cannot stack probes.
     pub fn want(&self, local: &str, remote: &str) {
         if local.is_empty() || remote.is_empty() || local == remote {
             return;
@@ -171,8 +170,8 @@ impl ReachKeeper {
     /// published transport route and the dial marker — the route's own comment
     /// is *"or Forget doesn't forget"*. The intent is the fourth thing that
     /// outlives the user's dismissal, and the loudest: while a forgotten peer
-    /// is not `Connected` the keeper keeps dispatching at it **forever** on the
-    /// slow cadence, because [never giving up](self) is deliberate. Presence at
+    /// is not `Connected` the keeper dispatches at it in every window that
+    /// opens — a drop, a wake, a startup reconnect. Presence at
     /// a rendezvous *is* how this peer form says "I am reachable" — so an
     /// intent nobody can withdraw is a standing invitation to a peer the user
     /// has told us to forget.
@@ -183,25 +182,13 @@ impl ReachKeeper {
         before - map.len()
     }
 
-    #[cfg(test)]
-    fn probes(&self, local: &str, remote: &str) -> u32 {
-        self.inner
-            .lock()
-            .unwrap()
-            .get(&(local.to_string(), remote.to_string()))
-            .map(|i| i.probes)
-            .unwrap_or(0)
-    }
-
     /// Tick every intent and return the pairs due for a probe **this frame**.
     ///
     /// Separated from [`pump`](Self::pump) so the decision is testable without a
     /// runtime: everything that decides *whether* to dispatch is here, and the
     /// dispatch itself is the two lines that need a spawn.
     ///
-    /// A `Connected` peer is skipped **and its cadence is left untouched**, so a
-    /// peer that connects and later drops resumes at the rate it had rather
-    /// than restarting a fast burst on every reconnect.
+    /// A `Connected` peer is skipped and costs one enum comparison.
     fn due(&self, peers: &Peers) -> Vec<(String, String)> {
         let Ok(mut map) = self.inner.lock() else {
             return Vec::new();
@@ -236,11 +223,18 @@ impl ReachKeeper {
             }
             // Dropped: a later reconnect should refresh `last_seen`.
             intent.remembered = false;
+            // ⛔ **Only inside a window a person opened** (`reach_window`,
+            // B-272). Outside one, probing would consult an establisher that
+            // declines anyway — so send nothing, and hold the countdown at
+            // zero, so the next window probes at once.
+            if !crate::adapters::connectivity::reach_window::is_armed(remote) {
+                intent.countdown = 0;
+                continue;
+            }
             if intent.countdown > 0 {
                 continue;
             }
-            intent.probes = intent.probes.saturating_add(1);
-            intent.countdown = intent.interval();
+            intent.countdown = EVERY;
             intent.in_flight = true;
             due.push((local.clone(), remote.clone()));
         }
@@ -267,16 +261,9 @@ impl ReachKeeper {
     ///
     /// **The countdown is measured in FRAMES, and frames do not advance while
     /// the device is suspended** — so on wake every intent is exactly where it
-    /// was when we went to sleep. For a peer on the decayed cadence that is up
-    /// to a further ~30 s of silence at precisely the moment the counterpart is
-    /// back and dispatching at us. Resetting the countdown costs one probe per
-    /// wanted peer and buys back that window.
-    ///
-    /// **`probes` is deliberately NOT reset.** That counter is what decays the
-    /// fast cadence into the slow one, and re-arming a fast burst on every wake
-    /// would let a laptop that sleeps twice an hour hold an unreachable peer at
-    /// the fast rate forever — the pacing this module exists to bound. We are
-    /// re-asking *now*, not starting over.
+    /// was when we went to sleep, up to ~3 s from its next probe at precisely
+    /// the moment the counterpart is back. Resetting the countdown costs one
+    /// probe per wanted peer and buys back that wait.
     pub fn wake(&self) -> usize {
         let Ok(mut map) = self.inner.lock() else {
             return 0;
@@ -347,7 +334,24 @@ mod tests {
     fn unreachable_pair() -> (Peers, String, String) {
         let peers = Peers::new_direct();
         let local = peers.primary_peer_id().to_string();
-        (peers, local, "2KStrangerWeJustMetAtANameXXXXXXXXXXXXXXXXXX".to_string())
+        let remote = "2KStrangerWeJustMetAtANameXXXXXXXXXXXXXXXXXX".to_string();
+        // Met just now — a person's action, so its window is open.
+        crate::adapters::connectivity::reach_window::arm(&remote);
+        (peers, local, remote)
+    }
+
+    #[test]
+    fn a_wanted_peer_outside_a_window_is_never_probed() {
+        let peers = Peers::new_direct();
+        let local = peers.primary_peer_id().to_string();
+        let remote = "2KNobodyAskedToReachThisPeerXXXXXXXXXXXXXXXX";
+        let k = ReachKeeper::new();
+        k.want(&local, remote);
+        for _ in 0..(EVERY * 20) {
+            assert!(k.due(&peers).is_empty(), "no window, no probe — ever");
+        }
+        crate::adapters::connectivity::reach_window::arm(remote);
+        assert_eq!(k.due(&peers).len(), 1, "a window opens: probed at once");
     }
 
     #[test]
@@ -361,8 +365,8 @@ mod tests {
         assert_eq!(k.due(&peers), vec![(local.clone(), remote.clone())]);
         k.landed(&local, &remote);
 
-        // Then paced: nothing for the next FAST_EVERY-1 frames.
-        for _ in 0..(FAST_EVERY - 1) {
+        // Then paced: nothing for the next EVERY-1 frames.
+        for _ in 0..(EVERY - 1) {
             assert!(k.due(&peers).is_empty(), "must not probe every frame");
             k.landed(&local, &remote);
         }
@@ -377,42 +381,37 @@ mod tests {
         assert_eq!(k.due(&peers).len(), 1);
         // No `landed` — the first probe is still out there. Even after a full
         // interval, nothing new fires: a slow round-trip must not stack.
-        for _ in 0..(FAST_EVERY + 5) {
+        for _ in 0..(EVERY + 5) {
             assert!(k.due(&peers).is_empty(), "a probe in flight blocks the next");
         }
         k.landed(&local, &remote);
         assert_eq!(k.due(&peers).len(), 1, "and resumes once it lands");
     }
 
+    /// Inside a window the keeper never slows down: probe after probe, each
+    /// starting once the last has landed and the interval has drained — for as
+    /// long as the window is open (`B-277`; the old decay to ~30 s left a
+    /// listening side away from the mailbox most of the time).
+    ///
+    /// Mutation check: reintroduce a slower interval after N probes and this
+    /// fails at probe N+1.
     #[test]
-    fn the_cadence_decays_but_never_stops() {
+    fn inside_a_window_the_cadence_never_decays() {
         let (peers, local, remote) = unreachable_pair();
         let k = ReachKeeper::new();
         k.want(&local, &remote);
-
-        // Run the fast phase out.
-        let mut frames = 0u32;
-        while k.probes(&local, &remote) < FAST_PROBES {
-            for (l, r) in k.due(&peers) {
-                k.landed(&l, &r);
-            }
-            frames += 1;
-            assert!(frames < FAST_EVERY * FAST_PROBES + 10, "fast phase must terminate");
-        }
-        // Now it is slow — nothing for a whole fast interval...
-        for _ in 0..FAST_EVERY {
-            assert!(k.due(&peers).is_empty(), "the fast cadence must have decayed");
-        }
-        // ...but it does NOT stop. A standing offer is a standing invitation,
-        // and a peer that is offline now may be back in an hour.
-        let mut fired = false;
-        for _ in 0..SLOW_EVERY {
-            if !k.due(&peers).is_empty() {
-                fired = true;
-                break;
+        for probe in 0..100u32 {
+            let mut waited = 0u32;
+            loop {
+                let due = k.due(&peers);
+                if !due.is_empty() {
+                    k.landed(&local, &remote);
+                    break;
+                }
+                waited += 1;
+                assert!(waited <= EVERY, "probe {probe} waited longer than one interval");
             }
         }
-        assert!(fired, "the keeper must keep trying, slowly, forever");
     }
 
     #[test]
@@ -432,11 +431,11 @@ mod tests {
         assert!(k.targets().is_empty(), "forget drops the intent");
     }
 
-    /// The wake case: frames stop while the device is suspended, so a peer on
-    /// the decayed cadence is exactly where it was — up to ~30 s of further
-    /// silence at the moment the counterpart is back. `wake` makes it due now.
+    /// The wake case: frames stop while the device is suspended, so an intent
+    /// is exactly where it was — still waiting out its interval at the moment
+    /// the counterpart is back. `wake` makes it due now.
     #[test]
-    fn a_wake_makes_a_decayed_intent_due_immediately() {
+    fn a_wake_makes_a_waiting_intent_due_immediately() {
         let (peers, local, remote) = unreachable_pair();
         let k = ReachKeeper::new();
         k.want(&local, &remote);
@@ -455,39 +454,6 @@ mod tests {
             vec![(local.clone(), remote.clone())],
             "and the peer is due on the very next pump"
         );
-    }
-
-    /// `probes` is what decays the fast cadence into the slow one. A wake
-    /// re-asks *now*; it does not start over. Otherwise a laptop that sleeps
-    /// twice an hour would hold an unreachable peer at the fast rate forever —
-    /// the pacing this module exists to bound.
-    ///
-    /// Mutation check: reset `probes` in `wake` and this fails, with the peer
-    /// back on `FAST_EVERY`.
-    #[test]
-    fn a_wake_does_not_re_arm_the_fast_cadence() {
-        let (peers, local, remote) = unreachable_pair();
-        let k = ReachKeeper::new();
-        k.want(&local, &remote);
-
-        // Run the fast phase out, so the intent is on the slow cadence.
-        while k.probes(&local, &remote) < FAST_PROBES {
-            for (l, r) in k.due(&peers) {
-                k.landed(&l, &r);
-            }
-        }
-
-        k.wake();
-        // Due immediately (that is the point) — but the interval it then takes
-        // is still the slow one.
-        assert_eq!(k.due(&peers).len(), 1, "a wake re-asks now");
-        k.landed(&local, &remote);
-        for _ in 0..FAST_EVERY {
-            assert!(
-                k.due(&peers).is_empty(),
-                "a wake must not re-arm the fast burst"
-            );
-        }
     }
 
     /// An in-flight probe already covers the question a wake would ask, and
