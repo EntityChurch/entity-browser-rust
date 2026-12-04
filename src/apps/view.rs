@@ -352,7 +352,7 @@ mod tests {
         // (payload blobs, chunks, dataset indexes), each release at its §3
         // path, and the catalog.
         for e in crate::apps::mint::content_closure(&minted) {
-            peers.seed_content(me, e);
+            crate::feed_read::block_on(peers.seed_content_kept(me, e)).expect("kept");
         }
         for app in &minted {
             peers.seed_write(me, app.release_path(), app.entity.clone());
@@ -361,7 +361,7 @@ mod tests {
         // mint (it would double every VM image).
         for b in &ing.assets {
             for e in &b.content {
-                peers.seed_content(me, e.clone());
+                crate::feed_read::block_on(peers.seed_content_kept(me, e.clone())).expect("kept");
             }
         }
         peers.seed_write(me, catalog_path(me), catalog.to_entity());

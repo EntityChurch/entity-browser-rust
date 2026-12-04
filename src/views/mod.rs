@@ -31,15 +31,7 @@ pub mod system_peers;
 pub mod theme_editor;
 pub mod wire_recorder;
 
-/// Shorten a peer ID for display.
-#[allow(dead_code)]
-pub fn short_pid(pid: &str) -> String {
-    if pid.len() > 16 {
-        format!("{}...{}", &pid[..8], &pid[pid.len()-6..])
-    } else {
-        pid.to_string()
-    }
-}
+pub use crate::base::ids::short_pid;
 
 /// A Unix-ms timestamp as `YYYY-MM-DD` (UTC).
 ///

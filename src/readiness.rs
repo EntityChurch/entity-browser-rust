@@ -783,7 +783,7 @@ pub fn collect(peers: &crate::peers::Peers, bound_peer_id: &str) -> Facts {
     });
 
     let would_use =
-        crate::connectors::resolve_provisioning_quietly(&crate::app::webrtc_url_query())
+        crate::connectors::resolve_provisioning_quietly(&crate::base::webrtc::webrtc_url_query())
             .map(|(p, _)| p);
 
     Facts {

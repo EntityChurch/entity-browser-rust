@@ -825,7 +825,7 @@ impl MeetSession {
             {
                 inner.phase = MeetPhase::Failed(format!(
                     "{} did not answer within {}s",
-                    crate::views::short_pid(&self.node.node_peer_id),
+                    crate::base::ids::short_pid(&self.node.node_peer_id),
                     SETUP_BUDGET.as_secs()
                 ));
                 inner.changed = true;

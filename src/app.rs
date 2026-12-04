@@ -582,15 +582,8 @@ fn provisioning_to_wire(
 /// sites so provisioning is sourced identically. Logs when present — the only
 /// D13 surface for "we asked for WebRTC" (whether it actually installed is the
 /// worker's `Response::Ready.actual_capabilities`, a proxy-tier follow-up).
-/// The raw `location.search` (`"?a=1&b=2"`), or `""`. The pre-spawn-readable
-/// dev/showcase provisioning channel (the e2e's dynamic signaling-node address
-/// arrives here — the compile-time knob can't carry a per-test port).
 #[cfg(target_arch = "wasm32")]
-pub fn webrtc_url_query() -> String {
-    web_sys::window()
-        .and_then(|w| w.location().search().ok())
-        .unwrap_or_default()
-}
+pub use crate::base::webrtc::webrtc_url_query;
 
 #[cfg(target_arch = "wasm32")]
 fn webrtc_init_config() -> Option<entity_wasm_worker_protocol::WireWebRtcConfig> {
@@ -4423,8 +4416,18 @@ impl EntityApp {
             // …and say so where somebody who is not looking for it will see it.
             // No renderer yet (pre-first-frame) means no layout to put it in.
             if let Some(dom) = self.dom.as_ref() {
+                // `sink` and `repaint` are `DomRenderer::action_sink` /
+                // `repaint_handle` — the pair that exists for exactly this,
+                // *light-DOM controls outside the shadow root* pushing through
+                // the normal frame-loop dispatch.
                 let (sink, repaint) = (dom.action_sink(), dom.repaint_handle());
-                self.device_auth.show_banner(&self.peer_manager, sink, repaint);
+                let on_review: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(move || {
+                    sink.borrow_mut().push(crate::action::Action::OpenWindow {
+                        type_name: crate::views::system_overview::TYPE_NAME,
+                    });
+                    repaint();
+                });
+                self.device_auth.show_banner(&self.peer_manager, on_review);
             }
             // `B-153` P0.5 — a full disk, or saving failing for long, is said at
             // the top of the layout whatever window is open, and is gone again

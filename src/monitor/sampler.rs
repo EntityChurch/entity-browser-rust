@@ -685,10 +685,10 @@ mod tests {
         }
         let _hold = hold();
         note_open_windows([open(6, "Site Browser", None)].into_iter());
-        let src = super::super::CountingSource::new(Fixed, Some(6));
+        let src = super::super::CountingSource::new(Fixed, super::super::window_note(Some(6)));
         assert!(src.get("a/ok".into(), Freshness::Mutable).await.is_ok());
         assert!(src.get("a/missing".into(), Freshness::Mutable).await.is_err());
-        let untracked = super::super::CountingSource::new(Fixed, None);
+        let untracked = super::super::CountingSource::new(Fixed, super::super::window_note(None));
         let _ = untracked.get("b/ok".into(), Freshness::Mutable).await;
         let w = history().windows.into_iter().find(|w| w.id == 6).unwrap();
         assert_eq!(w.fetched_bytes, 300.0);

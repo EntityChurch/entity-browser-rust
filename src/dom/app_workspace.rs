@@ -126,67 +126,73 @@ impl WorkspaceHost {
         let msg = reply(workspace::MSG_SAVED, &id);
         // The mark is taken BEFORE the writes (`save_ack::Written`).
         let mark = self.disk.mark();
-        let outcome = parse_save(data).and_then(|(put, remove, expect)| {
-            workspace::save_expecting(&self.writer, &self.source.prefix, &put, &remove, &expect)
-        });
-        match outcome {
-            Ok(report) => {
-                set(&msg, "ok", &JsValue::from_bool(report.failed.is_empty()));
-                set(&msg, "saved", &JsValue::from_f64(report.saved as f64));
-                set(&msg, "removed", &JsValue::from_f64(report.removed as f64));
-                set(&msg, "bytes", &JsValue::from_f64(report.bytes as f64));
-                let failed = js_sys::Array::new();
-                for (path, why) in &report.failed {
-                    let o = js_sys::Object::new();
-                    set(&o, "path", &JsValue::from_str(path));
-                    set(&o, "reason", &JsValue::from_str(why.code()));
-                    failed.push(&o);
-                    tracing::warn!(app = %self.source.app_id, path = %path, reason = why.code(), detail = %why, "app workspace: file not saved");
+        let parsed = parse_save(data);
+        let host = self.clone();
+        // Awaited: each file's bytes are kept before the binding that names them (`B-165`).
+        wasm_bindgen_futures::spawn_local(async move {
+            let outcome = match parsed {
+                Ok((put, remove, expect)) => {
+                    workspace::save_expecting(&host.writer, &host.source.prefix, &put, &remove, &expect).await
                 }
-                set(&msg, "failed", &failed);
-                let versions = js_sys::Object::new();
-                for (path, version) in &report.versions {
-                    set(&versions, path, &JsValue::from_str(version));
-                }
-                set(&msg, "versions", &versions);
-                tracing::info!(
-                    app = %self.source.app_id, saved = report.saved, removed = report.removed,
-                    bytes = report.bytes, failed = report.failed.len(), "app workspace: saved"
-                );
-                self.stamp("data-app-work-saves", 1);
-                self.stamp("data-app-work-files-saved", report.saved as u32);
-                // ⛔ The app hears `x-work-saved` once its files are ON DISK, not
-                // once they are queued (`DESIGN-2026-11-16-b` §1b). If the disk
-                // refuses, `ok: false, reason: "not-saved-yet"` — the files are
-                // held and retried, so saving again is safe and loses nothing.
-                // If the STORE refused a file (the opt-in bound on unsaved data),
-                // nothing is held: `reason: "unavailable"`, §10's existing code.
-                let disk = mark.again();
-                if report.saved + report.removed > 0 && !disk.on_disk() {
-                    let host = self.clone();
-                    wasm_bindgen_futures::spawn_local(async move {
-                        use crate::monitor::save_ack::NotSaved;
-                        match disk.durable().await {
-                            Ok(()) => {}
-                            Err(NotSaved::NotYet(why)) => {
-                                set(&msg, "ok", &JsValue::FALSE);
-                                set(&msg, "reason", &JsValue::from_str(workspace::NOT_SAVED_YET));
-                                tracing::warn!(app = %host.source.app_id, error = %why, "app workspace: not on disk yet — held and retried");
-                            }
-                            Err(NotSaved::Refused) => {
-                                set(&msg, "ok", &JsValue::FALSE);
-                                set(&msg, "reason", &JsValue::from_str(workspace::Refusal::Unavailable(String::new()).code()));
-                                tracing::warn!(app = %host.source.app_id, "app workspace: refused — the bound on unsaved data is reached; nothing held");
-                            }
-                        }
-                        host.post(&msg, None);
-                    });
+                Err(r) => Err(r),
+            };
+            let report = match outcome {
+                Ok(report) => report,
+                Err(r) => {
+                    host.refuse(&msg, "save", &r);
+                    host.post(&msg, None);
                     return;
                 }
+            };
+            set(&msg, "ok", &JsValue::from_bool(report.failed.is_empty()));
+            set(&msg, "saved", &JsValue::from_f64(report.saved as f64));
+            set(&msg, "removed", &JsValue::from_f64(report.removed as f64));
+            set(&msg, "bytes", &JsValue::from_f64(report.bytes as f64));
+            let failed = js_sys::Array::new();
+            for (path, why) in &report.failed {
+                let o = js_sys::Object::new();
+                set(&o, "path", &JsValue::from_str(path));
+                set(&o, "reason", &JsValue::from_str(why.code()));
+                failed.push(&o);
+                tracing::warn!(app = %host.source.app_id, path = %path, reason = why.code(), detail = %why, "app workspace: file not saved");
             }
-            Err(r) => self.refuse(&msg, "save", &r),
-        }
-        self.post(&msg, None);
+            set(&msg, "failed", &failed);
+            let versions = js_sys::Object::new();
+            for (path, version) in &report.versions {
+                set(&versions, path, &JsValue::from_str(version));
+            }
+            set(&msg, "versions", &versions);
+            tracing::info!(
+                app = %host.source.app_id, saved = report.saved, removed = report.removed,
+                bytes = report.bytes, failed = report.failed.len(), "app workspace: saved"
+            );
+            host.stamp("data-app-work-saves", 1);
+            host.stamp("data-app-work-files-saved", report.saved as u32);
+            // ⛔ The app hears `x-work-saved` once its files are ON DISK, not
+            // once they are queued (`DESIGN-2026-11-16-b` §1b). If the disk
+            // refuses, `ok: false, reason: "not-saved-yet"` — the files are
+            // held and retried, so saving again is safe and loses nothing.
+            // If the STORE refused a file (the opt-in bound on unsaved data),
+            // nothing is held: `reason: "unavailable"`, §10's existing code.
+            let disk = mark.again();
+            if report.saved + report.removed > 0 && !disk.on_disk() {
+                use crate::monitor::save_ack::NotSaved;
+                match disk.durable().await {
+                    Ok(()) => {}
+                    Err(NotSaved::NotYet(why)) => {
+                        set(&msg, "ok", &JsValue::FALSE);
+                        set(&msg, "reason", &JsValue::from_str(workspace::NOT_SAVED_YET));
+                        tracing::warn!(app = %host.source.app_id, error = %why, "app workspace: not on disk yet — held and retried");
+                    }
+                    Err(NotSaved::Refused) => {
+                        set(&msg, "ok", &JsValue::FALSE);
+                        set(&msg, "reason", &JsValue::from_str(workspace::Refusal::Unavailable(String::new()).code()));
+                        tracing::warn!(app = %host.source.app_id, "app workspace: refused — the bound on unsaved data is reached; nothing held");
+                    }
+                }
+            }
+            host.post(&msg, None);
+        });
     }
 
     fn refuse(&self, msg: &js_sys::Object, what: &str, r: &Refusal) {

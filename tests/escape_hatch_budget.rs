@@ -141,3 +141,86 @@ fn direct_peer_context_callers_are_budgeted() {
 fn direct_peer_shared_callers_are_budgeted() {
     assert_budget("direct_peer_shared", DIRECT_PEER_SHARED_ALLOWED);
 }
+
+/// ⛔ **D2's enforcement point (`B-165`): who reaches the KERNEL under the SDK.** `PeerContext::peer_shared`,
+/// a kernel peer's `.shared()`, a raw `content_store.put(` and a raw `location_index.` skip the scoped road
+/// every product write and read takes (`ctx.store()`, `ctx.put`, `content_put_kept`). In shipped code (test
+/// modules stripped) each file that does is named here with its reason; a new one turns this red.
+const KERNEL_REACH: &[&str] = &[".peer_shared(", ".shared()", "content_store.put(", "location_index."];
+const KERNEL_REACH_ALLOWED: &[&str] = &[
+    "src/peers.rs",                    // the roads' home: boot starts the engines (`start_engines`)
+    "src/content_site/signed_root.rs", // native `publish` only: the publisher signs its own root on its own peer
+    "src-tauri/src/lib.rs",            // the desktop node's boot starts its engines
+];
+
+/// `body` with each top-level `#[cfg(test)] mod … { … }` block removed, so code after a test module is
+/// still read. rustfmt puts a top-level module's closing brace alone at column 0, which is the whole
+/// parser: no literal can fool it.
+fn shipped(rel: &str, body: &str) -> String {
+    let lines: Vec<&str> = body.lines().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let next = lines[i + 1..].iter().find(|l| !l.trim().is_empty()).copied().unwrap_or("");
+        let is_test_mod = lines[i] == "#[cfg(test)]"
+            && ["mod ", "pub mod ", "pub(crate) mod "].iter().any(|p| next.starts_with(p))
+            && next.trim_end().ends_with('{');
+        if !is_test_mod {
+            out.push(lines[i]);
+            i += 1;
+            continue;
+        }
+        let close = lines[i + 1..].iter().position(|l| *l == "}");
+        // ⛔ No closing brace means the file is not rustfmt-shaped; everything after would be dropped
+        // unseen, so say so rather than under-report.
+        let close = close.unwrap_or_else(|| panic!("{rel}: a top-level test module has no `}}` at column 0"));
+        i += close + 2;
+    }
+    out.join("\n")
+}
+
+fn kernel_reachers() -> BTreeSet<String> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut sources = rust_sources();
+    let mut stack = vec![root.join("src-tauri/src")];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).expect("read_dir src-tauri/src") {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                let rel = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+                sources.push((rel, std::fs::read_to_string(&path).expect("read source")));
+            }
+        }
+    }
+    let mut files = BTreeSet::new();
+    for (rel, body) in sources {
+        let code = shipped(&rel, &body);
+        let hit = code.lines().any(|line| {
+            let t = line.trim_start();
+            !(t.starts_with("//") || t.starts_with('*')) && KERNEL_REACH.iter().any(|p| line.contains(p))
+        });
+        if hit {
+            files.insert(rel);
+        }
+    }
+    files
+}
+
+#[test]
+fn the_kernel_is_reached_only_where_budgeted() {
+    let live = kernel_reachers();
+    let allowed: BTreeSet<String> = KERNEL_REACH_ALLOWED.iter().map(|s| s.to_string()).collect();
+    let unexpected: Vec<_> = live.difference(&allowed).cloned().collect();
+    let stale: Vec<_> = allowed.difference(&live).cloned().collect();
+    assert!(
+        unexpected.is_empty(),
+        "NEW kernel reach-through ({KERNEL_REACH:?}) in shipped code: {unexpected:?}\n\
+         Use the SDK's scoped road: `ctx.store()` to read, `ctx.put` / `WriterHandle::put` to write, \
+         `content_put_kept` for content, `PeerContext::content_remove` to reclaim. If the file is \
+         genuinely the owner's road, add it to KERNEL_REACH_ALLOWED in tests/escape_hatch_budget.rs WITH \
+         a one-line reason."
+    );
+    assert!(stale.is_empty(), "KERNEL_REACH_ALLOWED lists files that no longer reach the kernel: {stale:?} — prune them.");
+}

@@ -32,7 +32,7 @@ use super::location::Location;
 use super::paths;
 use crate::obtained::Obtained;
 use crate::peers::Peers;
-use crate::window::RepaintFn;
+use crate::base::ids::RepaintFn;
 
 /// A fully-resolved page ready to render: the page itself plus the
 /// site manifest (for nav/chrome) and the concrete location reached.
@@ -321,13 +321,13 @@ impl MultiResolver {
         Self::for_window(our_peer_id, repaint, None)
     }
 
-    /// A resolver whose fetches are counted against `window` in the System
-    /// Monitor ([`crate::monitor::CountingSource`]).
-    pub fn for_window(our_peer_id: String, repaint: RepaintCell, window: Option<crate::window::WindowId>) -> Self {
+    /// A resolver whose fetches are reported to `note` — the System Monitor's
+    /// count for one window ([`super::http_poll::CountingSource`]).
+    pub fn for_window(our_peer_id: String, repaint: RepaintCell, note: Option<super::http_poll::FetchNote>) -> Self {
         Self {
             our_peer_id,
             local: LocalTreeResolver,
-            http: HttpPollResolver::new(repaint.clone(), window),
+            http: HttpPollResolver::new(repaint.clone(), note),
             pending_since: RefCell::new(HashMap::new()),
             persisted: RefCell::new(HashSet::new()),
             manifest_persisted: RefCell::new(HashSet::new()),
@@ -498,12 +498,12 @@ impl MultiResolver {
         // `/{foreign}/sites/{site}/assets/{name}` path (in MY store);
         // content-addressed, so identical bytes dedup. Bounded: just the
         // current page's embeds, not the whole site.
-        // The closure first: an asset entity whose blob is not yet held
-        // resolves to nothing for as long as the gap lasts, and the renderer
-        // reads both in the same synchronous pass.
-        for entity in &rp.content {
-            peers.seed_content(me, entity.clone());
-        }
+        // ⛔ The closure KEPT before any asset or page binding names it (`B-165`; `-18-b`: a binding is
+        // observable from its commit and not before), so the bindings are written after the content
+        // answers, off this pass. The renderer already tolerates the gap: an asset not yet bound renders
+        // nothing and the window repaints when its binding lands, exactly as the Worker arm's dispatched
+        // writes always have.
+        let mut bindings: Vec<(String, entity_entity::Entity)> = Vec::new();
         for (name, asset) in &rp.assets {
             // **Do not write through a payload we could not use.**
             //
@@ -533,18 +533,33 @@ impl MultiResolver {
                 );
                 continue;
             }
-            peers.seed_write(me, paths::asset_path(foreign, site, name), asset.entity());
+            bindings.push((paths::asset_path(foreign, site, name), asset.entity()));
         }
 
         // Page body: only when this site is "kept offline" (full caching, O3).
         // The pref is read once per page-Location then guarded; a later keep
         // toggle takes effect on the next session/reload or unvisited pages.
         if super::prefs::read_prefs(peers, me, foreign, site).keep_offline {
-            peers.seed_write(
-                me,
-                paths::page_path(foreign, site, &rp.location.page),
-                rp.page.entity(),
-            );
+            bindings.push((paths::page_path(foreign, site, &rp.location.page), rp.page.entity()));
+        }
+        match peers.writer_handle_for(me) {
+            Some(writer) => {
+                let content = rp.content.clone();
+                let site = site.clone();
+                crate::writer_handle::run_local(async move {
+                    for entity in content {
+                        if let Err(why) = writer.content_put_kept(entity).await {
+                            tracing::warn!(site = %site, %why, "site cache: a content entity was not kept — \
+                                 its assets and page are not cached, so the next visit re-fetches");
+                            return;
+                        }
+                    }
+                    for (path, entity) in bindings {
+                        writer.put(path, entity);
+                    }
+                });
+            }
+            None => tracing::warn!(peer = %me, "site cache: no writer for this peer — assets and page not cached"),
         }
 
         self.persisted.borrow_mut().insert(loc.clone());
@@ -816,16 +831,16 @@ pub struct HttpPollResolver {
     lists: Rc<RefCell<HashMap<SiteKey, ListState>>>,
     repaint: RepaintCell,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    window: Option<crate::window::WindowId>,
+    note: Option<super::http_poll::FetchNote>,
 }
 
 impl HttpPollResolver {
-    fn new(repaint: RepaintCell, window: Option<crate::window::WindowId>) -> Self {
+    fn new(repaint: RepaintCell, note: Option<super::http_poll::FetchNote>) -> Self {
         Self {
             cache: Rc::new(RefCell::new(HashMap::new())),
             lists: Rc::new(RefCell::new(HashMap::new())),
             repaint,
-            window,
+            note,
         }
     }
 
@@ -890,7 +905,7 @@ impl HttpPollResolver {
     fn spawn_list_fetch(&self, key: SiteKey, origin: String) {
         let lists = self.lists.clone();
         let repaint = self.repaint.clone();
-        let src = crate::monitor::CountingSource::new(super::http_poll::FetchBinSource, self.window);
+        let src = super::http_poll::CountingSource::new(super::http_poll::FetchBinSource, self.note.clone());
         wasm_bindgen_futures::spawn_local(async move {
             let (peer, site) = (&key.0, &key.1);
             let state =
@@ -925,7 +940,7 @@ impl HttpPollResolver {
     fn spawn_fetch(&self, loc: Location, origin: String) {
         let cache = self.cache.clone();
         let repaint = self.repaint.clone();
-        let src = crate::monitor::CountingSource::new(super::http_poll::FetchBinSource, self.window);
+        let src = super::http_poll::CountingSource::new(super::http_poll::FetchBinSource, self.note.clone());
         wasm_bindgen_futures::spawn_local(async move {
             let result =
                 super::http_poll::resolve_closure_via(&src, &origin, &loc)

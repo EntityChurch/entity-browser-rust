@@ -570,7 +570,7 @@ be short-TTL so a redeploy is picked up.
 
 ## 8. Code surface — the pieces it touches
 
-`src/content_site/` (**32 files** as of 2026-09-10) is the home of the pipeline. The table below
+`src/content_site/` (**33 files** as of 2026-11-22) is the home of the pipeline. The table below
 names the load-bearing ones and is **not** an inventory:
 
 | File | Role |
@@ -579,6 +579,7 @@ names the load-bearing ones and is **not** an inventory:
 | `publish_fixture.rs` | `emit_site` / `emit_owned_sites` — serialize tree → `dist/` (pages, manifests, **asset blobs + pointers**, static html) |
 | `ingest.rs` | disk site dir → tree entities; walks `assets/**`; normalizes `![]()`→`::embed`; skips `.placeholder` |
 | `read.rs` | `OwnedSite` (+ `.assets` closure) — read a site subgraph back out |
+| `demo_content.rs` | `ensure_demo_site` — seeds the bundled `demo` + `demo-notes` sites that `--demo-sites` publishes |
 | `embed.rs` | the embed standard — `markdown_to_embed`, `embed_to_markdown_image`, `parse_embeds`/`embed_refs`, `base64_encode` |
 | `format.rs` | `SiteAsset` (content-addressed), manifests, `media_type_for_path` |
 | `render.rs` | markdown→sanitized HTML; `format:html`→a sandboxed document; `::embed` lowering |

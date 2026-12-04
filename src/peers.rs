@@ -2250,22 +2250,19 @@ impl Peers {
         }
     }
 
-    /// Seed a **content-addressed entity with no tree binding** into
-    /// `peer_id`'s content store — a site asset's blob and chunks
-    /// (content-site §4's pointer `[MUST]`).
-    ///
-    /// Routed through [`WriterHandle::content_put`] rather than open-coded,
-    /// so both arms are answered in one place and the Worker gap is stated
-    /// once. See that method for what the Worker arm does and does not do.
-    pub fn seed_content(&self, peer_id: &str, entity: Entity) {
-        match self.writer_handle_for(peer_id) {
-            Some(w) => w.content_put(entity),
-            None => tracing::warn!(peer = %peer_id, "seed_content dropped — unrouted peer"),
-        }
+    /// Seed a **content-addressed entity with no tree binding** into `peer_id`'s content store — a site
+    /// asset's blob and chunks (content-site §4's pointer `[MUST]`). `Ok` once the store keeps it, through the scoped road
+    /// ([`crate::writer_handle::WriterHandle::content_put_kept`]), never L0 (`B-165`). A caller that binds a path to these bytes
+    /// awaits this first: a binding is observable from its commit and not before (`-18-b`, ruled 2026-11-19).
+    pub async fn seed_content_kept(&self, peer_id: &str, entity: Entity) -> Result<(), String> {
+        let writer = self
+            .writer_handle_for(peer_id)
+            .ok_or_else(|| format!("content for an unrouted peer {peer_id}"))?;
+        writer.content_put_kept(entity).await
     }
 
     /// Read a content-addressed entity back by hash from `peer_id`'s content
-    /// store — the read half of [`Self::seed_content`], and how a site
+    /// store — the read half of [`Self::seed_content_kept`], and how a site
     /// asset's `pointer` payload resolves.
     ///
     /// **Sync, and therefore Direct-arm only.** This is the same axis

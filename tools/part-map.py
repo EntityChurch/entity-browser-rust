@@ -20,7 +20,10 @@ module's part is changed here, with the reason in the commit.
 **What a site is.** One item a production path names — `crate::`, `super::` or
 `self::`, resolved against the file's own module (inline `mod` blocks included),
 a brace group counted per item. Comments, strings and `#[cfg(test)]` modules are
-lexed out first. `content_site` is mapped per file, which is why `super::` must
+lexed out first, and so is any statement or item under a
+`#[cfg(...)]` naming `feature = "probes"` (not `not(...)`): a probe used
+behind its feature is where the map says one belongs, and it is not in a
+shipped build. `content_site` is mapped per file, which is why `super::` must
 be resolved: inside a split tree it crosses parts (BR-20d-2).
 
     python3 tools/part-map.py                    # summary: parts, cycles, wrong-way sites
@@ -54,7 +57,7 @@ PARTS = [
     ("base",
      "i18n theme_tokens format percent line_diff ansi archive vault_codec cache_policy "
      "cache_policy_rule file_types frame_counters watchdog_policy render_policy rebuild_attribution "
-     "app_paths action_event entity_ref embed obtained "
+     "app_paths action_event entity_ref embed obtained base "
      "peer_mode "  # a two-arm enum, used by base codecs; no dependencies
      + _cs("format")),  # the site wire vocabulary; uses only `embed` (BR-20d-2)
     ("adapters",
@@ -66,12 +69,16 @@ PARTS = [
      "connections connect_attempt dial_markers offer_attempt pull_attempt wake_probe peer_probe "
      "listener_state backend_auth peer_auth device_authorizations peer_supersession peer_registry "
      "peer_display "
+     "boot_progress "  # the boot screen's step line: uses dispatch_handle + web_sys, drawn
+                       # beside storage_durability's banners; persistence reports through it
      "refresh_ledger"),  # D25's who-set-it record; no DOM, read by the site cache
     ("domain",
      "content_site open_link open_target script_pin " + _cs(
-         "resolver signed_fetch origins named_site discovery foreign_cache http_poll cache "
+         "demo_content resolver signed_fetch origins named_site discovery foreign_cache http_poll cache "
          "session_cache read render doc_css location embed prefs paths signed_root") + " "
      "share feed_disclosure "
+     "publication_probe "  # *what does this peer publish*, read off its signed root: a product
+                           # read the Registry Browser ships, ungated; "probe" is the network sense
      "person_files folder_sync file_kinds file_tree user_files kept_files local_files file_offer app_files "
      "feed feed_body feed_compose feed_fetch feed_follows feed_gather feed_gatherers feed_ingest "
      "feed_mirror feed_peer feed_publish feed_read feed_route feed_tree "
@@ -81,11 +88,11 @@ PARTS = [
     ("shell",
      "doctor monitor verification_ladder build_slots build_update chain_trace_cache event_log_cache "
      "window window_hydration window_order windowing_mode desk desks parcel tiling status_bar action "
-     "selection_source session_config deployment_config user_themes boot_progress "
+     "selection_source session_config deployment_config user_themes "
      "selection roster window_index window_size tree_click "  # windowing code: uses Peers and WindowId
      "views dom window_registry boot_fast_paint app main bin app_host"),
     ("probes",
-     "commit_probe same_pass_probe share_probe revision_probe publication_probe crossimpl_feed share_crossimpl_fixture "
+     "commit_probe same_pass_probe share_probe revision_probe crossimpl_feed share_crossimpl_fixture "
      "feed_joint_fixture " + _cs(
          "multi_device_sequence crossimpl_go crossimpl_go_live "
          "crossimpl_reproducible_publish gpin4_joint_fixture")),
@@ -153,6 +160,48 @@ def strip_tests(src):
         j, depth = m.end(), 1
         while depth and j < len(src):
             depth += {"{": 1, "}": -1}.get(src[j], 0)
+            j += 1
+        i = j
+
+
+PROBES_CFG = re.compile(r'#\[cfg\((?![^\]]*not\()[^\]]*feature\s*=\s*"probes"[^\]]*\)\]')
+
+
+def strip_probe_gated(raw):
+    """Drop each statement or item a `feature = "probes"` cfg gates.
+
+    Runs on the RAW source (the feature's name is a string `strip` erases),
+    marking each gated span; the span runs to the first `;` at depth 0, or
+    through the first balanced `{...}` (and an `else` block after it)."""
+    out, i = [], 0
+    while True:
+        m = PROBES_CFG.search(raw, i)
+        if not m:
+            out.append(raw[i:])
+            return "".join(out)
+        out.append(raw[i:m.start()])
+        j, depth, n = m.end(), 0, len(raw)
+        while j < n:
+            c = raw[j]
+            if c in "([":
+                depth += 1
+            elif c in ")]":
+                depth -= 1
+            elif c == ";" and depth == 0:
+                j += 1
+                break
+            elif c == "{" and depth == 0:
+                d = 0
+                while j < n:
+                    d += {"{": 1, "}": -1}.get(raw[j], 0)
+                    j += 1
+                    if d == 0:
+                        break
+                rest = raw[j:].lstrip()
+                if rest.startswith("else"):
+                    j = raw.index("else", j)
+                    continue
+                break
             j += 1
         i = j
 
@@ -258,7 +307,7 @@ def measure():
     edges, symbols = collections.Counter(), collections.Counter()
     for f in files:
         a = unit_of(os.path.relpath(f, SRC))
-        body = strip_tests(strip(open(f, encoding="utf-8").read()))
+        body = strip_tests(strip(strip_probe_gated(open(f, encoding="utf-8").read())))
         for path in paths_in(os.path.relpath(f, SRC), body):
             b = target_of(path)
             if b not in units:

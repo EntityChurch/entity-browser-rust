@@ -200,26 +200,9 @@ impl DeploymentConfig {
         }
 
         // The startup steps and the named layouts (`B-134` inc. 2) — the link
-        // vocabulary, so `open_link` reads them; a step it does not know is
-        // logged and skipped, never a reason to drop the document.
-        let steps = |what: &str, v: &serde_json::Value| {
-            let (steps, ignored) = crate::open_link::steps_from_json(v);
-            for step in ignored {
-                tracing::warn!(what, %step, "deployment config: a step this build does not know — ignored");
-            }
-            steps
-        };
-        if let Some(v) = obj.get("startup") {
-            cfg.startup = steps("startup", v);
-        }
-        if let Some(ls) = obj.get("layouts").and_then(|v| v.as_object()) {
-            for (name, v) in ls {
-                let name = name.trim();
-                if !name.is_empty() {
-                    cfg.layouts.insert(name.to_string(), steps("layouts", v));
-                }
-            }
-        }
+        // vocabulary, so `open_link` reads them, and the publisher's read-back
+        // calls the same function.
+        (cfg.startup, cfg.layouts) = crate::open_link::deployment_links(obj);
 
         if let Some(hs) = obj.get("home_site").and_then(|v| v.as_object()) {
             let field = |k: &str| hs.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();

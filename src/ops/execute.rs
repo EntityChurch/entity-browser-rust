@@ -111,7 +111,7 @@ fn heal_future(
         .peer_metadata(&remote)?
         .listen_addresses
         .first()
-        .map(|a| crate::views::peer_connections::model::rewrite_for_browser(a))?;
+        .map(|a| crate::base::addr::rewrite_for_browser(a))?;
     Some(peers.reconnect_peer(&req.peer_id, &remote, addr))
 }
 

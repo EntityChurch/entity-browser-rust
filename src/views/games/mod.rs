@@ -571,20 +571,31 @@ pub fn ensure_demo_release(peers: &Peers, peer_id: &str) {
     if up_to_date {
         return;
     }
-    for e in crate::apps::mint::content_closure(&minted) {
-        peers.seed_content(peer_id, e);
-    }
+    let Some(writer) = peers.writer_handle_for(peer_id) else {
+        tracing::warn!(peer = %peer_id, "demo apps: unrouted peer — the §2 demo app was not seeded");
+        return;
+    };
+    let mut content = crate::apps::mint::content_closure(&minted);
     // ⚠ The dataset FILES' closure is the ingest's, not the mint's — a mint
     // that carried it would double every VM image (`apps::mint`'s own note).
     for b in &ing.assets {
-        for e in &b.content {
-            peers.seed_content(peer_id, e.clone());
+        content.extend(b.content.iter().cloned());
+    }
+    let mut bindings: Vec<(String, Entity)> =
+        minted.iter().map(|app| (app.release_path(), app.entity.clone())).collect();
+    bindings.push((crate::apps::catalog::catalog_path(peer_id), catalog_entity));
+    // The content KEPT before any release or the catalog names it (`B-165`, `-18-b`).
+    crate::writer_handle::run_local(async move {
+        for e in content {
+            if let Err(why) = writer.content_put_kept(e).await {
+                tracing::warn!(%why, "demo apps: a content entity was not kept — the §2 demo app was not seeded");
+                return;
+            }
         }
-    }
-    for app in &minted {
-        peers.seed_write(peer_id, app.release_path(), app.entity.clone());
-    }
-    peers.seed_write(peer_id, crate::apps::catalog::catalog_path(peer_id), catalog_entity);
+        for (path, entity) in bindings {
+            writer.put(path, entity);
+        }
+    });
 }
 
 /// ⭐ **Seed a WORKSPACE with a nested path** — the one stored shape that makes
@@ -695,13 +706,15 @@ pub fn ensure_demo_workspace(peers: &Peers, peer_id: &str) {
             bytes: b"# workspace probe\n".to_vec(), // i18n-ignore — a fixture file's bytes
         },
     ];
-    match workspace::save(&writer, &prefix, &put, &[]) {
-        Ok(report) if report.failed.is_empty() => {
-            tracing::info!(saved = report.saved, prefix = %prefix, "demo workspace: seeded a nested path")
+    wasm_bindgen_futures::spawn_local(async move {
+        match workspace::save(&writer, &prefix, &put, &[]).await {
+            Ok(report) if report.failed.is_empty() => {
+                tracing::info!(saved = report.saved, prefix = %prefix, "demo workspace: seeded a nested path")
+            }
+            Ok(report) => tracing::warn!(?report.failed, "demo workspace: some files refused"),
+            Err(refusal) => tracing::warn!(code = refusal.code(), "demo workspace: the save was refused"),
         }
-        Ok(report) => tracing::warn!(?report.failed, "demo workspace: some files refused"),
-        Err(refusal) => tracing::warn!(code = refusal.code(), "demo workspace: the save was refused"),
-    }
+    });
 }
 
 /// Seed the demo token of every app-set ([`paths::APP_SETS`]). E2e-only
@@ -2075,7 +2088,7 @@ impl AppWindow {
         let dirty = self.watch.flag();
         let window_id = self.window_id;
         wasm_bindgen_futures::spawn_local(async move {
-            let src = crate::monitor::CountingSource::new(crate::content_site::http_poll::FetchBinSource, Some(window_id));
+            let src = crate::monitor::CountingSource::new(crate::content_site::http_poll::FetchBinSource, crate::monitor::window_note(Some(window_id)));
             let got = crate::content_site::foreign_cache::ensure_signature(
                 &src,
                 &writer,
@@ -2185,7 +2198,7 @@ impl AppWindow {
             use crate::content_site::foreign_cache::{ensure_current, Currency};
             use crate::content_site::http_poll::FetchBinSource;
             // Counted against this window in the System Monitor (B-6).
-            let src = crate::monitor::CountingSource::new(FetchBinSource, Some(window_id));
+            let src = crate::monitor::CountingSource::new(FetchBinSource, crate::monitor::window_note(Some(window_id)));
             // Bounded backoff retry. The render loop is **dirty-gated**: a failed
             // fetch writes nothing, fires no subscription, and so never flips the
             // window dirty — without a retry the grid/app stays wedged until the
@@ -2420,7 +2433,7 @@ impl AppWindow {
         wasm_bindgen_futures::spawn_local(async move {
             use crate::content_site::foreign_cache;
             use crate::content_site::http_poll::FetchBinSource;
-            let src = crate::monitor::CountingSource::new(FetchBinSource, Some(window_id));
+            let src = crate::monitor::CountingSource::new(FetchBinSource, crate::monitor::window_note(Some(window_id)));
             let mut attempt: u32 = 0;
             loop {
                 attempt += 1;
@@ -2762,7 +2775,7 @@ pub(crate) async fn fetch_release(
 ) -> bool {
     use crate::content_site::foreign_cache::{ensure_hashed_entity, HashedEntity};
     use crate::content_site::http_poll::FetchBinSource;
-    let src = crate::monitor::CountingSource::new(FetchBinSource, window_id);
+    let src = crate::monitor::CountingSource::new(FetchBinSource, crate::monitor::window_note(window_id));
     let mut attempt: u32 = 0;
     loop {
         attempt += 1;

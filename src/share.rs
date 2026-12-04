@@ -1055,7 +1055,7 @@ impl Share {
             // the fact a surface renders from.
             title: format!("conversation {conversation_id}"),
             target: ShareTarget::Prefix(
-                crate::views::chat::model::conversation_messages_prefix(owner, conversation_id),
+                crate::app_paths::conversation_messages_prefix(owner, conversation_id),
             ),
             audience: Audience::peer(other.to_string(), created_at),
             note: None,

@@ -12,7 +12,7 @@
 //! Other applications using the SDK define their own path conventions
 //! (potentially calling these helpers with their own app id).
 
-use crate::window::WindowId;
+use crate::base::ids::WindowId;
 
 /// Default application identifier for entity-browser.
 /// Convention: `app/{app_id}/workspace/...` for per-window state,
@@ -613,6 +613,14 @@ pub fn roster_prefix(app_id: &str, peer_id: &str) -> String {
 /// hosted peer id. See [`roster_prefix`].
 pub fn roster_entry_path(app_id: &str, peer_id: &str, hosted_pid: &str) -> String {
     format!("/{}/app/{}/system/roster/{}", peer_id, app_id, hosted_pid)
+}
+
+/// Prefix under an author's namespace holding their messages for one
+/// conversation. Trailing slash — a subscribe/list prefix.
+///
+/// `/{author}/app/chat/{conversation_id}/messages/`
+pub fn conversation_messages_prefix(author: &str, conversation_id: &str) -> String {
+    format!("/{}/app/chat/{}/messages/", author, conversation_id)
 }
 
 #[cfg(test)]

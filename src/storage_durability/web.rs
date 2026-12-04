@@ -311,7 +311,7 @@ pub(crate) fn inject_banner_with_id(id: &str, msg: &str, bg: &str, border: &str)
 // Saving, while it happens (`B-153` P0.4–P0.5)
 // ---------------------------------------------------------------------------
 
-pub use crate::monitor::save::{SaveHealth, SaveVerdict};
+pub use super::save::{SaveHealth, SaveVerdict};
 
 /// Asks the stores about saving on a cadence, from the app's update pass, and
 /// keeps a banner up **while** saving is failing — gone when it recovers, and
@@ -346,7 +346,7 @@ impl SaveWatch {
         }
         self.ask_workers(peers);
         let verdict = health.verdict();
-        crate::monitor::save::publish(health);
+        super::save::publish(health);
         if self.shown.as_ref() == Some(&verdict) {
             return;
         }
@@ -386,7 +386,7 @@ impl SaveWatch {
         self.worker_asking.set(true);
         let asking = self.worker_asking.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let mut memory = crate::monitor::save::WorkerMemory::default();
+            let mut memory = super::save::WorkerMemory::default();
             for proxy in proxies {
                 match proxy.memory_stats().await {
                     Ok(stats) => memory.add(&stats.into()),
@@ -394,7 +394,7 @@ impl SaveWatch {
                 }
             }
             if memory.workers > 0 {
-                crate::monitor::save::publish_worker_memory(memory);
+                super::save::publish_worker_memory(memory);
             }
             asking.set(false);
         });

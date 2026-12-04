@@ -135,29 +135,8 @@ impl WriterHandle {
     /// content-addressed, so this is idempotent — the same figure across two
     /// sites lands once.
     ///
-    /// Fire-and-forget. Worker: the proxy's `content_put` (wire v13), spawned,
-    /// its failure logged. A caller that reads the bytes back next uses
-    /// [`Self::content_put_kept`], which waits for the worker's answer (`B-72`).
-    pub fn content_put(&self, entity: Entity) {
-        match self {
-            WriterHandle::Direct(ctx) => {
-                if let Err(e) = ctx.peer_shared().content_store.put(entity) {
-                    tracing::warn!(error = %e, "writer: content_put failed");
-                }
-            }
-            #[cfg(target_arch = "wasm32")]
-            WriterHandle::Worker { .. } => {
-                let this = self.clone();
-                wasm_bindgen_futures::spawn_local(async move {
-                    if let Err(e) = this.content_put_kept(entity).await {
-                        tracing::warn!(error = %e, "writer: worker content_put failed");
-                    }
-                });
-            }
-        }
-    }
-
-    /// [`Self::content_put`], **answered**: `Ok` once the store holds it.
+    /// **Answered**: `Ok` once the store holds it — the one content write; there is no fire-and-forget
+    /// twin, so nothing can bind a path to bytes not yet kept (`B-165`).
     /// Direct: `put_content_async`, scoped and kept before it answers. Worker: the proxy's `content_put`,
     /// which the host answers after the put is kept (K-55).
     pub async fn content_put_kept(&self, entity: Entity) -> Result<(), String> {
@@ -178,7 +157,7 @@ impl WriterHandle {
     }
 
     /// **Whether this arm can hold content-addressed bytes at all** — the
-    /// single predicate for the bound [`Self::content_put`] and
+    /// single predicate for the bound [`Self::content_put_kept`] and
     /// [`Self::content_get`] both document.
     ///
     /// ⛔ It exists because a caller that only sees `content_get() == None`
@@ -211,7 +190,7 @@ impl WriterHandle {
     }
 
     /// Read a content-addressed entity back by hash — the paired half of
-    /// [`Self::content_put`], and what a site asset's `pointer` payload is
+    /// [`Self::content_put_kept`], and what a site asset's `pointer` payload is
     /// resolved through.
     ///
     /// `None` on the Worker arm, which cannot answer synchronously
@@ -417,14 +396,10 @@ impl WriterHandle {
     pub fn content_remove(&self, hash: entity_hash::Hash) {
         match self {
             WriterHandle::Direct(ctx) => {
-                let shared = ctx.peer_shared();
+                // The SDK's own reclaim (`PeerContext::content_remove`): no `PeerShared` here (`B-165`).
+                let ctx = ctx.clone();
                 run_local(async move {
-                    let outcome = entity_sdk::content_remove_if_unbound(
-                        shared.content_store.as_ref(),
-                        shared.location_index.as_ref(),
-                        &hash,
-                    )
-                    .await;
+                    let outcome = ctx.content_remove(&hash).await;
                     tracing::trace!(?outcome, hash = %hash.to_hex(), "writer: content_remove");
                 });
             }
@@ -1119,7 +1094,7 @@ pub(crate) mod tests {
         let scratch: Arc<dyn entity_store::ContentStore> = Arc::new(entity_store::MemoryContentStore::new());
         let (entry, closure) = crate::apps::assets::stage_bytes(b"a small figure", &scratch).unwrap();
         for e in closure {
-            writer.content_put(e);
+            crate::feed_read::block_on(writer.content_put_kept(e)).expect("kept");
         }
         // Every body cold, and a disk read pends once, as IndexedDB's does.
         cold.make_all_cold();
@@ -1141,7 +1116,7 @@ pub(crate) mod tests {
         let (entry, closure) = crate::apps::assets::stage_bytes(&bytes, &scratch).unwrap();
         assert!(closure.len() >= 3, "fixture: a blob and at least two large chunks");
         for e in closure {
-            writer.content_put(e);
+            crate::feed_read::block_on(writer.content_put_kept(e)).expect("kept");
         }
 
         // B-161: the synchronous read is the SDK's copy — the awaited load,
@@ -1239,7 +1214,7 @@ pub(crate) mod tests {
         let (peers, pid) = Peers::new_direct_over_store(store.clone());
         let blob = Entity::new("system/blob", b"save bytes".to_vec()).unwrap();
         let blob_h = blob.content_hash;
-        peers.seed_content(&pid, blob);
+        crate::feed_read::block_on(peers.seed_content_kept(&pid, blob)).expect("kept");
         let blob_ref = to_ecf(&ciborium::Value::Bytes(blob_h.to_bytes().to_vec()));
         // An array: the reference, then the padding as one byte string.
         let mut data = vec![0x82];

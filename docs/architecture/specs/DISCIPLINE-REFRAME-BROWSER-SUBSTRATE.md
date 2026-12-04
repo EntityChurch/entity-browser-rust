@@ -183,12 +183,14 @@ per-frame UI scratch, DOM composition, input, theme.
 *How:* L0 reserved for render-loop reads + boot bootstrap + internal session
 scratch no peer will observe. Anything observable (selection, layout,
 settings, roster) goes L1.
-⚠ **No enforcement point (re-checked 2026-11-20)**, so by METHODOLOGY §3 this does
-not count yet. `tests/escape_hatch_budget.rs` counts 3 of ~15 roads to the store
-(not `writer_handle(_for)`, `.store()`, `peer_shared(`, `seed_write`,
-`dispatch_remove`, raw `shared.*`, nor `src-tauri/`); `tools/open-grants-lint.py`
-covers only the open-grants flag. The census that gives D2 its gate is
-`PLAN-2026-11-20-a` §3 P1 S0.
+*Enforcement (2026-11-22, `B-165`):* `tests/escape_hatch_budget.rs`
+`the_kernel_is_reached_only_where_budgeted` — every shipped file under `src/` and `src-tauri/src/` that
+reaches under the SDK (`.peer_shared(`, a kernel peer's `.shared()`, raw `content_store.put(`, raw
+`location_index.`) is named with its reason; test modules are stripped and a new reach turns it red
+(falsified three ways: after a test module, inside one, in shipped code). The three writer roads the
+2026-11-20 note listed (`writer_handle(_for)`, `seed_write`, `dispatch_remove`) are dispatched on both
+arms since `B-178` step 5, so they are L1 and not counted. ⚠ **Not covered:** `.store()`, the L0 sync
+read a render draws from — legitimate by this entry's *How*, and the operator-class half is `B-166`.
 
 **D3 — Capability-typed dispatch (surface now, even permissive).**
 *Why:* seL4/Fuchsia invariant — every privileged op needs a named cap;

@@ -120,7 +120,7 @@ pub fn ingest_path(peers: &Peers, peer_id: &str, dir: &Path) -> Result<Ingested,
     // value precisely so the store it chunked into can be thrown away.
     for (entry, content) in &posts {
         for e in content {
-            peers.seed_content(peer_id, e.clone());
+            crate::feed_read::block_on(peers.seed_content_kept(peer_id, e.clone()))?;
         }
         let entity = entry.to_entity()?;
         // Keyed by its own content hash — §2.2.1 makes every reference to an

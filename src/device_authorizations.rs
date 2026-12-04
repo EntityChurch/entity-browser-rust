@@ -195,17 +195,11 @@ impl PendingDevices {
     /// Draw, update or remove the banner. Called every frame; a write happens
     /// only when the count changed.
     ///
-    /// `sink` and `repaint` are `DomRenderer::action_sink` /
-    /// `repaint_handle` — the pair that exists for exactly this, *light-DOM
-    /// controls outside the shadow root* pushing through the normal frame-loop
-    /// dispatch.
+    /// `on_review` is what the banner's *Review* button does. The caller (the
+    /// shell) says which window that opens: this module watches the fact and
+    /// draws the banner, and knows no window (`PLAN-2026-11-20-a` P4).
     #[cfg(target_arch = "wasm32")]
-    pub fn show_banner(
-        &mut self,
-        peers: &Peers,
-        sink: std::rc::Rc<std::cell::RefCell<Vec<crate::action::Action>>>,
-        repaint: crate::window::RepaintFn,
-    ) {
+    pub fn show_banner(&mut self, peers: &Peers, on_review: std::rc::Rc<dyn Fn()>) {
         let n = match self.backend_pid() {
             Some(backend) => pending_count(peers, &self.system_pid, &backend),
             None => 0,
@@ -214,7 +208,7 @@ impl PendingDevices {
             return;
         }
         self.shown = Some(n);
-        self.review_closure = render_banner(n, sink, repaint);
+        self.review_closure = render_banner(n, on_review);
     }
 }
 
@@ -229,8 +223,7 @@ impl PendingDevices {
 #[cfg(target_arch = "wasm32")]
 fn render_banner(
     pending: usize,
-    sink: std::rc::Rc<std::cell::RefCell<Vec<crate::action::Action>>>,
-    repaint: crate::window::RepaintFn,
+    on_review: std::rc::Rc<dyn Fn()>,
 ) -> Option<wasm_bindgen::closure::Closure<dyn FnMut()>> {
     let Some(doc) = web_sys::window().and_then(|w| w.document()) else { return None };
     if let Some(existing) = doc.get_element_by_id(BANNER_ID) {
@@ -270,12 +263,7 @@ fn render_banner(
             "padding:3px 10px;cursor:pointer;background:transparent;color:inherit;\
              border:1px solid currentColor;border-radius:4px;font-size:12px;",
         );
-        let closure = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || {
-            sink.borrow_mut().push(crate::action::Action::OpenWindow {
-                type_name: crate::views::system_overview::TYPE_NAME,
-            });
-            repaint();
-        });
+        let closure = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || on_review());
         use wasm_bindgen::JsCast;
         let _ = btn.add_event_listener_with_callback("click", closure.as_ref().unchecked_ref());
         held = Some(closure);

@@ -29,6 +29,7 @@
 /// arm shares.
 pub mod asset_store;
 pub mod cache;
+pub mod demo_content;
 pub mod discovery;
 pub mod doc_css;
 pub mod embed;

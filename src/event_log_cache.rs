@@ -191,4 +191,24 @@ mod tests {
         assert_eq!(msgs, vec!["post-seed-1".to_string(), "post-seed-2".to_string()]);
         drop(watch);
     }
+
+    /// `clear` lists the log through the dispatched road and removes every entry (`B-165`: no `PeerShared`).
+    #[tokio::test]
+    async fn clear_removes_every_entry() {
+        let pm = Peers::new_direct();
+        let writer = EventLogWriter::new(&pm);
+        writer.log("one");
+        writer.log("two");
+        writer.log("three");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let pid = pm.primary_peer_id().to_string();
+        let prefix = crate::app_paths::event_log_prefix(crate::app_paths::APP_ID, &pid);
+        let ctx = pm.writer_handle_for(&pid).expect("a direct peer has a writer");
+        let crate::writer_handle::WriterHandle::Direct(ctx) = ctx;
+        assert_eq!(ctx.store().list(&prefix).len(), 3, "fixture: three entries");
+
+        writer.clear();
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert!(ctx.store().list(&prefix).is_empty(), "every entry removed");
+    }
 }

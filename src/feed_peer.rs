@@ -134,7 +134,7 @@
 //!
 //! **No pointer bodies over the wire.** A post whose body took EMBED §3's
 //! pointer arm (over 16 KiB) names a blob in the author's content store. The
-//! bytes are there — `feed_ingest` seeds them through `Peers::seed_content`, and
+//! bytes are there — `feed_ingest` seeds them through `Peers::seed_content_kept`, and
 //! `system/content:get` resolves **by hash, not by namespace** (the namespace is
 //! the capability scope; `handle_get` looks the hash up in a flat store) — so the
 //! walk is [`file_offer::pull_offer`](crate::file_offer::pull_offer)'s, one

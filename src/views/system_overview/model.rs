@@ -17,9 +17,7 @@ use super::output::{
     AppServerView, AuthRow, AuthorizationsView, BackendStatusView, SystemOverviewOutput,
 };
 
-/// Label of the canonical backend peer — must match `src-tauri`'s
-/// `SYSTEM_BACKEND_LABEL`. The poll picks this peer out of `list_backend_peers`.
-pub const SYSTEM_BACKEND_LABEL: &str = "system-backend";
+pub use crate::peer_display::SYSTEM_BACKEND_LABEL;
 
 /// Tree prefix B shares its filesystem root at. Shown in the status panel so
 /// the operator knows where shared files live in B's namespace.

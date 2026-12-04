@@ -418,7 +418,7 @@ impl ContentSiteModel {
         let repaint: RepaintCell = Rc::new(RefCell::new(None));
         // A window's page fetches are counted against it in the System Monitor;
         // the overlay is not a window and is not listed there.
-        let resolver = Box::new(MultiResolver::for_window(peer_id.clone(), repaint.clone(), window));
+        let resolver = Box::new(MultiResolver::for_window(peer_id.clone(), repaint.clone(), crate::monitor::window_note(window)));
         let inner = Inner {
             // Hydrated from config in `initialize` / `hydrate_durable`; the demo
             // site is the build-default home, so this is a safe pre-hydration

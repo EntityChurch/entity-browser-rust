@@ -654,7 +654,7 @@ impl FeedPoller {
     /// section is not rebuilt and the completed walk is never rendered. That is
     /// `content_site`'s own hard-won arrangement and its doc carries the long
     /// version.
-    pub fn set_repaint(&self, repaint: crate::window::RepaintFn) {
+    pub fn set_repaint(&self, repaint: crate::base::ids::RepaintFn) {
         *self.repaint.borrow_mut() = Some(repaint);
     }
 
@@ -793,7 +793,7 @@ impl FeedPoller {
             // surface that logs only its failures cannot be told from one that
             // never ran (`window_hydration::report`'s lesson).
             tracing::info!("{}", crate::feed_route::describe(&author, &resolution));
-            let state = FeedState::done(resolution, crate::dom::programs::now_ms());
+            let state = FeedState::done(resolution, crate::base::clock::now_ms());
             cache.borrow_mut().insert(author, state);
             // `RepaintCell` is an optional callback, not an object with a
             // method — the same two lines every other pump in this crate uses.

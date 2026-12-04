@@ -17,7 +17,7 @@ pub mod graph;
 #[cfg(target_arch = "wasm32")]
 pub mod probe;
 pub mod sampler;
-pub mod save;
+pub use crate::storage_durability::save;
 pub mod save_ack;
 
 /// App → host: *here is what I did since my last report* — `busy_ms` of work
@@ -40,44 +40,12 @@ pub mod save_ack;
 /// mechanism.
 pub const MSG_STATS: &str = "x-stats";
 
-/// A [`BinSource`](crate::content_site::http_poll::BinSource) that tells the
-/// sampler how many bytes it fetched, and for which window (BACKLOG B-6: *"you
-/// download this stuff from the entity tree, you should track it"*).
-///
-/// **At the source, not at each caller.** Every foreign byte this app fetches
-/// goes through a `BinSource`, so a window that wraps the one it hands to
-/// `foreign_cache` / `http_poll` is counted whatever those modules fetch —
-/// pointers, catalogs, bundles, page closures — with no call site inside them
-/// to remember. A window that does not wrap its source is simply not counted,
-/// which the monitor states rather than showing zero. Costs nothing while no
-/// monitor is open: the sampler hook returns on a `Cell` read.
-pub struct CountingSource<S> {
-    inner: S,
-    window: Option<crate::window::WindowId>,
-}
+pub use crate::content_site::http_poll::{CountingSource, FetchNote};
 
-impl<S> CountingSource<S> {
-    pub fn new(inner: S, window: Option<crate::window::WindowId>) -> Self {
-        Self { inner, window }
-    }
-}
-
-impl<S: crate::content_site::http_poll::BinSource> crate::content_site::http_poll::BinSource for CountingSource<S> {
-    fn get(
-        &self,
-        url: String,
-        freshness: crate::content_site::http_poll::Freshness,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>, crate::content_site::http_poll::PollError>>>> {
-        let fut = self.inner.get(url, freshness);
-        let window = self.window;
-        Box::pin(async move {
-            let got = fut.await;
-            if let (Some(w), Ok(bytes)) = (window, &got) {
-                sampler::note_window_fetch(w, bytes.len() as f64);
-            }
-            got
-        })
-    }
+/// The [`FetchNote`] that counts a [`CountingSource`]'s bytes against `window`
+/// in the System Monitor (BACKLOG B-6); `None` for a fetch no window owns.
+pub fn window_note(window: Option<crate::base::ids::WindowId>) -> Option<FetchNote> {
+    window.map(|w| std::rc::Rc::new(move |bytes| sampler::note_window_fetch(w, bytes)) as FetchNote)
 }
 
 /// How busy a window's rendering has been over the last few seconds.

@@ -215,6 +215,36 @@ pub fn app_link(base: &str, id: &str, publisher: &str, site_carries_it: bool) ->
     }
 }
 
+/// ⭐ **The link half of a deployment document** — its `startup` steps and its
+/// named `layouts` (`B-134` inc. 2), read as the client reads them. One
+/// function, because the publisher reads its own document back through it
+/// (D13: a `layout` naming one nobody declared is reported at publish, not
+/// discovered by a visitor whose link opens nothing), and a second reader would
+/// be a second answer. A step this build does not know is logged and skipped,
+/// never a reason to drop the document; a blank layout name is no name.
+pub fn deployment_links(
+    obj: &serde_json::Map<String, serde_json::Value>,
+) -> (Vec<Step>, std::collections::BTreeMap<String, Vec<Step>>) {
+    let steps = |what: &str, v: &serde_json::Value| {
+        let (steps, ignored) = steps_from_json(v);
+        for step in ignored {
+            tracing::warn!(what, %step, "deployment config: a step this build does not know — ignored");
+        }
+        steps
+    };
+    let startup = obj.get("startup").map(|v| steps("startup", v)).unwrap_or_default();
+    let mut layouts = std::collections::BTreeMap::new();
+    if let Some(ls) = obj.get("layouts").and_then(|v| v.as_object()) {
+        for (name, v) in ls {
+            let name = name.trim();
+            if !name.is_empty() {
+                layouts.insert(name.to_string(), steps("layouts", v));
+            }
+        }
+    }
+    (startup, layouts)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -227,7 +227,13 @@ Back to [Home](./index).
 use crate::content_site::format::{SiteAsset, SITE_MANIFEST_TYPE};
 use crate::content_site::{paths, NavItem, SiteManifest, SitePage};
 use crate::peers::Peers;
-use super::{DEMO_NOTES_SITE_ID, DEMO_SITE_ID};
+use crate::base::deployment::DEMO_SITE_ID;
+
+/// The companion demo site — a second owned site on the SAME peer that the
+/// primary demo cross-site-links to, so the bundled demo exercises `site:`
+/// cross-site navigation (location.rs) end to end and the directory rail has
+/// more than one owned entry.
+pub const DEMO_NOTES_SITE_ID: &str = "demo-notes";
 
 /// Seed the bundled demo site into `peer_id`'s tree if it isn't there
 /// yet. Idempotent (gated on the manifest's presence). Synchronous L0

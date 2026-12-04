@@ -518,8 +518,9 @@ pub fn read_dist(dir: &Path) -> Result<IngestedSets, String> {
 /// via the arm-aware [`Peers::seed_write`] router. ⚠ A same-pass read sees it
 /// only on a native store (the CLI), which answers a dispatched write in its
 /// first poll; in a browser a write is kept before it is seen (`B-178` step 5).
-/// Returns the number of bundles written.
-pub fn write_set_into(peers: &Peers, peer_id: &str, set: &str, ing: &IngestedApps) -> usize {
+/// Returns the number of bundles written. Native only: each content entity is awaited until kept (`B-165`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn write_set_into(peers: &Peers, peer_id: &str, set: &str, ing: &IngestedApps) -> Result<usize, String> {
     peers.seed_write(peer_id, paths::catalog_path(peer_id, set), ing.catalog.to_entity());
     for (id, bundle) in &ing.bundles {
         peers.seed_write(peer_id, paths::bundle_path(peer_id, set, id), bundle.to_entity());
@@ -528,7 +529,7 @@ pub fn write_set_into(peers: &Peers, peer_id: &str, set: &str, ing: &IngestedApp
     // whose bytes have not landed yet.
     for b in &ing.assets {
         for e in &b.content {
-            peers.seed_content(peer_id, e.clone());
+            crate::feed_read::block_on(peers.seed_content_kept(peer_id, e.clone()))?;
         }
         peers.seed_write(
             peer_id,
@@ -536,17 +537,18 @@ pub fn write_set_into(peers: &Peers, peer_id: &str, set: &str, ing: &IngestedApp
             b.index.to_entity(),
         );
     }
-    ing.bundles.len()
+    Ok(ing.bundles.len())
 }
 
 /// Ingest a `dist/` directory **into a peer's tree** — split it into app-sets
 /// and write each under its `/{peer}/apps/{set}/` subgraph. The disk→tree half,
 /// mirroring `content_site::ingest::ingest_path`. Returns the total bundle count.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn ingest_into(peers: &Peers, peer_id: &str, dir: &Path) -> Result<usize, String> {
     let sets = read_dist(dir)?;
     let mut total = 0;
     for (set, ing) in &sets {
-        total += write_set_into(peers, peer_id, set, ing);
+        total += write_set_into(peers, peer_id, set, ing)?;
     }
     Ok(total)
 }
@@ -1017,7 +1019,7 @@ mod tests {
         // peer's own content store — the round trip the host serves from.
         let peers = crate::peers::Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
-        write_set_into(&peers, &me, paths::APPS_SET, apps);
+        write_set_into(&peers, &me, paths::APPS_SET, apps).expect("the set is kept");
         let ent = peers
             .get_entity(&me, &paths::asset_index_path(&me, paths::APPS_SET, "vm", "guest"))
             .expect("index written");

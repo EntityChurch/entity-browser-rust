@@ -97,7 +97,7 @@ pub fn reply_type(request: &str) -> Option<&'static str> {
 }
 
 /// The media type said when nobody declared one (§4).
-pub const UNKNOWN_MEDIA: &str = "application/octet-stream";
+pub use crate::file_types::UNKNOWN_MEDIA;
 
 /// Largest whole-file read (§4 `too-large`); ranges always work. The reference
 /// host's number, so an app tuned against it meets the same edge here.
@@ -537,47 +537,7 @@ pub fn listing_from(entries: impl IntoIterator<Item = (String, Entity)>) -> (Fol
     (listing, label)
 }
 
-/// The media type a reply carries (§4): the writer's **declaration** when there
-/// is one, else a guess from the name **at display time** — never written into
-/// the record (`person_files::FileRecord::media_type`: two hosts' extension
-/// tables differ, and a guess stored would make the same bytes a different
-/// entity). §4's SHOULD is to judge by content; by name is the cheaper half.
-pub fn media_for(path: &str, declared: Option<&str>) -> String {
-    if let Some(d) = declared.filter(|d| !d.is_empty()) {
-        return d.to_string();
-    }
-    let ext = path.rsplit('/').next().and_then(|n| n.rsplit_once('.')).map(|(_, e)| e.to_ascii_lowercase());
-    match ext.as_deref() {
-        Some("txt" | "text" | "log") => "text/plain",
-        Some("md" | "markdown") => "text/markdown",
-        Some("csv") => "text/csv",
-        Some("tsv") => "text/tab-separated-values",
-        Some("html" | "htm") => "text/html",
-        Some("css") => "text/css",
-        Some("js" | "mjs") => "text/javascript",
-        Some("json") => "application/json",
-        Some("xml") => "application/xml",
-        Some("svg") => "image/svg+xml",
-        Some("png") => "image/png",
-        Some("jpg" | "jpeg") => "image/jpeg",
-        Some("gif") => "image/gif",
-        Some("webp") => "image/webp",
-        Some("pdf") => "application/pdf",
-        Some("mp3") => "audio/mpeg",
-        Some("wav") => "audio/wav",
-        Some("ogg") => "audio/ogg",
-        Some("mp4") => "video/mp4",
-        Some("webm") => "video/webm",
-        Some("zip") => "application/zip",
-        Some("xlsx") => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        Some("pptx") => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        Some("ods") => "application/vnd.oasis.opendocument.spreadsheet",
-        Some("odt") => "application/vnd.oasis.opendocument.text",
-        _ => UNKNOWN_MEDIA,
-    }
-    .to_string()
-}
+pub use crate::file_types::media_for;
 
 /// ⭐ **A move, planned** — every `(old, new)` path inside the folder(s), the
 /// moved thing first and then what is under it. `src` / `dst` are the two

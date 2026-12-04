@@ -668,7 +668,7 @@ mod tests {
             mint_set(publisher, Some("Us".into()), &ing, &decls).expect("no R7 violation");
         assert!(refusals.is_empty(), "{refusals:?}");
         for e in crate::apps::mint::content_closure(&minted) {
-            peers.seed_content(holder, e);
+            crate::feed_read::block_on(peers.seed_content_kept(holder, e)).expect("kept");
         }
         for app in &minted {
             peers.seed_write(holder, app.release_path(), app.entity.clone());
@@ -970,7 +970,10 @@ mod tests {
         let me = peers.primary_peer_id().to_string();
         let other = Peers::new_direct().primary_peer_id().to_string();
         seed_application(&peers, &me, vec![entry("chess", "Chess")]);
-        seed_application(&peers, &other, vec![entry("weather", "Weather")]);
+        // Held in MY tree, at the publisher's paths — as the comment below reads it. (Seeded into `other`'s
+        // tree, which this `Peers` does not route, the content was dropped with a warning: `B-165` made that
+        // an error.)
+        seed_application_held_by(&peers, &me, &other, vec![entry("weather", "Weather")]);
 
         // Two sets, two different publishers — the arrangement the module doc
         // names (and `app_sources` emits one row per set per publisher).

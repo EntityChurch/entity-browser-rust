@@ -370,7 +370,7 @@ mod tests {
         let staged = crate::content_site::asset_store::stage("text/plain", big, &scratch).unwrap();
         let pointer = staged.asset.pointer().expect("an oversized body is a pointer");
         for e in &staged.content {
-            peers.seed_content(&pid, e.clone());
+            crate::feed_read::block_on(peers.seed_content_kept(&pid, e.clone())).expect("kept");
         }
 
         let node = EmbedNode::new(

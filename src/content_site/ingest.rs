@@ -220,7 +220,7 @@ fn ingest_site_dir(peers: &Peers, peer_id: &str, dir: &Path) -> Result<String, S
     // whose blob is not yet held is resolvable by nothing, and the read-back
     // in `read_owned_site` happens in the same pass.
     for entity in &site.content {
-        peers.seed_content(peer_id, entity.clone());
+        crate::feed_read::block_on(peers.seed_content_kept(peer_id, entity.clone()))?;
     }
     // Assets before pages, so a body's embed ref has its bytes present in the
     // same ingest.

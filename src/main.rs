@@ -14,6 +14,7 @@ mod app;
 #[cfg(target_arch = "wasm32")]
 mod app_host;
 mod app_paths;
+mod base;
 // An app's declared network reach and the per-frame content-security policy
 // derived from what was granted — the enforcement half of
 // `PROPOSAL-APP-CONVENTION-APPLICATION` §7, and a DIFFERENT mechanism from the
@@ -311,7 +312,6 @@ mod opfs_cleanup;
 #[cfg(target_arch = "wasm32")]
 mod idb_cleanup;
 mod status_bar;
-#[cfg(target_arch = "wasm32")]
 mod storage_durability;
 #[cfg(target_arch = "wasm32")]
 mod multitab;

@@ -1,4 +1,4 @@
-src-root-modules 139
+src-root-modules 138
 src/action.rs dead=1 unused=0
 src/action_event.rs dead=1 unused=0
 src/app.rs dead=5 unused=0
@@ -6,6 +6,8 @@ src/app_reach.rs dead=1 unused=0
 src/apps/category.rs dead=1 unused=0
 src/apps/mod.rs dead=1 unused=0
 src/backend_auth.rs dead=1 unused=0
+src/base/deployment.rs dead=1 unused=0
+src/base/webrtc.rs dead=1 unused=0
 src/boot.rs dead=1 unused=0
 src/build_update.rs dead=1 unused=0
 src/chain_trace_cache.rs dead=1 unused=0
@@ -85,7 +87,7 @@ src/roster.rs dead=6 unused=0
 src/same_pass_probe.rs dead=1 unused=0
 src/selection.rs dead=1 unused=0
 src/selection_source.rs dead=1 unused=0
-src/session_config.rs dead=4 unused=0
+src/session_config.rs dead=2 unused=0
 src/share.rs dead=1 unused=0
 src/share_probe.rs dead=1 unused=0
 src/status_bar.rs dead=1 unused=0
@@ -125,7 +127,7 @@ src/views/key_manager/output.rs dead=1 unused=0
 src/views/knowledge_base/mod.rs dead=0 unused=3
 src/views/knowledge_base/model.rs dead=1 unused=0
 src/views/knowledge_base/output.rs dead=1 unused=0
-src/views/mod.rs dead=5 unused=0
+src/views/mod.rs dead=4 unused=0
 src/views/path_tap/mod.rs dead=1 unused=3
 src/views/peer_connections/mod.rs dead=0 unused=3
 src/views/peer_connections/model.rs dead=3 unused=0

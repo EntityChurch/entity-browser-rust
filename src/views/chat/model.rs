@@ -52,13 +52,7 @@ pub const POLICY_CLOSED: &str = "closed";
 /// a real genesis hash (which is a `content-hash` string, §2).
 pub const DEFAULT_CONVERSATION: &str = "self";
 
-/// Prefix under an author's namespace holding their messages for one
-/// conversation. Trailing slash — a subscribe/list prefix.
-///
-/// `/{author}/app/chat/{conversation_id}/messages/`
-pub fn conversation_messages_prefix(author: &str, conversation_id: &str) -> String {
-    format!("/{}/app/chat/{}/messages/", author, conversation_id)
-}
+pub use crate::app_paths::conversation_messages_prefix;
 
 /// Path to one message in an author's namespace, keyed by its content hash.
 ///

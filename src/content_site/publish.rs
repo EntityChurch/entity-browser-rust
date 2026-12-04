@@ -172,7 +172,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let config_window_type: String = args
         .iter()
         .find_map(|a| a.strip_prefix("--window-type=").map(str::to_string))
-        .unwrap_or_else(|| crate::session_config::SITE_BROWSER_WINDOW.to_string());
+        .unwrap_or_else(|| crate::base::deployment::SITE_BROWSER_WINDOW.to_string());
     // `--window-target=<entity+ref://…>` — WHAT that window opens at. A window
     // type says which viewer; this says what it is looking at, and until it
     // existed a deployment could boot the Feed window and not name a publisher
@@ -410,7 +410,7 @@ pub fn run(args: &[String]) -> ExitCode {
             }
             Some(address) => match crate::open_target::route(&address) {
                 crate::open_target::Routing::Viewer(w)
-                    if crate::window::canonical_window_type(&config_window_type) == w => {}
+                    if crate::base::deployment::canonical_window_type(&config_window_type) == w => {}
                 crate::open_target::Routing::Viewer(w) => {
                     eprintln!(
                         "publish --window-target={config_window_target:?}: that address opens \
@@ -803,7 +803,7 @@ struct DeployConfigSpec {
     /// the CLI boundary by [`parse_registry_pin`] — an unusable pin is refused
     /// where the operator can read the refusal, never emitted for a consumer to
     /// drop silently (audit F9's rule, one artifact along).
-    registry_pin: Option<crate::session_config::RegistryPin>,
+    registry_pin: Option<crate::base::deployment::RegistryPin>,
     /// **`--set-home`: this publish becomes the domain's home**, replacing a
     /// home an existing document already names for a *different* peer.
     ///
@@ -1192,7 +1192,7 @@ fn home_claim(existing_home: Option<&str>, peer_id: &str, set_home: bool) -> Hom
 /// out-of-band key there is nowhere to put, so it cannot work here and the
 /// operator should hear that now rather than as "the pinned registry is
 /// unusable" in a browser console.
-fn parse_registry_pin(raw: &str) -> Result<crate::session_config::RegistryPin, String> {
+fn parse_registry_pin(raw: &str) -> Result<crate::base::deployment::RegistryPin, String> {
     let raw = raw.trim();
     // Split on the FIRST `@`, the same end as `--bind`: a Base58 peer-id cannot
     // contain one and an origin can (`http://user@host`).
@@ -1228,7 +1228,7 @@ fn parse_registry_pin(raw: &str) -> Result<crate::session_config::RegistryPin, S
              there is nowhere in a deployment config to put one)"
         ));
     }
-    Ok(crate::session_config::RegistryPin {
+    Ok(crate::base::deployment::RegistryPin {
         peer_id: peer_id.to_string(),
         origin: origin.to_string(),
     })
@@ -3587,21 +3587,19 @@ fn emit_deployment_config(
     // a `layout` naming one nobody declared is reported here, not discovered
     // by a visitor whose link opens nothing.
     if spec.startup.is_some() || !spec.layouts.is_empty() {
-        let as_doc = serde_json::Value::Object(merged.clone()).to_string();
-        if let Some(read) = crate::deployment_config::DeploymentConfig::parse(&as_doc) {
-            let mut carriers: Vec<(String, &Vec<crate::open_link::Step>)> = vec![("startup".into(), &read.startup)];
-            carriers.extend(read.layouts.iter().map(|(n, s)| (format!("layout {n}"), s)));
-            for (what, steps) in carriers {
-                if steps.is_empty() {
-                    continue;
-                }
-                let links = crate::open_link::expand(steps, &read.layouts, "2KCheck");
-                let opens = links.iter().filter(|l| matches!(l, crate::open_link::OpenLink::Window { .. })).count();
-                println!("  deployment config: {what} opens {opens} window(s)");
-                for l in &links {
-                    if let crate::open_link::OpenLink::Refused { value, why } = l {
-                        eprintln!("⚠️  publish --deployment-config: {what}: {value} opens nothing — {why}");
-                    }
+        let (startup, layouts) = crate::open_link::deployment_links(&merged);
+        let mut carriers: Vec<(String, &Vec<crate::open_link::Step>)> = vec![("startup".into(), &startup)];
+        carriers.extend(layouts.iter().map(|(n, s)| (format!("layout {n}"), s)));
+        for (what, steps) in carriers {
+            if steps.is_empty() {
+                continue;
+            }
+            let links = crate::open_link::expand(steps, &layouts, "2KCheck");
+            let opens = links.iter().filter(|l| matches!(l, crate::open_link::OpenLink::Window { .. })).count();
+            println!("  deployment config: {what} opens {opens} window(s)");
+            for l in &links {
+                if let crate::open_link::OpenLink::Refused { value, why } = l {
+                    eprintln!("⚠️  publish --deployment-config: {what}: {value} opens nothing — {why}");
                 }
             }
         }
@@ -3725,7 +3723,7 @@ fn pick_bare_site<'a>(
     }
     sites
         .iter()
-        .find(|s| s.site_id == crate::views::content_site::DEMO_SITE_ID)
+        .find(|s| s.site_id == crate::base::deployment::DEMO_SITE_ID)
         .or_else(|| sites.first())
 }
 
@@ -4032,7 +4030,7 @@ fn resolve_publish_source(
             let sets = crate::apps::ingest::read_dist(dir)?;
             let n: usize = sets.values().map(|i| i.bundles.len()).sum();
             for (set, ing) in &sets {
-                crate::apps::ingest::write_set_into(&peers, &peer_id, set, ing);
+                crate::apps::ingest::write_set_into(&peers, &peer_id, set, ing)?;
             }
             eprintln!("publish --ingest-apps: ingested {n} app(s) from {}", dir.display());
             Some(sets)
@@ -4079,7 +4077,7 @@ fn resolve_publish_source(
 /// answers a dispatched write in its first poll; a browser would not
 /// (`B-178` step 5: kept before seen).
 pub fn seed_demo_site_set(peers: &Peers, peer_id: &str) {
-    crate::views::content_site::ensure_demo_site(peers, peer_id);
+    crate::content_site::demo_content::ensure_demo_site(peers, peer_id);
 
     let info = SiteManifest::new(
         INFO_SITE_ID,
@@ -4518,7 +4516,7 @@ mod tests {
         // …and did NOT take the site's name with it. This is the assertion the
         // whole design turns on.
         assert_eq!(
-            resolve_signed(&out, &pid, &format!("sites/{}/manifest", crate::views::content_site::DEMO_SITE_ID)),
+            resolve_signed(&out, &pid, &format!("sites/{}/manifest", crate::base::deployment::DEMO_SITE_ID)),
             Ok(()),
             "the site is still named by the root the feed publish signed — if this is \
              `Absent`, the axes have stopped composing and a standalone verb has crept back in"
@@ -4718,7 +4716,7 @@ mod tests {
             resolve_signed(
                 &out,
                 &gatherer,
-                &format!("sites/{}/manifest", crate::views::content_site::DEMO_SITE_ID)
+                &format!("sites/{}/manifest", crate::base::deployment::DEMO_SITE_ID)
             ),
             Ok(()),
             "the mirror publish un-named B's site"
@@ -7916,7 +7914,7 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&raw).expect("valid JSON");
         assert_eq!(
             v["home_site"]["site"].as_str(),
-            Some(crate::views::content_site::DEMO_SITE_ID),
+            Some(crate::base::deployment::DEMO_SITE_ID),
             "demo-pull fixture: the deployment document must still declare the pulled site"
         );
         assert_eq!(

@@ -7,14 +7,7 @@
 use crate::action::Action;
 use crate::peers::Peers;
 
-/// Unique identifier for a window instance.
-pub type WindowId = u64;
-
-/// Repaint callback — call this to request a frame redraw. Produced only
-/// on wasm (the render loop), but the type alias is defined for all
-/// targets so app-tier code (e.g. the content-site resolver's late-bound
-/// repaint cell) compiles + unit-tests natively.
-pub type RepaintFn = std::rc::Rc<dyn Fn()>;
+pub use crate::base::ids::{RepaintFn, WindowId};
 
 /// Storage for closures that must be kept alive between DOM rebuilds.
 /// Cleared at the start of each render cycle, which drops old closures
@@ -517,24 +510,7 @@ pub fn window_display_name(name: &str) -> String {
     crate::i18n::window_title(name)
 }
 
-/// Resolve a possibly-legacy window-type key to its current canonical key. A
-/// renamed type keeps its old key working here so stale **persisted references**
-/// (a boot-surface `window_type` saved before the rename, a build-time
-/// deployment config) still spawn. Add each rename as an arm; new callers use the
-/// canonical key directly.
-pub fn canonical_window_type(name: &str) -> &str {
-    match name {
-        // Renamed 2026-07-13: the System governance window (see
-        // TERMINOLOGY-AND-WINDOWS.md).
-        "System Backend" => "System Overview", // i18n-ignore — legacy→canonical type keys, not UI
-        // Merged 2026-08-19: Games and Apps are one launcher with category
-        // filters. A persisted workspace, a baked `ENTITY_STARTUP_WINDOW_TYPE`,
-        // or a shell verb naming "Games" must still open something — without
-        // this it resolves to no factory and silently opens nothing.
-        "Games" => "Apps", // i18n-ignore — legacy→canonical type keys, not UI
-        other => other,
-    }
-}
+pub use crate::base::deployment::canonical_window_type;
 
 impl WindowType {
     /// Display label for menus/pickers (see [`window_display_name`]) — the

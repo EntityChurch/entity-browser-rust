@@ -63,7 +63,7 @@ pub fn group_of(name: &str) -> Group {
         "ppt" | "odp" => return Group::Presentation,
         _ => {}
     }
-    let media = crate::app_fs::media_for(name, None);
+    let media = media_for(name, None);
     match media.as_str() {
         m if m.starts_with("image/") => Group::Picture,
         m if m.starts_with("audio/") => Group::Sound,
@@ -129,6 +129,51 @@ impl Find {
             ),
         }
     }
+}
+
+/// The media type nothing more specific is known for.
+pub const UNKNOWN_MEDIA: &str = "application/octet-stream";
+
+/// The media type a reply carries (§4): the writer's **declaration** when there
+/// is one, else a guess from the name **at display time** — never written into
+/// the record (`crate::person_files::FileRecord::media_type`: two hosts' extension
+/// tables differ, and a guess stored would make the same bytes a different
+/// entity). §4's SHOULD is to judge by content; by name is the cheaper half.
+pub fn media_for(path: &str, declared: Option<&str>) -> String {
+    if let Some(d) = declared.filter(|d| !d.is_empty()) {
+        return d.to_string();
+    }
+    let ext = path.rsplit('/').next().and_then(|n| n.rsplit_once('.')).map(|(_, e)| e.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("txt" | "text" | "log") => "text/plain",
+        Some("md" | "markdown") => "text/markdown",
+        Some("csv") => "text/csv",
+        Some("tsv") => "text/tab-separated-values",
+        Some("html" | "htm") => "text/html",
+        Some("css") => "text/css",
+        Some("js" | "mjs") => "text/javascript",
+        Some("json") => "application/json",
+        Some("xml") => "application/xml",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("pdf") => "application/pdf",
+        Some("mp3") => "audio/mpeg",
+        Some("wav") => "audio/wav",
+        Some("ogg") => "audio/ogg",
+        Some("mp4") => "video/mp4",
+        Some("webm") => "video/webm",
+        Some("zip") => "application/zip",
+        Some("xlsx") => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        Some("pptx") => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        Some("ods") => "application/vnd.oasis.opendocument.spreadsheet",
+        Some("odt") => "application/vnd.oasis.opendocument.text",
+        _ => UNKNOWN_MEDIA,
+    }
+    .to_string()
 }
 
 #[cfg(test)]

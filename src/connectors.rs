@@ -14,7 +14,7 @@
 //! *"I run my own connector, or a community runs one; once I'm on it I connect
 //! by peer id."* That intuition is `EXTENSION-SIGNALING` §2.2 and it is already
 //! implemented upstream; what was missing at the app tier is somewhere to *put*
-//! more than one node. Before this, [`crate::session_config::WebRtcProvisioning`]
+//! more than one node. Before this, [`crate::base::webrtc::WebRtcProvisioning`]
 //! held **exactly one** node, sourced from a build knob or a URL param — never
 //! persisted, never user-editable (`REVIEW-CONNECTIVITY-LAYER-COHERENCE-2026-08-11`
 //! §5.5).
@@ -31,7 +31,7 @@
 //! A node is `(peer_id, addr)` and **neither half is optional**: an address
 //! without an id is an unauthenticated rendezvous, and an id without an address
 //! has nowhere to dial. That rule already exists in
-//! [`crate::session_config::resolve_webrtc_provisioning`] and this module
+//! [`crate::base::webrtc::resolve_webrtc_provisioning`] and this module
 //! deliberately resolves *through* it rather than restating it, so there is one
 //! place that can decide a provisioning is usable.
 //!
@@ -82,7 +82,7 @@ use entity_entity::Entity;
 
 use crate::app_paths;
 use crate::peers::{Peers, Rewrite};
-use crate::session_config::{resolve_webrtc_provisioning, WebRtcProvisioning};
+use crate::base::webrtc::{resolve_webrtc_provisioning, WebRtcProvisioning};
 
 /// Entity type for a persisted connector.
 pub const CONNECTOR_TYPE: &str = "app/state/connector";
@@ -124,7 +124,7 @@ pub struct Connector {
     /// Stored as raw text rather than parsed servers so what the user typed
     /// survives a round trip (and so a future URI form does not need a
     /// migration); parsed at every read by
-    /// [`crate::session_config::parse_ice_urls`], and refused at
+    /// [`crate::base::webrtc::parse_ice_urls`], and refused at
     /// [`add_connector`] so a malformed value never reaches the tree.
     ///
     /// This is the **manual** half. The automatic half is [`Self::ice_advertised`],
@@ -165,7 +165,7 @@ pub struct Connector {
     /// packet, and `EXTENSION-REGISTRY` §3b has **no credential channel** — a
     /// node cannot advertise one, so this half is always the user's own.
     ///
-    /// Parsed with its credentials by [`crate::session_config::parse_relay`],
+    /// Parsed with its credentials by [`crate::base::webrtc::parse_relay`],
     /// and refused at [`add_connector`] if the three fields disagree.
     pub relay: String,
     /// Username for [`Self::relay`]. Stored in this peer's tree in plaintext,
@@ -205,7 +205,7 @@ pub fn merge_reflectors(typed: &str, advertised: &str) -> String {
     };
     let mut out: Vec<String> = split(typed);
     for u in split(advertised) {
-        if let Err(e) = crate::session_config::validate_reflector_uri(&u) {
+        if let Err(e) = crate::base::webrtc::validate_reflector_uri(&u) {
             tracing::warn!(
                 error = %e,
                 "connector: dropping one malformed advertised reflector — the node published \
@@ -798,11 +798,11 @@ fn validate_optional_fields(
     relay_username: &str,
     relay_credential: &str,
 ) -> Result<(), String> {
-    crate::session_config::parse_ice_urls(ice)?;
+    crate::base::webrtc::parse_ice_urls(ice)?;
     // Same posture, one field along: a relay URL with no credentials builds an
     // `RTCIceServer` that looks configured and gathers no relay candidates —
     // the silent-nothing failure this whole area keeps producing.
-    crate::session_config::parse_relay(relay, relay_username, relay_credential)?;
+    crate::base::webrtc::parse_relay(relay, relay_username, relay_credential)?;
     Ok(())
 }
 
@@ -1119,7 +1119,7 @@ pub fn provisioning_from_registry(peers: &Peers, peer_id: &str) -> Option<WebRtc
     // value is *refused* where it is typed (`add_connector`); by the time it is
     // read back there is no user to tell, and losing the rendezvous over a relay
     // typo would cost more than losing the relay.
-    let relay = match crate::session_config::parse_relay(
+    let relay = match crate::base::webrtc::parse_relay(
         &c.relay,
         &c.relay_username,
         &c.relay_credential,
@@ -1213,7 +1213,7 @@ pub fn pack_mirror(p: &WebRtcProvisioning) -> String {
     // `parse_relay` enforces on the way in, so the two cannot disagree.
     let (relays, reflectors): (Vec<_>, Vec<_>) =
         p.ice_servers.iter().partition(|s| s.is_relay());
-    let join = |v: &[&crate::session_config::IceServer]| {
+    let join = |v: &[&crate::base::webrtc::IceServer]| {
         v.iter()
             .flat_map(|s| s.urls.iter())
             .cloned()
@@ -1262,7 +1262,7 @@ pub fn unpack_mirror(raw: &str) -> Option<WebRtcProvisioning> {
     // Degrade loudly, never silently — this is a read path with no user to
     // correct, exactly like the malformed-reflector case. Losing the rendezvous
     // over a bad mirror would cost far more than losing the relay.
-    let relay = match crate::session_config::parse_relay(relay, user, cred) {
+    let relay = match crate::base::webrtc::parse_relay(relay, user, cred) {
         Ok(r) => r,
         Err(e) => {
             tracing::warn!(
@@ -1657,8 +1657,8 @@ pub fn resolve_provisioning_quietly(
     // person it is meant to help.
     pick_provisioning(
         read_selection_mirror(),
-        crate::session_config::webrtc_provisioning_from_query(url_query),
-        crate::session_config::webrtc_provisioning_default(),
+        crate::base::webrtc::webrtc_provisioning_from_query(url_query),
+        crate::base::webrtc::webrtc_provisioning_default(),
     )
 }
 
@@ -2005,7 +2005,7 @@ pub(crate) mod tests {
         );
         // The whole-list refusal still applies where a human typed it.
         assert!(
-            crate::session_config::parse_ice_urls("stun:ok.example:3478 stun://bad").is_err(),
+            crate::base::webrtc::parse_ice_urls("stun:ok.example:3478 stun://bad").is_err(),
             "a TYPED list stays all-or-nothing — it is refused at add_connector, where it can be fixed"
         );
     }
@@ -2997,7 +2997,7 @@ pub(crate) mod tests {
         // mirror, the same node with new ICE servers is a real change that a
         // reload applies — and this notice already covers it with no new code.
         let mut a_with_ice = a.clone();
-        a_with_ice.ice_servers = vec![crate::session_config::IceServer {
+        a_with_ice.ice_servers = vec![crate::base::webrtc::IceServer {
             urls: vec!["stun:example:3478".to_string()],
             username: None,
             credential: None,
@@ -3026,7 +3026,7 @@ pub(crate) mod tests {
         let with_ice = WebRtcProvisioning {
             node_peer_id: "2KNode".to_string(),
             node_addr: "ws://n:9".to_string(),
-            ice_servers: vec![crate::session_config::IceServer {
+            ice_servers: vec![crate::base::webrtc::IceServer {
                 urls: vec!["stun:a.example:3478".to_string(), "stun:b.example:3478".to_string()],
                 username: None,
                 credential: None,
@@ -3056,12 +3056,12 @@ pub(crate) mod tests {
             node_peer_id: "2KNode".to_string(),
             node_addr: "ws://n:9".to_string(),
             ice_servers: vec![
-                crate::session_config::IceServer {
+                crate::base::webrtc::IceServer {
                     urls: vec!["stun:a.example:3478".to_string()],
                     username: None,
                     credential: None,
                 },
-                crate::session_config::IceServer {
+                crate::base::webrtc::IceServer {
                     urls: vec!["turn:r.example:3478".to_string()],
                     username: Some("alice".to_string()),
                     credential: Some("s3cret".to_string()),
@@ -3078,7 +3078,7 @@ pub(crate) mod tests {
         // A relay with NO reflectors is the common shape for someone who was
         // handed only TURN credentials, and it must not collapse.
         let relay_only = WebRtcProvisioning {
-            ice_servers: vec![crate::session_config::IceServer {
+            ice_servers: vec![crate::base::webrtc::IceServer {
                 urls: vec!["turn:r.example:3478".to_string()],
                 username: Some("bob".to_string()),
                 credential: Some("hunter2".to_string()),

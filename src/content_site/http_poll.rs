@@ -372,6 +372,47 @@ pub trait BinSource {
     ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, PollError>>>>;
 }
 
+/// What a [`CountingSource`] reports each completed fetch to: its byte count.
+/// The caller says who is counting (the System Monitor, for a window), so this
+/// module names no surface (`tools/part-map.py`).
+pub type FetchNote = std::rc::Rc<dyn Fn(f64)>;
+
+/// A [`BinSource`] that reports how many bytes it fetched to a [`FetchNote`] —
+/// the System Monitor's, for one window (`crate::monitor::window_note`) (BACKLOG B-6: *"you
+/// download this stuff from the entity tree, you should track it"*).
+///
+/// **At the source, not at each caller.** Every foreign byte this app fetches
+/// goes through a `BinSource`, so a window that wraps the one it hands to
+/// `foreign_cache` / `http_poll` is counted whatever those modules fetch —
+/// pointers, catalogs, bundles, page closures — with no call site inside them
+/// to remember. A window that does not wrap its source is simply not counted,
+/// which the monitor states rather than showing zero. Costs nothing while no
+/// monitor is open: the sampler hook returns on a `Cell` read.
+pub struct CountingSource<S> {
+    inner: S,
+    note: Option<FetchNote>,
+}
+
+impl<S> CountingSource<S> {
+    pub fn new(inner: S, note: Option<FetchNote>) -> Self {
+        Self { inner, note }
+    }
+}
+
+impl<S: BinSource> BinSource for CountingSource<S> {
+    fn get(&self, url: String, freshness: Freshness) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, PollError>>>> {
+        let fut = self.inner.get(url, freshness);
+        let note = self.note.clone();
+        Box::pin(async move {
+            let got = fut.await;
+            if let (Some(note), Ok(bytes)) = (note, &got) {
+                note(bytes.len() as f64);
+            }
+            got
+        })
+    }
+}
+
 /// The live [`BinSource`] — a browser `fetch()` of the URL. **Simple GET
 /// only** (no custom request headers) so a static CDN answers without a
 /// CORS preflight (the origin must still emit `Access-Control-Allow-Origin`

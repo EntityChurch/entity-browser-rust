@@ -18,6 +18,11 @@ use std::collections::HashMap;
 use crate::peer_mode::PeerMode;
 use crate::peers::Peers;
 
+/// Label of the canonical backend peer — must match `src-tauri`'s
+/// `SYSTEM_BACKEND_LABEL`. The System Overview's poll picks this peer out of
+/// `list_backend_peers`.
+pub const SYSTEM_BACKEND_LABEL: &str = "system-backend";
+
 /// Display classification for a managed peer, derived from SDK facts
 /// plus application policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -284,7 +289,7 @@ impl PeerDescriptor {
                 .peer_metadata(peer_id)
                 .and_then(|m| m.label)
                 .as_deref()
-                == Some(crate::views::system_overview::model::SYSTEM_BACKEND_LABEL);
+                == Some(SYSTEM_BACKEND_LABEL);
 
         let runtime = if is_native {
             PeerRuntime::Native
@@ -427,7 +432,7 @@ mod tests {
         let pid = "2KNativeSystemBackend1".to_string();
         peers.register_backend_peer_primary(
             pid.clone(),
-            Some(crate::views::system_overview::model::SYSTEM_BACKEND_LABEL.to_string()),
+            Some(SYSTEM_BACKEND_LABEL.to_string()),
             vec!["ws://127.0.0.1:4042".to_string()],
         );
         let d = PeerDescriptor::describe(&peers, &pid, &HashMap::new());

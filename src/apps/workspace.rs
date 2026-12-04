@@ -59,7 +59,7 @@
 //! ## Stated bounds
 //!
 //! - **Direct/IDB arm only.** The Worker/OPFS proxy has no content verb (see
-//!   [`crate::writer_handle::WriterHandle::content_put`]), so on `?worker=1`
+//!   [`crate::writer_handle::WriterHandle::content_put_kept`]), so on `?worker=1`
 //!   every operation answers `unavailable` rather than an empty workspace.
 //! - **Overwritten and removed files leave their blobs behind.** Reclaiming a
 //!   blob safely needs to know no other file shares it, and the binding-safe
@@ -200,6 +200,9 @@ impl WorkFile {
 
 /// The store a workspace is kept in. A trait so every rule below is gated
 /// natively; the player implements it over [`crate::writer_handle::WriterHandle`].
+/// What [`WorkStore::content_put`] answers: `Ok` once the store keeps the entity.
+pub type ContentPut<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + 'a>>;
+
 pub trait WorkStore {
     /// `Err` when this store cannot hold a workspace at all (the Worker arm).
     /// Checked before anything else, so "cannot look" never reads as "empty".
@@ -211,7 +214,8 @@ pub trait WorkStore {
     fn list(&self, prefix: &str) -> Vec<String>;
     fn put(&self, path: &str, entity: Entity);
     fn remove(&self, path: &str);
-    fn content_put(&self, entity: Entity);
+    /// Answered once the bytes are kept, so a save never binds a file whose bytes have not landed (`B-165`).
+    fn content_put(&self, entity: Entity) -> ContentPut<'_>;
     fn content_get(&self, hash: &Hash) -> Option<Entity>;
 }
 
@@ -256,8 +260,8 @@ impl WorkStore for crate::writer_handle::WriterHandle {
     fn remove(&self, path: &str) {
         crate::writer_handle::WriterHandle::remove(self, path.to_string())
     }
-    fn content_put(&self, entity: Entity) {
-        crate::writer_handle::WriterHandle::content_put(self, entity)
+    fn content_put(&self, entity: Entity) -> ContentPut<'_> {
+        Box::pin(crate::writer_handle::WriterHandle::content_put_kept(self, entity))
     }
     fn content_get(&self, hash: &Hash) -> Option<Entity> {
         crate::writer_handle::WriterHandle::content_get(self, hash)
@@ -472,8 +476,8 @@ pub fn admit_save(put: &[PutFile], remove: &[String]) -> Result<(), Refusal> {
 }
 
 /// Write `put`, remove `remove`. Removes only the paths named (module doc).
-pub fn save(store: &dyn WorkStore, prefix: &str, put: &[PutFile], remove: &[String]) -> Result<SaveReport, Refusal> {
-    save_expecting(store, prefix, put, remove, &Expect::new())
+pub async fn save(store: &dyn WorkStore, prefix: &str, put: &[PutFile], remove: &[String]) -> Result<SaveReport, Refusal> {
+    save_expecting(store, prefix, put, remove, &Expect::new()).await
 }
 
 /// [`save`], refusing any path named in `expect` whose current version is not
@@ -484,7 +488,7 @@ pub fn save(store: &dyn WorkStore, prefix: &str, put: &[PutFile], remove: &[Stri
 ///   has since removed is **not** a conflict: writing it back loses nothing.
 /// - a **remove** conflicts when the file changed. Removing a file that is
 ///   already gone is not.
-pub fn save_expecting(
+pub async fn save_expecting(
     store: &dyn WorkStore,
     prefix: &str,
     put: &[PutFile],
@@ -507,7 +511,7 @@ pub fn save_expecting(
                 continue;
             }
         }
-        match save_one(store, prefix, p) {
+        match save_one(store, prefix, p).await {
             Ok(version) => {
                 report.saved += 1;
                 report.bytes += p.bytes.len() as u64;
@@ -536,7 +540,7 @@ pub fn save_expecting(
     Ok(report)
 }
 
-fn save_one(store: &dyn WorkStore, prefix: &str, p: &PutFile) -> Result<String, Refusal> {
+async fn save_one(store: &dyn WorkStore, prefix: &str, p: &PutFile) -> Result<String, Refusal> {
     let full = tree_path(prefix, &p.path)?;
     if p.mode > MAX_MODE {
         return Err(Refusal::BadMode);
@@ -546,10 +550,10 @@ fn save_one(store: &dyn WorkStore, prefix: &str, p: &PutFile) -> Result<String, 
     }
     let scratch: Arc<dyn ContentStore> = Arc::new(MemoryContentStore::new());
     let (entry, closure) = assets::stage_bytes(&p.bytes, &scratch).map_err(Refusal::Unavailable)?;
-    // Content before the binding that names it, so a reader never holds a file
-    // whose bytes have not landed.
+    // Content KEPT before the binding that names it, so a reader never holds a file
+    // whose bytes have not landed (`-18-b`: a binding is observable from its commit).
     for e in closure {
-        store.content_put(e);
+        store.content_put(e).await.map_err(Refusal::Unavailable)?;
     }
     let file = WorkFile { size: entry.size, mode: p.mode, mtime: p.mtime, blob: entry.blob };
     store.put(&full, file.to_entity());
@@ -558,6 +562,7 @@ fn save_one(store: &dyn WorkStore, prefix: &str, p: &PutFile) -> Result<String, 
 
 #[cfg(test)]
 mod tests {
+    use crate::feed_read::block_on;
     use super::*;
     use std::cell::RefCell;
     use std::collections::BTreeMap;
@@ -588,8 +593,9 @@ mod tests {
         fn remove(&self, path: &str) {
             self.tree.borrow_mut().remove(path);
         }
-        fn content_put(&self, entity: Entity) {
+        fn content_put(&self, entity: Entity) -> ContentPut<'_> {
             self.content.borrow_mut().insert(entity.content_hash, entity);
+            Box::pin(async { Ok(()) })
         }
         fn content_get(&self, hash: &Hash) -> Option<Entity> {
             self.content.borrow().get(hash).cloned()
@@ -606,7 +612,7 @@ mod tests {
     fn a_saved_file_lists_and_reads_back_with_its_mode_and_mtime() {
         let s = MemStore::default();
         let big = vec![7u8; 200_000]; // several chunks
-        let r = save(&s, P, &[file("notes.txt", 0o644, b"hello"), file("bin/run.sh", 0o755, &big)], &[]).unwrap();
+        let r = block_on(save(&s, P, &[file("notes.txt", 0o644, b"hello"), file("bin/run.sh", 0o755, &big)], &[])).unwrap();
         assert_eq!((r.saved, r.removed, r.bytes, r.failed.len()), (2, 0, 200_005, 0));
 
         let (files, unreadable) = list(&s, P).unwrap();
@@ -623,7 +629,7 @@ mod tests {
     #[test]
     fn a_file_lives_at_the_prefix_plus_its_path_so_it_is_visible_in_the_tree() {
         let s = MemStore::default();
-        save(&s, P, &[file("project/main.c", 0o644, b"int main;")], &[]).unwrap();
+        block_on(save(&s, P, &[file("project/main.c", 0o644, b"int main;")], &[])).unwrap();
         let e = s.get(&format!("{P}project/main.c")).expect("bound at prefix + path");
         assert_eq!(e.entity_type, FILE_TYPE);
     }
@@ -631,8 +637,8 @@ mod tests {
     #[test]
     fn a_save_removes_exactly_the_paths_it_names_and_nothing_else() {
         let s = MemStore::default();
-        save(&s, P, &[file("a", 0o644, b"a"), file("b", 0o644, b"b"), file("c", 0o644, b"c")], &[]).unwrap();
-        let r = save(&s, P, &[], &["b".into(), "never-existed".into()]).unwrap();
+        block_on(save(&s, P, &[file("a", 0o644, b"a"), file("b", 0o644, b"b"), file("c", 0o644, b"c")], &[])).unwrap();
+        let r = block_on(save(&s, P, &[], &["b".into(), "never-existed".into()])).unwrap();
         assert_eq!(r.removed, 1, "removing a path that is not there is not a removal");
         let (files, _) = list(&s, P).unwrap();
         let paths: Vec<_> = files.iter().map(|(p, _)| p.as_str()).collect();
@@ -642,7 +648,7 @@ mod tests {
     #[test]
     fn bad_paths_fail_that_path_and_the_rest_of_the_batch_lands() {
         let s = MemStore::default();
-        let r = save(&s, P, &[file("../escape", 0o644, b"x"), file("ok", 0o644, b"y"), file("/abs", 0o644, b"z")], &["a//b".into()]).unwrap();
+        let r = block_on(save(&s, P, &[file("../escape", 0o644, b"x"), file("ok", 0o644, b"y"), file("/abs", 0o644, b"z")], &["a//b".into()])).unwrap();
         assert_eq!(r.saved, 1);
         let codes: Vec<_> = r.failed.iter().map(|(p, why)| (p.as_str(), why.code())).collect();
         assert_eq!(codes, [("../escape", "bad-path"), ("/abs", "bad-path"), ("a//b", "bad-path")]);
@@ -652,7 +658,7 @@ mod tests {
     #[test]
     fn an_out_of_range_mode_is_refused_not_clamped() {
         let s = MemStore::default();
-        let r = save(&s, P, &[file("f", 0o100644, b"x")], &[]).unwrap();
+        let r = block_on(save(&s, P, &[file("f", 0o100644, b"x")], &[])).unwrap();
         assert_eq!(r.failed[0].1, Refusal::BadMode);
         assert!(list(&s, P).unwrap().0.is_empty());
     }
@@ -661,13 +667,13 @@ mod tests {
     fn batch_limits_refuse_the_whole_save_before_anything_is_written() {
         let s = MemStore::default();
         let huge = vec![0u8; (MAX_SAVE_BYTES / 2 + 1) as usize];
-        let e = save(&s, P, &[file("a", 0o644, &huge), file("b", 0o644, &huge)], &[]).unwrap_err();
+        let e = block_on(save(&s, P, &[file("a", 0o644, &huge), file("b", 0o644, &huge)], &[])).unwrap_err();
         assert_eq!(e.code(), "too-large");
         assert!(s.tree.borrow().is_empty(), "a refused batch writes nothing");
 
-        let e = save(&s, P, &[file("a", 0o644, b"x")], &["a".into()]).unwrap_err();
+        let e = block_on(save(&s, P, &[file("a", 0o644, b"x")], &["a".into()])).unwrap_err();
         assert_eq!(e.code(), "bad-request");
-        let e = save(&s, P, &[file("a", 0o644, b"x"), file("a", 0o644, b"y")], &[]).unwrap_err();
+        let e = block_on(save(&s, P, &[file("a", 0o644, b"x"), file("a", 0o644, b"y")], &[])).unwrap_err();
         assert_eq!(e.code(), "bad-request");
     }
 
@@ -676,13 +682,13 @@ mod tests {
         let s = MemStore { unusable: Some("worker arm".into()), ..Default::default() };
         assert_eq!(list(&s, P).unwrap_err().code(), "unavailable");
         assert_eq!(read(&s, P, "a").unwrap_err().code(), "unavailable");
-        assert_eq!(save(&s, P, &[], &[]).unwrap_err().code(), "unavailable");
+        assert_eq!(block_on(save(&s, P, &[], &[])).unwrap_err().code(), "unavailable");
     }
 
     #[test]
     fn one_unreadable_file_is_reported_and_does_not_hide_the_others() {
         let s = MemStore::default();
-        save(&s, P, &[file("good", 0o644, b"ok")], &[]).unwrap();
+        block_on(save(&s, P, &[file("good", 0o644, b"ok")], &[])).unwrap();
         s.put(&format!("{P}bad"), Entity::new("app/something-else", to_ecf(&Value::Map(vec![]))).unwrap());
         let (files, unreadable) = list(&s, P).unwrap();
         assert_eq!(files.len(), 1);
@@ -693,7 +699,7 @@ mod tests {
     fn a_missing_file_and_missing_bytes_are_different_answers() {
         let s = MemStore::default();
         assert_eq!(read(&s, P, "nope").unwrap_err().code(), "not-found");
-        save(&s, P, &[file("f", 0o644, b"bytes")], &[]).unwrap();
+        block_on(save(&s, P, &[file("f", 0o644, b"bytes")], &[])).unwrap();
         s.content.borrow_mut().clear();
         assert_eq!(read(&s, P, "f").unwrap_err().code(), "unavailable");
     }
@@ -734,13 +740,13 @@ mod tests {
     #[test]
     fn a_file_edited_in_two_windows_keeps_the_first_save_and_refuses_the_stale_one() {
         let s = MemStore::default();
-        save(&s, P, &[file("notes.txt", 0o644, b"original")], &[]).unwrap();
+        block_on(save(&s, P, &[file("notes.txt", 0o644, b"original")], &[])).unwrap();
         let read_by_both = version_at(&s, "notes.txt").unwrap();
         // Window B saves its edit, against what it read.
-        let b = save_expecting(&s, P, &[file("notes.txt", 0o644, b"edited in B")], &[], &expect(&[("notes.txt", Some(&read_by_both))])).unwrap();
+        let b = block_on(save_expecting(&s, P, &[file("notes.txt", 0o644, b"edited in B")], &[], &expect(&[("notes.txt", Some(&read_by_both))]))).unwrap();
         assert!(b.failed.is_empty(), "{b:?}");
         // Window A, still holding the original, saves its own edit.
-        let a = save_expecting(&s, P, &[file("notes.txt", 0o644, b"edited in A")], &[], &expect(&[("notes.txt", Some(&read_by_both))])).unwrap();
+        let a = block_on(save_expecting(&s, P, &[file("notes.txt", 0o644, b"edited in A")], &[], &expect(&[("notes.txt", Some(&read_by_both))]))).unwrap();
         assert_eq!(a.failed, vec![("notes.txt".to_string(), Refusal::Conflict)], "the stale save must be refused");
         assert_eq!(read(&s, P, "notes.txt").unwrap(), b"edited in B", "and B's edit is still there");
         assert_eq!(a.saved, 0);
@@ -749,8 +755,8 @@ mod tests {
     #[test]
     fn a_new_file_where_another_window_already_made_one_is_a_conflict() {
         let s = MemStore::default();
-        save(&s, P, &[file("new.txt", 0o644, b"from B")], &[]).unwrap();
-        let a = save_expecting(&s, P, &[file("new.txt", 0o644, b"from A")], &[], &expect(&[("new.txt", None)])).unwrap();
+        block_on(save(&s, P, &[file("new.txt", 0o644, b"from B")], &[])).unwrap();
+        let a = block_on(save_expecting(&s, P, &[file("new.txt", 0o644, b"from A")], &[], &expect(&[("new.txt", None)]))).unwrap();
         assert_eq!(a.failed, vec![("new.txt".to_string(), Refusal::Conflict)]);
         assert_eq!(read(&s, P, "new.txt").unwrap(), b"from B");
     }
@@ -758,26 +764,26 @@ mod tests {
     #[test]
     fn removing_a_file_another_window_has_since_updated_is_refused() {
         let s = MemStore::default();
-        save(&s, P, &[file("keep.txt", 0o644, b"v1")], &[]).unwrap();
+        block_on(save(&s, P, &[file("keep.txt", 0o644, b"v1")], &[])).unwrap();
         let v1 = version_at(&s, "keep.txt").unwrap();
-        save(&s, P, &[file("keep.txt", 0o644, b"v2, saved by A")], &[]).unwrap();
-        let b = save_expecting(&s, P, &[], &["keep.txt".into()], &expect(&[("keep.txt", Some(&v1))])).unwrap();
+        block_on(save(&s, P, &[file("keep.txt", 0o644, b"v2, saved by A")], &[])).unwrap();
+        let b = block_on(save_expecting(&s, P, &[], &["keep.txt".into()], &expect(&[("keep.txt", Some(&v1))]))).unwrap();
         assert_eq!(b.failed, vec![("keep.txt".to_string(), Refusal::Conflict)]);
         assert_eq!(b.removed, 0);
         assert_eq!(read(&s, P, "keep.txt").unwrap(), b"v2, saved by A", "the newer copy survives B's delete");
         // Removing what B actually read still works when nothing moved.
         let v2 = version_at(&s, "keep.txt").unwrap();
-        let ok = save_expecting(&s, P, &[], &["keep.txt".into()], &expect(&[("keep.txt", Some(&v2))])).unwrap();
+        let ok = block_on(save_expecting(&s, P, &[], &["keep.txt".into()], &expect(&[("keep.txt", Some(&v2))]))).unwrap();
         assert_eq!((ok.removed, ok.failed.len()), (1, 0));
     }
 
     #[test]
     fn writing_back_a_file_another_window_removed_loses_nothing_and_is_allowed() {
         let s = MemStore::default();
-        save(&s, P, &[file("gone.txt", 0o644, b"v1")], &[]).unwrap();
+        block_on(save(&s, P, &[file("gone.txt", 0o644, b"v1")], &[])).unwrap();
         let v1 = version_at(&s, "gone.txt").unwrap();
-        save(&s, P, &[], &["gone.txt".into()]).unwrap();
-        let a = save_expecting(&s, P, &[file("gone.txt", 0o644, b"v1 edited")], &[], &expect(&[("gone.txt", Some(&v1))])).unwrap();
+        block_on(save(&s, P, &[], &["gone.txt".into()])).unwrap();
+        let a = block_on(save_expecting(&s, P, &[file("gone.txt", 0o644, b"v1 edited")], &[], &expect(&[("gone.txt", Some(&v1))]))).unwrap();
         assert!(a.failed.is_empty(), "{a:?}");
         assert_eq!(read(&s, P, "gone.txt").unwrap(), b"v1 edited");
     }
@@ -785,13 +791,13 @@ mod tests {
     #[test]
     fn a_save_that_expects_nothing_is_unchecked_and_versions_are_reported() {
         let s = MemStore::default();
-        save(&s, P, &[file("f", 0o644, b"one")], &[]).unwrap();
-        let r = save(&s, P, &[file("f", 0o644, b"two")], &[]).unwrap();
+        block_on(save(&s, P, &[file("f", 0o644, b"one")], &[])).unwrap();
+        let r = block_on(save(&s, P, &[file("f", 0o644, b"two")], &[])).unwrap();
         assert!(r.failed.is_empty(), "an app that sends no `expect` saves as before");
         assert_eq!(r.versions, vec![("f".to_string(), version_at(&s, "f").unwrap())], "each save reports the version it wrote");
         // The same bytes are the same version: a window writing what another wrote is not a conflict.
         let same = version_at(&s, "f").unwrap();
-        let again = save_expecting(&s, P, &[file("f", 0o600, b"two")], &[], &expect(&[("f", Some(&same))])).unwrap();
+        let again = block_on(save_expecting(&s, P, &[file("f", 0o600, b"two")], &[], &expect(&[("f", Some(&same))]))).unwrap();
         assert!(again.failed.is_empty());
     }
 }

@@ -9,7 +9,6 @@
 //! `#site-layer` overlay later (P2). Nothing else changes when the host
 //! swaps.
 
-mod demo_content;
 pub mod model;
 pub mod output;
 
@@ -25,16 +24,12 @@ use crate::window_watch::WindowWatch;
 use model::ContentSiteModel;
 
 /// The bundled demo site id (seeded on first window open). Canonical home
-/// is [`crate::session_config::DEMO_SITE_ID`] — re-exported here for the
+/// is [`crate::base::deployment::DEMO_SITE_ID`] — re-exported here for the
 /// content seeder + tests. This is the demo *content* id, not a boot-path
 /// pointer; the app reaches its home site through config (`home_site`).
-pub use crate::session_config::DEMO_SITE_ID;
+pub use crate::base::deployment::DEMO_SITE_ID;
 
-/// The companion demo site — a second owned site on the SAME peer that the
-/// primary demo cross-site-links to, so the bundled demo exercises `site:`
-/// cross-site navigation (location.rs) end to end and the directory rail has
-/// more than one owned entry.
-pub const DEMO_NOTES_SITE_ID: &str = "demo-notes";
+pub use crate::content_site::demo_content::DEMO_NOTES_SITE_ID;
 
 /// Content Site window — peer-bound, thin controller.
 pub struct ContentSiteWindow {
@@ -346,11 +341,11 @@ impl WindowView for ContentSiteWindow {
 
 /// Seed the bundled demo site into `peer_id`'s tree if it isn't there yet.
 ///
-/// **Lives in [`demo_content`]**, with the page bodies it writes — a demo
+/// **Lives in [`crate::content_site::demo_content`]**, with the page bodies it writes — a demo
 /// site's manifest title, nav labels and page titles are that site's
 /// content, authored by whoever published it, and the app does not
 /// translate the pages it renders. See that module's header.
-pub use demo_content::ensure_demo_site;
+pub use crate::content_site::demo_content::ensure_demo_site;
 
 #[cfg(test)]
 mod aim_tests {

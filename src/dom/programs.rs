@@ -155,13 +155,7 @@ fn build_display_list_svg(
     svg
 }
 
-/// `performance.now()` — the host clock's time source.
-pub fn now_ms() -> f64 {
-    web_sys::window()
-        .and_then(|w| w.performance())
-        .map(|p| p.now())
-        .unwrap_or(0.0)
-}
+pub use crate::base::clock::now_ms;
 
 /// Timer sleep via `setTimeout` (no `Closure` bookkeeping — the promise
 /// resolve function keeps itself alive).
