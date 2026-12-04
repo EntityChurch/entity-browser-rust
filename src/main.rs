@@ -258,6 +258,7 @@ mod diagnostics;
 #[cfg(target_arch = "wasm32")]
 mod watchdog;
 mod watchdog_policy;
+mod frame_wedge;
 mod tree_click;
 #[cfg(target_arch = "wasm32")]
 mod tauri_ipc;
@@ -546,6 +547,39 @@ fn watchdog_banner_enabled() -> bool {
         }
     }
     false
+}
+
+/// How long the frame loop may run without rendering before the shell is told
+/// (`frame_wedge`). Default [`frame_wedge::WEDGE_MS`].
+///
+/// `?framewedge=<ms>` lowers it — **a test affordance, not a knob**, the same
+/// shape and the same reason as `?deadinstance=<n>` and `?bootstall=`: without
+/// it the branch that matters needs a real ten-second wedge to reach and would
+/// ship untested. Nothing in the product sets it. The frame floor stays
+/// load-bearing at any threshold ([`frame_wedge::min_frames_for`]), so a lowered
+/// bar cannot pass a gate the mechanism would fail.
+///
+/// Floored at 100 ms: below that the derived frame floor is its own minimum and
+/// the threshold stops being the thing under test.
+#[cfg(target_arch = "wasm32")]
+fn frame_wedge_threshold_ms() -> f64 {
+    let Some(window) = web_sys::window() else {
+        return frame_wedge::WEDGE_MS;
+    };
+    let Ok(search) = window.location().search() else {
+        return frame_wedge::WEDGE_MS;
+    };
+    for pair in search.trim_start_matches('?').split('&') {
+        let mut parts = pair.splitn(2, '=');
+        if parts.next() == Some("framewedge") {
+            return parts
+                .next()
+                .and_then(|n| n.parse::<f64>().ok())
+                .filter(|&n| n >= 100.0)
+                .unwrap_or(frame_wedge::WEDGE_MS);
+        }
+    }
+    frame_wedge::WEDGE_MS
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -872,6 +906,11 @@ pub async fn start() -> Result<(), JsValue> {
     let callback_clone = callback.clone();
     let app_clone = app.clone();
 
+    // Owned by the closure, so the run of skipped frames is per-loop state and
+    // not a global — there is exactly one rAF loop, and a thread-local would
+    // invite a second caller the invariant does not hold for.
+    let mut wedge = frame_wedge::WedgeTracker::new(frame_wedge_threshold_ms());
+
     *callback_clone.borrow_mut() = Some(Closure::wrap(Box::new(move || {
         // C1 (rAF panic-resilience, D13/AP3): schedule the NEXT frame
         // FIRST, before running frame(). A panic in frame() that started
@@ -885,11 +924,6 @@ pub async fn start() -> Result<(), JsValue> {
             }
         }
 
-        // Frozen-frame watchdog heartbeat (#3): posted BEFORE frame() so a
-        // frame that then stalls stops the beats and is detected. Throttled
-        // to ~1 Hz internally — cheap. No-op when disabled.
-        watchdog::beat();
-
         let frame_start = js_sys::Date::now();
         #[cfg(feature = "measurement")]
         frame_counters::frame_start();
@@ -899,11 +933,37 @@ pub async fn start() -> Result<(), JsValue> {
         // run), so the next frame can borrow again and the app recovers.
         // Under panic=abort (dev) it's a passthrough; the reschedule above
         // is the backstop. Also guards RefCell double-borrow.
+        //
+        // Returns whether a frame actually RENDERED, which is the variable both
+        // detectors below turn on — see the heartbeat's comment in the `Ok` arm.
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             match app_clone.try_borrow_mut() {
-                Ok(mut app) => app.frame(),
+                Ok(mut app) => {
+                    app.frame();
+                    // Frozen-frame watchdog heartbeat (#3). **Posted from INSIDE
+                    // the successful-borrow arm, after the frame rendered, and
+                    // that position is the whole correctness of the detector.**
+                    //
+                    // It used to be posted above this `match`, under a comment
+                    // claiming "a frame that then stalls stops the beats and is
+                    // detected." That is true of a frame blocking *inside*
+                    // `frame()` and **false for a FRAME SKIP**, where the borrow
+                    // fails, this callback returns immediately and the next beat
+                    // fires right on schedule — so the watchdog measured *rAF is
+                    // firing* rather than *the app is rendering*, and a
+                    // permanently wedged app beat healthily for ever (B-16,
+                    // 2026-09-22: a field-reported dead tab that no detector
+                    // named). From here the heartbeat means **a frame rendered**,
+                    // so both freezes stop it: a stall inside `frame()` (the
+                    // beat never arrives) and a wedge (this arm never runs).
+                    //
+                    // Throttled to ~1 Hz internally — cheap. No-op when disabled.
+                    watchdog::beat();
+                    true
+                }
                 Err(_) => {
                     tracing::error!("FRAME SKIP — app RefCell already borrowed");
+                    false
                 }
             }
         }));
@@ -913,6 +973,48 @@ pub async fn start() -> Result<(), JsValue> {
                 "FRAME PANIC — frame() panicked; rAF loop continues (next frame \
                  already scheduled). See the panic above."
             );
+        }
+
+        // Consume the `FRAME SKIP` signal instead of only printing it (B-16).
+        // A wedge — a borrow held across an await that never resolves — makes
+        // every frame take the `Err` arm for ever: nothing repaints, no event is
+        // handled, scrolling still works, and before this the only trace was
+        // thousands of log lines nobody was reading. `frame_wedge` decides when
+        // that run has gone on long enough to tell somebody, and the shell draws
+        // it (a banner rendered by `frame()` would be rendered by the thing that
+        // is wedged).
+        //
+        // **A FRAME PANIC is deliberately neither.** It is a different fault with
+        // its own line above, and the borrow succeeded — so counting it here
+        // would put "the app stopped rendering" over a frame that rendered and
+        // then panicked. A *repeating* frame panic is a real gap and is NOT this
+        // one: with `panic = "unwind"` it is caught here and never reaches the
+        // dead-instance detector either (BACKLOG B-16, named there as uncovered).
+        match outcome {
+            Ok(true) => {
+                if let Some(r) = wedge.on_frame_rendered(frame_start) {
+                    // Only a run we ANNOUNCED gets a correction. Every cold boot
+                    // produces short runs; telling the shell about those would
+                    // turn the deferred apply into a notification.
+                    if r.was_reported {
+                        tracing::warn!(
+                            wedge_ms = r.ms,
+                            frames = r.frames,
+                            "the app is rendering again after a reported wedge — \
+                             whatever held the app borrow has resolved"
+                        );
+                        frame_wedge::report_recovered(r.ms, r.frames);
+                    }
+                }
+            }
+            Ok(false) => {
+                if let frame_wedge::WedgeVerdict::Wedged { ms, frames } =
+                    wedge.on_frame_skipped(frame_start)
+                {
+                    frame_wedge::report(ms, frames);
+                }
+            }
+            Err(_) => {}
         }
 
         let frame_elapsed = js_sys::Date::now() - frame_start;
@@ -1004,7 +1106,93 @@ pub async fn start() -> Result<(), JsValue> {
     // symmetry it does not need. The first check is one interval away, so it
     // never competes with phase 2's own bounded read on a slow origin.
     build_update::arm();
+
+    // ── `?framestall=<ms>` — a REAL wedge, on purpose ───────────────────────
+    //
+    // **A test affordance, not a knob. Nothing in the product sets it, and it
+    // is the only way any gate can reach the mechanism below it.** Same shape
+    // and same justification as `?bootstall=`, `?boothold=`, `?deadinstance=`
+    // and `?rebuildrate=0`.
+    //
+    // It reproduces B-16's defect exactly rather than imitating it: a
+    // `spawn_local`'d task that takes the app borrow and then **awaits while
+    // holding it**, which is the one shape `app.rs` names as *"the `FRAME SKIP`
+    // blank page"*. Every frame for its duration takes the rAF loop's `Err` arm.
+    //
+    // **Why it has to exist.** The shell reporter can be gated by calling
+    // `__ENTITY_REPORT_WEDGE__` synthetically, and the decision logic is gated
+    // natively — but neither of those can see the two things that only a real
+    // wedge produces: that `frame_wedge` is actually *wired into* the loop's
+    // `Err` arm, and that the watchdog's heartbeat now stops when the app stops
+    // rendering. The pre-existing `watchdog_detects_a_stalled_frame` gate blocks
+    // the main thread synchronously, so its beats stop whichever side of the
+    // borrow the beat sits on — **it passes identically before and after the fix
+    // and therefore measures nothing about it.** Without this affordance the
+    // heartbeat's position is unfalsifiable, and an unfalsifiable fix to a
+    // detector is how the watchdog got into this state in the first place.
+    //
+    // **Bounded, by construction.** The borrow is released when the await
+    // returns, so the app recovers and the recovery path is exercised too. A
+    // never-ending version would be a brick with a query string.
+    #[cfg(target_arch = "wasm32")]
+    if let Some(ms) = frame_stall_requested() {
+        let app_for_stall = app.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            // Let boot settle: phase 2 holds the borrow itself, so a wedge
+            // overlapping it would measure that stated bound rather than this —
+            // and `borrow_mut()` panics rather than waits, so overlapping it is
+            // a crash, not a slow test.
+            //
+            // ⭐ **This was briefly raised to 5000 ms, and the reason it is back
+            // to 1500 is the useful part.** At 1500 ms the affordance produced a
+            // real wedge that the watchdog detected and reported — and
+            // `classify_freeze_report` then discarded as `ResumeRace`, because
+            // `last_resume_ms` was seeded to `Date.now()` at install, so
+            // `RESUME_GRACE_MS` covered the first 4 s of every session: a window
+            // in which nothing had resumed. **Raising the settle made the gate
+            // pass and would have buried the finding.** The seeding was fixed
+            // instead (`watchdog_policy::ms_since_resume`), so this number means
+            // only what it says again.
+            dispatch_handle::delay_ms(1_500).await;
+            tracing::error!(
+                stall_ms = ms,
+                "?framestall= — DELIBERATELY holding the app borrow across an await. \
+                 This is a test affordance reproducing B-16; the app will stop \
+                 rendering until it releases."
+            );
+            let _held = app_for_stall.borrow_mut();
+            dispatch_handle::delay_ms(ms).await;
+        });
+    }
+
     Ok(())
+}
+
+/// `?framestall=<ms>` — hold the app borrow across an await for `<ms>`, which
+/// wedges the frame loop for exactly that long. **A test affordance; nothing in
+/// the product sets it.** See the call site for why a gate cannot reach this
+/// mechanism any other way.
+///
+/// Capped at 60 s. The cap is not politeness: it keeps the affordance a
+/// *bounded* self-wedge, so the worst a stray query string can do is a tab that
+/// comes back, and it stays below the watchdog's `MAX_PLAUSIBLE_FREEZE_MS`
+/// (60 s) — past that the watcher's own report would classify as an
+/// `EnvironmentGap` (a suspend) rather than a freeze, and the affordance would
+/// be testing the suppression path instead of the detection one.
+#[cfg(target_arch = "wasm32")]
+fn frame_stall_requested() -> Option<u32> {
+    let search = web_sys::window()?.location().search().ok()?;
+    for pair in search.trim_start_matches('?').split('&') {
+        let mut parts = pair.splitn(2, '=');
+        if parts.next() == Some("framestall") {
+            return parts
+                .next()
+                .and_then(|n| n.parse::<u32>().ok())
+                .filter(|&n| n > 0)
+                .map(|n| n.min(60_000));
+        }
+    }
+    None
 }
 
 #[cfg(target_arch = "wasm32")]

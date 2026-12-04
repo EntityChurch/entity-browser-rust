@@ -382,3 +382,83 @@ fn every_re_reading_surface_still_re_reads() {
         "surfaces claiming to re-read no longer look like they do: {broken:#?}"
     );
 }
+
+/// **B-24 — a surface that CACHES a resolved PEER owes the phase-2 re-ask.**
+///
+/// `hydrate_durable` answers *"what did the tree have for me"* once, at
+/// construction. It is not enough for a peer id: on the boot that first reads a
+/// **declared** succession, `peer_supersession::adopt_declared` installs the
+/// record in phase 2, long after every surface has hydrated — so a surface that
+/// resolved correctly against an empty map is now pointed at a retired
+/// publisher and nothing re-asks. `WindowView::repoint_after_supersession` is
+/// the second ask, and this is its roster.
+///
+/// # The instrument, and the narrowing that `games` forced
+///
+/// `peer_supersession::resolve` is the marker for *touching* a supersession —
+/// not a type name, the same way `window_state_path` is the marker for
+/// persistence above (AP42). But **resolving is not caching**, and the first
+/// version of this gate conflated them: it red on `games`, which calls `resolve`
+/// only to name the successor in a *log line* and which re-reads its state per
+/// use (`CARE` classifies it `ReReads("view_state")`). A surface that re-reads
+/// holds nothing stale to correct, so demanding the hook of it would be
+/// ceremony — and a hook added to satisfy a gate is worse than no gate.
+///
+/// So the roster is the intersection: **resolves a peer AND caches a
+/// construction read** (`Care::Hydrates`). That makes this gate lean on CARE's
+/// classification, which is deliberate rather than convenient —
+/// `every_re_reading_surface_still_re_reads` is what keeps a `ReReads` row
+/// honest, so a surface cannot escape this gate by being mislabelled without
+/// reddening that one.
+#[test]
+fn every_surface_that_caches_a_resolved_peer_takes_the_phase_2_re_ask() {
+    let hydrating: BTreeSet<&str> = CARE
+        .iter()
+        .filter(|(_, care)| matches!(care, Care::Hydrates))
+        .map(|(n, _)| *n)
+        .collect();
+
+    let mut missing = Vec::new();
+    let mut roster = Vec::new();
+    let mut resolves_but_rereads = Vec::new();
+    for (name, body) in surface_sources() {
+        if !code_only(&body).contains("peer_supersession::resolve") {
+            continue;
+        }
+        if !hydrating.contains(name.as_str()) {
+            resolves_but_rereads.push(name);
+            continue;
+        }
+        roster.push(name.clone());
+        if !window_view_impls(&body).contains("fn repoint_after_supersession") {
+            missing.push(name);
+        }
+    }
+    assert!(
+        !roster.is_empty(),
+        "no HYDRATING surface under src/views/ resolves a stored peer any more. Either the \
+         supersession resolve moved out of the view layer — in which case this gate must follow \
+         it — or the instrument has gone stale and is now reporting a clean sweep of nothing, \
+         which is the vacuity every other row in this file guards against"
+    );
+    assert!(
+        missing.is_empty(),
+        "these surfaces cache a resolved peer id but do not override \
+         `WindowView::repoint_after_supersession`: {missing:?}\n\
+         \n\
+         Resolving at the decode point is only correct if the map is already populated. It is \
+         not, on the boot that first reads a DECLARED succession: `adopt_declared` writes the \
+         record in phase 2, after every surface has hydrated, and `boot_load`'s corrective \
+         re-point is gated on `config_was_absent || adopted_identity` — neither of which a \
+         declaration that leaves the home alone sets. Without the override the surface stays on \
+         a retired publisher for the whole load, showing its cached copy under a notice saying \
+         the publisher REMOVED the site, while the successor is serving it (B-24).\n\
+         \n\
+         An override owes an in-memory re-point AND a repaint, and must NOT write to the tree \
+         — see the trait method's doc comment."
+    );
+    println!(
+        "  caches a resolved peer, takes the re-ask: {roster:?}; \
+         resolves but re-reads (no hook owed): {resolves_but_rereads:?}"
+    );
+}

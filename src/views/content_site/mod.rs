@@ -200,6 +200,14 @@ impl WindowView for ContentSiteWindow {
         self.model.spawn_hydrate_durable(_peers);
     }
 
+    /// B-24. A Site Browser window restored onto a publisher that this boot has
+    /// just learned is retired. Same correction `hydration_job` applies, run at
+    /// the point the map changes instead of only at construction — in memory,
+    /// with a repaint, and no tree write.
+    fn repoint_after_supersession(&self) {
+        self.model.repoint_if_retired();
+    }
+
     /// ⭐ **Open showing a named site — bound to MY store, aimed at THEIR
     /// content.**
     ///

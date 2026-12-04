@@ -48,7 +48,13 @@ struct State {
     /// Wall-clock ms of the most recent return to the foreground
     /// (`visibilitychange` → visible). Used to suppress the resume-race false
     /// positive (see [`crate::watchdog_policy::RESUME_GRACE_MS`]).
-    last_resume_ms: f64,
+    ///
+    /// **`None` until the tab has actually come back, and that is load-bearing.**
+    /// Seeding it to `Date::now()` at install made the grace cover the first 4 s
+    /// of every session — a window with no resume in it — so a real wedge there
+    /// was detected, reported, and discarded as the race. *Installed* is not
+    /// *resumed*; see [`crate::watchdog_policy::ms_since_resume`].
+    last_resume_ms: Option<f64>,
     /// Whether a detected freeze surfaces the user-facing "hit a snag — Reload?"
     /// banner. **Default off** — the banner is alarming for a normal user and a
     /// genuine recoverable stall self-recovers; the freeze is always recorded in
@@ -77,7 +83,7 @@ fn mark_paused(worker: &web_sys::Worker, paused: bool) {
         let now = js_sys::Date::now();
         STATE.with(|s| {
             if let Some(st) = s.borrow_mut().as_mut() {
-                st.last_resume_ms = now;
+                st.last_resume_ms = Some(now);
             }
         });
     }
@@ -171,7 +177,8 @@ pub fn install(threshold_ms: u32, show_banner: bool) {
         *s.borrow_mut() = Some(State {
             worker,
             last_beat_ms: js_sys::Date::now(),
-            last_resume_ms: js_sys::Date::now(),
+            // NOT `Date::now()` — nothing has resumed yet. See the field's doc.
+            last_resume_ms: None,
             show_banner,
             _onmsg: onmsg,
             _onvis: onvis,
@@ -232,10 +239,10 @@ fn on_freeze_detected(gap_ms: f64) {
     // "it froze after waking" report turns on. See `FreezeVerdict`.
     let now = js_sys::Date::now();
     let ms_since_resume = STATE.with(|s| {
-        s.borrow()
-            .as_ref()
-            .map(|st| now - st.last_resume_ms)
-            .unwrap_or(f64::INFINITY)
+        crate::watchdog_policy::ms_since_resume(
+            s.borrow().as_ref().and_then(|st| st.last_resume_ms),
+            now,
+        )
     });
     // Each cause gets its own sentence. The old single line named three at once
     // ("tab backgrounded / device sleep") and committed to none, so the Event

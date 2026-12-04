@@ -2407,24 +2407,58 @@ impl EntityApp {
         if let crate::session_config::BootSurface::Window { peer_id, window_type, target } =
             &effective_surface
         {
-            // Resolve the target peer: empty `peer_id` = the system peer
-            // (presets/overrides can't bake a runtime id). Then VALIDATE it
-            // exists — a config can reference a peer that was since deleted
-            // (the delete path self-heals the config, but this is the boot-
-            // time backstop, handoff §4 reactive self-heal). A gone peer →
-            // fall back to chrome, loudly, rather than spawn into the void.
-            let target_peer = if peer_id.is_empty() {
+            // Resolve the bound peer: empty `peer_id` = the system peer
+            // (presets/overrides can't bake a runtime id). Then VALIDATE that
+            // this device HOSTS it — a config can reference a peer that was
+            // since deleted (the delete path self-heals the config, but this is
+            // the boot-time backstop, handoff §4 reactive self-heal). Not
+            // hosted → fall back to chrome, loudly, rather than spawn into the
+            // void.
+            //
+            // ⚠ **This message used to say "targets a peer that no longer
+            // exists", and that was false in the case it actually fired on.**
+            // The predicate is `peer_ids()` — peers this device HOSTS — so it is
+            // also unsatisfiable for a peer that is perfectly alive somewhere
+            // else, which is what `set_boot_kind` was writing into the slot
+            // (B-19). The same boot logged that very peer as `home_peer` with
+            // outcome `Unchanged`, so "no longer exists" was a claim about local
+            // hosting dressed as a claim about the peer. Say what is checked.
+            let bound_peer = if peer_id.is_empty() {
                 system_pid.to_string()
             } else {
                 peer_id.clone()
             };
-            if !self.peer_manager.peer_ids().iter().any(|p| p == &target_peer) {
+            if !self.peer_manager.peer_ids().iter().any(|p| p == &bound_peer) {
+                // A window's bound peer is the local store it READS. A peer we
+                // do not host has no store here, so this is not a surface that
+                // could be rendered in a degraded way — chrome is the only
+                // honest outcome. What was wrong was doing it silently.
+                // `i18n-ignore` matches the established convention for this
+                // sink (`watchdog.rs`'s three `diagnostics::note` calls carry
+                // the same marker): the Event Log is a diagnostics surface, and
+                // its entries are not part of the translated chrome. If that
+                // call is ever revisited, all four move together.
+                let detail = format!(
+                    "Startup surface not applied: the {window_type} window is bound to peer \
+                     {bound_peer}, which this device does not host, so it has no local store to \
+                     read. Started in the window chrome instead. Settings → Startup can re-point \
+                     it at a peer on this device." // i18n-ignore — diagnostics sink
+                );
                 tracing::warn!(
                     window_type = %window_type,
-                    target_peer = %target_peer,
-                    "boot_load: BootSurface::Window targets a peer that no longer \
-                     exists; falling back to chrome"
+                    bound_peer = %bound_peer,
+                    "boot_load: BootSurface::Window is bound to a peer this device does not \
+                     host (deleted, or never local — the slot is a local-store binding, not \
+                     an address); falling back to chrome"
                 );
+                // **And say it where the user can see it.** The fallback was a
+                // `tracing::warn!` only, so a surface the user explicitly chose
+                // in Settings was discarded with nothing on screen and no way
+                // to tell a refusal from a preference that never saved. The
+                // Event Log is this codebase's in-app sink for exactly that
+                // (`diagnostics`), and it is tree-backed, so the record
+                // outlives the boot that produced it.
+                crate::diagnostics::note(detail);
             } else {
                 // Spawn the window on its peer and promote it to the full-
                 // viewport surface via the SAME maximize path used at runtime
@@ -2436,7 +2470,7 @@ impl EntityApp {
                 // persistence needed.
                 match self.window_manager.spawn_at(
                     window_type,
-                    &target_peer,
+                    &bound_peer,
                     target.as_ref(),
                     &self.peer_manager,
                 ) {
@@ -2444,9 +2478,9 @@ impl EntityApp {
                         self.maximized_window = Some(id);
                         tracing::info!(
                             window_type = %window_type,
-                            target_peer = %target_peer,
+                            bound_peer = %bound_peer,
                             window_id = id,
-                            // `target_peer` is the local store; this is the
+                            // `bound_peer` is the local store; this is the
                             // publisher. Both, because a deployment that boots
                             // the Feed window at nobody and one that boots it at
                             // a publisher are the same line otherwise.
@@ -2835,12 +2869,64 @@ impl EntityApp {
             //     leave stale.
             //
             // Same reachability as the origins loop below: gated on *a document
-            // was read*, never on what the home did. Posture (`surface`,
-            // `window_type`, `site_mode`, `fast_paint`, `peer_creation_enabled`)
-            // is deliberately NOT here — the trust boundary (design §8) is that
-            // routing is adopted and preferences are not, and the census in
-            // `deployment_config.rs` records which side each field is on.
+            // was read*, never on what the home did.
+            //
+            // **Posture IS here now, as of B-21** — `apply_posture_to`, just
+            // below. It used to be excluded on the reading that *routing is
+            // adopted and preferences are not*, which is design §8's trust
+            // boundary and is still right; what was wrong was taking "already
+            // visited" as the test for whether a preference was the user's.
+            // §4.2's provenance axis is the test, the override mark is how it is
+            // recorded, and the census records which side each field is on.
             if let Some(dc) = &deployment {
+                // **Say what was read and NOT adopted (B-21).** The census above
+                // is deliberate — posture is not routing — but the boot log said
+                // nothing about the withheld half, so the only line a deployer
+                // had was `deployment-config: applied …`, emitted at FETCH time
+                // and meaning *served and parsed*. A deployer who changed
+                // `site_mode.show_toggle` and watched it not take had no way to
+                // tell "my document is wrong" from "the document is right and
+                // this profile will never take it".
+                //
+                // Self-guarding by construction: `posture_not_adopted` compares
+                // DECLARED against EFFECTIVE, so the first-contact arm above —
+                // which really does apply the whole document — leaves nothing to
+                // report, and a profile that already agrees reports nothing
+                // either. No warm/cold branch to keep in sync.
+                //
+                // WARN, not INFO: on a healthy deployment this is silent, and
+                // when it fires it is the single most useful line in a "my
+                // deployment setting isn't taking" report. It does **not** mean
+                // anything is broken, which is why it says *by design*.
+                // **REFRESH POSTURE, per field, on every boot that read a
+                // document (B-21).** Posture is publisher-owned (design §4.2);
+                // what protects the end user is the OVERRIDE MARK, not the fact
+                // that they have visited before. Applied BEFORE the report
+                // below, so `posture_not_adopted` names exactly the fields the
+                // user actually set — which is what it was always computing
+                // (declared vs EFFECTIVE), so it needed no change to stay
+                // self-guarding.
+                cfg = dc.apply_posture_to(cfg);
+                let withheld = dc.posture_not_adopted(&cfg);
+                if !withheld.is_empty() {
+                    for (field, declared, effective) in &withheld {
+                        tracing::warn!(
+                            field = %field,
+                            declared = %declared,
+                            effective = %effective,
+                            "boot_load: the document declares this posture field and this \
+                             profile will NOT adopt it — the END USER set this field, so \
+                             their choice outranks the declaration (every posture field they \
+                             did not set has just been refreshed)"
+                        );
+                    }
+                    tracing::warn!(
+                        fields = withheld.len(),
+                        "boot_load: deployment posture applied EXCEPT these fields, which \
+                         carry a user override — tell the user to change them back if the \
+                         deployment's value is the one they want"
+                    );
+                }
                 use crate::session_config::{decide_routing_refresh, RoutingRefresh};
                 // The pin. `cfg.name_registry_pin` is only ever the DEPLOYMENT's
                 // seed — a user's pin lives in the localStorage mirror and wins
@@ -2979,6 +3065,56 @@ impl EntityApp {
                         rows_after = after,
                         resolved = resolved.len(),
                         "site-origins: supersession applied to the origin registry"
+                    );
+                }
+            }
+
+            // **B-24 — re-point the live surfaces, now that the map has
+            // settled.** The asymmetry this closes: the origin registry is
+            // re-resolved after a phase-2 adoption (just above) and persisted
+            // *navigation* state was not.
+            //
+            // On the boot that first reads a DECLARED succession, the record
+            // does not exist when the overlay decodes its location in phase 1 —
+            // `peer_supersession::load` installs what a PREVIOUS boot wrote, and
+            // `adopt_declared` writes this one's here. So `hydration_job`'s
+            // re-resolve ran against an empty map (correctly reporting
+            // `AlreadyResolved`) and `boot_load`'s corrective re-point is gated
+            // on `config_was_absent || adopted_identity`, neither of which a
+            // declaration that does not move the home sets. Nothing re-pointed
+            // the reader and they spent the whole load on a publisher that
+            // 404s. The re-key path has no such gap: it moves the home, so
+            // `adopted_identity` is true and the re-point fires on its
+            // discovering boot.
+            //
+            // **Ordering: after `revalidate`, not between it and
+            // `adopt_declared`.** `revalidate` can DROP a record this boot's
+            // document no longer stands behind, so correcting in between would
+            // re-point a reader onto a succession that is about to be retracted.
+            // Same rule, same reason, as the origin-registry report above being
+            // taken after rather than before.
+            //
+            // **In-memory, with a repaint, and no tree write** — the record
+            // stays the single durable statement of the succession, so a later
+            // `revalidate` that drops a false one un-does this too.
+            {
+                let overlay_moved = self
+                    .site_overlay
+                    .as_ref()
+                    .map(|o| o.repoint_if_retired())
+                    .unwrap_or(crate::views::content_site::model::Hydration::AlreadyResolved);
+                let windows_asked = self.window_manager.repoint_after_supersession();
+                // Reported only when something actually moved (AP54): a boot
+                // where no publisher was retired is the overwhelming majority
+                // and must stay silent, or the line is noise that teaches the
+                // next reader to skip it.
+                if overlay_moved == crate::views::content_site::model::Hydration::Repointed {
+                    tracing::info!(
+                        windows_asked,
+                        "peer-supersession: the overlay was parked on a publisher this boot \
+                         learned was RETIRED, and has been re-pointed at its successor \
+                         (declared succession — the record did not exist when the location \
+                         was decoded)"
                     );
                 }
             }

@@ -169,6 +169,16 @@ impl SiteOverlay {
         self.model.back(peers);
     }
 
+    /// Re-resolve the overlay's location against the current supersession map
+    /// (B-24). Returns [`Hydration::Repointed`] if it moved.
+    ///
+    /// The overlay is the surface the stranded reader is actually looking at —
+    /// it is not a window, so `WindowManager::repoint_after_supersession` cannot
+    /// reach it and `boot_load` asks it separately.
+    pub fn repoint_if_retired(&self) -> crate::views::content_site::model::Hydration {
+        self.model.repoint_if_retired()
+    }
+
     /// Adopt this surface's persisted location from the **durable** tree.
     ///
     /// [`new`](Self::new) cannot: its `ContentSiteModel::initialize` runs

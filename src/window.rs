@@ -72,7 +72,32 @@ pub enum Hydration {
     /// incident could not tell a healthy boot from one where the guard fired.
     /// Found 2026-08-31 by writing the window-surface gate, whose log assertion
     /// failed on the Direct arm because this case reported **nothing at all**.
+    ///
+    /// ⚠ **It does not mean "and therefore nothing inside it needed
+    /// resolving."** That reading is what `AUDIT-2026-10-01-a` found: the path
+    /// was resolved and the *peer id inside the decoded state* was a retired
+    /// publisher. See [`Repointed`](Self::Repointed).
     AlreadyResolved,
+    /// The construction-time read already answered **and the peer inside what it
+    /// decoded had been retired**, so it was re-pointed at the publisher that
+    /// replaced it. In memory only — no tree write (the record stays the single
+    /// durable statement of the supersession).
+    ///
+    /// **A sixth variant rather than a flag on
+    /// [`AlreadyResolved`](Self::AlreadyResolved), for this enum's own founding
+    /// reason.** Merging them would print *"already-resolved"* on a boot that
+    /// silently re-addressed the user's location — the same conflation the
+    /// `Superseded` / `AlreadyResolved` split was made to remove, one level in.
+    /// `AUDIT-2026-10-01-a` exists because six surfaces reported health while
+    /// one value was wrong, and this is the line that would have named it.
+    ///
+    /// Earned 2026-10-01 on `BACKLOG.md` B-22 (`<coordination-tree>` `BR-W1`), a
+    /// production defect on `entitychurchfoundation.org`: a stored location
+    /// decoded before `peer_supersession::load` installed the records resolved
+    /// against an empty map, and the corrective re-read was skipped **because**
+    /// the sync read had answered. Gate:
+    /// `a_stored_location_decoded_before_the_records_load_keeps_the_retired_peer`.
+    Repointed,
 }
 
 impl Hydration {
@@ -90,6 +115,7 @@ impl Hydration {
             Hydration::Unheard => "unheard",
             Hydration::Superseded => "superseded",
             Hydration::AlreadyResolved => "already-resolved",
+            Hydration::Repointed => "repointed-retired-peer",
         }
     }
 }
@@ -287,6 +313,35 @@ pub trait WindowView {
     /// deliberately not persisted, so assigning a decoded state over the live
     /// one would wipe what is on screen — AP41 pointed the other way.
     fn hydrate_durable(&self, _peers: &Peers) {}
+
+    /// Re-resolve any **peer id this surface is holding** against the current
+    /// supersession map, after that map has changed mid-session.
+    ///
+    /// # Why this is a second hook and not part of `hydrate_durable`
+    ///
+    /// `hydrate_durable` answers *"what did the tree have for me"* and runs
+    /// once, at construction. This answers *"is the publisher I am pointed at
+    /// still the live one"* and has to run **again, later** — on the boot that
+    /// first reads a *declared* succession, `peer_supersession::adopt_declared`
+    /// installs the record in phase 2, long after every surface has hydrated
+    /// (B-24). Re-running the whole hydration there would re-adopt durable
+    /// state over in-memory navigation the user may have moved, which is the
+    /// opposite of a correction.
+    ///
+    /// # What an override owes
+    ///
+    /// **An in-memory re-point and a repaint. Never a tree write.** The
+    /// supersession record is the single durable statement of the succession, so
+    /// a later `revalidate` that drops a false record must be able to un-do this
+    /// too rather than find it baked into the user's state. And because the
+    /// change is in-memory, no subscription fires — without an explicit repaint
+    /// the surface sits *clean* on a dead publisher until the user touches
+    /// something.
+    ///
+    /// Default: no-op, which is correct for every surface that holds no peer id.
+    /// A surface that stores one in its nav state owes an override —
+    /// `tests/window_hydration_census.rs` holds the roster.
+    fn repoint_after_supersession(&self) {}
 
     /// Open this window **at an address** — the generic *"open this thing"* that
     /// `Action::SpawnWindow` had no field for. Default: this window type takes no
@@ -689,6 +744,23 @@ impl WindowManager {
             view,
         });
         Some(id)
+    }
+
+    /// Tell every open window the supersession map moved (B-24).
+    ///
+    /// Returns how many windows were asked, so the caller can log a number
+    /// rather than assert a repair it did not observe — a window holding no peer
+    /// id is a no-op by design and must not read as a failure.
+    ///
+    /// Closed windows are skipped: their views still exist but nothing renders
+    /// them, and a re-point nobody can see is not a correction.
+    pub fn repoint_after_supersession(&self) -> usize {
+        let mut asked = 0;
+        for w in self.windows.iter().filter(|w| w.open) {
+            w.view.repoint_after_supersession();
+            asked += 1;
+        }
+        asked
     }
 
     /// Find an open window of the given type bound to the given peer.

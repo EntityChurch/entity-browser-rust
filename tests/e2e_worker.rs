@@ -30687,6 +30687,707 @@ async fn a_dead_wasm_instance_is_reported_from_outside_the_wasm(
     Ok(())
 }
 
+/// **A WEDGED APP SAYS SO, AND DOES NOT CLAIM TO HAVE CRASHED.**
+///
+/// B-16, field-reported 2026-09-22 on the review estate: Apps → Alpine →
+/// Registry Browser → resolve → *Add to my feed* → Feed → click the error state
+/// → **the tab froze completely**. Scrolling worked; no button, link or in-app
+/// refresh responded; **no banner appeared**. Not reproducible then or since,
+/// reported once or twice before, never isolated.
+///
+/// **The finding worth more than the bug was that all three detectors are
+/// structurally blind to it, and the one signal we did emit was consumed by
+/// nothing.** The dead-instance detector needs a thrown
+/// `WebAssembly.RuntimeError` and a failed `try_borrow_mut()` throws nothing;
+/// the frozen-frame watchdog beat *before* `frame()`, so it measured *rAF is
+/// firing* rather than *the app is rendering* and a permanently wedged app beat
+/// healthily for ever; and `FRAME SKIP` had one `tracing::error!` with no
+/// counter, no threshold, no escalation and no durable record, so a wedge
+/// emitted thousands of lines and produced nothing a person could see. The
+/// watchdog's own sink is the Event Log — a window rendered by `frame()`, i.e.
+/// unreadable by construction during the exact event it reports.
+///
+/// **Scope, stated plainly, because the name reads wider than the measurement.**
+/// This gates the **shell reporter**: record → banner → correction → readout →
+/// and the separation from the crash record. It does **not** produce a real
+/// wedge. A real one needs a `spawn_local`'d task holding the `EntityApp` borrow
+/// across an await that never resolves, and no product affordance creates one —
+/// that is a deliberately broken bundle and a different rig, **recorded as owed
+/// in BACKLOG B-16 rather than implied here.** The counting and the threshold
+/// are gated natively (`src/frame_wedge.rs`, eight tests, ten falsifiers), and
+/// the Rust↔shell name seam by `tests/shell_boot_failure_census.rs` — the hook
+/// is called by string through `Reflect::get`, which fails silently. The call
+/// below is synthetic and everything downstream of it is the production path.
+///
+/// Six rows, each separately falsifiable:
+///   1. anti-vacuity + a healthy profile reports nothing and draws nothing;
+///   2. a reported wedge draws a banner **with a way out** (not just a log);
+///   3. it writes a DURABLE record, and the route is in it — B-16's whole
+///      report was a route and nothing else;
+///   4. ⭐ it does **not** write a crash record (neuter: point `LAST_WEDGE_KEY`
+///      at `entity_last_trap` — the crash card's clean verdict is the
+///      measurement that ruled out the trap class, and a wedge must not forge
+///      one);
+///   5. recovery CORRECTS the banner rather than leaving a false claim standing;
+///   6. the record survives a reload, System Recovery renders it, **and the
+///      crash card beside it still reports a clean profile** — the two
+///      instruments stay apart on a real surface, which is the whole of row 4
+///      measured where a person would read it.
+#[tokio::test]
+async fn a_wedged_app_says_so_and_does_not_claim_to_have_crashed(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // Carried in the query string so it lands in the record's `url` field,
+    // which is the production code path that captures *where* a wedge happened.
+    const ROUTE_MARK: &str = "WEDGEROUTE-7f3a";
+
+    const WATCH: &str = r#"
+        var w = window.__ENTITY_WEDGE_WATCH__;
+        var bar = document.getElementById('entity-wedged');
+        var btns = bar ? Array.prototype.map.call(bar.querySelectorAll('button'),
+                                                 function (b) { return b.textContent; }) : [];
+        var stored = null;
+        try { stored = localStorage.getItem('entity_last_wedge'); } catch (e) { stored = '(denied)'; }
+        var trap = null;
+        try { trap = localStorage.getItem('entity_last_trap'); } catch (e) { trap = '(denied)'; }
+        return {
+            armed: !!w,
+            hook: typeof window.__ENTITY_REPORT_WEDGE__,
+            reports: w ? w.reports : -1,
+            recovered: w ? w.recovered : -1,
+            banner: !!bar,
+            banner_text: bar ? bar.textContent : '',
+            buttons: btns,
+            stored: stored,
+            trap_record: trap
+        };
+    "#;
+
+    let _server = start_blackhole_server(&[])?;
+    let client = connect_browser().await?;
+    let port = blackhole_server_port();
+    let url = format!("http://localhost:{port}/?log=trace&route={ROUTE_MARK}");
+
+    let r = async {
+        client.goto(&url).await?;
+        wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+
+        // ── ROW 1 — armed, and silent on a healthy profile ──────────────────
+        let healthy: serde_json::Value = client.execute(WATCH, vec![]).await?;
+        assert!(
+            healthy["armed"].as_bool().unwrap_or(false),
+            "VACUOUS: `window.__ENTITY_WEDGE_WATCH__` does not exist, so every assertion \
+             below is about nothing — the reporter did not install. Probe: {healthy}"
+        );
+        assert_eq!(
+            healthy["hook"].as_str().unwrap_or(""),
+            "function",
+            "VACUOUS: `__ENTITY_REPORT_WEDGE__` is not a function on `window`. The Rust side \
+             reaches it by NAME through `Reflect::get` and a miss is silent, so a wedge would \
+             be counted, decided, and reported to nobody. Probe: {healthy}"
+        );
+        assert_eq!(
+            healthy["reports"].as_i64().unwrap_or(-1),
+            0,
+            "a healthy boot has already reported a wedge. Every cold boot skips frames during \
+             the deferred phase-2 apply (a stated bound in `boot_phase2`), and calling that a \
+             wedge would put a banner over every single start. Probe: {healthy}"
+        );
+        assert!(
+            !healthy["banner"].as_bool().unwrap_or(true),
+            "RED — the unresponsive banner is on screen on a HEALTHY boot. Probe: {healthy}"
+        );
+        assert!(
+            healthy["stored"].is_null(),
+            "RED — a healthy boot wrote a durable wedge record. The empty state is a FINDING \
+             (System Recovery reports it as a clean profile across builds), so a spurious \
+             record destroys the negative. Probe: {healthy}"
+        );
+        println!("  row 1: armed, and a healthy profile reports nothing and draws nothing ✓");
+
+        // ── ROWS 2-4 — a reported wedge: banner, record, and NOT a crash ────
+        //
+        // The synthetic call. Everything from here down — the record's shape,
+        // the key it lands under, the banner, the copy, the buttons — is the
+        // production path; only the decision to call it is the test's.
+        client
+            .execute(
+                r#"window.__ENTITY_REPORT_WEDGE__({ ms: 14000, frames: 840 }); return true;"#,
+                vec![],
+            )
+            .await?;
+        let wedged: serde_json::Value = client.execute(WATCH, vec![]).await?;
+
+        assert_eq!(
+            wedged["reports"].as_i64().unwrap_or(-1),
+            1,
+            "the reporter did not count the wedge. Probe: {wedged}"
+        );
+        assert!(
+            wedged["banner"].as_bool().unwrap_or(false),
+            "RED — a reported wedge drew NOTHING. This is the whole defect: `FRAME SKIP` \
+             already logged thousands of lines and the person looking at a dead tab was told \
+             nothing at all. Probe: {wedged}"
+        );
+        let buttons = wedged["buttons"].to_string();
+        for way_out in ["Reload", "Open System Recovery", "Dismiss"] {
+            assert!(
+                buttons.contains(way_out),
+                "RED — the banner has no `{way_out}`. A verdict with no way out is an \
+                 accusation: Reload is the fix, Recovery is where the record is readable, and \
+                 Dismiss is how someone keeps a session we were WRONG about (the same \
+                 lease-not-deed rule the crash banner carries). Buttons: {buttons}"
+            );
+        }
+        println!("  row 2: a reported wedge draws a banner with three ways out ✓");
+
+        let stored = wedged["stored"].as_str().unwrap_or("");
+        assert!(
+            !stored.is_empty() && stored != "(denied)",
+            "RED — no DURABLE record. Without it the only trace is a console line in a tab the \
+             person has already closed, which is exactly why B-16 was reported three times and \
+             diagnosed none of them. Probe: {wedged}"
+        );
+        assert!(
+            stored.contains(ROUTE_MARK),
+            "RED — the record does not carry the ROUTE. B-16's entire field report was a route \
+             (\"Registry Browser → feed → back\") and nothing else; a record that says a wedge \
+             happened but not where is the same dead end one artifact further on. Record: {stored}"
+        );
+        assert!(
+            stored.contains("840") && stored.contains("14000"),
+            "RED — the record lost the measurement it was handed (frames / duration). Record: {stored}"
+        );
+        println!("  row 3: a durable record, carrying the route and the measurement ✓");
+
+        // ⭐ ROW 4 — the separation. A wedge is not a crash.
+        assert!(
+            wedged["trap_record"].is_null(),
+            "RED — reporting a wedge wrote a CRASH record. The program has not stopped: there \
+             is no trap and no stack, so the crash card would render a crash that never \
+             happened — and *\"no crash recorded on this profile\"*, the measured negative that \
+             ruled out the entire WASM-trap class for B-16 and left the wedge class as the only \
+             candidate, would stop being evidence of anything (AP40). Probe: {wedged}"
+        );
+        println!("  row 4: the wedge did NOT forge a crash record ✓");
+
+        // ── ROW 5 — recovery corrects the claim ─────────────────────────────
+        client
+            .execute(
+                r#"window.__ENTITY_WEDGE_RECOVERED__({ ms: 14000, frames: 840 }); return true;"#,
+                vec![],
+            )
+            .await?;
+        let back: serde_json::Value = client.execute(WATCH, vec![]).await?;
+        let text = back["banner_text"].as_str().unwrap_or("");
+        assert_eq!(
+            back["recovered"].as_i64().unwrap_or(-1),
+            1,
+            "the recovery was not recorded. Probe: {back}"
+        );
+        assert!(
+            text.contains("responding again"),
+            "RED — the app is rendering again and the banner still says it has stopped \
+             responding. A reporter that cannot correct itself is telling a lie it had the \
+             information to retract, and it trains a person to ignore the next one. \
+             Banner: {text}"
+        );
+        assert!(
+            !text.contains("has stopped responding"),
+            "RED — the corrected banner still carries the original claim as well, so it now \
+             says both. Banner: {text}"
+        );
+        println!("  row 5: recovery corrects the banner instead of leaving a false claim ✓");
+
+        // ── ROW 6 — survives a reload, Recovery renders it, crash card clean ─
+        let recovery = format!("http://localhost:{port}/?systemrecovery=1");
+        client.goto(&recovery).await?;
+        let shown = poll_json(
+            &client,
+            r#"
+            var w = document.getElementById('lastwedge');
+            var c = document.getElementById('lastcrash');
+            return {
+                present: !!w,
+                text: w ? w.textContent : '',
+                crash_text: c ? c.textContent : '',
+                // The reporter must NOT arm on the recovery console — it is the
+                // surface that HELPS when the app is the broken thing, and a
+                // banner over it is the console reinstalling the problem on the
+                // way in. Same exemption, same reason, as the crash detector's.
+                armed_here: !!window.__ENTITY_WEDGE_WATCH__,
+                hook_here: typeof window.__ENTITY_REPORT_WEDGE__
+            };
+            "#,
+            Duration::from_millis(8_000),
+            |v| {
+                !v["text"].as_str().unwrap_or("").contains("probing")
+                    && !v["crash_text"].as_str().unwrap_or("").contains("probing")
+            },
+        )
+        .await?;
+        assert!(
+            shown["present"].as_bool().unwrap_or(false),
+            "VACUOUS: System Recovery has no #lastwedge section, so the record is write-only \
+             and its only reader is a devtools console the stuck person on a phone cannot \
+             open — which is the founding argument of this entire console. Probe: {shown}"
+        );
+        let text = shown["text"].as_str().unwrap_or("");
+        assert!(
+            text.contains(ROUTE_MARK),
+            "RED — the wedge record did not survive the reload into System Recovery, so a \
+             person who reloads loses the one artifact that says where it happened. \
+             Section read: {text}"
+        );
+        // ⭐ The separation, measured where a person actually reads it.
+        let crash_text = shown["crash_text"].as_str().unwrap_or("");
+        assert!(
+            crash_text.contains("no crash recorded"),
+            "RED — the crash card no longer reports a clean profile after a WEDGE was \
+             recorded. These are two instruments and they must stay apart on the surface, not \
+             only in storage: the clean crash verdict is what ruled out the trap class for \
+             B-16, and a wedge softening it into \"something went wrong\" costs the next \
+             investigation the same week it cost this one. Crash card read: {crash_text}"
+        );
+        assert!(
+            !shown["armed_here"].as_bool().unwrap_or(true)
+                && shown["hook_here"].as_str().unwrap_or("") == "undefined",
+            "RED — the wedge reporter armed itself on the recovery console. That is the \
+             surface that can act when the app is the broken thing; a banner over it is the \
+             console reinstalling the problem on the way in. Probe: {shown}"
+        );
+        println!(
+            "  row 6: the record survives a reload, Recovery renders it, and the crash card \
+             beside it still reports clean ✓"
+        );
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+    let _ = client.close().await;
+    r?;
+    println!(
+        "WEDGE REPORTER OK — an app that is running and not painting now says so, keeps a \
+         durable record of WHERE, corrects itself when it recovers, and does not forge a crash."
+    );
+    Ok(())
+}
+
+/// **A REAL WEDGE STOPS THE HEARTBEAT AND REPORTS ITSELF.**
+///
+/// The gate above drives the shell reporter synthetically. This one produces
+/// **the actual defect** — `?framestall=<ms>` spawns a task that takes the
+/// `EntityApp` borrow and awaits while holding it, which is the one shape
+/// `app.rs` names as *"the `FRAME SKIP` blank page"* — and measures the two
+/// things only a real wedge can show.
+///
+/// **Why it had to exist, and this is the whole justification.** The
+/// pre-existing `watchdog_detects_a_stalled_frame` blocks the main thread with a
+/// synchronous busy-loop, so the heartbeat stops **whichever side of the borrow
+/// the beat sits on**. It passes identically with the fix and without it: run
+/// before and after, both green. So the B-16 fix to the watchdog's variable —
+/// moving `beat()` inside the successful-borrow arm so the heartbeat means *a
+/// frame rendered* rather than *rAF is firing* — was **unfalsifiable by every
+/// gate we had**, and an unfalsifiable fix to a detector is precisely how the
+/// watchdog reached the state B-16 found it in: a comment claiming a detection
+/// that did not happen, with a green suite under it.
+///
+/// Four rows:
+///   1. anti-vacuity — the affordance really wedged the loop (`FRAME SKIP`
+///      frames exist). Without this the three below are assertions about a
+///      healthy app and would pass on a no-op affordance;
+///   2. the wedge reports itself **from the real path** — `frame_wedge` is wired
+///      into the loop's `Err` arm, not merely callable (neuter: drop the
+///      `Ok(false)` arm in `main.rs` → row 2 reds, rows 1 and 3 stay green,
+///      which is what makes them separate rows);
+///   3. ⭐ **the watchdog detects it** — the beat-position fix, and the only
+///      assertion anywhere that distinguishes it (neuter: move `watchdog::beat()`
+///      back above the `match` → this row reds and nothing else does);
+///   4. it recovers, and the report is corrected rather than left standing.
+///
+/// **Stated bound:** this reproduces the *mechanism* (a borrow held across an
+/// await), not the field report's *cause* — which `spawn_local` block on the
+/// Registry-Browser → Feed route holds that borrow is still open (B-16 step 3).
+/// A gate that produces the defect on demand is what makes hunting it a
+/// measurement instead of an argument.
+#[tokio::test]
+async fn a_real_wedge_stops_the_heartbeat_and_reports_itself(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // 12 s of held borrow; the wedge bar lowered to 3 s so the report lands
+    // well inside it; the watchdog lowered to 1.5 s with its banner opted in.
+    // All four are test affordances and nothing in the product sets any of them.
+    const STALL_MS: u64 = 12_000;
+
+    const PROBE: &str = r#"
+        var L = window.__entity_browser_log || [];
+        var txt = L.map(function (e) { return ((e && e.args) || []).join(' '); });
+        function count(needle) {
+            return txt.filter(function (s) { return s.indexOf(needle) !== -1; }).length;
+        }
+        var w = window.__ENTITY_WEDGE_WATCH__;
+        var bar = document.getElementById('entity-wedged');
+        var stored = null;
+        try { stored = localStorage.getItem('entity_last_wedge'); } catch (e) { stored = '(denied)'; }
+        return {
+            frame_skips: count('FRAME SKIP'),
+            stall_armed: count('?framestall='),
+            wedge_logged: count('THE APP HAS STOPPED RENDERING'),
+            watchdog_freeze: txt.filter(function (s) {
+                return s.indexOf('frozen-frame watchdog') !== -1
+                    && s.indexOf('stopped rendering') !== -1;
+            }).length,
+            watchdog_banner: !!document.getElementById('watchdog-banner'),
+            reports: w ? w.reports : -1,
+            recovered: w ? w.recovered : -1,
+            banner: !!bar,
+            banner_text: bar ? bar.textContent : '',
+            stored: stored
+        };
+    "#;
+
+    let (client, _server) = setup().await?;
+    let url = format!(
+        "http://localhost:{}/?worker=1&log=trace&framestall={STALL_MS}&framewedge=3000\
+         &watchdog=1500&watchdog-banner=1",
+        http_server_port()
+    );
+
+    let r = async {
+        client.goto(&url).await?;
+        wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+
+        // ── ROW 1 — the affordance really wedged the loop ───────────────────
+        //
+        // Polled, not slept: the stall starts 1.5 s after boot settles and the
+        // bar is 3 s past that, so a fixed sleep here is a guess about a loaded
+        // box. The deadline is generous; the condition is what ends the wait.
+        let wedged = poll_json(
+            &client,
+            PROBE,
+            // The affordance settles for 5 s before it wedges (it has to land
+            // past the watchdog's resume grace — see its call site), then the
+            // 3 s bar, then the watchdog's own ~1 Hz tick. The condition is
+            // what ends the wait; the deadline only bounds a failure.
+            Duration::from_millis(25_000),
+            |v| {
+                v["banner"].as_bool().unwrap_or(false)
+                    && v["watchdog_freeze"].as_i64().unwrap_or(0) >= 1
+            },
+        )
+        .await?;
+
+        assert!(
+            wedged["stall_armed"].as_i64().unwrap_or(0) >= 1,
+            "VACUOUS: `?framestall=` never armed, so nothing below is about a wedge. The \
+             affordance is the whole rig (see `frame_stall_requested` in main.rs). Probe: {wedged}"
+        );
+        let skips = wedged["frame_skips"].as_i64().unwrap_or(0);
+        assert!(
+            skips > 50,
+            "VACUOUS: only {skips} `FRAME SKIP` frames, so the app was not actually wedged and \
+             rows 2-4 would be assertions about a healthy app. A held borrow across an await \
+             must make EVERY frame take the loop's `Err` arm. Probe: {wedged}"
+        );
+        println!("  row 1: the affordance wedged the loop for real — {skips} skipped frames ✓");
+
+        // ── ROW 2 — it reports itself FROM THE REAL PATH ────────────────────
+        assert!(
+            wedged["banner"].as_bool().unwrap_or(false),
+            "RED — the app was wedged for seconds and NOTHING was drawn. This is B-16 exactly: \
+             `FRAME SKIP` logged hundreds of lines and the person looking at a dead tab was \
+             told nothing. Unlike the synthetic gate above, this proves `frame_wedge` is wired \
+             into the rAF loop's `Err` arm rather than merely callable. Probe: {wedged}"
+        );
+        assert!(
+            wedged["wedge_logged"].as_i64().unwrap_or(0) >= 1,
+            "the Rust-side report never ran, so the banner came from somewhere else. Probe: {wedged}"
+        );
+        assert_eq!(
+            wedged["reports"].as_i64().unwrap_or(-1),
+            1,
+            "a wedge must escalate exactly ONCE, not per frame. At 60 fps a per-frame report is \
+             hundreds of banners and hundreds of localStorage writes. Probe: {wedged}"
+        );
+        let stored = wedged["stored"].as_str().unwrap_or("");
+        assert!(
+            !stored.is_empty() && stored != "(denied)",
+            "RED — a real wedge left no durable record. Probe: {wedged}"
+        );
+        println!("  row 2: the real wedge reported itself once, with a durable record ✓");
+
+        // ── ROW 3 ⭐ — THE WATCHDOG SEES IT. The beat-position fix. ─────────
+        assert!(
+            wedged["watchdog_freeze"].as_i64().unwrap_or(0) >= 1,
+            "RED — the frozen-frame watchdog did not detect a wedge that lasted seconds, which \
+             means its heartbeat is measuring *rAF is firing* instead of *the app is \
+             rendering*. `watchdog::beat()` must be posted from INSIDE the successful-borrow \
+             arm, after `frame()`: posted above the borrow it keeps beating happily through a \
+             FRAME SKIP, so a permanently wedged app looks healthy for ever — the exact state \
+             B-16 found (`main.rs`, and the comment there that claimed otherwise). \
+             **This is the only assertion in the suite that can tell the two positions apart**: \
+             `watchdog_detects_a_stalled_frame` blocks the main thread synchronously, so its \
+             beats stop either way and it passes on the broken version. Probe: {wedged}"
+        );
+        assert!(
+            wedged["watchdog_banner"].as_bool().unwrap_or(false),
+            "the watchdog classified the wedge but drew nothing with `?watchdog-banner=1` set — \
+             the freeze was suppressed as environmental. A wedge is `FreezeVerdict::Freeze`: its \
+             reports are threshold-sized because the watcher resets its clock, which is what \
+             keeps the large-gap (suspend) arm from swallowing it (`watchdog_policy`). \
+             Probe: {wedged}"
+        );
+        println!("  row 3 ⭐: the watchdog detected the wedge — the heartbeat now means a frame rendered ✓");
+
+        // ── ROW 4 — it recovers, and the claim is corrected ─────────────────
+        let back = poll_json(
+            &client,
+            PROBE,
+            Duration::from_millis(20_000),
+            |v| v["recovered"].as_i64().unwrap_or(0) >= 1,
+        )
+        .await?;
+        let text = back["banner_text"].as_str().unwrap_or("");
+        assert!(
+            text.contains("responding again"),
+            "RED — the borrow was released and the app is rendering again, but the banner still \
+             says it has stopped responding. The recovery path is wired from the loop's \
+             `Ok(true)` arm for runs that were escalated; a reporter that cannot retract trains \
+             a person to ignore the next one. Banner: {text}. Probe: {back}"
+        );
+        println!("  row 4: the app recovered and the banner corrected itself ✓");
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+    let _ = client.close().await;
+    r?;
+    println!(
+        "REAL WEDGE OK — a borrow held across an await is detected by the watchdog, reported \
+         once to the person looking at it, recorded durably, and corrected on recovery."
+    );
+    Ok(())
+}
+
+/// **A FAILED WASM LOAD RETRIES, THEN OFFERS A WAY OUT — B-20's owed gate.**
+///
+/// The debt this pays, in the words it was recorded in: *"it proves
+/// registration, not behaviour — `entity_browser_wasm_retry`, `"WASM load
+/// failed"` and `"Auto-retrying"` still have zero hits in the e2e suite, and
+/// that is recorded as owed rather than implied."* It was owed because the
+/// handler had **never once fired** in the life of the product: it listened on
+/// `unhandledrejection` only, while trunk emits `const wasm = await init(…)` —
+/// a top-level await, whose rejection the HTML spec reports through *report an
+/// exception* → the **`error`** event. Fixed 2026-10-01 with a fixture and a
+/// control; never observed end to end in a browser until here.
+///
+/// # The rig: a deliberately broken bundle
+///
+/// `index.html`'s own comment calls this *"a different rig"*, and it is — but it
+/// is a cheap one. An isolated SPA copy on its own port with the `_bg.wasm`
+/// overwritten by bytes that are not WebAssembly, so the **real** production
+/// path runs: trunk's module script, its top-level await, the genuine rejection,
+/// the real `error` event. Nothing here is synthetic, which is the difference
+/// between this and `a_dead_wasm_instance_…` (whose events are dispatched by
+/// hand and whose doc says so).
+///
+/// A fresh port means a fresh origin means `sessionStorage` starts empty, so the
+/// retry counter needs no wiping and cannot inherit a previous cell's state.
+///
+/// # Four rows
+///
+///   1. **anti-vacuity** — the bundle really failed: `TrunkApplicationStarted`
+///      never fired and the boot surface never came down. Without this, every
+///      row below could pass against a healthy app that logged nothing;
+///   2. `"Auto-retrying"` is **observed**, from a real load failure. Three
+///      independent 500 ms windows (one per retry) make a poll reliable rather
+///      than racy — and it is the string the debt names;
+///   3. ⭐ it **stops**, and the stopping is proven structurally rather than
+///      caught: reaching the give-up branch from an empty counter is only
+///      possible via `MAX_RETRIES` executions of the retry branch, each of
+///      which bumped `entity_browser_wasm_retry` and reloaded. The manual
+///      **Try Again** affordance is visible — the button that was dead for the
+///      same reason the retry was, since `loading-retry` is unhidden only
+///      inside this handler;
+///   4. the give-up branch raises `EntityBootSettled`, which is the far end of
+///      B-20's service-worker window: the bundle is not coming and nothing is
+///      riding the old worker, so the deferred `reg.update()` may finally run.
+///      A browser stuck on a broken build is the case where a fixed deploy most
+///      needs to reach it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_wasm_load_retries_then_offers_a_way_out(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let client = connect_browser().await?;
+
+    // Isolated served tree on its own port — `dist/` is never written to, the
+    // same rule `stranded_location_scenario` and `rekey_scenario` both state.
+    let root = "target/e2e-wasmfail".to_string();
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root)?;
+    let cp = Command::new("cp").args(["-a", "dist/.", &root]).status()?;
+    if !cp.success() {
+        return Err(format!("could not stage an isolated SPA copy at {root}: {cp}").into());
+    }
+
+    // Break the WASM, and break it the way a truncated download does: valid
+    // magic would be a different failure (a compile error inside a module we
+    // claim is ours) and garbage without it is what a proxy serving an error
+    // page looks like. Either rejects `init()`; this one also cannot be
+    // mistaken for our own bundle in a log.
+    let wasm = std::fs::read_dir(&root)?
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .find(|n| n.starts_with("entity-browser-") && n.ends_with("_bg.wasm"))
+        .ok_or("no entity-browser-*_bg.wasm in the staged copy — the dist layout moved")?;
+    std::fs::write(format!("{root}/{wasm}"), b"this is not WebAssembly, on purpose (B-20)")?;
+    println!("  wasmfail: corrupted {wasm} in the staged copy");
+
+    let port = pick_free_port()?;
+    let server = Command::new("python3")
+        .args(["tools/cors-serve.py", &root, &port.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn()?;
+    let _serving = FederationServer(server);
+    sleep(Duration::from_millis(400)).await;
+
+    const PROBE: &str = r#"
+        var L = window.__entity_browser_log || [];
+        var txt = L.map(function (e) { return ((e && e.args) || []).join(' '); });
+        function has(n) { return txt.some(function (s) { return s.indexOf(n) !== -1; }); }
+        var retry = document.getElementById('loading-retry');
+        var loading = document.getElementById('loading');
+        var counter = null;
+        try { counter = sessionStorage.getItem('entity_browser_wasm_retry'); } catch (e) { counter = '(denied)'; }
+        return {
+            failed_logged: has('WASM load failed'),
+            autoretry_logged: has('Auto-retrying'),
+            // A top-level `var` in the registration block, so it is a real
+            // property of the global object — and the only durable trace that
+            // the give-up branch raised `EntityBootSettled`. A listener cannot
+            // be installed in time: the event fires during page load, on the
+            // load AFTER the retries are spent.
+            bundle_settled: !!window.__entityBundleSettled,
+            counter: counter,
+            retry_visible: !!(retry && getComputedStyle(retry).display !== 'none'),
+            loading_visible: !!(loading && getComputedStyle(loading).display !== 'none'),
+            // The dead-instance detector's own witness, which is production
+            // code and durable: it counts errors seen BEFORE
+            // `TrunkApplicationStarted` and sets this verdict. `pre-start` is
+            // therefore the honest reading of "the app never started", and it
+            // also confirms that detector's deferral to the retry is now
+            // resting on a true premise (it was not, before B-20).
+            verdict: (window.__ENTITY_INSTANCE_WATCH__ || {}).verdict || '(no watch)',
+            pre_start: (window.__ENTITY_INSTANCE_WATCH__ || {}).preStart
+        };
+    "#;
+
+    let r = async {
+        let url = format!("http://localhost:{port}/?log=trace");
+        client.goto(&url).await?;
+
+        // ── ROW 2 — "Auto-retrying", observed from a REAL load failure ───────
+        //
+        // Polled, not slept. The retry branch logs and then reloads 500 ms
+        // later, and there are MAX_RETRIES of those windows, so a short poll has
+        // three independent chances — that is what makes this reliable instead
+        // of a race. (A fixed sleep would be the mistake `poll_json` exists to
+        // refuse.)
+        let retrying = poll_json(
+            &client,
+            PROBE,
+            Duration::from_millis(20_000),
+            |v| v["autoretry_logged"].as_bool().unwrap_or(false),
+        )
+        .await?;
+        assert!(
+            retrying["failed_logged"].as_bool().unwrap_or(false),
+            "the load failed and `WASM load failed` was never logged — this string had zero \
+             e2e hits before this gate and it is half the debt B-20 recorded. Probe: {retrying}"
+        );
+        println!(
+            "  row 2: a real top-level-await rejection reached the handler and it retried \
+             (counter={}) ✓",
+            retrying["counter"]
+        );
+
+        // ── ROWS 1, 3, 4 — it stops, says so, and settles ───────────────────
+        //
+        // Wait for the END state rather than counting reloads: the give-up
+        // branch is reached only after the counter has been bumped to
+        // MAX_RETRIES, which is the structural proof that the retry branch ran
+        // every one of those times. It also clears the counter, so the probe
+        // below is read AFTER the sequence rather than during it.
+        let settled = poll_json(
+            &client,
+            PROBE,
+            Duration::from_millis(30_000),
+            |v| v["retry_visible"].as_bool().unwrap_or(false),
+        )
+        .await?;
+
+        // ROW 1 — anti-vacuity, and it has to come after the sequence: the
+        // claim is that the app never started, which is only meaningful once
+        // the retries are done.
+        assert_eq!(
+            settled["verdict"].as_str().unwrap_or(""),
+            "pre-start",
+            "VACUOUS: the dead-instance detector does not report `pre-start`, so the failure was \
+             not seen before `TrunkApplicationStarted` — either the bundle LOADED (the staged \
+             copy's wasm is not actually corrupt; check the overwrite targeted the file \
+             `index.html` requests) or no error reached the window at all. Either way this cell \
+             measured something other than a failed load. Probe: {settled}"
+        );
+        assert!(
+            settled["pre_start"].as_i64().unwrap_or(0) >= 1,
+            "the detector's pre-start COUNT is zero while its verdict says pre-start — the \
+             witness disagrees with itself. Probe: {settled}"
+        );
+        assert!(
+            settled["loading_visible"].as_bool().unwrap_or(false),
+            "the boot surface came down, so something handed the page over despite the bundle \
+             never loading. Probe: {settled}"
+        );
+        println!("  row 1: the bundle genuinely never loaded ✓");
+
+        // ROW 3 — it stops, and the way out is on screen.
+        assert!(
+            settled["retry_visible"].as_bool().unwrap_or(false),
+            "RED — after MAX_RETRIES the manual `Try Again` affordance is still hidden. \
+             `loading-retry` is unhidden ONLY inside this handler, which is why it was dead for \
+             exactly as long as the retry was (B-20): a stuck visitor had a spinner and no \
+             action. Probe: {settled}"
+        );
+        assert!(
+            settled["counter"].is_null(),
+            "RED — the retry counter survived the give-up branch. It must be cleared, or the \
+             next load in this tab skips straight past the retries it is entitled to. \
+             Probe: {settled}"
+        );
+        println!("  row 3: it stopped at the cap, cleared the counter, and offered Try Again ✓");
+
+        // ROW 4 — the far end of B-20's service-worker window.
+        assert!(
+            settled["bundle_settled"].as_bool().unwrap_or(false),
+            "RED — the give-up branch did not raise `EntityBootSettled`. That signal is what \
+             releases the deferred `reg.update()` (B-20's service-worker half): the bundle is \
+             not coming, so no fetch is riding the old worker and a changeover is finally safe. \
+             Without it a browser sitting on a BROKEN build never re-checks for a worker — the \
+             one case where a fixed deploy most needs to reach it. Read via \
+             `__entityBundleSettled`, which on this cell can only have been set by that event, \
+             since row 1 establishes the app never started. Probe: {settled}"
+        );
+        println!("  row 4: the give-up branch raised EntityBootSettled ✓");
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+
+    let _ = client.close().await;
+    let _ = std::fs::remove_dir_all(&root);
+    r?;
+    println!(
+        "WASM-LOAD FAILURE OK — a real top-level-await rejection retries, stops at the cap, \
+         offers a way out and releases the worker check. B-20's owed gate."
+    );
+    Ok(())
+}
+
 /// **A HIGH REBUILD RATE NAMES A WINDOW.**
 ///
 /// Earned 2026-09-15 on the crash capture (`AUDIT-2026-09-15-a`), which carries
@@ -31515,4 +32216,401 @@ async fn the_worker_payload_dump_is_trace_detail_and_the_buffer_has_a_ceiling(
          losing its head."
     );
     Ok(())
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// B-22 · A SUPERSESSION RECORD BESIDE A LOCATION THE RE-POINT NEVER REWROTE
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// **`AUDIT-2026-10-01-a`'s own cell — the state B-22 actually shipped, and the
+/// one the four re-key gates cannot reach.**
+///
+/// # Why the existing gates could not cover this
+///
+/// All four `rekey_scenario` arms are the **discovering** boot by construction:
+/// their anti-vacuity block *requires* the run to have detected the re-key and
+/// recorded a supersession (`e2e_worker.rs:16096-16109`). On that boot
+/// `adopted_identity` is true, so `boot_load`'s `config_was_absent ||
+/// adopted_identity` re-point fires and `overlay.navigate()` **rewrites the
+/// stored location to the new home.** By the following boot the location already
+/// names B and there is nothing left to resolve — which is why step 5's third
+/// boot passes with the defect fully present. The audit says so in A2: *"the cell
+/// where the record exists AND the stored location still names the retired peer
+/// is uncovered on both arms."* This is that cell.
+///
+/// # The shape that reaches it
+///
+/// The re-point always navigates to **home**, so a reader parked on a *different*
+/// publisher is never re-pointed by it. So the retired peer must not be the home
+/// peer:
+///
+/// 1. `H` publishes the home and owns the document; it **never moves**, so no
+///    boot ever adopts an identity and the re-point stays silent.
+/// 2. `A` publishes a second site in the same tree. The reader parks there via
+///    `?site={A}/demo/about`, persisting an overlay location that names A.
+/// 3. `B` replaces A's content, A's subtree is deleted, and the document
+///    **declares** `A → B` (`--supersede=`) with the home still on H.
+/// 4. The reader's next load carries a stored location naming a peer that 404s,
+///    with the record sitting right beside it and nothing having re-pointed it.
+///
+/// Succession **declared** rather than inferred is the half that makes this
+/// constructible: it is how a record comes to exist on a boot that adopts no
+/// identity.
+///
+/// # What it asserts, and the anti-vacuity that matters
+///
+/// The load-bearing negative is **`DIFFERENT identity` must be ABSENT**. If it
+/// fires, the home moved, the re-point ran, and this cell has silently become a
+/// fifth copy of the re-key gate — green for the wrong reason, which is exactly
+/// the trap the audit documented. Both arms, because B-22's own analysis says the
+/// construction-time sync read is *structurally* wrong on Worker and *racy* on
+/// Direct-IDB, so a single-arm result would under-report it.
+async fn stranded_location_scenario(
+    label: &str,
+    extra_query: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (client, _server) = setup().await?;
+
+    // Isolated served tree on its own port — `dist/` is never written to, for
+    // `rekey_scenario`'s reason: a publish into a shared directory takes the
+    // engine's idempotent path and breaks a different phase.
+    let root = format!("target/e2e-stranded-{}", label.replace(['=', ' '], "-"));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root)?;
+    let cp = Command::new("cp").args(["-a", "dist/.", &root]).status()?;
+    if !cp.success() {
+        return Err(format!("could not stage an isolated SPA copy at {root}: {cp}").into());
+    }
+    let _ = std::fs::remove_file(format!("{root}/entity-deployment.json"));
+
+    let port = pick_free_port()?;
+    let server = Command::new("python3")
+        .args(["tools/cors-serve.py", &root, &port.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn()?;
+    let _serving = FederationServer(server);
+    sleep(Duration::from_millis(400)).await;
+    let base = format!("http://localhost:{port}/?log=trace{extra_query}");
+
+    let r = async {
+        // ── 1. The domain: H owns the home, A publishes beside it ────────────
+        run_rekey_fixture("emit_stranded_location_fixture_before", &root);
+        let home_peer = deployment_home_peer(&root);
+        // A is read off the ARTIFACT, not re-derived from the seed — the same
+        // rule `deployment_home_peer` states: the browser's belief comes from
+        // these bytes, so the test's notion of who published must too.
+        let parked_peer = published_peers_except(&root, &home_peer);
+        println!("  [{label}] stranded: home H = {home_peer}, parked-on A = {parked_peer}");
+
+        // A genuine cold boot. Without the wipe the two arms inherit each
+        // other's IndexedDB and the deployment document is never fetched.
+        client.goto(&base).await?;
+        wipe_all_storage(&client).await?;
+
+        // ── 2. Park the reader on A, which PERSISTS a location naming A ──────
+        let parked_url = format!("{base}&site={parked_peer}/demo/about");
+        client.goto(&parked_url).await?;
+        wait_for_boot(&client, 30_000).await?;
+        wait_for_phase2(&client, 30_000).await?;
+        let parked_text = poll_rendered(&client, SITE_LAYER_TEXT, "About").await?;
+        let cold = capture_log(&client).await?;
+        if !parked_text.contains("About") {
+            print_log(&cold);
+        }
+
+        let want_arm =
+            if extra_query.contains("worker=1") { "DurableWorker" } else { "DurableDirectIdb" };
+        assert!(
+            cold.iter().any(|l| l.contains(want_arm)),
+            "stranded: this run must boot on the {want_arm} arm; `?worker=1` is a request and \
+             the Worker bootstrap can fall back to Direct, which would make this a second copy \
+             of the Direct gate (AP31)"
+        );
+        assert!(
+            parked_text.contains("About"),
+            "stranded: the reader never reached A's About page, so no location naming A was \
+             persisted and everything below would prove nothing. Got: {parked_text:?}"
+        );
+        println!("  [{label}] stranded: reader parked on A's About page");
+
+        // ── 3. Retire A, DECLARE the succession, leave the home alone ────────
+        run_rekey_fixture("emit_stranded_location_fixture_after", &root);
+        let successor = published_peers_except2(&root, &home_peer, &parked_peer);
+        assert_eq!(
+            deployment_home_peer(&root),
+            home_peer,
+            "stranded: the home MOVED. That makes the next boot an identity adoption, the \
+             re-point fires, and this cell collapses into the re-key scenario"
+        );
+        std::fs::remove_dir_all(format!("{root}/{parked_peer}"))
+            .unwrap_or_else(|e| panic!("stranded: could not retire A's tree: {e}"));
+        assert!(
+            !std::path::Path::new(&format!("{root}/{parked_peer}")).exists(),
+            "stranded: A's tree must be gone — the retired publisher has to 404"
+        );
+        assert!(
+            std::path::Path::new(&format!("{root}/{successor}/sites.list")).exists(),
+            "stranded: B's tree must be serving"
+        );
+        println!("  [{label}] stranded: A retired (404s), B = {successor} serving, A->B declared");
+
+        // ── 4. The DISCOVERING boot of the declaration ───────────────────────
+        //
+        // **This boot cannot be the subject, and finding out why is what the
+        // first run of this cell was for.** `peer_supersession::load` in phase 1
+        // installs records a PREVIOUS boot wrote; `adopt_declared` writes THIS
+        // boot's in phase 2. The overlay hydrates in phase 1. So on the boot
+        // that first reads the declaration the record does not exist yet when
+        // the location is decoded, and nothing can re-point it — measured, not
+        // reasoned: `peer_supersession.rs:458` logs *"the deployment DECLARES a
+        // succession — adopting it"* followed by `tree put: stored`, both after
+        // the overlay was already hydrated.
+        //
+        // ⚠ **The reader used to be stranded on this boot, and that is a
+        // SEPARATE defect from B-22** — `BACKLOG.md` **B-24**, found by writing
+        // this cell. The re-key path has `adopted_identity` to re-point its
+        // discovering boot; the *declared* path had no equivalent, because a
+        // declaration that does not move the home sets neither half of
+        // `config_was_absent || adopted_identity`. **Fixed 2026-10-01** — phase 2
+        // re-points the live surfaces after the map settles — and asserted here
+        // rather than staged past, which is what this cell originally did.
+        client.goto(&base).await?;
+        wait_for_boot(&client, 30_000).await?;
+        wait_for_phase2(&client, 30_000).await?;
+        let discovering = capture_log(&client).await?;
+        let declared_adopted = discovering
+            .iter()
+            .any(|l| l.contains("the deployment DECLARES a succession"));
+        if !declared_adopted {
+            print_log(&discovering);
+        }
+        assert!(
+            declared_adopted,
+            "stranded: the discovering boot never adopted the DECLARED succession, so no record              was persisted and the boot below would have nothing beside the stale location —              the scenario would prove nothing"
+        );
+
+        // ── 4b. B-24: THE DISCOVERING BOOT MUST MOVE THE READER TO B ─────────
+        //
+        // ⚠ **B-24's filed symptom does not reproduce, and the real one is
+        // better. Measured by falsifying this row (the first version passed with
+        // the fix removed).** The entry says the site layer renders *"Couldn't
+        // reach peer '<retired>' — no route is registered for it"*. It does not:
+        // the reader gets A's **locally cached copy** plus an honest-looking
+        // notice — *"Its publisher has removed this site. What you're reading is
+        // the copy this browser already had."* So an assertion keyed on an error
+        // string, or on the page containing "About", is green either way: A's
+        // cached About page contains "About".
+        //
+        // **The notice is the defect.** It tells the reader the site was
+        // REMOVED, at the exact moment the publisher has declared a successor
+        // that is serving that same site. Moved is not removed, and of the two
+        // the cached-copy path cannot tell the difference — it only knows its
+        // own origin 404s. So the assertion is the notice's ABSENCE, and it is
+        // falsifiable in both directions: with the fix the overlay re-points to
+        // B and renders B's live copy (contents sidebar, real body text, no
+        // notice); without it, the notice is there.
+        let discovering_text = poll_rendered(&client, SITE_LAYER_TEXT, "About").await?;
+        let told_it_was_removed = discovering_text.contains("publisher has removed this site");
+        let hard_failure = discovering_text.contains("No site manifest")
+            || discovering_text.to_lowercase().contains("couldn't reach");
+        if told_it_was_removed || hard_failure {
+            print_log(&discovering);
+        }
+        assert!(
+            !told_it_was_removed,
+            "B-24: on the boot that FIRST reads the declared succession the reader is told \
+             the publisher REMOVED this site, while the successor B is serving it right now. \
+             They are reading {parked_peer}'s cached copy instead of B's live one. \
+             `adopt_declared` installs the record in phase 2, long after phase 1 hydrated \
+             the overlay — so `hydration_job` resolved against an empty map (correctly) and \
+             nothing re-asked once the map changed. The origin registry IS re-resolved after \
+             a phase-2 adoption; persisted navigation state was the asymmetry. \
+             Site layer: {discovering_text:?}"
+        );
+        assert!(
+            !hard_failure,
+            "B-24: the reader is looking at a hard failure from the retired publisher. \
+             Site layer: {discovering_text:?}"
+        );
+        // ...and they are where they were, on B. `Contents` is B's rendered
+        // sidebar: the cached-copy path serves the page body without it, so this
+        // separates "live site from the successor" from "a copy we already had"
+        // on a structural element rather than on prose.
+        assert!(
+            discovering_text.contains("Contents") && discovering_text.contains("About"),
+            "B-24: the discovering boot did not render B's live copy of the page the reader \
+             left. A re-point that lands somewhere other than where they were is a different \
+             failure, and sending them home would be one. Site layer: {discovering_text:?}"
+        );
+        // The repair must be the phase-2 one, not the re-key path wearing its
+        // clothes. Without this the row above could pass because the home moved.
+        assert!(
+            !discovering.iter().any(|l| l.contains("DIFFERENT identity")),
+            "B-24: this boot adopted a new IDENTITY, so the home moved and the re-key \
+             re-point did the work — the row above is then green for the wrong reason and \
+             B-24 remains ungated"
+        );
+        println!(
+            "  [{label}] stranded: declaration adopted + persisted, and the DISCOVERING boot \
+             re-pointed the reader to B (B-24)"
+        );
+
+        // **Let the record reach durable storage before navigating away.**
+        // `wait_for_phase2` waits for the phase-2 MARKER, which is emitted when
+        // the boot step completes — not when IndexedDB has flushed. On the
+        // Direct-IDB arm a `goto` immediately after it raced the flush: boot 3's
+        // phase-1 `load` found ZERO records and this cell failed at the
+        // anti-vacuity above, which is the correct behaviour for a cell whose
+        // whole subject is a record that already exists. Measured, not assumed:
+        // the Worker arm (OPFS) passed the same sequence without this.
+        //
+        // ⚠ It is a TEST settle, not a product claim. Whether a profile that is
+        // closed immediately after adopting a declared succession keeps the
+        // record is a real question and is NOT answered here — noted on B-24.
+        // (B-23 is a DECLINED entry; these comments pointed at it by mistake.)
+        sleep(Duration::from_millis(2_000)).await;
+
+        // ── 5. THE BOOT THIS CELL IS ABOUT ───────────────────────────────────
+        //
+        // The record now EXISTS, written by the boot above. Phase 1 loads it
+        // before anything hydrates, the stored location still names A, and
+        // nothing has re-pointed it — `AUDIT-2026-10-01-a` A2's uncovered cell,
+        // verbatim. NO `?site=`: the stored location is the whole subject, and
+        // passing the deep link again would re-navigate the overlay and hide it.
+        client.goto(&base).await?;
+        wait_for_boot(&client, 30_000).await?;
+        wait_for_phase2(&client, 30_000).await?;
+        let back_text = poll_rendered(&client, SITE_LAYER_TEXT, "About").await?;
+        let warm = capture_log(&client).await?;
+
+        // ── ANTI-VACUITY, and the negative is the load-bearing one ───────────
+        let adopted = warm.iter().any(|l| l.contains("DIFFERENT identity"));
+        if adopted {
+            print_log(&warm);
+        }
+        assert!(
+            !adopted,
+            "stranded: this boot ADOPTED A NEW IDENTITY, which means the home moved and \
+             `boot_load`'s re-point rewrote the overlay's location for us. That is the re-key \
+             scenario the other four gates already cover — this cell is then green for the \
+             wrong reason and B-22 remains ungated"
+        );
+        // The record must be in play from a PREVIOUS boot — a phase-1 `load`,
+        // not this boot's `adopt_declared`. Matching loosely on
+        // "peer-supersession" was the first cut and it passed on the discovering
+        // boot too, which is how a cell about ordering lost the ordering.
+        let loaded_at_phase1 = warm.iter().any(|l| {
+            l.contains("peer-supersession: loaded") || l.contains("loaded retired")
+        });
+        if !loaded_at_phase1 {
+            print_log(&warm);
+        }
+        assert!(
+            loaded_at_phase1,
+            "stranded: this boot did not LOAD an existing supersession record in phase 1, so it \
+             is not the state B-22 is about (record present before anything hydrates). A cell \
+             that accepts this boot's own `adopt_declared` instead is testing B-24"
+        );
+
+        // ── 5. THE DEFECT'S SIGNATURE, inverted into the repair ──────────────
+        // **Match on what BOTH branches share, not on one branch's wording.**
+        // `hydration_job` has two re-point sites with two messages — the sync
+        // early-return says *"the STORED location … has been re-pointed"*, the
+        // async path says *"the PERSISTED location … the decode re-pointed
+        // it"* — and the first cut of this assertion knew only the first. It
+        // then failed on the Worker arm while the product was working
+        // correctly, and the failure message confidently blamed B-22. This is
+        // the same shape C1 already paid for twenty lines up, where a reworded
+        // log quietly turned a signature counter into a zero: **key on the
+        // invariant substring.**
+        let repointed =
+            warm.iter().any(|l| l.contains("location named a RETIRED publisher"));
+        let dead_peer_visible = back_text.contains("No site manifest")
+            || back_text.to_lowercase().contains("couldn't load")
+            || back_text.to_lowercase().contains("could not load");
+        if !repointed || dead_peer_visible {
+            print_log(&warm);
+        }
+        assert!(
+            repointed,
+            "stranded: the overlay's stored location named the RETIRED publisher {parked_peer} \
+             and nothing re-pointed it. This is B-22: `ContentSiteModel::initialize`'s \
+             construction-time sync read decoded that peer before `peer_supersession::load` \
+             installed the records, and `hydration_job`'s corrective re-read was skipped by \
+             the very condition that made the correction necessary. Site layer: {back_text:?}"
+        );
+        assert!(
+            !dead_peer_visible,
+            "stranded: the reader is looking at a failure from the retired publisher — the \
+             re-point was logged but the page did not recover. Site layer: {back_text:?}"
+        );
+        assert!(
+            back_text.contains("About"),
+            "stranded: the re-pointed location did not render B's copy of the page the reader \
+             left. Site layer: {back_text:?}"
+        );
+        println!("  [{label}] stranded: PASS — record beside a stale location, re-pointed to B");
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+
+    let _ = std::fs::remove_dir_all(&root);
+    r
+}
+
+/// The one published peer in the served tree that is not `home` — i.e. A.
+///
+/// Reads the directory listing rather than re-deriving a peer-id from the
+/// fixture's seed, for `deployment_home_peer`'s stated reason: deriving it
+/// independently would let a key-derivation change keep the test and the app
+/// agreeing with each other while both drifted from what was published.
+fn published_peers_except(root: &str, home: &str) -> String {
+    let mut found: Vec<String> = std::fs::read_dir(root)
+        .unwrap_or_else(|e| panic!("stranded: cannot list {root}: {e}"))
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().join("sites.list").exists())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| n != home)
+        .collect();
+    found.sort();
+    assert_eq!(
+        found.len(),
+        1,
+        "stranded: expected exactly ONE published peer beside the home {home}, found {found:?}. \
+         The fixture publishes H and A; a different count means it did not emit the two-publisher \
+         tree this scenario is built on"
+    );
+    found.remove(0)
+}
+
+/// B — the published peer that is neither the home nor the retired one.
+fn published_peers_except2(root: &str, home: &str, retired: &str) -> String {
+    let mut found: Vec<String> = std::fs::read_dir(root)
+        .unwrap_or_else(|e| panic!("stranded: cannot list {root}: {e}"))
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().join("sites.list").exists())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| n != home && n != retired)
+        .collect();
+    found.sort();
+    assert_eq!(
+        found.len(),
+        1,
+        "stranded: expected exactly ONE successor beside home {home} and retired {retired}, \
+         found {found:?}"
+    );
+    found.remove(0)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_record_beside_a_stale_location_repoints_it_direct_arm(
+) -> Result<(), Box<dyn std::error::Error>> {
+    stranded_location_scenario("stranded[direct]", "").await
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_record_beside_a_stale_location_repoints_it_worker_arm(
+) -> Result<(), Box<dyn std::error::Error>> {
+    stranded_location_scenario("stranded[worker]", "&worker=1").await
 }

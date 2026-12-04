@@ -5274,6 +5274,38 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
 
 ## Testing & the gates
 
+- ⭐⭐ **A GRACEFUL DEGRADATION PATH HIDES THE DEFECT FROM EVERY ASSERTION KEYED ON FAILURE
+  (B-24, 2026-10-01).** The B-24 gate's first version asserted *no error string* and *the page says
+  "About"*. It **passed with the fix removed**, because the cached-copy path serves the retired
+  publisher's local copy — whose About page contains "About" — under the notice *"Its publisher has
+  removed this site."* The subsystem degrading well is what made the bug invisible.
+  ⇒ **Assert on the degradation's OWN message, not on the absence of an error.** The fixed build
+  renders the successor's live copy with no notice; the broken one renders the notice. That is
+  falsifiable in both directions, and it is also the better statement of the defect — the reader is
+  told the site was *removed* at the moment its publisher declared a successor that is serving it.
+  Found only by reverting the fix and re-running, which is the entry below.
+
+- ⭐⭐ **A GATE THAT IS GREEN BEFORE AND AFTER YOUR FIX IS NOT COVERING YOUR FIX — SO REVERT THE FIX
+  AND RE-RUN (B-16, 2026-10-01).** The frozen-frame watchdog's heartbeat was moved from above the
+  rAF borrow into the successful-borrow arm — the difference between measuring *rAF is firing* and
+  *the app is rendering*, and the whole of the B-16 detector defect.
+  `watchdog_detects_a_stalled_frame` **passed on both versions**, because it blocks the main thread
+  with a *synchronous* busy-loop and that stops the beats whichever side of the borrow the beat sits
+  on. An adjacent green test read as coverage while being orthogonal to the defect — which is how
+  the watchdog came to ship a comment claiming a detection that did not happen.
+  ⇒ **Falsifying the gate is not falsifying the fix.** The process is one line: undo your own change
+  and run. If nothing reds, the gate you need does not exist yet. Here that meant an affordance
+  producing the **real** defect (`?framestall=<ms>`, a task holding the app borrow across an await)
+  rather than one sharing its symptom — after which the claim became a number: **721 skipped frames,
+  `watchdog_freeze: 0`**. New gate: `a_real_wedge_stops_the_heartbeat_and_reports_itself`, whose row
+  3 is the only assertion in the suite that separates the two beat positions.
+  ⚠ **And when a rig's own red is about the rig:** that gate first reddened at a 1500 ms settle
+  because the freeze report landed inside `watchdog_policy::RESUME_GRACE_MS` and classified as
+  `ResumeRace` — a real wedge, correctly detected, correctly discarded. The probe's
+  `since_load_ms` is what said so. *A red whose message names a defect is still only a hypothesis*
+  (B-22's lesson), and it also surfaced a genuine finding: `last_resume_ms` is seeded at **install**,
+  so a wedge in the first ~4 s of a session is invisible to the watchdog.
+
 - ⭐⭐ **SECOND INSTANCE, ONE DAY LATER, OF *THE GATE READ THE REPORT AND THE DEFECT WAS IN THE
   EFFECT* — and this time the gate was written by the session that had just catalogued the cause
   (2026-09-19).** Phase 19-zoom asserted the figure overlay's **state**: a class is added, a `src`
@@ -6378,6 +6410,27 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
 
 ## The recovery console (L1 BIOS)
 
+- **THE CONSOLE REPORTS TWO SEPARATE DEATHS AND THEY MUST NOT MERGE — a crash and a wedge
+  (AP40, B-16).** *Last recorded crash* reads `entity_last_trap` (the program **stopped**: a WASM
+  trap, with a stack). *Last unresponsive period* reads `entity_last_wedge` (the program is
+  **running and not painting**: a borrow held across an await, no trap, no stack, and the route
+  instead of a stack). Different cause, different evidence, different advice.
+  ⛔ **Do not fold them into one "something went wrong" record.** The crash card's *"no crash
+  recorded on this profile"* is a **measured negative** — it is what ruled out the entire WASM-trap
+  class for B-16 and left the wedge class as the only candidate — and a wedge writing into
+  `entity_last_trap` would render a crash that never happened and destroy that instrument.
+  `the_wedge_record_is_separate_from_the_crash_record` pins the key binding (not the key *string* —
+  three spellings of this check stayed green on a re-pointed `LAST_WEDGE_KEY`, because the string
+  also occurs in the card that reads it), and the e2e asserts the crash card still reports clean
+  **with a wedge record beside it**, on the rendered surface.
+- **Both wedge hooks are called from Rust BY NAME through `Reflect::get`, which fails silently.**
+  `__ENTITY_REPORT_WEDGE__` / `__ENTITY_WEDGE_RECOVERED__` are the same unchecked two-file contract
+  as the routing mirror below — **grep `index.html` and `src/frame_wedge.rs` together.** A rename on
+  either side is a reporter that counts, decides and reports to nobody, and nothing in the build
+  says so; `the_wedge_reporter_is_wired_across_the_rust_shell_seam` reads both files for exactly
+  that reason. They live **inside** the dead-instance IIFE so they inherit its
+  `__ENTITY_RECOVERY__` early return — on the recovery console there is deliberately no hook, and
+  the Rust side treats absence as *"somewhere a banner would be wrong"*, not an error.
 - **THE BIOS IS THE STRICTEST CASE OF D23, NOT AN EXCEPTION TO IT.** `index.html`'s System
   Recovery console is what a user opens *because* something already hung. Every network read in
   it is bounded (`fetchWithDeadline`, 3 s) and expiry is a **reported state** — "could not

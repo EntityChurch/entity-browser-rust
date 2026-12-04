@@ -69,9 +69,31 @@ impl FreezeVerdict {
     }
 }
 
+/// How long ago we returned to the foreground — `INFINITY` when we never left.
+///
+/// ⭐ **The `None` case is the whole point, and it was a real blind spot
+/// (found 2026-10-01 while gating B-16's heartbeat fix).** `last_resume_ms` used
+/// to be seeded to `Date::now()` at install, which made
+/// [`RESUME_GRACE_MS`] apply to **the first 4 seconds of every session** — a
+/// window in which no resume has happened and there is therefore no race to
+/// suppress. A real wedge in those 4 s was detected by the watcher, correctly
+/// reported to the main thread, and then discarded as [`FreezeVerdict::ResumeRace`].
+/// Found because a gate that wedged 1.5 s after boot went red on the fix it was
+/// written to prove.
+///
+/// *Installed* is not *resumed*. Until the tab has actually come back to the
+/// foreground there is nothing to be racing, so the grace must not apply.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn ms_since_resume(last_resume_ms: Option<f64>, now_ms: f64) -> f64 {
+    match last_resume_ms {
+        Some(resumed) => now_ms - resumed,
+        None => f64::INFINITY,
+    }
+}
+
 /// Classify a watcher freeze report. Pure: `hidden` = the tab is backgrounded
-/// right now; `ms_since_resume` = how long ago we returned to the foreground;
-/// `gap_ms` = the reported silent gap.
+/// right now; `ms_since_resume` = how long ago we returned to the foreground
+/// (see [`ms_since_resume`]); `gap_ms` = the reported silent gap.
 ///
 /// Order is cheapest-first and the arms are mutually exclusive by construction;
 /// where more than one holds, the more specific claim wins — being backgrounded
@@ -147,6 +169,52 @@ mod tests {
                 "a {report}ms report from a still-ticking watcher is a real freeze"
             );
         }
+    }
+
+    /// ⭐ **A session that has never been backgrounded has no resume to race,
+    /// so a wedge in its first seconds must still be a freeze.**
+    ///
+    /// The regression this pins: `last_resume_ms` seeded to *now* at install
+    /// made the 4 s grace cover the start of every session, and a real wedge in
+    /// that window was detected, reported, and then thrown away as the race.
+    /// `None` means *we have never returned to the foreground* — which is a
+    /// different fact from *we returned a long time ago*, and only one of them
+    /// is representable as a number.
+    #[test]
+    fn a_session_that_never_left_the_foreground_has_no_resume_grace() {
+        // Boot at t=0, wedge reported 1.2s later. Inside RESUME_GRACE_MS, and
+        // it must NOT be suppressed.
+        let since = ms_since_resume(None, 1_200.0);
+        assert_eq!(since, f64::INFINITY, "never resumed must not read as 'just resumed'");
+        assert_eq!(
+            classify_freeze_report(false, since, 2_000.0),
+            FreezeVerdict::Freeze,
+            "a wedge 1.2s into a session that was never backgrounded was discarded as the \
+             resume race. Nothing had resumed — the grace was covering a window in which no \
+             resume happened, which made the watchdog blind to any wedge in the first \
+             {RESUME_GRACE_MS}ms of every session"
+        );
+    }
+
+    /// …and a real resume still gets its grace. The fix must not remove the
+    /// suppression it was built for.
+    #[test]
+    fn an_actual_resume_still_suppresses_the_race() {
+        let since = ms_since_resume(Some(1_000.0), 1_100.0);
+        assert_eq!(since, 100.0);
+        assert_eq!(
+            classify_freeze_report(false, since, 30_000.0),
+            FreezeVerdict::ResumeRace,
+            "a report landing 100ms after a REAL return to the foreground is the race the \
+             grace exists for"
+        );
+        // And once the grace has elapsed, the same resume stops excusing it.
+        let later = ms_since_resume(Some(1_000.0), 1_000.0 + RESUME_GRACE_MS + 1.0);
+        assert_eq!(
+            classify_freeze_report(false, later, 6_000.0),
+            FreezeVerdict::Freeze,
+            "a resume does not excuse freezes for ever"
+        );
     }
 
     /// Exactly one verdict is a freeze. Asserted as a property over the whole

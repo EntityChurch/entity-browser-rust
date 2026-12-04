@@ -6402,6 +6402,170 @@ mod tests {
         emit_rekey_fixture(REKEY_SEED_AFTER, REKEY_SURFACE_WINDOW);
     }
 
+    // ── B-22: a record that exists BESIDE a location the re-point never
+    //    rewrote (`AUDIT-2026-10-01-a`) ────────────────────────────────────
+    //
+    // **Why this needs its own fixture rather than a fifth `rekey_scenario`
+    // arm.** All four re-key cells are the *discovering* boot by construction:
+    // their anti-vacuity block requires the run to have detected the re-key and
+    // recorded a supersession, and on that boot `adopted_identity` is true, so
+    // `boot_load`'s `config_was_absent || adopted_identity` re-point fires and
+    // `overlay.navigate()` **rewrites the stored location to the new home.** By
+    // the next boot the location already names B and there is nothing left to
+    // resolve. The state B-22 actually shipped — record present, stored location
+    // still naming the retired peer — is unreachable from that scenario.
+    //
+    // **The shape that reaches it: the retired peer is NOT the home peer.**
+    // The re-point always navigates to *home*, so a reader parked on a
+    // *different* publisher is never re-pointed by it. So:
+    //
+    //   * `H` publishes the home and owns the deployment document. It never
+    //     moves, so no boot ever adopts a new identity and the re-point stays
+    //     silent — which is the whole point.
+    //   * `A` publishes a second site in the same tree. The reader parks there
+    //     (`?site={A}/demo/about`), which persists an overlay location naming A.
+    //   * `B` replaces A's content, A's subtree is deleted, and the document
+    //     declares `--supersede={A}={B}` with home **unchanged**.
+    //
+    // That is succession declared rather than inferred (the `superseded` path),
+    // which is exactly how a record comes to exist on a boot that adopts no
+    // identity. The reader's next load reads a stored location naming a peer
+    // that 404s, with the record sitting right next to it.
+    //
+    // Three DISTINCT seeds, so a fixture that published the wrong identity
+    // cannot pass as this scenario. Exactly 32 bytes each.
+    const STRANDED_HOME_SEED: [u8; 32] = *b"b22-home-that-never-moves-aaaaaa";
+    const STRANDED_PARKED_SEED: [u8; 32] = *b"b22-publisher-that-retires-bbbbb";
+    const STRANDED_SUCCESSOR_SEED: [u8; 32] = *b"b22-successor-that-replaces-cccc";
+
+    /// The peer-id a seed publishes under — same derivation the publish verb
+    /// uses, so the fixture cannot name a peer the publish did not create.
+    fn stranded_peer(seed: [u8; 32]) -> String {
+        entity_crypto::Keypair::from_seed(seed).peer_id().to_string()
+    }
+
+    /// `H` defines the domain (home + document, `surface=site` so the overlay is
+    /// the whole screen), then `A` publishes a second site into the same tree.
+    ///
+    /// **`--set-home` on H only.** A's publish must not move the home — if it
+    /// did, retiring A later would be an identity change, the re-point would
+    /// fire, and this fixture would emit the scenario the other four already
+    /// cover.
+    #[test]
+    #[ignore = "e2e fixture generator; run by the e2e harness via --ignored"]
+    fn emit_stranded_location_fixture_before() {
+        let out = std::env::var("ENTITY_REKEY_OUT").unwrap_or_else(|_| "dist".to_string());
+        let home_hex = crate::vault_codec::seed_to_hex(&STRANDED_HOME_SEED);
+        let parked_hex = crate::vault_codec::seed_to_hex(&STRANDED_PARKED_SEED);
+
+        // H: the home, the document, and the overlay surface.
+        let _ = run(&[
+            "publish".to_string(),
+            "--demo-sites".to_string(),
+            out.clone(),
+            "--deployment-config".to_string(),
+            "--set-home".to_string(),
+            "--surface=site".to_string(),
+            format!("--identity-seed={home_hex}"),
+        ]);
+        // A: a second publisher in the same tree. A publish cleans only its own
+        // peer's subtree, so H is left standing.
+        //
+        // **`--deployment-config` WITHOUT `--set-home`** — it declares A's
+        // origin while leaving the home on H. Without it A has no route and the
+        // reader can only reach it via the deep link's `put_if_absent` fallback,
+        // which is not how a real domain serves a second publisher.
+        let _ = run(&[
+            "publish".to_string(),
+            "--demo-sites".to_string(),
+            out.clone(),
+            "--deployment-config".to_string(),
+            format!("--identity-seed={parked_hex}"),
+        ]);
+
+        let doc = std::path::Path::new(&out).join("entity-deployment.json");
+        assert!(doc.exists(), "stranded fixture: no deployment config in {out}/");
+        let raw = std::fs::read_to_string(&doc).expect("readable");
+        let v: serde_json::Value = serde_json::from_str(&raw).expect("valid JSON");
+        assert_eq!(
+            v["home_site"]["peer"].as_str(),
+            Some(stranded_peer(STRANDED_HOME_SEED).as_str()),
+            "stranded fixture: the home must be H — A's publish moved it, which would make \
+             retiring A an identity change and collapse this scenario into the re-key one"
+        );
+        assert!(
+            std::path::Path::new(&out)
+                .join(stranded_peer(STRANDED_PARKED_SEED))
+                .join("sites.list")
+                .exists(),
+            "stranded fixture: A's tree must be serving — the reader has to be able to park \
+             on it before it is retired"
+        );
+    }
+
+    /// `B` replaces A's content, and the document DECLARES `A → B` while leaving
+    /// the home on H.
+    ///
+    /// The declaration is the half that matters: it is how a supersession record
+    /// comes to exist on a boot that adopts no identity, which is the only way
+    /// the stored location survives un-rewritten.
+    #[test]
+    #[ignore = "e2e fixture generator; run by the e2e harness via --ignored"]
+    fn emit_stranded_location_fixture_after() {
+        let out = std::env::var("ENTITY_REKEY_OUT").unwrap_or_else(|_| "dist".to_string());
+        let successor_hex = crate::vault_codec::seed_to_hex(&STRANDED_SUCCESSOR_SEED);
+        let retired = stranded_peer(STRANDED_PARKED_SEED);
+        let successor = stranded_peer(STRANDED_SUCCESSOR_SEED);
+        assert_ne!(retired, successor, "stranded fixture: A and B must differ");
+
+        // B publishes the replacement content, declaring its own origin.
+        //
+        // **This was the first cut's bug, and it cost a grid run to find.**
+        // Without B's origin the re-point worked perfectly and the reader then
+        // saw *"Couldn't reach peer 'B' — no route is registered for it"* — a
+        // fixture gap that reads exactly like the product defect, on the very
+        // assertion written to detect that defect. A domain that declares a
+        // succession serves the successor; a fixture that declares one without
+        // an origin is testing a deployment nobody would ship.
+        let _ = run(&[
+            "publish".to_string(),
+            "--demo-sites".to_string(),
+            out.clone(),
+            "--deployment-config".to_string(),
+            format!("--identity-seed={successor_hex}"),
+        ]);
+        // …and H re-emits the document declaring the succession. H, not B: the
+        // document is H's, and re-emitting it under B would move the home.
+        let home_hex = crate::vault_codec::seed_to_hex(&STRANDED_HOME_SEED);
+        let _ = run(&[
+            "publish".to_string(),
+            "--demo-sites".to_string(),
+            out.clone(),
+            "--deployment-config".to_string(),
+            "--set-home".to_string(),
+            "--surface=site".to_string(),
+            format!("--supersede={retired}={successor}"),
+            format!("--identity-seed={home_hex}"),
+        ]);
+
+        let raw = std::fs::read_to_string(std::path::Path::new(&out).join("entity-deployment.json"))
+            .expect("readable");
+        let v: serde_json::Value = serde_json::from_str(&raw).expect("valid JSON");
+        assert_eq!(
+            v["superseded"][&retired].as_str(),
+            Some(successor.as_str()),
+            "stranded fixture: the document must DECLARE A -> B; without the record the cell \
+             would only be testing a plain 404. Got: {}",
+            v["superseded"]
+        );
+        assert_eq!(
+            v["home_site"]["peer"].as_str(),
+            Some(stranded_peer(STRANDED_HOME_SEED).as_str()),
+            "stranded fixture: the home must STILL be H — a moved home makes the next boot an \
+             identity adoption, which re-points the overlay and hides the defect"
+        );
+    }
+
     /// The **Apps-surface** re-key pair — AP54's browser half.
     ///
     /// The site re-key fixtures above could never have caught the 2026-09-05

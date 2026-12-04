@@ -444,6 +444,13 @@
      a recorded crash is a specific fault, and the steps below are for a different one.</p>
   <div id="lastcrash"><div class="empty">probing…</div></div>
 
+  <h2>Last unresponsive period</h2>
+  <p class="note">A different failure from a crash, and the reason this section exists: the program
+     keeps running but stops redrawing, so every button is dead while scrolling still works and
+     <b>nothing above would record it</b>. If that has happened here, the shell wrote down how long
+     and where — it survives the reload.</p>
+  <div id="lastwedge"><div class="empty">probing…</div></div>
+
   <div class="bootnote">
     <p><b>Stuck on “Loading Entity Browser…”?</b> The usual cause is a <b>stale
        service worker</b> serving an old or partial cached bundle — <i>not</i> lost data.
@@ -622,8 +629,21 @@
                         return;
                     }
                     if (!raw) {
-                        setEmpty(el, "no crash recorded on this profile — the program has not stopped "
-                            + "mid-session here since this build's shell was loaded");
+                        // The scope claim has to match the record's ACTUAL
+                        // lifetime. This said "since this build's shell was
+                        // loaded", which is narrower than the truth and
+                        // therefore understates a clean result: the record is
+                        // `entity_last_trap` in **localStorage**, written on a
+                        // declared-dead instance and never cleared on reload,
+                        // on a new build, or at session end — so an empty one
+                        // means no crash has been recorded for as long as this
+                        // browser has kept this origin's storage, across
+                        // builds. Bundled with B-18 because it is the same
+                        // surface and the same class: a diagnostic that
+                        // misstates its own scope cannot be acted on.
+                        setEmpty(el, "no crash recorded on this profile — the program has not "
+                            + "stopped mid-session here for as long as this browser has kept "
+                            + "this site's storage, across builds");
                         return;
                     }
                     let t;
@@ -646,6 +666,76 @@
                         + esc(String(t.stack || "(no stack)")) + "</pre>"
                     ) + `<p class="note">Your data is untouched by this — a stopped program is a
                          stopped program, not a lost tree. Nothing here needs to be reset.</p>`;
+                })();
+
+                // --- Last unresponsive period (a wedge, not a crash) --------
+                //
+                // B-16. Written by the wedge reporter in the shell, from a count
+                // the Rust rAF loop keeps: a `FRAME SKIP` run long enough that
+                // the app has demonstrably stopped rendering while the loop is
+                // still alive. Read here for the same reason the crash record
+                // is — a diagnostic only a devtools console prints is one the
+                // stuck person on a phone cannot read.
+                //
+                // **A SEPARATE RECORD FROM THE CRASH ABOVE, and that is the
+                // point of it (AP40).** The program has not stopped; it is
+                // running and not painting. The cause is different (something
+                // holding the app borrow across an await), the evidence is
+                // different (there is no trap and no stack), and the advice is
+                // different. Merging them would soften the crash card's "no
+                // crash recorded on this profile" — a strong, measured negative,
+                // and the one that ruled out the entire trap class for B-16 —
+                // into a vague "something went wrong".
+                //
+                // Same three outcomes, same reason: no record / a record / a
+                // record we could not read.
+                (function () {
+                    const el = $("lastwedge");
+                    if (!el) return;
+                    let raw;
+                    try {
+                        raw = localStorage.getItem("entity_last_wedge");
+                    } catch (e) {
+                        setErr(el, "storage is not readable here, so whether this profile has "
+                            + "recorded an unresponsive period could not be determined");
+                        return;
+                    }
+                    if (!raw) {
+                        // Scope stated to match the record's ACTUAL lifetime —
+                        // the lesson the crash card above was corrected for.
+                        // `entity_last_wedge` is localStorage, written only when
+                        // it happens and never cleared, so an empty one is a
+                        // real negative across builds, not a per-session one.
+                        setEmpty(el, "no unresponsive period recorded on this profile — the app has "
+                            + "not stopped redrawing here for as long as this browser has kept this "
+                            + "site's storage, across builds");
+                        return;
+                    }
+                    let w;
+                    try { w = JSON.parse(raw); } catch (e) { w = null; }
+                    if (!w || typeof w !== "object") {
+                        setErr(el, "a record exists and could not be read — that is a fault in the "
+                            + "record, not evidence about what happened");
+                        return;
+                    }
+                    const when = w.at ? new Date(w.at).toLocaleString() : "(no timestamp)";
+                    const secs = Math.round((Number(w.ms) || 0) / 1000);
+                    el.innerHTML = card(
+                        "The app stopped responding for about " + esc(String(secs)) + "s at " + when,
+                        "the frame loop was alive and rendered nothing across "
+                        + esc(String(w.frames || "?")) + " frames"
+                        + "<br>build <code>" + esc(String(w.build || "unstamped")) + "</code>"
+                        + (w.since_load_ms
+                            ? "<br>" + esc(String(Math.round(Number(w.since_load_ms) / 1000)))
+                              + "s after the page loaded"
+                            : "")
+                        + "<br><br><b>Where it happened — this is the part worth sending on:</b>"
+                        + "<pre style=\"white-space:pre-wrap;word-break:break-all;margin:6px 0 0;"
+                        + "color:#c8ced8;font-size:11.5px\">"
+                        + esc(String(w.url || "(no route)")) + "</pre>"
+                    ) + `<p class="note">Your data is untouched by this — the app not painting is not
+                         the tree being lost, and nothing here needs to be reset. The route above is
+                         what makes this reproducible; a reload clears the condition.</p>`;
                 })();
 
                 // --- Version identity ---------------------------------------
@@ -856,7 +946,40 @@
                             docNote = "this origin did not answer within " + (PROBE_DEADLINE_MS / 1000) + "s";
                         }
                         const home = (doc && doc.home_site && doc.home_site.peer) || null;
-                        const pin = (doc && doc.name_registry_pin) || null;
+                        // `name_registry_pin` is an OBJECT — `{ peer_id, origin }`,
+                        // the same shape `session_config::RegistryPin` carries on
+                        // the Rust side. This used to be rendered as
+                        // `esc(String(pin))`, which is the string
+                        // "[object Object]", and it had been since the field
+                        // existed (B-18).
+                        //
+                        // Why a one-line class of bug was worth a backlog row and
+                        // this comment: this is the BIOS — the JS-only surface
+                        // whose whole justification is that it works when the WASM
+                        // is the broken thing — and the routing card is what a
+                        // stranded visitor is told to read. A field printing
+                        // "[object Object]" there does not merely omit the pin, it
+                        // makes the one diagnostic surface look broken at the
+                        // moment its credibility IS the product. It is also the
+                        // only field on this card a reader cannot sanity-check
+                        // against anything else.
+                        //
+                        // Tolerant of a bare string on purpose: this console reads
+                        // a document it does not control, and a deployer who wrote
+                        // the older/looser form should see their value, not a
+                        // blank. Unknown shapes fall through to nothing rather
+                        // than to a stringified object.
+                        const pinDoc = (doc && doc.name_registry_pin) || null;
+                        let pin = null;
+                        if (typeof pinDoc === "string" && pinDoc) {
+                            pin = pinDoc;
+                        } else if (pinDoc && typeof pinDoc === "object" && pinDoc.peer_id) {
+                            // Same shape the home-publisher row above uses: the
+                            // identity, then where it is served from.
+                            pin = pinDoc.origin
+                                ? pinDoc.peer_id + " at " + pinDoc.origin
+                                : pinDoc.peer_id;
+                        }
 
                         // What THIS PROFILE is pointed at. Mirrored to
                         // localStorage on every boot by `boot_diagnostics.rs`,
@@ -919,7 +1042,7 @@
                             `<span>this profile is pointed at <b>${believed ? esc(believed) : ""}</b>${believed ? "" : unknown}</span>` +
                             (when ? `<span>profile last booted <b>${esc(when)}</b></span>` : "") +
                             (mirror && mirror.build ? `<span>by build <b>${esc(mirror.build)}</b></span>` : "") +
-                            (pin ? `<span>registry pin <b>${esc(String(pin))}</b></span>` : "") +
+                            (pin ? `<span>registry pin <b>${esc(pin)}</b></span>` : "") +
                             `</div><div class="meta" style="margin-top:8px">${verdict}</div>`) +
                             (retired.length
                                 ? card("Retired publishers",
@@ -1371,16 +1494,43 @@
             }
 
             // WASM load failure → auto-retry or show manual reload as last resort.
-            window.addEventListener('unhandledrejection', function(event) {
-                // A rejection AFTER the app started is a runtime issue, not a
-                // load failure — log it, but never reload (that would wipe the
-                // live session). The load-failure auto-retry below applies only
-                // before TrunkApplicationStarted.
+            //
+            // ⛔ **This had never once fired, and the reason is a spec detail
+            // (B-20).** It was registered on `unhandledrejection` ONLY, while
+            // trunk 0.21.14 emits
+            //
+            //     const wasm = await init({ module_or_path: '…_bg.wasm' });
+            //
+            // — a **top-level await**, whose rejection the HTML spec reports via
+            // *report an exception* → the **`error`** event, never
+            // `unhandledrejection`. Measured with a fixture and a control
+            // (headless Firefox 149): the live shape gives `error`=1 /
+            // `unhandledrejection`=0; the same rejection without a top-level
+            // await gives 0 / 1.
+            //
+            // Three things were dead because of it: the auto-retry; the manual
+            // **Try Again** button, since `loading-retry` is only unhidden
+            // inside this handler; and — worst — the dead-instance detector
+            // below, which DOES see the `error`, classifies it `pre-start` and
+            // returns, on the written grounds that the failure belongs to "the
+            // WASM-LOAD auto-retry one block up, which owns that failure and
+            // already handles it." **The one handler that saw it deferred to one
+            // that could not run.** That deferral is correct now; it was not
+            // before. The retry's stated purpose is WebKitGTK loader timeouts,
+            // so this was equally dead on Tauri.
+            //
+            // ONE decision path, reached by both events, rather than a second
+            // expression of the same rule — two copies is how the next change
+            // fixes the retry on one event and not the other.
+            function onBootFailure(what, detail) {
+                // A failure AFTER the app started is a runtime issue, not a load
+                // failure — log it, but never reload (that would wipe the live
+                // session). This applies only before TrunkApplicationStarted.
                 if (appStarted) {
-                    console.warn('[Entity Browser] unhandled rejection (post-start, ignored):', event.reason);
+                    console.warn('[Entity Browser] ' + what + ' (post-start, ignored):', detail);
                     return;
                 }
-                console.error('[Entity Browser] WASM load failed:', event.reason);
+                console.error('[Entity Browser] WASM load failed (' + what + '):', detail);
                 if (retryCount < MAX_RETRIES) {
                     sessionStorage.setItem(KEY, String(retryCount + 1));
                     console.log('[Entity Browser] Auto-retrying (' + (retryCount + 1) + '/' + MAX_RETRIES + ')...');
@@ -1391,7 +1541,45 @@
                     if (loading) loading.style.display = '';
                     var retry = document.getElementById('loading-retry');
                     if (retry) retry.style.display = 'block';
+                    // **The other end of the service-worker window (B-20).**
+                    // The bundle is not coming and we are not reloading, so no
+                    // fetch is riding the old worker any more and the deferred
+                    // `reg.update()` may safely run. Raised ONLY on this branch:
+                    // the retry branch above reloads, and a page that is going
+                    // away has nothing to settle.
+                    //
+                    // It is also the branch where an update check is most
+                    // valuable — the build in front of the user is broken, and a
+                    // newer worker is how a fixed deploy reaches them without a
+                    // manual hard refresh.
+                    try { window.dispatchEvent(new Event('EntityBootSettled')); } catch (e) {}
                 }
+            }
+
+            window.addEventListener('unhandledrejection', function(event) {
+                onBootFailure('unhandled rejection', event.reason);
+            });
+
+            // The arm that actually fires for the shipped bundle.
+            //
+            // ⚠ **Narrowed to script errors on purpose.** `error` on `window` is
+            // also the resource-load failure event (a missing `<img>`, a dead
+            // stylesheet). Those do not bubble, so in practice they do not reach
+            // a non-capturing listener — but "in practice" is not a guard, and
+            // treating one as a boot failure would mean a decorative 404
+            // triggers a reload loop up to MAX_RETRIES. An `ErrorEvent` carries
+            // `message`; a resource error does not, and its `target` is the
+            // element rather than the window. Both are checked, because this
+            // runs before any of our code and must not depend on it.
+            window.addEventListener('error', function(event) {
+                try {
+                    var isScriptError = !!(event && typeof event.message === 'string' && event.message)
+                        && (!event.target || event.target === window || event.target === document);
+                    if (!isScriptError) return;
+                } catch (e) {
+                    return; // cannot classify it → do not act on it
+                }
+                onBootFailure('uncaught error', (event && (event.error || event.message)) || event);
             });
 
             // Clear retry counter on successful startup, and stop treating
@@ -1533,6 +1721,17 @@
             // that failure and already handles it — counting those here would
             // put a "the program stopped" banner over a boot that never
             // started, which is a different fault with different advice.
+            //
+            // ⚠ **That reasoning was right and its premise was false until
+            // 2026-10-01 (B-20).** The block up there listened on
+            // `unhandledrejection` only, and the shipped bundle's failure
+            // arrives as `error` (top-level await → *report an exception*), so
+            // this handler was the ONLY one that saw it and deferred to one
+            // that could not run. Nothing reported a failed WASM load to
+            // anybody. The retry now listens on both events, so the deferral
+            // below is load-bearing rather than merely reasonable — **do not
+            // "simplify" it by counting pre-start errors here without moving
+            // the ownership too.**
             var state = {
                 verdict: 'ok',      // ok | pre-start | isolated | dead
                 traps: 0,           // wasm RuntimeErrors seen post-start
@@ -1664,14 +1863,165 @@
                 }
             }
 
-            function button(label, onClick) {
+            function button(label, onClick, accent) {
                 var b = document.createElement('button');
                 b.type = 'button';
                 b.textContent = label;
-                b.style.cssText = 'background:#7a2222;color:#ffecec;border:1px solid #a33;'
+                b.style.cssText = 'background:' + (accent || '#7a2222') + ';color:#ffecec;'
+                    + 'border:1px solid ' + (accent ? '#b5833a' : '#a33') + ';'
                     + 'border-radius:4px;padding:5px 12px;font:inherit;cursor:pointer';
                 b.addEventListener('click', onClick);
                 return b;
+            }
+
+            // ── THE WEDGE REPORTER ───────────────────────────────────────
+            //
+            // The OTHER way this app goes dead, and until 2026-10-01 nothing
+            // reported it. B-16, field-reported 2026-09-22: every input dead,
+            // scrolling alive, no banner, not reproducible, and — measured —
+            // no crash record either, so the whole trap class above was ruled
+            // out and left this one.
+            //
+            // The mechanism is named in our own source (`app.rs`): a
+            // `spawn_local`'d task holding the `EntityApp` borrow across an
+            // await that never resolves makes the rAF loop take its `Err` arm
+            // for ever. `frame()` never runs, so nothing repaints and no event
+            // is handled, while the browser's own scrolling keeps working —
+            // which is exactly the reported symptom.
+            //
+            // **Why this half is here and the counting is in Rust.** A FRAME
+            // SKIP is evidence the rAF callback RAN, so unlike the trap burst
+            // above our Rust is alive and is the only thing that can see the
+            // failed borrow — it counts. But the app's own rendering is the
+            // broken thing, so the banner cannot be drawn by `frame()` and the
+            // record must not live in a window `frame()` paints (the watchdog's
+            // Event Log sink is unreadable during the very event it reports).
+            // Hence: Rust decides, the shell speaks. See `src/frame_wedge.rs`.
+            //
+            // Inside this IIFE on purpose — it inherits the
+            // `__ENTITY_RECOVERY__` early return above, so the recovery console
+            // never gets a banner over it, and the Rust side treats a missing
+            // hook as "somewhere a banner would be wrong" rather than an error.
+            var LAST_WEDGE_KEY = 'entity_last_wedge';
+            var wedge = {
+                reports: 0,     // wedges escalated this page life
+                last: null,     // the most recent record, as stored
+                recovered: 0,   // how many of them the app came back from
+                dismissed: false
+            };
+            // Structured state for a gate, so nothing has to scrape the copy.
+            window.__ENTITY_WEDGE_WATCH__ = wedge;
+
+            window.__ENTITY_REPORT_WEDGE__ = function (detail) {
+                // Our own reporter must never become the failure — the same
+                // rule the `error` handler above runs under, and here it also
+                // means never throwing back into the rAF callback that called
+                // us.
+                try {
+                    var rec = {
+                        at: new Date().toISOString(),
+                        ms: Math.round((detail && Number(detail.ms)) || 0),
+                        frames: Math.round((detail && Number(detail.frames)) || 0),
+                        // Where the person was. The wedge's cause is a borrow we
+                        // cannot name from here, so the route is the most useful
+                        // thing the record can carry — B-16's report was a route
+                        // ("Registry Browser → feed → back") and nothing else.
+                        url: String(location.pathname + location.search).slice(0, 500)
+                    };
+                    try { rec.since_load_ms = Math.round(performance.now()); } catch (e) { /* no perf clock */ }
+                    try {
+                        var m = document.querySelector('meta[name="entity-build-id"]');
+                        rec.build = (m && m.getAttribute('content')) || 'unstamped';
+                    } catch (e) { rec.build = 'unknown'; }
+
+                    wedge.reports++;
+                    wedge.last = rec;
+                    // Survives the reload so it is readable afterwards — in the
+                    // console and in System Recovery. Same rules as
+                    // `entity_last_trap` and the routing mirror: bounded,
+                    // written only when it happens, and NOTHING BRANCHES ON IT.
+                    //
+                    // A SEPARATE KEY, deliberately. A wedge is not a trap: the
+                    // program is still running, the advice is different, and the
+                    // crash card's "no crash recorded on this profile" must stay
+                    // a true and strong negative instead of being softened into
+                    // a general "something went wrong" (AP40).
+                    try { localStorage.setItem(LAST_WEDGE_KEY, JSON.stringify(rec)); } catch (e) { /* storage denied — console still has it */ }
+                    console.error('[Entity Browser] THE APP HAS STOPPED RENDERING — the frame loop is '
+                        + 'alive and has not rendered for ' + rec.ms + 'ms across ' + rec.frames
+                        + ' frames, which means something is holding the app borrow across an await '
+                        + 'that has not resolved. Nothing you click will respond until it does. '
+                        + 'Reloading is safe. Route: ' + rec.url);
+                    showWedgeBanner(rec);
+                } catch (e) { /* never let the reporter become the failure */ }
+            };
+
+            // The app rendered again. Said out loud rather than by silently
+            // removing the banner: a wedge that cleared is a different fact
+            // from a wedge in progress AND from one that never happened, and
+            // leaving "it has stopped responding" on screen over a working app
+            // is the reporter telling a lie it could have corrected.
+            window.__ENTITY_WEDGE_RECOVERED__ = function (detail) {
+                try {
+                    wedge.recovered++;
+                    var secs = Math.round(((detail && Number(detail.ms)) || 0) / 1000);
+                    var bar = document.getElementById('entity-wedged');
+                    if (!bar) return;
+                    var msg = bar.firstChild;
+                    if (msg) {
+                        msg.textContent = 'The app is responding again — it was unresponsive for about '
+                            + secs + ' seconds. Nothing was lost. If it happens again, '
+                            + 'System Recovery now has a record of it.';
+                    }
+                } catch (e) { /* the banner is cosmetic at this point */ }
+            };
+
+            function showWedgeBanner(rec) {
+                try {
+                    if (wedge.dismissed) return;
+                    if (document.getElementById('entity-wedged')) return;
+                    // The stronger verdict wins the screen. If the instance has
+                    // been declared dead, "it has stopped responding" is both
+                    // true and a demotion — and two stacked banners is us
+                    // reporting one failure twice.
+                    if (document.getElementById('entity-dead-instance')) return;
+                    var host = document.body || document.documentElement;
+                    if (!host) return;
+                    var bar = document.createElement('div');
+                    bar.id = 'entity-wedged';
+                    bar.setAttribute('role', 'alert');
+                    // Amber, not the crash banner's red, and every style inline
+                    // for the same reason: the app's stylesheet may be gone. The
+                    // colour difference is load-bearing — these two banners
+                    // license different actions and must not read as one thing.
+                    bar.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:2147483646;'
+                        + 'background:#3a2a11;color:#ffeccd;border-bottom:1px solid #7a5a22;'
+                        + 'font:13px/1.5 system-ui,sans-serif;padding:10px 14px;display:flex;'
+                        + 'flex-wrap:wrap;gap:10px;align-items:center;box-shadow:0 2px 8px rgba(0,0,0,.4)';
+                    var msg = document.createElement('span');
+                    msg.style.cssText = 'flex:1 1 320px';
+                    // No claim about the cause, and no promise it will clear:
+                    // we know the loop is alive and has rendered nothing, which
+                    // is exactly what this says.
+                    msg.textContent = 'The app has stopped responding — it is still running but has not '
+                        + 'redrawn for ' + Math.round(rec.ms / 1000) + ' seconds, so nothing you click '
+                        + 'will react. Your data is on this device and was not touched; reloading is safe.';
+                    bar.appendChild(msg);
+                    bar.appendChild(button('Reload', function () { location.reload(); }, '#7a5a22'));
+                    bar.appendChild(button('Open System Recovery', function () {
+                        location.href = '?systemrecovery=1';
+                    }, '#7a5a22'));
+                    // Same lease-not-deed instinct as the crash banner: if we
+                    // are wrong, this is how someone keeps their session, and
+                    // once rejected we stay quiet for the page's life.
+                    bar.appendChild(button('Dismiss', function () {
+                        wedge.dismissed = true;
+                        if (bar.parentNode) bar.parentNode.removeChild(bar);
+                    }, '#7a5a22'));
+                    host.appendChild(bar);
+                } catch (e) {
+                    console.error('[Entity Browser] could not draw the unresponsive banner: ' + e);
+                }
             }
         })();
     </script>
@@ -1718,6 +2068,44 @@
         // "Re-scan this page", and the reset would read as not having worked.
         // It is also the one page that must stay meaningful when the worker is
         // the thing that is broken. A normal boot is unaffected.
+        // **"The bundle fetch is no longer in flight"** — B-20's service-worker
+        // half. One queue, two ends of one window.
+        //
+        // Globals rather than a closure because the two signals are raised from
+        // different `<script>` blocks, each with its own scope (there are two
+        // separate `var appStarted` in this file for exactly that reason). The
+        // queue drains once and is then a straight-through call, so a late
+        // caller is never stranded.
+        //
+        // **Why a queue rather than reading a flag at the call site:** the
+        // registration resolves asynchronously, so "has the bundle settled" is
+        // not knowable at the moment the question is asked. A flag check would
+        // have to be polled, and a poll is a timer, which is the thing the
+        // comment below refuses.
+        var __entityBundleSettled = false;
+        var __entityBundleWaiters = [];
+        function whenBundleSettled(fn) {
+            if (__entityBundleSettled) { fn(); return; }
+            __entityBundleWaiters.push(fn);
+        }
+        function markBundleSettled() {
+            if (__entityBundleSettled) return;
+            __entityBundleSettled = true;
+            var q = __entityBundleWaiters;
+            __entityBundleWaiters = [];
+            for (var i = 0; i < q.length; i++) {
+                // One waiter throwing must not strand the rest — this runs
+                // before any of our own code and cannot assume it is sane.
+                try { q[i](); } catch (e) {}
+            }
+        }
+        // The bundle arrived and the app is running.
+        window.addEventListener('TrunkApplicationStarted', markBundleSettled);
+        // The bundle will not arrive, and we are not reloading (retries spent).
+        // Raised by `onBootFailure`'s terminal branch — on the reloading branch
+        // the page is going away and there is nothing to settle.
+        window.addEventListener('EntityBootSettled', markBundleSettled);
+
         if ('serviceWorker' in navigator && location.hostname !== 'e2e-no-sw' &&
             !window.__ENTITY_RECOVERY__) {
             // True only if a SW already controls this page at load time, i.e.
@@ -1745,7 +2133,43 @@
                         // Proactively check for a new worker on every load (the
                         // browser's own check can lag); cheap, and makes a fresh
                         // deploy visible on this load rather than the next.
-                        reg.update().catch(function() {});
+                        // **NOT called here any more — B-20's service-worker
+                        // half.** This used to run at `load`, which is the one
+                        // moment it must not: `sw.js` calls `skipWaiting()`
+                        // unconditionally and `clients.claim()` on activate, so
+                        // a worker found by this check is adopted immediately —
+                        // **terminating the old worker while it is still serving
+                        // the 9.3 MB bundle through its own `cacheFirst`.** That
+                        // is Firefox's *"A ServiceWorker intercepted the request
+                        // and encountered an unexpected error"*, and the reason
+                        // we know it is the handler dying rather than the network
+                        // is that `cacheFirst` catches every fetch rejection and
+                        // returns `offline503()` — a Response. A plain network
+                        // failure cannot produce that message.
+                        //
+                        // `load` does not mean the bundle has arrived: trunk
+                        // fetches the wasm from a module with a top-level await,
+                        // which is the same fact B-20's other half turned on.
+                        //
+                        // **So the check is deferred to the end of the dangerous
+                        // window rather than removed.** The window is exactly
+                        // *the bundle fetch is in flight*, and this file already
+                        // observes both of its ends: `TrunkApplicationStarted`
+                        // (it arrived) and `onBootFailure` (it will not). Either
+                        // one means no fetch is riding the old worker.
+                        //
+                        // **No timeout fallback, deliberately.** The tempting
+                        // belt-and-braces — check anyway after N seconds — fires
+                        // precisely in the case this exists to prevent: a slow
+                        // 9.3 MB download still in flight. If neither event ever
+                        // arrives, the page is genuinely stuck mid-download and a
+                        // changeover is the last thing we want. Nothing is lost
+                        // by waiting: `index.html` is network-first, so a reload
+                        // delivers new code regardless of this check, and the
+                        // browser runs its own update check on navigation.
+                        whenBundleSettled(function() {
+                            reg.update().catch(function() {});
+                        });
                         // A newly-installed worker while one already controls
                         // the page. **This is NOT "a new version of the app is
                         // available" and no longer raises a banner (C7).**

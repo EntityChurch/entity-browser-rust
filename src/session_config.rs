@@ -235,6 +235,118 @@ impl HomeSource {
     }
 }
 
+/// **The posture fields the END USER has explicitly changed** — the
+/// `user-override` state of `DESIGN-RESILIENCE…` §4.2's provenance axis, which
+/// that document named and nothing had built.
+///
+/// # Why this exists — `BACKLOG.md` B-21
+///
+/// §4.2 puts posture (`surface`, `site_mode`, `peer_creation_enabled`,
+/// `fast_paint`) on the **publisher-owned** side of the ownership partition, and
+/// states the rule that becomes writable once provenance exists: *refresh every
+/// publisher-owned field that is not marked overridden, on every boot.* It then
+/// diagnoses its own absence — *"without the override state no such rule can
+/// exist, which is why one field got hand-carved instead"* (arch's L14, **a rule
+/// written at the width of the incident**).
+///
+/// `Refreshed::FirstContactOnly` **was** that too-narrow rule. It stood in for
+/// this mark by asking a question that is not the question: *has this profile
+/// ever read a document?* A profile that visited once and never opened Settings
+/// had the deployer's own defaults frozen as though the user had chosen them, so
+/// a deployer could not change their own posture declaration for anybody who had
+/// ever loaded the page. Observed live: the domain declared
+/// `site_mode.show_toggle: false` against a profile logging `show_toggle = true`,
+/// and no later publish could ever reach it.
+///
+/// **D25, third instance** — *a refreshable value carries who set it; a
+/// heuristic on the value is not provenance.* The two it was ratified on are one
+/// field over each: `content_site::origins` (`source: deployment | user`,
+/// [`Adoption::KeptUserOverride`](crate::content_site::origins::Adoption)) and
+/// [`HomeSource`] above. This is deliberately their shape, including the
+/// unmarked-reads-as-theirs default below, and the vocabulary is theirs too.
+///
+/// **Unmarked reads as "not overridden"**, for the same reason `HomeSource`
+/// gives: an absent mark is not evidence the user chose anything, and the
+/// alternative freezes exactly the strand being fixed. The cost is stated rather
+/// than hidden — a user who flipped a posture checkbox under an older build is
+/// not protected until they flip it again. That is one checkbox, recoverable by
+/// the user in one click, against a deployer who otherwise cannot correct a live
+/// domain at all.
+///
+/// **A field name here is the SAME string the census and the boot report use.**
+/// One vocabulary: `posture_not_adopted` reports `site_mode.show_toggle`, so the
+/// override records `site_mode.show_toggle`, so the two cannot drift into
+/// disagreeing about what was withheld (C15).
+pub mod posture {
+    /// The startup surface — `surface` + `window_type` + `window_target` are one
+    /// adoption branch, so they are one override.
+    pub const SURFACE: &str = "surface";
+    pub const SITE_MODE_ENABLED: &str = "site_mode.enabled";
+    pub const SITE_MODE_SHOW_TOGGLE: &str = "site_mode.show_toggle";
+    pub const SITE_MODE_LOCKED: &str = "site_mode.locked";
+    pub const FAST_PAINT: &str = "fast_paint";
+    pub const PEER_CREATION_ENABLED: &str = "peer_creation_enabled";
+
+    /// Every name, for the census's exhaustiveness assertion.
+    pub const ALL: &[&str] = &[
+        SURFACE,
+        SITE_MODE_ENABLED,
+        SITE_MODE_SHOW_TOGGLE,
+        SITE_MODE_LOCKED,
+        FAST_PAINT,
+        PEER_CREATION_ENABLED,
+    ];
+}
+
+/// A set of [`posture`] field names the user has explicitly set.
+///
+/// Sorted and deduped, because it is persisted and a set that round-trips in a
+/// different order would make two identical configs encode to different bytes —
+/// which the build-id rules elsewhere in this repo care about.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PostureOverrides(std::collections::BTreeSet<String>);
+
+impl PostureOverrides {
+    /// Has the user explicitly set this field?
+    pub fn is_overridden(&self, field: &str) -> bool {
+        self.0.contains(field)
+    }
+
+    /// Record that the user just set this field. Idempotent.
+    pub fn mark(&mut self, field: &str) {
+        self.0.insert(field.to_string());
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(String::as_str)
+    }
+
+    /// The wire form: names joined by `,`. No name contains a comma (they are
+    /// the `const`s above, checked by `posture_names_are_comma_free`), so this
+    /// round-trip is total.
+    pub fn as_wire(&self) -> String {
+        self.0.iter().cloned().collect::<Vec<_>>().join(",")
+    }
+
+    /// Decode. **Anything unrecognised is dropped, not kept**, for the reason
+    /// `HomeSource::from_str` gives about unknown marks: a name we cannot act on
+    /// is not evidence the user chose anything, and keeping it would let a
+    /// garbled record withhold a field forever with nothing able to clear it.
+    pub fn from_wire(s: &str) -> Self {
+        Self(
+            s.split(',')
+                .map(str::trim)
+                .filter(|n| posture::ALL.contains(n))
+                .map(str::to_string)
+                .collect(),
+        )
+    }
+}
+
 /// What boot may do with the home the domain declares.
 ///
 /// **One expression of that precedence, and it is pure** — the same shape as
@@ -804,6 +916,12 @@ pub struct SessionConfig {
     /// in a pre-provenance persisted config → `Deployment` (from `default()`),
     /// which is what such records overwhelmingly are.
     pub home_site_source: HomeSource,
+    /// **Which posture fields the user explicitly set** — see
+    /// [`PostureOverrides`]. Absent in a pre-provenance persisted config → empty
+    /// (nothing overridden), so the deployer's declaration refreshes, which is
+    /// the B-21 fix. `home_site` has its own mark one field up because it is a
+    /// routing fact with a different refresh rule, not posture.
+    pub posture_overrides: PostureOverrides,
     pub site_mode: SiteModePosture,
     /// Runtime surface flag — overlay showing now. Derived at boot from
     /// `boot_surface`; toggled live. Not part of the durable *config* proper,
@@ -1074,6 +1192,9 @@ impl Default for SessionConfig {
             home_site: home_site_default(),
             // Nobody has set it, so it is not the user's — see `HomeSource`.
             home_site_source: HomeSource::Deployment,
+            // Nobody has overridden any posture field either, so every one of
+            // them is the deployer's to declare — see `PostureOverrides`.
+            posture_overrides: PostureOverrides::default(),
             site_mode: SiteModePosture { enabled: true, show_toggle: true, locked: false },
             // No ceiling declared by default — see the field docs. Conformant,
             // and honest: we do not ship a number nobody can defend.
@@ -1167,6 +1288,16 @@ impl SessionConfig {
                 Some("home_site_source") => {
                     if let Some(s) = v.as_text() {
                         cfg.home_site_source = HomeSource::from_str(s);
+                    }
+                }
+                // Absent in any config written before posture provenance existed
+                // → stays empty, i.e. nothing overridden, so the deployment's
+                // posture declaration is adopted. That is the B-21 fix and it
+                // needs no migration: the overwhelming majority of such records
+                // never had a user touch posture at all.
+                Some("posture_overrides") => {
+                    if let Some(s) = v.as_text() {
+                        cfg.posture_overrides = PostureOverrides::from_wire(s);
                     }
                 }
                 Some("home_site_id") => {
@@ -1283,6 +1414,9 @@ impl SessionConfig {
             // absent key decodes as `Deployment`, so an older profile
             // round-trips without a migration.
             "home_site_source" => entity_ecf::text(self.home_site_source.as_str()),
+            // Posture provenance, same rule as the mark above: which fields are
+            // the USER's, so every other one stays refreshable by the deployer.
+            "posture_overrides" => entity_ecf::text(&self.posture_overrides.as_wire()),
             "site_enabled" => entity_ecf::bool_val(self.site_mode.enabled),
             "show_toggle" => entity_ecf::bool_val(self.site_mode.show_toggle),
             "locked" => entity_ecf::bool_val(self.site_mode.locked),
@@ -1630,9 +1764,32 @@ pub fn set_home_site(peers: &Peers, peer_id: &str, target_peer: &str, id: &str) 
 /// jump into the overlay mid-edit — wrong for a *startup* setting.) The
 /// settings model computes the complete surface (defaults, scope-valid window
 /// types) and hands it here, so this stays dumb about window-type knowledge.
+/// Persist a boot surface verbatim.
+///
+/// ⚠ **This does NOT validate a [`BootSurface::Window`] binding, on purpose.**
+/// `peer_id` on that variant is the **local store the window reads** — a
+/// binding, never an address — and persisting one this device does not host is
+/// how `BACKLOG.md` **B-19** shipped. The guard for that lives on the
+/// **decision** (`SettingsModel::set_boot_kind` / `set_boot_peer`, via
+/// `window_binding_for`) rather than here on the acquisition, per AP36; a setter
+/// that silently rewrites what it was handed is order-dependent (a binding
+/// written while its peer is still spawning would be "repaired" away) and makes
+/// every caller's read-back a guess. The invariant is held by
+/// `the_settings_surface_cannot_persist_a_binding_boot_would_refuse` instead,
+/// which drives the real transitions and checks the result against the very
+/// predicate `boot_load` validates with.
+///
+/// **Marks the `surface` override** (B-21). This is the one durable surface
+/// writer the user can reach — the Settings "Startup surface" picker — so the
+/// mark goes here, the same placement argument `apply_to` makes for stamping
+/// `HomeSource::Deployment` at the deployment's own writer (AP44). The
+/// deleted-peer self-heal below deliberately does **not** mark: it is a repair,
+/// not a choice, and marking there would let a vanished peer permanently freeze
+/// a field the user never touched.
 pub fn set_boot_surface(peers: &Peers, peer_id: &str, surface: BootSurface) {
     let mut cfg = read(peers, peer_id);
     cfg.boot_surface = surface;
+    cfg.posture_overrides.mark(posture::SURFACE);
     write(peers, peer_id, &cfg);
 }
 
@@ -1662,9 +1819,15 @@ pub fn repair_for_deleted_peer(peers: &Peers, system_peer_id: &str, deleted: &st
 }
 
 /// Toggle whether the chrome ↔ site status-bar toggle is shown.
+///
+/// **Marks the override** (B-21): this is the user's own choice, so it outranks
+/// the deployment's declaration from here on — and every *other* posture field
+/// stays refreshable, which is the point of marking per field rather than
+/// freezing the whole posture.
 pub fn toggle_show_toggle(peers: &Peers, peer_id: &str) {
     let mut cfg = read(peers, peer_id);
     cfg.site_mode.show_toggle = !cfg.site_mode.show_toggle;
+    cfg.posture_overrides.mark(posture::SITE_MODE_SHOW_TOGGLE);
     write(peers, peer_id, &cfg);
 }
 
@@ -1675,6 +1838,12 @@ pub fn toggle_show_toggle(peers: &Peers, peer_id: &str) {
 pub fn toggle_fast_paint(peers: &Peers, peer_id: &str) -> bool {
     let mut cfg = read(peers, peer_id);
     cfg.fast_paint = !cfg.fast_paint;
+    // Marks the override even though the checkbox is not currently rendered
+    // (held seam — `dom/settings.rs`). The mark belongs on the writer, not on
+    // the surface that happens to reach it today: when the seam reopens, a user
+    // flipping it must already be protected, and AP44's rule is that a
+    // provenance stamp a caller can forget is one a caller will forget.
+    cfg.posture_overrides.mark(posture::FAST_PAINT);
     let value = cfg.fast_paint;
     write(peers, peer_id, &cfg);
     value
@@ -1720,6 +1889,17 @@ mod tests {
             // `Deployment` whatever was written would silently un-protect every
             // user-chosen home.
             home_site_source: HomeSource::User,
+            // Same argument one field down, and it is the same class of bug: a
+            // posture override eaten by the round-trip would silently hand the
+            // user's own choice back to the deployment on the next boot. TWO
+            // names, so the comma join and split are exercised rather than only
+            // the single-element case that works under either spelling.
+            posture_overrides: {
+                let mut o = PostureOverrides::default();
+                o.mark(posture::SITE_MODE_SHOW_TOGGLE);
+                o.mark(posture::SURFACE);
+                o
+            },
             site_mode: SiteModePosture { enabled: true, show_toggle: false, locked: true },
             active: true,
             fast_paint: false,
@@ -1795,6 +1975,94 @@ mod tests {
             SessionConfig::from_entity(&cfg.to_entity()).name_registry_pin,
             None,
             "an empty peer-id must come back as no pin, not as a pin on an origin"
+        );
+    }
+
+    /// **The wire format's one assumption, asserted rather than assumed.**
+    /// `PostureOverrides::as_wire` joins on `,`, which is total only because no
+    /// field name contains one. A name added with a comma in it would split into
+    /// two unrecognised halves, both dropped on decode, silently un-protecting
+    /// the field — a round-trip that loses data and reports success.
+    #[test]
+    fn posture_names_are_comma_free_and_nonempty() {
+        for n in posture::ALL {
+            assert!(!n.contains(','), "`{n}` would break the `,`-joined wire form");
+            assert!(!n.trim().is_empty(), "an empty name can never be matched");
+        }
+    }
+
+    /// **An unrecognised override name is DROPPED, not kept.**
+    ///
+    /// Same rule as `HomeSource::from_str`: an unknown mark is not evidence the
+    /// user chose anything. Keeping it would be worse than useless — a garbled
+    /// record would withhold a field forever with nothing able to clear it,
+    /// since the only writers are the togglers and they write known names.
+    #[test]
+    fn an_unrecognised_override_name_is_dropped() {
+        let o = PostureOverrides::from_wire("site_mode.show_toggle,nonsense,,surface");
+        assert!(o.is_overridden(posture::SITE_MODE_SHOW_TOGGLE));
+        assert!(o.is_overridden(posture::SURFACE));
+        assert!(!o.is_overridden("nonsense"));
+        assert_eq!(o.iter().count(), 2, "the two real names, and nothing else");
+        // And the wire form it re-emits carries only what it kept.
+        assert_eq!(o.as_wire(), "site_mode.show_toggle,surface");
+    }
+
+    /// **Each toggler marks its OWN field and no other** — the per-field
+    /// granularity the B-21 fix rests on. A toggler that marked broadly would
+    /// re-create the posture-wide freeze one click at a time.
+    #[test]
+    fn a_toggler_marks_only_its_own_field() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        toggle_show_toggle(&peers, &pid);
+        let cfg = read(&peers, &pid);
+        assert!(cfg.posture_overrides.is_overridden(posture::SITE_MODE_SHOW_TOGGLE));
+        assert_eq!(
+            cfg.posture_overrides.iter().count(),
+            1,
+            "hiding the status-bar toggle must not freeze peer creation, which the user \
+             cannot even see: {:?}",
+            cfg.posture_overrides
+        );
+
+        // The startup-surface picker marks `surface`, and that one mark covers
+        // window_type/window_target because they are one adoption branch.
+        set_boot_surface(&peers, &pid, BootSurface::Site);
+        let cfg = read(&peers, &pid);
+        assert!(cfg.posture_overrides.is_overridden(posture::SURFACE));
+        assert_eq!(cfg.posture_overrides.iter().count(), 2);
+    }
+
+    /// **The deleted-peer self-heal must NOT mark an override** — it is a repair,
+    /// not a choice.
+    ///
+    /// This is the negative the `set_boot_surface` doc claims, and it is worth a
+    /// gate because the repair writes through a *neighbouring* path: if it ever
+    /// routed through `set_boot_surface` for tidiness, a peer vanishing would
+    /// permanently freeze a posture field the user never touched, and the
+    /// deployer could never correct it again. That is the original bug, re-entered
+    /// through a self-heal.
+    #[test]
+    fn the_deleted_peer_self_heal_does_not_mark_an_override() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let mut cfg = read(&peers, &pid);
+        cfg.boot_surface = BootSurface::Window {
+            peer_id: "doomed".into(),
+            window_type: "Shell".into(),
+            target: None,
+        };
+        write(&peers, &pid, &cfg);
+
+        let changed = repair_for_deleted_peer(&peers, &pid, "doomed");
+        assert!(changed, "the self-heal fired");
+        let after = read(&peers, &pid);
+        assert!(
+            after.posture_overrides.is_empty(),
+            "a repair is not a user choice — marking here would let a vanished peer freeze \
+             posture against the deployer forever: {:?}",
+            after.posture_overrides
         );
     }
 

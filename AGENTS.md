@@ -135,7 +135,11 @@ make site-dist     # the UPLOADABLE production web tree → dist-site/ (SPA + co
                    # REFUSES on a dirty tree (either half of the pair) before it builds:
                    # CORE_RUST_REF=<ref> to pin the kernel, ALLOW_DIRTY=1 to waive dirt
                    # (it does NOT waive a pin mismatch — that is a different failure).
-make build-pair    # which two commits is this build made of? Host-side, no image.
+make build-pair    # which two commits is this build made of — and is dist/ actually
+                   # made of them? Host-side, no image. BRACKET EVERY MEASUREMENT
+                   # CAMPAIGN WITH IT: the kernel is a path dep with no cross-repo
+                   # lockfile and another seat owns it, so a pair that moved
+                   # mid-campaign invalidates every comparison straddling the move.
 make registry BIND='--bind=NAME=PEER_ID@ORIGIN'   # publish a NAME REGISTRY + verify it
 make federation    # the whole chain locally: N domains + a registry → dist-federation/
 make native        # DEPRECATED — prints redirect, no native UI build
@@ -260,6 +264,9 @@ new area file, not for an appendix here.
   recovery console in `index.html`, checked by no compiler — grep both together.** It exists
   because the authoritative value is a CBOR entity in the tree and the BIOS cannot decode one
   by design. Rewritten every boot; nothing branches on it; no secrets.
+- `frame_wedge.rs` — the `FRAME SKIP` wedge reporter: the app running but not painting. Pure
+  decision here, record + banner in `index.html` (`__ENTITY_REPORT_WEDGE__`, `entity_last_wedge`).
+  **A second uncompiled two-file contract — grep both together**, like the routing mirror above.
 - `window_watch.rs`, `dom/theme.rs`, `theme_tokens.rs`, `session_config.rs`.
 - `src-tauri/` — Tauri desktop backend. `tools/e2e/` + `tests/e2e_worker.rs` — Worker E2E.
 - `docs/architecture/{specs,guides,reviews}/`, `docs/plans/`, `docs/archive/`

@@ -281,7 +281,8 @@ help:
 	@echo "                out the platform matrix. See docs/RELEASE-READINESS.md."
 	@echo "  content: site · site-bare · site-serve · tauri-bundle"
 	@echo "  the build PAIR (this crate links entity-core-rust by path dep):"
-	@echo "    build-pair           which two commits is this build made of?"
+	@echo "    build-pair           which two commits is this build made of — and is"
+	@echo "                         the dist on disk actually made of them?"
 	@echo "    CORE_RUST_REF=<ref>  BUILD that kernel commit — exported with git"
 	@echo "                         archive and mounted over the sibling path, so a"
 	@echo "                         seat working in entity-core-rust cannot reach it."
@@ -925,6 +926,15 @@ ifeq ($(strip $(SKIP_BUILD)),)
 else
 	@echo ">>> SKIP_BUILD=1 — reusing the existing $(DIST)/ (NOT a gate-grade run)"
 	@./tools/check-dist.sh $(DIST)
+	# `check-dist.sh` asks whether the artifact set is INTERNALLY consistent. It
+	# cannot ask whether the artifact corresponds to the CHECKOUTS, and that is
+	# the question `SKIP_BUILD=1` makes urgent: the kernel is a path dependency
+	# with no cross-repo lockfile, owned by a seat that shares this box, so a
+	# reused `dist/` can have been compiled against a kernel that has since
+	# moved. In 2026-10-01 it was, and the result was a clean, repeatable, false
+	# 3/3-vs-3/3 regression. --strict: a reused bundle that does not match the
+	# tree is refused here rather than silently measured.
+	@./tools/dist-pair-check.sh $(DIST) --strict
 endif
 	# --features e2e: the e2e_worker suite is `#![cfg(feature = "e2e")]`, so it
 	# compiles to nothing (and `make test` stays bare-box green) UNLESS the
@@ -1195,13 +1205,44 @@ export RTC_SLOT
 # directions status=200) is the exit code. Containers/node/dist-server are torn
 # down before (clean slate) and after (cleanup) regardless of outcome.
 #
+# require_fresh_dist — THE precondition for every gate that CONSUMES a `dist/`
+# it did not build. $(1) is the target's own name, for the BUILD=1 hint.
+#
+# **It asks TWO questions, and the second one is new.** *Is there a dist* was
+# already asked, seventeen times, by seventeen hand-written copies of one `test
+# -f` — C15's defect verbatim, and the duplication is why the second question
+# could not simply be added in one place. *Is that dist made of the commits on
+# disk* was asked nowhere, and these are the gates where it matters most: they
+# exercise §6.5 establishment, keepalive and liveness, which live in the kernel's
+# `core/peer` — a path dependency with no cross-repo lockfile, owned by a seat
+# that shares this box. A `dist/` built before `keepalive.rs` moved reads as a
+# product red.
+#
+# **These targets rebuild ONLY with `BUILD=1`.** That default is right — a
+# WebRTC gate takes minutes of container choreography and you often run several
+# against one bundle — but it means the bundle's age is unbounded, and the
+# existence guard is satisfied by a dist from last week. `--strict` so a
+# mismatch refuses instead of being measured; `DIST_PAIR_OK=1` waives it.
+#
+# **Found by enumerating, not by noticing.** The ledger's rule — *when you add a
+# guard, enumerate every entry point into the thing you are guarding, not the one
+# in front of you* — is what turned up these seventeen after `SKIP_BUILD=1` and
+# `make serve` had been wired. Two greps for `trunk build` reported them as
+# rebuilding, because the string `make wasm` appears in their error MESSAGE; only
+# reading a recipe settled it. A false-clean from a careless instrument, while
+# building a guard against false-cleans.
+define require_fresh_dist
+	@test -f $(DIST)/entity-worker_bg.wasm || { echo "!! $(DIST)/ not built — run 'make wasm' first (or 'make $(1) BUILD=1')"; exit 1; }
+	@./tools/dist-pair-check.sh $(DIST) --strict
+endef
+
 # Requires dist/ (build once with `make wasm`); `BUILD=1` rebuilds it here.
 e2e-webrtc:
 	@command -v podman >/dev/null 2>&1 || { echo ">>> e2e-webrtc SKIPPED: podman not found on host (this gate manages containers directly)"; exit 0; }
 ifneq ($(strip $(BUILD)),)
 	@$(MAKE) wasm
 endif
-	@test -f $(DIST)/entity-worker_bg.wasm || { echo "!! $(DIST)/ not built — run 'make wasm' first (or 'make e2e-webrtc BUILD=1')"; exit 1; }
+	$(call require_fresh_dist,e2e-webrtc)
 	@echo ">>> e2e-webrtc: two-browser §6.5 WebRTC S5 gate (host podman)"
 	@bash tools/e2e/webrtc-rung1/rung1_repro.sh teardown >/dev/null 2>&1 || true
 	@rc=0; bash tools/e2e/webrtc-rung1/rung1_repro.sh || rc=$$?; \
@@ -1219,7 +1260,7 @@ e2e-webrtc-chat:
 ifneq ($(strip $(BUILD)),)
 	@$(MAKE) wasm
 endif
-	@test -f $(DIST)/entity-worker_bg.wasm || { echo "!! $(DIST)/ not built — run 'make wasm' first (or 'make e2e-webrtc-chat BUILD=1')"; exit 1; }
+	$(call require_fresh_dist,e2e-webrtc-chat)
 	@echo ">>> e2e-webrtc-chat: two-browser chat over §6.5 WebRTC (host podman)"
 	@bash tools/e2e/webrtc-rung1/rung1_repro.sh teardown >/dev/null 2>&1 || true
 	@rc=0; SPIKE=spike_chat_over_webrtc.py SPIKE_ARGS="" bash tools/e2e/webrtc-rung1/rung1_repro.sh || rc=$$?; \
@@ -1259,7 +1300,7 @@ e2e-webrtc-meet-noreload:
 ifneq ($(strip $(BUILD)),)
 	@$(MAKE) wasm
 endif
-	@test -f $(DIST)/entity-worker_bg.wasm || { echo "!! $(DIST)/ not built — run 'make wasm' first (or 'make e2e-webrtc-meet-noreload BUILD=1')"; exit 1; }
+	$(call require_fresh_dist,e2e-webrtc-meet-noreload)
 	@echo ">>> e2e-webrtc-meet-noreload: add a connector mid-session, NO reload, then chat"
 	@bash tools/e2e/webrtc-rung1/rung1_repro.sh teardown >/dev/null 2>&1 || true
 	@rc=0; NO_RELOAD=1 SPIKE=spike_meet_then_chat.py SPIKE_ARGS="" bash tools/e2e/webrtc-rung1/rung1_repro.sh || rc=$$?; \
@@ -1309,7 +1350,7 @@ e2e-webrtc-stall:
 ifneq ($(strip $(BUILD)),)
 	@$(MAKE) wasm
 endif
-	@test -f $(DIST)/entity-worker_bg.wasm || { echo "!! $(DIST)/ not built — run 'make wasm' first (or 'make e2e-webrtc-stall BUILD=1')"; exit 1; }
+	$(call require_fresh_dist,e2e-webrtc-stall)
 	@echo ">>> e2e-webrtc-stall: meet, chat, freeze ONE side $(or $(STALL_SECS),40)s, chat again"
 	@bash tools/e2e/webrtc-rung1/rung1_repro.sh teardown >/dev/null 2>&1 || true
 	@rc=0; NO_RELOAD=1 STALL_SECS=$(or $(STALL_SECS),40) SPIKE=spike_meet_then_chat.py SPIKE_ARGS="" bash tools/e2e/webrtc-rung1/rung1_repro.sh || rc=$$?; \
@@ -1348,7 +1389,7 @@ e2e-webrtc-node-restart:
 ifneq ($(strip $(BUILD)),)
 	@$(MAKE) wasm
 endif
-	@test -f $(DIST)/entity-worker_bg.wasm || { echo "!! $(DIST)/ not built — run 'make wasm' first (or 'make e2e-webrtc-node-restart BUILD=1')"; exit 1; }
+	$(call require_fresh_dist,e2e-webrtc-node-restart)
 	@echo ">>> e2e-webrtc-node-restart: meet, chat, KILL THE NODE, meet again"
 	@bash tools/e2e/webrtc-rung1/rung1_repro.sh teardown >/dev/null 2>&1 || true
 	@rc=0; NO_RELOAD=1 NODE_RESTART=1 SPIKE=spike_meet_then_chat.py SPIKE_ARGS="" bash tools/e2e/webrtc-rung1/rung1_repro.sh || rc=$$?; \
@@ -1373,7 +1414,15 @@ endif
 # arm's red is a rig fault, not a finding.
 e2e-webrtc-node-restart-control:
 	@command -v podman >/dev/null 2>&1 || { echo ">>> SKIPPED: podman not found on host"; exit 0; }
-	@test -f $(DIST)/entity-worker_bg.wasm || { echo "!! $(DIST)/ not built — run 'make wasm' first"; exit 1; }
+# The ONLY one of the seventeen that had no `BUILD=1`, so `require_fresh_dist`
+# was advertising a flag it did not have. Added rather than special-cased in the
+# macro — and for a CONTROL it is the better default anyway: the control and the
+# arm it controls should be built the same way, which is the whole premise of
+# reading one against the other.
+ifneq ($(strip $(BUILD)),)
+	@$(MAKE) wasm
+endif
+	$(call require_fresh_dist,e2e-webrtc-node-restart-control)
 	@echo ">>> e2e-webrtc-node-restart-control: the same run, node untouched"
 	@bash tools/e2e/webrtc-rung1/rung1_repro.sh teardown >/dev/null 2>&1 || true
 	@rc=0; NO_RELOAD=1 NODE_RESTART=1 NODE_RESTART_CONTROL=1 SPIKE=spike_meet_then_chat.py SPIKE_ARGS="" bash tools/e2e/webrtc-rung1/rung1_repro.sh || rc=$$?; \
@@ -1402,7 +1451,7 @@ e2e-webrtc-find-peers:
 ifneq ($(strip $(BUILD)),)
 	@$(MAKE) wasm
 endif
-	@test -f $(DIST)/entity-worker_bg.wasm || { echo "!! $(DIST)/ not built — run 'make wasm' first (or 'make e2e-webrtc-find-peers BUILD=1')"; exit 1; }
+	$(call require_fresh_dist,e2e-webrtc-find-peers)
 	@echo ">>> e2e-webrtc-find-peers: type an address, press Find peers here, then chat"
 	@bash tools/e2e/webrtc-rung1/rung1_repro.sh teardown >/dev/null 2>&1 || true
 	@rc=0; FIND_PEERS=1 SPIKE=spike_meet_then_chat.py SPIKE_ARGS="" bash tools/e2e/webrtc-rung1/rung1_repro.sh || rc=$$?; \
@@ -1415,7 +1464,7 @@ e2e-webrtc-meet:
 ifneq ($(strip $(BUILD)),)
 	@$(MAKE) wasm
 endif
-	@test -f $(DIST)/entity-worker_bg.wasm || { echo "!! $(DIST)/ not built — run 'make wasm' first (or 'make e2e-webrtc-meet BUILD=1')"; exit 1; }
+	$(call require_fresh_dist,e2e-webrtc-meet)
 	@echo ">>> e2e-webrtc-meet: two browsers meet at a name, then chat (host podman)"
 	@bash tools/e2e/webrtc-rung1/rung1_repro.sh teardown >/dev/null 2>&1 || true
 	@rc=0; SPIKE=spike_meet_then_chat.py SPIKE_ARGS="" bash tools/e2e/webrtc-rung1/rung1_repro.sh || rc=$$?; \
@@ -1446,7 +1495,7 @@ e2e-webrtc-lan:
 ifneq ($(strip $(BUILD)),)
 	@$(MAKE) wasm
 endif
-	@test -f $(DIST)/entity-worker_bg.wasm || { echo "!! $(DIST)/ not built — run 'make wasm' first (or 'make e2e-webrtc-lan BUILD=1')"; exit 1; }
+	$(call require_fresh_dist,e2e-webrtc-lan)
 	@echo ">>> e2e-webrtc-lan: same LAN, mDNS .local host candidates, no reflector"
 	@bash tools/e2e/webrtc-rung1/rung1_repro.sh teardown >/dev/null 2>&1 || true
 	@rc=0; E2E_MDNS=1 SPIKE=spike_meet_then_chat.py SPIKE_ARGS="" \
@@ -1504,7 +1553,7 @@ e2e-webrtc-vanish:
 ifneq ($(strip $(BUILD)),)
 	@$(MAKE) wasm
 endif
-	@test -f $(DIST)/entity-worker_bg.wasm || { echo "!! $(DIST)/ not built — run 'make wasm' first (or 'make e2e-webrtc-vanish BUILD=1')"; exit 1; }
+	$(call require_fresh_dist,e2e-webrtc-vanish)
 	@echo ">>> e2e-webrtc-vanish: two browsers chat, one vanishes, the other must notice (<$(DEMOTE_BUDGET_S)s)"
 	@bash tools/e2e/webrtc-rung1/rung1_repro.sh teardown >/dev/null 2>&1 || true
 	@rc=0; DEMOTE_BUDGET_S="$(DEMOTE_BUDGET_S)" SPIKE=spike_peer_vanishes.py SPIKE_ARGS="" \
@@ -1520,7 +1569,7 @@ e2e-webrtc-file:
 ifneq ($(strip $(BUILD)),)
 	@$(MAKE) wasm
 endif
-	@test -f $(DIST)/entity-worker_bg.wasm || { echo "!! $(DIST)/ not built — run 'make wasm' first (or 'make e2e-webrtc-file BUILD=1')"; exit 1; }
+	$(call require_fresh_dist,e2e-webrtc-file)
 	@echo ">>> e2e-webrtc-file: two browsers meet at a name, then one SERVES a file ($(FILE_SIZE) bytes)"
 	@bash tools/e2e/webrtc-rung1/rung1_repro.sh teardown >/dev/null 2>&1 || true
 	@rc=0; FILE_SIZE="$(FILE_SIZE)" SPIKE=spike_file_over_webrtc.py SPIKE_ARGS="" \
@@ -1552,7 +1601,7 @@ e2e-webrtc-file-noreload:
 ifneq ($(strip $(BUILD)),)
 	@$(MAKE) wasm
 endif
-	@test -f $(DIST)/entity-worker_bg.wasm || { echo "!! $(DIST)/ not built — run 'make wasm' first (or 'make e2e-webrtc-file-noreload BUILD=1')"; exit 1; }
+	$(call require_fresh_dist,e2e-webrtc-file-noreload)
 	@echo ">>> e2e-webrtc-file-noreload: cold profile, connector added mid-session, NO reload, then SERVE a file ($(FILE_SIZE) bytes)"
 	@bash tools/e2e/webrtc-rung1/rung1_repro.sh teardown >/dev/null 2>&1 || true
 	@rc=0; NO_RELOAD=1 FILE_SIZE="$(FILE_SIZE)" SPIKE=spike_file_over_webrtc.py SPIKE_ARGS="" \
@@ -1592,7 +1641,7 @@ e2e-webrtc-file-crossengine:
 ifneq ($(strip $(BUILD)),)
 	@$(MAKE) wasm
 endif
-	@test -f $(DIST)/entity-worker_bg.wasm || { echo "!! $(DIST)/ not built — run 'make wasm' first (or 'make e2e-webrtc-file-crossengine BUILD=1')"; exit 1; }
+	$(call require_fresh_dist,e2e-webrtc-file-crossengine)
 	@echo ">>> e2e-webrtc-file-crossengine: A=firefox B=chrome, $(CROSS_FILE_SIZE) bytes"
 	@bash tools/e2e/webrtc-rung1/rung1_repro.sh teardown >/dev/null 2>&1 || true
 	@rc=0; ENGINE_A=firefox ENGINE_B=chrome FILE_SIZE="$(CROSS_FILE_SIZE)" \
@@ -1622,7 +1671,7 @@ e2e-webrtc-advertised:
 ifneq ($(strip $(BUILD)),)
 	@$(MAKE) wasm
 endif
-	@test -f $(DIST)/entity-worker_bg.wasm || { echo "!! $(DIST)/ not built — run 'make wasm' first (or 'make e2e-webrtc-advertised BUILD=1')"; exit 1; }
+	$(call require_fresh_dist,e2e-webrtc-advertised)
 	@echo ">>> e2e-webrtc-advertised: the node publishes its reflector (§4.5.1); the browsers type NOTHING"
 	@bash tools/e2e/webrtc-rung1/rung1_repro.sh teardown >/dev/null 2>&1 || true
 	@rc=0; E2E_NODE_REFLECTION="$(ICE_URI)" SPIKE=spike_meet_then_chat.py SPIKE_ARGS="" \
@@ -1649,7 +1698,7 @@ e2e-webrtc-nat:
 ifneq ($(strip $(BUILD)),)
 	@$(MAKE) wasm
 endif
-	@test -f $(DIST)/entity-worker_bg.wasm || { echo "!! $(DIST)/ not built — run 'make wasm' first (or 'make e2e-webrtc-nat BUILD=1')"; exit 1; }
+	$(call require_fresh_dist,e2e-webrtc-nat)
 	@echo ">>> e2e-webrtc-nat: NEGATIVE control — two isolated networks, media must NOT cross"
 	@bash tools/e2e/webrtc-rung1/rung1_repro.sh teardown >/dev/null 2>&1 || true
 	@rc=0; TOPOLOGY=split EXPECT_NO_MEDIA=1 SPIKE=spike_meet_then_chat.py SPIKE_ARGS="" \
@@ -1684,7 +1733,7 @@ e2e-webrtc-traverse:
 ifneq ($(strip $(BUILD)),)
 	@$(MAKE) wasm
 endif
-	@test -f $(DIST)/entity-worker_bg.wasm || { echo "!! $(DIST)/ not built — run 'make wasm' first (or 'make e2e-webrtc-traverse BUILD=1')"; exit 1; }
+	$(call require_fresh_dist,e2e-webrtc-traverse)
 	@echo ">>> e2e-webrtc-traverse: two peers, two NATs, one STUN — does media cross?"
 	@bash tools/e2e/webrtc-rung1/rung1_repro.sh teardown >/dev/null 2>&1 || true
 	@rc=0; TOPOLOGY=nat SPIKE=spike_meet_then_chat.py SPIKE_ARGS="" \
@@ -1720,7 +1769,7 @@ e2e-webrtc-idle:
 ifneq ($(strip $(BUILD)),)
 	@$(MAKE) wasm
 endif
-	@test -f $(DIST)/entity-worker_bg.wasm || { echo "!! $(DIST)/ not built — run 'make wasm' first (or 'make e2e-webrtc-idle BUILD=1')"; exit 1; }
+	$(call require_fresh_dist,e2e-webrtc-idle)
 	@echo ">>> e2e-webrtc-idle: two NATs, $(IDLE_SECS)s of silence against a $(UDP_TIMEOUT)s UDP mapping"
 	@bash tools/e2e/webrtc-rung1/rung1_repro.sh teardown >/dev/null 2>&1 || true
 	@rc=0; TOPOLOGY=nat SPIKE=spike_meet_then_chat.py SPIKE_ARGS="" \
@@ -1981,9 +2030,17 @@ program-fixtures:
 # coupling no compiler maintains. It matters beyond tidiness because `dist/`
 # carries **no `entity-deployment.json`** and `dist-site/` does, so the two trees
 # differ in exactly the behaviour anyone would be serving them to compare.
+#
+# **It REPORTS the build pair and never refuses on it.** `serve` not rebuilding
+# means it will happily serve a bundle older than the tree — and eyeballing
+# behaviour in a browser IS measuring, so the staleness has to be visible. But
+# serving a known-old dist on purpose is legitimate, so this is a report:
+# refusing would be obnoxious, and saying nothing is how a kernel that moved
+# mid-session reads as a product defect.
 serve:
 	@echo "  → $(SCHEME)://localhost:$(PORT)/   serving $(DIST)/   (override: make serve PORT=8082 DIST=dist-site)"
 	@test -f $(DIST)/index.html || { echo "!! $(DIST)/index.html is missing — nothing to serve. Build first (make wasm / make site-dist)."; exit 1; }
+	@./tools/dist-pair-check.sh $(DIST) || true
 	$(call RUN_SERVE,$(DIST))
 
 # Build WITH the demo apps (incl. the L5 Ping + Life demos) and serve — the
@@ -2331,8 +2388,26 @@ define check_build_pair
 	@./tools/build-pair.sh --check
 endef
 
+# TWO QUESTIONS, AND THE CAMPAIGN BRACKET NEEDS BOTH. `check_build_pair` reads
+# the two CHECKOUTS; `dist-pair-check.sh` reads the ARTIFACT and compares them.
+# The filed rule is "run `make build-pair` at the start and end of any
+# measurement campaign" — which only works if this target reports the thing
+# being measured, not just the trees.
+#
+# **THE ARTIFACT REPORT COMES FIRST, and the ordering is the whole point.** A
+# make recipe stops at its first failing line, and `check_build_pair` refuses on
+# a dirty tree — the NORMAL state mid-campaign, when you have uncommitted work
+# and are measuring it. Putting the refusal first swallowed the artifact answer
+# in exactly the case the rule was written for; measured on the first run of this
+# target, against this session's own dirty tree. Report, then refuse.
+#
+# The rationale sits HERE rather than in the recipe because recipe `#` lines are
+# echoed: fourteen lines of prose scrolled past before the answer on a target
+# whose whole job is to be a quick read.
 .PHONY: build-pair
 build-pair:
+	@./tools/dist-pair-check.sh $(DIST) || true
+	@echo ""
 	$(check_build_pair)
 
 site-dist:

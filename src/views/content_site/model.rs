@@ -237,6 +237,30 @@ pub struct ContentSiteState {
 }
 
 impl ContentSiteState {
+    /// The `peer` **exactly as stored**, with no supersession resolve applied.
+    ///
+    /// Diagnostics only, and it exists because `from_entity` resolves at its
+    /// decode point: without a raw read there is no way to tell *"the stored
+    /// peer was current"* from *"the stored peer was retired and we re-pointed
+    /// it"* after the fact, which is the distinction `AUDIT-2026-10-01-a` spent
+    /// a session establishing. **Never use this to make a decision** — the
+    /// resolved value is the one every surface must act on.
+    pub fn stored_peer_unresolved(entity: &Entity) -> Option<String> {
+        if entity.entity_type != STATE_TYPE {
+            return None;
+        }
+        // Same reader `from_entity` uses two functions down — deliberately, so
+        // the two cannot disagree about what "stored" means.
+        let value: ciborium::Value = ciborium::from_reader(entity.data.as_slice()).ok()?;
+        let map = value.as_map()?;
+        for (k, v) in map {
+            if k.as_text() == Some("peer") {
+                return v.as_text().map(str::to_string).filter(|s| !s.is_empty());
+            }
+        }
+        None
+    }
+
     pub fn from_entity(entity: &Entity) -> Self {
         if entity.entity_type != STATE_TYPE {
             return Self::default();
@@ -498,13 +522,81 @@ impl ContentSiteModel {
     ///   would drag them backwards — the same shape as the user-themes
     ///   resurrection race in `tools/e2e/README.md`.
     ///
-    /// See [`Hydration`] for what the five outcomes mean and why this is not a
+    /// See [`Hydration`] for what the six outcomes mean and why this is not a
     /// `bool`.
-    pub async fn hydrate_durable(&self, peers: &Peers) -> Hydration {
-        let Some(job) = self.hydration_job(peers) else {
-            return Hydration::AlreadyResolved;
+    /// Re-resolve the in-memory peer against the **current** supersession map,
+    /// re-pointing this surface if the publisher it is sitting on has been
+    /// retired. Returns [`Hydration::Repointed`] if it moved.
+    ///
+    /// # Two callers, and the second is why this is a method
+    ///
+    /// 1. `hydration_job`'s sync-read early return — B-22: the construction-time
+    ///    decode ran before `peer_supersession::load` installed the records, so
+    ///    it resolved against an empty map.
+    /// 2. Phase 2, right after the map changes — **B-24**: on the boot that
+    ///    first reads a *declared* succession, `adopt_declared` installs the
+    ///    record long after every surface has hydrated. Nothing re-points them,
+    ///    because `boot_load`'s corrective re-point is gated on
+    ///    `config_was_absent || adopted_identity` and a declaration that does
+    ///    not move the home sets neither. The re-key path has no such gap: it
+    ///    moves the home, so `adopted_identity` is true.
+    ///
+    /// # Properties, all three load-bearing
+    ///
+    /// * **No tree write.** The record is the single durable statement of the
+    ///   supersession, so a later `revalidate` that drops a false record must
+    ///   un-do this correction too rather than find it baked into the user's
+    ///   state. `hydrate_with_nothing_persisted_keeps_the_default` asserts the
+    ///   no-write rule for the hydration path and it holds here for the same
+    ///   reason.
+    /// * **It repaints.** An in-memory change fires no subscription, so without
+    ///   this the surface sits *clean* on the dead peer until the user touches
+    ///   something — change detection here is subscription-driven by design.
+    /// * **Idempotent and cheap.** `resolve` returns its input unchanged when
+    ///   nothing superseded it, so on every boot but the ones after a
+    ///   succession this is one lookup against an empty thread-local map.
+    pub fn repoint_if_retired(&self) -> Hydration {
+        let outcome = {
+            let mut inner = self.inner.lock().unwrap();
+            match inner.state.peer.as_deref() {
+                Some(stored) if !stored.is_empty() => {
+                    let live = crate::peer_supersession::resolve(stored);
+                    if live == stored {
+                        Hydration::AlreadyResolved
+                    } else {
+                        tracing::warn!(
+                            path = %self.state_path,
+                            retired = %stored,
+                            replacement = %live,
+                            site = %inner.state.site_id,
+                            "content_site: the stored location named a RETIRED publisher \
+                             and has been re-pointed — the construction-time read decoded \
+                             it before the supersession records were installed"
+                        );
+                        inner.state.peer = Some(live);
+                        Hydration::Repointed
+                    }
+                }
+                _ => Hydration::AlreadyResolved,
+            }
         };
-        job.await
+        if outcome == Hydration::Repointed {
+            if let Some(rp) = self.repaint.borrow().as_ref() {
+                rp();
+            }
+        }
+        outcome
+    }
+
+    pub async fn hydrate_durable(&self, peers: &Peers) -> Hydration {
+        match self.hydration_job(peers) {
+            // No round-trip was needed, and the reason is the outcome — see
+            // `hydration_job`. This used to synthesise `AlreadyResolved` here,
+            // which discarded the one case where the no-round-trip path still
+            // changed something.
+            Err(outcome) => outcome,
+            Ok(job) => job.await,
+        }
     }
 
     /// [`hydrate_durable`](Self::hydrate_durable) for a caller that cannot
@@ -515,34 +607,73 @@ impl ContentSiteModel {
     /// `Peers` across the round-trip.
     #[cfg(target_arch = "wasm32")]
     pub fn spawn_hydrate_durable(&self, peers: &Peers) {
-        if let Some(job) = self.hydration_job(peers) {
+        if let Ok(job) = self.hydration_job(peers) {
             wasm_bindgen_futures::spawn_local(async move {
                 job.await;
             });
         }
     }
 
-    /// Build the hydration future, or `None` if there is nothing to do.
+    /// Build the hydration future, or `Err(outcome)` if no round-trip is needed
+    /// — in which case the outcome is already final and already reported.
     ///
     /// Split out so `hydrate_durable` and `spawn_hydrate_durable` are the same
     /// code: everything the future needs is cloned/owned **before** it is
     /// created, which is what lets the spawned form exist at all.
+    ///
+    /// **`Result` rather than `Option`, since `AUDIT-2026-10-01-a`.** The
+    /// no-round-trip arm is no longer a single outcome the callers could
+    /// synthesise for themselves, so it has to carry which one it was.
     fn hydration_job(
         &self,
         peers: &Peers,
-    ) -> Option<impl std::future::Future<Output = Hydration> + 'static> {
+    ) -> Result<impl std::future::Future<Output = Hydration> + 'static, Hydration> {
         let generation = {
             let inner = self.inner.lock().unwrap();
             if inner.hydrated {
                 // The sync read already answered (Direct arm). Reported rather
                 // than returned silently — this is the happy path on the shipped
                 // arm and it was the one outcome nothing said anything about.
-                crate::window_hydration::report(
+                //
+                // ⭐ **But "the PATH needed no resolving" is not "the PEER
+                // inside it is current", and conflating the two is B-22.**
+                // `ContentSiteState::from_entity` resolves a retired publisher
+                // at its single decode point — and on this arm that decode ran
+                // in `initialize`, called synchronously by `SiteOverlay::new`
+                // ~700 lines before `peer_supersession::load` installs the
+                // records (`app.rs:2265`). So it resolved against an EMPTY map,
+                // and returning `None` here meant the one corrective read in
+                // the design was skipped by the very condition that made the
+                // correction necessary. `app.rs:2376` states the dependency
+                // that left this reachable: the overlay survived the ordering
+                // *only* via the `config_was_absent || adopted_identity`
+                // re-point, which does not fire on a boot where the record
+                // already exists and the config already agrees — i.e. every
+                // boot after the one that discovered the re-key.
+                //
+                // Re-resolving here costs a map lookup against a thread-local
+                // that is empty on all but the boots after a re-key, and
+                // `resolve` returns its input unchanged when nothing superseded
+                // it. **No tree write** — `hydration must not WRITE, it is a
+                // read that corrects an earlier read` is asserted by
+                // `hydrate_with_nothing_persisted_keeps_the_default`, and the
+                // record stays the single durable statement of the
+                // supersession (so a later `revalidate` that drops a false
+                // record un-does this correction too, rather than leaving it
+                // baked into the user's state).
+                // The correction itself lives in [`repoint_if_retired`], because
+                // this is no longer its only caller: B-24 needs the *same*
+                // correction run again in phase 2, at the moment
+                // `adopt_declared` installs a record this boot discovered. Two
+                // copies of a re-point is how one of them stops matching the
+                // other's log wording, which already cost the B-22 gate a red.
+                drop(inner);
+                let outcome = self.repoint_if_retired();
+                return Err(crate::window_hydration::report(
                     "content_site",
                     &self.state_path,
-                    Hydration::AlreadyResolved,
-                );
-                return None;
+                    outcome,
+                ));
             }
             inner.nav_generation
         };
@@ -555,7 +686,7 @@ impl ContentSiteModel {
         let inner = self.inner.clone();
         let state_path = self.state_path.clone();
         let repaint = self.repaint.clone();
-        Some(async move {
+        Ok(async move {
             // The config first: it decides the DEFAULT, which is what we fall
             // back to when there is genuinely no persisted location. Reading it
             // here (rather than trusting `initialize`'s cold read) is what stops
@@ -582,7 +713,40 @@ impl ContentSiteModel {
             }
             let outcome = match read {
                 Ok(Some(entity)) => {
+                    // **The decode-point telemetry `AUDIT-2026-10-01-a`'s pass A
+                    // called for, on the arm it was missing from.** The audit
+                    // specified *"log the supersession map's size at the moment
+                    // of the decode"*, and it landed on the sync early-return
+                    // branch only — this async branch, which is the one the
+                    // Worker arm actually takes, said nothing. So *"the records
+                    // were loaded"* and *"the decode saw them"* were two claims
+                    // with one log line between them, and the e2e could not tell
+                    // which of them was false.
+                    //
+                    // Raw-vs-decoded, because `ContentSiteState::from_entity`
+                    // resolves at its decode point: if they differ the
+                    // supersession fired here, and if they match with a non-zero
+                    // map the stored peer simply was not superseded.
+                    let raw_peer = ContentSiteState::stored_peer_unresolved(&entity);
                     let state = ContentSiteState::from_entity(&entity);
+                    if raw_peer.as_deref() != state.peer.as_deref() {
+                        tracing::warn!(
+                            path = %state_path,
+                            stored = ?raw_peer,
+                            resolved = ?state.peer,
+                            "content_site: the persisted location named a RETIRED publisher and \
+                             the decode re-pointed it (async hydration path)"
+                        );
+                    } else {
+                        tracing::debug!(
+                            path = %state_path,
+                            peer = ?state.peer,
+                            supersessions = crate::peer_supersession::snapshot().len(),
+                            "content_site: adopted the persisted peer unchanged — \
+                             `supersessions` is the map the decode resolved against, so a \
+                             STALE peer here with a non-zero map is a resolve that did not fire"
+                        );
+                    }
                     guard.state = state;
                     guard.hydrated = true;
                     // The site id is worth its own line: `report` carries the
@@ -1333,6 +1497,281 @@ mod tests {
         );
     }
 
+    // -- The supersession record vs. the construction-time read -------------
+    //
+    // `AUDIT-2026-10-01-a` H1. These two are a pair and must be read together:
+    // the same mechanism, once in the order `boot_load` actually runs it and
+    // once in the order its own contract claims.
+
+    /// ⛔ **H1 — a stored location decoded BEFORE the records load keeps the
+    /// retired peer, and the backstop cannot reach it.**
+    ///
+    /// This is the shape of the production report (`BACKLOG.md` B-22,
+    /// `<coordination-tree>` `BR-W1`), reduced to the decision that produces it.
+    ///
+    /// **The ordering is not invented for this test — it is `boot_load`'s.**
+    /// `SiteOverlay::new` runs `initialize` synchronously ~700 lines before
+    /// `peer_supersession::load` installs the records (`app.rs:2265`). On the
+    /// Direct arm that sync read ANSWERS, so `from_entity` → `resolve` runs
+    /// against an **empty** map, and `hydration_job` then returns `None` because
+    /// `inner.hydrated` is true — the corrective re-read that is the documented
+    /// backstop never runs. The condition that makes the decode too early is the
+    /// same condition that disables the correction.
+    ///
+    /// **Why no existing gate sees this.** The four `rekey_scenario` cells all
+    /// require the run to have *detected* the re-key and *recorded* a
+    /// supersession (anti-vacuity, `e2e_worker.rs:16096-16109`), i.e. they are
+    /// all the **discovering** boot, where `config_was_absent ||
+    /// adopted_identity` re-points the location directly. Step 5's third boot
+    /// passes because step 3 already rewrote the stored value, so no resolve is
+    /// needed. `a_supersession_the_domain_contradicts_is_dropped` says the same
+    /// thing from the other side, in its own words: *"both surfaces heal here
+    /// either way — the overlay is re-pointed directly by the adoption path — so
+    /// a render assertion would pass on the unfixed tree and prove nothing."*
+    /// **The cell where a record EXISTS and the stored location is STILL stale
+    /// has never run.** `app.rs:2376` states the dependency that makes it
+    /// reachable: *"the overlay survives the same ordering only because it has a
+    /// re-point … that a spawned window has no equivalent of."*
+    ///
+    /// Asserted as the resolved VALUE, never as the `Hydration` label: the fix
+    /// may legitimately keep reporting `AlreadyResolved`, or stop doing so, and
+    /// this gate must not encode which.
+    #[tokio::test]
+    async fn a_stored_location_decoded_before_the_records_load_keeps_the_retired_peer() {
+        let peers = pm();
+        let pid = peers.primary_peer_id().to_string();
+        crate::views::content_site::ensure_demo_site(&peers, &pid);
+
+        let mut m = ContentSiteModel::new(21, pid.clone());
+        let persisted = ContentSiteState {
+            peer: Some("RETIRED".into()),
+            site_id: "handbook".into(),
+            page: "chapter-2".into(),
+        };
+        // `seed_write`, for the reason the sibling test states: on Direct it is
+        // a sync L0 put, so the value is durable before the read that must see
+        // it. A spawned write would race and this would pass through
+        // `NonePersisted`, proving nothing.
+        peers.seed_write(&pid, m.state_path(), persisted.to_entity());
+
+        // ── boot, in `boot_load`'s real order ────────────────────────────────
+        // 1. No records installed yet — this is the state at `SiteOverlay::new`.
+        crate::peer_supersession::set_all(Default::default());
+        m.initialize(&peers);
+        assert_eq!(
+            m.state_snapshot().peer.as_deref(),
+            Some("RETIRED"),
+            "PRECONDITION: the sync read must have ANSWERED and decoded the \
+             retired peer. If this is not `RETIRED` the surface never hydrated \
+             synchronously and the rest of this test exercises the Worker-arm \
+             path instead, where the defect does not occur"
+        );
+
+        // 2. ...and only now does `peer_supersession::load` land.
+        crate::peer_supersession::set_all(
+            [("RETIRED".to_string(), "LIVE".to_string())].into_iter().collect(),
+        );
+        assert_eq!(
+            crate::peer_supersession::resolve("RETIRED"),
+            "LIVE",
+            "PRECONDITION: the record itself must be live — otherwise this test \
+             would pass for the trivial reason that there was nothing to apply"
+        );
+
+        // 3. The documented backstop gets its chance.
+        let outcome = m.hydrate_durable(&peers).await;
+
+        assert_eq!(
+            m.state_snapshot().peer.as_deref(),
+            Some("LIVE"),
+            "THE RETIRED PUBLISHER SURVIVED. The supersession record is loaded \
+             and live, and the surface is still pointed at `RETIRED` — so every \
+             fetch from this location 404s, for the life of the profile, with no \
+             mechanism left to correct it (the re-point only fires on a boot that \
+             detects a re-key or has no config, and this boot is neither). \
+             `hydrate_durable` reported `{outcome:?}`: the sync read having \
+             answered is being treated as 'nothing needs resolving', which is \
+             true of the PATH and false of the PEER inside it. \
+             This is `AUDIT-2026-10-01-a` H1 / `BACKLOG.md` B-22"
+        );
+    }
+
+    /// The same mechanism in the order the contract claims — the control.
+    ///
+    /// Without this, the gate above could go green on a change that broke
+    /// `resolve` outright (nothing to resolve ⇒ nothing to get wrong). Records
+    /// installed **before** the surface constructs is what `app.rs:2259` says
+    /// the boot path guarantees, and in that order the resolve has always
+    /// worked. A red here is a broken `resolve`, not the ordering defect, and
+    /// the two must not be diagnosed as one.
+    #[tokio::test]
+    async fn a_stored_location_decoded_after_the_records_load_resolves_to_the_live_peer() {
+        let peers = pm();
+        let pid = peers.primary_peer_id().to_string();
+        crate::views::content_site::ensure_demo_site(&peers, &pid);
+
+        let mut m = ContentSiteModel::new(22, pid.clone());
+        let persisted = ContentSiteState {
+            peer: Some("RETIRED".into()),
+            site_id: "handbook".into(),
+            page: "chapter-2".into(),
+        };
+        peers.seed_write(&pid, m.state_path(), persisted.to_entity());
+
+        crate::peer_supersession::set_all(
+            [("RETIRED".to_string(), "LIVE".to_string())].into_iter().collect(),
+        );
+        m.initialize(&peers);
+
+        assert_eq!(
+            m.state_snapshot().peer.as_deref(),
+            Some("LIVE"),
+            "the records were installed before the surface read its stored \
+             location and the retired peer STILL survived — that is a broken \
+             `resolve`/`from_entity`, a different and worse defect than the \
+             ordering hole the sibling test covers"
+        );
+    }
+
+    // -- B-24: the record arrives AFTER everything has already hydrated ------
+    //
+    // The sibling pair above is about a record that already EXISTS when the
+    // surface decodes (B-22). This is the boot that CREATES it: a succession the
+    // domain *declares* is adopted by `peer_supersession::adopt_declared` in
+    // phase 2, long after phase 1 hydrated every surface. So there is a window
+    // in which the correct answer changes and nothing re-asks — which is why the
+    // correction had to become a method with a second caller.
+
+    /// ⛔ **B-24 — a surface that hydrated correctly becomes wrong when the map
+    /// changes, and `repoint_if_retired` is what re-asks.**
+    ///
+    /// Ordering is `boot_load`'s, in three steps, and step 2 is the one that
+    /// makes this a different defect from B-22: when `hydrate_durable` runs, the
+    /// map is **still empty**, so reporting `AlreadyResolved` and keeping
+    /// `RETIRED` is *correct* — there was genuinely nothing to resolve yet. The
+    /// defect is that nothing asked again once `adopt_declared` landed.
+    #[tokio::test]
+    async fn a_record_adopted_in_phase_2_repoints_a_surface_that_already_hydrated() {
+        let peers = pm();
+        let pid = peers.primary_peer_id().to_string();
+        crate::views::content_site::ensure_demo_site(&peers, &pid);
+
+        let mut m = ContentSiteModel::new(31, pid.clone());
+        let persisted = ContentSiteState {
+            peer: Some("RETIRED".into()),
+            site_id: "handbook".into(),
+            page: "chapter-2".into(),
+        };
+        peers.seed_write(&pid, m.state_path(), persisted.to_entity());
+
+        // 1+2. Phase 1: nothing is superseded yet — this boot has not read the
+        // declaration. The surface hydrates and is RIGHT to keep `RETIRED`.
+        crate::peer_supersession::set_all(Default::default());
+        m.initialize(&peers);
+        let hydrated = m.hydrate_durable(&peers).await;
+        assert_eq!(
+            m.state_snapshot().peer.as_deref(),
+            Some("RETIRED"),
+            "PRECONDITION: with an empty map the surface must keep the stored peer. \
+             Reported {hydrated:?}"
+        );
+
+        // 3. Phase 2: `adopt_declared` installs the record this boot discovered.
+        crate::peer_supersession::set_all(
+            [("RETIRED".to_string(), "LIVE".to_string())].into_iter().collect(),
+        );
+
+        assert_eq!(
+            m.repoint_if_retired(),
+            Hydration::Repointed,
+            "the correction did not report that it moved the surface"
+        );
+        assert_eq!(
+            m.state_snapshot().peer.as_deref(),
+            Some("LIVE"),
+            "THE READER IS STILL STRANDED. The record exists as of phase 2 and the surface is \
+             still pointed at `RETIRED`, so every fetch for the rest of this load 404s. \
+             `hydration_job` cannot catch this — it ran in phase 1 against an empty map and \
+             was correct to — and `boot_load`'s re-point is gated on \
+             `config_was_absent || adopted_identity`, neither of which a declared succession \
+             that leaves the home alone sets. This is BACKLOG B-24"
+        );
+    }
+
+    /// The correction **must not write**, for the same reason hydration must
+    /// not: the record is the single durable statement of the succession, so a
+    /// later `revalidate` that drops a false one has to be able to un-do this.
+    /// Baking it into the user's state makes a retraction impossible.
+    ///
+    /// ⚠ **Say what this gate is worth: today the SIGNATURE holds the property,
+    /// not this test.** `repoint_if_retired` takes no `Peers` and holds no
+    /// writer, so it cannot reach the tree — an attempt to falsify this by
+    /// making the method persist its result does not compile. So this row is
+    /// **not** currently falsifiable, and it is kept for one specific future: an
+    /// author who widens the signature to take a writer gets a red that says
+    /// why, instead of discovering the retraction bug from a stranded reader.
+    /// Do not read it as evidence that a write would be caught today — read the
+    /// signature.
+    #[tokio::test]
+    async fn repointing_after_a_phase_2_adoption_writes_nothing() {
+        let peers = pm();
+        let pid = peers.primary_peer_id().to_string();
+        crate::views::content_site::ensure_demo_site(&peers, &pid);
+
+        let mut m = ContentSiteModel::new(32, pid.clone());
+        crate::peer_supersession::set_all(Default::default());
+        m.initialize(&peers);
+        // No seeded state: the surface holds its default, so whatever appears
+        // under the state path afterwards was written by the correction.
+        assert!(peers.get_entity(&pid, &m.state_path()).is_none(), "precondition: nothing stored");
+
+        crate::peer_supersession::set_all(
+            [("RETIRED".to_string(), "LIVE".to_string())].into_iter().collect(),
+        );
+        m.repoint_if_retired();
+        assert!(
+            peers.get_entity(&pid, &m.state_path()).is_none(),
+            "the re-point WROTE to the tree. It is a correction of an in-memory read, not a \
+             stored-state sweep — a written re-point survives a `revalidate` that drops the \
+             record it was based on, which strands the reader on a succession the domain has \
+             since retracted"
+        );
+    }
+
+    /// A surface on a live publisher is left alone, and a second call is a
+    /// no-op. The call site runs on **every** boot (the map is empty on almost
+    /// all of them), so a correction that moved something here would be a
+    /// re-point firing on healthy profiles.
+    #[tokio::test]
+    async fn repointing_leaves_a_live_publisher_alone_and_is_idempotent() {
+        let peers = pm();
+        let pid = peers.primary_peer_id().to_string();
+        crate::views::content_site::ensure_demo_site(&peers, &pid);
+
+        let mut m = ContentSiteModel::new(33, pid.clone());
+        let persisted = ContentSiteState {
+            peer: Some("LIVE".into()),
+            site_id: "handbook".into(),
+            page: "chapter-2".into(),
+        };
+        peers.seed_write(&pid, m.state_path(), persisted.to_entity());
+        crate::peer_supersession::set_all(
+            [("RETIRED".to_string(), "LIVE".to_string())].into_iter().collect(),
+        );
+        m.initialize(&peers);
+
+        assert_eq!(
+            m.repoint_if_retired(),
+            Hydration::AlreadyResolved,
+            "a surface on a publisher nothing superseded must report no change"
+        );
+        assert_eq!(m.state_snapshot().peer.as_deref(), Some("LIVE"));
+        // Idempotent: the successor is not itself re-resolved into something
+        // else, which is what a map containing `LIVE` as a key would do.
+        assert_eq!(m.repoint_if_retired(), Hydration::AlreadyResolved);
+        assert_eq!(m.state_snapshot().peer.as_deref(), Some("LIVE"));
+    }
+
     /// **N1 — a navigation that lands during the round-trip wins.**
     ///
     /// The durable value the read is carrying is *older* than the screen, so
@@ -1387,7 +1826,7 @@ mod tests {
         assert_eq!(m.state_snapshot(), persisted, "the sync read answered");
 
         assert!(
-            m.hydration_job(&peers).is_none(),
+            m.hydration_job(&peers).is_err(),
             "an already-hydrated surface must not schedule a durable read"
         );
         // `AlreadyResolved`, not `Superseded`. They were one variant until

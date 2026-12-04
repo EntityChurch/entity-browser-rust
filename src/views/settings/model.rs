@@ -288,6 +288,33 @@ impl SettingsModel {
         }
     }
 
+    /// The binding a `BootSurface::Window` may carry for `carried` — `carried`
+    /// itself when this device hosts it, the system-peer sentinel otherwise.
+    ///
+    /// Mirrors `session_config::normalize_window_binding`, which is the
+    /// enforcement point; this exists so *this* surface can compute the right
+    /// window-type scope from the binding that will actually be persisted,
+    /// rather than from the one it was about to persist. The normalization is
+    /// not duplicated for safety — it is duplicated because the type list has
+    /// to agree with it, and the gate pins the two together.
+    fn window_binding_for(&self, peers: &Peers, carried: &str) -> String {
+        if carried.is_empty() || !peers.peer_ids().iter().any(|p| p == carried) {
+            return String::new();
+        }
+        carried.to_string()
+    }
+
+    /// A binding as the peer it will resolve to at boot — the sentinel means the
+    /// system peer. Scoping anything against the bare sentinel would treat it as
+    /// a non-system peer and silently narrow the roster.
+    fn resolve_binding(&self, peers: &Peers, binding: &str) -> String {
+        if binding.is_empty() {
+            peers.system_peer_id().to_string()
+        } else {
+            binding.to_string()
+        }
+    }
+
     /// Window-type names valid as a boot target on `peer`. A non-system peer
     /// can only host **Peer-scoped** windows (System-scoped windows bind the
     /// system peer by definition — palette partition, handoff §4.4); the system
@@ -309,26 +336,50 @@ impl SettingsModel {
         match value {
             "chrome" => session_config::set_boot_surface(peers, &self.peer_id, BootSurface::Chrome),
             "site" => {
-                // Site's peer rides on home_site; keep the current site id (or
-                // default to the first site on the peer if none set).
+                // **Choosing the site SURFACE says nothing about whose site.**
+                // This used to write `set_home_site(.., &peer, &id)`
+                // unconditionally, and from `Chrome` the carried peer is the
+                // local system peer — so switching chrome → site on a published
+                // deployment re-pointed `home_site` from `{publisher}/{site}` to
+                // `{me}/{site}`, a site this store does not hold. Worse,
+                // `set_home_site` also stamps `home_site_source =
+                // HomeSource::User`, the D25 provenance field: the misroute was
+                // then indistinguishable from a deliberate user choice and
+                // therefore protected from the warm-boot reconcile that would
+                // have corrected it. B-19b, and it was reachable by B-19's own
+                // documented workaround.
+                //
+                // Whose site is changed by `set_boot_peer` / `set_boot_target`,
+                // which exist for exactly that. So: derive a home only when
+                // there is none to preserve, and otherwise do not touch it —
+                // which also keeps the provenance field honest, because not
+                // writing is the only way to not claim authorship.
                 let cfg = session_config::read(peers, &self.peer_id);
-                let id = if cfg.home_site.id.is_empty() {
-                    crate::content_site::discovery::list_sites(peers, &peer)
+                if cfg.home_site.id.is_empty() {
+                    let id = crate::content_site::discovery::list_sites(peers, &peer)
                         .into_iter()
                         .next()
-                        .unwrap_or_default()
-                } else {
-                    cfg.home_site.id
-                };
-                session_config::set_home_site(peers, &self.peer_id, &peer, &id);
+                        .unwrap_or_default();
+                    session_config::set_home_site(peers, &self.peer_id, &peer, &id);
+                }
                 session_config::set_boot_surface(peers, &self.peer_id, BootSurface::Site);
                 // Refresh the owned+cached site index so the target picker is
                 // current when the user lands on Site kind.
                 crate::content_site::discovery::refresh_site_index(peers, &self.peer_id);
             }
             "window" => {
+                // **Resolve the binding BEFORE scoping the type list.** The
+                // peer carried over may not be local — from `site` it is
+                // `home_site.peer_id`, the publisher — and
+                // `session_config::set_boot_surface` normalizes that to the
+                // system-peer sentinel (B-19). Scoping the types against the
+                // un-normalized peer was the quieter half of the same bug: it
+                // offered only Peer-scoped window types for a surface that was
+                // then going to boot on the system peer, so the default type
+                // could be one the bound peer never hosts.
+                let bound = self.window_binding_for(peers, &peer);
                 let window_type = self
-                    .scope_valid_window_types(peers, &peer)
+                    .scope_valid_window_types(peers, &self.resolve_binding(peers, &bound))
                     .first()
                     .map(|s| s.to_string())
                     .unwrap_or_default();
@@ -338,7 +389,7 @@ impl SettingsModel {
                     // Choosing the `window` KIND names no address; this surface
                     // has no control for one, and a deployment document is where
                     // a target comes from (`deployment_config::window_target`).
-                    BootSurface::Window { peer_id: peer, window_type, target: None },
+                    BootSurface::Window { peer_id: bound, window_type, target: None },
                 );
             }
             _ => {}
@@ -371,7 +422,14 @@ impl SettingsModel {
                     // the local store the window reads and the address names a
                     // publisher, so moving one says nothing about the other.
                     BootSurface::Window {
-                        peer_id: value.to_string(),
+                        // The dropdown this comes from is already local-only
+                        // (`peer_ids().filter(has_peer_context)`), so today this
+                        // normalization is a no-op here — it is applied anyway
+                        // because *"the picker only offers valid values"* is a
+                        // property of a renderer, and this is the mutator. B-19
+                        // reached production through the one binding write that
+                        // had no such property.
+                        peer_id: self.window_binding_for(peers, value),
                         window_type,
                         target: target.clone(),
                     },
@@ -823,6 +881,174 @@ mod tests {
         let roster = crate::window_registry::standard_window_types().len();
         assert_eq!(s.targets.len(), roster, "system peer hosts every window type");
         assert_eq!(s.targets.iter().filter(|t| t.selected).count(), 1);
+    }
+
+    /// ⛔ **B-19 — switching `site → window` must not put a PUBLISHER in the
+    /// binding slot, and the surface the user chose must survive the boot.**
+    ///
+    /// Reported from production 2026-09-22: *"I set window mode in Settings and
+    /// it never starts back up in windowed mode — now it just starts in the
+    /// window chrome."* The chain was two statements apart.
+    /// `current_boot_peer` returns `home_site.peer_id` for the `Site` kind —
+    /// **the publisher's** id, foreign on any real deployment — and
+    /// `set_boot_kind` carried it into `BootSurface::Window { peer_id }`, which
+    /// is *the local store the window reads*. `boot_load` validates that slot
+    /// against `peer_manager.peer_ids()`, **locally-hosted peers only**, so the
+    /// guard is structurally unsatisfiable for a foreign id: the surface was
+    /// discarded on every boot, with only a `tracing::warn!` to show for it.
+    ///
+    /// **The assertion is the boot predicate itself, not a literal.** Asserting
+    /// `peer_id == ""` would pin today's repair (the system-peer sentinel) and
+    /// go green on a future one that is equally valid and differently spelled —
+    /// and it would not say *why* the value matters. What has to hold is that
+    /// **Settings cannot persist a binding boot would refuse**, so the test
+    /// evaluates `boot_load`'s own check.
+    ///
+    /// Why no gate caught it: `"targets a peer that no longer exists"` appears
+    /// in `src/app.rs` and **nowhere in `tests/`**, and the declared path
+    /// (`deployment_config.rs` writing the sentinel) takes the arm that works,
+    /// so every fixture and every fresh profile missed it.
+    #[test]
+    fn the_settings_surface_cannot_persist_a_binding_boot_would_refuse() {
+        let pm = pm();
+        let pid = pm.system_peer_id().to_string();
+        let model = SettingsModel::new(1, pid.clone());
+
+        // A deployment whose home site belongs to somebody else — the ordinary
+        // case for any published domain, and the state the operator was in.
+        // Order matters and the reason is itself a finding: `set_boot_kind("site")`
+        // rewrites `home_site.peer_id` to the carried peer, so seeding the
+        // publisher BEFORE the kind switch has it clobbered by the local peer.
+        // See `switching_to_site_kind_must_not_re_point_a_foreign_home_site`.
+        const PUBLISHER: &str = "2KLoskzrRgWZoUEFnotalocalpeeratall";
+        model.set_boot_kind("site", &pm);
+        crate::session_config::set_home_site(&pm, &pid, PUBLISHER, "main");
+        assert_eq!(
+            model.current_boot_peer(&pm),
+            PUBLISHER,
+            "PRECONDITION: on the `site` kind the carried peer must BE the foreign publisher — \
+             that is the whole source of the defect. If this fails the fixture stopped \
+             reproducing it and everything below is vacuous"
+        );
+
+        // The transition the operator made.
+        model.set_boot_kind("window", &pm);
+
+        let cfg = crate::session_config::read(&pm, &pid);
+        let BootSurface::Window { peer_id, window_type, .. } = &cfg.boot_surface else {
+            panic!("set_boot_kind(\"window\") did not persist a Window surface: {:?}", cfg.boot_surface);
+        };
+
+        // `boot_load`'s predicate, evaluated here rather than described.
+        let bound = if peer_id.is_empty() { pid.clone() } else { peer_id.clone() };
+        assert!(
+            pm.peer_ids().iter().any(|p| p == &bound),
+            "THE SURFACE THE USER CHOSE WILL BE DISCARDED AT BOOT. `set_boot_kind` persisted a \
+             Window bound to `{peer_id}` (resolving to `{bound}`), which this device does not \
+             host — so `boot_load`'s validation cannot be satisfied and it falls back to chrome. \
+             A window's bound peer is the local store it READS; the publisher belongs in \
+             `target`, not here. This is B-19"
+        );
+
+        // And the type offered must belong to the peer that is actually bound —
+        // the quieter half of the same bug, since the roster is scoped by peer.
+        assert!(
+            model.scope_valid_window_types(&pm, &bound).contains(&window_type.as_str()),
+            "the persisted window type `{window_type}` is not valid on the bound peer \
+             `{bound}` — the type list was scoped against the un-normalized peer"
+        );
+    }
+
+    /// ⛔ **B-19b — `chrome → site` re-points a FOREIGN home site at the local
+    /// peer and stamps it as the user's own choice. Found 2026-10-01 by writing
+    /// the gate above, not by looking for it.**
+    ///
+    /// `set_boot_kind("site")` ends with
+    /// `set_home_site(peers, me, &peer, &id)` where `peer = current_boot_peer()`
+    /// — and from `Chrome` that resolves to **the system peer**. So on any
+    /// published deployment, switching to Chrome and back to Site rewrites
+    /// `home_site` from `{publisher}/{site}` to `{me}/{site}`: a site id that
+    /// does not exist in the local store. The site renders as missing.
+    ///
+    /// ⭐ **And it is worse than a wrong pointer, because of what else that
+    /// setter writes.** `set_home_site` sets `home_site_source = HomeSource::User`.
+    /// That is the **D25 provenance field** the warm-boot reconcile consults to
+    /// decide what it may refresh — so a home the *deployment* declared is now
+    /// indistinguishable from one the *user* deliberately chose, and the
+    /// reconcile that would have corrected it on the next boot is the thing
+    /// provenance now protects it from. A transient misroute is made permanent
+    /// by the mechanism built to prevent exactly that
+    /// (`a_home_the_user_chose_is_not_overwritten_by_the_deployments_declaration`
+    /// is the gate for the other direction of the same field).
+    ///
+    /// ⚠ **This is reachable by B-19's own documented workaround** — *"Settings
+    /// → Chrome, apply → then Window + Site Browser"* — which means the advice
+    /// in the backlog trades a discarded startup surface for a mis-provenanced
+    /// home site. The workaround note has been corrected.
+    ///
+    /// Same root confusion as B-19 and as `registry_browser::open_target`: a
+    /// peer id is being used as *whose content* in one breath and *whose local
+    /// store* in the next. **Fourth instance.**
+    #[test]
+    fn switching_to_site_kind_must_not_re_point_a_foreign_home_site() {
+        let pm = pm();
+        let pid = pm.system_peer_id().to_string();
+        let model = SettingsModel::new(1, pid.clone());
+
+        const PUBLISHER: &str = "2KLoskzrRgWZoUEFnotalocalpeeratall";
+        // The state a deployment leaves a visitor in: home site on the
+        // publisher, declared by the document rather than chosen by the user.
+        crate::session_config::set_home_site(&pm, &pid, PUBLISHER, "main");
+        crate::session_config::set_boot_surface(&pm, &pid, BootSurface::Chrome);
+        assert_eq!(
+            crate::session_config::read(&pm, &pid).home_site.peer_id,
+            PUBLISHER,
+            "PRECONDITION: the home site must start out on the publisher"
+        );
+
+        // The user switches the startup kind back to Site. They said nothing
+        // about WHOSE site — only about which surface.
+        model.set_boot_kind("site", &pm);
+
+        let cfg = crate::session_config::read(&pm, &pid);
+        assert_eq!(
+            cfg.home_site.peer_id, PUBLISHER,
+            "CHOOSING A SURFACE RE-POINTED THE CONTENT. `set_boot_kind(\"site\")` carried the \
+             current peer into `home_site.peer_id`, and from Chrome that is the LOCAL system \
+             peer — so the home site now names `{}/{}`, a site this store does not have. The \
+             user asked for a surface, not for a different publisher (B-19b)",
+            cfg.home_site.peer_id, cfg.home_site.id
+        );
+    }
+
+    /// The other direction, so the fix is not "never carry a peer over".
+    ///
+    /// `chrome → window` and a LOCAL `site → window` must still carry the peer:
+    /// that is what the carry-over is for, and a repair that dropped every
+    /// binding to the sentinel would pass the gate above while quietly removing
+    /// a feature.
+    #[test]
+    fn a_local_peer_is_still_carried_into_the_window_binding() {
+        let pm = pm();
+        let pid = pm.system_peer_id().to_string();
+        let model = SettingsModel::new(1, pid.clone());
+
+        // A home site on a peer we DO host — the bundled-demo shape.
+        crate::session_config::set_home_site(&pm, &pid, &pid, "demo");
+        model.set_boot_kind("site", &pm);
+        assert_eq!(model.current_boot_peer(&pm), pid, "PRECONDITION: the carried peer is local");
+
+        model.set_boot_kind("window", &pm);
+
+        let cfg = crate::session_config::read(&pm, &pid);
+        let BootSurface::Window { peer_id, .. } = &cfg.boot_surface else {
+            panic!("expected a Window surface, got {:?}", cfg.boot_surface);
+        };
+        assert_eq!(
+            peer_id, &pid,
+            "a LOCAL peer must still be carried into the binding — the B-19 repair is \
+             'do not carry a foreign peer', not 'never carry one'"
+        );
     }
 
     #[test]

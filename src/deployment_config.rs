@@ -300,14 +300,6 @@ impl DeploymentConfig {
     /// re-derives the runtime `active` flag from the resulting `boot_surface`.
     pub fn apply_to(&self, base: SessionConfig) -> SessionConfig {
         let mut cfg = base;
-        // A named surface sets the boot surface directly; an unnamed one keeps
-        // the build default's. The target peer is "" (system, resolved at boot)
-        // — a per-domain config can't bake a runtime peer-id.
-        if let Some(kind) = &self.surface {
-            let wt = self.window_type.clone().unwrap_or_default();
-            let target = self.window_target.clone().unwrap_or_default();
-            cfg.boot_surface = boot_surface_from(kind, "", &wt, &target);
-        }
         if let Some(home) = &self.home_site {
             cfg.home_site = home.clone();
             // **Stamp the provenance here, not at the call sites.** This is the
@@ -323,22 +315,152 @@ impl DeploymentConfig {
         if self.name_registry_pin.is_some() {
             cfg.name_registry_pin = self.name_registry_pin.clone();
         }
+        self.apply_posture_to(cfg)
+    }
+
+    /// **The posture half, gated per field on who set it** — `surface`,
+    /// `site_mode`, `fast_paint`, `peer_creation_enabled`.
+    ///
+    /// # Why this is its own function — `BACKLOG.md` B-21
+    ///
+    /// `DESIGN-RESILIENCE…` §4.2 puts posture on the **publisher-owned** side and
+    /// states the rule: *refresh every publisher-owned field that is not marked
+    /// overridden, on every boot.* That rule needs to run on **every** boot that
+    /// read a document, and `apply_to` runs on exactly one — the `FirstContact`
+    /// arm. So the posture half is split out and called from both places, which
+    /// is the only way there is **one** expression of *which posture fields are
+    /// adopted and when* (C15). Inlining the per-field gates at the warm-boot
+    /// call site instead would be the second expression, and the two would drift
+    /// the first time a field was added.
+    ///
+    /// **What this replaced was a boot-ordinal heuristic**
+    /// (`Refreshed::FirstContactOnly`): posture reached a profile only if it had
+    /// never read a document. That asks *has this profile visited?* as a proxy
+    /// for *did the user set this field?*, and the proxy is wrong at the end that
+    /// matters — a visitor who never opened Settings had the deployer's own
+    /// defaults frozen as though they had chosen them, so no later publish could
+    /// correct a live domain for anybody who had ever loaded the page. D25: *a
+    /// heuristic on the value is not provenance.*
+    ///
+    /// Idempotent, so the `FirstContact` arm applying the whole document and the
+    /// warm-boot block applying posture again is not a conflict.
+    pub fn apply_posture_to(&self, base: SessionConfig) -> SessionConfig {
+        use crate::session_config::posture;
+        let mut cfg = base;
+        let overridden = |f: &str| cfg.posture_overrides.is_overridden(f);
+        // A named surface sets the boot surface directly; an unnamed one keeps
+        // the build default's. The target peer is "" (system, resolved at boot)
+        // — a per-domain config can't bake a runtime peer-id.
+        if let Some(kind) = &self.surface {
+            if !overridden(posture::SURFACE) {
+                let wt = self.window_type.clone().unwrap_or_default();
+                let target = self.window_target.clone().unwrap_or_default();
+                cfg.boot_surface = boot_surface_from(kind, "", &wt, &target);
+            }
+        }
         if let Some(b) = self.site_mode.enabled {
-            cfg.site_mode.enabled = b;
+            if !overridden(posture::SITE_MODE_ENABLED) {
+                cfg.site_mode.enabled = b;
+            }
         }
         if let Some(b) = self.site_mode.show_toggle {
-            cfg.site_mode.show_toggle = b;
+            if !overridden(posture::SITE_MODE_SHOW_TOGGLE) {
+                cfg.site_mode.show_toggle = b;
+            }
         }
         if let Some(b) = self.site_mode.locked {
-            cfg.site_mode.locked = b;
+            if !overridden(posture::SITE_MODE_LOCKED) {
+                cfg.site_mode.locked = b;
+            }
         }
         if let Some(fp) = self.fast_paint {
-            cfg.fast_paint = fp;
+            if !overridden(posture::FAST_PAINT) {
+                cfg.fast_paint = fp;
+            }
         }
         if let Some(pce) = self.peer_creation_enabled {
-            cfg.peer_creation_enabled = pce;
+            if !overridden(posture::PEER_CREATION_ENABLED) {
+                cfg.peer_creation_enabled = pce;
+            }
         }
         cfg
+    }
+
+    /// **Posture this document declares that this profile will NOT adopt** —
+    /// compared field-by-field against the profile that is actually booting.
+    ///
+    /// ⚠ **As of B-21 this means "the user overrode it", not "you have visited
+    /// before".** It is called AFTER `apply_posture_to`, so every field the user
+    /// did not set has already been adopted and cannot appear here; what is left
+    /// is exactly the user's own choices. The implementation did not change —
+    /// comparing *declared* against *effective* was already the self-guarding
+    /// shape, and it kept being right when the rule under it was replaced. That
+    /// is the argument for writing a report against observed state instead of
+    /// against a classification.
+    ///
+    /// Each entry is `(field, declared, effective)`, and only fields where the
+    /// two genuinely differ are returned: a declaration the profile already
+    /// agrees with is not withheld from anybody and saying so would bury the
+    /// rows that matter.
+    ///
+    /// # Why this exists
+    ///
+    /// `BACKLOG.md` **B-21**. The census is deliberate — posture is *not*
+    /// routing, and a returning user may have changed how the app opens, which a
+    /// later publish must not undo. **What was not deliberate is that nothing
+    /// said so.** The boot log read `deployment-config: applied
+    /// /entity-deployment.json surface = Some("window")`, which a deployer
+    /// reasonably reads as *applied*, while the live domain declared
+    /// `site_mode.show_toggle: false` against a profile logging
+    /// `show_toggle = true`. ⚠ That line is emitted by `read_document` at FETCH
+    /// time and means *served and parsed*; it is load-bearing as a gate marker
+    /// (`tests/e2e_phase2_barrier_census.rs` pins the string, `rekey_scenario`
+    /// asserts it) so it is not reworded here — this is the missing second half
+    /// rather than a correction of the first.
+    ///
+    /// **A declaration that was read and then not adopted should say it was not
+    /// adopted.** That is the whole claim; whether first-contact-only is the
+    /// right rule for `site_mode` specifically is a separate, open question for
+    /// the operator (B-21), and this reports today's behaviour either way.
+    pub fn posture_not_adopted(
+        &self,
+        cfg: &crate::session_config::SessionConfig,
+    ) -> Vec<(&'static str, String, String)> {
+        let mut out: Vec<(&'static str, String, String)> = Vec::new();
+
+        // `surface`, `window_type` and `window_target` are one adoption branch
+        // in `apply_to`, so they are compared as one value: reporting three rows
+        // for a single withheld decision would overstate it.
+        if let Some(kind) = &self.surface {
+            let wt = self.window_type.clone().unwrap_or_default();
+            let target = self.window_target.clone().unwrap_or_default();
+            let declared =
+                crate::session_config::boot_surface_from(kind, "", &wt, &target);
+            if declared != cfg.boot_surface {
+                out.push((
+                    "surface",
+                    declared.describe(),
+                    cfg.boot_surface.describe(),
+                ));
+            }
+        }
+        let mut flag = |name: &'static str, declared: Option<bool>, effective: bool| {
+            if let Some(d) = declared {
+                if d != effective {
+                    out.push((name, d.to_string(), effective.to_string()));
+                }
+            }
+        };
+        flag("site_mode.enabled", self.site_mode.enabled, cfg.site_mode.enabled);
+        flag("site_mode.show_toggle", self.site_mode.show_toggle, cfg.site_mode.show_toggle);
+        flag("site_mode.locked", self.site_mode.locked, cfg.site_mode.locked);
+        flag("fast_paint", self.fast_paint, cfg.fast_paint);
+        flag(
+            "peer_creation_enabled",
+            self.peer_creation_enabled,
+            cfg.peer_creation_enabled,
+        );
+        out
     }
 }
 
@@ -723,10 +845,15 @@ mod tests {
         /// mechanism in the row — a row claiming this with nothing behind it is
         /// the defect this census exists to make impossible.
         UserMayOverride(&'static str),
-        /// Both can set it, and nothing distinguishes them — the `home_site`
-        /// shape before this audit. **Only legal for a field that is never
-        /// adopted over an established value.** Say which arm keeps it out.
-        AdoptedOnlyOnFirstContact(&'static str),
+        // **`AdoptedOnlyOnFirstContact` was removed by B-21, and the removal is
+        // the finding.** It meant *both can set it and nothing distinguishes
+        // them*, and it was only ever legal for a field never adopted over an
+        // established value — i.e. a field frozen on first contact because there
+        // was no mark to consult. `PostureOverrides` is that mark, so the
+        // category is empty: every field here now either has a mechanism or is
+        // the deployer's alone. A variant kept for a case that no longer exists
+        // is a classification nothing can be, and the next reader would spend
+        // the same hour deciding it does not apply.
     }
 
     /// **Does a warm boot re-read this field from the document, and by what?**
@@ -746,13 +873,23 @@ mod tests {
     /// does it.
     #[derive(Debug, PartialEq, Eq)]
     enum Refreshed {
-        /// A **routing fact**, re-read from the document on every boot that
-        /// obtained one. Name the mechanism.
+        /// Re-read from the document on every boot that obtained one. Name the
+        /// mechanism.
         EveryWarmBoot(&'static str),
-        /// A **preference / posture**. Deliberately reaches only a profile that
-        /// has never read a document, because adopting it later would overwrite
-        /// something the end user is entitled to have changed. Say why.
-        FirstContactOnly(&'static str),
+        // **`FirstContactOnly` was removed by B-21, and so is the last field
+        // that was it.** It said *reaches only a profile that has never read a
+        // document, because adopting it later would overwrite something the end
+        // user is entitled to have changed* — which is the right CONCERN behind
+        // the wrong TEST. "Has this profile visited?" is not "did the user set
+        // this field?", and using the first as a proxy for the second withheld
+        // the deployer's own untouched defaults from every returning visitor.
+        // Design §4.2's provenance axis is the test; `PostureOverrides` records
+        // it; `apply_posture_to` consults it per field.
+        //
+        // So this axis is now constant, and THAT is the statement: **there is no
+        // declared field a deployer cannot correct on a live domain.** The
+        // protection moved off the field and onto the mark, where it can be
+        // true of one field at a time.
     }
 
     /// Name a census row after the struct field it is about, consuming the
@@ -816,32 +953,37 @@ mod tests {
         let rows: Vec<(&str, Owned, Refreshed)> = vec![
             (
                 "surface",
-                Owned::AdoptedOnlyOnFirstContact(
-                    "HomeDecision::FirstContact — apply_to runs on a profile that never \
-                     read a document; the warm-boot arms never touch posture",
+                Owned::UserMayOverride(
+                    "session_config::PostureOverrides — `surface` is marked by \
+                     set_boot_surface (the Settings \"Startup surface\" picker, the one \
+                     durable surface writer a user can reach); read per field by \
+                     apply_posture_to",
                 ),
-                Refreshed::FirstContactOnly(
-                    "posture, not routing — a returning user may have changed how the app \
-                     opens, and a later publish must not undo that (design §8)",
+                Refreshed::EveryWarmBoot(
+                    "DeploymentConfig::apply_posture_to, in boot_phase2 — gated on a \
+                     document being read, then on the override mark per field. Posture is \
+                     publisher-owned (design §4.2); what protects the end user is the mark, \
+                     not the fact that they have visited before (B-21)",
                 ),
             ),
             (
                 "window_type",
-                Owned::AdoptedOnlyOnFirstContact("with `surface`"),
-                Refreshed::FirstContactOnly("with `surface`"),
+                Owned::UserMayOverride("with `surface` — one adoption branch, one mark"),
+                Refreshed::EveryWarmBoot("with `surface`"),
             ),
             (
                 "window_target",
-                Owned::AdoptedOnlyOnFirstContact("with `surface` — it is read by the same \
-                     `apply_to` branch and has no separate adoption path"),
-                Refreshed::FirstContactOnly(
-                    "posture, not routing. It reads like routing and it is not: the address \
-                     names WHICH publisher a returning reader's startup window opens at, and \
-                     a reader who has since navigated elsewhere in that window must not be \
-                     dragged back by a later publish — the same argument `surface` makes \
-                     about how the app opens. AP50's routing column is for facts a deployer \
-                     must be able to CORRECT (an origin moved, a peer was superseded); a \
-                     changed startup address is a deployer changing their mind",
+                Owned::UserMayOverride("with `surface` — it is read by the same \
+                     apply_posture_to branch and has no separate adoption path"),
+                Refreshed::EveryWarmBoot(
+                    "with `surface`. ⚠ **The row that used to sit here argued the opposite**, \
+                     on the ground that *a reader who has since navigated elsewhere in that \
+                     window must not be dragged back by a later publish*. That conflated two \
+                     things: where the app OPENS next boot (this field) and where the reader \
+                     has NAVIGATED (window nav state, which is not stored here and is not \
+                     touched by this). A deployer moving their startup address is correcting \
+                     their own deployment; a reader who deliberately chose a startup surface \
+                     has the `surface` mark, which covers this field with it",
                 ),
             ),
             (
@@ -868,21 +1010,37 @@ mod tests {
             ),
             (
                 "site_mode",
-                Owned::AdoptedOnlyOnFirstContact("with `surface`"),
-                Refreshed::FirstContactOnly("with `surface`"),
+                Owned::UserMayOverride(
+                    "session_config::PostureOverrides — `site_mode.show_toggle` is marked by \
+                     toggle_show_toggle (a live Settings checkbox). `site_mode.enabled` and \
+                     `site_mode.locked` have NO user control today, so they are never marked \
+                     and always refresh; `locked` is read-only in the UI pending the \
+                     locked-surface SAFETY work, and if that ships it marks here",
+                ),
+                Refreshed::EveryWarmBoot(
+                    "apply_posture_to, per sub-field. This is the field B-21 was observed on: \
+                     the live domain declared `show_toggle: false` against a profile logging \
+                     `true`, and under the old rule no publish could ever reach it",
+                ),
             ),
             (
                 "fast_paint",
-                Owned::AdoptedOnlyOnFirstContact("with `surface`"),
-                Refreshed::FirstContactOnly("with `surface`"),
+                Owned::UserMayOverride(
+                    "session_config::PostureOverrides — marked by toggle_fast_paint. The \
+                     checkbox is not rendered today (held seam), so in practice nothing marks \
+                     it and it always refreshes; the mark is on the WRITER so re-surfacing \
+                     the control cannot forget it (AP44)",
+                ),
+                Refreshed::EveryWarmBoot("apply_posture_to"),
             ),
             (
                 "peer_creation_enabled",
                 Owned::DeployerOnly,
-                Refreshed::FirstContactOnly(
-                    "capability posture (MAP §10 item 1b), not a routing fact — it changes \
-                     what the UI offers, so it rides `surface`'s rule. Deliberate: a \
-                     deployer who needs it to move today republishes the surface with it",
+                Refreshed::EveryWarmBoot(
+                    "apply_posture_to. Capability posture (MAP §10 item 1b) with no user \
+                     control at all, so there is nothing to conflate and nothing to mark — \
+                     which is why it is the clearest case of the old rule being wrong: \
+                     first-contact-only froze a value no user could ever have set",
                 ),
             ),
             (
@@ -936,14 +1094,14 @@ mod tests {
         // No row may claim a mechanism it does not name, on EITHER axis.
         for (field, owned, refreshed) in &rows {
             match owned {
-                Owned::UserMayOverride(m) | Owned::AdoptedOnlyOnFirstContact(m) => assert!(
+                Owned::UserMayOverride(m) => assert!(
                     !m.trim().is_empty(),
                     "{field} claims an ownership mechanism without naming one — that is the \
                      shape the census exists to catch"
                 ),
                 Owned::DeployerOnly => {}
             }
-            let (Refreshed::EveryWarmBoot(m) | Refreshed::FirstContactOnly(m)) = refreshed;
+            let Refreshed::EveryWarmBoot(m) = refreshed;
             assert!(
                 !m.trim().is_empty(),
                 "{field} does not say whether a warm boot re-reads it, or why not. A \
@@ -1135,6 +1293,196 @@ mod tests {
         let cfg = DeploymentConfig::parse(r#"{"surface": "site"}"#).unwrap();
         assert_eq!(cfg.name_resolver_max_ttl_ms, None);
         assert_eq!(cfg.apply_to(SessionConfig::default()).name_resolver_max_ttl_ms, None);
+    }
+
+    /// **B-21 — a posture declaration this profile will not adopt is reported.**
+    ///
+    /// ⚠ **The reason a field lands here changed with B-21.** It used to be
+    /// *this profile has visited before*; it is now *the user set this field*.
+    /// The profile below therefore carries the override marks explicitly — under
+    /// the old rule a bare returning profile was enough, and that is precisely
+    /// the bug (`a_pre_provenance_profile_has_no_overrides_so_posture_refreshes`
+    /// is the other side of it).
+    #[test]
+    fn posture_a_warm_boot_will_not_adopt_is_reported() {
+        use crate::session_config::posture;
+        let dc = DeploymentConfig::parse(
+            r#"{"surface": "window", "window_type": "Site Browser",
+                 "site_mode": {"show_toggle": false}, "peer_creation_enabled": false}"#,
+        )
+        .unwrap();
+
+        // A returning profile that disagrees on all three — and whose user
+        // actually set them, which is what now makes them theirs.
+        let mut profile = SessionConfig::default();
+        profile.boot_surface = crate::session_config::BootSurface::Chrome;
+        profile.site_mode.show_toggle = true;
+        profile.peer_creation_enabled = true;
+        profile.posture_overrides.mark(posture::SURFACE);
+        profile.posture_overrides.mark(posture::SITE_MODE_SHOW_TOGGLE);
+        profile.posture_overrides.mark(posture::PEER_CREATION_ENABLED);
+
+        let withheld = dc.posture_not_adopted(&profile);
+        let fields: Vec<&str> = withheld.iter().map(|(f, _, _)| *f).collect();
+        assert!(fields.contains(&"surface"), "got {fields:?}");
+        assert!(fields.contains(&"site_mode.show_toggle"), "got {fields:?}");
+        assert!(fields.contains(&"peer_creation_enabled"), "got {fields:?}");
+
+        // Each row carries BOTH values, because "declared X" without "you have
+        // Y" does not tell a deployer whether to change the document or accept
+        // the profile.
+        let toggle = withheld.iter().find(|(f, _, _)| *f == "site_mode.show_toggle").unwrap();
+        assert_eq!((toggle.1.as_str(), toggle.2.as_str()), ("false", "true"));
+
+        // `surface`/`window_type`/`window_target` are ONE adoption branch in
+        // `apply_to`, so they report as one row — three rows for one withheld
+        // decision would overstate it.
+        assert_eq!(
+            fields.iter().filter(|f| **f == "surface").count(),
+            1,
+            "the surface triple must report as a single row: {fields:?}"
+        );
+        assert!(!fields.contains(&"window_type"), "folded into `surface`: {fields:?}");
+    }
+
+    /// **B-21, THE FIX — the live defect, and a deployer can now correct it.**
+    ///
+    /// Measured 2026-09-22 on `entitychurchfoundation.org`: the document declares
+    /// `site_mode.show_toggle: false` while an existing profile logs
+    /// `show_toggle = true`, and **no publish could ever reach that profile**.
+    /// The profile had never opened Settings, so the `true` it was holding was
+    /// the *deployer's own build default* being protected from the deployer.
+    ///
+    /// This is the assertion the whole change exists for: no override mark →
+    /// the declaration is adopted on a warm boot.
+    #[test]
+    fn the_live_defect_a_deployer_can_now_correct_show_toggle_on_a_returning_profile() {
+        let dc = DeploymentConfig::parse(r#"{"site_mode": {"show_toggle": false}}"#).unwrap();
+
+        // The returning profile exactly as observed: toggle shown, and no record
+        // of anybody having chosen that.
+        let mut profile = SessionConfig::default();
+        profile.site_mode.show_toggle = true;
+        assert!(profile.posture_overrides.is_empty(), "nobody set it");
+
+        let after = dc.apply_posture_to(profile);
+        assert!(
+            !after.site_mode.show_toggle,
+            "a posture field the user never set is the deployer's to change on every warm \
+             boot (design §4.2). Under the old first-contact-only rule this stayed `true` \
+             forever and no publish could correct the domain"
+        );
+        assert!(
+            dc.posture_not_adopted(&after).is_empty(),
+            "and having adopted it, there is nothing to warn about"
+        );
+    }
+
+    /// **The other half: an override is honoured, and ONLY for its own field.**
+    ///
+    /// Per-field marking rather than one posture-wide freeze is the entire
+    /// difference between this and the old rule. A user who hides the status-bar
+    /// toggle must not thereby freeze `peer_creation_enabled`, which they cannot
+    /// even see — that coupling is what made a single visit lock a whole
+    /// deployment.
+    #[test]
+    fn an_override_protects_only_its_own_field() {
+        use crate::session_config::posture;
+        let dc = DeploymentConfig::parse(
+            r#"{"site_mode": {"show_toggle": false, "enabled": false},
+                 "peer_creation_enabled": false, "fast_paint": false}"#,
+        )
+        .unwrap();
+
+        let mut profile = SessionConfig::default();
+        // The user hid the toggle, and touched nothing else.
+        profile.site_mode.show_toggle = true;
+        profile.posture_overrides.mark(posture::SITE_MODE_SHOW_TOGGLE);
+
+        let after = dc.apply_posture_to(profile);
+        assert!(after.site_mode.show_toggle, "the user's own choice survives");
+        assert!(!after.site_mode.enabled, "a sibling sub-field they did not set refreshes");
+        assert!(!after.peer_creation_enabled, "an unrelated field refreshes");
+        assert!(!after.fast_paint, "so does this one");
+
+        // And the report names exactly the one field that was withheld.
+        let fields: Vec<&str> =
+            dc.posture_not_adopted(&after).iter().map(|(f, _, _)| *f).collect();
+        assert_eq!(fields, vec!["site_mode.show_toggle"], "got {fields:?}");
+    }
+
+    /// **A profile written before posture provenance existed has no marks, so
+    /// every posture field refreshes** — the migration, and it is deliberately
+    /// the permissive direction.
+    ///
+    /// The alternative (absent mark ⇒ assume the user chose it) freezes exactly
+    /// the strand being fixed, and would make this change a no-op for every
+    /// profile already in the field — which is all of them. `HomeSource` made
+    /// the same call for the same reason, and the cost is stated rather than
+    /// hidden: a user who flipped a posture checkbox under an older build is not
+    /// protected until they flip it again. One checkbox, one click to restore,
+    /// against a deployer who otherwise cannot correct a live domain at all.
+    #[test]
+    fn a_pre_provenance_profile_has_no_overrides_so_posture_refreshes() {
+        use crate::session_config::{PostureOverrides, SessionConfig as SC};
+        let dc = DeploymentConfig::parse(
+            r#"{"surface": "site", "site_mode": {"show_toggle": false, "locked": true},
+                 "peer_creation_enabled": false}"#,
+        )
+        .unwrap();
+
+        // What an older record decodes to. `from_entity` starts from
+        // `default()` and only assigns on a key it finds, so a record written
+        // before the key existed lands here — the same structural argument the
+        // pin and the resolver ceiling make one field over.
+        assert!(
+            PostureOverrides::default().is_empty()
+                && PostureOverrides::from_wire("").is_empty(),
+            "an absent or empty key is not evidence the user chose anything"
+        );
+        let mut decoded = SC::default();
+        decoded.site_mode.show_toggle = true;
+        assert!(decoded.posture_overrides.is_empty());
+
+        let after = dc.apply_posture_to(decoded);
+        assert!(!after.site_mode.show_toggle, "the deployer can correct it");
+        assert!(after.site_mode.locked, "and set a posture nobody had");
+        assert!(!after.peer_creation_enabled);
+    }
+
+    /// The property the call site depends on: **after a real adoption there is
+    /// nothing to report, so no warm/cold branch is needed at the caller.**
+    ///
+    /// Without this, the obvious reading of `posture_not_adopted` is "list what
+    /// the document declares", which would fire on the first-contact path that
+    /// genuinely *does* apply the whole document — a warning on the one boot
+    /// where everything worked, which is how an operator learns to ignore a log.
+    #[test]
+    fn nothing_is_reported_once_the_posture_has_actually_been_applied() {
+        let dc = DeploymentConfig::parse(
+            r#"{"surface": "window", "window_type": "Site Browser",
+                 "site_mode": {"show_toggle": false}, "fast_paint": false,
+                 "peer_creation_enabled": false}"#,
+        )
+        .unwrap();
+
+        // Exactly what the FirstContact arm does.
+        let applied = dc.apply_to(SessionConfig::default());
+
+        assert!(
+            dc.posture_not_adopted(&applied).is_empty(),
+            "a document compared against a profile it was just applied to must report \
+             nothing withheld — otherwise the cold path warns about itself. Got: {:?}",
+            dc.posture_not_adopted(&applied)
+        );
+
+        // And a document that declares no posture at all is silent against any
+        // profile — silence in the document is not a withheld declaration.
+        let routing_only = DeploymentConfig::parse(
+            r#"{"origins": {"2KAbc": "https://example.test"}}"#,
+        )
+        .unwrap();
+        assert!(routing_only.posture_not_adopted(&SessionConfig::default()).is_empty());
     }
 
     /// **The §7.4 preload reaches the durable spine, and an origin alone is not
