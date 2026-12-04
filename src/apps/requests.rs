@@ -13,7 +13,7 @@
 //! | `x-opens: [{ext, media, as}]` | [`Handle`] (`B-57`'s declaration half) |
 //! | `x-mounts: [{name, suggest, mode, why}]` | [`Mount`] |
 //! | `reach` on a **catalog entry** | [`AppRequests::reach`] on the **release** |
-//! | `x-assets: [names]` | ⛔ `datasets` (§2.3) — **not this increment** |
+//! | `x-assets: [names]` | `datasets` (§2.3) — **a release field, not a request** ([`crate::apps::datasets`], increment 5) |
 //!
 //! ⛔⛔ **This module is why the writer cannot flip yet, and it is the whole
 //! reason it exists before the flip.** Our publisher emits one shape (§8: *"no
@@ -64,11 +64,14 @@
 //! ## What a declared service actually gets, today — computed, not remembered
 //!
 //! [`Service::provided_by_this_host`] answers per service, with the mechanism
-//! named in its own arm. ⛔ `datasets` is **false**: §2.3's `dataset` /
-//! `app/application/dataset-index` are unbuilt, and the mechanism that would
-//! back it (`x-assets` → [`crate::apps::assets`]) is what §8 renames *into* it.
-//! That predicate is the writer flip's remaining blocker, in code rather than
-//! in a handoff.
+//! named in its own arm. ⛔ `datasets` is still **false**, and ⚠ **as of
+//! increment 5 the reason has changed** — the vocabulary is built
+//! ([`crate::apps::datasets`]) and the mechanism always was; what is missing is
+//! the **binding**, because nothing hands the player a release's datasets until
+//! the launcher reads a release at all. Read the arm, not this line: *"we do not
+//! support datasets"*, *"we do not support app data"* and *"nothing has wired
+//! the two together yet"* are three different sentences, and the first one
+//! misled the operator once already (`AP74`).
 
 use crate::app_reach::Reach;
 use entity_ecf::Value;
@@ -177,11 +180,31 @@ impl Service {
     /// code moves and not when somebody remembers to edit a document.
     pub fn provided_by_this_host(&self) -> bool {
         match self {
-            // ⛔ §2.3's `dataset` + `app/application/dataset-index` are not
-            // built. The mechanism that would back this is `x-assets`
-            // (`crate::apps::assets`), which §8 renames INTO `datasets` — so
-            // the honest answer until that rename ships is no.
-            Self::Datasets => false,
+            // ⭐⭐ **TRUE as of `B-62` increment 6b** (2026-11-04), and the arc
+            // took three answers to the same question — each one true when it
+            // was written, which is why the sentence is kept rather than
+            // replaced:
+            //
+            //   1. the MECHANISM was missing — it was not: `crate::apps::assets`
+            //      + `dom::app_assets` have served app data since September
+            //      (five apps, three of them VMs whose guest images *are*
+            //      bundles);
+            //   2. the SHAPE was missing — built in increment 5:
+            //      `crate::apps::datasets` reads and mints §2.3's `datasets`
+            //      and `app/application/dataset-index` in both directions;
+            //   3. the WIRE was missing — the launcher built the player's
+            //      `AssetSource` from the deployed catalog entry, so a
+            //      release's `datasets` reached nothing. ⇒ **that is what
+            //      landed**: `AssetSource` carries
+            //      `datasets::BundleBinding`, and the pinned arm of
+            //      `dom::app_assets::mount_pinned` serves an index the release
+            //      named by hash — with **no currency check**, because a hash
+            //      cannot go stale.
+            //
+            // ⚠ `AP74`'s refinement, in one line: *"what is missing"* had three
+            // different true answers in six weeks, and only the last of them
+            // was the one that stopped an app from reading its own data.
+            Self::Datasets => true,
             // `crate::app_files` — the `x-files` contract, built and measured.
             Self::Files => true,
             // `crate::apps::workspace` — built. ⚠ In-tree, where R17 says
@@ -222,19 +245,29 @@ pub struct Mount {
     pub why: Option<String>,
 }
 
-/// §6.3's `handle` — a media type the app can open, and whether it may write
-/// that one file back.
+/// §6.3's `opens` entry — what the app can open, and whether it may write that
+/// one file back.
 ///
-/// **A host builds *Open with* from handles**, and the app's own picker accepts
+/// **A host builds *Open with* from these**, and the app's own picker accepts
 /// from the same list — one declaration, both directions, which is why `B-57`'s
 /// association table has exactly one input.
+///
+/// ⭐ **Renamed from `handle` and `media` made optional by DRAFT 4 §6, which is
+/// `A-112` answered as asked.** DRAFT 3 made `media` **required** while the
+/// deployed `x-opens` key was the exact inverse — `ext` always present, `media`
+/// optional — so an extension-only declaration had no spelling and we dropped
+/// it rather than invent a media type (`m3u` has two plausible ones, and
+/// picking either edits a publisher's declaration). **DRAFT 4: `media` or
+/// `ext`, at least one of the two, and a file matches on either.**
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Handle {
-    pub media: String,
-    /// Optional file extensions, as the release wrote them. ⚠ Not normalized
-    /// here: a host that lowercases or strips a leading `.` is editing a
-    /// publisher's declaration, and the comparison belongs at the association
-    /// table where both sides are in hand.
+pub struct Open {
+    /// `None` is legal **only** when [`Self::ext`] is non-empty — the
+    /// at-least-one rule, enforced in both decoders rather than asserted here.
+    pub media: Option<String>,
+    /// File extensions, as the release wrote them. ⚠ Not normalized here: a
+    /// host that lowercases or strips a leading `.` is editing a publisher's
+    /// declaration, and the comparison belongs at the association table where
+    /// both sides are in hand.
     pub ext: Vec<String>,
     /// `write` lets the app write back to **that file only, for that use**
     /// (R5's second exception). It is not a standing grant over anything.
@@ -255,9 +288,16 @@ pub fn is_slot_name(s: &str) -> bool {
 /// *which* ask it could not read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestKind {
+    /// ⚠ Kept although DRAFT 4 has no `services` array: the deployed shape is
+    /// still dual-read until [`crate::apps::catalog::DUAL_READ_UNTIL`], and a
+    /// drop recorded under the old shape still has to name which list it came
+    /// out of. It stops being reachable when the dual read ends, not now.
     Service,
     Mount,
-    Handle,
+    /// §6.3, renamed from `Handle` with the key (DRAFT 4 §6).
+    Open,
+    /// §6.4 `folder_pick` — one value, so a drop names no list.
+    FolderPick,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -303,15 +343,70 @@ pub struct DroppedRequest {
 
 /// §6's `requests`. **Absent means asks for nothing** (§2.1, R5), which is
 /// [`Self::NOTHING`] and is also `Default`.
+/// ⭐⭐ **DRAFT 4 §6 replaced the `services` ARRAY with NAMED KEYS, and that is
+/// a shape change rather than a rename.** DRAFT 3 was
+/// `services: ["files", "workspace"]`; DRAFT 4 is
+/// `{ files: true, workspace: true, folder_pick: "write", … }`. The operator's
+/// own cold read of the old shape is why — *"the vague services list"* said
+/// nothing about what any of it gave you, and a reader had to know the
+/// vocabulary to know what had been asked for.
+///
+/// ⚠ **`datasets` is NOT here any more**: DRAFT 4 declares it **once, on the
+/// release** (§2.3), which this type cannot carry — see [`Self::declares`].
+///
+/// ⛔ **`AP74`'s count for this cutover — every declaration DRAFT 3 could carry,
+/// and where it goes.** *Count declarations, not types, and list what the HOST
+/// derived from them:*
+///
+/// | DRAFT 3 | DRAFT 4 | expressible? |
+/// |---|---|---|
+/// | `services: ["datasets"]` | the release's `datasets` field | ✅ at a different level, and equivalent because one release *is* one app |
+/// | `services: ["files"]` | `files: true` | ✅ |
+/// | `services: ["workspace"]` | `workspace: true` | ✅ |
+/// | `services: ["stream"]` | — | ⚠ **NO.** See below |
+/// | `services: ["<unknown>"]` | an unrecognized **key** | ✅ same semantics — reported, never refused |
+/// | `mounts` | `mounts` | ✅ unchanged |
+/// | `handles` | `opens`, `media` now optional | ✅ **wider** (`A-112`) |
+/// | `reach` | `reach` | ✅ unchanged |
+/// | — | `folder_pick` | additive (`x-fs`'s successor, `B-56`) |
+///
+/// **What the host derived from them:** [`Service::provided_by_this_host`] per
+/// word, the disclosure surface (`B-58`), and `from_legacy_entry`'s gap
+/// reporting. All three survive, because [`Service`] is kept as the
+/// **host-capability** vocabulary even though it is no longer the wire shape.
+///
+/// ⛔ **The one declaration that does NOT survive, reported as a finding rather
+/// than worked around: `stream`.** §6.1 reserves it and specifies nothing, and
+/// we held it as a *known* word precisely so a host would not report it as
+/// unknown vocabulary. Under named keys there is no such position: `stream`
+/// becomes an unrecognized key and is **indistinguishable from a typo**. Nothing
+/// declares it (0 of 57), so nothing breaks — but *"reserved"* and *"unknown"*
+/// were two states and are now one.
+///
+/// §6's `requests`. **Absent means asks for nothing** (§2.1, R5), which is
+/// [`Self::NOTHING`] and is also `Default`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AppRequests {
-    pub services: Vec<Service>,
+    /// §6.1 `files: true` — hand a file to the person and receive one they pick.
+    pub files: bool,
+    /// §6.1 `workspace: true` — the app's own bulk storage (R17).
+    pub workspace: bool,
+    /// §6.4 `folder_pick: "read" | "write"` — **a folder the person picks while
+    /// the app runs, for that use.** `x-fs`'s successor, and not a mount: a
+    /// mount is a standing slot the person fills once, this is a one-shot pick.
+    /// `None` = not asked for.
+    pub folder_pick: Option<AccessMode>,
     pub mounts: Vec<Mount>,
-    pub handles: Vec<Handle>,
+    pub opens: Vec<Open>,
     /// §7, decoded by [`crate::app_reach`] — the same type the person's grant
     /// takes, because *"reach may be granted in part"* makes declaration and
     /// grant one shape.
     pub reach: Reach,
+    /// ⭐ Keys this build has never heard of. **REPORTED (SHOULD), never a
+    /// refusal** (DRAFT 4 §6) — the same rule the old `Service::Other` carried,
+    /// moved from a value to a key. Never encoded: we do not re-emit a word we
+    /// could not read.
+    pub unknown: Vec<String>,
     /// Requests dropped on the way in, with the reason. Never encoded.
     pub dropped: Vec<DroppedRequest>,
 }
@@ -319,19 +414,27 @@ pub struct AppRequests {
 impl AppRequests {
     /// What an absent `requests` means: nothing asked for, nothing provided.
     pub const NOTHING: Self = Self {
-        services: Vec::new(),
+        files: false,
+        workspace: false,
+        folder_pick: None,
         mounts: Vec::new(),
-        handles: Vec::new(),
+        opens: Vec::new(),
         reach: Reach::DENY,
+        unknown: Vec::new(),
         dropped: Vec::new(),
     };
 
     /// Did the release ask for anything at all? The predicate a disclosure
     /// surface needs before it decides whether to say anything (`B-58`).
+    ///
+    /// ⚠ [`Self::unknown`] does **not** count. An unreadable key is not a
+    /// declaration we can disclose — it is reported separately, as itself.
     pub fn is_nothing(&self) -> bool {
-        self.services.is_empty()
+        !self.files
+            && !self.workspace
+            && self.folder_pick.is_none()
             && self.mounts.is_empty()
-            && self.handles.is_empty()
+            && self.opens.is_empty()
             && self.reach.is_offline()
             && !self.reach.links
     }
@@ -339,8 +442,18 @@ impl AppRequests {
     /// ⛔ **R5's first gate: did the release DECLARE this service.** Not *may
     /// it have it* — that is the adoption record's `granted` (§2.5), and a
     /// caller that treats this as the answer has inverted R5.
+    /// ⚠ **`Datasets` answers `false` here and that is not a bug.** DRAFT 4
+    /// declares datasets **once, on the release** (§2.3), so the question *"does
+    /// this app want its own data"* is answered by `AppRelease::datasets` and
+    /// never by this map. A caller that asks here would get a confident `false`
+    /// for an app that ships three datasets — so it is named rather than left
+    /// to the `_` arm, and `Stream` likewise (reserved, specified nowhere).
     pub fn declares(&self, service: &Service) -> bool {
-        self.services.contains(service)
+        match service {
+            Service::Files => self.files,
+            Service::Workspace => self.workspace,
+            Service::Datasets | Service::Stream | Service::Other(_) => false,
+        }
     }
 
     /// The mount for a slot name, if the release declared one.
@@ -348,10 +461,23 @@ impl AppRequests {
         self.mounts.iter().find(|m| m.name == slot)
     }
 
-    /// Every handle that claims a media type, in declaration order — the input
-    /// to *Open with* (§6.3).
-    pub fn handles_for_media(&self, media: &str) -> Vec<&Handle> {
-        self.handles.iter().filter(|h| h.media == media).collect()
+    /// Every `opens` entry that claims a media type, in declaration order — one
+    /// input to *Open with* (§6.3).
+    pub fn opens_for_media(&self, media: &str) -> Vec<&Open> {
+        self.opens.iter().filter(|h| h.media.as_deref() == Some(media)).collect()
+    }
+
+    /// Every `opens` entry that claims a file extension, in declaration order —
+    /// **the other input, and it is not a convenience.** DRAFT 4 §6 says *a file
+    /// matches on either*, so a host that only ever asked by media type would
+    /// read an `ext`-only declaration, store it, and then never match it —
+    /// which is the whole of `A-112` arriving back as a silent no-op.
+    ///
+    /// ⚠ **Compared verbatim.** Normalizing case or a leading `.` here would be
+    /// editing a publisher's declaration; `B-57`'s association table is where
+    /// both sides are in hand and the comparison rule belongs.
+    pub fn opens_for_ext(&self, ext: &str) -> Vec<&Open> {
+        self.opens.iter().filter(|h| h.ext.iter().any(|e| e == ext)).collect()
     }
 
     /// ⛔ **§6.2's [MUST], at the one point an app's slot-relative path becomes
@@ -391,24 +517,34 @@ impl AppRequests {
         let get = |k: &str| map.iter().find(|(mk, _)| mk.as_text() == Some(k)).map(|(_, v)| v);
         let mut out = Self::NOTHING;
 
-        if let Some(arr) = get("services").and_then(|v| v.as_array()) {
-            for item in arr {
-                match item.as_text() {
-                    Some(s) => {
-                        let svc = Service::parse(s);
-                        // A list that names one service twice asks for it once.
-                        if !out.services.contains(&svc) {
-                            out.services.push(svc);
-                        }
-                    }
+        // §6.1's two booleans. ⚠ `true` only — a key present with any other
+        // value is **not** a declaration, because `files: "maybe"` is a
+        // publisher error and reading it as a grant request is the wrong
+        // direction to guess in.
+        out.files = get("files").and_then(|v| v.as_bool()) == Some(true);
+        out.workspace = get("workspace").and_then(|v| v.as_bool()) == Some(true);
+
+        // §6.4 `folder_pick`. A mode, not a boolean — and an unreadable mode is
+        // DROPPED rather than narrowed to `read`, which is this module's rule
+        // for every mode it reads (see the module doc).
+        if let Some(v) = get("folder_pick") {
+            match v.as_text() {
+                Some(s) => match AccessMode::parse(s) {
+                    Some(m) => out.folder_pick = Some(m),
                     None => out.dropped.push(DroppedRequest {
-                        kind: RequestKind::Service,
+                        kind: RequestKind::FolderPick,
                         named: None,
-                        why: RequestError::NotText,
+                        why: RequestError::BadMode(s.to_string()),
                     }),
-                }
+                },
+                None => out.dropped.push(DroppedRequest {
+                    kind: RequestKind::FolderPick,
+                    named: None,
+                    why: RequestError::NotText,
+                }),
             }
         }
+
         if let Some(arr) = get("mounts").and_then(|v| v.as_array()) {
             for item in arr {
                 match decode_mount(item) {
@@ -417,16 +553,31 @@ impl AppRequests {
                 }
             }
         }
-        if let Some(arr) = get("handles").and_then(|v| v.as_array()) {
+        if let Some(arr) = get("opens").and_then(|v| v.as_array()) {
             for item in arr {
-                match decode_handle(item) {
-                    Ok(h) => out.handles.push(h),
+                match decode_open(item) {
+                    Ok(h) => out.opens.push(h),
                     Err(d) => out.dropped.push(d),
                 }
             }
         }
         if let Some(r) = get("reach").and_then(crate::app_reach::decode) {
             out.reach = r;
+        }
+
+        // ⭐ Every key we did not recognize, in declaration order — DRAFT 4 §6's
+        // *reported, never refused*. This is the only place in the decoder that
+        // enumerates the vocabulary, so a key added above and forgotten here
+        // would be reported as unknown while being read, which is why `KNOWN`
+        // sits beside the reads rather than at the top of the file.
+        const KNOWN: &[&str] =
+            &["files", "workspace", "folder_pick", "mounts", "opens", "reach"];
+        for (k, _) in map.iter() {
+            if let Some(name) = k.as_text() {
+                if !KNOWN.contains(&name) && !out.unknown.iter().any(|u| u == name) {
+                    out.unknown.push(name.to_string());
+                }
+            }
         }
         out
     }
@@ -443,11 +594,18 @@ impl AppRequests {
             return None;
         }
         let mut f = Vec::new();
-        if !self.services.is_empty() {
-            f.push((
-                Value::Text("services".into()),
-                Value::Array(self.services.iter().map(|s| entity_ecf::text(s.as_str())).collect()),
-            ));
+        // ⚠ A `false` boolean is OMITTED, not written. `files: false` and no
+        // `files` key are the same declaration (R5: absent means not asked
+        // for), and writing the negative would make two byte sequences for one
+        // meaning — which a content-addressed release cannot afford.
+        if self.files {
+            f.push((Value::Text("files".into()), Value::Bool(true)));
+        }
+        if self.workspace {
+            f.push((Value::Text("workspace".into()), Value::Bool(true)));
+        }
+        if let Some(m) = self.folder_pick {
+            f.push((Value::Text("folder_pick".into()), entity_ecf::text(m.as_str())));
         }
         if !self.mounts.is_empty() {
             f.push((
@@ -472,15 +630,24 @@ impl AppRequests {
                 ),
             ));
         }
-        if !self.handles.is_empty() {
+        if !self.opens.is_empty() {
             f.push((
-                Value::Text("handles".into()),
+                Value::Text("opens".into()),
                 Value::Array(
-                    self.handles
+                    self.opens
                         .iter()
                         .map(|h| {
-                            let mut hf =
-                                vec![(Value::Text("media".into()), entity_ecf::text(&h.media))];
+                            // `media` is now optional, so it is omitted rather
+                            // than written empty — an `ext`-only entry is a
+                            // conformant declaration under DRAFT 4 §6, which is
+                            // `A-112`, and `media: ""` would be a third state.
+                            let mut hf = Vec::new();
+                            if let Some(media) = &h.media {
+                                hf.push((
+                                    Value::Text("media".into()),
+                                    entity_ecf::text(media),
+                                ));
+                            }
                             if !h.ext.is_empty() {
                                 hf.push((
                                     Value::Text("ext".into()),
@@ -506,11 +673,13 @@ impl AppRequests {
     /// ⏳ **The deployed catalog entry's declarations, mapped onto §6** — the
     /// one place §8's table is executable, and the input the writer flip needs.
     ///
-    /// ⛔ **`assets` is the named gap.** §8 sends `x-assets` to `datasets`
-    /// (§2.3), which is out of phase 1, so an app with asset bundles loses them
-    /// across this mapping. [`LegacyGap`] is what the caller gets told, because
-    /// a mint that silently dropped them would publish an app that cannot read
-    /// its own data.
+    /// ⛔ **`assets` is still named here, and as of increment 5 it is a
+    /// ROUTING note rather than a gap.** §8 sends `x-assets` to `datasets`
+    /// (§2.3), which is built — but `datasets` is a **release** field, and this
+    /// type cannot carry one. So the names come back as a [`LegacyGap`] the
+    /// minter must place with [`crate::apps::datasets::dataset_for_bundle`];
+    /// a mint that ignores it still publishes an app that cannot read its own
+    /// data, which is why it is returned and not logged.
     ///
     /// ⚠ **`requires` is NOT here.** It is a release field of its own (§2.1),
     /// not a request — `eval`/`wasm`/`worker` are capabilities of the runner,
@@ -545,26 +714,34 @@ impl AppRequests {
             assets,
         } = entry;
 
-        let mut services = Vec::new();
-        if *files {
-            services.push(Service::Files);
-        }
-        if *workspace {
-            services.push(Service::Workspace);
-        }
         let mut gaps = Vec::new();
         if !assets.is_empty() {
             gaps.push(LegacyGap::AssetBundles(assets.clone()));
         }
         (
             Self {
-                services,
+                // ⭐ The two deployed booleans map **straight** onto DRAFT 4's
+                // two keys. The DRAFT 3 shape needed a `Vec<Service>` built
+                // from them; the named-key shape is the same shape the legacy
+                // entry already had, which is one small piece of evidence that
+                // §6's rename went the right way.
+                files: *files,
+                workspace: *workspace,
+                // ⛔ Not on the deployed entry, and not derivable from it:
+                // `x-fs` is what DRAFT 4 calls `folder_pick`, and nothing in
+                // this repo has ever read it (`B-56`). It comes from the source
+                // manifest at ingest, like `opens` and `mounts`.
+                folder_pick: None,
                 // `x-opens` / `x-mounts` are not on the deployed entry at all —
                 // nothing in this repo has ever read them (`B-57`). They come
                 // from the source manifest at ingest, not from here.
                 mounts: Vec::new(),
-                handles: Vec::new(),
+                opens: Vec::new(),
                 reach: reach.clone(),
+                // A deployed entry is a fixed struct, so there is no key it
+                // could carry that we failed to recognize — unknown vocabulary
+                // is a property of reading a MAP, which this is not.
+                unknown: Vec::new(),
                 dropped: Vec::new(),
             },
             gaps,
@@ -594,23 +771,25 @@ impl AppRequests {
 /// ]
 /// ```
 ///
-/// ⛔⛔ **The second entry does not map, and that is a finding, not a bug
-/// here.** §6.3's `handle` makes `media` **required** and `ext` optional; the
-/// deployed key is the exact inverse — `ext` is always there and `media` is
-/// optional. An extension-only declaration therefore has no §6.3 spelling, and
-/// **we do not invent one**: `m3u` has two plausible media types and picking
-/// either edits a publisher's declaration. It is dropped, named, and routed
-/// (1 of 1 declarers, 1 of its 3 entries).
+/// ✅✅ **The second entry NOW MAPS, and that is `A-112` answered as asked.**
+/// DRAFT 3's `handle` made `media` **required** and `ext` optional, which was
+/// the exact inverse of the deployed key, so an extension-only declaration had
+/// no spelling and this function dropped it — refusing to invent a media type,
+/// because `m3u` has two plausible ones and picking either would edit a
+/// publisher's declaration (§7's *declared, never derived*). **DRAFT 4 §6:
+/// `media` or `ext`, at least one, and a file matches on either.** ⇒ all three
+/// of `apps/player`'s entries are read, the corpus's only declarer is whole,
+/// and `B-57`'s association table can list it for `.m3u`.
 ///
 /// `as: view/edit` → [`AccessMode`], which is §8's own mapping (*"one mode
 /// vocabulary for handles and mounts"*).
-pub fn handles_from_legacy_opens(
+pub fn opens_from_legacy_opens(
     v: Option<&serde_json::Value>,
-) -> (Vec<Handle>, Vec<DroppedRequest>) {
-    let mut handles = Vec::new();
+) -> (Vec<Open>, Vec<DroppedRequest>) {
+    let mut opens = Vec::new();
     let mut dropped = Vec::new();
     let Some(items) = v.and_then(|v| v.as_array()) else {
-        return (handles, dropped);
+        return (opens, dropped);
     };
     for item in items {
         let ext: Vec<String> = item
@@ -625,12 +804,15 @@ pub fn handles_from_legacy_opens(
             .and_then(|m| m.as_str())
             .map(str::to_string)
             .or_else(|| (!ext.is_empty()).then(|| ext.join(",")));
-        let drop = |why| DroppedRequest { kind: RequestKind::Handle, named: named.clone(), why };
+        let drop = |why| DroppedRequest { kind: RequestKind::Open, named: named.clone(), why };
 
-        let Some(media) = item.get("media").and_then(|m| m.as_str()) else {
-            dropped.push(drop(RequestError::MissingField("media")));
+        let media = item.get("media").and_then(|m| m.as_str()).map(str::to_string);
+        // The at-least-one rule. An entry naming neither is still dropped —
+        // `A-112` widened what is declarable, it did not remove the floor.
+        if media.is_none() && ext.is_empty() {
+            dropped.push(drop(RequestError::MissingField("media or ext")));
             continue;
-        };
+        }
         let mode = match item.get("as").and_then(|a| a.as_str()) {
             None => {
                 dropped.push(drop(RequestError::MissingField("as")));
@@ -645,18 +827,83 @@ pub fn handles_from_legacy_opens(
                 continue;
             }
         };
-        handles.push(Handle { media: media.to_string(), ext, mode });
+        opens.push(Open { media, ext, mode });
     }
-    (handles, dropped)
+    (opens, dropped)
 }
 
-/// A declaration the deployed shape carries that §6 has nowhere to put **yet**.
-/// Returned rather than logged so a mint can refuse rather than publish an app
-/// that has lost something.
+/// ⏳ **`x-mounts` → §6.2's mounts, read off the SOURCE manifest** — the third
+/// and last place §8's table is executable, and §8 calls this row *"the same
+/// shape, standard"*.
+///
+/// ⚠ **Zero declarers in the corpus** (measured at `entity-apps` `d263c2f9`,
+/// 55 manifests), which is why this is built against §8's stated shape and
+/// `[MUST]` be re-checked against the first real declaration. It exists because
+/// the row exists: `AP74` counts declarations, and *"nothing declares it today"*
+/// is not *"there is nowhere for it to go"* — the second one is what blocks a
+/// cutover, and only one unbuilt row is enough to block it.
+///
+/// ```json
+/// "x-mounts": [{ "name": "music", "suggest": "Music", "mode": "read", "why": "…" }]
+/// ```
+///
+/// ⛔ **`mode` is REQUIRED here and dropped when unreadable, never narrowed** —
+/// `AccessMode::parse`'s rule, because a mount with an invented mode is a grant
+/// the person was never asked for. An absent `mode` is the same drop and not a
+/// default `read`: §6.2's whole point is that the person grants the least that
+/// serves the app, and *"the publisher forgot to say"* is not a declaration.
+pub fn mounts_from_legacy_mounts(
+    v: Option<&serde_json::Value>,
+) -> (Vec<Mount>, Vec<DroppedRequest>) {
+    let mut mounts = Vec::new();
+    let mut dropped = Vec::new();
+    let Some(items) = v.and_then(|v| v.as_array()) else {
+        return (mounts, dropped);
+    };
+    for item in items {
+        let named = item.get("name").and_then(|n| n.as_str()).map(str::to_string);
+        let drop = |why| DroppedRequest { kind: RequestKind::Mount, named: named.clone(), why };
+        let Some(name) = item.get("name").and_then(|n| n.as_str()) else {
+            dropped.push(drop(RequestError::MissingField("name")));
+            continue;
+        };
+        if !is_slot_name(name) {
+            dropped.push(drop(RequestError::BadSlotName(name.to_string())));
+            continue;
+        }
+        let mode = match item.get("mode").and_then(|m| m.as_str()) {
+            None => {
+                dropped.push(drop(RequestError::MissingField("mode")));
+                continue;
+            }
+            Some(word) => match AccessMode::parse(word) {
+                Some(m) => m,
+                None => {
+                    dropped.push(drop(RequestError::BadMode(word.to_string())));
+                    continue;
+                }
+            },
+        };
+        mounts.push(Mount {
+            name: name.to_string(),
+            mode,
+            // ⚠ Carried as the publisher wrote it, and §6.2 forbids reading it
+            // as a path — `Mount::suggest`'s own doc is the rule.
+            suggest: item.get("suggest").and_then(|s| s.as_str()).map(str::to_string),
+            why: item.get("why").and_then(|s| s.as_str()).map(str::to_string),
+        });
+    }
+    (mounts, dropped)
+}
+
+/// A declaration the deployed shape carries that **this type** has nowhere to
+/// put. Returned rather than logged so a mint can act on it rather than publish
+/// an app that has lost something.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LegacyGap {
-    /// ⛔ `x-assets` → `datasets` (§2.3), not built. The bundle names are
-    /// carried so the refusal can say which app and which bundles.
+    /// `x-assets` → `datasets` (§2.3) — built, and a **release** field, so it
+    /// lands past this type. The bundle names are carried so the minter can
+    /// place each one and so a refusal can say which app and which bundles.
     AssetBundles(Vec<String>),
 }
 
@@ -665,9 +912,10 @@ impl std::fmt::Display for LegacyGap {
         match self {
             Self::AssetBundles(names) => write!(
                 f,
-                "declares {} asset bundle(s) ({}) and §8 sends x-assets to datasets (§2.3), which \
-                 this host does not build yet — minting this release would publish an app that \
-                 cannot read its own data",
+                "declares {} asset bundle(s) ({}): §8 sends x-assets to datasets (§2.3), which is \
+                 a release field and not a request, so apps::datasets::dataset_for_bundle must \
+                 place each one on the release being minted. Ignoring this would publish an app \
+                 whose data our own reader could no longer find",
                 names.len(),
                 names.join(", ")
             ),
@@ -798,9 +1046,9 @@ fn decode_mount(item: &ciborium::Value) -> Result<Mount, DroppedRequest> {
     Ok(Mount { name, mode, suggest: text("suggest"), why: text("why") })
 }
 
-fn decode_handle(item: &ciborium::Value) -> Result<Handle, DroppedRequest> {
+fn decode_open(item: &ciborium::Value) -> Result<Open, DroppedRequest> {
     let drop = |named: Option<String>, why: RequestError| DroppedRequest {
-        kind: RequestKind::Handle,
+        kind: RequestKind::Open,
         named,
         why,
     };
@@ -813,16 +1061,27 @@ fn decode_handle(item: &ciborium::Value) -> Result<Handle, DroppedRequest> {
             .map(str::to_string)
     };
 
-    let media = text("media").ok_or_else(|| drop(None, RequestError::MissingField("media")))?;
-    let raw_mode =
-        text("mode").ok_or_else(|| drop(Some(media.clone()), RequestError::MissingField("mode")))?;
-    let mode = AccessMode::parse(&raw_mode)
-        .ok_or_else(|| drop(Some(media.clone()), RequestError::BadMode(raw_mode)))?;
-    let ext = get("ext")
+    let media = text("media");
+    let ext: Vec<String> = get("ext")
         .and_then(|v| v.as_array())
         .map(|a| a.iter().filter_map(|x| x.as_text().map(str::to_string)).collect())
         .unwrap_or_default();
-    Ok(Handle { media, ext, mode })
+    // The name a drop reports under: the media type when there is one,
+    // otherwise the extensions, so a publisher can find the entry either way.
+    let named = media.clone().or_else(|| (!ext.is_empty()).then(|| ext.join(",")));
+
+    // ⛔ **DRAFT 4 §6's at-least-one rule, and it is the whole of `A-112`.**
+    // An entry with neither names nothing openable, so it is dropped — but an
+    // entry with `ext` alone is now CONFORMANT, where DRAFT 3 required `media`
+    // and this decoder refused it.
+    if media.is_none() && ext.is_empty() {
+        return Err(drop(None, RequestError::MissingField("media or ext")));
+    }
+    let raw_mode =
+        text("mode").ok_or_else(|| drop(named.clone(), RequestError::MissingField("mode")))?;
+    let mode = AccessMode::parse(&raw_mode)
+        .ok_or_else(|| drop(named.clone(), RequestError::BadMode(raw_mode)))?;
+    Ok(Open { media, ext, mode })
 }
 
 #[cfg(test)]
@@ -853,28 +1112,46 @@ mod tests {
         let err = Requires::from_entries(&[WORD]).expect_err("an unknown requirement fails closed");
         assert_eq!(err.0, WORD);
 
-        // In `requests.services`: read, held, and not provided. Nothing refuses.
-        let r = AppRequests::decode(&cbor(map(vec![(
-            "services",
-            entity_ecf::Value::Array(vec![entity_ecf::text(WORD), entity_ecf::text("files")]),
-        )])));
-        assert!(r.dropped.is_empty(), "an unknown service is not a drop: {r:?}");
-        assert_eq!(r.services.len(), 2);
-        assert_eq!(r.services[0], Service::Other(WORD.into()));
-        assert!(!r.services[0].is_specified());
-        assert!(!r.services[0].provided_by_this_host(), "unknown ⇒ not provided");
-        // …and the known one beside it is unaffected.
+        // ⭐ Under DRAFT 4 §6 an unrecognized ask is an unrecognized KEY, not
+        // an unrecognized value in a `services` array — so this is the same
+        // rule read one shape over: **reported, never refused.**
+        let r = AppRequests::decode(&cbor(map(vec![
+            (WORD, entity_ecf::Value::Bool(true)),
+            ("files", entity_ecf::Value::Bool(true)),
+        ])));
+        assert!(r.dropped.is_empty(), "an unknown request key is not a drop: {r:?}");
+        assert_eq!(r.unknown, vec![WORD.to_string()], "reported, by name");
+        assert!(!Service::Other(WORD.into()).is_specified());
+        assert!(!Service::Other(WORD.into()).provided_by_this_host(), "unknown ⇒ not provided");
+        // …and the known key beside it is unaffected, which is the half that
+        // says the unknown one was not a refusal.
         assert!(r.declares(&Service::Files));
         assert!(Service::Files.provided_by_this_host());
     }
 
-    /// ⛔ The writer flip's blocker, as the predicate rather than as a memory:
-    /// `datasets` is specified vocabulary this host cannot provide, because
-    /// §2.3 is unbuilt. The two questions must not collapse into one.
+    /// ⭐ **`datasets` is PROVIDED as of increment 6b**, and the three questions
+    /// still must not collapse into one: *is it specified* · *is the shape
+    /// built* · *does anything hand it to the player*. The third was the last
+    /// to become true, and it is the one an app's missing data was about.
+    ///
+    /// ⚠ The predicate is what the arm's own comment documents, so this test
+    /// asserts the ANSWER and `provided_by_this_host`'s arms carry the reason —
+    /// a reader who flips one without the other has a gate telling them.
     #[test]
-    fn datasets_is_specified_and_not_provided_and_those_are_different_questions() {
+    fn datasets_is_specified_and_provided_and_those_are_different_questions() {
         assert!(Service::Datasets.is_specified());
-        assert!(!Service::Datasets.provided_by_this_host(), "§2.3 is not built — say so");
+        assert!(
+            Service::Datasets.provided_by_this_host(),
+            "the player binds a release's datasets as of 6b (`dom::app_assets::mount_pinned`)"
+        );
+        // ⚠ And *built* is a third fact, measured on the module rather than
+        // remembered: the type exists and the adapter maps our shipped index.
+        let (ds, index) = crate::apps::datasets::dataset_for_bundle(
+            "image",
+            &crate::apps::assets::AssetIndex::default(),
+        )
+        .expect("§2.3 is built");
+        assert_eq!(ds.index, Some(index.content_hash));
         assert!(Service::Stream.is_specified(), "§6.1 reserves the word");
         assert!(!Service::Stream.provided_by_this_host());
         for s in [Service::Files, Service::Workspace] {
@@ -903,7 +1180,10 @@ mod tests {
     #[test]
     fn requests_round_trip_through_the_release_encoding() {
         let r = AppRequests {
-            services: vec![Service::Files, Service::Workspace],
+            files: true,
+            workspace: true,
+            // §6.4, and it round-trips like any other key: a mode, not a flag.
+            folder_pick: Some(AccessMode::Write),
             mounts: vec![
                 Mount {
                     name: "music".into(),
@@ -913,11 +1193,14 @@ mod tests {
                 },
                 Mount { name: "out-dir".into(), mode: AccessMode::Write, suggest: None, why: None },
             ],
-            handles: vec![Handle {
-                media: "image/png".into(),
+            opens: vec![Open {
+                media: Some("image/png".into()),
                 ext: vec!["png".into()],
                 mode: AccessMode::Write,
             }],
+            // ⚠ Never encoded, so it must round-trip to EMPTY rather than to
+            // itself — a key we could not read is not re-emitted.
+            unknown: Vec::new(),
             reach: Reach {
                 connect: Some(Origins::Listed(vec!["https://api.example".into()])),
                 media: None,
@@ -932,6 +1215,66 @@ mod tests {
         // Stable bytes: the same asks encode identically, so a release
         // content-addresses the same on every host that mints it.
         assert_eq!(entity_ecf::to_ecf(&encoded), entity_ecf::to_ecf(&r.encode().unwrap()));
+    }
+
+    /// ⛔ **DRAFT 4 §6's shape change, as the three properties that are easy to
+    /// get wrong once `services` is an array no more.**
+    ///
+    /// A named-key map has a failure mode the array did not: **a key present
+    /// with the wrong value.** `services: ["files"]` could only ever be the word
+    /// or not the word; `files: "yes"` is a third state, and reading it as a
+    /// declaration would hand an app a capability on the strength of a
+    /// publisher's typo. The safe direction here is *not a declaration*.
+    #[test]
+    fn a_named_key_declares_only_on_the_value_the_draft_names() {
+        // 1. `true` declares.
+        let yes = AppRequests::decode(&cbor(map(vec![
+            ("files", entity_ecf::Value::Bool(true)),
+            ("workspace", entity_ecf::Value::Bool(true)),
+        ])));
+        assert!(yes.files && yes.workspace);
+
+        // 2. ⛔ Anything else does NOT, in either direction — and `files: false`
+        //    is the same declaration as no `files` key at all (R5).
+        for bad in [
+            entity_ecf::Value::Bool(false),
+            entity_ecf::text("yes"),
+            entity_ecf::Value::Integer(1.into()),
+        ] {
+            let r = AppRequests::decode(&cbor(map(vec![("files", bad.clone())])));
+            assert!(!r.files, "a non-`true` value is not a declaration: {bad:?}");
+            assert!(r.is_nothing(), "…and it asks for nothing: {r:?}");
+        }
+
+        // 3. `folder_pick` is a MODE, so it has the mode rule and not the
+        //    boolean one: an unreadable mode is DROPPED, never narrowed to
+        //    `read`. (The whole module's rule; `B-56` is what will read it.)
+        let pick = AppRequests::decode(&cbor(map(vec![(
+            "folder_pick",
+            entity_ecf::text("write"),
+        )])));
+        assert_eq!(pick.folder_pick, Some(AccessMode::Write));
+        let bad_pick = AppRequests::decode(&cbor(map(vec![(
+            "folder_pick",
+            entity_ecf::text("append"),
+        )])));
+        assert_eq!(bad_pick.folder_pick, None, "not narrowed to read");
+        assert_eq!(bad_pick.dropped.len(), 1);
+        assert_eq!(bad_pick.dropped[0].kind, RequestKind::FolderPick);
+        assert_eq!(bad_pick.dropped[0].why, RequestError::BadMode("append".into()));
+
+        // 4. An unknown key is reported and is NOT an ask — so a release
+        //    carrying only vocabulary we cannot read still reads as asking for
+        //    nothing, which is what a disclosure surface must say about it.
+        let unknown = AppRequests::decode(&cbor(map(vec![(
+            "telepathy",
+            entity_ecf::Value::Bool(true),
+        )])));
+        assert_eq!(unknown.unknown, vec!["telepathy".to_string()]);
+        assert!(unknown.is_nothing(), "unreadable vocabulary is not a declaration");
+        assert!(unknown.dropped.is_empty(), "reported, not dropped");
+        // …and it is never re-emitted: we do not mint a word we could not read.
+        assert_eq!(unknown.encode(), None);
     }
 
     /// Lossy per request, never a refusal — and a drop is **named**, so a
@@ -962,7 +1305,7 @@ mod tests {
                 ]),
             ),
             (
-                "handles",
+                "opens",
                 entity_ecf::Value::Array(vec![
                     map(vec![
                         ("media", entity_ecf::text("text/plain")),
@@ -971,15 +1314,24 @@ mod tests {
                     map(vec![("media", entity_ecf::text("text/csv"))]),
                 ]),
             ),
+            // ⭐ DRAFT 3's own key name, now unrecognized vocabulary. It is
+            // REPORTED rather than silently ignored — which is the difference
+            // between a host that can say *"this release asked for something I
+            // do not understand"* and one that just drops it. (Nothing
+            // published carries `requests` yet, so this is hygiene rather than
+            // a migration: there is no deployed `handles` to read.)
+            ("handles", entity_ecf::Value::Array(vec![])),
         ]);
         let r = AppRequests::decode(&cbor(v));
+
+        assert_eq!(r.unknown, vec!["handles".to_string()], "the old key is reported by name");
 
         assert_eq!(r.mounts.len(), 1, "the good mount survives the four bad ones: {r:?}");
         assert_eq!(r.mounts[0].name, "music");
         assert!(r.mount("docs").is_none(), "a mount we could not read is not a mount");
 
-        assert_eq!(r.handles.len(), 1);
-        assert_eq!(r.handles[0].media, "text/plain");
+        assert_eq!(r.opens.len(), 1);
+        assert_eq!(r.opens[0].media.as_deref(), Some("text/plain"));
 
         assert_eq!(r.dropped.len(), 5);
         assert_eq!(r.dropped[0].why, RequestError::BadMode("append".into()));
@@ -987,7 +1339,7 @@ mod tests {
         assert!(matches!(r.dropped[1].why, RequestError::BadSlotName(_)));
         assert_eq!(r.dropped[2].why, RequestError::MissingField("mode"));
         assert_eq!(r.dropped[3].why, RequestError::NotAMap);
-        assert_eq!(r.dropped[4].kind, RequestKind::Handle);
+        assert_eq!(r.dropped[4].kind, RequestKind::Open);
         assert_eq!(r.dropped[4].why, RequestError::MissingField("mode"));
     }
 
@@ -1063,7 +1415,7 @@ mod tests {
         };
         let (req, gaps) = AppRequests::from_legacy_entry(&entry);
         assert!(gaps.is_empty());
-        assert_eq!(req.services, [Service::Files, Service::Workspace]);
+        assert!(req.files && req.workspace, "{req:?}");
         assert_eq!(req.reach, entry.reach, "reach moves verbatim — §7's shape did not change");
         assert!(req.mounts.is_empty(), "x-mounts is not on the deployed entry (B-57)");
 
@@ -1090,12 +1442,18 @@ mod tests {
 
     /// ⏳ `x-opens` → §6.3, **against the bytes the only declarer in the corpus
     /// actually ships** (`entity-apps` `3b3b9a7f`, `apps/player`) — not against
-    /// a shape we imagined for it. The third entry is the finding: `media` is
-    /// required by §6.3 and optional in the deployed key, so an
-    /// extension-only declaration is dropped rather than given an invented
-    /// media type.
+    /// a shape we imagined for it.
+    ///
+    /// ✅✅ **ALL THREE entries map now, and the third one is `A-112` closing.**
+    /// This test was `…_maps_except_for_its_extension_only_entry` and asserted
+    /// a **drop**: DRAFT 3 made `media` required while the deployed key had it
+    /// optional, so `{ ext: ["m3u","m3u8"], as: "view" }` had no spelling and we
+    /// refused to invent one (`m3u` has two plausible media types, and §7 says
+    /// *declared, never derived*). DRAFT 4 §6 makes it **`media` or `ext`, at
+    /// least one** — so the publisher's own declaration is now readable as
+    /// written, which is what we asked for and what we got.
     #[test]
-    fn the_only_x_opens_in_the_corpus_maps_except_for_its_extension_only_entry() {
+    fn the_only_x_opens_in_the_corpus_maps_IN_FULL_including_its_extension_only_entry() {
         let declared: serde_json::Value = serde_json::from_str(
             r#"[
               { "ext": ["mp3","m4a","flac"], "media": "audio/*", "as": "view" },
@@ -1104,20 +1462,36 @@ mod tests {
             ]"#,
         )
         .unwrap();
-        let (handles, dropped) = handles_from_legacy_opens(Some(&declared));
+        let (opens, dropped) = opens_from_legacy_opens(Some(&declared));
 
-        assert_eq!(handles.len(), 2);
-        assert_eq!(handles[0].media, "audio/*");
-        assert_eq!(handles[0].ext, ["mp3", "m4a", "flac"]);
-        assert_eq!(handles[0].mode, AccessMode::Read, "as: view is read, never write");
-        assert_eq!(handles[1].media, "video/*");
+        assert_eq!(opens.len(), 3, "all three, not two: {opens:?}");
+        assert_eq!(opens[0].media.as_deref(), Some("audio/*"));
+        assert_eq!(opens[0].ext, ["mp3", "m4a", "flac"]);
+        assert_eq!(opens[0].mode, AccessMode::Read, "as: view is read, never write");
+        assert_eq!(opens[1].media.as_deref(), Some("video/*"));
 
-        // ⛔ The one that does not map, named by its extensions so a publisher
-        // can find the entry.
-        assert_eq!(dropped.len(), 1);
-        assert_eq!(dropped[0].why, RequestError::MissingField("media"));
-        assert_eq!(dropped[0].named.as_deref(), Some("m3u,m3u8"));
-        assert_eq!(dropped[0].kind, RequestKind::Handle);
+        // ⭐ The entry that used to be dropped. `media` is `None` — **not an
+        // invented type** — and the extensions are carried as the publisher
+        // wrote them.
+        assert_eq!(opens[2].media, None, "no media type was invented for it");
+        assert_eq!(opens[2].ext, ["m3u", "m3u8"]);
+        assert_eq!(opens[2].mode, AccessMode::Read);
+        assert!(dropped.is_empty(), "nothing is dropped any more: {dropped:?}");
+
+        // …and it is REACHABLE, which is the half that would have made `A-112`
+        // a silent no-op: a host that only ever asks by media type would read
+        // this declaration, store it, and never match it.
+        let by_ext = AppRequests { opens: opens.clone(), ..AppRequests::NOTHING };
+        assert_eq!(by_ext.opens_for_ext("m3u").len(), 1, "an ext-only entry matches on ext");
+        assert!(by_ext.opens_for_media("audio/x-mpegurl").is_empty(), "and on no media type");
+
+        // ⛔ The floor is unchanged: an entry naming NEITHER is still dropped.
+        let neither: serde_json::Value =
+            serde_json::from_str(r#"[{ "as": "view" }]"#).unwrap();
+        let (none_ok, none_dropped) = opens_from_legacy_opens(Some(&neither));
+        assert!(none_ok.is_empty());
+        assert_eq!(none_dropped[0].why, RequestError::MissingField("media or ext"));
+        assert_eq!(none_dropped[0].kind, RequestKind::Open);
 
         // `as: edit` is the write half of the same vocabulary, and an `as` we
         // do not know is a drop rather than a guess.
@@ -1127,16 +1501,58 @@ mod tests {
                 { "media": "text/html" }]"#,
         )
         .unwrap();
-        let (h, d) = handles_from_legacy_opens(Some(&other));
+        let (h, d) = opens_from_legacy_opens(Some(&other));
         assert_eq!(h.len(), 1);
         assert_eq!(h[0].mode, AccessMode::Write);
         assert_eq!(d[0].why, RequestError::BadMode("append".into()));
         assert_eq!(d[1].why, RequestError::MissingField("as"));
 
-        // An app with no `x-opens` declares no handles, which is every other
+        // An app with no `x-opens` declares no `opens`, which is every other
         // app in the corpus.
-        assert_eq!(handles_from_legacy_opens(None).0.len(), 0);
-        assert_eq!(handles_from_legacy_opens(Some(&serde_json::Value::Null)).1.len(), 0);
+        assert_eq!(opens_from_legacy_opens(None).0.len(), 0);
+        assert_eq!(opens_from_legacy_opens(Some(&serde_json::Value::Null)).1.len(), 0);
+    }
+
+    /// ⏳ `x-mounts` → §6.2. ⚠ **Zero declarers in the corpus**, so this is
+    /// built against §8's stated shape and against the failure directions that
+    /// matter: a mount whose `mode` is missing or unreadable is **dropped**, and
+    /// `suggest` is carried as written and never read as a path.
+    #[test]
+    fn the_deployed_x_mounts_shape_maps_and_an_unreadable_mode_is_dropped_not_narrowed() {
+        let declared: serde_json::Value = serde_json::from_str(
+            r#"[
+              { "name": "music", "suggest": "Music", "mode": "read",   "why": "to play your library" },
+              { "name": "notes",                     "mode": "write" },
+              { "name": "logs",                      "mode": "append" },
+              { "name": "cache" },
+              { "name": "Not A Slot",                "mode": "read" },
+              { "suggest": "Music",                  "mode": "read" }
+            ]"#,
+        )
+        .unwrap();
+        let (mounts, dropped) = mounts_from_legacy_mounts(Some(&declared));
+
+        assert_eq!(mounts.len(), 2);
+        assert_eq!(mounts[0].name, "music");
+        assert_eq!(mounts[0].mode, AccessMode::Read);
+        assert_eq!(mounts[0].suggest.as_deref(), Some("Music"));
+        assert_eq!(mounts[0].why.as_deref(), Some("to play your library"));
+        assert_eq!(mounts[1].mode, AccessMode::Write);
+        assert!(mounts[1].suggest.is_none() && mounts[1].why.is_none());
+
+        // ⛔ Four drops, each naming whose problem it is — and NONE of them
+        // produced a mount with a mode nobody declared.
+        assert_eq!(dropped.len(), 4);
+        assert_eq!(dropped[0].why, RequestError::BadMode("append".into()));
+        assert_eq!(dropped[1].why, RequestError::MissingField("mode"));
+        assert_eq!(dropped[2].why, RequestError::BadSlotName("Not A Slot".into()));
+        assert_eq!(dropped[3].why, RequestError::MissingField("name"));
+        assert!(dropped.iter().all(|d| d.kind == RequestKind::Mount));
+        assert!(!mounts.iter().any(|m| m.name == "logs" || m.name == "cache"));
+
+        // No declaration is no mounts — every app in the corpus today.
+        assert_eq!(mounts_from_legacy_mounts(None).0.len(), 0);
+        assert_eq!(mounts_from_legacy_mounts(Some(&serde_json::Value::Null)).1.len(), 0);
     }
 
     /// One mode vocabulary for mounts and handles (§8). The gate is that the
@@ -1152,29 +1568,29 @@ mod tests {
         assert!(AccessMode::Write.may_write());
     }
 
-    /// §6.3: *a host builds Open with from handles, and the app's own picker
+    /// §6.3: *a host builds Open with from `opens`, and the app's own picker
     /// accepts from the same list* — one declaration, both directions.
     #[test]
     fn open_with_and_the_apps_own_picker_read_one_list() {
         let r = AppRequests {
-            handles: vec![
-                Handle {
-                    media: "image/png".into(),
+            opens: vec![
+                Open {
+                    media: Some("image/png".into()),
                     ext: vec!["png".into()],
                     mode: AccessMode::Read,
                 },
-                Handle {
-                    media: "image/png".into(),
+                Open {
+                    media: Some("image/png".into()),
                     ext: vec!["PNG".into()],
                     mode: AccessMode::Write,
                 },
             ],
             ..AppRequests::NOTHING
         };
-        let both = r.handles_for_media("image/png");
-        assert_eq!(both.len(), 2, "two declarations of one media type are two handles");
+        let both = r.opens_for_media("image/png");
+        assert_eq!(both.len(), 2, "two declarations of one media type are two entries");
         assert!(both.iter().any(|h| h.mode.may_write()));
-        assert!(r.handles_for_media("image/jpeg").is_empty());
+        assert!(r.opens_for_media("image/jpeg").is_empty());
         // ⚠ Extensions are carried as written — not lowercased, not stripped.
         assert_eq!(both[1].ext, ["PNG"]);
     }

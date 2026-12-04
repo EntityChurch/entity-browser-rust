@@ -81,16 +81,21 @@ pub struct Chip {
 /// a coarse chip with **no** entries is omitted, and when only **one** coarse
 /// chip survives the row is dropped entirely (a single chip beside "All" filters
 /// nothing — it is chrome claiming to be a control).
+///
+/// ⚠ **Takes `(set, category)` rather than a catalog entry**, because the fold
+/// depends on exactly those two values and they are all §2.4's catalog entry
+/// carries ([`crate::apps::launcher`]). Keyed to the deployed `AppEntry` this
+/// function would have had to be written twice during the cutover.
 pub fn chips_for<'a, I>(entries: I) -> Vec<Chip>
 where
-    I: IntoIterator<Item = (&'a str, &'a AppEntry)>,
+    I: IntoIterator<Item = (&'a str, Option<&'a str>)>,
 {
     let mut counts: Vec<(&'static str, usize)> =
         COARSE_ORDER.iter().map(|k| (*k, 0usize)).collect();
     let mut total = 0usize;
-    for (set, entry) in entries {
+    for (set, category) in entries {
         total += 1;
-        let key = coarse_for(set, entry.category.as_deref());
+        let key = coarse_for(set, category);
         if let Some(slot) = counts.iter_mut().find(|(k, _)| *k == key) {
             slot.1 += 1;
         }
@@ -152,14 +157,14 @@ pub fn passes(selected: &str, set: &str, category: Option<&str>) -> bool {
 #[allow(dead_code)]
 pub fn fine_labels_in<'a, I>(entries: I, coarse: &str) -> Vec<String>
 where
-    I: IntoIterator<Item = (&'a str, &'a AppEntry)>,
+    I: IntoIterator<Item = (&'a str, Option<&'a str>)>,
 {
     let mut out: Vec<String> = Vec::new();
-    for (set, entry) in entries {
-        if coarse_for(set, entry.category.as_deref()) != coarse {
+    for (set, category) in entries {
+        if coarse_for(set, category) != coarse {
             continue;
         }
-        if let Some(c) = entry.category.as_deref().filter(|c| !c.is_empty()) {
+        if let Some(c) = category.filter(|c| !c.is_empty()) {
             if !out.iter().any(|s| s == c) {
                 out.push(c.to_string());
             }
@@ -179,6 +184,12 @@ mod tests {
             category: category.map(str::to_string),
             ..Default::default()
         }
+    }
+
+    /// A deployed entry as the `(set, category)` pair the fold takes — the two
+    /// values a §2.4 catalog entry carries too.
+    fn cat<'a>(set: &'a str, e: &'a AppEntry) -> (&'a str, Option<&'a str>) {
+        (set, e.category.as_deref())
     }
 
     /// The fold, checked against the eleven fine labels the shipped corpus
@@ -234,7 +245,7 @@ mod tests {
     fn a_selection_with_no_chip_degrades_to_showing_everything() {
         let vm = entry("alpine", Some("virtual-machine"));
         let tool = entry("notes", Some("utility"));
-        let chips = chips_for([(paths::APPS_SET, &vm), (paths::APPS_SET, &tool)]);
+        let chips = chips_for([cat(paths::APPS_SET, &vm), cat(paths::APPS_SET, &tool)]);
         assert!(
             !chips.iter().any(|c| c.key == OTHER),
             "nothing feeds `other` here, so its chip is not drawn"
@@ -264,7 +275,7 @@ mod tests {
         assert_eq!(coarse_for(paths::APPS_SET, Some("holography")), OTHER);
         assert_eq!(coarse_for(paths::APPS_SET, None), OTHER);
         let e = entry("x", Some("holography"));
-        let chips = chips_for([(paths::APPS_SET, &e), (paths::GAMES_SET, &e)]);
+        let chips = chips_for([cat(paths::APPS_SET, &e), cat(paths::GAMES_SET, &e)]);
         assert!(chips.iter().any(|c| c.key == OTHER && c.count == 1));
         assert!(passes(ALL, paths::APPS_SET, Some("holography")));
         assert!(passes(OTHER, paths::APPS_SET, Some("holography")));
@@ -278,9 +289,9 @@ mod tests {
         let synth = entry("synth", Some("audio"));
         let radio = entry("radio", Some("audio"));
         let chips = chips_for([
-            (paths::GAMES_SET, &cards),
-            (paths::APPS_SET, &synth),
-            (paths::APPS_SET, &radio),
+            cat(paths::GAMES_SET, &cards),
+            cat(paths::APPS_SET, &synth),
+            cat(paths::APPS_SET, &radio),
         ]);
         let keys: Vec<&str> = chips.iter().map(|c| c.key).collect();
         assert_eq!(keys, vec![ALL, GAMES, MUSIC], "art/tools/other are empty");
@@ -296,7 +307,7 @@ mod tests {
     fn a_single_category_renders_no_chip_row_at_all() {
         let a = entry("war", Some("cards"));
         let b = entry("chess", Some("strategy"));
-        assert!(chips_for([(paths::GAMES_SET, &a), (paths::GAMES_SET, &b)]).is_empty());
+        assert!(chips_for([cat(paths::GAMES_SET, &a), cat(paths::GAMES_SET, &b)]).is_empty());
         assert!(chips_for(std::iter::empty()).is_empty());
     }
 
@@ -319,10 +330,10 @@ mod tests {
         let cards2 = entry("solitaire", Some("cards"));
         let audio = entry("radio", Some("audio"));
         let all = [
-            (paths::GAMES_SET, &cards),
-            (paths::GAMES_SET, &strat),
-            (paths::GAMES_SET, &cards2),
-            (paths::APPS_SET, &audio),
+            cat(paths::GAMES_SET, &cards),
+            cat(paths::GAMES_SET, &strat),
+            cat(paths::GAMES_SET, &cards2),
+            cat(paths::APPS_SET, &audio),
         ];
         assert_eq!(fine_labels_in(all, GAMES), vec!["cards", "strategy"]);
         assert_eq!(fine_labels_in(all, MUSIC), vec!["audio"]);

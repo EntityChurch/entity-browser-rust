@@ -327,8 +327,25 @@ pub struct AssetSource {
     /// The publisher's origin, when it is not this profile's own tree. `None`
     /// means answer from the local tree only.
     pub origin: Option<String>,
-    /// The bundle names the catalog entry declares.
-    pub bundles: Vec<String>,
+    /// The declared bundles, **each carrying how its index is named**
+    /// ([`crate::apps::datasets::IndexBinding`]).
+    ///
+    /// ⏳ `LegacyPointer` off a deployed catalog entry — a tree path, which can
+    /// move under a reader, so it needs a currency check per launch.
+    /// `Pinned` off a release's §2.3 `datasets` — a content hash, which cannot
+    /// go stale, so it needs none. **That difference is the whole of increment
+    /// 5's "one row of the migration table is a DELETION"**, and it reaches the
+    /// player here.
+    pub bundles: Vec<crate::apps::datasets::BundleBinding>,
+}
+
+impl AssetSource {
+    /// The declared bundle **names** — what [`admit`] checks a request against
+    /// and what `init` advertises. Derived rather than stored beside the
+    /// bindings: two lists that must agree are a list and a liability.
+    pub fn names(&self) -> Vec<String> {
+        self.bundles.iter().map(|b| b.name.clone()).collect()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -618,6 +635,53 @@ mod tests {
         assert_eq!(admit(&declared, Some("guest"), Some("../etc/passwd")), Err(Refusal::BadKey));
         assert_eq!(admit(&declared, Some("guest"), None), Err(Refusal::BadKey));
         assert_eq!(admit(&[], Some("guest"), Some("fs.json")), Err(Refusal::NotDeclared));
+    }
+
+    /// ⭐ **Admission is checked against the SOURCE's own names, from either
+    /// shape.** `AssetSource::names()` is derived from the bindings rather than
+    /// stored beside them, which is what makes *"the app may ask for this"* and
+    /// *"here is where its index lives"* unable to disagree — two lists that
+    /// must agree are a list and a liability.
+    #[test]
+    fn a_sources_names_are_what_admission_checks_whichever_shape_bound_them() {
+        use crate::apps::datasets::{BundleBinding, IndexBinding};
+        let pinned = AssetSource {
+            apps_peer: "2KPub".into(),
+            set: "apps".into(),
+            app_id: "radio".into(),
+            origin: None,
+            bundles: vec![BundleBinding {
+                name: "stations".into(),
+                index: IndexBinding::Pinned(entity_hash::Hash::compute("x", b"i")),
+            }],
+        };
+        let legacy = AssetSource {
+            bundles: vec![BundleBinding {
+                name: "stations".into(),
+                index: IndexBinding::LegacyPointer {
+                    peer: "2KPub".into(),
+                    set: "apps".into(),
+                    id: "radio".into(),
+                    bundle: "stations".into(),
+                },
+            }],
+            ..pinned.clone()
+        };
+        // The same declaration either way — which is the point: the shape the
+        // index was named by changes the host's fetch, never what the app may
+        // ask for.
+        for src in [&pinned, &legacy] {
+            assert_eq!(src.names(), vec!["stations".to_string()]);
+            assert_eq!(admit(&src.names(), Some("stations"), Some("list.m3u")), Ok(()));
+            assert_eq!(
+                admit(&src.names(), Some("guest"), Some("list.m3u")),
+                Err(Refusal::NotDeclared)
+            );
+        }
+        // …and only one of them has a currency question (increment 5's
+        // deletion), which is the whole difference the player branches on.
+        assert!(!pinned.bundles[0].index.needs_currency_check());
+        assert!(legacy.bundles[0].index.needs_currency_check());
     }
 
     #[test]

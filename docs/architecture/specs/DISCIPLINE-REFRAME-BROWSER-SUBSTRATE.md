@@ -2977,12 +2977,190 @@ these shipped in this repo.
   in a handoff.
   *Per-diff question:* **this diff moves a stored or published shape — list what the old shape
   declared, and name the field each declaration lands in on the other side.**
-  ⚠ Candidate, not a discipline: one instance, and it was caught before any code shipped (the wrong
-  step was in a committed plan and a handoff, not in a release). The adjacent shape to watch for is
-  the same error on a *reader* rollover rather than a writer flip. Second instance in either shape
-  promotes it.
-  [`src/apps/requests.rs`, `src/apps/release.rs`, `B-62` increment 3, `B-55`, `B-57`, `A-112`,
-  `entity-apps` `3b3b9a7f`, `PROPOSAL-APP-CONVENTION-APPLICATION` DRAFT 3 §6/§8]
+  ⭐⭐ **Refinement, earned the same day by the operator reading the report (2026-11-03):** when you
+  name the gap, say whether it is the **mechanism** or the **shape**, because they schedule
+  differently and the words are easy to swap. Our one blocking row was written up as
+  *"`x-assets` → `datasets`: not built"* — and the operator caught it immediately, because the VM
+  apps have served guest images out of asset bundles since September. The mechanism has shipped all
+  along (`apps::assets`, five apps, `dom::app_assets`, a currency trigger); what is missing is
+  §2.3's **vocabulary** (`datasets` on the release, `app/application/dataset-index`, with fields our
+  index does not carry). ⇒ **adapter, not subsystem** — a day, not a sprint. *"We do not support
+  datasets"* and *"we do not support app data"* are different sentences, and only the second one is
+  alarming; writing the first and meaning the second costs the reader a wrong decision about scope.
+  **AP56's shape, one layer up:** a fact filed under the wrong heading.
+  ⭐⭐ **Second refinement, earned by building that row (2026-11-04, `B-62` increment 5): the answer
+  has a THIRD value, and a row can DELETE a check rather than rename a key.**
+  - **Mechanism · shape · wire.** With §2.3's vocabulary built, `datasets` is still *not provided* —
+    and now for neither of the first two reasons: nothing hands a release's datasets to the player,
+    because the launcher is still wired from the deployed catalog entry. **Three sentences, one
+    predicate:** *we do not support app data* · *we do not support datasets* · *nothing connects the
+    two things we have built*. A gap report that does not say which one invites the reader to pick.
+  - ⭐ **One row of the table was a deletion.** `x-assets` names its index by a **tree path** — a
+    mutable pointer, so `ForeignArtifact::AppAssetIndex` and one currency check per bundle per
+    launch. §2.3 names it by a **content hash on the release**, which is immutable under R2, so the
+    §2.3 side has **no currency trigger at all** and a `ForeignArtifact` variant for it would be the
+    exact mistake increment 4a refused for a release. ⇒ **When you check "does the field exist on the
+    other side", also ask what the move does to the checks AROUND the field** — a rename that turns a
+    pointer into a hash retires a whole state machine, and that is an easier thing to carry forward by
+    accident than to notice.
+  - ⚠ **And the per-diff question has a level below the key: a value may not map even when the key
+    does.** §2.3's `dataset-name` is narrower than our `x-assets` bundle name (no `.`, no `_`), so
+    the conversion refuses rather than rewrites — a renamed dataset is a different dataset. Measured
+    before relying on it: all **13** bundle names across the 5 declaring apps are valid dataset names
+    at `entity-apps` `d263c2f9`, gated as a census so a sixth declarer that is not cannot pass
+    silently.
+  ⭐⭐ **Third refinement, earned by the READER (2026-11-04, `B-62` increment 6b): the thing the new
+  shape cannot express may be something the HOST invented — and the host's own groupings key durable
+  state.**
+  - §8's table has a row *"sets `games`/`apps` as path segments"* whose right-hand column is
+    **blank**, and five increments of the cutover walked past it, because every earlier question was
+    about a *publisher's* declaration. This one is ours: the set is decided by
+    `apps::paths::set_for_type` from the publisher's `type`, §8 splits `type` into `category`
+    (presentation) + `payload_kind` (runtime), and **both slots are already occupied** — so a minted
+    release cannot say *this is a game*.
+  - ⛔ **And it was load-bearing twice**: the Games chip (whose written rule is *set wins over
+    category, deliberately*) and **every path a person's own state hangs off** (save · backups ·
+    workspace prefix · window size key are keyed `{set}/{id}`). A regrouping therefore moves state —
+    R8's failure arriving through a door nobody had drawn.
+  - ⇒ **The per-diff question gains a second pass: list what the old shape declared, then list what
+    the HOST derived from it and what that derivation keys.** The second list is the one nobody
+    writes down, because it is not in anybody's spec.
+  - ⚠ The tempting fix is the trap: `category` happens to partition this corpus exactly (the five
+    game-ish words hold precisely the 17 `canvas-game` entries at `d263c2f9`), so a fold *looks*
+    free — and would re-sort a person's apps, and their save paths, the day a publisher renames one.
+    §7's *declared, never derived*, one axis over. Routed as `A-113`; the host-side answer
+    (`apps::launcher::set_for_release`) keeps the set a **deployed catalog in this profile** filed
+    the app under, which is exactly the cohort that has state, and degrades **visibly** for new
+    profiles rather than silently.
+  ⚠ Candidate, not a discipline — but **three refinements in two days, and the reader's instance is
+  the first that reached a shipped surface.** The promotion condition stated in the second
+  refinement (*"the same error on a reader rollover"*) is now met in spirit: it was a reader that
+  found this one. Held at candidate on a technicality — nothing shipped broken, because the gap was
+  found by building the reader rather than by a person losing a save — and a fourth instance makes
+  it **D28** without further argument.
+  [`src/apps/requests.rs`, `src/apps/release.rs`, `src/apps/datasets.rs`, `src/apps/launcher.rs`,
+  `B-62` increments 3 · 5 · 6b, `B-55`, `B-57`, `A-112`, `A-113`,
+  `entity-apps` `3b3b9a7f` and `d263c2f9`,
+  `PROPOSAL-APP-CONVENTION-APPLICATION` DRAFT 3 §2.3/§6/§8]
+
+- **AP75 — A byte-scanning parser that slices a `&str` at a COMPUTED offset panics on the first
+  multi-byte character. Compare bytes, or the renderer dies on an accented letter.**
+  `script_pin::tag_name_at` asked *"does a `script`/`style` tag open here"* by slicing
+  `doc[at + 1 .. at + 1 + name.len()]` — an offset from arithmetic, not from a delimiter it had just
+  matched. Any `<` whose next six bytes end inside a multi-byte character took the **whole renderer**
+  down with `byte index N is not a char boundary`: **`<p>Café` is enough.**
+  ⛔⛔ **What made it serious is where it ran.** The scanner derives the pinned `script-src` policy,
+  so it runs on the **render path** for every app the launcher opens — and `render_player` has
+  already cleared the container by then, so the window came up **empty, with nothing said**
+  (`D13`'s frozen-app shape, reached from an app document containing an ordinary accented letter).
+  It had been one character away since the pinned policy shipped, on **both** arms: a legacy bundle
+  pins by hash too.
+  ⚠ **Why no gate caught it:** every other slice in that scanner indexes from an ASCII delimiter it
+  just matched (`<`, `>`, a lowercased `find`), so they are boundary-safe by construction and the
+  file reads as careful. The corpus is ASCII-heavy enough that 55 real bundles never hit it, and
+  every fixture in the suite was ASCII — **the test data shared the bug's blind spot**.
+  ⭐ Found by a fixture written for something else: the §2 reader's e2e document happened to contain
+  a `§`. ⇒ **put a non-ASCII character in every document fixture you own**, and say in the fixture
+  why it is there, or the next person trims it.
+  *Enforcement:* `a_multibyte_character_after_a_tag_does_not_panic_the_scanner` — 2/3/4-byte
+  characters at every offset the six-byte window can straddle, plus `<p>Café`; falsifiable by
+  restoring the `&str` slice, which panics rather than fails. And the general form, which is the
+  part to carry: **a `&str` index is a boundary assertion.** `s[a..b]` where either endpoint is
+  arithmetic is an unchecked claim about UTF-8; `s.as_bytes()[a..b]` with
+  `<[u8]>::eq_ignore_ascii_case` makes the same comparison and cannot panic.
+  *Per-diff question:* **this diff indexes a string — is every endpoint a delimiter the code just
+  found, or is one of them arithmetic?**
+  [`src/script_pin.rs`, `B-62` increment 6b, `B-71`, `tests/e2e_worker.rs`
+  `a_release_read_app_runs_on_the_direct_arm`, `src/views/games/fixtures/release_probe.html`]
+
+- **AP76 — A capability is denied only when EVERY mechanism that delivers it is denied. A refusal
+  established for one vector, written down as the capability, is a hole with a safety claim on top
+  of it.**
+  `src/app_reach.rs`'s **"what is NOT enforced here"** section — the one place a reader goes to find
+  holes — said `links` was *"denied today by structure rather than by this policy"*. `links` is two
+  mechanisms wearing one word:
+
+  | the vector | what governs it | was it denied? |
+  |---|---|---|
+  | open an outside page in a **new** browsing context | `sandbox`'s `allow-popups`, which no tier grants | ✅ yes, by structure |
+  | navigate **this frame** to an outside page | the **embedder's** `frame-src`, which the browser delivery did not have | ⛔ **no — wide open** |
+
+  So `location = "https://outside/?" + data` was an outbound channel for every embedded app with
+  `Reach::DENY` in force, every ordinary road (`connect-src`, `img-src`, …) shut, and no violation
+  anywhere. **Measured live in both engines before it was closed**: an app granted nothing reached an
+  ungranted origin, while its `fetch` to that same origin was blocked.
+  ⚠ **Nothing was careless, and that is the point.** The mechanism named was real, the denial named
+  was real, and the sentence was written by someone deliberately auditing for gaps. The failure is
+  structural: **the capability was the unit of the claim, and the mechanism was the unit of the
+  evidence.**
+  ⭐ **Second instance in two days, which is what promotes it** — DRAFT 3 amendment 1 was the same
+  shape one capability over: `eval` was reported as denied off the absence of `'unsafe-eval'`, while
+  a script assembled from a string ran anyway. Two capabilities, two mechanism-shaped blind spots,
+  both in a module whose whole job is to say what is granted.
+  ⚠ **And it recurs in feature DETECTION, not only in denial** — same session, measured: Firefox has
+  `FileSystemDirectoryHandle`, `createWritable` and the directory iterator, and **no picker at all**,
+  so a check on the handle types reports *"we can do folders"* and is **wrong about whose folders**.
+  ⇒ detect the **mechanism you need** (`showDirectoryPicker`), never the capability's furniture.
+  *Enforcement:* `app_reach::tests::both_deliveries_agree_on_the_frame_navigation_boundary` (equality,
+  not compatibility) · `the_browser_page_policy_carries_only_the_navigation_boundary` ·
+  `the_navigation_boundary_admits_every_frame_surface_this_host_mounts` — all three falsified (a
+  second directive reds one; removing the tag reds all three) · `csp-probe` arms `N1`–`N4`, where
+  `N1` is a control that must **succeed at exfiltrating** or the run is measuring the rig.
+  *Per-diff question:* **this diff says a capability is denied — list the mechanisms that deliver it,
+  and name the enforcement point for each. If one has no enforcement point, the capability is
+  granted.**
+  [`src/app_reach.rs`, `index.html`, `tools/e2e/csp-probe/`, `ROUTING-2026-11-04-d-entity-system-architecture-…`,
+  `ROUTING-2026-11-04-b-entity-system-architecture-…` §2]
+
+- **AP77 — A check keyed on an IDENTIFIER rather than on a ROLE goes blind the day the identifier
+  moves, and prints byte-identically to a clean run. Renaming a type tag silently un-covers every
+  `==` against it.**
+  `publish --verify`'s closure arms are `if entity.entity_type == SOME_TYPE`. `B-62` increment 5
+  renamed `app/app-asset-index` to §2.3's `app/application/dataset-index` — a deliberate, reviewed,
+  spec-driven rename. The arm keyed on the old tag **kept compiling, kept running, and stopped being
+  true of anything.** So after the writer flip (increment 6c), deleting a file that a dataset index
+  DECLARES made `--verify` report *"every pointer resolves and every body hashes to its address"* and
+  **exit 0** — a published tree that is broken and says it is clean, which is the one outcome that
+  verb exists to prevent.
+  ⚠ **Nothing in the toolchain can see it.** `==` against a `&'static str` is valid code whose truth
+  value moved; there is no unused-variant warning, no `#[non_exhaustive]`, no clippy lint, and the
+  diff that caused it does not mention the file that broke. **It was found by a gate going quiet** —
+  an existing, passing, falsified gate that stopped failing when it should have.
+  ⭐ **The ecosystem standard already carries the same sentence one domain over**, which is what
+  makes this a pattern rather than an incident: *"any scanner of yours keyed to a PATH rather than to
+  a counterpart goes blind the day a counterpart moves, and prints byte-identically to a clean
+  scan"* (`AGENTS-STANDARD.md`, the outbox watermark). Two instances, two domains, identical shape.
+  ⇒ **the fix is not "add the arm" — it is a CENSUS behind the `==`.** Enumerate the roles, derive
+  the population from reality rather than from the code's own list, and require every member to be
+  classified.
+  *Enforcement:* `content_site::publish::tests::every_projected_entity_type_is_either_verified_or_
+  declared_closureless` — it walks a **real projection** carrying every axis, decodes every body at
+  its content address, and requires each tag to be in `PROJECTED_TYPES_WITH_A_VERIFY_ARM` or
+  `PROJECTED_TYPES_THAT_DECLARE_NO_CLOSURE`. It does **not** ask the code what it covers, which is
+  why the rename cannot fool it. Falsified by re-enacting the exact rename: red, naming the type.
+  Anti-vacuity is asserted twice (the projection must be non-trivial, and both lists must be
+  exercised by it).
+  ⚠ **Writing the census found three types nobody had classified** (`system/peer`,
+  `system/peer/published-root`, `system/signature`) — so the population was already wider than any
+  reader believed, which is the second half of the finding.
+  *Per-diff question:* **this diff renames or adds an identifier that something matches on — what
+  matches on it, and is the match's population DERIVED or LISTED? A listed population is a check
+  that will go quiet.**
+  [`src/content_site/publish.rs`, `src/apps/datasets.rs`, `src/apps/release.rs`, `B-62` increment 6c]
+
+> ⭐ **A third shape keeps arriving beside these two and is NOT yet an anti-pattern — recorded as a
+> candidate so the next instance promotes it rather than re-deriving it: the intersection of a
+> vendor's two deliveries is a surface, and nobody owns it.** Four instances now, all in the app
+> frame's policy: the desktop shell silently revoking **six** capabilities the floor grants
+> (2026-11-01) · `frame-src` present on the desktop and absent in the browser, so one delivery was
+> exfiltration-capable and the other was not (`AP76`, above) · a shipped worker needing a
+> per-release origin, which is a registered scheme on the desktop and a wildcard subdomain in the
+> browser (`A-114`, `B-73`) · and `local/files`, which the desktop backend could host today and the
+> WASM target cannot compile (`B-75`). ⚠ **Each was found by comparing two files no compiler reads
+> together.** The candidate rule is *when two deliveries of one product configure the same
+> mechanism, assert they are EQUAL and let a difference be a deliberate, reasoned change* — which is
+> what `both_deliveries_agree_on_the_frame_navigation_boundary` now does for one directive. It is
+> **applied, not claimed to generalize**, per the promotion ladder.
 
 ---
 

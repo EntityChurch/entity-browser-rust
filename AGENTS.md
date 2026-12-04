@@ -54,9 +54,14 @@ D12–D16 here are ours, earned on our own bugs.
   prefix. ⚠ The converse is half the rule: an uncovered read is **not** automatically a
   defect); candidates at D17, D18, D22. **Every entry carries its own ratification terms,
   enforcement points and converse — read the entry, never this line.** The per-diff review
-  questions (nine + 5b), anti-pattern catalog AP1–AP74 (AP54–AP56 live in this file;
-  AP57–AP74 in the charter — **AP74**: a cutover is safe only once the new shape can express every
-  declaration the old one carried; count declarations, not types).
+  questions (nine + 5b), anti-pattern catalog AP1–AP77 (AP54–AP56 here; AP57–AP77 in the
+  charter — **AP74**: a cutover is safe only once the new shape can express every declaration
+  the old one carried — count declarations, **and what the HOST derived from them**; **AP75**:
+  slicing a `&str` at a *computed* offset panics on the first multi-byte character; **AP76**: a
+  capability is denied only when EVERY mechanism delivering it is denied — an enforcement point
+  per vector, and detect the mechanism you need, not the capability's furniture; **AP77**: a
+  check keyed on an IDENTIFIER goes blind when the identifier moves, and prints identically to
+  a clean run — a rename un-covers every `==`, so derive the match's population, never list it).
 - **Doctrines** (Feature/Audit procedures — the *how*):
   `docs/architecture/specs/DOCTRINES-BROWSER-SUBSTRATE.md` — open the Feature
   Development Doctrine (F0–F8) for "build X", the Audit Doctrine (A0–A12) for "Y is broken".
@@ -344,13 +349,10 @@ sections (Open — asks · Corrections we owe them · Filed, nothing owed back t
 ids that are never renumbered**, one sentence per ask naming what must be *decided*.
 Per `SEAT-CLEANUP-INSTRUCTIONS-2026-09-09` (arch's tree).
 
-⭐ **The canonical `AGENTS-STANDARD.md` has since ABSORBED this convention** — its
-`## Routing packets` section now carries the outbox path and naming, the addressee block, the
-full-stem citation rule, the four tracker sections, stable ids, *filed ≠ routed ≠ answered*,
-*archived is not delivered*, the deliberately-not-sent section and the watermark protocol. **Read it
-there; it is tier-0 and already loaded.** (It did not when this section was written — measured
-2026-09-09 at 231 lines with no such section, which is why the rules lived here. **That condition is
-spent.**) What stays below is only what is OURS:
+⭐ **`AGENTS-STANDARD.md`'s `## Routing packets` section carries the whole convention** — outbox
+path and naming, the addressee block, full-stem citation, the four tracker sections, stable ids,
+*filed ≠ routed ≠ answered*, *archived is not delivered*, deliberately-not-sent, and the watermark
+protocol. **Read it there; it is tier-0 and already loaded.** What stays below is only what is OURS:
 
 - **An implementation defect in a spec that is already clear is not arch's** — it goes on the
   implementing seat's tracker.

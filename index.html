@@ -2,6 +2,38 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8" />
+    <!-- ⛔ THE NAVIGATION BOUNDARY FOR EVERY FRAME THIS PAGE EMBEDS, and the
+         ONE directive this page is allowed to carry.
+
+         An app frame's own policy cannot stop it navigating ITSELF, and
+         `sandbox` blocks only TOP-level navigation. So
+         `location = "https://outside/?" + data` was an outbound channel for
+         every embedded app, with no reach granted and no violation anywhere —
+         the ordinary network roads (`connect-src`, `img-src`, …) are all shut
+         by `app_reach`, and this one was not a road it could see. The policy
+         that governs a nested context's navigation is the EMBEDDER's, which
+         is this file.
+
+         ⚠⚠ ONLY `frame-src`, and that is load-bearing rather than minimal.
+         A page policy INTERSECTS with each frame's (measured, csp-probe S3,
+         2026-10-20): a `default-src`/`connect-src`/`script-src` here would cut
+         every app's granted reach and take `WebAssembly.compile` down with it,
+         and neither failure would point at this tag. Adding a second directive
+         is a security-tier change for all three app surfaces at once — measure
+         it in `make csp-probe` first.
+
+         `'self'` is the L5 `AppDelivery::Src` payload under `dist/`; `blob:` is
+         the content-site document frame (`dom::content_site::mount_document_blob`).
+         An `about:srcdoc` child is a local scheme and is NOT governed — measured,
+         both engines — which is why the 52-app corpus and IADE's nested frame
+         are unaffected by this line.
+
+         ⭐ The DESKTOP delivery has sent `frame-src 'self' blob:` since it
+         shipped, from `src-tauri/tauri.conf.json` — so this channel was open in
+         the browser and closed on the desktop, and nobody had compared the two.
+         `app_reach::tests::both_deliveries_agree_on_the_frame_navigation_boundary`
+         is what keeps them from drifting apart again. -->
+    <meta http-equiv="Content-Security-Policy" content="frame-src 'self' blob:" />
     <!-- NO `user-scalable=no`. It was here from the initial release as
          "feels like a native app" boilerplate, and it costs a reader the
          browser's own zoom on every surface — a WCAG 1.4.4 failure, and

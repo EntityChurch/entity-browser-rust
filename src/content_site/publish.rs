@@ -1306,61 +1306,76 @@ fn projected_feed_posts(out_dir: &Path, peer_id: &str, prefix: &str) -> usize {
         .unwrap_or(0)
 }
 
-/// The app sets already projected under `{out}/{prefix}/{peer}/apps/`, each
-/// with the number of bundle pointers under it.
+/// The apps already projected under `{out}/{prefix}/{peer}/app/application/
+/// releases/`, each with the number of release pointers under it.
 ///
 /// **Scoped to the output directory** — see [`prior_projection_present`].
 ///
 /// The apps counterpart of [`projected_site_ids`], and it exists for the same
 /// reason: `run_projection` cleans `{base}/{peer}/` wholesale when emitting
-/// `.bin`, and `{peer}/apps/**` is inside that. A publish invoked without
-/// `--ingest-apps` therefore **deletes every app bundle in the output tree** —
-/// measured on a real staging tree: 35 objects under `apps/` → 0, total
-/// 304 → 225.
+/// `.bin`, and the apps subgraph is inside that. A publish invoked without
+/// `--ingest-apps` therefore **deletes every app in the output tree** —
+/// measured on a real staging tree in the deployed shape: 35 objects under
+/// `apps/` → 0, total 304 → 225.
 ///
-/// The count rides along because it is what makes the report legible: "18
-/// bundle(s)" names what disappears in the units the publish itself printed
-/// when it put them there.
+/// ## ⚠ The UNIT changed with the writer flip, and the mirror moved with it
+///
+/// `B-62` increment 6c: nothing is written under `{peer}/apps/` any more, so
+/// this function scanning that directory would have kept compiling, kept
+/// returning `Vec::new()`, and silently stopped warning about the one mistake
+/// it was built for. **Review question 5b** — *what did this change make
+/// redundant, and did I move it in the same arc?*
+///
+/// §3 has no `set` segment (the launcher's grouping is derived —
+/// `apps::launcher::set_for_release`), so the unit a person is warned about is
+/// now the **app**, and the count beside it is its published **releases**:
+/// `{id}` has a directory per app id and one `{release-hex}.bin` per version.
+/// That is a strictly better term than *"app set 'games' (17 bundle(s))"* was —
+/// an operator who forgot a flag learns which apps go, not which bucket.
 fn projected_app_sets(out_dir: &Path, peer_id: &str, prefix: &str) -> Vec<(String, usize)> {
-    let root = paths::prefixed_root(out_dir, prefix).join(peer_id).join("apps");
+    let root = paths::prefixed_root(out_dir, prefix)
+        .join(peer_id)
+        .join(crate::apps::catalog::APPLICATION_SUBPATH)
+        .join("releases");
     let Ok(entries) = std::fs::read_dir(&root) else {
         return Vec::new();
     };
-    let mut sets: Vec<(String, usize)> = entries
+    let mut apps: Vec<(String, usize)> = entries
         .flatten()
         .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
         .filter_map(|e| {
             let name = e.file_name().into_string().ok()?;
-            let bundles = std::fs::read_dir(e.path().join("bundles"))
+            let releases = std::fs::read_dir(e.path())
                 .map(|d| {
                     d.flatten()
-                        .filter(|b| {
-                            b.file_name().to_string_lossy().ends_with(".bin")
-                        })
+                        .filter(|b| b.file_name().to_string_lossy().ends_with(".bin"))
                         .count()
                 })
                 .unwrap_or(0);
-            Some((name, bundles))
+            Some((name, releases))
         })
         .collect();
-    sets.sort();
-    sets
+    apps.sort();
+    apps
 }
 
-/// The already-projected app sets this publish does **not** carry — exactly
-/// what it would delete.
+/// The already-projected apps this publish does **not** carry — exactly what it
+/// would delete.
 ///
-/// An **empty** incoming set counts as not carrying it: `run_projection` skips
-/// a set whose catalog has no entries, so it is projected as absent, which the
-/// wholesale clean makes indistinguishable from a removal.
+/// ⚠ **Matched by app id across every incoming set**, because §3's layout has
+/// no set segment: an app that moved between the publisher's `apps/` and
+/// `games/` source roots is the same app at the same §3 path, and treating the
+/// set as part of the key would report it as removed-and-added.
 fn dropped_app_sets<'a>(
     existing: &'a [(String, usize)],
     incoming: &crate::apps::ingest::IngestedSets,
 ) -> Vec<&'a (String, usize)> {
     existing
         .iter()
-        .filter(|(set, _)| {
-            incoming.get(set).map(|ing| ing.catalog.entries.is_empty()).unwrap_or(true)
+        .filter(|(id, _)| {
+            !incoming
+                .values()
+                .any(|ing| ing.catalog.entries.iter().any(|e| &e.id == id))
         })
         .collect()
 }
@@ -1444,15 +1459,27 @@ fn warn_replaced_app_sets(
     if dropped.is_empty() {
         return 0;
     }
-    let bundles: usize = dropped.iter().map(|(_, n)| *n).sum();
-    for (set, n) in &dropped {
+    let releases: usize = dropped.iter().map(|(_, n)| *n).sum();
+    // ⚠ **The enumeration is CAPPED and the cap is stated.** The unit went from
+    // a set (2 of them) to an app (55 of them) at the writer flip, so an
+    // unbounded list buries its own total — and a silent truncation would read
+    // as *"these are the ones that go"*. Name what was not printed.
+    const NAMED: usize = 12;
+    for (id, n) in dropped.iter().take(NAMED) {
         eprintln!(
-            "publish: WARNING — app set {set:?} ({n} bundle(s)) is already published here but \
+            "publish: WARNING — app {id:?} ({n} release(s)) is already published here but \
              is NOT in this publish; it will be REMOVED"
         );
     }
+    if dropped.len() > NAMED {
+        eprintln!(
+            "publish: WARNING — … and {} more app(s) not listed above (only the first \
+             {NAMED} are named)",
+            dropped.len() - NAMED
+        );
+    }
     eprintln!(
-        "publish: {} app set(s) / {bundles} bundle(s) will disappear. Pass \
+        "publish: {} app(s) / {releases} release(s) will disappear. Pass \
          --ingest-apps=<dir> to carry them, or they are gone from this tree.",
         dropped.len()
     );
@@ -2234,6 +2261,146 @@ fn verify_signed_root(
             continue;
         }
 
+        // ⭐⭐ **An `app/application/release` DECLARES its payload and every
+        // dataset index it pins — the fifth declaring type, and its arm lands
+        // in the commit that introduces it** (`B-62` increment 6c). F8's rule,
+        // which the site asset and the feed entry both paid for after the fact
+        // and the asset index and the mirror record paid for on time.
+        //
+        // ⛔ **This is the worst absence of the five, and the reason is R3.**
+        // §2.1 puts an app's own document in **content, never inline**, so a
+        // release whose payload blob did not project is an app that **lists,
+        // renders a card, verifies against the hash its catalog entry pinned**
+        // — and then cannot be opened at all, from inside a running launcher,
+        // nowhere near the publish that dropped it. Every other declaring type
+        // loses a part of something that still works; this one loses the
+        // program.
+        //
+        // ⚠ The chunks BELOW the payload are the `system/content/blob` arm's
+        // one level down, and a dataset's FILES are the asset-index arm's. What
+        // is unique here is the two hashes the *release* names, which no scan
+        // can see as absent — a 33-byte window finds a hash that is present and
+        // has nothing to say about one that is not.
+        if entity.entity_type == crate::apps::release::APP_RELEASE_TYPE {
+            match crate::apps::release::AppRelease::from_entity(&entity) {
+                Ok(release) => {
+                    // Leg 1 — the payload (R3).
+                    if fetcher.content(&release.payload).is_ok() {
+                        queue.push(release.payload);
+                    } else if missing_hashes.insert(release.payload.to_hex()) {
+                        eprintln!(
+                            "publish --verify: BROKEN release closure — payload {} is DECLARED \
+                             by release {} (app {:?}) and not projected. The app lists, its \
+                             card renders and the release verifies; opening it fails with \
+                             \"the payload is not held\", inside the launcher, with nothing \
+                             pointing back at this publish.",
+                            release.payload.to_hex(),
+                            h.to_hex(),
+                            release.id
+                        );
+                    }
+                    // Leg 2 — §2.3's dataset indexes, each named by hash on the
+                    // release. ⚠ `index` is `None` for a person's or a source's
+                    // dataset (R9), which is an ordinary fact and not an
+                    // absence: only a `publisher`-supplied one is published
+                    // here, and R9 already refused any disagreement at decode.
+                    for ds in &release.datasets {
+                        let Some(index) = ds.index else { continue };
+                        if fetcher.content(&index).is_ok() {
+                            queue.push(index);
+                        } else if missing_hashes.insert(index.to_hex()) {
+                            eprintln!(
+                                "publish --verify: BROKEN release closure — dataset index {} \
+                                 is DECLARED by release {} (app {:?}, dataset {:?}) and not \
+                                 projected. The app runs and the first key it asks for comes \
+                                 back `unavailable`.",
+                                index.to_hex(),
+                                h.to_hex(),
+                                release.id,
+                                ds.name
+                            );
+                        }
+                    }
+                }
+                // Reported, never skipped — the same rule as an undecodable
+                // feed entry: a publisher's own tree carrying a release its own
+                // reader cannot decode is a fault in the publish, and this
+                // verb exists so a broken tree does not say it is clean.
+                Err(why) => eprintln!(
+                    "publish --verify: release {} did not decode ({why}) — its payload and \
+                     datasets could not be checked",
+                    h.to_hex()
+                ),
+            }
+            continue;
+        }
+
+        // ⭐⭐ **§2.3's `app/application/dataset-index` — the SIXTH declaring
+        // type, and the existing arm above could not cover it because the TYPE
+        // TAG is different.**
+        //
+        // ⛔ **This was found by a gate going quiet, not by reading the code**,
+        // and it is the sharpest thing the writer flip taught. `B-62`
+        // increment 5 renamed `app/app-asset-index` to §2.3's
+        // `app/application/dataset-index` *and* moved it from a tree key to a
+        // content hash on the release — so after the flip
+        // `an_app_asset_bundle_declares_its_files_so_verify_fails_when_one_is_
+        // missing` deleted a declared file and `--verify` **exited 0**. The arm
+        // above still compiled, still ran, and matched a tag nothing publishes
+        // any more.
+        //
+        // ⚠ **The lesson is not "add the arm."** A rename that moves a
+        // declaring type's tag silently un-covers every check keyed on the old
+        // tag, and a type-tag match **cannot** fail loudly — it just stops
+        // being true of anything. The deployed arm is kept (a returning
+        // profile's tree still holds that shape until
+        // `apps::catalog::DUAL_READ_UNTIL`), so for now there are two, and the
+        // old one goes in the same commit as the dual read.
+        if entity.entity_type == crate::apps::datasets::DATASET_INDEX_TYPE {
+            match crate::apps::datasets::DatasetIndex::from_entity(&entity) {
+                Ok(index) => {
+                    for blob in index.blobs() {
+                        if fetcher.content(&blob).is_ok() {
+                            queue.push(blob);
+                        } else if missing_hashes.insert(blob.to_hex()) {
+                            eprintln!(
+                                "publish --verify: BROKEN dataset closure — blob {} is DECLARED \
+                                 by dataset index {} but not projected. The app will ask for it \
+                                 and be told it is unavailable.",
+                                blob.to_hex(),
+                                h.to_hex()
+                            );
+                        }
+                    }
+                    // §2.7's chained page, declared by hash on the index. A
+                    // missing `next` is an index that reads as *the publisher
+                    // does not ship that key* for every key on every page
+                    // after the hole — which `find`'s three outcomes exist
+                    // precisely to keep apart, and a reader cannot tell the
+                    // difference once the page is gone.
+                    if let Some(next) = index.next {
+                        if fetcher.content(&next).is_ok() {
+                            queue.push(next);
+                        } else if missing_hashes.insert(next.to_hex()) {
+                            eprintln!(
+                                "publish --verify: BROKEN dataset closure — page {} is DECLARED \
+                                 as the continuation of dataset index {} and not projected. \
+                                 Every key beyond the hole reads as \"not shipped\".",
+                                next.to_hex(),
+                                h.to_hex()
+                            );
+                        }
+                    }
+                }
+                Err(why) => eprintln!(
+                    "publish --verify: dataset index {} did not decode ({why}) — its closure \
+                     could not be checked",
+                    h.to_hex()
+                ),
+            }
+            continue;
+        }
+
         // A `system/content/blob` declares its chunks. Same rule one level
         // down: without this, a projected blob whose chunks were dropped is a
         // pointer to a chunk list nobody can follow, and the window scan
@@ -2349,6 +2516,86 @@ fn collect_files(dir: &Path, ext: &str, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
+/// ⭐⭐ **Every entity type `--verify` has a CLOSURE ARM for** — the half of the
+/// census that is covered.
+///
+/// ## Why this list exists, and the exact thing it was earned on
+///
+/// `--verify`'s arms are `if entity.entity_type == SOME_TYPE` matches. **A
+/// type-tag match cannot fail loudly.** When `B-62` increment 5 renamed
+/// `app/app-asset-index` to §2.3's `app/application/dataset-index`, the arm
+/// keyed on the old tag kept compiling, kept running, and quietly stopped being
+/// true of anything — so after the writer flip, deleting a file a dataset index
+/// DECLARES made `--verify` print *"every pointer resolves and every body
+/// hashes to its address"* and exit 0. It was found by a gate going silent, not
+/// by review.
+///
+/// ⇒ **a `==` on a tag needs a census behind it.**
+/// [`every_projected_entity_type_is_either_verified_or_declared_closureless`]
+/// walks a real projection, collects the types actually on disk, and requires
+/// each one to be in **this** list or in
+/// [`PROJECTED_TYPES_THAT_DECLARE_NO_CLOSURE`]. A renamed tag is then in
+/// neither, and the gate names it.
+///
+/// ⚠ **Membership here is a claim that `run_verify` has an arm**, not that the
+/// type needs one. Adding a row without the arm is the failure this is supposed
+/// to prevent, which is why the gate also asserts the arms are exercised by the
+/// fixtures that produce them.
+pub(crate) const PROJECTED_TYPES_WITH_A_VERIFY_ARM: &[&str] = &[
+    // A site asset declares its blob (content-site §4's pointer `[MUST]`).
+    crate::content_site::format::SITE_ASSET_TYPE,
+    // ⏳ The DEPLOYED asset index. Deleted with the dual read
+    // (`apps::catalog::DUAL_READ_UNTIL`) — a returning profile's tree still
+    // holds this shape, and `--verify` runs over trees we did not write.
+    crate::apps::assets::INDEX_TYPE,
+    // §2.3's dataset index — the rename above, and the reason for this list.
+    crate::apps::datasets::DATASET_INDEX_TYPE,
+    // §2.1's release: its payload (R3) and each dataset it pins.
+    crate::apps::release::APP_RELEASE_TYPE,
+    // A feed entry declares its body's blob.
+    crate::feed::FEED_ENTRY_TYPE,
+    // §6's mirror head declares a page RANGE; its pages declare `(peer, hash)`.
+    crate::feed::FEED_MIRROR_TYPE,
+    crate::feed::FEED_MIRROR_PAGE_TYPE,
+];
+
+/// The other half of the census: **types a publish projects that carry no
+/// closure of their own**, so the absence of a `--verify` arm is correct.
+///
+/// ⛔ **Enumerating them is the whole value.** The alternative — *"anything
+/// without an arm is presumed closureless"* — is what let the renamed dataset
+/// index pass as covered. A new or renamed type belongs in exactly one of these
+/// two lists, and a reader deciding which has to answer *does this entity name
+/// bytes that are not in its own body?*
+pub(crate) const PROJECTED_TYPES_THAT_DECLARE_NO_CLOSURE: &[&str] = &[
+    // Sites: a manifest names pages by KEY, not by hash; a page's body is
+    // inline or is a site-asset reference (and the asset has the arm).
+    crate::content_site::format::SITE_MANIFEST_TYPE,
+    crate::content_site::format::SITE_PAGE_TYPE,
+    // Apps, both shapes. ⚠ A catalog names releases **by hash** — and the
+    // release pointers are `.bin` keys the pointer sweep already resolves, so
+    // the catalog's own closure is checked there rather than here. ⏳ The
+    // deployed catalog + bundle go with the dual read.
+    crate::apps::catalog::APP_APPLICATION_CATALOG_TYPE,
+    crate::apps::format::APP_CATALOG_TYPE,
+    crate::apps::format::APP_BUNDLE_TYPE,
+    // The feed's index: head and pages name entries by key, and `read_feed`
+    // walks them — a hole there is a *reader* finding, not an unreachable blob.
+    crate::feed::FEED_INDEX_HEAD_TYPE,
+    crate::feed::FEED_INDEX_PAGE_TYPE,
+    // ⭐ **A detached signature (R13 / `FEED-R2`) — and this row needed a
+    // decision rather than a glance.** It carries a `target` hash, so it *looks*
+    // like a declaring type. It is not: the target is a BACK-reference to an
+    // entity the walk reaches independently at its own key, so a signature
+    // whose target is absent is an orphaned signature, which `--verify`'s
+    // orphan report already names. A closure arm here would enqueue the target
+    // a second time and could never fail. ⚠ The converse is the real risk and
+    // it is checked elsewhere: a signature **left out of the publish scope**
+    // makes every subject unattributable, which is arch's `A-36` and
+    // `FEED-14`'s subject.
+    entity_types::TYPE_SIGNATURE,
+];
+
 /// Exit code for a `--plan` whose publish would **remove** something. Distinct
 /// from [`ExitCode::FAILURE`] (a real error) so a caller can tell "this plan is
 /// destructive, confirm it" from "the plan could not be produced" — the `diff`
@@ -2458,24 +2705,28 @@ fn run_plan(
     }
 
     // The apps axis. Only when emitting `.bin`: `--html-only` never cleans
-    // `{base}/{peer}/`, so it cannot remove an app set and saying it would be
+    // `{base}/{peer}/`, so it cannot remove an app and saying it would be
     // a false alarm on the one mode that is safe.
+    //
+    // ⚠ The unit is an **app**, not an app set, since the writer flip (`B-62`
+    // increment 6c) — §3's layout has no set segment. See
+    // `projected_app_sets`'s doc for why the mirror had to move rather than
+    // keep compiling against a directory nothing writes.
     let app_removed: Vec<(String, usize)> = if emit_bin {
         let existing_apps = projected_app_sets(out_dir, peer_id, prefix);
         let dropped: Vec<(String, usize)> =
             dropped_app_sets(&existing_apps, app_sets).into_iter().cloned().collect();
-        let incoming_apps: usize =
-            app_sets.values().filter(|i| !i.catalog.entries.is_empty()).count();
+        let incoming_apps: usize = app_sets.values().map(|i| i.catalog.entries.len()).sum();
         if !existing_apps.is_empty() || incoming_apps > 0 {
             eprintln!(
-                "publish --plan: {} app set(s) present, {incoming_apps} incoming — {} REMOVED",
+                "publish --plan: {} app(s) present, {incoming_apps} incoming — {} REMOVED",
                 existing_apps.len(),
                 dropped.len()
             );
-            for (set, n) in &dropped {
+            for (id, n) in &dropped {
                 eprintln!(
-                    "publish --plan:   - apps/{set}  ({n} bundle(s) REMOVED — not in this \
-                     publish; pass --ingest-apps)"
+                    "publish --plan:   - app/application/releases/{id}  ({n} release(s) \
+                     REMOVED — not in this publish; pass --ingest-apps)"
                 );
             }
         }
@@ -2558,12 +2809,13 @@ fn run_plan(
             );
         }
         if !app_removed.is_empty() {
-            let bundles: usize = app_removed.iter().map(|(_, n)| *n).sum();
+            let releases: usize = app_removed.iter().map(|(_, n)| *n).sum();
             eprintln!(
-                "publish --plan: {} app set(s) / {bundles} bundle(s) would be REMOVED. The \
-                 clean covers {peer_id}/apps/** too — re-run with --ingest-apps=<dir> to carry \
+                "publish --plan: {} app(s) / {releases} release(s) would be REMOVED. The \
+                 clean covers {peer_id}/{}/** too — re-run with --ingest-apps=<dir> to carry \
                  them.",
-                app_removed.len()
+                app_removed.len(),
+                crate::apps::catalog::APPLICATION_SUBPATH
             );
         }
         if feed_removed > 0 {
@@ -3385,10 +3637,31 @@ fn resolve_publish_source(
     // the same [A] reader, exactly like sites. Without it, a publish emits NO
     // apps — the launcher's empty-state contract — rather than fake demo
     // placeholders (the baked fixtures are now an e2e-only `demo-apps` gate).
-    if let Some(dir) = ingest_apps {
-        let n = crate::apps::ingest::ingest_into(&peers, &peer_id, dir)?;
-        eprintln!("publish --ingest-apps: ingested {n} app(s) from {}", dir.display());
-    }
+    // ⭐⭐ **The apps axis is the one that does NOT round-trip through the tree,
+    // and the reason is a loss the round trip cannot avoid** (`B-62` increment
+    // 6c). Every other axis ingests disk→tree and reads back through the [A]
+    // reader, which keeps a publish honestly a projection of a tree. Here the
+    // intermediate shape is the DEPLOYED `app/app-catalog` + `app/app-bundle`,
+    // and those carry no `version`, no `x-opens` and no `x-mounts` — so reading
+    // back drops exactly the field §2.1 makes **required** on a release, and
+    // `apps::mint` would refuse all 55 apps of a dist it had just read.
+    //
+    // ⇒ the tree write still happens (anything inspecting the publish peer's
+    // tree sees what was published) and the richer value is **kept** rather
+    // than re-derived. `IngestedApps::declarations` is the field that cannot
+    // survive the trip, and it says so at its own definition.
+    let dist_sets = match ingest_apps {
+        Some(dir) => {
+            let sets = crate::apps::ingest::read_dist(dir)?;
+            let n: usize = sets.values().map(|i| i.bundles.len()).sum();
+            for (set, ing) in &sets {
+                crate::apps::ingest::write_set_into(&peers, &peer_id, set, ing);
+            }
+            eprintln!("publish --ingest-apps: ingested {n} app(s) from {}", dir.display());
+            Some(sets)
+        }
+        None => None,
+    };
     // The third axis. Opt-in like the apps one and for the same reason: without
     // a source there is nothing to read, and a publish that invented an empty
     // feed would claim every site publisher has one.
@@ -3408,7 +3681,14 @@ fn resolve_publish_source(
         }
     }
     let sites = read::read_all_sites(&peers, &peer_id);
-    let app_sets = crate::apps::read::read_all_app_sets(&peers, &peer_id);
+    // The dist read when there was one; otherwise the tree, which on a freshly
+    // minted publish peer carries no apps at all. ⚠ A tree that DOES carry
+    // deployed apps reaches the mint with no declarations and the axis refuses
+    // the publish by name — see `AppsAxis::project`.
+    let app_sets = match dist_sets {
+        Some(sets) => sets,
+        None => crate::apps::read::read_all_app_sets(&peers, &peer_id),
+    };
     let feed = crate::feed_tree::read_owned_feed(&peers, &peer_id);
     Ok(PublishSource { peer_id, sites, app_sets, feed })
 }
@@ -3510,6 +3790,37 @@ fn report_bare_root(out_dir: &Path, site: &read::OwnedSite, pages: usize) {
 mod tests {
     use super::*;
     use crate::content_site::http_poll;
+
+    /// ⭐ **Stage one app's SOURCE manifest in a fixture `dist/`** — the half
+    /// `index.json` has never carried.
+    ///
+    /// §2.1 makes `version` **required** on a release and the publisher's
+    /// catalog does not have the key; it lives in
+    /// `dist/source/{apps,games}/{id}/manifest.json`, which is also where
+    /// `x-opens` and `x-mounts` live (`apps::mint::read_source_declarations`).
+    ///
+    /// ⚠ **Four fixtures below needed this added at the writer flip, and the
+    /// refusal that made them fail is the product working.** Before `B-62`
+    /// increment 6c a dist with no `source/` published fine, because nothing
+    /// read the manifests; after it, `apps::mint` refuses the app by name and
+    /// `AppsAxis::project` refuses a publish in which *every* app refused. And
+    /// the fixtures were right to break: a dist with no `source/` is a shape
+    /// real `entity-apps` output never has — `dist/source/…` exists for **55
+    /// of 55** entries at `d263c2f9` — so those fixtures were measuring a path
+    /// the operator cannot actually take.
+    ///
+    /// The root is `apps` for every fixture here: `read_source_declarations`
+    /// tries both of the publisher's roots and the choice is invisible to a
+    /// release (`set_for_release` derives the launcher's grouping separately).
+    fn stage_source_manifest(dist: &Path, id: &str, version: &str) {
+        let dir = dist.join("source").join("apps").join(id);
+        std::fs::create_dir_all(&dir).expect("stage the source manifest dir");
+        std::fs::write(
+            dir.join("manifest.json"),
+            format!(r#"{{"id":"{id}","version":"{version}"}}"#),
+        )
+        .expect("write the source manifest");
+    }
 
     /// The publish source resolver seeds + reads both demo sites whole off
     /// the tree (the [A] read), with the second site's cross-link intact.
@@ -4873,6 +5184,8 @@ mod tests {
         .unwrap();
         std::fs::write(apps_dist.join("war.html"), "<html>war</html>").unwrap();
         std::fs::write(apps_dist.join("calc.html"), "<html>calc</html>").unwrap();
+        stage_source_manifest(&apps_dist, "war", "1.0.0");
+        stage_source_manifest(&apps_dist, "calc", "2.1.0");
 
         let out = out_dir.to_string_lossy().to_string();
         let ingest_apps = format!("--ingest-apps={}", apps_dist.display());
@@ -4970,9 +5283,458 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    /// `--html-only` never cleans `{peer}/`, so it cannot remove an app set —
+    /// ⭐⭐ **THE WRITER FLIP, END TO END THROUGH THE REAL CLI** (`B-62`
+    /// increment 6c) — publish a dist, then read the published tree back the
+    /// way an HTTP consumer does and prove the app is **`Adoptable`**.
+    ///
+    /// Every other gate in this arc seeds a tree through `apps::mint` and reads
+    /// it back in memory. This one is the half none of them covered: the
+    /// **projection** — a real `publish --ingest-apps` run, the bytes on disk,
+    /// resolved through the two-hop `.bin` pointer + `content/{aa}/{bb}/{hex}`
+    /// layout a browser actually fetches.
+    ///
+    /// ## What it asserts, and why each one is a separate failure
+    ///
+    /// | | |
+    /// |---|---|
+    /// | §2.4's catalog resolves at `{peer}/app/application/catalog` | §3's path, and the only mutable pointer the convention has |
+    /// | the release resolves at `app/application/releases/{id}/{hex}` and `ReleaseRef::verify` passes | R2 against the hash the **entry** pinned, plus R1's two refusals |
+    /// | the payload comes **out of content** and is the authored bytes | R3 — never inline — and APP-3's verify-on-fetch |
+    /// | the dataset index resolves **by hash** and its file is held | §2.3's deletion of the currency trigger: no tree key, no `ForeignArtifact` |
+    /// | ⭐ `ExchangeDisposition` is **`Attributed`** | **R13, which nothing in this repo could satisfy until this commit.** Increment 6b's own doc said *"our own minted releases have no signature yet … until then our own apps read back `ListableOnly`"* — this is the gate that retires that sentence |
+    /// | ⛔ nothing is left under `{peer}/apps/` | the flip emits **one** shape. A writer that emitted both would make the reader's dual read permanent by accident |
+    ///
+    /// ## ⛔ The falsifier is in the test, not in a comment
+    ///
+    /// The signature is **deleted from the projection** and the same read is
+    /// repeated: the disposition must fall to `ListableOnly`, and it must fall
+    /// to it *for the right reason* (`NoSignature`, i.e. *we could not check*,
+    /// never *this is not theirs*). Without that half, an `Adoptable` produced
+    /// by a bug in `attribute` would pass — and R13's whole value is that the
+    /// three outcomes are distinguishable.
+    #[test]
+    fn a_published_release_reads_back_from_the_tree_and_is_attributable_under_r13() {
+        use crate::apps::catalog::AppCatalog as ApplicationCatalog;
+        use crate::apps::foreign::{ExchangeDisposition, ReleaseRef};
+        use crate::feed_read::Unattributed;
+        use http_poll::{content_url, crack_pointer, verify_and_decode};
+
+        const HTML: &str = "<!doctype html><title>flip</title><body>flipped</body>";
+        const FILE: &[u8] = b"a byte string the dataset carries";
+
+        let tmp =
+            std::env::temp_dir().join(format!("entity-publish-flip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let dist = tmp.join("dist");
+        let out = tmp.join("out");
+        std::fs::create_dir_all(dist.join("flip.assets/notes")).unwrap();
+        std::fs::write(
+            dist.join("index.json"),
+            br#"[{"id":"flip","name":"Flip","description":"the writer flip","type":"tool",
+                  "saves":false,"x-assets":["notes"]}]"#,
+        )
+        .unwrap();
+        std::fs::write(dist.join("flip.html"), HTML).unwrap();
+        std::fs::write(dist.join("flip.assets/notes/hello.txt"), FILE).unwrap();
+        stage_source_manifest(&dist, "flip", "3.1.4");
+
+        let out_s = out.to_string_lossy().to_string();
+        let call = |extra: &[&str]| {
+            let mut args = vec![
+                "publish".to_string(),
+                "--demo-sites".into(),
+                out_s.clone(),
+                "--demo-identity".into(),
+            ];
+            args.extend(extra.iter().map(|s| s.to_string()));
+            run(&args)
+        };
+        assert_eq!(
+            call(&[&format!("--ingest-apps={}", dist.to_string_lossy())]),
+            ExitCode::SUCCESS
+        );
+
+        let demo_kp = entity_crypto::Keypair::from_seed(DEMO_PUBLISH_SEED);
+        let PublishSource { peer_id: pid, .. } =
+            resolve_publish_source(demo_kp, &SiteSource::Demo, None, None).unwrap();
+
+        // ⛔ One shape. The deployed subgraph must not exist at all — not
+        // "be empty", which a directory left behind by a stale clean would
+        // also satisfy.
+        assert!(
+            !out.join(&pid).join("apps").exists(),
+            "the writer emits ONE shape and `{{peer}}/apps/` is the one it left"
+        );
+
+        // The two-hop an HTTP consumer performs, off disk: read the `.bin`
+        // pointer, crack the hash out of it, fetch `content/{aa}/{bb}/{hex}`,
+        // and verify the body hashes to the address it was fetched from. This
+        // is `run_verify`'s own primitive set, deliberately — a gate that read
+        // the entities through a different door would not be measuring the
+        // layout a visitor gets.
+        let at_key = |key: &str| -> entity_entity::Entity {
+            let pointer = std::fs::read(out.join(&pid).join(format!("{key}.bin")))
+                .unwrap_or_else(|e| panic!("no pointer at {key}: {e}"));
+            let hash = crack_pointer(&pointer).expect("the pointer carries a hash");
+            let body = std::fs::read(
+                out.join(content_url("", &hash).trim_start_matches('/')),
+            )
+            .unwrap_or_else(|e| panic!("no body for {key} at {}: {e}", hash.to_hex()));
+            verify_and_decode(&body, &hash).expect("the body hashes to its address")
+        };
+        let by_hash = |hash: &entity_hash::Hash| -> Option<entity_entity::Entity> {
+            let body =
+                std::fs::read(out.join(content_url("", hash).trim_start_matches('/'))).ok()?;
+            verify_and_decode(&body, hash).ok()
+        };
+
+        // 1. §2.4's catalog, at §3's path.
+        let catalog = ApplicationCatalog::from_entity(&at_key(
+            &crate::apps::catalog::catalog_key(&pid),
+        ))
+        .expect("the published catalog decodes");
+        assert_eq!(
+            catalog.content_namespace,
+            crate::apps::mint::content_namespace_for(&pid),
+            "§2.4's content_namespace names where the blobs a listed release pins are bound"
+        );
+        assert_eq!(catalog.entries.len(), 1, "one app in, one app listed");
+        assert!(catalog.dropped.is_empty(), "nothing was dropped on the way in: {:?}", catalog.dropped);
+        let entry = &catalog.entries[0];
+        assert_eq!(entry.id, "flip");
+
+        // 2. The release the entry PINS, verified against the hash the entry
+        //    asked for (R2) — never re-parsed out of the path it arrived at.
+        let rref = ReleaseRef::from_entry(&pid, entry);
+        let release_entity = at_key(&rref.tree_key());
+        let release = rref.verify(&release_entity).expect("the release verifies");
+        assert_eq!(release.version, "3.1.4", "§2.1's required version, from the source manifest");
+
+        // 3. The payload, out of CONTENT (R3) and verified (APP-3).
+        let bytes = crate::apps::release::resolve_payload(&release, by_hash)
+            .expect("the payload resolves out of the published content store");
+        assert_eq!(String::from_utf8_lossy(&bytes), HTML);
+
+        // 4. §2.3's dataset, named by hash on the release — no tree key, so no
+        //    currency check exists for it to need.
+        assert_eq!(release.datasets.len(), 1);
+        let index_hash = release.datasets[0].index.expect("a publisher dataset carries an index");
+        let index = crate::apps::datasets::DatasetIndex::from_entity(
+            &by_hash(&index_hash).expect("the dataset index is published by hash"),
+        )
+        .expect("it decodes");
+        let file = index.find("hello.txt");
+        let crate::apps::datasets::KeyLookup::Found(found) = file else {
+            panic!("the dataset's one key must be on its one page: {file:?}");
+        };
+        assert!(by_hash(&found.blob).is_some(), "the dataset's file blob is published");
+
+        // 5. ⭐ R13 — and this is the assertion the whole increment is for.
+        let sig_key = crate::feed::signature_key(&pid, &rref.hash);
+        let signature = at_key(&sig_key);
+        assert_eq!(
+            ExchangeDisposition::of(&release, &rref.hash, Some(&signature)),
+            ExchangeDisposition::Attributed,
+            "a release we published must be attributable to us — before this commit our own \
+             apps read back ListableOnly because the writer minted no signature"
+        );
+        assert!(
+            ExchangeDisposition::of(&release, &rref.hash, Some(&signature)).may_adopt(),
+            "R13's adoption half is the one this increment unblocks"
+        );
+
+        // 6. The projection is internally consistent to `--verify` too: the
+        //    release's payload and dataset arms are new, so a green here is
+        //    the first evidence they are not reporting on an empty walk.
+        assert_eq!(call(&["--verify"]), ExitCode::SUCCESS);
+
+        // ⛔ 7. THE FALSIFIER. Remove the signature from the projection and the
+        //    same read must fall to ListableOnly — for the *could not check*
+        //    reason, not the *not theirs* one.
+        std::fs::remove_file(out.join(&pid).join(format!("{sig_key}.bin"))).unwrap();
+        let without = ExchangeDisposition::of(&release, &rref.hash, None);
+        assert_eq!(
+            without,
+            ExchangeDisposition::ListableOnly(Unattributed::NoSignature),
+            "no signature is `we could not check`, never `this is not theirs`"
+        );
+        assert!(
+            !without.may_adopt(),
+            "and nothing may be adopted on an unverified attribution"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// ⭐⭐⭐ **THE CENSUS A `==` ON A TYPE TAG NEEDS BEHIND IT** — every entity
+    /// type a real publish puts on disk is either covered by a `--verify`
+    /// closure arm or explicitly declared to carry no closure.
+    ///
+    /// ## The incident this is the enforcement point for
+    ///
+    /// `B-62` increment 5 renamed `app/app-asset-index` to §2.3's
+    /// `app/application/dataset-index`. The `--verify` arm keyed on the old tag
+    /// **kept compiling, kept running, and stopped being true of anything.**
+    /// After the writer flip (6c), deleting a file that a dataset index DECLARES
+    /// made `--verify` report *"every pointer resolves and every body hashes to
+    /// its address"* and exit 0 — a published tree that is broken and says it is
+    /// clean, which is the one outcome that verb exists to prevent.
+    ///
+    /// ⛔ **It was found by a gate going quiet.** No compiler, no clippy lint
+    /// and no amount of reading the diff can see it: `==` against a `&'static
+    /// str` is valid code whose truth value simply moved. That is the general
+    /// shape — *a check keyed on an IDENTIFIER rather than on a ROLE goes blind
+    /// the day the identifier moves, and prints byte-identically to a clean
+    /// run.* (`AGENTS-STANDARD`'s outbox-scanner rule is the same sentence one
+    /// domain over: a scanner keyed to a path, not a counterpart.)
+    ///
+    /// ## How this gate cannot be fooled the same way
+    ///
+    /// It does not ask the code what it covers. It **walks the projection**,
+    /// decodes every body at its content address, and collects the type tags
+    /// that are actually there. A renamed tag then appears in neither list and
+    /// the gate names it, with the question a reader has to answer: *does this
+    /// entity name bytes that are not in its own body?*
+    ///
+    /// ⚠ **Anti-vacuity is load-bearing, twice over.** The fixture publishes
+    /// **every** axis — sites with an oversized asset, apps with a dataset, a
+    /// feed — and the gate asserts the collected set is non-trivial *and* that
+    /// it contains at least one type from each list. A census over a projection
+    /// that happened to carry nothing would pass while covering nothing, which
+    /// is the defect wearing the gate's own clothes.
+    #[test]
+    fn every_projected_entity_type_is_either_verified_or_declared_closureless() {
+        use std::collections::BTreeSet;
+
+        let tmp = std::env::temp_dir().join(format!("entity-publish-census-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let dist = tmp.join("dist");
+        let feed = tmp.join("feed");
+        let out = tmp.join("out");
+
+        // Apps: one app with a dataset, so the release arm AND the dataset-index
+        // arm are both produced by this projection.
+        std::fs::create_dir_all(dist.join("census.assets/data")).unwrap();
+        std::fs::write(
+            dist.join("index.json"),
+            br#"[{"id":"census","name":"Census","description":"d","type":"tool","saves":false,
+                  "x-assets":["data"]}]"#,
+        )
+        .unwrap();
+        std::fs::write(dist.join("census.html"), b"<!doctype html><title>census</title>").unwrap();
+        std::fs::write(dist.join("census.assets/data/one"), b"one file").unwrap();
+        stage_source_manifest(&dist, "census", "1.0.0");
+
+        // A feed, so the entry + index types are projected too. One post is
+        // enough: the arms are per-type, not per-count.
+        std::fs::create_dir_all(&feed).unwrap();
+        std::fs::write(
+            feed.join("a-post.md"),
+            "+++\ntitle = \"A post for the census\"\ncreated_at = 2026-11-04T00:00:00Z\n+++\n\n\
+             One post is enough: the arms are per-type, not per-count.\n",
+        )
+        .unwrap();
+
+        let out_s = out.to_string_lossy().to_string();
+        assert_eq!(
+            run(&[
+                "publish".to_string(),
+                "--demo-sites".into(),
+                out_s,
+                "--demo-identity".into(),
+                format!("--ingest-apps={}", dist.to_string_lossy()),
+                format!("--ingest-feed={}", feed.to_string_lossy()),
+            ]),
+            ExitCode::SUCCESS
+        );
+
+        // Walk every content body and read its type tag off the bytes. The
+        // `.bin` pointers are `system/hash` two-key pointers and carry no
+        // closure by construction, so the content store is the whole subject.
+        let mut blobs = Vec::new();
+        collect_files(&out.join("content"), "", &mut blobs);
+        assert!(blobs.len() > 20, "a census over {} blobs is not a census", blobs.len());
+
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        for path in &blobs {
+            let bytes = std::fs::read(path).unwrap();
+            let hash = crate::entity_ref::hash_from_hex(
+                path.file_name().unwrap().to_str().unwrap(),
+            )
+            .expect("every content filename is its own hash");
+            let entity =
+                http_poll::verify_and_decode(&bytes, &hash).expect("the body hashes to its name");
+            seen.insert(entity.entity_type.clone());
+        }
+
+        // The two declared lists, plus the kernel's own structural types. Those
+        // last two are the trie and the blob/chunk pair: they have arms (the
+        // snapshot-node walk and the chunk walk) and they are the KERNEL's
+        // vocabulary rather than a convention's, so they are named here rather
+        // than in a list a convention author edits.
+        let kernel: &[&str] = &[
+            // A trie node DECLARES its children — the arm the whole structural
+            // approach started from (audit F8).
+            entity_tree::trie::TYPE_TREE_SNAPSHOT_NODE,
+            // A blob declares its chunks; a chunk declares nothing.
+            entity_types::TYPE_CONTENT_BLOB,
+            entity_types::TYPE_CONTENT_CHUNK,
+            // The publisher's own identity entity. `put_only`, no closure.
+            entity_types::TYPE_PEER,
+            // ⚠ The signed root declares the trie root — and it is the ONE hash
+            // the walk enqueues unconditionally, so its arm is the walk's seed
+            // rather than a `match` on this tag. Naming it here records that the
+            // omission is deliberate.
+            entity_types::TYPE_PUBLISHED_ROOT,
+        ];
+        let covered: BTreeSet<&str> = PROJECTED_TYPES_WITH_A_VERIFY_ARM
+            .iter()
+            .chain(PROJECTED_TYPES_THAT_DECLARE_NO_CLOSURE)
+            .chain(kernel)
+            .copied()
+            .collect();
+
+        let unaccounted: Vec<&String> =
+            seen.iter().filter(|t| !covered.contains(t.as_str())).collect();
+        assert!(
+            unaccounted.is_empty(),
+            "a publish projected {unaccounted:?}, which is in neither \
+             PROJECTED_TYPES_WITH_A_VERIFY_ARM nor \
+             PROJECTED_TYPES_THAT_DECLARE_NO_CLOSURE.\n\n\
+             If you RENAMED a type, the `--verify` arm keyed on the old tag is now true of \
+             nothing — that is the exact defect this gate exists for, and it is silent in \
+             every other instrument.\n\n\
+             Answer one question and add the type to one list: does this entity name bytes \
+             that are NOT in its own body? Yes → give it a closure arm in `run_verify` and \
+             add it to the first list. No → add it to the second.\n\n\
+             Everything projected: {seen:?}"
+        );
+
+        // ⚠ Anti-vacuity. A census is satisfied by a projection that carried
+        // nothing, so require both halves to be exercised by THIS fixture.
+        assert!(
+            PROJECTED_TYPES_WITH_A_VERIFY_ARM.iter().any(|t| seen.contains(*t)),
+            "no type with a verify arm was projected, so this gate measured nothing: {seen:?}"
+        );
+        assert!(
+            PROJECTED_TYPES_THAT_DECLARE_NO_CLOSURE.iter().any(|t| seen.contains(*t)),
+            "no closureless type was projected: {seen:?}"
+        );
+        // And specifically the two the writer flip moved — the release and the
+        // §2.3 dataset index — because those are the rows whose silence this
+        // whole gate is a response to.
+        for must in [
+            crate::apps::release::APP_RELEASE_TYPE,
+            crate::apps::datasets::DATASET_INDEX_TYPE,
+        ] {
+            assert!(
+                seen.contains(must),
+                "{must:?} is not in this projection, so its arm is unmeasured here: {seen:?}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// ⭐⭐ **A release DECLARES its payload, so a missing payload is a broken
+    /// tree** — the fifth declaring type's arm, landed with the type (F8's
+    /// rule) and gated through the real CLI like the asset-index one above.
+    ///
+    /// ⛔ **This is the worst of the five absences and the reason is R3.** §2.1
+    /// puts an app's own document in content, never inline, so a release whose
+    /// payload did not project **lists, renders a card and verifies** — and
+    /// then cannot be opened at all, from inside a running launcher, nowhere
+    /// near the publish that dropped it. Every other declaring type loses part
+    /// of something that still works; this one loses the program.
+    ///
+    /// ⚠ **A 33-byte window scan finds a hash that is present and has nothing
+    /// to say about one that is absent.** That is why the arm is structural and
+    /// why this gate deletes bytes rather than asserting a count: measured
+    /// before the arm existed, the deletion dropped the closure and `--verify`
+    /// still printed *"every pointer resolves and every body hashes to its
+    /// address"*, exit 0.
+    #[test]
+    fn a_release_declares_its_payload_so_verify_fails_when_it_is_missing() {
+        use crate::apps::catalog::AppCatalog as ApplicationCatalog;
+        use http_poll::{content_url, crack_pointer, verify_and_decode};
+
+        let tmp = std::env::temp_dir()
+            .join(format!("entity-publish-payload-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let dist = tmp.join("dist");
+        let out = tmp.join("out");
+        std::fs::create_dir_all(&dist).unwrap();
+        std::fs::write(
+            dist.join("index.json"),
+            br#"[{"id":"solo","name":"Solo","description":"d","type":"tool","saves":false}]"#,
+        )
+        .unwrap();
+        std::fs::write(dist.join("solo.html"), b"<!doctype html><title>solo</title>").unwrap();
+        stage_source_manifest(&dist, "solo", "1.0.0");
+
+        let out_s = out.to_string_lossy().to_string();
+        let call = |extra: &[&str]| {
+            let mut args = vec![
+                "publish".to_string(),
+                "--demo-sites".into(),
+                out_s.clone(),
+                "--demo-identity".into(),
+            ];
+            args.extend(extra.iter().map(|s| s.to_string()));
+            run(&args)
+        };
+        assert_eq!(
+            call(&[&format!("--ingest-apps={}", dist.to_string_lossy())]),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(call(&["--verify"]), ExitCode::SUCCESS, "a whole tree verifies clean");
+
+        let demo_kp = entity_crypto::Keypair::from_seed(DEMO_PUBLISH_SEED);
+        let PublishSource { peer_id: pid, .. } =
+            resolve_publish_source(demo_kp, &SiteSource::Demo, None, None).unwrap();
+
+        // Find the payload the release NAMES, through the catalog — not by
+        // guessing a filename. The declaration is the whole subject here.
+        let at_key = |key: &str| -> entity_entity::Entity {
+            let pointer = std::fs::read(out.join(&pid).join(format!("{key}.bin"))).unwrap();
+            let hash = crack_pointer(&pointer).unwrap();
+            let body =
+                std::fs::read(out.join(content_url("", &hash).trim_start_matches('/'))).unwrap();
+            verify_and_decode(&body, &hash).unwrap()
+        };
+        let catalog =
+            ApplicationCatalog::from_entity(&at_key(&crate::apps::catalog::catalog_key(&pid)))
+                .unwrap();
+        let rref =
+            crate::apps::foreign::ReleaseRef::from_entry(&pid, &catalog.entries[0]);
+        let release =
+            crate::apps::release::AppRelease::from_entity(&at_key(&rref.tree_key())).unwrap();
+
+        let payload_path = out.join(content_url("", &release.payload).trim_start_matches('/'));
+        let held = std::fs::read(&payload_path).expect("the payload is published");
+        std::fs::remove_file(&payload_path).unwrap();
+        assert_eq!(
+            call(&["--verify"]),
+            ExitCode::from(VERIFY_DEFECT_EXIT),
+            "the payload a release DECLARES is not projected — the app lists, its card \
+             renders, the release verifies, and opening it fails inside the launcher. \
+             --verify must say so first."
+        );
+
+        // Restored → clean again, or the gate is asserting that `--verify`
+        // simply dislikes this tree.
+        std::fs::write(&payload_path, held).unwrap();
+        assert_eq!(call(&["--verify"]), ExitCode::SUCCESS);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// `--html-only` never cleans `{peer}/`, so it cannot remove an app —
     /// and must not claim it would. A false destructive exit on the one mode
     /// that is safe is how a gate gets routed around with `|| true`.
+    ///
+    /// ⚠ The hand-seeded shape is §3's (`app/application/releases/{id}/
+    /// {hex}.bin`) since the writer flip; it was `apps/{set}/bundles/{id}.bin`.
     #[test]
     fn an_html_only_plan_does_not_claim_it_would_remove_apps() {
         let tmp = std::env::temp_dir()
@@ -4984,10 +5746,14 @@ mod tests {
         let PublishSource { peer_id: pid, sites: _sites, app_sets: _apps, .. } = 
             resolve_publish_source(demo_kp, &SiteSource::Demo, None, None).unwrap();
         // Seed an apps projection by hand — the shape a previous publish left.
-        let bundles = tmp.join(&pid).join("apps").join("games").join("bundles");
-        std::fs::create_dir_all(&bundles).unwrap();
-        std::fs::write(bundles.join("war.bin"), b"x").unwrap();
-        assert_eq!(projected_app_sets(&tmp, &pid, ""), vec![("games".to_string(), 1)]);
+        let releases = tmp
+            .join(&pid)
+            .join(crate::apps::catalog::APPLICATION_SUBPATH)
+            .join("releases")
+            .join("war");
+        std::fs::create_dir_all(&releases).unwrap();
+        std::fs::write(releases.join("00deadbeef.bin"), b"x").unwrap();
+        assert_eq!(projected_app_sets(&tmp, &pid, ""), vec![("war".to_string(), 1)]);
 
         let out = tmp.to_string_lossy().to_string();
         let args = vec![
@@ -5779,6 +6545,7 @@ mod tests {
         .unwrap();
         std::fs::write(dist.join("vm.html"), b"<html><body>vm</body></html>").unwrap();
         std::fs::write(dist.join("vm.assets/guest/kernel"), b"the only file in the bundle").unwrap();
+        stage_source_manifest(&dist, "vm", "1.0.0");
 
         let out_s = out.to_string_lossy().to_string();
         let call = |extra: &[&str]| {
@@ -6596,6 +7363,7 @@ mod tests {
             format!("<html><body><h1>{app_name}</h1></body></html>"),
         )
         .unwrap();
+        stage_source_manifest(&apps_dist, app_id, "1.0.0");
         let args = vec![
             "publish".to_string(),
             "--demo-sites".to_string(),
@@ -6818,6 +7586,11 @@ mod tests {
             ),
         )
         .expect("write the bundle");
+        // ⚠ The VERSION is the marker too. A republish of this fixture is a new
+        // release of the same app, and §2.1's `version` is the label a person
+        // reads — leaving it at `1.0.0` across both publishes would be the one
+        // field that disagreed with the bytes.
+        stage_source_manifest(&apps_dist, APP_REPUBLISH_ID, &format!("1.0.0-{marker}"));
 
         let hex = crate::vault_codec::seed_to_hex(&APP_REPUBLISH_SEED);
         let _ = run(&[
@@ -6836,18 +7609,45 @@ mod tests {
         // is the served tree. A publish that reported success while emitting no
         // bundle would stage a scenario that proves nothing (the same
         // vacuous-pass shape `--exact` guards one layer up).
+        //
+        // ⚠ **§3's layout since the writer flip** (`B-62` increment 6c), and
+        // the unit changed with it: there is no stable per-app key to point at.
+        // A release path *contains* the release hash, so the check is *"exactly
+        // one release pointer exists for this app"* rather than *"this file
+        // exists"* — and the catalog is checked too, because a release with no
+        // catalog entry is published and unreachable (§2.4 is the only mutable
+        // pointer a reader starts from).
         let peer = entity_crypto::Keypair::from_seed(APP_REPUBLISH_SEED).peer_id().to_string();
         let out_root = std::path::Path::new(&out);
-        let bundle = out_root
+        let releases = out_root
             .join(&peer)
-            .join("apps")
-            .join("apps") // set id: `type: "tool"` → `set_for_type` → the `apps` set
-            .join("bundles")
-            .join(format!("{APP_REPUBLISH_ID}.bin"));
+            .join(crate::apps::catalog::APPLICATION_SUBPATH)
+            .join("releases")
+            .join(APP_REPUBLISH_ID);
+        let pointers: Vec<String> = std::fs::read_dir(&releases)
+            .map(|d| {
+                d.flatten()
+                    .filter_map(|e| e.file_name().into_string().ok())
+                    .filter(|n| n.ends_with(".bin"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(
+            pointers.len(),
+            1,
+            "app-republish fixture: expected exactly one release pointer under {} — the app \
+             did not publish, or a stale one survived the clean. Found {pointers:?}",
+            releases.display()
+        );
+        let catalog = out_root
+            .join(&peer)
+            .join(crate::apps::catalog::APPLICATION_SUBPATH)
+            .join("catalog.bin");
         assert!(
-            bundle.is_file(),
-            "app-republish fixture: no bundle at {} — the app did not publish",
-            bundle.display()
+            catalog.is_file(),
+            "app-republish fixture: no §2.4 catalog at {} — the release is published and \
+             nothing can find it",
+            catalog.display()
         );
         assert!(
             out_root.join("entity-deployment.json").is_file(),

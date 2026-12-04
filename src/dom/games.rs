@@ -157,16 +157,42 @@ fn stage_style(size: Option<AppSize>, is_game: bool) -> String {
     style
 }
 
+/// One card's worth of an app — **display copies only.**
+///
+/// ⭐ Not an [`AppEntry`], and that is the cutover in one type. §2.4's catalog
+/// entry carries `name`/`glyph`/`category`/`description` *"so a launcher renders
+/// without fetching every release"* and **nothing that decides what runs** (R3);
+/// the deployed entry carries both on the same struct. A grid keyed to
+/// `AppEntry` would therefore either have to be written twice, or hand this
+/// renderer a half-defaulted entry whose `reach` and `requires` mean nothing —
+/// the kind of value somebody later reads in good faith.
+///
+/// `crate::apps::launcher::LauncherApp` is what both arms produce; this is the
+/// slice of it a card draws.
+pub struct GridCard {
+    /// The set, for the chip filter and for the `"{set}/{id}"` the click emits.
+    pub set: &'static str,
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub glyph: Option<String>,
+    /// Inline-SVG body, sanitized by [`sanitize_svg`]. `None` on the §2 arm —
+    /// §2.4 carries no icon and only the release does, so the badge falls back
+    /// to the glyph and then the first letter.
+    pub icon: Option<String>,
+    pub category: Option<String>,
+}
+
 /// Everything the launcher grid draws.
 ///
 /// A struct rather than eight positional arguments: two callers with different
 /// answers for `saves_entry` and `chips` is exactly where a positional list
 /// starts getting mis-ordered silently.
 pub struct GridView<'a> {
-    /// Every set's entries tagged with their set. Clicking a card emits a
+    /// Every set's apps, each carrying its own set. Clicking a card emits a
     /// `select_game` window event carrying `"{set}/{id}"` — an id alone is
     /// ambiguous once both sets share a window.
-    pub entries: &'a [(&'static str, &'a AppEntry)],
+    pub entries: &'a [GridCard],
     /// The chip row to render. Empty means "nothing worth filtering" and no
     /// chips are drawn (see `apps::category::chips_for`).
     pub chips: &'a [crate::apps::category::Chip],
@@ -239,7 +265,8 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
         "display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));\
          grid-auto-rows:1fr;gap:14px;",
     );
-    for (set, e) in entries {
+    for e in entries {
+        let set = e.set;
         if !crate::apps::category::passes(filter, set, e.category.as_deref()) {
             continue;
         }
@@ -299,6 +326,55 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
         util::append(&grid, &card);
     }
     util::append(&wrap, &grid);
+    util::append(container, &wrap);
+}
+
+/// **The player's place, when the app a person picked cannot be run** — with
+/// the reason, and the way back.
+///
+/// ⛔ Reachable only on the §2 arm, and that is the point of the arm: a
+/// *release* can say things a host must refuse — a `payload_kind` this host
+/// holds and does not run (R4), a `requires` word we do not know (APP-12, and
+/// `requires` is a `Result` for exactly this reason), bytes rebound at a
+/// release path (R2), somebody else's app under the right name (R1). The
+/// deployed catalog entry cannot say any of them, so it has no equivalent
+/// surface — it just runs.
+///
+/// ⚠ **A fetch in flight is NOT this surface.** *"Not here yet"* renders the
+/// grid, exactly as a missing bundle always has; this is for an answer, not for
+/// a wait (`AP40`: two facts, two places).
+pub fn render_refusal(container: &Element, ctx: &DomCtx, back_label: &str, name: &str, why: &str) {
+    util::clear_children(container);
+    let wrap = util::create_element("div");
+    util::set_attr(&wrap, "style", crate::dom::theme::PANEL_SURFACE);
+
+    let row = crate::dom::components::filter_bar();
+    util::append(
+        &row,
+        &crate::dom::components::button_value(
+            ctx,
+            &format!("\u{2190} {back_label}"),
+            crate::dom::components::ButtonKind::Small,
+            SELECT_EVENT,
+            // The grid — the same empty selection the player's back button
+            // emits.
+            "",
+        ),
+    );
+    util::append(&wrap, &row);
+
+    let title = util::create_element("div");
+    util::set_attr(&title, "style", crate::dom::theme::PANEL_TITLE);
+    util::set_text(&title, name);
+    util::append(&wrap, &title);
+
+    util::append(
+        &wrap,
+        &crate::dom::components::error(&crate::i18n::t(
+            "apphost.cannot_run",
+            &[("program", name), ("reason", why)],
+        )),
+    );
     util::append(container, &wrap);
 }
 
@@ -382,7 +458,7 @@ fn accent_for(id: &str) -> (String, String) {
 /// The card's icon badge: a colored rounded tile holding the app's sanitized SVG
 /// icon, else its glyph emoji, else the first letter of its name. Always present
 /// so every card has the same shape — no empty/ragged headers.
-fn icon_badge(e: &AppEntry, fg: &str, bg: &str) -> Element {
+fn icon_badge(e: &GridCard, fg: &str, bg: &str) -> Element {
     let badge = util::create_element("div");
     util::set_attr(
         &badge,
@@ -398,7 +474,7 @@ fn icon_badge(e: &AppEntry, fg: &str, bg: &str) -> Element {
 }
 
 /// The glyph/svg/letter that sits inside [`icon_badge`].
-fn icon_inner(e: &AppEntry, fg: &str) -> Element {
+fn icon_inner(e: &GridCard, fg: &str) -> Element {
     if let Some(body) = e.icon.as_deref() {
         if let Some(svg) = build_icon_svg(body) {
             return svg;
@@ -1227,7 +1303,7 @@ pub fn render_player(
                 if let Some(assets) = &asset_host {
                     let names = js_sys::Array::new();
                     for n in assets.bundle_names() {
-                        names.push(&JsValue::from_str(n));
+                        names.push(&JsValue::from_str(&n));
                     }
                     let _ = js_sys::Reflect::set(
                         &out,

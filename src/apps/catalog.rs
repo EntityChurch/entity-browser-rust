@@ -126,6 +126,58 @@ pub fn release_path(release: &AppRelease, hash: &Hash) -> String {
     )
 }
 
+/// The **peer-relative key** half of [`catalog_path`] — `app/application/catalog`.
+///
+/// ⚠ **Derived from the path builder, never restated**, like
+/// [`crate::feed::signature_key`]: a publish writes peer-relative keys
+/// (`publish_fixture::write_entity` joins the peer segment itself) while a tree
+/// read takes a qualified path, so this convention necessarily has two
+/// spellings and only one of them may be authored. C15.
+pub fn catalog_key(publisher: &str) -> String {
+    strip_peer(&catalog_path(publisher), publisher)
+}
+
+/// The **peer-relative key** half of [`release_path`] —
+/// `app/application/releases/{id}/{release-hex}`. Same derivation rule as
+/// [`catalog_key`].
+pub fn release_key(release: &AppRelease, hash: &Hash) -> String {
+    strip_peer(&release_path(release, hash), &release.publisher)
+}
+
+/// `/{peer}/rest` → `rest`. Shared by the two key builders above so the
+/// trimming cannot differ between them.
+fn strip_peer(path: &str, peer: &str) -> String {
+    path.trim_start_matches('/')
+        .strip_prefix(peer)
+        .unwrap_or(path)
+        .trim_start_matches('/')
+        .to_string()
+}
+
+/// **What a launcher watching one publisher's §2 apps must subscribe** — the
+/// catalog it renders from, and the releases a player is read out of.
+///
+/// ⛔ **D27: a synchronous read of shared state is a read of a subscription.**
+/// On the Worker arm a read lands in the cache mirror only for a subscribed
+/// prefix, so a §2 path this window reads and does not watch reads **empty**
+/// after a reload — and the symptom is *"it works when I try it"*, because
+/// another window's subscription covered it. The deployed pair is
+/// [`crate::apps::paths::launcher_watch_prefixes`]; this is its §2 twin, and
+/// ⏳ both live for exactly as long as [`DUAL_READ_UNTIL`].
+///
+/// ⚠ **Per publisher, not per set** — §2.4's catalog is one per publisher and
+/// the releases prefix holds every app of theirs, so this is called once for a
+/// publisher however many sets resolved to it.
+///
+/// ⚠ And the payload is NOT here: payloads are content, not tree entities, and
+/// a content store is not a watched prefix.
+pub fn application_watch_prefixes(publisher: &str) -> [String; 2] {
+    [
+        catalog_path(publisher),
+        format!("/{publisher}/{APPLICATION_SUBPATH}/releases/"),
+    ]
+}
+
 /// One entry — §2.4's `catalog-entry`.
 ///
 /// The display copies exist *"so a launcher renders without fetching every
@@ -462,6 +514,7 @@ mod tests {
             payload_kind: crate::apps::release::PayloadKind::WebDocument,
             requires_words: Vec::new(),
             payload: Hash::compute("system/content/blob", b"payload"),
+            datasets: Vec::new(),
             requests: crate::apps::requests::AppRequests::NOTHING,
             saves_format: None,
         }

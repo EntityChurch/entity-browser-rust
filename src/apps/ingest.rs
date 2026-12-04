@@ -250,6 +250,24 @@ pub struct IngestedApps {
     /// Every declared asset bundle that was found, with its content closure.
     /// See [`crate::apps::assets`].
     pub assets: Vec<crate::apps::assets::IngestedBundle>,
+    /// ⭐⭐ **The three declarations the DEPLOYED tree shape has nowhere to
+    /// put**, per app id — §2.1's required `version`, plus `x-opens` and
+    /// `x-mounts`. See [`crate::apps::mint::SourceDeclarations`].
+    ///
+    /// ⛔ **Populated by [`read_dist`] and by nothing else.** They live only in
+    /// `dist/source/{apps,games}/{id}/manifest.json`, and
+    /// [`crate::apps::read::read_app_set`] rebuilds an `IngestedApps` from
+    /// `app/app-catalog` + `app/app-bundle`, which carry none of them. So this
+    /// map is **empty on the tree-read path by construction**, the mint refuses
+    /// by name ([`crate::apps::mint::MintError::NoSourceDeclarations`]), and
+    /// the operator is told to pass `--ingest-apps=<dist>`.
+    ///
+    /// ⚠ **This is why the publish stopped round-tripping the apps axis
+    /// through the tree** (`resolve_publish_source`): the write-then-read-back
+    /// that every other axis does is lossy *here*, and it loses exactly the
+    /// field §2.1 makes required. The tree write still happens — a publish is a
+    /// projection of a tree — and these three travel beside it.
+    pub declarations: BTreeMap<String, crate::apps::mint::SourceDeclarations>,
     /// How many of this set's entries declared a reach, and how many this
     /// instrument is blind to. Carried rather than only logged, so a gate can
     /// assert the blind spot is still being counted.
@@ -426,6 +444,15 @@ pub fn read_dist(dir: &Path) -> Result<IngestedSets, String> {
                     into.reach.silent += usize::from(text_silent);
                 } else {
                     into.reach.declared += 1;
+                }
+                // §8's `version` row, plus `x-opens` and `x-mounts`: read from
+                // the app's own source manifest beside the catalog, because the
+                // catalog (`index.json`) does not carry any of the three.
+                // **Absent is recorded as absent, not as a default** — the mint
+                // refuses an app with no manifest by name rather than inventing
+                // a version, and a `None` here is what reaches that refusal.
+                if let Some(decls) = crate::apps::mint::read_source_declarations(dir, &id) {
+                    into.declarations.insert(id.clone(), decls);
                 }
                 into.bundles.push((id.clone(), AppBundle::new(html)));
                 into.catalog.entries.push(entry);

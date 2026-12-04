@@ -30,7 +30,20 @@ pub fn read_app_set(peers: &Peers, peer_id: &str, set: &str) -> Option<IngestedA
     // the declaration is already on each entry. The tally is a property of an
     // ingest from a publisher's `dist/`, not of a tree read, so it stays zero —
     // and zero is silent, which is correct here and only here.
-    Some(IngestedApps { catalog, bundles, assets, reach: Default::default() })
+    // ⛔ **`declarations` is empty here, by construction and not by oversight.**
+    // §2.1's `version` and §8's `x-opens` / `x-mounts` live only in the
+    // publisher's source manifests, and the DEPLOYED entities this function
+    // reads have nowhere to carry them. So an app reached this way cannot be
+    // minted into the §2 shape and the mint says so by name
+    // (`MintError::NoSourceDeclarations`) rather than inventing a version.
+    // See `IngestedApps::declarations`.
+    Some(IngestedApps {
+        catalog,
+        bundles,
+        assets,
+        reach: Default::default(),
+        declarations: Default::default(),
+    })
 }
 
 /// Every declared asset bundle's index and content closure, read back off the

@@ -324,6 +324,7 @@ mod tests {
             payload_kind: PayloadKind::WebDocument,
             requires_words: Vec::new(),
             payload: Hash::compute("system/content/blob", b"payload"),
+            datasets: Vec::new(),
             requests: crate::apps::requests::AppRequests::NOTHING,
             saves_format: None,
         }

@@ -164,10 +164,29 @@ fn normalize_newlines(html: &str) -> std::borrow::Cow<'_, str> {
 /// If a start tag for `script`/`style` opens at `at`, its name and the offset
 /// just past the name. Case-insensitive, and the character after the name must
 /// end it — `<scriptish>` is not `<script>`.
+/// ⛔⛔ **Compared as BYTES, and that is not a style choice.** `doc[a..b]` on a
+/// `&str` **panics** when either index is not a UTF-8 boundary, and `b` here is
+/// a *computed* offset — `at + 1 + "script".len()` — so any `<` whose next six
+/// bytes end inside a multi-byte character took the whole renderer down with
+/// `byte index N is not a char boundary`. `<p>Café` is enough: `<` at 0, the
+/// slice `1..7`, and `é` starts at byte 6.
+///
+/// Measured: **a panic on the render path, in a browser** (`B-62` increment
+/// 6b's `a_release_read_app_runs_on_the_direct_arm`, whose fixture document
+/// contained a `§`). The window body came up **empty** — `render_player` had
+/// already cleared the container — which is `D13`'s *frozen app with no
+/// sentence*, reached from an app document containing an ordinary accented
+/// letter. Every other slice in this scanner indexes from an ASCII delimiter it
+/// just matched; this was the one that indexed from arithmetic.
+///
+/// ⚠ **It is not specific to the §2 reader.** A legacy bundle takes the same
+/// path (`ScriptPosture::LegacyCatalog` pins by hash too), so the corpus has
+/// been one non-ASCII character away from this since the pinned policy shipped.
 fn tag_name_at(doc: &str, at: usize) -> Option<(&'static str, usize)> {
+    let b = doc.as_bytes();
     for name in ["script", "style"] {
         let end = at + 1 + name.len();
-        if doc.len() >= end && doc[at + 1..end].eq_ignore_ascii_case(name) {
+        if b.len() >= end && b[at + 1..end].eq_ignore_ascii_case(name.as_bytes()) {
             match doc.as_bytes().get(end) {
                 None | Some(b'>') | Some(b'/') => return Some((name, end)),
                 Some(c) if c.is_ascii_whitespace() => return Some((name, end)),
@@ -290,6 +309,48 @@ mod tests {
             csp_hash_source(""),
             "'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='"
         );
+    }
+
+    /// ⛔⛔ **A multi-byte character six bytes after a `<` used to PANIC the
+    /// renderer**, and the panic was on the render path: the player had already
+    /// cleared the container, so the window came up empty with nothing said
+    /// (`D13`). See [`tag_name_at`] for the arithmetic.
+    ///
+    /// Measured in a browser first (`B-62` 6b's Direct-arm e2e, whose fixture
+    /// document carries a `§`); this is the same document shape natively, plus
+    /// the two-byte and four-byte cases and the one that matters most — an
+    /// ordinary accented word in ordinary prose.
+    ///
+    /// **Falsified:** restore `doc[at + 1..end]` and every assertion below
+    /// panics instead of failing, which is the shape of the live defect.
+    #[test]
+    fn a_multibyte_character_after_a_tag_does_not_panic_the_scanner() {
+        // The exact fixture document that found it, trimmed to the hazard.
+        let doc = "<p>A §2.1 payload blob</p><script>x=1;</script>";
+        assert_eq!(inline_script_bodies(doc), vec!["x=1;".to_string()]);
+
+        // `<p>Café` — `<` at 0, the computed slice is 1..7, and `é` starts at
+        // byte 6. An accented word in an app's own copy is all it took.
+        assert_eq!(inline_script_bodies("<p>Café</p><script>y=2;</script>"), vec!["y=2;".to_string()]);
+
+        // Two bytes, three bytes, four bytes — a boundary at every offset the
+        // six-byte window can straddle.
+        for filler in ["é", "§", "€", "𝄞", "🎛"] {
+            for pad in ["", "a", "ab", "abc", "abcd", "abcde"] {
+                let doc = format!("<b>{pad}{filler}</b><script>z=3;</script>");
+                assert_eq!(
+                    inline_script_bodies(&doc),
+                    vec!["z=3;".to_string()],
+                    "pad {pad:?} + {filler:?}"
+                );
+            }
+        }
+
+        // …and a multi-byte character inside the script body still hashes as
+        // its own bytes, which is what the browser does.
+        let with_text = "<script>t='café §';</script>";
+        assert_eq!(inline_script_bodies(with_text), vec!["t='café §';".to_string()]);
+        assert_eq!(script_source_list(with_text).len(), 1);
     }
 
     #[test]

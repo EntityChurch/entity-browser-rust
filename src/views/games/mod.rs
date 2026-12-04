@@ -320,6 +320,121 @@ pub fn ensure_demo_set(peers: &Peers, peer_id: &str, set: &str) {
     }
 }
 
+/// ⭐⭐ **Seed ONE app in the §2 shape** — a release, its payload as content, and
+/// §2.4's catalog — so a browser exercises the reader half of the cutover
+/// (`B-62` increment 6b) and not only `make test`.
+///
+/// E2e-only, beside [`ensure_demo_set`], and **deliberately a different id**:
+/// the deployed tokens stay exactly as they were, so one profile holds both
+/// shapes at once — which is the mid-cutover state a returning person is
+/// actually in — and the two arms are both live in the same grid. The e2e then
+/// proves the §2 path end to end: §2.4 catalog → display copies on a card →
+/// `ReleaseRef::verify` (R2/R1) → the payload resolved out of content (APP-3) →
+/// the player mounts.
+///
+/// ⚠ **Minted through [`crate::apps::mint::mint_set`], never hand-built.** A
+/// hand-built fixture is a second writer, and the reader would then be gated
+/// against bytes the real writer never produces (`apps::view`'s rule, which is
+/// why its own gate seeds through the minter).
+///
+/// ⚠ `category: "utility"` so the chip row this adds a card to is one that
+/// already exists — a fixture must not change what the phase before it asserts.
+#[cfg(feature = "demo-apps")]
+pub fn ensure_demo_release(peers: &Peers, peer_id: &str) {
+    use crate::apps::mint::{mint_set, SourceDeclarations};
+
+    // The fixture DOCUMENT lives beside the other demo bundles
+    // (`fixtures/release_probe.html`) rather than inside a `concat!` here —
+    // same as `war.html` and `file_probe.html`, and a document in a `.html`
+    // file is one a person can open. It carries the `release-probe-ran` marker
+    // a gate reads out of the frame's `srcdoc`, and it asks for one key out of
+    // the dataset the release pins, so §2.3's pinned arm is exercised in a
+    // browser. Its own comments say why each half is there.
+    const HTML: &str = include_str!("fixtures/release_probe.html");
+
+    /// The one file the fixture's dataset carries, and the key it asks for.
+    const DATASET_BUNDLE: &str = "notes";
+    const DATASET_KEY: &str = "hello.txt";
+
+    let entry = AppEntry {
+        id: "release-probe".into(),
+        name: "Release Probe".into(), // i18n-ignore — e2e-only demo fixture
+        description: "Runs from an app/application/release, not a bundle.".into(), // i18n-ignore — e2e-only demo fixture
+        category: Some("utility".into()),
+        glyph: Some("📦".into()),
+        ..Default::default()
+    };
+    let mut ing = crate::apps::ingest::IngestedApps::default();
+    ing.bundles.push((entry.id.clone(), AppBundle::new(HTML)));
+    let mut decls = std::collections::BTreeMap::new();
+    decls.insert(
+        entry.id.clone(),
+        SourceDeclarations { version: Some("1.0.0".into()), ..Default::default() },
+    );
+
+    // ⭐ One declared dataset, staged the way an ingest stages one, so
+    // `mint_release` turns it into §2.3's `datasets` entry plus an
+    // `app/application/dataset-index` named by hash — the shape the player's
+    // pinned arm serves.
+    let store: std::sync::Arc<dyn entity_store::ContentStore> =
+        std::sync::Arc::new(entity_store::MemoryContentStore::new());
+    let mut index = crate::apps::assets::AssetIndex::default();
+    // The dataset FILE's bytes — an app's own data, not host text.
+    let (file_entry, file_content) =
+        crate::apps::assets::stage_bytes(b"hello from a pinned dataset\n", &store) // i18n-ignore
+            .expect("staging into a memory store cannot fail");
+    index.entries.insert(DATASET_KEY.to_string(), file_entry);
+    ing.assets.push(crate::apps::assets::IngestedBundle {
+        app_id: entry.id.clone(),
+        bundle: DATASET_BUNDLE.to_string(),
+        index,
+        content: file_content,
+    });
+    let mut entry = entry;
+    entry.assets = vec![DATASET_BUNDLE.to_string()];
+    ing.catalog.entries.push(entry);
+
+    // A §2.4 `publisher_name` is a publisher's CLAIM about itself (R15), never
+    // host text — this one is the fixture's own.
+    let Ok((minted, catalog, refusals)) = mint_set(peer_id, Some("Demo".into()), &ing, &decls) // i18n-ignore
+    else {
+        // R7 refuses a catalog listing somebody else's release; we are minting
+        // under our own peer id, so this is unreachable — and silent is still
+        // wrong (D13).
+        tracing::warn!("demo apps: the §2 demo mint hit R7 — nothing seeded");
+        return;
+    };
+    if !refusals.is_empty() {
+        tracing::warn!(?refusals, "demo apps: the §2 demo app refused to mint");
+        return;
+    }
+    let catalog_entity = catalog.to_entity();
+    // Idempotent on the catalog's bytes, like `ensure_demo_set` — a minted
+    // release is byte-stable, so an unchanged fixture re-mints to the same
+    // catalog and this is a no-op.
+    let up_to_date = peers
+        .get_entity(peer_id, &crate::apps::catalog::catalog_path(peer_id))
+        .map(|e| e.data == catalog_entity.data)
+        .unwrap_or(false);
+    if up_to_date {
+        return;
+    }
+    for e in crate::apps::mint::content_closure(&minted) {
+        peers.seed_content(peer_id, e);
+    }
+    // ⚠ The dataset FILES' closure is the ingest's, not the mint's — a mint
+    // that carried it would double every VM image (`apps::mint`'s own note).
+    for b in &ing.assets {
+        for e in &b.content {
+            peers.seed_content(peer_id, e.clone());
+        }
+    }
+    for app in &minted {
+        peers.seed_write(peer_id, app.release_path(), app.entity.clone());
+    }
+    peers.seed_write(peer_id, crate::apps::catalog::catalog_path(peer_id), catalog_entity);
+}
+
 /// Seed the demo token of every app-set ([`paths::APP_SETS`]). E2e-only
 /// ([`Token`]) — not compiled into release builds. (Bare publishes no longer
 /// seed fixtures; an app-less publish emits no apps, matching the empty-state
@@ -369,11 +484,20 @@ pub fn ensure_demo_apps(peers: &Peers, peer_id: &str) {
 pub fn app_source(peers: &Peers, me: &str, set: &str) -> (String, Option<String>) {
     let origins = crate::content_site::origins::list_origins(peers, me);
     // A foreign origin whose catalog we already hold → stable across frames.
+    //
+    // ⏳ **Either shape counts, and that is load-bearing through the cutover**
+    // (`B-62` increment 6b): after the writer flips, a publisher serves §2.4's
+    // one catalog per publisher and no per-set `app/app-catalog` at all. Asking
+    // only the deployed path would make this preference blind the day the
+    // publisher moves — and the preference is what keeps a *second* registered
+    // origin from yanking a working set out from under a live session.
     for (peer, origin) in &origins {
         if peer == me {
             continue;
         }
-        if peers.get_entity(me, &paths::catalog_path(peer, set)).is_some() {
+        let holds = peers.get_entity(me, &paths::catalog_path(peer, set)).is_some()
+            || peers.get_entity(me, &crate::apps::catalog::catalog_path(peer)).is_some();
+        if holds {
             return (peer.clone(), Some(origin.clone()));
         }
     }
@@ -480,20 +604,35 @@ impl AppViewState {
     }
 }
 
-/// What a live-consumer fetch targets — the catalog, or one bundle by id.
+/// What a live-consumer fetch targets — **a mutable pointer, and only those.**
+///
+/// ⛔ A release, its signature and its payload are each named by a hash and are
+/// deliberately NOT here: that is `crate::apps::foreign`'s rule (increment 4a),
+/// which `ForeignArtifact`'s closed enum exists to force. They are fetched by
+/// [`AppWindow::ensure_release`] / [`AppWindow::ensure_payload`], which cannot
+/// currency-check because there is nothing a hash could go stale against.
 #[cfg(target_arch = "wasm32")]
 enum FetchWhat {
     Catalog,
     Bundle(String),
+    /// §2.4's catalog — **the app convention's one and only mutable pointer**,
+    /// one per publisher rather than one per set.
+    ApplicationCatalog,
 }
 
 #[cfg(target_arch = "wasm32")]
 impl FetchWhat {
-    /// In-flight de-dup key (scoped by set + kind).
-    fn key(&self, set: &str) -> String {
+    /// In-flight de-dup key, scoped by kind + whatever that kind is *per*.
+    ///
+    /// ⚠ **`scope` is the SET for the deployed arms and the PUBLISHER for the
+    /// §2 one**, because that is what each is one-of: two sets resolving to the
+    /// same publisher share one §2 catalog, and a set-scoped key would fetch it
+    /// twice.
+    fn key(&self, scope: &str) -> String {
         match self {
-            FetchWhat::Catalog => format!("{set}:catalog"),
-            FetchWhat::Bundle(id) => format!("{set}:bundle:{id}"),
+            FetchWhat::Catalog => format!("{scope}:catalog"),
+            FetchWhat::Bundle(id) => format!("{scope}:bundle:{id}"),
+            FetchWhat::ApplicationCatalog => format!("{scope}:application-catalog"),
         }
     }
 
@@ -518,6 +657,9 @@ impl FetchWhat {
                 set: set.to_string(),
                 id: id.clone(),
             },
+            FetchWhat::ApplicationCatalog => {
+                ForeignArtifact::ApplicationCatalog { peer: apps_peer.to_string() }
+            }
         }
     }
 }
@@ -527,78 +669,55 @@ impl FetchWhat {
 /// resolves through `window.apps`.
 pub const TYPE_NAME: &str = "Apps"; // i18n-ignore — stable type identifier, not UI text
 
-/// One app-set as the launcher sees it: where its catalog came from, and what
-/// is in it. Each set resolves its source independently ([`app_source`]) — two
-/// sets can legitimately come from two different publishing peers.
-pub struct SetView {
-    pub set: &'static str,
-    pub apps_peer: String,
-    pub origin: Option<String>,
-    pub catalog: AppCatalog,
-}
-
-/// Resolve every set's source and read its catalog. Native-callable (no DOM),
-/// so the merge, the filter and the legacy-selection resolution are all covered
-/// by `make test` rather than only by the browser.
-/// An app's display name from whichever catalog still lists it, else its id —
-/// a save outlives its catalog, and a file named by id is still a file.
-pub fn catalog_name(peers: &Peers, me: &str, set: &str, id: &str) -> String {
-    resolve_sets(peers, me)
-        .iter()
-        .filter(|sv| sv.set == set)
-        .find_map(|sv| sv.catalog.entries.iter().find(|e| e.id == id).map(|e| e.name.clone()))
-        .unwrap_or_else(|| id.to_string())
-}
-
-pub fn resolve_sets(peers: &Peers, me: &str) -> Vec<SetView> {
+/// Where every set's apps come from — [`app_source`] per set, in
+/// [`paths::APP_SETS`] order.
+///
+/// Separate from the read itself so [`crate::apps::launcher`] stays free of
+/// origin resolution and is gated natively: this half needs the origins
+/// registry, that half needs nothing but the tree.
+pub fn set_origins(peers: &Peers, me: &str) -> Vec<crate::apps::launcher::SetOrigin> {
     paths::APP_SETS
         .iter()
         .map(|set| {
             let (apps_peer, origin) = app_source(peers, me, set);
-            let catalog = peers
-                .get_entity(me, &paths::catalog_path(&apps_peer, set))
-                .map(|e| AppCatalog::from_entity(&e))
-                .unwrap_or_default();
-            SetView {
-                set,
-                apps_peer,
-                origin,
-                catalog,
-            }
+            crate::apps::launcher::SetOrigin { set, apps_peer, origin }
         })
         .collect()
 }
 
-/// Every set's entries as one list, tagged with the set they came from — the
-/// grid's input. Set order is [`paths::APP_SETS`] and within a set the catalog's
-/// own order, so the grid is stable across renders.
-pub fn merged_entries(sets: &[SetView]) -> Vec<(&'static str, &AppEntry)> {
-    sets.iter()
-        .flat_map(|sv| sv.catalog.entries.iter().map(move |e| (sv.set, e)))
-        .collect()
+/// **The launcher's list, off whichever shape this profile holds** — the
+/// deployed per-set catalog, §2.4's per-publisher one, or both mid-cutover
+/// (`crate::apps::launcher`, `B-62` increment 6b).
+pub fn resolve_launcher(peers: &Peers, me: &str) -> crate::apps::launcher::Launcher {
+    crate::apps::launcher::read_launcher(peers, me, &set_origins(peers, me))
 }
 
-/// Resolve a persisted `selected` against the live catalogs.
-///
-/// Handles both forms: the `"{set}/{id}"` this window writes, and the **bare
-/// id** written by the pre-merge Games / Apps windows — for which the set is
-/// recovered by looking the id up, in [`paths::APP_SETS`] order. Returns `None`
-/// (the grid) when nothing matches, which is also what a selection for an app
-/// that has since been unpublished does.
-pub fn resolve_selected<'a>(
-    sets: &'a [SetView],
-    selected: &str,
-) -> Option<(&'a SetView, &'a AppEntry)> {
-    let (want_set, want_id) = parse_selection(selected)?;
-    for sv in sets {
-        if !want_set.is_empty() && sv.set != want_set {
-            continue;
-        }
-        if let Some(entry) = sv.catalog.entries.iter().find(|e| e.id == want_id) {
-            return Some((sv, entry));
-        }
-    }
-    None
+/// An app's display name from whichever catalog still lists it, else its id —
+/// a save outlives its catalog, and a file named by id is still a file.
+pub fn catalog_name(peers: &Peers, me: &str, set: &str, id: &str) -> String {
+    resolve_launcher(peers, me)
+        .find(&format!("{set}/{id}"))
+        .map(|a| a.name.clone())
+        .unwrap_or_else(|| id.to_string())
+}
+
+/// The grid's input: one card per app, display copies only
+/// ([`crate::dom::games::GridCard`] has why it is not an `AppEntry`).
+#[cfg(target_arch = "wasm32")]
+fn grid_cards(launcher: &crate::apps::launcher::Launcher) -> Vec<crate::dom::games::GridCard> {
+    launcher
+        .apps
+        .iter()
+        .map(|a| crate::dom::games::GridCard {
+            set: a.set,
+            id: a.id.clone(),
+            name: a.name.clone(),
+            description: a.description.clone(),
+            glyph: a.glyph.clone(),
+            icon: a.icon.clone(),
+            category: a.category.clone(),
+        })
+        .collect()
 }
 
 /// The Apps window: one launcher over every app-set ([`paths::APP_SETS`]).
@@ -981,19 +1100,13 @@ impl AppWindow {
         peers: &Peers,
         ctx: &crate::dom::DomCtx,
         view: &AppViewState,
-        sets: &[SetView],
+        launcher: &crate::apps::launcher::Launcher,
         back_label: &str,
     ) {
         let name_of = |set: &str, id: &str| -> String {
-            sets.iter()
-                .filter(|sv| sv.set == set)
-                .find_map(|sv| {
-                    sv.catalog
-                        .entries
-                        .iter()
-                        .find(|e| e.id == id)
-                        .map(|e| e.name.clone())
-                })
+            launcher
+                .find(&format!("{set}/{id}"))
+                .map(|a| a.name.clone())
                 .unwrap_or_else(|| id.to_string())
         };
 
@@ -1222,6 +1335,453 @@ impl AppWindow {
             fetching.borrow_mut().remove(&key);
         });
     }
+
+    /// Refresh every mutable pointer the launcher renders from, **once per
+    /// window-open**.
+    ///
+    /// ⏳ Two shapes, and the §2 one is asked FIRST and always: it is the
+    /// convention's only mutable pointer and one per publisher, so one request
+    /// covers the publisher's whole subgraph (`apps::foreign`).
+    ///
+    /// ⚠ **A set's deployed catalog is skipped when we already hold that
+    /// publisher's §2 catalog** — and that is not AP30's forbidden
+    /// presence-guard, which is *"do not ask because I hold a copy of the thing
+    /// I am asking about"*. This is a different question: a publisher that
+    /// serves §2.4 does not serve `/{peer}/apps/{set}/catalog` at all after the
+    /// flip (§8: *both sides move once*), so asking for it buys a 404 per set
+    /// per open and files it in the refresh ledger as a withheld artifact — a
+    /// Problems-card finding about a shape the publisher correctly stopped
+    /// publishing. The §2 catalog is still refreshed unconditionally, which is
+    /// the artifact AP30 is about.
+    #[cfg(target_arch = "wasm32")]
+    fn refresh_catalogs(&self, peers: &Peers, origins: &[crate::apps::launcher::SetOrigin]) {
+        let mut asked_publishers: Vec<&str> = Vec::new();
+        for src in origins {
+            let Some(origin) = &src.origin else { continue };
+            if !asked_publishers.contains(&src.apps_peer.as_str()) {
+                asked_publishers.push(&src.apps_peer);
+                let key = FetchWhat::ApplicationCatalog.key(&src.apps_peer);
+                if self.refreshed.borrow_mut().insert(key) {
+                    self.ensure_fetched(
+                        peers,
+                        src.set,
+                        &src.apps_peer,
+                        origin,
+                        FetchWhat::ApplicationCatalog,
+                    );
+                }
+            }
+            if peers
+                .get_entity(&self.peer_id, &crate::apps::catalog::catalog_path(&src.apps_peer))
+                .is_some()
+            {
+                continue;
+            }
+            let key = FetchWhat::Catalog.key(src.set);
+            if self.refreshed.borrow_mut().insert(key) {
+                self.ensure_fetched(peers, src.set, &src.apps_peer, origin, FetchWhat::Catalog);
+            }
+        }
+    }
+
+    /// **Fetch one release by the hash its catalog entry pinned, verify it, and
+    /// cache it at the publisher's own §3 path.**
+    ///
+    /// ⛔ **No pointer hop and no currency check, and that is R2 rather than an
+    /// optimization**: the catalog entry already named the hash (authoritative
+    /// under R3), `fetch_content` verifies the bytes against it, and
+    /// [`ReleaseRef::verify`] adds R1's two refusals — so a release that
+    /// arrives under the right name and is somebody else's app is refused here,
+    /// at the fetch, and never written. A `.bin` pointer hop would ask a
+    /// *path* what it holds, which is the question a content hash exists to
+    /// stop asking.
+    ///
+    /// The copy lands at `/{publisher}/app/application/releases/{id}/{hex}` —
+    /// the publisher's own path in my tree (core §1.4), which is also where
+    /// `apps::view::read_app` looks.
+    #[cfg(target_arch = "wasm32")]
+    fn ensure_release(&self, peers: &Peers, app: &crate::apps::launcher::LauncherApp, hash: entity_hash::Hash) {
+        use crate::apps::foreign::ReleaseRef;
+        let Some(origin) = app.origin.clone() else { return };
+        let rref = ReleaseRef {
+            publisher: app.publisher.clone(),
+            id: app.id.clone(),
+            hash,
+        };
+        let key = format!("{}:release:{}", app.publisher, hash.to_hex());
+        // Once per window-open, like the catalog and the bundle — and
+        // recoverable the same way: `tick` clears `refreshed` when the Problems
+        // card's *retry failed refreshes* remedy bumps the generation. Without
+        // this, every repaint of a selected-but-unfetched app would kick the
+        // fetch again; with it alone a failure would be unrecoverable for the
+        // window's life, which is incident B. Both halves, or neither works.
+        if !self.refreshed.borrow_mut().insert(key.clone()) {
+            return;
+        }
+        if self.fetching.borrow().contains(&key) {
+            return;
+        }
+        let Some(writer) = peers.writer_handle_for(&self.peer_id) else {
+            tracing::warn!(peer = %self.peer_id, "apps: no writer handle — release fetch skipped");
+            return;
+        };
+        self.fetching.borrow_mut().insert(key.clone());
+        let fetching = self.fetching.clone();
+        let dirty = self.watch.flag();
+        let window_id = self.window_id;
+        wasm_bindgen_futures::spawn_local(async move {
+            use crate::content_site::foreign_cache::{ensure_hashed_entity, HashedEntity};
+            use crate::content_site::http_poll::FetchBinSource;
+            let src = crate::monitor::CountingSource::new(FetchBinSource, Some(window_id));
+            let mut attempt: u32 = 0;
+            loop {
+                attempt += 1;
+                // ⛔ Through `foreign_cache`, which owns the currency question
+                // for every foreign artifact — including the ones that cannot
+                // have one (D24's exempt case, and `tools/foreign-cache-lint.sh`
+                // is the boundary that keeps a second answer from growing in a
+                // view). The R1/R2 check is ours and runs before the write.
+                let got = ensure_hashed_entity(
+                    &src,
+                    &writer,
+                    &origin,
+                    &rref.hash,
+                    &rref.tree_path(),
+                    |e| rref.verify(e).map(|_| ()).map_err(|e| e.to_string()),
+                )
+                .await;
+                match got {
+                    Ok(HashedEntity::Stored) => {
+                        dirty.mark();
+                        break;
+                    }
+                    // The bytes hash to what we asked for and are not the app we
+                    // asked for (R1). Loud, and nothing was cached.
+                    Ok(HashedEntity::Refused(why)) => {
+                        tracing::warn!(
+                            publisher = %rref.publisher, app = %rref.id, why = %why,
+                            "apps: fetched release refused — not caching it"
+                        );
+                        break;
+                    }
+                    Err(e) => match ladder_step(&e, attempt) {
+                        LadderStep::Retry { backoff_ms } => sleep_ms(backoff_ms as i32).await,
+                        LadderStep::Withheld => {
+                            tracing::warn!(
+                                publisher = %rref.publisher, app = %rref.id, error = ?e,
+                                "apps: the publisher's catalog pins a release it does not serve"
+                            );
+                            break;
+                        }
+                        LadderStep::Exhausted => {
+                            tracing::warn!(
+                                publisher = %rref.publisher, app = %rref.id, attempts = attempt,
+                                error = ?e,
+                                "apps: release fetch failed after retries — reopen the window to retry"
+                            );
+                            break;
+                        }
+                    },
+                }
+            }
+            fetching.borrow_mut().remove(&key);
+        });
+    }
+
+    /// **Bring a release's payload blob (and its chunk closure) into content.**
+    ///
+    /// `foreign_cache::ensure_content` is the one fetch in that module with no
+    /// currency check, for the same reason as above — *"the caller can only
+    /// name a hash, never a path"*. The bytes are verified against the hash
+    /// there, and `apps::release::resolve_payload` checks them AGAIN against
+    /// what the release names before anything reaches a frame (APP-3).
+    #[cfg(target_arch = "wasm32")]
+    fn ensure_payload(&self, peers: &Peers, app: &crate::apps::launcher::LauncherApp, payload: entity_hash::Hash) {
+        let Some(origin) = app.origin.clone() else { return };
+        let key = format!("{}:payload:{}", app.publisher, payload.to_hex());
+        // Once per window-open and retry-generation-recoverable — `ensure_release`
+        // above has the reasoning.
+        if !self.refreshed.borrow_mut().insert(key.clone()) {
+            return;
+        }
+        if self.fetching.borrow().contains(&key) {
+            return;
+        }
+        let Some(writer) = peers.writer_handle_for(&self.peer_id) else {
+            tracing::warn!(peer = %self.peer_id, "apps: no writer handle — payload fetch skipped");
+            return;
+        };
+        self.fetching.borrow_mut().insert(key.clone());
+        let fetching = self.fetching.clone();
+        let dirty = self.watch.flag();
+        let window_id = self.window_id;
+        let app_id = app.id.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            use crate::content_site::foreign_cache;
+            use crate::content_site::http_poll::FetchBinSource;
+            let src = crate::monitor::CountingSource::new(FetchBinSource, Some(window_id));
+            let mut attempt: u32 = 0;
+            loop {
+                attempt += 1;
+                match foreign_cache::ensure_content(&src, &writer, &origin, &payload).await {
+                    Ok(()) => {
+                        dirty.mark();
+                        break;
+                    }
+                    Err(e) => match ladder_step(&e, attempt) {
+                        LadderStep::Retry { backoff_ms } => sleep_ms(backoff_ms as i32).await,
+                        LadderStep::Withheld | LadderStep::Exhausted => {
+                            tracing::warn!(
+                                app = %app_id, attempts = attempt, error = ?e,
+                                "apps: payload fetch gave up — the app stays listed and unopened"
+                            );
+                            break;
+                        }
+                    },
+                }
+            }
+            fetching.borrow_mut().remove(&key);
+        });
+    }
+
+    /// What the player needs from the **deployed** shape — today's path
+    /// unchanged. `None` = the bundle is not here yet (a fetch was just kicked),
+    /// which renders the grid.
+    #[cfg(target_arch = "wasm32")]
+    fn deployed_runnable(
+        &self,
+        peers: &Peers,
+        app: &crate::apps::launcher::LauncherApp,
+        entry: &AppEntry,
+    ) -> Option<Runnable> {
+        // **The bundle is refreshed once per window-open, NOT "only when
+        // absent".** That gate is the defect that wedged every returning
+        // visitor: a profile ran the app code it first downloaded, forever,
+        // because nothing upstream moves when app code does (`AppEntry` carries
+        // no content hash and no version, so a republish emits a byte-identical
+        // catalog — measured on the fixture pair behind
+        // `an_app_republished_under_a_stable_identity_reaches_a_returning_profile`).
+        // ⭐ The §2 arm does not need this at all: the catalog entry names the
+        // release's hash, so a republish moves the pointer by construction.
+        if let Some(o) = &app.origin {
+            let what = FetchWhat::Bundle(app.id.clone());
+            if self.refreshed.borrow_mut().insert(what.key(app.set)) {
+                self.ensure_fetched(peers, app.set, &app.publisher, o, what);
+            }
+        }
+        let bundle = peers
+            .get_entity(&self.peer_id, &paths::bundle_path(&app.publisher, app.set, &app.id))
+            .map(|e| AppBundle::from_entity(&e))?;
+        Some(Runnable {
+            html: bundle.html,
+            size: entry.size,
+            // What the catalog declared, which today is also what is granted
+            // (there is no consent surface yet, and `Reach::DENY` is what every
+            // catalog shipped so far produces).
+            reach: entry.reach.clone(),
+            // ⏳ **The ONE dated exception to R5 in this crate**, and it is here
+            // because this is the call site that knows it is reading a legacy
+            // `app/app-catalog` — a shape with no way to say `wasm` or
+            // `worker`. A release does not get this (see `release_runnable`).
+            requires: entry.requires.legacy_catalog_cutover(),
+            // ⏳ The same dated exception on the `script-src` SHAPE axis.
+            script_posture: crate::app_reach::ScriptPosture::LegacyCatalog,
+            // An L5 app (WASM-entity-peer payload) can't inline its wasm as
+            // `srcdoc`, so it loads browser-rust in stripped mode via `src`
+            // (`index.html?app-host={id}`), same-origin under `dist/`.
+            delivery: if paths::is_l5_app(entry.app_type.as_deref()) {
+                crate::dom::games::AppDelivery::Src(format!("index.html?app-host={}", app.id))
+            } else {
+                crate::dom::games::AppDelivery::Srcdoc
+            },
+            files: entry.files,
+            assets: (!entry.assets.is_empty()).then(|| crate::apps::assets::AssetSource {
+                apps_peer: app.publisher.clone(),
+                set: app.set.to_string(),
+                app_id: app.id.clone(),
+                origin: app.origin.clone(),
+                // ⏳ The deployed shape names an index by a TREE PATH, so each
+                // bundle carries the pointer and the player currency-checks it
+                // once per launch (`IndexBinding::LegacyPointer`).
+                bundles: entry
+                    .assets
+                    .iter()
+                    .map(|name| crate::apps::datasets::BundleBinding {
+                        name: name.clone(),
+                        index: crate::apps::datasets::IndexBinding::LegacyPointer {
+                            peer: app.publisher.clone(),
+                            set: app.set.to_string(),
+                            id: app.id.clone(),
+                            bundle: name.clone(),
+                        },
+                    })
+                    .collect(),
+            }),
+            workspace: entry.workspace,
+        })
+    }
+
+    /// What the player needs from a **§2.1 release** — `B-62` increment 6b.
+    ///
+    /// `Ok(None)` is *not here yet*: the release or its payload is missing, a
+    /// fetch has been kicked, and the grid is what a person sees until the
+    /// write flips this window dirty. `Err` is an **answer** — the refusal
+    /// surface, with the reason (`crate::dom::games::render_refusal`).
+    ///
+    /// ⭐ Every declaration comes off the release and **nothing off the catalog
+    /// entry** (R3). `requires` is a `Result` and the `?`-equivalent below is
+    /// the only conformant response to `Err` — R4/APP-12: refuse to run and
+    /// name the word.
+    #[cfg(target_arch = "wasm32")]
+    fn release_runnable(
+        &self,
+        peers: &Peers,
+        app: &crate::apps::launcher::LauncherApp,
+        hash: entity_hash::Hash,
+    ) -> Result<Option<Runnable>, String> {
+        use crate::apps::catalog::CatalogEntry;
+        use crate::apps::release::{PayloadRefusal, PayloadKind};
+        use crate::apps::requests::Service;
+        use crate::apps::view::{self, PayloadError, ViewError};
+
+        // Only the id and the hash decide anything — the display copies are the
+        // launcher row's business and the release overrides them anyway (R3).
+        let entry = CatalogEntry {
+            id: app.id.clone(),
+            release: hash,
+            name: None,
+            glyph: None,
+            category: None,
+            description: None,
+        };
+        let release_view = match view::read_app(peers, &self.peer_id, &app.publisher, &entry) {
+            Ok(v) => v,
+            // ⚠ **A wait only if somebody can answer.** With an origin this is
+            // the ordinary cold state and the grid is what a person sees while
+            // the fetch runs; with none, *we* are the publisher and the release
+            // the catalog pins is simply not in this profile — an answer, and
+            // the same `AP40` split the payload arm makes below.
+            Err(e @ ViewError::ReleaseMissing(_)) => {
+                if app.origin.is_none() {
+                    return Err(e.to_string());
+                }
+                self.ensure_release(peers, app, hash);
+                return Ok(None);
+            }
+            Err(e @ ViewError::ReleaseRefused(_)) => return Err(e.to_string()),
+        };
+
+        let requires = release_view.requires.clone().map_err(|u| u.to_string())?;
+        let html = match release_view.html(peers, &self.peer_id) {
+            Ok(h) => h,
+            // ⛔⛔ **The payload's bytes are not here — and whether that is a
+            // WAIT or an ANSWER is the arm's question, not the release's.**
+            //
+            // §2.1 puts an app's own document in **content** (R3: never
+            // inline), and `WriterHandle::holds_content` is false on the
+            // Worker/OPFS arm: the proxy has no content verb, so a release's
+            // payload can never be held there. Measured in a browser by
+            // `2h.2r` — on `?worker=1` every §2 app is **listable and not
+            // openable**, which the deployed shape never was (its bundle is a
+            // tree entity, and the mirror carries those).
+            //
+            // ⇒ three facts, not one `None`: fetchable (wait, grid, the write
+            // flips this window dirty) · this arm cannot hold it (an answer,
+            // and the remedy is the storage mode) · nothing to fetch from (an
+            // answer: we are the publisher and our own bytes are gone).
+            Err(PayloadError::Refused(PayloadRefusal::Unavailable(_))) => {
+                if !peers.holds_content(&self.peer_id) {
+                    return Err(WHY_THIS_ARM_HOLDS_NO_PAYLOAD.to_string());
+                }
+                match &app.origin {
+                    Some(_) => {
+                        self.ensure_payload(peers, app, release_view.release.payload);
+                        return Ok(None);
+                    }
+                    None => return Err(WHY_THERE_IS_NOWHERE_TO_FETCH_FROM.to_string()),
+                }
+            }
+            // R4's other half, a publisher's broken payload, or bytes that do
+            // not hash to what the release names — all answers, not waits.
+            Err(e) => return Err(e.to_string()),
+        };
+        debug_assert!(matches!(release_view.release.payload_kind, PayloadKind::WebDocument));
+
+        Ok(Some(Runnable {
+            html,
+            size: release_view.preferred_size(),
+            reach: release_view.declared_reach().clone(),
+            // ⭐ Off the release's own §5.1 words — NOT through
+            // `legacy_catalog_cutover`. An app that needs `wasm` says so,
+            // because the mint widened it for the cutover and reported that it
+            // did (`AP-16`).
+            requires,
+            // ⛔⛔ The `A-111` waiver, decided in `apps::view` and nowhere else.
+            script_posture: release_view.script_posture,
+            // ⛔ An `entity-peer` payload never reaches here — `html()` refuses
+            // it above (R4), so there is no §2 arm for `?app-host=` delivery
+            // yet. Measured: 0 of the 55 catalogued apps declare
+            // `entity-peer-app`, so nothing in the corpus takes that path
+            // today; the deployed arm still serves the built-in programs
+            // window, which has no catalog at all.
+            delivery: crate::dom::games::AppDelivery::Srcdoc,
+            files: release_view.release.requests.declares(&Service::Files),
+            // ⭐ **§2.3's bindings, PINNED** — straight off the release, which
+            // named each index by a content hash. No currency check reaches
+            // this arm at all (increment 5's deletion), and the player's
+            // *"one index per session, fixed at mount"* property is structural
+            // rather than policy once the index cannot change.
+            assets: (!release_view.bundles.is_empty()).then(|| crate::apps::assets::AssetSource {
+                apps_peer: app.publisher.clone(),
+                set: app.set.to_string(),
+                app_id: app.id.clone(),
+                origin: app.origin.clone(),
+                bundles: release_view.bundles.clone(),
+            }),
+            workspace: release_view.release.requests.declares(&Service::Workspace),
+        }))
+    }
+}
+
+/// **Why a release's payload could not be opened, as a person reads it** — two
+/// facts a bare `None` cannot tell apart (`AP40`), and the remedy differs.
+///
+/// ⚠ **English detail inside a LOCALIZED frame** (`apphost.cannot_run`'s
+/// `{reason}`) — the recorded shape `app_files::Refusal::describe` uses, and
+/// the reason these are `// i18n-ignore`: a translated frame with the specific
+/// reason dropped is worse than one English clause.
+#[cfg(target_arch = "wasm32")]
+const WHY_THIS_ARM_HOLDS_NO_PAYLOAD: &str = concat!(
+    "this profile's storage mode cannot hold an app's own bytes ", // i18n-ignore
+    "(Worker/OPFS has no content verb), so a release's payload cannot be ", // i18n-ignore
+    "opened here — the default storage mode can", // i18n-ignore
+);
+
+/// The other half: the bytes are absent and **nothing will bring them**, because
+/// this profile is the publisher.
+#[cfg(target_arch = "wasm32")]
+const WHY_THERE_IS_NOWHERE_TO_FETCH_FROM: &str = concat!(
+    "this profile does not hold the app's own bytes, and the publisher is ", // i18n-ignore
+    "this profile — there is no origin to fetch them from", // i18n-ignore
+);
+
+/// What the player is built from, once the shape it came from is behind us.
+///
+/// ⭐ **The two arms meet here**, and the fields are the same either way —
+/// which is what makes the cutover a reader change and not a player change.
+/// `dom::games::GamesHostConfig` is this plus the save, the ids and the window
+/// keys, all of which are the launcher's and not the publisher's.
+#[cfg(target_arch = "wasm32")]
+struct Runnable {
+    html: String,
+    size: Option<crate::apps::format::AppSize>,
+    reach: crate::app_reach::Reach,
+    requires: crate::app_reach::Requires,
+    script_posture: crate::app_reach::ScriptPosture,
+    delivery: crate::dom::games::AppDelivery,
+    files: bool,
+    assets: Option<crate::apps::assets::AssetSource>,
+    workspace: bool,
 }
 
 /// How many times the Apps window asks a **retryable** failure again.
@@ -1311,6 +1871,10 @@ fn create_apps(id: WindowId, peer_id: &str, pm: &Peers) -> Box<dyn WindowView> {
     for set in paths::APP_SETS {
         ensure_demo_set(pm, peer_id, set);
     }
+    // …and one app in the §2 shape beside them, so the reader half of the
+    // cutover is exercised in a browser and not only natively.
+    #[cfg(feature = "demo-apps")]
+    ensure_demo_release(pm, peer_id);
     let mut window = AppWindow::new(id, peer_id.to_string());
     // The catalog and bundles, not the whole set prefix: the player writes
     // asset indexes under it, and a rebuild would restart the running app
@@ -1331,6 +1895,18 @@ fn create_apps(id: WindowId, peer_id: &str, pm: &Peers) -> Box<dyn WindowView> {
                 Some(window.player_gate.clone()),
             );
         }
+    }
+    // ⏳ The §2 twin of the pair above — the catalog this window renders from
+    // and the releases a player is read out of (`B-62` increment 6b). D27: a
+    // read of these is a read of a SUBSCRIPTION, and on the Worker arm an
+    // unwatched §2 path reads empty after a reload.
+    for prefix in crate::apps::catalog::application_watch_prefixes(&window.peer_id) {
+        pm.watch_prefix_gated(
+            &mut window.watch,
+            &window.peer_id,
+            prefix,
+            Some(window.player_gate.clone()),
+        );
     }
     pm.watch_prefix(
         &mut window.watch,
@@ -1409,6 +1985,16 @@ fn create_apps(id: WindowId, peer_id: &str, pm: &Peers) -> Box<dyn WindowView> {
                     Some(window.player_gate.clone()),
                 );
             }
+        }
+        // …and the same publisher's §2 paths, where a fetched catalog and a
+        // fetched release land (at THEIR paths in MY tree, core §1.4).
+        for prefix in crate::apps::catalog::application_watch_prefixes(&foreign) {
+            pm.watch_prefix_gated(
+                &mut window.watch,
+                &window.peer_id,
+                prefix,
+                Some(window.player_gate.clone()),
+            );
         }
     }
     Box::new(window)
@@ -1570,27 +2156,26 @@ impl WindowView for AppWindow {
         let grid_title = crate::i18n::t("window.apps", &[]);
         let empty_msg = crate::i18n::t("apps.empty", &[]);
 
-        // Every set's catalog, each with its own source resolution (foreign-first;
-        // local baked token when no origins). Reads route by `self.peer_id` (MY
-        // store, where foreign content is cached) at the resolved peer's path.
-        // Saves stay under `self.peer_id`.
-        let sets = resolve_sets(peers, &self.peer_id);
+        // Where every set's apps come from, then the list itself — off
+        // whichever shape this profile holds (`apps::launcher`, and the dated
+        // dual read `A-106`). Reads route by `self.peer_id` (MY store, where
+        // foreign content is cached) at the publisher's own paths; saves stay
+        // under `self.peer_id`.
+        let origins = set_origins(peers, &self.peer_id);
+        let launcher = crate::apps::launcher::read_launcher(peers, &self.peer_id, &origins);
 
-        // Refresh each set's catalog from its origin ONCE per window-open, even
-        // if a cached copy already renders. A returning user's durable store may
-        // hold an OLDER catalog (e.g. an earlier publish's smaller set); this
-        // used to fetch only when absent, so apps added after the first visit
-        // NEVER appeared. The fetch overwrites the cached copy and flips the
-        // watch dirty → re-render if it changed. One-shot per open (the
-        // `refreshed` set), so it can't storm the render loop. Absent caches
-        // still fetch here too (insert returns true the first time regardless).
-        for sv in &sets {
-            if let Some(o) = &sv.origin {
-                let refresh_key = FetchWhat::Catalog.key(sv.set);
-                if self.refreshed.borrow_mut().insert(refresh_key) {
-                    self.ensure_fetched(peers, sv.set, &sv.apps_peer, o, FetchWhat::Catalog);
-                }
-            }
+        // Every mutable pointer the list renders from, refreshed once per
+        // window-open even when a cached copy already renders — see
+        // `refresh_catalogs` for which shape is asked and why one of them is
+        // conditional.
+        self.refresh_catalogs(peers, &origins);
+
+        // An entry the read could not use is not silent: it is one app's
+        // problem and the other cards still render, so the launcher logs which
+        // (the surface for it is `B-58`'s neighbourhood, and the note carries
+        // the sentence when there is somewhere to put it).
+        for note in &launcher.notes {
+            tracing::warn!(note = %note, "apps: launcher read");
         }
 
         let view = self.view_state(peers);
@@ -1600,49 +2185,21 @@ impl WindowView for AppWindow {
         // player is mounted (so nothing is writing a save under the panel that
         // is showing it).
         if view.panel == "saves" {
-            self.render_saves(container, peers, ctx, &view, &sets, &grid_title);
+            self.render_saves(container, peers, ctx, &view, &launcher, &grid_title);
             return;
         }
 
-        // The launcher grid unless an app is selected AND its bundle is present.
-        //
-        // **The bundle is refreshed once per window-open, exactly like the
-        // catalog above — NOT "only when absent".** That gate is the defect that
-        // wedged every returning visitor: a profile ran the app code it first
-        // downloaded, forever, because nothing upstream moves when app code does
-        // (`AppEntry` carries no content hash and no version, so a republish
-        // emits a byte-identical catalog — measured on the fixture pair behind
-        // `an_app_republished_under_a_stable_identity_reaches_a_returning_profile`).
-        //
-        // The refresh is cheap and cannot storm: `ensure_current` issues the
-        // 58-byte pointer and stops there unless it moved, and the `refreshed`
-        // set makes it one-shot per open. A cached copy still renders
-        // immediately — this never blocks the paint on the network.
-        let picked = resolve_selected(&sets, &view.selected);
-        let bundle = picked.and_then(|(sv, entry)| {
-            let b = peers
-                .get_entity(
-                    &self.peer_id,
-                    &paths::bundle_path(&sv.apps_peer, sv.set, &entry.id),
-                )
-                .map(|e| AppBundle::from_entity(&e));
-            if let Some(o) = &sv.origin {
-                let what = FetchWhat::Bundle(entry.id.clone());
-                if self.refreshed.borrow_mut().insert(what.key(sv.set)) {
-                    self.ensure_fetched(peers, sv.set, &sv.apps_peer, o, what);
-                }
-            }
-            b
-        });
-
-        let (Some(bundle), Some((sv, entry))) = (bundle, picked) else {
-            let merged = merged_entries(&sets);
-            let chips = category::chips_for(merged.iter().map(|(s, e)| (*s, *e)));
+        // The grid, drawn by every path that is not a mounted player — nothing
+        // selected, a selection whose app is gone, and *"not here yet"* while a
+        // fetch runs. One closure so those three cannot drift apart.
+        let grid = || {
+            let cards = grid_cards(&launcher);
+            let chips = category::chips_for(cards.iter().map(|c| (c.set, c.category.as_deref())));
             crate::dom::games::render_grid(
                 container,
                 ctx,
                 &crate::dom::games::GridView {
-                    entries: &merged,
+                    entries: &cards,
                     chips: &chips,
                     filter: &view.filter,
                     saves_entry: true,
@@ -1650,19 +2207,57 @@ impl WindowView for AppWindow {
                     empty_msg: &empty_msg,
                 },
             );
+        };
+
+        // An unpublished (or never-held) selection falls back to the grid
+        // rather than a blank player.
+        let Some(app) = launcher.find(&view.selected) else {
+            grid();
+            return;
+        };
+
+        let runnable = match &app.pin {
+            crate::apps::launcher::AppPin::Deployed(entry) => {
+                self.deployed_runnable(peers, app, entry)
+            }
+            crate::apps::launcher::AppPin::Release(hash) => {
+                match self.release_runnable(peers, app, *hash) {
+                    Ok(r) => r,
+                    // ⛔ An ANSWER, not a wait — R4, APP-12, R2 and R1 all land
+                    // here, with the reason and the way back.
+                    Err(why) => {
+                        crate::dom::games::render_refusal(
+                            container,
+                            ctx,
+                            &grid_title,
+                            &app.name,
+                            &why,
+                        );
+                        return;
+                    }
+                }
+            }
+        };
+        let Some(runnable) = runnable else {
+            grid();
             return;
         };
 
         // Read the live save once: its parsed state seeds the app, its content
         // hash seeds the retention ring (so the host loop's first reclaim drops
         // the prior session's superseded blob — see `apps::save_retention`).
+        //
+        // ⚠ **Keyed by `{set}/{id}`, which is why the set survives the
+        // cutover** (`apps::launcher::set_for_release`): a release says nothing
+        // about sets, and an app that changed set here would look for its save
+        // where nothing put one.
         let save_ent = peers.get_entity(
             &self.peer_id,
             &crate::app_paths::app_save_path(
                 crate::app_paths::APP_ID,
                 &self.peer_id,
-                sv.set,
-                &entry.id,
+                app.set,
+                &app.id,
             ),
         );
         let init_save_hash = save_ent.as_ref().map(|e| e.content_hash);
@@ -1670,74 +2265,43 @@ impl WindowView for AppWindow {
             .map(|e| AppSave::from_entity(&e).state)
             .unwrap_or_default();
 
-        // Delivery: an L5 app (WASM-entity-peer payload) can't inline its wasm as
-        // `srcdoc`, so it loads browser-rust in stripped mode via `src`
-        // (`index.html?app-host={id}`, the app id as the program), same-origin
-        // under `dist/`. Everything else stays self-contained `srcdoc`. (review G1)
-        let delivery = if paths::is_l5_app(entry.app_type.as_deref()) {
-            crate::dom::games::AppDelivery::Src(format!("index.html?app-host={}", entry.id))
-        } else {
-            crate::dom::games::AppDelivery::Srcdoc
-        };
-
         let cfg = crate::dom::games::GamesHostConfig {
             peer_id: self.peer_id.clone(),
-            set: sv.set.to_string(),
+            set: app.set.to_string(),
             // One window now, so the back button reads "← Apps" whichever set
             // the running app came from.
             back_label: grid_title.clone(),
-            // The app's preferred-size hint (catalog `size`), or None → the
-            // per-set default (games square-capped, tools fill).
-            size: entry.size,
-            game_id: entry.id.clone(),
-            game_name: entry.name.clone(),
-            bundle_html: bundle.html,
-            // What the catalog declared, which today is also what is granted
-            // (there is no consent surface yet, and `Reach::DENY` is what every
-            // catalog shipped so far produces).
-            reach: entry.reach.clone(),
-            // Same sentence as `reach` above, on the code axis: what the
-            // catalog declared is what is granted, because there is no consent
-            // surface yet. `x-eval` is declared by 2 of 52 bundles.
-            //
-            // ⏳ **`.legacy_catalog_cutover()` is the ONE dated exception to
-            // R5 in this crate**, and it is here rather than in the floor
-            // because this is the call site that knows it is reading a legacy
-            // `app/app-catalog` — a shape with no way to say `wasm` or
-            // `worker`. It reads them as declared; a `release` will not get
-            // that. Deleted by `B-62` increment 4, in the commit that reads
-            // `requires` off a release.
-            requires: entry.requires.legacy_catalog_cutover(),
-            // ⏳ The same dated exception on the `script-src` SHAPE axis, and
-            // the same one call site: a legacy entry's payload is pinned to its
-            // own scripts by hash **plus `blob:`**, because 27 of the 52
-            // bundles load the SDK's recorder worklet from one and no legacy
-            // entry can declare it. `ScriptSources::legacy_catalog_cutover`
-            // carries the measurement and the delete condition.
-            script_posture: crate::app_reach::ScriptPosture::LegacyCatalog,
-            delivery,
+            // The app's preferred-size hint, or None → the per-set default
+            // (games square-capped, tools fill).
+            size: runnable.size,
+            game_id: app.id.clone(),
+            game_name: app.name.clone(),
+            bundle_html: runnable.html,
+            // ⚠ **Granted, not declared** — the two are the same value today
+            // because there is no consent surface yet (§2.5's `granted`, and
+            // `B-58` is where it has to become visible). Which shape the
+            // declaration was READ from is `Runnable`'s business, one call
+            // above.
+            reach: runnable.reach,
+            requires: runnable.requires,
+            script_posture: runnable.script_posture,
+            delivery: runnable.delivery,
             init_state,
             init_save_hash,
-            files: entry.files,
-            assets: (!entry.assets.is_empty()).then(|| crate::apps::assets::AssetSource {
-                apps_peer: sv.apps_peer.clone(),
-                set: sv.set.to_string(),
-                app_id: entry.id.clone(),
-                origin: sv.origin.clone(),
-                bundles: entry.assets.clone(),
-            }),
+            files: runnable.files,
+            assets: runnable.assets,
             // The person's working files live in THIS profile's tree, whoever
             // published the app (`crate::apps::workspace`).
-            workspace: entry.workspace.then(|| crate::apps::workspace::WorkspaceSource {
-                app_id: entry.id.clone(),
+            workspace: runnable.workspace.then(|| crate::apps::workspace::WorkspaceSource {
+                app_id: app.id.clone(),
                 prefix: crate::app_paths::app_workspace_prefix(
                     crate::app_paths::APP_ID,
                     &self.peer_id,
-                    sv.set,
-                    &entry.id,
+                    app.set,
+                    &app.id,
                 ),
             }),
-            size_key: crate::window_size::size_key(TYPE_NAME, Some(&format!("{}/{}", sv.set, entry.id))),
+            size_key: crate::window_size::size_key(TYPE_NAME, Some(&app.key())),
         };
         self.running.replace(Some(cfg.game_name.clone()));
         self.running_key.replace(Some(format!("{}/{}", cfg.set, cfg.game_id)));
@@ -2078,21 +2642,17 @@ mod tests {
         let a = AppWindow::apps_window_type();
         let _ = (a.create)(1, &pid, &peers);
 
-        let sets = resolve_sets(&peers, &pid);
-        let merged = merged_entries(&sets);
-        let war = merged
-            .iter()
-            .find(|(_, e)| e.id == "war")
-            .expect("the games-set fixture is in the merged grid");
-        let calc = merged
-            .iter()
-            .find(|(_, e)| e.id == "calculator")
+        let launcher = resolve_launcher(&peers, &pid);
+        let war = launcher.find("war").expect("the games-set fixture is in the merged grid");
+        let calc = launcher
+            .find("calculator")
             .expect("the apps-set fixture is in the merged grid");
-        assert_eq!(war.0, paths::GAMES_SET);
-        assert_eq!(calc.0, paths::APPS_SET);
+        assert_eq!(war.set, paths::GAMES_SET);
+        assert_eq!(calc.set, paths::APPS_SET);
 
         // …and the chips fold those into the coarse row, counts included.
-        let chips = category::chips_for(merged.iter().map(|(s, e)| (*s, *e)));
+        let chips =
+            category::chips_for(launcher.apps.iter().map(|a| (a.set, a.category.as_deref())));
         let keys: Vec<&str> = chips.iter().map(|c| c.key).collect();
         assert_eq!(
             keys,
@@ -2111,19 +2671,19 @@ mod tests {
         let pid = peers.primary_peer_id().to_string();
         let a = AppWindow::apps_window_type();
         let _ = (a.create)(1, &pid, &peers);
-        let sets = resolve_sets(&peers, &pid);
+        let launcher = resolve_launcher(&peers, &pid);
 
-        let (sv, entry) = resolve_selected(&sets, "war").expect("bare id resolves");
-        assert_eq!((sv.set, entry.id.as_str()), (paths::GAMES_SET, "war"));
+        let app = launcher.find("war").expect("bare id resolves");
+        assert_eq!((app.set, app.id.as_str()), (paths::GAMES_SET, "war"));
 
-        let (sv, entry) = resolve_selected(&sets, "apps/calculator").expect("qualified resolves");
-        assert_eq!((sv.set, entry.id.as_str()), (paths::APPS_SET, "calculator"));
+        let app = launcher.find("apps/calculator").expect("qualified resolves");
+        assert_eq!((app.set, app.id.as_str()), (paths::APPS_SET, "calculator"));
 
         // A set-qualified id that does not exist in THAT set is not silently
         // served from the other one.
-        assert!(resolve_selected(&sets, "apps/war").is_none());
+        assert!(launcher.find("apps/war").is_none());
         // An unpublished app falls back to the grid rather than a blank player.
-        assert!(resolve_selected(&sets, "games/gone").is_none());
+        assert!(launcher.find("games/gone").is_none());
     }
 
     #[test]

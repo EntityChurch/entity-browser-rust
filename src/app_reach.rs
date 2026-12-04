@@ -220,12 +220,32 @@
 //!
 //! ## What is NOT enforced here, and must not be read as enforced
 //!
-//! - **`links` is not a CSP directive.** "May open an outside page in a new
-//!   browsing context" is the `sandbox` attribute's `allow-popups`, a different
-//!   mechanism in a different module — and a `<meta>`-delivered policy may not
-//!   carry `sandbox`, `frame-ancestors` or `report-uri` at all. Our tiers grant
-//!   no popup token, so `links` is denied today by structure rather than by this
-//!   policy, and granting it would be an `app_sandbox` change.
+//! - **`links` is not a CSP directive**, and a `<meta>`-delivered policy may
+//!   not carry `sandbox`, `frame-ancestors` or `report-uri` at all. Granting
+//!   `links` is an `app_sandbox` *and* a page-policy change, never one of them.
+//!
+//!   ⛔⛔ **This entry used to end *"our tiers grant no popup token, so `links`
+//!   is denied today by structure"* — and that was a true sentence about half a
+//!   capability, printed as a claim about the whole one.** `links` is two
+//!   mechanisms wearing one word:
+//!
+//!   | the vector | the mechanism that governs it | was it denied? |
+//!   |---|---|---|
+//!   | open an outside page in a **new** browsing context | `sandbox`'s `allow-popups`, which no tier grants | ✅ yes, by structure — the sentence was right |
+//!   | navigate **this frame** to an outside page | the **embedder's** `frame-src`, which the browser delivery did not have | ⛔ **no, and it was wide open** |
+//!
+//!   The author of that sentence checked popups, found them structurally shut,
+//!   and wrote down that the capability was shut. Nothing was careless: the
+//!   mechanism named was real, the denial named was real, and the paragraph sat
+//!   in a section headed *"what is NOT enforced here"* — the one place a reader
+//!   goes to find holes. **It is amendment 1's lesson one capability over**
+//!   (there, `eval` was reported off the absence of `'unsafe-eval'` while an
+//!   assembled script ran anyway): *a refusal established for one mechanism is
+//!   not a refusal of the capability — enumerate the vectors, then deny each
+//!   one.* ⇒ `AP76`.
+//!
+//!   Both halves are now denied, and by two different modules: popups by
+//!   `app_sandbox`'s token census, self-navigation by the page policy below.
 //! - **Inheritance, and it is MEASURED.** A `srcdoc` document is a local-scheme
 //!   document and **inherits the embedder's policy**, so the effective policy is
 //!   the intersection of this one with our own page's. Firefox 149 and Chrome
@@ -263,6 +283,51 @@
 //!   CSP — a CDN, a reverse proxy, an `_headers` file — re-creates this for the
 //!   browser, and we cannot gate theirs.** What we can do is not be the ones
 //!   who did it.
+//! - ⛔⛔ **SINCE 2026-11-04 THE BROWSER DELIVERY EMITS A PAGE POLICY TOO, and
+//!   it exists to close a channel nothing in this module could see: an app
+//!   frame NAVIGATING ITSELF.**
+//!
+//!   Every directive derived here governs what the app *loads*. None of them
+//!   governs where it *goes* — and a frame's own policy cannot, because the
+//!   policy that governs a nested context's navigation is the **embedder's**.
+//!   `sandbox` does not cover it either: it blocks *top-level* navigation, and
+//!   this is the frame navigating itself. So
+//!   `location = "https://outside/?" + data` was an outbound channel for every
+//!   embedded app, **with `Reach::DENY` in force and no violation anywhere.**
+//!   Arch found it by review (`ROUTING-2026-11-04-b-entity-system-architecture-…`
+//!   §2, DRAFT 4 — `links` is the word for granting it); we measured it.
+//!
+//!   **Measured 2026-11-04, Firefox 149 and Chrome, identical verdicts, the
+//!   control holding** (`csp-probe` arms `N1`–`N3`):
+//!
+//!   | arm | page policy | result |
+//!   |---|---|---|
+//!   | `N1` **control** | none — the browser delivery as it shipped | ⛔ **the bytes got out**: `/exfil?secret=…` arrived at an origin the app was never granted, while its `fetch` to that same origin was blocked |
+//!   | `N2` the fix | `frame-src 'self' blob:`, read from `index.html` | **blocked**, and the engine names `frame-src` |
+//!   | `N3` the desktop | the shell's own string, read from `tauri.conf.json` | **already closed** |
+//!
+//!   ⭐⭐ **`N3` is the finding, not `N1`.** The shell has carried
+//!   `frame-src 'self' blob:` since it shipped — for frame *loading*, by a
+//!   deployer-hardening instinct, with no connection to this channel — so the
+//!   hole was open in the browser and closed on the desktop **the whole time**,
+//!   and the two deliveries' policies had never been compared on this
+//!   directive. The six-capability defect above is the same asymmetry read the
+//!   other way round, which is why it is filed here: *the intersection of our
+//!   two deliveries is a surface, and nobody owned it.*
+//!   [`both_deliveries_agree_on_the_frame_navigation_boundary`](tests) is the
+//!   enforcement point.
+//!
+//!   ⚠ **The browser page policy carries `frame-src` and NOTHING ELSE, and that
+//!   is a MUST rather than a minimalism** — the intersection cuts both ways, so
+//!   a `default-src`/`connect-src`/`script-src` added to `index.html` would
+//!   revoke every app's granted reach and take `WebAssembly.compile` with it,
+//!   exactly as the shell did for six capabilities. Arms `S11`/`S12` are the
+//!   evidence that this one directive costs the corpus nothing: the pinned
+//!   floor and a granted origin, re-measured under it, probe for probe, with
+//!   **zero narrowing moves in either engine**.
+//!   [`the_browser_page_policy_carries_only_the_navigation_boundary`](tests)
+//!   is what makes adding a second directive fail `make test` rather than
+//!   silently cost the corpus a capability.
 //! - **Whether the policy is honoured is not this module's claim — it is the
 //!   probe's**, and the probe has run. `tools/e2e/csp-probe/` measures it in
 //!   Firefox 149 and Chrome, per element kind, against a control arm that proves
@@ -656,6 +721,29 @@ const EVAL_TOKEN: &str = "'unsafe-eval'";
 const WASM_TOKEN: &str = "'wasm-unsafe-eval'";
 /// Not a token but a whole directive value: `worker-src` denies in [`FLOOR`]
 /// and is replaced, rather than widened, when the release requires a worker.
+///
+/// ⛔⛔ **`blob:` ONLY — so this directive cannot name a worker a release
+/// SHIPS AS A FILE, and that is a limit of ours, measured, with a separate
+/// platform limit sitting behind it.** DRAFT 4 §5.1 splits the word in two: a
+/// worker started from a shipped file is `worker`; a `blob:` worker is `eval`.
+/// This constant can only express the second one, so the `worker` capability as
+/// DRAFT 4 defines it is **not expressible here at all** — and widening it is
+/// not enough:
+///
+/// **Measured 2026-11-04, Firefox 149 and Chrome, identical verdicts**
+/// (`csp-probe` arms `W1`–`W4`, `APP-25`/`APP-28` — the fact DRAFT 4 §1 says is
+/// measured nowhere): a dedicated worker needs the starting document's
+/// **effective** origin to be real. `W3` and `W4` are the same URL, same worker
+/// file, same `worker-src`, and differ only in `sandbox`'s
+/// `allow-same-origin` — allowed and blocked respectively. ⇒ a shipped worker
+/// requires a **per-release origin** plus `allow-same-origin`; it is
+/// unreachable from the `srcdoc` tier every third-party app takes, whatever
+/// this directive says.
+///
+/// ⚠ So there are **two** blockers between us and `worker`, and fixing this
+/// constant alone would produce a policy that grants what the platform still
+/// refuses. The deployment half is the expensive one (`B-73`), and it may land
+/// on the desktop before the browser.
 const WORKER_SRC_GRANTED: &str = "blob:";
 
 /// The **unpinned** `script-src` sources — what an `eval` declaration buys.
@@ -757,6 +845,18 @@ pub enum ScriptPosture {
     Declared,
     /// ⏳ A legacy `app/app-catalog` entry. Dated — see
     /// [`ScriptSources::legacy_catalog_cutover`].
+    ///
+    /// ⚠⚠ **The name is now narrower than the meaning, and there is a SECOND
+    /// caller** (`B-62` increment 6b): what this variant selects is *pinned,
+    /// plus a module built from the payload's own bytes*, and a **release**
+    /// minted from the deployed corpus needs exactly that for the SDK recorder
+    /// worklet — 30 of 57 built documents, none of which ships its own policy.
+    /// That is `A-111`, open with arch, and `crate::apps::view::script_posture_for`
+    /// is the one place the waiver is decided. ⛔ **Renaming this variant waits
+    /// for `A-111`'s answer**, because the answer decides whether the concept
+    /// survives at all: if §5.1 gains a word for it, this becomes
+    /// [`Self::Declared`] with a requirement behind it and the variant is
+    /// deleted rather than renamed.
     LegacyCatalog,
 }
 
@@ -1759,6 +1859,131 @@ mod tests {
              granted the eval capability (x-eval → Requires::eval) would be refused in the \
              desktop app only, and its console would simply stop working.\n  shell: {page}"
         );
+    }
+
+    /// The SPA shell's own page policy, out of the shipped `index.html`.
+    ///
+    /// ⚠ A second two-file contract with no compiler on either end, like the
+    /// routing mirror and the frame wedge: the subject is an HTML attribute and
+    /// the claim about it is here. `include_str!` is what makes the pair
+    /// inseparable — delete the tag and these gates fail, which is the point.
+    fn browser_page_policy() -> &'static str {
+        const HTML: &str = include_str!("../index.html");
+        const OPEN: &str = "<meta http-equiv=\"Content-Security-Policy\" content=\"";
+        let Some(start) = HTML.find(OPEN).map(|i| i + OPEN.len()) else {
+            panic!(
+                "index.html no longer carries a `<meta http-equiv=\"Content-Security-Policy\">` \
+                 tag. That tag is the ONLY thing stopping an embedded app from navigating its \
+                 own frame to an arbitrary origin with no reach granted — measured live in both \
+                 engines, csp-probe arm N1. If it was removed deliberately, remove these gates \
+                 in the same commit and say what replaced them."
+            )
+        };
+        let rest = &HTML[start..];
+        &rest[..rest.find('"').expect("the CSP meta tag's content attribute is unterminated")]
+    }
+
+    /// ⛔⛔ **The two deliveries must agree on where an app frame may navigate.**
+    ///
+    /// The desktop shell carried `frame-src 'self' blob:` from the day it
+    /// shipped and the browser carried nothing, so the self-navigation channel
+    /// was **open in one delivery and closed in the other for months**, and no
+    /// instrument compared them. That is the six-capability defect above read
+    /// in the other direction — same two files, same missing comparison — and
+    /// this is the gate that makes the pair a contract instead of a
+    /// coincidence.
+    ///
+    /// ⚠ Equality, not compatibility. Two policies that merely both deny
+    /// *enough* would let the deliveries drift until an app behaves differently
+    /// on the desktop than in the browser, which is the one outcome this whole
+    /// area keeps producing. If a delivery ever genuinely needs a different
+    /// boundary, that is a deliberate change with a reason, and it fails here
+    /// first.
+    #[test]
+    fn both_deliveries_agree_on_the_frame_navigation_boundary() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../src-tauri/tauri.conf.json"))
+                .expect("src-tauri/tauri.conf.json does not parse");
+        let shell = conf["app"]["security"]["csp"]
+            .as_str()
+            .expect("app.security.csp is gone from src-tauri/tauri.conf.json");
+        let browser = browser_page_policy();
+        assert_eq!(
+            directive(browser, "frame-src"),
+            directive(shell, "frame-src"),
+            "the two deliveries disagree about where an embedded app frame may navigate.\n  \
+             browser (index.html): {browser}\n  desktop (tauri.conf.json): {shell}\n\
+             A frame's own policy cannot stop it navigating itself and `sandbox` blocks only \
+             TOP-level navigation, so the embedder's `frame-src` is the whole boundary — and a \
+             delivery missing it is a delivery where any app exfiltrates by assigning \
+             `location`, with no reach granted (measured, csp-probe N1, both engines)."
+        );
+    }
+
+    /// ⚠⚠ **The browser page policy carries `frame-src` and nothing else.**
+    ///
+    /// A page policy INTERSECTS with each app frame's, so every directive added
+    /// to `index.html` is a capability removed from all 52 apps — and it fails
+    /// invisibly, in the app, pointing at the app. The shell has already done
+    /// this once, to six capabilities at once.
+    ///
+    /// `frame-src` is uniquely safe to add alone because **nothing falls back
+    /// to it**: with no `default-src` in the policy there is no chain for
+    /// `connect-src`, `script-src`, `img-src` or the rest to resolve through,
+    /// so the frame's own policy stays the only one that decides them. That is
+    /// a reading of CSP 3 §6.1 until an engine agrees, and arms `S11`/`S12`
+    /// are an engine agreeing — twice, with zero narrowing moves.
+    ///
+    /// ⇒ **Adding a second directive here is a security-tier change for three
+    /// surfaces at once** (apps, content documents, the L5 payload). Measure it
+    /// in `make csp-probe` and widen this gate deliberately.
+    #[test]
+    fn the_browser_page_policy_carries_only_the_navigation_boundary() {
+        let policy = browser_page_policy();
+        let names: Vec<&str> = policy
+            .split(';')
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .map(|d| d.split_whitespace().next().unwrap_or(d))
+            .collect();
+        assert_eq!(
+            names,
+            vec!["frame-src"],
+            "index.html's page policy has grown past the navigation boundary: {policy:?}\n\
+             A page policy intersects with every app frame's, so each extra directive here \
+             silently REVOKES that capability for all 52 apps — the shell did exactly this to \
+             six of them (`blob:` script, worker, worklet, image, fetch, and all media) and \
+             nothing in any app pointed at the page. If the new directive is intended, measure \
+             it with `make csp-probe` (compare S11/S12 against S1/S2 probe for probe) and widen \
+             this assertion with the measurement in the commit message."
+        );
+    }
+
+    /// The boundary must still admit the frames this host legitimately mounts —
+    /// otherwise closing the channel would blank two surfaces instead.
+    ///
+    /// Two schemes, each with exactly one caller: `'self'` is the L5
+    /// [`AppDelivery::Src`](crate::app_sandbox::AppDelivery) payload served from
+    /// under `dist/`, and `blob:` is the content-site document frame
+    /// (`dom::content_site::mount_document_blob`, which is `blob:` rather than
+    /// `srcdoc` because a paper's 1,408 fragment anchors need a base URL of
+    /// their own). An `about:srcdoc` child — every third-party app, and IADE's
+    /// nested preview — is a local scheme and is not governed at all, measured
+    /// in both engines, which is why the corpus is untouched by this line.
+    #[test]
+    fn the_navigation_boundary_admits_every_frame_surface_this_host_mounts() {
+        let frame_src = directive(browser_page_policy(), "frame-src");
+        for (token, surface) in [
+            ("'self'", "the L5 AppDelivery::Src payload under dist/"),
+            ("blob:", "the content-site document frame (mount_document_blob)"),
+        ] {
+            assert!(
+                frame_src.split_whitespace().any(|t| t == token),
+                "the frame navigation boundary ({frame_src:?}) no longer admits {token}, which \
+                 is {surface}. Closing the self-navigation channel must not blank a surface we \
+                 mount ourselves — if that caller is gone, drop the token and this row together."
+            );
+        }
     }
 
     /// Whether a policy string allows `token` for `name`, following CSP's

@@ -145,7 +145,7 @@ const BOOT_SLOW_NOTICE_MS: u64 = 4_000;
 /// list cannot silently drift out of sync with the test.
 const PHASE_ORDER: &[&str] = &[
     "1", "1b", "2", "2-SE", "2b", "2c", "2d", "2e", "2-net", "2f", "2f.1", "2f.3", "2f.2", "2g", "2h",
-    "2h.2", "2h.2s", "2h.2b", "2h.2c", "2h.2d", "2h.2e", "2h.3", "2h.4", "2i", "2i.5", "2j", "2k", "3", "3-i18n", "4", "5", "5.1", "6", "7", "8", "9",
+    "2h.2", "2h.2r", "2h.2s", "2h.2b", "2h.2c", "2h.2d", "2h.2e", "2h.3", "2h.4", "2i", "2i.5", "2j", "2k", "3", "3-i18n", "4", "5", "5.1", "6", "7", "8", "9",
     "10",
     "12", "13", "13.5", "14", "14.2", "14.3", "14.5", "14.6", "14.7", "11", "15", "15.5", "15.7", "15.8", "16", "17", "18", "19", "19-doc", "20",
     "21", "21b", "22", "22.5", "23", "24", "25", "26", "26.8", "26.9", "27",
@@ -2108,6 +2108,252 @@ async fn setup(
     Ok((client, server))
 }
 
+/// **The Apps launcher's grid, read out of the shadow DOM** — the cards, the
+/// chip row and which chip is active.
+///
+/// Module-level because two tests read it: the monolith's launcher phases and
+/// [`a_release_read_app_runs_on_the_direct_arm`], which cannot be a phase (see
+/// its own doc). Chips are read by `data-chip` / `aria-pressed` rather than by
+/// their inline style: which chip is active must be recoverable without parsing
+/// colors back out of a style attribute.
+const READ_APPS_JS: &str = r#"
+    const layer = document.getElementById('dom-layer');
+    const root = layer.shadowRoot || layer;
+    for (const sec of root.querySelectorAll('section.window')) {
+        const h3 = sec.querySelector('header h3');
+        if (!h3 || h3.textContent.trim() !== 'Apps') continue;
+        const chips = Array.from(sec.querySelectorAll('button[data-chip]'));
+        return {
+            found: true,
+            cards: Array.from(sec.querySelectorAll('button'))
+                .filter(b => !b.hasAttribute('data-chip'))
+                .map(b => b.textContent.trim()),
+            chips: chips.map(c => c.getAttribute('data-chip')),
+            active: chips.filter(c => c.getAttribute('aria-pressed') === 'true')
+                .map(c => c.getAttribute('data-chip')),
+        };
+    }
+    return { found: false };
+"#;
+
+/// ⭐⭐ **An app read off a §2.1 RELEASE actually RUNS** — on the Direct/IDB arm,
+/// which is the shipped default. `B-62` increment 6b's positive half.
+///
+/// ## Why this is a standalone test and not a phase
+///
+/// The thing that decides it is the **arm**: §2.1 puts an app's own document in
+/// content (R3), and only this arm holds content
+/// (`WriterHandle::holds_content`). The monolith's Direct section is Phase 18,
+/// **behind Phase 17** — and Phase 17 is in `B-51`'s known-unstable set on this
+/// box (*"four runs of that one test gave THREE different failure points"*), so
+/// a gate for the shipped default arm placed after it is a gate that cannot be
+/// reached on a bad day. `B-51`'s own prescription is *splitting it, not fixing
+/// an assertion*; this is one split.
+///
+/// ## What a pass proves, end to end, in a real browser
+///
+/// §2.4's catalog read out of the tree → a card drawn from its **display
+/// copies** alone (no release fetched to render a grid) → the release read at
+/// its §3 path and verified against the hash the entry pinned (R2/R1) → the
+/// payload resolved out of the **content store** and checked against what the
+/// release names (APP-3) → those bytes mounted in the sandbox. The marker is
+/// inside the payload blob, so its presence is the proof the frame carries the
+/// release's own document and not a placeholder.
+///
+/// ⚠ The Worker arm's half of the same question is the monolith's `2h.2r`,
+/// which asserts the app is **listed and refused with the reason named**.
+#[tokio::test(flavor = "current_thread")]
+async fn a_release_read_app_runs_on_the_direct_arm() -> Result<(), Box<dyn std::error::Error>> {
+    let (client, _server) = setup().await?;
+    // `?worker=0` — the Direct/IDB spine, which is what a plain visit boots.
+    client
+        .goto(&format!(
+            "http://localhost:{}/?worker=0&log=trace",
+            http_server_port()
+        ))
+        .await?;
+    let boot_ms = wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+    println!("  direct boot: {boot_ms}ms");
+
+    // The spawn buttons read `+ <Name>` (`button.spawn-btn`).
+    spawn_window_labeled(&client, "+ Apps").await?;
+    let grid = poll_json(&client, READ_APPS_JS, ASYNC_ROUND_TRIP_BUDGET, |v| {
+        v.get("found").and_then(|f| f.as_bool()).unwrap_or(false)
+    })
+    .await?;
+    let has_card = |g: &serde_json::Value, name: &str| {
+        g.get("cards")
+            .and_then(|v| v.as_array())
+            .map(|cards| {
+                cards.iter().any(|c| c.as_str().map(|s| s.contains(name)).unwrap_or(false))
+            })
+            .unwrap_or(false)
+    };
+    assert!(
+        has_card(&grid, "Release Probe"),
+        "the §2.4 catalog's app must be listed — `ensure_demo_release` mints it \
+         into the §2 shape in the window factory, beside the deployed tokens. \
+         Got: {grid:?}"
+    );
+    // One card per app, not one per shape: §2.4's catalog is one per PUBLISHER
+    // and both sets resolve to this peer, so a per-set read would list it twice.
+    let probe_cards = grid
+        .get("cards")
+        .and_then(|v| v.as_array())
+        .map(|cards| {
+            cards
+                .iter()
+                .filter(|c| c.as_str().map(|s| s.contains("Release Probe")).unwrap_or(false))
+                .count()
+        })
+        .unwrap_or(0);
+    assert_eq!(probe_cards, 1, "exactly one card per app. Got: {grid:?}");
+    // …and the deployed apps are still there: the dual read adds a shape, it
+    // does not replace one.
+    assert!(
+        has_card(&grid, "War") && has_card(&grid, "Calculator"),
+        "both shapes must list in ONE grid — the state every returning profile \
+         is in for the whole cutover. Got: {grid:?}"
+    );
+
+    let clicked = client
+        .execute(
+            r#"
+            const layer = document.getElementById('dom-layer');
+            const root = layer.shadowRoot || layer;
+            for (const sec of root.querySelectorAll('section.window')) {
+                const h3 = sec.querySelector('header h3');
+                if (!h3 || h3.textContent.trim() !== 'Apps') continue;
+                const card = Array.from(sec.querySelectorAll('button'))
+                    .find(b => !b.hasAttribute('data-chip')
+                            && b.textContent.includes('Release Probe'));
+                if (!card) return 'no-release-card';
+                card.click();
+                return 'clicked';
+            }
+            return 'no-apps-window';
+            "#,
+            vec![],
+        )
+        .await?;
+    assert_eq!(clicked.as_str().unwrap_or(""), "clicked", "card click failed: {clicked:?}");
+
+    // ⚠ Poll on the FRAME (or the chip row vanishing), never on the app's name:
+    // the grid carries the card's text, so a name-shaped predicate settles on
+    // the pre-click paint and reads the launcher as the outcome.
+    let frame = poll_json(
+        &client,
+        r#"
+        const layer = document.getElementById('dom-layer');
+        const root = layer.shadowRoot || layer;
+        for (const sec of root.querySelectorAll('section.window')) {
+            const h3 = sec.querySelector('header h3');
+            if (!h3 || h3.textContent.trim() !== 'Apps') continue;
+            const fr = sec.querySelector('iframe[sandbox]');
+            const chips = sec.querySelectorAll('button[data-chip]').length;
+            if (!fr) return { settled: chips === 0, found: false, text: (sec.innerText || '') };
+            const doc = fr.getAttribute('srcdoc') || '';
+            return {
+                settled: true,
+                found: true,
+                sandbox: fr.getAttribute('sandbox'),
+                srcdoc_len: doc.length,
+                carries_marker: doc.includes('release-probe-ran'),
+                // The host stamps these on the frame per answer, so a gate can
+                // count outcomes without reading into an opaque-origin
+                // document (`dom::app_assets::reply`).
+                served: fr.getAttribute('data-app-assets-served'),
+                refused: fr.getAttribute('data-app-assets-refused'),
+                refusal: fr.getAttribute('data-app-assets-last-refusal'),
+            };
+        }
+        return { settled: false, found: false, text: 'no-apps-window' };
+        "#,
+        ASYNC_ROUND_TRIP_BUDGET,
+        |v| v.get("settled").and_then(|f| f.as_bool()).unwrap_or(false),
+    )
+    .await?;
+    if !frame.get("found").and_then(|v| v.as_bool()).unwrap_or(false) {
+        // The console carries the host's own reasons (and any panic), and an
+        // empty window body is exactly the case the DOM cannot explain.
+        let log = capture_log(&client).await?;
+        print_log(&log);
+        panic!(
+            "launching an app read off a release must mount the sandboxed iframe on \
+             the Direct arm. A refusal line instead of a frame means the release or \
+             its payload was rejected — the text IS the reason. Got: {frame:?}"
+        );
+    }
+    assert!(
+        frame.get("carries_marker").and_then(|v| v.as_bool()).unwrap_or(false),
+        "the frame must carry the PAYLOAD BLOB's own bytes — the marker is in the \
+         document the release names by hash, so its absence means something else \
+         was mounted. Got: {frame:?}"
+    );
+    // The same sandbox contract as the deployed arm: which shape the host read
+    // the app from may not change what the app is allowed to do.
+    let tokens: std::collections::BTreeSet<&str> = frame
+        .get("sandbox")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .split_whitespace()
+        .collect();
+    assert_eq!(
+        tokens,
+        ["allow-downloads", "allow-scripts"].into_iter().collect(),
+        "a release-read app gets the same sandbox tokens as a bundle-read one — \
+         no allow-same-origin. Got: {frame:?}"
+    );
+    // ⭐⭐ **§2.3's dataset, served off an index the RELEASE pinned by hash.**
+    // The fixture asks for one key on `init`; the host answers from
+    // `mount_pinned`, with no currency check anywhere on the path (increment
+    // 5's deletion). Polled because the request rides the `init` round trip.
+    let assets = poll_json(
+        &client,
+        r#"
+        const layer = document.getElementById('dom-layer');
+        const root = layer.shadowRoot || layer;
+        for (const sec of root.querySelectorAll('section.window')) {
+            const h3 = sec.querySelector('header h3');
+            if (!h3 || h3.textContent.trim() !== 'Apps') continue;
+            const fr = sec.querySelector('iframe[sandbox]');
+            if (!fr) return { settled: false };
+            const served = fr.getAttribute('data-app-assets-served');
+            const refused = fr.getAttribute('data-app-assets-refused');
+            return {
+                settled: !!(served || refused),
+                served: served,
+                refused: refused,
+                refusal: fr.getAttribute('data-app-assets-last-refusal'),
+            };
+        }
+        return { settled: false };
+        "#,
+        ASYNC_ROUND_TRIP_BUDGET,
+        |v| v.get("settled").and_then(|f| f.as_bool()).unwrap_or(false),
+    )
+    .await?;
+    assert_eq!(
+        assets.get("served").and_then(|v| v.as_str()),
+        Some("1"),
+        "the app asked for one key out of the dataset its release PINS, and the \
+         host must have answered it with bytes — a refusal here names which of \
+         `mount_pinned`'s three outcomes was taken. Got: {assets:?}"
+    );
+    assert!(
+        assets.get("refused").is_none() || assets.get("refused").and_then(|v| v.as_str()).is_none(),
+        "nothing should have been refused on this path. Got: {assets:?}"
+    );
+    println!(
+        "  §2.4 catalog → release verified → payload out of content → MOUNTED \
+         ({} bytes of srcdoc, marker present), and its PINNED dataset answered \
+         1 key with no currency check",
+        frame.get("srcdoc_len").and_then(|v| v.as_u64()).unwrap_or(0)
+    );
+    client.close().await?;
+    Ok(())
+}
+
 /// Single combined E2E test: bootstrap + open every window type, all in
 /// one Firefox session against one http.server. Consolidated because
 /// `cargo test` runs tests in parallel by default and both bootstrap +
@@ -3217,25 +3463,7 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
     // `#dom-layer` shadow root. Chips are read by `data-chip` / `aria-pressed`
     // rather than by their inline style: which chip is active must be
     // recoverable without parsing colors back out of a style attribute.
-    let read_apps = r#"
-        const layer = document.getElementById('dom-layer');
-        const root = layer.shadowRoot || layer;
-        for (const sec of root.querySelectorAll('section.window')) {
-            const h3 = sec.querySelector('header h3');
-            if (!h3 || h3.textContent.trim() !== 'Apps') continue;
-            const chips = Array.from(sec.querySelectorAll('button[data-chip]'));
-            return {
-                found: true,
-                cards: Array.from(sec.querySelectorAll('button'))
-                    .filter(b => !b.hasAttribute('data-chip'))
-                    .map(b => b.textContent.trim()),
-                chips: chips.map(c => c.getAttribute('data-chip')),
-                active: chips.filter(c => c.getAttribute('aria-pressed') === 'true')
-                    .map(c => c.getAttribute('data-chip')),
-            };
-        }
-        return { found: false };
-    "#;
+    let read_apps = READ_APPS_JS;
     let grid = client.execute(read_apps, vec![]).await?;
     assert!(
         grid.get("found").and_then(|v| v.as_bool()).unwrap_or(false),
@@ -3474,6 +3702,182 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
         war_back.as_str().unwrap_or(""),
         "back",
         "Back-to-grid after War failed: {war_back:?}"
+    );
+    sleep(Duration::from_millis(400)).await;
+
+    phase_gate!(client, "2h.2r");
+    // -- Phase 2h.2r: the SAME launcher LISTS an app read off a §2.1 RELEASE --
+    //
+    // `B-62` increment 6b: the reader half of the app-release cutover. Phase
+    // 2h.2 above launched `War` from the deployed shape — an `app/app-catalog`
+    // entry plus an `app/app-bundle` found by path convention. This profile also
+    // holds ONE app in the new shape (`ensure_demo_release`, minted through
+    // `apps::mint` so the fixture cannot drift from the writer): §2.4's catalog
+    // at `/{peer}/app/application/catalog`, a release at
+    // `/{peer}/app/application/releases/release-probe/{hex}`, and its document as
+    // a content blob named by hash.
+    //
+    // ⭐ **Both shapes in one grid is the point** — it is the state every
+    // returning profile is in for the whole cutover, and the two arms must
+    // coexist without either listing the other's apps twice.
+    //
+    // What a pass proves that no native gate can: the §2.4 catalog is read from
+    // the tree in a real browser, a card is drawn from its DISPLAY COPIES
+    // alone (no release fetched to render the grid), clicking it reads the
+    // release, verifies it against the hash the entry pinned (R2/R1), resolves
+    // the payload out of content and checks it against what the release names
+    // (APP-3), and the player mounts those bytes in the sandbox.
+    let release_grid = client.execute(read_apps, vec![]).await?;
+    assert!(
+        cards_hold(&release_grid, "Release Probe"),
+        "Phase 2h.2r: the §2.4 catalog's app must be on the SAME grid as the \
+         deployed ones — this is the launcher reading `app/application/catalog`. \
+         Got: {release_grid:?}"
+    );
+    assert!(
+        cards_hold(&release_grid, "War") && cards_hold(&release_grid, "Calculator"),
+        "…and the deployed apps must still be there: the dual read adds a shape, \
+         it does not replace one. Got: {release_grid:?}"
+    );
+    // One card per app, not one per shape — the dedup/merge in `apps::launcher`
+    // seen from the DOM rather than from a unit test.
+    let probe_cards = release_grid
+        .get("cards")
+        .and_then(|v| v.as_array())
+        .map(|cards| {
+            cards
+                .iter()
+                .filter(|c| c.as_str().map(|s| s.contains("Release Probe")).unwrap_or(false))
+                .count()
+        })
+        .unwrap_or(0);
+    assert_eq!(
+        probe_cards, 1,
+        "Phase 2h.2r: exactly one card per app. §2.4's catalog is one per \
+         PUBLISHER and both sets resolve to this peer, so a per-set read would \
+         list it twice. Got: {release_grid:?}"
+    );
+
+    // ⛔⛔ **And on THIS arm it is listable and not openable, which is the
+    // finding this phase exists to pin.** §2.1 puts an app's own document in
+    // CONTENT (R3: never inline), and the Worker/OPFS proxy has no content
+    // verb (`WriterHandle::holds_content` is false) — so a release's payload
+    // can never be held here. The deployed shape never had this property: its
+    // bundle is a tree entity, and the cache mirror carries tree entities.
+    //
+    // ⚠ What is gated is therefore the SURFACE, not the capability: launching
+    // must produce a named refusal rather than silently bouncing back to the
+    // grid, because a person on `?worker=1` who clicks an app and gets the grid
+    // has been told nothing (D13). The positive case — the same app opening on
+    // the shipped-default Direct arm — is
+    // `a_release_read_app_runs_on_the_direct_arm`.
+    let launched_release = client
+        .execute(
+            r#"
+            const layer = document.getElementById('dom-layer');
+            const root = layer.shadowRoot || layer;
+            for (const sec of root.querySelectorAll('section.window')) {
+                const h3 = sec.querySelector('header h3');
+                if (!h3 || h3.textContent.trim() !== 'Apps') continue;
+                const card = Array.from(sec.querySelectorAll('button'))
+                    .find(b => !b.hasAttribute('data-chip')
+                            && b.textContent.includes('Release Probe'));
+                if (!card) return 'no-release-card';
+                card.click();
+                return 'clicked';
+            }
+            return 'no-apps-window';
+            "#,
+            vec![],
+        )
+        .await?;
+    assert_eq!(
+        launched_release.as_str().unwrap_or(""),
+        "clicked",
+        "Release Probe card click failed: {launched_release:?}"
+    );
+
+    // Poll rather than sleep: the release read is synchronous off the tree, but
+    // the rebuild that renders the outcome rides the window's dirty flag.
+    let release_outcome = poll_json(
+        &client,
+        r#"
+        const layer = document.getElementById('dom-layer');
+        const root = layer.shadowRoot || layer;
+        for (const sec of root.querySelectorAll('section.window')) {
+            const h3 = sec.querySelector('header h3');
+            if (!h3 || h3.textContent.trim() !== 'Apps') continue;
+            const fr = sec.querySelector('iframe[sandbox]');
+            const txt = (sec.innerText || '');
+            // ⚠ "Settled" is NOT "the name is on screen": the GRID carries the
+            // card's text, so polling for it returns the pre-click paint
+            // immediately and the phase reads the launcher as the outcome. The
+            // chip row is the tell — only the grid draws `data-chip` buttons.
+            const chips = sec.querySelectorAll('button[data-chip]').length;
+            return {
+                settled: !!fr || chips === 0,
+                framed: !!fr,
+                text: txt,
+                chips,
+            };
+        }
+        return { settled: false, text: 'no-apps-window' };
+        "#,
+        ASYNC_ROUND_TRIP_BUDGET,
+        |v| v.get("settled").and_then(|f| f.as_bool()).unwrap_or(false),
+    )
+    .await?;
+    let outcome_text = release_outcome
+        .get("text")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    assert!(
+        !release_outcome.get("framed").and_then(|v| v.as_bool()).unwrap_or(false),
+        "Phase 2h.2r: a release's payload CANNOT be held on the Worker arm, so a \
+         mounted frame here means the host ran bytes it could not have read from \
+         content — look at `WriterHandle::holds_content` before believing this \
+         is good news. Got: {release_outcome:?}"
+    );
+    assert!(
+        outcome_text.contains("storage mode"),
+        "Phase 2h.2r: the refusal must NAME the reason (the localized \
+         `apphost.cannot_run` frame carries the storage-mode detail). A grid with \
+         no sentence is the silent-bounce this phase exists to forbid. \
+         Got: {release_outcome:?}"
+    );
+    eprintln!(
+        "Phase 2h.2r: the launcher read `app/application/catalog`, drew the card \
+         from its display copies, and refused to open it with the reason named — \
+         the Worker arm holds no content, so a §2.1 payload cannot be resolved \
+         here (`a_release_read_app_runs_on_the_direct_arm` is the positive)"
+    );
+
+    // Back to the grid, so the phases after this one see the launcher and not a
+    // refusal panel (2h.2s opens the Saves panel from the grid).
+    let probe_back = client
+        .execute(
+            r#"
+            const layer = document.getElementById('dom-layer');
+            const root = layer.shadowRoot || layer;
+            for (const sec of root.querySelectorAll('section.window')) {
+                const h3 = sec.querySelector('header h3');
+                if (!h3 || h3.textContent.trim() !== 'Apps') continue;
+                const b = Array.from(sec.querySelectorAll('button'))
+                    .find(b => b.textContent.trim().startsWith('←'));
+                if (!b) return 'no-back';
+                b.click();
+                return 'back';
+            }
+            return 'no-apps-window';
+            "#,
+            vec![],
+        )
+        .await?;
+    assert_eq!(
+        probe_back.as_str().unwrap_or(""),
+        "back",
+        "Back-to-grid after Release Probe failed: {probe_back:?}"
     );
     sleep(Duration::from_millis(400)).await;
 
@@ -15721,6 +16125,33 @@ fn run_rekey_fixture(name: &str, out_dir: &str) {
     );
 }
 
+/// Every release pointer filename under one app's §3 releases directory,
+/// sorted — `app/application/releases/{id}/{release-hex}.bin`.
+///
+/// ⭐ **The unit a republish moves, since the writer flip** (`B-62` increment
+/// 6c). A release path *contains* the release hash, so new app code publishes
+/// at a **new path** and the old one is gone (the clean is wholesale). That is
+/// why a fixed `bundle_bin` path — what this replaced — cannot be read twice
+/// across a republish any more: in the deployed shape the bundle lived at a
+/// stable key and only its bytes moved.
+///
+/// Returns a `Vec` rather than a count so a failure can print *which* hash it
+/// saw: "1 release" is consistent with the republish having minted the same one.
+fn release_pointer_names(releases_dir: &str) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(releases_dir) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            name.strip_suffix(".bin").map(str::to_string)
+        })
+        .collect();
+    out.sort();
+    out
+}
+
 /// The publisher the freshly-emitted `dist/entity-deployment.json` names.
 ///
 /// Read back out of the artifact rather than re-derived from the seed on the
@@ -15914,9 +16345,14 @@ async fn a_rekeyed_domain_serves_apps_from_the_new_publisher(
         assert_ne!(peer_a, peer_b, "the fixture did not actually re-key");
         // A's tree is deliberately still served — see the doc comment.
         assert!(
-            std::path::Path::new(&format!("{root}/{peer_a}/apps/apps/catalog.bin")).exists(),
+            // ⚠ The literal, because this crate has no `[lib]` — there is no
+            // `apps::catalog::APPLICATION_SUBPATH` to import here. Grep both
+            // together if §3's path ever moves.
+            std::path::Path::new(&format!("{root}/{peer_a}/app/application/catalog.bin")).exists(),
             "A's app catalog was removed by the re-key publish, which would make \
-             this gate pass for the wrong reason (a 404 rather than a resolve)"
+             this gate pass for the wrong reason (a 404 rather than a resolve). \
+             ⚠ §3's path since the writer flip (`B-62` increment 6c) — it was \
+             `apps/apps/catalog.bin`, and the deployed shape is no longer published"
         );
 
         // ── 3. The returning profile ────────────────────────────────────────
@@ -25204,11 +25640,19 @@ async fn app_republish_scenario(
         // ── 1. The build the visitor met first ────────────────────────────
         run_rekey_fixture("emit_app_republish_v1", &root);
         let publisher = deployment_home_peer(&root);
-        let bundle_bin = format!("{root}/{publisher}/apps/apps/bundles/marker-app.bin");
-        let catalog_bin = format!("{root}/{publisher}/apps/apps/catalog.bin");
-        let v1_bundle = std::fs::read(&bundle_bin)?;
+        // ⚠ §3's paths since the writer flip (`B-62` increment 6c). The
+        // literals, because this crate has no `[lib]` to import the path
+        // builders from — grep `app/application/` across both if §3 moves.
+        let catalog_bin = format!("{root}/{publisher}/app/application/catalog.bin");
+        let releases_dir = format!("{root}/{publisher}/app/application/releases/marker-app");
         let v1_catalog = std::fs::read(&catalog_bin)?;
-        println!("  {label}: published V1 as {publisher}");
+        let v1_releases = release_pointer_names(&releases_dir);
+        assert_eq!(
+            v1_releases.len(),
+            1,
+            "staging: one release should be published for marker-app, got {v1_releases:?}"
+        );
+        println!("  {label}: published V1 as {publisher} (release {:?})", v1_releases[0]);
 
         client.goto(&url).await?;
         wipe_all_storage(&client).await?;
@@ -25244,7 +25688,21 @@ async fn app_republish_scenario(
         assert!(
             cold_body.contains("APP-MARKER-V1"),
             "app-republish: the V1 bundle did not reach the player's srcdoc on the cold \
-             boot. Got {} character(s)",
+             boot. Got {} character(s).\n\n\
+             ⛔⛔ **IF THIS IS THE `[worker]` ARM, THE CAUSE IS KNOWN AND IT IS `B-72`** — \
+             do not re-walk `B-54`. Since the writer flip (`B-62` increment 6c) an app's \
+             own document lives in CONTENT (§2.1 R3, never inline), and the Worker/OPFS \
+             proxy has no content verb: `WriterHandle::content_put` logs-and-skips and \
+             `content_get` is `None`, so the payload cannot be resolved on that arm AT \
+             ALL. The shipped behaviour is a named refusal \
+             (`WHY_THIS_ARM_HOLDS_NO_PAYLOAD`), gated by phase `2h.2r`; the Direct \
+             default runs the same app, gated by `18r` and by this test's own \
+             `an_app_republished_under_a_stable_identity_…` twin.\n\
+             ⇒ this arm cannot pass until `K-13`/`K-14` land in `entity-core-rust`'s \
+             `bindings/` ({{ContentGet, ContentPut}} + the keyless `StoreAccess::put_content` \
+             under them). ⚠ It was ALSO red before the flip for an undetermined reason \
+             (`B-54`, bisected 2026-11-01) — what changed is that the red now has a \
+             determinate cause and a named unblocking condition.",
             cold_body.chars().count()
         );
         println!("  {label}: V1 is on screen");
@@ -25259,24 +25717,59 @@ async fn app_republish_scenario(
             "app-republish: the publisher identity moved — that is the RE-KEY scenario, \
              which heals by a mechanism this test is specifically not exercising"
         );
-        let v2_bundle = std::fs::read(&bundle_bin)?;
         let v2_catalog = std::fs::read(&catalog_bin)?;
-        // The two halves of the production shape, asserted on the ARTIFACT so a
-        // failure names the fixture rather than the browser.
+        let v2_releases = release_pointer_names(&releases_dir);
+        // The production shape, asserted on the ARTIFACT so a failure names the
+        // fixture rather than the browser.
+        assert_eq!(v2_releases.len(), 1, "one release after the republish: {v2_releases:?}");
         assert_ne!(
-            v1_bundle, v2_bundle,
-            "app-republish: the bundle pointer did not move across the republish — the \
-             fixture published nothing new and every assertion below would be vacuous"
+            v1_releases, v2_releases,
+            "app-republish: the republish minted the SAME release hash — the fixture \
+             published nothing new and every assertion below would be vacuous"
         );
-        assert_eq!(
+
+        // ⭐⭐ **THIS ASSERTION WAS INVERTED BY THE WRITER FLIP, AND THE REASON
+        // IS THE WHOLE POINT OF THE FLIP.**
+        //
+        // It used to require `v1_catalog == v2_catalog`, for a stated reason
+        // that was true of the deployed shape: *"`AppEntry` carries no hash and
+        // no version, so real publishes emit byte-identical catalogs — and a
+        // moved catalog would let the existing once-per-open catalog refresh
+        // carry the bundle, hiding the defect."*
+        //
+        // §2.4's `catalog-entry` carries `release: Hash`, **authoritative under
+        // R3**. New app code → new payload hash → new release hash → the
+        // catalog's own bytes move. So the catalog MUST differ now, and the
+        // consequence is not cosmetic:
+        //
+        // ⇒ **the staleness class this gate was built for is structurally
+        // retired.** There is exactly ONE mutable pointer per publisher and
+        // everything below it is named by hash, so the once-per-open catalog
+        // refresh carries the new release hash, `ensure_hashed_entity` fetches
+        // the release that hash names (no currency check — a hash cannot go
+        // stale), and the payload follows. The cache shape `AP30` describes has
+        // nowhere left to hide.
+        //
+        // ⛔ **What is therefore LOST, said out loud rather than discovered
+        // later: this gate no longer protects against the old defect.** It
+        // cannot — the configuration that produced it (a mutable pointer that
+        // does not move when the thing it names does) is not expressible in the
+        // §2 shape. If anyone ever reintroduces one, nothing here catches it.
+        // What the gate still proves, and still usefully, is that a returning
+        // profile ends up on V2 **by the new mechanism**.
+        assert_ne!(
             v1_catalog, v2_catalog,
-            "app-republish: the catalogs differ across the republish. That is NOT the \
-             production shape this gate reproduces (AppEntry carries no hash and no \
-             version, so real publishes emit byte-identical catalogs) — and a moved \
-             catalog would let the existing once-per-open catalog refresh carry the \
-             bundle, hiding the defect"
+            "app-republish: the §2.4 catalog did NOT move across the republish. Its entry \
+             carries the release hash (R3, authoritative), so new app code must move it — \
+             an unmoved catalog means the mint is not deriving the release from the payload \
+             and a returning profile would be pinned to V1 forever"
         );
-        println!("  {label}: V2 published — bundle moved, catalog byte-identical");
+        println!(
+            "  {label}: V2 published — release {:?} → {:?}, and the catalog moved WITH it \
+             (§2.4 R3; the deployed shape's byte-identical catalog is what the old \
+             staleness class needed)",
+            v1_releases[0], v2_releases[0]
+        );
 
         // ── 3. The returning visitor ──────────────────────────────────────
         // Same profile, same storage, one reload. No wipe: a wiped profile is a

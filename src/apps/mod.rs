@@ -16,6 +16,26 @@
 //!   verify-against-the-hash-we-asked-for, and R13's three outcomes (which
 //!   reuse `feed_read::attribute`) — `B-62` increment 4a, the **exchange
 //!   plane**, which R4 makes independent of whether we can run anything.
+//! - [`datasets`] — §2.3's `dataset` / `app/application/dataset-index`: the data
+//!   an app ships beside its code, and the **adapter** onto `assets`' shipped
+//!   bundles. Where `x-assets` lands in §8's table, and the one row of it that
+//!   deletes a currency check instead of renaming a key — `B-62` increment 5.
+//! - [`mint`] — the **writer** of the §2 shape: a publisher's `dist/` → a
+//!   release per app, its payload as a blob, §2.3 indexes and §2.4's catalog.
+//!   `AP74`'s per-diff question as a gate; 55/55 of the deployed corpus mints —
+//!   `B-62` increment 6a.
+//! - [`launcher`] — **which apps there are at all**, read off either shape: the
+//!   dual read at the surface, one list, the new shape winning where a returning
+//!   profile holds both — and ⛔ the set §2 cannot express (`A-113`) —
+//!   `B-62` increment 6b.
+//! - [`view`] — the **reader** of it, for one app a person picked: the release a
+//!   catalog entry pins, verified (R2/R1), its payload resolved from content
+//!   (APP-3), its datasets as pinned bundle bindings, and the `A-111` script
+//!   waiver — `B-62` increment 6b.
+//! - [`identity`] — **R1 and R12**: `{publisher, id}` is the app, and the
+//!   `{id}-{h}` segment every piece of its private state hangs off. Carries
+//!   `APP-21`'s published vector and R12's *unattributed state is kept, never
+//!   assigned by assumption* rule — `B-62` increment 4b.
 //! - [`requests`] — §6's `requests`: services, mount slots, handles and §7's
 //!   reach, on the **release**. Where §8's table sends five of the six things
 //!   the deployed catalog entry declares, and what the writer flip waits on —
@@ -32,13 +52,18 @@
 pub mod assets;
 pub mod catalog;
 pub mod category;
+pub mod datasets;
 pub mod foreign;
 pub mod format;
+pub mod identity;
 pub mod ingest;
+pub mod launcher;
+pub mod mint;
 pub mod paths;
 pub mod read;
 pub mod release;
 pub mod requests;
+pub mod view;
 pub mod save_retention;
 pub mod saves;
 pub mod workspace;

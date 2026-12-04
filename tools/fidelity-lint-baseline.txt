@@ -42,7 +42,10 @@ src/views/site_editor/model.rs sp deliberate-editing-our-own-site
 # unanswered question.
 src/apps/workspace.rs file not-a-decode-constructed-fresh
 
-# `ensure_demo_set` builds an `AppCatalog` from baked demo tokens and writes it;
-# the decoded `catalog` the heuristic keyed on is a different binding further
-# down the same file. Ours, authored, and behind `--features demo-apps`.
-src/views/games/mod.rs catalog not-a-decode-constructed-fresh
+# ⛔ RETIRED 2026-11-04 (`B-62` increment 6b). The row existed because
+# `ensure_demo_set` writes an authored `AppCatalog` while a DIFFERENT binding
+# named `catalog` further down the file decoded one (`resolve_sets`) — a
+# name-collision false positive. The launcher's read moved to
+# `apps::launcher::read_launcher`, so that decode is no longer in this file and
+# the heuristic no longer fires. The baseline fails both ways on purpose, so the
+# row goes in the same commit as the change that retired it.

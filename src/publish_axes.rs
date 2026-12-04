@@ -237,9 +237,37 @@ impl PublishAxis for SiteAxis<'_> {
 }
 
 // ---------------------------------------------------------------------------
-// apps — the app-set subgraph
+// apps — `PROPOSAL-APP-CONVENTION-APPLICATION` §2/§3
 // ---------------------------------------------------------------------------
 
+/// ⭐⭐ **The writer flip** (`B-62` increment 6c). This axis emits
+/// `app/application/release` + `app/application/catalog` + the payload as
+/// content + §2.3 dataset indexes + R13's detached signature per release —
+/// **not** `app/app-catalog` + `app/app-bundle`.
+///
+/// ## One shape, and the reader was built first on purpose
+///
+/// §8: *"no compatibility shim; both sides move once."* True of the **format**
+/// and false of the **deployment** — there is a live corpus and a returning
+/// profile holding the old entities in its own browser. ⇒ **our reader accepts
+/// both shapes for as long as `apps::catalog::DUAL_READ_UNTIL`; our writer emits
+/// one.** Increment 6b landed the reader before this, so that at no moment does
+/// the published tree carry a shape our own launcher cannot read.
+///
+/// ## ⛔ The refusal split, and which half fails the publish
+///
+/// | | |
+/// |---|---|
+/// | **some** apps refuse | reported by name, the rest publish. `B-69`'s rule: one publisher's broken manifest costs that app, never the list |
+/// | **every** app refuses | ⛔ **the publish fails.** That is the shape of *a tree read cannot mint* (`MintError::NoSourceDeclarations`), and the clean is wholesale over `{base}/{peer}/` — so emitting an empty catalog over a live corpus would delete every app on the domain and report success |
+///
+/// ## ⚠ `publisher_name` is `None` and that is a true answer, not a stub
+///
+/// §2.4's `publisher_name` is **a publisher's claim about itself** (R15), and
+/// this publish has no flag that carries one. An invented value would be a
+/// claim we made on their behalf; `None` reads as *the publisher asserts no
+/// name*, which is what is actually the case. A `--publisher-name=` flag is the
+/// follow-on, not a silent default.
 pub struct AppsAxis<'a> {
     pub peer_id: &'a str,
     pub sets: &'a crate::apps::ingest::IngestedSets,
@@ -249,13 +277,49 @@ impl PublishAxis for AppsAxis<'_> {
     fn name(&self) -> &'static str {
         "apps"
     }
+    /// ⭐⭐ **Both prefixes moved, and the second one is SHARED with the feed.**
+    ///
+    /// `apps/` is gone: nothing under it is written any more. §3 puts the
+    /// catalog and the releases under `app/application/`, and R13's detached
+    /// signature at the **kernel's** invariant pointer `system/signature/{hex}`
+    /// (V7 §3.5) — the same pointer `FEED-R2` borrows, which is why
+    /// [`FeedAxis::tree_prefixes`] already declares it.
+    ///
+    /// ⚠⚠ **So the census now has two overlaps of two different kinds**, and
+    /// the difference is load-bearing:
+    ///
+    /// | pair | kind |
+    /// |---|---|
+    /// | `mirrors` ⊂ `feed` (`app/feed/mirrors/` inside `app/feed/`) | a **nesting** — one convention's subtree inside another's, asymmetric |
+    /// | `apps` ∩ `feed` at `system/signature/` | a **shared borrow** of a kernel namespace neither convention owns — symmetric, which is why it appears in the overlap list **twice** |
+    ///
+    /// ⛔ **And the consequence is a real bound, not bookkeeping.** A signature
+    /// key is `system/signature/{hex}` with **no convention segment in it**, so
+    /// *there is no way to scope a clean to one convention's signatures*: the
+    /// day anyone narrows the clean to an axis's declared prefixes (which is
+    /// what the declaration is for — see the module doc), cleaning `apps` takes
+    /// the feed's attributions with it and cleaning `feed` takes the releases'.
+    /// Whoever does that has to clean this prefix **once, for both**, and
+    /// `the_only_prefix_overlaps_are_a_nesting_and_a_shared_kernel_pointer` is
+    /// where that fact is pinned.
     fn tree_prefixes(&self) -> Vec<&'static str> {
-        vec!["apps/"]
+        vec![
+            // §3: `/{publisher}/app/application/{catalog,releases/{id}/{hex}}`.
+            "app/application/",
+            // R13, at the kernel's invariant pointer. See the doc above — this
+            // row is why the overlap census is not a partition.
+            "system/signature/",
+        ]
     }
     fn incoming(&self) -> usize {
         self.sets.values().map(|i| i.catalog.entries.len()).sum()
     }
-    /// An app set is the publisher's own; bundles live at `{peer}/apps/…`.
+    /// A publisher's own apps, at their own §3 paths. ⭐ **R7's first structural
+    /// answer is what makes this empty and keeps it empty**: `release_key` takes
+    /// the *release*, so a held app's path is derived from its publisher and
+    /// there is no call in this axis that could file somebody else's app under
+    /// ours. Re-listing a held release is refused one layer up, by
+    /// `AppCatalog::listing` (`APP-8`).
     fn carried_peers(&self) -> Vec<String> {
         Vec::new()
     }
@@ -266,35 +330,77 @@ impl PublishAxis for AppsAxis<'_> {
         prefix: &str,
         root: &mut RootProjector,
     ) -> Result<Option<String>, String> {
-        let mut lines = Vec::new();
-        for (set, ing) in self.sets {
-            if ing.catalog.entries.is_empty() {
-                continue;
-            }
-            let n = publish_fixture::emit_app_set(
-                out_dir,
-                peer_id,
-                set,
-                &ing.catalog,
-                &ing.bundles,
-                &ing.assets,
-                prefix,
-                Some(root),
-            )
-            .map_err(|e| format!("app-set '{set}': {e}"))?;
-            let mut line = format!("apps[{set}]: {n} bundle(s) → {peer_id}/apps/{set}/");
-            if !ing.assets.is_empty() {
-                let files: usize = ing.assets.iter().map(|b| b.index.entries.len()).sum();
-                let bytes: u64 = ing.assets.iter().map(|b| b.index.total_bytes()).sum();
-                line.push_str(&format!(
-                    " + {} asset bundle(s), {files} file(s), {:.1} MiB",
-                    ing.assets.len(),
-                    bytes as f64 / 1048576.0
-                ));
-            }
-            lines.push(line);
+        let incoming = self.incoming();
+        if incoming == 0 {
+            return Ok(None);
         }
-        Ok((!lines.is_empty()).then(|| lines.join("\n  ")))
+        // ⛔ ONE catalog over EVERY set — §2.4's catalog is per publisher, and
+        // minting per set would emit the second over the first.
+        let (minted, catalog, refusals) =
+            crate::apps::mint::mint_publication(peer_id, None, self.sets)
+                .map_err(|v| format!("R7: {v}"))?;
+
+        if minted.is_empty() {
+            // The doc's second row. Named rather than counted, because the
+            // reason is the fix: the message on `NoSourceDeclarations` tells
+            // the operator to pass `--ingest-apps=<dist>`.
+            let first = refusals
+                .first()
+                .map(|r| r.why.to_string())
+                .unwrap_or_else(|| "no app carried bytes to publish".to_string());
+            return Err(format!(
+                "apps: {incoming} catalogued app(s) and NONE minted into the \
+                 app/application shape — nothing would be published and the clean removes \
+                 {peer_id}/app/application/** anyway, so this publish is refused rather \
+                 than emitting an empty catalog over a live corpus. First reason: {first}"
+            ));
+        }
+
+        let dataset_files: Vec<_> =
+            self.sets.values().flat_map(|i| i.assets.iter().cloned()).collect();
+        let n = publish_fixture::emit_application(
+            out_dir,
+            peer_id,
+            &minted,
+            &catalog,
+            &dataset_files,
+            prefix,
+            root,
+        )?;
+
+        let mut line = format!(
+            "apps: {n} release(s) + {n} signature(s) → {peer_id}/app/application/ \
+             (catalog, releases/{{id}}/{{hex}}, payloads in content)"
+        );
+        if !dataset_files.is_empty() {
+            let files: usize = dataset_files.iter().map(|b| b.index.entries.len()).sum();
+            let bytes: u64 = dataset_files.iter().map(|b| b.index.total_bytes()).sum();
+            line.push_str(&format!(
+                "\n  apps: {} dataset(s), {files} file(s), {:.1} MiB",
+                dataset_files.len(),
+                bytes as f64 / 1048576.0
+            ));
+        }
+        // ⚠ **Notes and refusals ride the report, not a log.** A publish that
+        // widened `requires` for 55 apps, or dropped one over a bundle name
+        // §2.3 cannot spell, is something the operator has to see on the run
+        // that did it — `MintNote`'s whole reason for existing.
+        for r in &refusals {
+            line.push_str(&format!("\n  apps: ⛔ REFUSED {} — {}", r.id, r.why));
+        }
+        let mut notes: Vec<String> = Vec::new();
+        for app in &minted {
+            for note in &app.notes {
+                notes.push(format!("{}: {note}", app.release.id));
+            }
+        }
+        // Collapsed by count with the first spelled out: 55 copies of
+        // `RequiresWidenedByTheCutover` is the expected state of this corpus
+        // and printing 55 lines of it buries the refusals above.
+        if let Some(first) = notes.first() {
+            line.push_str(&format!("\n  apps: ⚠ {} mint note(s), first: {first}", notes.len()));
+        }
+        Ok(Some(line))
     }
 }
 
@@ -499,7 +605,11 @@ mod tests {
             rows,
             vec![
                 ("sites", vec!["sites/"]),
-                ("apps", vec!["apps/"]),
+                // ⭐ `B-62` increment 6c: `apps/` is gone. §3's namespace, plus
+                // R13's signature at the kernel's invariant pointer — which the
+                // feed row below ALSO declares. See `AppsAxis::tree_prefixes`
+                // for why that is a shared borrow and not a collision.
+                ("apps", vec!["app/application/", "system/signature/"]),
                 ("feed", vec!["app/feed/", "system/signature/"]),
                 ("mirrors", vec!["app/feed/mirrors/"]),
             ],
@@ -629,9 +739,21 @@ mod tests {
         }
     }
 
+    /// ⚠ **`declarations` is not optional in this fixture** — without a
+    /// `version` the mint refuses every app, `AppsAxis::project` refuses the
+    /// publish (correctly), and the gate above would red with an error that
+    /// reads like a product defect. §2.1 makes `version` required and the
+    /// deployed catalog entry has nowhere to carry it; that asymmetry is the
+    /// whole of `IngestedApps::declarations`.
     fn fixture_app_sets() -> crate::apps::ingest::IngestedSets {
         use crate::apps::format::{AppBundle, AppCatalog, AppEntry};
         use crate::apps::ingest::IngestedApps;
+        use crate::apps::mint::SourceDeclarations;
+        let mut declarations = std::collections::BTreeMap::new();
+        declarations.insert(
+            "demo".to_string(),
+            SourceDeclarations { version: Some("1.0.0".into()), ..Default::default() },
+        );
         let mut sets = crate::apps::ingest::IngestedSets::new();
         sets.insert(
             "apps".to_string(),
@@ -646,6 +768,7 @@ mod tests {
                 bundles: vec![("demo".to_string(), AppBundle::new("<html></html>"))],
                 assets: vec![],
                 reach: Default::default(),
+                declarations,
             },
         );
         sets
@@ -690,19 +813,35 @@ mod tests {
         }]
     }
 
-    /// ⛔ **The census reads like a partition and is not one — so say which pair
-    /// overlaps, by name.**
-    ///
-    /// `app/feed/mirrors/` nests inside `app/feed/` because §6 puts it there,
-    /// and that is a fact about the convention rather than a collision. Every
-    /// *other* pair is disjoint, and a fifth row that lands inside an existing
-    /// prefix by accident would share another axis's accounting silently — the
-    /// two would each report a term, and one clean would satisfy both.
+    /// ⛔ **The census reads like a partition and is not one — so say which pairs
+    /// overlap, by name.**
     ///
     /// Asserted as an exhaustive set rather than "the mirror nests": a check
-    /// spelled that way is satisfied by a table in which everything nests.
+    /// spelled that way is satisfied by a table in which everything nests. A
+    /// fifth row that lands inside an existing prefix by accident would share
+    /// another axis's accounting silently — the two would each report a term,
+    /// and one clean would satisfy both.
+    ///
+    /// ## ⭐⭐ There are TWO overlaps now, of two different kinds
+    ///
+    /// | pair | kind | why |
+    /// |---|---|---|
+    /// | `mirrors` ⊂ `feed` | a **nesting** | `app/feed/mirrors/` sits inside `app/feed/` because §6 puts it there — a fact about one convention, and **asymmetric**, so it appears once |
+    /// | `apps` ∩ `feed` | a **shared borrow** | both write `system/signature/{hex}`, the *kernel's* invariant pointer (V7 §3.5), which neither convention owns. **Symmetric**, so it appears **twice** |
+    ///
+    /// ⛔ **The test name said *nesting* and that is now narrower than its
+    /// subject**, which is why it was renamed in the same change rather than
+    /// having a second kind quietly added to its list. (Same move as
+    /// `ScriptPosture::LegacyCatalog`, whose name went narrower than its meaning
+    /// and whose rename is still waiting on `A-111`.)
+    ///
+    /// ⛔ **And the shared row is a real bound on a change somebody will want to
+    /// make.** A signature key carries **no convention segment**, so a clean
+    /// narrowed to an axis's declared prefixes — which is what the declaration
+    /// is *for*, see the module doc — cannot clean one convention's signatures
+    /// without the other's. It has to be cleaned **once, for both**.
     #[test]
-    fn the_only_nesting_between_two_axes_is_the_one_feed_6_puts_there() {
+    fn the_only_prefix_overlaps_are_a_nesting_and_a_shared_kernel_pointer() {
         let sets = crate::apps::ingest::IngestedSets::new();
         let all = axes("QmPeer", &[], &sets, None, &[]);
 
@@ -726,10 +865,31 @@ mod tests {
         }
         assert_eq!(
             nested,
-            vec![("mirrors", "feed")],
+            vec![
+                // The shared kernel pointer — symmetric, hence both directions.
+                ("apps", "feed"),
+                ("feed", "apps"),
+                // §6's nesting — asymmetric, hence one direction.
+                ("mirrors", "feed"),
+            ],
             "an axis prefix moved inside another one. If that is deliberate, it belongs \
-             in this list with the reason; if it is not, the two rows now report one \
-             subgraph twice."
+             in this list with the reason and with which KIND it is (a nesting, or a \
+             shared borrow of a namespace neither convention owns); if it is not, the \
+             two rows now report one subgraph twice."
+        );
+
+        // ⭐ The two kinds, told apart by the SHAPE of the overlap rather than
+        // by a comment: a symmetric pair is a shared prefix, an asymmetric one
+        // is a nesting. Spelled out so that a future row landing in the list
+        // has to say which it is.
+        let symmetric: Vec<&(&str, &str)> =
+            nested.iter().filter(|(a, b)| nested.contains(&(*b, *a))).collect();
+        assert_eq!(
+            symmetric,
+            vec![&("apps", "feed"), &("feed", "apps")],
+            "`system/signature/` is the one prefix two axes SHARE rather than nest. A new \
+             symmetric pair means a second namespace is written by two conventions, and the \
+             clean has to be scoped for both at once."
         );
     }
 

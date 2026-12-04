@@ -360,6 +360,84 @@ pub async fn ensure_content(
     Ok(())
 }
 
+/// **Make a content-addressed entity present and hand it back** — the read half
+/// of [`ensure_content`] for an entity that is *not* a blob.
+///
+/// §2.3's dataset index is content, named by a hash the **release** carries, and
+/// it is not a `system/content/blob`: it has no chunk closure, so
+/// [`ensure_content`]'s walk would refuse it as undecodable. D24-exempt for
+/// [`ensure_hashed_entity`]'s reason — the caller can only name a hash.
+///
+/// ⚠ **The entity comes back even when the store could not keep it.** On the
+/// Worker arm `content_put` is a no-op (no proxy verb), so this is *"fetched,
+/// usable for this session, not held"* — which is exactly what a player needs
+/// to serve a bundle it will re-fetch next launch, and is why the return value
+/// is the entity rather than `()`.
+pub async fn ensure_content_entity(
+    src: &dyn BinSource,
+    writer: &WriterHandle,
+    origin: &str,
+    hash: &Hash,
+) -> Result<Entity, PollError> {
+    if let Some(held) = writer.content_get(hash) {
+        return Ok(held);
+    }
+    let entity = http_poll::fetch_content(src, origin, hash).await?;
+    writer.content_put(entity.clone());
+    Ok(entity)
+}
+
+/// What [`ensure_hashed_entity`] did. Two outcomes rather than one, because
+/// *the publisher served bytes that are not the thing we asked for* is an
+/// answer a surface may repeat, and a transport failure is not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HashedEntity {
+    /// Fetched, accepted, and written at its path.
+    Stored,
+    /// The bytes arrived, hashed to what we asked for, and the convention's own
+    /// check refused them. ⛔ **Nothing was written** — a cache that stores
+    /// this serves it to the next reader as the publisher's.
+    Refused(String),
+}
+
+/// **Make a TREE ENTITY that is named by its own hash present at the path that
+/// hash derives** — the sibling of [`ensure_content`], for an entity rather
+/// than a content blob.
+///
+/// ⭐ **D24-exempt for the identical reason, not by exception.** The caller can
+/// only name a **hash**, never a path: `store_path`'s last segment *is* the
+/// hash of what belongs there (`PROPOSAL-APP-CONVENTION-APPLICATION` §3's
+/// `app/application/releases/{id}/{release-hex}`), and `fetch_content` verifies
+/// the body against it before anything is written. A pointer that cannot move
+/// without changing its own name has nothing for a currency check to compare —
+/// which is why a release deliberately has **no [`ForeignArtifact`] variant**
+/// (`crate::apps::foreign`, increment 4a).
+///
+/// ⚠ **`accept` runs BEFORE the write, and that is R1.** Hashing to what we
+/// asked for is not the same as *being* what we asked for: a release that
+/// verifies by hash and names a different `id` or `publisher` is still not the
+/// one the catalog pinned. The convention owns that check; this function owns
+/// only the fetch and the store.
+///
+/// Not recorded in the refresh ledger, for [`ensure_content`]'s reason: a
+/// release fetch always follows the catalog fetch that recorded whether this
+/// publisher answers.
+pub async fn ensure_hashed_entity(
+    src: &dyn BinSource,
+    writer: &WriterHandle,
+    origin: &str,
+    hash: &Hash,
+    store_path: &str,
+    accept: impl Fn(&Entity) -> Result<(), String>,
+) -> Result<HashedEntity, PollError> {
+    let entity = http_poll::fetch_content(src, origin, hash).await?;
+    if let Err(why) = accept(&entity) {
+        return Ok(HashedEntity::Refused(why));
+    }
+    writer.put(store_path.to_string(), entity);
+    Ok(HashedEntity::Stored)
+}
+
 /// **Every outcome lands in the refresh ledger, on the way out.**
 ///
 /// This used to be three `refresh_ledger::record` calls in the Apps window —

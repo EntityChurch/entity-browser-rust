@@ -1,0 +1,42 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Release Probe</title>
+<body style="font:14px system-ui;padding:24px">
+<h1 id="marker">release-probe-ran</h1>
+<p>A §2.1 payload blob, fetched by hash and verified.</p>
+<p id="asset">asking for a key out of a pinned dataset…</p>
+<script>
+// The §2 reader's e2e fixture (`ensure_demo_release`). Two jobs:
+//
+//  1. carry the `release-probe-ran` marker, so a gate reading the frame's
+//     `srcdoc` can tell the release's own payload blob from a placeholder;
+//  2. ask for one key out of the dataset the RELEASE pins, so the host's
+//     pinned-index arm (`dom::app_assets::mount_pinned`) is exercised in a
+//     browser. The host stamps the frame per answer, so the gate counts
+//     outcomes from outside this opaque-origin document.
+//
+// The `§` above is load-bearing: it is the character that found
+// `script_pin`'s char-boundary panic. A fixture that drops it stops covering
+// that.
+window.addEventListener('message', function (e) {
+  var d = e.data || {};
+  if (d.source !== 'entity-host') return;
+  if (d.type === 'init') {
+    parent.postMessage({
+      source: 'entity-app', type: 'x-asset-get',
+      id: 'probe-1', bundle: 'notes', key: 'hello.txt'
+    }, '*');
+  }
+  if (d.type === 'x-asset') {
+    var el = document.getElementById('asset');
+    if (d.ok) {
+      document.title = 'asset-ok';
+      el.textContent = 'dataset answered ' + (d.size || 0) + ' bytes';
+    } else {
+      document.title = 'asset-' + d.reason;
+      el.textContent = 'dataset refused: ' + d.reason;
+    }
+  }
+});
+parent.postMessage({ source: 'entity-app', type: 'ready-for-init' }, '*');
+</script>

@@ -461,6 +461,7 @@ mod tests {
         const NOT_FILES: &[(&str, &str)] = &[
             ("src/share.rs", "a share POINTS AT a file or prefix; the file is its offer"),
             ("src/apps/assets.rs", "an app bundle's asset index — publisher input, not the person's file"),
+            ("src/apps/datasets.rs", "§2.3's dataset index — the same publisher input one vocabulary over (R8: the publisher's bytes are refetchable; the person's are not)"),
             ("src/embed.rs", "an embed payload inside a site asset or feed entry"),
             ("src/content_site/gpin4_joint_fixture.rs", "a cross-impl test fixture"),
             ("src/share_crossimpl_fixture.rs", "a cross-impl test fixture (app/share bodies for the other seat)"),

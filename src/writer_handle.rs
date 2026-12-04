@@ -126,6 +126,25 @@ impl WriterHandle {
         }
     }
 
+    /// **Whether this arm can hold content-addressed bytes at all** — the
+    /// single predicate for the bound [`Self::content_put`] and
+    /// [`Self::content_get`] both document.
+    ///
+    /// ⛔ It exists because a caller that only sees `content_get() == None`
+    /// cannot tell *"not fetched yet"* from *"this arm will never hold it"*,
+    /// and those two owe a person completely different sentences — one is a
+    /// wait, the other is *change your storage mode* (`AP40`). `B-62`
+    /// increment 6b made the difference load-bearing: §2.1 puts an app's own
+    /// document in **content** (R3), so on the Worker arm a release's payload
+    /// falls into exactly this gap and the app cannot be opened at all.
+    pub fn holds_content(&self) -> bool {
+        match self {
+            WriterHandle::Direct(_) => true,
+            #[cfg(target_arch = "wasm32")]
+            WriterHandle::Worker { .. } => false,
+        }
+    }
+
     /// Read a content-addressed entity back by hash — the paired half of
     /// [`Self::content_put`], and what a site asset's `pointer` payload is
     /// resolved through.

@@ -33,6 +33,7 @@ use std::rc::Rc;
 use wasm_bindgen::JsValue;
 
 use crate::apps::assets::{self, AssetIndex, AssetSource, Refusal};
+use crate::apps::datasets::{DatasetIndex, IndexBinding};
 use crate::content_site::foreign_cache::{self, Currency, ForeignArtifact};
 use crate::peers::Peers;
 use crate::writer_handle::WriterHandle;
@@ -86,7 +87,19 @@ impl AssetHost {
             bundles: RefCell::new(HashMap::new()),
             window,
         });
-        for bundle in &source.bundles {
+        for binding in &source.bundles {
+            let bundle = binding.name.clone();
+            // ⭐⭐ **§2.3's bindings split here, and the pinned arm has no
+            // currency question at all** — the release named this index by a
+            // content hash, so *"I hold it"* IS *"I hold the current one"*
+            // (increment 5's deletion of `ForeignArtifact::AppAssetIndex` for
+            // this shape, and D24's exempt case). The legacy arm names a tree
+            // path, which can move under a reader, so it keeps its one check
+            // per launch.
+            if let IndexBinding::Pinned(hash) = binding.index {
+                mount_pinned(peers, me, &host, &source, bundle.clone(), hash);
+                continue;
+            }
             let what = ForeignArtifact::AppAssetIndex {
                 peer: source.apps_peer.clone(),
                 set: source.set.clone(),
@@ -109,7 +122,7 @@ impl AssetHost {
                             "no index for this bundle in this profile's tree, and no origin to ask".into(),
                         )),
                     };
-                    report_settled(&source, bundle, "local", &state);
+                    report_settled(&source, &bundle, "local", &state);
                     host.bundles.borrow_mut().insert(bundle.clone(), state);
                 }
                 Some(origin) => {
@@ -149,8 +162,8 @@ impl AssetHost {
     }
 
     /// The bundle names to advertise in `init`.
-    pub fn bundle_names(&self) -> &[String] {
-        &self.source.bundles
+    pub fn bundle_names(&self) -> Vec<String> {
+        self.source.names()
     }
 
     /// Handle one `x-asset-get` from the frame. Always answers.
@@ -159,7 +172,7 @@ impl AssetHost {
         let id = field("id").unwrap_or(JsValue::NULL);
         let bundle = field("bundle").and_then(|v| v.as_string());
         let key = field("key").and_then(|v| v.as_string());
-        if let Err(refusal) = assets::admit(&self.source.bundles, bundle.as_deref(), key.as_deref()) {
+        if let Err(refusal) = assets::admit(&self.source.names(), bundle.as_deref(), key.as_deref()) {
             self.reply(&id, bundle.as_deref().unwrap_or(""), key.as_deref().unwrap_or(""), Err(refusal));
             return;
         }
@@ -294,6 +307,72 @@ impl AssetHost {
             }
         }
     }
+}
+
+/// **Settle one bundle whose index the RELEASE pinned** (§2.3) — the pinned arm
+/// of [`AssetHost::mount`].
+///
+/// Three facts and no fourth: the index is **held** (serve it now, no network
+/// at all), it is **fetchable** by hash from the publisher's origin (one
+/// request, verified against the hash, no currency check — D24's exempt case),
+/// or it is **neither** (`unavailable`, which is not `not-found`).
+///
+/// ⛔ **A CHAINED index is refused rather than half-served.**
+/// `single_page_as_asset_index` is `None` when the page carries `next`, and the
+/// serving edge cannot walk a chain — answering page 1's keys and *not-found*
+/// for the rest would hand a running app a bundle that is missing files its
+/// publisher shipped.
+#[cfg(target_arch = "wasm32")]
+fn mount_pinned(
+    peers: &Peers,
+    me: &str,
+    host: &Rc<AssetHost>,
+    source: &AssetSource,
+    bundle: String,
+    hash: entity_hash::Hash,
+) {
+    let decode = |e: &entity_entity::Entity| -> Result<Rc<AssetIndex>, Refusal> {
+        let page = DatasetIndex::from_entity(e).map_err(|err| Refusal::Unreadable(err.to_string()))?;
+        page.single_page_as_asset_index()
+            .map(Rc::new)
+            .ok_or_else(|| Refusal::Unreadable(
+                "the dataset index is chained and this host serves one page".into(),
+            ))
+    };
+    if let Some(held) = peers.content_by_hash(me, &hash) {
+        let state = match decode(&held) {
+            Ok(i) => BundleState::Ready(i),
+            Err(r) => BundleState::Failed(r),
+        };
+        report_settled(source, &bundle, "pinned-held", &state);
+        host.bundles.borrow_mut().insert(bundle, state);
+        return;
+    }
+    let Some(origin) = source.origin.clone() else {
+        let state = BundleState::Failed(Refusal::Unavailable(
+            "the release pins a dataset index this profile does not hold, and there is no              origin to fetch it from"
+                .into(),
+        ));
+        report_settled(source, &bundle, "pinned-absent", &state);
+        host.bundles.borrow_mut().insert(bundle, state);
+        return;
+    };
+    host.bundles.borrow_mut().insert(bundle.clone(), BundleState::Settling(Vec::new()));
+    let host = host.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        let src = crate::content_site::http_poll::FetchBinSource;
+        let outcome = foreign_cache::ensure_content_entity(&src, &host.writer, &origin, &hash).await;
+        let (state, how) = match outcome {
+            Ok(e) => match decode(&e) {
+                Ok(i) => (BundleState::Ready(i), "pinned-fetched"),
+                Err(r) => (BundleState::Failed(r), "pinned-fetched-unreadable"),
+            },
+            Err(e) if e.is_terminal() => (BundleState::Failed(Refusal::NotFound), "pinned-withheld"),
+            Err(e) => (BundleState::Failed(Refusal::Unavailable(e.to_string())), "pinned-unreachable"),
+        };
+        report_settled(&host.source, &bundle, how, &state);
+        host.settle(&bundle, state);
+    });
 }
 
 /// One line per bundle per mount, from every arm — a bundle that settled

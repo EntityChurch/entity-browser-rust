@@ -202,12 +202,107 @@ fn write_pages_list(
     fs::write(path, body)
 }
 
+/// ⭐⭐ **Emit a publisher's §2 APPLICATION publication** — every minted
+/// release, its payload and dataset indexes as content, `R13`'s detached
+/// signature per release, and §2.4's one catalog over the lot
+/// (`PROPOSAL-APP-CONVENTION-APPLICATION` §2.1 / §2.3 / §2.4 / §3 / R13).
+///
+/// This is what [`crate::publish_axes::AppsAxis`] projects after `B-62`
+/// increment 6c; [`emit_app_set`] below is the shape it replaces and lives on
+/// only for the deployed-tree fixtures.
+///
+/// ## ⛔ The projector is REQUIRED, and that is the difference from `emit_app_set`
+///
+/// `emit_app_set` takes `Option<&mut RootProjector>` so a fixture can write a
+/// tree with no signer. **This emitter cannot**, because R13 needs
+/// [`RootProjector::sign_detached`]: a release published without its signature
+/// reads back as `ExchangeDisposition::ListableOnly` at every consumer
+/// (`crate::apps::foreign`), which is *we could not attribute this* — so an
+/// emitter that merely skipped the signature when handed `None` would produce an
+/// **unattributable publication** and report success. The type refuses instead.
+///
+/// ## Write order, and it is a reader's order rather than a tidy one
+///
+/// Content, then releases, then signatures, **then the catalog last**. §2.4's
+/// catalog is the convention's one and only mutable pointer and the thing a
+/// reader starts from, so everything it names has to be on disk before it
+/// appears: a consumer that polls mid-write otherwise fetches a catalog naming
+/// releases that 404.
+///
+/// Returns the number of releases published.
+pub fn emit_application(
+    dir: &Path,
+    peer_id: &str,
+    minted: &[crate::apps::mint::MintedApp],
+    catalog: &crate::apps::catalog::AppCatalog,
+    dataset_files: &[crate::apps::assets::IngestedBundle],
+    prefix: &str,
+    root: &mut RootProjector,
+) -> Result<usize, String> {
+    let base = super::paths::prefixed_root(dir, prefix);
+
+    // 1. Every content entity the releases name: the payload blob + its chunks
+    //    (R3 — a payload is never inline) and one `app/application/dataset-index`
+    //    per declared bundle (§2.3). **Hash-addressed, so `put_only`** — binding
+    //    them under a tree key as well would publish the same bytes twice and
+    //    make the content address stop being the dedup. Same door, same reason,
+    //    as an oversized site figure's blob.
+    for entity in crate::apps::mint::content_closure(minted) {
+        root.put_only(&entity);
+    }
+    // 2. The dataset FILES. ⚠ Not in the mint's closure on purpose — they are
+    //    already carried by `IngestedBundle::content`, and duplicating them
+    //    would double every VM image in the projection (`apps::mint`'s note).
+    for b in dataset_files {
+        for entity in &b.content {
+            root.put_only(entity);
+        }
+    }
+    // 3. The releases, at §3's `app/application/releases/{id}/{release-hex}`.
+    //    ⛔ The key comes from the RELEASE's own publisher, never from
+    //    `peer_id` — R7's first structural answer, so there is no call here
+    //    that could file a held app under ours.
+    for app in minted {
+        let key = crate::apps::catalog::release_key(&app.release, &app.entity.content_hash);
+        write_entity(&base, peer_id, &key, &app.entity, Some(root))
+            .map_err(|e| format!("release {}: {e}", app.release.id))?;
+        // 4. R13's detached signature, at the KERNEL's invariant pointer —
+        //    `system/signature/{release-hex}`, keyed by the **release's** hash
+        //    and not the signature entity's, because a signature keyed by its
+        //    own hash is unfindable. `feed_publish::signature_entity` is the
+        //    emitter `FEED-R2` already uses: same projector, same identity hash,
+        //    same pointer, a different target. A second expression of *how this
+        //    system signs one entity* is what C15 exists to stop.
+        let sig = crate::feed_publish::signature_entity(root, &app.entity.content_hash)?;
+        let sig_key = crate::feed::signature_key(peer_id, &app.entity.content_hash);
+        write_entity(&base, peer_id, &sig_key, &sig, Some(root))
+            .map_err(|e| format!("release {} signature: {e}", app.release.id))?;
+    }
+    // 5. The catalog, last. See the doc above.
+    write_entity(
+        &base,
+        peer_id,
+        &crate::apps::catalog::catalog_key(peer_id),
+        &catalog.to_entity(),
+        Some(root),
+    )
+    .map_err(|e| format!("application catalog: {e}"))?;
+    Ok(minted.len())
+}
+
 /// Emit one app set (catalog + bundles) as published content data under
 /// `{peer}/apps/{set}/…`, the same two-hop `.bin` shape as a site (so the HTTP
 /// consumer resolves bundles exactly like assets). Generalizing the publish
 /// emitter to a second data type: same `write_entity` primitive, a different
 /// subgraph. `prefix` is the hosting scope (empty = root). Returns the bundle
 /// count. Scope is the `apps/{set}/` subgraph only — never the whole peer tree.
+///
+/// ⏳ **The shape the writer flip LEFT** (`B-62` increment 6c): nothing in the
+/// publish path calls this any more — [`emit_application`] above is what
+/// `AppsAxis` projects. It stays for the deployed-tree fixtures and gates that
+/// still have to produce the old shape (a returning profile holds it for as
+/// long as `apps::catalog::DUAL_READ_UNTIL`), and it is deleted in the same
+/// commit as the dual read.
 pub fn emit_app_set(
     dir: &Path,
     peer_id: &str,

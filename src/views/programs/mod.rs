@@ -185,19 +185,21 @@ impl WindowView for ProgramsWindow {
             .unwrap_or("");
         let program = EMBEDDED_PROGRAMS.iter().find(|p| p.key == selected_key);
         let Some(program) = program else {
-            let entries: Vec<AppEntry> = EMBEDDED_PROGRAMS
+            // ⚠ Display cards, not catalog entries: a built-in program has no
+            // catalog and no release, and the grid takes the display slice
+            // either arm produces (`dom::games::GridCard`).
+            let cards: Vec<crate::dom::games::GridCard> = EMBEDDED_PROGRAMS
                 .iter()
-                .map(|p| AppEntry {
+                .map(|p| crate::dom::games::GridCard {
+                    set: PROGRAMS_SET,
                     id: p.key.to_string(),
                     name: p.name.to_string(),
                     description: p.description.to_string(),
                     glyph: (!p.glyph.is_empty()).then(|| p.glyph.to_string()),
-                    app_type: Some(paths::APP_TYPE_L5.to_string()),
-                    ..Default::default()
+                    icon: None,
+                    category: None,
                 })
                 .collect();
-            let tagged: Vec<(&'static str, &AppEntry)> =
-                entries.iter().map(|e| (PROGRAMS_SET, e)).collect();
             let empty = crate::i18n::t("programs.empty", &[]);
             // No chips: the built-in program registry is one flat list, and a
             // filter row over a single category is chrome pretending to be a
@@ -206,7 +208,7 @@ impl WindowView for ProgramsWindow {
                 container,
                 ctx,
                 &crate::dom::games::GridView {
-                    entries: &tagged,
+                    entries: &cards,
                     // No chips: the built-in program registry is one flat list,
                     // and a filter row over a single category is chrome
                     // pretending to be a control (the same rule

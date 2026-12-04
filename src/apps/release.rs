@@ -26,17 +26,18 @@
 //! release is byte-identical and carries its publisher's signature"* — plus
 //! §2's *"unknown fields are preserved and never a reason to reject"* mean a
 //! round-trip through this struct is **lossy by construction** for anything
-//! DRAFT 3 adds after us, or anything in `requests`/`datasets` (not increment
-//! 1). ⇒ [`AppRelease::to_entity`] exists for a release **we mint**, and
-//! nothing else; a holder copies the entity. Gated by
+//! DRAFT 3 adds after us. ⇒ [`AppRelease::to_entity`] exists for a release
+//! **we mint**, and nothing else; a holder copies the entity. Gated by
 //! [`a_held_release_is_republished_as_its_own_bytes`](tests).
 //!
-//! ## Not in increment 1, deliberately
+//! ## What has since landed on this type, and what has not
 //!
-//! `requests` (§6 — mounts, handles, services, reach on the release rather than
-//! the catalog entry), `datasets` (§2.3), the catalog type (§2.4, increment 2),
-//! adoption (§2.5, increment 3) and R12's key. They are decoded as **unknown
-//! and preserved only in the sense that we never write them back** — see above.
+//! `requests` (§6, increment 3), `datasets` (§2.3, increment 5) and R12's key
+//! ([`crate::apps::identity`], increment 4b) are read and minted here; the
+//! catalog type is §2.4 ([`crate::apps::catalog`], increment 2). ⛔ **Still
+//! absent: the adoption record (§2.5) and its `granted`** — so nothing on this
+//! type is wired to a provider, which is R5's two-gate rule and the one thing
+//! this module must not be read as deciding.
 //! ⚠ `B-60` / `A-99` are **not decided here**: the payload is chunked with
 //! whatever [`crate::apps::assets::stage_bytes`] already uses, which is §6.1's
 //! locked default, and this module adds no constant.
@@ -111,6 +112,16 @@ pub enum ReleaseError {
     InlinePayload,
     /// `id` is not §2.1's `app-id` (`[a-z0-9]+(-[a-z0-9]+)*`).
     BadAppId(String),
+    /// ⛔ **R9.** A `datasets` entry this host refuses — a publisher-supplied
+    /// dataset with no index, a non-publisher one carrying an index, or a
+    /// supplier word §2.3 does not name. *"A reader refuses a release that
+    /// breaks either half, as a publisher error."*
+    ///
+    /// ⚠ **The opposite direction from `requests`**, which drops what it cannot
+    /// read: a dropped dataset costs the app its own data and surfaces as
+    /// `not-found` for a key the publisher shipped. Argued on
+    /// [`crate::apps::datasets::DatasetError`].
+    Dataset(crate::apps::datasets::DatasetError),
 }
 
 impl std::fmt::Display for ReleaseError {
@@ -123,6 +134,7 @@ impl std::fmt::Display for ReleaseError {
                 "release carries its payload inline; §2.1's payload is a content hash (R3)"
             ),
             Self::BadAppId(id) => write!(f, "release id {id:?} is not an app-id"),
+            Self::Dataset(e) => write!(f, "release declares a dataset this reader refuses: {e}"),
         }
     }
 }
@@ -167,6 +179,18 @@ pub struct AppRelease {
     /// publisher's content namespace (§3) and verified against this hash before
     /// it runs ([`resolve_payload`], APP-3).
     pub payload: Hash,
+    /// §2.3 — the data this app ships *beside* its code, each named by the
+    /// content hash of its index (for a publisher-supplied one) or by nothing at
+    /// all (for the person's or a source's, chosen at adopt time).
+    ///
+    /// ⚠ **Empty means the release declares none**, and it encodes as an
+    /// **absent key** — `requests`' rule, for the same reason: every release
+    /// minted before §2.3 re-mints to the same bytes, so the release hash an
+    /// adoption record pins (R2) does not move.
+    ///
+    /// ⛔ R9 is enforced at the decode boundary, so a `Dataset` reached through
+    /// here has already had both halves checked.
+    pub datasets: Vec<crate::apps::datasets::Dataset>,
     /// §6 — what the release asks the host for: services, mount slots, handles
     /// and §7's reach. **Absent means it asks for nothing** (R5), which is
     /// [`AppRequests::NOTHING`] and is what this field holds for every release
@@ -247,6 +271,17 @@ impl AppRelease {
             ))?),
         };
 
+        // ⛔ R9 refuses the release, so this is a `?` and not a filter_map —
+        // the one field in this decoder's optional half that fails closed.
+        let datasets = match get("datasets").and_then(|v| v.as_array()) {
+            None => Vec::new(),
+            Some(items) => items
+                .iter()
+                .map(crate::apps::datasets::Dataset::decode)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(ReleaseError::Dataset)?,
+        };
+
         let requires_words = get("requires")
             .and_then(|v| v.as_array())
             .map(|a| a.iter().filter_map(|x| x.as_text().map(str::to_string)).collect())
@@ -266,6 +301,7 @@ impl AppRelease {
             payload_kind,
             requires_words,
             payload,
+            datasets,
             // §6. ⚠ Lossy per request and never a refusal of the release —
             // only `requires` fails closed (§2, R4). The reasons are carried
             // in `requests.dropped`.
@@ -332,10 +368,19 @@ impl AppRelease {
             ));
         }
         f.push((Value::Text("payload".into()), ecf_hash(&self.payload)));
-        // §6, in the CDDL's position (after `payload`, where `datasets` would
-        // sit between them once §2.3 lands). `None` when the release asks for
-        // nothing, so the key is **absent** rather than an empty map — R5's
-        // default has one encoding.
+        // §2.3, in the CDDL's position — between `payload` and `requests`.
+        // ⚠ **Absent, not an empty array**, when the release declares none: a
+        // release that ships no data must re-mint to the bytes it had before
+        // §2.3 existed, or every release hash in the corpus moves.
+        if !self.datasets.is_empty() {
+            f.push((
+                Value::Text("datasets".into()),
+                Value::Array(self.datasets.iter().map(|d| d.encode()).collect()),
+            ));
+        }
+        // §6, in the CDDL's position (after `datasets`). `None` when the release
+        // asks for nothing, so the key is **absent** rather than an empty map —
+        // R5's default has one encoding.
         if let Some(r) = self.requests.encode() {
             f.push((Value::Text("requests".into()), r));
         }
@@ -500,6 +545,7 @@ mod tests {
             payload_kind: PayloadKind::WebDocument,
             requires_words: Vec::new(),
             payload: payload_hash,
+            datasets: Vec::new(),
             requests: AppRequests::NOTHING,
             saves_format: None,
         }
@@ -566,21 +612,20 @@ mod tests {
         // Asking for things: every part survives, including the per-kind reach.
         let asked = AppRelease {
             requests: AppRequests {
-                services: vec![Service::Files],
+                files: true,
                 mounts: vec![Mount {
                     name: "music".into(),
                     mode: AccessMode::Read,
                     suggest: Some("Music".into()),
                     why: Some("to play your library".into()),
                 }],
-                handles: Vec::new(),
                 reach: Reach {
                     connect: Some(Origins::Any),
                     media: Some(Origins::Listed(vec!["https://stream.example".into()])),
                     image: None,
                     links: false,
                 },
-                dropped: Vec::new(),
+                ..AppRequests::NOTHING
             },
             ..minimal(h)
         };
@@ -591,6 +636,95 @@ mod tests {
         let ks = keys(&asked);
         let at = |k: &str| ks.iter().position(|x| x == k).unwrap();
         assert!(at("payload") < at("requests"), "{ks:?}");
+    }
+
+    /// §2.3 on the release: the datasets survive a round trip in the CDDL's
+    /// position, ⛔ **declaring none adds no key**, and ⛔ **R9 refuses the
+    /// release** — which is the opposite direction from `requests` one field
+    /// over, and the reason both are asserted in one test.
+    #[test]
+    fn datasets_survive_a_release_round_trip_and_r9_refuses_the_whole_release() {
+        use crate::apps::datasets::{dataset_for_bundle, Dataset, Supplier};
+        use entity_ecf::{text, Value};
+
+        let (h, _) = payload(b"<!doctype html><title>tinycore</title>");
+        let keys = |r: &AppRelease| -> Vec<String> {
+            let v: ciborium::Value = ciborium::from_reader(r.to_entity().data.as_slice()).unwrap();
+            v.as_map()
+                .unwrap()
+                .iter()
+                .filter_map(|(k, _)| k.as_text().map(str::to_string))
+                .collect()
+        };
+
+        // Declaring none: the key is absent, so a pre-§2.3 release re-mints to
+        // the bytes it had — the release hash an adoption pins does not move.
+        let plain = minimal(h);
+        assert!(!keys(&plain).contains(&"datasets".to_string()), "{:?}", keys(&plain));
+
+        // The adapter's output, on a release: `x-assets`' index, as §2.3's.
+        let s = store();
+        let mut idx = crate::apps::assets::AssetIndex::default();
+        let (entry, _) = crate::apps::assets::stage_bytes(b"vmlinuz", &s).unwrap();
+        idx.entries.insert("vmlinuz".to_string(), entry);
+        let (image, _) = dataset_for_bundle("image", &idx).unwrap();
+        let ships = AppRelease {
+            datasets: vec![
+                image,
+                Dataset {
+                    name: "my-library".into(),
+                    supplier: Supplier::Person,
+                    index: None,
+                    bytes: None,
+                    raw_bytes: None,
+                    format: Some("audio/*".into()),
+                },
+            ],
+            ..minimal(h)
+        };
+        assert_eq!(AppRelease::from_entity(&ships.to_entity()).unwrap(), ships);
+        // The CDDL's position: `payload` < `datasets` < `requests`.
+        let asking = AppRelease {
+            requests: AppRequests {
+                // ⚠ Was `services: [Datasets]`. DRAFT 4 moved `datasets` onto
+                // the RELEASE, so it is no longer a request at all — and this
+                // fixture only needs `requests` to be present so its POSITION
+                // can be asserted. `files` is the cheapest key that still is one.
+                files: true,
+                ..AppRequests::NOTHING
+            },
+            ..ships.clone()
+        };
+        let ks = keys(&asking);
+        let at = |k: &str| ks.iter().position(|x| x == k).unwrap();
+        assert!(at("payload") < at("datasets") && at("datasets") < at("requests"), "{ks:?}");
+
+        // ⛔ R9: a publisher-supplied dataset with no index refuses the RELEASE.
+        // Hand-built, because `Dataset::encode` of a valid struct cannot
+        // produce it — which is the point of checking at the decode boundary.
+        let data = entity_ecf::to_ecf(&Value::Map(vec![
+            (Value::Text("publisher".into()), text("zPeer")),
+            (Value::Text("id".into()), text("tinycore")),
+            (Value::Text("version".into()), text("1")),
+            (Value::Text("name".into()), text("Tiny Core")),
+            (Value::Text("payload_kind".into()), text("web-document")),
+            (Value::Text("payload".into()), ecf_hash(&h)),
+            (
+                Value::Text("datasets".into()),
+                Value::Array(vec![Value::Map(vec![
+                    (Value::Text("name".into()), text("image")),
+                    (Value::Text("supplier".into()), text("publisher")),
+                ])]),
+            ),
+        ]));
+        let got = AppRelease::from_entity(&Entity::new(APP_RELEASE_TYPE, data).unwrap());
+        assert_eq!(
+            got,
+            Err(ReleaseError::Dataset(
+                crate::apps::datasets::DatasetError::PublisherWithoutIndex("image".into())
+            )),
+            "a dataset the app could never read must refuse the release, not be dropped"
+        );
     }
 
     /// ⛔ **The fail-direction asymmetry, at the release level.** An

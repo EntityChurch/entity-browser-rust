@@ -1,0 +1,1008 @@
+//! Mint the §2 shape from a publisher's `dist/` — the **writer** half of the
+//! cutover (`PROPOSAL-APP-CONVENTION-APPLICATION` DRAFT 3 §8).
+//!
+//! `B-62` increment 6a. Increments 1–5 built every type the new shape needs;
+//! this is the one function that turns *what the publisher authored* into
+//! *what §3 publishes*: a release entity per app, its payload as a content
+//! blob, a §2.3 dataset index per asset bundle, and §2.4's catalog over the
+//! lot.
+//!
+//! ⛔⛔ **Pure, and deliberately not wired to the projection.** The flip — the
+//! commit where `publish --ingest-apps` emits these bytes instead of
+//! `app/app-catalog` + `app/app-bundle` — is **its own commit**, because it is
+//! wire-visible and a bisect over two wire-visible changes in one window stops
+//! working (`B-45`'s pin move is the other one in flight). What is here is the
+//! part that can be gated exhaustively without a tree, a projection or a
+//! browser.
+//!
+//! ## ⭐ The gate that is the whole point: every declaration survives
+//!
+//! `AP74` — *a cutover is safe only once the new shape can express everything
+//! the old one declared; count declarations, not types.* The per-diff question
+//! is executable here:
+//! [`every_deployed_declaration_lands_somewhere_on_the_minted_release`](tests)
+//! takes an entry that declares **all** of them and asserts each one arrives,
+//! and [`mint_release`] destructures [`AppEntry`] **exhaustively, with no
+//! `..`** — so a field added to the deployed entry is a compile error here
+//! until someone decides where it lands.
+//!
+//! ## ⭐ The two inputs, and why the tree is not one of them
+//!
+//! §8: *"`version` in the source manifest, not catalogued | **required** in the
+//! release"*. So a release needs **both** the catalog entry (`index.json`,
+//! which `read_dist` already parses) **and the app's source manifest** —
+//! `version`, `x-opens` and `x-mounts` live only there. Measured at
+//! `entity-apps` `d263c2f9`: `dist/source/{apps,games}/{id}/manifest.json`
+//! exists for **55 of 55** catalog entries and **all 55 carry `version`**, so
+//! the required field has a real source and nothing has to be invented.
+//!
+//! ⛔ **A tree read cannot mint.** [`crate::apps::read::read_app_set`] rebuilds
+//! `IngestedApps` from the **deployed entities**, which never carried
+//! `version`, `x-opens` or `x-mounts` — so an app reached that way is refused
+//! by name ([`MintError::NoSourceDeclarations`]) rather than minted with a
+//! made-up label. ⚠ **Consequence for the operator, and it is the kind of thing
+//! that is found at 2 a.m. otherwise: the first §2 publish must ingest from the
+//! publisher's `dist/`** (`--ingest-apps=<dir>`), not re-project what is already
+//! in this profile's tree.
+//!
+//! ## ⚠ The one declaration the mint WIDENS, and why it is visible
+//!
+//! `requires` (§5.1) is the opposite problem from `version`: the deployed
+//! catalog **cannot** declare `wasm` or `worker` at all
+//! ([`Requires::legacy_catalog_cutover`] is the host-side reading that keeps
+//! the VM, audio and wasm apps alive today), and the manifests do not carry
+//! them either. So a mint has three choices and two of them are wrong:
+//!
+//! | mint | result |
+//! |---|---|
+//! | `requires` from `x-eval` only | ⛔ every VM / audio / wasm app goes dark on a **conformant** host, which is `B-55` again by format change |
+//! | derive it by scanning the bytes | ⛔ §7's *declared, never derived* — `APP-22` is the check that forbids exactly this |
+//! | ⭐ carry the cutover reading, **and say so** | over-declares `wasm`/`worker` for apps that do not need them; breaks nothing, and is a true description of what this host grants today |
+//!
+//! ⇒ the third, with [`MintNote::RequiresWidenedByTheCutover`] carried per app
+//! so a publish **reports** it rather than a reader discovering it, and with the
+//! ask routed to `entity-apps` (declare `requires` per app, the way `reach` was
+//! added on our last finding). ⛔ **Under-declaring is the only option that
+//! breaks an app on somebody else's host**, which is what settles it.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use entity_entity::Entity;
+use entity_hash::Hash;
+use entity_store::{ContentStore, MemoryContentStore};
+
+use crate::apps::assets::IngestedBundle;
+use crate::apps::catalog::{AppCatalog, R7Violation};
+use crate::apps::datasets::{dataset_for_bundle, DatasetError};
+use crate::apps::format::AppEntry;
+use crate::apps::release::{AppRelease, PayloadKind};
+use crate::apps::requests::{AppRequests, DroppedRequest};
+
+/// The declarations that live **only** in the app's source manifest, not in the
+/// publisher's catalog (§8's `version` row, plus `B-57`'s `x-opens` and §8's
+/// `x-mounts`).
+///
+/// Held as the authored JSON rather than parsed into a third format: the two
+/// `x-` readers in [`crate::apps::requests`] already take JSON, and that module
+/// holds the whole deployed→§6 mapping on purpose.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SourceDeclarations {
+    /// §2.1's `version` — **required in a release**, and a label for people.
+    pub version: Option<String>,
+    /// `x-opens` → §6.3's handles.
+    pub opens: Option<serde_json::Value>,
+    /// `x-mounts` → §6.2's mounts.
+    pub mounts: Option<serde_json::Value>,
+}
+
+/// The publisher's own source roots inside `dist/source/`, in the order
+/// `entity-apps`' `build.py` scans them (`SOURCE_ROOTS`, *"a game is just an app
+/// whose genre is canvas-game"*).
+///
+/// ⚠ **Theirs, not ours.** These are directory names in somebody else's dist —
+/// `crate::apps::paths::APP_SETS` is the launcher's two sets and answers a
+/// different question, and the two happening to share a word is exactly the
+/// confusion `apps::paths` warns about for type tags and tree paths.
+pub const SOURCE_ROOTS: [&str; 2] = ["apps", "games"];
+
+/// The source manifest key carrying `x-opens` (1 declarer at `d263c2f9`).
+pub const OPENS_KEY: &str = "x-opens";
+/// The source manifest key carrying `x-mounts` (0 declarers at `d263c2f9`).
+pub const MOUNTS_KEY: &str = "x-mounts";
+
+impl SourceDeclarations {
+    pub fn from_manifest(manifest: &serde_json::Value) -> Self {
+        Self {
+            version: manifest.get("version").and_then(|v| v.as_str()).map(str::to_string),
+            opens: manifest.get(OPENS_KEY).cloned(),
+            mounts: manifest.get(MOUNTS_KEY).cloned(),
+        }
+    }
+}
+
+/// Read one app's source manifest out of a publisher's `dist/`.
+///
+/// `dist/source/{root}/{id}/manifest.json`, tried over [`SOURCE_ROOTS`] — the
+/// publisher's own two roots. ⚠
+/// **Keyed by the app id and not by the catalog's `type`**: the root an app
+/// lives under is the publisher's layout, and `set_for_type` answers a
+/// different question (which of *our* two launcher sets it belongs to).
+///
+/// `None` means *no manifest in this dist*, which is a refusal one level up and
+/// never a release with an invented version.
+pub fn read_source_declarations(dist: &Path, id: &str) -> Option<SourceDeclarations> {
+    for root in SOURCE_ROOTS {
+        let path = dist.join("source").join(root).join(id).join("manifest.json");
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        match serde_json::from_str::<serde_json::Value>(&text) {
+            Ok(v) => return Some(SourceDeclarations::from_manifest(&v)),
+            Err(e) => {
+                tracing::warn!(id = %id, path = %path.display(), error = %e, "mint: source manifest does not parse");
+                return None;
+            }
+        }
+    }
+    None
+}
+
+/// Something the mint had to **decide**, carried per app so a publish reports
+/// it. ⚠ Not an error: every note here describes a release that is correct and
+/// a reader that will be fine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MintNote {
+    /// ⚠ The module doc's table: `wasm` / `worker` are declared because the
+    /// deployed shape could not, not because the publisher asked.
+    RequiresWidenedByTheCutover { words: Vec<&'static str> },
+    /// A request in the source manifest that §6 could not read. Dropped on the
+    /// way in, with the reason — `requests`' rule, surfaced at mint time where
+    /// the publisher can still fix it.
+    DroppedRequest(DroppedRequest),
+    /// The deployed `saves: true` says the app keeps saves and names **no**
+    /// format version; §2.1 has one place for it, so the mint writes
+    /// `save_format: 0` meaning *the publisher named none*. ⛔ A host
+    /// **[MUST NOT]** act on the number either way (§2.1).
+    SavesFormatUndeclared,
+}
+
+impl std::fmt::Display for MintNote {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::RequiresWidenedByTheCutover { words } => write!(
+                f,
+                "declares requires {:?} because the deployed catalog has no way to say them — not \
+                 because this app asked. Under-declaring would take it dark on a conformant host \
+                 (B-55 by format change); the fix is a `requires` in the source manifest",
+                words
+            ),
+            Self::DroppedRequest(d) => write!(
+                f,
+                "a request was dropped on the way into §6 ({:?} {:?}): {}",
+                d.kind, d.named, d.why
+            ),
+            Self::SavesFormatUndeclared => write!(
+                f,
+                "keeps saves and declares no format version; minted as save_format 0, which a host \
+                 must not act on"
+            ),
+        }
+    }
+}
+
+/// Why one app could not be minted. **Every variant names an input that is
+/// missing or unusable**, so each one is a publisher-side fix rather than a
+/// thing a reader has to tolerate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MintError {
+    /// ⛔ No source manifest for this app in this dist — see the module doc:
+    /// a tree read cannot mint, and neither can a dist without its `source/`.
+    NoSourceDeclarations(String),
+    /// ⛔ §2.1 makes `version` required and the manifest has none. **Not
+    /// invented**: a release labelled `"1"` for a person reading it is a false
+    /// claim about somebody else's app.
+    NoVersion(String),
+    /// ⛔ §2.3 / R9 refused one of the app's datasets — `x-assets` carries a
+    /// bundle name §2.3 cannot spell, almost always.
+    Dataset { id: String, why: DatasetError },
+}
+
+impl std::fmt::Display for MintError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoSourceDeclarations(id) => write!(
+                f,
+                "app {id:?}: no source manifest in this dist (source/{{apps,games}}/{id}/manifest.json). \
+                 §2.1's `version` lives there, so this app cannot be minted — ingest from the \
+                 publisher's dist rather than re-projecting a tree"
+            ),
+            Self::NoVersion(id) => write!(
+                f,
+                "app {id:?}: the source manifest declares no `version`, which §2.1 requires on a \
+                 release. Not invented — a version is a label a person reads"
+            ),
+            Self::Dataset { id, why } => write!(f, "app {id:?}: {why}"),
+        }
+    }
+}
+
+/// One app, minted: the release, its entity, and every content entity the
+/// release names that did not already exist.
+///
+/// **The content is a return value** for `assets::read_bundle_dir`'s reason
+/// (`AP44`): the projection must write it and the signed root must commit to it,
+/// and a function that only computed hashes would leave that to whoever
+/// remembered.
+#[derive(Debug, Clone)]
+pub struct MintedApp {
+    pub release: AppRelease,
+    /// The release entity. ⭐ **Its hash is the app's identity** at this
+    /// version — what §2.4's entry pins and what an adoption record records.
+    pub entity: Entity,
+    /// The payload blob + its chunks, and one `app/application/dataset-index`
+    /// per asset bundle. ⚠ The dataset **files'** closure is not here: it is
+    /// already carried by [`IngestedBundle::content`], and duplicating it would
+    /// double every VM image in the projection.
+    pub content: Vec<Entity>,
+    pub notes: Vec<MintNote>,
+}
+
+impl MintedApp {
+    /// The §3 path this release is published at.
+    pub fn release_path(&self) -> String {
+        crate::apps::catalog::release_path(&self.release, &self.entity.content_hash)
+    }
+}
+
+/// ⭐ **The catalog's `content_namespace` (§2.4, R16), as this host can honestly
+/// fill it today.**
+///
+/// §3 gives the field one job — *"where every blob a listed release names is
+/// bound, on the **live** road"* — and says that on the static road *"the
+/// publication is the grant"* and this is advisory. Our app publish is the
+/// static road, so the value names the namespace our own peer binds content in:
+/// the content extension's default, `/{publisher}/system/content`.
+///
+/// ⚠ **A dedicated namespace is what R16 and `SHARE-10` actually want** (*"a
+/// publisher granting this through a `default` policy entry exposes more than
+/// the namespace; grant the namespace path itself"*) — and declaring
+/// `…/system/content/apps` today would name a namespace **nothing binds into**,
+/// which is worse than a wide-but-true answer: a live reader would call it and
+/// get nothing. ⇒ the narrow namespace is a **live-road** item, and it is the
+/// ingest side that has to bind there first (`B-62`).
+pub fn content_namespace_for(publisher: &str) -> String {
+    format!("/{publisher}/system/content")
+}
+
+/// Mint one app's release.
+///
+/// ⛔ The `AppEntry` destructure is **exhaustive with no `..`** — the module
+/// doc's reason, and `from_legacy_entry`'s rule one layer up.
+pub fn mint_release(
+    publisher: &str,
+    entry: &AppEntry,
+    decls: &SourceDeclarations,
+    html: &str,
+    assets: &[IngestedBundle],
+) -> Result<MintedApp, MintError> {
+    let AppEntry {
+        id,
+        name,
+        description,
+        saves,
+        category,
+        glyph,
+        icon,
+        size,
+        app_type,
+        // The four that are §6 requests, read by `from_legacy_entry` below —
+        // named here so the destructure stays exhaustive.
+        files: _,
+        workspace: _,
+        reach: _,
+        // `x-assets` → §2.3 `datasets`, placed from `assets` below rather than
+        // from these names: the names alone cannot carry an index.
+        assets: declared_bundles,
+        requires,
+    } = entry;
+
+    let version = decls
+        .version
+        .clone()
+        .ok_or_else(|| MintError::NoVersion(id.clone()))?;
+
+    let mut notes = Vec::new();
+
+    // §6: services + reach off the deployed entry, handles and mounts off the
+    // source manifest. One module owns all three mappings.
+    let (mut requests, gaps) = AppRequests::from_legacy_entry(entry);
+    let (opens, dropped_opens) = crate::apps::requests::opens_from_legacy_opens(
+        decls.opens.as_ref(),
+    );
+    let (mounts, dropped_mounts) =
+        crate::apps::requests::mounts_from_legacy_mounts(decls.mounts.as_ref());
+    requests.opens = opens;
+    requests.mounts = mounts;
+    for d in dropped_opens.into_iter().chain(dropped_mounts) {
+        notes.push(MintNote::DroppedRequest(d));
+    }
+    // ⚠ `requests.dropped` is a READER's field and is never encoded; a mint
+    // reports its drops as notes instead, where the publisher can act.
+    requests.dropped.clear();
+    // The `x-assets` gap is discharged by `datasets` below, not carried: the
+    // names are the input to `dataset_for_bundle`, which is where they land.
+    debug_assert!(
+        gaps.len() == usize::from(!declared_bundles.is_empty()),
+        "the only legacy gap is x-assets, and it is discharged here"
+    );
+
+    // §2.3: one dataset per declared bundle, with its index entity.
+    let mut datasets = Vec::new();
+    let mut content = Vec::new();
+    for bundle in assets.iter().filter(|b| &b.app_id == id) {
+        let (dataset, index) = dataset_for_bundle(&bundle.bundle, &bundle.index)
+            .map_err(|why| MintError::Dataset { id: id.clone(), why })?;
+        datasets.push(dataset);
+        content.push(index);
+    }
+
+    // R3: the payload is a content blob, never inline — chunked with the app
+    // tier's existing chunker, so this module adds no constant (`B-60`).
+    let store: Arc<dyn ContentStore> = Arc::new(MemoryContentStore::new());
+    let (payload_entry, closure) = crate::apps::assets::stage_bytes(html.as_bytes(), &store)
+        .expect("staging a document in a memory store cannot fail");
+    content.extend(closure);
+
+    // §5.1, and the module doc's table: the cutover reading, said out loud.
+    let resolved = requires.legacy_catalog_cutover();
+    let widened: Vec<&'static str> = resolved
+        .to_entries()
+        .into_iter()
+        .filter(|w| !requires.to_entries().contains(w))
+        .collect();
+    if !widened.is_empty() {
+        notes.push(MintNote::RequiresWidenedByTheCutover { words: widened });
+    }
+
+    let saves_format = saves.then(|| {
+        notes.push(MintNote::SavesFormatUndeclared);
+        0
+    });
+
+    let release = AppRelease {
+        publisher: publisher.to_string(),
+        id: id.clone(),
+        version,
+        // ⛔ **No `replaces` on a first mint**, and never a guess: §2.5 makes
+        // the chain the thing an update is judged by, and a fabricated link
+        // would offer a reader a "newer" release that descends from nothing
+        // (APP-13's exact wrong answer). A republish that knows the release it
+        // succeeds sets this; `read_dist` does not know it.
+        replaces: None,
+        name: name.clone(),
+        description: (!description.is_empty()).then(|| description.clone()),
+        // §8: `type` split into `category` (presentation) + `payload_kind`
+        // (runtime). The publisher's own `category` is the presentation half
+        // already, so nothing is derived from `type` here but the kind.
+        category: category.clone(),
+        glyph: glyph.clone(),
+        icon: icon.clone(),
+        preferred_size: *size,
+        payload_kind: payload_kind_for(app_type.as_deref()),
+        requires_words: resolved.to_entries().into_iter().map(str::to_string).collect(),
+        payload: payload_entry.blob,
+        datasets,
+        requests,
+        saves_format,
+    };
+    let entity = release.to_entity();
+    Ok(MintedApp { release, entity, content, notes })
+}
+
+/// §8: the deployed `type` decides the **runtime** half only.
+///
+/// `entity-peer-app` is a WASM entity-peer payload (`paths::APP_TYPE_L5`) ⇒
+/// §5's `entity-peer`. Everything else the publisher ships — `canvas-game`,
+/// `tool`, … — is one self-contained HTML document ⇒ `web-document`. ⚠ A
+/// canvas game is a web document: *"game"* is a category, which is the whole
+/// point of the split.
+pub fn payload_kind_for(app_type: Option<&str>) -> PayloadKind {
+    if crate::apps::paths::is_l5_app(app_type) {
+        PayloadKind::EntityPeer
+    } else {
+        PayloadKind::WebDocument
+    }
+}
+
+/// One app that could not be minted, kept beside the ones that could.
+///
+/// **Returned, not logged**, for `LegacyGap`'s reason: a publish that dropped
+/// an app silently would ship a catalog missing an app the operator thinks they
+/// published.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MintRefusal {
+    pub id: String,
+    pub why: MintError,
+}
+
+/// Mint a whole app set: every app the publisher carried, plus §2.4's catalog
+/// over the ones that minted.
+///
+/// ⛔ **The catalog comes from [`AppCatalog::listing`]**, which is R7's
+/// enforcement point — a release whose `publisher` is not ours refuses the whole
+/// listing rather than quietly becoming our publication.
+///
+/// ⚠ **An app that refuses is NOT in the catalog**, and the refusal is returned.
+/// That is the correct direction (a catalog entry pinning a release nobody
+/// published is unusable), and it is why the caller has to report refusals
+/// rather than count entries.
+pub fn mint_set(
+    publisher: &str,
+    publisher_name: Option<String>,
+    ing: &crate::apps::ingest::IngestedApps,
+    declarations: &BTreeMap<String, SourceDeclarations>,
+) -> Result<(Vec<MintedApp>, AppCatalog, Vec<MintRefusal>), R7Violation> {
+    let mut minted = Vec::new();
+    let mut refusals = Vec::new();
+    mint_into(publisher, ing, declarations, &mut minted, &mut refusals);
+    let catalog = AppCatalog::listing(
+        publisher,
+        content_namespace_for(publisher),
+        publisher_name,
+        minted.iter().map(|m| (&m.release, m.entity.content_hash)),
+    )?;
+    Ok((minted, catalog, refusals))
+}
+
+/// ⭐⭐ **Mint a publisher's WHOLE publication — every set, under ONE catalog.**
+///
+/// This is what the writer flip projects (`B-62` increment 6c), and it is not
+/// [`mint_set`] in a loop: **§2.4's catalog is per PUBLISHER, not per set.** The
+/// deployed shape had one `app/app-catalog` per `/{peer}/apps/{set}/`, and §3
+/// has exactly one `/{publisher}/app/application/catalog`. Minting per set would
+/// emit the second one over the first and publish whichever sorted last — with
+/// the other set's apps simply gone, and nothing in the report saying so.
+///
+/// ⚠ **The set does not survive into §2 and does not need to.** The launcher's
+/// grouping comes from [`crate::apps::launcher::set_for_release`], which is why
+/// `A-113` was answered *grouping is the host's, no new field* — so flattening
+/// the sets here loses nothing a reader asks for.
+///
+/// ⛔ **Refusals are per app and the caller MUST report them.** `B-69`'s rule
+/// one layer up: one publisher's broken manifest costs that app, never the
+/// list. The counter-rule is the caller's — see
+/// [`crate::publish_axes::AppsAxis::project`], which **fails the publish** when
+/// every app refused, because that is the shape of *"you published from a tree
+/// and a tree read cannot mint"* and emitting an empty catalog over a live
+/// corpus is the one outcome worse than stopping.
+pub fn mint_publication(
+    publisher: &str,
+    publisher_name: Option<String>,
+    sets: &crate::apps::ingest::IngestedSets,
+) -> Result<(Vec<MintedApp>, AppCatalog, Vec<MintRefusal>), R7Violation> {
+    let mut minted = Vec::new();
+    let mut refusals = Vec::new();
+    for ing in sets.values() {
+        mint_into(publisher, ing, &ing.declarations, &mut minted, &mut refusals);
+    }
+    let catalog = AppCatalog::listing(
+        publisher,
+        content_namespace_for(publisher),
+        publisher_name,
+        minted.iter().map(|m| (&m.release, m.entity.content_hash)),
+    )?;
+    Ok((minted, catalog, refusals))
+}
+
+/// The per-entry loop both minters share, appending rather than returning —
+/// because [`mint_publication`] accumulates across sets into one listing and a
+/// per-set return would have to be merged by whoever called it twice.
+fn mint_into(
+    publisher: &str,
+    ing: &crate::apps::ingest::IngestedApps,
+    declarations: &BTreeMap<String, SourceDeclarations>,
+    minted: &mut Vec<MintedApp>,
+    refusals: &mut Vec<MintRefusal>,
+) {
+    for entry in &ing.catalog.entries {
+        let Some(html) = ing.bundles.iter().find(|(id, _)| id == &entry.id).map(|(_, b)| &b.html)
+        else {
+            // No bytes for a catalogued app: the deployed ingest already skips
+            // and warns, so there is nothing new to say and nothing to mint.
+            continue;
+        };
+        let Some(decls) = declarations.get(&entry.id) else {
+            refusals.push(MintRefusal {
+                id: entry.id.clone(),
+                why: MintError::NoSourceDeclarations(entry.id.clone()),
+            });
+            continue;
+        };
+        match mint_release(publisher, entry, decls, html, &ing.assets) {
+            Ok(app) => minted.push(app),
+            Err(why) => refusals.push(MintRefusal { id: entry.id.clone(), why }),
+        }
+    }
+}
+
+/// Every content entity a minted set needs published, deduplicated by hash.
+///
+/// Separate from [`mint_set`] because the projection writes content once for the
+/// whole set: two apps built from the same SDK file share chunks, and the same
+/// dataset index can be named by two releases.
+pub fn content_closure(minted: &[MintedApp]) -> Vec<Entity> {
+    let mut by_hash: BTreeMap<Hash, Entity> = BTreeMap::new();
+    for app in minted {
+        for e in &app.content {
+            by_hash.entry(e.content_hash).or_insert_with(|| e.clone());
+        }
+    }
+    by_hash.into_values().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app_reach::{Origins, Reach, Requires};
+    use crate::apps::datasets::{DatasetIndex, Supplier};
+    use crate::apps::format::{AppBundle, AppSize};
+    use crate::apps::requests::{AccessMode, Service};
+
+    const PUB: &str = "zPeerPublisher";
+
+    /// An entry that declares **every** deployed declaration there is — the
+    /// input the survival census needs.
+    fn declares_everything() -> AppEntry {
+        AppEntry {
+            id: "tinycore".into(),
+            name: "Tiny Core".into(),
+            description: "a tiny linux".into(),
+            saves: true,
+            category: Some("system".into()),
+            glyph: Some("🐧".into()),
+            icon: Some("<path d='M0 0'/>".into()),
+            size: Some(AppSize { width: Some(900), height: Some(640) }),
+            app_type: Some("tool".into()),
+            files: true,
+            assets: vec!["image".into()],
+            workspace: true,
+            reach: Reach {
+                connect: Some(Origins::Listed(vec!["https://mirror.example".into()])),
+                media: None,
+                image: None,
+                links: true,
+            },
+            requires: Requires { eval: true, wasm: false, worker: false },
+        }
+    }
+
+    fn declarations() -> SourceDeclarations {
+        SourceDeclarations::from_manifest(
+            &serde_json::from_str(
+                r#"{
+                  "id": "tinycore",
+                  "version": "3.1.0",
+                  "x-opens": [{ "ext": ["iso"], "media": "application/x-iso9660-image", "as": "view" }],
+                  "x-mounts": [{ "name": "shared", "mode": "write", "suggest": "Shared", "why": "9p" }]
+                }"#,
+            )
+            .unwrap(),
+        )
+    }
+
+    fn one_bundle(app: &str, bundle: &str) -> IngestedBundle {
+        let store: Arc<dyn ContentStore> = Arc::new(MemoryContentStore::new());
+        let mut index = crate::apps::assets::AssetIndex::default();
+        let (entry, content) = crate::apps::assets::stage_bytes(b"vmlinuz-bytes", &store).unwrap();
+        index.entries.insert("boot/vmlinuz".to_string(), entry);
+        IngestedBundle { app_id: app.into(), bundle: bundle.into(), index, content }
+    }
+
+    /// ⭐⭐ **`AP74`'s per-diff question, as a gate.** Every declaration the
+    /// deployed shape carries lands somewhere on the minted release — and the
+    /// list is the one §8's table enumerates, not a list of fields someone
+    /// remembered.
+    #[test]
+    fn every_deployed_declaration_lands_somewhere_on_the_minted_release() {
+        let entry = declares_everything();
+        let assets = vec![one_bundle("tinycore", "image")];
+        let app =
+            mint_release(PUB, &entry, &declarations(), "<!doctype html><title>tc</title>", &assets)
+                .expect("a fully-declaring app mints");
+        let r = &app.release;
+
+        // Identity and presentation.
+        assert_eq!((r.publisher.as_str(), r.id.as_str()), (PUB, "tinycore"));
+        assert_eq!(r.version, "3.1.0", "§8: version comes from the SOURCE manifest");
+        assert_eq!(r.name, "Tiny Core");
+        assert_eq!(r.description.as_deref(), Some("a tiny linux"));
+        assert_eq!(r.category.as_deref(), Some("system"), "category is the presentation half");
+        assert_eq!(r.glyph.as_deref(), Some("🐧"));
+        assert!(r.icon.is_some());
+        assert_eq!(r.preferred_size, Some(AppSize { width: Some(900), height: Some(640) }));
+        // §8's split: `type` decides the runtime half only, and a tool is a
+        // web document.
+        assert_eq!(r.payload_kind, PayloadKind::WebDocument);
+
+        // `x-files` + `x-workspace` → services; `reach` → §7 on the release.
+        assert!(r.requests.declares(&Service::Files));
+        assert!(r.requests.declares(&Service::Workspace));
+        assert!(!r.requests.reach.is_offline(), "the reach declaration survived");
+        assert_eq!(
+            r.requests.reach.connect,
+            Some(Origins::Listed(vec!["https://mirror.example".into()]))
+        );
+        assert!(r.requests.reach.links);
+
+        // `x-opens` → §6.3 handles; `x-mounts` → §6.2 mounts.
+        assert_eq!(r.requests.opens.len(), 1);
+        assert_eq!(r.requests.opens[0].media.as_deref(), Some("application/x-iso9660-image"));
+        assert_eq!(r.requests.opens[0].mode, AccessMode::Read);
+        assert_eq!(r.requests.mounts.len(), 1);
+        assert_eq!(r.requests.mounts[0].name, "shared");
+        assert_eq!(r.requests.mounts[0].mode, AccessMode::Write);
+
+        // `x-eval` → §5.1 `requires`, and the cutover's two words beside it.
+        assert_eq!(r.requires_words, ["eval", "wasm", "worker"]);
+        assert_eq!(r.requires(), Ok(Requires { eval: true, wasm: true, worker: true }));
+
+        // `x-assets` → §2.3 `datasets`, with a real index behind it.
+        assert_eq!(r.datasets.len(), 1);
+        assert_eq!(r.datasets[0].name, "image");
+        assert_eq!(r.datasets[0].supplier, Supplier::Publisher);
+        let index_hash = r.datasets[0].index.expect("a publisher dataset names its index (R9)");
+        let index = app
+            .content
+            .iter()
+            .find(|e| e.content_hash == index_hash)
+            .expect("the index entity is in the content the mint returns");
+        let page = DatasetIndex::from_entity(index).unwrap();
+        assert!(page.entries.contains_key("boot/vmlinuz"));
+
+        // `saves: true` → §2.1's one place for it, with the note that says the
+        // number was not declared.
+        assert_eq!(r.saves_format, Some(0));
+        assert!(app.notes.contains(&MintNote::SavesFormatUndeclared));
+
+        // R3: the payload is a hash, and the bytes behind it are in the closure.
+        let payload = app
+            .content
+            .iter()
+            .find(|e| e.content_hash == r.payload)
+            .expect("the payload blob is published with the release");
+        assert_eq!(payload.content_hash, r.payload);
+        assert_eq!(
+            crate::apps::release::resolve_payload(r, |h| app
+                .content
+                .iter()
+                .find(|e| &e.content_hash == h)
+                .cloned())
+            .unwrap(),
+            b"<!doctype html><title>tc</title>".to_vec()
+        );
+
+        // …and the release reads back out of its own entity unchanged, so what
+        // is published is what was minted.
+        assert_eq!(AppRelease::from_entity(&app.entity).unwrap(), *r);
+        assert_eq!(app.release_path(), crate::apps::catalog::release_path(r, &app.entity.content_hash));
+    }
+
+    /// ⚠ **The widening is reported, not silent** — and an app that declares
+    /// nothing still gets the cutover's two words, because the deployed shape
+    /// cannot say them (module doc).
+    #[test]
+    fn the_requires_widening_is_carried_as_a_note_on_every_app_it_touches() {
+        let plain = AppEntry { id: "war".into(), ..Default::default() };
+        let decls = SourceDeclarations { version: Some("1".into()), ..Default::default() };
+        let app = mint_release(PUB, &plain, &decls, "<!doctype html>", &[]).unwrap();
+        assert_eq!(app.release.requires_words, ["wasm", "worker"]);
+        assert_eq!(
+            app.notes,
+            vec![MintNote::RequiresWidenedByTheCutover { words: vec!["wasm", "worker"] }]
+        );
+        assert!(app.notes[0].to_string().contains("not"), "{}", app.notes[0]);
+
+        // ⛔ And the one thing the mint must never do: narrow it. `eval` is the
+        // only one a deployed entry can declare, so it is the only one whose
+        // presence is the publisher's own.
+        let evals = AppEntry {
+            id: "iade".into(),
+            requires: Requires { eval: true, wasm: false, worker: false },
+            ..Default::default()
+        };
+        let app = mint_release(PUB, &evals, &decls, "<!doctype html>", &[]).unwrap();
+        assert_eq!(app.release.requires_words, ["eval", "wasm", "worker"]);
+        assert_eq!(
+            app.notes,
+            vec![MintNote::RequiresWidenedByTheCutover { words: vec!["wasm", "worker"] }],
+            "eval is the publisher's; the other two are the cutover's"
+        );
+    }
+
+    /// ⛔ **A release with no `version` is refused, not labelled.** Both roads
+    /// to it: no manifest at all (a tree read, or a dist with no `source/`), and
+    /// a manifest that carries no `version`.
+    #[test]
+    fn no_version_refuses_the_app_and_names_which_input_is_missing() {
+        let entry = declares_everything();
+        let empty = SourceDeclarations::default();
+        let got = mint_release(PUB, &entry, &empty, "<!doctype html>", &[]);
+        assert!(
+            matches!(&got, Err(MintError::NoVersion(id)) if id == "tinycore"),
+            "{:?}",
+            got.map(|m| m.release)
+        );
+
+        // …and through `mint_set`, where a missing manifest is the other road.
+        let mut ing = crate::apps::ingest::IngestedApps::default();
+        ing.catalog.entries.push(entry.clone());
+        ing.bundles.push(("tinycore".into(), AppBundle::new("<!doctype html>")));
+        ing.assets.push(one_bundle("tinycore", "image"));
+        let (minted, catalog, refusals) =
+            mint_set(PUB, None, &ing, &BTreeMap::new()).expect("no R7 violation");
+        assert!(minted.is_empty());
+        assert!(catalog.entries.is_empty(), "a refused app is not catalogued");
+        assert_eq!(refusals.len(), 1);
+        assert!(
+            matches!(&refusals[0].why, MintError::NoSourceDeclarations(id) if id == "tinycore"),
+            "{:?}",
+            refusals[0]
+        );
+        // The message says what to do, because this is the one an operator hits
+        // by publishing from the tree instead of from the dist.
+        let msg = refusals[0].why.to_string();
+        assert!(msg.contains("manifest.json") && msg.contains("dist"), "{msg}");
+    }
+
+    /// A whole set mints: the catalog pins each release's hash, the entries are
+    /// R7-checked, and the content closure is deduplicated across apps.
+    #[test]
+    fn a_set_mints_into_a_catalog_that_pins_every_release_hash() {
+        let mut ing = crate::apps::ingest::IngestedApps::default();
+        let mut decls = BTreeMap::new();
+        for (id, html) in [("tinycore", "<!doctype html><title>tc</title>"), ("war", "<!doctype html>")] {
+            ing.catalog.entries.push(AppEntry {
+                id: id.into(),
+                name: id.to_uppercase(),
+                glyph: Some("x".into()),
+                ..Default::default()
+            });
+            ing.bundles.push((id.into(), AppBundle::new(html)));
+            decls.insert(
+                id.to_string(),
+                SourceDeclarations { version: Some("2.0".into()), ..Default::default() },
+            );
+        }
+        let (minted, catalog, refusals) = mint_set(PUB, Some("Entity Church".into()), &ing, &decls).unwrap();
+        assert!(refusals.is_empty());
+        assert_eq!(minted.len(), 2);
+        assert_eq!(catalog.entries.len(), 2);
+        assert_eq!(catalog.content_namespace, content_namespace_for(PUB));
+        assert_eq!(catalog.publisher_name.as_deref(), Some("Entity Church"));
+        for app in &minted {
+            let entry = catalog.entry(&app.release.id).expect("every minted app is listed");
+            assert_eq!(entry.release, app.entity.content_hash, "the entry pins the release hash");
+            assert_eq!(entry.name.as_deref(), Some(app.release.name.as_str()));
+        }
+        // ⚠ R15: `publisher_name` is a CLAIM, carried and never verified — the
+        // gate is that it round-trips, not that it means anything.
+        assert_eq!(
+            AppCatalog::from_entity(&catalog.to_entity()).unwrap().publisher_name,
+            catalog.publisher_name
+        );
+
+        // The closure holds each app's payload exactly once.
+        let closure = content_closure(&minted);
+        let hashes: Vec<Hash> = closure.iter().map(|e| e.content_hash).collect();
+        for app in &minted {
+            assert_eq!(
+                hashes.iter().filter(|h| **h == app.release.payload).count(),
+                1,
+                "a payload appears once in the closure"
+            );
+        }
+    }
+
+    /// ⛔ **R7, through the minter.** A release whose publisher is not ours
+    /// refuses the listing — the check is `AppCatalog::listing`'s, and this is
+    /// the gate that says the mint path goes through it rather than building
+    /// entries by hand.
+    #[test]
+    fn minting_cannot_list_another_publishers_release() {
+        let theirs = AppRelease {
+            publisher: "2KSomeoneElse".into(),
+            ..mint_release(
+                PUB,
+                &AppEntry { id: "calc".into(), ..Default::default() },
+                &SourceDeclarations { version: Some("1".into()), ..Default::default() },
+                "<!doctype html>",
+                &[],
+            )
+            .unwrap()
+            .release
+        };
+        let hash = theirs.to_entity().content_hash;
+        let err = AppCatalog::listing(PUB, content_namespace_for(PUB), None, [(&theirs, hash)])
+            .expect_err("R7 refuses");
+        assert_eq!(err.ours, PUB);
+        assert_eq!(err.theirs, "2KSomeoneElse");
+    }
+
+    /// ⛔ A bundle name §2.3 cannot spell refuses the **app**, with the bundle
+    /// named — rather than publishing a release whose dataset list is short by
+    /// one (`AP74`, one level below the key).
+    #[test]
+    fn a_bundle_name_that_is_not_a_dataset_name_refuses_the_app() {
+        let entry = AppEntry {
+            id: "alpine".into(),
+            assets: vec!["alpine-3.21".into()],
+            ..Default::default()
+        };
+        let decls = SourceDeclarations { version: Some("1".into()), ..Default::default() };
+        let got = mint_release(PUB, &entry, &decls, "<!doctype html>", &[one_bundle("alpine", "alpine-3.21")]);
+        assert!(
+            matches!(&got, Err(MintError::Dataset { id, why: DatasetError::BundleNameIsNotADatasetName(b) })
+                if id == "alpine" && b == "alpine-3.21"),
+            "{got:?}"
+        );
+    }
+
+    /// An L5 app is §5's `entity-peer`; everything else the publisher ships is
+    /// one HTML document. ⚠ A canvas game included — *"game"* is a category.
+    #[test]
+    fn only_an_l5_payload_is_not_a_web_document() {
+        assert_eq!(
+            payload_kind_for(Some(crate::apps::paths::APP_TYPE_L5)),
+            PayloadKind::EntityPeer
+        );
+        for t in [Some("canvas-game"), Some("tool"), Some("calendar"), None] {
+            assert_eq!(payload_kind_for(t), PayloadKind::WebDocument, "{t:?}");
+        }
+    }
+
+    /// ⛔ **No `replaces` is invented.** A first mint knows no predecessor, and
+    /// a fabricated link would offer a reader an update that descends from
+    /// nothing (APP-13).
+    #[test]
+    fn a_minted_release_claims_no_predecessor_it_does_not_know() {
+        let app = mint_release(
+            PUB,
+            &AppEntry { id: "calc".into(), ..Default::default() },
+            &SourceDeclarations { version: Some("9".into()), ..Default::default() },
+            "<!doctype html>",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(app.release.replaces, None);
+    }
+
+    /// ⭐ **Minting twice is the same bytes.** The release hash is the app's
+    /// identity and what an adoption pins, so an unstable mint would make every
+    /// republish look like a new version of every app.
+    #[test]
+    fn minting_the_same_app_twice_produces_the_same_release_hash() {
+        let entry = declares_everything();
+        let assets = vec![one_bundle("tinycore", "image")];
+        let once = mint_release(PUB, &entry, &declarations(), "<html>", &assets).unwrap();
+        let twice = mint_release(PUB, &entry, &declarations(), "<html>", &assets).unwrap();
+        assert_eq!(once.entity.content_hash, twice.entity.content_hash);
+        assert_eq!(once.entity.data, twice.entity.data);
+    }
+
+    /// ⭐ **The instrument, not a gate: mint a publisher's WHOLE dist and
+    /// report what happened.**
+    ///
+    /// ```text
+    /// MINT_CORPUS_DIST=../../<archive-tree>/entity-apps/dist \
+    ///   cargo test --bin entity-browser mint_the_whole_corpus -- --nocapture --ignored
+    /// ```
+    ///
+    /// ⚠ **Why it cannot be a gate**: the corpus lives in a sibling repo under
+    /// a *different* meta root, so the build container does not mount it — a
+    /// test that asserted over it would pass or fail depending on the host's
+    /// directory layout, which is `method-how-we-measure`'s own rule about
+    /// measuring somebody else's tree. `#[ignore]`d so an unset run is not a
+    /// silent pass, and it prints the invocation when the variable is absent.
+    ///
+    /// ⭐ **Measured 2026-11-04 over `entity-apps` `d263c2f9`: 55 catalog
+    /// entries → 55 releases minted, 0 refused** (38 `apps` + 17 `games`), with
+    /// **13 datasets** over 5 apps, **2 handles** plus `player`'s one known
+    /// extension-only drop (`A-112`, routed), **0 mounts** (0 declarers), and
+    /// **55 of 55 widened by the cutover** — the module doc's `requires` row,
+    /// measured rather than estimated. ⚠ The run stood in token bytes for the
+    /// 816 MiB of VM asset bundles: the bundle **names** and the declaration
+    /// mapping are what it measures, not the payload sizes.
+    #[test]
+    #[ignore = "measurement instrument — needs MINT_CORPUS_DIST"]
+    fn mint_the_whole_corpus() {
+        let Ok(dist) = std::env::var("MINT_CORPUS_DIST") else {
+            println!(
+                "mint_the_whole_corpus: set MINT_CORPUS_DIST=<publisher dist> to measure; \
+                 nothing was minted"
+            );
+            return;
+        };
+        let dist = std::path::PathBuf::from(dist);
+        let sets = crate::apps::ingest::read_dist(&dist).expect("the dist reads");
+        let mut total = (0usize, 0usize);
+        for (set, ing) in &sets {
+            let decls: BTreeMap<String, SourceDeclarations> = ing
+                .catalog
+                .entries
+                .iter()
+                .filter_map(|e| read_source_declarations(&dist, &e.id).map(|d| (e.id.clone(), d)))
+                .collect();
+            let (minted, catalog, refusals) =
+                mint_set(PUB, Some("measurement".into()), ing, &decls).expect("no R7 violation");
+            total.0 += minted.len();
+            total.1 += refusals.len();
+            let datasets: usize = minted.iter().map(|m| m.release.datasets.len()).sum();
+            let handles: usize = minted.iter().map(|m| m.release.requests.opens.len()).sum();
+            let mounts: usize = minted.iter().map(|m| m.release.requests.mounts.len()).sum();
+            let widened = minted
+                .iter()
+                .filter(|m| {
+                    m.notes
+                        .iter()
+                        .any(|n| matches!(n, MintNote::RequiresWidenedByTheCutover { .. }))
+                })
+                .count();
+            let payload_bytes: usize = content_closure(&minted).iter().map(|e| e.data.len()).sum();
+            println!(
+                "mint[{set}]: {} entries → {} minted, {} refused · {datasets} dataset(s) · \
+                 {handles} handle(s) · {mounts} mount(s) · {widened} widened by the cutover · \
+                 catalog {} entries · content {:.2} MiB",
+                ing.catalog.entries.len(),
+                minted.len(),
+                refusals.len(),
+                catalog.entries.len(),
+                payload_bytes as f64 / 1048576.0
+            );
+            for r in &refusals {
+                println!("mint[{set}]: REFUSED {} — {}", r.id, r.why);
+            }
+            for m in &minted {
+                for n in &m.notes {
+                    if !matches!(n, MintNote::RequiresWidenedByTheCutover { .. }
+                        | MintNote::SavesFormatUndeclared)
+                    {
+                        println!("mint[{set}]: note {} — {n}", m.release.id);
+                    }
+                }
+            }
+        }
+        println!("mint: {} minted, {} refused across every set", total.0, total.1);
+    }
+
+    /// The source manifest is read out of a real directory layout — the one
+    /// `entity-apps`' `build.py` emits (`dist/source/{apps,games}/{id}/`).
+    #[test]
+    fn source_declarations_are_read_from_the_dist_layout_under_either_root() {
+        let dir = std::env::temp_dir().join(format!("mint-decls-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (root, id, version) in [("apps", "weather", "0.1.0"), ("games", "war", "1.2.3")] {
+            let app_dir = dir.join("source").join(root).join(id);
+            std::fs::create_dir_all(&app_dir).unwrap();
+            std::fs::write(
+                app_dir.join("manifest.json"),
+                format!(r#"{{"id":"{id}","version":"{version}"}}"#),
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            read_source_declarations(&dir, "weather").and_then(|d| d.version).as_deref(),
+            Some("0.1.0")
+        );
+        assert_eq!(
+            read_source_declarations(&dir, "war").and_then(|d| d.version).as_deref(),
+            Some("1.2.3"),
+            "the publisher's games root is read too"
+        );
+        // An app with no manifest is `None`, which is a refusal one level up
+        // and never a default.
+        assert!(read_source_declarations(&dir, "nobody").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

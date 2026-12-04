@@ -6,31 +6,31 @@
     {
       "entry": "006b623eb38ba9f4432e7c31ede368259761fbe0e2bd2a700124525f70209ba0e6",
       "name": "plain",
-      "signature": "004b096a87561024f287e8a8f50ca0ca86629cf1d845186218d22a2d751c8a16b7",
+      "signature": "008d8a1d175bf05c0980e5ac34188377fb6304d537150dde93f5cdc6351190b683",
       "signature_key": "system/signature/006b623eb38ba9f4432e7c31ede368259761fbe0e2bd2a700124525f70209ba0e6"
     },
     {
       "entry": "00553209772f2b417799541e71afcda03b316e97c92f1ff50e754a51503b05fc2d",
       "name": "params",
-      "signature": "00c691b7bc122cb07678439752131b3e79ffc34473c21aef59fdf34bcdfa19ec67",
+      "signature": "00aa4f0ce78fa6329741e0431e0f02b59b7b2b944d913f360d96b213d8687798d8",
       "signature_key": "system/signature/00553209772f2b417799541e71afcda03b316e97c92f1ff50e754a51503b05fc2d"
     },
     {
       "entry": "00160d5027a95f69a84d74e307959a665e0cfbaaedc88822730549643bbf2c69a5",
       "name": "reply",
-      "signature": "007e107d905781e724382234221f32a924f79bd4ef3632cbc0582413e3c2caba69",
+      "signature": "003d5415ff1d4760ca357858383b3225be7491ebb7b5e9b9e26527b85e03f68466",
       "signature_key": "system/signature/00160d5027a95f69a84d74e307959a665e0cfbaaedc88822730549643bbf2c69a5"
     },
     {
       "entry": "00f20477ac81899bba8a5ec7992b44fdb32cdab5e2c019280dd2ae0eef0ae04030",
       "name": "linked",
-      "signature": "00a9d1c52150a187b8af3c9e2ad4d0492e5365b8c3931a5a8edb0ada24ede93996",
+      "signature": "00da45fa85e1e496ee1f21e4c8f4ff83f30a47c4986e8101c5ede1aa4b5b31913e",
       "signature_key": "system/signature/00f20477ac81899bba8a5ec7992b44fdb32cdab5e2c019280dd2ae0eef0ae04030"
     },
     {
       "entry": "00b0b7e704586806e7a32001dcaaeb6dc907b7fba87b68b28f68b408b1115c12b0",
       "name": "chained",
-      "signature": "007c96365933c52ca900a065d15e3ebd9a24512c6186ba591e8a846cc73398bff0",
+      "signature": "00f25bb01805aa5ac83610efe0d271b92963eafd7dcf22a68df9d5301c7f8e5dfd",
       "signature_key": "system/signature/00b0b7e704586806e7a32001dcaaeb6dc907b7fba87b68b28f68b408b1115c12b0"
     }
   ],
@@ -38,7 +38,7 @@
     "prefix": "app/feed/entries/",
     "why": "APP-CONVENTION-FEED §2 makes the cross-impl contract the TYPE TAG, not the path, so where an entry lives is a local choice and a second seat is not expected to match this. Compare `entries[].entry` by hash, in order. The signature key is a different case: V7 §3.5's invariant pointer pins it, so `signature_key` IS an expectation."
   },
-  "feed_root_ours": "00c752020984810532fef66b77b5b88bbbd9cc04f94e4c1af26f1908aa4fc036f0",
+  "feed_root_ours": "00111894a98601b42abf424d7a9819ce2f8fcba5b225bec7078f0ff411069f6feb",
   "index_bindings": {
     "app/feed/index": "000f5d07bd318ad9ca242ae2d7037af02cad01d3d518842f37cd5c84b57cffc038",
     "app/feed/index/0": "00625ea655f0f7d6bc5595cc99018841370365103276da329b5533dd3ec4a964f3",

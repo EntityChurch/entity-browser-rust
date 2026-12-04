@@ -2711,7 +2711,7 @@ site-dist:
 	@echo "  pair:    $$(./tools/build-pair.sh)   ← quote BOTH to a deployer; the shell stamps them"
 	@echo "  objects: $$(find $(SITE_DIST_OUT) -type f | wc -l)   size: $$(du -sh $(SITE_DIST_OUT) | cut -f1)"
 	@echo "  apex:    SPA (index.html + wasm)   content: sites/ + content/"
-	@echo "  apps:    $$(find $(SITE_DIST_OUT) -path '*/apps/*/bundles/*.bin' | wc -l) bundle(s)"
+	@echo "  apps:    $$(find $(SITE_DIST_OUT) -path '*/app/application/releases/*/*.bin' | wc -l) release(s), $$(find $(SITE_DIST_OUT) -path '*/app/application/catalog.bin' | wc -l) catalog(s)"
 	@echo "  config:  $$(test -f $(SITE_DIST_OUT)/entity-deployment.json && echo entity-deployment.json || echo 'MISSING — the SPA will show no published sites')"
 	@echo "  serve it locally:  make serve DIST=$(SITE_DIST_OUT)"
 

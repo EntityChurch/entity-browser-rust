@@ -1713,6 +1713,15 @@ impl Peers {
         self.writer_handle_for(peer_id).and_then(|w| w.content_get(hash))
     }
 
+    /// **Can this peer's arm hold content-addressed bytes at all?**
+    /// [`crate::writer_handle::WriterHandle::holds_content`] — the predicate
+    /// that separates *not fetched yet* from *never will be* for a caller
+    /// holding only a `None` from [`Self::content_by_hash`]. `false` for an
+    /// unrouted peer, which also cannot.
+    pub fn holds_content(&self, peer_id: &str) -> bool {
+        self.writer_handle_for(peer_id).map(|w| w.holds_content()).unwrap_or(false)
+    }
+
     pub fn dispatch_remove(&self, peer_id: &str, path: impl Into<String>) {
         match self.sdk_for(peer_id) {
             Ok(sdk) => sdk.dispatch_remove(peer_id, path),
