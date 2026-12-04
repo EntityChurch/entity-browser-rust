@@ -76,7 +76,6 @@ pub async fn share_prefix_with(handle: &DispatchHandle, owner: &str, grantee: &s
         size: None,
         from: owner.to_string(),
         versions: false,
-        copy_of: None,
         unsettled: false,
     };
     for (key, grants) in crate::domain::share::policy_entries(&[share], owner, &[]) {

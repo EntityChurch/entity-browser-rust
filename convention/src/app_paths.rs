@@ -444,21 +444,6 @@ pub fn share_policy_ledger_path(app_id: &str, peer_id: &str, policy_key: &str) -
     format!("{}{}", share_policy_ledger_prefix(app_id, peer_id), policy_key)
 }
 
-/// The folders this peer keeps from other peers (`B-122`): one record per kept
-/// folder, keyed by **our** folder id, naming whose folder it follows.
-///
-/// App-tier and provisional for `shares_prefix`'s reason: *which folder a
-/// folder follows* is a fact the convention should own (`A-141`, routed), and
-/// until arch rules it lives here behind these two helpers alone.
-pub fn kept_folders_prefix(app_id: &str, peer_id: &str) -> String {
-    format!("/{}/app/{}/kept-folders/", peer_id, app_id)
-}
-
-/// One kept-folder record — `folder_id` is the local folder id, a single segment.
-pub fn kept_folder_path(app_id: &str, peer_id: &str, folder_id: &str) -> String {
-    format!("{}{}", kept_folders_prefix(app_id, peer_id), folder_id)
-}
-
 /// The peers this peer pulls each of its folders from (`DESIGN-2026-11-27-s` §3): one
 /// record per `(folder, remote)` at `{prefix}{folder_id}/{remote_peer_id}`. ⭐ **Both
 /// prefixes are `files/{folder_id}/`**, the local one here and the same id at the remote
@@ -475,15 +460,17 @@ pub fn folder_member_path(app_id: &str, peer_id: &str, folder_id: &str, remote_p
     format!("{}{}/{}", folder_members_prefix(app_id, peer_id), folder_id, remote_peer_id)
 }
 
-/// What the last sync of a kept folder found — one record per kept folder, written
-/// only when the answer changes. A cache of an observation, never a choice: losing
-/// it costs one sync.
+/// What the last sync of a kept folder found — **one record per (folder, member)**,
+/// written only when the answer changes. A cache of an observation, never a choice:
+/// losing it costs one sync. Per member because each member's run is its own
+/// observation: keyed by folder alone, the last run to end overwrote the others',
+/// and a panel with two members could not say which one was away (`B-216` item 2).
 pub fn folder_sync_status_prefix(app_id: &str, peer_id: &str) -> String {
     format!("/{}/app/{}/folder-sync/", peer_id, app_id)
 }
 
-pub fn folder_sync_status_path(app_id: &str, peer_id: &str, folder_id: &str) -> String {
-    format!("{}{}", folder_sync_status_prefix(app_id, peer_id), folder_id)
+pub fn folder_sync_status_path(app_id: &str, peer_id: &str, folder_id: &str, remote_peer_id: &str) -> String {
+    format!("{}{}/{}", folder_sync_status_prefix(app_id, peer_id), folder_id, remote_peer_id)
 }
 
 /// Build a per-window results path.

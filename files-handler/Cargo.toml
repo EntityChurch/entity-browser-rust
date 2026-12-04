@@ -20,3 +20,4 @@ entity-content = { path = "../../entity-core-rust/extensions/content" }
 # `decode_hash_record` / `value_to_u64`: the file record's `content` and `size` are decoded by theirs.
 entity-local-files = { path = "../../entity-core-rust/extensions/local-files" }
 ciborium = "0.2"
+tracing = "0.1"

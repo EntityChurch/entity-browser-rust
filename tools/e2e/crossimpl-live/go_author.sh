@@ -55,7 +55,12 @@ set -euo pipefail
 WB_REPO="${WB_REPO:-../entity-workbench-go}"
 GO_REPO="${GO_REPO:-../entity-core-go}"
 POSTS="${XI_POSTS:-3}"
-IDENTITY="${XI_IDENTITY:-xi-feed-author}"
+# `feed` (the default): N posts, `-open-access`, a REPL nobody types into.
+# `folder` (`crossimpl-wb-folder-live`): no posts, REAL grants, and a REPL the
+# spike drives mid-run through a command file (see the listener below).
+MODE="${XI_MODE:-feed}"
+case "$MODE" in feed|folder) ;; *) echo "!! XI_MODE must be feed or folder (got '$MODE')" >&2; exit 1 ;; esac
+IDENTITY="${XI_IDENTITY:-xi-$MODE-author}"
 IMAGE="${XI_IMAGE:-entity-browser-rust-build}"
 
 # --- THE COUNTERPART IS A PAIR TOO, and that cost this rig its first result ----
@@ -275,6 +280,7 @@ DECOY_PID=$(once -identity "$IDENTITY-decoy" -storage sqlite info 2>/dev/null \
 # **Idempotent by count, not by flag:** re-running `up` on an existing store tops
 # the feed up to POSTS rather than doubling it, so an operator iterating on the
 # browser half does not silently change the number the gate asserts.
+if [ "$MODE" = "feed" ]; then
 feed_count() {
   once -identity "$IDENTITY" -storage sqlite feed 2>/dev/null \
     | sed -n '1s/^\([0-9]*\) entries.*/\1/p'
@@ -300,6 +306,7 @@ have=$(feed_count)
   exit 1
 }
 say ">> the Go author holds $have entries (their own \`feed\` says so)"
+fi
 
 # --- The listener ------------------------------------------------------------
 # `-listen ws://…` is the browser-dialable form (`shellboot/peer_manager.go`'s
@@ -317,8 +324,23 @@ say ">> the Go author holds $have entries (their own \`feed\` says so)"
 # by a different route (`debug_open_grants: true` in `PeerManager`), so this gate
 # proves nothing about authorization on either side — stated here and in the
 # spike, because it is the caveat a green run invites somebody to forget.
-say ">> starting the Go author's WebSocket listener on :$GO_PORT (-open-access)"
 : > "$LOG"
+CMDS="$STATE/cmds"
+if [ "$MODE" = "folder" ]; then
+  # ⭐ **Real grants, and a REPL the spike types into while the browser runs.**
+  # A folder gate is about the share, so `-open-access` would make it prove
+  # nothing. Their REPL reads `tail -f` of a file in the mounted state dir: the
+  # spike appends a line, their reply lands in `podman logs`. `tail` runs INSIDE
+  # the container, so `podman rm -f` still stops everything this rig started.
+  say ">> starting the Go author's WebSocket listener on :$GO_PORT (real grants, REPL on $CMDS)"
+  : > "$CMDS"
+  podman run -d --rm --name "$CTR" \
+    --security-opt label=disable --network host \
+    -v "$STATE:/state" -v "$BIN:/entity-shell:ro" \
+    -e HOME=/state/home -w /state \
+    "$IMAGE" sh -c "tail -n +1 -f /state/cmds | /entity-shell -identity '$IDENTITY' -storage sqlite -listen 'ws://0.0.0.0:$GO_PORT/ws'" >/dev/null
+else
+say ">> starting the Go author's WebSocket listener on :$GO_PORT (-open-access)"
 podman run -d -i --rm --name "$CTR" \
   --security-opt label=disable --network host \
   -v "$STATE:/state" -v "$BIN:/entity-shell:ro" \
@@ -326,6 +348,7 @@ podman run -d -i --rm --name "$CTR" \
   "$IMAGE" /entity-shell \
     -identity "$IDENTITY" -storage sqlite \
     -listen "ws://0.0.0.0:$GO_PORT/ws" -open-access >/dev/null
+fi
 
 # Wait on the PORT, not on the log line — the log line is what lied above.
 bound=0
@@ -352,4 +375,6 @@ XI_WB_REF=$WB_REF_USED
 XI_CORE_GO_REF_USED=$GO_REF_USED
 XI_PINNED=$([ -n "$CORE_GO_REF" ] && echo yes || echo no)
 XI_SLOT=$SLOT
+XI_WB_CMDS=$CMDS
+XI_WB_CTR=$CTR
 EOF

@@ -85,6 +85,7 @@ ALLOWLIST: dict[str, str] = {
     "files.kept_status_none": "English-only until release (operator ruling 2026-11-11, B-122 keep)",
     "files.kept_status_current": "English-only until release (operator ruling 2026-11-11, B-122 keep)",
     "files.kept_status_away": "English-only until release (operator ruling 2026-11-11, B-122 keep)",
+    "files.kept_status_unversioned": "English-only until release (operator ruling 2026-11-11, B-122 keep; B-214)",
     "files.kept_status_missing": "English-only until release (operator ruling 2026-11-11, B-122 keep)",
     "files.sync_current": "English-only until release (operator ruling 2026-11-11, B-122 keep)",
     "files.sync_kept_not_current": "English-only until release (operator ruling 2026-11-11, B-122 keep)",

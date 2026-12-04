@@ -187,7 +187,8 @@ XI_APP="http://host.containers.internal:$DISTPORT" \
 XI_GO_WS="ws://host.containers.internal:$XI_GO_PORT/ws" \
 XI_GO_PID="$XI_GO_PID" XI_GO_POSTS="$XI_GO_POSTS" XI_WB_REF="$XI_WB_REF" \
 XI_PAIR="${XI_PAIR:-unknown}" XI_FALSIFY="${XI_FALSIFY:-}" \
-  python3 "$HERE/spike_feed_from_go.py"
+XI_WB_CMDS="${XI_WB_CMDS:-}" XI_WB_CTR="${XI_WB_CTR:-}" \
+  python3 "$HERE/$([ "${XI_MODE:-feed}" = folder ] && echo spike_folder_from_wb.py || echo spike_feed_from_go.py)"
 RC=$?
 set -e
 

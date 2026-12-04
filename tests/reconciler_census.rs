@@ -39,8 +39,8 @@ const RECONCILERS: &[(&str, &str, &[&str], &str)] = &[
     (
         "KeptSync",
         "files-host/src/folder_sync.rs",
-        &["shares_prefix"],
-        "syncs every kept folder (B-122); `kept_prefix`/`subscribers_prefix` are folder_sync's own",
+        &["members_prefix"],
+        "pulls each folder from each member this peer's person chose (B-122, DESIGN-27-s); `members_prefix` wraps app_paths' `folder_members_prefix`",
     ),
     (
         "ConnectorRegistry",

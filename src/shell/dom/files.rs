@@ -784,15 +784,7 @@ fn render_kept(kept: &crate::shell::views::files::output::KeptView, ctx: &DomCtx
     let card = components::card("");
     let _ = card.set_attribute("data-field", "files-kept");
     let _ = card.set_attribute("data-folder-id", &kept.folder_id);
-    let state = match &kept.status {
-        None => "none",
-        // Held before the folder ever landed is still waiting, not missing,
-        // when every file it lists is here.
-        Some(s) if s.waiting && s.missing.is_empty() => "waiting",
-        Some(s) if !s.kept => "missing",
-        Some(s) if !s.current => "away",
-        Some(_) => "current",
-    };
+    let state = kept.state();
     let _ = card.set_attribute("data-kept-state", state);
     let _ = card.set_attribute("data-conflicts", &kept.conflicts.len().to_string());
 
@@ -817,28 +809,40 @@ fn render_kept(kept: &crate::shell::views::files::output::KeptView, ctx: &DomCtx
     util::append(&row, &stop);
     util::append(&card, &row);
 
-    let status = match &kept.status {
-        None => t("files.kept_status_none", &[]),
-        Some(s) if s.waiting && s.missing.is_empty() => t("files.kept_status_waiting", &[("name", &kept.from_name)]),
-        Some(s) if !s.kept => t(
-            "files.kept_status_missing",
-            &[
-                ("held", &s.held.to_string()),
-                ("files", &s.files.to_string()),
-                ("names", &s.missing.join(", ")), // i18n-ignore — a separator between file paths
-            ],
-        ),
-        Some(s) if !s.current => t("files.kept_status_away", &[("name", &kept.from_name)]),
-        Some(_) => t("files.kept_status_current", &[("name", &kept.from_name)]),
-    };
-    let line = components::hint_line(&status);
-    line.set_attribute("data-field", "files-kept-status").ok();
-    // The engine's own reason, for whoever asks — `F3` without putting a
-    // transport error in the sentence a person reads.
-    if let Some(why) = kept.status.as_ref().and_then(|s| s.why.as_deref()) {
-        line.set_attribute("title", why).ok();
+    // ⭐ A line per member (`B-216` item 2), each naming its own; a sentence two
+    // members would both say (the bytes not here) is said once.
+    let mut said: Vec<String> = Vec::new();
+    for m in &kept.members {
+        let status = match &m.status {
+            None => t("files.kept_status_none", &[]),
+            Some(_) if m.state() == "waiting" => t("files.kept_status_waiting", &[("name", &m.name)]),
+            Some(s) if m.state() == "missing" => t(
+                "files.kept_status_missing",
+                &[
+                    ("held", &s.held.to_string()),
+                    ("files", &s.files.to_string()),
+                    ("names", &s.missing.join(", ")), // i18n-ignore — a separator between file paths
+                ],
+            ),
+            Some(_) if m.state() == "unversioned" => t("files.kept_status_unversioned", &[("name", &m.name)]),
+            Some(_) if m.state() == "away" => t("files.kept_status_away", &[("name", &m.name)]),
+            Some(_) => t("files.kept_status_current", &[("name", &m.name)]),
+        };
+        if said.contains(&status) {
+            continue;
+        }
+        let line = components::hint_line(&status);
+        line.set_attribute("data-field", "files-kept-status").ok();
+        line.set_attribute("data-member", &m.peer_id).ok();
+        line.set_attribute("data-kept-state", m.state()).ok();
+        // The engine's own reason, for whoever asks — `F3` without putting a
+        // transport error in the sentence a person reads.
+        if let Some(why) = m.status.as_ref().and_then(|s| s.why.as_deref()) {
+            line.set_attribute("title", why).ok();
+        }
+        util::append(&card, &line);
+        said.push(status);
     }
-    util::append(&card, &line);
     // ⭐ B-136 §5: the hold is unbounded while they are online and do not act,
     // so the person waiting gets an escape — one sync past the mark.
     if state == "waiting" {

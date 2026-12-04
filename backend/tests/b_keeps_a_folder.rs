@@ -1,17 +1,17 @@
-//! ⭐⭐ **B keeps a folder by running its own loop** — `DESIGN-2026-11-27-j`
-//! §6.1, slice S4.2, through B's own start path.
+//! ⭐⭐ **B is a member of a folder by running its own loop** — `DESIGN-2026-11-27-j`
+//! §6.1, slice S4.2, through B's own start path, on `DESIGN-2026-11-27-s`'s model:
+//! one folder, the same id at A and at B.
 //!
 //! A is an SDK peer with grants enforced, and it **dials B** over B's real
 //! listener, because that is the product's topology: a browser reaches B, B has
 //! no address for a browser. So every call B's loop makes to A (`renew`, the
 //! `pull`, each file's `get-request`) rides the connection A opened.
 //!
-//! ⚠ **The S4.2 gates play the window's part, and only that**: they write the
-//! whole keep into B's tree through `Backend::peer_context_for_test` — the app's
-//! `keep` step for step, minus `relabel`'s rewrite (a new folder has no record
-//! to rewrite). After them the test only WAITS: nothing it does moves a byte.
-//! The S4.3 gate takes the product's road instead: the window writes one
-//! record over the wire and B finishes the keep itself.
+//! ⚠ **The S4.2 gates play the person's part at B, and only that**: they do the
+//! join act in B's tree through `Backend::peer_context_for_test`
+//! (`members::add_member`: B's share back and its member record). After it the
+//! test only WAITS: nothing it does moves a byte. The S4.3 gate takes the
+//! product's road instead: the window makes one call and B joins by itself.
 //!
 //! Its own test binary because it sets process-wide environment.
 
@@ -21,7 +21,8 @@ use std::time::{Duration, Instant};
 use entity_browser_backend::Backend;
 use entity_browser_convention::app_paths::{self, APP_ID};
 use entity_browser_dispatch::dispatch_handle::DispatchHandle;
-use entity_browser_files_host::folder_sync::{self, share_back, Kept};
+use entity_browser_files_host::folder_sync;
+use entity_browser_files_host::members;
 use entity_browser_files_host::person_files::SharedFolder;
 use entity_browser_files_host::person_files;
 use entity_browser_files_host::share::{self, AudienceMember, Share};
@@ -98,39 +99,26 @@ async fn share_folder(a: &Owner, with: &str) {
     }
 }
 
-/// ⚠ **The window's act (S4.3), by hand**: the app's `keep`, on B's tree.
-async fn keep_on_b(b: &DispatchHandle, a: &Owner) -> String {
-    let me = b.local_peer_id();
-    let ours = person_files::mint_folder_id();
-    assert!(
-        matches!(person_files::enable_versioning(b, &ours).await, person_files::VersioningState::On),
-        "B could not version a new folder"
-    );
-    b.put(person_files::folder_record_path(&me, &ours), person_files::Folder::labelled("Notes").to_entity().unwrap())
-        .await
-        .expect("label");
-    let kept = Kept { from: a.pid.clone(), folder: a.folder.clone() };
-    b.put(app_paths::kept_folder_path(APP_ID, &me, &ours), kept.to_entity().unwrap()).await.expect("keep record");
-    let back = share_back(&me, &ours, "Notes", &a.pid, &a.folder, now_ms());
-    b.put(app_paths::share_path(APP_ID, &me, &back.id()), share::share_entity(&back).unwrap())
-        .await
-        .expect("share-back");
-    ours
+/// ⚠ **The person's join act at B, by hand**: B shares the folder back to A and
+/// records that it pulls it from A. The folder itself is B's loop's to bring.
+async fn join_on_b(b: &DispatchHandle, a: &Owner) -> String {
+    members::add_member(b, &a.folder, &a.pid, "Notes").await.expect("B joins");
+    a.folder.clone()
 }
 
-/// ⭐⭐ **A window asks, closes, and B keeps the folder.** The window is an
+/// ⭐⭐ **A window asks, closes, and B joins the folder.** The window is an
 /// enforcing SDK peer named as B's manager, so it holds the product's own
-/// seeded grant; it makes ONE call, `app/folder-sync:keep`
-/// ([`folder_sync::ask_to_keep`]), B's handler writes B's own record, and the
-/// window disconnects. Everything after that is
-/// B's: versioning, the label (the OWNER's, read after B's renew), the
-/// share-back and its grant, the bytes — measured both ways, as S4.2 does.
+/// seeded grant; it makes ONE call, `app/folder-sync:join`
+/// ([`folder_sync::ask_to_join`]), B's handler writes B's own records, and the
+/// window disconnects. Everything after that is B's: versioning, A's folder
+/// record taken verbatim, the share back and its grant, the bytes — measured
+/// both ways, as S4.2 does. **One id at both ends**: B's folder is A's id.
 ///
 /// Three control arms make the 200 evidence: a stranger's ask is refused; the
-/// manager may not write the keep record, the folder or B's shares in B's tree; and the
-/// record alone moves no byte (checked before the wait).
+/// manager may not write a member record, the folder or B's shares in B's tree;
+/// and the records alone move no byte (checked before the wait).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_window_asks_b_to_keep_a_folder_closes_and_b_keeps_it_both_ways() {
+async fn a_window_asks_b_to_join_a_folder_closes_and_b_holds_it_both_ways() {
     let _env = ENV_LOCK.lock().await;
     let _ = tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).with_test_writer().try_init();
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -153,32 +141,32 @@ async fn a_window_asks_b_to_keep_a_folder_closes_and_b_keeps_it_both_ways() {
         folder_id: a.folder.clone(),
         label: "Notes".into(),
         versions: true,
-        copy_of: None,
         unsettled: false,
     };
 
     // ── Control: a peer B never named may not ask.
     let stranger = enforcing_peer(83);
     assert_eq!(stranger.connect_to(&ws).await.expect("the stranger reaches B"), b_pid);
-    let refused = folder_sync::ask_to_keep(&DispatchHandle::Direct(stranger.clone()), &b_pid, &shared).await;
+    let refused = folder_sync::ask_to_join(&DispatchHandle::Direct(stranger.clone()), &b_pid, &shared).await;
     eprintln!("[measure] a stranger's ask => {refused:?}");
-    assert!(matches!(refused, Err(folder_sync::AskRefused::Refused(403))), "a stranger asked B to keep a folder: {refused:?}");
+    assert!(matches!(refused, Err(folder_sync::AskRefused::Refused(403))), "a stranger asked B to join a folder: {refused:?}");
 
-    // ── The window's act: one record, then gone.
+    // ── The window's act: one call, then gone.
     assert_eq!(window.connect_to(&ws).await.expect("the window reaches B"), b_pid);
     let wd = DispatchHandle::Direct(window.clone());
     let asked = Instant::now();
-    let ours = folder_sync::ask_to_keep(&wd, &b_pid, &shared).await.expect("the manager may ask B to keep a folder");
-    eprintln!("[measure] the keep call answered in {:?}", asked.elapsed());
+    folder_sync::ask_to_join(&wd, &b_pid, &shared).await.expect("the manager may ask B to join a folder");
+    eprintln!("[measure] the join call answered in {:?}", asked.elapsed());
+    let ours = a.folder.clone();
 
-    // ── Asking again is harmless: B answers the folder it already keeps.
-    let again = folder_sync::ask_to_keep(&wd, &b_pid, &shared).await.expect("a second ask is answered");
-    assert_eq!(again, ours, "a second ask made a second copy on B");
+    // ── Asking again is harmless: every write is a set.
+    folder_sync::ask_to_join(&wd, &b_pid, &shared).await.expect("a second ask is answered");
+    assert_eq!(members::list_members(&entity_browser_files_host::port::DirectPeer::new(b.clone()), &b_pid), vec![(ours.clone(), a.pid.clone())], "a second ask made a second member record on B");
 
     // ── Control: the grant is the CALL. The window writes nothing in B's tree,
-    // not even the keep record itself (S4.3's road is closed).
+    // not even a member record itself (S4.3's road is closed).
     let beside = [
-        app_paths::kept_folder_path(APP_ID, &b_pid, &person_files::mint_folder_id()),
+        members::member_path(&b_pid, &person_files::mint_folder_id(), &a.pid),
         person_files::folder_record_path(&b_pid, &ours),
         app_paths::share_path(APP_ID, &b_pid, "anything"),
     ];
@@ -193,7 +181,7 @@ async fn a_window_asks_b_to_keep_a_folder_closes_and_b_keeps_it_both_ways() {
     drop(window);
 
     let took = within(BUDGET, || bytes_on(&db, &ours, "notes.md").map(|b| b.as_deref() == Some(&b"from A"[..]))).await;
-    assert!(took.is_some(), "B did not keep the folder the window asked for within {BUDGET:?}");
+    assert!(took.is_some(), "B did not join the folder the window asked for within {BUDGET:?}");
     eprintln!("[measure] asked -> notes.md on B, window closed: {:?}", asked.elapsed());
 
     let label = person_files::read_own_entity(&db, &person_files::folder_record_path(&b_pid, &ours))
@@ -202,15 +190,15 @@ async fn a_window_asks_b_to_keep_a_folder_closes_and_b_keeps_it_both_ways() {
         .flatten()
         .and_then(|e| person_files::Folder::from_entity(&e).ok())
         .map(|f| f.label);
-    assert_eq!(label.as_deref(), Some("Notes"), "B labelled its copy with something other than the owner's label");
+    assert_eq!(label.as_deref(), Some("Notes"), "B's folder record is not A's");
 
     let back = within(BUDGET, || async {
         let _ = a.ctx.renew(&b_pid).await;
         person_files::read_peer_folder(&a.d, &b_pid, &ours).await.is_ok_and(|l| l.files.iter().any(|f| f.rel == "notes.md"))
     })
     .await;
-    assert!(back.is_some(), "A cannot read B's copy: B did not share back the keep it finished");
-    eprintln!("[measure] B's share-back readable by A after a further {:?}", back.unwrap());
+    assert!(back.is_some(), "A cannot read B's folder: B's join did not share it back");
+    eprintln!("[measure] B's share back readable by A after a further {:?}", back.unwrap());
 
     drop(a.files);
     backend.stop_backend_peer(b_pid).expect("stop");
@@ -274,13 +262,13 @@ async fn start_b(backend: &Backend, b_pid: &str) -> (Arc<PeerContext>, String) {
     (ctx, field(&started, "ws_addr"))
 }
 
-/// ⭐ **The core of S4.2: B keeps a folder, both ways, with no window.**
+/// ⭐ **The core of S4.2: B is a member, both ways, with no window.**
 /// Bytes arrive at B from A by B's loop alone, and B's own share pass authors
-/// the grant on its copy, which A then reads over the wire. Without B's
-/// `ShareSync` the second half fails: the share-back is a record nobody
+/// the grant on its share back, which A then reads over the wire. Without B's
+/// `ShareSync` the second half fails: the share back is a record nobody
 /// authored a grant for.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn b_keeps_a_folder_both_ways_by_its_own_loop() {
+async fn b_is_a_member_both_ways_by_its_own_loop() {
     let _env = ENV_LOCK.lock().await;
     let _ = tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).with_test_writer().try_init();
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -295,8 +283,8 @@ async fn b_keeps_a_folder_both_ways_by_its_own_loop() {
     share_folder(&a, &b_pid).await;
     assert_eq!(a.ctx.connect_to(&ws).await.expect("A reaches B"), b_pid);
 
-    let ours = keep_on_b(&db, &a).await;
-    assert!(bytes_on(&db, &ours, "notes.md").await.is_none(), "the keep alone brought the bytes; nothing below measures the loop");
+    let ours = join_on_b(&db, &a).await;
+    assert!(bytes_on(&db, &ours, "notes.md").await.is_none(), "the join alone brought the bytes; nothing below measures the loop");
 
     let took = within(BUDGET, || bytes_on(&db, &ours, "notes.md").map(|b| b.as_deref() == Some(&b"from A"[..]))).await;
     assert!(took.is_some(), "B's loop did not bring A's file over within {BUDGET:?}");
@@ -305,15 +293,15 @@ async fn b_keeps_a_folder_both_ways_by_its_own_loop() {
     // ── The other direction: B's pass authored the grant on its copy. Read
     // in B's tree first (did the pass run?), then over the wire after A
     // renews — A's connection predates the grant, which is `B-104`'s shape,
-    // and the product's follow-back renews for the same reason.
+    // and A's own loop renews for the same reason.
     let ledger = app_paths::share_policy_ledger_prefix(APP_ID, &b_pid);
     let authored = within(BUDGET, || {
         let n = b.store().list(&ledger).len();
         async move { n > 0 }
     })
     .await;
-    assert!(authored.is_some(), "B's ledger is empty: B's share pass never authored the share-back's grant");
-    eprintln!("[measure] B's share pass authored the share-back after {:?}", authored.unwrap());
+    assert!(authored.is_some(), "B's ledger is empty: B's share pass never authored the share back's grant");
+    eprintln!("[measure] B's share pass authored the share back after {:?}", authored.unwrap());
     let back = within(BUDGET, || async {
         let renewed = a.ctx.renew(&b_pid).await;
         let read = person_files::read_peer_folder(&a.d, &b_pid, &ours).await;
@@ -324,8 +312,8 @@ async fn b_keeps_a_folder_both_ways_by_its_own_loop() {
         ok
     })
     .await;
-    assert!(back.is_some(), "A cannot read B's copy: B did not authorize its share-back (ShareSync on B)");
-    eprintln!("[measure] B's share-back readable by A after {:?}", back.unwrap());
+    assert!(back.is_some(), "A cannot read B's folder: B did not authorize its share back (ShareSync on B)");
+    eprintln!("[measure] B's share back readable by A after {:?}", back.unwrap());
 
     drop(a.files);
     backend.stop_backend_peer(b_pid).expect("stop");
@@ -391,7 +379,7 @@ async fn files_restart_mid_sync_b_resumes_and_completes_the_sweep() {
     let head_a = person_files::folder_head(&a.d, &a.folder).await.expect("A's folder is versioned");
     share_folder(&a, &b_pid).await;
     assert_eq!(a.ctx.connect_to(&ws).await.expect("A reaches B"), b_pid);
-    let ours = keep_on_b(&db, &a).await;
+    let ours = join_on_b(&db, &a).await;
 
     // ── Stop B inside the byte pass: every name here, some bytes, not all.
     let named = within(BUDGET, || async {
@@ -403,7 +391,7 @@ async fn files_restart_mid_sync_b_resumes_and_completes_the_sweep() {
     backend.stop_backend_peer(b_pid.clone()).expect("stop");
     let held_at_stop = held_on(&db, &ours, &rels).await;
     let head_b = person_files::folder_head(&db, &ours).await.expect("B's copy has a head after the pull");
-    eprintln!("[measure] stopped B {:?} after keeping: {held_at_stop}/{N} files' bytes held", named.unwrap());
+    eprintln!("[measure] stopped B {:?} after joining: {held_at_stop}/{N} files' bytes held", named.unwrap());
     assert!(
         held_at_stop < N,
         "INCONCLUSIVE: the byte pass finished before the stop ({held_at_stop}/{N}); this run did not restart B mid-sweep"
@@ -455,10 +443,10 @@ async fn files_sweep_retries_a_refused_file_arrives_on_a_later_run_with_no_new_w
     let mut a = owner(73, &[("notes.md", b"refused once")], false).await;
     share_folder(&a, &b_pid).await;
     assert_eq!(a.ctx.connect_to(&ws).await.expect("A reaches B"), b_pid);
-    let ours = keep_on_b(&db, &a).await;
+    let ours = join_on_b(&db, &a).await;
 
     // ── Run 1: the records arrive, the bytes are refused, and B says so.
-    let status_path = app_paths::folder_sync_status_path(APP_ID, &b_pid, &ours);
+    let status_path = app_paths::folder_sync_status_path(APP_ID, &b_pid, &ours, &a.pid);
     let first = within(BUDGET, || {
         let s = b.store().get(&status_path).and_then(|e| entity_browser_files_host::folder_sync::Status::from_entity(&e));
         async move { s.is_some_and(|s| s.files == 1 && !s.kept) }
@@ -467,7 +455,7 @@ async fn files_sweep_retries_a_refused_file_arrives_on_a_later_run_with_no_new_w
     assert!(first.is_some(), "B's first run did not record a folder with its file missing");
     assert!(bytes_on(&db, &ours, "notes.md").await.is_none(), "the bytes arrived with no handler at A: nothing was refused");
     let head_a = person_files::folder_head(&a.d, &a.folder).await.expect("A's head");
-    eprintln!("[measure] run 1 ended {:?} after keeping, bytes refused", first.unwrap());
+    eprintln!("[measure] run 1 ended {:?} after joining, bytes refused", first.unwrap());
 
     // ── A starts serving its files. No write to the folder.
     a.files = Some(install_files(&a.ctx).await);

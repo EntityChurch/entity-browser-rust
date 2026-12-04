@@ -28,6 +28,9 @@ use entity_browser_files_host::person_files;
 use entity_browser_files_host::share::{self, AudienceMember, Share};
 use entity_sdk::PeerContext;
 
+/// The tests here set process-wide environment, so they take turns.
+static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// The loop's first run is 3 s after start, its timer 30 s, and its doorbell
 /// seconds. Two hops of the ring at the timer alone fit inside this.
 const BUDGET: Duration = Duration::from_secs(120);
@@ -113,30 +116,25 @@ async fn files_three_members_by_their_own_loops_three_edits_apart_reach_every_me
     ring_of_three(false).await;
 }
 
-/// ⛔ **One head: RED on some runs, and the defect is the kernel's (`K-70`).**
-/// Members whose folders are identical can hold different version entries
-/// (each mints its own commit after a pull). `EXTENSION-REVISION` §4.4.4's
-/// content-identity check then takes `winner = max(local_head, remote_head)`
-/// and moves the head to it, so the largest travels round the ring. core-rust's
-/// `merge` answers `converged_identical` **without moving the head**, so three
-/// members with one folder keep three heads for good (measured: 120 s, every
-/// pull `converged_identical` or `already_ahead`, three heads). A host must not
-/// move the head itself (F-11: no convergence walk of its own).
+/// ✅ **One head.** Members whose folders are identical can hold different version
+/// entries (each mints its own commit after a pull). `EXTENSION-REVISION` §4.4.4's
+/// content-identity check takes `winner = max(local_head, remote_head)` and moves
+/// the head to it, so the largest travels round the ring. **Red 1 run in 6 until
+/// core-rust `c3ba6f2` (`K-70`)**: merge answered `converged_identical` without the
+/// move, and three members held three heads for good. 18 of 18 green after it. A
+/// host must not move the head itself (F-11).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "K-70: core-rust merge returns converged_identical without REVISION 4.4.4's max() tie-break"]
 async fn files_three_members_by_their_own_loops_hold_one_head() {
     ring_of_three(true).await;
 }
 
-async fn ring_of_three(one_head: bool) {
-    let _ = tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).with_test_writer().try_init();
-    let tmp = tempfile::tempdir().expect("tempdir");
-    isolate(&tmp);
+/// A ring of three, joined: A made the folder with `start.md`, B and C joined it
+/// by their own loops, records and bytes. Returns the folder id.
+async fn joined_ring(backend: &Backend) -> ([Node; 3], String) {
 
-    let backend = Backend::load();
-    let a = node(&backend, "A").await;
-    let b = node(&backend, "B").await;
-    let c = node(&backend, "C").await;
+    let a = node(backend, "A").await;
+    let b = node(backend, "B").await;
+    let c = node(backend, "C").await;
 
     let folder = person_files::create_folder(&a.d, "Notes").await.expect("a folder").id;
     person_files::place_bytes(&a.d, &folder, "start.md", b"from A at the start", None, None, None).await.expect("placed");
@@ -162,6 +160,16 @@ async fn ring_of_three(one_head: bool) {
         "B's folder record is not A's: the folder record travels with the folder"
     );
     let _ = t0;
+    ([a, b, c], folder)
+}
+
+async fn ring_of_three(one_head: bool) {
+    let _env = ENV_LOCK.lock().await;
+    let _ = tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).with_test_writer().try_init();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    isolate(&tmp);
+    let backend = Backend::load();
+    let ([a, b, c], folder) = joined_ring(&backend).await;
 
     // ── Three edits apart.
     let t1 = Instant::now();
@@ -204,6 +212,69 @@ async fn ring_of_three(one_head: bool) {
     }
     eprintln!("[measure] every edit at every member (one head asked: {one_head}): {all:?} (since the edits {:?})", t1.elapsed());
     assert!(all.is_some(), "the three edits did not reach every member (one head asked: {one_head})");
+    for n in [&a, &b, &c] {
+        assert_eq!(conflict_entities(n, &folder), Vec::<String>::new(), "a conflict entity at {}", &n.pid[..8]);
+    }
+
+    for n in [a, b, c] {
+        backend.stop_backend_peer(n.pid).expect("stop");
+    }
+}
+
+/// ⭐ **Two members edit ONE file apart: both edits kept, on every member** (F-13's
+/// `keep-both` + `preserve-on-conflict`, `deterministic` order). The parts-only
+/// gate proved it with the test driving the ring; this is the members' own loops.
+/// Every member must end with the same listing, the path plus one kept copy, the
+/// two edits' bytes both present, and no conflict entity anywhere: a default
+/// folder never holds an open conflict.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn files_three_members_by_their_own_loops_one_file_edited_at_two_keeps_both_everywhere() {
+    let _env = ENV_LOCK.lock().await;
+    let _ = tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).with_test_writer().try_init();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    isolate(&tmp);
+    let backend = Backend::load();
+    let ([a, b, c], folder) = joined_ring(&backend).await;
+
+    let bound = |n: &Node| {
+        let (d, folder) = (n.d.clone(), folder.clone());
+        async move {
+            person_files::read_own_folder(&d, &folder).await.expect("a listing").files.into_iter().find(|f| f.rel == "start.md").expect("start.md").record
+        }
+    };
+    let (at_a, at_b) = (bound(&a).await, bound(&b).await);
+    let t1 = Instant::now();
+    person_files::place_bytes(&a.d, &folder, "start.md", b"edited at A", None, None, Some(&at_a)).await.expect("an edit at A");
+    person_files::place_bytes(&b.d, &folder, "start.md", b"edited at B", None, None, Some(&at_b)).await.expect("an edit at B");
+
+    let both = within(BUDGET, || {
+        let (a, b, c) = (&a, &b, &c);
+        let folder = folder.clone();
+        async move {
+            let Some(first) = everything_on(a, &folder).await else { return false };
+            let bytes: std::collections::BTreeSet<&[u8]> = first.iter().map(|(_, v)| v.as_slice()).collect();
+            if first.len() != 2 || bytes != [&b"edited at A"[..], &b"edited at B"[..]].into_iter().collect() {
+                return false;
+            }
+            for n in [b, c] {
+                if everything_on(n, &folder).await.as_ref() != Some(&first) {
+                    return false;
+                }
+            }
+            true
+        }
+    })
+    .await;
+    for n in [&a, &b, &c] {
+        eprintln!(
+            "[measure] {}: files {:?}, head {:?}",
+            &n.pid[..8],
+            everything_on(n, &folder).await.map(|v| v.into_iter().map(|(r, b)| (r, String::from_utf8_lossy(&b).into_owned())).collect::<Vec<_>>()),
+            person_files::folder_head(&n.d, &folder).await
+        );
+    }
+    eprintln!("[measure] one file edited at two, both kept at every member: {both:?} (since the edits {:?})", t1.elapsed());
+    assert!(both.is_some(), "the two edits of one file did not end as the same two kept files at every member");
     for n in [&a, &b, &c] {
         assert_eq!(conflict_entities(n, &folder), Vec::<String>::new(), "a conflict entity at {}", &n.pid[..8]);
     }

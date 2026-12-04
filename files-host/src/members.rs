@@ -13,6 +13,7 @@
 //! matching id or label (A7-2's last sentence). Nothing records membership on the
 //! wire, and these records are host-local, off the folder (F-14, A10-1).
 
+use entity_browser_dispatch::dispatch_handle::DispatchHandle;
 use entity_entity::Entity;
 
 use crate::person_files;
@@ -55,6 +56,99 @@ pub fn list_members(port: &dyn crate::port::FolderPeer, me: &str) -> Vec<(String
         .collect();
     out.sort();
     out
+}
+
+/// The remotes this peer pulls `folder_id` from, sorted.
+pub fn members_of(port: &dyn crate::port::FolderPeer, me: &str, folder_id: &str) -> Vec<String> {
+    list_members(port, me).into_iter().filter(|(f, _)| f == folder_id).map(|(_, r)| r).collect()
+}
+
+/// This peer's share of `folder_id`, read where it is written: one per folder
+/// (its id is derived from the prefix). `None` when there is none or it does not decode.
+async fn own_folder_share(dispatch: &DispatchHandle, folder_id: &str) -> Result<(String, Option<crate::share::Share>), String> {
+    let me = dispatch.local_peer_id();
+    let path = share_path(&me, &crate::share::Share::folder_share_id(&me, folder_id));
+    let entity = person_files::read_own_entity(dispatch, &path).await?;
+    Ok((path, entity.and_then(|e| crate::share::decode_share(&e, &me).ok())))
+}
+
+fn share_path(me: &str, id: &str) -> String {
+    entity_browser_convention::app_paths::share_path(entity_browser_convention::app_paths::APP_ID, me, id)
+}
+
+/// ⭐ **Share `folder_id` with `remote` to sync, and pull it from them** — the person's
+/// act at this peer (`DESIGN-2026-11-27-s` §3, rows 1 and 2). Two writes, both ours:
+/// our share of the folder gains `remote` with versions on (F-12), and the member
+/// record says this peer pulls from them. Nothing is written at `remote`: they pull
+/// from us only when their own person acts. Idempotent.
+///
+/// `label` titles a share this creates. An existing share keeps its own.
+/// ⚠ Versions is one flag per share (F-12), so turning it on here turns it on for
+/// everyone the folder is already shared with.
+pub async fn add_member(dispatch: &DispatchHandle, folder_id: &str, remote: &str, label: &str) -> Result<(), String> {
+    let me = dispatch.local_peer_id();
+    if remote == me || remote.is_empty() || remote.contains('/') || !person_files::valid_folder_id(folder_id) {
+        return Err("a folder is synced with another peer, by a valid id".into()); // i18n-ignore — a diagnostic
+    }
+    let now = crate::share::now_epoch_ms();
+    let (path, existing) = own_folder_share(dispatch, folder_id).await?;
+    let share = match existing {
+        Some(s) if s.versions && s.grantees().contains(&remote) => None,
+        Some(s) => Some(s.with_member(remote, now)?.with_versions(true)),
+        None => {
+            let label = if label.trim().is_empty() { folder_id } else { label };
+            Some(crate::share::Share::folder(&me, folder_id, label, vec![crate::share::AudienceMember::direct(remote, now)], now).with_versions(true))
+        }
+    };
+    if let Some(share) = share {
+        dispatch.put(path, crate::share::share_entity(&share)?).await?;
+    }
+    dispatch.put(member_path(&me, folder_id, remote), member_entity()).await
+}
+
+/// ⭐ **Join a folder `remote` shared with us** — the same act as [`add_member`],
+/// from the side that does not hold the folder yet. The folder itself arrives on
+/// the first run (`folder_sync::sync_member`), at the **same id**: no new id is
+/// minted, and no prefix is taken from anything `remote` supplied (A7-1, A7-2).
+pub async fn join(dispatch: &DispatchHandle, shared: &person_files::SharedFolder) -> Result<(), JoinRefused> {
+    if !shared.versions {
+        return Err(JoinRefused::LiveViewOnly);
+    }
+    add_member(dispatch, &shared.folder_id, &shared.owner, &shared.label).await.map_err(JoinRefused::Failed)
+}
+
+/// Why [`join`] did not run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JoinRefused {
+    /// They share a live view only, with no versions grant (F-12), so a `pull`
+    /// would be refused at their end. *They* have to allow it.
+    LiveViewOnly,
+    Failed(String),
+}
+
+/// ⭐ **Stop syncing `folder_id` with `remote`**: the member record goes, and
+/// `remote` leaves our share of the folder (SHARE §3.1: the policy write, then the
+/// revoke, which `ShareSync` derives). The last member leaving withdraws the share.
+/// **The folder and its files stay**: what was synced is the person's now.
+pub(crate) async fn remove_member(dispatch: &DispatchHandle, folder_id: &str, remote: &str) -> Result<(), String> {
+    let me = dispatch.local_peer_id();
+    dispatch.remove(member_path(&me, folder_id, remote)).await?;
+    let (path, existing) = own_folder_share(dispatch, folder_id).await?;
+    let Some(share) = existing.filter(|s| s.grantees().contains(&remote)) else { return Ok(()) };
+    let rest = share.without_member(remote)?;
+    if rest.grantees().is_empty() {
+        dispatch.remove(path).await
+    } else {
+        dispatch.put(path, crate::share::share_entity(&rest)?).await
+    }
+}
+
+/// [`remove_member`] for every member of `folder_id` this peer has.
+pub async fn stop_syncing(dispatch: &DispatchHandle, remotes: &[String], folder_id: &str) -> Result<(), String> {
+    for remote in remotes {
+        remove_member(dispatch, folder_id, remote).await?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

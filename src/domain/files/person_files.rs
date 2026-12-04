@@ -682,6 +682,27 @@ mod two_peer_tests {
             (200, false, vec![secret.content]),
             "a hash outside the record's blob is answered as one not held, and not served"
         );
+        // (e) FILES A12-1: the input is `app/files/get-request` with `blob_hash`
+        // required. The system content type (`{hashes}`, CONTENT §6.2), and our
+        // type without `blob_hash`, are each refused `400 invalid_params`.
+        // Each carries an otherwise good body, so each refusal is the one named.
+        let good = crate::domain::files::person_files::handler::get_request_params(&one.content, &[one.content]).unwrap();
+        let system = Entity::new("system/content/get-request", good.data.clone()).unwrap();
+        let no_blob = Entity::new(&good.entity_type, file_offer::get_params(&[one.content]).unwrap().data).unwrap();
+        for (what, params) in [("the system type", system), ("no blob_hash", no_blob)] {
+            let asked = crate::adapters::entity::remote_read::remote_execute(
+                &dispatch_b,
+                crate::domain::files::person_files::handler::handler_uri(&pid_owner),
+                crate::domain::files::person_files::handler::GET_REQUEST.to_string(),
+                params,
+                crate::adapters::entity::remote_read::resource_opts(&mine_path),
+            )
+            .await
+            .expect("an answer");
+            let code = asked.result.data.windows(b"invalid_params".len()).any(|w| w == b"invalid_params");
+            let served = asked.included.contains_key(&one.content);
+            assert_eq!((asked.status, code, served), (400, true, false), "A12-1, {what}: refused invalid_params, the blob not served");
+        }
 
         let seen = read_peer_folder(&dispatch_b, &pid_owner, &private).await;
         match &seen {
@@ -762,7 +783,6 @@ mod two_peer_tests {
                 folder_id: mine.clone(),
                 label: "Holiday".into(),
                 versions: false,
-                copy_of: None,
                 unsettled: false,
             }],
             "B must find the folder shared with B — and not C's, and not the private one"

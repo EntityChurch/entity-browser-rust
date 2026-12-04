@@ -1,0 +1,17 @@
+diff --git a/extensions/revision/src/merge.rs b/extensions/revision/src/merge.rs
+index be9d0c6..45bc1a6 100644
+--- a/extensions/revision/src/merge.rs
++++ b/extensions/revision/src/merge.rs
+@@ -448,6 +448,12 @@ pub async fn merge_snapshots_with_rule(
+                             }
+                         }
+                     }
++                } else if base_hash == Some(l) {
++                    // K-72 EXPERIMENT: only remote changed from base — take remote.
++                    merged.insert(path.clone(), *r);
++                } else if base_hash == Some(r) {
++                    // K-72 EXPERIMENT: only local changed from base — keep local.
++                    merged.insert(path.clone(), *l);
+                 } else {
+                     // Standard edit-vs-edit divergence — both real entities.
+                     // The per-call half first (H-7), else the cascade.

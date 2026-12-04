@@ -1168,6 +1168,7 @@
   "files.kept_status_none": "Not synced yet.",
   "files.kept_status_current": "Up to date with {name}. Every file is on this peer.",
   "files.kept_status_away": "Every file is on this peer, but the last sync couldn’t reach {name}.",
+  "files.kept_status_unversioned": "{name} has this folder but hasn’t turned on syncing for it, so there is nothing to bring over from them yet.",
   "files.kept_status_missing": "Files on this peer: {held} of {files}. Not here yet: {names}",
   "files.sync_current": "{name} is up to date with {owner}, and every file is on this peer.",
   "files.sync_kept_not_current": "Every file in {name} is on this peer, but {owner} couldn’t be reached to check for changes.",

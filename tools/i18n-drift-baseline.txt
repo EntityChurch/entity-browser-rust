@@ -478,6 +478,7 @@ files.kept_status_away 933e6ba60ba48598 stale
 files.kept_status_current c16ebce6a86d3669 stale
 files.kept_status_missing 2b15a51e5a43de8b stale
 files.kept_status_none 50fedbd6edbf0f78 stale
+files.kept_status_unversioned 4cad4855fc1cead3 stale
 files.kept_status_waiting db485bf776dc9529 translated
 files.kind_archive 078f791ac164750a translated
 files.kind_code 1163ed30e66b76ca translated

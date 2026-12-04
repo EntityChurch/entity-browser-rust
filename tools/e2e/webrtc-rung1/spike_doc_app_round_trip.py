@@ -252,6 +252,14 @@ def main():
         print(f"  Keep offered={bool(offered)}  notice={said!r}")
         checks["B kept the folder (up to date)"] = bool(said) and "up to date" in said
         if not checks["B kept the folder (up to date)"]:
+            # A measurement, never a pass: does B's NEXT sync land (a race on the
+            # first one), or is B stuck? Read off the kept card, per member.
+            sf.click(B_BASE, sb, '[data-chip="my-files"]')
+            sf.click(B_BASE, sb, f'[data-field="files-folder"][data-folder-path="{folder_id}"]')
+            later = poll(lambda: (lambda st: st if st == "current" else None)(
+                ex(B_BASE, sb, SR + "const e=sr.querySelector('[data-field=\"files-kept\"]');return e?e.getAttribute('data-kept-state'):null;")), 60, every=3)
+            line = ex(B_BASE, sb, SR + "const e=sr.querySelector('[data-field=\"files-kept-status\"]');return e?(e.textContent+' | '+(e.getAttribute('title')||'')):null;")
+            print(f"  [measure] after the first sync failed: B's kept state within 60 s = {later!r}; line = {line!r}")
             return report(checks, sa, sb)
         sf.click(B_BASE, sb, '[data-chip="my-files"]')
         poll(lambda: ex(B_BASE, sb, sf.FOLDER_PATH, [FOLDER]), 30)

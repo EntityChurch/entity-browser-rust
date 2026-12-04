@@ -150,7 +150,10 @@ fn body(peer: Weak<PeerContext>, local_pid: String) -> HandlerBody {
             };
             let (blob_hash, hashes) = match params {
                 Ok(v) => v,
-                Err(why) => return Ok(refuse(STATUS_BAD_REQUEST, "invalid_params", &why)),
+                Err(why) => {
+                    tracing::debug!(%why, "app/files:get-request: refused, invalid params");
+                    return Ok(refuse(STATUS_BAD_REQUEST, "invalid_params", &why));
+                }
             };
             let Some(peer) = peer else {
                 return Ok(refuse(STATUS_INTERNAL_ERROR, "internal_error", "the peer is gone"));

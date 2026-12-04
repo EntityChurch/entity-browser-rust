@@ -57,9 +57,14 @@ to go back.
 
 - **Folders you can share with people, and keep on your other devices.** Your
   files live in folders, and a folder can be shared with a person you name.
-  They see it under *Shared with me*, and can keep a copy on their device that
-  stays in sync both ways. When both sides change one file, both versions are
-  kept by default; you can compare them, or keep yours.
+  They see it under *Shared with me*, and can join it: it is then **the same
+  folder on every device that joined**, not a copy, and a change on any of them
+  reaches the others. When two sides change one file, both versions are kept by
+  default; you can compare them, or keep yours. Each folder shows what the last
+  sync found, per person it syncs with. Sharing works between peers running
+  **this** application: a folder shared by a different entity-core application
+  is not yet found, because the protocol does not yet say where one host should
+  look for another's share records.
 - **Apps are installed, not just listed.** An app now comes as a signed release
   with a catalog: install, update and uninstall one app; see several
   publishers' apps in one list; open an app's detail view; search and filter by

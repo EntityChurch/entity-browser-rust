@@ -417,7 +417,7 @@ impl FilesWindow {
     /// nothing shown to either person (`B-123`, `MODE=worker`, 2026-11-12).
     /// A late `observe` snapshots what is already there, so this backfills.
     fn watch_kept_conflicts(&mut self, peers: &Peers) {
-        for (id, _) in crate::domain::files::folder_sync::list_kept(peers, &self.peer_id) {
+        for (id, _) in crate::domain::files::folder_sync::members(peers, &self.peer_id) {
             if self.conflicts_watched.insert(id.clone()) {
                 peers.watch_prefix(&mut self.watch, &self.peer_id, crate::domain::files::folder_sync::conflicts_prefix(&self.peer_id, &id));
                 self.watch.mark_dirty();
@@ -481,11 +481,11 @@ impl FilesWindow {
                     &sys_pid,
                     crate::app_paths::connections_prefix(crate::app_paths::APP_ID, &sys_pid),
                 );
-                // ⭐ `D27` for the kept-folder panel: which folders follow
-                // another peer's, what their last sync found, and the engine's
+                // ⭐ `D27` for the kept-folder panel: which folders this peer
+                // pulls from which members, what their last sync found, and the engine's
                 // open conflicts for each — and for a folder kept later, from
                 // `tick` and after every action (`watch_kept_conflicts`).
-                pm.watch_prefix(&mut window.watch, peer_id, crate::domain::files::folder_sync::kept_prefix(peer_id));
+                pm.watch_prefix(&mut window.watch, peer_id, crate::domain::files::folder_sync::members_prefix(peer_id));
                 pm.watch_prefix(&mut window.watch, peer_id, crate::domain::files::folder_sync::status_prefix(peer_id));
                 // *Syncing…* is memory, not the tree (`is_syncing`).
                 crate::domain::files::folder_sync::watch_syncing(window.watch.flag());
@@ -654,7 +654,7 @@ impl FilesWindow {
             .map(|(id, _)| crate::domain::files::person_files::read_folder(peers, &self.peer_id, id).unreadable)
             .unwrap_or_default();
         let folder_sharing = open.as_ref().map(|(id, _)| self.folder_sharing(peers, id, &folder_labels));
-        let kept = crate::domain::files::folder_sync::list_kept(peers, &self.peer_id);
+        let kept = crate::domain::files::folder_sync::members(peers, &self.peer_id);
         let mut browse = self.browse(place, &rows, &folder, &cwd, &folder_labels, root.as_deref());
         if let Some(output::Form::OpenWith { name, .. }) = &browse.form {
             browse.open_with = Some(self.open_with_choices(peers, name));
@@ -683,14 +683,27 @@ impl FilesWindow {
                 state.showing.then(|| {
                     let mut out =
                         shared::SharedOutput::from_state(&state, |pid| crate::shell::views::display_name(peers, pid));
+                    // One id at every member: the folder is ours already when we
+                    // pull it from them.
                     out.open_kept_as = out.open.as_ref().and_then(|(f, _, _)| {
-                        crate::domain::files::folder_sync::kept_as(&kept, &f.owner, &f.folder_id)
+                        kept.iter().any(|(id, remote)| *id == f.folder_id && *remote == f.owner).then(|| f.folder_id.clone())
                     });
                     out
                 })
             },
             kept: open.as_ref().and_then(|(id, _)| {
-                let (_, k) = kept.iter().find(|(kid, _)| kid == id)?;
+                let members: Vec<output::MemberSync> = kept
+                    .iter()
+                    .filter(|(kid, _)| kid == id)
+                    .map(|(_, remote)| output::MemberSync {
+                        peer_id: remote.clone(),
+                        name: crate::shell::views::display_name(peers, remote),
+                        status: crate::domain::files::folder_sync::status(peers, &self.peer_id, id, remote),
+                    })
+                    .collect();
+                if members.is_empty() {
+                    return None;
+                }
                 let conflicts = crate::domain::files::folder_sync::conflicts(peers, &self.peer_id, id);
                 // A comparison outlives its conflict only until the next render.
                 let compare = self
@@ -701,8 +714,8 @@ impl FilesWindow {
                     .map(|(_, c)| c.clone());
                 Some(output::KeptView {
                     folder_id: id.clone(),
-                    from_name: crate::shell::views::display_name(peers, &k.from),
-                    status: crate::domain::files::folder_sync::status(peers, &self.peer_id, id),
+                    from_name: members.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(", "),
+                    members,
                     syncing: crate::domain::files::folder_sync::is_syncing(id),
                     conflicts,
                     compare,
@@ -1317,8 +1330,10 @@ impl FilesWindow {
                 if let Some(share) = self.folder_share(peers, id) {
                     crate::domain::share::withdraw_share(&fs.writer, &self.peer_id, &share.id());
                 }
-                if crate::domain::files::folder_sync::list_kept(peers, &self.peer_id).iter().any(|(k, _)| k == id) {
-                    crate::domain::files::folder_sync::stop_keeping(&fs.writer, &self.peer_id, id);
+                // A deleted folder is pulled from nobody: its member records go
+                // with it (the share above was its other half).
+                for remote in crate::domain::files::folder_sync::members_of(peers, &self.peer_id, id) {
+                    fs.writer.remove(entity_browser_files_host::members::member_path(&self.peer_id, id, &remote));
                 }
                 self.cwd.borrow_mut().clear();
                 self.say_saved(peers, crate::i18n::t("files.deleted", &[("name", &label)]));
@@ -2016,8 +2031,9 @@ impl FilesWindow {
         let _ = (owner, record, name);
     }
 
-    /// ⭐ **Keep the open shared folder on this peer** — [`crate::domain::files::folder_sync::keep`],
-    /// then its first sync, and the notice says *kept* only off that sync's answer.
+    /// ⭐ **Join the open shared folder on this peer** — [`crate::domain::files::folder_sync::join`]:
+    /// the same id, our share back and our member record — then its first run, and
+    /// the notice says *kept* only off that run's answer.
     fn keep_shared(&self, peers: &Peers, value: &str) {
         let Some(folder) = self.shared.borrow().find(value) else { return };
         let Some(_dispatch) = peers.dispatch_handle(&self.peer_id) else {
@@ -2031,19 +2047,18 @@ impl FilesWindow {
         {
             let (saying, dispatch) = (self.saying(peers), _dispatch.clone());
             wasm_bindgen_futures::spawn_local(async move {
-                use crate::domain::files::folder_sync::KeepRefused;
-                let said = match crate::domain::files::folder_sync::keep(&dispatch, &folder).await {
-                    Ok(id) => {
-                        let kept = crate::domain::files::folder_sync::Kept { from: folder.owner.clone(), folder: folder.folder_id.clone() };
-                        match crate::domain::files::folder_sync::sync_once(&dispatch, &id, &kept, renew).await {
+                use crate::domain::files::folder_sync::{Hold, JoinRefused};
+                let said = match crate::domain::files::folder_sync::join(&dispatch, &folder).await {
+                    Ok(()) => {
+                        match crate::domain::files::folder_sync::sync_member_once(&dispatch, &folder.folder_id, &folder.owner, renew, Hold::Respect).await {
                             Some((r, status)) => sync_notice(&folder.label, &owner, &r, &status),
                             None => FilesNotice::Info(crate::i18n::t("files.keeping", &[("name", &folder.label)])),
                         }
                     }
-                    Err(KeepRefused::LiveViewOnly) => {
+                    Err(JoinRefused::LiveViewOnly) => {
                         FilesNotice::Error(crate::i18n::t("files.keep_live_only", &[("name", &owner)]))
                     }
-                    Err(KeepRefused::NoVersioning(why) | KeepRefused::Failed(why)) => FilesNotice::Error(
+                    Err(JoinRefused::Failed(why)) => FilesNotice::Error(
                         crate::i18n::t("files.keep_failed", &[("name", &folder.label), ("why", &why)]),
                     ),
                 };
@@ -2054,7 +2069,7 @@ impl FilesWindow {
         let _ = (folder, owner, renew);
     }
 
-    /// *Sync now* on one kept folder.
+    /// *Sync now* on one folder: a run from each of its members, in turn.
     fn sync_now(&self, peers: &Peers, folder_id: &str) {
         self.sync_now_with(peers, folder_id, crate::domain::files::folder_sync::Hold::Respect)
     }
@@ -2062,8 +2077,10 @@ impl FilesWindow {
     /// *Sync now*, or *take their version anyway* past their open conflict
     /// ([`crate::domain::files::folder_sync::Hold`]).
     fn sync_now_with(&self, peers: &Peers, folder_id: &str, hold: crate::domain::files::folder_sync::Hold) {
-        let kept = crate::domain::files::folder_sync::list_kept(peers, &self.peer_id);
-        let Some((_, k)) = kept.into_iter().find(|(id, _)| id == folder_id) else { return };
+        let remotes = crate::domain::files::folder_sync::members_of(peers, &self.peer_id, folder_id);
+        if remotes.is_empty() {
+            return;
+        }
         let Some(_dispatch) = peers.dispatch_handle(&self.peer_id) else {
             self.say(FilesNotice::Error(crate::domain::files::file_offer::not_routed_message(&self.peer_id)));
             return;
@@ -2073,8 +2090,11 @@ impl FilesWindow {
             .find(|(id, _)| id == folder_id)
             .map(|(_, l)| l)
             .unwrap_or_else(|| folder_id.to_string());
-        let owner = crate::shell::views::display_name(peers, &k.from);
-        let renew = peers.renew_peer(&self.peer_id, &k.from);
+        // Each renew is built here, where `peers` is; the runs borrow nothing.
+        let runs: Vec<_> = remotes
+            .iter()
+            .map(|r| (r.clone(), crate::shell::views::display_name(peers, r), peers.renew_peer(&self.peer_id, r)))
+            .collect();
         *self.notice.borrow_mut() = None;
         self.watch.mark_dirty();
         #[cfg(target_arch = "wasm32")]
@@ -2082,19 +2102,47 @@ impl FilesWindow {
             let (notice, flag, id) = (self.notice.clone(), self.watch.flag(), folder_id.to_string());
             flag.mark();
             wasm_bindgen_futures::spawn_local(async move {
-                if let Some((r, status)) = crate::domain::files::folder_sync::sync_once_with(&_dispatch, &id, &k, renew, hold).await {
-                    *notice.borrow_mut() = Some(sync_notice(&label, &owner, &r, &status));
+                for (remote, name, renew) in runs {
+                    if let Some((r, status)) = crate::domain::files::folder_sync::sync_member_once(&_dispatch, &id, &remote, renew, hold).await {
+                        *notice.borrow_mut() = Some(sync_notice(&label, &name, &r, &status));
+                    }
+                    flag.mark();
                 }
-                flag.mark();
             });
         }
         #[cfg(not(target_arch = "wasm32"))]
-        let _ = (k, label, owner, renew, hold);
+        let _ = (runs, label, hold);
     }
 
-    /// The conflict named by `"{folder_id}|{path}"`, with the folder it is kept from.
-    fn find_conflict(&self, peers: &Peers, folder_id: &str, path: &str) -> Option<(crate::domain::files::folder_sync::Kept, crate::domain::files::folder_sync::Conflict)> {
-        let (_, kept) = crate::domain::files::folder_sync::list_kept(peers, &self.peer_id).into_iter().find(|(id, _)| id == folder_id)?;
+    /// *Stop syncing*: every member record of the folder goes, and those peers
+    /// leave our share of it ([`crate::domain::files::folder_sync::stop_syncing`]).
+    /// The folder and its files stay.
+    fn stop_syncing(&self, peers: &Peers, folder_id: &str) {
+        let remotes = crate::domain::files::folder_sync::members_of(peers, &self.peer_id, folder_id);
+        let Some(_dispatch) = peers.dispatch_handle(&self.peer_id) else {
+            self.say(FilesNotice::Error(crate::domain::files::file_offer::not_routed_message(&self.peer_id)));
+            return;
+        };
+        #[cfg(target_arch = "wasm32")]
+        {
+            let (saying, id) = (self.saying(peers), folder_id.to_string());
+            wasm_bindgen_futures::spawn_local(async move {
+                // Said once the stop is written, never at the click (`B-176`).
+                let said = match crate::domain::files::folder_sync::stop_syncing(&_dispatch, &remotes, &id).await {
+                    Ok(()) => FilesNotice::Info(crate::i18n::t("files.stopped_keeping", &[])),
+                    Err(why) => FilesNotice::Error(why),
+                };
+                saying.say(said);
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = remotes;
+    }
+
+    /// The conflict named by `"{folder_id}|{path}"`, with the members a side's
+    /// bytes may be held from.
+    fn find_conflict(&self, peers: &Peers, folder_id: &str, path: &str) -> Option<(Vec<String>, crate::domain::files::folder_sync::Conflict)> {
+        let kept = crate::domain::files::folder_sync::members_of(peers, &self.peer_id, folder_id);
         let conflict = crate::domain::files::folder_sync::conflicts(peers, &self.peer_id, folder_id).into_iter().find(|c| c.path == path)?;
         Some((kept, conflict))
     }
@@ -2368,19 +2416,45 @@ pub(crate) async fn apply_folder_share(
     let path = crate::app_paths::share_path(crate::app_paths::APP_ID, peer_id, &folder_share_id(peer_id, folder_id, label));
     let wrote = crate::adapters::entity::peers::change_from(writer.clone(), path, existing.as_ref(), derive).await;
     let decided = decided.into_inner();
-    match (wrote, decided) {
-        (_, Err(why)) => failed(&why),
-        (Rewrite::Refused | Rewrite::NotYet, _) => failed(&crate::i18n::t("files.share_refused", &[])),
+    let said = match (wrote, &decided) {
+        (_, Err(why)) => return failed(why),
+        (Rewrite::Refused | Rewrite::NotYet, _) => return failed(&crate::i18n::t("files.share_refused", &[])),
         // `Left` from a withdrawal is a row that was not there: stopped either way.
         (_, Ok(FolderShare::Withdraw)) => FilesNotice::Info(crate::i18n::t("files.share_stopped", &[("name", label)])),
-        (Rewrite::Left, Ok(FolderShare::Publish(_))) => failed(&crate::i18n::t("files.share_refused", &[])),
+        (Rewrite::Left, Ok(FolderShare::Publish(_))) => return failed(&crate::i18n::t("files.share_refused", &[])),
         (_, Ok(FolderShare::Publish(share))) => FilesNotice::Info(match verb {
             "drop" => crate::i18n::t("files.share_stopped", &[("name", label)]),
             "sync" if share.versions => crate::i18n::t("files.sync_allowed", &[("name", label)]),
             "sync" => crate::i18n::t("files.sync_disallowed", &[("name", label)]),
             _ => crate::i18n::t("files.shared", &[("name", label)]),
         }),
+    };
+    // ⭐ **Sharing to sync IS joining, from this side** (`DESIGN-2026-11-27-s` §3 row 1):
+    // a share with versions on makes each of its peers a member this peer pulls the
+    // folder from, by this person's act and no other. The member records follow
+    // the share that was written: on with versions, off without, gone with the peer.
+    let member = |remote: &str| entity_browser_files_host::members::member_path(peer_id, folder_id, remote);
+    match &decided {
+        Ok(FolderShare::Publish(share)) if share.versions => {
+            for remote in share.grantees() {
+                writer.put(member(remote), entity_browser_files_host::members::member_entity());
+            }
+            if verb == "drop" {
+                writer.remove(member(grantee));
+            }
+        }
+        Ok(FolderShare::Publish(share)) => {
+            for remote in share.grantees() {
+                writer.remove(member(remote));
+            }
+            if verb == "drop" {
+                writer.remove(member(grantee));
+            }
+        }
+        Ok(FolderShare::Withdraw) => writer.remove(member(grantee)),
+        Err(_) => {}
     }
+    said
 }
 
 /// What one folder-share press writes over the row as it is now.
@@ -2545,14 +2619,7 @@ impl WindowView for FilesWindow {
             shared::KEEP_EVENT => self.keep_shared(peers, value),
             shared::SYNC_NOW_EVENT => self.sync_now(peers, value),
             shared::TAKE_ANYWAY_EVENT => self.sync_now_with(peers, value, crate::domain::files::folder_sync::Hold::TakeAnyway),
-            shared::STOP_KEEP_EVENT => {
-                if let Some(writer) = peers.writer_handle_for(&self.peer_id) {
-                    crate::domain::files::folder_sync::stop_keeping(&writer, &self.peer_id, value);
-                    // `B-176`: said once the stop is on disk, as every other
-                    // write this window acknowledges; `say` claimed it at once.
-                    self.say_saved(peers, crate::i18n::t("files.stopped_keeping", &[]));
-                }
-            }
+            shared::STOP_KEEP_EVENT => self.stop_syncing(peers, value),
             shared::RESOLVE_EVENT => self.resolve_conflict(peers, value),
             shared::COMPARE_EVENT => self.compare_conflict(peers, value),
             shared::KEEP_BOTH_RULE_EVENT => self.set_keep_both(peers, value),

@@ -191,6 +191,13 @@ pub fn folder_prefix(peer_id: &str, folder_id: &str) -> String {
     format!("/{peer_id}/files/{folder_id}/")
 }
 
+/// `/{peer}/system/revision/{ph}/head` — where a versioned prefix's head is
+/// (`EXTENSION-REVISION` §3.1), for an absolute prefix `/{peer}/…/`. The path a
+/// standing follow subscribes to (FILES F-11's realization row).
+pub fn revision_head_path(peer_id: &str, absolute_prefix: &str) -> String {
+    format!("/{peer_id}/system/revision/{}/head", entity_revision::prefix_hash(absolute_prefix))
+}
+
 /// `/{peer_id}/files/{id}/.folder` — where the label lives. **Inside the
 /// prefix, so it travels with the folder** (F-1).
 pub fn folder_record_path(peer_id: &str, folder_id: &str) -> String {
@@ -1160,8 +1167,7 @@ const PULL_HISTORY_DEPTH: usize = 1000;
 /// The folder's head version hash, in full ([`folder_head`] is its log form).
 async fn folder_head_hash(dispatch: &DispatchHandle, folder_id: &str) -> Option<entity_hash::Hash> {
     let me = dispatch.local_peer_id();
-    let ph = entity_revision::prefix_hash(&folder_prefix(&me, folder_id));
-    read_own_entity(dispatch, &format!("/{me}/system/revision/{ph}/head")).await.ok().flatten().map(|e| e.content_hash)
+    read_own_entity(dispatch, &revision_head_path(&me, &folder_prefix(&me, folder_id))).await.ok().flatten().map(|e| e.content_hash)
 }
 
 pub async fn folder_head(dispatch: &DispatchHandle, folder_id: &str) -> Option<String> {
@@ -1326,9 +1332,6 @@ pub struct SharedFolder {
     pub label: String,
     /// Does the share carry the folder's versions (F-12)?
     pub versions: bool,
-    /// The sharer's claim that this is its kept copy of somebody's folder
-    /// ([`crate::share::Share::copy_of`]). A claim, never a fact on its own.
-    pub copy_of: Option<crate::share::CopyOf>,
     /// The sharer has conflicts open on it ([`crate::share::Share::unsettled`]).
     pub unsettled: bool,
 }
@@ -1373,7 +1376,6 @@ pub async fn folders_shared_with(
             folder_id: folder_id.to_string(),
             label: share.title.clone(),
             versions: share.versions,
-            copy_of: share.copy_of.clone(),
             unsettled: share.unsettled,
         });
     }

@@ -91,15 +91,55 @@ pub struct KeepBothView {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeptView {
     pub folder_id: String,
-    /// What to call the peer it follows.
+    /// What to call the peers it follows, every member joined.
     pub from_name: String,
-    /// The last recorded sync; `None` before the first one lands.
-    pub status: Option<crate::domain::files::folder_sync::Status>,
+    /// ⭐ Each member's last recorded sync, one per member this peer pulls from
+    /// (`B-216` item 2): the folder is current with one and away from another,
+    /// and only a line per member can say which.
+    pub members: Vec<MemberSync>,
     pub syncing: bool,
     /// Files changed on both peers, waiting for the person.
     pub conflicts: Vec<crate::domain::files::folder_sync::Conflict>,
     /// The one conflict being compared, if the person asked (`B-136`).
     pub compare: Option<CompareView>,
+}
+
+/// One member of a kept folder, as its line draws it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemberSync {
+    pub peer_id: String,
+    pub name: String,
+    /// The last recorded sync with this member; `None` before the first lands.
+    pub status: Option<crate::domain::files::folder_sync::Status>,
+}
+
+impl MemberSync {
+    /// The one word a line, and a gate, says about this member.
+    pub fn state(&self) -> &'static str {
+        match &self.status {
+            None => "none",
+            // Held before the folder ever landed is still waiting, not missing,
+            // when every file it lists is here.
+            Some(s) if s.waiting && s.missing.is_empty() => "waiting",
+            Some(s) if !s.kept => "missing",
+            // Reached, and nothing to pull: not a network fault (`B-214`).
+            Some(s) if !s.current && s.unversioned => "unversioned",
+            Some(s) if !s.current => "away",
+            Some(_) => "current",
+        }
+    }
+}
+
+impl KeptView {
+    /// The folder's one word, from its members'. ⛔ **`missing` and `waiting`
+    /// win**: bytes not on this peer, or a member holding us, is the folder's
+    /// fact whoever reported it. Then **`current` if any member is**: what is
+    /// here is level with someone. Then `unversioned`, a member that answered
+    /// with nothing to pull; `away` only when no member answered.
+    pub fn state(&self) -> &'static str {
+        let states: Vec<&str> = self.members.iter().map(MemberSync::state).collect();
+        ["missing", "waiting", "current", "unversioned", "away"].into_iter().find(|s| states.contains(s)).unwrap_or("none")
+    }
 }
 
 /// A conflict being compared, and what reading both versions found.
@@ -293,4 +333,56 @@ pub struct Browse {
     pub can_drop_here: bool,
     /// ⭐ `B-148`: the upload running now, for its progress line and *Stop*.
     pub upload: Option<super::upload::Progress>,
+}
+
+#[cfg(test)]
+mod kept_state_tests {
+    use super::{KeptView, MemberSync};
+    use crate::domain::files::folder_sync::Status;
+
+    fn member(peer: &str, status: Option<Status>) -> MemberSync {
+        MemberSync { peer_id: peer.into(), name: peer.into(), status }
+    }
+    fn kept(members: Vec<MemberSync>) -> KeptView {
+        KeptView { folder_id: "f".into(), from_name: String::new(), members, syncing: false, conflicts: vec![], compare: None }
+    }
+    const CURRENT: Status =
+        Status { kept: true, current: true, landed: true, files: 1, held: 1, missing: vec![], why: None, waiting: false, unversioned: false };
+
+    /// ⭐ `B-216` item 2: one member away and one current is a folder level with
+    /// someone, and the away member keeps its own word on its own line.
+    #[test]
+    fn a_folder_current_with_one_member_and_away_from_another_reads_current_and_says_which() {
+        let away = Status { current: false, why: Some("unreachable".into()), ..CURRENT };
+        let v = kept(vec![member("x", Some(CURRENT)), member("y", Some(away))]);
+        assert_eq!(v.state(), "current");
+        assert_eq!(v.members.iter().map(MemberSync::state).collect::<Vec<_>>(), ["current", "away"]);
+    }
+
+    #[test]
+    fn bytes_not_here_or_a_member_holding_us_is_the_folders_word_whoever_reported_it() {
+        let missing = Status { kept: false, held: 0, missing: vec!["a.md".into()], ..CURRENT };
+        assert_eq!(kept(vec![member("x", Some(CURRENT)), member("y", Some(missing))]).state(), "missing");
+        let waiting = Status { waiting: true, ..CURRENT };
+        assert_eq!(kept(vec![member("x", Some(CURRENT)), member("y", Some(waiting))]).state(), "waiting");
+    }
+
+    /// ⭐ `B-214`: a member reached with versions off is not *away*, and a folder
+    /// current with another member is still current.
+    #[test]
+    fn a_member_with_versions_off_is_unversioned_never_away() {
+        let off = Status { current: false, unversioned: true, ..CURRENT };
+        assert_eq!(member("x", Some(off.clone())).state(), "unversioned");
+        assert_eq!(kept(vec![member("x", Some(off.clone()))]).state(), "unversioned");
+        let away = Status { current: false, ..CURRENT };
+        assert_eq!(kept(vec![member("x", Some(off.clone())), member("y", Some(away))]).state(), "unversioned");
+        assert_eq!(kept(vec![member("x", Some(off)), member("y", Some(CURRENT))]).state(), "current");
+    }
+
+    #[test]
+    fn away_only_when_no_member_answered_and_none_before_any_sync() {
+        let away = Status { current: false, ..CURRENT };
+        assert_eq!(kept(vec![member("x", Some(away.clone())), member("y", None)]).state(), "away");
+        assert_eq!(kept(vec![member("x", None)]).state(), "none");
+    }
 }

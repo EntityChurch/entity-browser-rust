@@ -399,23 +399,6 @@ pub struct Share {
     /// day** — `EXTENSION-HISTORY` is a different extension and F-12's own
     /// subject is REVISION's version DAG (`A-139`).
     pub versions: bool,
-    /// ⭐ **This folder is the sharer's kept copy of `peer`'s folder `folder`** —
-    /// the second direction of a sync (`crate::folder_sync`'s *follow back*).
-    ///
-    /// A follower that keeps a folder shares its copy back to the owner, and
-    /// this field is how the owner knows which of **its** folders the copy is
-    /// of, since a kept folder has a new id (`B-114`). It is the sharer's
-    /// **claim**, and is treated as one: the owner follows it only when the
-    /// folder it names is the owner's own and the owner shares that folder
-    /// with this sharer **with versions** — the owner's own consent, read from
-    /// the owner's own records (`folder_sync::follow_back_for`).
-    ///
-    /// ⚠ **Provisionally named, like [`Self::versions`] was** — not in
-    /// `APP-CONVENTION-SHARE`; routed to arch as an amendment. Absent on the
-    /// wire when `None`, and a malformed value decodes to `None`: the
-    /// fail-closed reading is *not a copy of anything*, which makes the owner
-    /// follow nothing.
-    pub copy_of: Option<CopyOf>,
     /// ⭐ **The sharer has conflicts open on this folder** — its head holds
     /// placeholders a person has not settled yet, so a follower must not take it
     /// as settled (`B-136` §3, arch `A-146`).
@@ -424,19 +407,12 @@ pub struct Share {
     /// with open conflicts travels exactly like a settled one: a follower
     /// fast-forwards onto the placeholder and is never told. Until arch rules on
     /// how a version says so, the sharer says it here and a follower holds its
-    /// pull while it is set ([`crate::folder_sync::sync`]).
+    /// pull while it is set ([`crate::folder_sync::sync_member`]).
     ///
-    /// ⚠ **Provisional, like [`Self::copy_of`].** Emitted only when `true`;
+    /// ⚠ **Provisional.** Emitted only when `true`;
     /// absent or anything but `true` decodes to `false` — the hold is a courtesy
     /// a malformed record cannot turn into a stall.
     pub unsettled: bool,
-}
-
-/// [`Share::copy_of`]: whose folder a shared folder is the kept copy of.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CopyOf {
-    pub peer: String,
-    pub folder: String,
 }
 
 impl Share {
@@ -608,11 +584,24 @@ impl Share {
         // and the granter's to bound. ⇒ **direction, not ruled** — routed to
         // arch as `A-130`, with the alternative named: a separate *follow*
         // grant, if arch wants *may read* and *may watch* to be two decisions.
+        //
+        // ⭐ **And the prefix's HEAD, when versions are shared.** FILES F-12 grants the
+        // watch *"over the same prefix"*, and F-11's realization row runs a standing
+        // follow by `subscribe` *"on the other side's `system/revision/{H}/head`"*, which
+        // is outside it. A share granting F-12 alone refused F-11's follow: measured,
+        // `entity-workbench-go`'s `folder follow` against ours answered `403
+        // capability_denied` (`crossimpl_workbench_folder`). A head discloses only
+        // *when* the folder changed, F-12's own reason a read grant includes the watch,
+        // and only one prefix's head is named, never `system/revision/*`.
         let subscription = match &self.target {
             ShareTarget::Blob(_) => tree.clone(),
             ShareTarget::Prefix(p) => {
                 let p = if p.ends_with('/') { p.clone() } else { format!("{p}/") };
-                vec![format!("{p}*")]
+                let mut watched = vec![format!("{p}*")];
+                if self.versions {
+                    watched.push(crate::person_files::revision_head_path(owner, &p));
+                }
+                watched
             }
         };
 
@@ -781,7 +770,6 @@ impl Share {
             size: Some(offer.size),
             from: offer.from.clone(),
             versions: false, // F-12: the person's act; default NO
-            copy_of: None,
             unsettled: false,
         }
     }
@@ -836,7 +824,6 @@ impl Share {
             from: owner.to_string(),
             // F-12: the person's act, so the default is NO.
             versions: false,
-            copy_of: None,
             unsettled: false,
         }
     }
@@ -905,7 +892,6 @@ impl Share {
             from: owner.to_string(),
             // F-12: the person's act, so the default is NO.
             versions: false,
-            copy_of: None,
             unsettled: false,
         }
     }
@@ -927,12 +913,6 @@ impl Share {
     /// a builder and not a policy, and why `B-103` still owns the row.
     pub fn with_versions(&self, versions: bool) -> Share {
         Share { versions, ..self.clone() }
-    }
-
-    /// The same share, claiming to be the kept copy of `peer`'s `folder`
-    /// ([`Self::copy_of`]).
-    pub fn with_copy_of(&self, peer: &str, folder: &str) -> Share {
-        Share { copy_of: Some(CopyOf { peer: peer.to_string(), folder: folder.to_string() }), ..self.clone() }
     }
 
     /// The same share, saying whether the sharer has conflicts open on it
@@ -1036,7 +1016,6 @@ impl Share {
             from: owner.to_string(),
             // F-12: the person's act, so the default is NO.
             versions: false,
-            copy_of: None,
             unsettled: false,
         }
     }
@@ -1075,7 +1054,6 @@ impl Share {
             from: owner.to_string(),
             // F-12: the person's act, so the default is NO.
             versions: false,
-            copy_of: None,
             unsettled: false,
         }
     }
@@ -1126,22 +1104,4 @@ pub fn listed_share_id<'p>(prefix: &str, path: &'p str) -> Option<&'p str> {
 /// reshuffles under the cursor when one is added.
 pub fn sort_shares(shares: &mut [Share]) {
     shares.sort_by(|a, b| a.title.cmp(&b.title).then(a.id().cmp(&b.id())));
-}
-
-/// ⛔ **Our own shares, for SCHEDULING — never for authoring.** A share held and
-/// not read yet is left out with nothing said, so a set read here may be short.
-/// The app's `read_own_shares_settled_or_not` is the reader that says whether it
-/// is, and the reconcile that authors grants reads that one.
-pub fn own_shares(port: &dyn crate::port::FolderPeer, me: &str) -> Vec<Share> {
-    let prefix = entity_browser_convention::app_paths::shares_prefix(entity_browser_convention::app_paths::APP_ID, me);
-    let mut out: Vec<Share> = port
-        .list(&prefix)
-        .into_iter()
-        .filter_map(|entry| {
-            listed_share_id(&prefix, &entry.path)?;
-            share_at(&entry.path, &port.read(&entry.path).entity()?, me)
-        })
-        .collect();
-    sort_shares(&mut out);
-    out
 }

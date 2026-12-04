@@ -376,9 +376,12 @@ protocol. **Read it there; it is tier-0 and already loaded.** What stays below i
   `docs/status/` predate the `docs/outbox/` split and **stay there**. New packets go to
   `docs/outbox/`.
 - ⛔⛔ **The watermark is not only their outbox — `docs/maps/` is where arch assigns OWNERS.**
-  `B-209`: five scrupulous outbox watermarks on the arch tracker, **zero reads of `docs/maps/`
-  ever**, and `MAP-RUNNING-THINGS…` had already framed the bundling question with three options and
-  our name on it while four designs answered it from scratch. **Carry a second watermark line.**
+  `B-209`: five scrupulous outbox watermarks, **zero reads of `docs/maps/` ever**, and a map had
+  already framed a question four of our designs answered from scratch. **Carry a second watermark
+  line** — ⛔ **and a watermark is NOT a read: a diff-based one goes green while the map of your own
+  area sits unread.** Before designing or routing in an area, **read their map OF IT, in full, once**;
+  carry the unread list as a debt with a count (11-28 (i): `A-28h-6` re-filed 17 days late, and the
+  red it chased was a declared cut). Both halves: `memory/cross-repo-routing-and-claims`.
 
 **What a held packet costs, why an ask id is not unique across seats, and the lockfile a path
 dep resolved against another seat's uncommitted edit:**

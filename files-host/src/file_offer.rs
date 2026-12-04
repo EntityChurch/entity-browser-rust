@@ -986,6 +986,13 @@ pub fn is_not_served(why: &str) -> bool {
     why.contains("status 404") || why.contains(NOT_SERVED)
 }
 
+/// Did the holder refuse us its byte road — `403`, a permission? Under a grant
+/// minted before the holder served `app/files`, that is the kernel's §3 filter
+/// having dropped the entry, and a renew is what brings it (`folder_sync`).
+pub fn is_refused(why: &str) -> bool {
+    why.contains("status 403")
+}
+
 pub async fn hold_into(
     dispatch: &DispatchHandle,
     source: Holder<'_>,

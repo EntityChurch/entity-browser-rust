@@ -775,6 +775,7 @@ dependencies = [
  "entity-hash",
  "entity-local-files",
  "entity-sdk",
+ "tracing",
 ]
 
 [[package]]

@@ -100,9 +100,9 @@ struct BackendPeerRuntime {
     /// the SDK reclaims its own previous registration on the next boot
     /// (`register_handler.rs`); `tests/app_files_on_b.rs` kills one to check.
     _files_handler: entity_sdk::register_handler::RegisteredHandler,
-    /// `app/folder-sync`, the keep call (`entity_browser_files_host::keep_handler`). Held as
+    /// `app/folder-sync`, the join call (`entity_browser_files_host::join_handler`). Held as
     /// `app/files` is, for the same reason.
-    _keep_handler: entity_sdk::register_handler::RegisteredHandler,
+    _join_handler: entity_sdk::register_handler::RegisteredHandler,
 }
 
 /// A backend peer managed by the Tauri process.
@@ -647,8 +647,8 @@ async fn start_backend_peer(
         .await
         .map_err(|e| format!("Failed to install app/files on the backend peer: {e}"))?;
     // `app/folder-sync`, for the same reason and in the same place: the call a
-    // peer makes to ask B to keep a folder (`entity_browser_files_host::keep_handler`).
-    let keep_handler = entity_browser_files_host::keep_handler::install_on(&ctx)
+    // peer makes to ask B to join a folder (`entity_browser_files_host::join_handler`).
+    let join_handler = entity_browser_files_host::join_handler::install_on(&ctx)
         .await
         .map_err(|e| format!("Failed to install app/folder-sync on the backend peer: {e}"))?;
 
@@ -782,7 +782,7 @@ async fn start_backend_peer(
             port_map,
             duty,
             _files_handler: files_handler,
-            _keep_handler: keep_handler,
+            _join_handler: join_handler,
         });
     }
 
@@ -1519,8 +1519,7 @@ impl Backend {
     }
 
     /// ⛔ **A gate's road into a running B's own tree — never the product's.**
-    /// A test plays the window's part (S4.3: writing the keep record into B's
-    /// tree) through this until that road exists. `test-rig` is enabled by this
+    /// A test plays a person's part at B (writing B's own records) through this. `test-rig` is enabled by this
     /// crate's own dev-dependency and by nothing else (`dispatch/`'s precedent).
     #[cfg(feature = "test-rig")]
     pub fn peer_context_for_test(&self, peer_id: &str) -> Option<Arc<PeerContext>> {

@@ -51,10 +51,10 @@ use entity_types::TYPE_CAP_POLICY_ENTRY;
 ///   returned `403 scope_exceeds_authority`). Keep it the union of the profiles
 ///   `src/adapters/desktop/backend_auth.rs::grants` can author; see the entry's own comment for
 ///   why `Trusted` is excluded.
-/// - **ask B to keep a folder** — handler `app/folder-sync`, op `keep`, over B's
-///   keep records (B's own body writes the record), plus `system/tree` `get`
-///   over the same records and over its folder-sync status
-///   (`DESIGN-2026-11-27-j` §7b): the window asks, B keeps it and reports back.
+/// - **ask B to join a folder** — handler `app/folder-sync`, op `join`, over B's
+///   member records (B's own body writes them), plus `system/tree` `get` over the
+///   same records and over its folder-sync status (`DESIGN-2026-11-27-s` §4): the
+///   window asks, B joins and reports back.
 fn build_manager_grant_entity(backend_pid: &str, manager_pid: &str) -> Result<Entity, String> {
     let scoped = |p: &str| format!("/{}/{}", backend_pid, p);
     let observe = vec![
@@ -149,22 +149,22 @@ fn build_manager_grant_entity(backend_pid: &str, manager_pid: &str) -> Result<En
             constraints: None,
             allowances: None,
         },
-        // ⭐ **ASK B TO KEEP A FOLDER: a call, and B writes its own record**
-        // (`DESIGN-2026-11-27-j` §7b Q-A mechanism 2, `entity_browser_files_host::keep_handler`;
-        // it replaces S4.3's `system/tree` `put` here). `keep` names the keep
-        // records and nothing beside them, so the window can ask for a folder
+        // ⭐ **ASK B TO JOIN A FOLDER: a call, and B writes its own records**
+        // (`DESIGN-2026-11-27-s` §4, `entity_browser_files_host::join_handler`; it
+        // replaces S4.3's `system/tree` `put` here). `join` names B's member
+        // records and nothing beside them, so the window can ask for a pairing
         // and cannot write anything in B's tree itself. `get` on the same
         // records and on the status B writes after each sync is the read-back.
-        // Whose folder B may then pull is still the OWNER's grant to B: this
-        // confers no reach into anyone else's tree.
+        // Whose folder B may then pull is still the other member's grant to B:
+        // this confers no reach into anyone else's tree.
         GrantEntry {
             readable: true,
-            handlers: PathScope::new(vec![entity_browser_files_host::keep_handler::PATTERN.into()]),
+            handlers: PathScope::new(vec![entity_browser_files_host::join_handler::PATTERN.into()]),
             resources: PathScope::new(vec![format!(
                 "{}*",
-                entity_browser_convention::app_paths::kept_folders_prefix(entity_browser_convention::app_paths::APP_ID, backend_pid)
+                entity_browser_convention::app_paths::folder_members_prefix(entity_browser_convention::app_paths::APP_ID, backend_pid)
             )]),
-            operations: IdScope::new(vec![entity_browser_files_host::keep_handler::KEEP.into()]),
+            operations: IdScope::new(vec![entity_browser_files_host::join_handler::JOIN.into()]),
             peers: None,
             constraints: None,
             allowances: None,
@@ -174,7 +174,7 @@ fn build_manager_grant_entity(backend_pid: &str, manager_pid: &str) -> Result<En
             handlers: PathScope::new(vec!["system/tree".into()]),
             resources: PathScope::new(vec![format!(
                 "{}*",
-                entity_browser_convention::app_paths::kept_folders_prefix(entity_browser_convention::app_paths::APP_ID, backend_pid)
+                entity_browser_convention::app_paths::folder_members_prefix(entity_browser_convention::app_paths::APP_ID, backend_pid)
             )]),
             operations: IdScope::new(vec!["get".into()]),
             peers: None,
@@ -304,12 +304,12 @@ mod tests {
     fn grants_round_trip_through_kernel_decoder() {
         let e = build_manager_grant_entity("BPID", "SPID").unwrap();
         let grants = decode_grants(&e);
-        assert_eq!(grants.len(), 7, "read, subscribe, author, delegable, ask-to-keep, keep read-back, keep status");
+        assert_eq!(grants.len(), 7, "read, subscribe, author, delegable, ask-to-join, members read-back, join status");
     }
 
     /// §7b: the manager holds NO `system/tree` write anywhere in B's tree. It
-    /// asks B to keep a folder by calling `app/folder-sync:keep`, scoped to the
-    /// keep records, and B's own body writes the record.
+    /// asks B to join a folder by calling `app/folder-sync:join`, scoped to B's
+    /// member records, and B's own body writes them.
     #[test]
     fn the_manager_writes_nothing_in_b_s_tree_and_asks_by_a_call() {
         let e = build_manager_grant_entity("BPID", "SPID").unwrap();
@@ -319,13 +319,13 @@ mod tests {
             .filter(|g| g.handlers.include.contains(&"system/tree".to_string()) && g.operations.include.contains(&"put".to_string()))
             .count();
         assert_eq!(tree_puts, 0, "the manager holds a system/tree put on B");
-        let keeps: Vec<_> = grants
+        let joins: Vec<_> = grants
             .iter()
-            .filter(|g| g.handlers.include.contains(&entity_browser_files_host::keep_handler::PATTERN.to_string()))
+            .filter(|g| g.handlers.include.contains(&entity_browser_files_host::join_handler::PATTERN.to_string()))
             .collect();
-        assert_eq!(keeps.len(), 1, "one entry carries the keep call");
-        assert_eq!(keeps[0].operations.include, vec![entity_browser_files_host::keep_handler::KEEP.to_string()]);
-        assert_eq!(keeps[0].resources.include, vec!["/BPID/app/entity-browser/kept-folders/*".to_string()]);
+        assert_eq!(joins.len(), 1, "one entry carries the join call");
+        assert_eq!(joins[0].operations.include, vec![entity_browser_files_host::join_handler::JOIN.to_string()]);
+        assert_eq!(joins[0].resources.include, vec!["/BPID/app/entity-browser/folder-members/*".to_string()]);
     }
 
     /// ⭐ **S-15 rule 1, as a native test: the manager must HOLD everything it

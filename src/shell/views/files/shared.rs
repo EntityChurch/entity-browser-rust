@@ -152,7 +152,7 @@ mod tests {
     use super::*;
 
     fn folder(owner: &str, id: &str, label: &str) -> SharedFolder {
-        SharedFolder { owner: owner.into(), folder_id: id.into(), label: label.into(), versions: false, copy_of: None, unsettled: false }
+        SharedFolder { owner: owner.into(), folder_id: id.into(), label: label.into(), versions: false, unsettled: false }
     }
 
     #[test]

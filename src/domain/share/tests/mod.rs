@@ -58,7 +58,6 @@ fn file_share() -> Share {
         size: Some(4096),
         from: ME.to_string(),
         versions: false, // F-12: the person's act; default NO
-        copy_of: None,
         unsettled: false,
     }
 }
@@ -74,7 +73,6 @@ fn site_share() -> Share {
         size: None,
         from: ME.to_string(),
         versions: false, // F-12: the person's act; default NO
-        copy_of: None,
         unsettled: false,
     }
 }
@@ -812,6 +810,31 @@ fn a_grant_is_read_only_and_the_set_names_every_handler_it_needs() {
                 g.handlers.include
             );
         }
+    }
+}
+
+/// **FILES A12-2 (`FILES-FOLLOW-ON-THE-HEAD`):** the follower's watch is on the
+/// head `system/revision/{H}/head`, and only inside the versions grant. A share
+/// with versions names that one path (never `system/revision/*`); a share
+/// without them does not get the head watch at all.
+#[test]
+fn the_head_watch_is_granted_with_versions_and_only_with_them() {
+    let id = crate::domain::files::person_files::mint_folder_id();
+    let prefix = crate::domain::files::person_files::folder_prefix("MEPID", &id);
+    let head = crate::domain::files::person_files::revision_head_path("MEPID", &prefix);
+    let watched = |s: &Share| -> Vec<String> {
+        s.grants("MEPID")
+            .into_iter()
+            .filter(|g| g.handlers.include == vec!["system/subscription".to_string()])
+            .flat_map(|g| g.resources.include)
+            .collect()
+    };
+    let plain = Share::folder("MEPID", &id, "F", Vec::new(), 1);
+    let with = plain.with_versions(true);
+    assert!(watched(&with).contains(&head), "a versioned share must grant the head watch {head}: {:?}", watched(&with));
+    assert!(!watched(&plain).contains(&head), "an unversioned share granted the head watch: {:?}", watched(&plain));
+    for r in watched(&with) {
+        assert!(r == head || !r.contains("system/revision"), "the head watch is the one revision path, never a wildcard: {r}");
     }
 }
 

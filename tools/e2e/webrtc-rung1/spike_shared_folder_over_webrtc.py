@@ -91,6 +91,14 @@ WITHDRAW = "" if WITHDRAW == "0" else WITHDRAW
 # twice). Chromium stops them: falsified at (383f9cc2, ef620b9) by unarming the
 # clock (`start.rs`), and exactly this one check went red.
 SYNC_HIDDEN = os.environ.get("SYNC_HIDDEN", "").strip() not in ("", "0")
+# ⭐ SOAK_ROUNDS=N (arch `-28-h` A-28h-5, the accumulation smoke test): after B
+# keeps A's folder (9), N rounds of SOAK_FILES new files AND one rewritten file
+# on EACH side, at once. Each round records how long both took to hold every
+# file (unpressed first, then Sync now) and samples both pages: wasm, in use,
+# peak, the store, and the subscription registry. The shape over the rounds is
+# the result: a count that climbs and does not come back is the finding.
+SOAK_ROUNDS = int(os.environ.get("SOAK_ROUNDS", "0") or 0)
+SOAK_FILES = int(os.environ.get("SOAK_FILES", "5") or 5)
 LATE = "after.bin"
 # Several files just under the 16 MiB ceiling, picked at once: one alone syncs in
 # under a second on the rig's link, and the cut then lands AFTER the sync
@@ -796,7 +804,9 @@ def sync_phases(checks, sa, sb, pa, pb, folder_id):
     click(B_BASE, sb, '[data-chip="my-files"]')
     kept_id = poll(lambda: ex(B_BASE, sb, FOLDER_PATH, [FOLDER]), 30)
     print(f"  B's own folder id for {FOLDER!r}: {kept_id}  (A's is {folder_id})")
-    checks["the kept folder is in B's My files, under a NEW id (B-114)"] = bool(kept_id) and kept_id != folder_id
+    # FILES A6-1/A7-1: one folder, the SAME id at every member (the copy model's
+    # new id, B-114, is retired with it -- DESIGN-2026-11-27-s).
+    checks["the folder is in B's My files, under A's own id (A7-1)"] = bool(kept_id) and kept_id == folder_id
     if not kept_id:
         return report(checks, sa, sb)
     click(B_BASE, sb, f'[data-field="files-folder"][data-folder-path="{kept_id}"]')
@@ -805,6 +815,9 @@ def sync_phases(checks, sa, sb, pa, pb, folder_id):
     checks["B's folder is kept and current, with A's file in it"] = bool(current)
     if SYNC_HIDDEN:
         return sync_hidden_phase(checks, sa, sb)
+    if SOAK_ROUNDS:
+        soak_phase(checks, sa, sb, pa, pb)
+        return report(checks, sa, sb)
 
     # ── 10. A adds a file; B syncs ───────────────────────────────────
     print(f"\n── 10. A adds {NOTE}; B syncs ──────────────────")
@@ -951,6 +964,95 @@ def sync_phases(checks, sa, sb, pa, pb, folder_id):
         print(f"  save {BIG2} with A gone: {big_out!r}")
         checks[f"B saves {BIG2} with A gone — the sync its reload cut finished"] = big_out == "saved"
     return report(checks, None, sb)  # A's session was deleted above
+
+
+MONITOR = meet._windows("System Monitor") + (
+    "const w=out.length?out[out.length-1]:null;if(!w)return null;"
+    "const f=k=>{const e=w.querySelector('[data-field=\"'+k+'\"]');return e?Number(e.getAttribute('data-value')):null;};"
+    "return {wasm:f('monitor-wasm'),in_use:f('monitor-wasm-in-use'),peak:f('monitor-wasm-peak'),"
+    "resident:f('monitor-store-resident'),on_disk:f('monitor-store-on-disk'),pending:f('monitor-store-pending')};")
+
+
+def subscription_count(base, sid, pid):
+    """The extension's registry at this peer (`/{pid}/system/subscription/`),
+    counted off the Shell's own `ls` — one path per line."""
+    before = ex(base, sid, meet.SHELL_TEXT) or ""
+    meet.run_until(base, sid, f"ls /{pid}/system/subscription/", lambda: len(ex(base, sid, meet.SHELL_TEXT) or "") > len(before), tries=5)
+    time.sleep(0.5)
+    said = (ex(base, sid, meet.SHELL_TEXT) or "")[len(before):]
+    if "(empty:" in said:
+        return 0
+    # Every non-blank line but the echoed command: `ls_op` prints one entry per
+    # line. The first call prints what it counted, so the parse is checkable.
+    # The listing prints the prefix itself first: an entry is a line with an id
+    # after `system/subscription/` (measured 2026-11-28: the header was counted).
+    lines = [l for l in said.splitlines() if "ls /" not in l and l.strip().split("system/subscription/", 1)[-1:] != [""]
+             and "system/subscription/" in l]
+    if not SUB_LS_SEEN:
+        SUB_LS_SEEN.append(1)
+        print("    (subscription ls, raw: " + " | ".join(l.strip()[:90] for l in lines[:4]) + (" …)" if len(lines) > 4 else ")"))
+    return len(lines)
+
+
+SUB_LS_SEEN = []
+
+
+def soak_phase(checks, sa, sb, pa, pb):
+    print(f"\n── SOAK: {SOAK_ROUNDS} rounds × {SOAK_FILES} new + 1 rewritten file, each side ──")
+    for base, sid in ((A_BASE, sa), (B_BASE, sb)):
+        ex(base, sid, meet.spawn_script("System Monitor"))
+    poll(lambda: ex(A_BASE, sa, MONITOR) and ex(B_BASE, sb, MONITOR), 30)
+    mib = lambda b: "—" if b is None else f"{b / 1048576:.1f}"
+    rows, ok = [], True
+
+    expected = set()
+
+    def names_on(base, sid):
+        return set((ex(base, sid, ROWS_WITH, ["soak-"]) or {}).keys())
+
+    def sample(r, took, pressed):
+        for lbl, base, sid, pid in (("A", A_BASE, sa, pa), ("B", B_BASE, sb, pb)):
+            m = ex(base, sid, MONITOR) or {}
+            subs = subscription_count(base, sid, pid)
+            extras = sorted(names_on(base, sid) - expected)
+            extra = len(extras)
+            if extras and r == SOAK_ROUNDS:
+                print(f"    {lbl} extra rows (last round): {extras[:8]}{' …' if len(extras) > 8 else ''}")
+            rows.append((r, lbl, m, subs))
+            print(f"  round {r:>3} {lbl}: converged {took}{' (pressed)' if pressed else ''}  wasm {mib(m.get('wasm'))}  in use "
+                  f"{mib(m.get('in_use'))} (peak {mib(m.get('peak'))})  store {mib(m.get('resident'))} / disk {mib(m.get('on_disk'))}"
+                  f"  pending {m.get('pending')}  subscriptions {subs}  extra rows {extra}", flush=True)
+
+    sample(0, "-", False)
+    for r in range(1, SOAK_ROUNDS + 1):
+        names = {s: [f"soak-{s}-{r:03d}-{k:02d}.txt" for k in range(SOAK_FILES)] + [f"soak-{s}-edited.txt"] for s in "ab"}
+        for s, base, sid in (("a", A_BASE, sa), ("b", B_BASE, sb)):
+            poll(lambda: ex(base, sid, ADD_MANY, [names[s], r]) == "sent", 20)
+        expected.update(names["a"] + names["b"])
+        # EVERY expected name on both sides — a count by prefix passed early
+        # once copies appeared (measured 2026-11-28: 0.2 s from round 12).
+        both = lambda: all(expected <= names_on(base, sid) for base, sid in ((A_BASE, sa), (B_BASE, sb)))
+        t0 = time.time()
+        got = poll(both, 60, every=1)
+        pressed = False
+        if not got:
+            pressed = True
+            got = sync_until(A_BASE, sa, both, budget=60, label=f"round {r} A") and sync_until(B_BASE, sb, both, budget=60, label=f"round {r} B")
+        took = f"{time.time() - t0:.1f}s" if got else "NOT"
+        ok = ok and bool(got)
+        sample(r, took, pressed)
+    time.sleep(20)
+    sample("settled", "-", False)
+    checks[f"every soak round converged on both sides ({SOAK_ROUNDS} × {SOAK_FILES}+1 each way)"] = ok
+
+    # The shape, not one figure: first sample vs last, per side.
+    print("\n  shape (round 0 → settled):")
+    for lbl in "AB":
+        mine = [x for x in rows if x[1] == lbl]
+        a, z = mine[0], mine[-1]
+        print(f"    {lbl}: in use {mib(a[2].get('in_use'))} → {mib(z[2].get('in_use'))} MiB · store "
+              f"{mib(a[2].get('resident'))} → {mib(z[2].get('resident'))} MiB · subscriptions {a[3]} → {z[3]}"
+              f" (max {max(x[3] for x in mine)})")
 
 
 def sync_hidden_phase(checks, sa, sb):

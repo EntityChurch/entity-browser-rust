@@ -262,7 +262,6 @@ mod tests {
             size: None,
             from: pid.clone(),
             versions: false, // F-12: the person's act; default NO
-            copy_of: None,
             unsettled: false,
         };
         share::publish_share(&writer, &pid, &named).expect("the share encodes");

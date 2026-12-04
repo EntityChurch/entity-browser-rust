@@ -422,7 +422,6 @@ mod live_tests {
             size: None,
             from: owner.to_string(),
             versions: false, // F-12: the person's act; default NO
-            copy_of: None,
             unsettled: false,
         };
         for (key, grants) in crate::domain::share::policy_entries(&[share], owner, &[]) {

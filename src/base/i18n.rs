@@ -813,6 +813,7 @@ pub const EN: &[(&str, Message)] = &[
     ("files.kept_status_none", Message::Simple("Not synced yet.")),
     ("files.kept_status_current", Message::Simple("Up to date with {name}. Every file is on this peer.")),
     ("files.kept_status_away", Message::Simple("Every file is on this peer, but the last sync couldn\u{2019}t reach {name}.")),
+    ("files.kept_status_unversioned", Message::Simple("{name} has this folder but hasn\u{2019}t turned on syncing for it, so there is nothing to bring over from them yet.")),
     ("files.kept_status_missing", Message::Simple("Files on this peer: {held} of {files}. Not here yet: {names}")),
     ("files.sync_current", Message::Simple("{name} is up to date with {owner}, and every file is on this peer.")),
     ("files.sync_kept_not_current", Message::Simple("Every file in {name} is on this peer, but {owner} couldn\u{2019}t be reached to check for changes.")),

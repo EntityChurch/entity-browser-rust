@@ -228,3 +228,31 @@ async fn files_three_members_one_file_edited_at_two_keeps_both_on_every_member()
     let hashes: std::collections::BTreeSet<&str> = kept.iter().map(|(_, h)| h.as_str()).collect();
     assert_eq!(hashes.len(), 2, "the two edits are both kept, not one edit twice: {kept:?}");
 }
+
+/// ⭐ **The same change, made apart, is one version** (workbench-go `-28-a`
+/// §4(a)): two members write the same bytes at the same new path from one head,
+/// with no pull between. A version's entry is `{root, sorted parents}`
+/// (`EXTENSION-REVISION` §7.2) and our file record carries nothing per-member, so
+/// both mint the same head and the pull has nothing to do. Core-go measured the
+/// same (`already_in_sync`); measured here 2026-11-28 (d). So `K-70`'s divergence
+/// is not created upstream of the merge.
+#[tokio::test]
+async fn files_two_members_the_same_change_made_apart_mint_one_version() {
+    let (members, id) = three_members(&[("notes.md", b"the notes")]).await;
+    let [a, b, _] = &members;
+    for m in [a, b] {
+        place_bytes(&m.d, &id, "same.txt", b"one change, made twice", None, None, None).await.expect("the same edit apart");
+    }
+    let path = |m: &Member| format!("{}same.txt", folder_prefix(&m.pid, &id));
+    assert_eq!(
+        a.peers.get_entity(&a.pid, &path(a)).map(|e| e.content_hash),
+        b.peers.get_entity(&b.pid, &path(b)).map(|e| e.content_hash),
+        "the same change wrote two different records: something per-member is in the record"
+    );
+    let (ha, hb) = (folder_head(&a.d, &id).await, folder_head(&b.d, &id).await);
+    assert!(ha.is_some(), "no head, so *one version* would be vacuous");
+    assert_eq!(ha, hb, "the same change made apart minted two versions");
+    // B dialed A, so B pulls A (A pulling B would need a renew first).
+    let o = pull(b, a, &id).await;
+    assert!(matches!(&o, PullOutcome::NothingToBringOver { status } if status == "already_in_sync"), "{o:?}");
+}

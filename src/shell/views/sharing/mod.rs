@@ -182,6 +182,16 @@ impl SharingWindow {
         let taken = shares.iter().find(|s| s.id() == share_id);
         let keys = taken.map(|s| crate::domain::share::policy_keys(&s.audience)).unwrap_or_default();
         let publication = taken.is_some_and(|s| matches!(s.audience, Audience::Public));
+        // ⭐ A folder share taken back here ends the syncing it carried: the member
+        // records the File Manager wrote beside it go too (`B-216` item 1).
+        let members: Vec<String> = taken
+            .and_then(|s| match &s.target {
+                crate::domain::share::ShareTarget::Prefix(p) => crate::domain::share::person_folder_id(p, &self.peer_id).map(|folder| {
+                    s.grantees().into_iter().map(|r| entity_browser_files_host::members::member_path(&self.peer_id, folder, r)).collect()
+                }),
+                _ => None,
+            })
+            .unwrap_or_default();
         let rows = Self::rows_of(shares, &self.peer_id);
         let Some(row) = rows.iter().find(|r| r.id == share_id) else {
             // The row is gone — another surface took it back, or the mirror has
@@ -197,6 +207,9 @@ impl SharingWindow {
                 crate::domain::files::file_offer::withdraw_offer_fully(peers, &writer, &self.peer_id, share_id)
             }
             _ => crate::domain::share::withdraw_share(&writer, &self.peer_id, share_id),
+        }
+        for path in members {
+            writer.remove(path);
         }
         // ⛔ Said from the tree, never on the row (`B-176` item 4): until every
         // revoke has answered a connected grantee still reads, so the line is
@@ -337,7 +350,6 @@ mod tests {
             size: None,
             from: ME.into(),
             versions: false, // F-12: the person's act; default NO
-            copy_of: None,
             unsettled: false,
         }
     }
@@ -395,6 +407,51 @@ mod tests {
         new.title = "newer".into();
         let rows = SharingWindow::rows_of(vec![old, new], ME);
         assert_eq!(rows[0].title, "newer");
+    }
+
+    /// ⭐ `B-216` item 1: **the Sharing window's take-back of a folder share
+    /// ends the syncing it carried** — the member record for each grantee goes,
+    /// and a member record of another folder stays. Driven through the window's
+    /// own action, so a refactor of `take_back` cannot drop it unseen.
+    #[tokio::test]
+    async fn taking_a_folder_share_back_here_removes_its_member_records_and_only_its() {
+        use crate::adapters::entity::peers::memory_transport_tests::spawn_peer_on_registry;
+        use entity_browser_files_host::members::{member_entity, member_path};
+        let registry = entity_peer::transport::MemoryTransportRegistry::new();
+        let (peers, me, serve) = spawn_peer_on_registry(registry.clone());
+        let (_other_peers, them, serve_them) = spawn_peer_on_registry(registry);
+        tokio::task::yield_now().await;
+        let d = peers.dispatch_handle(&me).expect("routed");
+        let taken = crate::domain::files::person_files::create_folder(&d, "Trip").await.expect("a folder").id;
+        let kept = crate::domain::files::person_files::create_folder(&d, "Other").await.expect("a folder").id;
+        let share = Share::folder(&me, &taken, "Trip", vec![AudienceMember::direct(&them, T)], T).with_versions(true);
+        let writer = peers.writer_handle_for(&me).expect("a writer");
+        crate::domain::share::publish_share(&writer, &me, &share).expect("encodes");
+        for folder in [&taken, &kept] {
+            d.put(member_path(&me, folder, &them), member_entity()).await.expect("a member record");
+        }
+        let members = || crate::domain::files::folder_sync::members(&peers, &me);
+        for _ in 0..50 {
+            if crate::domain::share::read_own_shares(&peers, &me).iter().any(|s| s.id() == share.id()) {
+                break;
+            }
+            crate::adapters::entity::dispatch_handle::delay_ms(20).await;
+        }
+        assert_eq!(members().len(), 2, "control: both member records are written");
+
+        let mut window = SharingWindow::new(me.clone());
+        window.handle_action(&Action::WindowEvent { window_id: 1, event: TAKE_BACK_EVENT.into(), value: share.id() }, &peers);
+        let mut left = members();
+        for _ in 0..50 {
+            left = members();
+            if left.len() < 2 {
+                break;
+            }
+            crate::adapters::entity::dispatch_handle::delay_ms(20).await;
+        }
+        assert_eq!(left, vec![(kept.clone(), them.clone())], "the take-back left {left:?}");
+        serve.abort();
+        serve_them.abort();
     }
 
     /// The take-back label follows the ACT, not the mechanism: three verbs,

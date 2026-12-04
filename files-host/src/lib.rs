@@ -21,13 +21,13 @@ pub mod blob;
 
 /// The person's folders at the convention's address (`APP-CONVENTION-FILES`).
 pub mod person_files;
-/// Keep a shared folder on this peer: `pull` plus a byte pass (`B-122`).
+/// Keep a folder current from each of its members: `pull` plus a byte pass (`B-122`).
 pub mod folder_sync;
 /// ⭐ Which peers this peer pulls each folder from: one record per `(folder, remote)`,
 /// the same id at both ends (`DESIGN-2026-11-27-s`, FILES A6-1/A7).
 pub mod members;
-/// `app/folder-sync:keep`: ask a peer to keep a folder; it writes its own record (PROVISIONAL).
-pub mod keep_handler;
+/// `app/folder-sync:join`: ask a peer to join a folder; it writes its own records (PROVISIONAL).
+pub mod join_handler;
 /// A file's bytes, offered and held (`B-153`).
 pub mod file_offer;
 /// Shares: what is offered to whom, and its withdrawal.

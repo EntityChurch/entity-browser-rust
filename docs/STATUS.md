@@ -22,7 +22,8 @@ deployment. HTML is the only render path.
 installed as signed releases, and move files between them and the device. Connect to another
 peer, chat, and transfer files. Follow publishers and read their feeds, each post checked against
 its author's signature, and post to a feed of their own. Share a folder with a named person, or
-keep a copy of one on another device so that edits on either side reach the other. Arrange
+keep one folder in sync across devices, the same folder on each, so that edits on any of them
+reach the others. Arrange
 windows into desks. Publish a site, a set of apps, a feed and a name registry, each under one
 signed root.
 

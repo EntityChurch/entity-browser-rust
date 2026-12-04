@@ -195,13 +195,6 @@ pub fn share_entity(share: &Share) -> Result<Entity, String> {
     if share.versions {
         fields.push((text("versions"), Value::Bool(true)));
     }
-    if let Some(of) = &share.copy_of {
-        // ECF order inside: `peer` < `folder` by length.
-        fields.push((
-            text("copy_of"),
-            Value::Map(vec![(text("peer"), text(of.peer.clone())), (text("folder"), text(of.folder.clone()))]),
-        ));
-    }
     if share.unsettled {
         fields.push((text("unsettled"), Value::Bool(true)));
     }
@@ -285,17 +278,6 @@ pub fn decode_share(entity: &Entity, publisher: &str) -> Result<Share, ShareDeco
     // boolean `true`: a stranger's tree is untrusted input, and the one
     // direction a malformed value must never take is *grant the versions*.
     let versions = field("versions").and_then(|v| v.as_bool()).unwrap_or(false);
-    // `copy_of`: a claim, and anything short of both fields is no claim.
-    let copy_of = field("copy_of").and_then(|v| v.as_map()).and_then(|m| {
-        let get = |k: &str| m.iter().find(|(key, _)| key.as_text() == Some(k)).and_then(|(_, v)| v.as_text());
-        match (get("peer"), get("folder")) {
-            (Some(peer), Some(folder)) if !peer.is_empty() && !folder.is_empty() => {
-                Some(CopyOf { peer: peer.to_string(), folder: folder.to_string() })
-            }
-            _ => None,
-        }
-    });
-
     let unsettled = field("unsettled").and_then(|v| v.as_bool()).unwrap_or(false);
 
     Ok(Share {
@@ -308,7 +290,6 @@ pub fn decode_share(entity: &Entity, publisher: &str) -> Result<Share, ShareDeco
         size: None,
         from: publisher.to_string(),
         versions,
-        copy_of,
         unsettled,
     })
 }

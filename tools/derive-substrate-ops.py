@@ -40,6 +40,7 @@ Exit codes: 0 ok (or `--check` agreed) · 1 the committed census disagrees · 2 
 from __future__ import annotations
 
 import argparse
+import os
 import pathlib
 import re
 import sys
@@ -210,7 +211,12 @@ def core_ref(core: pathlib.Path) -> str:
     try:
         ref = head.read_text().strip()
     except OSError:
-        return "unknown"
+        # A `CORE_RUST_REF` build mounts a `git archive` export with no `.git`;
+        # the Makefile carries its commit in `ENTITY_CORE_PIN`, as `build-stamp.sh`
+        # reads it. Without this, `make lint CORE_RUST_REF=…` stamped `unknown`
+        # and this check was red on every pinned run, whatever the source said.
+        pin = os.environ.get("ENTITY_CORE_PIN", "").strip()
+        return pin[:7] if pin else "unknown"
     if ref.startswith("ref: "):
         name = ref[5:]
         try:

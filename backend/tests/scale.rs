@@ -7,7 +7,7 @@
 //! ```
 //!
 //! A owns a folder of `SCALE_FILES` files of `SCALE_KIB` KiB each, distinct
-//! bytes. A window asks B to keep it (`app/folder-sync:keep`). The run reports
+//! bytes. A window asks B to join it (`app/folder-sync:join`). The run reports
 //! when B has every record, and when it has every byte. `SCALE_BUDGET_S` bounds
 //! the wait (default 600). Slow is a number; **a file that never arrives is the
 //! break**, and the run says how many did.
@@ -99,8 +99,9 @@ async fn scale_a_keep() {
     assert_eq!(window.connect_to(&b_ws).await.expect("window reaches B"), b_pid);
 
     let asked = Instant::now();
-    let shared = SharedFolder { owner: a_pid.clone(), folder_id: folder.clone(), label: "Scale".into(), versions: true, copy_of: None, unsettled: false };
-    let ours = folder_sync::ask_to_keep(&DispatchHandle::Direct(window.clone()), &b_pid, &shared).await.expect("asked");
+    let shared = SharedFolder { owner: a_pid.clone(), folder_id: folder.clone(), label: "Scale".into(), versions: true, unsettled: false };
+    folder_sync::ask_to_join(&DispatchHandle::Direct(window.clone()), &b_pid, &shared).await.expect("asked");
+    let ours = folder.clone();
     window.disconnect(&b_pid);
 
     let mut records_at = None;

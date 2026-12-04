@@ -817,7 +817,17 @@ lint-tauri: image
 # and `bindings/sdk` is a NATIVE crate, so nothing in a wasm lane runs its suite
 # on any target. A patch whose own tests have never run is an argument.
 #
-#   make test-core-pin CRATE=entity-sdk CORE_RUST_REF=<sha> CORE_RUST_PATCH=<file>
+#   make test-core-pin CRATE=entity-peer CORE_RUST_REF=<sha> CORE_RUST_PATCH=<file>
+#
+# ⛔ **This cannot test `entity-sdk`, and `CRATE=entity-sdk` was this comment's
+# own example until 2026-11-28 (i).** `cargo -p` refuses a non-member that needs
+# dev-dependencies: *"package `entity-sdk` cannot be tested because it requires
+# dev-dependencies and is not a member of the workspace"* — so the one crate we
+# patch most is the one example that never ran. For `bindings/sdk`, run THEIR
+# suite at the pin instead: copy the pin cache somewhere writable, mount it over
+# `entity-core-rust`, point `CARGO_TARGET_DIR` at our `target-coretest/`, and
+# `cargo test -p entity-sdk --test <row>` with `-w` at their root. Never write to
+# their checkout. The road and its reason: `memory/method-how-we-measure`.
 #
 # ⚠ **This is OUR feature selection, not theirs.** `-p` tests their crate as
 # this consumer resolves it, which is a real arm and not the only one; their own
@@ -1719,6 +1729,55 @@ endif
 	   echo "       least: our kernel, their kernel, their APP's peer construction, or the rig."; \
 	   echo "       docs/agents/memory/cross-impl-and-vocabulary.md carries the worked instance."; \
 	 fi; exit $$rc
+
+# === crossimpl-wb-folder — one folder between our backend peer and theirs ===
+# FILES increment 1's shape with R native: their shipped entity-shell (W) listens
+# on ws:// loopback, our backend peer R dials it, and both are members of one
+# folder under one id. An edit at each end must reach the other, records and
+# bytes. Their binary is built with the HOST's go from their checkout as it is
+# (CGO off, `-o` into our target/, nothing of theirs moves) and the pair is
+# printed: an unpinned or dirty pair is not a number to quote.
+#   make crossimpl-wb-folder                       # WB_REPO defaults to the sibling
+XI_WB_REPO ?= $(abspath ../entity-workbench-go)
+XI_WB_BIN  := target/xi-folder/entity-shell
+crossimpl-wb-folder: image
+	@command -v go >/dev/null 2>&1 || { echo ">>> crossimpl-wb-folder INCONCLUSIVE: no go on the host to build their shell"; exit 2; }
+	@test -d $(XI_WB_REPO)/shell/cmd/entity-shell || { echo ">>> crossimpl-wb-folder INCONCLUSIVE: no entity-workbench-go at $(XI_WB_REPO)"; exit 2; }
+	@mkdir -p $(dir $(XI_WB_BIN))
+	@echo ">>> building entity-workbench-go's entity-shell @ $$(git -C $(XI_WB_REPO) describe --always --dirty)"
+	cd $(XI_WB_REPO) && CGO_ENABLED=0 go build -o $(abspath $(XI_WB_BIN)) ./shell/cmd/entity-shell
+	$(call RUN,cargo test -p entity-browser-backend --test crossimpl_workbench_folder -- --ignored --nocapture $(or $(XI_WB_TEST),crossimpl_one_folder_between),$(if $(RUST_LOG),-e RUST_LOG=$(RUST_LOG),) -e XI_WB_SHELL=/src/entity-systems/$(notdir $(CURDIR))/$(XI_WB_BIN) -e XI_PAIR="ours $$(git describe --always --dirty) / workbench-go $$(git -C $(XI_WB_REPO) describe --always --dirty)")
+
+# Increment 1's shape, natively: our peer only DIALS IN (a browser cannot
+# listen), and their shell must share a folder with it. RED at workbench-go
+# aa5284e (`BW-28d-2`: a peer that dialed in had no name); green from d4da489,
+# which names it by short alias or full id. Pins their fix.
+crossimpl-wb-folder-dial-in:
+	@$(MAKE) --no-print-directory crossimpl-wb-folder XI_WB_TEST=crossimpl_a_peer_that_only_dials_in
+
+# === crossimpl-wb-folder-live — FILES increment 1 with the PAGE (A-28h-3) =====
+# The page ↔ workbench leg arch calls "the one cell of the operator's goal that
+# has never run": `crossimpl-wb-folder-dial-in`'s shape with a real browser in
+# place of our backend peer. `rig.sh` with XI_MODE=folder — their shell with
+# REAL grants and a REPL the spike types into, our dist/, one Firefox — and
+# `spike_folder_from_wb.py` names each phase. Same knobs as the feed gate
+# (XI_CORE_GO_REF, XI_SLOT, BUILD=1).
+.PHONY: crossimpl-wb-folder-live
+crossimpl-wb-folder-live: image
+	@command -v podman >/dev/null 2>&1 || { echo ">>> crossimpl-wb-folder-live SKIPPED: no podman"; exit 0; }
+ifneq ($(strip $(BUILD)),)
+	@$(MAKE) wasm
+endif
+	@echo ">>> crossimpl-wb-folder-live: a browser joins a folder an entity-workbench-go peer holds"
+	@rc=0; XI_MODE=folder bash tools/e2e/crossimpl-live/rig.sh || rc=$$?; \
+	 XI_MODE=folder bash tools/e2e/crossimpl-live/rig.sh teardown >/dev/null 2>&1 || true; \
+	 echo; if [ $$rc -eq 0 ]; then echo ">>> crossimpl-wb-folder-live: PASS"; \
+	 else echo ">>> crossimpl-wb-folder-live: FAIL (rc=$$rc) — the checks table names the phase"; fi; \
+	 exit $$rc
+
+# `BW-27b-1`: the chain A — B — C, A and B ours, C their shell; A and C dial B.
+crossimpl-wb-chain:
+	@$(MAKE) --no-print-directory crossimpl-wb-folder XI_WB_TEST=crossimpl_chain_a_b_c
 
 # === crossimpl-site — G-PIN-4, run HERE instead of exchanged in packets =====
 # ============================================================================
