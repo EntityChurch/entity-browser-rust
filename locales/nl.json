@@ -1330,5 +1330,22 @@
   "apps.no_results": "Geen apps gevonden.",
   "apps.maturity.labs": "Experimenteel",
   "apps.maturity.debug": "Foutopsporing",
-  "apps.show_debug": "Foutopsporingsapps"
+  "apps.show_debug": "Foutopsporingsapps",
+  "durability.save_full": "De opslag van dit apparaat is vol, dus je recente wijzigingen worden niet opgeslagen. Ze blijven bewaard zolang dit tabblad open is en gaan verloren als het wordt gesloten. Maak ruimte vrij op het apparaat; het opslaan gaat vanzelf verder.",
+  "durability.save_failing": "Je recente wijzigingen worden niet opgeslagen ({reason}). Ze blijven bewaard zolang dit tabblad open is en het opslaan wordt opnieuw geprobeerd; ze gaan verloren als het wordt gesloten.",
+  "monitor.wasm_in_use": "Nu in gebruik: {used}, van een limiet van {ceiling}. Het getal hierboven houdt zijn piek vast; dit getal daalt weer.",
+  "monitor.store_resident": "Opgeslagen gegevens in het geheugen: {bytes}",
+  "monitor.store_pending": "Wacht op opslaan: {n} ({bytes})",
+  "monitor.store_full": "De opslag is vol: wijzigingen worden niet opgeslagen.",
+  "monitor.store_failing": "Opslaan mislukt: {reason}",
+  "monitor.store_in_worker": "Opgeslagen gegevens worden vastgehouden door het achtergrondproces, dat zijn geheugen hier nog niet meldt.",
+  "monitor.store_resident_large": "waarvan grote items (bestandsdelen boven 64 KB): {bytes}",
+  "monitor.store_on_disk": "Grote items op de schijf, niet in het geheugen: {n} ({bytes})",
+  "monitor.store_cache": "Teruggelezen van de schijf en bewaard voor hergebruik: {bytes} van {limit}",
+  "monitor.store_sync_reads": "Een deel van de app vroeg {n} keer om een groot item zonder op de schijf te wachten. Dit is een fout; meld het alstublieft.",
+  "monitor.store_read_errors": "Een groot item dat deze browser bewaart, kon {n} keer niet van de schijf worden gelezen. Dit is een fout; meld het alstublieft.",
+  "monitor.store_index_stopped": "De opslagindex wordt deze sessie niet bijgewerkt. Er gaat niets verloren; bij de volgende start wordt hij opnieuw opgebouwd.",
+  "monitor.store_index_unavailable": "De opslagindex kon niet worden geopend, dus alle opgeslagen gegevens blijven deze sessie in het geheugen.",
+  "monitor.worker_wasm": "Geheugen van het achtergrondproces (zijn eigen WebAssembly-heap): {bytes}",
+  "monitor.worker_journal": "Door het achtergrondproces op schijf opgeslagen, verwijderde items inbegrepen: {bytes}"
 }

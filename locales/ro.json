@@ -1340,5 +1340,22 @@
   "apps.no_results": "Nicio aplicație nu se potrivește.",
   "apps.maturity.labs": "Experimental",
   "apps.maturity.debug": "Depanare",
-  "apps.show_debug": "Aplicații de depanare"
+  "apps.show_debug": "Aplicații de depanare",
+  "durability.save_full": "Spațiul de stocare al acestui dispozitiv este plin, așa că modificările tale recente nu sunt salvate. Ele se păstrează cât timp această filă rămâne deschisă și se vor pierde dacă este închisă. Eliberează spațiu pe dispozitiv; salvarea se reia de la sine.",
+  "durability.save_failing": "Modificările tale recente nu sunt salvate ({reason}). Ele se păstrează cât timp această filă rămâne deschisă, iar salvarea este reîncercată; se vor pierde dacă este închisă.",
+  "monitor.wasm_in_use": "În uz acum: {used}, dintr-o limită de {ceiling}. Valoarea de mai sus își păstrează vârful; aceasta scade din nou.",
+  "monitor.store_resident": "Date salvate păstrate în memorie: {bytes}",
+  "monitor.store_pending": "Așteaptă să fie salvate: {n} ({bytes})",
+  "monitor.store_full": "Spațiul de stocare este plin: modificările nu sunt salvate.",
+  "monitor.store_failing": "Salvarea eșuează: {reason}",
+  "monitor.store_in_worker": "Datele salvate sunt păstrate de procesul din fundal, care încă nu își raportează memoria aici.",
+  "monitor.store_resident_large": "din care elemente mari (bucăți de fișiere de peste 64 KB): {bytes}",
+  "monitor.store_on_disk": "Elemente mari păstrate pe disc, nu în memorie: {n} ({bytes})",
+  "monitor.store_cache": "Recitite de pe disc și păstrate pentru reutilizare: {bytes} din {limit}",
+  "monitor.store_sync_reads": "O parte a aplicației a cerut un element mare fără să aștepte discul, de {n} ori. Este o eroare; vă rugăm să o raportați.",
+  "monitor.store_read_errors": "Un element mare păstrat de acest browser nu a putut fi citit de pe disc, de {n} ori. Este o eroare; vă rugăm să o raportați.",
+  "monitor.store_index_stopped": "Indexul de stocare nu este actualizat în această sesiune. Nu s-a pierdut nimic; va fi reconstruit la următoarea pornire.",
+  "monitor.store_index_unavailable": "Indexul de stocare nu a putut fi deschis, așa că toate datele salvate sunt păstrate în memorie în această sesiune.",
+  "monitor.worker_wasm": "Memoria procesului de fundal (propriul său heap WebAssembly): {bytes}",
+  "monitor.worker_journal": "Salvat pe disc de procesul de fundal, inclusiv elementele eliminate: {bytes}"
 }

@@ -49,6 +49,10 @@ pub struct SelectedSite {
     pub page_title: String,
     /// The **saved** body of the selected page (textarea initial / preview source).
     pub page_body: String,
+    /// The selected page is held and its body not read yet (a large page is on
+    /// disk, `B-153`): the editor shows "loading", never an empty page to type
+    /// over.
+    pub page_loading: bool,
     /// Is the live-preview pane shown? (Off = focus mode, textarea only.)
     pub show_preview: bool,
 }

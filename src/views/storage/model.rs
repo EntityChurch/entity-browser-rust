@@ -73,9 +73,8 @@ fn build_peer(peers: &Peers, pid: &str, sizes: &mut std::collections::HashMap<en
         // The entity's own bytes, read once per content hash (see `StorageModel`).
         let bytes = match sizes.get(&entry.hash) {
             Some(b) => *b,
-            None => match peers.get_entity(pid, &entry.path) {
-                Some(e) => {
-                    let b = e.data.len() as u64;
+            None => match peers.entity_size(pid, &entry.path) {
+                Some(b) => {
                     sizes.insert(entry.hash, b);
                     b
                 }

@@ -82,10 +82,18 @@ pub type AssetResolver<'a> = dyn Fn(&str) -> Option<(String, Vec<u8>)> + 'a;
 /// [`render`], never stored.
 ///
 /// [`resolve_from_my_store`]: crate::content_site::resolver
+///
+/// A `pointer` asset whose closure is held is read through `warm`
+/// (`WarmClosures`): never a synchronous chunk read, because a chunk may be one
+/// the store keeps on disk. Its first render draws nothing and `ready` is called
+/// when the bytes land (mark the window dirty, or repaint). **The caller sweeps `warm` after the render**, so what
+/// stays loaded is what the page shows.
 pub fn make_asset_resolver<'a>(
     peers: &'a crate::peers::Peers,
     bound_peer_id: &str,
     output: &SiteRenderOutput,
+    warm: &'a crate::writer_handle::WarmClosures,
+    ready: std::rc::Rc<dyn Fn()>,
 ) -> impl Fn(&str) -> Option<(String, Vec<u8>)> + 'a {
     use crate::content_site::asset_store;
     use crate::content_site::format::{SiteAsset, SITE_ASSET_TYPE};
@@ -100,6 +108,30 @@ pub fn make_asset_resolver<'a>(
             return None;
         }
         let asset = SiteAsset::from_entity(&entity);
+        if let crate::content_site::format::AssetPayload::Pointer(blob) = asset.payload {
+            if let Some(closure) = warm.get(&blob) {
+                return match asset_store::resolve(&asset, crate::writer_handle::closure_lookup(&closure)) {
+                    Ok(bytes) => Some((asset.media_type, bytes)),
+                    Err(why) => {
+                        tracing::warn!(site = %site_id, asset = %name, %why, "site asset did not resolve — the image is left unrendered");
+                        None
+                    }
+                };
+            }
+            if let Some(writer) = peers.writer_handle_for(&selector) {
+                if writer.closure_held(&blob) {
+                    let ready = ready.clone();
+                    warm.warm(&writer, blob, move || ready());
+                    if let Some(closure) = warm.get(&blob) {
+                        // Native: the read finished inside `warm`.
+                        return asset_store::resolve(&asset, crate::writer_handle::closure_lookup(&closure))
+                            .ok()
+                            .map(|bytes| (asset.media_type, bytes));
+                    }
+                    return None;
+                }
+            }
+        }
         // Inline is a field read; a `pointer` walks the blob's closure out of
         // the content store (content-site §4's `[MUST]` — every asset over
         // 16 KiB, which on the papers sites is most figures).

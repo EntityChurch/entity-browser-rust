@@ -1330,5 +1330,22 @@
   "apps.no_results": "Nenhum aplicativo corresponde.",
   "apps.maturity.labs": "Experimental",
   "apps.maturity.debug": "Depuração",
-  "apps.show_debug": "Aplicativos de depuração"
+  "apps.show_debug": "Aplicativos de depuração",
+  "durability.save_full": "O armazenamento deste dispositivo está cheio, por isso as suas alterações recentes não estão a ser guardadas. São mantidas enquanto este separador estiver aberto e perder-se-ão se for fechado. Liberte espaço no dispositivo; a gravação recomeça por si.",
+  "durability.save_failing": "As suas alterações recentes não estão a ser guardadas ({reason}). São mantidas enquanto este separador estiver aberto e a gravação é tentada de novo; perder-se-ão se for fechado.",
+  "monitor.wasm_in_use": "Em uso agora: {used}, de um limite de {ceiling}. O valor acima mantém o seu pico; este volta a descer.",
+  "monitor.store_resident": "Dados guardados mantidos na memória: {bytes}",
+  "monitor.store_pending": "À espera de ser guardado: {n} ({bytes})",
+  "monitor.store_full": "O armazenamento está cheio: as alterações não estão a ser guardadas.",
+  "monitor.store_failing": "A gravação está a falhar: {reason}",
+  "monitor.store_in_worker": "Os dados guardados são mantidos pelo processo em segundo plano, que ainda não indica aqui a sua memória.",
+  "monitor.store_resident_large": "dos quais itens grandes (partes de ficheiros acima de 64 KB): {bytes}",
+  "monitor.store_on_disk": "Itens grandes guardados no disco, não na memória: {n} ({bytes})",
+  "monitor.store_cache": "Lidos de novo do disco e guardados para reutilização: {bytes} de {limit}",
+  "monitor.store_sync_reads": "Uma parte da aplicação pediu um item grande sem esperar pelo disco, {n} vezes. É um erro; por favor, comunique-o.",
+  "monitor.store_read_errors": "Um item grande que este navegador guarda não pôde ser lido do disco, {n} vezes. Isto é um erro; por favor, reporte.",
+  "monitor.store_index_stopped": "O índice de armazenamento não está sendo atualizado nesta sessão. Nada se perdeu; ele é reconstruído na próxima inicialização.",
+  "monitor.store_index_unavailable": "Não foi possível abrir o índice de armazenamento, por isso todos os dados guardados ficam na memória nesta sessão.",
+  "monitor.worker_wasm": "Memória do processo em segundo plano (o seu próprio heap WebAssembly): {bytes}",
+  "monitor.worker_journal": "Guardado no disco pelo processo em segundo plano, incluindo itens removidos: {bytes}"
 }

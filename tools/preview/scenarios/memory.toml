@@ -1,0 +1,13 @@
+# The memory probe's deployment (B-153): one-domain with the apps a long session actually opens.
+shape = "single-user-with-infrastructure"
+about = "One origin, the heavy apps (documents, PDFs, an IDE, a VM): the memory probe's deployment (B-153)."
+
+[[origin]]
+id = "home"
+seed = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+spa = true
+sites = "demo"
+apps = ["wordsmith", "pdf-tools", "doc-converter", "iade", "sketch", "chess", "kolibri"]
+surface = "chrome"
+set_home = true
+builds_keep = 3

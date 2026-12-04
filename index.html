@@ -551,7 +551,8 @@
   <p class="note">The durable entity tree(s). The primary peer lives at
      <code>entity-peer-&lt;id&gt;</code>; each backend peer gets its own database. Extra
      <code>entity-peer-*</code> databases that no longer match the current identity are
-     <em>orphans</em> — abandoned by a prior reset, still taking space.</p>
+     <em>orphans</em> — abandoned by a prior reset, still taking space. Each one has an
+     <code>…-index</code> beside it: a summary of it that is rebuilt at every start.</p>
   <div id="idb"><div class="empty">probing…</div></div>
 
   <h2>Your data — localStorage <span class="tag data">your data</span></h2>
@@ -686,9 +687,15 @@
                         return;
                     }
                     const when = t.at ? new Date(t.at).toLocaleString() : "(no timestamp)";
+                    const mib = (n) => (Number(n) / 1048576).toFixed(1) + " MiB";
+                    const oom = (t.oom && typeof t.oom === "object") ? t.oom : null;
                     el.innerHTML = card(
-                        "The program stopped at " + when,
-                        esc(String(t.message || "(no message)"))
+                        oom ? "The program ran out of memory at " + when
+                            : "The program stopped at " + when,
+                        (oom ? "<b>an allocation of " + esc(mib(t.oom.bytes)) + " failed</b>, with "
+                            + esc(mib(t.oom.grown)) + " of " + esc(mib(t.oom.max))
+                            + " in use<br>" : "")
+                        + esc(String(t.message || "(no message)"))
                         + "<br>build <code>" + esc(String(t.build || "unstamped")) + "</code>"
                         + (t.filename ? "<br>" + esc(String(t.filename))
                             + (t.line ? ":" + esc(String(t.line)) : "") : "")
@@ -696,8 +703,12 @@
                         + "<pre style=\"white-space:pre-wrap;word-break:break-all;margin:6px 0 0;"
                         + "color:#c8ced8;font-size:11.5px\">"
                         + esc(String(t.stack || "(no stack)")) + "</pre>"
-                    ) + `<p class="note">Your data is untouched by this — a stopped program is a
-                         stopped program, not a lost tree. Nothing here needs to be reset.</p>`;
+                    ) + (oom
+                        ? `<p class="note">What was saved before it ran out is on this device. A write
+                           still waiting for its batch in the last second or so may not have been.
+                           Nothing here needs to be reset.</p>`
+                        : `<p class="note">Your data is untouched by this — a stopped program is a
+                         stopped program, not a lost tree. Nothing here needs to be reset.</p>`);
                 })();
 
                 // --- Last unresponsive period (a wedge, not a crash) --------
@@ -1186,6 +1197,10 @@
                         }
                         const dbs = await indexedDB.databases();
                         const entity = dbs.filter((d) => d.name && d.name.startsWith("entity-peer-"));
+                        // `entity-peer-<id>-index` is the store's derived header index
+                        // (rebuilt at every start), not a second peer: B-153 P2c-2.
+                        const isIndex = (n) => n.endsWith("-index");
+                        const peers = entity.filter((d) => !isIndex(d.name));
                         const others = dbs.filter((d) => !d.name || !d.name.startsWith("entity-peer-"));
                         if (!dbs.length) return setEmpty(el, "no IndexedDB databases");
                         const cards = [];
@@ -1201,7 +1216,9 @@
                             }
                             db.close();
                             cards.push(card(d.name,
-                                `<div class="kv"><span>version <b>${d.version ?? "?"}</b></span>${parts.join("")}</div>`));
+                                `<div class="kv"><span>version <b>${d.version ?? "?"}</b></span>${parts.join("")}` +
+                                (isIndex(d.name) ? `<span class="tag transient">index, rebuilt at start</span>` : "") +
+                                `</div>`));
                         }
                         for (const d of others) {
                             cards.push(card(d.name || "(unnamed)",
@@ -1209,7 +1226,7 @@
                                 `<span class="tag transient">not Entity Browser</span></div>`));
                         }
                         el.innerHTML = cards.join("") +
-                            (entity.length > 1 ? `<p class="legend">Note: more than one <code>entity-peer-*</code> database. ` +
+                            (peers.length > 1 ? `<p class="legend">Note: more than one <code>entity-peer-*</code> database. ` +
                                 `The current identity uses one; the rest are backend peers or orphans from a prior reset.</p>` : "");
                     } catch (e) { setErr(el, "IndexedDB probe failed: " + e); }
                 })();
@@ -1559,7 +1576,17 @@
                 // failure — log it, but never reload (that would wipe the live
                 // session). This applies only before TrunkApplicationStarted.
                 if (appStarted) {
-                    console.warn('[Entity Browser] ' + what + ' (post-start, ignored):', detail);
+                    // As TEXT: an Error object reaches the log capture as `{}`,
+                    // which is how ~11 errors per full-disk upload were logged
+                    // and unreadable (B-153). Name, message, the stack's head.
+                    var said;
+                    try {
+                        said = (detail && (detail.name || detail.message))
+                            ? String(detail.name || 'Error') + ': ' + String(detail.message || '')
+                              + (detail.stack ? '\n' + String(detail.stack).split('\n').slice(0, 6).join('\n') : '')
+                            : String(detail);
+                    } catch (e) { said = '(unprintable)'; }
+                    console.warn('[Entity Browser] ' + what + ' (post-start, ignored): ' + said);
                     return;
                 }
                 console.error('[Entity Browser] WASM load failed (' + what + '):', detail);
@@ -1770,6 +1797,8 @@
                 other: 0,           // post-start uncaught errors that are NOT traps
                 preStart: 0,        // errors seen before the module was executing
                 first: null,        // the FIRST trap, with its stack — the instrument
+                cause: null,        // null | 'out-of-memory' — set only on evidence
+                oom: null,          // { bytes, failures, grown, max } from the allocator
                 declaredAt: null,
                 dismissed: false
             };
@@ -1800,6 +1829,30 @@
                 } catch (e) { return false; }
             }
 
+            // Did THIS trap come from running out of memory? (B-153.) Rust's
+            // answer to a failed allocation is an abort — ONE trap, after which
+            // nothing calls in again, so the five-trap floor below never
+            // reached it and the person was left looking at a frozen frame.
+            // The stack cannot say "OOM" in a release build (names are
+            // stripped); the allocator can, so `src/monitor/alloc.rs` records
+            // the size it could not satisfy and we ask. A trap WITH a recorded
+            // failure is conclusive on its own. The exports read atomics and
+            // allocate nothing, so they are safe to call on a trapped instance.
+            function allocFailure() {
+                try {
+                    var b = window.wasmBindings;
+                    if (!b || typeof b.entity_alloc_failed_bytes !== 'function') return null;
+                    var bytes = b.entity_alloc_failed_bytes();
+                    if (!(bytes > 0)) return null;
+                    return {
+                        bytes: bytes,
+                        failures: b.entity_alloc_failures(),
+                        grown: b.entity_wasm_memory_grown_bytes(),
+                        max: b.entity_wasm_memory_max_bytes()
+                    };
+                } catch (e) { return null; }
+            }
+
             window.addEventListener('error', function (event) {
                 // Our own handler must never throw: an error thrown here
                 // fires `error` again, and the recursion would look exactly
@@ -1809,6 +1862,11 @@
                     if (!isTrap(event)) { state.other++; return; }
 
                     state.traps++;
+                    var oom = state.oom || allocFailure();
+                    if (oom && !state.oom) {
+                        state.oom = oom;
+                        state.cause = 'out-of-memory';
+                    }
                     if (!state.first) {
                         state.first = {
                             at: new Date().toISOString(),
@@ -1825,6 +1883,7 @@
                             var m = document.querySelector('meta[name="entity-build-id"]');
                             state.first.build = (m && m.getAttribute('content')) || 'unstamped';
                         } catch (e) { state.first.build = 'unknown'; }
+                        if (oom) state.first.oom = oom;
                         // Survives the reload so it is readable afterwards —
                         // in the console, and in System Recovery. Written
                         // only when a trap actually happens, bounded, and
@@ -1840,11 +1899,14 @@
                     recent.push(now);
                     while (recent.length && now - recent[0] > WINDOW_MS) recent.shift();
 
-                    if (state.verdict !== 'dead' && recent.length >= TRAPS_TO_DECLARE_DEAD) {
+                    if (state.verdict !== 'dead' && (oom || recent.length >= TRAPS_TO_DECLARE_DEAD)) {
                         state.verdict = 'dead';
                         state.declaredAt = now;
-                        console.error('[Entity Browser] THE PROGRAM HAS STOPPED — ' + recent.length
-                            + ' WASM traps in ' + WINDOW_MS + 'ms. The instance is no longer running our code; '
+                        console.error('[Entity Browser] THE PROGRAM HAS STOPPED — ' + (oom
+                            ? 'it ran out of memory: an allocation of ' + oom.bytes + ' bytes failed with '
+                              + oom.grown + ' of ' + oom.max + ' bytes grown.'
+                            : recent.length + ' WASM traps in ' + WINDOW_MS + 'ms.')
+                            + ' The instance is no longer running our code; '
                             + 'nothing inside it can report this, which is why you are reading it from the shell.');
                         showBanner();
                     } else if (state.verdict === 'ok' || state.verdict === 'pre-start') {
@@ -1874,8 +1936,15 @@
                         + 'flex-wrap:wrap;gap:10px;align-items:center;box-shadow:0 2px 8px rgba(0,0,0,.4)';
                     var msg = document.createElement('span');
                     msg.style.cssText = 'flex:1 1 320px';
-                    msg.textContent = 'The program stopped running. Your data is on this device and was not '
-                        + 'touched — reloading is safe.';
+                    // Out of memory is the one case where we KNOW the last
+                    // moments may be gone: a write waiting for its batch was
+                    // in the memory that stopped. Say so, not "untouched".
+                    msg.textContent = state.cause === 'out-of-memory'
+                        ? 'The program ran out of memory and stopped. What was saved before this is on '
+                          + 'this device; the last few seconds of work may not have been saved. '
+                          + 'Reloading is safe.'
+                        : 'The program stopped running. Your data is on this device and was not '
+                          + 'touched — reloading is safe.';
                     bar.appendChild(msg);
                     bar.appendChild(button('Reload', function () { location.reload(); }));
                     bar.appendChild(button('Open System Recovery', function () {

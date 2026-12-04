@@ -57,6 +57,7 @@
 //! property of a release, and it is the one place this module decides something
 //! the convention has no word for yet.
 
+use entity_entity::Entity;
 use entity_hash::Hash;
 
 use crate::app_reach::{Reach, Requires, ScriptPosture, UnknownRequirement};
@@ -224,10 +225,20 @@ impl ReleaseView {
     /// The document to hand a frame — `web-document` only.
     #[allow(clippy::result_large_err)] // Err carries two inline 66-byte Hashes; returned once per verify, boxing would churn every match site
     pub fn html(&self, peers: &Peers, me: &str) -> Result<String, PayloadError> {
+        self.html_from(|h| peers.content_by_hash(me, h))
+    }
+
+    /// [`Self::html`] over any content lookup — a closure already read with an
+    /// await (`WriterHandle::load_closure`), when the chunks are kept on disk.
+    #[allow(clippy::result_large_err)] // as `html`
+    pub fn html_from<F>(&self, lookup: F) -> Result<String, PayloadError>
+    where
+        F: Fn(&Hash) -> Option<Entity>,
+    {
         if !matches!(self.release.payload_kind, PayloadKind::WebDocument) {
             return Err(PayloadError::NotAWebDocument(self.release.payload_kind.clone()));
         }
-        let bytes = self.payload_bytes(peers, me)?;
+        let bytes = crate::apps::release::resolve_payload(&self.release, lookup).map_err(PayloadError::Refused)?;
         String::from_utf8(bytes).map_err(|_| PayloadError::NotText)
     }
 }

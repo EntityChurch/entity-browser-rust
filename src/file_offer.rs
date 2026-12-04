@@ -774,20 +774,20 @@ pub async fn hold_from(
     // What we already hold. A local refusal is read as *not held*: the worst
     // it costs is a fetch, never a wrong answer.
     let _ = fetch_into(dispatch, Holder::Local, &local_ns, &store, &[*blob]).await;
-    let blob_was_held = store.get(blob).is_some();
+    let blob_was_held = store.has(blob);
     if !blob_was_held {
         fetch_into(dispatch, Holder::Peer(remote_pid), &remote_ns, &store, &[*blob]).await?;
-        if store.get(blob).is_none() {
+        if !store.has(blob) {
             return Err(format!("peer {remote_pid} does not hold this file's contents ({})", blob.to_hex()));
         }
     }
     let (_size, chunk_hashes) = blob_chunk_hashes(&store, blob).map_err(|e| format!("blob decode: {e}"))?;
     let total = chunk_hashes.len();
-    let mut missing: Vec<Hash> = chunk_hashes.iter().filter(|h| store.get(h).is_none()).copied().collect();
+    let mut missing: Vec<Hash> = chunk_hashes.iter().filter(|h| !store.has(h)).copied().collect();
     for batch in missing.clone().chunks(FETCH_BATCH) {
         let _ = fetch_into(dispatch, Holder::Local, &local_ns, &store, batch).await;
     }
-    missing.retain(|h| store.get(h).is_none());
+    missing.retain(|h| !store.has(h));
     if blob_was_held && missing.is_empty() {
         return Ok(Held { fetched: 0, total });
     }
@@ -796,7 +796,7 @@ pub async fn hold_from(
         let batch: Vec<Hash> = missing.iter().take(FETCH_BATCH).copied().collect();
         let before = missing.len();
         fetch_into(dispatch, Holder::Peer(remote_pid), &remote_ns, &store, &batch).await?;
-        missing.retain(|h| store.get(h).is_none());
+        missing.retain(|h| !store.has(h));
         if missing.len() == before {
             return Err(format!(
                 "closure stalled: {} chunk(s) still missing from peer {remote_pid} after a full batch",
@@ -849,7 +849,7 @@ async fn walk_closure<P: Fn(usize, usize)>(
     let namespace = namespace_resource_for(&holder_pid, namespace);
 
     fetch_into(dispatch, holder, &namespace, &store, &[*blob]).await?;
-    if store.get(blob).is_none() {
+    if !store.has(blob) {
         return Err(match holder {
             Holder::Peer(pid) => format!(
                 "peer {pid} did not return the offered blob {} — the offer is stale",
@@ -867,7 +867,7 @@ async fn walk_closure<P: Fn(usize, usize)>(
     let total = chunk_hashes.len();
     let mut missing: Vec<Hash> = chunk_hashes
         .iter()
-        .filter(|h| store.get(h).is_none())
+        .filter(|h| !store.has(h))
         .copied()
         .collect();
     progress(total - missing.len(), total);
@@ -875,7 +875,7 @@ async fn walk_closure<P: Fn(usize, usize)>(
         let batch: Vec<Hash> = missing.iter().take(FETCH_BATCH).copied().collect();
         let before = missing.len();
         fetch_into(dispatch, holder, &namespace, &store, &batch).await?;
-        missing.retain(|h| store.get(h).is_none());
+        missing.retain(|h| !store.has(h));
         progress(total - missing.len(), total);
         if missing.len() == before {
             return Err(format!(

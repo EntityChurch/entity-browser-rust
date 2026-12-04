@@ -69,6 +69,14 @@ impl SiteEditorWindow {
             model: SiteEditorModel::new(),
             watch: WindowWatch::new(),
         }
+        .with_dirty_flag()
+    }
+
+    /// The model warms a large page off the render; it dirties this window when
+    /// the page lands.
+    fn with_dirty_flag(self) -> Self {
+        self.model.set_on_ready(self.watch.flag());
+        self
     }
 
     pub fn window_type() -> WindowType {

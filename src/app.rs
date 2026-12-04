@@ -230,6 +230,8 @@ pub struct EntityApp {
     /// somebody happened to open a window the cold boot does not open. Holds its
     /// own watch on the backend-auth prefix (`D27`).
     device_auth: crate::device_authorizations::PendingDevices,
+    /// `B-153`: is saving working? Asked app-wide, shown as a live banner.
+    save_watch: crate::storage_durability::SaveWatch,
     /// Connector-registry sync: app-lifetime watch on the connectors prefix +
     /// the selection. `sync()` per frame is one atomic check unless either
     /// changed (then it refreshes the pre-peer localStorage mirror the next
@@ -1917,6 +1919,7 @@ impl EntityApp {
             kept_take_back,
             kept_sync,
             device_auth,
+            save_watch: Default::default(),
             connectors,
             #[cfg(target_arch = "wasm32")]
             webrtc_applied: webrtc_booted,
@@ -4352,6 +4355,12 @@ impl EntityApp {
             if let Some(dom) = self.dom.as_ref() {
                 let (sink, repaint) = (dom.action_sink(), dom.repaint_handle());
                 self.device_auth.show_banner(&self.peer_manager, sink, repaint);
+            }
+            // `B-153` P0.5 — a full disk, or saving failing for long, is said at
+            // the top of the layout whatever window is open, and is gone again
+            // once the writes reach the disk.
+            if self.dom.is_some() {
+                self.save_watch.due(js_sys::Date::now(), &self.peer_manager);
             }
         }
         // **This order IS load-bearing now** — it was not when this call landed,

@@ -198,6 +198,8 @@ pub trait WorkStore {
     /// Checked before anything else, so "cannot look" never reads as "empty".
     fn usable(&self) -> Result<(), String>;
     fn get(&self, path: &str) -> Option<Entity>;
+    /// Whether `path` is bound, without reading what it binds.
+    fn has(&self, path: &str) -> bool;
     /// Full tree paths bound under `prefix`.
     fn list(&self, prefix: &str) -> Vec<String>;
     fn put(&self, path: &str, entity: Entity);
@@ -221,6 +223,13 @@ impl WorkStore for crate::writer_handle::WriterHandle {
             crate::writer_handle::WriterHandle::Direct(shared) => shared.tree.get(path),
             #[cfg(target_arch = "wasm32")]
             crate::writer_handle::WriterHandle::Worker { .. } => None,
+        }
+    }
+    fn has(&self, path: &str) -> bool {
+        match self {
+            crate::writer_handle::WriterHandle::Direct(shared) => shared.tree.has(path),
+            #[cfg(target_arch = "wasm32")]
+            crate::writer_handle::WriterHandle::Worker { .. } => false,
         }
     }
     fn list(&self, prefix: &str) -> Vec<String> {
@@ -360,12 +369,37 @@ pub fn list(store: &dyn WorkStore, prefix: &str) -> Result<(Vec<(String, WorkFil
 }
 
 /// One file's bytes, checked against the length the entity claims.
+///
+/// Synchronous, so it sees only bodies in memory; a caller that can await uses
+/// [`read_loaded`], which also reads a chunk the store keeps on disk.
 pub fn read(store: &dyn WorkStore, prefix: &str, path: &str) -> Result<Vec<u8>, Refusal> {
+    let file = file_at(store, prefix, path)?;
+    bytes_of(&file, |h| store.content_get(h))
+}
+
+/// [`read`] for a caller that can await: the file's content closure is read
+/// with `load` first (`WriterHandle::load_closure`), so a large chunk kept on
+/// disk rather than in memory is read, not refused as *not held*.
+pub async fn read_loaded(
+    writer: &crate::writer_handle::WriterHandle,
+    prefix: &str,
+    path: &str,
+) -> Result<Vec<u8>, Refusal> {
+    let file = file_at(writer, prefix, path)?;
+    let closure = writer.load_closure(&file.as_asset_entry().blob).await;
+    bytes_of(&file, |h| closure.iter().find(|e| &e.content_hash == h).cloned())
+}
+
+/// The working file at `path`: its entity is small and always in memory.
+fn file_at(store: &dyn WorkStore, prefix: &str, path: &str) -> Result<WorkFile, Refusal> {
     store.usable().map_err(Refusal::Unavailable)?;
     let full = tree_path(prefix, path)?;
     let entity = store.get(&full).ok_or(Refusal::NotFound)?;
-    let file = WorkFile::from_entity(&entity).map_err(|e| Refusal::Unreadable(e.to_string()))?;
-    assets::resolve_entry(&file.as_asset_entry(), |h| store.content_get(h)).map_err(|r| match r {
+    WorkFile::from_entity(&entity).map_err(|e| Refusal::Unreadable(e.to_string()))
+}
+
+fn bytes_of<F: Fn(&Hash) -> Option<Entity>>(file: &WorkFile, lookup: F) -> Result<Vec<u8>, Refusal> {
+    assets::resolve_entry(&file.as_asset_entry(), lookup).map_err(|r| match r {
         assets::Refusal::Unavailable(why) => Refusal::Unavailable(why),
         other => Refusal::Unreadable(other.to_string()),
     })
@@ -482,7 +516,7 @@ pub fn save_expecting(
                         continue;
                     }
                 }
-                if store.get(&full).is_some() {
+                if store.has(&full) {
                     store.remove(&full);
                     report.removed += 1;
                 }
@@ -532,6 +566,9 @@ mod tests {
         }
         fn get(&self, path: &str) -> Option<Entity> {
             self.tree.borrow().get(path).cloned()
+        }
+        fn has(&self, path: &str) -> bool {
+            self.tree.borrow().contains_key(path)
         }
         fn list(&self, prefix: &str) -> Vec<String> {
             self.tree.borrow().keys().filter(|k| k.starts_with(prefix)).cloned().collect()

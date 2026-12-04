@@ -54,7 +54,7 @@ impl WorkspaceHost {
         }
     }
 
-    pub fn handle(&self, mtype: &str, data: &JsValue) {
+    pub fn handle(self: &Rc<Self>, mtype: &str, data: &JsValue) {
         match mtype {
             workspace::MSG_LIST => self.list(data),
             workspace::MSG_GET => self.get(data),
@@ -93,24 +93,29 @@ impl WorkspaceHost {
         self.post(&msg, None);
     }
 
-    fn get(&self, data: &JsValue) {
+    /// Read after an await (`read_loaded`: a chunk may be on disk, not in
+    /// memory). The reply carries the request's `id`, so answering later is safe.
+    fn get(self: &Rc<Self>, data: &JsValue) {
         let id = field(data, "id").unwrap_or(JsValue::NULL);
         let msg = reply(workspace::MSG_FILE, &id);
         let path = field(data, "path").and_then(|v| v.as_string()).unwrap_or_default();
         set(&msg, "path", &JsValue::from_str(&path));
-        match workspace::read(&self.writer, &self.source.prefix, &path) {
-            Ok(bytes) => {
-                set(&msg, "ok", &JsValue::TRUE);
-                let buf = js_sys::Uint8Array::from(bytes.as_slice()).buffer();
-                set(&msg, "data", &buf);
-                self.stamp("data-app-work-served", 1);
-                self.post(&msg, Some(&buf));
+        let host = self.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            match workspace::read_loaded(&host.writer, &host.source.prefix, &path).await {
+                Ok(bytes) => {
+                    set(&msg, "ok", &JsValue::TRUE);
+                    let buf = js_sys::Uint8Array::from(bytes.as_slice()).buffer();
+                    set(&msg, "data", &buf);
+                    host.stamp("data-app-work-served", 1);
+                    host.post(&msg, Some(&buf));
+                }
+                Err(r) => {
+                    host.refuse(&msg, &path, &r);
+                    host.post(&msg, None);
+                }
             }
-            Err(r) => {
-                self.refuse(&msg, &path, &r);
-                self.post(&msg, None);
-            }
-        }
+        });
     }
 
     fn save(&self, data: &JsValue) {

@@ -1330,5 +1330,22 @@
   "apps.no_results": "Mikään sovellus ei vastaa hakua.",
   "apps.maturity.labs": "Kokeellinen",
   "apps.maturity.debug": "Virheenjäljitys",
-  "apps.show_debug": "Virheenjäljityssovellukset"
+  "apps.show_debug": "Virheenjäljityssovellukset",
+  "durability.save_full": "Tämän laitteen tallennustila on täynnä, joten viimeisimpiä muutoksiasi ei tallenneta. Ne säilyvät niin kauan kuin tämä välilehti on auki, ja ne katoavat, jos se suljetaan. Vapauta tilaa laitteesta; tallennus jatkuu itsestään.",
+  "durability.save_failing": "Viimeisimpiä muutoksiasi ei tallenneta ({reason}). Ne säilyvät niin kauan kuin tämä välilehti on auki, ja tallennusta yritetään uudelleen; ne katoavat, jos se suljetaan.",
+  "monitor.wasm_in_use": "Käytössä nyt: {used}, rajasta {ceiling}. Yllä oleva luku pitää huippunsa; tämä laskee taas.",
+  "monitor.store_resident": "Muistissa pidetyt tallennetut tiedot: {bytes}",
+  "monitor.store_pending": "Odottaa tallennusta: {n} ({bytes})",
+  "monitor.store_full": "Tallennustila on täynnä: muutoksia ei tallenneta.",
+  "monitor.store_failing": "Tallennus epäonnistuu: {reason}",
+  "monitor.store_in_worker": "Tallennettuja tietoja pitää taustaprosessi, joka ei vielä ilmoita muistiaan tässä.",
+  "monitor.store_resident_large": "joista suuria kohteita (yli 64 kt:n tiedostonosia): {bytes}",
+  "monitor.store_on_disk": "Suuret kohteet levyllä, eivät muistissa: {n} ({bytes})",
+  "monitor.store_cache": "Luettu takaisin levyltä ja säilytetty uudelleenkäyttöä varten: {bytes} / {limit}",
+  "monitor.store_sync_reads": "Osa sovelluksesta pyysi suurta kohdetta odottamatta levyä {n} kertaa. Tämä on virhe; ilmoita siitä.",
+  "monitor.store_read_errors": "Suurta kohdetta, jota tämä selain säilyttää, ei voitu lukea levyltä {n} kertaa. Tämä on virhe; ilmoita siitä.",
+  "monitor.store_index_stopped": "Tallennusindeksiä ei päivitetä tässä istunnossa. Mitään ei menetetty; se rakennetaan uudelleen seuraavalla käynnistyskerralla.",
+  "monitor.store_index_unavailable": "Tallennusindeksiä ei voitu avata, joten kaikki tallennetut tiedot pidetään muistissa tässä istunnossa.",
+  "monitor.worker_wasm": "Taustaprosessin muisti (sen oma WebAssembly-keko): {bytes}",
+  "monitor.worker_journal": "Taustaprosessin levylle tallentamat tiedot poistetut kohteet mukaan lukien: {bytes}"
 }

@@ -256,6 +256,18 @@ state):
   call at the peer/window-close seam. `unregister_peer` in the delete path is
   the hook — verify it is *actually called* (a defined-but-uncalled hook is
   AP9).
+- *D9-residency (**candidate**, 2026-11-15): what the tab holds in memory is a function of what is OPEN.*
+  Not of what the profile has stored, how many apps have run, or how long the tab has been up. The store's
+  durable copy is on disk. An in-memory copy is a cache with a stated bound, and **a transient peak is a
+  session-long cost** because WASM linear memory never shrinks (`MODEL-BROWSER-WASM-RUNTIME` §3). First
+  incident (`B-153`): `IdbStore` mirrored every entity, so a reload after deleting 200 MiB held the same
+  306.6 MiB as one after keeping it, and a 40-file upload stopped at the 512 MiB ceiling. **Enforcement:**
+  `make memory-probe` / `make memory-probe-apps` (`tools/e2e/memory-probe/`: delete+reload ≈ boot; repeated app opens flat),
+  the e2e `a_large_file_comes_back_from_disk_after_a_reload` + `assert_no_sync_large_reads` in `wait_for_boot`
+  (a synchronous read of a large body fails the session), core's `opfs_browser.rs`
+  `boot_reads_headers_not_bodies` (opening a 48 MiB journal grows wasm memory < 8 MiB), the Worker arm's
+  `a_large_file_comes_back_from_disk_after_a_reload_on_the_worker_arm` (the worker's own `MemoryStats`), and the soak gate of
+  `PLAN-2026-11-15-a-BOUNDED-MEMORY-…` §P6. Ratify on a second incident in a different shape.
 
 **D10 — Real-loop coverage. Green tests ≠ a working app.**
 *Why:* the Content Site freeze (§AP3/AP4) was invisible to 331 native + 17
@@ -352,6 +364,16 @@ durability + fallback + the cold-return story (the MODEL doc §persistence
 pass); never gate work on a false "WASM has no filesystem" claim — OPFS/
 IndexedDB *are* filesystems (`[[feedback_wasm_has_filesystem]]`); persistence-
 sensitive code is tested in **each** WebView runtime (D10).
+- *D16-open (**candidate**, 2026-11-15): a failed store open boots the profile EMPTY, so nothing derived or
+  optional may fail it.* `EntityApp::new_wasm` answers a failed `IdbStore::open` with an ephemeral peer: an
+  empty-looking profile and the *not saved* banner, the data intact on disk and unreachable. Two pre-ship
+  incidents in one feature (`B-153`), two shapes: an index **schema version bump** (a rollback build's open fails
+  `VersionError`; caught in the build, `memory/boot-and-availability`), and an index **write failure** propagated
+  out of the boot reconcile (a full disk on the cutover; caught in the audit). Rule: on the open path, a failure in
+  anything that can be rebuilt degrades to working without it, says so (`BootReport`, `FlushHealth`), and is
+  repaired at a later boot. **Enforcement:** core `idb_browser.rs`
+  `a_failing_index_write_at_boot_does_not_fail_the_open`, `an_unreadable_index_falls_back_to_memory`. Ratify on
+  a shipped incident, or on a third shape.
 
 **Pending:** D17 (Application Knowledge — the model→output→renderer/T3
 discipline as a first-class rule once we re-confirm where it pays off).
@@ -3690,6 +3712,29 @@ these shipped in this repo.
 > **applied, not claimed to generalize**, per the promotion ladder.
 
 ---
+
+- **AP95 — `Closure::once_into_js` ON AN EVENT THAT CAN FIRE MORE THAN ONCE. The second call throws,
+  the double destroy corrupts the closure table, and the heap goes after it.** ⛔ **Found under a
+  real full disk** (`B-153` P0.5, 2026-11-15, `make save-full-probe`). `entity_store::idb::await_txn`
+  set the transaction's `onerror` with a once-closure, on the reading that *a transaction errors
+  once*. It does not: **every failed request's `error` event bubbles to its transaction**, and one
+  flush carries ~85 puts. Measured: ~11 *"uncaught error (post-start, ignored)"* per full-disk run,
+  each `closure invoked recursively or after being dropped`, then `__wbindgen_destroy_closure`
+  *index out of bounds*, and in 2 of 5 runs the next `malloc` trapped *index out of bounds* inside
+  `dlmalloc` and the instance died with ~15 000 traps. Rewritten (`TxnHandlers`): `error` only
+  RECORDS the first cause and may fire any number of times; exactly one of `complete` / `abort`
+  settles; a `Drop` guard takes all three handlers off the transaction before the closures go.
+  Neutered back to the once-closures, the gate reds with **4 242 errors thrown**.
+  - ⭐ **The test before writing `once_into_js`: name the spec sentence that says this event fires
+    at most once.** `success`/`error` on one request: yes. `error` on a transaction, `message` on a
+    port, `icecandidate`, `close` on anything that can be reopened: no.
+  - ⚠ **The never-fired siblings leak** — `once_into_js` frees only on its call, so of
+    `complete`/`error`/`abort` two leaked per flush, for the life of the tab. `await_request` and
+    `open_db` still do this (boot-time, bounded); recorded in `PLAN-2026-11-15-a` for the P2 rewrite.
+  - **The third closure-lifetime defect in core's wasm code in two days, each a different shape**
+    (`0b3187c` a handler on a pc outliving its session, `feb0d09` a port's `onmessage` outliving its
+    reader). D12 is the discipline; this is its catalog entry. **Enforcement:** the save gate's
+    *nothing thrown while saving failed* row.
 
 ## 6. Naming, decision, and "what stays"
 

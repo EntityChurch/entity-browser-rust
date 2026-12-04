@@ -147,12 +147,30 @@ pub enum ExportSource {
     Inline(Vec<u8>),
     /// In one of our own `system/content` namespaces, read by closure walk.
     Stored { namespace: &'static str, blob: entity_hash::Hash },
+    /// An app's working file, read with `workspace::read_loaded` when the
+    /// archive is built (an await: a chunk may be on disk, not in memory).
+    Work { prefix: String, path: String },
+    /// An app save (or backup) at `path`, read with `WriterHandle::load_at` when
+    /// the archive is built: a large save is on disk, and a synchronous read of
+    /// it answered "gone" (`B-153`).
+    Save { path: String },
     /// Could not be read; the reason is reported, the file left out.
     Unreadable(String),
 }
 
 /// The archive plan for a place: `(path inside the archive, unix seconds, source)`.
 pub type ExportPlan = Vec<(String, u64, ExportSource)>;
+
+/// Hand bytes to the browser as a download. Native: nothing to hand them to.
+fn save_file_bytes(name: &str, bytes: &[u8]) -> Result<(), String> {
+    #[cfg(target_arch = "wasm32")]
+    return crate::ops::download::save_bytes(name, bytes);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = (name, bytes);
+        Ok(())
+    }
+}
 
 /// Bytes a file picker read, waiting for the window to act on them. The DOM
 /// callback holds a clone; `handle_action` takes it. An inbox rather than an
@@ -1276,19 +1294,38 @@ impl FilesWindow {
         }
     }
 
-    /// A save or a backup as the bundle a `.entitysave` file holds.
-    fn save_bundle(&self, peers: &Peers, file: &FileRef) -> Option<crate::apps::saves::SaveBundle> {
-        match file {
-            FileRef::Save { key } => {
-                let name = crate::views::games::state_key_name(peers, &self.peer_id, key);
-                crate::apps::saves::bundle_live(peers, &self.peer_id, key, &name, now_ms())
-            }
-            FileRef::Backup { key, stamp } => {
-                let name = crate::views::games::state_key_name(peers, &self.peer_id, key);
-                crate::apps::saves::bundle_backup(peers, &self.peer_id, key, &name, *stamp)
-            }
-            _ => None,
-        }
+    /// Download a save or a backup as the bundle a `.entitysave` file holds.
+    /// Read with an await (`saves::bundle_at`: a large save is on disk), so the
+    /// notice lands when it is done.
+    fn download_save(&self, peers: &Peers, file: &FileRef, value: &str) {
+        let (key, stamp) = match file {
+            FileRef::Save { key } => (key.clone(), None),
+            FileRef::Backup { key, stamp } => (key.clone(), Some(*stamp)),
+            _ => return,
+        };
+        let Some(writer) = peers.writer_handle_for(&self.peer_id) else { return };
+        let name = crate::views::games::state_key_name(peers, &self.peer_id, &key);
+        let me = self.peer_id.clone();
+        let value = value.to_string();
+        let notice = self.notice.clone();
+        let flag = self.watch.flag();
+        crate::writer_handle::run_local(async move {
+            let said = match crate::apps::saves::bundle_at(&writer, &me, &key, stamp, &name, now_ms()).await {
+                Some(bundle) => {
+                    let file = bundle.file_name();
+                    match save_file_bytes(&file, &bundle.to_bytes()) {
+                        Ok(()) => FilesNotice::Info(crate::i18n::t("files.downloaded", &[("name", &file)])),
+                        Err(why) => FilesNotice::Error(crate::i18n::t(
+                            "filetransfer.save_failed",
+                            &[("name", &file), ("why", &why)],
+                        )),
+                    }
+                }
+                None => FilesNotice::Error(crate::i18n::t("saves.err_no_save", &[("app", &value)])),
+            };
+            *notice.borrow_mut() = Some(said);
+            flag.mark();
+        });
     }
 
     fn import(&self, peers: &Peers) {
@@ -1347,23 +1384,18 @@ impl FilesWindow {
                     // overwrite each other inside one archive (R1).
                     FileRef::Save { key } => {
                         let path = crate::app_paths::app_save_path(crate::app_paths::APP_ID, &self.peer_id, key);
-                        let state = peers.get_entity(&self.peer_id, &path).map(|e| crate::apps::format::AppSave::from_entity(&e).state);
-                        (format!("{key}.json"), secs, state.map(|s| ExportSource::Inline(s.into_bytes())).unwrap_or_else(|| ExportSource::Unreadable("gone".into())))
+                        (format!("{key}.json"), secs, ExportSource::Save { path })
                     }
                     FileRef::Backup { key, stamp } => {
                         let path = crate::app_paths::app_backup_path(crate::app_paths::APP_ID, &self.peer_id, key, *stamp);
-                        let state = peers.get_entity(&self.peer_id, &path).map(|e| crate::apps::format::AppSave::from_entity(&e).state);
-                        (format!("backups/{key}-{stamp}.json"), secs, state.map(|s| ExportSource::Inline(s.into_bytes())).unwrap_or_else(|| ExportSource::Unreadable("gone".into())))
+                        (format!("backups/{key}-{stamp}.json"), secs, ExportSource::Save { path })
                     }
                     FileRef::Work { key, path } => {
                         let source = match &writer {
-                            Some(w) => {
-                                let prefix = crate::app_paths::app_workspace_prefix(crate::app_paths::APP_ID, &self.peer_id, key);
-                                match crate::apps::workspace::read(w, &prefix, path) {
-                                    Ok(bytes) => ExportSource::Inline(bytes),
-                                    Err(why) => ExportSource::Unreadable(why.to_string()),
-                                }
-                            }
+                            Some(_) => ExportSource::Work {
+                                prefix: crate::app_paths::app_workspace_prefix(crate::app_paths::APP_ID, &self.peer_id, key),
+                                path: path.clone(),
+                            },
                             None => ExportSource::Unreadable(crate::file_offer::not_routed_message(&self.peer_id)),
                         };
                         (format!("{key}/{path}"), secs, source)
@@ -1422,6 +1454,8 @@ impl FilesWindow {
                 self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
                 return;
             };
+            let writer = peers.writer_handle_for(&self.peer_id);
+            let self_peer = self.peer_id.clone();
             let notice = self.notice.clone();
             let flag = self.watch.flag();
             let stem = format!("{stem}-{}", date_stamp());
@@ -1434,6 +1468,17 @@ impl FilesWindow {
                     let bytes = match source {
                         ExportSource::Inline(b) => Ok(b),
                         ExportSource::Stored { namespace, blob } => crate::file_offer::read_own_in(&dispatch, namespace, &blob).await,
+                        ExportSource::Work { prefix, path } => match &writer {
+                            Some(w) => crate::apps::workspace::read_loaded(w, &prefix, &path).await.map_err(|why| why.to_string()),
+                            None => Err(crate::file_offer::not_routed_message(&self_peer)),
+                        },
+                        ExportSource::Save { path } => match &writer {
+                            Some(w) => match w.load_at(&path).await {
+                                Some(e) => Ok(crate::apps::format::AppSave::from_entity(&e).state.into_bytes()),
+                                None => Err("gone".to_string()), // i18n-ignore — an export log diagnostic, not a person's sentence
+                            },
+                            None => Err(crate::file_offer::not_routed_message(&self_peer)),
+                        },
                         ExportSource::Unreadable(why) => Err(why),
                     };
                     match bytes {
@@ -1983,6 +2028,43 @@ impl FilesWindow {
     fn download(&self, name: &str, _bytes: &[u8]) {
         self.say(FilesNotice::Info(crate::i18n::t("files.downloaded", &[("name", name)])));
     }
+
+    /// Download an app's working file. Read after an await (`read_loaded`: a
+    /// chunk may be on disk, not in memory), so the notice lands when it is done.
+    #[cfg(target_arch = "wasm32")]
+    fn download_work(&self, writer: crate::writer_handle::WriterHandle, prefix: String, path: String) {
+        let notice = self.notice.clone();
+        let flag = self.watch.flag();
+        wasm_bindgen_futures::spawn_local(async move {
+            let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+            let said = match crate::apps::workspace::read_loaded(&writer, &prefix, &path).await {
+                Ok(bytes) => match crate::ops::download::save_bytes(&name, &bytes) {
+                    Ok(()) => FilesNotice::Info(crate::i18n::t("files.downloaded", &[("name", &name)])),
+                    Err(why) => FilesNotice::Error(crate::i18n::t(
+                        "filetransfer.save_failed",
+                        &[("name", &name), ("why", &why)],
+                    )),
+                },
+                Err(why) => FilesNotice::Error(crate::i18n::t(
+                    "filetransfer.save_failed",
+                    &[("name", &path), ("why", &why.to_string())],
+                )),
+            };
+            *notice.borrow_mut() = Some(said);
+            flag.mark();
+        });
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn download_work(&self, writer: crate::writer_handle::WriterHandle, prefix: String, path: String) {
+        match crate::apps::workspace::read(&writer, &prefix, &path) {
+            Ok(bytes) => self.download(path.rsplit('/').next().unwrap_or(&path), &bytes),
+            Err(why) => self.say(FilesNotice::Error(crate::i18n::t(
+                "filetransfer.save_failed",
+                &[("name", &path), ("why", &why.to_string())],
+            ))),
+        }
+    }
 }
 
 /// The person's files over `Peers`' subscribed reads — what the Files window
@@ -2284,24 +2366,15 @@ impl WindowView for FilesWindow {
                     self.remove(peers, &file);
                 }
             }
-            DOWNLOAD_SAVE_EVENT => match FileRef::decode(value).and_then(|f| self.save_bundle(peers, &f)) {
-                Some(bundle) => self.download(&bundle.file_name(), &bundle.to_bytes()),
+            DOWNLOAD_SAVE_EVENT => match FileRef::decode(value) {
+                Some(file) => self.download_save(peers, &file, value),
                 None => self.say(FilesNotice::Error(crate::i18n::t("saves.err_no_save", &[("app", value)]))),
             },
             DOWNLOAD_WORK_EVENT => {
                 if let Some(FileRef::Work { key, path }) = FileRef::decode(value) {
                     let Some(writer) = peers.writer_handle_for(&self.peer_id) else { return };
                     let prefix = crate::app_paths::app_workspace_prefix(crate::app_paths::APP_ID, &self.peer_id, &key);
-                    match crate::apps::workspace::read(&writer, &prefix, &path) {
-                        Ok(bytes) => {
-                            let name = path.rsplit('/').next().unwrap_or(&path).to_string();
-                            self.download(&name, &bytes);
-                        }
-                        Err(why) => self.say(FilesNotice::Error(crate::i18n::t(
-                            "filetransfer.save_failed",
-                            &[("name", &path), ("why", &why.to_string())],
-                        ))),
-                    }
+                    self.download_work(writer, prefix, path);
                 }
             }
             IMPORT_EVENT => self.import(peers),
@@ -3217,10 +3290,20 @@ mod tests {
             plan,
             vec![
                 // Named by the R12 key (`S-1`), so two publishers' `chess` stay two members.
-                (format!("{CHESS}.json"), 0, ExportSource::Inline(b"{\"a\":1}".to_vec())),
-                (format!("backups/{CHESS}-5000.json"), 5, ExportSource::Inline(b"old".to_vec())),
+                (format!("{CHESS}.json"), 0, ExportSource::Save { path: app_paths::app_save_path(APP_ID, &pid, CHESS) }),
+                (
+                    format!("backups/{CHESS}-5000.json"),
+                    5,
+                    ExportSource::Save { path: app_paths::app_backup_path(APP_ID, &pid, CHESS, 5_000) }
+                ),
             ]
         );
+        // …and a save's source is read with an await when the archive is built
+        // (a large one is on disk), to the save's own state.
+        let writer = peers.writer_handle_for(&pid).unwrap();
+        let ExportSource::Save { path } = &plan[0].2 else { panic!("not a save source") };
+        let read = writer.load_at(path).await.expect("the save reads back");
+        assert_eq!(AppSave::from_entity(&read).state, "{\"a\":1}");
         assert!(w.export_plan(&peers, Place::MyFiles).is_empty());
     }
 

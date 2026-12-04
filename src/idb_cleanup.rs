@@ -41,7 +41,16 @@ pub async fn run_at_boot() {
     let mut surviving: Vec<String> = Vec::new();
     for peer_id in tombstones {
         let db_name = format!("entity-peer-{peer_id}");
-        match delete_database(&idb, &db_name).await {
+        // The store keeps its header index in a second database beside the
+        // first (`entity_store::idb::index_db_name`): both go, or the tombstone
+        // stays and both are tried again. Deleting one that does not exist
+        // succeeds, so a retry after a half-done delete is safe.
+        let index_name = entity_store::idb::index_db_name(&db_name);
+        let deleted = match delete_database(&idb, &index_name).await {
+            Ok(()) => delete_database(&idb, &db_name).await,
+            Err(e) => Err(e),
+        };
+        match deleted {
             Ok(()) => {
                 tracing::info!(peer_id = %peer_id, "IDB cleanup: deleted {db_name}");
             }

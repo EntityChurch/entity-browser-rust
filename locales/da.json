@@ -1330,5 +1330,22 @@
   "apps.no_results": "Ingen apps matcher.",
   "apps.maturity.labs": "Eksperimentel",
   "apps.maturity.debug": "Fejlfinding",
-  "apps.show_debug": "Fejlfindingsapps"
+  "apps.show_debug": "Fejlfindingsapps",
+  "durability.save_full": "Lageret på denne enhed er fuldt, så dine seneste ændringer bliver ikke gemt. De bevares, mens denne fane er åben, og går tabt, hvis den lukkes. Frigør plads på enheden; gemningen genoptages af sig selv.",
+  "durability.save_failing": "Dine seneste ændringer bliver ikke gemt ({reason}). De bevares, mens denne fane er åben, og gemningen forsøges igen; de går tabt, hvis den lukkes.",
+  "monitor.wasm_in_use": "I brug nu: {used} af en grænse på {ceiling}. Tallet ovenfor beholder sit højeste punkt; dette falder igen.",
+  "monitor.store_resident": "Gemte data holdt i hukommelsen: {bytes}",
+  "monitor.store_pending": "Venter på at blive gemt: {n} ({bytes})",
+  "monitor.store_full": "Lageret er fuldt: ændringer bliver ikke gemt.",
+  "monitor.store_failing": "Gemning mislykkes: {reason}",
+  "monitor.store_in_worker": "Gemte data holdes af baggrundsprocessen, som endnu ikke rapporterer sin hukommelse her.",
+  "monitor.store_resident_large": "heraf store elementer (fildele over 64 KB): {bytes}",
+  "monitor.store_on_disk": "Store elementer gemt på disken, ikke i hukommelsen: {n} ({bytes})",
+  "monitor.store_cache": "Læst tilbage fra disken og gemt til genbrug: {bytes} af {limit}",
+  "monitor.store_sync_reads": "En del af appen bad om et stort element uden at vente på disken, {n} gange. Det er en fejl; rapportér den venligst.",
+  "monitor.store_read_errors": "Et stort element, som denne browser har, kunne ikke læses fra disken, {n} gange. Det er en fejl; rapportér den venligst.",
+  "monitor.store_index_stopped": "Lagerindekset opdateres ikke i denne session. Intet er tabt; det genopbygges ved næste start.",
+  "monitor.store_index_unavailable": "Lagerindekset kunne ikke åbnes, så alle gemte data holdes i hukommelsen i denne session.",
+  "monitor.worker_wasm": "Baggrundsarbejderens hukommelse (dens egen WebAssembly-heap): {bytes}",
+  "monitor.worker_journal": "Gemt på disken af baggrundsarbejderen, inklusive fjernede elementer: {bytes}"
 }

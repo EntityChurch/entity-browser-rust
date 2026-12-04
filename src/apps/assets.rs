@@ -420,15 +420,20 @@ pub fn admit(declared: &[String], bundle: Option<&str>, key: Option<&str>) -> Re
 /// The content hashes an entry still needs before it can be reassembled:
 /// the blob alone if the blob is not held, else whichever chunks are missing.
 /// Empty means [`resolve_entry`] will not report a missing piece.
-pub fn missing_content<F>(entry: &AssetEntry, lookup: F) -> Result<Vec<Hash>, Refusal>
+///
+/// A chunk is asked with `held`, never `lookup(..).is_none()`: a held chunk
+/// need not be in memory, and reading *not in memory* as *missing* sends the
+/// app to its origin for bytes it already has.
+pub fn missing_content<F, H>(entry: &AssetEntry, lookup: F, held: H) -> Result<Vec<Hash>, Refusal>
 where
     F: Fn(&Hash) -> Option<Entity>,
+    H: Fn(&Hash) -> bool,
 {
     let Some(blob) = lookup(&entry.blob) else {
         return Ok(vec![entry.blob]);
     };
     let chunks = asset_store::chunk_hashes_of(&blob).map_err(Refusal::Unreadable)?;
-    Ok(chunks.into_iter().filter(|h| lookup(h).is_none()).collect())
+    Ok(chunks.into_iter().filter(|h| !held(h)).collect())
 }
 
 /// Reassemble an entry's bytes and **check the length the index claims**.
@@ -579,7 +584,7 @@ mod tests {
         let lookup = lookup_in(&content);
         assert_eq!(resolve_entry(&index.entries["big.bin"], &lookup).unwrap(), big);
         assert_eq!(resolve_entry(&index.entries["fs.json"], &lookup).unwrap(), br#"{"version":3}"#);
-        assert!(missing_content(&index.entries["big.bin"], &lookup).unwrap().is_empty());
+        assert!(missing_content(&index.entries["big.bin"], &lookup, |h| lookup(h).is_some()).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -603,13 +608,18 @@ mod tests {
         assert!(closure.len() >= 3, "blob + at least two chunks");
 
         let nothing = |_: &Hash| None;
-        assert_eq!(missing_content(&entry, nothing).unwrap(), vec![entry.blob]);
+        assert_eq!(missing_content(&entry, nothing, |_| false).unwrap(), vec![entry.blob]);
 
         // Hold the blob and one chunk: exactly the other chunks are missing.
         let partial: Vec<Entity> = closure[..2].to_vec();
-        let missing = missing_content(&entry, lookup_in(&partial)).unwrap();
+        let missing = missing_content(&entry, lookup_in(&partial), |h| lookup_in(&partial)(h).is_some()).unwrap();
         let expected: Vec<Hash> = closure[2..].iter().map(|e| e.content_hash).collect();
         assert_eq!(missing, expected);
+
+        // Held but not in memory (a cold chunk): readable only by an await, so
+        // `lookup` cannot see it — and it is still not missing.
+        let blob_only: Vec<Entity> = closure[..1].to_vec();
+        assert!(missing_content(&entry, lookup_in(&blob_only), |_| true).unwrap().is_empty());
         assert!(matches!(
             resolve_entry(&entry, lookup_in(&partial)),
             Err(Refusal::Unavailable(_))

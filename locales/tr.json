@@ -1330,5 +1330,22 @@
   "apps.no_results": "Eşleşen uygulama yok.",
   "apps.maturity.labs": "Deneysel",
   "apps.maturity.debug": "Hata ayıklama",
-  "apps.show_debug": "Hata ayıklama uygulamaları"
+  "apps.show_debug": "Hata ayıklama uygulamaları",
+  "durability.save_full": "Bu cihazın depolama alanı dolu, bu yüzden son değişiklikleriniz kaydedilmiyor. Bu sekme açık kaldıkça korunurlar ve kapatılırsa kaybolurlar. Cihazda yer açın; kaydetme kendiliğinden devam eder.",
+  "durability.save_failing": "Son değişiklikleriniz kaydedilmiyor ({reason}). Bu sekme açık kaldıkça korunurlar ve kaydetme yeniden denenir; kapatılırsa kaybolurlar.",
+  "monitor.wasm_in_use": "Şu anda kullanımda: {used}, {ceiling} sınırından. Yukarıdaki değer zirvesini korur; bu değer yeniden düşer.",
+  "monitor.store_resident": "Bellekte tutulan kayıtlı veriler: {bytes}",
+  "monitor.store_pending": "Kaydedilmeyi bekliyor: {n} ({bytes})",
+  "monitor.store_full": "Depolama alanı dolu: değişiklikler kaydedilmiyor.",
+  "monitor.store_failing": "Kaydetme başarısız oluyor: {reason}",
+  "monitor.store_in_worker": "Kayıtlı verileri arka plan işlemi tutuyor; bu işlem belleğini burada henüz bildirmiyor.",
+  "monitor.store_resident_large": "bunun büyük öğeleri (64 KB'tan büyük dosya parçaları): {bytes}",
+  "monitor.store_on_disk": "Bellekte değil diskte tutulan büyük öğeler: {n} ({bytes})",
+  "monitor.store_cache": "Diskten yeniden okunup yeniden kullanım için tutulan: {bytes} / {limit}",
+  "monitor.store_sync_reads": "Uygulamanın bir bölümü diski beklemeden {n} kez büyük bir öğe istedi. Bu bir hatadır; lütfen bildirin.",
+  "monitor.store_read_errors": "Bu tarayıcının tuttuğu büyük bir öğe diskten {n} kez okunamadı. Bu bir hatadır; lütfen bildirin.",
+  "monitor.store_index_stopped": "Depolama dizini bu oturumda güncellenmiyor. Hiçbir şey kaybolmadı; bir sonraki başlatmada yeniden oluşturulur.",
+  "monitor.store_index_unavailable": "Depolama dizini açılamadı, bu yüzden bu oturumda tüm kayıtlı veriler bellekte tutuluyor.",
+  "monitor.worker_wasm": "Arka plan işçisinin belleği (kendi WebAssembly yığını): {bytes}",
+  "monitor.worker_journal": "Arka plan işçisinin diske kaydettikleri, kaldırılan öğeler dahil: {bytes}"
 }

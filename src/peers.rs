@@ -200,6 +200,47 @@ impl Sdk {
         }
     }
 
+    /// Whether `path` has an entity, without reading its body on Direct (a
+    /// held large body need not be in memory). Worker: the mirror, as
+    /// [`Self::get_entity`] reads it.
+    pub fn has_entity(&self, peer_id: &str, path: &str) -> bool {
+        match self {
+            Sdk::Direct(pm) => pm.peer_context(peer_id).is_some_and(|c| c.store().has(path)),
+            #[cfg(target_arch = "wasm32")]
+            Sdk::Worker(w) => w.cache_get(path).is_some(),
+        }
+    }
+
+    /// The type and size of the entity at `path`, without reading its body on
+    /// Direct. Worker: the mirror's copy.
+    pub fn entity_header(&self, peer_id: &str, path: &str) -> Option<entity_store::Header> {
+        match self {
+            Sdk::Direct(pm) => pm.peer_context(peer_id)?.store().header(path),
+            #[cfg(target_arch = "wasm32")]
+            Sdk::Worker(w) => w.cache_get(path).map(|e| entity_store::Header::of(&e)),
+        }
+    }
+
+    /// The content hash of the entity at `path`, without reading its body on
+    /// Direct. Worker: the mirror's copy, as [`Self::get_entity`] reads it.
+    pub fn entity_hash(&self, peer_id: &str, path: &str) -> Option<entity_hash::Hash> {
+        match self {
+            Sdk::Direct(pm) => pm.peer_context(peer_id)?.store().hash_at(path),
+            #[cfg(target_arch = "wasm32")]
+            Sdk::Worker(w) => w.cache_get(path).map(|e| e.content_hash),
+        }
+    }
+
+    /// The byte size of the entity at `path`. Direct: from its header, so no
+    /// body is read (or cloned) to count it. Worker: the mirror's copy.
+    pub fn entity_size(&self, peer_id: &str, path: &str) -> Option<u64> {
+        match self {
+            Sdk::Direct(pm) => pm.peer_context(peer_id)?.store().header(path).map(|h| h.size),
+            #[cfg(target_arch = "wasm32")]
+            Sdk::Worker(w) => w.cache_get(path).map(|e| e.data.len() as u64),
+        }
+    }
+
     /// Synchronous prefix-scan. Same Direct vs Worker pattern as
     /// `get_entity`.
     pub fn tree_listing(&self, peer_id: &str, prefix: &str) -> Vec<LocationEntry> {
@@ -367,7 +408,7 @@ impl Sdk {
         let ctx = pm
             .peer_context(peer_id)
             .ok_or_else(|| format!("put_if_absent: no Direct context for peer {peer_id}"))?;
-        if ctx.store().get(path).is_some() {
+        if ctx.store().has(path) {
             return Ok(false);
         }
         ctx.store()
@@ -1333,6 +1374,21 @@ impl Peers {
         Self::new_direct_with_sdk(Sdk::new_direct_sdk_with_keypair(keypair))
     }
 
+    /// A Direct `Peers` whose one extra peer is built over `store`, returned
+    /// with that peer's id: a test reaches a store whose large bodies are cold
+    /// (`entity_store::testing::ColdBodiesStore`) through the app's own reads.
+    #[cfg(test)]
+    pub(crate) fn new_direct_over_store(store: std::sync::Arc<dyn entity_store::ContentStore>) -> (Self, String) {
+        let mut pm = entity_sdk::PeerManager::new();
+        let ctx = entity_sdk::PeerContextBuilder::new()
+            .generate_keypair()
+            .content_store(store)
+            .build()
+            .expect("a peer over the given store");
+        let id = pm.sdk_mut().insert_peer(ctx).expect("insert the peer");
+        (Self::new_direct_with_sdk(Sdk::Direct(pm)), id)
+    }
+
     fn new_direct_with_sdk(sdk: Sdk) -> Self {
         let primary_peer_id = sdk.primary_peer_id().to_string();
         let mut peers = Self {
@@ -1721,6 +1777,30 @@ impl Peers {
 
     pub fn get_entity(&self, peer_id: &str, path: &str) -> Option<Entity> {
         self.sdk_for(peer_id).ok()?.get_entity(peer_id, path)
+    }
+
+    /// *Is anything at this path* — ask this, never `get_entity(..).is_some()`,
+    /// for anything that may be large (a save, a file).
+    pub fn has_entity(&self, peer_id: &str, path: &str) -> bool {
+        self.sdk_for(peer_id).is_ok_and(|s| s.has_entity(peer_id, path))
+    }
+
+    /// *What type, how big* — ask this, never `get_entity(..)` to classify or count.
+    pub fn entity_header(&self, peer_id: &str, path: &str) -> Option<entity_store::Header> {
+        self.sdk_for(peer_id).ok()?.entity_header(peer_id, path)
+    }
+
+    /// *Which bytes are at this path* — ask this, never
+    /// `get_entity(..).map(|e| e.content_hash)`: on Direct a large body is not in
+    /// memory, and reading it to learn its hash answers `None`, *not held*.
+    pub fn entity_hash(&self, peer_id: &str, path: &str) -> Option<entity_hash::Hash> {
+        self.sdk_for(peer_id).ok()?.entity_hash(peer_id, path)
+    }
+
+    /// The byte size of the entity at `path`, without reading its body where
+    /// the arm can (Direct). Ask this, never `get_entity(..).data.len()`, to count.
+    pub fn entity_size(&self, peer_id: &str, path: &str) -> Option<u64> {
+        self.sdk_for(peer_id).ok()?.entity_size(peer_id, path)
     }
 
     pub fn tree_listing(&self, peer_id: &str, prefix: &str) -> Vec<LocationEntry> {

@@ -1320,5 +1320,22 @@
   "apps.no_results": "Tidak ada aplikasi yang cocok.",
   "apps.maturity.labs": "Eksperimental",
   "apps.maturity.debug": "Awakutu",
-  "apps.show_debug": "Aplikasi awakutu"
+  "apps.show_debug": "Aplikasi awakutu",
+  "durability.save_full": "Penyimpanan perangkat ini penuh, jadi perubahan terbaru Anda tidak disimpan. Perubahan itu tetap ada selama tab ini terbuka dan akan hilang jika ditutup. Kosongkan ruang di perangkat; penyimpanan akan berlanjut dengan sendirinya.",
+  "durability.save_failing": "Perubahan terbaru Anda tidak disimpan ({reason}). Perubahan itu tetap ada selama tab ini terbuka dan penyimpanan dicoba lagi; akan hilang jika ditutup.",
+  "monitor.wasm_in_use": "Digunakan sekarang: {used}, dari batas {ceiling}. Angka di atas mempertahankan puncaknya; angka ini turun lagi.",
+  "monitor.store_resident": "Data tersimpan yang ditahan di memori: {bytes}",
+  "monitor.store_pending": "Menunggu disimpan: {n} ({bytes})",
+  "monitor.store_full": "Penyimpanan penuh: perubahan tidak disimpan.",
+  "monitor.store_failing": "Penyimpanan gagal: {reason}",
+  "monitor.store_in_worker": "Data tersimpan ditahan oleh proses latar belakang, yang belum melaporkan memorinya di sini.",
+  "monitor.store_resident_large": "di antaranya item besar (potongan berkas di atas 64 KB): {bytes}",
+  "monitor.store_on_disk": "Item besar disimpan di disk, bukan di memori: {n} ({bytes})",
+  "monitor.store_cache": "Dibaca kembali dari disk dan disimpan untuk dipakai ulang: {bytes} dari {limit}",
+  "monitor.store_sync_reads": "Sebagian aplikasi meminta item besar tanpa menunggu disk sebanyak {n} kali. Ini adalah bug; mohon laporkan.",
+  "monitor.store_read_errors": "Sebuah item besar yang disimpan browser ini tidak dapat dibaca dari disk, {n} kali. Ini adalah bug; harap laporkan.",
+  "monitor.store_index_stopped": "Indeks penyimpanan tidak diperbarui pada sesi ini. Tidak ada yang hilang; indeks dibangun ulang saat mulai berikutnya.",
+  "monitor.store_index_unavailable": "Indeks penyimpanan tidak dapat dibuka, jadi semua data tersimpan disimpan di memori pada sesi ini.",
+  "monitor.worker_wasm": "Memori pekerja latar (heap WebAssembly miliknya sendiri): {bytes}",
+  "monitor.worker_journal": "Disimpan ke disk oleh pekerja latar, termasuk item yang dihapus: {bytes}"
 }

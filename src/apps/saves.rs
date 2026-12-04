@@ -90,17 +90,10 @@ pub fn list_all_saves(peers: &Peers, peer_id: &str) -> Vec<SaveRow> {
         if key.is_empty() || key.contains('/') {
             continue;
         }
-        let Some(ent) = peers.get_entity(peer_id, &entry.path) else {
+        let Some((bytes, hash)) = save_size(peers, peer_id, &entry.path) else {
             continue;
         };
-        if ent.entity_type != APP_SAVE_TYPE {
-            continue;
-        }
-        out.push(SaveRow {
-            key: key.to_string(),
-            bytes: AppSave::from_entity(&ent).state.len(),
-            hash: ent.content_hash,
-        });
+        out.push(SaveRow { key: key.to_string(), bytes, hash });
     }
     out.sort_by(|a, b| a.key.cmp(&b.key));
     out
@@ -121,17 +114,10 @@ pub fn list_backups(peers: &Peers, peer_id: &str, key: &str) -> Vec<BackupRow> {
         let Ok(stamp_ms) = stamp.parse::<u64>() else {
             continue;
         };
-        let Some(ent) = peers.get_entity(peer_id, &entry.path) else {
+        let Some((bytes, hash)) = save_size(peers, peer_id, &entry.path) else {
             continue;
         };
-        if ent.entity_type != APP_SAVE_TYPE {
-            continue;
-        }
-        out.push(BackupRow {
-            stamp_ms,
-            bytes: AppSave::from_entity(&ent).state.len(),
-            hash: ent.content_hash,
-        });
+        out.push(BackupRow { stamp_ms, bytes, hash });
     }
     out.sort_by(|a, b| b.stamp_ms.cmp(&a.stamp_ms));
     out
@@ -144,13 +130,31 @@ pub fn list_backups(peers: &Peers, peer_id: &str, key: &str) -> Vec<BackupRow> {
 /// by a timestamp. Content addressing makes the *blob* free; the binding is
 /// not, and nothing in the app reclaims one (buildout item 21).
 pub fn already_backed_up(peers: &Peers, peer_id: &str, key: &str) -> bool {
-    let Some(live) = peers.get_entity(peer_id, &app_paths::app_save_path(APP_ID, peer_id, key)) else {
+    let Some(live) = peers.entity_hash(peer_id, &app_paths::app_save_path(APP_ID, peer_id, key)) else {
         return false;
     };
     list_backups(peers, peer_id, key)
         .first()
-        .map(|b| b.hash == live.content_hash)
+        .map(|b| b.hash == live)
         .unwrap_or(false)
+}
+
+/// A save's listed size and hash, type-checked. ⛔ Never a synchronous read of a
+/// LARGE save: it is on disk, and reading it to list it dropped it from the list
+/// (`B-153`). A small one is in memory on both arms, so it is measured exactly —
+/// its state's length, which is the size of the file the person downloads
+/// (AP83). A large one is its stored size, a few bytes of framing over the state.
+fn save_size(peers: &Peers, peer_id: &str, path: &str) -> Option<(usize, entity_hash::Hash)> {
+    let header = peers.entity_header(peer_id, path)?;
+    if header.entity_type != APP_SAVE_TYPE {
+        return None;
+    }
+    let hash = peers.entity_hash(peer_id, path)?;
+    if header.size > entity_store::LARGE_BODY_BYTES as u64 {
+        return Some((header.size as usize, hash));
+    }
+    let e = peers.get_entity(peer_id, path)?;
+    Some((AppSave::from_entity(&e).state.len(), hash))
 }
 
 /// A save packaged for another peer: the opaque state plus enough to file it.
@@ -285,13 +289,14 @@ pub fn backup_live(
     now_ms: u64,
 ) -> BackupOutcome {
     let live = app_paths::app_save_path(APP_ID, peer_id, key);
-    let Some(ent) = peers.get_entity(peer_id, &live) else {
+    if !peers.has_entity(peer_id, &live) {
         return BackupOutcome::NoSave;
-    };
+    }
     if already_backed_up(peers, peer_id, key) {
         return BackupOutcome::Unchanged;
     }
-    writer.put(app_paths::app_backup_path(APP_ID, peer_id, key, now_ms), ent);
+    // Copied with an await: a large save is on disk (`B-153`).
+    crate::writer_handle::copy_entity(writer, live, app_paths::app_backup_path(APP_ID, peer_id, key, now_ms));
     BackupOutcome::BackedUp
 }
 
@@ -305,10 +310,10 @@ pub fn restore_backup(
     stamp: u64,
 ) -> bool {
     let from = app_paths::app_backup_path(APP_ID, peer_id, key, stamp);
-    let Some(ent) = peers.get_entity(peer_id, &from) else {
+    if !peers.has_entity(peer_id, &from) {
         return false;
-    };
-    writer.put(app_paths::app_save_path(APP_ID, peer_id, key), ent);
+    }
+    crate::writer_handle::copy_entity(writer, from, app_paths::app_save_path(APP_ID, peer_id, key));
     true
 }
 
@@ -323,7 +328,7 @@ pub fn drop_backup(
     stamp: u64,
 ) {
     let path = app_paths::app_backup_path(APP_ID, peer_id, key, stamp);
-    let hash = peers.get_entity(peer_id, &path).map(|e| e.content_hash);
+    let hash = peers.entity_hash(peer_id, &path);
     writer.remove(path);
     if let Some(h) = hash {
         writer.content_remove(h);
@@ -373,7 +378,7 @@ pub fn import_bundle(
         }
     };
     let live = app_paths::app_save_path(APP_ID, peer_id, &key);
-    let replaced = peers.get_entity(peer_id, &live).is_some();
+    let replaced = peers.has_entity(peer_id, &live);
     if replaced {
         backup_live(peers, writer, peer_id, &key, now_ms);
     }
@@ -385,16 +390,25 @@ pub fn import_bundle(
     }
 }
 
-/// Package one app's live save as a bundle, ready to leave the device. `None` =
-/// no live save. `app_name` is advisory (see [`SaveBundle::app_name`]).
-pub fn bundle_live(
-    peers: &Peers,
+/// Package one app's live save (`stamp: None`) or one backup as a bundle, ready
+/// to leave the device. `None` = no such save. Read with an await: a large save
+/// is on disk, and a synchronous read of it answered "no save" (`B-153`). A
+/// backup's `saved_at_ms` is its own stamp — when the state was captured, which
+/// is what a person importing it later wants to know; a live save's is `now_ms`.
+/// `app_name` is advisory (see [`SaveBundle::app_name`]).
+pub async fn bundle_at(
+    writer: &crate::writer_handle::WriterHandle,
     peer_id: &str,
     key: &str,
+    stamp: Option<u64>,
     app_name: &str,
     now_ms: u64,
 ) -> Option<SaveBundle> {
-    let ent = peers.get_entity(peer_id, &app_paths::app_save_path(APP_ID, peer_id, key))?;
+    let path = match stamp {
+        Some(s) => app_paths::app_backup_path(APP_ID, peer_id, key, s),
+        None => app_paths::app_save_path(APP_ID, peer_id, key),
+    };
+    let ent = writer.load_at(&path).await?;
     if ent.entity_type != APP_SAVE_TYPE {
         return None;
     }
@@ -404,31 +418,7 @@ pub fn bundle_live(
         key: key.to_string(),
         app_name: app_name.to_string(),
         state: AppSave::from_entity(&ent).state,
-        saved_at_ms: now_ms,
-    })
-}
-
-/// Package one backup as a bundle. `None` = no such backup. The bundle's
-/// `saved_at_ms` is the backup's own stamp — when the state was captured, which
-/// is what a person importing it later wants to know.
-pub fn bundle_backup(
-    peers: &Peers,
-    peer_id: &str,
-    key: &str,
-    app_name: &str,
-    stamp_ms: u64,
-) -> Option<SaveBundle> {
-    let ent = peers.get_entity(peer_id, &app_paths::app_backup_path(APP_ID, peer_id, key, stamp_ms))?;
-    if ent.entity_type != APP_SAVE_TYPE {
-        return None;
-    }
-    Some(SaveBundle {
-        set: String::new(),
-        id: super::identity::id_of_state_key(key).unwrap_or(key).to_string(),
-        key: key.to_string(),
-        app_name: app_name.to_string(),
-        state: AppSave::from_entity(&ent).state,
-        saved_at_ms: stamp_ms,
+        saved_at_ms: stamp.unwrap_or(now_ms),
     })
 }
 
@@ -507,16 +497,53 @@ mod tests {
         peers.seed_write(pid, app_paths::app_save_path(APP_ID, pid, key), AppSave::new(state).to_entity());
     }
 
+    /// ⛔ A save over the large-body line, on a store that keeps it on disk
+    /// (`ColdBodiesStore`: a synchronous read of it is `None`, as on IndexedDB
+    /// after a reload). It is listed, its backup is detected, it backs up and
+    /// restores whole, and it bundles to its own state. Each of these read the
+    /// body synchronously and answered "no save" (`B-153`).
+    #[tokio::test]
+    async fn a_large_save_on_disk_is_listed_backed_up_restored_and_bundled() {
+        let cold = std::sync::Arc::new(entity_store::testing::ColdBodiesStore::new());
+        let (peers, pid) = Peers::new_direct_over_store(cold.clone());
+        let writer = peers.writer_handle_for(&pid).expect("writer");
+        let state = format!("{{\"tape\":\"{}\"}}", "x".repeat(entity_store::LARGE_BODY_BYTES));
+        let live = app_paths::app_save_path(APP_ID, &pid, &k("emu"));
+        seed_save(&peers, &pid, &k("emu"), &state);
+        assert!(peers.get_entity(&pid, &live).is_none(), "the double keeps it out of memory");
+        let misses = cold.cold_misses();
+
+        let rows = list_all_saves(&peers, &pid);
+        assert_eq!(rows.len(), 1, "a large save is listed");
+        assert!(rows[0].bytes > entity_store::LARGE_BODY_BYTES);
+        assert_eq!(cold.cold_misses(), misses, "listing read no body");
+
+        assert_eq!(backup_live(&peers, &writer, &pid, &k("emu"), 9), BackupOutcome::BackedUp);
+        assert_eq!(list_backups(&peers, &pid, &k("emu")).len(), 1, "the backup was written");
+        assert!(already_backed_up(&peers, &pid, &k("emu")));
+        assert_eq!(backup_live(&peers, &writer, &pid, &k("emu"), 10), BackupOutcome::Unchanged);
+
+        let b = bundle_at(&writer, &pid, &k("emu"), None, "Emu", 1).await.expect("a large save bundles");
+        assert_eq!(b.state, state);
+        let b = bundle_at(&writer, &pid, &k("emu"), Some(9), "Emu", 1).await.expect("its backup bundles");
+        assert_eq!(b.state, state);
+
+        seed_save(&peers, &pid, &k("emu"), "{}");
+        assert!(restore_backup(&peers, &writer, &pid, &k("emu"), 9));
+        let restored = writer.load_at(&live).await.expect("the live save is back");
+        assert_eq!(AppSave::from_entity(&restored).state, state, "restored whole");
+    }
+
     #[tokio::test]
     async fn a_backup_bundles_with_its_own_stamp_and_a_picked_non_save_says_so() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
         let writer = peers.writer_handle_for(&pid).expect("writer");
         peers.seed_write(&pid, app_paths::app_backup_path(APP_ID, &pid, &k("chess"), 42), AppSave::new("old").to_entity());
-        let b = bundle_backup(&peers, &pid, &k("chess"), "Chess", 42).expect("a backup bundles");
+        let b = bundle_at(&writer, &pid, &k("chess"), Some(42), "Chess", 1).await.expect("a backup bundles");
         assert_eq!((b.state.as_str(), b.saved_at_ms, b.app_name.as_str()), ("old", 42, "Chess"));
         assert_eq!((b.id.as_str(), b.key.as_str()), ("chess", k("chess").as_str()), "a bundle names its key");
-        assert!(bundle_backup(&peers, &pid, &k("chess"), "Chess", 43).is_none());
+        assert!(bundle_at(&writer, &pid, &k("chess"), Some(43), "Chess", 1).await.is_none());
 
         assert_eq!(
             import_file(&peers, &writer, &pid, "photo.jpg", b"\xff\xd8", none, 1),
@@ -540,7 +567,11 @@ mod tests {
         let from = Peers::new_direct();
         let from_pid = from.primary_peer_id().to_string();
         seed_save(&from, &from_pid, &k("chess"), "{\"board\":\"e4\"}");
-        let bytes = bundle_live(&from, &from_pid, &k("chess"), "Chess", 7).expect("a live save bundles").to_bytes();
+        let from_writer = from.writer_handle_for(&from_pid).expect("writer");
+        let bytes = bundle_at(&from_writer, &from_pid, &k("chess"), None, "Chess", 7)
+            .await
+            .expect("a live save bundles")
+            .to_bytes();
 
         let to = Peers::new_direct();
         let to_pid = to.primary_peer_id().to_string();

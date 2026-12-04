@@ -1320,5 +1320,22 @@
   "apps.no_results": "일치하는 앱이 없습니다.",
   "apps.maturity.labs": "실험실",
   "apps.maturity.debug": "디버그",
-  "apps.show_debug": "디버그 앱"
+  "apps.show_debug": "디버그 앱",
+  "durability.save_full": "이 기기의 저장 공간이 가득 차서 최근 변경 사항이 저장되지 않고 있습니다. 이 탭이 열려 있는 동안은 유지되지만 닫으면 사라집니다. 기기의 공간을 확보하세요. 저장은 자동으로 다시 시작됩니다.",
+  "durability.save_failing": "최근 변경 사항이 저장되지 않고 있습니다({reason}). 이 탭이 열려 있는 동안은 유지되며 저장을 다시 시도합니다. 닫으면 사라집니다.",
+  "monitor.wasm_in_use": "현재 사용 중: {used} / 한도 {ceiling}. 위의 수치는 최고치를 유지하고, 이 수치는 다시 내려갑니다.",
+  "monitor.store_resident": "메모리에 보관된 저장 데이터: {bytes}",
+  "monitor.store_pending": "저장 대기 중: {n}개 ({bytes})",
+  "monitor.store_full": "저장 공간이 가득 찼습니다: 변경 사항이 저장되지 않습니다.",
+  "monitor.store_failing": "저장 실패 중: {reason}",
+  "monitor.store_in_worker": "저장 데이터는 백그라운드 워커가 보관하며, 아직 여기에서 메모리를 보고하지 않습니다.",
+  "monitor.store_resident_large": "그중 큰 항목(64KB를 넘는 파일 조각): {bytes}",
+  "monitor.store_on_disk": "메모리가 아닌 디스크에 둔 큰 항목: {n}({bytes})",
+  "monitor.store_cache": "디스크에서 다시 읽어 재사용을 위해 보관: {bytes} / {limit}",
+  "monitor.store_sync_reads": "앱의 일부가 디스크를 기다리지 않고 큰 항목을 {n}번 요청했습니다. 버그이니 신고해 주세요.",
+  "monitor.store_read_errors": "이 브라우저가 보관한 큰 항목을 디스크에서 {n}번 읽지 못했습니다. 버그이니 신고해 주세요.",
+  "monitor.store_index_stopped": "이번 세션에서는 저장소 색인이 갱신되지 않습니다. 잃어버린 것은 없으며, 다음 시작 때 다시 만들어집니다.",
+  "monitor.store_index_unavailable": "저장소 색인을 열 수 없어 이번 세션에서는 저장된 데이터를 모두 메모리에 보관합니다.",
+  "monitor.worker_wasm": "백그라운드 작업자의 메모리(자체 WebAssembly 힙): {bytes}",
+  "monitor.worker_journal": "백그라운드 작업자가 디스크에 저장한 양(삭제된 항목 포함): {bytes}"
 }

@@ -264,6 +264,10 @@ tempfile = "3"
 # Unioned onto the main entity-peer dep for native test builds ONLY — dev-deps
 # never affect the `make wasm` lib build.
 entity-peer = { path = "../entity-core-rust/core/peer", default-features = false, features = ["sqlite", "websocket", "capability-handler"] }
+# Test-only: `entity_store::testing::ColdBodiesStore`, a store whose large bodies
+# are held but not in memory (B-153 P2c), so the readers a cold body breaks have
+# a native gate. Never in a shipped build.
+entity-store = { path = "../entity-core-rust/core/store", features = ["testing"] }
 # E2E browser tests — drives a Selenium-standalone-firefox container via
 # WebDriver. See tests/e2e_worker.rs and tools/e2e/README.md.
 fantoccini = "0.22"

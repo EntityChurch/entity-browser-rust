@@ -1679,7 +1679,9 @@ async fn list_entity_peer_dbs(
             const cb = arguments[arguments.length - 1];
             (async () => {
                 const dbs = (await indexedDB.databases()).map(d => d.name).filter(Boolean);
-                cb(dbs.filter(n => n.startsWith('entity-peer-')));
+                // `entity-peer-{id}-index` is that peer's derived header index, not a
+                // peer (B-153 P2c-2): counting it made a new peer's id `…-index`.
+                cb(dbs.filter(n => n.startsWith('entity-peer-') && !n.endsWith('-index')));
             })().catch(() => cb([]));
             "#,
             vec![],
@@ -1837,6 +1839,7 @@ async fn wait_for_boot(
                      fixed 8000ms budget used to deliver as a false failure."
                 );
             }
+            assert_no_sync_large_reads(client).await?;
             return Ok(elapsed);
         }
         if elapsed > timeout_ms {
@@ -1866,6 +1869,42 @@ async fn wait_for_boot(
         }
         sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// ⛔ **No reader in this session asked the store synchronously for a large body**
+/// (`B-153` P2c-2, `DESIGN-2026-11-15-b` §2). The IndexedDB store keeps bodies over
+/// 64 KiB on disk, and a sync `get` of one is a reader that should `load` it: it
+/// works only while the cold-body cache happens to hold the body, and returns
+/// `None` when it does not — a heisenbug, which is why the count is taken on
+/// every such read, cache hit or not. The app adds each one to `sessionStorage`
+/// as it happens (`persistence::SYNC_LARGE_GETS_KEY`), which a reload keeps, so
+/// checking after every boot covers every earlier page of the session too.
+/// Called from [`wait_for_boot`], which every navigation goes through.
+async fn assert_no_sync_large_reads(client: &Client) -> Result<(), Box<dyn std::error::Error>> {
+    let v = client
+        .execute(
+            "try { return [sessionStorage.getItem('entity.store.sync_large_gets'), \
+                           sessionStorage.getItem('entity.store.sync_large_gets.last')]; } \
+             catch (e) { return [null, null]; }",
+            vec![],
+        )
+        .await?;
+    let n: u64 = v
+        .get(0)
+        .and_then(|x| x.as_str())
+        .and_then(|x| x.parse().ok())
+        .unwrap_or(0);
+    if n > 0 {
+        let last = v.get(1).and_then(|x| x.as_str()).unwrap_or("?").to_string();
+        return Err(format!(
+            "RED — {n} synchronous read(s) of a large body in this session (last: an entity \
+             of type `{last}`). That reader must `load` the body: the store keeps it on disk \
+             (DESIGN-2026-11-15-b §2). The browser log names each one: \
+             \"a synchronous get of a large body\"."
+        )
+        .into());
+    }
+    Ok(())
 }
 
 /// Poll until **phase 2 has handed the page over** — i.e. `boot_phase2` ran to
@@ -10837,7 +10876,7 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
                 const cb = arguments[arguments.length - 1];
                 (async () => {
                     const dbs = (await indexedDB.databases()).map(d => d.name).filter(Boolean);
-                    const ours = dbs.filter(n => n.startsWith('entity-peer-'));
+                    const ours = dbs.filter(n => n.startsWith('entity-peer-') && !n.endsWith('-index'));
                     if (!ours.length) { cb({entities:0, locations:0}); return; }
                     const db = await new Promise((res, rej) => {
                         const r = indexedDB.open(ours[0]); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error);
@@ -11035,7 +11074,7 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
             (async () => {
                 const seed = localStorage.getItem('entity_system_seed');
                 const dbs = (await indexedDB.databases()).map(d => d.name).filter(Boolean);
-                const ours = dbs.filter(n => n.startsWith('entity-peer-'));
+                const ours = dbs.filter(n => n.startsWith('entity-peer-') && !n.endsWith('-index'));
                 if (!ours.length) { cb({seed, entities:0, locations:0}); return; }
                 const db = await new Promise((res, rej) => {
                     const r = indexedDB.open(ours[0]); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error);
@@ -22559,7 +22598,12 @@ async fn a_drag_on_a_windows_grip_survives_the_window_rebuilding_under_it(
         const b = g && g.getBoundingClientRect();
         return {{ swaps: window.__gripSwaps, height: sec ? sec.offsetHeight : null,
                   shield: !!(sec && sec.parentElement.classList.contains('grip-drag')),
-                  grip: b ? {{ x: b.left + b.width / 2, y: b.top + b.height / 2 }} : null }};
+                  // Pressed where the grip and the viewport overlap: a window as tall as
+                  // the viewport is clamped to it, which puts the grip's CENTRE on the bottom
+                  // edge, and a press there is refused (`MoveTargetOutOfBounds` at y 682.25 of
+                  // 682, headless, once two Monitor lines were added — B-153 P2c-2).
+                  grip: b ? {{ x: b.left + b.width / 2,
+                               y: Math.min(b.top + b.height / 2, window.innerHeight - 2) }} : null }};
     "#);
 
     // ── 0
@@ -22602,6 +22646,269 @@ async fn a_drag_on_a_windows_grip_survives_the_window_rebuilding_under_it(
     let resumed = poll_json(&client, &state, Duration::from_secs(6), |v| v["swaps"].as_u64().is_some_and(|n| n >= 1) && v["shield"].as_bool() == Some(false)).await?;
     assert!(resumed["swaps"].as_u64().is_some_and(|n| n >= 1) && resumed["shield"].as_bool() == Some(false),
         "after the release the window never rebuilt again (or the drag shield stayed up): {resumed}");
+
+    client.close().await.ok();
+    Ok(())
+}
+
+/// ⛔ A LARGE FILE COMES BACK FROM DISK AFTER A RELOAD, BYTE FOR BYTE, AND NOTHING
+/// ASKED FOR IT SYNCHRONOUSLY (`B-153` P2c-2, `DESIGN-2026-11-15-b`).
+///
+/// The IndexedDB store keeps a body over 64 KiB on disk: a boot reads its header,
+/// not its bytes, and a reader has to `load` it. This is the real session over
+/// that: files added in the File Manager are on disk (the Monitor's *kept on disk*
+/// line) and not in memory after a reload, and saving each one back to the device
+/// produces exactly the bytes that went in — read from disk, into the cold-body
+/// cache. And no reader in the session asked the store for a large body
+/// synchronously, which [`wait_for_boot`] checks after the reload and this checks
+/// again at the end. Before this test, only `worker_boots_and_opens_all_windows`
+/// (`B-51`, red) stored a body that large, so "no synchronous read across the
+/// suite" was close to vacuous.
+///
+/// Falsified: a counted synchronous `get` planted at the top of the store's `load`
+/// reds the final check, naming `system/content/chunk`.
+#[tokio::test]
+async fn a_large_file_comes_back_from_disk_after_a_reload(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (client, _server) = setup().await?;
+    let url = format!("http://localhost:{}/?log=trace", http_server_port());
+    client.goto(&url).await?;
+    wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+
+    const WIN: &str = r#"
+        const layer = document.getElementById('dom-layer');
+        const root = layer.shadowRoot || layer;
+        const win = (title) => Array.from(root.querySelectorAll('section.window'))
+            .filter(s => { const h = s.querySelector('header h3'); return h && h.textContent.trim() === title; }).pop();
+        const open = (title) => { if (win(title)) return 'present';
+            for (const b of root.querySelectorAll('button.spawn-btn'))
+                if (b.textContent.trim() === '+ ' + title) { b.click(); return 'clicked'; }
+            return 'no-btn'; };
+        const mon = (field) => { const w = win('System Monitor');
+            const e = w && w.querySelector('[data-field="' + field + '"]');
+            return e ? Number(e.getAttribute('data-value')) : null; };
+    "#;
+    let open = |title: &str| format!("{WIN} return open('{title}');");
+    // Two files: 300 KiB and 3 MiB — over the 64 KiB line, the second in several
+    // chunks. Deterministic bytes; each file's FNV-1a goes to sessionStorage, which
+    // the reload keeps.
+    let add = format!(r#"{WIN}
+        const w = win('File Manager'); if (!w) return 'no-window';
+        const inp = w.querySelector('[data-field="files-add-input"]'); if (!inp) return 'no-input';
+        const fnv = (a) => {{ let h = 0x811c9dc5; for (let i = 0; i < a.length; i++) {{ h ^= a[i]; h = Math.imul(h, 0x01000193) >>> 0; }} return h; }};
+        const dt = new DataTransfer(); const sums = {{}};
+        for (const [name, kib] of [['large-a.bin', 300], ['large-b.bin', 3072]]) {{
+            const a = new Uint8Array(kib * 1024); let x = (0x9e3779b9 ^ kib) >>> 0;
+            for (let i = 0; i < a.length; i++) {{ x = (Math.imul(x, 1664525) + 1013904223) >>> 0; a[i] = x >>> 24; }}
+            sums[name] = fnv(a);
+            dt.items.add(new File([a], name, {{ type: 'application/octet-stream' }}));
+        }}
+        sessionStorage.setItem('e2e.large.sums', JSON.stringify(sums));
+        inp.files = dt.files; inp.dispatchEvent(new Event('change')); return 'sent';
+    "#);
+    let rows = format!(r#"{WIN}
+        const w = win('File Manager'); if (!w) return -1;
+        return Array.from(w.querySelectorAll('[data-field="files-row"]'))
+            .filter(r => (r.getAttribute('data-file-name') || '').startsWith('large-')).length;
+    "#);
+    let monitor = format!(r#"{WIN}
+        return {{ on_disk: mon('monitor-store-on-disk'), pending: mon('monitor-store-pending'),
+                  resident_large: mon('monitor-store-resident-large'), cache: mon('monitor-store-cache'),
+                  sync_reads: mon('monitor-store-sync-reads') }};
+    "#);
+    const TOTAL: f64 = (300.0 + 3072.0) * 1024.0;
+
+    assert_eq!(client.execute(&open("File Manager"), vec![]).await?.as_str(), Some("clicked"));
+    let sent = poll_json(&client, &add, ASYNC_ROUND_TRIP_BUDGET, |v| v.as_str() == Some("sent")).await?;
+    assert_eq!(sent.as_str(), Some("sent"), "could not add the files: {sent}");
+    let n = poll_json(&client, &rows, Duration::from_secs(30), |v| v.as_i64() == Some(2)).await?;
+    assert_eq!(n.as_i64(), Some(2), "the two files never listed: {n}");
+
+    // Saved: on disk, and nothing waiting. The Monitor's lines are the save
+    // watcher's figures, refreshed every 2 s.
+    client.execute(&open("System Monitor"), vec![]).await?;
+    let saved = poll_json(&client, &monitor, Duration::from_secs(30), |v| {
+        v["on_disk"].as_f64().is_some_and(|b| b >= TOTAL) && v["pending"].as_f64() == Some(0.0)
+    }).await?;
+    assert!(saved["on_disk"].as_f64().is_some_and(|b| b >= TOTAL) && saved["pending"].as_f64() == Some(0.0),
+        "the files never reached the disk as large items (want ≥ {TOTAL} bytes kept on disk, 0 pending): {saved}");
+
+    // ── reload: the boot reads headers, not bodies
+    client.goto(&url).await?;
+    wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+    client.execute(&open("System Monitor"), vec![]).await?;
+    let booted = poll_json(&client, &monitor, Duration::from_secs(15), |v| {
+        v["on_disk"].as_f64().is_some_and(|b| b >= TOTAL)
+    }).await?;
+    println!("  after the reload: {booted}");
+    assert!(booted["on_disk"].as_f64().is_some_and(|b| b >= TOTAL),
+        "after a reload the files are not held on disk: {booted}");
+    assert!(booted["resident_large"].as_f64().is_some_and(|b| b < TOTAL),
+        "after a reload the large bodies are in memory again — the boot read them: {booted}");
+
+    // ── save each back to the device, capturing the bytes the browser is handed
+    client.execute(&open("File Manager"), vec![]).await?;
+    client.execute(r#"
+        window.__caught = [];
+        const orig = URL.createObjectURL;
+        URL.createObjectURL = function (b) { window.__caught.push(b); return orig.call(URL, b); };
+        HTMLAnchorElement.prototype.click = function () {};
+        return true;
+    "#, vec![]).await?;
+    for (i, name) in ["large-a.bin", "large-b.bin"].iter().enumerate() {
+        let press = format!(r#"{WIN}
+            const w = win('File Manager'); if (!w) return 'no-window';
+            const b = Array.from(w.querySelectorAll('[data-field="files-save"]'))
+                .find(b => b.getAttribute('data-file-name') === '{name}');
+            if (!b) return 'no-button'; b.click(); return 'pressed';
+        "#);
+        let pressed = poll_json(&client, &press, Duration::from_secs(15), |v| v.as_str() == Some("pressed")).await?;
+        assert_eq!(pressed.as_str(), Some("pressed"), "no save button for {name}: {pressed}");
+        let caught = poll_json(&client, "return (window.__caught || []).length;", Duration::from_secs(30),
+            |v| v.as_u64() == Some(i as u64 + 1)).await?;
+        assert_eq!(caught.as_u64(), Some(i as u64 + 1), "{name} was never handed to the browser: {caught}");
+        let check = client.execute_async(&format!(r#"
+            const cb = arguments[arguments.length - 1];
+            const fnv = (a) => {{ let h = 0x811c9dc5; for (let i = 0; i < a.length; i++) {{ h ^= a[i]; h = Math.imul(h, 0x01000193) >>> 0; }} return h; }};
+            window.__caught[{i}].arrayBuffer().then(buf => {{
+                const a = new Uint8Array(buf);
+                cb({{ len: a.length, sum: fnv(a), want: JSON.parse(sessionStorage.getItem('e2e.large.sums'))['{name}'] }});
+            }}, e => cb({{ error: String(e) }}));
+        "#), vec![]).await?;
+        println!("  {name}: {check}");
+        assert!(check["sum"].as_u64().is_some() && check["sum"] == check["want"],
+            "{name} came back different from what went in (a cold body read wrong, or not at all): {check}");
+    }
+
+    // ── they came from disk, and nothing read them synchronously
+    client.execute(&open("System Monitor"), vec![]).await?;
+    let after = poll_json(&client, &monitor, Duration::from_secs(10), |v| v["cache"].as_f64().is_some_and(|b| b > 0.0)).await?;
+    println!("  after the saves: {after}");
+    assert!(after["cache"].as_f64().is_some_and(|b| b > 0.0),
+        "the saves did not read the bodies from disk into the cache — what did they read? {after}");
+    assert_no_sync_large_reads(&client).await?;
+
+    client.close().await.ok();
+    Ok(())
+}
+
+/// ⛔ THE SAME ON THE WORKER ARM (`B-153` P2d): the background worker's OPFS store
+/// keeps a large body on disk and reads it in place. Two files over the 64 KiB
+/// line go in through the File Manager on `?worker=1`; after a reload the
+/// worker reports them **on disk, not in memory** (its own `MemoryStats`, which
+/// the page cannot measure), and each saves back to the device byte-identical.
+/// Before P2d the worker's boot read the whole journal into memory.
+#[tokio::test]
+async fn a_large_file_comes_back_from_disk_after_a_reload_on_the_worker_arm(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (client, _server) = setup().await?;
+    let url = format!("http://localhost:{}/?worker=1&log=trace", http_server_port());
+    client.goto(&url).await?;
+    wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+
+    const WIN: &str = r#"
+        const layer = document.getElementById('dom-layer');
+        const root = layer.shadowRoot || layer;
+        const win = (title) => Array.from(root.querySelectorAll('section.window'))
+            .filter(s => { const h = s.querySelector('header h3'); return h && h.textContent.trim() === title; }).pop();
+        const open = (title) => { if (win(title)) return 'present';
+            for (const b of root.querySelectorAll('button.spawn-btn'))
+                if (b.textContent.trim() === '+ ' + title) { b.click(); return 'clicked'; }
+            return 'no-btn'; };
+        const mon = (field) => { const w = win('System Monitor');
+            const e = w && w.querySelector('[data-field="' + field + '"]');
+            return e ? Number(e.getAttribute('data-value')) : null; };
+    "#;
+    let open = |title: &str| format!("{WIN} return open('{title}');");
+    let add = format!(r#"{WIN}
+        const w = win('File Manager'); if (!w) return 'no-window';
+        const inp = w.querySelector('[data-field="files-add-input"]'); if (!inp) return 'no-input';
+        const fnv = (a) => {{ let h = 0x811c9dc5; for (let i = 0; i < a.length; i++) {{ h ^= a[i]; h = Math.imul(h, 0x01000193) >>> 0; }} return h; }};
+        const dt = new DataTransfer(); const sums = {{}};
+        for (const [name, kib] of [['large-a.bin', 300], ['large-b.bin', 3072]]) {{
+            const a = new Uint8Array(kib * 1024); let x = (0x9e3779b9 ^ kib) >>> 0;
+            for (let i = 0; i < a.length; i++) {{ x = (Math.imul(x, 1664525) + 1013904223) >>> 0; a[i] = x >>> 24; }}
+            sums[name] = fnv(a);
+            dt.items.add(new File([a], name, {{ type: 'application/octet-stream' }}));
+        }}
+        sessionStorage.setItem('e2e.large.sums', JSON.stringify(sums));
+        inp.files = dt.files; inp.dispatchEvent(new Event('change')); return 'sent';
+    "#);
+    let rows = format!(r#"{WIN}
+        const w = win('File Manager'); if (!w) return -1;
+        return Array.from(w.querySelectorAll('[data-field="files-row"]'))
+            .filter(r => (r.getAttribute('data-file-name') || '').startsWith('large-')).length;
+    "#);
+    let monitor = format!(r#"{WIN}
+        return {{ wasm: mon('monitor-worker-wasm'), on_disk: mon('monitor-worker-store-on-disk'),
+                  resident: mon('monitor-worker-store-resident'), journal: mon('monitor-worker-journal'),
+                  read_errors: mon('monitor-worker-store-read-errors') }};
+    "#);
+    const TOTAL: f64 = (300.0 + 3072.0) * 1024.0;
+
+    assert_eq!(client.execute(&open("File Manager"), vec![]).await?.as_str(), Some("clicked"));
+    let sent = poll_json(&client, &add, ASYNC_ROUND_TRIP_BUDGET, |v| v.as_str() == Some("sent")).await?;
+    assert_eq!(sent.as_str(), Some("sent"), "could not add the files: {sent}");
+    let n = poll_json(&client, &rows, Duration::from_secs(30), |v| v.as_i64() == Some(2)).await?;
+    assert_eq!(n.as_i64(), Some(2), "the two files never listed on the Worker arm: {n}");
+
+    client.execute(&open("System Monitor"), vec![]).await?;
+    let saved = poll_json(&client, &monitor, Duration::from_secs(30), |v| {
+        v["on_disk"].as_f64().is_some_and(|b| b >= TOTAL)
+    }).await?;
+    println!("  worker, before the reload: {saved}");
+    assert!(saved["wasm"].as_f64().is_some_and(|b| b > 0.0), "the worker reported no heap: {saved}");
+    assert!(saved["on_disk"].as_f64().is_some_and(|b| b >= TOTAL),
+        "the worker does not hold the files on disk as large items (want ≥ {TOTAL}): {saved}");
+
+    // ── reload: the worker's boot reads headers, not bodies
+    client.goto(&url).await?;
+    wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+    client.execute(&open("System Monitor"), vec![]).await?;
+    let booted = poll_json(&client, &monitor, Duration::from_secs(20), |v| {
+        v["on_disk"].as_f64().is_some_and(|b| b >= TOTAL)
+    }).await?;
+    println!("  worker, after the reload: {booted}");
+    assert!(booted["on_disk"].as_f64().is_some_and(|b| b >= TOTAL),
+        "after a reload the worker does not hold the files on disk: {booted}");
+    assert!(booted["resident"].as_f64().is_some_and(|b| b < TOTAL),
+        "after a reload the large bodies are in the worker's memory — its boot read them: {booted}");
+
+    // ── save each back to the device, byte-identical
+    client.execute(&open("File Manager"), vec![]).await?;
+    client.execute(r#"
+        window.__caught = [];
+        const orig = URL.createObjectURL;
+        URL.createObjectURL = function (b) { window.__caught.push(b); return orig.call(URL, b); };
+        HTMLAnchorElement.prototype.click = function () {};
+        return true;
+    "#, vec![]).await?;
+    for (i, name) in ["large-a.bin", "large-b.bin"].iter().enumerate() {
+        let press = format!(r#"{WIN}
+            const w = win('File Manager'); if (!w) return 'no-window';
+            const b = Array.from(w.querySelectorAll('[data-field="files-save"]'))
+                .find(b => b.getAttribute('data-file-name') === '{name}');
+            if (!b) return 'no-button'; b.click(); return 'pressed';
+        "#);
+        let pressed = poll_json(&client, &press, Duration::from_secs(15), |v| v.as_str() == Some("pressed")).await?;
+        assert_eq!(pressed.as_str(), Some("pressed"), "no save button for {name}: {pressed}");
+        let caught = poll_json(&client, "return (window.__caught || []).length;", Duration::from_secs(30),
+            |v| v.as_u64() == Some(i as u64 + 1)).await?;
+        assert_eq!(caught.as_u64(), Some(i as u64 + 1), "{name} was never handed to the browser: {caught}");
+        let check = client.execute_async(&format!(r#"
+            const cb = arguments[arguments.length - 1];
+            const fnv = (a) => {{ let h = 0x811c9dc5; for (let i = 0; i < a.length; i++) {{ h ^= a[i]; h = Math.imul(h, 0x01000193) >>> 0; }} return h; }};
+            window.__caught[{i}].arrayBuffer().then(buf => {{
+                const a = new Uint8Array(buf);
+                cb({{ len: a.length, sum: fnv(a), want: JSON.parse(sessionStorage.getItem('e2e.large.sums'))['{name}'] }});
+            }}, e => cb({{ error: String(e) }}));
+        "#), vec![]).await?;
+        println!("  {name}: {check}");
+        assert!(check["sum"].as_u64().is_some() && check["sum"] == check["want"],
+            "{name} came back different from what went in on the Worker arm: {check}");
+    }
+    let after = client.execute(&monitor, vec![]).await?;
+    assert!(after["read_errors"].is_null(), "the worker could not read a body it holds: {after}");
 
     client.close().await.ok();
     Ok(())
@@ -32090,6 +32397,156 @@ async fn a_dead_wasm_instance_is_reported_from_outside_the_wasm(
         "DEAD-INSTANCE DETECTOR OK — a stopped program is detected, reported and \
          escapable from OUTSIDE the wasm, which is the only place that can."
     );
+    Ok(())
+}
+
+/// ⛔ **RUNNING OUT OF MEMORY IS A REPORTED DEATH, NOT A FROZEN SCREEN** (`B-153`).
+///
+/// Measured 2026-11-15: a 40 × 10 MiB upload trapped on `rust_oom` at file 22.
+/// Rust's answer to a failed allocation is an abort — **one** trap — and nothing
+/// calls into a dead instance again, so the detector above (five traps) stopped
+/// at `isolated`, drew nothing, and the person looked at the last frame for as
+/// long as they cared to wait. `src/monitor/alloc.rs` records the size the
+/// allocator could not satisfy; a trap with a recorded failure is conclusive.
+///
+/// **Scope: unlike the gate above, the trap here is REAL.** `?allocfail=<bytes>`
+/// (a test affordance, the `?deadinstance=` shape) makes the allocator refuse one
+/// request that large; from there it is Rust's own `handle_alloc_error` → abort →
+/// a real `RuntimeError` → the production detector. What is induced is *which*
+/// allocation fails, not the failure path. Direct arm: the File Manager's upload
+/// runs on the page's instance on both arms.
+///
+///   1. anti-vacuity: the detector is armed, the allocator export answers 0, and
+///      a file under the limit is placed with the verdict still `ok` — so the
+///      affordance does not fire on ordinary allocations;
+///   2. a file over it: **`dead` on ONE trap**, cause `out-of-memory`, the failed
+///      size recorded (neuter: drop `oom ||` from the verdict → `isolated`);
+///   3. the banner is up and says *out of memory*, not *your data was untouched*
+///      — a write waiting for its batch was in the memory that stopped;
+///   4. the record survives the reload and System Recovery names it as an OOM.
+#[tokio::test]
+async fn running_out_of_memory_is_a_reported_death_not_a_frozen_screen(
+) -> Result<(), Box<dyn std::error::Error>> {
+    const LIMIT: usize = 8 * 1024 * 1024;
+    let (client, _server) = setup().await?;
+    let port = http_server_port();
+    let url = format!("http://localhost:{port}/?log=trace&allocfail={LIMIT}");
+
+    const WATCH: &str = r#"
+        var w = window.__ENTITY_INSTANCE_WATCH__;
+        var bar = document.getElementById('entity-dead-instance');
+        var b = window.wasmBindings;
+        return {
+            armed: !!w,
+            export: !!(b && typeof b.entity_alloc_failed_bytes === 'function'),
+            verdict: w ? w.verdict : '(no watch)',
+            cause: w ? w.cause : null,
+            traps: w ? w.traps : -1,
+            oom_bytes: (w && w.oom) ? w.oom.bytes : 0,
+            banner: bar ? bar.textContent : null
+        };
+    "#;
+    const FILES: &str = r#"
+        const layer = document.getElementById('dom-layer');
+        const root = layer.shadowRoot || layer;
+        let sec = null;
+        for (const s of root.querySelectorAll('section.window')) {
+            if (s.querySelector('[data-field="files-window"]')) { sec = s; break; }
+        }
+    "#;
+    let add = |name: &str, bytes: usize| format!(r#"{FILES}
+        const inp = sec && sec.querySelector('[data-field="files-add-input"]');
+        if (!inp) return 'no-input';
+        const dt = new DataTransfer();
+        dt.items.add(new File([new Uint8Array({bytes}).fill(7)], '{name}', {{ type: 'application/octet-stream' }}));
+        inp.files = dt.files; inp.dispatchEvent(new Event('change'));
+        return 'picked';
+    "#);
+    let listed = |name: &str| format!(r#"{FILES}
+        return !!(sec && Array.from(sec.querySelectorAll('[data-field="files-row"]'))
+            .some(r => r.getAttribute('data-file-name') === '{name}'));
+    "#);
+
+    let r = async {
+        client.goto(&url).await?;
+        wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+
+        // ── ROW 1 — armed, and an ordinary file does not trip anything ──────
+        let healthy: serde_json::Value = client.execute(WATCH, vec![]).await?;
+        assert!(
+            healthy["armed"].as_bool().unwrap_or(false) && healthy["export"].as_bool().unwrap_or(false),
+            "VACUOUS: the detector is not armed or `entity_alloc_failed_bytes` is not exported on \
+             `window.wasmBindings`, so the detector cannot ask the allocator anything and every row \
+             below is about nothing. Probe: {healthy}"
+        );
+        assert_eq!(click_spawn_btn(&client, "+ File Manager").await?, "clicked", "couldn't open the File Manager");
+        let chip = format!(r#"{FILES}
+            const c = sec && sec.querySelector('[data-chip="my-files"]');
+            if (!c) return 'no-chip'; c.click(); return 'clicked';
+        "#);
+        let c = poll_json(&client, &chip, ASYNC_ROUND_TRIP_BUDGET, |v| v.as_str() == Some("clicked")).await?;
+        assert_eq!(c.as_str(), Some("clicked"), "the File Manager has no My files place: {c}");
+        let picked = poll_json(&client, &add("small.bin", 64 * 1024), ASYNC_ROUND_TRIP_BUDGET, |v| v.as_str() == Some("picked")).await?;
+        assert_eq!(picked.as_str(), Some("picked"), "could not add a file: {picked}");
+        let small = poll_json(&client, &listed("small.bin"), ASYNC_ROUND_TRIP_BUDGET, |v| v.as_bool() == Some(true)).await?;
+        assert_eq!(small.as_bool(), Some(true), "a 64 KiB file was not placed, so row 2's large file would be measured against a broken upload rather than a failed allocation");
+        let still: serde_json::Value = client.execute(WATCH, vec![]).await?;
+        assert_eq!(
+            (still["verdict"].as_str(), still["oom_bytes"].as_f64()),
+            (Some("ok"), Some(0.0)),
+            "an ordinary upload under the limit moved the verdict or recorded an allocation failure — \
+             the affordance fires on ordinary allocations, so row 2 cannot tell its cause. Probe: {still}"
+        );
+        println!("  row 1: armed, export answers, and a 64 KiB file leaves the verdict `ok` ✓");
+
+        // ── ROW 2 — over the limit: `dead` on ONE trap, cause out-of-memory ─
+        client.execute(&add("large.bin", LIMIT + LIMIT / 2), vec![]).await?;
+        let dead = poll_json(&client, WATCH, ASYNC_ROUND_TRIP_BUDGET, |v| v["traps"].as_i64().unwrap_or(0) >= 1).await?;
+        assert_eq!(
+            dead["verdict"].as_str(),
+            Some("dead"),
+            "RED — an allocation failed, Rust aborted, and the instance is not declared dead. This \
+             is B-153's production symptom: one trap, `isolated`, and a frozen screen. Probe: {dead}"
+        );
+        assert_eq!(dead["traps"].as_i64(), Some(1), "the verdict should come from ONE trap — nothing calls into a dead instance again, which is why the five-trap floor never reached it. Probe: {dead}");
+        assert_eq!(dead["cause"].as_str(), Some("out-of-memory"), "dead, but not said to be out of memory. Probe: {dead}");
+        assert!(
+            dead["oom_bytes"].as_f64().unwrap_or(0.0) >= LIMIT as f64,
+            "the failed size was not recorded, so the report cannot say how much was asked for. Probe: {dead}"
+        );
+        println!("  row 2: one real allocation failure → `dead`, cause out-of-memory ✓");
+
+        // ── ROW 3 — the banner says what happened ───────────────────────────
+        let banner = dead["banner"].as_str().unwrap_or("");
+        assert!(
+            banner.contains("ran out of memory") && !banner.contains("was not touched"),
+            "RED — the banner must say the program ran out of memory and must NOT promise the data \
+             was untouched: a write waiting for its batch was in the memory that stopped. Banner: {banner:?}"
+        );
+        println!("  row 3: the banner says out of memory, and does not promise the last seconds ✓");
+
+        // ── ROW 4 — the record survives a reload, and Recovery names it ─────
+        client.goto(&format!("http://localhost:{port}/?systemrecovery=1")).await?;
+        let shown = poll_json(
+            &client,
+            r#"var el = document.getElementById('lastcrash'); return el ? el.textContent : '';"#,
+            Duration::from_millis(8_000),
+            |v| v.as_str().is_some_and(|t| !t.is_empty() && !t.contains("probing")),
+        )
+        .await?;
+        let text = shown.as_str().unwrap_or("");
+        assert!(
+            text.contains("ran out of memory") && text.contains("failed"),
+            "RED — System Recovery does not name the out-of-memory death after the reload, so the \
+             person who reloads loses the one fact that says why. Section read: {text}"
+        );
+        println!("  row 4: the record survives a reload and Recovery names it as out of memory ✓");
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+    let _ = client.close().await;
+    r?;
+    println!("OUT-OF-MEMORY OK — an allocation failure is a reported death, with the cause, not a frozen screen.");
     Ok(())
 }
 

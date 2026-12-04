@@ -495,7 +495,7 @@ pub fn trie_closure(store: &dyn ContentStore, root: Hash) -> BTreeSet<Hash> {
         let Some(entity) = store.get(&h) else { continue };
         for w in entity.data.windows(33) {
             if let Ok(candidate) = Hash::from_bytes(w) {
-                if !seen.contains(&candidate) && store.get(&candidate).is_some() {
+                if !seen.contains(&candidate) && store.has(&candidate) {
                     queue.push(candidate);
                 }
             }

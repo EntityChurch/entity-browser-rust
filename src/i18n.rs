@@ -923,6 +923,21 @@ pub const EN: &[(&str, Message)] = &[
     ("monitor.pressure_name", Message::Simple("System CPU pressure")),
     ("monitor.not_available", Message::Simple("{what}: not available in this browser")),
     ("monitor.wasm", Message::Simple("App code (WebAssembly)")),
+    ("monitor.wasm_in_use", Message::Simple("In use now: {used}, of a limit of {ceiling}. The figure above keeps its peak; this one comes back down.")),
+    ("monitor.store_resident", Message::Simple("Stored data held in memory: {bytes}")),
+    ("monitor.store_resident_large", Message::Simple("of which large items (file pieces over 64 KB): {bytes}")),
+    ("monitor.store_on_disk", Message::Simple("Large items kept on disk, not in memory: {n} ({bytes})")),
+    ("monitor.store_cache", Message::Simple("Read back from disk and kept for reuse: {bytes} of {limit}")),
+    ("monitor.store_sync_reads", Message::Simple("A part of the app asked for a large item without waiting for the disk, {n} times. This is a bug; please report it.")),
+    ("monitor.store_read_errors", Message::Simple("A large item this browser holds could not be read from the disk, {n} times. This is a bug; please report it.")),
+    ("monitor.store_index_stopped", Message::Simple("The storage index is not being updated this session. Nothing is lost; it is rebuilt at the next start.")),
+    ("monitor.store_index_unavailable", Message::Simple("The storage index could not be opened, so all stored data is kept in memory this session.")),
+    ("monitor.worker_wasm", Message::Simple("Background worker's memory (its own WebAssembly heap): {bytes}")),
+    ("monitor.worker_journal", Message::Simple("Saved on disk by the background worker, removed items included: {bytes}")),
+    ("monitor.store_pending", Message::Simple("Waiting to be saved: {n} ({bytes})")),
+    ("monitor.store_full", Message::Simple("Storage is full: changes are not being saved.")),
+    ("monitor.store_failing", Message::Simple("Saving is failing: {reason}")),
+    ("monitor.store_in_worker", Message::Simple("Stored data is held by the background worker, which does not report its memory here yet.")),
     ("monitor.js_heap", Message::Simple("JavaScript heap")),
     ("monitor.device_memory", Message::Simple("Device memory: about {gb} GB")),
     ("monitor.device_memory_name", Message::Simple("Device memory")),
@@ -3286,6 +3301,21 @@ pub const EN: &[(&str, Message)] = &[
              pairing will not work; paste the pairing line instead. Peer \
              connections may still work; run `net` in the Shell for details. \
              Production sites should use https://.",
+        ),
+    ),
+    (
+        "durability.save_full",
+        Message::Simple(
+            "This device's storage is full, so your recent changes are not being saved. \
+             They are kept while this tab stays open and will be lost if it closes. \
+             Free up space on the device; saving resumes on its own.",
+        ),
+    ),
+    (
+        "durability.save_failing",
+        Message::Simple(
+            "Your recent changes are not being saved ({reason}). They are kept while \
+             this tab stays open and saving is retried; they will be lost if it closes.",
         ),
     ),
     (

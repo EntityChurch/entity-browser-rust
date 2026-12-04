@@ -1330,5 +1330,22 @@
   "apps.no_results": "Nincs egyező alkalmazás.",
   "apps.maturity.labs": "Kísérleti",
   "apps.maturity.debug": "Hibakeresés",
-  "apps.show_debug": "Hibakereső alkalmazások"
+  "apps.show_debug": "Hibakereső alkalmazások",
+  "durability.save_full": "Az eszköz tárhelye megtelt, ezért a legutóbbi módosításaid nem mentődnek. Megmaradnak, amíg ez a lap nyitva van, és elvesznek, ha bezárod. Szabadíts fel helyet az eszközön; a mentés magától folytatódik.",
+  "durability.save_failing": "A legutóbbi módosításaid nem mentődnek ({reason}). Megmaradnak, amíg ez a lap nyitva van, és a mentés újrapróbálkozik; ha bezárod, elvesznek.",
+  "monitor.wasm_in_use": "Most használatban: {used}, {ceiling} korlátból. A fenti érték megtartja a csúcsát; ez újra csökken.",
+  "monitor.store_resident": "Memóriában tartott mentett adatok: {bytes}",
+  "monitor.store_pending": "Mentésre vár: {n} ({bytes})",
+  "monitor.store_full": "A tárhely megtelt: a módosítások nem mentődnek.",
+  "monitor.store_failing": "A mentés sikertelen: {reason}",
+  "monitor.store_in_worker": "A mentett adatokat a háttérfolyamat tartja, amely itt még nem jelenti a memóriáját.",
+  "monitor.store_resident_large": "ebből nagy elemek (64 KB feletti fájlrészek): {bytes}",
+  "monitor.store_on_disk": "Nagy elemek a lemezen, nem a memóriában: {n} ({bytes})",
+  "monitor.store_cache": "Visszaolvasva a lemezről és megtartva újrafelhasználásra: {bytes} / {limit}",
+  "monitor.store_sync_reads": "Az alkalmazás egy része {n} alkalommal kért nagy elemet anélkül, hogy megvárta volna a lemezt. Ez hiba; kérjük, jelentse.",
+  "monitor.store_read_errors": "Egy nagy elemet, amelyet ez a böngésző tárol, {n} alkalommal nem sikerült beolvasni a lemezről. Ez hiba; kérjük, jelentse.",
+  "monitor.store_index_stopped": "A tárolási index ebben a munkamenetben nem frissül. Semmi sem veszett el; a következő indításkor újraépül.",
+  "monitor.store_index_unavailable": "A tárolási indexet nem sikerült megnyitni, ezért ebben a munkamenetben minden tárolt adat a memóriában marad.",
+  "monitor.worker_wasm": "A háttérfolyamat memóriája (saját WebAssembly-kupaca): {bytes}",
+  "monitor.worker_journal": "A háttérfolyamat által a lemezre mentett adatok, a törölt elemekkel együtt: {bytes}"
 }

@@ -886,7 +886,7 @@ mod tests {
             KeyLookup::Found(e) => e,
             other => panic!("{other:?}"),
         };
-        assert!(assets::missing_content(&entry.as_asset_entry(), lookup).unwrap().is_empty());
+        assert!(assets::missing_content(&entry.as_asset_entry(), lookup, |h| lookup(h).is_some()).unwrap().is_empty());
         assert_eq!(
             assets::resolve_entry(&entry.as_asset_entry(), lookup).unwrap(),
             br#"{"v":3}"#.to_vec()

@@ -84,6 +84,36 @@ What boots once and lives until the tab closes, in construction order
 - App-tier writers (`event_log_writer`, `connections`, `listener_state`,
   `peer_registry_signal`) — each a clonable `WriterHandle`.
 
+**The content store is a process-lifetime singleton too, and it was the largest one** (measured 2026-11-15, `B-153`).
+- **Direct arm (`IdbStore`, since core `8206de8`): a body over 64 KiB is NOT in memory.** Boot reads a derived header
+  index (a second database, `entity-peer-{id}-index`, reconciled against `entities` at every boot) and every small
+  body; a large body is read by `ContentStore::load` into a 32 MiB LRU cache, and stays resident only while it is
+  queued for write. **A synchronous `get` of a large body is a reader bug**: counted (`sync_large_gets`), shown in
+  the Monitor, and failed by the e2e suite. Probe: 200 MiB stored, reload **18.9 MiB grown / 0.2 MiB stored in
+  memory**, was 225.6 / 200.1 (`DESIGN-2026-11-15-b` §4a).
+- **Worker arm (`OpfsStore`, P2d): a body over 64 KiB is NOT in memory either**, and there is no cache and no cold
+  miss: OPFS reads synchronously in a worker, so a large `get` is a positioned read of the journal. Boot streams
+  `entities.log` through a 1 MiB window and never reads a large body (it used to read the whole file into one
+  buffer: a 200 MiB journal was a 200 MiB allocation per boot). A `remove` appends a remove record (frame version
+  2, which an older build skips), so a delete survives a restart on both arms now.
+- **The derived header index never fails a boot** (`AUDIT` of P2c-2): a failed store open boots the profile empty
+  and unsaved, so an index that cannot be read falls back to every body in memory, and one that cannot be written
+  (a full disk on the cutover) is not written that session and is rebuilt at the next boot.
+- **An unchanged write writes nothing** on either arm: the kernel re-seeds ~750 identical values at every boot
+  (316 core types + handler interfaces), and each was a queued write (Direct) or a journal append (Worker).
+- On both arms nothing collects an unreachable entity yet (`K-37b`, P4), so a deleted file is still on disk, and
+  the Worker arm's journal is never compacted.
+
+**Linear memory only grows.** `memory.grow` has no inverse: a Rust `free` returns bytes to the allocator, never to
+the browser. **A peak is a permanent cost for the session**, so an operation that briefly holds 2× its payload costs
+2× until the tab closes. Size the peak, not the steady state. The System Monitor says the same to the person
+(`monitor.wasm_explain`).
+
+**Running out is death, not an error.** At `max-memory` (`.cargo/config.toml`), `memory.grow` fails and Rust's
+`rust_oom` executes `unreachable`: **the instance traps and never runs another frame**, while the DOM keeps its last
+state. Measured 2026-11-15 (a 40 × 10 MiB upload, `B-153`). A reading of the page after that point is of a corpse,
+so check that the log or frame count is still moving before trusting it.
+
 **Cache-eviction addendum (D9-router):** every per-X cache a singleton holds —
 `peer_routes`, per-peer Worker SDKs, connection pools, `WindowWatch` tables,
 broker routing entries — **must** have an eviction call wired from the
@@ -323,6 +353,12 @@ release build; `MessageChannel`-vs-rAF delivery ordering (low priority).
 ---
 
 ## 15. Changelog
+- 2026-11-15: §3 names the content store as the largest singleton (whole-store mirror, no collection) and states
+  that linear memory only grows, so a peak is a session-long cost. Measured, `B-153` / `K-37`.
+- 2026-11-15 (later): §3's Direct-arm half corrected — `IdbStore` keeps large bodies on disk (core `8206de8`); the
+  Worker arm's OPFS mirror is unchanged until P2d. Measured with `make memory-probe MEMORY_PROBE_RESIDENCY=1`.
+- 2026-11-15 (h): §3's Worker-arm half — `OpfsStore` keeps large bodies on disk and reads them in place; the
+  header index never fails a boot; an unchanged write writes nothing. Gated by core `make test-browser`.
 - Structure + invariants (§11) + boundary map (§10) + rAF featured-gotcha
   (§12.5) are authoritative; §§2–9, 13 deep empirical fill is scheduled work.
 - §11 invariants 12 (no cross-origin isolation → structured-clone copy cost,

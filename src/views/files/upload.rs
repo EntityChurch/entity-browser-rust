@@ -59,6 +59,42 @@ pub fn needs_asking(files: usize, bytes: u64) -> bool {
     files > ASK_ABOVE_FILES || bytes > ASK_ABOVE_BYTES
 }
 
+/// An upload holds about this many copies of a file at its peak (measured
+/// 2026-11-15, `B-153`: ~9–10). Until the ingest streams (`PLAN-2026-11-15-a`
+/// §P3) this is what a file costs in memory while it is placed.
+pub const PEAK_COPIES: u64 = 10;
+
+/// ⛔ **Refuse a file this tab cannot hold, before reading a byte of it.** Running
+/// out of memory is not an error the upload can catch: Rust aborts, the program
+/// stops, and anything not yet saved is lost (`B-153`: 40 × 10 MiB stopped the
+/// program at file 22). `growable` is how far memory can still grow — the
+/// conservative half of headroom, because free space inside the heap is not
+/// visible — so this can refuse a file that would have fit. That costs a reload;
+/// the other mistake costs the session.
+pub fn no_room_for(name: &str, size: u64, growable: u64) -> Option<String> {
+    let needs = size.saturating_mul(PEAK_COPIES);
+    (needs > growable).then(|| {
+        format!(
+            "{name} was not added: this tab is near its memory limit ({} left, and adding a file of {} \
+             needs about {}). Reload the page and add it again",
+            crate::file_offer::human_bytes(growable),
+            crate::file_offer::human_bytes(size),
+            crate::file_offer::human_bytes(needs),
+        )
+    })
+}
+
+fn growable_bytes() -> u64 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::monitor::alloc::growable_bytes() as u64
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        u64::MAX
+    }
+}
+
 /// Where a job lands, resolved when it is queued: the window's view of
 /// *the folder being shown* can change while a long batch runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -166,6 +202,9 @@ pub async fn run(dispatch: DispatchHandle, batch: std::rc::Rc<Batch>, root_label
             if size > crate::file_offer::MAX_OFFER_BYTES {
                 return Err(crate::file_offer::too_large_message(&name, size));
             }
+            if let Some(why) = no_room_for(&name, size, growable_bytes()) {
+                return Err(why);
+            }
             let (folder, rel) = match &dest {
                 Dest::Folder { folder, rel } => (folder.clone(), rel.clone()),
                 Dest::Root { rel } => (person_files::ensure_root_folder(&dispatch, &root_label).await?, rel.clone()),
@@ -240,6 +279,20 @@ mod tests {
     use super::*;
     use crate::peers::Peers;
     use std::rc::Rc;
+
+    /// `B-153`: a file this tab cannot hold is refused before it is read, by name,
+    /// with what it needs; one that fits is not. The boundary is the measured
+    /// peak (`PEAK_COPIES` × size), not the size alone.
+    #[test]
+    fn a_file_the_tab_cannot_hold_is_refused_before_it_is_read() {
+        let mib = 1024 * 1024;
+        assert_eq!(no_room_for("a.bin", 10 * mib, 100 * mib), None, "exactly the peak fits");
+        let why = no_room_for("a.bin", 10 * mib, 100 * mib - 1).expect("one byte short is refused");
+        assert!(why.starts_with("a.bin was not added"), "names the file: {why}");
+        assert!(why.contains("100.0 MB"), "says what it needs: {why}");
+        // size × copies saturates instead of overflowing (an overflow would wrap small and accept).
+        assert!(no_room_for("huge", u64::MAX / 2, u64::MAX - 1).is_some(), "saturates rather than wrapping");
+    }
 
     fn jobs(n: usize, folder: &str) -> Vec<Job> {
         (0..n)

@@ -24,6 +24,8 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use entity_entity::Entity;
+
 use super::discovery::ChildEntry;
 use super::format::{SiteManifest, SitePage};
 use super::location::Location;
@@ -173,7 +175,18 @@ impl ContentResolver for LocalTreeResolver {
     }
 }
 
+/// How a resolver reads a PAGE entity: `(peer, path) -> entity`. The local
+/// resolver reads synchronously; [`MultiResolver`] reads through
+/// `entity_for_render`, because a page over the large-body line is on disk
+/// (`B-153`) and a synchronous read of it answered `PageMissing` — or, for a
+/// page with children, a generated section index in the real page's place.
+type PageRead<'a> = &'a dyn Fn(&str, &str) -> Option<Entity>;
+
 fn resolve_local(peers: &Peers, loc: &Location) -> Result<ResolvedPage, ResolveError> {
+    resolve_local_via(peers, loc, &|pid, path| peers.get_entity(pid, path))
+}
+
+fn resolve_local_via(peers: &Peers, loc: &Location, read_page: PageRead<'_>) -> Result<ResolvedPage, ResolveError> {
     let pid: &str = loc.peer_id.as_deref().unwrap_or_else(|| peers.primary_peer_id());
 
     // `decoded_from`, not `authored`: these entities came out of a store, and a
@@ -193,7 +206,7 @@ fn resolve_local(peers: &Peers, loc: &Location) -> Result<ResolvedPage, ResolveE
         loc.page.clone()
     };
 
-    let page = match peers.get_entity(pid, &paths::page_path(pid, &loc.site_id, &page_slug)) {
+    let page = match read_page(pid, &paths::page_path(pid, &loc.site_id, &page_slug)) {
         Some(e) => Obtained::decoded_from(e, SitePage::from_entity),
         None => {
             // No page entity here. If the path is a *section* (has child
@@ -295,6 +308,8 @@ pub struct MultiResolver {
     /// schedules a one-shot repaint past the grace to bound the spinner (BUG-2,
     /// [`Self::schedule_grace_repaint`]). The same cell the `http` arm holds.
     repaint: RepaintCell,
+    /// Pages over the large-body line, read from disk off the render (`B-153`).
+    warm: crate::writer_handle::WarmClosures,
 }
 
 impl MultiResolver {
@@ -313,7 +328,39 @@ impl MultiResolver {
             persisted: RefCell::new(HashSet::new()),
             manifest_persisted: RefCell::new(HashSet::new()),
             repaint,
+            warm: crate::writer_handle::WarmClosures::new(),
         }
+    }
+
+    /// A page reader that warms a large page instead of reading it synchronously,
+    /// and the flag it raises when a held page is still being read (answer
+    /// `Pending` then; the repaint fires when it lands).
+    fn page_reader<'a>(&'a self, peers: &'a Peers) -> (impl Fn(&str, &str) -> Option<Entity> + 'a, Rc<std::cell::Cell<bool>>) {
+        let loading = Rc::new(std::cell::Cell::new(false));
+        let flag = loading.clone();
+        let read = move |pid: &str, path: &str| {
+            let repaint = self.repaint.clone();
+            let e = crate::writer_handle::entity_for_render(peers, pid, path, &self.warm, move || {
+                if let Some(rp) = repaint.borrow().clone() {
+                    rp();
+                }
+            });
+            if e.is_none() && peers.has_entity(pid, path) {
+                flag.set(true);
+            }
+            e
+        };
+        (read, loading)
+    }
+
+    /// The local tree, read through [`Self::page_reader`].
+    fn resolve_owned(&self, peers: &Peers, loc: &Location) -> ResolveOutcome {
+        let (read, loading) = self.page_reader(peers);
+        let resolved = resolve_local_via(peers, loc, &read);
+        if loading.get() {
+            return ResolveOutcome::Pending;
+        }
+        ResolveOutcome::Ready(resolved)
     }
 
     /// Schedule a one-shot repaint just past the unreachable grace so a Pending
@@ -497,6 +544,7 @@ fn resolve_from_my_store(
     peers: &Peers,
     my_peer_id: &str,
     loc: &Location,
+    read_page: PageRead<'_>,
 ) -> Result<ResolvedPage, ResolveError> {
     let Some(foreign) = loc.peer_id.as_deref() else {
         // A bound-peer (None) Location is the owned-tree case, not a foreign
@@ -517,8 +565,7 @@ fn resolve_from_my_store(
     } else {
         loc.page.clone()
     };
-    let page = peers
-        .get_entity(my_peer_id, &paths::page_path(foreign, &loc.site_id, &page_slug))
+    let page = read_page(my_peer_id, &paths::page_path(foreign, &loc.site_id, &page_slug))
         .map(|e| Obtained::decoded_from(e, SitePage::from_entity))
         .ok_or(ResolveError::PageMissing)?;
     Ok(ResolvedPage {
@@ -557,9 +604,15 @@ impl ContentResolver for MultiResolver {
                 // network. Read-before-route: a cache hit needs no origin, so a
                 // reload/offline read works even if the route was since dropped.
                 // This is what dissolves the "exit site ⇒ can't get back" trap.
-                if let Ok(rp) = resolve_from_my_store(peers, &self.our_peer_id, loc) {
+                let (read, loading) = self.page_reader(peers);
+                if let Ok(rp) = resolve_from_my_store(peers, &self.our_peer_id, loc, &read) {
                     self.pending_since.borrow_mut().remove(loc);
                     return ResolveOutcome::Ready(Ok(rp));
+                }
+                // Held in my store and still being read from disk: not a miss, so
+                // not a fetch either.
+                if loading.get() {
+                    return ResolveOutcome::Pending;
                 }
                 if let Some(origin) = super::origins::get_origin(peers, &self.our_peer_id, pid) {
                     self.pending_since.borrow_mut().remove(loc); // a route appeared
@@ -585,7 +638,8 @@ impl ContentResolver for MultiResolver {
                 // (the predictability fix; finding #2 + the review). Native
                 // (now_ms()==0) never trips the grace, matching the no-clock
                 // convention the HTTP cache uses.
-                return match self.local.resolve_page(peers, loc) {
+                return match self.resolve_owned(peers, loc) {
+                    ResolveOutcome::Pending => ResolveOutcome::Pending,
                     ResolveOutcome::Ready(Ok(rp)) => {
                         self.pending_since.borrow_mut().remove(loc);
                         ResolveOutcome::Ready(Ok(rp))
@@ -623,7 +677,7 @@ impl ContentResolver for MultiResolver {
                 };
             }
         }
-        self.local.resolve_page(peers, loc)
+        self.resolve_owned(peers, loc)
     }
 
     fn list_children(&self, peers: &Peers, loc: &Location, under: &str) -> Vec<ChildEntry> {

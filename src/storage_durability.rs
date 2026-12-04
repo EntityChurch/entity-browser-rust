@@ -246,3 +246,123 @@ pub(crate) fn inject_banner_with_id(id: &str, msg: &str, bg: &str, border: &str)
         let _ = body.insert_before(&banner, body.first_child().as_ref());
     }
 }
+
+// ---------------------------------------------------------------------------
+// Saving, while it happens (`B-153` P0.4–P0.5)
+// ---------------------------------------------------------------------------
+
+pub use crate::monitor::save::{SaveHealth, SaveVerdict};
+
+/// Asks the stores about saving on a cadence, from the app's update pass, and
+/// keeps a banner up **while** saving is failing — gone when it recovers, and
+/// with no dismiss: it is a live fact, and a dismissed one would hide writes
+/// that are still not on disk.
+#[derive(Default)]
+pub struct SaveWatch {
+    last_ms: f64,
+    shown: Option<SaveVerdict>,
+    /// A worker memory request is out; the next one waits for it, so a slow
+    /// worker never has requests stacking up behind it.
+    #[cfg(target_arch = "wasm32")]
+    worker_asking: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+/// How often the stores are asked. Cheap (a borrow and a sum per store).
+pub const SAVE_WATCH_EVERY_MS: f64 = 2_000.0;
+const SAVE_BANNER_ID: &str = "save-failing-banner";
+
+impl SaveWatch {
+    #[cfg(target_arch = "wasm32")]
+    pub fn due(&mut self, now_ms: f64, peers: &crate::peers::Peers) {
+        if now_ms - self.last_ms < SAVE_WATCH_EVERY_MS {
+            return;
+        }
+        self.last_ms = now_ms;
+        let mut health = SaveHealth::default();
+        for pid in peers.peer_ids() {
+            if let Some(cp) = peers.idb_checkpoint_for(&pid) {
+                health.add(&cp.health().into());
+            }
+        }
+        self.ask_workers(peers);
+        let verdict = health.verdict();
+        crate::monitor::save::publish(health);
+        if self.shown.as_ref() == Some(&verdict) {
+            return;
+        }
+        if verdict != SaveVerdict::Ok || self.shown.is_some() {
+            tracing::warn!(?verdict, "saving: the verdict changed");
+        }
+        render_save_banner(&verdict);
+        self.shown = Some(verdict);
+    }
+
+    /// The Worker arm's half: each distinct worker is asked what it holds
+    /// (`WorkerProxy::memory_stats`), and the sum is published for the Monitor.
+    /// A worker that does not answer is left out of the sum, not counted as 0.
+    #[cfg(target_arch = "wasm32")]
+    fn ask_workers(&self, peers: &crate::peers::Peers) {
+        if self.worker_asking.get() {
+            return;
+        }
+        let mut proxies: Vec<std::rc::Rc<_>> = Vec::new();
+        for pid in peers.peer_ids() {
+            if let Some(p) = peers.worker_proxy_handle_for(&pid) {
+                if !proxies.iter().any(|q| std::rc::Rc::ptr_eq(q, &p)) {
+                    proxies.push(p);
+                }
+            }
+        }
+        if proxies.is_empty() {
+            return;
+        }
+        self.worker_asking.set(true);
+        let asking = self.worker_asking.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let mut memory = crate::monitor::save::WorkerMemory::default();
+            for proxy in proxies {
+                match proxy.memory_stats().await {
+                    Ok(stats) => memory.add(&stats.into()),
+                    Err(e) => tracing::debug!(error = %e, "worker memory: no answer"),
+                }
+            }
+            if memory.workers > 0 {
+                crate::monitor::save::publish_worker_memory(memory);
+            }
+            asking.set(false);
+        });
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn render_save_banner(verdict: &SaveVerdict) {
+    let Some(doc) = web_sys::window().and_then(|w| w.document()) else { return };
+    if let Some(existing) = doc.get_element_by_id(SAVE_BANNER_ID) {
+        existing.remove();
+    }
+    let msg = match verdict {
+        SaveVerdict::Ok => return,
+        SaveVerdict::Full => crate::i18n::t("durability.save_full", &[]),
+        SaveVerdict::Failing { reason, .. } => crate::i18n::t("durability.save_failing", &[("reason", reason)]),
+    };
+    let Ok(banner) = doc.create_element("div") else { return };
+    banner.set_id(SAVE_BANNER_ID);
+    let _ = banner.set_attribute("data-field", "save-failing-banner");
+    let _ = banner.set_attribute(
+        "data-verdict",
+        if matches!(verdict, SaveVerdict::Full) { "full" } else { "failing" },
+    );
+    let _ = banner.set_attribute(
+        "style",
+        "display:flex;align-items:center;gap:12px;padding:8px 14px;\
+         background:var(--surface-danger, #4a1e1e);color:var(--text, #eee);\
+         border-bottom:1px solid var(--border-danger, #a23a3a);\
+         font:13px/1.4 system-ui,-apple-system,sans-serif;",
+    );
+    banner.set_text_content(Some(&msg));
+    if let Some(layout) = doc.get_element_by_id("app-layout") {
+        let _ = layout.insert_before(&banner, layout.first_child().as_ref());
+    } else if let Some(body) = doc.body() {
+        let _ = body.insert_before(&banner, body.first_child().as_ref());
+    }
+}

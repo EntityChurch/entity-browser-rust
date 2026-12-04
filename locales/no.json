@@ -1330,5 +1330,22 @@
   "apps.no_results": "Ingen apper samsvarer.",
   "apps.maturity.labs": "Eksperimentell",
   "apps.maturity.debug": "Feilsøking",
-  "apps.show_debug": "Feilsøkingsapper"
+  "apps.show_debug": "Feilsøkingsapper",
+  "durability.save_full": "Lagringsplassen på denne enheten er full, så de siste endringene dine blir ikke lagret. De beholdes så lenge denne fanen er åpen, og går tapt hvis den lukkes. Frigjør plass på enheten; lagringen fortsetter av seg selv.",
+  "durability.save_failing": "De siste endringene dine blir ikke lagret ({reason}). De beholdes så lenge denne fanen er åpen, og lagringen prøves på nytt; de går tapt hvis den lukkes.",
+  "monitor.wasm_in_use": "I bruk nå: {used}, av en grense på {ceiling}. Tallet over beholder toppen sin; dette synker igjen.",
+  "monitor.store_resident": "Lagrede data holdt i minnet: {bytes}",
+  "monitor.store_pending": "Venter på lagring: {n} ({bytes})",
+  "monitor.store_full": "Lagringsplassen er full: endringer blir ikke lagret.",
+  "monitor.store_failing": "Lagring mislykkes: {reason}",
+  "monitor.store_in_worker": "Lagrede data holdes av bakgrunnsprosessen, som ennå ikke rapporterer minnet sitt her.",
+  "monitor.store_resident_large": "hvorav store elementer (fildeler over 64 KB): {bytes}",
+  "monitor.store_on_disk": "Store elementer lagret på disken, ikke i minnet: {n} ({bytes})",
+  "monitor.store_cache": "Lest tilbake fra disken og beholdt for gjenbruk: {bytes} av {limit}",
+  "monitor.store_sync_reads": "En del av appen ba om et stort element uten å vente på disken, {n} ganger. Dette er en feil; vennligst rapporter den.",
+  "monitor.store_read_errors": "Et stort element som denne nettleseren har, kunne ikke leses fra disken, {n} ganger. Dette er en feil; vennligst rapporter den.",
+  "monitor.store_index_stopped": "Lagringsindeksen oppdateres ikke i denne økten. Ingenting er tapt; den bygges opp igjen ved neste oppstart.",
+  "monitor.store_index_unavailable": "Lagringsindeksen kunne ikke åpnes, så alle lagrede data holdes i minnet i denne økten.",
+  "monitor.worker_wasm": "Bakgrunnsprosessens minne (dens egen WebAssembly-heap): {bytes}",
+  "monitor.worker_journal": "Lagret på disk av bakgrunnsprosessen, inkludert fjernede elementer: {bytes}"
 }

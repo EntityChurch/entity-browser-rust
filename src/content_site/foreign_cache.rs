@@ -214,7 +214,10 @@ impl HeldHash {
 /// Sync, one L0/mirror read, no hashing: an [`Entity`] already carries its
 /// canonical `content_hash`.
 pub fn held_hash(peers: &Peers, me: &str, what: &ForeignArtifact) -> HeldHash {
-    HeldHash(peers.get_entity(me, &what.store_path()).map(|e| e.content_hash))
+    // The hash, not the body: an app bundle is far over the large-body line, and
+    // reading it to learn its hash answered "nothing held" after every reload,
+    // so the whole artifact was downloaded again (`B-153`).
+    HeldHash(peers.entity_hash(me, &what.store_path()))
 }
 
 /// The pins for **many** artifacts, taken in one synchronous pass.
@@ -250,8 +253,8 @@ pub fn held_set<'a>(
     let mut out = std::collections::BTreeMap::new();
     for what in artifacts {
         let path = what.store_path();
-        if let Some(e) = peers.get_entity(me, &path) {
-            out.insert(path, e.content_hash);
+        if let Some(hash) = peers.entity_hash(me, &path) {
+            out.insert(path, hash);
         }
     }
     HeldSet(out)
@@ -349,12 +352,12 @@ pub async fn ensure_content(
     let chunks = crate::content_site::asset_store::chunk_hashes_of(&blob)
         .map_err(PollError::Decode)?;
     for ch in chunks {
-        if writer.content_get(&ch).is_none() {
+        if !writer.content_has(&ch) {
             let e = http_poll::fetch_content(src, origin, &ch).await?;
             writer.content_put(e);
         }
     }
-    if writer.content_get(blob_hash).is_none() {
+    if !writer.content_has(blob_hash) {
         return Err(PollError::Decode(
             "content fetched and not held afterwards — this arm cannot store content".into(),
         ));
@@ -381,7 +384,9 @@ pub async fn ensure_content_entity(
     origin: &str,
     hash: &Hash,
 ) -> Result<Entity, PollError> {
-    if let Some(held) = writer.content_get(hash) {
+    // `load`: a held entity may be a large one kept on disk, which a
+    // synchronous read answers `None`, and that would refetch it.
+    if let Some(held) = writer.content_load(hash).await {
         return Ok(held);
     }
     let entity = http_poll::fetch_content(src, origin, hash).await?;

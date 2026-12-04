@@ -60,6 +60,11 @@ pub struct SiteOverlay {
     drafts: util::DraftsMap,
     /// Last output rendered into the pane — the rebuild guard.
     last_output: Option<SiteRenderOutput>,
+    /// Pointer assets' closures, read ahead of the render (B-153 P2c), and how
+    /// many had landed at the last rebuild: a landing is a reason to rebuild
+    /// though the output is unchanged.
+    warm: crate::writer_handle::WarmClosures,
+    last_warm_landed: u64,
     /// Last `can_exit` (exposed chrome↔site toggle) rendered — folded into the
     /// rebuild guard so flipping `show_toggle`/`enabled` in Settings while the
     /// overlay is live updates the Exit affordance even when `output` is
@@ -137,6 +142,8 @@ impl SiteOverlay {
             drafts: Rc::new(RefCell::new(std::collections::HashMap::new())),
             last_output: None,
             last_can_exit: None,
+            warm: crate::writer_handle::WarmClosures::new(),
+            last_warm_landed: 0,
         }
     }
 
@@ -225,7 +232,10 @@ impl SiteOverlay {
         // each frame).
         let cfg = crate::session_config::read(peers, &self.peer_id);
         let can_exit = cfg.site_mode.exposes_toggle();
-        if self.last_output.as_ref() == Some(&output) && self.last_can_exit == Some(can_exit) {
+        if self.last_output.as_ref() == Some(&output)
+            && self.last_can_exit == Some(can_exit)
+            && self.last_warm_landed == self.warm.landed()
+        {
             return; // unchanged — leave the mounted DOM (and its scroll) alone
         }
 
@@ -248,8 +258,10 @@ impl SiteOverlay {
             // Site surface only — no connector card, so nothing reads this.
             provisioning_drifted: false,
         };
+        let wake = ctx.repaint.clone();
+        let ready: Rc<dyn Fn()> = Rc::new(move || wake());
         let resolve_asset =
-            crate::dom::content_site::make_asset_resolver(peers, &self.peer_id, &output);
+            crate::dom::content_site::make_asset_resolver(peers, &self.peer_id, &output, &self.warm, ready);
         crate::dom::content_site::render(
             &layer,
             &output,
@@ -257,6 +269,8 @@ impl SiteOverlay {
             SiteNavHost::Overlay { can_exit },
             &resolve_asset,
         );
+        self.warm.sweep();
+        self.last_warm_landed = self.warm.landed();
         self.last_output = Some(output);
         self.last_can_exit = Some(can_exit);
     }

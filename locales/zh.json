@@ -1320,5 +1320,22 @@
   "apps.no_results": "没有匹配的应用。",
   "apps.maturity.labs": "实验性",
   "apps.maturity.debug": "调试",
-  "apps.show_debug": "调试应用"
+  "apps.show_debug": "调试应用",
+  "durability.save_full": "此设备的存储空间已满，因此你最近的更改没有被保存。只要此标签页保持打开，它们就会保留；关闭后将会丢失。请在设备上释放空间，保存会自动恢复。",
+  "durability.save_failing": "你最近的更改没有被保存（{reason}）。只要此标签页保持打开，它们就会保留，并会重试保存；关闭后将会丢失。",
+  "monitor.wasm_in_use": "当前使用：{used}，上限 {ceiling}。上面的数字保持其峰值；这个数字会重新下降。",
+  "monitor.store_resident": "内存中保留的已存储数据：{bytes}",
+  "monitor.store_pending": "等待保存：{n} 项（{bytes}）",
+  "monitor.store_full": "存储空间已满：更改没有被保存。",
+  "monitor.store_failing": "保存失败：{reason}",
+  "monitor.store_in_worker": "已存储的数据由后台工作进程持有，它尚未在此报告其内存。",
+  "monitor.store_resident_large": "其中大型项目（超过 64 KB 的文件片段）：{bytes}",
+  "monitor.store_on_disk": "保存在磁盘而非内存中的大型项目：{n}（{bytes}）",
+  "monitor.store_cache": "从磁盘读回并保留以便复用：{bytes} / {limit}",
+  "monitor.store_sync_reads": "应用的某个部分在未等待磁盘的情况下请求大型项目 {n} 次。这是一个缺陷，请报告。",
+  "monitor.store_read_errors": "此浏览器保存的一个大项目有 {n} 次无法从磁盘读取。这是一个错误，请报告。",
+  "monitor.store_index_stopped": "本次会话中存储索引未在更新。没有任何内容丢失；下次启动时会重建索引。",
+  "monitor.store_index_unavailable": "无法打开存储索引，因此本次会话中所有已存储的数据都保存在内存中。",
+  "monitor.worker_wasm": "后台工作进程的内存（其自身的 WebAssembly 堆）：{bytes}",
+  "monitor.worker_journal": "后台工作进程保存在磁盘上的数据（包括已删除的项目）：{bytes}"
 }

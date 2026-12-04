@@ -244,15 +244,147 @@ fn cpu_pane(out: &MonitorOutput) -> Element {
     p
 }
 
+/// The background worker's own heap and its stores (the Worker arm, `B-153` P2d-2):
+/// the page's figures above include neither.
+fn worker_lines(p: &Element, w: &crate::monitor::save::WorkerMemory) {
+    line(
+        p,
+        &t("monitor.worker_wasm", &[("bytes", &bytes(w.wasm_bytes as f64))]),
+        Source::Counted,
+        Some(("monitor-worker-wasm", w.wasm_bytes.to_string())),
+    );
+    if w.stores == 0 {
+        return;
+    }
+    line(
+        p,
+        &t("monitor.store_resident", &[("bytes", &bytes(w.resident_bytes as f64))]),
+        Source::Counted,
+        Some(("monitor-worker-store-resident", w.resident_bytes.to_string())),
+    );
+    line(
+        p,
+        &t("monitor.store_on_disk", &[("n", &w.held_large_count.to_string()), ("bytes", &bytes(w.held_large_bytes as f64))]),
+        Source::Counted,
+        Some(("monitor-worker-store-on-disk", w.held_large_bytes.to_string())),
+    );
+    line(
+        p,
+        &t("monitor.worker_journal", &[("bytes", &bytes(w.journal_bytes as f64))]),
+        Source::Counted,
+        Some(("monitor-worker-journal", w.journal_bytes.to_string())),
+    );
+    if w.disk_read_errors > 0 {
+        line(
+            p,
+            &t("monitor.store_read_errors", &[("n", &w.disk_read_errors.to_string())]),
+            Source::Counted,
+            Some(("monitor-worker-store-read-errors", w.disk_read_errors.to_string())),
+        );
+    }
+}
+
+/// What the stores hold in memory and what is waiting to be saved (`B-153`).
+/// The figures are the app-wide save watcher's, so they are the same ones its
+/// banner decides on.
+fn store_lines(
+    p: &Element,
+    save: Option<&crate::monitor::save::SaveHealth>,
+    worker: Option<&crate::monitor::save::WorkerMemory>,
+) {
+    use crate::monitor::save::SaveVerdict;
+    if let Some(w) = worker {
+        worker_lines(p, w);
+    }
+    let Some(h) = save else { return };
+    if h.stores == 0 {
+        if worker.is_none() {
+            note(p, &t("monitor.store_in_worker", &[]));
+        }
+        return;
+    }
+    let resident = h.resident_bytes as f64;
+    line(
+        p,
+        &t("monitor.store_resident", &[("bytes", &bytes(resident))]),
+        Source::Counted,
+        Some(("monitor-store-resident", h.resident_bytes.to_string())),
+    );
+    line(
+        p,
+        &t("monitor.store_resident_large", &[("bytes", &bytes(h.resident_large_bytes as f64))]),
+        Source::Counted,
+        Some(("monitor-store-resident-large", h.resident_large_bytes.to_string())),
+    );
+    line(
+        p,
+        &t("monitor.store_on_disk", &[("n", &h.held_large_count.to_string()), ("bytes", &bytes(h.held_large_bytes as f64))]),
+        Source::Counted,
+        Some(("monitor-store-on-disk", h.held_large_bytes.to_string())),
+    );
+    line(
+        p,
+        &t("monitor.store_cache", &[("bytes", &bytes(h.cache_bytes as f64)), ("limit", &bytes(h.cache_limit_bytes as f64))]),
+        Source::Counted,
+        Some(("monitor-store-cache", h.cache_bytes.to_string())),
+    );
+    if h.sync_large_gets > 0 {
+        line(
+            p,
+            &t("monitor.store_sync_reads", &[("n", &h.sync_large_gets.to_string())]),
+            Source::Counted,
+            Some(("monitor-store-sync-reads", h.sync_large_gets.to_string())),
+        );
+    }
+    if h.disk_read_errors > 0 {
+        line(
+            p,
+            &t("monitor.store_read_errors", &[("n", &h.disk_read_errors.to_string())]),
+            Source::Counted,
+            Some(("monitor-store-read-errors", h.disk_read_errors.to_string())),
+        );
+    }
+    if h.index_unavailable {
+        note(p, &t("monitor.store_index_unavailable", &[]));
+    } else if h.index_stopped {
+        note(p, &t("monitor.store_index_stopped", &[]));
+    }
+    line(
+        p,
+        &t("monitor.store_pending", &[("n", &h.pending_count.to_string()), ("bytes", &bytes(h.pending_bytes as f64))]),
+        Source::Counted,
+        Some(("monitor-store-pending", h.pending_count.to_string())),
+    );
+    match h.verdict() {
+        SaveVerdict::Ok => {}
+        SaveVerdict::Full => line(p, &t("monitor.store_full", &[]), Source::Counted, Some(("monitor-save", "full".into()))),
+        SaveVerdict::Failing { reason, .. } => line(
+            p,
+            &t("monitor.store_failing", &[("reason", &reason)]),
+            Source::Counted,
+            Some(("monitor-save", "failing".into())),
+        ),
+    }
+}
+
 fn memory_pane(out: &MonitorOutput) -> Element {
     let p = pane(&t("monitor.memory", &[]), "monitor-memory");
     match out.probes.wasm_memory {
         Some(b) => {
             line(&p, &format!("{} {}", t("monitor.wasm", &[]), bytes(b)), Source::Browser, Some(("monitor-wasm", format!("{b:.0}")))); // i18n-ignore — label + figure
+            if let (Some(used), Some(ceiling)) = (out.probes.wasm_in_use, out.probes.wasm_ceiling) {
+                line(
+                    &p,
+                    &t("monitor.wasm_in_use", &[("used", &bytes(used)), ("ceiling", &bytes(ceiling))]),
+                    Source::Counted,
+                    Some(("monitor-wasm-in-use", format!("{used:.0}"))),
+                );
+            }
             note(&p, &t("monitor.wasm_explain", &[]));
         }
         None => line(&p, &t("state.loading", &[]), Source::Unavailable, None),
     }
+    store_lines(&p, out.probes.save.as_ref(), out.probes.worker_memory.as_ref());
     let device = out.probes.facts.as_ref().and_then(|f| f.device_memory_gb);
     match out.probes.js_heap {
         Some(heap) => {

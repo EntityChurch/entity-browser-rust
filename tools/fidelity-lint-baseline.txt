@@ -40,7 +40,6 @@ src/views/site_editor/model.rs sp deliberate-editing-our-own-site
 # site; the flagged binding is a different `file` earlier in the module. The
 # heuristic keys on the name, so this is a known false positive rather than an
 # unanswered question.
-src/apps/workspace.rs file not-a-decode-constructed-fresh
 src/folder_sync.rs kept not-a-decode-constructed-fresh
 
 # ⛔ RETIRED 2026-11-04 (`B-62` increment 6b). The row existed because

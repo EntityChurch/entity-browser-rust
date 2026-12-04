@@ -1139,6 +1139,11 @@ pub struct AppWindow {
     /// sees newly-published apps. One-shot (not per-render) to avoid a storm.
     #[cfg(target_arch = "wasm32")]
     refreshed: std::cell::RefCell<std::collections::HashSet<String>>,
+    /// The selected app's payload closure, read ahead of the render when its
+    /// chunks are held but kept on disk (B-153 P2c). Held while the app is the
+    /// selection; swept on the first render that does not ask for it.
+    #[cfg(target_arch = "wasm32")]
+    warm: crate::writer_handle::WarmClosures,
     /// The retry generation this window has already acted on.
     ///
     /// `refreshed` above makes a failed set unrecoverable for the life of the
@@ -1187,6 +1192,8 @@ impl AppWindow {
             fetching: std::rc::Rc::new(std::cell::RefCell::new(std::collections::HashSet::new())),
             #[cfg(target_arch = "wasm32")]
             refreshed: std::cell::RefCell::new(std::collections::HashSet::new()),
+            #[cfg(target_arch = "wasm32")]
+            warm: crate::writer_handle::WarmClosures::new(),
             // Start at the CURRENT generation, not zero: a window opened after
             // a retry was requested has already re-fetched from scratch, and
             // arming it again would fire a second round of fetches for nothing.
@@ -1292,34 +1299,36 @@ impl AppWindow {
 
     /// Hand a save or a backup to this device as a `.entitysave` file.
     fn download_save(&self, peers: &Peers, value: &str) {
-        let bundle = match parse_backup_ref(value) {
-            Some((key, stamp)) => crate::apps::saves::bundle_backup(
-                peers,
-                &self.peer_id,
-                key,
-                &self.app_display_name(peers, key),
-                stamp,
-            ),
-            None => crate::apps::saves::bundle_live(
-                peers,
-                &self.peer_id,
-                value,
-                &self.app_display_name(peers, value),
-                now_ms(),
-            ),
+        let (key, stamp) = match parse_backup_ref(value) {
+            Some((key, stamp)) => (key.to_string(), Some(stamp)),
+            None => (value.to_string(), None),
         };
-        let Some(bundle) = bundle else {
-            self.say(crate::i18n::t("saves.err_no_save", &[("app", value)]));
+        let Some(writer) = peers.writer_handle_for(&self.peer_id) else {
             return;
         };
-        let file = bundle.file_name();
-        #[cfg(target_arch = "wasm32")]
-        let result = crate::ops::download::save_bytes(&file, &bundle.to_bytes());
-        #[cfg(not(target_arch = "wasm32"))]
-        let result: Result<(), String> = Ok(());
-        self.say(match result {
-            Ok(()) => crate::i18n::t("files.downloaded", &[("name", &file)]),
-            Err(why) => crate::i18n::t("filetransfer.save_failed", &[("name", &file), ("why", &why)]),
+        let name = self.app_display_name(peers, &key);
+        let me = self.peer_id.clone();
+        let value = value.to_string();
+        let ui = self.saves_ui.clone();
+        let dirty = self.watch.flag();
+        // Read with an await (`saves::bundle_at`): a large save is on disk.
+        crate::writer_handle::run_local(async move {
+            let said = match crate::apps::saves::bundle_at(&writer, &me, &key, stamp, &name, now_ms()).await {
+                Some(bundle) => {
+                    let file = bundle.file_name();
+                    #[cfg(target_arch = "wasm32")]
+                    let result = crate::ops::download::save_bytes(&file, &bundle.to_bytes());
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let result: Result<(), String> = Ok(());
+                    match result {
+                        Ok(()) => crate::i18n::t("files.downloaded", &[("name", &file)]),
+                        Err(why) => crate::i18n::t("filetransfer.save_failed", &[("name", &file), ("why", &why)]),
+                    }
+                }
+                None => crate::i18n::t("saves.err_no_save", &[("app", &value)]),
+            };
+            ui.borrow_mut().status = said;
+            dirty.mark();
         });
     }
 
@@ -1361,21 +1370,19 @@ impl AppWindow {
             return;
         }
         let live = crate::app_paths::app_save_path(crate::app_paths::APP_ID, &self.peer_id, key);
-        let Some(ent) = peers.get_entity(&self.peer_id, &live) else {
+        if !peers.has_entity(&self.peer_id, &live) {
             self.say(crate::i18n::t("saves.err_no_save", &[("app", key)]));
             return;
-        };
+        }
         let Some(dispatch) = peers.dispatch_handle(&self.peer_id) else {
             return;
         };
-        let bundle = crate::apps::saves::SaveBundle {
-            set: String::new(),
-            id: crate::apps::identity::id_of_state_key(key).unwrap_or(key).to_string(),
-            key: key.to_string(),
-            app_name: self.app_display_name(peers, key),
-            state: crate::apps::format::AppSave::from_entity(&ent).state,
-            saved_at_ms: now_ms(),
+        let Some(writer) = peers.writer_handle_for(&self.peer_id) else {
+            return;
         };
+        let app_name = self.app_display_name(peers, key);
+        let me = self.peer_id.clone();
+        let key = key.to_string();
         // The other end has to be able to REACH us to pull this, and a browser
         // peer has no listener — being reachable is something it does, not
         // something it is (`reach_keeper`). Registering the intent here is what
@@ -1384,15 +1391,20 @@ impl AppWindow {
 
         let ui = self.saves_ui.clone();
         let dirty = self.watch.flag();
-        let name = bundle.file_name();
-        let app = bundle.app_name.clone();
-        let bytes = bundle.to_bytes();
         ui.borrow_mut().busy = true;
         dirty.mark();
         wasm_bindgen_futures::spawn_local(async move {
-            let said = match crate::file_offer::offer_file(&dispatch, &name, &bytes).await {
-                Ok(_) => crate::i18n::t("saves.offered", &[("app", &app)]),
-                Err(e) => crate::i18n::t("saves.err_offer", &[("why", &e)]),
+            // Read with an await (`saves::bundle_at`): a large save is on disk,
+            // and a synchronous read of it said "no save" (`B-153`).
+            let said = match crate::apps::saves::bundle_at(&writer, &me, &key, None, &app_name, now_ms()).await {
+                None => crate::i18n::t("saves.err_no_save", &[("app", &key)]),
+                Some(bundle) => {
+                    let name = bundle.file_name();
+                    match crate::file_offer::offer_file(&dispatch, &name, &bundle.to_bytes()).await {
+                        Ok(_) => crate::i18n::t("saves.offered", &[("app", &bundle.app_name)]),
+                        Err(e) => crate::i18n::t("saves.err_offer", &[("why", &e)]),
+                    }
+                }
             };
             let mut ui = ui.borrow_mut();
             ui.busy = false;
@@ -2261,9 +2273,19 @@ impl AppWindow {
                 self.ensure_fetched(peers, app.set, &app.publisher, o, what);
             }
         }
-        let bundle = peers
-            .get_entity(&self.peer_id, &paths::bundle_path(&app.publisher, app.set, &app.id))
-            .map(|e| AppBundle::from_entity(&e))?;
+        // ⛔ A bundle is a whole `.html` (every shipped one is over the large-body
+        // line, up to 15 MB): on the Direct arm it is on disk after a reload, and a
+        // synchronous read of it is `None`, so the app sat on the grid for good
+        // (`B-153`). Warmed off the render; the window is dirtied when it lands.
+        let dirty = self.watch.flag();
+        let bundle = crate::writer_handle::entity_for_render(
+            peers,
+            &self.peer_id,
+            &paths::bundle_path(&app.publisher, app.set, &app.id),
+            &self.warm,
+            move || dirty.mark(),
+        )
+        .map(|e| AppBundle::from_entity(&e))?;
         Some(Runnable {
             html: bundle.html,
             size: entry.size,
@@ -2374,7 +2396,25 @@ impl AppWindow {
         };
 
         let requires = release_view.requires.clone().map_err(|u| u.to_string())?;
-        let html = match release_view.html(peers, &self.peer_id) {
+        // ⭐ A payload held in full is read with an await, off this render: its
+        // chunks may be ones the store keeps on disk, which a synchronous read
+        // answers *not held* (B-153 P2c). The grid shows until it lands and the
+        // window is marked dirty. Not held at all: the arms below decide.
+        let payload = release_view.release.payload;
+        let html = match self.warm.get(&payload) {
+            Some(closure) => release_view.html_from(crate::writer_handle::closure_lookup(&closure)),
+            None => {
+                if let Some(writer) = peers.writer_handle_for(&self.peer_id) {
+                    if writer.closure_held(&payload) {
+                        let dirty = self.watch.flag();
+                        self.warm.warm(&writer, payload, move || dirty.mark());
+                        return Ok(None);
+                    }
+                }
+                release_view.html(peers, &self.peer_id)
+            }
+        };
+        let html = match html {
             Ok(h) => h,
             // ⛔⛔ **The payload's bytes are not here — and whether that is a
             // WAIT or an ANSWER is the arm's question, not the release's.**
@@ -3152,6 +3192,10 @@ impl WindowView for AppWindow {
     ) {
         use crate::apps::format::AppSave;
 
+        // Release a payload the previous render did not ask for: the person left
+        // that app, so its bytes go.
+        self.warm.sweep();
+
         // Nothing is running until the player mounts below.
         self.running.replace(None);
         self.running_key.replace(None);
@@ -3423,10 +3467,22 @@ impl WindowView for AppWindow {
         // set — so a regrouping never moves a save and two publishers' same-id
         // apps never share one.
         let state_key = app.state_key();
-        let save_ent = peers.get_entity(
+        let save_path = crate::app_paths::app_save_path(crate::app_paths::APP_ID, &self.peer_id, &state_key);
+        let dirty = self.watch.flag();
+        let save_ent = crate::writer_handle::entity_for_render(
+            peers,
             &self.peer_id,
-            &crate::app_paths::app_save_path(crate::app_paths::APP_ID, &self.peer_id, &state_key),
+            &save_path,
+            &self.warm,
+            move || dirty.mark(),
         );
+        // ⛔⛔ A save that is HELD and not yet read is not an empty save. Launching
+        // with an empty state here is how a large save was lost: the app's first
+        // save wrote over it (`B-153`). Wait for it: the grid shows until it lands.
+        if save_ent.is_none() && peers.has_entity(&self.peer_id, &save_path) {
+            grid();
+            return;
+        }
         let init_save_hash = save_ent.as_ref().map(|e| e.content_hash);
         let init_state = save_ent
             .map(|e| AppSave::from_entity(&e).state)

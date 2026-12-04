@@ -1,0 +1,6 @@
+# This tree has never been rustfmt-formatted, and stock rustfmt rewrites ~300 files
+# of it (GOTCHAS.md, "DO NOT RUN `cargo fmt`"). Formatting is switched off here so
+# `cargo fmt` / `make fmt` cannot bury a change in a whole-tree rewrite again: it
+# did, twice (2026-09-16, 2026-11-15). Remove this only in a commit that formats
+# the whole tree on purpose and nothing else.
+disable_all_formatting = true

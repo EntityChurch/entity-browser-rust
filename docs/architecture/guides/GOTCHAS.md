@@ -756,6 +756,16 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   real answer and only reachable by reading the mechanism:** the discriminator was never *"does a
   surface read an in-memory registry"* — every one of these does — it is **"can anything mutate it
   after boot"**. Ask that first; a `&'static` return type answers it in one line.
+  - **The folder-sync guard was the third instance (2026-11-14, `c2aab5c9`).** *Sync now* rendered
+    `folder_sync::is_syncing` — the `RUNNING` `thread_local!` — and the guard's release dirtied
+    nothing. A sync that changed files rebuilt the File Manager **mid-sync**; it then ended with its
+    status unchanged, which writes nothing, so *Syncing…* stayed on a **disabled** button for good
+    and every press was a no-op. It hid for weeks because nearly every sync was a *Sync now* press
+    whose own completion repainted; the doorbell (`B-152`) made the background sync the common case
+    and exposed it. ⇒ **A new caller of an existing guard can expose a missing signal that the old
+    callers' own repaints were covering.** Fix shape: `watch_syncing(DirtyFlag)`, marked on start AND
+    end — targeted, not a `force_all` generation, because the reader is a window whose rebuild is
+    expensive.
   - **A frame-pumped component cannot detect its own changes by diffing around
     its `pump`** (AP21). A pump *starts* async work; the results land **between**
     frames, so a before/after snapshot taken either side of the call is equal
@@ -792,6 +802,18 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
 
 ## Peers, SDK arms & the WASM substrate
 
+- ⛔⛔ **ON THE DIRECT ARM A BODY OVER 64 KiB IS ON DISK, AND `get_entity` OF IT IS `None` — NOT "ABSENT"**
+  (`B-153`, 2026-11-15). After a reload the IndexedDB store holds a large body as a header only. A synchronous
+  `get_entity` / `content_by_hash` / `get_by_hash` of one answers `None`, is counted as a bug
+  (`sync_large_gets`), and fails the e2e suite. Treating that `None` as *absent* lost a large app save (the app
+  launched empty and saved over it). Anything that can be large — an app save, a bundle, a site page, an asset
+  index, a file's chunks — is read with the right call:
+  *is it there* `has_entity` · *which bytes* `entity_hash` · *type, size* `entity_header` / `entity_size` ·
+  *in a render* `writer_handle::entity_for_render` (it warms the body and dirties the window; `None` with
+  `has_entity` true means **loading** — draw that, and never write over it) · *in an action or a task*
+  `WriterHandle::load_at(path).await` / `content_load(hash).await`. Small entities (configs, manifests, tree
+  nodes) stay in memory and a synchronous read of them is fine. The Worker arm reads a large body in place, so it
+  hides this bug: **test on Direct, over `ColdBodiesStore`** (`Peers::new_direct_over_store`).
 - ⛔ **`remote_read::read_entity_at` RUNS THE ESTABLISH LADDER — a courtesy check through it costs seconds per
   call with the peer away** (2026-11-13, measured). The share-mark read before every folder pull took a two-peer
   gate from 1.8 s to 10.8 s, because the ladder retries with sleeps before giving up, while the `revision:pull`
@@ -1113,6 +1135,17 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   any gate run — whether it should be on in the e2e Worker arm is **B-48**. And it only works where
   the Worker arm actually comes up: **OPFS needs a secure context**, so load `?worker=1` on
   `localhost`, never a plain-HTTP LAN IP (B-49).
+
+- ⛔ **FREEING A wasm-bindgen `Closure` DOES NOT CLEAR THE JS SLOT THAT POINTS AT IT (2026-11-14, three
+  sites, two crates).** `onmessage = f` / `addEventListener(…, f)` keep `f` after the Rust `Closure` drops,
+  and the next event throws *closure invoked recursively or after being dropped*. Met as: the File
+  Manager's `ClosureVec` (`ade1e9c8` — safe only because every clear site removes its DOM in the same
+  step, audited), a discarded `WebRtcSession` (entity-core-rust `0b3187c`), and `PortReader`, whose own
+  comment said *"when dropped, port stops dispatching"* (`feb0d09` — the one that fired on every peer
+  departure). ⇒ **Whoever frees a closure takes it off its target first** (`set_onX(None)` /
+  `remove_event_listener_with_callback`), unless the target dies in the same step. The console capture
+  never sees these — they are thrown out of a handler, not logged — so the shared-folder spike installs an
+  `error` listener and prints each page's count (`catch_errors`).
 
 ## Connection liveness & reachability
 
@@ -5160,6 +5193,10 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   SCOPE, not its behaviour** — same family as the scripted-edit entries, where the instrument was
   fine and what it was pointed at was not. A formatter is a whole-tree rewrite wearing a tidy-up's
   name, and the tell is free: **`git diff --stat` before `git add`, always.**
+  ✅ **ENFORCED since 2026-11-15, after the second bite** (a session ran `cargo fmt` to tidy a P2a edit and
+  rewrote 341 files; recovered by `git checkout` and a replayed script): **`rustfmt.toml` sets
+  `disable_all_formatting = true`**, so `cargo fmt`, `make fmt` and `rustfmt <path>` are no-ops on this
+  tree. ⚠ `make fmt-check` therefore passes vacuously; it checked nothing true before either.
 
 - **THE BUILD ENVIRONMENT IS AN ARTIFACT, IT IS NAMED BY A DIGEST OR NOT AT ALL, AND EVERY GUESS
   ABOUT WHAT MAKES IT DRIFT WAS WRONG — `make image-verify`, 2026-09-11.** The toolchain image is
@@ -6953,6 +6990,24 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   is replaced. ⇒ **A sync gate drives the slow human path too: leave the conflict open past one
   background cycle, then look at the OTHER peer.** And when a two-sided case passes, print what each
   side holds — *no conflict* is either *ordered, nothing lost* or *overwritten*, and only the bytes say which.
+
+- ⛔ **"THE SUBSCRIPTION NEVER FIRES" MAY MEAN IT DID NOT EXIST YET — TIMESTAMP BOTH BEFORE TRACING
+  DELIVERY (2026-11-14, `B-152`).** A's doorbell on B was "held and never rang" for three sessions; suspects
+  were the WebRTC return route, the callback grant (`K-25`) and — this session — which local peer's engine
+  held it. The instrumented trace answered in one run: B's engine HAD the subscription, right pattern, right
+  peer, and **B's save was 24.7 s older than it** (a subscription id is `sub-{ms}000000`). The engine logs
+  `processing event` only on a match, so "no line" reads identically for *no subscription* and *write before
+  subscription*. ⇒ **Print the subscription's creation time beside the write's** before any theory about
+  the road between them (`spike_doc_app_round_trip.py` does now).
+
+- ⛔ **MAKING SYNC FASTER EXPIRES EVERY "BOTH EDITED IT" STEP THAT USES A SLEEP (2026-11-14, `D26`).**
+  The folder gate drove *both changed it* as B edits, sleep 2–3 s, A edits. The doorbell (`B-152`)
+  carried B's edit to A in **0.4 s**, so A's edit landed on top of B's — every pull a fast forward,
+  no pair, no conflict, and 12k waited out 90 s on a premise that no longer held. It read as a
+  product regression for three runs. ⇒ **Concurrent edits are fired together** (`edit_both`, one
+  thread per browser), never spaced by a sleep — a sleep is a bet on the sync being slow, and the
+  next speedup loses it. **The tell:** both sides' pull lines say `fast_forward` / `already_in_sync`
+  through the whole step; a real both-sides edit produces a merge on whichever side pulls first.
 
 - ⛔ **`make e2e-worker` COMPILES THE LIVE TREE MID-RUN — COMMIT FIRST, NEVER EDIT DURING (2026-11-12).**
   Its fixtures build from the working tree as phases reach them, so an edit made while it runs is

@@ -734,6 +734,8 @@ pub async fn start() -> Result<(), JsValue> {
         "WASM init: panic hook + tracing ready (cold-start timing)"
     );
     tracing::info!(level = %level, "WASM init: tracing level set");
+    crate::monitor::alloc::arm_from_url();
+    crate::persistence::configure_idb_store();
 
     // C5 — say which build this is, as early as anything can be said.
     //

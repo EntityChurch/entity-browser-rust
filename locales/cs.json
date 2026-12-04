@@ -1340,5 +1340,22 @@
   "apps.no_results": "Žádné aplikace neodpovídají.",
   "apps.maturity.labs": "Experimentální",
   "apps.maturity.debug": "Ladění",
-  "apps.show_debug": "Ladicí aplikace"
+  "apps.show_debug": "Ladicí aplikace",
+  "durability.save_full": "Úložiště tohoto zařízení je plné, takže se vaše poslední změny neukládají. Zůstanou zachovány, dokud je tato karta otevřená, a po jejím zavření se ztratí. Uvolněte místo v zařízení; ukládání se obnoví samo.",
+  "durability.save_failing": "Vaše poslední změny se neukládají ({reason}). Zůstanou zachovány, dokud je tato karta otevřená, a ukládání se opakuje; po zavření karty se ztratí.",
+  "monitor.wasm_in_use": "Nyní používáno: {used} z limitu {ceiling}. Údaj výše si drží své maximum; tento opět klesá.",
+  "monitor.store_resident": "Uložená data držená v paměti: {bytes}",
+  "monitor.store_pending": "Čeká na uložení: {n} ({bytes})",
+  "monitor.store_full": "Úložiště je plné: změny se neukládají.",
+  "monitor.store_failing": "Ukládání selhává: {reason}",
+  "monitor.store_in_worker": "Uložená data drží pracovní proces na pozadí, který zde zatím svou paměť nehlásí.",
+  "monitor.store_resident_large": "z toho velké položky (části souborů nad 64 KB): {bytes}",
+  "monitor.store_on_disk": "Velké položky uložené na disku, ne v paměti: {n} ({bytes})",
+  "monitor.store_cache": "Načteno zpět z disku a ponecháno k dalšímu použití: {bytes} z {limit}",
+  "monitor.store_sync_reads": "Část aplikace si {n}× vyžádala velkou položku, aniž by počkala na disk. Jde o chybu; nahlaste ji prosím.",
+  "monitor.store_read_errors": "Velkou položku, kterou tento prohlížeč uchovává, se {n}× nepodařilo přečíst z disku. Jde o chybu; nahlaste ji prosím.",
+  "monitor.store_index_stopped": "Index úložiště se v této relaci neaktualizuje. Nic se neztratilo; při příštím spuštění se znovu sestaví.",
+  "monitor.store_index_unavailable": "Index úložiště se nepodařilo otevřít, takže všechna uložená data jsou v této relaci držena v paměti.",
+  "monitor.worker_wasm": "Paměť procesu na pozadí (jeho vlastní halda WebAssembly): {bytes}",
+  "monitor.worker_journal": "Uloženo na disk procesem na pozadí, včetně odstraněných položek: {bytes}"
 }

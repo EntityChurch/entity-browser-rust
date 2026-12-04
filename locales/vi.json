@@ -1320,5 +1320,22 @@
   "apps.no_results": "Không có ứng dụng nào khớp.",
   "apps.maturity.labs": "Thử nghiệm",
   "apps.maturity.debug": "Gỡ lỗi",
-  "apps.show_debug": "Ứng dụng gỡ lỗi"
+  "apps.show_debug": "Ứng dụng gỡ lỗi",
+  "durability.save_full": "Bộ nhớ lưu trữ của thiết bị này đã đầy, nên các thay đổi gần đây của bạn không được lưu. Chúng được giữ lại khi thẻ này còn mở và sẽ mất nếu thẻ bị đóng. Hãy giải phóng dung lượng trên thiết bị; việc lưu sẽ tự tiếp tục.",
+  "durability.save_failing": "Các thay đổi gần đây của bạn không được lưu ({reason}). Chúng được giữ lại khi thẻ này còn mở và việc lưu được thử lại; chúng sẽ mất nếu thẻ bị đóng.",
+  "monitor.wasm_in_use": "Đang dùng: {used}, trên giới hạn {ceiling}. Con số phía trên giữ mức đỉnh; con số này sẽ giảm xuống lại.",
+  "monitor.store_resident": "Dữ liệu đã lưu được giữ trong bộ nhớ: {bytes}",
+  "monitor.store_pending": "Đang chờ lưu: {n} ({bytes})",
+  "monitor.store_full": "Bộ nhớ lưu trữ đã đầy: các thay đổi không được lưu.",
+  "monitor.store_failing": "Lưu không thành công: {reason}",
+  "monitor.store_in_worker": "Dữ liệu đã lưu do tiến trình nền giữ, tiến trình này chưa báo cáo bộ nhớ của nó ở đây.",
+  "monitor.store_resident_large": "trong đó mục lớn (phần tệp trên 64 KB): {bytes}",
+  "monitor.store_on_disk": "Mục lớn được giữ trên đĩa, không ở bộ nhớ: {n} ({bytes})",
+  "monitor.store_cache": "Đọc lại từ đĩa và giữ để dùng lại: {bytes} trên {limit}",
+  "monitor.store_sync_reads": "Một phần của ứng dụng đã yêu cầu một mục lớn mà không chờ đĩa, {n} lần. Đây là lỗi; vui lòng báo cáo.",
+  "monitor.store_read_errors": "Một mục lớn mà trình duyệt này giữ không đọc được từ ổ đĩa, {n} lần. Đây là lỗi; vui lòng báo cáo.",
+  "monitor.store_index_stopped": "Chỉ mục lưu trữ không được cập nhật trong phiên này. Không mất gì cả; chỉ mục sẽ được dựng lại ở lần khởi động sau.",
+  "monitor.store_index_unavailable": "Không mở được chỉ mục lưu trữ, nên toàn bộ dữ liệu đã lưu được giữ trong bộ nhớ trong phiên này.",
+  "monitor.worker_wasm": "Bộ nhớ của tiến trình nền (heap WebAssembly riêng của nó): {bytes}",
+  "monitor.worker_journal": "Tiến trình nền đã lưu trên ổ đĩa, kể cả các mục đã xóa: {bytes}"
 }

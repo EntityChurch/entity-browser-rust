@@ -1320,5 +1320,22 @@
   "apps.no_results": "一致するアプリはありません。",
   "apps.maturity.labs": "試験版",
   "apps.maturity.debug": "デバッグ",
-  "apps.show_debug": "デバッグ用アプリ"
+  "apps.show_debug": "デバッグ用アプリ",
+  "durability.save_full": "この端末のストレージがいっぱいのため、最近の変更は保存されていません。このタブを開いている間は保持されますが、閉じると失われます。端末の空き容量を増やしてください。保存は自動的に再開されます。",
+  "durability.save_failing": "最近の変更が保存されていません（{reason}）。このタブを開いている間は保持され、保存は再試行されます。閉じると失われます。",
+  "monitor.wasm_in_use": "現在の使用量: {used}（上限 {ceiling}）。上の数値はピークを保ちますが、こちらは再び下がります。",
+  "monitor.store_resident": "メモリに保持されている保存データ: {bytes}",
+  "monitor.store_pending": "保存待ち: {n} 件（{bytes}）",
+  "monitor.store_full": "ストレージがいっぱいです: 変更は保存されていません。",
+  "monitor.store_failing": "保存に失敗しています: {reason}",
+  "monitor.store_in_worker": "保存データはバックグラウンドのワーカーが保持しており、そのメモリはまだここに表示されません。",
+  "monitor.store_resident_large": "うち大きな項目（64 KB を超えるファイルの断片）: {bytes}",
+  "monitor.store_on_disk": "メモリではなくディスクに置いた大きな項目: {n}（{bytes}）",
+  "monitor.store_cache": "ディスクから読み戻して再利用のために保持: {bytes} / {limit}",
+  "monitor.store_sync_reads": "アプリの一部が、ディスクを待たずに大きな項目を {n} 回要求しました。これは不具合です。報告してください。",
+  "monitor.store_read_errors": "このブラウザーが保持している大きな項目を、ディスクから {n} 回読み込めませんでした。これは不具合です。報告してください。",
+  "monitor.store_index_stopped": "このセッションではストレージの索引が更新されていません。失われたものはありません。次回の起動時に再構築されます。",
+  "monitor.store_index_unavailable": "ストレージの索引を開けなかったため、このセッションでは保存データをすべてメモリーに保持しています。",
+  "monitor.worker_wasm": "バックグラウンドワーカーのメモリー（独自の WebAssembly ヒープ）: {bytes}",
+  "monitor.worker_journal": "バックグラウンドワーカーがディスクに保存した量（削除済みの項目を含む）: {bytes}"
 }

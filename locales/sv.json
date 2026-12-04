@@ -1330,5 +1330,22 @@
   "apps.no_results": "Inga appar matchar.",
   "apps.maturity.labs": "Experimentell",
   "apps.maturity.debug": "Felsökning",
-  "apps.show_debug": "Felsökningsappar"
+  "apps.show_debug": "Felsökningsappar",
+  "durability.save_full": "Lagringsutrymmet på den här enheten är fullt, så dina senaste ändringar sparas inte. De finns kvar så länge den här fliken är öppen och går förlorade om den stängs. Frigör utrymme på enheten; sparandet återupptas av sig självt.",
+  "durability.save_failing": "Dina senaste ändringar sparas inte ({reason}). De finns kvar så länge den här fliken är öppen och sparandet försöks igen; de går förlorade om den stängs.",
+  "monitor.wasm_in_use": "Används nu: {used}, av en gräns på {ceiling}. Siffran ovan behåller sin topp; den här sjunker igen.",
+  "monitor.store_resident": "Sparade data som hålls i minnet: {bytes}",
+  "monitor.store_pending": "Väntar på att sparas: {n} ({bytes})",
+  "monitor.store_full": "Lagringsutrymmet är fullt: ändringar sparas inte.",
+  "monitor.store_failing": "Sparandet misslyckas: {reason}",
+  "monitor.store_in_worker": "Sparade data hålls av bakgrundsprocessen, som ännu inte rapporterar sitt minne här.",
+  "monitor.store_resident_large": "varav stora objekt (fildelar över 64 kB): {bytes}",
+  "monitor.store_on_disk": "Stora objekt sparade på disken, inte i minnet: {n} ({bytes})",
+  "monitor.store_cache": "Inlästa från disken igen och sparade för återanvändning: {bytes} av {limit}",
+  "monitor.store_sync_reads": "En del av appen bad om ett stort objekt utan att vänta på disken, {n} gånger. Det är ett fel; rapportera det gärna.",
+  "monitor.store_read_errors": "Ett stort objekt som den här webbläsaren har kunde inte läsas från disken, {n} gånger. Det är ett fel; rapportera det gärna.",
+  "monitor.store_index_stopped": "Lagringsindexet uppdateras inte under den här sessionen. Inget har gått förlorat; det byggs om vid nästa start.",
+  "monitor.store_index_unavailable": "Lagringsindexet kunde inte öppnas, så all sparad data hålls i minnet under den här sessionen.",
+  "monitor.worker_wasm": "Bakgrundsprocessens minne (dess egen WebAssembly-heap): {bytes}",
+  "monitor.worker_journal": "Sparat på disken av bakgrundsprocessen, borttagna objekt inräknade: {bytes}"
 }

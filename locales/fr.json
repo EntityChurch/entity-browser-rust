@@ -1330,5 +1330,22 @@
   "apps.no_results": "Aucune application ne correspond.",
   "apps.maturity.labs": "Expérimental",
   "apps.maturity.debug": "Débogage",
-  "apps.show_debug": "Applications de débogage"
+  "apps.show_debug": "Applications de débogage",
+  "durability.save_full": "Le stockage de cet appareil est plein : vos modifications récentes ne sont donc pas enregistrées. Elles sont conservées tant que cet onglet reste ouvert et seront perdues s'il est fermé. Libérez de l'espace sur l'appareil ; l'enregistrement reprendra de lui-même.",
+  "durability.save_failing": "Vos modifications récentes ne sont pas enregistrées ({reason}). Elles sont conservées tant que cet onglet reste ouvert et l'enregistrement est retenté ; elles seront perdues s'il est fermé.",
+  "monitor.wasm_in_use": "Utilisé maintenant : {used}, sur une limite de {ceiling}. Le chiffre ci-dessus garde son maximum ; celui-ci redescend.",
+  "monitor.store_resident": "Données enregistrées gardées en mémoire : {bytes}",
+  "monitor.store_pending": "En attente d'enregistrement : {n} ({bytes})",
+  "monitor.store_full": "Le stockage est plein : les modifications ne sont pas enregistrées.",
+  "monitor.store_failing": "L'enregistrement échoue : {reason}",
+  "monitor.store_in_worker": "Les données enregistrées sont détenues par le processus d'arrière-plan, qui ne signale pas encore sa mémoire ici.",
+  "monitor.store_resident_large": "dont éléments volumineux (morceaux de fichiers de plus de 64 Ko) : {bytes}",
+  "monitor.store_on_disk": "Éléments volumineux conservés sur le disque, pas en mémoire : {n} ({bytes})",
+  "monitor.store_cache": "Relus depuis le disque et conservés pour réutilisation : {bytes} sur {limit}",
+  "monitor.store_sync_reads": "Une partie de l'application a demandé un élément volumineux sans attendre le disque, {n} fois. C'est un bogue ; merci de le signaler.",
+  "monitor.store_read_errors": "Un élément volumineux conservé par ce navigateur n'a pas pu être lu depuis le disque, {n} fois. C'est un bogue ; merci de le signaler.",
+  "monitor.store_index_stopped": "L'index de stockage n'est pas mis à jour pendant cette session. Rien n'est perdu ; il sera reconstruit au prochain démarrage.",
+  "monitor.store_index_unavailable": "L'index de stockage n'a pas pu être ouvert : toutes les données enregistrées sont gardées en mémoire pendant cette session.",
+  "monitor.worker_wasm": "Mémoire du processus d'arrière-plan (son propre tas WebAssembly) : {bytes}",
+  "monitor.worker_journal": "Enregistré sur le disque par le processus d'arrière-plan, éléments supprimés compris : {bytes}"
 }

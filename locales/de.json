@@ -1330,5 +1330,22 @@
   "apps.no_results": "Keine Apps gefunden.",
   "apps.maturity.labs": "Experimentell",
   "apps.maturity.debug": "Fehlersuche",
-  "apps.show_debug": "Fehlersuche-Apps"
+  "apps.show_debug": "Fehlersuche-Apps",
+  "durability.save_full": "Der Speicher dieses Geräts ist voll, deshalb werden deine letzten Änderungen nicht gespeichert. Sie bleiben erhalten, solange dieser Tab geöffnet ist, und gehen verloren, wenn er geschlossen wird. Gib Speicherplatz auf dem Gerät frei; das Speichern setzt von selbst wieder ein.",
+  "durability.save_failing": "Deine letzten Änderungen werden nicht gespeichert ({reason}). Sie bleiben erhalten, solange dieser Tab geöffnet ist, und das Speichern wird erneut versucht; wird er geschlossen, gehen sie verloren.",
+  "monitor.wasm_in_use": "Jetzt belegt: {used} von höchstens {ceiling}. Der Wert oben behält seinen Höchststand; dieser sinkt wieder.",
+  "monitor.store_resident": "Gespeicherte Daten im Arbeitsspeicher: {bytes}",
+  "monitor.store_pending": "Wartet auf Speichern: {n} ({bytes})",
+  "monitor.store_full": "Speicher ist voll: Änderungen werden nicht gespeichert.",
+  "monitor.store_failing": "Speichern schlägt fehl: {reason}",
+  "monitor.store_in_worker": "Gespeicherte Daten hält der Hintergrundprozess, der seinen Speicher hier noch nicht meldet.",
+  "monitor.store_resident_large": "davon große Einträge (Dateiteile über 64 KB): {bytes}",
+  "monitor.store_on_disk": "Große Einträge auf dem Datenträger, nicht im Speicher: {n} ({bytes})",
+  "monitor.store_cache": "Vom Datenträger zurückgelesen und zur Wiederverwendung behalten: {bytes} von {limit}",
+  "monitor.store_sync_reads": "Ein Teil der App hat {n}-mal einen großen Eintrag angefordert, ohne auf den Datenträger zu warten. Das ist ein Fehler; bitte melden.",
+  "monitor.store_read_errors": "Ein großer Eintrag, den dieser Browser hält, konnte {n}-mal nicht vom Datenträger gelesen werden. Das ist ein Fehler; bitte melden.",
+  "monitor.store_index_stopped": "Der Speicherindex wird in dieser Sitzung nicht aktualisiert. Nichts geht verloren; er wird beim nächsten Start neu aufgebaut.",
+  "monitor.store_index_unavailable": "Der Speicherindex konnte nicht geöffnet werden, daher werden in dieser Sitzung alle gespeicherten Daten im Arbeitsspeicher gehalten.",
+  "monitor.worker_wasm": "Speicher des Hintergrundprozesses (sein eigener WebAssembly-Heap): {bytes}",
+  "monitor.worker_journal": "Vom Hintergrundprozess auf dem Datenträger gespeichert, entfernte Einträge eingeschlossen: {bytes}"
 }

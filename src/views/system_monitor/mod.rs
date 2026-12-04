@@ -213,6 +213,10 @@ impl SystemMonitorWindow {
         {
             let mut p = self.probes.borrow_mut();
             p.wasm_memory = crate::monitor::probe::wasm_memory_bytes();
+            p.wasm_in_use = Some(crate::monitor::alloc::in_use_bytes() as f64);
+            p.wasm_ceiling = Some(crate::monitor::alloc::MAX_MEMORY_BYTES as f64);
+            p.save = crate::monitor::save::last_save_health();
+            p.worker_memory = crate::monitor::save::last_worker_memory();
             p.js_heap = crate::monitor::probe::js_heap();
         }
         let probes = self.probes.clone();

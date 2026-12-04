@@ -1330,5 +1330,22 @@
   "apps.no_results": "Nessuna app corrisponde.",
   "apps.maturity.labs": "Sperimentale",
   "apps.maturity.debug": "Debug",
-  "apps.show_debug": "App di debug"
+  "apps.show_debug": "App di debug",
+  "durability.save_full": "Lo spazio di archiviazione di questo dispositivo è pieno, quindi le tue modifiche recenti non vengono salvate. Restano finché questa scheda è aperta e andranno perse se viene chiusa. Libera spazio sul dispositivo; il salvataggio riprenderà da solo.",
+  "durability.save_failing": "Le tue modifiche recenti non vengono salvate ({reason}). Restano finché questa scheda è aperta e il salvataggio viene ritentato; andranno perse se viene chiusa.",
+  "monitor.wasm_in_use": "In uso ora: {used}, su un limite di {ceiling}. Il valore sopra mantiene il suo massimo; questo torna a scendere.",
+  "monitor.store_resident": "Dati salvati tenuti in memoria: {bytes}",
+  "monitor.store_pending": "In attesa di salvataggio: {n} ({bytes})",
+  "monitor.store_full": "Lo spazio di archiviazione è pieno: le modifiche non vengono salvate.",
+  "monitor.store_failing": "Il salvataggio non riesce: {reason}",
+  "monitor.store_in_worker": "I dati salvati sono tenuti dal processo in background, che qui non riporta ancora la sua memoria.",
+  "monitor.store_resident_large": "di cui elementi grandi (parti di file oltre 64 KB): {bytes}",
+  "monitor.store_on_disk": "Elementi grandi tenuti su disco, non in memoria: {n} ({bytes})",
+  "monitor.store_cache": "Riletti dal disco e tenuti per il riuso: {bytes} di {limit}",
+  "monitor.store_sync_reads": "Una parte dell'app ha chiesto un elemento grande senza attendere il disco, {n} volte. È un bug; per favore segnalalo.",
+  "monitor.store_read_errors": "Un elemento grande conservato da questo browser non è stato letto dal disco, {n} volte. È un bug; segnalalo.",
+  "monitor.store_index_stopped": "L'indice di archiviazione non viene aggiornato in questa sessione. Non si perde nulla; viene ricostruito al prossimo avvio.",
+  "monitor.store_index_unavailable": "Non è stato possibile aprire l'indice di archiviazione, quindi in questa sessione tutti i dati salvati restano in memoria.",
+  "monitor.worker_wasm": "Memoria del processo in background (il suo heap WebAssembly): {bytes}",
+  "monitor.worker_journal": "Salvato su disco dal processo in background, elementi rimossi inclusi: {bytes}"
 }

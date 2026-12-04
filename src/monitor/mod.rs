@@ -5,12 +5,18 @@
 //!   is open;
 //! - [`probe`] — what the browser will tell a page (wasm only), each figure
 //!   labelled with where it came from;
-//! - [`load`] — the one decision the window makes about a row.
+//! - [`load`] — the one decision the window makes about a row;
+//! - [`alloc`] — the allocator, watched, so running out of memory is a reported
+//!   death rather than a frozen screen (wasm only, `B-153`);
+//! - [`save`] — is saving working: the store figures and the verdict (`B-153`).
 
+#[cfg(target_arch = "wasm32")]
+pub mod alloc;
 pub mod graph;
 #[cfg(target_arch = "wasm32")]
 pub mod probe;
 pub mod sampler;
+pub mod save;
 
 /// App → host: *here is what I did since my last report* — `busy_ms` of work
 /// over `span_ms`, and optionally `instructions` executed and `memory_bytes`

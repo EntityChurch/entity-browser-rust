@@ -106,32 +106,34 @@ impl AssetHost {
                 id: source.app_id.clone(),
                 bundle: bundle.clone(),
             };
-            let held_entity = peers.get_entity(me, &what.store_path());
-            let held_index = held_entity.as_ref().and_then(|e| match AssetIndex::from_entity(e) {
-                Ok(i) => Some(Rc::new(i)),
-                Err(err) => {
-                    tracing::warn!(app = %source.app_id, bundle = %bundle, error = %err, "app assets: held index unreadable");
-                    None
-                }
-            });
+            // The held index is read with an await, in the task: an asset index
+            // is far over the large-body line (eterm's names 48,571 files), so it
+            // is on disk, and a synchronous read of it answered "no index for
+            // this bundle in this profile's tree" (`B-153`).
+            let index_path = what.store_path();
+            host.bundles.borrow_mut().insert(bundle.clone(), BundleState::Settling(Vec::new()));
             match &source.origin {
                 None => {
-                    let state = match held_index {
-                        Some(i) => BundleState::Ready(i),
-                        None => BundleState::Failed(Refusal::Unavailable(
-                            "no index for this bundle in this profile's tree, and no origin to ask".into(),
-                        )),
-                    };
-                    report_settled(&source, &bundle, "local", &state);
-                    host.bundles.borrow_mut().insert(bundle.clone(), state);
+                    let host = host.clone();
+                    let bundle = bundle.clone();
+                    wasm_bindgen_futures::spawn_local(async move {
+                        let state = match held_asset_index(&host, &bundle, &index_path).await {
+                            Some(i) => BundleState::Ready(i),
+                            None => BundleState::Failed(Refusal::Unavailable(
+                                "no index for this bundle in this profile's tree, and no origin to ask".into(),
+                            )),
+                        };
+                        report_settled(&host.source, &bundle, "local", &state);
+                        host.settle(&bundle, state);
+                    });
                 }
                 Some(origin) => {
-                    host.bundles.borrow_mut().insert(bundle.clone(), BundleState::Settling(Vec::new()));
                     let held = foreign_cache::held_hash(peers, me, &what);
                     let host = host.clone();
                     let origin = origin.clone();
                     let bundle = bundle.clone();
                     wasm_bindgen_futures::spawn_local(async move {
+                        let held_index = held_asset_index(&host, &bundle, &index_path).await;
                         let src = crate::content_site::http_poll::FetchBinSource;
                         let outcome = foreign_cache::ensure_current(&src, &host.writer, held, &origin, &what).await;
                         let (state, how) = match outcome {
@@ -229,12 +231,18 @@ impl AssetHost {
             self.reply(&id, &bundle, &key, Err(Refusal::NotFound));
             return;
         };
-        let missing = assets::missing_content(&entry, |h| self.writer.content_get(h));
+        let missing = assets::missing_content(&entry, |h| self.writer.content_get(h), |h| self.writer.content_has(h));
         match (missing, &self.source.origin) {
             (Err(r), _) => self.reply(&id, &bundle, &key, Err(r)),
+            // Held: read the closure with `load` (a chunk may be on disk, not
+            // in memory), then resolve it synchronously as before. Replies are
+            // matched by `id`, so answering after an await is safe.
             (Ok(m), _) if m.is_empty() => {
-                let out = assets::resolve_entry(&entry, |h| self.writer.content_get(h));
-                self.reply(&id, &bundle, &key, out);
+                let host = self.clone();
+                wasm_bindgen_futures::spawn_local(async move {
+                    let out = host.resolve_held(&entry).await;
+                    host.reply(&id, &bundle, &key, out);
+                });
             }
             (Ok(_), None) => self.reply(
                 &id,
@@ -249,7 +257,7 @@ impl AssetHost {
                     let src = crate::content_site::http_poll::FetchBinSource;
                     let out = match foreign_cache::ensure_content(&src, &host.writer, &origin, &entry.blob).await {
                         Ok(()) => {
-                            let out = assets::resolve_entry(&entry, |h| host.writer.content_get(h));
+                            let out = host.resolve_held(&entry).await;
                             if let Ok(bytes) = &out {
                                 crate::monitor::sampler::note_app_data(host.window, 0.0, bytes.len() as f64);
                             }
@@ -261,6 +269,13 @@ impl AssetHost {
                 });
             }
         }
+    }
+
+    /// An entry's bytes from what this peer holds: the closure is read with
+    /// `load` first, so a chunk kept on disk is served, not refused.
+    async fn resolve_held(&self, entry: &assets::AssetEntry) -> Result<Vec<u8>, Refusal> {
+        let closure = self.writer.load_closure(&entry.blob).await;
+        assets::resolve_entry(entry, |h| closure.iter().find(|e| &e.content_hash == h).cloned())
     }
 
     /// Post the answer, and stamp the frame so a gate can count outcomes
@@ -339,13 +354,22 @@ fn mount_pinned(
                 "the dataset index is chained and this host serves one page".into(),
             ))
     };
-    if let Some(held) = peers.content_by_hash(me, &hash) {
-        let state = match decode(&held) {
-            Ok(i) => BundleState::Ready(i),
-            Err(r) => BundleState::Failed(r),
-        };
-        report_settled(source, &bundle, "pinned-held", &state);
-        host.bundles.borrow_mut().insert(bundle, state);
+    // Held: read with an await (a dataset index page can be over the large-body
+    // line, and then a synchronous read answered "not held", `B-153`).
+    if host.writer.content_has(&hash) {
+        host.bundles.borrow_mut().insert(bundle.clone(), BundleState::Settling(Vec::new()));
+        let host = host.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let state = match host.writer.content_load(&hash).await {
+                Some(held) => match decode(&held) {
+                    Ok(i) => BundleState::Ready(i),
+                    Err(r) => BundleState::Failed(r),
+                },
+                None => BundleState::Failed(Refusal::Unreadable("the held dataset index could not be read".into())),
+            };
+            report_settled(&host.source, &bundle, "pinned-held", &state);
+            host.settle(&bundle, state);
+        });
         return;
     }
     let Some(origin) = source.origin.clone() else {
@@ -373,6 +397,19 @@ fn mount_pinned(
         report_settled(&host.source, &bundle, how, &state);
         host.settle(&bundle, state);
     });
+}
+
+/// The asset index this profile holds for `bundle` at `path`, read with an await
+/// (it is large, and on disk). `None` = not held, or held and unreadable (said).
+async fn held_asset_index(host: &Rc<AssetHost>, bundle: &str, path: &str) -> Option<Rc<AssetIndex>> {
+    let entity = host.writer.load_at(path).await?;
+    match AssetIndex::from_entity(&entity) {
+        Ok(i) => Some(Rc::new(i)),
+        Err(err) => {
+            tracing::warn!(app = %host.source.app_id, bundle = %bundle, error = %err, "app assets: held index unreadable");
+            None
+        }
+    }
 }
 
 /// One line per bundle per mount, from every arm — a bundle that settled

@@ -125,7 +125,9 @@ pub fn ingest_embedded_docs(peers: &Peers) {
         let mut failed = 0usize;
         for &(rel_path, title, content) in EMBEDDED_DOCS {
             let path = article_path(&pid, rel_path);
-            if peers.get_entity(&pid, &path).is_some() {
+            // Presence, not a read: an article over the large-body line is on disk
+            // and reads as absent, so it was rewritten at every boot (`B-153`).
+            if peers.has_entity(&pid, &path) {
                 skipped += 1;
                 continue;
             }

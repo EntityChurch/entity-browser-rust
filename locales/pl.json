@@ -1340,5 +1340,22 @@
   "apps.no_results": "Brak pasujących aplikacji.",
   "apps.maturity.labs": "Eksperymentalne",
   "apps.maturity.debug": "Debugowanie",
-  "apps.show_debug": "Aplikacje do debugowania"
+  "apps.show_debug": "Aplikacje do debugowania",
+  "durability.save_full": "Pamięć tego urządzenia jest pełna, więc Twoje ostatnie zmiany nie są zapisywane. Są przechowywane, dopóki ta karta jest otwarta, i przepadną po jej zamknięciu. Zwolnij miejsce na urządzeniu; zapisywanie wznowi się samo.",
+  "durability.save_failing": "Twoje ostatnie zmiany nie są zapisywane ({reason}). Są przechowywane, dopóki ta karta jest otwarta, a zapis jest ponawiany; przepadną po jej zamknięciu.",
+  "monitor.wasm_in_use": "W użyciu teraz: {used} z limitu {ceiling}. Wartość powyżej zachowuje swój szczyt; ta znowu spada.",
+  "monitor.store_resident": "Zapisane dane trzymane w pamięci: {bytes}",
+  "monitor.store_pending": "Czeka na zapis: {n} ({bytes})",
+  "monitor.store_full": "Pamięć jest pełna: zmiany nie są zapisywane.",
+  "monitor.store_failing": "Zapisywanie się nie udaje: {reason}",
+  "monitor.store_in_worker": "Zapisane dane trzyma proces w tle, który nie zgłasza tu jeszcze swojej pamięci.",
+  "monitor.store_resident_large": "w tym duże elementy (części plików powyżej 64 KB): {bytes}",
+  "monitor.store_on_disk": "Duże elementy na dysku, nie w pamięci: {n} ({bytes})",
+  "monitor.store_cache": "Odczytane ponownie z dysku i zachowane do ponownego użycia: {bytes} z {limit}",
+  "monitor.store_sync_reads": "Część aplikacji poprosiła o duży element bez czekania na dysk, {n} razy. To błąd; prosimy go zgłosić.",
+  "monitor.store_read_errors": "Dużego elementu przechowywanego przez tę przeglądarkę nie udało się odczytać z dysku {n} razy. To błąd; zgłoś go.",
+  "monitor.store_index_stopped": "Indeks pamięci nie jest aktualizowany w tej sesji. Nic nie zostało utracone; zostanie odbudowany przy następnym uruchomieniu.",
+  "monitor.store_index_unavailable": "Nie udało się otworzyć indeksu pamięci, więc w tej sesji wszystkie zapisane dane są trzymane w pamięci.",
+  "monitor.worker_wasm": "Pamięć procesu w tle (jego własna sterta WebAssembly): {bytes}",
+  "monitor.worker_journal": "Zapisane na dysku przez proces w tle, łącznie z usuniętymi elementami: {bytes}"
 }

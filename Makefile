@@ -377,6 +377,9 @@ help:
 	@echo "  clean      remove build outputs + run artifacts + the toolchain image"
 	@echo "  tidy       list stale serve containers, host servers, dist-* dirs; YES=1 removes them"
 	@echo "  preview    SCENARIO=<name> [EXIT=1] — a whole deployment, served + checked (preview-list)"
+	@echo "  memory-probe [MEMORY_PROBE_QUERY='?worker=1'] — what the tab holds: boot/add/delete/reload (B-153)"
+	@echo "  memory-probe-apps — every app opened and closed, about:memory (needs: preview SCENARIO=memory)"
+	@echo "  save-full-probe — a real full disk: told, recovered, nothing lost (B-153)"
 	@echo
 	@echo "  wasm / wasm-release / serve / build-serve / e2e-worker"
 	@echo "    e2e-worker  T=<test> UNTIL=<phase> SKIP_BUILD=1 narrow the run"
@@ -1338,8 +1341,12 @@ e2e-grid: image
 	# pointed at — so the collision takes the other seat's work down too. See
 	# `WEBDRIVER ?=` above, which warned about the sharing but not about this
 	# target hiding it.
-	@if ss -ltn 2>/dev/null | grep -qE '(^|[^0-9:]):$(GRID_PORT)[^0-9]'; then \
-	  echo ">>> REFUSING: something already listens on :$(GRID_PORT) and it is not ours."; \
+	@# A non-default GRID_PORT also takes GRID_PORT-2 / -1 for the event bus (below), so all
+	@# three are checked: `GRID_PORT=4483` beside a grid on :4481 lost its bus port, the node
+	@# exited at once, and the only report was *never became ready* (2026-11-15).
+	@for p in $(GRID_PORT) $(if $(filter-out 4444,$(GRID_PORT)),$$(( $(GRID_PORT) - 2 )) $$(( $(GRID_PORT) - 1 )),); do \
+	  if ss -ltn 2>/dev/null | grep -qE "(^|[^0-9:]):$$p[^0-9]"; then \
+	  echo ">>> REFUSING: something already listens on :$$p (GRID_PORT=$(GRID_PORT) needs it) and it is not ours."; \
 	  echo "    podman ps --format '{{.Names}} {{.Ports}}' | grep $(GRID_PORT)"; \
 	  echo "    Use your own:  make e2e-grid GRID_PORT=4466"; \
 	  echo "    then point the suite at it:  make e2e-worker WEBDRIVER=http://localhost:4466"; \
@@ -1348,7 +1355,7 @@ e2e-grid: image
 	  echo "      this refusal just saved it: \`make e2e-grid-down GRID_PORT=$(GRID_PORT)\` first,"; \
 	  echo "      deliberately, once you are sure nothing is using it."; \
 	  exit 1; \
-	fi
+	fi; done
 	@podman rm -f $(GRID_NAME) >/dev/null 2>&1 || true
 	@podman run -d --rm --name $(GRID_NAME) --network=host --shm-size=$(GRID_SHM) \
 	  -e SE_NODE_MAX_SESSIONS=1 -e SE_NODE_SESSION_TIMEOUT=300 \
@@ -1715,6 +1722,54 @@ noscript-check: wasm
 csp-probe: image
 	@$(call RUN,python3 tools/e2e/csp-probe/probe.py --webdriver $(strip $(WEBDRIVER)) \
 	  --browser $(if $(CSP_BROWSER),$(CSP_BROWSER),firefox),--network host)
+
+# `make memory-probe` — what does the tab hold, and does deleting give it back? (`B-153`)
+#
+# One headless Firefox on the grid, the System Monitor's own exact WASM figure across boot / add N
+# files / close / delete / reload (`tools/e2e/memory-probe/memory_probe.py`). It runs IN THE IMAGE
+# and serves dist/ on **localhost** — a secure context, so `MEMORY_PROBE_QUERY='?worker=1'` reaches
+# the Worker arm — and ASSERTS the arm it booted on. Needs a node: `make e2e-grid` first (and not
+# beside `e2e-worker`, whose setup deletes every session on the grid).
+#
+#   make memory-probe WEBDRIVER=http://localhost:4481 [MEMORY_PROBE_FILES=40 MEMORY_PROBE_MB=10]
+#   make memory-probe MEMORY_PROBE_QUERY='?allocfail=8388608'    # a real OOM → the banner (exit 3)
+#   make memory-probe MEMORY_PROBE_ARGS=--quota-kib=20480        # a real full disk → the save banner
+#
+# Budgets (`PLAN-2026-11-15-a` §4): boot ≤ 32 MiB is asserted. Reload-after-delete is printed, and
+# asserted only with MEMORY_PROBE_RESIDENCY=1 — it is red until the store stops mirroring every body
+# (§P2), and a target that is always red teaches people to ignore it.
+# Exit 0 ok · 1 a reading was not taken · 3 the instance died · 4 over budget.
+MEMORY_PROBE_PORT ?= 8497
+MEMORY_PROBE_FILES ?= 20
+MEMORY_PROBE_MB ?= 10
+MEMORY_PROBE_QUERY ?=
+MEMORY_PROBE_ARGS ?=
+.PHONY: memory-probe
+memory-probe: wasm
+	@$(call RUN,sh tools/e2e/memory-probe/run.sh $(DIST) $(MEMORY_PROBE_PORT) "$(MEMORY_PROBE_QUERY)" \
+	  --webdriver=$(strip $(WEBDRIVER)) --files=$(MEMORY_PROBE_FILES) --mb=$(MEMORY_PROBE_MB) --budget-boot-mib=32 \
+	  $(if $(MEMORY_PROBE_RESIDENCY),--budget-reload-over-boot-mib=8,) $(MEMORY_PROBE_ARGS),--network host)
+
+# `make save-full-probe` — a REAL full disk, and saving comes back (`B-153` P0.5). Firefox is given a
+# 250 MiB limit (an origin gets a fifth: ~50 MiB), 40 MiB of it is filled by another database, two
+# 10 MiB files are added and cannot be saved. Then the filler is deleted. Asserted: the person is told
+# the disk is full, saving resumes once space comes back, and both files survive a reload (exit 5 if not).
+.PHONY: save-full-probe
+save-full-probe:
+	@$(MAKE) --no-print-directory memory-probe MEMORY_PROBE_FILES=2 MEMORY_PROBE_MB=10 \
+	  MEMORY_PROBE_ARGS='--quota-kib=256000 --quota-filler-mib=40 --keep=1'
+
+# `make memory-probe-apps` — what does each app cost while it runs, and what is left when it closes?
+# Firefox's `about:memory` from a second tab (`apps_memory_probe.py`). Against a running preview:
+#
+#   make preview SCENARIO=memory APPS_SRC=../entity-apps/dist        # serves :8600, release build
+#   make memory-probe-apps WEBDRIVER=http://localhost:4481 [MEMORY_APPS_ARGS='--only=iade --repeat=3']
+MEMORY_APPS_URL ?= http://localhost:8600/
+MEMORY_APPS_ARGS ?=
+.PHONY: memory-probe-apps
+memory-probe-apps: image
+	@$(call RUN,python3 tools/e2e/memory-probe/apps_memory_probe.py $(MEMORY_APPS_URL) \
+	  --webdriver=$(strip $(WEBDRIVER)) $(MEMORY_APPS_ARGS),--network host)
 
 # Do the windowing modes look like what they claim — `desktop` AND `tiled`?
 # Geometry inside a shadow root, so no native test can reach it: the first cut

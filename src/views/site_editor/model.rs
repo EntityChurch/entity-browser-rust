@@ -14,6 +14,7 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
+use entity_entity::Entity;
 use entity_hash::Hash;
 
 use crate::content_site::{discovery, humanize, paths, NavItem, SiteManifest, SitePage};
@@ -134,11 +135,34 @@ fn ancestor_slugs(slug: &str) -> Vec<String> {
 
 pub struct SiteEditorModel {
     inner: Arc<Mutex<Inner>>,
+    /// The selected page's body, when it is large and had to be read from disk.
+    warm: crate::writer_handle::WarmClosures,
+    /// Dirties the owning window when a warmed page lands.
+    on_ready: std::cell::RefCell<Option<crate::window_watch::DirtyFlag>>,
 }
 
 impl SiteEditorModel {
     pub fn new() -> Self {
-        Self { inner: Arc::new(Mutex::new(Inner::default())) }
+        Self {
+            inner: Arc::new(Mutex::new(Inner::default())),
+            warm: crate::writer_handle::WarmClosures::new(),
+            on_ready: std::cell::RefCell::new(None),
+        }
+    }
+
+    pub fn set_on_ready(&self, flag: crate::window_watch::DirtyFlag) {
+        *self.on_ready.borrow_mut() = Some(flag);
+    }
+
+    /// The page at `path` for the editor: read now, or warmed off the render
+    /// (`entity_for_render`). `None` with the page held = still loading.
+    fn page_for_edit(&self, peers: &Peers, peer_id: &str, path: &str) -> Option<Entity> {
+        let flag = self.on_ready.borrow().clone();
+        crate::writer_handle::entity_for_render(peers, peer_id, path, &self.warm, move || {
+            if let Some(f) = flag {
+                f.mark();
+            }
+        })
     }
 
     // ---- actions (write / select) ----
@@ -155,7 +179,7 @@ impl SiteEditorModel {
             self.set_notice(reason, true);
             return;
         }
-        if peers.get_entity(peer_id, &paths::manifest_path(peer_id, site_id)).is_some() {
+        if peers.has_entity(peer_id, &paths::manifest_path(peer_id, site_id)) {
             self.set_notice(crate::i18n::t("siteeditor.site_exists", &[("site_id", site_id)]), true);
             return;
         }
@@ -318,7 +342,13 @@ impl SiteEditorModel {
             }
         };
         let path = paths::page_path(peer_id, &site, &page);
-        let existing = peers.get_entity(peer_id, &path);
+        let existing = self.page_for_edit(peers, peer_id, &path);
+        // ⛔ Held and not read yet: saving now would drop its frontmatter and
+        // supersede a page the person has not seen (`B-153`). Say so and wait.
+        if existing.is_none() && peers.has_entity(peer_id, &path) {
+            self.set_notice(crate::i18n::t("state.loading", &[]), true);
+            return;
+        }
         // Hash of the body we're about to supersede — reclaimed after the write.
         let old_hash = existing.as_ref().map(entity_content_hash);
         let mut sp = existing.map(|e| SitePage::from_entity(&e)).unwrap_or_default();
@@ -362,7 +392,7 @@ impl SiteEditorModel {
             return self.set_notice(reason, true);
         }
         let path = paths::page_path(peer_id, &site, &slug);
-        if peers.get_entity(peer_id, &path).is_some() {
+        if peers.has_entity(peer_id, &path) {
             return self.set_notice(crate::i18n::t("siteeditor.page_exists", &[("slug", &slug)]), true);
         }
         let title = humanize(slug.rsplit('/').next().unwrap_or(&slug));
@@ -517,12 +547,18 @@ impl SiteEditorModel {
             return self.set_notice(crate::i18n::t("siteeditor.same_path", &[]), true);
         }
         let from_path = paths::page_path(peer_id, &site, from);
-        let entity = match peers.get_entity(peer_id, &from_path) {
+        let entity = match self.page_for_edit(peers, peer_id, &from_path) {
             Some(e) => e,
+            // Held, still being read from disk: not "no page" — try again.
+            None if peers.has_entity(peer_id, &from_path) => {
+                return self.set_notice(crate::i18n::t("state.loading", &[]), true)
+            }
             None => return self.set_notice(crate::i18n::t("siteeditor.no_page_to_move", &[("from", from)]), true),
         };
         let to_path = paths::page_path(peer_id, &site, &to);
-        if peers.get_entity(peer_id, &to_path).is_some() {
+        // A presence check, never a read: a large page at the target read as
+        // absent, and was silently overwritten.
+        if peers.has_entity(peer_id, &to_path) {
             return self.set_notice(crate::i18n::t("siteeditor.page_exists", &[("slug", &to)]), true);
         }
 
@@ -619,10 +655,11 @@ impl SiteEditorModel {
                 let rows = flatten_visible(&root);
 
                 let selected_page = inner.selected_page.clone();
-                let page = selected_page
-                    .as_ref()
-                    .and_then(|p| peers.get_entity(peer_id, &paths::page_path(peer_id, site, p)))
-                    .map(|e| SitePage::from_entity(&e));
+                let page_path = selected_page.as_ref().map(|p| paths::page_path(peer_id, site, p));
+                let page_entity = page_path.as_ref().and_then(|p| self.page_for_edit(peers, peer_id, p));
+                let page_loading = page_entity.is_none()
+                    && page_path.as_ref().is_some_and(|p| peers.has_entity(peer_id, p));
+                let page = page_entity.map(|e| SitePage::from_entity(&e));
                 let page_title = page.as_ref().map(|p| p.title().to_string()).unwrap_or_default();
                 let page_body = page.map(|p| p.body).unwrap_or_default();
                 SelectedSite {
@@ -634,6 +671,7 @@ impl SiteEditorModel {
                     selected_page,
                     page_title,
                     page_body,
+                    page_loading,
                     show_preview: inner.show_preview,
                 }
             });
@@ -728,7 +766,7 @@ fn reclaim_blob(peers: &Peers, peer_id: &str, hash: Option<Hash>) {
 /// hash) → `dispatch_remove` (arm-aware) → `content_remove` the now-unbound
 /// blob. The "clean up after yourself" primitive behind page/site delete.
 fn reclaim_path(peers: &Peers, peer_id: &str, path: &str) {
-    let old_hash = peers.get_entity(peer_id, path).as_ref().map(entity_content_hash);
+    let old_hash = peers.entity_hash(peer_id, path);
     peers.dispatch_remove(peer_id, path);
     reclaim_blob(peers, peer_id, old_hash);
 }

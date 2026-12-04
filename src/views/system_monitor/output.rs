@@ -63,8 +63,17 @@ pub struct StorageFigures {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Probes {
     pub facts: Option<EngineFacts>,
-    /// This app's own WebAssembly memory, in bytes — exact.
+    /// This app's own WebAssembly memory, in bytes — exact. How far it has
+    /// GROWN: it never shrinks, so it keeps the session's peak.
     pub wasm_memory: Option<f64>,
+    /// Bytes our code holds right now (the allocator's own count), and the
+    /// ceiling the binary was linked with (`B-153`).
+    pub wasm_in_use: Option<f64>,
+    pub wasm_ceiling: Option<f64>,
+    /// The app-wide save watcher's last snapshot (`storage_durability`).
+    pub save: Option<crate::monitor::save::SaveHealth>,
+    /// The background worker's heap and stores (the Worker arm).
+    pub worker_memory: Option<crate::monitor::save::WorkerMemory>,
     pub js_heap: Option<JsHeap>,
     /// `None` while the first probe is out; then the figures, or why there are
     /// none — never "loading" forever (field report 2026-09-14).

@@ -42,6 +42,8 @@ pub struct ContentSiteWindow {
     peer_id: String,
     model: ContentSiteModel,
     watch: WindowWatch,
+    /// Pointer assets' closures, read ahead of the render (B-153 P2c).
+    warm: crate::writer_handle::WarmClosures,
 }
 
 impl ContentSiteWindow {
@@ -52,6 +54,7 @@ impl ContentSiteWindow {
             peer_id,
             model,
             watch: WindowWatch::new(),
+            warm: crate::writer_handle::WarmClosures::new(),
         }
     }
 
@@ -323,8 +326,10 @@ impl WindowView for ContentSiteWindow {
         // `min-height:0` lets it shrink in the mobile column layout (where the
         // rail stacks above); `min-width:0` is the desktop-row analogue.
         util::set_attr(&content, "style", "flex:1;min-width:0;min-height:0;overflow:hidden;");
+        let flag = self.watch.flag();
+        let ready: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(move || flag.mark());
         let resolve_asset =
-            crate::dom::content_site::make_asset_resolver(peers, &self.peer_id, &output);
+            crate::dom::content_site::make_asset_resolver(peers, &self.peer_id, &output, &self.warm, ready);
         crate::dom::content_site::render(
             &content,
             &output,
@@ -332,6 +337,8 @@ impl WindowView for ContentSiteWindow {
             crate::dom::content_site::SiteNavHost::Window(self.window_id),
             &resolve_asset,
         );
+        // What stays loaded is what this page shows.
+        self.warm.sweep();
         util::append(&row, &content);
         util::append(container, &row);
     }
