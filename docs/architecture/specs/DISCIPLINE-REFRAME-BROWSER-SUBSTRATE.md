@@ -3461,6 +3461,207 @@ these shipped in this repo.
   [`src/revision_probe.rs`, `bindings/wasm-worker-host` (theirs, ours to fix),
   `src/peer_supersession.rs`, `src/window_index.rs`, `B-93`, `B-94`, `K-20`/`KC-3`]
 
+- **AP88 — A RULE ABOUT HOW A VALUE IS *PARTITIONED* IS INVISIBLE TO EVERY ASSERTION ABOUT THE
+  VALUE'S *CONTENTS*, so the gate passes on the defect it was written for.** ⛔ **Two instances in
+  one session (2026-11-09), which is why it is ratified rather than left a candidate**, and in both
+  the gate's own doc comment explained why it was asserting the wrong thing:
+  - `Share::grant` returned **one** `GrantEntry` naming **two** handlers. The §3 advertisement
+    filter tests each entry against **one** advertised entry
+    (`advertised.iter().any(|a| grant_axes_subset(entry, a, …))`, one advertised entry per
+    registered handler), so a two-handler entry is a subset of neither and is **dropped wholesale.**
+    Every share this product ever authored authorized nothing. The gate was
+    `a_grant_is_read_only_and_names_both_handlers`, asserting
+    `handlers.include.contains("system/tree")` **and** `contains("system/content")` — **it asserted
+    precisely the broken shape.** The rule was *one entry per handler*; the fact lived in **how many
+    entries there were**, and nothing looked at that.
+  - `display_fingerprint` showed **8** of R12's 16 hex characters — 32 bits on an
+    anti-impersonation distinguisher (`A-115`). The gate asserted `fp.len() == 8` **and**
+    `r12.starts_with(&fp)`, documented as *"asserted as a prefix so nobody reads this as the storage
+    key"* — and **a prefix assertion is satisfied by every truncation there is**, a 4-character one
+    included.
+  ⭐ **Why it is its own entry and not `AP82`'s second instance:** `AP82` is *one fact spread over N
+  fields* — the cure is to take the fact. This is *one rule about N containers* (or N characters, or
+  N bits) — the cure is to **assert the quantity and name what it buys in the message.**
+  `every_grant_entry_is_covered_by_a_single_handler_advertisement` asserts
+  `g.handlers.include.len() == 1` and then runs the real filter
+  (`entity_capability::advertisement_covers`) over each entry;
+  `the_display_fingerprint_shows_all_64_bits_of_r12s_digest` asserts `fp.len() == 16` with
+  *"16 hex characters = 64 bits. 8 would be 32, forgeable in hours"* in the message, so the next
+  reader prices it instead of reformatting it.
+  ⚠ **The tell, in both:** a doc comment explaining *why the assertion is shaped the way it is*
+  while the shape was the bug. **A gate that has to explain itself is one to re-read against what it
+  is supposed to make impossible.**
+  *Per-diff question:* **does this diff carry a rule about a COUNT — of entries, fields, characters,
+  bits, containers? Then assert the count, and put what it buys in the failure message.**
+  [`src/share.rs`, `src/apps/sources.rs`, `A-115`, `K-24`, `B-101`]
+
+- **AP89 — A DOC COMMENT IS AN ENFORCEMENT POINT WITH NO COMPILER: a sentence recording a deferral
+  outlives the deferral, and the next session plans from the sentence.** ⛔ **It cost a whole
+  session's planning (2026-11-09 → corrected 2026-11-10).** `share::author_policy`'s doc said *"That
+  is the next slice, and it is why this function is reachable only from tests today"* — and
+  `ShareSync`, the watch-driven reconcile it names as the next slice, is **forty lines below it in
+  the same file**, is held by `app.rs` for the app's lifetime, and has authored policy **every
+  frame** since `98f88558` (2026-08-24). The sentence was false the day it was written: the author
+  wrote the deferral and the discharge in one pass and left the first paragraph standing.
+  - The propagation is the interesting half: `peers.rs::author_offer_policy` quoted the sentence
+    verbatim into a second file, `HANDOFF-2026-11-09-a` quoted `peers.rs`, `B-101` was opened on the
+    handoff, and the next session planned *"nothing in this product authors a capability"* as the
+    front of its queue. **Four documents, one unread forty-line scroll.** `D12` exists for exactly
+    this and was not applied *because the summary was in the source file*, which reads as canonical.
+  - ⭐ **Why it is its own entry and not `AP77`'s instance:** `AP77` is a *check* keyed on an
+    identifier that moved. This is **prose** keyed on a state of the world that moved — and prose
+    has no gate, no grep and no compiler. The only mechanism is the diff.
+  - ⚠ **The tell:** a doc comment that says what the code *does not yet do*. A sentence in the
+    present tense about absence has a lifetime, and nothing measures it. The cure is not to stop
+    writing them — they carry the reasoning that makes a deferral re-derivable — it is that
+    **discharging a deferral includes deleting the sentence that recorded it, and saying in the
+    commit that it was deleted.**
+  *Per-diff question:* **does this diff do something a comment, a doc or a `BACKLOG` row says is not
+  done? Then that text is part of the diff — grep the phrase, not the symbol.**
+  [`src/share.rs`, `src/peers.rs`, `B-101`, `B-102`]
+
+- **AP90 — A KNOB WHOSE ONLY CONSUMER IS A CONTAINER, AND WHOSE ONLY LAUNCHER DOES NOT FORWARD
+  IT, IS A KNOB THAT DOES NOT EXIST — and the posture it names has never been run.** ⛔ **It held
+  the enforcement cutover for four months** (`B-107`, found 2026-11-10). `src-tauri` reads six
+  runtime knobs from the environment; `make tauri-run` is the only containerized way to run the
+  desktop; **`podman run` forwarded none of them.** The most load-bearing was
+  `ENTITY_BROWSER_ENFORCE`, named in 20 documents as *the* way to run the enforced desktop and
+  named in the comment that deferred the cutover *"until the enforced flow is solid end-to-end"*
+  — so the flow that had to be proven solid could not be started.
+  - ⭐ **Why it is invisible:** every half is individually correct. The code reads the variable.
+    The documents name the variable. The target launches the app. Nothing is wrong *in a file* —
+    the defect is in the seam between a process boundary and a documented affordance, and the
+    only reader who crosses that seam is somebody actually running the thing.
+  - ⚠ **It is NOT `AP79`** (*a pure decision inside an arm `cfg` that no native gate covers*).
+    That is code a test cannot reach. This is code a **person** cannot reach: the unit test of
+    the decision function passes, the variable parses, and the posture still never runs.
+  - ⚠ **And the failure is silent in the safe-looking direction.** An unforwarded knob reads as
+    *"I ran it and nothing changed"*, which is indistinguishable from *"the knob does nothing"* —
+    so the natural conclusion is that the posture was tried, not that it was never applied.
+  *Per-diff question:* **does this diff add an `env::var` to code that only ever runs inside a
+  container? Then the launcher forwards it in the same diff, or the knob is decorative.**
+  [`src-tauri/src/lib.rs`, `Makefile` `TAURI_RUN_ENV`, `B-107`]
+
+- **AP91 — A SAFETY PREDICATE BORROWED FROM A NEIGHBOURING DOMAIN IS STRICTER THAN THE KERNEL'S,
+  AND OVER-REFUSING BREAKS REPLICATION AT THE SEAM EXACTLY AS UNDER-REFUSING DOES.** ⛔ **Caught by
+  a gate on the day it was written** (`B-106` step 1, 2026-11-10) — and it would have shipped a
+  Files window that refused `my notes.txt`.
+  `APP-CONVENTION-FILES` F-4 makes a person's file name NFC and byte-compared, so the NFC half was
+  taken from `entity-registry`'s `normalize_name` — the seat that already implements
+  `EXTENSION-REGISTRY` §6.3's identical rule, which is right (`C15`: a second spelling of a Unicode
+  normalization is drift with another implementation's bytes on the far end). **The mistake was
+  taking its `validate_name_safety` with it.** §6.3 refuses `U+0000–U+0020`, i.e. **SPACE**, because
+  a registry name is typed by a person and resolved as one token; §1.4 — *the* path rule, through
+  its one predicate `entity_entity::path_rules_hold` — refuses **C0 and DEL only** and says in as
+  many words that *"SPACE is admitted; it is a naming character."*
+  - ⭐ **The direction is the point, and it is `D-16`'s own argument pointing the other way.** The
+    kernel's comment records three sites in that tree refusing `a\u{85}b` on a `char::is_control`
+    and so refusing a path the cohort stores — *"a replication break at the seam."* Over-refusing
+    does the same damage as under-refusing, and it is harder to see: nothing fails, a conformant
+    counterpart's folder simply cannot be held here.
+  - ⚠ **Why borrowing is still right.** Do not read this as *write your own*. The NFC half **is**
+    theirs and stays theirs. What has to be checked is the predicate's **subject**: a neighbouring
+    domain's name is not this domain's name, and a safety floor is scoped to the question it was
+    written for.
+  - ⚠ The tell: a validator whose doc comment names a different noun than the one you are
+    validating (*a local-name*, *a registry name*, *a handler pattern*) — and a test that asserts
+    the refusals without asserting the **admissions**. The gate that caught it listed `" "` as
+    refused and `"my folder"` as accepted in the same breath, which is what made it a contradiction
+    a run could find.
+  *Per-diff question:* **is this validator's subject the same noun as mine, and does the kernel
+  already have one predicate for it? Then assert what it ADMITS, not only what it refuses.**
+  [`src/person_files.rs::normalize_segment`, `entity_entity::path_rules_hold`, `B-106`]
+
+- **AP92 — A SURFACE THAT DRIVES THE POLL IT READS FROM IS CORRECT ONLY WHILE SOMEBODY IS LOOKING
+  AT IT.** ⛔ **It made a refused device invisible on every enforced desktop** (`B-107` step 3,
+  measured 2026-11-10, the day the enforcement flip landed).
+  The Authorizations card was the only surface that read the pending-device list, and the re-read
+  it is built on was fired **from that window's own `render_dom`** (`due_for_auth_refresh`, called
+  there and nowhere else). The cold boot opens *Apps / Entity Native Apps / Apps* — System Overview
+  is not in the set. So with enforcement on: a device connects, is refused, and **the person is
+  never told**, because the question *is anybody waiting* was only asked by the window that answers
+  it.
+  - ⭐ **Why it reads as correct.** Render-driven polling is the right shape for *data this window
+    displays* — it is cheap, it stops when the window closes, and it needs no lifecycle. It is
+    wrong the moment the answer is **something a person needs even when they are not asking**: a
+    waiting device, an expiring lease, a failing backup. Those are not window data; they are facts
+    about the system that a window happens to be able to show.
+  - ⚠ **It is NOT `D27`**, which is the adjacent trap and was *also* live here. D27 is *who
+    subscribed the prefix I am reading* — and the fix for this one has to satisfy it separately:
+    the app-lifetime watcher holds its own `WindowWatch` on the backend-auth prefix, or a banner
+    that leaned on System Overview's subscription would appear exactly when the window a person has
+    not opened is open. **Two independent couplings to the same closed window.**
+  - ⚠ **And the replacement must DELETE the old driver**, not sit beside it: two throttles over one
+    read is twice the remote reads and a cadence nobody can predict. `due_for_auth_refresh` and its
+    two constants are gone from the window's model.
+  - ✅ **Measured after the fix, which is what makes this an entry rather than an opinion:**
+    `make tauri-run`, no System Overview window opened, 8m17s — **126 inbound reads, all 200**
+    (63 refreshes × 2 reads, 7.9 s apart against `REFRESH_MS_IDLE` = 8 000). Before the change the
+    same run would have been **zero**.
+  *Per-diff question:* **would this poll still have to run with this window closed? Then it does
+  not belong in the render — and its reader owes D27 a subscription of its own.**
+  [`src/device_authorizations.rs`, `src/views/system_overview/{mod,model}.rs`, `src/app.rs`, `B-107`]
+
+- **AP93 — A GRANT'S RESOURCE LIST HAS TO BE DERIVED FROM ITS SUBJECT. A CONSTANT IS CORRECT
+  UNTIL THERE ARE TWO SUBJECTS — AND A PARTIAL GRANT FAILS ON THE SECOND HALF OF A TWO-STEP
+  READ, WHERE IT READS AS CORRUPTION RATHER THAN AS PERMISSION.** ⛔ **Caught by a gate on the
+  day the second subject arrived** (`B-9`/`B-106`, 2026-11-10).
+  `share::Share::grants` named `/{owner}/system/content/{NAMESPACE}` with `NAMESPACE` a module
+  constant — `file_offer::NAMESPACE`, *"files"*, where an **offer's** bytes are ingested. Correct
+  for every subject that existed when it was written (a file offer, the offer list, a
+  conversation, a site, the feed). Then a **folder** share arrived, and one of the person's
+  folders keeps its bytes in `person_files::NAMESPACE`, *"user-files"*.
+  - ⭐⭐ **The symptom is the entry.** A folder share with the old grant **lists perfectly**: the
+    counterpart reads the prefix, decodes every `app/files/file` record, sees names and sizes —
+    and then takes **403 on every byte**. *"It is shared and none of it opens"* reads as a
+    corrupted folder, a broken peer, or a bug in content addressing. It does not read as *a grant
+    one resource short*, which is what it is. **A read in two steps can be authorized for the
+    first and not the second, and the second failure does not look like a permission.**
+  - ⚠ **Found by writing the gate, not by a failing read**, and that is the reusable half: no
+    gate pulled bytes over a folder share, so nothing was red. The gate that found it asserts the
+    grant's **resources**, and the one that proves the fix asserts the records and the bytes
+    **separately** — falsified by reverting the constant, which greens the listing and reds every
+    byte with `403`.
+  - ⚠ **A namespace is not an access boundary** (`system/content:get` serves by hash) — and that
+    sentence is what makes this easy to get wrong. It is true, and it is about *who can read what
+    they already know the hash of*; the namespace is still the **resource a grant names**, so
+    naming the wrong one authorizes nothing the share is about.
+  - ⚠ **And a second trap in the gate itself:** `"user-files".ends_with("files")` is **true**, so
+    the first version of the assertion passed for the very swap it was written for. Compare whole
+    resources, never a suffix of a name that is a suffix of another name.
+  *Per-diff question:* **does this grant name a constant that is really a property of what is
+  being shared? Then derive it — and gate the LAST step of the read, not the first.**
+  [`src/share.rs::content_namespace`, `src/person_files.rs` two-peer gate, `B-9`, `B-106`]
+
+- **AP94 — *END TO END* SOURCED FROM A GATE IS A CLAIM ABOUT THE MODULE, NOT THE PRODUCT. A
+  TWO-PEER GATE CAN PASS WHILE THERE IS NOWHERE A PERSON COULD STAND — AND THE GATE IS THE THING
+  THAT GETS REPORTED.** ⛔ **Found by auditing our own handoff one day after writing it**
+  (`B-113`, 2026-11-10).
+  `HANDOFF-2026-11-10-b` §3 reported *"a peer READS a shared folder — files and bytes, end to
+  end"*, with a two-peer gate that runs the product's act, the product's reconcile and the
+  product's reader, **falsified in both directions.** All of that is true. And
+  `person_files::read_peer_folder` / `read_peer_file_bytes` are called **from nothing but that
+  gate**: a person who is shared a folder has no surface anywhere in this app that shows it. The
+  *authoring* half has one; the receiving half has a function, a test, and no place to stand.
+  - ⭐⭐ **The falsifier is one grep, and it is not a grep of the test.**
+    `grep -rn '<entry point>' --include=*.rs . --exclude-dir=target` and read **who calls it
+    outside its own module.** Zero non-test callers ⇒ whatever was built, *end to end* is not what
+    it is. Cheap enough to run before writing the sentence, which is the whole point.
+  - ⚠ **This is `AP83` one step out.** There, a surface that COUNTS and a surface that SHOWS
+    disagree. Here a **gate** and a **product** disagree — and the gate is the artefact a handoff
+    quotes, so the disagreement is invisible in exactly the document meant to report state.
+  - ⚠ **It is not an argument against module-level gates**, which found three real defects the
+    same day. It is an argument about the **sentence**: a gate licenses *the mechanism works
+    across two peers*, never *a person can do this*.
+  - ⭐ **And the reporting lesson underneath it:** the increments were reported against the
+    **rules** (F-1…F-11 built and gated) while the operator was asking which of the **scenarios**
+    works (arch's `S1`–`S11`). Both ladders are real; only one answers *can somebody use it*.
+    Report the scenario ladder, and name the rule work as what pays for it.
+  *Per-diff question:* **the words *end to end*, *a person can now*, *the product does* — which
+  non-test caller makes that true? Name the file. If the answer is the gate, the claim is about
+  the module.**
+  [`src/person_files.rs`, `HANDOFF-2026-11-10-b` §3, `CHECKPOINT-2026-11-10-c` §6, `B-113`]
+
 > ⭐ **A third shape keeps arriving beside these two and is NOT yet an anti-pattern — recorded as a
 > candidate so the next instance promotes it rather than re-deriving it: the intersection of a
 > vendor's two deliveries is a surface, and nobody owns it.** Four instances now, all in the app

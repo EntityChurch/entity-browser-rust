@@ -239,8 +239,20 @@ fn whence_facts(input: &DetailInput) -> Vec<DetailFact> {
     out.push(DetailFact::raw("apps.f_route", input.route.word(), input.route.text()));
 
     // The release, which is also the hash an update has to descend from
-    // (§2.5). ⚠ Truncated for a person to compare by eye and NEVER a key — the
-    // same rule `display_fingerprint` carries.
+    // (§2.5). ⚠ Truncated for a person to compare by eye and NEVER a key.
+    //
+    // ⛔ **The sentence that used to be here — *"the same rule
+    // `display_fingerprint` carries"* — is retired: that rule is now *show
+    // every character* (`A-115`, 2026-11-09).** This value still truncates, and
+    // whether it should is a **separate, unruled question with a different
+    // threat model**: a publisher fingerprint is forged by generating keys
+    // until a prefix matches, while this is a content hash, so matching 12 hex
+    // characters is **48 bits** over bytes the attacker fully controls. That is
+    // dearer than `A-115`'s 32 and not out of reach, and it is the number a
+    // person compares when asking *"am I running the release I pinned"*.
+    // ⇒ routed to arch as `A-129`; not changed here, because the width of a
+    // provenance value in a card is theirs (R15 / the surfaces guide) and a
+    // 64-character hash in a detail row is a real design cost.
     out.push(match (input.release, &app.pin) {
         (Some(r), _) => DetailFact::raw(
             "apps.f_release",

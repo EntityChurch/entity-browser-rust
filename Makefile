@@ -565,6 +565,28 @@ SHARE_DIR ?=
 # opt-in. (Takes precedence over SHARE_DIR — the share is already your real home.)
 HOST_HOME ?=
 
+# The backend peer's RUNTIME POSTURE knobs — the ones `src-tauri` reads from the
+# environment at `start_backend_peer`. They are forwarded only when SET, so an
+# unset knob stays absent in the container rather than arriving as an empty
+# string (`ENTITY_BROWSER_ENFORCE=` is not `unwrap_or(false)`'s input, it is a
+# value that parses to false — the same reading, but by a different route, and
+# the log line differs).
+#
+# ⛔ **Earned 2026-11-10, measuring `B-107`.** Every one of these is documented
+# in `src-tauri/src/lib.rs` as the escape hatch for a posture decision, and
+# until this line existed NOT ONE of them was reachable through `make
+# tauri-run` — the only containerized way to run the desktop. `ENTITY_BROWSER_ENFORCE`
+# is named in 20 documents, including the comment that defers the enforcement
+# cutover *"until B1 + the authorize UX land"*, and the posture it names had
+# never been run through the supported invocation. A knob whose only consumer is
+# a container and whose only launcher does not forward it is a knob that does
+# not exist. ⇒ when you add an `env::var` to `src-tauri`, add it here too.
+TAURI_RUN_ENV = $(foreach v,\
+  ENTITY_BROWSER_OPEN_GRANTS ENTITY_BROWSER_ENFORCE \
+  ENTITY_BROWSER_LOOPBACK_ONLY ENTITY_BROWSER_PORT_MAPPING \
+  ENTITY_BROWSER_SIGNALING_NODE ENTITY_BROWSER_AUTOSTART_LISTENER ENTITY_DATA_DIR,\
+  $(if $($(v)),-e $(v)=$($(v)),))
+
 # Launch a WebKitGTK/GTK binary ($(1)) from INSIDE the image onto the host's
 # display — so `make tauri-run` needs only make + podman, NOT a host webkit or
 # a host toolchain (webkit2gtk lives in the image; the build already links it).
@@ -597,6 +619,7 @@ define RUN_GUI
 	podman run --rm $(PODMAN_RUN_CAPS) --userns=keep-id --security-opt label=disable \
 	  $$disp $$dri --net=host \
 	  -e WEBKIT_DISABLE_DMABUF_RENDERER=1 -e WEBKIT_DISABLE_COMPOSITING_MODE=1 \
+	  $(TAURI_RUN_ENV) \
 	  $(if $(HOST_HOME),\
 	    -e HOME=$(HOME) -e XDG_CACHE_HOME=$(HOME)/.cache -v $(HOME):$(HOME),\
 	    -e HOME=/tmp/tauri-home -e XDG_CACHE_HOME=/tmp/tauri-home/.cache -v $(CURDIR)/$(TAURI_HOME):/tmp/tauri-home $(if $(SHARE_DIR),-v $(abspath $(SHARE_DIR)):/tmp/tauri-home/.entity/tori-share,)) \

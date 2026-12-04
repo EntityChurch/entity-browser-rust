@@ -218,6 +218,13 @@ impl WindowView for FeedWindow {
             // The caveat above the composer has been read. Session-only, and it
             // reaches the caveat alone — a refusal is not dismissible.
             "feed_dismiss_caveat" => self.model.dismiss_caveat(),
+            // ⭐ `B-110` — *may anyone read my feed.* `value` is the state being
+            // asked for, not a flip: a toggle that inverted what it last drew
+            // would fight the Sharing window, which can withdraw the same share
+            // between renders.
+            "feed_set_public" => {
+                self.model.set_feed_public(peers, &me, value == "1", now_ms_u64())
+            }
             // Which pane. `value` is the tab's stable wire value, never its
             // translated caption — see `FeedTab::value`.
             "feed_tab" => self.model.set_tab(value),

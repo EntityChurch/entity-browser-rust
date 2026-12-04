@@ -3155,6 +3155,288 @@ pub(crate) mod memory_transport_tests {
         (peers, pid, handle)
     }
 
+    /// ⛔⛔ **Author on `owner` the policy entry its OFFER SET implies — and
+    /// the product does not do this yet, which is the finding, not the fix.**
+    ///
+    /// Since `entity-core-rust` `a46471c` (`I-1`) a connected peer gets
+    /// `default_connection_grants` and nothing else, so `list_offers` against
+    /// another peer answers **403** unless that peer authored a grant. **Nothing
+    /// in the product authors one:** `share::author_policy` has no production
+    /// caller, deliberately, and its own doc says why — the union rule needs the
+    /// *complete* share set, the Worker arm reads it from a cache mirror seeded
+    /// only for subscribed prefixes, and a publish-time one-shot would author a
+    /// union computed from an empty read and silently revoke every earlier
+    /// share. Wiring it was attempted and reverted. ⇒ the watch-driven
+    /// reconcile is the slice (`B-101`), and until it lands **file transfer
+    /// between two peers is dark under enforcement.**
+    ///
+    /// ⚠ **This goes through `share::policy_entries`, never a hand-rolled
+    /// `GrantEntry`** — the same discipline `feed_peer`'s `share_feed_with`
+    /// states: a gate that invents its own grant proves the reader works
+    /// against a grant nothing in the product produces.
+    ///
+    /// ⛔⛔ **But it CANNOT use `Share::from_file_offer`, and that is a second
+    /// finding** (`B-102`). A blob share's grant names
+    /// `app_paths::share_path` and `app_paths::shares_prefix`; `file_offer`
+    /// writes its manifests to `app_paths::offers_prefix`, and
+    /// `file_offer::list_offers` lists **that**. Two different prefixes —
+    /// `…/shares/` and `…/offers/` — and `offers_prefix`' own doc calls
+    /// `shares_prefix` *"the generalization of [it]"*. ⇒ **the generalization
+    /// never reached the live path:** wiring `author_policy` to the offer flow
+    /// exactly as written would author grants over a prefix no offer is stored
+    /// at, and authorize nothing. Either offers migrate onto the shares prefix
+    /// or a blob share's grant names where its manifest actually lives; that
+    /// is `B-102` and it is a decision, not a typo.
+    ///
+    /// So this authors the share a host must publish for its offers to be
+    /// **discoverable at all** — `ShareTarget::Prefix(offers_prefix)`,
+    /// `Audience::Public` ⇒ the `default` key — which is the product's own
+    /// vocabulary saying the true thing: *this list is public*. The grant it
+    /// derives covers the listing and the content namespace the chunks come
+    /// from.
+    ///
+    /// ⚠⚠ **And the CALLER must re-dial afterwards.**
+    /// `assemble_inbound_grants` unions the matched policy entry **at
+    /// authenticate time**, so a policy authored after the handshake does not
+    /// reach an already-open connection. Under the old posture that ordering
+    /// was unobservable; it is now the difference between 200 and 403, and it
+    /// is a fact about the product, not about this harness: a person who offers
+    /// a file to a peer already connected has to be re-handshaked before that
+    /// peer can see it.
+    /// ⭐⭐ **A CONVERSATION IS TWO SHARES, one each way** — and nothing in the
+    /// product authors either (`B-101`, the same hole as
+    /// [`author_offer_policy`]).
+    ///
+    /// Since `I-1`, `ctx.subscribe_at(other, "{their messages}/*", …)`
+    /// dispatches `system/subscription:subscribe` at **their** peer and is
+    /// refused `403 capability_denied` — *"capability does not grant access to
+    /// this handler"*. Chat is therefore dark between two peers under
+    /// enforcement, in both directions, and so is every other standing
+    /// follow.
+    ///
+    /// ⭐ **The shape is the finding.** A conversation needs each side to grant
+    /// the other a read **and a watch** on its own messages prefix for that
+    /// room — which is exactly `ShareTarget::Prefix(messages_prefix)` with
+    /// `Audience::peer(other)`. So a conversation, an offer list, a followed
+    /// feed and a synced folder are **one mechanism with four audiences**, and
+    /// the only thing a share was missing to express the standing half was the
+    /// `system/subscription` entry (see `Share::grants`). That is why the chat
+    /// gates are authorized here through `share::policy_entries` and not with a
+    /// hand-rolled `GrantEntry`: if a conversation needed a grant shape a share
+    /// cannot express, *that* would be the finding, and it does not.
+    ///
+    /// ⚠ **Authored before the dial**, like every other policy write — see
+    /// [`author_offer_policy`].
+    /// ⛔⛔ **THE CALL-ME-BACK GRANT — and it is NOT a share, deliberately.**
+    ///
+    /// A remote subscription has two authorizations, in opposite directions:
+    ///
+    /// 1. the subscriber may **ask** (`system/subscription:subscribe` on the
+    ///    publisher) — that is a read, and a share expresses it
+    ///    ([`author_conversation_policy`]);
+    /// 2. the publisher may **call back** (`receive` at the subscriber's
+    ///    `entity://{me}/system/sdk/subs/{nonce}` deliver URI) — and that is
+    ///    not a read of anything. It is *you may dispatch at me*, which no
+    ///    share should ever imply.
+    ///
+    /// ⭐⭐ **Today (2) is carried by the receiver-rooted CONNECTION grant, and
+    /// that is a documented known non-conformance mid-migration.**
+    /// `core/peer/src/lib.rs`'s delivery path passes `capability: None` with
+    /// `DispatchCeiling::PeerRoot` and says so at length: §1.4 F65/E2
+    /// (0.8.2.19) makes the subscriber's own `deliver_token` *"the credential
+    /// the RECIPIENT armed it with"*, the fix is three parts, **phase 1 (mint
+    /// the token against the delivering engine) landed 2026-09-10 in rust**,
+    /// and phases 2+3 (present it as `opts.capability`, gate on the handler
+    /// grant) wait for `entity-core-go` and `entity-core-py` to mint
+    /// conformantly. Until then the token rides in `included` and the
+    /// *connection* grant is what authorizes the dispatch.
+    ///
+    /// ⚠⚠ **So this grant has to be a WILDCARD over the deliver prefix, and
+    /// the reason is a real finding** (`K-25`): the deliver URI contains a
+    /// **nonce minted inside `subscribe_at`**, which happens *after* the
+    /// handshake, while a connection grant is unioned *at* the handshake. The
+    /// concrete pattern therefore cannot exist when the grant must be written.
+    /// A connection grant can only ever authorize delivery **coarsely**, to
+    /// every present and future subscription of that peer at once — which is
+    /// the opposite of what the `deliver_token` was designed to do, and is why
+    /// phases 2+3 are not cleanup. ⇒ routed; the browser seat has now paid the
+    /// cost, which is the datum the cohort sequencing did not have.
+    ///
+    /// ⚠⚠ **It is unioned into the SAME policy entry as the conversation's
+    /// share grants, and it has to be.** `system/capability:configure` writes
+    /// one entry per `peer_pattern` and **replaces** it, so two calls naming
+    /// one peer leave only the second — the last-write-wins trap
+    /// `share::policy_entries` exists to prevent, met here one layer up.
+    /// ⭐⭐ **Run the product's own authoring path: publish the shares, then
+    /// run the reconcile the frame loop runs.**
+    ///
+    /// Every cross-peer gate below used to hand-author its own policy with its
+    /// own `GrantEntry`s, and that proves the *reader* works against a grant
+    /// **the product may not produce** — the failure
+    /// `feed_peer::share_feed_with`'s note warns about, and the one that let
+    /// `Share::grant`'s two-handler entry authorize nothing for months.
+    ///
+    /// So: `publish_share` (what the surface calls) → `ShareSync::sync_awaited`
+    /// (what `app.rs` calls every frame, awaited because the native
+    /// `spawn_policy_write` is a no-op). If the product stops authoring, these
+    /// gates go red.
+    ///
+    /// ⚠ **The empty-write assertion is the load-bearing one.** A reconcile
+    /// that read **no** shares writes no keys and returns an empty vec — and
+    /// every downstream assertion would then be measuring the default posture
+    /// while looking like it measured a grant. `AP88`: assert the count.
+    async fn publish_and_reconcile(
+        owner: &Peers,
+        owner_pid: &str,
+        shares: &[crate::share::Share],
+    ) {
+        let writer = owner
+            .writer_handle_for(owner_pid)
+            .expect("a writer handle for our own peer");
+        for share in shares {
+            crate::share::publish_share(&writer, owner_pid, share).expect("the share encodes");
+        }
+        // Constructed AFTER the writes: the watch starts dirty, so the first
+        // pass is the boot pass and reads everything just published. (Direct
+        // arm: `WriterHandle::put` is a synchronous in-process `tree.put`.)
+        let mut sync = crate::share::ShareSync::new(owner, owner_pid);
+        let wrote = sync.sync_awaited(owner).await;
+        assert!(
+            !wrote.is_empty(),
+            "the reconcile wrote NOTHING for {} shares — it read an empty share set, \
+             so every assertion after this would measure the default posture",
+            shares.len()
+        );
+        for (key, status) in wrote {
+            assert!(
+                status < 300,
+                "the policy write for key {key} was refused: status {status}"
+            );
+        }
+    }
+
+    /// Author on `owner` the policy a **conversation** implies, through the
+    /// product's path ([`publish_and_reconcile`]).
+    ///
+    /// The delivery-callback grant is no longer a parameter: it is **derived**
+    /// from the share set by `share::union_delivery_callback` (*if I let you
+    /// watch, I must let you deliver*), for named peers only. A gate that wants
+    /// to vary the callback scope wants
+    /// [`author_conversation_policy_with`], which is the control arm.
+    ///
+    /// ⚠ **Authored before the dial**, like every other policy write — see
+    /// [`author_offer_policy`].
+    async fn author_conversation_policy(
+        owner: &Peers,
+        owner_pid: &str,
+        other_pid: &str,
+        conversation_id: &str,
+    ) {
+        publish_and_reconcile(
+            owner,
+            owner_pid,
+            &[crate::share::Share::conversation(
+                owner_pid,
+                conversation_id,
+                other_pid,
+                1_757_000_000_000,
+            )],
+        )
+        .await
+    }
+
+    /// ⛔ **The only handler scope that authorizes a delivery callback** — see
+    /// [`only_a_universal_handler_scope_authorizes_a_delivery_callback`], which
+    /// is the gate that measured it. `system/sdk/subs/*` does **not** work.
+    /// The product's spelling of it is `share::DELIVER_CALLBACK_HANDLER_SCOPE`;
+    /// this one exists so the control arm can hold it beside a narrower one.
+    const DELIVER_CALLBACK_HANDLER_SCOPE: &str = "*";
+
+    /// **The control arm**: the conversation's share grants with a
+    /// delivery-callback scope this function is *told*, so a gate can put a
+    /// narrow scope and the universal one through one code path and compare.
+    ///
+    /// ⛔ **It deliberately bypasses `share::policy_entries`**, which now
+    /// derives the universal callback grant for every named-peer key. Going
+    /// through it would union `*` into the narrow arm too — and the control
+    /// would silently stop being a control, which is the one failure a control
+    /// arm cannot survive. It therefore builds the key's grants from
+    /// `Share::grants` directly; that is the same union `policy_entries` would
+    /// produce for a single share under a single key.
+    async fn author_conversation_policy_with(
+        owner: &Peers,
+        owner_pid: &str,
+        other_pid: &str,
+        conversation_id: &str,
+        deliver_callback_handler_scope: Option<&str>,
+    ) {
+        let share = crate::share::Share::conversation(
+            owner_pid,
+            conversation_id,
+            other_pid,
+            1_757_000_000_000,
+        );
+        let key = other_pid.to_string();
+        {
+            let mut grants = share.grants(owner_pid);
+            if let Some(scope) = deliver_callback_handler_scope {
+                use entity_capability::{GrantEntry, IdScope, PathScope};
+                grants.push(GrantEntry {
+                    readable: true,
+                    handlers: PathScope::new(vec![scope.to_string()]),
+                    resources: PathScope::new(vec!["/*/*".to_string()]),
+                    operations: IdScope::new(vec!["receive".to_string()]),
+                    peers: None,
+                    constraints: None,
+                    allowances: None,
+                });
+            }
+            let params = crate::share::build_configure_params(&key, &grants)
+                .expect("the configure params encode");
+            let result = owner
+                .execute(
+                    owner_pid,
+                    "system/capability".to_string(),
+                    "configure".to_string(),
+                    params,
+                    Default::default(),
+                )
+                .await
+                .expect("configure dispatches");
+            assert!(
+                result.status < 300,
+                "the conversation policy write was refused: status {}",
+                result.status
+            );
+        }
+    }
+
+    /// Author on `owner` the policy its **offer set** implies — through the
+    /// product's own path, which since `B-102` publishes the offer LIST as a
+    /// share of its own (`Share::offer_list`).
+    ///
+    /// ⛔ **This is the grant the live listing needs**, and the per-file blob
+    /// share is not it: a blob share's grants name the *share manifest* path,
+    /// while `file_offer::list_offers` dispatches `system/tree:list` at
+    /// `offers_prefix`. Before `B-102` the product authored the first and never
+    /// the second, so an authorized reader had no authorized way to discover a
+    /// single offer.
+    ///
+    /// ⚠⚠ **And the CALLER must re-dial afterwards.**
+    /// `assemble_inbound_grants` unions the matched policy entry **at
+    /// authenticate time**, so a policy authored after the handshake does not
+    /// reach an already-open connection. Under the old posture that ordering
+    /// was unobservable; it is now the difference between 200 and 403, and it
+    /// is a fact about the product, not about this harness (`B-104`).
+    async fn author_offer_policy(owner: &Peers, owner_pid: &str) {
+        publish_and_reconcile(
+            owner,
+            owner_pid,
+            &[crate::share::Share::offer_list(owner_pid, 1_757_000_000_000)],
+        )
+        .await
+    }
+
     #[tokio::test]
     async fn peers_connect_over_memory_transport() {
         let registry = MemoryTransportRegistry::new();
@@ -3686,21 +3968,66 @@ pub(crate) mod memory_transport_tests {
     /// The cross-peer read a bound conversation lives on — `ChatDelivery` runs
     /// this shape against each remote every poll. `true` iff it reached the
     /// remote, so it doubles as "is the conversation still working?".
+    /// ⭐⭐ **A reachability probe must ask for something the FLOOR grants, and
+    /// since `I-1` that is not optional.**
+    ///
+    /// This used to dispatch `system/tree:get` with **no resource target** and
+    /// assert `status < 400`. That worked only because
+    /// `PeerManager` set `debug_open_grants: true` on every peer; when
+    /// `entity-core-rust` `a46471c` removed it (their
+    /// `ROUTING-2026-11-07-b`), the probe started answering **403** and four
+    /// tests named after re-dial, route-drop and reconnect went red — ⛔ **none
+    /// of which is what they measure.** A probe that cannot distinguish *I
+    /// could not reach you* from *you refused me* measures the posture and
+    /// reports it as the transport.
+    ///
+    /// **So it now reads the one path every conformant peer owes every
+    /// connected peer:** `system/tree:get` over `/{remote}/system/handler/`,
+    /// which `default_connection_grants` (`core/capability`) covers for an
+    /// authenticated connection holding no authored grant at all. That is the
+    /// same instrument `src-tauri/tests/backend_composition.rs` measured as the
+    /// only cross-peer composition read, and it is the right question here for
+    /// the same reason: *is this peer answering me* is a question about
+    /// reachability, so it must be asked with authority nobody has to grant.
+    ///
+    /// ⚠ **A 403 is now a FAILED probe and says so**, rather than being folded
+    /// into *unreachable*: the two are different findings and `remote_read`'s
+    /// module table is the long version of why.
     async fn cross_peer_probe(peers: &Peers, local: &str, remote: &str) -> bool {
         let params = Entity::new("system/empty", entity_ecf::to_ecf(&entity_ecf::Value::Null))
             .expect("empty params");
-        matches!(
-            peers
-                .execute(
-                    local,
-                    format!("entity://{remote}/system/tree"),
-                    "get".to_string(),
-                    params,
-                    entity_handler::ExecuteOptions::default(),
-                )
-                .await,
-            Ok(r) if r.status < 400
-        )
+        let opts = entity_handler::ExecuteOptions {
+            resource: Some(entity_capability::ResourceTarget {
+                targets: vec![format!("/{remote}/system/handler/")],
+                exclude: vec![],
+            }),
+            ..Default::default()
+        };
+        match peers
+            .execute(
+                local,
+                format!("entity://{remote}/system/tree"),
+                "get".to_string(),
+                params,
+                opts,
+            )
+            .await
+        {
+            Ok(r) if r.status < 400 => true,
+            Ok(r) => {
+                eprintln!(
+                    "[cross-peer-probe] {local} -> {remote}: status {} — the dispatch LANDED \
+                     and was refused. 403 here means the floor stopped covering \
+                     `system/handler/`, which is a kernel change, not a transport failure",
+                    r.status
+                );
+                false
+            }
+            Err(e) => {
+                eprintln!("[cross-peer-probe] {local} -> {remote}: dispatch failed: {e}");
+                false
+            }
+        }
     }
 
     /// Poll `f` until it holds or `budget` elapses. Returns whether it held.
@@ -4290,6 +4617,16 @@ pub(crate) mod memory_transport_tests {
             .await
             .expect("A must be able to offer a file with no local/files handler");
 
+        // ⛔ The grant, and then a RE-DIAL. See `author_offer_policy`: nothing
+        // in the product authors this yet (`B-101`), and a policy authored
+        // after the handshake does not reach the connection B already holds.
+        author_offer_policy(&peers_a, &pid_a).await;
+        let reconnect = peers_b.connect_peer(&pid_b, format!("memory://{pid_a}"));
+        tokio::time::timeout(Duration::from_secs(2), reconnect)
+            .await
+            .expect("re-dial timed out")
+            .expect("B re-handshakes A, picking up the policy authored since");
+
         let listed = file_offer::list_offers(&dispatch_b, &pid_a)
             .await
             .expect("B lists A's offers over the connection");
@@ -4407,6 +4744,14 @@ pub(crate) mod memory_transport_tests {
         let (peers_a, pid_a, handle_a) = spawn_peer_on_registry(registry.clone());
         let (peers_b, pid_b, handle_b) = spawn_peer_on_registry(registry.clone());
         tokio::task::yield_now().await;
+        // ⛔⛔ **Authored BEFORE the dial, and this test would otherwise pass
+        // for the WRONG REASON.** Since `I-1` an ungranted peer's listing is
+        // refused `403`, not returned empty — so *"a kept file is not
+        // discoverable"* would be satisfied by **the whole offers prefix** being
+        // refused, which measures the posture and not the boundary. With the
+        // public offers share authored, B holds a real grant on the prefix and
+        // the private file is still absent from it. See `author_offer_policy`.
+        author_offer_policy(&peers_a, &pid_a).await;
         let connect = peers_b.connect_peer(&pid_b, format!("memory://{pid_a}"));
         tokio::time::timeout(Duration::from_secs(2), connect)
             .await
@@ -4472,6 +4817,10 @@ pub(crate) mod memory_transport_tests {
         let (peers_a, pid_a, handle_a) = spawn_peer_on_registry(registry.clone());
         let (peers_b, pid_b, handle_b) = spawn_peer_on_registry(registry.clone());
         tokio::task::yield_now().await;
+        // ⛔⛔ Before the dial, and for the same reason as the kept-file gate
+        // above: an ungranted listing is REFUSED, and a refusal would satisfy
+        // *"not discoverable"* without the boundary being tested at all.
+        author_offer_policy(&peers_a, &pid_a).await;
         let connect = peers_b.connect_peer(&pid_b, format!("memory://{pid_a}"));
         tokio::time::timeout(Duration::from_secs(2), connect).await.expect("connect timed out").expect("connect");
         let dispatch_a = peers_a.dispatch_handle(&pid_a).expect("A dispatch");
@@ -4634,6 +4983,53 @@ pub(crate) mod memory_transport_tests {
     ///      own store at the same `/{A}/…` path (`dispatch_write`) — the §1.4
     ///      "cache the others' messages" step.
     ///   5. B's `ChatModel` union render now shows A's message as **not-mine**.
+    ///
+    /// ⚠ **Both policy writes are now part of the mechanism** — see
+    /// `author_conversation_policy`.
+    ///
+    /// ⛔⛔⛔ **UNDER ENFORCEMENT THERE IS NO NARROW GRANT THAT AUTHORIZES A
+    /// REMOTE SUBSCRIPTION'S DELIVERY — only `handlers: ["*"]`, i.e. granting
+    /// that peer EVERYTHING.** `K-25`, measured here with a control arm.
+    ///
+    /// The two arms differ in **one field**, go through the same `configure`
+    /// call, and land on opposite sides:
+    ///
+    /// | `handlers` on the callback grant | A's `receive` at B |
+    /// |---|---|
+    /// | `["system/sdk/subs/*"]` | ⛔ **never arrives** |
+    /// | `["*"]` | ✅ arrives |
+    ///
+    /// **Why**, and it is structural rather than a scope typo:
+    ///
+    /// 1. the deliver URI is `entity://{B}/system/sdk/subs/{nonce}`, and the
+    ///    **nonce is minted inside `subscribe_at`** — *after* the handshake,
+    ///    while a connection grant is unioned *at* the handshake. The concrete
+    ///    pattern does not exist when the grant must be written, and at that
+    ///    moment B may have no subscription handlers registered at all;
+    /// 2. so the grant must be a wildcard — and `advertisement_covers`
+    ///    (`core/capability`) tests each entry against **one** advertised
+    ///    entry, where the advertised set is one entry per *concrete*
+    ///    registered pattern. `system/sdk/subs/*` is a subset of no concrete
+    ///    `system/sdk/subs/{nonce}`, so the §3 advertisement filter drops it;
+    /// 3. the bare `*` survives only through that function's explicit
+    ///    **universal-handler carve-out** (*"retained iff this peer serves
+    ///    anything at all"*).
+    ///
+    /// ⇒ **the connection-grant route cannot express this authorization**, and
+    /// the `deliver_token` phases 2+3 — present the subscriber's own token as
+    /// `opts.capability`, gate on the handler grant — are therefore a
+    /// **prerequisite for enforced standing subscriptions**, not cleanup.
+    /// `core/peer/src/lib.rs` holds them for `entity-core-go` /
+    /// `entity-core-py` to land phase 1 and says *"do not flip it because our
+    /// own mint is fixed"* — which is right, and the cost it is weighed against
+    /// is the datum this gate adds: **today the price of a standing
+    /// cross-peer subscription is a grant of everything.**
+    ///
+    /// ⚠⚠ **And standing subscriptions are what the sync road is built on** —
+    /// `PROPOSAL-APP-CONVENTION-FILES` F-11 keeps a folder current *"standing,
+    /// by a subscription on the other side's head"*. The on-demand `pull`
+    /// needs no callback and is unaffected.
+    ///
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn chat_message_crosses_from_a_to_b_over_the_wire() {
         use crate::views::chat::model::{conversation_messages_prefix, ChatModel};
@@ -4651,6 +5047,16 @@ pub(crate) mod memory_transport_tests {
         // B's subscribe + tree:get; A→B carries A's subscription-notification
         // push. connect_peer is now reentry-wired, so each dialed connection
         // serves the inbound `receive` the other side pushes back.
+        let conv = "room-1".to_string();
+        // ⛔⛔ Each side grants the other a read + a WATCH on its own messages
+        // prefix for this room, before either dials. Nothing in the product
+        // authors this (`B-101`) and since `I-1` the subscribe is refused
+        // `403` without it. See `author_conversation_policy`.
+        // B is the one that SUBSCRIBES here, so B is the one that must allow
+        // A to call back.
+        author_conversation_policy(&peers_a, &pid_a, &pid_b, &conv).await;
+        author_conversation_policy(&peers_b, &pid_b, &pid_a, &conv).await;
+
         peers_b
             .connect_peer(&pid_b, format!("memory://{pid_a}"))
             .await
@@ -4660,7 +5066,6 @@ pub(crate) mod memory_transport_tests {
             .await
             .expect("A connects to B");
 
-        let conv = "room-1".to_string();
         let prefix = conversation_messages_prefix(&pid_a, &conv);
 
         // Baseline: B's union of this room is empty before anything is delivered.
@@ -4752,6 +5157,148 @@ pub(crate) mod memory_transport_tests {
         handle_b.abort();
     }
 
+    /// ⛔⛔⛔ **`K-25`, AS A GATE: the two callback scopes, one call apart, on
+    /// opposite sides.** The long reasoning is on
+    /// [`chat_message_crosses_from_a_to_b_over_the_wire`]; this is the
+    /// measurement that makes it evidence instead of a story, and it is the
+    /// arm that will go green on its own the day phases 2+3 land upstream.
+    ///
+    /// ⚠ **Both arms run in ONE loop, through the SAME `configure` call,
+    /// differing in one field.** That is the discipline
+    /// `feed_peer::a_grant_over_another_peers_namespace_is_accepted_by_configure`
+    /// earned the hard way: a single arm reporting a refusal is as likely to be
+    /// measuring the rig as the subject. The universal arm is the control that
+    /// says *this harness can deliver a notification at all*.
+    ///
+    /// ⭐ **Falsify** by deleting `allow_delivery_callback` from the chat gates:
+    /// they red with *"B must receive a subscription notification"*, which is
+    /// this test's narrow arm, reached from the other direction.
+    ///
+    /// ## ⭐⭐ The third arm, and why it is the one that matters (2026-11-10)
+    ///
+    /// **`K-25` is fixable in `bindings/sdk` — ours — with no kernel change and
+    /// no `deliver_token` phase.** Read in `entity-core-rust` `30a2b9d`:
+    ///
+    /// 1. `core/peer/src/connection.rs`, the inbound gate, in its own words:
+    ///    *"⛔ **The subject is the RESOLVED HANDLER'S PATTERN, never the
+    ///    request path** (§5.2) … a request at `system/inbox/x` needed a grant
+    ///    naming `system/inbox/*` here and `system/inbox` at `check_permission`
+    ///    below"* ⇒ the handler axis is matched against `resolved.pattern`.
+    /// 2. `core/handler/src/lib.rs::resolve_handler` resolves by **longest
+    ///    prefix**, handing the handler a `suffix` ⇒ a handler registered at
+    ///    `system/sdk/subs` serves every path beneath it.
+    /// 3. `advertised_served_scope` is built from the live
+    ///    `handler_registry.patterns()` ⇒ whatever is registered is advertised,
+    ///    so an exact registered prefix is covered by §3 **with equality**.
+    ///
+    /// ⇒ **if the SDK registered ONE delivery handler at the prefix
+    /// `system/sdk/subs` and routed by the nonce in `suffix`, instead of a
+    /// concrete handler per subscription, then the grant a person must write is
+    /// `handlers: ["system/sdk/subs"], operations: ["receive"]`** — narrow,
+    /// nonce-free, writable before the handshake, and a subset of the
+    /// advertisement. The wildcard disappears from the handler axis entirely.
+    ///
+    /// The third arm pins the *current* answer so that claim is falsifiable
+    /// rather than argued: today the resolved pattern IS the per-nonce handler,
+    /// so an exact-prefix grant does not match it and the delivery does not
+    /// arrive. **That arm flips to `true` the day `subscribe_at` registers the
+    /// prefix** — which is `B-111`, ours to build, and the patch is routed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn only_a_universal_handler_scope_authorizes_a_delivery_callback() {
+        use crate::views::chat::model::{conversation_messages_prefix, ChatModel};
+
+        // (scope, must the notification arrive?)
+        let arms: [(&str, bool); 3] = [
+            // THE SUBJECT: the narrowest scope that can be written before the
+            // nonce exists. Dropped by the §3 advertisement filter.
+            ("system/sdk/subs/*", false),
+            // ⭐ THE THIRD ARM (`B-111`): the exact SDK-internal delivery
+            // prefix. It fails **today** because `subscribe_at` registers a
+            // CONCRETE handler per subscription, so the resolved pattern is
+            // `system/sdk/subs/{nonce}` and an exact-prefix grant does not
+            // match it. ⇒ **this is the arm that goes green when the SDK
+            // registers the prefix once**, and it is the whole of the fix: no
+            // kernel change, no `deliver_token` phase, no go/py dependency.
+            ("system/sdk/subs", false),
+            // THE CONTROL: a pattern we know is retained (the universal-handler
+            // carve-out). If this one fails, the harness is broken and the arms
+            // above say nothing.
+            ("*", true),
+        ];
+
+        for (scope, should_arrive) in arms {
+            let registry = MemoryTransportRegistry::new();
+            let (peers_a, pid_a, handle_a) = spawn_peer_on_registry(registry.clone());
+            let (peers_b, pid_b, handle_b) = spawn_peer_on_registry(registry.clone());
+            tokio::task::yield_now().await;
+
+            let conv = "room-k25".to_string();
+            author_conversation_policy_with(&peers_a, &pid_a, &pid_b, &conv, None).await;
+            author_conversation_policy_with(&peers_b, &pid_b, &pid_a, &conv, Some(scope)).await;
+
+            peers_b
+                .connect_peer(&pid_b, format!("memory://{pid_a}"))
+                .await
+                .expect("B connects to A");
+            peers_a
+                .connect_peer(&pid_a, format!("memory://{pid_b}"))
+                .await
+                .expect("A connects to B");
+
+            let prefix = conversation_messages_prefix(&pid_a, &conv);
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+            let sub = {
+                let ctx_b = peers_b
+                    .direct_peer_context(&pid_b)
+                    .expect("B has a Direct PeerContext");
+                ctx_b.subscribe_at(pid_a.clone(), format!("{prefix}*"), move |ev| {
+                    let _ = tx.send(ev.path);
+                })
+            }
+            .await
+            // ⚠ The SUBSCRIBE is authorized by the conversation share in both
+            // arms — only the CALLBACK differs. A failure here would mean the
+            // share stopped covering `system/subscription`, which is a
+            // different finding.
+            .expect("B subscribes to A's messages prefix");
+
+            let model_a = ChatModel::with_conversation(
+                pid_a.clone(),
+                conv.clone(),
+                vec![pid_a.clone(), pid_b.clone()],
+            );
+            assert!(model_a.send(&peers_a, "hello from A"));
+
+            let mut arrived = false;
+            for _ in 0..20 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                if rx.try_recv().is_ok() {
+                    arrived = true;
+                    break;
+                }
+            }
+            eprintln!(
+                "[k25] callback handler scope {scope:?} => notification {}",
+                if arrived { "ARRIVED" } else { "never arrived" }
+            );
+            assert_eq!(
+                arrived,
+                should_arrive,
+                "callback scope {scope:?}: expected the notification to {}. \
+                 If the NARROW arm now arrives, `deliver_token` phases 2+3 (or the \
+                 advertisement filter's reading of a wildcard) have landed — close `K-25`, \
+                 narrow `DELIVER_CALLBACK_HANDLER_SCOPE` off `*`, and invert this arm. \
+                 If the UNIVERSAL arm stopped arriving, the harness is broken and the \
+                 narrow arm proves nothing",
+                if should_arrive { "arrive" } else { "never arrive" }
+            );
+
+            drop(sub);
+            handle_a.abort();
+            handle_b.abort();
+        }
+    }
+
     /// The same crossing, but driven by the app's `ChatDelivery` service (not
     /// hand-rolled subscribe/fetch/cache) — proves the shipped delivery
     /// component works: `subscribe` once, then `pump` each "frame" until A's
@@ -4766,6 +5313,12 @@ pub(crate) mod memory_transport_tests {
         let (peers_b, pid_b, handle_b) = spawn_peer_on_registry(registry.clone());
         tokio::task::yield_now().await;
 
+        let conv = "room-2".to_string();
+        // ⛔⛔ The two-way conversation grant, before either dial — see
+        // `author_conversation_policy` (`B-101`).
+        author_conversation_policy(&peers_a, &pid_a, &pid_b, &conv).await;
+        author_conversation_policy(&peers_b, &pid_b, &pid_a, &conv).await;
+
         // Both directions connected (subscribe + notify push).
         peers_b
             .connect_peer(&pid_b, format!("memory://{pid_a}"))
@@ -4775,8 +5328,6 @@ pub(crate) mod memory_transport_tests {
             .connect_peer(&pid_a, format!("memory://{pid_b}"))
             .await
             .expect("A connects to B");
-
-        let conv = "room-2".to_string();
         let participants = vec![pid_a.clone(), pid_b.clone()];
 
         // B's delivery service subscribes to every remote participant (A).
@@ -4826,12 +5377,16 @@ pub(crate) mod memory_transport_tests {
         let (peers_a, pid_a, handle_a) = spawn_peer_on_registry(registry.clone());
         let (peers_b, pid_b, handle_b) = spawn_peer_on_registry(registry.clone());
         tokio::task::yield_now().await;
+        let conv = "room-poll".to_string();
+        // ⛔ One direction only, deliberately: this gate POLLS (`tree:get`
+        // listing) and never subscribes, so A must grant B the read half and
+        // nothing else is needed. See `author_conversation_policy` (`B-101`).
+        author_conversation_policy(&peers_a, &pid_a, &pid_b, &conv).await;
         peers_b
             .connect_peer(&pid_b, format!("memory://{pid_a}"))
             .await
             .expect("B connects to A");
 
-        let conv = "room-poll".to_string();
         let participants = vec![pid_a.clone(), pid_b.clone()];
 
         let model_a =
@@ -4876,6 +5431,16 @@ pub(crate) mod memory_transport_tests {
         let (peers_a, pid_a, handle_a) = spawn_peer_on_registry(registry.clone());
         let (peers_b, pid_b, handle_b) = spawn_peer_on_registry(registry.clone());
         tokio::task::yield_now().await;
+
+        // ⛔⛔ The two-way conversation grant, before either dial. ⚠ The room
+        // id is DERIVED here rather than written out — `bind_one_to_one` calls
+        // `wellknown_one_to_one_id`, and a literal would be a second
+        // expression of one fact that could drift from the windows' own.
+        // See `author_conversation_policy` (`B-101`).
+        let conv = crate::views::chat::model::wellknown_one_to_one_id(&pid_a, &pid_b);
+        // Both windows subscribe, so both must allow the other to call back.
+        author_conversation_policy(&peers_a, &pid_a, &pid_b, &conv).await;
+        author_conversation_policy(&peers_b, &pid_b, &pid_a, &conv).await;
 
         // Both peers connect (each subscribes to the other; each pushes to the
         // other) — the real `connect_peer` path.

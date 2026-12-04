@@ -39,10 +39,24 @@
 //! partial read, and never correct itself. A reconcile is idempotent and
 //! converges: each seed event re-dirties the watch, the next pass sees more.
 //!
-//! **Enforcement is still off.** `debug_open_grants` is the posture, so these
-//! grants are inert — honest metadata *shaped* to become enforcement, so the
-//! cutover is a posture flip rather than a redesign. Do not read a `Peer`
-//! audience as a control today.
+//! ⭐⭐ **ENFORCEMENT IS ON, ON BOTH ARMS, AND THESE GRANTS ARE NO LONGER INERT.**
+//! What stood here — *"enforcement is still off … do not read a `Peer` audience
+//! as a control today"* — was true when written and is **deleted with the
+//! posture it described** (`AP89`), not left standing beside it:
+//!   · **`I-1`** (`entity-core-rust` `a46471c`) removed `debug_open_grants: true`
+//!     from all four `PeerManager` constructors ⇒ the browser arms enforce.
+//!   · **`B-107`** (2026-11-10) inverted the desktop backend's default ⇒ the last
+//!     peer in this product that handed out `handlers:["*"]` no longer does.
+//!
+//! The design bet that paragraph was making paid off exactly as written: the
+//! grants were *shaped* to become enforcement, so the cutover **was** a posture
+//! flip and not a redesign. ⇒ **A `Peer` audience IS a control now** — and the
+//! consequence runs the other way, which is the part to hold on to: an audience
+//! this module fails to author is a capability nobody has, so a feature that
+//! "worked" before the flip and does not now is this module not being called
+//! (`B-102` was exactly that, and `B-110` was — closed 2026-11-10 by
+//! [`Share::feed`] and [`crate::feed_disclosure`], which is the act that was
+//! missing rather than a mechanism that was).
 //!
 //! ## Namespace — the TYPE converges, the PATH does not (Q2, ruled)
 //!
@@ -373,7 +387,8 @@ impl Share {
         }
     }
 
-    /// **The interface, executable.** Derive the grant entry this share *is*.
+    /// **The interface, executable.** Derive the grant entries this share *is*
+    /// — **one per handler**.
     ///
     /// `owner` is our own peer id — the peer whose tree holds both the share
     /// manifest and the thing it points at.
@@ -385,41 +400,173 @@ impl Share {
     /// never grow one, because "share" means "you may read this", and a
     /// stranger writing into our tree is a different feature with a different
     /// name.
-    pub fn grant(&self, owner: &str) -> GrantEntry {
-        let mut resources = vec![
+    ///
+    /// # ⛔⛔ Why ONE ENTRY PER HANDLER, and why that is not a style choice
+    ///
+    /// This returned a **single** `GrantEntry` naming both handlers until
+    /// 2026-11-09, and **that entry authorized nothing the moment enforcement
+    /// came on.** The §3 advertisement discipline — *a peer MUST NOT grant
+    /// authority it does not advertise it serves* — is applied in
+    /// `assemble_inbound_grants` as
+    /// `advertised.iter().any(|a| grant_axes_subset(entry, a, …))`, and
+    /// `advertised_served_scope` emits **one advertised entry per registered
+    /// handler pattern**. So the test asks *is this grant entry a subset of
+    /// some SINGLE advertised entry* — and a two-handler entry is a subset of
+    /// neither the `system/tree` advertisement nor the `system/content` one.
+    /// ⇒ **the whole entry was dropped**, not narrowed, and the share
+    /// authorized nothing at all.
+    ///
+    /// ⚠ **It was invisible for as long as it existed**, because the filter is
+    /// skipped under `debug_open_grants` and `PeerManager` set that for every
+    /// peer until `entity-core-rust` `a46471c` (`I-1`). The grant was authored,
+    /// stored verbatim, echoed back, and gated by four tests — and every read it
+    /// was meant to allow was succeeding for a different reason.
+    ///
+    /// ⭐ **And the split is strictly MORE PRECISE, which is why it is the fix
+    /// rather than a workaround.** The old entry granted `system/content:list`
+    /// over the share-manifest path and `system/tree:get` over the content
+    /// namespace — four combinations, of which two are meaningless. Per-handler
+    /// resources say what each handler may actually be asked for.
+    ///
+    /// ⚠ **Whether the kernel's `any()` is the right reading of §3 is a
+    /// separate question and it is routed** (`K-24`): we *do* advertise both
+    /// handlers, so a union of our advertisements covers the old entry and the
+    /// discipline's own sentence is satisfied. `entity-core-go` reached the same
+    /// `any()` shape independently, so this is a cohort reading, not one seat's
+    /// bug — but a grant dropped **wholesale and silently** is a bad failure
+    /// mode whichever way it is ruled.
+    pub fn grants(&self, owner: &str) -> Vec<GrantEntry> {
+        // ── The TREE half: the manifest, the prefix it is discovered in, and
+        //    (for a prefix share) the shared subtree itself.
+        let mut tree = vec![
             // The manifest itself, so a counterpart can read this row...
             crate::app_paths::share_path(crate::app_paths::APP_ID, owner, &self.id()),
             // ...and list the prefix to discover it in the first place.
             crate::app_paths::shares_prefix(crate::app_paths::APP_ID, owner),
         ];
-        match &self.target {
-            // Content is hash-addressed and served out of the namespace, so the
-            // blob and its chunk closure are reachable through this one entry.
-            ShareTarget::Blob(_) => {
-                resources.push(format!("/{owner}/system/content/{NAMESPACE}"));
-            }
+        if let ShareTarget::Prefix(p) = &self.target {
             // A prefix share grants the subtree — and ONLY the subtree. The
             // `*` is appended to the trailing slash, so `/p/sites/blog/` does
             // not authorize `/p/sites/blog-private/`.
-            ShareTarget::Prefix(p) => {
-                let p = if p.ends_with('/') {
-                    p.clone()
-                } else {
-                    format!("{p}/")
-                };
-                resources.push(format!("{p}*"));
-                resources.push(format!("/{owner}/system/content/{NAMESPACE}"));
-            }
+            let p = if p.ends_with('/') { p.clone() } else { format!("{p}/") };
+            tree.push(format!("{p}*"));
         }
 
+        // ── The CONTENT half. Content is hash-addressed and served out of the
+        //    namespace, so the blob and its chunk closure are reachable through
+        //    this one resource, for both target kinds.
+        //
+        // ⛔⛔ **THE NAMESPACE IS THE SUBJECT'S, NOT A CONSTANT — and it was a
+        // constant until 2026-11-10, which would have shipped a folder share
+        // that grants the records and not the bytes.** `file_offer::NAMESPACE`
+        // ("files") is where an *offer's* bytes are ingested; one of the
+        // person's **folders** keeps its bytes in `person_files::NAMESPACE`
+        // ("user-files"). A counterpart holding the old grant could list the
+        // folder, read every `app/files/file` record, and then take **403** on
+        // every `system/content:get` — *"it is shared and none of it opens"*,
+        // which reads as corruption rather than as a grant one resource short.
+        //
+        // ⚠ **Found by writing the gate that asserts the grant names the
+        // folder** (`a_folder_share_grants_that_folders_prefix_to_that_peer…`),
+        // not by a failing read: no gate here pulls bytes over a folder share
+        // yet, so nothing would have gone red.
+        let content = vec![format!("/{owner}/system/content/{}", self.content_namespace(owner))];
+
+        // ── The SUBSCRIPTION half: *tell me when this changes.*
+        //
+        // ⭐⭐ **DERIVED from arch's F-11, and it is what makes a share
+        // something that can be KEPT CURRENT rather than read once.**
+        // `PROPOSAL-APP-CONVENTION-FILES` DRAFT 2 F-11 makes a synced folder a
+        // prefix whose version DAG the other side follows, *"standing, by a
+        // subscription on the other side's head"* — and a remote subscription
+        // dispatches `system/subscription:subscribe` at the **granting** peer
+        // (`bindings/sdk/src/subscription.rs`: `entity://{remote}/system/
+        // subscription`). A grant naming only `system/tree` and
+        // `system/content` cannot authorize it, so **no share could be
+        // followed**, only polled.
+        //
+        // ⚠ **Measured, not reasoned:** every chat gate in
+        // `peers::memory_transport_tests` failed `403 capability_denied` on
+        // *"capability does not grant access to this handler"* the moment the
+        // SDK stopped opening grants (`I-1`), and the handler it names is this
+        // one.
+        //
+        // ⛔ **Why this is not a widening.** `subscribe` over a resource the
+        // same grant already permits `get`/`list` on discloses no byte a poller
+        // could not have: it changes *when* the reader learns, not *what*. What
+        // it does cost is the granter's own work, which is a resource question
+        // and the granter's to bound. ⇒ **direction, not ruled** — routed to
+        // arch as `A-130`, with the alternative named: a separate *follow*
+        // grant, if arch wants *may read* and *may watch* to be two decisions.
+        let subscription = match &self.target {
+            ShareTarget::Blob(_) => tree.clone(),
+            ShareTarget::Prefix(p) => {
+                let p = if p.ends_with('/') { p.clone() } else { format!("{p}/") };
+                vec![format!("{p}*")]
+            }
+        };
+
+        vec![
+            self.grant_entry("system/tree", tree),
+            self.grant_entry("system/content", content),
+            self.grant_entry_ops(
+                "system/subscription",
+                subscription,
+                &["subscribe", "unsubscribe"],
+            ),
+        ]
+    }
+
+    /// Which `system/content` namespace **this share's** bytes are in.
+    ///
+    /// ⛔ **A namespace is not an access boundary** (`system/content:get` serves
+    /// by hash) — but it *is* the resource a grant names, so naming the wrong
+    /// one authorizes nothing the share is about. One function, because the
+    /// alternative is this decision spelled at each constructor and silently
+    /// wrong for the next subject somebody adds.
+    ///
+    /// ⚠ **Deliberately NOT a field on `Share`.** It is derivable from the
+    /// target and is not on the wire — a field would be a second copy of a fact
+    /// the target already carries, and a decoded share from a counterpart would
+    /// have to invent a value for it.
+    pub fn content_namespace(&self, owner: &str) -> &'static str {
+        match &self.target {
+            // An offer's bytes.
+            ShareTarget::Blob(_) => NAMESPACE,
+            // ⭐ One of the person's folders (`APP-CONVENTION-FILES`): its files'
+            // bytes are where `person_files` places them.
+            ShareTarget::Prefix(p)
+                if p.starts_with(&crate::person_files::domain_prefix(owner)) =>
+            {
+                crate::person_files::NAMESPACE
+            }
+            // Every other prefix — the offer list, a conversation, a site, the
+            // feed. Their bytes, where they have any, are ingested as offers.
+            ShareTarget::Prefix(_) => NAMESPACE,
+        }
+    }
+
+    /// One handler, its own resources, the read pair — see [`Share::grants`]
+    /// for why the split is not cosmetic.
+    fn grant_entry(&self, handler: &str, resources: Vec<String>) -> GrantEntry {
+        self.grant_entry_ops(handler, resources, &["get", "list"])
+    }
+
+    /// One handler, its own resources, **its own operations.**
+    ///
+    /// ⛔ **The operations are a parameter and every value must be a READ.**
+    /// `subscribe` is a read (it returns notifications about paths the same
+    /// entry already permits `get` on); `get` and `list` are reads. A share
+    /// must never carry a mutating operation, because *share* means *you may
+    /// read this* — the invariant
+    /// `a_grant_is_read_only_and_the_set_names_both_handlers` holds over every
+    /// entry this returns, so a new verb added here has to pass it.
+    fn grant_entry_ops(&self, handler: &str, resources: Vec<String>, ops: &[&str]) -> GrantEntry {
         GrantEntry {
             readable: true,
-            handlers: PathScope::new(vec![
-                "system/tree".to_string(),
-                "system/content".to_string(),
-            ]),
+            handlers: PathScope::new(vec![handler.to_string()]),
             resources: PathScope::new(resources),
-            operations: IdScope::new(vec!["get".to_string(), "list".to_string()]),
+            operations: IdScope::new(ops.iter().map(|o| o.to_string()).collect()),
             // **`peers` is NOT the audience — it is the network dimension.**
             // V7 §5.2 matches it against
             // `target_peer = extract_peer(execute.data.uri, local_peer_id)` —
@@ -468,6 +615,246 @@ impl Share {
             created_at,
             size: Some(offer.size),
             from: offer.from.clone(),
+        }
+    }
+
+    /// ⭐⭐ **The offer LIST, as the share it has always implicitly been**
+    /// (`B-102`, decided 2026-11-10).
+    ///
+    /// # The defect this closes, and why it is not a typo
+    ///
+    /// A blob share's grants name [`crate::app_paths::share_path`] and
+    /// [`crate::app_paths::shares_prefix`] — where the *share manifest* lives.
+    /// An offer's manifest lives at [`crate::app_paths::offers_prefix`], and
+    /// [`crate::file_offer::list_offers`] lists **that**. Two prefixes, one
+    /// share: so every per-file share authored by the offer path grants a
+    /// counterpart read of a row it has no way to discover, and
+    /// `list_offers` against us answered **403** under enforcement.
+    ///
+    /// ⇒ **this is the product saying the true thing in its own vocabulary:**
+    /// *the list of files I am offering is public.* `Audience::Public` is not a
+    /// widening — it is what an offer list has been since `debug_open_grants`
+    /// (`from_file_offer`'s own note says so) — and it is now **a row a person
+    /// can see and take back**, which the implicit version never was.
+    ///
+    /// One `Prefix` share covers both halves a puller needs: `{offers_prefix}*`
+    /// authorizes the listing *and* every manifest under it, and the
+    /// `system/content` entry covers the chunk walk (offers and shares already
+    /// share one namespace — [`crate::file_offer::NAMESPACE`]).
+    ///
+    /// ⚠ **The narrowing this leaves on the table, named so it is not lost:**
+    /// an offer has no audience, so there is no per-peer offer list to grant
+    /// per peer. The day an offer gets one, this share stops being `Public` and
+    /// becomes one share per audience — and *nothing else changes*, because the
+    /// reconcile recomputes the union either way.
+    pub fn offer_list(owner: &str, created_at: u64) -> Self {
+        Share {
+            // i18n-ignore — a wire value, not a label. It travels to a
+            // counterpart whose locale is not ours, so translating it at
+            // authoring time would bake this session's locale into a published
+            // record. A surface that wants to translate it recognises the
+            // TARGET (the offers prefix), which is the fact; the title is the
+            // fallback a stranger's host shows.
+            title: "Offered files".to_string(),
+            target: ShareTarget::Prefix(crate::app_paths::offers_prefix(
+                crate::app_paths::APP_ID,
+                owner,
+            )),
+            audience: Audience::Public,
+            note: None,
+            created_at,
+            // A prefix share's size is not known without walking it (§2.2).
+            size: None,
+            from: owner.to_string(),
+        }
+    }
+
+    /// ⭐⭐ **One of the person's FOLDERS, shared with named people** —
+    /// `APP-CONVENTION-FILES` F-7's *share* attachment, and the first real
+    /// instance of `B-9`'s rule that **privacy is a grant, not a type, a
+    /// namespace or a prefix.**
+    ///
+    /// # Named-audience, because that is what is BUILT — not because a folder may not be public
+    ///
+    /// ⛔ **The system has no notion that a kind of thing must be public or
+    /// must be private.** What a person shares, with whom, and on what terms is
+    /// the person's, and the capability system requires nothing of a feed, a
+    /// site or a folder (the operator, 2026-11-10: *"it's up to the users what
+    /// they wanna share, how they wanna share it, who they wanna share it with,
+    /// what their permissions and the capabilities are"*). A default is a
+    /// starting position a product applies once and the person can take back;
+    /// it is never a statement about what the thing IS.
+    ///
+    /// So this constructor takes an audience — a list of people, each with
+    /// their own policy entry and their own token (§3's per-member model) —
+    /// because **that is the attachment that exists.** A folder offered beyond
+    /// the people granted it is `APP-CONVENTION-FILES` F-7's **publication**
+    /// attachment, which is *"an explicit act, never a side effect of a write"*
+    /// (§4.2a), and **we have not built it.** `B-112` owns it. ⇒ the absence of
+    /// a public form here is a gap in this product, and a reader of this
+    /// function must not take it as a rule about a person's files.
+    ///
+    /// # Why the whole MEMBER LIST, rather than one share per person
+    ///
+    /// [`Share::id`] is derived from the target, so every share of one folder
+    /// has **one id and one manifest row**. That is not a limitation to work
+    /// around — it is §2.2's shape: *the members, in authored order*, and
+    /// [`policy_entries`] already turns one record into one grant per member.
+    /// ⇒ sharing a folder with a second person **appends**
+    /// ([`with_member`]), and stopping with one **removes**
+    /// ([`without_member`]), and the reconcile writes an empty entry for the
+    /// key that lost its last share — which is what revocation consists of here.
+    ///
+    /// ⚠ The caller must read the **existing** row first, with an awaited read
+    /// (`get_entity_async`), not the synchronous one: on the Worker arm a sync
+    /// read answers from a cache mirror that seeds asynchronously (AP41), and a
+    /// read-modify-write over a mirror that has not seeded would **silently
+    /// un-share the folder with everybody already on the list.**
+    ///
+    /// `label` is the folder's own label (F-1), which travels with the folder —
+    /// so using it as the title is the one thing a counterpart's host can show
+    /// that the person would recognise. It is **not** an identifier (§2.2); the
+    /// id is the prefix's.
+    pub fn folder(
+        owner: &str,
+        folder_id: &str,
+        label: &str,
+        members: Vec<AudienceMember>,
+        created_at: u64,
+    ) -> Self {
+        Share {
+            title: label.to_string(),
+            target: ShareTarget::Prefix(crate::person_files::folder_prefix(owner, folder_id)),
+            audience: Audience::Direct(members),
+            note: None,
+            created_at,
+            // A prefix share's size is not known without walking it (§2.2).
+            size: None,
+            from: owner.to_string(),
+        }
+    }
+
+    /// Add a grantee to this share's audience, **idempotently** — the same peer
+    /// twice is one member, because `policy_entries` keys by grantee and a
+    /// duplicate would author one key twice and say nothing new.
+    ///
+    /// ⛔ A **publication** has no audience to add to (§2.5: no members, nobody
+    /// to enumerate), so this refuses rather than quietly converting one into a
+    /// record — the conversion would change the entity *type* on the wire and
+    /// narrow who may read it from *anyone* to *this one peer*.
+    pub fn with_member(&self, grantee: &str, added_at: u64) -> Result<Share, String> {
+        let Audience::Direct(members) = &self.audience else {
+            return Err("a publication has no audience to add to (§2.5)".into());
+        };
+        let mut members = members.clone();
+        if !members.iter().any(|m| m.grantee == grantee) {
+            members.push(AudienceMember::direct(grantee, added_at));
+        }
+        Ok(Share { audience: Audience::Direct(members), ..self.clone() })
+    }
+
+    /// Remove a grantee. The result may have **no members**, which is
+    /// `Audience::is_self_only` — *an authored share with nobody on it*, and
+    /// **not** public (`SHARE-7`). A caller that means *stop sharing entirely*
+    /// withdraws the row instead.
+    pub fn without_member(&self, grantee: &str) -> Result<Share, String> {
+        let Audience::Direct(members) = &self.audience else {
+            return Err("a publication has no audience to remove from (§2.5)".into());
+        };
+        let members: Vec<AudienceMember> =
+            members.iter().filter(|m| m.grantee != grantee).cloned().collect();
+        Ok(Share { audience: Audience::Direct(members), ..self.clone() })
+    }
+
+    /// Who this share names, in authored order. Empty for a publication **and**
+    /// for a self-only record — the two are different facts and
+    /// [`Audience::is_self_only`] is what tells them apart.
+    pub fn grantees(&self) -> Vec<&str> {
+        match &self.audience {
+            Audience::Public => Vec::new(),
+            Audience::Direct(members) => members.iter().map(|m| m.grantee.as_str()).collect(),
+        }
+    }
+
+    /// ⭐⭐ **My feed, public** — the share that makes *follow somebody and read
+    /// their posts* work under enforcement (`B-110`, the operator's call on
+    /// 2026-11-10).
+    ///
+    /// # Why `Public`, stated because it is a disclosure default
+    ///
+    /// A live feed read requires the author to grant the reader the feed prefix;
+    /// since `I-1` a peer following another peer's feed gets **403**, and no
+    /// product act authored the grant — the only thing that ever did was a test
+    /// helper, whose own note says a gate that authors its own grant proves
+    /// nothing about the product.
+    ///
+    /// The three candidates were a per-peer *share my feed*, *implied by
+    /// accepting a follow* (which we cannot see: a follow is one-sided and
+    /// ungated by design, `B-17`), and this one. **The operator ruled:** a feed
+    /// and a content site are *designed to be public browsable*, the capability
+    /// system does not require that of them, and which of their things a person
+    /// exposes is the person's to decide. ⇒ public is the honest default for a
+    /// thing called a feed, and the decision is **a row a person can see and
+    /// take back** in the Sharing window, which is what makes shipping a
+    /// default safe at all.
+    ///
+    /// ⛔ **The default is applied ONCE**, and a person who turns it off is not
+    /// overruled on the next post — [`crate::feed_disclosure`] owns that, and
+    /// *is my feed public* is derived from the share set rather than stored a
+    /// second time.
+    ///
+    /// ⚠ `Audience::Public` files the grant under `default`, the fallback key —
+    /// so `SHARE-10`'s hazard applies and is handled where it already is
+    /// (`union_request_baseline`): we never write that key narrower than the
+    /// deployment already intends.
+    pub fn feed(owner: &str, created_at: u64) -> Self {
+        Share {
+            // i18n-ignore — a wire value, as in `offer_list`: it travels to a
+            // counterpart whose locale is not ours. A surface that wants to
+            // translate it recognises the TARGET, which is the fact.
+            title: "My feed".to_string(),
+            target: ShareTarget::Prefix(crate::feed::feed_prefix(owner)),
+            audience: Audience::Public,
+            note: None,
+            created_at,
+            // A prefix share's size is not known without walking it (§2.2).
+            size: None,
+            from: owner.to_string(),
+        }
+    }
+
+    /// ⭐⭐ **One side of a conversation** — the share that makes chat work
+    /// between two peers under enforcement.
+    ///
+    /// A conversation is a set of per-author, append-only message logs
+    /// (`views::chat::model`), and each participant reads *the others'* logs out
+    /// of the others' trees. So **a conversation is two shares, one each way**,
+    /// and this is one of them: *you may read, and watch, the messages I write
+    /// in this room.*
+    ///
+    /// `Audience::peer(other)` rather than `Public` because that is what a 1:1
+    /// is: the policy key is the other participant, and nobody else is granted
+    /// anything. The watch half comes from [`Share::grants`]' `system/subscription`
+    /// entry (`A-130`) — without it the delivery pipeline's `subscribe_at` is
+    /// refused `403` and the only road left is the poll.
+    ///
+    /// ⚠ **The callback half is NOT in here, deliberately** — see
+    /// [`delivery_callback_grant`]. *You may ask me for notifications* is a
+    /// read and a share expresses it; *you may dispatch `receive` at me* is not
+    /// a read of anything, and no share should ever imply it.
+    pub fn conversation(owner: &str, conversation_id: &str, other: &str, created_at: u64) -> Self {
+        Share {
+            // i18n-ignore — a wire value, as in `offer_list`. The room's id is
+            // the fact a surface renders from.
+            title: format!("conversation {conversation_id}"),
+            target: ShareTarget::Prefix(
+                crate::views::chat::model::conversation_messages_prefix(owner, conversation_id),
+            ),
+            audience: Audience::peer(other.to_string(), created_at),
+            note: None,
+            created_at,
+            size: None,
+            from: owner.to_string(),
         }
     }
 
@@ -838,10 +1225,13 @@ pub fn policy_entries(
         // them separately, which is §3's per-member-token model and not a
         // group identifier smuggled into a key.
         for key in policy_keys(&share.audience) {
-            by_key.entry(key).or_default().push(share.grant(owner));
+            by_key.entry(key).or_default().extend(share.grants(owner));
         }
     }
     union_request_baseline(&mut by_key, request_baseline);
+    // *If I let you watch, I must let you deliver* — named peers only. See
+    // [`union_delivery_callback`] for why the fallback key is excluded.
+    union_delivery_callback(&mut by_key);
     by_key.into_iter().collect()
 }
 
@@ -899,6 +1289,94 @@ fn union_request_baseline(
     for entry in request_baseline {
         if !grants.contains(entry) {
             grants.push(entry.clone());
+        }
+    }
+}
+
+/// ⛔⛔ **The handler scope a delivery callback requires — and `*` is not a
+/// style choice, it is the measured price of a standing subscription** (`K-25`).
+///
+/// The deliver URI is `entity://{me}/system/sdk/subs/{nonce}`, and the **nonce
+/// is minted inside `subscribe_at`** — after the handshake, while a connection
+/// grant is unioned *at* the handshake. The concrete pattern therefore cannot
+/// exist when the grant must be written, and
+/// `system/sdk/subs/*` is a subset of no *concrete* advertised pattern, so §3's
+/// filter drops it wholesale. The bare `*` survives only through
+/// `advertisement_covers`' explicit universal-handler carve-out.
+///
+/// ⭐ **Measured with a control arm in one loop:**
+/// `peers::memory_transport_tests::only_a_universal_handler_scope_authorizes_a_delivery_callback`
+/// — `["system/sdk/subs/*"]` never delivers, `["*"]` does, one field apart.
+pub const DELIVER_CALLBACK_HANDLER_SCOPE: &str = "*";
+
+/// ⛔⛔ **"You may dispatch `receive` at me" — the one grant in this module that
+/// is NOT a read, and therefore NOT a share.**
+///
+/// A remote subscription needs two authorizations in opposite directions:
+///
+/// 1. the subscriber may **ask** — `system/subscription:subscribe` on the
+///    publisher. That is a read, and [`Share::grants`] expresses it (`A-130`).
+/// 2. the publisher may **call back** — `receive` at the subscriber's deliver
+///    URI. That is not a read of anything, and no share may imply it.
+///
+/// ⭐ **What this actually costs, stated precisely, because we overstated it
+/// once** (the `K-25` packet said *"the price is granting that peer
+/// everything"*): the wildcard is on the **handler** axis only. The operation
+/// axis is exactly `["receive"]`, so the grant authorizes *delivery* and no
+/// other verb. In this product the only registered handler implementing
+/// `receive` is the SDK's own subscription deliver point — we register no
+/// `system/inbox` and no continuation receive point (grepped, 2026-11-10) — so
+/// the reachable set is one handler today while the *grant* is unbounded.
+///
+/// ⚠ **That gap is the whole risk, and it is a future one:** the day this host
+/// registers an inbox or a continuation, this grant widens with no diff and no
+/// gate. ⇒ `a_delivery_callback_grant_is_pinned_to_one_OPERATION` asserts the
+/// axis counts rather than the contents (`AP88`), and the retirement is
+/// upstream: `deliver_token` phases 2+3 (`core/peer/src/lib.rs`), held for
+/// `entity-core-go` and `entity-core-py` to land phase 1.
+pub fn delivery_callback_grant() -> GrantEntry {
+    GrantEntry {
+        readable: true,
+        handlers: PathScope::new(vec![DELIVER_CALLBACK_HANDLER_SCOPE.to_string()]),
+        resources: PathScope::new(vec!["/*/*".to_string()]),
+        operations: IdScope::new(vec!["receive".to_string()]),
+        peers: None,
+        constraints: None,
+        allowances: None,
+    }
+}
+
+/// Union [`delivery_callback_grant`] into every **named peer's** entry that
+/// already carries a watch.
+///
+/// ⭐ **Derived, never configured** — *if I let you watch, I must let you
+/// deliver.* The condition is the presence of a `system/subscription` grant in
+/// that key's union, which is exactly what [`Share::grants`] adds and exactly
+/// what `A-130` asked arch to confirm or split. So if arch splits *may read*
+/// from *may watch*, this follows the split for free; a configured flag would
+/// have had to be migrated.
+///
+/// ⛔⛔ **Never for the fallback key, and that is the security line.** A
+/// publication's reader is unknown by construction (§2.5), so a `default`
+/// callback grant would let **any** peer that reaches us dispatch `receive` at
+/// us. ⇒ **a publication can be polled by anyone and followed by nobody**,
+/// deliberately. A standing follow is a thing you grant a peer you named.
+///
+/// ⚠ It is unioned into the **same** entry, because
+/// `system/capability:configure` writes one entry per key and *replaces* it —
+/// the last-write-wins trap [`policy_entries`] exists to prevent, met one layer
+/// up.
+fn union_delivery_callback(by_key: &mut std::collections::BTreeMap<String, Vec<GrantEntry>>) {
+    let callback = delivery_callback_grant();
+    for (key, grants) in by_key.iter_mut() {
+        if key == POLICY_FALLBACK_SEGMENT {
+            continue;
+        }
+        let watches = grants
+            .iter()
+            .any(|g| g.handlers.include.iter().any(|h| h == "system/subscription"));
+        if watches && !grants.contains(&callback) {
+            grants.push(callback.clone());
         }
     }
 }
@@ -1135,31 +1613,42 @@ pub fn withdraw_share(
 /// leaves the previous entry in place, which is the safe direction (the old
 /// entry is never wider than what we already published).
 ///
-/// ## Not yet called from a surface, and the reason is a design finding
+/// ## ⛔⛔ Who calls this — and the correction, because a stale sentence here
+/// cost a whole session
 ///
-/// Wiring this to the offer path was attempted and **reverted**, because the
-/// union rule has a precondition the Worker arm does not meet: it needs the
-/// **complete** share set, and [`read_own_shares`] there reads a cache mirror
-/// seeded only for subscribed prefixes. Nothing subscribes
-/// [`crate::app_paths::shares_prefix`] — the File Transfer window subscribes
-/// `offers_prefix`, and only while it is open. So a publish-time call would
-/// read an empty set, author a union computed from nothing, and silently drop
-/// every previously published share's grant: **exactly the last-write-wins bug
-/// the union exists to prevent**, reintroduced one layer up. Worse than not
-/// wiring it.
+/// **This is called in production, every frame, by [`ShareSync::sync`]**, which
+/// `app.rs` holds for the app's lifetime (`app.rs`'s `share_sync` field, and
+/// the call in the update pass). It has been since the SHARE work landed.
 ///
-/// Subscribing is necessary but not sufficient. Even with a watch in place the
-/// Worker mirror seeds *asynchronously*, so the first read after subscribing
-/// races it and would author a too-small union that never self-corrects — a
-/// one-shot write derived from a converging read.
+/// ⚠ **The paragraph that used to be here said the opposite** — *"reachable
+/// only from tests today"* — and it was already false when it was written: the
+/// reconcile that discharges it is forty lines further down this same file.
+/// `peers.rs` then quoted it, `B-101` was opened on it, and a session spent its
+/// planning on *"nothing in this product authors a capability."* What the
+/// product actually lacked was narrower and entirely elsewhere: **which acts
+/// publish a share** (an offer list did not name the prefix the listing reads —
+/// `B-102`; a conversation published nothing at all), plus the fact that the
+/// *measurement* of the write landing has never been taken in a browser. ⇒
+/// `AP89`: **a doc comment is an enforcement point with no compiler** — when a
+/// deferral is discharged, the sentence that recorded it is part of the diff.
 ///
-/// **The corrected shape: policy authoring is a watch-driven reconcile, not a
-/// publish-time one-shot.** Hold an app-lifetime [`crate::window_watch::WindowWatch`]
-/// on the shares prefix (the `user_themes::UserThemes` precedent — an
-/// app-level, non-window watch), and re-author the affected keys whenever it is
-/// dirty. Idempotent, converges as the mirror seeds, and self-heals a partial
-/// read instead of freezing one into the policy table. That is the next slice,
-/// and it is why this function is reachable only from tests today.
+/// ## What the shape is, and why it is a reconcile
+///
+/// Wiring this to the offer path as a publish-time one-shot was attempted and
+/// **reverted**: the union rule needs the **complete** share set, and
+/// [`read_own_shares`] on the Worker arm reads a cache mirror seeded only for
+/// subscribed prefixes — **asynchronously**. A one-shot write would author a
+/// union computed from a partial read and never correct itself: exactly the
+/// last-write-wins bug the union exists to prevent, one layer up.
+///
+/// So authoring is a **watch-driven reconcile** ([`ShareSync`]) holding an
+/// app-lifetime [`crate::window_watch::WindowWatch`] on the shares prefix (the
+/// `user_themes::UserThemes` precedent). Idempotent, converges as the mirror
+/// seeds, self-heals a partial read instead of freezing one.
+///
+/// ⚠ **Natively this still writes nothing** — see [`spawn_policy_write`]'s
+/// native arm. A caller with an executor wants [`ShareSync::sync_awaited`],
+/// which is how the gates measure the real path instead of hand-authoring one.
 fn author_policy(
     peers: &crate::peers::Peers,
     peer_id: &str,
@@ -1291,11 +1780,19 @@ impl ShareSync {
         }
     }
 
-    /// Re-author the policy from the tree, if the shares prefix changed since
-    /// the last call. Cheap no-op (one atomic check) otherwise.
-    pub fn sync(&mut self, peers: &crate::peers::Peers) {
+    /// The pure half of a pass: *is it dirty, and what does it have to write?*
+    ///
+    /// Split out so [`sync`](Self::sync) and [`sync_awaited`](Self::sync_awaited)
+    /// cannot disagree about **which keys** a pass touches — the one thing in
+    /// here it would be expensive to have two spellings of. `None` means
+    /// nothing to do; the dirty flag is consumed either way, which is the
+    /// take-dirty contract.
+    fn plan(
+        &mut self,
+        peers: &crate::peers::Peers,
+    ) -> Option<(Vec<Share>, Vec<String>, std::collections::BTreeSet<String>)> {
         if !self.watch.take_dirty() {
-            return;
+            return None;
         }
         let shares = read_own_shares(peers, &self.peer_id);
         let live: std::collections::BTreeSet<String> = shares
@@ -1304,7 +1801,7 @@ impl ShareSync {
             .collect();
         let keys = keys_to_author(&live, &self.authored);
         if keys.is_empty() {
-            return;
+            return None;
         }
         tracing::debug!(
             peer = %self.peer_id,
@@ -1312,16 +1809,93 @@ impl ShareSync {
             keys = ?keys,
             "share policy: reconciling"
         );
-        // **Empty, and that is a measured statement rather than a placeholder.**
-        // §2.5's `[SHOULD]` says a `default` entry must be the union of the
-        // publication's read grants with what the deployment already intends to
-        // allow at `request`. On our own peer nothing else writes a policy
-        // entry — `author_policy` here is the only writer, and `backend_auth`
-        // writes to a *backend* peer keyed by that peer's id — so there is no
-        // other intent to union in. `union_request_baseline` is the seam if a
-        // second writer ever appears.
+        Some((shares, keys, live))
+    }
+
+    /// Re-author the policy from the tree, if the shares prefix changed since
+    /// the last call. Cheap no-op (one atomic check) otherwise.
+    ///
+    /// **The baseline is empty, and that is a measured statement rather than a
+    /// placeholder.** §2.5's `[SHOULD]` says a `default` entry must be the
+    /// union of the publication's read grants with what the deployment already
+    /// intends to allow at `request`. On our own peer nothing else writes a
+    /// policy entry — [`author_policy`] is the only writer, and `backend_auth`
+    /// writes to a *backend* peer keyed by that peer's id — so there is no
+    /// other intent to union in. `union_request_baseline` is the seam if a
+    /// second writer ever appears.
+    pub fn sync(&mut self, peers: &crate::peers::Peers) {
+        let Some((shares, keys, live)) = self.plan(peers) else {
+            return;
+        };
         author_policy(peers, &self.peer_id, &shares, &keys, &[]);
         self.authored = live;
+    }
+
+    /// ⭐ **The awaited twin — and it exists so a gate measures the product's
+    /// own path instead of a hand-rolled copy of it.**
+    ///
+    /// [`sync`](Self::sync) spawns its `configure` dispatches, and on a native
+    /// target the spawn is a documented **no-op** ([`spawn_policy_write`]), so
+    /// the native suite could observe which keys a pass *chose* and never
+    /// whether the write *landed*. Every cross-peer gate therefore authored its
+    /// own policy with its own `Share` — which proves the reader works against
+    /// a grant the product may not produce, the exact failure
+    /// `feed_peer::share_feed_with`'s note warns about.
+    ///
+    /// This awaits each write and returns `(key, status)` per entry, so a gate
+    /// can assert the authoring happened **and** was accepted. Same `plan`, so
+    /// it can never drift from the frame-loop pass.
+    ///
+    /// ⚠ **Not for the frame loop** — `DispatchHandle`'s rule: an awaited flow
+    /// belongs in a spawned task or a test, never in a render pass.
+    ///
+    /// ⛔⛔ **AND ONE PASS IS NOT ENOUGH AFTER A WRITE — on BOTH arms**
+    /// (measured 2026-11-10 in a browser, `crate::share_probe`). A pass called
+    /// immediately after `publish_share` / `withdraw_share` can see a **clean**
+    /// watch and write nothing:
+    ///
+    /// - **Worker:** the boot pass consumes the dirty flag before the cache
+    ///   mirror has seeded, and the seed event re-dirties it — which is the
+    ///   convergence this whole design rests on, observed for the first time
+    ///   (`pass 1 wrote nothing` → `pass 2 wrote [(default, 200)]`).
+    /// - ⭐ **Direct, which nobody predicted:** `WriterHandle::put`/`remove`
+    ///   there is a synchronous in-process `tree.put`, but the **subscription
+    ///   notification that marks the watch dirty is delivered by the engine's
+    ///   broadcast loop** — so the same lateness appears, and it did on the
+    ///   *revocation* half of the probe's run.
+    ///
+    /// ⇒ **the frame loop IS the mechanism**, and it is free there. A non-frame
+    /// caller must *wait and call again* — and should report how many passes it
+    /// took, because "it wrote nothing" and "there was nothing to write" are
+    /// different answers.
+    pub async fn sync_awaited(&mut self, peers: &crate::peers::Peers) -> Vec<(String, u32)> {
+        let Some((shares, keys, live)) = self.plan(peers) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (key, grants) in policy_writes_for(&shares, &self.peer_id, &keys, &[]) {
+            let params = match build_configure_params(&key, &grants) {
+                Ok(p) => p,
+                Err(e) => {
+                    tracing::warn!(key = %key, error = %e, "share policy: encode failed");
+                    continue;
+                }
+            };
+            let status = peers
+                .execute(
+                    &self.peer_id,
+                    "system/capability".to_string(),
+                    "configure".to_string(),
+                    params,
+                    Default::default(),
+                )
+                .await
+                .map(|r| r.status)
+                .unwrap_or(0);
+            out.push((key, status));
+        }
+        self.authored = live;
+        out
     }
 }
 
@@ -1779,7 +2353,22 @@ mod tests {
         let keys: Vec<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(keys, vec!["ALICE", "BOB", "CAROL"], "one entry per member");
         for (_, grants) in &entries {
-            assert_eq!(grants.len(), 1, "each member gets the share's grant");
+            // **Three + one, and the one is named rather than counted in.**
+            // Three handler entries are the share itself (`Share::grants`);
+            // the fourth is the derived delivery callback every *named* peer
+            // gets because its share carries a watch
+            // (`union_delivery_callback`). A count of 4 with no fourth
+            // identified would pass on any fourth entry at all.
+            assert_eq!(
+                grants.len(),
+                4,
+                "the share's three handler entries plus the derived callback"
+            );
+            assert_eq!(
+                grants.iter().filter(|g| **g == delivery_callback_grant()).count(),
+                1,
+                "exactly one of them is the delivery callback"
+            );
         }
     }
 
@@ -1953,20 +2542,242 @@ mod tests {
         assert_eq!(back.size, None, "and it does not survive the wire");
     }
 
+    /// `advertised_served_scope`'s shape, rebuilt here: **one advertised entry
+    /// per registered handler pattern**, resources `/*/*`, operations `*`,
+    /// `peers` all.
+    ///
+    /// ⚠ **Duplicated from `core/peer/src/connection.rs` on purpose** — that
+    /// function is private to the kernel and takes a live `PeerShared`, and the
+    /// property under test is a property of **our grant's shape**, which must
+    /// hold without standing up a peer. The two places to keep in step are
+    /// named in each other's comments; the end-to-end arm that would catch a
+    /// drift between them is `feed_peer`'s live read.
+    fn advertised_like_the_kernel(handlers: &[&str]) -> Vec<GrantEntry> {
+        handlers
+            .iter()
+            .map(|h| GrantEntry {
+                readable: true,
+                handlers: PathScope::new(vec![h.to_string()]),
+                resources: PathScope::new(vec!["/*/*".into()]),
+                operations: IdScope::new(vec!["*".into()]),
+                peers: Some(IdScope::all()),
+                constraints: None,
+                allowances: None,
+            })
+            .collect()
+    }
+
+    /// ⛔⛔ **THE GATE FOR THE DEFECT THE `I-1` CUTOVER EXPOSED.**
+    ///
+    /// A share's grants must survive the §3 advertisement filter, and the
+    /// filter asks whether each entry is a subset of **one** advertised entry
+    /// (`advertisement_covers`: `advertised.iter().any(…)`). A single entry
+    /// naming both `system/tree` and `system/content` is a subset of neither
+    /// single-handler advertisement, so it was **dropped wholesale** and every
+    /// share authorized nothing. See [`Share::grants`].
+    ///
+    /// ⭐ **This is the assertion the old test could not make**, and the reason
+    /// is worth keeping: it asserted
+    /// `g.handlers.include.contains("system/tree")` **and**
+    /// `contains("system/content")` — i.e. it asserted *precisely the shape
+    /// that was broken*, and passed. A gate on a value's contents cannot see a
+    /// rule about the value's partitioning (`AP82`'s neighbourhood: the fact
+    /// lived in how many entries there were, and nothing looked at that).
     #[test]
-    fn a_grant_is_read_only_and_names_both_handlers() {
-        let g = file_share().grant("MEPID");
-        assert!(g.handlers.include.contains(&"system/tree".to_string()));
-        assert!(g.handlers.include.contains(&"system/content".to_string()));
-        assert!(g.operations.include.contains(&"get".to_string()));
-        assert!(g.operations.include.contains(&"list".to_string()));
-        // The property that must never regress: sharing is reading.
-        for forbidden in ["put", "write", "remove", "ingest", "*"] {
+    fn every_grant_entry_is_covered_by_a_single_handler_advertisement() {
+        let advertised = advertised_like_the_kernel(&[
+            "system/tree",
+            "system/content",
+            "system/subscription",
+        ]);
+        for share in [file_share(), site_share()] {
+            let grants = share.grants("MEPID");
+            assert_eq!(
+                grants.len(),
+                3,
+                "one entry per handler — a share reads the tree, reads the content store, \
+                 and is WATCHABLE (`system/subscription`, which is what lets it be kept \
+                 current rather than polled)"
+            );
+            for g in &grants {
+                assert_eq!(
+                    g.handlers.include.len(),
+                    1,
+                    "an entry naming {} handlers is a subset of no single advertisement and \
+                     is DROPPED by `assemble_inbound_grants`, silently: {:?}",
+                    g.handlers.include.len(),
+                    g.handlers.include
+                );
+                assert!(
+                    entity_capability::advertisement_covers(&advertised, g, "MEPID"),
+                    "the §3 advertisement filter drops this entry, so the share authorizes \
+                     nothing: {:?}",
+                    g
+                );
+            }
+        }
+    }
+
+    /// ⚠ **Read-only is asserted as an ALLOW-LIST, not as a deny-list of five
+    /// verbs.** The old version of this test required every entry to carry
+    /// `get` **and** `list`, which stopped being the right question the moment
+    /// a third entry carried `subscribe` instead — and a deny-list of
+    /// `["put", "write", "remove", "ingest", "*"]` is satisfied by any verb
+    /// nobody thought to list. The property that must hold is *every operation
+    /// in every entry is a read*, so the gate enumerates the reads and refuses
+    /// anything else, including a verb invented tomorrow.
+    #[test]
+    fn a_grant_is_read_only_and_the_set_names_every_handler_it_needs() {
+        /// Every operation a share may carry, and why each is a read.
+        const READS: &[&str] = &[
+            "get",         // one entity
+            "list",        // the names under a prefix
+            "subscribe",   // tell me when one of those changes
+            "unsubscribe", // stop telling me
+        ];
+        let grants = file_share().grants("MEPID");
+        let handlers: Vec<&String> = grants.iter().flat_map(|g| &g.handlers.include).collect();
+        for needed in ["system/tree", "system/content", "system/subscription"] {
             assert!(
-                !g.operations.include.contains(&forbidden.to_string()),
-                "a share must not grant {forbidden}"
+                handlers.contains(&&needed.to_string()),
+                "a share must name {needed}: {handlers:?}"
             );
         }
+        // The tree half still carries the read pair — the thing a puller does.
+        let tree = grants
+            .iter()
+            .find(|g| g.handlers.include == vec!["system/tree".to_string()])
+            .expect("a tree entry");
+        assert!(tree.operations.include.contains(&"get".to_string()));
+        assert!(tree.operations.include.contains(&"list".to_string()));
+
+        for g in &grants {
+            assert!(!g.operations.include.is_empty(), "an entry granting no operation is dead");
+            for op in &g.operations.include {
+                assert!(
+                    READS.contains(&op.as_str()),
+                    "a share granted {op:?} on {:?} — sharing is READING. If this is a new \
+                     read verb, add it to READS with the sentence that says why it is one; \
+                     if it mutates, it does not belong in a share",
+                    g.handlers.include
+                );
+            }
+        }
+    }
+
+    /// ⛔⛔ **`B-102`, as the two halves of one finding:** a per-file offer
+    /// share does **not** name the prefix the live listing reads, and the offer
+    /// LIST share does.
+    ///
+    /// `file_offer::list_offers` dispatches `system/tree:list` at
+    /// `offers_prefix`. A blob share's tree resources are the *share manifest*
+    /// and the *shares* prefix — a different subtree — so for as long as the
+    /// offer path published only the per-file row, an authorized reader had no
+    /// authorized way to discover one offer. Invisible before `I-1` (the
+    /// advertisement filter and the whole check are skipped under
+    /// `debug_open_grants`) and a flat `403` after it.
+    #[test]
+    fn a_blob_share_does_not_authorize_the_offer_listing_and_the_list_share_does() {
+        let offers = crate::app_paths::offers_prefix(crate::app_paths::APP_ID, ME);
+
+        let per_file = file_share().grants(ME);
+        let per_file_tree: Vec<String> = per_file
+            .iter()
+            .filter(|g| g.handlers.include == vec!["system/tree".to_string()])
+            .flat_map(|g| g.resources.include.clone())
+            .collect();
+        assert!(
+            !per_file_tree.iter().any(|r| r.starts_with(&offers)),
+            "⛔ the defect: a blob share names {per_file_tree:?}, none of it under {offers}"
+        );
+
+        let list = Share::offer_list(ME, CREATED);
+        assert_eq!(
+            list.audience,
+            Audience::Public,
+            "an offer list has no audience — that is what an offer has always been"
+        );
+        let list_tree: Vec<String> = list
+            .grants(ME)
+            .iter()
+            .filter(|g| g.handlers.include == vec!["system/tree".to_string()])
+            .flat_map(|g| g.resources.include.clone())
+            .collect();
+        assert!(
+            list_tree.contains(&format!("{offers}*")),
+            "the list share must name the listing prefix: {list_tree:?}"
+        );
+        // One share covers the listing AND every manifest under it, because the
+        // `*` hangs off the trailing slash. That `{prefix}*` also authorizes a
+        // `list` AT `{prefix}` is the kernel's scope semantics, and it is
+        // measured end to end rather than asserted here — the three
+        // `peers::memory_transport_tests` offer gates go through this exact
+        // share via `publish_and_reconcile`.
+        let one_offer = crate::app_paths::offer_path(crate::app_paths::APP_ID, ME, "deadbeef");
+        assert!(
+            one_offer.starts_with(&offers),
+            "an offer manifest lives under the prefix the grant names"
+        );
+    }
+
+    /// ⛔⛔ **The delivery callback's axes, asserted as COUNTS** — `AP88`.
+    ///
+    /// The `K-25` packet called this *"granting that peer everything"*, and
+    /// that was an overstatement we have since corrected: the wildcard is on
+    /// the **handler** axis, and the operation axis is exactly one verb. The
+    /// difference is the whole risk assessment, so it is a gate and not a
+    /// sentence: a future edit that adds a second operation here changes what a
+    /// standing follow costs a person.
+    #[test]
+    fn a_delivery_callback_grant_is_pinned_to_one_operation() {
+        let g = delivery_callback_grant();
+        assert_eq!(
+            g.operations.include,
+            vec!["receive".to_string()],
+            "⛔ one operation, and it is delivery. A second verb here widens every \
+             standing follow this product authors"
+        );
+        assert_eq!(
+            g.handlers.include,
+            vec!["*".to_string()],
+            "the handler axis is unbounded, and `K-25` is why: the deliver URI's nonce \
+             is minted after the handshake, so no concrete pattern can be written"
+        );
+        assert!(g.readable, "an unreadable grant is refused by `build_configure_params`");
+        // And it is NOT a share: nothing in `Share::grants` may produce it.
+        assert!(
+            !site_share().grants(ME).contains(&g),
+            "*you may dispatch at me* is not a read, so no share may imply it"
+        );
+    }
+
+    /// ⭐ **The split is narrower, not merely different** — the half of
+    /// [`Share::grants`]' doc that says the fix is also an improvement, asserted
+    /// so it cannot quietly be re-widened by a future edit that "simplifies"
+    /// the two entries back into one.
+    #[test]
+    fn the_content_entry_does_not_carry_the_trees_resources() {
+        let grants = site_share().grants("MEPID");
+        let content = grants
+            .iter()
+            .find(|g| g.handlers.include == vec!["system/content".to_string()])
+            .expect("a content entry");
+        assert_eq!(
+            content.resources.include,
+            vec![format!("/MEPID/system/content/{NAMESPACE}")],
+            "the content handler is granted the namespace and nothing else — it was \
+             previously also granted the share manifest and the shared subtree, which \
+             it can do nothing with"
+        );
+        let tree = grants
+            .iter()
+            .find(|g| g.handlers.include == vec!["system/tree".to_string()])
+            .expect("a tree entry");
+        assert!(
+            !tree.resources.include.iter().any(|r| r.contains("system/content")),
+            "and the tree handler is not granted the content namespace: {:?}",
+            tree.resources.include
+        );
     }
 
     #[test]
@@ -1978,23 +2789,30 @@ mod tests {
         // and denies every read it was meant to allow. Arch ruled Q6 on
         // 2026-08-17. Kept inverted rather than deleted, because a gate that
         // once asserted the defect is the one that must assert the fix.
-        let public = file_share().grant("MEPID");
-        assert!(
-            public.peers.is_none(),
-            "peers is the network dimension; absent means the local peer, which \
-             is what a grant over our own resources means"
-        );
+        let public = file_share().grants("MEPID");
+        for g in &public {
+            assert!(
+                g.peers.is_none(),
+                "peers is the network dimension; absent means the local peer, which \
+                 is what a grant over our own resources means"
+            );
+        }
 
         let mut narrowed = file_share();
         narrowed.audience = Audience::peer("ALICE", ADDED);
-        let g = narrowed.grant("MEPID");
+        let grants = narrowed.grants("MEPID");
 
-        // The audience changes NOTHING in the grant — not `peers`, not
-        // `resources`, not `operations`. A share's grant says *what may be
-        // read*; *who may read it* is the policy key below.
-        assert!(g.peers.is_none(), "an audience must not populate `peers`");
-        assert_eq!(g.resources.include, public.resources.include);
-        assert_eq!(g.operations.include, public.operations.include);
+        // The audience changes NOTHING in the grants — not `peers`, not
+        // `resources`, not `operations`, and not how many entries there are. A
+        // share's grants say *what may be read*; *who may read it* is the
+        // policy key below.
+        assert_eq!(grants.len(), public.len(), "the audience must not change the partitioning");
+        for (g, p) in grants.iter().zip(public.iter()) {
+            assert!(g.peers.is_none(), "an audience must not populate `peers`");
+            assert_eq!(g.handlers.include, p.handlers.include);
+            assert_eq!(g.resources.include, p.resources.include);
+            assert_eq!(g.operations.include, p.operations.include);
+        }
 
         // ...and the audience is not lost — it lands on the policy key, which
         // is what the capability handler turns into a token's `grantee`.
@@ -2005,28 +2823,34 @@ mod tests {
         );
         assert!(policy_keys(&Audience::self_only()).is_empty());
 
-        // The grant must not carry ALICE anywhere at all — the encoding-level
+        // The grants must not carry ALICE anywhere at all — the encoding-level
         // statement of "the audience is not in the grant". This is what would
-        // have caught the original defect.
-        let encoded = format!("{:?}", g);
+        // have caught the original defect. ⚠ Over the WHOLE set, not one entry:
+        // formatting a single entry would stop covering the other the day a
+        // third handler is added.
+        let encoded = format!("{grants:?}");
         assert!(
             !encoded.contains("ALICE"),
-            "audience leaked into the grant entry: {encoded}"
+            "audience leaked into the grant entries: {encoded}"
         );
     }
 
     #[test]
     fn a_prefix_share_does_not_authorize_a_sibling_prefix() {
-        let g = site_share().grant("MEPID");
+        let grants = site_share().grants("MEPID");
+        // ⚠ Over EVERY entry, not the one that happens to carry the subtree:
+        // the question is whether the sibling is reachable at all, and a loop
+        // over one entry would stop covering a resource that migrated to the
+        // other one (which is exactly what the per-handler split just did).
+        let all: Vec<String> = grants.iter().flat_map(|g| g.resources.include.clone()).collect();
         assert!(
-            g.resources.include.contains(&"/MEPID/sites/blog/*".to_string()),
-            "the shared subtree is granted: {:?}",
-            g.resources.include
+            all.contains(&"/MEPID/sites/blog/*".to_string()),
+            "the shared subtree is granted: {all:?}"
         );
         // The trailing slash is load-bearing: `/sites/blog*` would also match
         // `/sites/blog-private/`. Assert the sibling is NOT reachable by any
         // granted resource pattern.
-        for r in &g.resources.include {
+        for r in &all {
             assert!(
                 !"/MEPID/sites/blog-private/secret".starts_with(r.trim_end_matches('*')),
                 "sibling prefix reachable via {r}"
@@ -2081,7 +2905,12 @@ mod tests {
         assert_eq!(entries.len(), 1, "one audience ⇒ one policy entry");
         let (key, grants) = &entries[0];
         assert_eq!(key, "default", "public files under the fallback segment");
-        assert_eq!(grants.len(), 2, "both shares' grants are present");
+        assert_eq!(
+            grants.len(),
+            6,
+            "both shares' grants are present, three entries each (one per handler — \
+             see `Share::grants`)"
+        );
 
         // And concretely: the site's subtree is still reachable after the file
         // share joined the same entry.
@@ -2096,9 +2925,30 @@ mod tests {
         let entries = policy_entries(&[public, alice], "MEPID", &[]);
         let keys: Vec<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(keys, vec!["ALICE", "default"], "sorted, and distinct");
-        for (_, grants) in &entries {
-            assert_eq!(grants.len(), 1);
-        }
+
+        // ⛔⛔ **The asymmetry IS the rule, so assert it rather than a uniform
+        // count** (`union_delivery_callback`): a named peer's entry carries the
+        // derived delivery callback, and the fallback key MUST NOT — a
+        // publication's reader is unknown by construction, so a `default`
+        // callback grant would let any peer that reaches us dispatch `receive`
+        // at us. **A publication can be polled by anyone and followed by
+        // nobody.**
+        let by_key: std::collections::BTreeMap<&str, &Vec<GrantEntry>> =
+            entries.iter().map(|(k, g)| (k.as_str(), g)).collect();
+        assert_eq!(
+            by_key["ALICE"].len(),
+            4,
+            "the share's three handler entries plus the derived callback"
+        );
+        assert!(
+            by_key["ALICE"].contains(&delivery_callback_grant()),
+            "a named peer may deliver to us, because we let it watch"
+        );
+        assert_eq!(by_key["default"].len(), 3, "one share, one entry per handler");
+        assert!(
+            !by_key["default"].contains(&delivery_callback_grant()),
+            "⛔ the fallback key must never carry a delivery callback"
+        );
     }
 
     #[test]
@@ -2140,7 +2990,7 @@ mod tests {
         // assertion used to read `peers == ["*"]`; it is inverted for the same
         // reason as `the_audience_never_reaches_the_grant_it_reaches_the_policy_key`.
         assert!(
-            share.grant("MEPID").peers.is_none(),
+            share.grants("MEPID").iter().all(|g| g.peers.is_none()),
             "a public audience must reach the policy key, never the grant"
         );
     }
@@ -2182,7 +3032,11 @@ mod tests {
         // Before: one grant for ALICE.
         let before = policy_writes_for(&[alice], "MEPID", &[key.clone()], &[]);
         assert_eq!(before.len(), 1);
-        assert_eq!(before[0].1.len(), 1);
+        assert_eq!(
+            before[0].1.len(),
+            4,
+            "one share, one entry per handler, plus the derived callback"
+        );
 
         // After withdrawing it, the share set is empty — but the write must
         // still happen, and it must say "granted nothing".
@@ -2207,7 +3061,7 @@ mod tests {
         let key = "default".to_string();
 
         let after = policy_writes_for(&[a.clone()], "MEPID", &[key.clone()], &[]);
-        assert_eq!(after[0].1.len(), 1, "b withdrawn, a survives");
+        assert_eq!(after[0].1.len(), 3, "b withdrawn, a survives — all its handler entries");
         let res: Vec<String> = after[0].1.iter().flat_map(|g| g.resources.include.clone()).collect();
         assert!(
             !res.contains(&"/MEPID/sites/blog/*".to_string()),

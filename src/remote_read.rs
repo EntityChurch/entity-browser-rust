@@ -179,10 +179,15 @@ impl std::fmt::Display for RemoteReadError {
 
 /// What a status code means for a remote read. **Pure, and separated from the
 /// dispatch for exactly the charter's reason:** the only other way to reach this
-/// mapping is to stand up two peers and get a real peer to refuse you, and under
-/// today's posture (`debug_open_grants`) no peer here refuses anything — so
-/// every arm but one would be unreachable and therefore ungated. A pure decision
-/// is gated by `make test` on both arms and on a posture neither arm runs yet.
+/// mapping is to stand up two peers and get a real peer to refuse you.
+///
+/// ⚠ **The original reason — *"under today's posture (`debug_open_grants`) no
+/// peer here refuses anything, so every arm but one would be unreachable"* — is
+/// RETIRED** (`I-1` on the browser arms, `B-107` on the desktop backend; both
+/// now enforce, so a two-peer refusal is reachable). **The separation still
+/// stands on the charter's reason alone**, which is the stronger one and was
+/// always the first clause: a pure decision is gated by `make test` on both
+/// arms, cheaply, and does not need a transport to be exercised.
 ///
 /// It is also the **one** expression of the mapping: [`read_entity_at`] and
 /// [`list_keys_at`] had the identical four-arm match, which is the shape where
@@ -318,10 +323,16 @@ mod tests {
     /// you"* as *"this publisher has posted nothing"*, which sends a reader to
     /// look at the publisher — the one place the problem is not.
     ///
-    /// ⚠ **Gated here and NOT through two peers, because under today's posture
-    /// no peer refuses anything** (`debug_open_grants`; see
-    /// `feed_peer::live_tests::the_live_read_needs_no_grant_today`). A two-peer
-    /// gate for this would be a test that cannot fail.
+    /// ⚠ **Gated here, as a pure decision, and that is still the right level** —
+    /// but the reason recorded here was *"under today's posture no peer refuses
+    /// anything (`debug_open_grants`), so a two-peer gate would be a test that
+    /// cannot fail"*, and **that is no longer true.** Both arms enforce (`I-1`;
+    /// `B-107` for the desktop backend), and the gate it cited has itself been
+    /// inverted — `the_live_read_needs_no_grant_today` is now
+    /// `feed_peer::live_tests::a_path_nothing_shared_is_refused_not_reported_absent`.
+    /// ⇒ a two-peer gate **would** fail today, and a refusal arm over a real
+    /// transport is now worth having somewhere; it is not needed *here*, because
+    /// what this test covers is the mapping, not the dispatch.
     #[test]
     fn a_refusal_and_an_absence_are_different_answers() {
         let p = "/PEER/app/feed/index";

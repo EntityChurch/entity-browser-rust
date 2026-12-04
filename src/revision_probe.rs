@@ -283,31 +283,35 @@ pub fn config_params(name: &str, prefix: &str, auto_version: bool) -> Entity {
     )
 }
 
-/// ⏳ INTERIM, as above — the delete half, so the probe cleans up after itself.
+/// The delete half, so the probe cleans up after itself — **the SDK's builder,
+/// addressing by `prefix` and labelling by `name`.**
 ///
-/// ⛔⛔ **IT TAKES THE PREFIX, NOT THE NAME, AND THAT IS A DEFECT IN THE HANDLER
-/// — MEASURED HERE, 404 (`K-18`).** `config` **set** addresses the config by its
-/// `prefix` (`rev_config_path(peer, prefix_hash(resolve_prefix(config.prefix)))`)
-/// and ignores `name` for addressing entirely; `config` **delete** addresses it
-/// by `params.name` *treated as a prefix* — the handler's own comment says
-/// *"For now, resolve via the name param treated as a prefix."* So the two ops
-/// disagree about what `name` means, and ⇒ **`entity_sdk`'s own
-/// `config_set(name, cfg)` / `config_delete(name)` pair cannot round-trip**:
-/// deleting by the name you set with is always `404 config/not-found` unless the
-/// name happens to BE the prefix.
+/// ✅ **`K-18` is FIXED upstream and the interim this replaced is deleted**
+/// (`entity-core-rust` `bb7e56a`, *"H-2's config-params prefix addresses a
+/// delete"*, arch `A-120`). The handler's delete arm now reads
+/// `params.prefix` — *"delete requires `prefix`: the address is the prefix,
+/// `name` is a label (§4.4.17 D1)"* — and **refuses `400 config/invalid-prefix`
+/// when it is absent**, which is how this landing announced itself here: the
+/// interim sent `{action: delete, name: <the prefix>}` and nothing else, so a
+/// kernel bump turned the probe's teardown from a 404 into a 400.
 ///
-/// Found by this probe's teardown failing in `make test`, not by reading — and
-/// no upstream test exercises set-then-delete through the handler, which is why
-/// it has survived. Routed; the parameter is named `prefix` here so a reader
-/// cannot pass the wrong thing by following the SDK's signature.
-pub fn config_delete_params(prefix: &str) -> Entity {
-    use entity_ecf::{text, to_ecf};
-    let data = to_ecf(&ciborium::Value::Map(vec![
-        (text("action"), text("delete")),
-        (text("name"), text(prefix)),
-    ]));
-    Entity::new("system/revision/config-params", data)
-        .expect("config-params entity construction is infallible")
+/// ⭐ **The round-trip `K-18` said was impossible now works**, and that is the
+/// thing worth keeping: `config set` with a label and `config delete` with the
+/// same label and its prefix address one config. The probe passes a real label
+/// rather than smuggling the prefix through `name`.
+///
+/// ⚠ **Both arguments, every call.** `build_config_params(name, "delete", …)`
+/// helpfully defaults `prefix` to `name`, which is exactly the conflation
+/// `K-18` was about — so this calls `build_config_params_at` and names the two
+/// separately. A caller that has only one string has a bug, not a shortcut.
+pub fn config_delete_params(name: &str, prefix: &str) -> Entity {
+    entity_sdk::revision::build_config_params_at(
+        name.to_string(),
+        "delete",
+        Some(prefix.to_string()),
+        None,
+        None,
+    )
 }
 
 /// One text field out of a handler's result entity. Minimal on purpose — this
@@ -701,8 +705,10 @@ pub async fn run_one(peers: &Peers, peer_id: &str, prefix_form: PrefixForm) -> P
             peer_id,
             "system/revision".into(),
             "config".into(),
-            // The PREFIX, not `CONFIG_NAME` — see `config_delete_params`.
-            config_delete_params(&prefix),
+            // ⭐ The label AND the address, which `K-18`'s fix separated: this
+            // is the same `CONFIG_NAME` the set used, round-tripping for the
+            // first time. See `config_delete_params`.
+            config_delete_params(CONFIG_NAME, &prefix),
             ExecuteOptions::default(),
         )
         .await;
@@ -812,20 +818,32 @@ mod tests {
         // And the delete half, so teardown is gated too: a probe that cannot
         // turn auto-version back off leaves a prefix versioning itself.
         //
-        // ⛔ Keyed by the PREFIX. Passing `"gate"` — the name the set used —
-        // returns 404, which is `K-18` and is how it was found: this very
-        // assertion failed on the first run. See `config_delete_params`.
+        // ⭐⭐ **`K-18`'s round trip, and this assertion is its gate from here.**
+        // `"gate"` is the label the SET used, and the prefix is the address —
+        // the pair the handler could not resolve together until `bb7e56a`. This
+        // very assertion is how both halves of `K-18` were found: it returned
+        // **404** before the fix (delete addressed by `name`) and **400** after
+        // it (delete requires `prefix`, and our interim sent none). It is left
+        // asserting `< 400` rather than a code, because what the probe needs is
+        // *the teardown worked*, and the two failures it has already caught were
+        // different codes with the same meaning.
         let gone = peers
             .execute(
                 &pid,
                 "system/revision".into(),
                 "config".into(),
-                config_delete_params(&prefix),
+                config_delete_params("gate", &prefix),
                 ExecuteOptions::default(),
             )
             .await
             .expect("dispatch");
-        assert!(gone.status < 400, "the handler refused our delete params (status {})", gone.status);
+        assert!(
+            gone.status < 400,
+            "the handler refused our delete params (status {}) — `K-18`'s contract is \
+             `prefix` addresses and `name` labels; a 400 means we sent one of them and \
+             a 404 means we sent the wrong one as the address",
+            gone.status
+        );
     }
 
     /// ⭐⭐ **THE MEASUREMENT, natively on the Direct arm, both prefix forms.**

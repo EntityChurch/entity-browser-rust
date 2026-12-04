@@ -41,43 +41,54 @@
 //! verified here exactly as over HTTP, by the same code, so attribution is a
 //! property of the entry and not of how it arrived.
 //!
-//! **4. The real asymmetry is AUTHORIZATION, and it is not transport at all —
-//! and TODAY IT IS SWITCHED OFF, which is not what this paragraph said until a
-//! gate measured it.** An origin publish is public by construction. A live read
-//! is, *by the kernel's default*, denied: `default_connection_grants`
-//! (`core/capability`) grants `system/tree:get` at `system/type/*` and
-//! `system/handler/*` and nothing else, so `/{author}/app/feed/index` would come
-//! back **403** until the author granted it.
+//! **4. The real asymmetry is AUTHORIZATION, and it is not transport at all.**
+//! An origin publish is public by construction. A live read is, *by the kernel's
+//! default*, denied: `default_connection_grants` (`core/capability`) grants
+//! `system/tree:get` at `system/type/*` and `system/handler/*` and nothing else,
+//! so `/{author}/app/feed/index` comes back **403** until the author grants it.
 //!
-//! ⚠ **That default is overridden one layer up and this app never sees it.**
-//! `PeerManager::with_keypair_and_optional_connector`
-//! (`entity-core-rust/bindings/sdk/src/peer_manager.rs`) builds every peer with
-//! `debug_open_grants: true`, so `PeerConfig::default()`'s `false` is not the
-//! posture any peer here runs. **Measured, not inferred**, and it corrected the
-//! first draft of this paragraph: a probe dispatching at three paths — an
-//! app-private one, a granted one and `system/peer/keys` — got **no 403 at
-//! all**. Every path answers as though granted; the only thing that varies is
-//! whether an entity is there. So **a peer you are connected to can read any
-//! path in your tree**, today, and the live feed read needs no grant.
+//! ⭐⭐ **AND THAT IS NOW THE POSTURE THAT ACTUALLY RUNS, ON BOTH ARMS.** What
+//! stood here described the opposite and was correct when written: the SDK
+//! overrode the kernel default, `PeerManager::with_keypair_and_optional_connector`
+//! built every peer with `debug_open_grants: true`, and a probe at three paths —
+//! an app-private one, a granted one and `system/peer/keys` — got **no 403 at
+//! all**. Two changes retired it, and the sentence is deleted with them rather
+//! than left standing (`AP89`):
+//!   · **`I-1`** (`entity-core-rust` `a46471c`, their `ROUTING-2026-11-07-b`)
+//!     removed `debug_open_grants: true` from all four `PeerManager`
+//!     constructors — *"Core §4.4 makes a debug posture the operator's choice,
+//!     never an SDK default."* The browser arms enforce.
+//!   · **`B-107`** (2026-11-10) inverted the desktop backend's default, which was
+//!     the last peer in this product still handing out `handlers:["*"]`.
 //!
-//! `share.rs`'s module doc has said *"Enforcement is still off … do not read a
-//! `Peer` audience as a control today"* since the SHARE work; what is new here
-//! is the same fact stated as a **read** rather than as a write, which is the
-//! direction a person asking *"can I read my friend's feed"* meets it from.
+//! ⇒ **A peer you are connected to can read what you have granted it and
+//! nothing else**, and the live feed read needs a grant.
 //!
-//! **What this does NOT change is the reader**, and that is the useful part:
-//! `ShareTarget::Prefix("/{author}/app/feed/")` already produces exactly the
-//! grant this read needs (`system/tree` + `system/content`, `get` + `list`,
-//! scoped to the subtree), so at cutover the mechanism is in place and the only
-//! thing that changes is that an unshared feed starts being refused. **So
-//! "publish my feed" and "share my feed with you" are the same act over two
-//! transports** — one of them is simply not yet enforced.
+//! ✅ **AND THE PRODUCT NOW AUTHORS ONE — `B-110`, 2026-11-10.** The sentence
+//! here used to say *"'share my feed with you' having no product act is now a
+//! missing feature"*, and that is the feature: a post applies the disclosure
+//! default ([`crate::feed_disclosure`]), which publishes `Share::feed` —
+//! `Audience::Public`, the operator's ruling that a feed is *designed to be
+//! public browsable* while the capability system requires nothing of the sort,
+//! so the person decides and the default is one row they can take back. The
+//! reconcile
+//! (`share::ShareSync`) turns it into the capability entry.
+//! [`the_products_own_feed_share_authorizes_a_strangers_live_read`] is the gate
+//! with no hand on the wheel; the per-peer [`share_feed_with`] helper stays for
+//! the gates that want a *named* reader and no `default` key.
+//!
+//! **What none of this changed is the reader**, and that is the useful part:
+//! `ShareTarget::Prefix(feed_prefix(author))` produces exactly the grant this
+//! read needs (`system/tree` + `system/content`, `get` + `list`, scoped to the
+//! subtree). **So "publish my feed" and "share my feed with you" really are the
+//! same act over two transports**, and both are enforced now.
 //!
 //! The consequence is one line of code and one sentence of copy: a 403 must
 //! never render as *"this publisher has posted nothing"*. See
-//! [`remote_read`](crate::remote_read)'s table. It is unreachable today and it
-//! is the **common** case the day enforcement flips, which is precisely when
-//! nobody will be looking at this module.
+//! [`remote_read`](crate::remote_read)'s table — and it is the **common** case
+//! now rather than an unreachable one, which is why the refusal above carries
+//! *"they are reachable, so this is a permission they have not granted, not an
+//! outage."*
 //!
 //! ## ⚠ The finding that made this more than a transport swap
 //!
@@ -309,21 +320,31 @@ mod live_tests {
     /// would prove the reader works against a grant nothing in the product
     /// produces.
     ///
-    /// ⚠ **What this DOES and DOES NOT establish today.** It establishes that
-    /// the policy write lands (`status < 300`). It does **not** authorize
-    /// anything, and no gate in this module may claim it does: every peer is
-    /// built with `debug_open_grants: true` (`bindings/sdk`'s `PeerManager`), so
-    /// the read succeeds identically with this never called — measured, by
-    /// deleting it. **A gate whose expected value does not depend on the thing
-    /// it names is a gate satisfied by its fallback**, and that is why the
-    /// positive gate below does not call this and says so, rather than calling
-    /// it and reading as though authorization were covered.
+    /// ⭐⭐ **IT IS NOW THE THING THAT MAKES THE READ WORK** — the cutover this
+    /// function's own doc comment was written in anticipation of has happened.
     ///
-    /// Kept, exercised once, because it is the half that becomes load-bearing at
-    /// cutover — and because the ordering it documents is real:
-    /// `assemble_inbound_grants` unions the matched policy entry at authenticate
-    /// time, so a policy authored **after** the handshake would not reach an
-    /// already-open connection.
+    /// `entity-core-rust` `a46471c` (**`I-1`**, their
+    /// `ROUTING-2026-11-07-b`) removed `debug_open_grants: true` from all four
+    /// `PeerManager` constructors: *"Core §4.4 makes a debug posture the
+    /// operator's choice, never an SDK default."* A connected peer now gets
+    /// `default_connection_grants` and nothing else.
+    ///
+    /// **So the sentence that used to be here — *"it does not authorize
+    /// anything, and no gate in this module may claim it does"* — is retired.**
+    /// Every live read in this module is authorized by this call, and deleting
+    /// it turns the read gates red. That is the inversion their packet
+    /// predicted, and it was predicted from *this module's own doc comment*
+    /// rather than measured, which is why both directions are now gated:
+    /// [`a_connected_peer_reads_a_feed_over_the_live_transport`] is the positive
+    /// arm and [`a_path_nothing_shared_is_refused_not_reported_absent`] is the
+    /// negative one.
+    ///
+    /// ⚠ **The ordering is load-bearing and always was:**
+    /// `assemble_inbound_grants` unions the matched policy entry **at
+    /// authenticate time**, so this MUST be called before the handshake. A
+    /// policy authored after the dial does not reach an already-open
+    /// connection — which under the old posture was an invisible
+    /// no-consequence and is now the difference between a 200 and a 403.
     async fn share_feed_with(peers: &Peers, owner: &str, reader: &str) {
         let share = Share {
             title: "my feed".into(),
@@ -359,8 +380,15 @@ mod live_tests {
     }
 
     /// Stand up author + reader, seed the author, optionally share, connect.
+    ///
+    /// ⚠ **`share` is authored BEFORE the dial, and that is not a style
+    /// choice** — see [`share_feed_with`]. Since `I-1` a reader that handshakes
+    /// first and is granted second reads 403 until it re-handshakes, so a
+    /// helper that shared after connecting would produce a red nobody could
+    /// attribute.
     async fn two_peers(
         index: bool,
+        share: bool,
     ) -> (Peers, String, Peers, String, Vec<Hash>, Vec<tokio::task::JoinHandle<()>>) {
         let registry = MemoryTransportRegistry::new();
         let (author, pid_author, h_a) = spawn_peer_on_registry(registry.clone());
@@ -370,6 +398,9 @@ mod live_tests {
         let hashes = seed_three_posts(&author, &pid_author).await;
         if index {
             seed_index(&author, &pid_author, &hashes).await;
+        }
+        if share {
+            share_feed_with(&author, &pid_author, &pid_reader).await;
         }
         let connect = reader.connect_peer(&pid_reader, format!("memory://{pid_author}"));
         let remote = tokio::time::timeout(Duration::from_secs(2), connect)
@@ -381,22 +412,123 @@ mod live_tests {
         (author, pid_author, reader, pid_reader, hashes, vec![h_a, h_b])
     }
 
+    /// ⭐⭐⭐ **`B-110` — THE PRODUCT'S OWN ACT AUTHORIZES THE READ, AND THIS IS
+    /// THE GATE THAT SAYS SO.**
+    ///
+    /// Every other gate in this module shares through [`share_feed_with`], whose
+    /// own note admits what it costs: *"hand-writing the grant here would prove
+    /// the reader works against a grant nothing in the product produces."* It
+    /// authors a per-peer `Share` by hand and calls `configure` itself. So until
+    /// now the population was *the reader works, given a grant* — and the thing
+    /// `B-110` was about is that **no product act authored one**, so a peer
+    /// following another peer's feed got 403.
+    ///
+    /// This gate removes both hands from the wheel:
+    ///
+    /// 1. **The share is the product's** — `feed_disclosure::apply_default`, the
+    ///    function the composer calls on a post, which publishes
+    ///    `Share::feed` (`Audience::Public`, the operator's ruling).
+    /// 2. **The policy write is the product's** — `share::ShareSync`, the
+    ///    app-lifetime reconcile `app.rs` runs every frame. Nothing here builds
+    ///    a `GrantEntry` or calls `configure`.
+    ///
+    /// ⚠ **Two passes, and the second is not belt-and-braces** — `sync_awaited`'s
+    /// own note: a pass immediately after a write can see a clean watch and
+    /// write nothing, on *both* arms, because the subscription notification that
+    /// marks it dirty is delivered by the engine's broadcast loop. A gate that
+    /// ran one pass would be measuring that lateness, not the grant.
+    ///
+    /// ⚠⚠ **The share is authored BEFORE the dial**, as everywhere in this
+    /// module: `assemble_inbound_grants` unions the matched policy entry at
+    /// **authenticate** time, so a reader that handshakes first and is granted
+    /// second reads 403 until it re-handshakes (`B-104`).
+    ///
+    /// **Falsify** by not calling `apply_default`: the read reds with
+    /// `NotShared`, which is what makes the product's act part of this gate's
+    /// population rather than scenery.
+    #[tokio::test]
+    async fn the_products_own_feed_share_authorizes_a_strangers_live_read() {
+        use crate::peers::memory_transport_tests::spawn_peer_on_registry;
+
+        let registry = MemoryTransportRegistry::new();
+        let (author, pid_author, h_a) = spawn_peer_on_registry(registry.clone());
+        let (reader, pid_reader, h_b) = spawn_peer_on_registry(registry.clone());
+        tokio::task::yield_now().await;
+
+        let hashes = seed_three_posts(&author, &pid_author).await;
+        seed_index(&author, &pid_author, &hashes).await;
+
+        // ⭐ The product's act — what the composer runs on the first post.
+        let writer = author.writer_handle_for(&pid_author).expect("the author can write");
+        assert!(
+            crate::feed_disclosure::apply_default(&author, &writer, &pid_author, NOW),
+            "the disclosure default did not run"
+        );
+        assert!(crate::feed_disclosure::is_public(&author, &pid_author), "the feed is not public");
+
+        // ⭐ The product's reconcile — the same `ShareSync` the frame loop holds.
+        let mut sync = crate::share::ShareSync::new(&author, &pid_author);
+        let mut wrote: Vec<(String, u32)> = Vec::new();
+        for _ in 0..4 {
+            wrote.extend(sync.sync_awaited(&author).await);
+            if !wrote.is_empty() {
+                break;
+            }
+            crate::dispatch_handle::delay_ms(20).await;
+        }
+        assert!(!wrote.is_empty(), "the reconcile authored no policy entry at all");
+        for (key, status) in &wrote {
+            assert!(*status < 300, "the policy write for {key} was refused: {status}");
+        }
+
+        let connect = reader.connect_peer(&pid_reader, format!("memory://{pid_author}"));
+        let remote = tokio::time::timeout(Duration::from_secs(2), connect)
+            .await
+            .expect("connect_peer timed out")
+            .expect("connect_peer must succeed");
+        assert_eq!(remote, pid_author);
+
+        let dispatch = reader.dispatch_handle(&pid_reader).expect("the reader has a handle");
+        let src = PeerFeedSource::new(dispatch, &pid_author);
+        let read = read_feed(&src, &pid_author, 10)
+            .await
+            .expect("a stranger reads a public feed — this is what B-110 is");
+        assert_eq!(read.len(), 3, "all three posts came back through the product's own grant");
+        assert_eq!(
+            read.iter().map(|r| r.hash).collect::<Vec<_>>(),
+            hashes.iter().rev().copied().collect::<Vec<_>>(),
+            "newest first, as published"
+        );
+
+        for h in [h_a, h_b] {
+            h.abort();
+        }
+    }
+
     /// ⭐ **THE GATE THE OPERATOR ASKED FOR.** A peer I am connected to serves
     /// me their feed, over the live transport, with no origin and no web server
     /// in the picture — and `read_feed` is the *same function* the published
     /// path calls, with only the source swapped.
     ///
-    /// **It shares nothing, on purpose.** `share_feed_with` is not called here
-    /// and calling it would be dishonest: with `debug_open_grants` the read is
-    /// identical either way, so a gate that authored a share first would read as
-    /// *"the grant is what made this work"* while measuring nothing of the kind.
-    /// What this gate covers is the **transport and the walk**; authorization is
-    /// not in its population, and [`the_live_read_needs_no_grant_today`] is the
-    /// gate that says so out loud.
+    /// ⭐⭐ **It SHARES, and since `I-1` the share is what makes it pass.** The
+    /// sentence that used to be here said the opposite — *"it shares nothing,
+    /// on purpose… calling `share_feed_with` would be dishonest"* — and it was
+    /// right for the posture it was written under: with `debug_open_grants` the
+    /// read succeeded either way, so sharing first would have read as *"the
+    /// grant is what made this work"* while measuring nothing of the kind.
+    ///
+    /// **That is no longer true.** `entity-core-rust` `a46471c` removed the SDK
+    /// default, so this gate now covers the transport, the walk **and** the
+    /// authorization — and the three are separable because
+    /// [`a_path_nothing_shared_is_refused_not_reported_absent`] holds the
+    /// negative arm on a path no share covers. ⚠ **Falsify by passing `false`
+    /// for `share`:** the read reds with `NotShared`, which is the measurement
+    /// that makes the grant part of this gate's population rather than
+    /// scenery.
     #[tokio::test]
     async fn a_connected_peer_reads_a_feed_over_the_live_transport() {
         let (_author, pid_author, reader, pid_reader, hashes, handles) =
-            two_peers(true).await;
+            two_peers(true, true).await;
 
         let dispatch = reader.dispatch_handle(&pid_reader).expect("the reader has a handle");
         let src = PeerFeedSource::new(dispatch, &pid_author);
@@ -470,12 +602,19 @@ mod live_tests {
     ///
     /// ⛔ **What this does NOT establish, and the bound is the whole value of
     /// running it.** Acceptance is *the pattern is expressible and storable*,
-    /// never *a read under it resolves*: enforcement here is
-    /// `debug_open_grants: true` (see the posture gate below), so no read can
-    /// distinguish a grant that covers it from one that does not. The peer-
-    /// relative arm is carried beside it precisely so nobody reads the 2xx as
-    /// discrimination — **both** spellings configure, and what separates them is
-    /// resolution, which nothing here measures.
+    /// never *a read under it resolves* — **because this test never issues a
+    /// read.** It calls `configure` and checks what was stored; resolution is a
+    /// different mechanism and nothing here exercises it. The peer-relative arm
+    /// is carried beside it precisely so nobody reads the 2xx as discrimination:
+    /// **both** spellings configure, and what separates them is resolution.
+    ///
+    /// ⚠ **The bound is unchanged; the REASON recorded for it was retired.** It
+    /// used to read *"enforcement here is `debug_open_grants: true`, so no read
+    /// can distinguish a grant that covers it from one that does not"* — and
+    /// since `I-1` these peers enforce, so a read **would** now discriminate.
+    /// That makes a resolution arm newly *possible* rather than newly needed:
+    /// it belongs in a test that dispatches, not in this one (`AP89` — the
+    /// sentence goes when the posture does).
     ///
     /// ⚠⚠ **THE FIRST RUN CAME BACK 400 AND THE REFUSAL WAS THE RIG'S.**
     /// `peer_pattern` was a hand-typed `"2KSOMEREADER"`, and `configure`
@@ -598,34 +737,42 @@ mod live_tests {
         h_b.abort();
     }
 
-    /// ⚠ **THE POSTURE, PINNED — this gate's job is to be the instrument for a
-    /// concession, not its approval.**
+    /// ⭐⭐ **THE TRIPWIRE FIRED, AND THIS IS IT INVERTED — not deleted.**
     ///
-    /// A connected peer can read a path in our tree that **nothing has shared
-    /// with them, and that no grant covers**. That is `debug_open_grants: true`,
-    /// set for every peer by `PeerManager::with_keypair_and_optional_connector`
-    /// (`entity-core-rust/bindings/sdk`) — it overrides `PeerConfig::default()`'s
-    /// `false`, so the kernel's `default_connection_grants` is never the posture
-    /// anything here runs under. `share.rs` has said *"enforcement is still
-    /// off"* since the SHARE work; this states the same fact as a **read**,
-    /// which is the direction somebody asking *"can I read my friend's feed"*
-    /// arrives from.
+    /// Until `entity-core-rust` `a46471c` this test was named
+    /// `the_live_read_needs_no_grant_today` and asserted `Ok(Some(_))`: a
+    /// connected peer could read a path in our tree that **nothing had shared
+    /// with them and no grant covered**, because
+    /// `PeerManager::with_keypair_and_optional_connector` overrode
+    /// `PeerConfig::default()` with `debug_open_grants: true`. Its doc comment
+    /// said *"when enforcement flips, this test goes RED, and that is the
+    /// design… do not 'fix' it by deleting it — invert it."*
+    ///
+    /// **It flipped** (`I-1`, their `ROUTING-2026-11-07-b`: *"Core §4.4 makes a
+    /// debug posture the operator's choice, never an SDK default"*), it went
+    /// red, and this is the inversion. ⭐ **It cost one line of code and the
+    /// whole value was in the doc comment** — the gate did not tell us what
+    /// broke, it told us what to do about it, from a session that had not
+    /// happened yet.
+    ///
+    /// **What it now establishes:** `RemoteReadError::NotShared` is reachable,
+    /// and a 403 arrives as a **refusal** rather than as `Ok(None)`. That
+    /// second half is the one `remote_read`'s own module table calls *"the
+    /// defect this table exists to refuse"* (`AP54`'s shape): a reader told
+    /// *"this publisher has posted nothing"* about a publisher who has posted
+    /// plenty goes and looks at the publisher, which is the one place the
+    /// problem is not. Until now that mapping was **unreachable code**, and an
+    /// unreachable arm is an untested arm.
     ///
     /// **The path is deliberately not a feed path.** `app/secret/` is not
-    /// something any share, any grant or any convention makes readable, so this
-    /// cannot be satisfied by the feed subtree being legitimately open — it
-    /// isolates the posture from the feature.
-    ///
-    /// **When enforcement flips, this test goes RED, and that is the design.**
-    /// It is the tripwire that tells whoever flips it what changes: at that
-    /// point `share_feed_with` stops being metadata and becomes the thing that
-    /// makes [`a_connected_peer_reads_a_feed_over_the_live_transport`] pass, and
-    /// `RemoteReadError::NotShared` stops being unreachable. Do not "fix" it by
-    /// deleting it — invert it.
+    /// something any share, any grant or any convention makes readable, so the
+    /// refusal cannot be an artefact of the feed subtree's own authorization —
+    /// it isolates the posture from the feature, in both directions.
     #[tokio::test]
-    async fn the_live_read_needs_no_grant_today() {
+    async fn a_path_nothing_shared_is_refused_not_reported_absent() {
+        // No share — that is the subject.
         let (author, pid_author, reader, pid_reader, _hashes, handles) =
-            two_peers(false).await;
+            two_peers(false, false).await;
 
         let private = entity_entity::Entity::new(
             "app/probe/private",
@@ -641,12 +788,34 @@ mod live_tests {
         let dispatch = reader.dispatch_handle(&pid_reader).expect("the reader has a handle");
         let seen = crate::remote_read::read_entity_at(&dispatch, &pid_author, &path).await;
 
-        assert!(
-            matches!(seen, Ok(Some(_))),
-            "EITHER the posture changed and this gate is now the tripwire it was \
-             built to be — invert it, and turn `share_feed_with` back on in the \
-             read gate — OR something else broke. Got: {seen:?}"
-        );
+        // ⛔ Asserted on `kind()`, not on the sentence: the sentence is
+        // user-facing prose a translator may move, and the whole point of
+        // `RemoteReadError::kind` is that a gate can name the outcome without
+        // pinning the copy.
+        match &seen {
+            Err(e) => assert_eq!(
+                e.kind(),
+                "not-shared",
+                "an ungranted app-tier path must refuse as `not-shared`. `faulted` means the \
+                 status was not 403 and the mapping needs re-reading; `unreachable` means the \
+                 dispatch never landed and this measured the transport, not the posture. \
+                 Got: {e}"
+            ),
+            // ⛔⛔ The two wrong answers, named apart, because they fail for
+            // opposite reasons and a single `assert!(matches!(…))` would blur
+            // them into one red.
+            Ok(Some(_)) => panic!(
+                "a connected peer read a path nothing shared with it. EITHER the open posture \
+                 is back — check `PeerConfig` at every `PeerManager` constructor and at \
+                 `spawn_peer_on_registry` — OR something now grants `app/secret/*`, which \
+                 nothing may"
+            ),
+            Ok(None) => panic!(
+                "a 403 arrived as `Ok(None)` — *they have not shared it* folded into *they \
+                 have nothing*. This is `remote_read`'s AP54 case and it is now reachable \
+                 code: re-read `classify` and keep 403 on the refusal arm"
+            ),
+        }
 
         for h in handles {
             h.abort();
@@ -670,8 +839,10 @@ mod live_tests {
     /// production symptom.
     #[tokio::test]
     async fn a_peer_whose_tree_holds_only_entries_is_still_readable() {
+        // Shared: since `I-1` the enumeration fallback is a *listing* of the
+        // author's feed prefix, which is as authorized as a read of it.
         let (_author, pid_author, reader, pid_reader, hashes, handles) =
-            two_peers(false).await;
+            two_peers(false, true).await;
 
         let dispatch = reader.dispatch_handle(&pid_reader).expect("the reader has a handle");
         let src = PeerFeedSource::new(dispatch, &pid_author);

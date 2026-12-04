@@ -5078,6 +5078,22 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
 
 ## Build, packaging & tree hygiene
 
+- ⛔⛔ **AN `env::var` IN `src-tauri` IS NOT A KNOB UNTIL `make tauri-run` FORWARDS IT — AND FOR
+  FOUR MONTHS IT FORWARDED NONE OF THEM (2026-11-10, `AP90`, `B-107`).** `podman run` does not
+  inherit your shell: the variable is set on the host, the process runs in the container, and
+  nothing joins them. Six knobs were affected, the load-bearing one being
+  `ENTITY_BROWSER_ENFORCE` — named in 20 documents as *the* way to run the enforced desktop, and
+  named in the comment that deferred the enforcement cutover *"until the enforced flow is solid
+  end-to-end."* ⇒ **the flow that had to be proven solid could not be started.**
+  ⚠ **It fails in the safe-looking direction**, which is why nobody noticed: an unforwarded knob
+  reads as *"I set it and nothing changed"* — indistinguishable from *"the knob does nothing"*,
+  so the natural conclusion is that the posture was tried and was uninteresting.
+  ⇒ `TAURI_RUN_ENV` now forwards a named list, **only when set** (an empty `-e FOO=` is a value
+  that parses to false, not an absence — same reading, different route, different log line).
+  **When you add an `env::var` to code that only ever runs inside a container, forward it in the
+  same diff, then run both postures and watch the log line change.** ⚠ And the profile dir is
+  `TAURI_HOME`, which is also a knob: `.gitignore` matches `.tauri-home*/`, not one spelling.
+
 - ⛔ **DO NOT RUN `cargo fmt` OR `make fmt`. THIS TREE IS NOT RUSTFMT-DEFAULT-CLEAN, AND THE TARGET
   FORMATS EVERYTHING (measured 2026-09-16: 280 files, +23,164 / −7,749).** `make fmt` is a real
   target and there is **no `rustfmt.toml`**, so it applies stock defaults to a tree that has never

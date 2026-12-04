@@ -34067,6 +34067,198 @@ async fn a_folder_row_in_the_files_window_renders_and_can_be_walked_into(
     Ok(())
 }
 
+/// ⭐⭐⭐ **`B-106` steps 1–2 IN A BROWSER — a person makes a folder, puts a file
+/// in it, and is told who can see it.**
+///
+/// The native suite gates the records, the ids, the tree and every decision; it
+/// cannot gate **a DOM node and a press**. Three things here are reachable only
+/// this way:
+///
+/// 1. **The folder appears, labelled.** The tree keys on the folder's opaque
+///    **id** (`APP-CONVENTION-FILES` F-1 — an attachment binds to the id, so a
+///    label-keyed path would move on a rename), and the renderer reads the
+///    **label**. A row showing a 32-character hex id is the failure, and it is
+///    the natural one: `Folder::name` is the id.
+/// 2. ⭐ **A picked file lands INSIDE the open folder** (F-9: a file the person
+///    adds from this device is *placed*, not imported) — the whole behavioural
+///    claim of step 2, through the real file picker and the real dispatch.
+/// 3. ⛔ **The sharing panel says what is true about THIS device** — *"only this
+///    device can see this folder"* — and never *private*, which would be a
+///    claim about everybody else that `§4.2a` forbids a surface from making
+///    (`AP81`).
+///
+/// ⚠ **`window.prompt` is overridden before the press, deliberately.** The New
+/// folder act asks for a name with the engine's own prompt (the same choice
+/// `files.confirm_remove` makes with `confirm`), and a modal is not something a
+/// headless driver can type into. Overriding it is the standard seam and it
+/// leaves the act under test: the event, its value, and everything after it.
+#[tokio::test]
+async fn a_person_makes_a_folder_puts_a_file_in_it_and_is_told_who_can_see_it(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (client, _server) = setup().await?;
+    let url = format!("http://localhost:{}/?log=trace", http_server_port());
+    client.goto(&url).await?;
+    wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+    assert_eq!(click_spawn_btn(&client, "+ File Manager").await?, "clicked", "couldn't open the File Manager");
+
+    const FILES: &str = r#"
+        const layer = document.getElementById('dom-layer');
+        const root = layer.shadowRoot || layer;
+        let sec = null;
+        for (const s of root.querySelectorAll('section.window')) {
+            if (s.querySelector('[data-field="files-window"]')) { sec = s; break; }
+        }
+    "#;
+    // One render, read once — the folder rows, the file rows, the crumbs and the
+    // sharing panel, so the four can never be sampled from different frames.
+    let view = format!(r#"{FILES}
+        if (!sec) return {{ window: false }};
+        const strip = s => (s || '').replace(/[\u2068\u2069]/g, '').trim();
+        const share = sec.querySelector('[data-field="files-folder-sharing"]');
+        return {{
+            window: true,
+            new_folder: !!sec.querySelector('[data-field="files-new-folder"]'),
+            folders: Array.from(sec.querySelectorAll('[data-field="files-folder-row"]')).map(r => ({{
+                path: r.getAttribute('data-folder-path'),
+                label: strip(r.querySelector('[data-field="files-folder"]') ? r.querySelector('[data-field="files-folder"]').textContent : ''),
+            }})),
+            rows: Array.from(sec.querySelectorAll('[data-field="files-row"]')).map(r => r.getAttribute('data-file-name')),
+            crumbs: Array.from(sec.querySelectorAll('[data-field="files-crumb"],[data-field="files-crumb-here"]'))
+                .map(c => strip(c.textContent)),
+            sharing: share ? {{
+                folder_id: share.getAttribute('data-folder-id'),
+                shared_count: share.getAttribute('data-shared-count'),
+                nobody: strip(share.querySelector('[data-field="files-shared-with-nobody"]') ? share.querySelector('[data-field="files-shared-with-nobody"]').textContent : ''),
+            }} : null,
+            notice: strip(sec.querySelector('[data-field="files-notice"]') ? sec.querySelector('[data-field="files-notice"]').textContent : ''),
+        }};
+    "#);
+    let chip = |key: &str| format!(r#"{FILES}
+        const c = sec && sec.querySelector('[data-chip="{key}"]');
+        if (!c) return 'no-chip'; c.click(); return 'clicked';
+    "#);
+
+    // ── 1: My files, explicitly — the cold-open place is computed, and a gate
+    // that relied on the computation would be asserting the fallback.
+    //
+    // ⚠ **Poll for the window BEFORE pressing anything.** Spawning is a click;
+    // the section exists one frame later. The first version of this gate pressed
+    // the chip synchronously and read `no-chip` — which is a gate measuring its
+    // own impatience.
+    let opened = poll_json(&client, &view, ASYNC_ROUND_TRIP_BUDGET, |v| v["window"].as_bool() == Some(true)).await?;
+    assert_eq!(opened["window"].as_bool(), Some(true), "the Files window never rendered: {opened}");
+    let chip_clicked = poll_json(&client, &chip("my-files"), ASYNC_ROUND_TRIP_BUDGET, |v| v.as_str() == Some("clicked")).await?;
+    assert_eq!(chip_clicked.as_str(), Some("clicked"), "no my-files chip: {chip_clicked}");
+    let before = poll_json(&client, &view, ASYNC_ROUND_TRIP_BUDGET, |v| v["window"].as_bool() == Some(true)).await?;
+    println!("  my files, before: {before}");
+    assert_eq!(before["new_folder"].as_bool(), Some(true), "no New folder control at the root of My files: {before}");
+    assert_eq!(before["folders"].as_array().map(|f| f.len()), Some(0), "a folder already exists: {before}");
+    assert!(before["sharing"].is_null(), "a PLACE drew a sharing panel — a place is a lens: {before}");
+
+    // ── 2: make one. The prompt is the engine's; override it, then press.
+    let made = poll_json(&client, &format!(r#"{FILES}
+        const b = sec && sec.querySelector('[data-field="files-new-folder"]');
+        if (!b) return 'no-button';
+        window.prompt = () => 'Holiday';
+        b.click();
+        return 'clicked';
+    "#), ASYNC_ROUND_TRIP_BUDGET, |v| v.as_str() == Some("clicked")).await?;
+    assert_eq!(made.as_str(), Some("clicked"), "could not press New folder: {made}");
+
+    let with_folder = poll_json(&client, &view, ASYNC_ROUND_TRIP_BUDGET, |v| {
+        v["folders"].as_array().is_some_and(|f| !f.is_empty())
+    }).await?;
+    println!("  with the folder: {with_folder}");
+    let folder = with_folder["folders"].as_array().and_then(|f| f.first().cloned())
+        .unwrap_or_else(|| panic!("the folder never appeared — an EMPTY folder is still a folder (§4's first configuration): {with_folder}"));
+    let id = folder["path"].as_str().unwrap_or_default().to_string();
+    assert!(!id.is_empty(), "the folder row carries no path: {folder}");
+    // ⛔ The row reads the LABEL. If this says the id, `Folder::label` is not
+    // reaching the renderer — which is the natural failure, because the tree's
+    // `name` IS the id.
+    assert!(
+        folder["label"].as_str().is_some_and(|l| l.contains("Holiday")),
+        "the folder row does not say what the person called it: {folder}"
+    );
+    assert!(
+        folder["label"].as_str().is_some_and(|l| !l.contains(&id)),
+        "the folder row shows its opaque id to a person: {folder}"
+    );
+
+    // ── 3: walk in. The crumb reads the label too, from `folder_labels`.
+    let entered = poll_json(&client, &format!(r#"{FILES}
+        const b = sec && sec.querySelector('[data-field="files-folder-row"] [data-field="files-folder"]');
+        if (!b) return 'no-folder'; b.click(); return 'clicked';
+    "#), ASYNC_ROUND_TRIP_BUDGET, |v| v.as_str() == Some("clicked")).await?;
+    assert_eq!(entered.as_str(), Some("clicked"), "could not click the folder row: {entered}");
+    let inside = poll_json(&client, &view, ASYNC_ROUND_TRIP_BUDGET, |v| !v["sharing"].is_null()).await?;
+    println!("  inside the folder: {inside}");
+    let crumbs: Vec<&str> = inside["crumbs"].as_array().map(|c| c.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+    assert!(
+        crumbs.iter().any(|c| c.contains("Holiday")),
+        "the breadcrumb shows the opaque id instead of the label: {crumbs:?}"
+    );
+    assert!(
+        !crumbs.iter().any(|c| c.contains(&id)),
+        "the breadcrumb shows the folder id to a person: {crumbs:?}"
+    );
+
+    // ── 4: ⛔ who can see it — and the sentence is about THIS device.
+    let sharing = inside["sharing"].clone();
+    assert_eq!(sharing["folder_id"].as_str(), Some(id.as_str()), "the sharing panel is about another folder: {sharing}");
+    assert_eq!(sharing["shared_count"].as_str(), Some("0"), "a fresh folder is shared with somebody: {sharing}");
+    let nobody = sharing["nobody"].as_str().unwrap_or_default();
+    assert!(!nobody.is_empty(), "nothing says who can see the folder: {sharing}");
+    assert!(
+        !nobody.to_lowercase().contains("private"),
+        "the surface said *private*, which is a claim about everybody else rather \
+         than about this device (AP81, §4.2a): {nobody}"
+    );
+
+    // ── 5: ⭐ a picked file lands INSIDE the folder (F-9) — the behavioural
+    // claim of step 2, through the real picker.
+    let picked = poll_json(&client, &format!(r#"{FILES}
+        const inp = sec && sec.querySelector('[data-field="files-add-input"]');
+        if (!inp) return 'no-input';
+        const dt = new DataTransfer();
+        dt.items.add(new File([new Uint8Array([1,2,3,4])], 'placed.txt', {{ type: 'text/plain' }}));
+        inp.files = dt.files; inp.dispatchEvent(new Event('change'));
+        return 'picked';
+    "#), ASYNC_ROUND_TRIP_BUDGET, |v| v.as_str() == Some("picked")).await?;
+    assert_eq!(picked.as_str(), Some("picked"), "could not pick a file: {picked}");
+    let placed = poll_json(&client, &view, ASYNC_ROUND_TRIP_BUDGET, |v| {
+        v["rows"].as_array().is_some_and(|r| r.iter().any(|x| x.as_str() == Some("placed.txt")))
+    }).await?;
+    println!("  after placing a file: {placed}");
+    assert!(
+        placed["rows"].as_array().is_some_and(|r| r.iter().any(|x| x.as_str() == Some("placed.txt"))),
+        "the picked file did not land in the folder the person was looking at — \
+         it went to the legacy flat store, which is `add_target` not resolving \
+         the open folder: {placed}"
+    );
+    // …and it is still in the folder, not at the root of the place: going out
+    // and in again finds it where it was put.
+    let out = poll_json(&client, &format!(r#"{FILES}
+        const cs = sec ? Array.from(sec.querySelectorAll('[data-field="files-crumb"]')) : [];
+        if (!cs.length) return 'no-crumb'; cs[0].click(); return 'clicked';
+    "#), ASYNC_ROUND_TRIP_BUDGET, |v| v.as_str() == Some("clicked")).await?;
+    assert_eq!(out.as_str(), Some("clicked"), "the breadcrumb root is not pressable: {out}");
+    let at_root = poll_json(&client, &view, ASYNC_ROUND_TRIP_BUDGET, |v| v["sharing"].is_null()).await?;
+    println!("  back at the root: {at_root}");
+    assert!(
+        !at_root["rows"].as_array().is_some_and(|r| r.iter().any(|x| x.as_str() == Some("placed.txt"))),
+        "the placed file is ALSO listed at the root of the place — that is the \
+         file in two places at once: {at_root}"
+    );
+    assert!(
+        at_root["folders"].as_array().is_some_and(|f| f.iter().any(|x| x["label"].as_str().is_some_and(|l| l.contains('1')))),
+        "the folder row does not say it holds one file: {at_root}"
+    );
+
+    client.close().await.ok();
+    Ok(())
+}
+
 /// `B-85` increment 3 — **does `system/revision` auto-version fire in a
 /// BROWSER, on both arms?**
 ///
@@ -34232,12 +34424,33 @@ async fn revision_probe_scenario(
          so can this assertion. Readings: {children_notes:?}"
     );
 
-    // 4
+    // 4: ✅✅ **`K-19` IS FIXED ON THIS LEG TOO — and this assertion is the
+    // inversion of the one that found it** (2026-11-10, measured on BOTH browser
+    // arms at `entity-core-rust` `30a2b9d`).
+    //
+    // It asserted `!abs.fired()` and carried its own retirement instruction
+    // (*"the asymmetry has been fixed upstream. Good news: close K-19 and drop
+    // this arm"*). That instruction fired: the run that found it reported
+    // `arm=direct form=absolute → fired (3 versions over 3 writes), scoped` and
+    // the same for `arm=worker`. ⭐ **A gate that tells the next session what to
+    // do when it goes green is worth more than one that only fails** — and this
+    // is the second time that sentence has paid for itself, the first being the
+    // native twin in `src/revision_probe.rs`.
+    //
+    // ⚠ **Inverted rather than deleted, and the arm stays.** Their §5.2
+    // predicted *"3/3 on all three legs"*; the native Direct leg was verified
+    // 2026-11-06 and **these two browser legs are the rest of it**, so the
+    // prediction is now measured end to end rather than carried. Both forms
+    // firing is also the property a config UI depends on: a surface that accepts
+    // the wrong spelling must not silently version nothing.
     assert_eq!(
         abs["fired"].as_bool(),
-        Some(false),
-        "[{label}] the ABSOLUTE prefix form fired — the asymmetry has been fixed \
-         upstream. Good news: close K-19 and drop this arm: {text}"
+        Some(true),
+        "[{label}] auto-version did not fire for an ABSOLUTE prefix. `K-19` was \
+         fixed upstream (one `local_canonical_prefix` feeding all five sites that \
+         read the prefix) and verified on this leg 2026-11-10, so this is a \
+         regression at their tip and not the old asymmetry — re-measure against \
+         their current ref before relaxing anything: {text}"
     );
 
     // 5
@@ -34264,4 +34477,170 @@ async fn revision_auto_version_in_a_browser_direct_arm(
 async fn revision_auto_version_in_a_browser_worker_arm(
 ) -> Result<(), Box<dyn std::error::Error>> {
     revision_probe_scenario("revision[worker]", "&worker=1").await
+}
+
+/// ⛔⛔⛔ **`B-105`: does a share actually author a capability IN A BROWSER, and
+/// does a withdrawal write the entry empty?**
+///
+/// The question the native suite cannot answer, in its own words:
+/// `share::spawn_policy_write`'s native arm is a documented **no-op**, so
+/// *"do not read the green native tests as evidence the policy write happens."*
+/// `ShareSync::sync_awaited` closed that on native with a memory transport; this
+/// closes the arm that **ships**.
+///
+/// **The probe is `src/share_probe.rs`** (`?share_probe`), and it runs the
+/// product's own path: `Share::offer_list` → `publish_share` → the reconcile →
+/// a **dispatched** read of `/{pid}/system/capability/policy/default` → withdraw
+/// → reconcile → read again.
+///
+/// ⚠ **The hook is a STRING** (`__ENTITY_SHARE_PROBE__`) — one encoder, no
+/// second JS expression of the report. Grep `share_probe.rs` and this test
+/// together; no compiler checks the pair.
+///
+/// ⭐ **What makes the Worker arm the interesting leg:** `read_own_shares` there
+/// is a cache mirror seeded only for subscribed prefixes, **asynchronously**, so
+/// the boot pass can legitimately read nothing. The design answer is that each
+/// seed event re-dirties the watch and a later pass sees more — and the probe
+/// **does not force the flag**, so this is the first observation of that
+/// convergence rather than a bypass of it.
+async fn share_probe_scenario(
+    label: &str,
+    extra_query: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (client, _server) = setup().await?;
+    let url = format!(
+        "http://localhost:{}/?log=trace&share_probe=1{extra_query}",
+        http_server_port()
+    );
+    client.goto(&url).await?;
+    wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+
+    let raw = poll_json(
+        &client,
+        "return window.__ENTITY_SHARE_PROBE__ || null;",
+        ASYNC_ROUND_TRIP_BUDGET,
+        |v| v.as_str().is_some(),
+    )
+    .await?;
+    let text = raw.as_str().unwrap_or_default();
+    println!("  [{label}] __ENTITY_SHARE_PROBE__ = {text}");
+    assert!(
+        !text.is_empty(),
+        "[{label}] the probe did not publish. **A probe that never ran must not be \
+         read as 'sharing does not author a grant'** — that is the difference \
+         between a measurement and an absence."
+    );
+    let r: serde_json::Value = serde_json::from_str(text)?;
+    println!(
+        "  [{label}] arm={} → {}",
+        r["arm"].as_str().unwrap_or("?"),
+        r["verdict"].as_str().unwrap_or("?")
+    );
+
+    // 0: ⛔ ARM ZERO FIRST. An unregistered handler must have been refused, or
+    // no status below is evidence. The `csp-probe` discipline.
+    assert_eq!(
+        r["trustworthy"].as_bool(),
+        Some(true),
+        "[{label}] an unregistered handler ANSWERED — this run is measuring its \
+         own harness, not the product: {text}"
+    );
+
+    // 0b: the arm label comes off the ROUTE, so this confirms the test measured
+    // the arm it thinks it did.
+    let want_arm = if extra_query.contains("worker=1") { "worker" } else { "direct" };
+    assert_eq!(
+        r["arm"].as_str(),
+        Some(want_arm),
+        "[{label}] the probe ran on the wrong arm: {text}"
+    );
+
+    // 1: ⛔⛔ **THE RECONCILE WROTE SOMETHING.** This is the load-bearing one: a
+    // pass that read no shares writes no keys and returns an empty list, and
+    // every assertion after it would be measuring the default posture while
+    // looking like it measured a grant (`AP88` — assert the count).
+    let authored = r["authored"].as_array().cloned().unwrap_or_default();
+    assert!(
+        !authored.is_empty(),
+        "[{label}] the reconcile authored NOTHING in a browser. On the Worker arm \
+         this is the `D27` precondition failing to converge: `read_own_shares` is a \
+         cache mirror seeded only for subscribed prefixes, and the probe gives it \
+         three passes with a delay between. Notes carry each pass: {text}"
+    );
+    for a in &authored {
+        let status = a["status"].as_u64().unwrap_or(0);
+        assert!(
+            status < 300,
+            "[{label}] the `configure` for key {:?} was refused with {status}: {text}",
+            a["key"].as_str().unwrap_or("?")
+        );
+    }
+
+    // 2: the entry reads back **by dispatch** — which is the only read that
+    // works on both arms, because nothing subscribes the policy prefix.
+    assert_eq!(
+        r["read_status"].as_u64(),
+        Some(200),
+        "[{label}] the policy entry did not read back after authoring. ⚠ The probe \
+         reads it with a DISPATCHED `system/tree:get`, so a 404 here is the entry \
+         being absent and not the Worker mirror being unseeded: {text}"
+    );
+
+    // 3: ⭐ `B-102` — the grant names the prefix the LIVE OFFER LISTING reads.
+    // A blob share's grant names the *share manifest* path instead, which is the
+    // defect this closed: an authorized reader with no authorized way to
+    // discover a single offer.
+    assert_eq!(
+        r["names_offers_prefix"].as_bool(),
+        Some(true),
+        "[{label}] the authored policy entry does not name the offers prefix, so \
+         `file_offer::list_offers` against this peer would still be refused — \
+         `B-102`, reached from the other side: {text}"
+    );
+    let grants = r["grants"].as_u64().unwrap_or(0);
+    assert!(
+        grants >= 3,
+        "[{label}] expected at least the three per-handler entries a share derives \
+         (`system/tree`, `system/content`, `system/subscription`), got {grants}: {text}"
+    );
+
+    // 4: ⛔ **A PUBLICATION IS POLLED BY ANYONE AND FOLLOWED BY NOBODY.** The
+    // `default` key must NOT carry the delivery callback — `union_delivery_callback`
+    // excludes the fallback key by construction, because a publication's reader
+    // is unknown and a `default` callback grant would let any peer that reaches
+    // us dispatch `receive` at us.
+    assert_eq!(
+        r["names_universal_handler"].as_bool(),
+        Some(false),
+        "[{label}] the FALLBACK policy key carries a universal handler scope. That \
+         is the delivery callback leaking onto a publication, and it means any peer \
+         that reaches this one may dispatch at it: {text}"
+    );
+
+    // 5: ⛔⛔ **REVOCATION IS THE HALF THAT FAILS SILENTLY.** A key whose last
+    // share went must be written EMPTY; if the pass skipped it, the old entry
+    // would still grant access to a thing that is no longer shared — and every
+    // assertion above would still pass.
+    assert_eq!(
+        r["grants_after"].as_u64(),
+        Some(0),
+        "[{label}] after withdrawing the share, the policy entry still carries \
+         grants. An empty grants array IS the revocation; a stale entry is a \
+         standing grant over something the person stopped sharing: {text}"
+    );
+
+    client.close().await.ok();
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_share_authors_a_policy_entry_in_a_browser_direct_arm(
+) -> Result<(), Box<dyn std::error::Error>> {
+    share_probe_scenario("share[direct]", "").await
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_share_authors_a_policy_entry_in_a_browser_worker_arm(
+) -> Result<(), Box<dyn std::error::Error>> {
+    share_probe_scenario("share[worker]", "&worker=1").await
 }

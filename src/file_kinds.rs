@@ -94,6 +94,16 @@ pub const KINDS: &[FileKind] = &[
         place: Place::MyFiles,
         actions: &[FileAction::SaveToDevice, FileAction::OfferToPeers, FileAction::Remove],
     },
+    // ⭐⭐ `APP-CONVENTION-FILES`' file record (`B-106` step 2) — **the same
+    // place as the row above, on purpose**. A `Place` is a lens, not a store:
+    // *My files* is where the person's own files are, and whether a given one is
+    // at the convention's address or at the legacy one is a fact about the
+    // migration, not about the file. Both are visible, which is what step 2 is.
+    FileKind {
+        type_tag: crate::person_files::FILE_TYPE,
+        place: Place::MyFiles,
+        actions: &[FileAction::SaveToDevice, FileAction::OfferToPeers, FileAction::Remove],
+    },
     FileKind {
         type_tag: kept_files::KEPT_TYPE,
         place: Place::AppFiles,
@@ -126,6 +136,14 @@ pub fn kind_for(type_tag: &str) -> Option<&'static FileKind> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileRef {
     Mine { blob_hex: String },
+    /// ⭐ A file in one of the person's **folders** (`APP-CONVENTION-FILES`
+    /// F-1/F-2) — addressed by the folder's **id** and the file's path inside
+    /// it, which *is* its name.
+    ///
+    /// ⛔ **The id, never the label.** A label is the person's word and may
+    /// change; the id is what every attachment binds to, so it is what a row
+    /// has to carry (F-1).
+    InFolder { folder: String, rel: String },
     Kept { set: String, app: String, blob_hex: String },
     Save { set: String, id: String },
     Backup { set: String, id: String, stamp: u64 },
@@ -138,6 +156,7 @@ impl FileRef {
     pub fn type_tag(&self) -> &'static str {
         match self {
             FileRef::Mine { .. } => user_files::USER_FILE_TYPE,
+            FileRef::InFolder { .. } => crate::person_files::FILE_TYPE,
             FileRef::Kept { .. } => kept_files::KEPT_TYPE,
             FileRef::Save { .. } | FileRef::Backup { .. } => APP_SAVE_TYPE,
             FileRef::Work { .. } => workspace::FILE_TYPE,
@@ -169,6 +188,7 @@ impl FileRef {
     pub fn tree_path(&self, peer_id: &str) -> String {
         match self {
             FileRef::Mine { blob_hex } => app_paths::user_file_path(APP_ID, peer_id, blob_hex),
+            FileRef::InFolder { folder, rel } => crate::person_files::file_path(peer_id, folder, rel),
             FileRef::Kept { set, app, blob_hex } => app_paths::app_file_path(APP_ID, peer_id, set, app, blob_hex),
             FileRef::Save { set, id } => app_paths::app_save_path(APP_ID, peer_id, set, id),
             FileRef::Backup { set, id, stamp } => format!("{}{stamp}", app_paths::app_backups_for(APP_ID, peer_id, set, id)),
@@ -185,6 +205,9 @@ impl FileRef {
     pub fn encode(&self) -> String {
         match self {
             FileRef::Mine { blob_hex } => format!("mine|{blob_hex}"),
+            // `rel` is last and may hold a `|`: a file name is whatever F-4
+            // admits, and `|` is not a control character.
+            FileRef::InFolder { folder, rel } => format!("infolder|{folder}|{rel}"),
             FileRef::Kept { set, app, blob_hex } => format!("kept|{set}|{app}|{blob_hex}"),
             FileRef::Save { set, id } => format!("save|{set}|{id}"),
             FileRef::Backup { set, id, stamp } => format!("backup|{set}|{id}|{stamp}"),
@@ -201,6 +224,7 @@ impl FileRef {
         };
         match tag {
             "mine" => fields(1).and_then(|f| (!f[0].contains('|')).then(|| FileRef::Mine { blob_hex: f[0].clone() })),
+            "infolder" => fields(2).map(|f| FileRef::InFolder { folder: f[0].clone(), rel: f[1].clone() }),
             "kept" => fields(3).and_then(|f| {
                 (!f[2].contains('|')).then(|| FileRef::Kept { set: f[0].clone(), app: f[1].clone(), blob_hex: f[2].clone() })
             }),
@@ -227,6 +251,17 @@ pub struct FileRow {
     pub owner: String,
     /// Epoch ms when that is known (a backup's stamp, a workspace file's mtime).
     pub when_ms: Option<u64>,
+    /// ⭐ The hex of the blob holding this row's bytes, **where the row's
+    /// address does not already carry it**.
+    ///
+    /// `Mine`, `Kept` and `Offer` are keyed *by* the blob hex, so their ref is
+    /// their blob and this is `None` for them. A file in one of the person's
+    /// folders is keyed by its **name** (F-2), so the pointer has to ride the
+    /// row — and it is what lets *Save to device* and *Offer to peers* work for
+    /// it with no new action: the bytes are in the same `system/content`
+    /// namespace `PrivateStore::MyFiles` already reads
+    /// (`person_files::NAMESPACE`).
+    pub blob_hex: Option<String>,
     pub file: FileRef,
 }
 
@@ -248,8 +283,34 @@ pub fn list(peers: &Peers, peer_id: &str) -> Vec<FileRow> {
             size: f.size,
             owner: String::new(),
             when_ms: None,
+            blob_hex: None,
             file: FileRef::Mine { blob_hex: f.id() },
         });
+    }
+
+    // ⭐⭐ `B-106` step 2 — the person's **folders**, read at the address the
+    // convention gives them, beside the flat legacy rows above. The folder's
+    // **id** is what a row carries and what the derived tree keys on; the label
+    // is display, and `crate::file_tree::label_folders` applies it.
+    //
+    // ⚠ An unreadable row inside a folder is dropped HERE and reported by
+    // `person_files::read_folder`'s `unreadable` — F-8's policy, which this
+    // listing cannot express (a `FileRow` is a file). The Files window surfaces
+    // the count; the alternative is a folder that silently looks emptier than
+    // it is.
+    for folder in crate::person_files::list_folders(peers, peer_id) {
+        for file in crate::person_files::read_folder(peers, peer_id, &folder.id).files {
+            rows.push(FileRow {
+                // The name is the LAST segment of the path it is bound at
+                // (F-2); the folders above it are the derived tree's job.
+                name: file.rel.rsplit('/').next().unwrap_or(&file.rel).to_string(),
+                size: file.record.size,
+                owner: String::new(),
+                when_ms: file.record.modified_at,
+                blob_hex: Some(file.record.content.to_hex()),
+                file: FileRef::InFolder { folder: folder.id.clone(), rel: file.rel.clone() },
+            });
+        }
     }
 
     for f in kept_files::read_kept(peers, peer_id) {
@@ -259,6 +320,7 @@ pub fn list(peers: &Peers, peer_id: &str) -> Vec<FileRow> {
             size: f.size,
             owner: src.name.clone(),
             when_ms: None,
+            blob_hex: None,
             file: FileRef::Kept { set: src.set, app: src.app, blob_hex: f.id() },
         });
     }
@@ -269,6 +331,7 @@ pub fn list(peers: &Peers, peer_id: &str) -> Vec<FileRow> {
             size: save.bytes as u64,
             owner: format!("{}/{}", save.set, save.id), // i18n-ignore — an address
             when_ms: None,
+            blob_hex: None,
             file: FileRef::Save { set: save.set.clone(), id: save.id.clone() },
         });
         for b in crate::apps::saves::list_backups(peers, peer_id, &save.set, &save.id) {
@@ -277,6 +340,7 @@ pub fn list(peers: &Peers, peer_id: &str) -> Vec<FileRow> {
                 size: b.bytes as u64,
                 owner: format!("{}/{}", save.set, save.id), // i18n-ignore — an address
                 when_ms: Some(b.stamp_ms),
+                blob_hex: None,
                 file: FileRef::Backup { set: save.set.clone(), id: save.id.clone(), stamp: b.stamp_ms },
             });
         }
@@ -301,6 +365,7 @@ pub fn list(peers: &Peers, peer_id: &str) -> Vec<FileRow> {
                     // `mtime` is Unix SECONDS (the guest's clock, as a FAT/POSIX
                     // stamp); a row's `when_ms` is milliseconds.
                     when_ms: (file.mtime > 0).then(|| file.mtime.saturating_mul(1000)),
+                    blob_hex: None,
                     file: FileRef::Work { set: set.to_string(), app: app.to_string(), path: path.to_string() },
                 })
             })
@@ -316,6 +381,7 @@ pub fn list(peers: &Peers, peer_id: &str) -> Vec<FileRow> {
             size: o.size,
             owner: o.source.as_ref().map(|s| s.name.clone()).unwrap_or_default(),
             when_ms: None,
+            blob_hex: None,
             file: FileRef::Offer { blob_hex: o.id() },
         })
         .collect();
@@ -328,6 +394,10 @@ pub fn list(peers: &Peers, peer_id: &str) -> Vec<FileRow> {
 /// The prefixes [`list`] reads — what a window over it must subscribe.
 pub fn watch_prefixes(peer_id: &str) -> Vec<String> {
     let mut out = vec![app_paths::offers_prefix(APP_ID, peer_id), app_paths::user_files_prefix(APP_ID, peer_id)];
+    // ⛔ `D27` — the folder read above is a read of a SUBSCRIPTION, so the
+    // domain's prefix belongs here or the Worker arm's cache mirror answers
+    // empty after a reload and the person's folders are "gone".
+    out.extend(crate::person_files::watch_prefixes(peer_id));
     for set in crate::apps::paths::APP_SETS {
         out.push(format!("/{peer_id}/app/{APP_ID}/apps/{set}/"));
     }
@@ -450,13 +520,27 @@ mod tests {
     /// The census. A module whose code encodes a `"blob"` pointer writes
     /// something that names bytes; it must be classified here — as the module
     /// behind a [`KINDS`] row, or as not-a-file with its reason. Scans code, not
-    /// comments. Stated bound: it sees the `blob` key spelling only; EMBED's
-    /// `payload.hash` pointers are classified by their module by hand below.
+    /// comments.
+    ///
+    /// ⛔⛔ **TWO spellings, and the second was earned the day `B-106` step 1
+    /// landed.** The scan was keyed on the quoted `"blob"` key alone — `AP77`'s
+    /// shape, *a check keyed on an identifier goes blind when it moves and
+    /// prints like a clean run.* `APP-CONVENTION-FILES` names the same pointer
+    /// `content` (F-2), so `person_files.rs` wrote a whole new kind of file and
+    /// this census reported clean. It is now `"blob"`, **plus `"content"` on a
+    /// line that also carries `to_bytes()`** — narrow deliberately: a bare
+    /// `"content"` scan matches seventeen modules about content types and site
+    /// content, and a census that lists everything adjudicates nothing.
+    ///
+    /// Stated bound: both clauses are source-text greps over a single line.
+    /// EMBED's `payload.hash` pointers, and any pointer spelled across two
+    /// lines, are classified by their module by hand below.
     #[test]
     fn every_module_that_encodes_a_blob_pointer_is_classified() {
         const FILES: &[(&str, &str)] = &[
             ("src/file_offer.rs", "offers (OFFER_TYPE) and the manifest kept files reuse (KEPT_TYPE)"),
             ("src/apps/workspace.rs", "workspace files (FILE_TYPE)"),
+            ("src/person_files.rs", "the person's files — APP-CONVENTION-FILES F-2 (person_files::FILE_TYPE)"),
         ];
         const NOT_FILES: &[(&str, &str)] = &[
             ("src/share.rs", "a share POINTS AT a file or prefix; the file is its offer"),
@@ -478,14 +562,18 @@ mod tests {
                     let code = text
                         .lines()
                         .filter(|l| !l.trim_start().starts_with("//"))
-                        .any(|l| l.contains("\"blob\""));
+                        // Clause 1: the `blob` key. Clause 2: the convention's
+                        // `content` key, narrowed to a line that also hands a
+                        // hash over as bytes — see the doc above for why the
+                        // bare key is not the trigger.
+                        .any(|l| l.contains("\"blob\"") || (l.contains("\"content\"") && l.contains("to_bytes()")));
                     if code {
                         found.push(path.to_string_lossy().replace('\\', "/"));
                     }
                 }
             }
         }
-        assert!(found.len() >= 2, "anti-vacuity: the scan found {found:?}");
+        assert!(found.len() >= 3, "anti-vacuity: the scan found {found:?}");
         let classified: Vec<&str> = FILES.iter().chain(NOT_FILES).map(|(p, _)| *p).collect();
         let missing: Vec<_> = found.iter().filter(|p| !classified.contains(&p.as_str())).collect();
         assert!(

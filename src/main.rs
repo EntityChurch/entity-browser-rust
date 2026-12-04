@@ -55,6 +55,12 @@ mod peer_supersession;
 mod content_site;
 mod peer_auth;
 mod backend_auth;
+// ⭐⭐ **A device waiting to be authorized is VISIBLE, wherever you are**
+// (`B-107` step 3). The cadence used to live in System Overview's `render_dom`,
+// so the one surface that could tell a person about a refused device only asked
+// the question while somebody was looking at it — and the cold boot does not
+// open that window. App-lifetime now, with its own subscription (`D27`).
+mod device_authorizations;
 #[cfg(target_arch = "wasm32")]
 mod dom;
 // Owned, arm-agnostic dispatch handle for spawned multi-step L1 flows (the
@@ -70,6 +76,13 @@ mod event_log_writer;
 mod file_offer;
 mod kept_files;
 mod user_files;
+// ⭐⭐ `APP-CONVENTION-FILES`' records — **the person's files at the address the
+// convention gives them** (`B-106` step 1): `files/{id}/` with its label record
+// inside the prefix, so a folder has an **identity** two of the person's devices
+// can hold between them. Written BESIDE `user_files` and `kept_files`; nothing
+// is moved, because a migration moves a person's bytes (`R8`) and is its own
+// increment with its own read-back gate.
+mod person_files;
 mod file_kinds;
 // ⭐ The directory noun over the five places (`B-83`) — pure, derived, and the
 // thing `dom::files` renders instead of a flat row list. Folders live INSIDE a
@@ -84,6 +97,7 @@ mod file_tree;
 #[allow(dead_code)]
 mod local_files;
 mod revision_probe;
+mod share_probe;
 mod monitor;
 // A file crossing an app sandbox, host side: the `x-file` verb pair, opt-in per
 // app via the catalog's `x-files`, landing as a `file_offer`. A local extension
@@ -160,6 +174,11 @@ mod feed_fetch;
 // a removal would unbind — which is what `FEED-R21`'s UI obligation needs.
 mod feed_body;
 mod feed_compose;
+// ⭐⭐ **Is my feed public** — the ONE place that answers it (from the share set,
+// never a second boolean) and the one place that applies the default, once
+// (`B-110`). Since `I-1` a peer following another peer's feed got 403 and no
+// product act authored the grant; this is the act.
+mod feed_disclosure;
 // Who this profile follows — `app/feed/follow` in a flat, APP-scoped registry.
 // App-scoped and not window-scoped on purpose: two Feed windows must agree, and
 // closing one must not unfollow anybody.

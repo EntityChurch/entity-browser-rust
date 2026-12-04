@@ -1408,6 +1408,7 @@ dependencies = [
  "entity-entity",
  "entity-handler",
  "entity-hash",
+ "entity-protocol",
  "entity-quorum",
  "entity-store",
  "entity-types",

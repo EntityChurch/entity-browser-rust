@@ -23,6 +23,7 @@ pub mod games;
 pub mod execute_console;
 pub mod file_transfer;
 pub mod key_manager;
+pub mod sharing;
 pub mod files;
 pub mod knowledge_base;
 pub mod peer_connections;

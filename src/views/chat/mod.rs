@@ -57,6 +57,39 @@ impl ChatWindow {
     fn bind_one_to_one(&mut self, peers: &Peers, other: &str) -> Vec<String> {
         let conversation_id = model::wellknown_one_to_one_id(&self.peer_id, other);
         let participants = vec![self.peer_id.clone(), other.to_string()];
+        // ⭐⭐ **Talking to somebody grants them read of our side of the room**
+        // — and before this nothing in the product authored it, so chat between
+        // two peers was dark under enforcement in both directions
+        // (`403 capability_denied` on `system/subscription:subscribe`, four
+        // gates, measured at the `I-1` bump).
+        //
+        // A conversation is **two shares, one each way**: each side publishes
+        // *you may read and watch the messages I write here* over its own
+        // messages prefix. The grant itself is the reconcile's
+        // (`share::ShareSync`) — this is a write, which is all a publish is.
+        //
+        // ⚠ **`bind` is the authoring moment, and it is deliberately not
+        // `send`.** A person who opens a conversation and types nothing has
+        // still said *I am talking to you*, and the other side's delivery
+        // pipeline starts polling and subscribing at bind, not at the first
+        // message.
+        //
+        // ⚠⚠ **An already-open connection does not see it.**
+        // `assemble_inbound_grants` unions the matched policy entry at
+        // **authenticate** time, so a peer connected before this write needs a
+        // re-handshake. That is a product behaviour, not a test artefact —
+        // `B-104`.
+        if let Some(writer) = peers.writer_handle_for(&self.peer_id) {
+            let share = crate::share::Share::conversation(
+                &self.peer_id,
+                &conversation_id,
+                other,
+                crate::share::now_epoch_ms(),
+            );
+            if let Err(e) = crate::share::publish_share(&writer, &self.peer_id, &share) {
+                tracing::warn!(error = %e, "conversation share publish failed");
+            }
+        }
         self.model = ChatModel::with_conversation(
             self.peer_id.clone(),
             conversation_id.clone(),

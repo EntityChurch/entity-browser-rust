@@ -544,11 +544,19 @@ pub async fn list_offers(
         resource_opts(&prefix),
     )
     .await?;
-    if listing.status == 404 {
-        return Ok(Vec::new()); // nothing offered yet — not an error
-    }
-    if listing.status != 200 {
-        return Err(format!("offer listing refused: status {}", listing.status));
+    // ⭐ **Through the ONE classifier, so a refusal is not reported as a
+    // status code.** This read has three outcomes a person acts on differently
+    // — *they have nothing offered* (404, an ordinary fact), *they have not
+    // granted me* (403, a permission, and under enforcement the common case),
+    // *their peer faulted* — and until now the second and third were one
+    // string: `offer listing refused: status 403`. `remote_read::classify` is
+    // the single expression of that mapping and `RemoteReadError`'s `Display`
+    // is the sentence; the unreachable arm is `remote_execute`'s, above.
+    match crate::remote_read::classify(listing.status, &prefix) {
+        crate::remote_read::ReadOutcome::Served => {}
+        // Nothing offered yet — not an error.
+        crate::remote_read::ReadOutcome::Absent => return Ok(Vec::new()),
+        crate::remote_read::ReadOutcome::Refused(e) => return Err(e.to_string()),
     }
 
     let mut out = Vec::new();
@@ -587,6 +595,24 @@ pub async fn pull_offer(
     blob: &Hash,
 ) -> Result<Vec<u8>, String> {
     pull_offer_with(dispatch, remote_pid, blob, |_, _| {}).await
+}
+
+/// [`pull_offer`] **in a named namespace** — the same closure walk against a
+/// peer, for bytes that are not an offer.
+///
+/// ⛔ **The namespace is the capability RESOURCE**, not a label: it becomes the
+/// `resource` on the `system/content:get`, so a caller asking in the wrong one
+/// gets a 403 whatever the peer holds. One of the person's folders keeps its
+/// bytes in [`crate::person_files::NAMESPACE`], which is why this exists —
+/// [`pull_offer`] hardcodes the offers namespace and would refuse every file in
+/// a shared folder.
+pub async fn pull_in(
+    dispatch: &DispatchHandle,
+    remote_pid: &str,
+    namespace: &str,
+    blob: &Hash,
+) -> Result<Vec<u8>, String> {
+    walk_closure(dispatch, Holder::Peer(remote_pid), namespace, blob, |_, _| {}).await
 }
 
 /// [`pull_offer`], reporting progress as `(chunks_held, chunks_total)` after
@@ -783,6 +809,47 @@ pub fn read_own_offers(peers: &crate::peers::Peers, peer_id: &str) -> Vec<FileOf
 /// "stop offering", never "delete".
 pub fn withdraw_offer(writer: &crate::writer_handle::WriterHandle, peer_id: &str, offer_id: &str) {
     writer.remove(offer_path(APP_ID, peer_id, offer_id));
+}
+
+/// ⭐ **Stop offering one file, in all three places it is recorded** — the one
+/// expression of the rule, because two surfaces reach it (the File Transfer
+/// window's *stop offering*, and the Sharing window's *take it back*) and a
+/// second spelling is where one of them grows a step and the other does not
+/// (`C15`).
+///
+/// Three removals, and each has its own reason:
+///
+/// 1. **the offer manifest** — the row disappears from every peer's listing;
+/// 2. **the generalized share row** — the removal dirties the shares prefix, so
+///    the reconcile re-authors the policy without it;
+/// 3. **the offer-LIST share, if this was the last offer** (`B-102`) —
+///    otherwise a person who stops offering everything is left holding a public
+///    grant over an empty prefix.
+///
+/// ⚠ **The remaining count excludes `offer_id`**, because step 1's write is
+/// dispatched and this read may still see it. It is a local read of
+/// `offers_prefix`, so on the Worker arm that prefix must be subscribed by a
+/// live surface — both callers are windows that subscribe it (`D27`).
+///
+/// **What none of it does is delete bytes.** Content is hash-addressed and
+/// `handle_get` serves by hash, so a peer holding the content id can still
+/// fetch it. Every surface reaching this says *stop offering*, never *delete*.
+pub fn withdraw_offer_fully(
+    peers: &crate::peers::Peers,
+    writer: &crate::writer_handle::WriterHandle,
+    peer_id: &str,
+    offer_id: &str,
+) {
+    withdraw_offer(writer, peer_id, offer_id);
+    crate::share::withdraw_share(writer, peer_id, offer_id);
+    let remaining = read_own_offers(peers, peer_id)
+        .into_iter()
+        .filter(|o| o.id() != offer_id)
+        .count();
+    if remaining == 0 {
+        let list = crate::share::Share::offer_list(peer_id, crate::share::now_epoch_ms());
+        crate::share::withdraw_share(writer, peer_id, &list.id());
+    }
 }
 
 #[cfg(test)]

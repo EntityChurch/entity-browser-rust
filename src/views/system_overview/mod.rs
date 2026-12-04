@@ -23,6 +23,15 @@ use crate::window::WindowId;
 use crate::window_watch::WindowWatch;
 use model::SystemOverviewModel;
 
+/// ⭐ **This window's durable spawn/lookup key, as ONE expression.**
+///
+/// It was the literal `"System Overview"` at three sites — the `WindowType`'s
+/// `name`, `type_name()`, and the registry's roster — each with a comment
+/// insisting the others match. A fourth caller arrived with `B-107` step 3 (the
+/// pending-device banner, which opens this window), and a key spelled per call
+/// site is a window that silently cannot be opened the day somebody renames it.
+pub const TYPE_NAME: &str = "System Overview"; // i18n-ignore — identity key; display via window.system_overview
+
 /// Re-run the health checks. Raised by the *Problems* card's own button.
 pub const HEALTH_RECHECK_EVENT: &str = "health_recheck";
 /// Apply a remedy. `value` is the remedy's stable key
@@ -113,7 +122,7 @@ impl SystemOverviewWindow {
             // reference still resolves via `window::canonical_window_type` (the
             // back-compat alias). Per-window state keys on the numeric id, not
             // this, so no state was stranded. See TERMINOLOGY-AND-WINDOWS.md.
-            name: "System Overview", // i18n-ignore — identity key; display via window.system_overview
+            name: TYPE_NAME,
             description: "Govern the System peer and System backend: status, authorizations, share, live logs", // i18n-ignore — dead_code
             scope: crate::window::WindowScope::System,
             create: |id, _peer_id, pm| {
@@ -186,12 +195,12 @@ impl SystemOverviewWindow {
 
 impl WindowView for SystemOverviewWindow {
     fn title(&self) -> String {
-        crate::i18n::window_title("System Overview") // i18n-ignore — lookup key, resolves via catalog
+        crate::i18n::window_title(TYPE_NAME)
     }
 
     fn type_name(&self) -> &'static str {
-        // Durable key — must match `window_type().name`. See the note there.
-        "System Overview" // i18n-ignore — stable type identifier, not UI text
+        // Durable key — ONE expression, shared with `window_type().name`.
+        TYPE_NAME
     }
 
     fn peer_id(&self) -> &str {
@@ -345,28 +354,23 @@ impl WindowView for SystemOverviewWindow {
         let overview =
             crate::views::system_peers::model::SystemPeersModel::new().render_output(peers);
 
-        // Reactive device authorizations (no button): while connected and a
-        // backend is present, auto-fire the backend-auth re-read on a throttle.
-        // The read writes the subscribed mirror (which repaints) and dedupes, so
-        // this is quiet when nothing changed. It's also the real S↔B liveness
-        // probe — a stale link surfaces as the read failing, then self-heals on
-        // reconnect. `frame()` drains render-time actions the same frame.
-        if output.connected {
-            if let Some(auth) = &output.authorizations {
-                // Adaptive cadence: fast while a device awaits authorization,
-                // backed off in the steady state (see `due_for_auth_refresh`).
-                if self.model.due_for_auth_refresh(!auth.pending.is_empty()) {
-                    ctx.actions.borrow_mut().push(Action::RefreshBackendAuth {
-                        local_peer_id: auth.manager_pid.clone(),
-                        backend_pid: auth.backend_pid.clone(),
-                    });
-                    // Pending actions drain at the top of the next frame; nudge
-                    // one so the read fires now rather than on the next dirty.
-                    // The throttle prevents this from re-pushing → no loop.
-                    (ctx.repaint)();
-                }
-            }
-        }
+        // ⛔⛔ **THE DEVICE-AUTHORIZATION RE-READ IS NO LONGER FIRED FROM HERE —
+        // `B-107` step 3, 2026-11-10.** It was: a throttled
+        // `Action::RefreshBackendAuth` pushed from this render, on
+        // `due_for_auth_refresh`'s adaptive cadence.
+        //
+        // **That made the poll correct only while somebody was looking at this
+        // window** — and the cold boot does not open it (*Apps / Entity Native
+        // Apps / Apps*). With `B-107`'s enforced default, a device that connects
+        // is refused and the person was never told. A surface that drives the
+        // poll it reads from cannot answer *is anybody waiting* when it is
+        // closed, which is the whole question.
+        //
+        // ⇒ [`crate::device_authorizations::PendingDevices`] owns the cadence
+        // now and the app's update pass calls it every frame. This window still
+        // repaints on the mirror write, through the `backend_auth` prefix watch
+        // its factory installs — the subscription, not the render, is what makes
+        // the card live.
 
         // Run the health checks if one is pending (window-open, or the section's
         // own button). One-shot: the flag is cleared before the spawn, so a

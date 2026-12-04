@@ -100,7 +100,7 @@ pub fn render(container: &Element, output: &FilesOutput, ctx: &DomCtx, inbox: In
         render_import(&wrapper, ctx, inbox);
     }
     if output.place == Place::MyFiles {
-        render_add(&wrapper, ctx, adds.clone());
+        render_add(&wrapper, ctx, adds.clone(), output);
     }
     // A file dropped anywhere on the window lands in My files, whichever place
     // is showing: dropping is the gesture, and making someone switch places
@@ -123,7 +123,28 @@ pub fn render(container: &Element, output: &FilesOutput, ctx: &DomCtx, inbox: In
         util::append(&wrapper, &render_crumbs(output, ctx));
     }
 
-    if output.rows.is_empty() {
+    // ⭐⭐ **Who can see this folder** (`B-9`, F-7) — drawn inside one of the
+    // person's folders and nowhere else, because a *place* is a lens and has no
+    // audience to speak of.
+    if let Some(sharing) = &output.folder_sharing {
+        util::append(&wrapper, &render_folder_sharing(sharing, ctx));
+    }
+
+    // ⛔ **F-8** — a row that does not decode costs that row, and the person is
+    // told. Drawn above the list, because the claim it corrects is about what
+    // the list does *not* show: a person cannot tell an empty folder from a
+    // folder whose listing failed.
+    if !output.unreadable.is_empty() {
+        let names: Vec<&str> = output.unreadable.iter().map(|(path, _)| path.as_str()).collect();
+        let warn = components::error(&crate::i18n::t(
+            "files.unreadable_rows",
+            &[("n", &output.unreadable.len().to_string()), ("names", &names.join(", "))], // i18n-ignore — a separator between file paths
+        ));
+        warn.set_attribute("data-field", "files-unreadable").ok();
+        util::append(&wrapper, &warn);
+    }
+
+    if output.rows.is_empty() && output.folder.folders.is_empty() {
         let empty = components::empty(&crate::i18n::t("files.empty", &[]));
         empty.set_attribute("data-field", "files-empty").ok();
         util::append(&wrapper, &empty);
@@ -153,8 +174,10 @@ pub fn render(container: &Element, output: &FilesOutput, ctx: &DomCtx, inbox: In
 }
 
 /// Bring a file from this device into My files — privately. The drop hint
-/// beside it says the other way in.
-fn render_add(parent: &Element, ctx: &DomCtx, adds: AddInbox) {
+/// beside it says the other way in, and ⭐ *New folder* is beside both
+/// (`B-106`): making a folder is `APP-CONVENTION-FILES` F-1's person act, and
+/// where a picked file lands is *the folder you are looking at*.
+fn render_add(parent: &Element, ctx: &DomCtx, adds: AddInbox, output: &FilesOutput) {
     let row = util::create_element("div");
     row.set_attribute("style", theme::ROW_INLINE).ok();
     let actions = ctx.actions.clone();
@@ -178,6 +201,39 @@ fn render_add(parent: &Element, ctx: &DomCtx, adds: AddInbox) {
             rp();
         },
     );
+    // ⭐ New folder. A folder is only ever made at the TOP of `files/` — F-1 has
+    // folders, and what is inside one is a directory, which nothing attaches to
+    // by identity. So the button is drawn at the root of the place only, rather
+    // than offering an act that would have to mean something different one level
+    // down.
+    if output.cwd.is_empty() {
+        let new_folder = components::button_el(&crate::i18n::t("files.new_folder", &[]), ButtonKind::Small);
+        new_folder.set_attribute("data-field", "files-new-folder").ok();
+        let actions = ctx.actions.clone();
+        let rp = ctx.repaint.clone();
+        let window_id = ctx.window_id;
+        let ask = crate::i18n::t("files.folder_name", &[]);
+        ctx.listen(&new_folder, "click", move |_| {
+            // The engine's own prompt, as `files.confirm_remove` uses its
+            // confirm: a modal of our own is a window-manager feature, and this
+            // act is one line of text.
+            let typed = web_sys::window()
+                .and_then(|w| w.prompt_with_message(&ask).ok())
+                .flatten()
+                .unwrap_or_default();
+            if typed.trim().is_empty() {
+                return;
+            }
+            actions.borrow_mut().push(Action::WindowEvent {
+                window_id,
+                event: files::NEW_FOLDER_EVENT.into(),
+                value: typed,
+            });
+            rp();
+        });
+        util::append(&row, &new_folder);
+    }
+
     let hint = util::create_element("span");
     hint.set_attribute("style", theme::HINT).ok();
     util::set_text(&hint, &crate::i18n::t("files.drop_hint", &[]));
@@ -336,15 +392,25 @@ fn render_crumbs(output: &FilesOutput, ctx: &DomCtx) -> Element {
         util::set_text(&sep, "/"); // i18n-ignore — a path separator, not prose
         util::append(&row, &sep);
 
+        // ⭐ `B-106`: one of the person's folders is addressed by its **id**, so
+        // the crumb for it reads the label. Everything else is a path segment
+        // and is its own name.
+        let shown: &str = output
+            .folder_labels
+            .iter()
+            .find(|(id, _)| id == segment)
+            .map(|(_, label)| label.as_str())
+            .unwrap_or(segment);
+
         // The last crumb is where we already are: a label, not a button. A
         // control that does nothing is worse than no control.
         if i + 1 == segments.len() {
             let here = util::create_element("span");
             here.set_attribute("data-field", "files-crumb-here").ok();
-            util::set_text(&here, segment);
+            util::set_text(&here, shown);
             util::append(&row, &here);
         } else {
-            let b = components::button_el(segment, ButtonKind::Small);
+            let b = components::button_el(shown, ButtonKind::Small);
             b.set_attribute("data-field", "files-crumb").ok();
             b.set_attribute("data-crumb-path", &walked).ok();
             ctx.on_window_event(&b, "click", files::FOLDER_EVENT, &walked);
@@ -352,6 +418,86 @@ fn render_crumbs(output: &FilesOutput, ctx: &DomCtx) -> Element {
         }
     }
     row
+}
+
+/// ⭐⭐ **Who can see this folder, and the two acts that change it** (`B-9`'s
+/// rule in product form: the folder is a place, the **grant** is the authority).
+///
+/// ⛔ **It says what is true, in a person's words, and it never says
+/// *private*.** The sentence for an unshared folder is *"only this device can
+/// see this folder"* — a claim about *this* device, which is the thing we know.
+/// *Private* would be a claim about everybody else, and `§4.2a` forbids a
+/// surface making one (`AP81`: a disclosure surface shows what the host
+/// granted).
+fn render_folder_sharing(
+    sharing: &crate::views::files::output::FolderSharing,
+    ctx: &DomCtx,
+) -> Element {
+    // `components::card` — the ONE way this repo draws "a group of related
+    // controls" (S2), so this panel cannot float between the other cards with
+    // its own border.
+    let box_el = components::card("");
+    let _ = box_el.set_attribute("data-field", "files-folder-sharing");
+    let _ = box_el.set_attribute("data-folder-id", &sharing.folder_id);
+    let _ = box_el.set_attribute("data-shared-count", &sharing.shared_with.len().to_string());
+
+    if sharing.shared_with.is_empty() {
+        let line = util::create_element("p");
+        line.set_attribute("style", theme::HINT).ok();
+        let _ = line.set_attribute("data-field", "files-shared-with-nobody");
+        util::set_text(&line, &crate::i18n::t("files.shared_with_nobody", &[]));
+        util::append(&box_el, &line);
+    } else {
+        let head = util::create_element("p");
+        head.set_attribute("style", theme::HINT).ok();
+        util::set_text(&head, &crate::i18n::t("files.shared_with", &[]));
+        util::append(&box_el, &head);
+        for (pid, name) in &sharing.shared_with {
+            let row = util::create_element("div");
+            row.set_attribute("style", theme::ROW_INLINE).ok();
+            let _ = row.set_attribute("data-field", "files-shared-with-row");
+            let _ = row.set_attribute("data-peer", pid);
+            let who = util::create_element("span");
+            util::set_text(&who, name);
+            util::append(&row, &who);
+            // *Stop sharing* — the same word the Sharing window uses for the
+            // same act on the same record, because they are one act.
+            let stop = components::button_el(
+                &crate::i18n::t("sharing.stop_sharing", &[]),
+                ButtonKind::Destructive,
+            );
+            let _ = stop.set_attribute("data-field", "files-stop-sharing");
+            ctx.on_window_event(&stop, "click", files::SHARE_FOLDER_EVENT, &format!("drop|{pid}"));
+            util::append(&row, &stop);
+            util::append(&box_el, &row);
+        }
+    }
+
+    // The act. No candidates means nobody to offer it to, and a picker with no
+    // options plus a button that cannot work is the dead-control disease.
+    if !sharing.candidates.is_empty() {
+        let row = util::create_element("div");
+        row.set_attribute("style", theme::ROW_INLINE).ok();
+        let options: Vec<(&str, &str)> =
+            sharing.candidates.iter().map(|(pid, name)| (pid.as_str(), name.as_str())).collect();
+        let picker = components::select(ctx, &options, &sharing.selected, files::SHARE_TARGET_EVENT);
+        let _ = picker.set_attribute("data-field", "files-share-target");
+        util::append(&row, &components::field(&crate::i18n::t("files.share_with", &[]), "", &picker));
+        let share = components::button_el(&crate::i18n::t("files.share_folder", &[]), ButtonKind::Primary);
+        let _ = share.set_attribute("data-field", "files-share-folder");
+        // ⚠ The value carries the peer the picker is pointing at **as rendered**
+        // — so a press acts on what the person is looking at, not on a selection
+        // the window might have recomputed since.
+        ctx.on_window_event(
+            &share,
+            "click",
+            files::SHARE_FOLDER_EVENT,
+            &format!("add|{}", sharing.selected),
+        );
+        util::append(&row, &share);
+        util::append(&box_el, &row);
+    }
+    box_el
 }
 
 /// A sub-folder, as a row in the same table as the files — one list, so a
@@ -365,7 +511,9 @@ fn render_folder_row(folder: &crate::file_tree::Folder, ctx: &DomCtx) -> Element
     // tells a person how many things are somewhere by putting the number after
     // the name, so a folder doing it differently would be two ways to say one
     // thing (S-series).
-    let label = format!("{FOLDER_GLYPH} {} {}", folder.name, folder.file_count()); // i18n-ignore — a glyph, a folder's own name and a count, in the `filter_chip` form
+    // ⭐ `shown()` and not `name`: one of the person's folders is keyed by its
+    // opaque id and read by its label (`B-106`, `file_tree::Folder::label`).
+    let label = format!("{FOLDER_GLYPH} {} {}", folder.shown(), folder.file_count()); // i18n-ignore — a glyph, a folder's own name and a count, in the `filter_chip` form
     let open = components::button_el(&label, ButtonKind::Small);
     open.set_attribute("data-field", "files-folder").ok();
     open.set_attribute("data-folder-path", &folder.path).ok();
@@ -456,6 +604,32 @@ fn action_button(action: FileAction, row: &FileRow, output: &FilesOutput, ctx: &
             &b,
             "click",
             Action::SaveKeptFile { peer_id, file_id: blob_hex.clone(), filename: name, store: PrivateStore::MyFiles },
+        ),
+        // ⭐ `B-106` — a file in one of the person's folders, with **no new
+        // action**: its bytes are in the same `system/content` namespace
+        // `PrivateStore::MyFiles` already reads (`person_files::NAMESPACE` IS
+        // `user_files::NAMESPACE`), so the two existing verbs reach it. The
+        // pointer rides the row rather than the ref, because this file is keyed
+        // by its name (F-2) and not by its blob.
+        (FileAction::SaveToDevice, FileRef::InFolder { .. }) => ctx.on_action(
+            &b,
+            "click",
+            Action::SaveKeptFile {
+                peer_id,
+                file_id: row.blob_hex.clone()?,
+                filename: name,
+                store: PrivateStore::MyFiles,
+            },
+        ),
+        (FileAction::OfferToPeers, FileRef::InFolder { .. }) => ctx.on_action(
+            &b,
+            "click",
+            Action::OfferKeptFile {
+                peer_id,
+                file_id: row.blob_hex.clone()?,
+                filename: name,
+                store: PrivateStore::MyFiles,
+            },
         ),
         (FileAction::SaveToDevice, FileRef::Offer { blob_hex }) => ctx.on_action(
             &b,

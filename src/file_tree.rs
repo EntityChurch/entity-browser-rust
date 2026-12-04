@@ -67,7 +67,23 @@ use crate::file_kinds::{FileRef, FileRow, Place};
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Folder {
     /// This folder's own name — empty for the root of a place.
+    ///
+    /// ⚠ **The name is the ADDRESS**: it is the path segment [`Folder::at`]
+    /// resolves and a crumb navigates to. For a derived folder it is a path
+    /// segment a file's own path supplied; for one of the person's folders it is
+    /// the **folder id** (`APP-CONVENTION-FILES` F-1), and what a person reads
+    /// is [`Folder::label`].
     pub name: String,
+    /// ⭐ What to SHOW for this folder, when that is not its name.
+    ///
+    /// ⛔ **Why the two are separate, and it is F-1's own argument.** A label is
+    /// the person's word and may change; an id is what every attachment binds
+    /// to. If a surface navigated by label, a rename would move every path
+    /// under the folder and two folders a person called the same thing would
+    /// merge into one row. So the tree keys on the id and the renderer reads
+    /// this — `None` means *the name is the label*, which is every derived
+    /// folder.
+    pub label: Option<String>,
     /// `"/"`-joined path from the place root, no leading or trailing slash.
     /// Empty for the root.
     pub path: String,
@@ -113,6 +129,44 @@ impl Folder {
     pub fn is_empty(&self) -> bool {
         self.file_count() == 0
     }
+
+    /// What a person reads for this folder — its label if it has one, else its
+    /// name. One expression, so a row, a crumb and an export cannot disagree
+    /// about what a folder is called.
+    pub fn shown(&self) -> &str {
+        self.label.as_deref().unwrap_or(&self.name)
+    }
+}
+
+/// ⭐⭐ **Put the person's folders in a place's tree, keyed by id and carrying
+/// their labels** (`B-106` step 2).
+///
+/// Two things no row-derived tree can do:
+///
+/// 1. **An empty folder exists.** A folder with a label record and no files is
+///    the first of `APP-CONVENTION-FILES` §4's six configurations — *notes kept
+///    in the system, no disk anywhere* — and a tree built only from file rows
+///    would not show it, so a person who makes a folder would watch nothing
+///    happen.
+/// 2. **A label is not a path.** The rows address the folder by its id (F-1), so
+///    the tree's segment is the id; this is where the label arrives, on the
+///    root's immediate children only, because that is the one level at which a
+///    folder is one of the person's.
+pub fn label_folders(root: &mut Folder, folders: &[(String, String)]) {
+    for (id, label) in folders {
+        let idx = match root.folders.iter().position(|f| &f.name == id) {
+            Some(i) => i,
+            None => {
+                root.folders.push(Folder { name: id.clone(), path: id.clone(), ..Default::default() });
+                root.folders.len() - 1
+            }
+        };
+        root.folders[idx].label = Some(label.clone());
+    }
+    // The same order the rest of this module keeps — by what a person reads, so
+    // a labelled folder sorts where its label puts it and not where its
+    // (opaque, random) id would.
+    root.folders.sort_by(|a, b| a.shown().cmp(b.shown()));
 }
 
 /// The path a row occupies **within its place** — *the file's own path*, and
@@ -152,6 +206,13 @@ impl Folder {
 /// ⚠ Returns the *full* path including the file's own name, `"/"`-separated.
 pub fn path_of(row: &FileRow) -> String {
     match &row.file {
+        // ⭐ `B-106`: the person's own folder structure, stored. `{folder id}/`
+        // then the file's path inside the folder — which is the SAME rule as
+        // the arm below it (*a folder exists when a file's own path says so*),
+        // because under `APP-CONVENTION-FILES` the folder prefix IS part of the
+        // file's path. ⛔ The segment is the **id**, never the label: see
+        // `Folder::label`.
+        FileRef::InFolder { folder, rel } => format!("{folder}/{rel}"),
         // ⭐ The only stored nesting in the model: `path` is relative to the
         // app's workspace and may contain `/`. The app it belongs to stays in
         // `owner`, where it already was.
@@ -294,6 +355,7 @@ mod tests {
             size,
             owner: format!("{set}/{app}"),
             when_ms: None,
+            blob_hex: None,
             file: FileRef::Work {
                 set: set.to_string(),
                 app: app.to_string(),
@@ -308,6 +370,7 @@ mod tests {
             size,
             owner: String::new(),
             when_ms: None,
+            blob_hex: None,
             file: FileRef::Mine { blob_hex: format!("{name}-hash") },
         }
     }
@@ -318,6 +381,7 @@ mod tests {
             size: 1,
             owner: app.to_string(),
             when_ms: None,
+            blob_hex: None,
             file: FileRef::Kept {
                 set: set.to_string(),
                 app: app.to_string(),
@@ -389,6 +453,47 @@ mod tests {
     /// `[data-field="files-row"][data-file-name="probe-out.txt"]` at the root of
     /// that place.
     #[test]
+    /// ⭐⭐ **`B-106` step 2 — `label_folders` does the two things a row-derived
+    /// tree cannot**: it makes an EMPTY folder exist, and it separates the
+    /// address (the id) from what a person reads (the label).
+    #[test]
+    fn the_persons_folders_are_keyed_by_id_read_by_label_and_exist_while_empty() {
+        let in_folder = |folder: &str, rel: &str, size: u64| FileRow {
+            name: rel.rsplit('/').next().unwrap_or(rel).to_string(),
+            size,
+            owner: String::new(),
+            when_ms: None,
+            blob_hex: Some("00ab".into()),
+            file: FileRef::InFolder { folder: folder.into(), rel: rel.into() },
+        };
+        let rows = vec![in_folder("f1", "notes.md", 2), in_folder("f1", "trip/b.txt", 3), mine("legacy.txt", 1)];
+        let mut root = folder_of(&rows, Place::MyFiles);
+        // Before labelling: the folder is there under its ID, and nothing says
+        // what to call it.
+        assert_eq!(root.folders.len(), 1);
+        assert_eq!(root.folders[0].name, "f1");
+        assert_eq!(root.folders[0].shown(), "f1", "an unlabelled folder shows its id (F-1)");
+        assert_eq!(root.files.len(), 1, "the legacy flat row is beside it, at the root");
+
+        label_folders(&mut root, &[("f1".into(), "Zebra".into()), ("f2".into(), "Alps".into())]);
+        // `f2` has no rows at all and exists anyway — §4's first configuration.
+        assert_eq!(root.folders.len(), 2);
+        let shown: Vec<&str> = root.folders.iter().map(|f| f.shown()).collect();
+        assert_eq!(shown, ["Alps", "Zebra"], "folders sort by what a person READS, not by an opaque id");
+        let f2 = root.folders.iter().find(|f| f.name == "f2").expect("the empty folder exists");
+        assert_eq!(f2.path, "f2", "…and is navigable, by its id");
+        assert_eq!(f2.file_count(), 0);
+        // ⛔ Navigation is by the id, never the label: a rename must not move a
+        // path (F-1), so `at("Zebra")` must NOT resolve.
+        assert!(root.at("f1").is_some());
+        assert!(root.at("Zebra").is_none(), "the tree resolved a LABEL as a path segment");
+        assert_eq!(root.at("f1/trip").map(|f| f.file_count()), Some(1));
+        // Labelling twice is the same answer — a re-render does not duplicate.
+        label_folders(&mut root, &[("f1".into(), "Zebra".into()), ("f2".into(), "Alps".into())]);
+        assert_eq!(root.folders.len(), 2);
+    }
+
+    #[test]
     fn a_place_whose_files_have_no_path_stays_exactly_as_flat_as_it_was() {
         let rows = vec![
             kept("apps", "file-probe", "probe-out.txt"),
@@ -400,6 +505,7 @@ mod tests {
                 size: 10,
                 owner: "games/chess".into(),
                 when_ms: None,
+                blob_hex: None,
                 file: FileRef::Save { set: "games".into(), id: "chess".into() },
             },
             FileRow {
@@ -407,6 +513,7 @@ mod tests {
                 size: 1,
                 owner: String::new(),
                 when_ms: None,
+                blob_hex: None,
                 file: FileRef::Offer { blob_hex: "abc".into() },
             },
         ];

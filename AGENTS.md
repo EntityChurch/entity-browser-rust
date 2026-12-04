@@ -54,27 +54,35 @@ D12–D16 here are ours, earned on our own bugs.
   prefix. ⚠ The converse is half the rule: an uncovered read is **not** automatically a
   defect); candidates at D17, D18, D22. **Every entry carries its own ratification terms,
   enforcement points and converse — read the entry, never this line.** The per-diff review
-  questions (nine + 5b), anti-pattern catalog AP1–AP86 (AP54–AP56 here; AP57–AP86 in the
+  questions (nine + 5b), anti-pattern catalog AP1–AP94 (AP54–AP56 here; AP57–AP94 in the
   charter — **AP74**: a cutover's new shape must express every old declaration
   **and what the HOST derived from them**; **AP75**: slicing a `&str` at a *computed* offset panics
   on the first multi-byte char; **AP76**: a capability is denied only when EVERY mechanism
   delivering it is; **AP77**: a check keyed on an IDENTIFIER goes blind when it moves and prints
   like a clean run — derive the population; **AP78**: adding a dimension to a cached thing — count
   the keys that cover it; **AP79**: a pure decision inside an arm `cfg` is one no native gate
-  covers — move the code, not the test; **AP80**: a distinction carried in DATA is enforced only
-  where it is READ, so its two *writers* are interchangeable and a fixture names the wrong party;
+  covers — move the code, not the test; **AP80**: a distinction carried in DATA is enforced
+  only where it is READ, so its two *writers* are interchangeable;
   **AP81**: a disclosure surface shows what the host GRANTED, never what the publisher DECLARED;
   **AP82**: N parallel booleans for one fact — take the FACT, or a swapped pair compiles and no
-  gate sees it; **AP83**: a surface that COUNTS and one that SHOWS must agree, and building the
-  first is how you learn the second was wrong; **AP84**: a hierarchy derived from an IDENTIFIER's
-  structure shows the system's addressing and calls it a person's folders; a row wanting it as
-  STORAGE reads as done; **AP85**: a count is only as good as the READ that produced it — a read
-  blind on one arm reports the subject as broken, and a control on the write path does not cover
-  it; **AP86**: a fixture that adds rows moves every COMPUTED default after it,
-  in other tests too — make it opt-in at the navigation that needs it; **AP87**: a one-sentence ask
-  with TWO hypotheses in it gets routed as the wrong one — if either is a defect of OURS, run the
-  reading that separates them first, and put a cross-arm fact in the memory file, not only at the
-  call site that earned it).
+  gate sees it; **AP83**: a surface that COUNTS and one that SHOWS must agree;
+  **AP84**: a hierarchy derived from an
+  IDENTIFIER's structure shows the system's addressing as a person's folders; **AP85**: a count is only
+  as good as the READ that produced it — a read blind on one arm reports the subject as broken;
+  **AP86**: a fixture that adds rows moves every COMPUTED default after it, elsewhere too; **AP87**: a one-sentence ask with TWO
+  hypotheses gets routed as the wrong one — run the reading that separates them first; **AP88**: a rule about how a value is PARTITIONED is invisible
+  to every assertion about its contents, so assert the COUNT and name what it buys; **AP89**: a doc
+  comment is an enforcement point with no COMPILER — discharging a deferral includes DELETING the
+  sentence that recorded it; **AP90**: a knob only a CONTAINER reads, that the only launcher does
+  not forward, does not exist; **AP91**: a safety predicate borrowed from a NEIGHBOURING domain is
+  stricter than the kernel's, and over-refusing breaks replication as under-refusing does —
+  assert what it ADMITS; **AP92**: a surface that drives the POLL it reads from is correct
+  only while somebody is looking at it, and the replacement owes `D27` a subscription of its own;
+  **AP93**: a grant's resources are DERIVED from its subject — a constant is right until there are
+  two subjects, and a partial grant fails on the second half of a two-step read, where it reads as
+  corruption rather than as permission; **AP94**: *end to end* sourced from a GATE is a claim about
+  the MODULE — grep the non-test caller before writing the sentence, and report the SCENARIO
+  ladder, not the rule ladder).
 - **Doctrines** (Feature/Audit procedures — the *how*):
   `docs/architecture/specs/DOCTRINES-BROWSER-SUBSTRATE.md` — open the Feature
   Development Doctrine (F0–F8) for "build X", the Audit Doctrine (A0–A12) for "Y is broken".
@@ -128,7 +136,7 @@ make serve         # serve dist/ on :8081 (plain browser, no Tauri). Every serve
                    # goes through `tools/cors-serve.py`, never `python3 -m http.server`
 make build-serve   # build OPTIMIZED release THEN serve :8081 (serve does NOT rebuild)
 make pair-serve    # build-serve with THIS machine's signaling node BAKED IN — a browser
-                   # that merely loads http://<this-ip>:8081 is already paired
+                   # that merely loads http://<this-ip>:8081 is paired
 make tauri-run     # build WASM + Tauri, launch with stdout logs (active desktop path)
 make host-run      # build in the container, run the binary natively (needs webkit2gtk)
 make e2e-grid      # FRESH Selenium node, correctly configured (shm 2g). Run this FIRST.
@@ -137,18 +145,16 @@ make e2e-phases    # list the e2e test names + phase labels the filters accept
 make noscript-check # the apex as a NO-JS agent sees it (crawler/text browser). Needs the
                    # same Selenium grid — do NOT run it beside e2e-worker
 make csp-probe     # is an app frame's network policy ENFORCED? Two engines + a CONTROL arm
-                   # (an unpoliced frame must reach the ungranted origin, or the run is
-                   # INCONCLUSIVE=2). Needs the grid; never beside e2e-worker.
+                   # (else INCONCLUSIVE=2). Needs the grid; never beside e2e-worker.
 make e2e-webrtc-*  # ELEVEN two-browser §6.5 targets, one per leg. Some exit
-                   # **2 = INCONCLUSIVE**, which is not a pass. `make help` names them;
-                   # the Makefile header says what each PROVES; which one answers your
+                   # **2 = INCONCLUSIVE**, which is not a pass. Which one answers your
                    # question: memory/connectivity-webrtc-and-liveness.
 make e2e-federation        # publisher, app origin and browser as three separate hosts
 make crossimpl-go          # OUR reader vs core-go's LIVE publisher, two hosts
 make crossimpl-wb-feed-live # a browser DIALS an entity-workbench-go peer and reads
-                   # its LIVE tree — not bytes somebody published. Needs `go` on the host.
-                   # ⚠ PIN THE COUNTERPART'S KERNEL: XI_CORE_GO_REF=<ref> — their app's
-                   # named ref is HALF a posture (memory/cross-repo-routing-and-claims).
+                   # its LIVE tree, not published bytes. Needs `go` on the host.
+                   # ⚠ PIN THEIR KERNEL: XI_CORE_GO_REF=<ref> — their app's named ref is
+                   # HALF a posture (memory/cross-repo-routing-and-claims).
 make dist          # RELEASE installers for THIS host → artifacts/ (ADR-0023 Mode 1)
 make dist-web      # the browser SPA as a release tarball → artifacts/
 make dist-native   # = make dist NATIVE=1 (host toolchain instead of the container)
@@ -156,11 +162,10 @@ make dist DIST_OS=windows XWIN_ACCEPT_LICENSE=1   # Windows installer, FROM LINU
 make site          # emit content sites (this was `make publish`; `publish` is reserved)
 make site-dist     # the UPLOADABLE production web tree → dist-site/ (SPA + content + apps
                    # + deployment config). `make site` alone is the CONTENT HALF ONLY.
-                   # REFUSES on a dirty tree before it builds; CORE_RUST_REF=<ref> pins
-                   # the kernel and ALLOW_DIRTY=1 waives only dirt (memory/build-and-release).
-make build-pair    # which two commits is this build made of — and is dist/ actually
-                   # made of them? **BRACKET EVERY MEASUREMENT CAMPAIGN WITH IT**
-                   # (why, and the false regression that earned it: memory/build-and-release).
+                   # REFUSES on a dirty tree (memory/build-and-release for the knobs).
+make build-pair    # which two commits is this build made of — and is dist/ made of
+                   # them? **BRACKET EVERY MEASUREMENT CAMPAIGN WITH IT** (why, and the
+                   # false regression that earned it: memory/build-and-release).
 make registry BIND='--bind=NAME=PEER_ID@ORIGIN'   # publish a NAME REGISTRY + verify it
 make federation    # the whole chain locally: N domains + a registry → dist-federation/
 ```
@@ -181,18 +186,15 @@ false regression. The headless spelling is `env -u WAYLAND_DISPLAY -u DISPLAY ma
 
 ### Build-time knobs
 
-- **Knowledge Base is opt-in** — default builds embed 0 docs. `KB_DOCS_ROOT=..`
-  (workspace parent) or `=docs` (this crate); optional `KB_DOCS_MAX_AGE_DAYS` /
-  `KB_DOCS_MAX_BYTES`. The build prints the embedded count.
-- **`ENTITY_STARTUP_SURFACE`** (`build.rs` → `session_config::boot_default`) bakes the
-  cold-boot **surface axis** only: `chrome` (default) / `site` / `window`, with
-  `ENTITY_STARTUP_WINDOW_TYPE` naming the type when `surface=window`. A typo fails the
-  build; it only seeds the absent-config case (a persisted config always wins on a warm
-  boot). The build prints `startup surface: X`. The granular posture (`site_mode`,
-  `peer_creation_enabled`, locked kiosk) is a per-domain `/entity-deployment.json`
-  concern, **not** a build knob. (`ENTITY_PROFILE` is gone; setting it does nothing.)
-- **Never set `KB_DOCS_ROOT` or `ENTITY_STARTUP_SURFACE` for `make e2e-worker`** — the
-  e2e expects the default `chrome` cold-boot path and zero embedded docs.
+- **Knowledge Base is opt-in** — default builds embed 0 docs. `KB_DOCS_ROOT=..` (workspace parent)
+  or `=docs`; optional `KB_DOCS_MAX_AGE_DAYS` / `KB_DOCS_MAX_BYTES`. The build prints the count.
+- **`ENTITY_STARTUP_SURFACE`** (`build.rs` → `session_config::boot_default`) bakes the cold-boot
+  **surface axis** only: `chrome` (default) / `site` / `window` (+ `ENTITY_STARTUP_WINDOW_TYPE`). A
+  typo fails the build; it seeds only the absent-config case, so a persisted config wins on a warm
+  boot. The granular posture (`site_mode`, `peer_creation_enabled`, locked kiosk) is a per-domain
+  `/entity-deployment.json` concern, **not** a build knob. (`ENTITY_PROFILE` is gone and does
+  nothing.)
+- **Never set either for `make e2e-worker`** — it expects `chrome` and zero embedded docs.
 
 ## The earned-lesson ledger — `docs/agents/memory/`
 
@@ -210,7 +212,7 @@ verbatim and the dates are unchanged.
 | [`caching-and-foreign-bytes`](docs/agents/memory/caching-and-foreign-bytes.md) | store, refresh or re-encode bytes somebody else authored |
 | [`deployment-ownership-and-succession`](docs/agents/memory/deployment-ownership-and-succession.md) | touch `/entity-deployment.json`, a home site, an origin registry, or a re-key |
 | [`windows-state-and-hydration`](docs/agents/memory/windows-state-and-hydration.md) | add a window, persist window state, or read the tree at construction |
-| [`peers-arms-and-storage`](docs/agents/memory/peers-arms-and-storage.md) | write across the Direct/Worker split, or encode an entity's `data` |
+| [`peers-arms-and-storage`](docs/agents/memory/peers-arms-and-storage.md) | write across the Direct/Worker split, **author or read a cross-peer GRANT**, or encode an entity's `data` |
 | [`connectivity-webrtc-and-liveness`](docs/agents/memory/connectivity-webrtc-and-liveness.md) | touch signaling, WebRTC establishment, keepalive or peer liveness |
 | [`desktop-tauri`](docs/agents/memory/desktop-tauri.md) | change the desktop shell, its app server, or a service default |
 | [`containers-and-the-host`](docs/agents/memory/containers-and-the-host.md) | change a `make` target's containerization, a serve path, or a host requirement |
@@ -270,18 +272,21 @@ new area file, not for an appendix here.
 - `reach_keeper.rs` — standing intent to be reachable to a met peer; the §6.5 mutual-attempt half.
 - `file_offer.rs` — the browser as the **serving** side of a file transfer
   (`system/content` + an offer manifest); shell verbs `offer`/`offers`/`pull`.
-- `file_kinds.rs` + `user_files.rs` + `kept_files.rs` — the File Manager's model. **Its *private* vs *shared* is a
-  second permission system (AP57)** — three types with one body, three content namespaces, sharing by copy — and is
-  being unwound onto grants (`BACKLOG.md` B-9, `AUDIT-2026-09-14-d-…`). Do not add a type, a namespace or a prefix to
-  decide who may read a file.
-- `boot_diagnostics.rs` — the routing mirror (`entity_routing_mirror` in localStorage): what
-  publisher this profile is pointed at, when, and by which build. **A contract with the L1
-  recovery console in `index.html`, checked by no compiler — grep both together.** It exists
-  because the authoritative value is a CBOR entity in the tree and the BIOS cannot decode one
-  by design. Rewritten every boot; nothing branches on it; no secrets.
-- `frame_wedge.rs` — the `FRAME SKIP` wedge reporter: the app running but not painting. Pure
-  decision here, record + banner in `index.html` (`__ENTITY_REPORT_WEDGE__`, `entity_last_wedge`).
-  **A second uncompiled two-file contract — grep both together**, like the routing mirror above.
+- ⭐ `person_files.rs` — **the person's files at the convention's address** (`APP-CONVENTION-FILES`:
+  `files/{id}/` + `.folder`, `B-106`). The records, the id, F-2/F-3/F-4/F-8. Written BESIDE the two
+  below; nothing is migrated yet.
+- `file_kinds.rs` + `user_files.rs` + `kept_files.rs` — the File Manager's legacy model. **Its
+  *private* vs *shared* is a second permission system (AP57)** — three types with one body, three
+  content namespaces, sharing by copy — being unwound onto grants (`B-9`, `AUDIT-2026-09-14-d-…`).
+  Do not add a type, a namespace or a prefix to decide who may read a file.
+- `feed_disclosure.rs` — *is my feed public* (`B-110`): derived from the share set, never a second
+  boolean, with a one-shot marker so a default cannot overrule the person.
+- `device_authorizations.rs` — *is a device waiting to be authorized* (`B-107`, `AP92`): app-wide,
+  not a window's render, with its own subscription.
+- ⛔ `boot_diagnostics.rs` (the routing mirror, `entity_routing_mirror`) and `frame_wedge.rs` (the
+  `FRAME SKIP` reporter) — **two contracts with the L1 recovery console in `index.html` that no
+  compiler checks. Grep both files together before touching either.** Each module's own doc carries
+  why it exists and what the BIOS can and cannot decode.
 - `parcel.rs` + `desk.rs` — the windowing model: slots, and who is in them. Pure.
 - `window_watch.rs`, `dom/theme.rs`, `theme_tokens.rs`, `session_config.rs`.
 - `src-tauri/` — Tauri desktop backend. `tools/e2e/` + `tests/e2e_worker.rs` — Worker E2E.
@@ -369,15 +374,9 @@ protocol. **Read it there; it is tier-0 and already loaded.** What stays below i
   *their* tracker tracks the ask; `BACKLOG.md` schedules the work, and a release scope is assembled
   from the second (`B-63`: two asks answered yes, zero lines changed, no row).
 
-**New packets go to `docs/outbox/`** — packets we have SENT, and nothing else; archived to
-`docs/archive/outbox/` once acknowledged. The 132 `ROUTING-*` files still under `docs/status/`
-predate that split and stay where they are.
-`docs/outbox/ROUTING-<date>-<letter>-<recipient>-<slug>.md`, opening with `**To:**`
-/ `**From:**` / `**cc:**` **each on its own line**, `To:` naming **repositories** (never a person or
-a nickname), `cc:` meaning *you are not on the hook*. Never reuse a letter within a day.
-**Cite a packet by its FULL stem** — `<date>-<letter>` is unique to one repo on one day, which is
-not unique, and three ids in this ecosystem already reach three different packets each. Existing
-documents stay where they are; this applies going forward.
+- **Our one local exception to the standard's outbox rule:** the 132 `ROUTING-*` files still
+  under `docs/status/` predate the `docs/outbox/` split and **stay where they are**. New packets
+  go to `docs/outbox/`; this applies going forward only.
 
 **What a held packet costs, why an ask id is not unique across seats, and the lockfile a path
 dep resolved against another seat's uncommitted edit:**

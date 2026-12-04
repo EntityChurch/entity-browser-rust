@@ -21,6 +21,7 @@ pub mod programs;
 pub mod query_console;
 pub mod registry_browser;
 pub mod settings;
+pub mod sharing;
 pub mod shell;
 pub mod site_editor;
 pub mod storage;

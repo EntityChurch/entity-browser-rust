@@ -378,11 +378,19 @@ pub fn heading_among(
 /// | [`OriginAmbiguous`](Self::OriginAmbiguous) | ⛔ two publishers served from **one** host, which `publish --register-origin=PEER@ORIGIN` makes an ordinary deployment. The host names both, so it cannot be the whole line |
 /// | [`Fingerprint`](Self::Fingerprint) | no host to name — R15's own candidate for *"something the publishers do not assert"* |
 ///
-/// ⚠ **The fingerprint is R12's publisher digest, TRUNCATED, and is display
-/// only.** R12's `h` is 16 hex characters and is a **storage key**; this is its
-/// first 8, for a person to compare two cards by eye. ⛔ Never key anything by
-/// it: a truncated digest is a different value with a different collision
-/// probability, and R12 names the input to the byte for exactly that reason.
+/// ⚠ **The fingerprint is R12's publisher digest in FULL, and is display
+/// only.** ⛔ Never key anything by it — R12's `h` is the **storage key** and
+/// this is a sentence a person reads; the two happening to be the same string
+/// is not licence to pass one where the other is meant.
+///
+/// ⛔⛔ **It used to be the first 8 characters, and that was a defect**
+/// (`A-115`, arch `ROUTING-2026-11-09-d` §2.1, fixed 2026-11-09). A
+/// distinguisher that exists *against an impersonator* must cost more to forge
+/// than the impersonation is worth: at 8 hex characters it is **32 bits**, and
+/// an attacker generates publisher keys until the prefix matches in hours on
+/// one machine. At 16 it is 64 bits. ⚠ **The truncation was not an economy
+/// anybody measured** — it was the shorter of two strings, chosen for a card's
+/// width, in a value whose only job is to be hard to collide with.
 /// ⚠ **R15 names two candidate distinguishers (*"the person's own name for a
 /// publisher, or a fingerprint of its peer-id"*) and picks neither**, so this
 /// is our choice until that is ruled — routed as a question in
@@ -432,10 +440,13 @@ impl PublisherLine {
     }
 }
 
-/// R15's display distinguisher: the first 8 characters of R12's publisher
+/// R15's display distinguisher: **all 16 hex characters** of R12's publisher
 /// digest. ⛔ Display only — see [`PublisherLine`].
+///
+/// ⛔ **Do not truncate it to make a card narrower.** `A-115` is what that
+/// costs; the shortening belongs in the CSS, never in the value.
 pub fn display_fingerprint(publisher: &str) -> String {
-    crate::apps::identity::publisher_digest(publisher).chars().take(8).collect()
+    crate::apps::identity::publisher_digest(publisher)
 }
 
 /// **The bare identifier a heading uses for a publisher** — the host we fetch
@@ -905,18 +916,33 @@ mod tests {
         assert_eq!(got.get(ME), Some(&PublisherLine::Mine));
     }
 
-    /// ⛔ **The fingerprint is R12's digest TRUNCATED and is display only** —
-    /// pinned against `identity::publisher_digest` so a change to either is
-    /// visible here, and asserted as a **prefix** so nobody reads this as the
-    /// storage key.
+    /// ⛔⛔ **`A-115` — the displayed fingerprint shows EVERY hex character of
+    /// R12's digest**, because it is a distinguisher against an impersonator
+    /// and its only defence is the cost of generating a key that collides.
+    ///
+    /// **This is a security gate, not a formatting one.** The assertion is on
+    /// the **count of characters**, with the bits it buys named, because that
+    /// is the quantity an attacker prices: 8 characters is 32 bits (hours on
+    /// one machine), 16 is 64. The previous version of this test asserted
+    /// `len() == 8` and `r12.starts_with(&fp)` — **it passed on the defect, and
+    /// would have passed on a 4-character fingerprint too**, because a prefix
+    /// assertion is satisfied by every truncation there is. ⇒ `AP85`: a gate
+    /// has to be able to fail on the thing it is named after.
     #[test]
-    fn the_display_fingerprint_is_the_front_of_r12s_digest_and_is_not_the_key() {
+    fn the_display_fingerprint_shows_all_64_bits_of_r12s_digest() {
         let fp = display_fingerprint("2KOurs");
         let r12 = crate::apps::identity::publisher_digest("2KOurs");
         assert_eq!(r12.len(), 16, "R12's `h` is 8 bytes = 16 hex characters");
-        assert_eq!(fp.len(), 8);
-        assert!(r12.starts_with(&fp));
-        assert_ne!(fp, r12, "a card shows the short form; nothing is KEYED by it");
+        assert_eq!(
+            fp.len(),
+            16,
+            "A-115: 16 hex characters = 64 bits. 8 would be 32, forgeable in hours"
+        );
+        assert_eq!(fp, r12, "nothing is dropped on the way to a person's eye");
+        // ⚠ Still display only: equal strings are not interchangeable values.
+        // The rule lives in `display_fingerprint`'s doc and in `identity`'s;
+        // this test pins the WIDTH, which is the part an attacker prices.
+        //
         // Two publishers, two fingerprints — the property a distinguisher owes.
         assert_ne!(display_fingerprint("2KOurs"), display_fingerprint("2KTheirs"));
     }

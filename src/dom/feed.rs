@@ -331,6 +331,55 @@ fn render_composer(parent: &Element, output: &FeedOutput, ctx: &DomCtx) {
         util::append(parent, &el);
     }
 
+    // ⭐⭐ **Who can read what you are about to write** (`B-110`) — above the
+    // box, because it is a fact about the act and is owed *before* they type,
+    // which is the caveat block's own argument one paragraph up.
+    //
+    // ⛔ **The button asks for a STATE, not a flip.** `output.feed_public` is
+    // derived from the share set every render, and the Sharing window can
+    // withdraw that same share between renders — a control that sent *invert
+    // what I last drew* would then ask for the opposite of what a person meant.
+    // Asking for `1` when it is already public is a no-op; asking for the
+    // inverse of a stale read is a bug.
+    {
+        let state = util::create_element("div");
+        state.set_attribute("style", theme::ROW_INLINE).ok();
+        let line = util::create_element("span");
+        line.set_attribute("style", theme::HINT).ok();
+        let _ = line.set_attribute("data-field", "feed-public-state");
+        let _ = line.set_attribute("data-public", if output.feed_public { "1" } else { "0" });
+        util::set_text(
+            &line,
+            &crate::i18n::t(if output.feed_public { "feed.public_on" } else { "feed.public_off" }, &[]),
+        );
+        util::append(&state, &line);
+
+        let (key, asked) = if output.feed_public {
+            ("sharing.stop_sharing", "0")
+        } else {
+            ("feed.make_public", "1")
+        };
+        let toggle = components::button_el(&crate::i18n::t(key, &[]), components::ButtonKind::Small);
+        let _ = toggle.set_attribute("data-field", "feed-public-toggle");
+        let _ = toggle.set_attribute("data-asked", asked);
+        {
+            let actions = ctx.actions.clone();
+            let rp = ctx.repaint.clone();
+            let wid = output.window_id;
+            let asked = asked.to_string();
+            ctx.listen(&toggle, "click", move |_| {
+                actions.borrow_mut().push(Action::WindowEvent {
+                    window_id: wid,
+                    event: "feed_set_public".to_string(),
+                    value: asked.clone(),
+                });
+                rp();
+            });
+        }
+        util::append(&state, &toggle);
+        util::append(parent, &state);
+    }
+
     let row = util::create_element("div");
 
     // ⭐ **A textarea, not a one-line input.** The body is markdown — it has

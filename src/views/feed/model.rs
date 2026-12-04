@@ -315,6 +315,14 @@ impl FeedModel {
             Ok(minted) => match peers.writer_handle_for(our_peer_id) {
                 Some(writer) => {
                     crate::feed_compose::apply(&writer, our_peer_id, &minted.plan);
+                    // ⭐⭐ `B-110`: the first post is the moment this profile
+                    // has a feed, so it is where the disclosure default is
+                    // applied — a public share of the feed prefix, which is
+                    // what makes *follow me and read my posts* work at all
+                    // under enforcement. **Once**: a person who has turned the
+                    // feed private is not overruled by writing a post
+                    // (`feed_disclosure`'s module note).
+                    crate::feed_disclosure::apply_default(peers, &writer, our_peer_id, now);
                     self.compose_notice = Some(ComposeNotice::Posted);
                 }
                 None => self.compose_notice = Some(ComposeNotice::Refused),
@@ -609,6 +617,26 @@ impl FeedModel {
             // switched off for the session.
             author_key: crate::feed_compose::authoring_key(our_peer_id),
             caveat_dismissed: self.caveat_dismissed,
+            // ⭐ `B-110` — derived from the share set every render, for
+            // `author_key`'s reason twice over: the Sharing window can withdraw
+            // the share from under this one, and a toggle that decided once
+            // would go on claiming the feed is public after somebody took it
+            // back.
+            feed_public: crate::feed_disclosure::is_public(peers, our_peer_id),
+        }
+    }
+
+    /// ⭐ **Say who may read my feed** (`B-110`) — publish or withdraw the
+    /// public share of the feed prefix. The grant follows through
+    /// `share::ShareSync`; see [`crate::feed_disclosure`].
+    pub fn set_feed_public(&mut self, peers: &Peers, our_peer_id: &str, public: bool, now: u64) {
+        match peers.writer_handle_for(our_peer_id) {
+            Some(writer) => {
+                crate::feed_disclosure::set_public(&writer, our_peer_id, public, now);
+                // The toggle renders from the share set, so there is no local
+                // bit to flip — the next render reads the answer.
+            }
+            None => self.compose_notice = Some(ComposeNotice::Refused),
         }
     }
 }

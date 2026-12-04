@@ -57,6 +57,7 @@ pub fn standard_window_types() -> Vec<WindowType> {
         PeerConnectionsWindow::window_type(),
         crate::views::files::FilesWindow::window_type(),
         FileTransferWindow::window_type(),
+        crate::views::sharing::SharingWindow::window_type(),
         ExecuteConsoleWindow::window_type(),
         QueryConsoleWindow::window_type(),
         RegistryBrowserWindow::window_type(),
@@ -138,6 +139,11 @@ pub fn window_groups() -> Vec<(WindowCategory, Vec<&'static str>)> {
                 // (DESIGN-2026-09-14-b — one home per file operation).
                 "Files",
                 "File Transfer",
+                // ⭐ **Sharing beside File Transfer**: offering a file is the
+                // act, and *who can see this* is the question about every act
+                // at once. It is `WindowScope::Peer` — a share is published by
+                // the peer whose tree holds it.
+                "Sharing",
                 // **Moved out of Apps & Content, 2026-08-21, operator's call.**
                 // It sat beside Site Browser on the argument that "how do I find
                 // a site that isn't listed" is answered by the registry — which
@@ -206,7 +212,11 @@ mod tests {
         // 26 → 27: Files — one home for this device's own files
         // (DESIGN-2026-09-14-b).
         // 27 → 28: System Monitor (DESIGN-2026-09-14-c).
-        assert_eq!(meta.len(), 28, "the standard roster is 28 windows");
+        // 28 → 29: Sharing — *who can see this, and how do I take it back*.
+        // Before it, nothing in the product read the shares prefix, so every
+        // standing cross-peer grant this host authored was invisible to the
+        // person who authorized it (`B-9`'s rule, met from the other side).
+        assert_eq!(meta.len(), 29, "the standard roster is 29 windows");
         // **System-scoped, and it was already so while it sat in the Apps &
         // Content menu.** A registry pin is deployment infrastructure read from
         // the durable `SessionConfig`, not a property of whichever peer a window

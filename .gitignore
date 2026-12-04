@@ -73,7 +73,12 @@ caps.local.mk
 # default every future one to committable, which is how a 2026-08-21 fix swept in
 # 18,408 files (see the dist- note above).
 target*-pin-*
-.tauri-home/
+# `TAURI_HOME` is a documented knob, so the profile dir is NOT always
+# `.tauri-home` — a per-arm profile (`make tauri-run TAURI_HOME=.tauri-home-b107-open`,
+# which is how `B-107` was measured) landed a whole untracked desktop profile in
+# `git status`. Same reasoning as the `target*-pin-*` line above: match the
+# family, don't enumerate the one spelling you happen to have used.
+.tauri-home*/
 .cache/
 
 # Python bytecode from tooling scripts

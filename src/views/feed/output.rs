@@ -64,6 +64,14 @@ pub struct FeedOutput {
     /// Whether this session has acknowledged the caveat. Session-only; see the
     /// model's field for why it is not carried across tabs.
     pub caveat_dismissed: bool,
+    /// ⭐ **Is this profile's feed public** — i.e. may anyone who can reach us
+    /// read it (`B-110`).
+    ///
+    /// **Derived from the share set every render, never stored twice**
+    /// (`crate::feed_disclosure::is_public`). The Sharing window can withdraw
+    /// the same share, so a bit held here would start disagreeing with the only
+    /// record of the fact — `AP82`.
+    pub feed_public: bool,
 }
 
 impl FeedOutput {
@@ -856,6 +864,7 @@ mod tests {
             tab: FeedTab::Yours,
             author_key: k,
             caveat_dismissed: false,
+            feed_public: false,
         };
 
         // Durable: authors, says nothing.
@@ -931,6 +940,7 @@ mod tests {
                 tab: FeedTab::Yours,
                 author_key: k.clone(),
                 caveat_dismissed: false,
+                feed_public: false,
             };
             if !out.can_author() {
                 assert!(
@@ -970,6 +980,7 @@ mod tests {
             tab: FeedTab::Yours,
             author_key: k,
             caveat_dismissed: dismissed,
+            feed_public: false,
         };
 
         // The caveat: drawn, then not.
@@ -1157,6 +1168,7 @@ mod tests {
             tab: FeedTab::Read,
             author_key: crate::feed_compose::AuthorKey::NotOurs,
             caveat_dismissed: false,
+            feed_public: false,
         };
         assert_eq!(out.selected_peer(), None);
 

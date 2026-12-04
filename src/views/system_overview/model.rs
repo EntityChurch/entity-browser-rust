@@ -37,15 +37,10 @@ pub const LEVELS: &[&str] = &["off", "error", "warn", "info", "debug", "trace"];
 /// ring; keeps the DOM `<pre>` bounded on a long session.
 const MAX_LINES: usize = 2000;
 
-/// Backend-auth re-read cadence while a device is pending (operator actively
-/// working the authorize flow — stay responsive).
-#[cfg(target_arch = "wasm32")]
-const REFRESH_MS_ACTIVE: f64 = 4000.0;
-/// Backend-auth re-read cadence in the steady state (nothing pending). Backed
-/// off so we're not issuing a remote read over the link every few seconds
-/// indefinitely; a new device still appears within this window.
-#[cfg(target_arch = "wasm32")]
-const REFRESH_MS_IDLE: f64 = 15000.0;
+// ⛔ The two backend-auth cadences moved to
+// `crate::device_authorizations::PendingDevices` with the decision that read
+// them (`B-107` step 3). Deleted rather than left here unused: a constant whose
+// consumer is gone reads like a cadence this window still owns.
 
 /// Backend identity + lifecycle, as last polled. Plain owned strings so the
 /// model compiles + unit-tests natively (the IPC types are wasm-only).
@@ -86,10 +81,6 @@ struct Inner {
     /// Current backend log level (`off`/…/`trace`). Fetched once at open, then
     /// updated optimistically when the user changes the level control.
     level: String,
-    /// Epoch-ms of the last auto-fired backend-auth refresh — throttles the
-    /// reactive re-read so device authorizations stay current without a button
-    /// (the auth read is also the real S↔B liveness probe).
-    last_auth_refresh_ms: f64,
     /// What the SPA server is doing — whether another device can load the app
     /// from this desktop, and whether it arrives provisioned.
     ///
@@ -397,29 +388,19 @@ impl SystemOverviewModel {
         });
     }
 
-    /// Whether it's time to auto-fire the backend-auth re-read (reactive, no
-    /// button). Throttled so a render every few hundred ms doesn't spam remote
-    /// reads; the read itself dedupes so an unchanged result is silent. The
-    /// caller only invokes this when connected + a backend is present.
-    ///
-    /// Adaptive cadence: while a device is **pending** the operator is working
-    /// the authorize flow, so stay responsive ([`REFRESH_MS_ACTIVE`]); in the
-    /// steady state (nothing pending) back off ([`REFRESH_MS_IDLE`]) so we're not
-    /// issuing a remote read over the link every few seconds forever. A newly
-    /// connecting device appears within the idle interval, then the fast cadence
-    /// takes over.
-    #[cfg(target_arch = "wasm32")]
-    pub fn due_for_auth_refresh(&self, has_pending: bool) -> bool {
-        let interval = if has_pending { REFRESH_MS_ACTIVE } else { REFRESH_MS_IDLE };
-        let now = js_sys::Date::now();
-        let mut inner = self.inner.lock().unwrap();
-        if now - inner.last_auth_refresh_ms >= interval {
-            inner.last_auth_refresh_ms = now;
-            true
-        } else {
-            false
-        }
-    }
+    // ⛔⛔ **`due_for_auth_refresh` IS GONE — `B-107` step 3, 2026-11-10**, and
+    // the deletion is the fix rather than a tidy-up.
+    //
+    // It owned the backend-auth re-read's cadence and was called from **this
+    // window's `render_dom` and nowhere else**, so the one surface that could
+    // tell a person *somebody is waiting to be authorized* only asked the
+    // question while it was open — and the cold boot does not open it. With
+    // `B-107`'s enforced default that is a device refused in silence.
+    //
+    // The cadence (and `last_auth_refresh_ms` with it) now lives in
+    // `crate::device_authorizations::PendingDevices`, driven by the app's update
+    // pass. ⚠ **Do not add a second one here**: two throttles over one read is
+    // twice the remote reads and a cadence nobody can predict.
 
     /// Clear the displayed log lines (a user "Clear" action). The server ring is
     /// left intact and the poll cursor is unchanged, so we simply stop showing

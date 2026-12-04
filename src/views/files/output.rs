@@ -36,5 +36,48 @@ pub struct FilesOutput {
     /// Where in the place that folder is — `""` for its root. The breadcrumb's
     /// input, and **session-only** (see `FilesWindow::cwd`).
     pub cwd: String,
+    /// ⭐ `(folder id, what to show)` for each of the person's folders
+    /// (`APP-CONVENTION-FILES` F-1, `B-106`).
+    ///
+    /// The tree keys on the **id**, so a crumb built from `cwd`'s segments has
+    /// an opaque id in it and nothing to show for it — this is what it reads.
+    /// Empty for every place but *My files*.
+    pub folder_labels: Vec<(String, String)>,
+    /// ⭐⭐ **Who can see the folder a person is looking at** (`B-9`'s rule in
+    /// product form: *privacy is a grant*). `None` when the open place is not a
+    /// folder of the person's.
+    pub folder_sharing: Option<FolderSharing>,
+    /// ⛔ **F-8** — entities inside the open folder that are not records of this
+    /// convention, as `(path, why)`. *One row that does not decode costs that
+    /// row, never the listing*, and the person is told which: a person cannot
+    /// tell an empty folder from a folder whose listing failed.
+    pub unreadable: Vec<(String, String)>,
     pub notice: Option<FilesNotice>,
+}
+
+/// ⭐⭐ **Who can see one of the person's folders** (`APP-CONVENTION-FILES` F-7,
+/// `B-9`).
+///
+/// ⛔ **Every field here is read from the SHARE SET**, which is the only record
+/// of the fact — there is no second list of who-can-see-what anywhere
+/// (`AP82`), and the Sharing window is a second *surface* over the same record
+/// rather than a second answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderSharing {
+    /// The folder's id — what a grant's `resources` is scoped to (F-1).
+    pub folder_id: String,
+    /// What a person calls it.
+    pub label: String,
+    /// `(peer id, what to call them)` for everyone the folder is shared with,
+    /// in authored order.
+    pub shared_with: Vec<(String, String)>,
+    /// `(peer id, what to call them)` for every peer this profile knows and has
+    /// **not** shared it with — the picker's options.
+    ///
+    /// ⚠ Derived by difference from the share's own audience rather than
+    /// filtered at the renderer, so the *share* control and the *stop sharing*
+    /// list cannot both offer the same peer.
+    pub candidates: Vec<(String, String)>,
+    /// Which candidate the picker is pointing at.
+    pub selected: String,
 }

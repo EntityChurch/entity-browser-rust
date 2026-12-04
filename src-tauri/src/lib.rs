@@ -11,7 +11,10 @@ use tauri::Manager;
 mod access_log;
 pub mod app_server;
 mod backend_log;
-mod manager_grant;
+// `pub` for `tests/manager_grant_under_enforcement.rs`, which must call the
+// SEED THE PRODUCT CALLS rather than a copy of it — see that file's header for
+// the drift this closes (`AP89`).
+pub mod manager_grant;
 mod persistence;
 // Public for the same reason `signaling_node` is: `tests/port_mapping.rs` drives
 // the real entry points against a fixture router rather than a copy of them.
@@ -388,6 +391,34 @@ fn create_backend_peer(
     Ok(response)
 }
 
+/// Does this environment ask for the **open** (`debug_open_grants`) posture?
+/// `B-107`: the answer is NO unless somebody said so, and there are two
+/// spellings of saying so because there were two spellings before the flip.
+///
+/// - `ENTITY_BROWSER_OPEN_GRANTS=1` — the post-flip name. Says what it does.
+/// - `ENTITY_BROWSER_ENFORCE=0` — the pre-flip name, read in the only direction
+///   that still carries information. **It is not dropped**: it is named in
+///   twenty documents and in other repos' runbooks, and a knob that silently
+///   stops meaning anything is worse than one that was removed loudly. After
+///   the flip `ENFORCE=1` is simply the default restated, so it is accepted and
+///   does nothing — which is the truthful behaviour, not a special case.
+///
+/// Anything else — unset, empty, `0`, a typo — enforces. ⭐ **A typo must land
+/// on the SAFE side**, which is the whole reason this is a function with tests
+/// rather than two inline `unwrap_or`s: the pre-flip code read
+/// `unwrap_or(false)` on a var whose *absence* meant open, so a misspelled
+/// opt-in was indistinguishable from not asking, and silently stayed wide.
+fn open_grants_requested(open_var: Option<&str>, enforce_var: Option<&str>) -> bool {
+    let truthy = |v: &str| v == "1" || v.eq_ignore_ascii_case("true");
+    let falsey = |v: &str| v == "0" || v.eq_ignore_ascii_case("false");
+    if open_var.is_some_and(truthy) {
+        return true;
+    }
+    // Only the explicit falsehood is honoured here. An unset `ENFORCE` is not a
+    // request for anything, and `ENFORCE=1` is the default said out loud.
+    enforce_var.is_some_and(falsey)
+}
+
 /// Start a stopped backend peer — build Peer, start WS listener.
 #[tauri::command]
 async fn start_backend_peer(
@@ -427,26 +458,73 @@ async fn start_backend_peer(
     log::info!("Starting backend peer: {}", &peer_id[..12.min(peer_id.len())]);
 
     let keypair = Keypair::from_seed(seed);
-    // ENFORCEMENT CUTOVER — machinery landed, but NOT yet the default (see
-    // BUGLOG-2026-07-14 B1/B2: the enforced flow isn't solid end-to-end in the
-    // UI — File Transfer's browse path doesn't auto-heal, and the authorize step
-    // isn't discoverable). Until that's fixed, enforcement is **opt-in**:
-    // `ENTITY_BROWSER_ENFORCE=1` turns it on for continued dev/testing; the
-    // default is the open posture so the app is usable. Flip the default back to
-    // enforced (invert this) once B1 + the authorize UX land.
+    // ⭐⭐ ENFORCEMENT CUTOVER — **DONE 2026-11-10 (`B-107`).** Enforcement is the
+    // default; the open posture is the opt-in. What stood here until this commit
+    // was the inverse, and it had outlived its own stated condition:
+    //
+    //   > *"the enforced flow isn't solid end-to-end in the UI — File Transfer's
+    //   > browse path doesn't auto-heal, and the authorize step isn't
+    //   > discoverable … flip the default back to enforced once B1 + the
+    //   > authorize UX land."* (`BUGLOG-2026-07-14` B1/B2)
+    //
+    // Both landed, and the sentence did not move — `AP89`, in the file that
+    // decides the posture:
+    //   · **B1 is fixed.** `src/ops/execute.rs::execute` is the app's one
+    //     dispatch chokepoint and heals a remote 403 by evict + reconnect +
+    //     retry-once, citing `BUGLOG-2026-07-14` B1 by name. Every caller heals;
+    //     the browse path is not special-cased because it does not have to be.
+    //   · **The authorize UX landed.** `app.rs::handle_authorize_peer` authors a
+    //     device's grant over the wire via `system/capability:configure`, and
+    //     System Overview's Authorizations card is the surface for it.
+    //   · **And it is proven under enforcement**, which is the part that was
+    //     never true before: `tests/authorize_gate.rs` drives the whole gate with
+    //     `debug_open_grants` OFF (including the *is the manager locked out*
+    //     risk), and `tests/manager_grant_under_enforcement.rs` proves THIS
+    //     FILE'S OWN SEED confers the two reads `app.rs` actually issues.
+    //
+    // What the old default meant, measured rather than inferred: every shipped
+    // desktop build gave `handlers:["*"] resources:["/*/*"] operations:["*"]` to
+    // every peer completing a handshake, while mounting the person's share root
+    // writable on a `0.0.0.0` listener. One arm of a two-arm product enforcing
+    // and the other not is also the widest-blast-radius shape of *"it works when
+    // I try it"* we have (`I-1` made the browser arms enforce).
+    //
+    // ⚠ **The consequence is real and intended:** an already-paired device is
+    // refused until it is authorized, and it must re-handshake to pick the grant
+    // up (`handle_authorize_peer`'s own note; `B-104`). That is the correct
+    // behaviour and it is why `B-109`'s first run has to explain it.
+    //
+    // ⛔ **Still open, and NOT fixed by this flip** (`B-107` step 3): a refused
+    // peer is only visible in System Overview's Authorizations card, which is not
+    // in the default cold-boot window set and polls only while it is open —
+    // measured on a fresh enforced desktop, which opens Apps / Entity Native Apps
+    // / Apps and says nothing about who may reach this machine.
+    //
     // (`debug_open_grants` is upstream-deprecated; migrates to `with_seed_policy`
     // when it's cut — tracked in DESIGN-ENFORCEMENT-CUTOVER.)
-    let enforce = std::env::var("ENTITY_BROWSER_ENFORCE")
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false);
-    if enforce {
+    let open_grants = open_grants_requested(
+        std::env::var("ENTITY_BROWSER_OPEN_GRANTS").ok().as_deref(),
+        std::env::var("ENTITY_BROWSER_ENFORCE").ok().as_deref(),
+    );
+    if open_grants {
+        // WARN, not INFO: this is the posture that hands every connecting peer
+        // everything, and a person who turned it on deserves to find it in the
+        // log without knowing what to grep for.
+        log::warn!(
+            "⚠ OPEN GRANTS — backend {} grants EVERY connecting peer full access to its \
+             tree and its share root, and the listener is on the LAN. Development posture \
+             only; unset ENTITY_BROWSER_OPEN_GRANTS to enforce.",
+            &peer_id[..12.min(peer_id.len())]
+        );
+    } else {
         log::info!(
-            "ENTITY_BROWSER_ENFORCE set — backend {} ENFORCES capabilities",
+            "backend {} ENFORCES capabilities (default) — an unauthorized peer is refused; \
+             authorize devices in System Overview",
             &peer_id[..12.min(peer_id.len())]
         );
     }
     let config = PeerConfig {
-        debug_open_grants: !enforce,
+        debug_open_grants: open_grants,
         ..PeerConfig::default()
     };
 
@@ -541,11 +619,11 @@ async fn start_backend_peer(
     // --- The rendezvous decision: BOTH halves, or neither ---------------------
     //
     // `mount` returns the handler and its admission grant together precisely so
-    // this call site cannot install one without the other [AP22]. Note the
-    // failure it prevents is invisible in a default build: with
-    // `debug_open_grants` on (enforcement is opt-in above) a handler mounted
-    // with no seed policy works for everyone, and starts 403ing the day someone
-    // sets ENTITY_BROWSER_ENFORCE.
+    // this call site cannot install one without the other [AP22]. The failure it
+    // prevents — a handler mounted with no seed policy, which works for everyone
+    // until capabilities are enforced and then 403s — **used to be invisible in a
+    // default build.** Since `B-107` the default enforces, so a missing seed
+    // policy now breaks in the ordinary run rather than in somebody's opt-in.
     if serve_signaling {
         let mount = signaling_node::mount(&ws_addr, &peer_id);
         log::info!(
@@ -568,8 +646,12 @@ async fn start_backend_peer(
     peer.start_engines(&shared);
 
     // Seed the manager grant for S on B's own tree, before the listener opens.
-    // The only pre-authored grant in the locked-down posture; inert while
-    // debug_open_grants is on, load-bearing once it's retired (step 7).
+    // The only pre-authored grant in the locked-down posture, and since `B-107`
+    // it is **load-bearing in every default build** rather than inert behind an
+    // opt-in — if it is wrong, the person's own frontend loses its read of its
+    // own backend. That it confers exactly the reads `app.rs` issues is proven
+    // over the wire by `tests/manager_grant_under_enforcement.rs`, which calls
+    // this same function rather than describing it.
     manager_grant::seed_manager_grant(&shared, &peer_id, &manager_peer_id);
 
     // Mount the demo share root so a paired phone can list/read files over
@@ -581,12 +663,15 @@ async fn start_backend_peer(
             prefix: SHARE_PREFIX.to_string(),
             filesystem_root: share_dir.to_string_lossy().into_owned(),
             // The root is writable at the handler level so a paired peer CAN
-            // pull (read) and push (write). UNDER ENFORCEMENT (opt-in via
-            // `ENTITY_BROWSER_ENFORCE`) which of those a given device may do is
-            // gated by its authored grant: `FileTransfer` = list+read,
-            // `FileTransferRw` adds write+delete (`backend_auth.rs`), an ungranted
-            // peer denied outright. In the default (open) posture any connected
-            // peer may read+write — the demo behavior.
+            // pull (read) and push (write). **Which of those a given device may
+            // actually do is gated by its authored grant** — `FileTransfer` =
+            // list+read, `FileTransferRw` adds write+delete (`backend_auth.rs`),
+            // an ungranted peer denied outright — and since `B-107` that gate is
+            // on by default. ⚠ `read_only: false` is therefore NOT the
+            // permission; it is the ceiling the grant is drawn from. In the
+            // opt-out open posture (`ENTITY_BROWSER_OPEN_GRANTS=1`) there is no
+            // grant between a connected peer and this ceiling, which is exactly
+            // why that posture is development-only.
             read_only: false,
             ..Default::default()
         };
@@ -1230,7 +1315,10 @@ async fn ensure_backend_peer(
 /// WS address. Idempotent across restarts and reloads (stable `system-backend`
 /// identity + `start_backend_peer`'s running short-circuit). `manager_peer_id`
 /// is the frontend system peer (S), which B self-seeds as its manager grant so
-/// the authorize gate has an authority once `debug_open_grants` is retired.
+/// the authorize gate has an authority. ⭐ Since `B-107` that is not a
+/// preparation for a future cutover: capabilities are enforced by default, so
+/// **this call is what gives the person's own frontend its read of its own
+/// backend**, and a boot that skips it leaves the device surface blank.
 ///
 /// Driven by the WebView (S) at boot — `src-tauri` setup does not know S's
 /// peer-id, and the manager grant is load-bearing, so S makes the call. This is
@@ -1533,6 +1621,53 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ⭐⭐ **`B-107`: the default is ENFORCE, and nothing ambiguous reaches the
+    /// open posture.**
+    ///
+    /// The row this closes is *"every shipped desktop build grants every
+    /// connecting peer everything"*, so the assertion that matters most is the
+    /// first one — an environment that says nothing gets capabilities enforced.
+    /// The rest exist because the pre-flip code read a single `unwrap_or(false)`
+    /// where **absence meant open**: under that shape a misspelled variable, an
+    /// empty value and a deliberate `0` all landed on wide-open and all looked
+    /// identical in the log. Each of those is now an arm.
+    #[test]
+    fn an_unspoken_environment_enforces_and_only_an_explicit_word_opens() {
+        // The one that ships.
+        assert!(!open_grants_requested(None, None), "a default desktop build MUST enforce");
+
+        // The post-flip opt-in, and its only truthy spellings.
+        assert!(open_grants_requested(Some("1"), None));
+        assert!(open_grants_requested(Some("true"), None));
+        assert!(open_grants_requested(Some("TRUE"), None));
+
+        // The pre-flip spelling, read in the only direction that still says
+        // something. `ENFORCE=1` is now the default restated — accepted, inert.
+        assert!(open_grants_requested(None, Some("0")), "ENTITY_BROWSER_ENFORCE=0 still opens");
+        assert!(open_grants_requested(None, Some("false")));
+        assert!(
+            !open_grants_requested(None, Some("1")),
+            "ENTITY_BROWSER_ENFORCE=1 is the default said out loud, not a request to open"
+        );
+
+        // ⛔ Everything ambiguous enforces. A typo in the opt-in must not read
+        // as the opt-in, and must not read as absence-means-open either.
+        for junk in ["", "0", "yes", "on", "enabled", "TRU", " 1"] {
+            assert!(
+                !open_grants_requested(Some(junk), None),
+                "ENTITY_BROWSER_OPEN_GRANTS={junk:?} is not an opt-in and must enforce"
+            );
+        }
+        // On the legacy variable the same holds, minus the two spellings that
+        // genuinely mean "not enforcing" (covered above).
+        for junk in ["", "yes", "on", "enabled", "FALS", " 0"] {
+            assert!(
+                !open_grants_requested(None, Some(junk)),
+                "ENTITY_BROWSER_ENFORCE={junk:?} is not an explicit falsehood and must enforce"
+            );
+        }
+    }
 
     /// **The reporting invariant: an address and a reason are never both
     /// present as a failure, and `None` is never one thing.**

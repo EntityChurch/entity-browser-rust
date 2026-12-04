@@ -218,6 +218,14 @@ pub struct EntityApp {
     /// Takes back any offer an app's file became (an earlier build offered app
     /// files to peers; `crate::kept_files`). Per-frame, one atomic check.
     kept_take_back: crate::kept_files::TakeBack,
+    /// ⭐⭐ **Is a device waiting to be authorized** (`B-107` step 3).
+    ///
+    /// App-lifetime, because the question has to be asked whatever window is
+    /// open: the cadence used to live in System Overview's `render_dom`, so with
+    /// the enforced desktop default a refused device was invisible until
+    /// somebody happened to open a window the cold boot does not open. Holds its
+    /// own watch on the backend-auth prefix (`D27`).
+    device_auth: crate::device_authorizations::PendingDevices,
     /// Connector-registry sync: app-lifetime watch on the connectors prefix +
     /// the selection. `sync()` per frame is one atomic check unless either
     /// changed (then it refreshes the pre-peer localStorage mirror the next
@@ -1706,6 +1714,9 @@ impl EntityApp {
             let pid = peer_manager.system_peer_id().to_string();
             crate::kept_files::TakeBack::new(&peer_manager, &pid)
         };
+        // Subscribe the backend-auth prefix at boot, so the pending count is
+        // readable before any window asks for it (`B-107` step 3, `D27`).
+        let device_auth = crate::device_authorizations::PendingDevices::new(&peer_manager);
         let connectors = crate::connectors::ConnectorRegistry::new(&peer_manager);
         // Capture what this session booted with, BEFORE any frame can run —
         // `ConnectorRegistry::sync` rewrites the mirror from the tree on its
@@ -1913,6 +1924,7 @@ impl EntityApp {
             user_themes,
             share_sync,
             kept_take_back,
+            device_auth,
             connectors,
             #[cfg(target_arch = "wasm32")]
             webrtc_applied: webrtc_booted.clone(),
@@ -3940,6 +3952,25 @@ impl EntityApp {
             crate::revision_probe::publish(&reports);
         }
 
+        // (2c) `?share_probe` — `B-105`. Does a share actually author a
+        // capability **in a browser**, and does a withdrawal write the entry
+        // empty? The native suite cannot answer either: `spawn_policy_write`'s
+        // native arm is a documented no-op, so it sees which keys a pass chose
+        // and never whether the `configure` landed.
+        //
+        // ⛔ Same `D23` reading as the revision probe above: every step is a
+        // **local** dispatch (our own `system/capability` and our own
+        // `system/tree`), so it is not a network await on the boot path — and it
+        // is behind a query flag, so no ordinary boot pays for it. ⚠ It runs
+        // here because the thing it measures is the reconcile's convergence as
+        // the Worker arm's cache mirror seeds, which only exists while the
+        // storage layer is coming up.
+        #[cfg(target_arch = "wasm32")]
+        if crate::share_probe::requested() {
+            let report = crate::share_probe::run(&self.peer_manager, &primary_pid).await;
+            crate::share_probe::publish(&report);
+        }
+
         // (3) Cache-awareness: pre-cache the MANIFESTS of every site each
         // registered foreign origin hosts, so the directory rail lists all of a
         // peer's sites BEFORE any is visited (page bodies still fetch lazily on
@@ -4244,6 +4275,25 @@ impl EntityApp {
         // converges (each seed event re-dirties the watch).
         self.share_sync.sync(&self.peer_manager);
         self.kept_take_back.sync(&self.peer_manager);
+        // ⭐⭐ **`B-107` step 3 — ask whether a device is waiting, whatever window
+        // is open.** This used to be a push from System Overview's `render_dom`,
+        // which made the one surface that could tell a person about a refused
+        // device correct only while they were looking at it. The read writes the
+        // subscribed mirror (so the card repaints) and dedupes, so this is quiet
+        // when nothing changed — and it is still the real S↔B liveness probe: a
+        // stale link surfaces as the read failing, then self-heals on reconnect.
+        #[cfg(target_arch = "wasm32")]
+        {
+            if let Some((local, backend)) = self.device_auth.due(&self.peer_manager) {
+                self.handle_refresh_backend_auth(local, backend);
+            }
+            // …and say so where somebody who is not looking for it will see it.
+            // No renderer yet (pre-first-frame) means no layout to put it in.
+            if let Some(dom) = self.dom.as_ref() {
+                let (sink, repaint) = (dom.action_sink(), dom.repaint_handle());
+                self.device_auth.show_banner(&self.peer_manager, sink, repaint);
+            }
+        }
         // **This order IS load-bearing now** — it was not when this call landed,
         // and the note that said so was true at the time: the mirror's only
         // consumer was the next reload's PRE-peer boot path, so nothing in a
@@ -5899,12 +5949,10 @@ impl EntityApp {
             log.log(format!("✗ stop offering {filename} → local peer {pid} is not routed"));
             return;
         };
-        crate::file_offer::withdraw_offer(&writer, &pid, &offer_id);
-        // Drop the generalized row too. The removal dirties the shares prefix,
-        // so the reconcile re-authors the policy without it — and writes an
-        // empty entry if this was the last share for that audience, which is
-        // what the revocation actually consists of.
-        crate::share::withdraw_share(&writer, &pid, &offer_id);
+        // All three removals — the manifest, the generalized share row, and the
+        // offer-LIST share if this was the last offer. One expression, in
+        // `file_offer`, because the Sharing window reaches the same rule.
+        crate::file_offer::withdraw_offer_fully(&self.peer_manager, &writer, &pid, &offer_id);
         log.log(format!(
             "✓ stopped offering {filename} (already-shared content ids still resolve)"
         ));
@@ -8170,9 +8218,24 @@ async fn offer_and_publish(
             attempt.set_offered(&offer.name, offer.size);
             wake(&watchers);
             if let Some(writer) = share_writer {
-                let share = crate::share::Share::from_file_offer(&offer, crate::share::now_epoch_ms());
+                let now = crate::share::now_epoch_ms();
+                let share = crate::share::Share::from_file_offer(&offer, now);
                 if let Err(e) = crate::share::publish_share(&writer, &share_pid, &share) {
                     tracing::warn!(error = %e, "share publish failed");
+                }
+                // ⭐⭐ **And the offer LIST's own share** (`B-102`). The row
+                // above grants a counterpart the *share manifest*; the live
+                // listing a puller performs is `file_offer::list_offers`
+                // against `offers_prefix`, which that grant does not name — so
+                // before this, every offer was authorized to be read by
+                // somebody who had no authorized way to discover it (403 under
+                // enforcement, invisible before `I-1`).
+                //
+                // Idempotent: the id is a slug of the prefix, so re-offering
+                // overwrites one row rather than accumulating.
+                let list = crate::share::Share::offer_list(&share_pid, now);
+                if let Err(e) = crate::share::publish_share(&writer, &share_pid, &list) {
+                    tracing::warn!(error = %e, "offer-list share publish failed");
                 }
             }
         }
