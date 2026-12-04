@@ -54,8 +54,8 @@ D12–D16 here are ours, earned on our own bugs.
   prefix. ⚠ The converse is half the rule: an uncovered read is **not** automatically a
   defect); candidates at D17, D18, D22. **Every entry carries its own ratification terms,
   enforcement points and converse — read the entry, never this line.** The per-diff review
-  questions (nine + 5b), anti-pattern catalog AP1–AP67 (AP54–AP56 live in this file;
-  AP57–AP67 in the charter).
+  questions (nine + 5b), anti-pattern catalog AP1–AP71 (AP54–AP56 live in this file;
+  AP57–AP71 in the charter).
 - **Doctrines** (Feature/Audit procedures — the *how*):
   `docs/architecture/specs/DOCTRINES-BROWSER-SUBSTRATE.md` — open the Feature
   Development Doctrine (F0–F8) for "build X", the Audit Doctrine (A0–A12) for "Y is broken".
@@ -121,24 +121,18 @@ make noscript-check # the apex as a NO-JS agent sees it (crawler/text browser). 
 make csp-probe     # is an app frame's network policy ENFORCED? Two engines + a CONTROL arm
                    # (an unpoliced frame must reach the ungranted origin, or the run is
                    # INCONCLUSIVE=2). Needs the grid; never beside e2e-worker.
-make e2e-webrtc-chat       # two browsers chat over §6.5 WebRTC — the MECHANISM
-make e2e-webrtc-meet       # two browsers meet at a name then chat — the SHIPPED PATH
-make e2e-webrtc-meet-noreload  # …the same journey with NO reload — the late-arm gate
-make e2e-webrtc-advertised # the node PUBLISHES its reflector (§4.5.1); browsers type nothing
-make e2e-webrtc-lan        # SAME LAN as a real browser does it — mDNS `.local`, 0 reflectors
-make e2e-webrtc-idle       # survives-idle across two NATs — exits 0/1/**2=INCONCLUSIVE**
-make e2e-webrtc-nat        # NEGATIVE control: rendezvous works, media must NOT cross
-make e2e-webrtc-file       # two browsers meet at a name, then one SERVES a file to the other
-make e2e-webrtc-file-crossengine  # the SAME transfer across TWO ENGINES (firefox↔chrome, 6.5 MB)
-make e2e-webrtc-feed       # a FEED read over the live channel — the third leg. Asserts
-                           # `data-via == feed.via.live`: entries by any other leg is a FAIL
+make e2e-webrtc-*  # ELEVEN two-browser §6.5 targets, one per leg: chat · meet · the
+                   # same meet with NO reload · advertised reflector · same-LAN mDNS ·
+                   # survives-idle · a NAT NEGATIVE control · file · file cross-engine ·
+                   # feed-over-live. Some exit **2 = INCONCLUSIVE**, which is not a pass.
+                   # `make help` names them; the Makefile header says what each PROVES.
+                   # Which one answers your question: memory/connectivity-webrtc-and-liveness.
 make e2e-federation        # publisher, app origin and browser as three separate hosts
 make crossimpl-go          # OUR reader vs core-go's LIVE publisher, two hosts
-make crossimpl-wb-feed-live # a browser DIALS an entity-workbench-go peer and reads its
-                   # feed out of its LIVE tree — the only cross-impl target that is not
-                   # bytes somebody published. ⚠ PIN THE COUNTERPART'S KERNEL:
-                   # XI_CORE_GO_REF=<ref> — their app's named ref is HALF a posture
-                   # (memory/cross-repo-routing-and-claims). Needs `go` on the host.
+make crossimpl-wb-feed-live # a browser DIALS an entity-workbench-go peer and reads
+                   # its LIVE tree — not bytes somebody published. Needs `go` on the host.
+                   # ⚠ PIN THE COUNTERPART'S KERNEL: XI_CORE_GO_REF=<ref> — their app's
+                   # named ref is HALF a posture (memory/cross-repo-routing-and-claims).
 make dist          # RELEASE installers for THIS host → artifacts/ (ADR-0023 Mode 1)
 make dist-web      # the browser SPA as a release tarball → artifacts/
 make dist-native   # = make dist NATIVE=1 (host toolchain instead of the container)
@@ -146,17 +140,13 @@ make dist DIST_OS=windows XWIN_ACCEPT_LICENSE=1   # Windows installer, FROM LINU
 make site          # emit content sites (this was `make publish`; `publish` is reserved)
 make site-dist     # the UPLOADABLE production web tree → dist-site/ (SPA + content + apps
                    # + deployment config). `make site` alone is the CONTENT HALF ONLY.
-                   # REFUSES on a dirty tree (either half of the pair) before it builds:
-                   # CORE_RUST_REF=<ref> to pin the kernel, ALLOW_DIRTY=1 to waive dirt
-                   # (it does NOT waive a pin mismatch — that is a different failure).
+                   # REFUSES on a dirty tree before it builds; CORE_RUST_REF=<ref> pins
+                   # the kernel and ALLOW_DIRTY=1 waives only dirt (memory/build-and-release).
 make build-pair    # which two commits is this build made of — and is dist/ actually
-                   # made of them? Host-side, no image. BRACKET EVERY MEASUREMENT
-                   # CAMPAIGN WITH IT: the kernel is a path dep with no cross-repo
-                   # lockfile and another seat owns it, so a pair that moved
-                   # mid-campaign invalidates every comparison straddling the move.
+                   # made of them? **BRACKET EVERY MEASUREMENT CAMPAIGN WITH IT**
+                   # (why, and the false regression that earned it: memory/build-and-release).
 make registry BIND='--bind=NAME=PEER_ID@ORIGIN'   # publish a NAME REGISTRY + verify it
 make federation    # the whole chain locally: N domains + a registry → dist-federation/
-make native        # DEPRECATED — prints redirect, no native UI build
 ```
 
 **Do not quote a test count from this file.** It goes stale in hours, the binary count

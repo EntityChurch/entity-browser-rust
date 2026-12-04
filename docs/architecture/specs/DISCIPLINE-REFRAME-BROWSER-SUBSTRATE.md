@@ -2698,6 +2698,117 @@ these shipped in this repo.
   do not trust a green falsification of a timing gate until you have seen it red.
   [AP31, AP44, D27, `B-50`, `src/window_hydration.rs`, `method-how-we-measure`]
 
+- **AP68 — The SCOPE of a search is part of the claim, and a claim written as the result of a grep
+  inherits the grep's blind spot without inheriting its qualifier.** `src/app_reach.rs` recorded a
+  measured prediction — *a srcdoc app frame inherits the embedder's policy, so the day we add a page
+  CSP every app frame narrows with it* — and then, in the same paragraph, this: *"Our page emits none
+  today (**grep: no `Content-Security-Policy` and no `http-equiv` in `index.html`**)."* The evidence
+  was named, which is why it reads as careful. **The desktop WebView had been sending one the whole
+  time**, from `src-tauri/tauri.conf.json`, a file with no `http-equiv` in it and no reason to appear
+  in a search of the SPA's HTML.
+  ⇒ Measured 2026-11-01, Firefox 149, the floor-policed frame under that exact shipped string:
+  **six capabilities the floor grants were revoked on the desktop and nowhere else** — `blob:`
+  script, worker, AudioWorklet module, image, `fetch`, and all media (the shell named no `media-src`,
+  so it fell back to `default-src 'self'`, inert in an opaque origin). 38/41 bundles call
+  `createObjectURL`; every audio app's recorder is a blob worklet; all three VM apps call
+  `new Worker`. The operator's report was *"a lot of the apps don't seem to work"* — the shape the
+  same paragraph had predicted: *"neither failure would point at the page."*
+  ⚠ **The tell is grammatical.** *"Our page"* is one subject; we ship **two deliveries**, and a
+  grep of one of them cannot speak for the other. ⇒ **When a claim is about "ours", enumerate the
+  deliveries, and state the scope IN the claim** — *the browser emits none; the desktop shell
+  emits X* — so a reader can see which half was checked. A one-delivery grep is a one-delivery
+  claim.
+  ⚠⚠ And prefer an **enforcement point over a prediction**: the paragraph was right, dated, in the
+  right file, read by trigger, and changed nothing for three weeks — the identical failure to the
+  memory index predicting the `AGENTS.md` size-cap break (`AP65` neighbourhood, 2026-10-29). Now held
+  by two: `the_desktop_shells_page_policy_does_not_narrow_the_app_floor` (native, parses the shipped
+  conf) and the probe's **S6/S7** (a real engine, same string, same file).
+  [AP29, AP56, AP66, D20, `B-52`, `src/app_reach.rs`, `tools/e2e/csp-probe`, `desktop-tauri`]
+
+- **AP69 — An enforcement point is the EMISSION, not the call site.** A `warn!`, a `debug_assert`, a
+  lint row or a gate test is enforcement only if something is configured to *receive* it — and
+  "configured to receive it" is a **separate fact in a separate file that no compiler and no diff
+  relates to the call.** So an inert enforcement point reads in review exactly like one that works,
+  and reviewing the *condition* can never find it.
+  ⇒ Measured 2026-11-02 (`B-55`). `src/apps/ingest.rs` carried a `tracing::warn!` written for one
+  specific defect, in the right place, with a comment explaining itself: *"**The one place a
+  publisher can still fix this.** An app that declares no reach runs under `Reach::DENY` … which
+  looks exactly like the app being broken. The bytes are open in front of us here."* **It had never
+  emitted anything.** The wasm app and the worker install `tracing-wasm`; `src-tauri` carries
+  `tracing-subscriber`; **the native binary — whose entire audience is a publisher at a desk who can
+  still fix what it reports — installed neither.** Eight publisher-facing warnings were unreachable
+  (`apps/ingest.rs` ×3, `apps/read.rs` ×3, `content_site/static_export.rs` ×2). The same
+  `--ingest-apps` run printed **nothing** before the fix and **two warnings** after it.
+  ⚠ **The cost of an unheard channel is not one missed warning, it is everything it ever carried.**
+  The first run after a subscriber existed also surfaced `debug_open_grants is DEPRECATED (F27 §3.7,
+  removed v7.75)` — the kernel telling us a call site is scheduled for deletion (`B-59`). Two
+  findings, one of them a corpus-wide census, from switching on a channel that had always been
+  switched off.
+  ⇒ **When you add one: run the path and SEE the output.** When you review one: ask **who is
+  listening** before asking whether the condition is right. When a diagnostic exists for a bug you
+  are currently debugging and is silent, suspect the channel before concluding the condition is
+  wrong — the October census that produced `AP-C6` was built from a stale `dist/` **because this
+  warning could not be read instead**, so one inert channel caused a second, separate wrong claim.
+  ⚠ **Third correct-but-inert artefact in three sessions** (`AP68`'s prediction; the memory index
+  predicting the `AGENTS.md` cap break). The pattern is not carelessness — all three were *written
+  by someone who had understood the problem*. What they lacked was a receiver.
+  [AP56, AP68, D20, `B-55`, `B-59`, `src/main.rs` `native_logging_init`, `src/apps/ingest.rs`,
+  `method-how-we-measure`]
+
+- **AP70 — An enforcement point has to be READABLE BY THE PARTY THAT MUST ENFORCE, and a rigorous
+  check in the wrong file is indistinguishable from no check at all.** `AP69`'s sibling and a
+  different failure: there, nobody was listening; here, **the declaration is correct, complete,
+  two-sided and reviewed — and lives where its enforcer cannot load it.**
+  ⇒ Measured 2026-11-02 in `entity-apps` at `5c9a6df0` (`AP-12`, `B-55`). Their `NETWORKED` table is
+  the best-disciplined gate in either tree: *"its value is not a sentence — it is the app's DECLARED
+  ORIGIN ALLOWLIST"*, asserted **both** ways (every origin in the bundle is declared; every declared
+  origin is actually reached, *"else delete the entry"*), refusing a stale entry, refusing an empty
+  one, and **refusing to derive itself from the app's own `SOURCES` table** because *"deriving it
+  would make adding an origin to the app silently widen the gate."* It contains the complete, correct
+  answer for all five networked apps, split by element kind, with reasons. **It is in `test/run.js`,
+  which no host loads** — so five apps shipped with no network, an operator found it in a real
+  deployment, and the browser seat diagnosed what the publishing seat already knew and had written
+  down. Their own launcher enforces nothing either (`templates/index.html:205`: `sandbox` + three
+  `allow=` tokens, no CSP; `:729` assigns `srcdoc` with no injected policy), and their dev loop drops
+  the policy the product ships with (*"Runner builds the `--dev` shape, so they run WITHOUT their
+  CSP"*).
+  ⚠ **The tell is that the gate's rigour makes it LESS likely to be questioned**, not more: a
+  two-sided falsifiable check reads as the problem being handled. ⇒ **When reviewing a declaration,
+  ask which process reads it at the moment it must bind** — if that process cannot open the file, the
+  artifact is documentation. And when *we* file an ask against another seat, ask the same of our own
+  side first: **ours was audible in a `warn!` nobody subscribed to** (`AP69`), **theirs was legible
+  in a test file no host loads.** One defect, two trees, same shape, same week.
+  [AP56, AP69, D20, `AP-12`, `B-55`, `tools/e2e/csp-probe`, `src/app_reach.rs`,
+  `method-how-we-measure`]
+
+- **AP71 — Two seats converging independently is evidence about the SEATS, not about the world, until
+  at least one of them read the canonical source.** *"We arrived at the same answer separately"* is
+  the strongest-feeling signal available in a design review and it is worth almost nothing when both
+  parties derived it from the same gap.
+  ⇒ Measured 2026-11-02, against our own document the same day. `REVIEW-2026-11-02-a` §1 compared
+  `entity-apps`' `CONTRACT.md` against our `DESIGN-2026-09-13` and concluded: *"Two documents,
+  converged independently on the hard parts … **that is the strongest signal either of us has that
+  the model is right.**"* Five specific agreements were listed, and all five are genuinely good.
+  ⛔ **Both documents were drafts of a record that already exists, normatively, unread by either
+  seat** — `DOMAIN-LOCAL-FILES` **v1.5**, `Status: Active`, 1117 lines, carrying the file entity, the
+  directory entity and entry, mounts as `root-config`, bi-directional sync (§5 reverse write, §6
+  watcher), the §7.1 per-folder `grant-entry`, §8.3 path security and an Appendix A code table —
+  **implemented in `entity-core-rust` and `entity-core-go`, with a desktop mount UI in
+  `entity-workbench-go`, and the feature already enabled in our own `Cargo.toml`.** The convergence
+  was real and was *not* evidence the model was right; it was evidence that two app-tier seats share
+  one blind spot. ⭐ **Reading the spec immediately produced four findings neither draft had**
+  (`A-97` read-is-an-import, `A-98` list-does-not-page, `A-99` three chunk defaults, `A-100` what a
+  version is) — and two places where the *app* seats' requirement is better than the normative text,
+  which is the finding that could only exist once both were on the table.
+  ⚠ **This is `AGENTS-STANDARD`'s own honesty rule arriving in design review rather than in
+  conformance** — *"a cohort all passing one author's vectors is cohort-consistent, not independent
+  convergence"* — and `D12` (read canonical sources) is the discipline it falsifies. ⇒ **Before
+  citing agreement between two implementers as evidence, name the canonical document and say whether
+  either of you opened it.** A review that compares two drafts to each other has measured their
+  similarity and nothing else.
+  [D12, AP56, AP68, `A-97`–`A-103`, `AP-13`, `B-56`, `B-61`,
+  `docs/plans/REVIEW-2026-11-02-b-…`, `cross-impl-and-vocabulary`]
+
 ---
 
 ## 6. Naming, decision, and "what stays"

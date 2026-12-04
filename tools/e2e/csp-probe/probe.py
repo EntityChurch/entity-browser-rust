@@ -18,7 +18,7 @@ us.
 
 Needs a Selenium node — `make e2e-grid` stands up a correct one.
 
-## The four scenarios, and why the LAST one is the important one
+## The scenarios, and why S4 and S6 are the ones to read first
 
 | # | frame policy | page policy | what it establishes |
 |---|---|---|---|
@@ -26,6 +26,16 @@ Needs a Selenium node — `make e2e-grid` stands up a correct one.
 | S2 | `connect` granted to origin B | none | a grant in one kind is that kind only (the draft's APP-5 / APP-6) |
 | S3 | `connect` granted to origin B | `connect-src 'none'` | **inheritance** — does the embedder's policy narrow the frame's? |
 | S4 | **none** | none | **the control** |
+| S5 | derived, report-only | none | is a measure-first posture available via `<meta>` at all? |
+| S6 | derived from `Reach::DENY` | **the desktop shell's own, read from `src-tauri/tauri.conf.json`** | ⭐ does the delivery we ship on the desktop revoke what the floor grants? |
+
+**S6 exists because S3's answer was acted on in only one of our two
+deliveries.** S3 established that inheritance happens; the note recording it
+said our page emits no policy, which was a grep of `index.html` — and the
+desktop WebView had been sending one from `tauri.conf.json` all along. Six floor
+capabilities were measurably revoked there, in the desktop app only, with
+nothing in any app pointing at the shell. A scenario that reads the shipped
+string is how that stays fixed.
 
 **S4 is the falsifier.** If an unpoliced frame also fails to reach origin C then
 the rig is measuring its own plumbing — a blocked port, a missing CORS header, a
@@ -225,6 +235,32 @@ FRAME_PROBES = """
     w.onmessage = function () { say('worker-blob', 'allowed'); w.terminate(); };
     w.onerror = function (e) { say('worker-blob', 'blocked', String(e.message || '').slice(0, 60)); };
   } catch (e) { say('worker-blob', 'blocked', 'threw: ' + String(e).slice(0, 60)); }
+
+  // An AudioWorklet module from a blob: URL — **the audio corpus's real
+  // shape**, not a synthetic one. Every app that records goes through the SDK's
+  // recorder worklet, which is built at runtime as a blob, and the directive
+  // that governs it is `script-src` rather than `worker-src`. It was the first
+  // thing lost when a page policy without `blob:` was in front of it, in five
+  // bundles measured, so it is probed on its own.
+  try {
+    var ac = new (window.AudioContext || window.webkitAudioContext)();
+    var mod = URL.createObjectURL(new Blob(
+      ["registerProcessor('p', class extends AudioWorkletProcessor { process(){return true;} })"],
+      {type: 'text/javascript'}));
+    ac.audioWorklet.addModule(mod)
+      .then(function () { say('worklet-blob', 'allowed'); })
+      .catch(function (e) { say('worklet-blob', 'blocked', String(e).slice(0, 70)); });
+  } catch (e) { say('worklet-blob', 'blocked', 'threw: ' + String(e).slice(0, 60)); }
+
+  // A `fetch` of our OWN bytes. `connect-src` is a network directive and this
+  // is not a network request, which is exactly why losing it is invisible: the
+  // app is reading something it just built.
+  try {
+    var fu = URL.createObjectURL(new Blob(['ok'], {type: 'text/plain'}));
+    fetch(fu).then(function (r) { return r.text(); })
+      .then(function (t) { say('fetch-blob', t === 'ok' ? 'allowed' : 'odd'); })
+      .catch(function (e) { say('fetch-blob', 'blocked', String(e).slice(0, 70)); });
+  } catch (e) { say('fetch-blob', 'blocked', 'threw: ' + String(e).slice(0, 60)); }
 </script>
 """
 
@@ -388,7 +424,54 @@ SCENARIOS = [
         "page_policy": "",
         "report_only": True,
     },
+    {
+        # ⭐⭐ THE SHELL WE SHIP, not a hypothetical page policy. S3 asked
+        # whether inheritance happens with a policy invented for the question;
+        # the answer was yes, and the paragraph recording it in
+        # `src/app_reach.rs` then said *"our page emits none today"* on the
+        # strength of a grep of `index.html`. The DESKTOP delivery has sent one
+        # the whole time, from `src-tauri/tauri.conf.json`, where no grep for a
+        # page CSP in the SPA was ever going to find it — so the prediction had
+        # already come true in one of our two deliveries.
+        #
+        # The policy is READ OUT OF THAT FILE rather than copied here: a
+        # scenario carrying its own copy of the subject proves the copy, which
+        # is this repo's most-repeated gate failure.
+        "id": "S6",
+        "name": "the floor under THE DESKTOP SHELL's own page policy",
+        "frame_policy": POLICY_DENY,
+        "page_policy": None,  # filled from tauri.conf.json in main()
+    },
+    {
+        # The other half, and the one the native gate can only assert
+        # syntactically: a GRANT the person made must still reach its origin in
+        # the desktop app. The shell policy names schemes rather than origins,
+        # so the frame's policy stays the thing that decides WHICH origin — and
+        # a shell that named only `'self'` would have voided every grant while
+        # looking like it governed nothing (`'self'` is inert in an opaque
+        # origin, the trap `app_reach` opens with).
+        "id": "S7",
+        "name": "a GRANTED origin under the desktop shell's page policy",
+        "frame_policy": None,  # granted to B, filled in main()
+        "page_policy": None,  # filled from tauri.conf.json in main()
+    },
 ]
+
+
+def shell_page_policy():
+    """`app.security.csp` out of the shipped desktop config.
+
+    ⚠ The shell delivers it as an HTTP header and this probe delivers it as a
+    `<meta>`; for INHERITANCE the two are equivalent (the frame inherits the
+    embedder's *policy*, not its delivery), and `<meta>` is what a rig can do
+    with a WebDriver it does not control. The native gate
+    (`app_reach::tests::the_desktop_shells_page_policy_does_not_narrow_the_app_floor`)
+    reads the same field, so the string cannot drift from the product without
+    one of the two going red.
+    """
+    conf = os.path.join(HERE, "..", "..", "..", "src-tauri", "tauri.conf.json")
+    with open(conf, encoding="utf-8") as f:
+        return json.load(f)["app"]["security"]["csp"]
 
 
 def granted_policy(origin_b):
@@ -420,6 +503,8 @@ def main(argv):
     for s in SCENARIOS:
         if s["frame_policy"] is None:
             s["frame_policy"] = granted_policy(origin_b)
+        if s["page_policy"] is None:
+            s["page_policy"] = shell_page_policy()
 
     print(f">>> csp-probe: {args.browser} via {base}")
     print(f"    A(page)={origin_a}  B(granted)={origin_b}  C(ungranted)={origin_c}")
@@ -479,9 +564,29 @@ def verdict(results):
         ("S1 floor keeps blob images", r("S1", "img-blob"), "allowed"),
         ("S1 floor keeps wasm", r("S1", "wasm-compile"), "allowed"),
         ("S1 floor keeps blob workers", r("S1", "worker-blob"), "allowed"),
+        ("S1 floor keeps blob audio worklets", r("S1", "worklet-blob"), "allowed"),
+        ("S1 floor keeps a fetch of own bytes", r("S1", "fetch-blob"), "allowed"),
         ("S2 a granted origin is reached", r("S2", "fetch-B"), "allowed"),
         ("S2 an ungranted origin is not", r("S2", "fetch-C"), "blocked"),
         ("S2 a connect grant is not an image grant", r("S2", "img-B"), "blocked"),
+        # ⭐⭐ S6 — the desktop delivery. Each of these was MEASURED LOST under
+        # the shell policy as shipped before 2026-11-01, in Firefox 149: the
+        # frame's own floor grants them and the page's policy did not, so the
+        # intersection revoked them in the desktop app and nowhere else. There
+        # is nothing to decide here, which is why they are checks and not
+        # questions like S3 — the shell is ours.
+        ("S6 the shell still runs the app at all", r("S6", "inline-script"), "ran"),
+        ("S6 the shell keeps blob images", r("S6", "img-blob"), "allowed"),
+        ("S6 the shell keeps wasm", r("S6", "wasm-compile"), "allowed"),
+        ("S6 the shell keeps blob workers", r("S6", "worker-blob"), "allowed"),
+        ("S6 the shell keeps blob audio worklets", r("S6", "worklet-blob"), "allowed"),
+        ("S6 the shell keeps a fetch of own bytes", r("S6", "fetch-blob"), "allowed"),
+        # …and it must still DENY what the floor denies. A repair that widened
+        # the shell until the frame could reach the network would have traded
+        # the defect for a worse one, and this is the line that would catch it.
+        ("S6 the shell does not grant the network", r("S6", "fetch-C"), "blocked"),
+        ("S7 a grant still reaches its origin on the desktop", r("S7", "fetch-B"), "allowed"),
+        ("S7 and an ungranted origin still does not", r("S7", "fetch-C"), "blocked"),
     ]
     for name, got, want in checks:
         ok = got == want

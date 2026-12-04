@@ -681,6 +681,23 @@ The three ways content reaches the desktop app:
   `entity-deployment.json` falls through to defaults; it never wedges boot
   (D16). The flip side: a typo'd field is simply ignored, so verify the served
   file with the recipes above.
+- ⛔ **DO NOT FRONT THIS TREE WITH A `Content-Security-Policy` HEADER UNLESS YOU
+  HAVE READ WHAT IT DOES TO THE APPS.** An app runs in a `srcdoc` iframe, which
+  **inherits the embedding page's policy**, and the host already injects a
+  measured per-app policy inside the frame (`src/app_reach.rs`). Your header
+  does not replace that one — the two **intersect**, and the narrower of the two
+  wins per directive. A header that looks locked-down for the SPA
+  (`default-src 'self'`) reads to an app frame as `'none'`, because an app frame
+  has an **opaque origin** and `'self'` matches nothing in it. Measured
+  2026-11-01 on our own desktop shell, whose page policy did exactly this: every
+  app lost `blob:` scripts, workers, AudioWorklet modules, images and `fetch`,
+  and all media — about 90% of the corpus degraded, silently, with nothing
+  inside any app able to say why. If you must send one, it needs at minimum
+  `script-src … blob:`, `worker-src 'self' blob:`, `img-src … data: blob:`,
+  `media-src … data: blob:` and `connect-src … data: blob:` **plus** the schemes
+  any app grant may name (`http: https: ws: wss:`), and you should re-run
+  `make csp-probe` against it. The repaired desktop string in
+  `src-tauri/tauri.conf.json` is a working example.
 
 ---
 

@@ -15,6 +15,23 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
 
 ## Windows, DOM & rendering
 
+- ⛔⭐ **A HIDDEN WINDOW KEEPS ITS TIMERS AND LOSES ITS ANIMATION LOOP — measured 2026-11-01, and the
+  claim that stood in `style.rs` for a month was wrong in BOTH halves (W7/G7, `B-53`).** Minimized,
+  benched and other-desk are one mechanism: `.window.hidden { display: none }`, document intact.
+  25 runs, Firefox 149 + Chrome 153, counters injected into the **app's own** document
+  (`tools/e2e/throttle-probe/probe.py`): `setInterval(…,50)` delivers its **full 20 /s in every arm
+  of every run** — so a timer-driven app, which is what all three v86 VMs are, **does not pause** —
+  while `requestAnimationFrame` does not throttle but **stops dead** (0 /s; Firefox 5/5, Chrome 8 of
+  11).
+  ⚠ **Do not reach for the obvious repair.** Keeping the window rendered and offscreen buys **1 Hz**
+  on Firefox and **0** on Chrome (intersection throttling), and charges layout + paint for every
+  hidden window on a surface that holds 28. **No CSS posture keeps an unrendered document
+  animating** — this is the platform being deliberate, not a bug to route.
+  ⚠⚠ **Chrome is INTERMITTENT here** — `60 · 0 · 0 · 60 · 0 · 0 · 0 · 0 · 0 · 60 · 0` in run order,
+  3 of 11 at full rate — and **the probe's own first two runs read as "both engines agree to the
+  digit."** That sentence was in the file before the third run contradicted it. ⇒ **a bimodal
+  outcome needs the sequence, not the tally**, and that rule applies to an instrument on the day it
+  is written, not only to the subject.
 - ⭐⭐ **A `<select>` WITH NO MATCHING OPTION SHOWS THE FIRST ONE, SO THE CONTROL REPORTS THE OPPOSITE
   OF WHAT IS APPLIED — and making a selection DURABLE is what makes that reachable (2026-10-29,
   B-50).** The Access Log's peer filter is a subject key, and its options are built from the subjects
@@ -3851,6 +3868,76 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
 
 ## Apps & embedded programs
 
+- ⛔⛔ **DENY IS THE DEFAULT REACH AND NOTHING ON ANY SURFACE SAYS SO, SO AN UNDECLARED APP IS
+  INDISTINGUISHABLE FROM A BROKEN ONE (measured 2026-11-02, `B-55`).** `app_reach` grants an app
+  only what its catalog entry declares, and `Reach::DENY` — no `connect`, no `image`, no `media` —
+  is what an app declaring nothing gets. **Not one manifest in the 55-app corpus carries `reach`**,
+  so every networked app in the shipped product was dead: live `fetch` blocked at **0–1 ms** in all
+  five, `connect-src` granting `data: blob:`.
+  ⇒ **Before concluding an app is broken, read its frame's policy.** `tools/e2e/apps-sweep/probe.py
+  --caps` prints the effective `connect-src` and attempts a real request; **0 ms is a CSP refusal**
+  and a slow failure is the far end. A declared `reach` works end to end unmodified — proven against
+  a deployment carrying one (200 in 148 ms, all 18 origins on `connect-src` *and* `img-src`).
+  ⚠ **Reach is per ELEMENT KIND and flattening it over-grants.** An origin may be fetched
+  (`connect`), an `<img>` tile only (`image`), a link target (`links: true`, **no origin**), or
+  nothing but the provenance of a bundled dataset (**absent entirely**). The publisher's own origin
+  table is the authority — never a grep of the bundle for `fetch(`, which over-counts 13 against a
+  gated 5.
+
+- ⛔ **`x-fs` IS NOT OFFERED BY THIS HOST, AND FOUR APPS ASK FOR IT (measured 2026-11-02, `B-56`).**
+  `init` carries `x-assets`, `x-workspace` and `x-files`; the string `x-fs` appears nowhere in this
+  repo. `sdk/hostext.js`'s `fs.available()` reads **`init['x-fs']` — the host's offer, not the
+  manifest** — and needs an *object* (`{v, pick, watch}`), not `true`. So `runner` and `llm-chat` are
+  inert, and `code-editor`/`iade` silently fall back to their standalone device-copy path.
+  ⇒ **Diagnose it on the wire, not off the screen:** post the host an `x-fs-pick` and wait. Under
+  `entity-apps` `CONTRACT.md` §3 (*"refusal is an outcome, never silence"*) **silence is
+  unambiguously a host gap** — ours answers nothing in 4 s. `Runner` says it in its own words:
+  *"This launcher offers no My files, so there is nothing to run from here."*
+  ⚠ **When implementing it, land it on GRANTS and not on `file_kinds.rs`** — My Files' private/shared
+  is already a second permission system (`AP57`, `B-9`) being removed, and `x-fs` would make it
+  load-bearing for a new consumer. Read `CONTRACT.md` **§3a** (the as-built delta) before writing any
+  verb: `x-fs-info` not `x-fs-stat`, `x-fs-blob-get` not `x-fs-blob`, one change at a time, reply
+  before notify. Design: `docs/plans/REVIEW-2026-11-02-a-…`.
+
+- ⚠ **"THE APP RENDERED" IS NOT "THE APP WORKS", AND THE RENDER TALLY IS THE REASSURING HALF.**
+  `apps-sweep` scored **55/55 rendered** on the same corpus and same day that every networked app
+  was blocked and every `x-fs` app was inert. Both numbers were correct. ⇒ Use `--caps` for any
+  capability question, and never quote a render count as evidence an app tier is healthy.
+
+- ⛔⭐⭐ **AN APP FRAME INHERITS THE EMBEDDING PAGE'S CSP, AND THE DESKTOP SHELL SHIPS ONE — SO THE
+  TWO DELIVERIES DO NOT RUN APPS UNDER THE SAME RULES (measured 2026-11-01, Firefox 149, `B-52`).**
+  A `srcdoc` document is a local-scheme document: the effective policy is the **intersection** of
+  `app_reach`'s injected per-app policy with the page's. The browser delivery emits no page policy.
+  **`src-tauri/tauri.conf.json`'s `app.security.csp` is one**, delivered as a header by the WebView,
+  and as shipped it was narrower than the app floor in six capabilities — `blob:` script, `blob:`
+  worker, a `blob:` **AudioWorklet module**, `blob:` images, `blob:` `fetch`, and *all* media
+  (it named no `media-src`, so media fell back to `default-src 'self'`, which is **inert in an
+  opaque origin** and therefore denies everything).
+  ⇒ Blast radius: **38/41 bundles** call `createObjectURL`, **every audio app** builds the SDK's
+  recorder worklet as a blob module, and **all three VM apps** call `new Worker`. All of it degraded
+  **in the desktop app only**, silently, and *nothing inside an app can point at the shell* — the
+  operator's report was *"a lot of the apps don't seem to work."*
+  ⚠ **`'self'` is the trap, again.** In an opaque-origin frame it matches nothing, so a page policy
+  that looks like it governs the shell's own code (`default-src 'self'`) reads to an app frame as
+  `'none'`. A directive the shell *omits* is therefore not "unconstrained" — it is `default-src`,
+  i.e. a denial.
+  ⇒ Held by two enforcement points, because one end is JSON no compiler reads:
+  `app_reach::tests::the_desktop_shells_page_policy_does_not_narrow_the_app_floor` (parses the
+  shipped conf, derives its requirements FROM `csp_for` so widening the floor re-asks the question)
+  and `tools/e2e/csp-probe` **S6/S7** (a real engine, the same string out of the same file).
+  ⚠ **What is still ungated: a DEPLOYER'S page policy.** A CDN header, a reverse proxy or an
+  `_headers` file in front of the browser SPA re-creates this exactly, for every app, and we cannot
+  gate someone else's server — `GUIDE-DEPLOYMENT-AND-CONFIGURATION.md` §9 says so now, and it is the
+  first thing to ask when apps misbehave on one deployment and not another. [AP68]
+- ⚠ **NO GATE IN THIS REPO EVER MOUNTS A REAL APP, so "the app tier works" was an argument until
+  2026-11-01.** `make test` never mounts a bundle; `make e2e-worker` mounts the four baked
+  `demo-apps` fixtures; `make desktop-probe`'s app phase asserts an `<iframe>` exists **from the
+  outside**, which cannot see whether the document inside built anything. ⇒
+  **`tools/e2e/apps-sweep/probe.py <url>`** drives the launcher card by card and **enters the
+  frame**, so a verdict is what the app's own document contains. It is a *loaded / did not load*
+  instrument and deliberately not more: an app whose audio was silently blocked still scores `ok`
+  (`B-52`), and capability questions belong to `tools/e2e/csp-probe`. ⚠ **Read its card count
+  first** — a deployment whose catalog did not resolve sweeps nothing and prints no failures.
 - ⭐⭐ **`entity-apps`' `dist/` IS NOT IN THEIR REPO, AND A CENSUS TAKEN FROM IT GOES OUT WRONG
   (2026-10-20, reproduced 2026-10-25).** They **stopped committing `dist/` on 2026-09-21**
   (`065f6c86`). Any `dist/` you find beside this checkout is a local build at whatever commit

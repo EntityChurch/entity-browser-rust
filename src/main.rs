@@ -310,12 +310,55 @@ mod desks;
 // native UI: the active browser path is `make wasm` / `make serve` and
 // the active desktop path is Tauri (`make tauri-run`), both of which
 // run the WASM frontend. (The legacy native renderer was removed.)
+/// Install the native binary's log subscriber. See the call site in [`main`]
+/// for why this did not exist and what it cost.
+///
+/// **Idempotent and never fatal.** `try_init` fails only if something already
+/// installed a global subscriber, which on this path means a test harness; a
+/// publish must not abort because logging was already configured.
+#[cfg(not(target_arch = "wasm32"))]
+fn native_logging_init() {
+    use tracing_subscriber::{fmt, EnvFilter};
+    // Not `RUST_LOG`: this binary runs inside a container whose environment the
+    // Makefile owns, and `RUST_LOG` is routinely set for cargo's own benefit.
+    let filter = EnvFilter::try_from_env("ENTITY_LOG")
+        .unwrap_or_else(|_| EnvFilter::new("warn"));
+    // stderr, so a warning never lands inside output a caller is parsing —
+    // `publish`'s stdout report is read by `make` targets and by `--verify`.
+    let _ = fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .with_target(false)
+        .without_time()
+        .try_init();
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> std::process::ExitCode {
     // There is no native UI, but the native binary IS the headless home for
     // the publish pipeline ([C] — `entity-browser publish [OUT_DIR]`), which
     // needs no browser. Dispatch the verb; bare invocation keeps the
     // deprecation redirect.
+    // ⛔⛔ **BEFORE ANY VERB, because without this every `tracing::warn!` on the
+    // publish path goes nowhere — and did, for as long as those warnings have
+    // existed** (`B-55`, measured 2026-11-02). The wasm app and the worker
+    // install `tracing-wasm`; `src-tauri` carries `tracing-subscriber`. This
+    // binary, whose entire audience is a publisher at a desk who can still fix
+    // what it reports, installed nothing at all — so `apps::ingest`'s warning
+    // that *"this bundle names outside hosts and declares no `reach`, so the
+    // host will DENY all of them"* was written, correct, and unreachable while
+    // five apps shipped with no network.
+    //
+    // ⚠ **A warning nobody can see is not a weaker enforcement point, it is
+    // zero.** It reads in a diff exactly like one that works, which is why this
+    // went unnoticed through the session that wrote the warning AND the session
+    // that debugged the thing it warns about.
+    //
+    // Default `warn`: a publish is a human-facing command whose normal output
+    // is its own report, so `info` would bury the thing this exists to surface.
+    // `ENTITY_LOG` overrides (`ENTITY_LOG=debug`, `ENTITY_LOG=entity_browser=trace`).
+    native_logging_init();
+
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("publish") {
         return content_site::publish::run(&args);

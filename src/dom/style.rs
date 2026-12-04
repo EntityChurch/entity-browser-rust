@@ -277,9 +277,16 @@ select optgroup {
 
 /* A window hidden because another one is current (desktop mode). `display:none`
    and NOT removal: the element keeps its document, so a minimized app is still
-   loaded. ⚠ Timers and rAF are throttled while hidden, so a minimized VM
-   pauses rather than running on — deliberate, and the thing to measure in two
-   engines before this ships (design note §5). */
+   loaded.
+
+   ⛔ MEASURED 2026-11-01 (G7/W7, 25 runs, two engines) — this used to claim
+   "timers and rAF are throttled, so a minimized VM pauses", and that was wrong
+   in both halves. Timers run at FULL RATE while hidden (so a timer-driven app,
+   which is what the v86 VMs are, does not pause); rAF does not throttle, it
+   STOPS. ⚠ Do NOT "fix" it by keeping the window rendered offscreen — measured,
+   that buys 1 Hz on Firefox and 0 on Chrome, and charges paint for every hidden
+   window. Numbers, the Chrome intermittency and the open decision:
+   REFERENCE-WINDOW-PLACEMENT G7 · B-53 · tools/e2e/throttle-probe. */
 .window.hidden {
     display: none;
 }

@@ -96,15 +96,41 @@
 //!   policy, and granting it would be an `app_sandbox` change.
 //! - **Inheritance, and it is MEASURED.** A `srcdoc` document is a local-scheme
 //!   document and **inherits the embedder's policy**, so the effective policy is
-//!   the intersection of this one with our own page's. Our page emits none today
-//!   (grep: no `Content-Security-Policy` and no `http-equiv` in `index.html`),
-//!   so the intersection is this policy alone — **and the day we add a page CSP,
-//!   every app frame narrows with it.** Firefox 149 and Chrome both block a
-//!   frame's *granted* origin when the page says `connect-src 'none'`, and both
-//!   also take `WebAssembly.compile` down with it (`script-src blocked
-//!   wasm-eval`) because the page's policy does not carry `'wasm-unsafe-eval'`.
-//!   ⇒ **adding a page-level CSP is a change to every app's reach and to the
-//!   three VM apps, and neither failure would point at the page.**
+//!   the intersection of this one with our own page's. Firefox 149 and Chrome
+//!   both block a frame's *granted* origin when the page says
+//!   `connect-src 'none'`, and both also take `WebAssembly.compile` down with it
+//!   (`script-src blocked wasm-eval`) because the page's policy does not carry
+//!   `'wasm-unsafe-eval'`. ⇒ **a page-level CSP is a change to every app's reach
+//!   and to the three VM apps, and neither failure would point at the page.**
+//!
+//!   ⛔⛔ **THE BROWSER EMITS NONE. THE DESKTOP SHELL HAS SHIPPED ONE ALL
+//!   ALONG, and this paragraph used to say "our page emits none today" on the
+//!   strength of a grep of `index.html`.** `src-tauri/tauri.conf.json`'s
+//!   `app.security.csp` is a page policy delivered as a header by the WebView,
+//!   it predates this module, and it is not in `index.html` — so the one
+//!   delivery where the prediction had already come true is the one the grep
+//!   could not see. **The scope of a search is part of the claim** (AP68).
+//!
+//!   Measured 2026-11-01, Firefox 149, floor-policed frame under that exact
+//!   page policy — **six capabilities this floor grants were revoked on the
+//!   desktop and nowhere else**: `blob:` script, `blob:` worker, a `blob:`
+//!   AudioWorklet module, `blob:` images, `blob:` `fetch`, and `data:`/`blob:`
+//!   media (the shell named no `media-src`, so media fell back to
+//!   `default-src 'self'`, which is inert in an opaque origin — *everything*).
+//!   That is 38/41 bundles (`createObjectURL`), every audio app in the corpus
+//!   (the SDK's recorder worklet is a blob module) and all three VM apps
+//!   (`new Worker`) degraded **only in the desktop app**, silently, with
+//!   nothing in any app pointing at the shell.
+//!
+//!   ⇒ Repaired by widening the shell policy to carry the floor's local
+//!   sources, and held by two enforcement points, because one end is a JSON
+//!   file no compiler reads:
+//!   [`the_desktop_shells_page_policy_does_not_narrow_the_app_floor`](tests)
+//!   (native, parses the shipped conf) and the probe's **S6** (a real engine,
+//!   the shell's own string). ⚠ **Any deployer who fronts the SPA with a page
+//!   CSP — a CDN, a reverse proxy, an `_headers` file — re-creates this for the
+//!   browser, and we cannot gate theirs.** What we can do is not be the ones
+//!   who did it.
 //! - **Whether the policy is honoured is not this module's claim — it is the
 //!   probe's**, and the probe has run. `tools/e2e/csp-probe/` measures it in
 //!   Firefox 149 and Chrome, per element kind, against a control arm that proves
@@ -762,6 +788,111 @@ mod tests {
         );
         assert!(r.names_any());
         assert!(!r.is_offline());
+    }
+
+    /// **The desktop shell's page policy, measured against this floor — and it
+    /// is a two-file contract where one end is JSON no compiler reads.**
+    ///
+    /// A `srcdoc` app frame inherits the embedding page's policy, so the rules an
+    /// app actually runs under are the intersection. The browser delivery emits
+    /// no page policy; the desktop shell does
+    /// (`src-tauri/tauri.conf.json` → `app.security.csp`, a header the WebView
+    /// sends), and until 2026-11-01 it was **narrower than the floor in six
+    /// capabilities** — `blob:` script, worker, AudioWorklet, image and `fetch`,
+    /// plus all media, because it named no `media-src` at all and
+    /// `default-src 'self'` is inert in an opaque origin. The module doc has the
+    /// measurement and the blast radius.
+    ///
+    /// The requirements are **read out of `csp_for`**, never restated: widen the
+    /// floor and this gate asks the shell for the new source on its own.
+    /// ⚠ It cannot prove an engine behaves this way — that is the probe's job
+    /// (`tools/e2e/csp-probe`, scenario **S6**, which reads the same string out
+    /// of the same file). This one proves the two policies are compatible,
+    /// cheaply, on every `make test`.
+    #[test]
+    fn the_desktop_shells_page_policy_does_not_narrow_the_app_floor() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../src-tauri/tauri.conf.json"))
+                .expect("src-tauri/tauri.conf.json does not parse");
+        let page = conf["app"]["security"]["csp"].as_str().expect(
+            "app.security.csp is gone from src-tauri/tauri.conf.json — if the shell has \
+             stopped sending a page policy then this gate is moot and should be deleted \
+             deliberately, in the commit that stops it",
+        );
+        let floor = csp_for(&Reach::DENY);
+
+        // Every local source the floor grants must survive the intersection.
+        // `'none'` is a denial and grants nothing, so it is not a requirement.
+        for kind in ["script-src", "style-src", "worker-src", "connect-src", "img-src", "media-src"]
+        {
+            for token in directive(&floor, kind).split_whitespace() {
+                if token == "'none'" {
+                    continue;
+                }
+                assert!(
+                    page_allows(page, kind, token),
+                    "the desktop shell's page policy does not allow {token} for {kind}, but the \
+                     app floor grants it — a srcdoc frame inherits the page policy, so this is \
+                     silently revoked in the desktop app and nowhere else.\n  floor: {floor}\n  \
+                     shell: {page}\n  shell's effective {kind}: {:?}",
+                    effective_directive(page, kind)
+                );
+            }
+        }
+
+        // And the grantable kinds must keep the schemes a GRANT can name
+        // (`normalize_origin` accepts http/https/ws/wss), or a grant the person
+        // made reads as one and denies in fact on the desktop only.
+        for kind in KINDS {
+            let mut want: Vec<&str> = vec!["http:", "https:"];
+            if *kind == "connect-src" {
+                want.extend(["ws:", "wss:"]);
+            }
+            for token in want {
+                assert!(
+                    page_allows(page, kind, token),
+                    "the desktop shell's page policy does not allow {token} for {kind}: an app \
+                     granted a {token} origin would be denied in the desktop app only.\n  \
+                     shell: {page}"
+                );
+            }
+        }
+    }
+
+    /// Whether a policy string allows `token` for `name`, following CSP's
+    /// fallback chain. `'self'` is deliberately never treated as satisfying
+    /// anything: in an opaque-origin frame it matches nothing (the trap the
+    /// module doc opens with), so counting it would make this gate agree with a
+    /// policy that denies in fact.
+    fn page_allows(policy: &str, name: &str, token: &str) -> bool {
+        let Some(value) = effective_directive(policy, name) else {
+            // No directive and no fallback: nothing constrains this kind.
+            return true;
+        };
+        let allowed = value.split_whitespace().any(|t| t == token);
+        // `*` covers network schemes and NOT `data:`/`blob:` — the same
+        // distinction `csp_for` spells `LOCAL` for.
+        let starred = value.split_whitespace().any(|t| t == "*")
+            && matches!(token, "http:" | "https:" | "ws:" | "wss:");
+        allowed || starred
+    }
+
+    /// A directive's value, or the value of the first directive it falls back
+    /// to (CSP 3 §6.1). `None` = nothing applies.
+    fn effective_directive<'a>(policy: &'a str, name: &str) -> Option<&'a str> {
+        let chain: &[&str] = match name {
+            "worker-src" => &["worker-src", "child-src", "script-src", "default-src"],
+            "script-src" | "style-src" | "img-src" | "media-src" | "connect-src" | "font-src"
+            | "frame-src" => &[name, "default-src"],
+            _ => &[name],
+        };
+        chain.iter().find_map(|d| {
+            policy
+                .split(';')
+                .map(str::trim)
+                .find(|x| x.starts_with(*d) && x[d.len()..].starts_with(' '))
+                .map(|x| x[d.len() + 1..].trim())
+        })
     }
 
     /// Pull one directive's value out of a policy string.
