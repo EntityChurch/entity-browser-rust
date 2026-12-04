@@ -1,5 +1,10 @@
 # entity-browser-rust — status
 
+> **This page is a snapshot from 2026-09-20 (0.9.0).** 0.10.0 has since been
+> released, and the storage layer has been rebuilt since. For what changed, read
+> [`CHANGELOG.md`](../CHANGELOG.md); for how storage works now,
+> `docs/architecture/specs/IMPLEMENTATION-ARCHITECTURE.md` §Storage & durability.
+
 _Updated: 2026-09-20 · version **0.9.0** in the manifests, with a large body of post-0.9.0
 work on the development branch. Two arcs: **deployment recovery** (a bad build has somewhere
 to fall back to, a stuck visitor has a way out, a returning reader keeps their place), and

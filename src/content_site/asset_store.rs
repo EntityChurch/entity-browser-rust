@@ -169,8 +169,11 @@ pub fn chunk_hashes_of(blob: &Entity) -> Result<Vec<Hash>, String> {
     let scratch = MemoryContentStore::new();
     scratch.put(blob.clone()).map_err(|e| format!("stage blob: {e}"))?;
     let scratch: Arc<dyn ContentStore> = Arc::new(scratch);
-    let (_total, chunks) = entity_content::blob_chunk_hashes(&scratch, &hash)
-        .map_err(|e| format!("blob {} decodes: {e}", hash.to_hex()))?;
+    // A scratch memory store: the awaited decode answers at once (step 5).
+    let (_total, chunks) =
+        crate::writer_handle::poll_now(entity_content::blob_chunk_hashes_async(&scratch, &hash))
+            .ok_or_else(|| "blob decode over a scratch store would wait".to_string())?
+            .map_err(|e| format!("blob {} decodes: {e}", hash.to_hex()))?;
     Ok(chunks)
 }
 

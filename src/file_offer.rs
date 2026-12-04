@@ -58,7 +58,7 @@
 
 use std::sync::Arc;
 
-use entity_content::{blob_chunk_hashes, create_blob_fastcdc};
+use entity_content::{blob_chunk_hashes_async, create_blob_fastcdc};
 use entity_ecf::{bytes as ecf_bytes, integer, text, to_ecf, Value};
 use entity_entity::Entity;
 use entity_hash::Hash;
@@ -514,8 +514,9 @@ pub fn chunk_bytes(raw: &[u8]) -> Result<(Entity, Vec<Entity>), String> {
         .get(&blob_hash)
         .cloned()
         .ok_or_else(|| "chunker did not store its own blob".to_string())?;
-    let (_total, chunk_hashes) =
-        blob_chunk_hashes(&store, &blob_hash).map_err(|e| format!("blob decode: {e}"))?;
+    let (_total, chunk_hashes) = crate::writer_handle::poll_now(blob_chunk_hashes_async(&store, &blob_hash))
+        .ok_or_else(|| "blob decode over a scratch store would wait".to_string())?
+        .map_err(|e| format!("blob decode: {e}"))?;
     let chunks = chunk_hashes
         .into_iter()
         .map(|h| {
@@ -901,7 +902,7 @@ pub async fn read_range_in(
     if !head.has(blob) {
         return Err(format!("this browser no longer holds the file's contents ({})", blob.to_hex()));
     }
-    let (size, chunks) = blob_chunk_hashes(&head, blob).map_err(|e| format!("blob decode: {e}"))?;
+    let (size, chunks) = blob_chunk_hashes_async(&head, blob).await.map_err(|e| format!("blob decode: {e}"))?;
     if known.lens.len() > chunks.len() {
         known.lens.clear();
     }
@@ -1032,7 +1033,7 @@ pub async fn hold_from(
             return Err(format!("peer {remote_pid} does not hold this file's contents ({})", blob.to_hex()));
         }
     }
-    let (size, chunk_hashes) = blob_chunk_hashes(&head, blob).map_err(|e| format!("blob decode: {e}"))?;
+    let (size, chunk_hashes) = blob_chunk_hashes_async(&head, blob).await.map_err(|e| format!("blob decode: {e}"))?;
     // ⛔ `B-153` H6: **before any chunk is read or fetched.** A kept file over the
     // limit lands in a folder whose whole-file readers die on it later.
     admit_received(size)?;
@@ -1217,7 +1218,7 @@ async fn walk_closure_bounded<P: Fn(usize, usize), S: FnMut(&[u8])>(
             ),
         });
     }
-    let (size, chunk_hashes) = blob_chunk_hashes(&head, blob).map_err(|e| format!("blob decode: {e}"))?;
+    let (size, chunk_hashes) = blob_chunk_hashes_async(&head, blob).await.map_err(|e| format!("blob decode: {e}"))?;
     if limit.is_some_and(|limit| size > limit) {
         return Err(too_large_to_receive_message(size));
     }
@@ -1635,15 +1636,15 @@ mod tests {
 
     /// `B-153` P3b: the pull checks a closure without reassembling it — a chunk
     /// is a chunk with a payload, and their sizes are what its manifest says.
-    #[test]
-    fn a_pulled_closure_is_checked_chunk_by_chunk() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_pulled_closure_is_checked_chunk_by_chunk() {
         let raw = noise(CHUNK_TARGET * 2 + 5, 0xc10e);
         let (blob, chunks) = chunk_bytes(&raw).unwrap();
         let sum: u64 = chunks.iter().map(|c| chunk_payload_len(c).unwrap()).sum();
         assert_eq!(sum, raw.len() as u64, "the payloads are the file");
         let store: Arc<dyn ContentStore> = Arc::new(MemoryContentStore::new());
         store.put(blob.clone()).unwrap();
-        assert_eq!(blob_chunk_hashes(&store, &blob.content_hash).unwrap().0, raw.len() as u64);
+        assert_eq!(blob_chunk_hashes_async(&store, &blob.content_hash).await.unwrap().0, raw.len() as u64);
         let err = chunk_payload_len(&blob).expect_err("a manifest is not a chunk");
         assert!(err.contains("not a chunk"), "{err}");
         let no_payload = Entity::new(entity_types::TYPE_CONTENT_CHUNK, to_ecf(&Value::Map(vec![(text("other"), ecf_bytes(vec![1]))]))).unwrap();
@@ -1842,7 +1843,7 @@ mod tests {
         for c in &chunks {
             store.put(c.clone()).unwrap();
         }
-        let (total, listed) = blob_chunk_hashes(&store, &blob.content_hash).unwrap();
+        let (total, listed) = blob_chunk_hashes_async(&store, &blob.content_hash).await.unwrap();
         assert_eq!(total, raw.len() as u64);
         assert_eq!(
             listed,

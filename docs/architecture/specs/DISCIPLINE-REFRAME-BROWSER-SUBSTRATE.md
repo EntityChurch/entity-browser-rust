@@ -183,6 +183,12 @@ per-frame UI scratch, DOM composition, input, theme.
 *How:* L0 reserved for render-loop reads + boot bootstrap + internal session
 scratch no peer will observe. Anything observable (selection, layout,
 settings, roster) goes L1.
+⚠ **No enforcement point (re-checked 2026-11-20)**, so by METHODOLOGY §3 this does
+not count yet. `tests/escape_hatch_budget.rs` counts 3 of ~15 roads to the store
+(not `writer_handle(_for)`, `.store()`, `peer_shared(`, `seed_write`,
+`dispatch_remove`, raw `shared.*`, nor `src-tauri/`); `tools/open-grants-lint.py`
+covers only the open-grants flag. The census that gives D2 its gate is
+`PLAN-2026-11-20-a` §3 P1 S0.
 
 **D3 — Capability-typed dispatch (surface now, even permissive).**
 *Why:* seL4/Fuchsia invariant — every privileged op needs a named cap;
@@ -263,8 +269,8 @@ state):
   incident (`B-153`): `IdbStore` mirrored every entity, so a reload after deleting 200 MiB held the same
   306.6 MiB as one after keeping it, and a 40-file upload stopped at the 512 MiB ceiling. **Enforcement:**
   `make memory-probe` / `make memory-probe-apps` (`tools/e2e/memory-probe/`: delete+reload ≈ boot; repeated app opens flat),
-  the e2e `a_large_file_comes_back_from_disk_after_a_reload` + `assert_no_sync_large_reads` in `wait_for_boot`
-  (a synchronous read of a large body fails the session), core's `opfs_browser.rs`
+  the e2e `a_large_file_comes_back_from_disk_after_a_reload` (⚠ `assert_no_sync_large_reads` was **deleted**
+  2026-11-19 with the synchronous `get` it caught — `2402c416` — and is no enforcement point now), core's `opfs_browser.rs`
   `boot_reads_headers_not_bodies` (opening a 48 MiB journal grows wasm memory < 8 MiB), the Worker arm's
   `a_large_file_comes_back_from_disk_after_a_reload_on_the_worker_arm` (the worker's own `MemoryStats`), and the soak gate of
   `PLAN-2026-11-15-a-BOUNDED-MEMORY-…` §P6. Ratify on a second incident in a different shape.
@@ -360,8 +366,12 @@ AP8); browser-mode tree persistence is in-memory only today (localStorage
 holds keypairs only). The operator's acceptance test is the **cold return**:
 leave, come back three weeks later, and find the work still
 there. *How:* for every store we touch, document
-durability + fallback + the cold-return story (the MODEL doc §persistence
-pass); never gate work on a false "WASM has no filesystem" claim — OPFS/
+durability + fallback + the cold-return story (`MODEL-BROWSER-WASM-RUNTIME`
+§3 and invariants 14–16 — there is no separate §persistence section);
+**the store contract** this repo builds on, three rules: *a write is kept before
+it answers*; *a failed write leaves nothing applied* (`507`/`500`); *an error is
+not absence* (D27's amendment). Stated for a reader in `IMPLEMENTATION-ARCHITECTURE`
+§Storage & durability; never gate work on a false "WASM has no filesystem" claim — OPFS/
 IndexedDB *are* filesystems (`[[feedback_wasm_has_filesystem]]`); persistence-
 sensitive code is tested in **each** WebView runtime (D10).
 - *D16-open (**candidate**, 2026-11-15): a failed store open boots the profile EMPTY, so nothing derived or
@@ -371,9 +381,11 @@ sensitive code is tested in **each** WebView runtime (D10).
   `VersionError`; caught in the build, `memory/boot-and-availability`), and an index **write failure** propagated
   out of the boot reconcile (a full disk on the cutover; caught in the audit). Rule: on the open path, a failure in
   anything that can be rebuilt degrades to working without it, says so (`BootReport`, `FlushHealth`), and is
-  repaired at a later boot. **Enforcement:** core `idb_browser.rs`
-  `a_failing_index_write_at_boot_does_not_fail_the_open`, `an_unreadable_index_falls_back_to_memory`. Ratify on
-  a shipped incident, or on a third shape.
+  repaired at a later boot. **Enforcement:** core `core/store/tests/idb_cases/mod.rs`
+  `a_failing_repair_write_at_boot_does_not_fail_the_open` and `an_unreadable_index_is_rebuilt_at_this_boot`
+  (renamed and reversed respectively by core `4ba0d9d`: an unreadable index is rebuilt, never all-in-memory —
+  re-checked 2026-11-20). ⚠ The one-database layout (headers in the same transaction as entities) may have removed
+  the class; ask before ratifying. Ratify on a shipped incident, or on a third shape.
 
 **Pending:** D17 (Application Knowledge — the model→output→renderer/T3
 discipline as a first-class rule once we re-confirm where it pays off).
@@ -1069,6 +1081,32 @@ runtime lamp, a source census, and fixing another gate's roster). No
 early-promotion caveat applies; the only thing worth noting is that it took this
 long to be written down as a rule because each instance was filed as its own bug.
 
+**D27 amendment (2026-11-20) — *and nothing is written on an answer the reader
+could not establish.*** The rule above is about *showing* a value; its second half
+is about *acting* on one. **A synchronous read answers here, loading, unreadable or
+not held, and only "not held" — established — is absence.** A write derived from a
+read builds on *here* or *established absent*, and on anything else writes nothing
+and says so. Arch's wording, which binds the same thing across implementations
+(store proposal DRAFT 2 §6.7.6 item 3): *an actor that cannot establish a fact does
+not act on either answer.*
+*Three shapes, three discovery paths:* (1) the Worker mirror's uncovered read, the
+eight instances above; (2) **AP96** — the Direct arm's cold body after core step 5
+(e), 24 writers live at once, found by an audit review (`B-161`); (3) `B-175` —
+*absent* vs *unreadable* in `WarmClosures`, found by `B-72`'s design. And a fourth,
+open: **`B-177`**, the Worker mirror answering `read_for_write` with *Absent* for a
+path whose subscription has not seeded — shape (1) reaching the write path.
+*How:* `Peers::read_for_write` (`Here` / `Absent` / `NotYet`), never
+`get_entity(..).unwrap_or_default()` before a write; `has_entity` /
+`entity_header` for existence and size; a seed through `put_if_absent`.
+*Enforcement:* `tools/write-over-read-lint.py` (`make lint`, baseline-ratcheted: a
+new `get_entity` → default → write chain fails); the `read_for_write` rows in
+`make test`; core's `core/store/tests/error_as_absent_sites.rs` and
+`core/peer/tests/a_failed_read_is_not_absence.rs` for the store-level half.
+⚠ **Not enforced:** the Worker arm's *not seeded* (`B-177`) — the lint passes the
+call, and the call's Worker answer is wrong.
+*Per-diff question:* **does this write build on a read — and could that read have
+answered "not yet"?**
+
 ---
 
 ## 4. The review questions (run on every diff)
@@ -1153,7 +1191,10 @@ these shipped in this repo.
 - **AP7 — Green-suite blindness.** 331 native + Worker-e2e green while the
   Direct-arm app froze. [D10, `[[feedback_verify_user_facing_surfaces]]`]
 - **AP8 — Tree not durable outside Worker mode (was mis-framed as
-  "offline-wipe").** Worker mode
+  "offline-wipe").** ✅ *Resolved by F1/F2: Direct and Tauri run a durable
+  main-thread IndexedDB store and Direct is the default; both arms share one
+  store core that commits a write before it answers (MODEL §3, invariant 16).
+  The entry is kept as the record of the class.* As written: Worker mode
   IS durable (OPFS flush-on-write); **Direct (the auto-fallback) and Tauri keep
   the tree in-memory and lose it on every reload** — the real north-star
   violation. The "offline hard-refresh wipes state" is partly a mislabel: for
@@ -3735,6 +3776,45 @@ these shipped in this repo.
     (`0b3187c` a handler on a pc outliving its session, `feb0d09` a port's `onmessage` outliving its
     reader). D12 is the discipline; this is its catalog entry. **Enforcement:** the save gate's
     *nothing thrown while saving failed* row.
+
+- **AP96 — A READER WHOSE `None` CHANGES MEANING TURNS EVERY WRITER THAT TRUSTED IT INTO A LIVE
+  DEFECT. Fix the writers in the same change as the reader, or the reader's flip ships them.**
+  `b0cadeb1` (11-18) made the Direct arm's synchronous `get_entity` answer *loading* as `None`, and
+  core step 5 (e) (11-19) made every body cold after a boot. `MEASUREMENT-2026-11-18-b` had already
+  named **24 writers** that take that `None` for *absent* and write a default, or the whole value,
+  back, and `B-161` said *fix them first*. Neither change waited. Measured on 11-19 (e):
+  - a feed the person made private **re-published** on their first post after a reload;
+  - `ShareSync` authoring from a partial share set, which **revokes** the unread shares' grants;
+  - one Settings click **resetting every setting**;
+  - a Files delete **emptying the root folder**;
+  - the boot reading *restore windows: off* as *on* about **1 boot in 8** on Direct (`B-171`,
+    traced: 2 of 16 boots answered `"loading"`, and exactly those went red).
+
+  The 11-19 (c) cold-body audit fixed the READERS that drew it wrong (`closure_held`, the site
+  overlay, `cat`) and reported *audited and clean* over one-poll reads and Worker writes. That was
+  true of what it read and silent about the writers: `AP77`'s population, not derived.
+  - ⭐ **The test, at the reader's change:** grep every caller that WRITES on the answer. The
+    question is not *does it draw right*, it is *does it write on the new `None`*.
+  - **The fix shape:** `Peers::read_for_write` → `WriteBase::{Here, Absent, NotYet}`. On `NotYet`,
+    write nothing: a skipped pass leaves the authored state standing, and a refused click redraws
+    one frame later. Presence questions ask `has_entity` (the index). A boot read that decides
+    something is **awaited** (`get_entity_async`).
+  - **Enforcement, today:** the rows `a_held_body_not_read_yet_is_not_absent_to_a_writer`,
+    `the_policy_is_never_authored_from_a_share_set_still_being_read`,
+    `a_marker_still_being_read_is_not_a_default_never_applied`,
+    `a_setter_never_writes_the_defaults_over_a_record_still_being_read`,
+    `a_mutator_never_writes_the_defaults_over_a_config_still_being_read` (each red against the old
+    code, over `writer_handle::tests::WaitsOnceStore`), and the B-171 e2e pair.
+  - ✅ **The lint for a NEW writer, 2026-11-19 (f): `tools/write-over-read-lint.py`** in `make lint`,
+    baseline-ratcheted. Per function outside `#[cfg(test)]`: a synchronous `get_entity(` defaulted or
+    presence-tested in one statement, in a function that writes, **or a call to a helper that hands
+    back such a read** (most of B-161's writers defaulted in a helper). Measured over B-161's own
+    history: **14 sites before the fix, 7 after**. ⚠ A heuristic: it does not see a `match`-shaped
+    read or a helper two calls away, so review still owns those; and a flagged site is a *candidate*,
+    not a defect (D27's converse).
+  - **Second shape of one failure** (the 11-19 readers, these writers): ✅ **ratified 2026-11-20 as the
+    D27 amendment** (*nothing is written on an answer the reader could not establish*), with this
+    entry as its second shape.
 
 ## 6. Naming, decision, and "what stays"
 

@@ -242,11 +242,12 @@ pub fn ensure_demo_site(peers: &Peers, peer_id: &str) {
     // path. Gating on path-presence alone (the original guard) would
     // serve a stale-typed ghost forever; gate on the CURRENT type so the
     // rename actually takes (D16 — the durable-Worker orphan trap).
-    let manifest_current = |site: &str| {
-        peers
-            .get_entity(peer_id, &paths::manifest_path(peer_id, site))
-            .map(|e| e.entity_type == SITE_MANIFEST_TYPE)
-            .unwrap_or(false)
+    // ⛔ B-161: a manifest still being read is current — re-seeding over it
+    // wrote the demo back over a person's edits on every cold boot.
+    let manifest_current = |site: &str| match peers.read_for_write(peer_id, &paths::manifest_path(peer_id, site)) {
+        crate::peers::WriteBase::Here(e) => e.entity_type == SITE_MANIFEST_TYPE,
+        crate::peers::WriteBase::Absent => false,
+        crate::peers::WriteBase::NotYet => true,
     };
     // Re-seed unless BOTH the primary demo AND its cross-site companion are
     // present at the current type — adding the companion to an existing install

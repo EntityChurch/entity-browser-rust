@@ -265,7 +265,11 @@ impl FileTransferModel {
         // Authorized; no evidence → Unknown (never alarm).
         // A share listing that answered in this session outranks the log, which
         // survives a reload and can still hold a 403 from before a grant.
-        let access = match if self.browse.share_root_ok() {
+        // A refused listing (`401`/`403`) outranks both: it is the answer the
+        // device gave this session to the read this window exists for.
+        let access = match if self.browse.share_denied() {
+            Some(false)
+        } else if self.browse.share_root_ok() {
             Some(true)
         } else {
             classify_target_access(&raw_messages, &effective_target)

@@ -601,6 +601,15 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
 
 ## State, subscriptions & change detection
 
+- ⛔⛔ **A synchronous `get_entity` answering `None` is not *absent*, and anything that WRITES on it must ask
+  which** (`AP96`, `B-161`, `B-171`, 2026-11-19 (e)). Since core step 5 (e) every body is on disk after a boot,
+  and the first synchronous read of one answers *loading*, as `None`. A writer that took that `None` for *nothing
+  there* wrote a default, or the whole value, back. Measured outcomes: a private feed re-published, a share's
+  grant revoked, all Settings reset by one click, the root folder emptied, and *restore windows: off* ignored on
+  1 boot in 8. ⇒ Before a write derived from a read, ask `Peers::read_for_write`, and on `NotYet` write nothing.
+  Ask `has_entity` for presence. A boot decision awaits `get_entity_async`. A render may keep its `get_entity`:
+  it redraws when `body_copy::generation()` moves.
+
 - ⛔ **A revision conflict's `local` is the MERGE's side, not ours** (`B-135` §4, 2026-11-13). Under the default
   `merge_order: "deterministic"` the kernel normalizes sides by **version** hash before recording, so `local` is our
   edit only when our head is the lower version. Reading it as *mine* swapped the card's labels and made *keep mine*
@@ -824,8 +833,10 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
 
 ## Peers, SDK arms & the WASM substrate
 
-- ⛔⛔ **ON THE DIRECT ARM A BODY OVER 64 KiB IS ON DISK, AND `get_entity` OF IT IS `None` — NOT "ABSENT"**
-  (`B-153`, 2026-11-15). After a reload the IndexedDB store holds a large body as a header only. A synchronous
+- ⛔⛔ **A BODY ON DISK READ SYNCHRONOUSLY IS `None` — NOT "ABSENT"** (`B-153`, 2026-11-15). ⚠ **Since core step
+  5 (e) (2026-11-19) this is EVERY body after a boot, on both arms, not only those over 64 KiB, and the
+  `sync_large_gets` counter below is gone** — the synchronous read it counted no longer exists; the copy-fed
+  readers answer *loading* instead. The rule is unchanged and now applies to small entities too. After a reload the IndexedDB store holds a large body as a header only. A synchronous
   `get_entity` / `content_by_hash` / `get_by_hash` of one answers `None`, is counted as a bug
   (`sync_large_gets`), and fails the e2e suite. Treating that `None` as *absent* lost a large app save (the app
   launched empty and saved over it). Anything that can be large — an app save, a bundle, a site page, an asset
@@ -6223,7 +6234,12 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   the structural fix is and whether it is genuinely more expensive.** Here it was four lines of
   Makefile.
 - **`tree put: stored` IS NOT DURABILITY on the Direct-IDB arm — a gate that reloads on the
-  put races the flush.** The IDB store is **write-behind**: puts queue and drain on a 250 ms
+  put races the flush.** ⚠ *2026-11-20: the mechanism below is superseded, the lesson is not.
+  The 250 ms debounce is gone: both arms run one write-behind core that answers a **dispatched**
+  write only after the commit holding it lands (group commit), and OPFS is write-behind too,
+  so there is no "flush-on-write" asymmetry any more. A write that is NOT dispatched (an L0
+  `seed_write`) is still on disk only when its batch lands. And the shell's `put` now waits and
+  says `kept` (`B-176`). **Wait on the store, not on the log** stands.* As measured then: the IDB store is **write-behind**: puts queue and drain on a 250 ms
   debounce (`DEBOUNCE_MS`, `entity-core-rust/core/store/src/idb.rs`), and only
   identity/destructive ops await `IdbCheckpoint::checkpoint()` — an ordinary navigation does
   not. So a reload issued the instant the put is logged reads the **previous** durable value.

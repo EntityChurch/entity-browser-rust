@@ -53,8 +53,9 @@ pub struct MyWindow {
 }
 ```
 
-State is read from and written to the tree via `read_state()` /
-`write_state()` helpers defined on each window.
+State is read from and written to the tree through the `Peers` router
+(`get_entity` / `read_for_write` to read, `dispatch_write` to write), by
+each window's model.
 
 ### WindowManager
 
@@ -99,17 +100,29 @@ define their own namespace.
 
 ### State lifecycle (subscription-driven)
 
-1. **Spawn** — factory writes initial state entity to the tree
-   *and* installs a `WindowWatch` (`src/window_watch.rs`) wrapping
-   the SDK's L0 `ctx.store().subscribe(prefix, callback)` primitive.
-   The watch subscribes to every tree path the window's render
-   reads (per-window state, any global state it consumes).
+1. **Spawn** — the factory installs a `WindowWatch`
+   (`src/window_watch.rs`) over every tree path the window's render
+   reads (per-window state, any global state it consumes), through
+   `peers.watch_prefix`. On the Direct arm that is the SDK's prefix
+   subscription; on the Worker arm it is a proxy subscription whose
+   snapshot fills the mirror synchronous reads are served from.
+   Initial state is seeded with `peers.seed_state_if_absent`, which
+   goes through the durable `put_if_absent` on both arms and so never
+   writes over a stored value it has not read. `WindowManager::spawn`
+   then calls the window's `hydrate_durable`, the authoritative async
+   read that corrects whatever the factory's synchronous read missed.
 2. **Render** — `render_dom` reads its model from the tree
-   (L0 `store().get`) and builds DOM. The DOM renderer checks the
-   window's dirty flag; clean windows are skipped entirely.
-3. **Interact** — DOM event handler pushes an `Action` →
-   `handle_action` calls `read_state`/modifies/`write_state` (`put`
-   under the hood — L0 today; L1 once the action pipeline is async).
+   (`peers.get_entity`, synchronous) and builds DOM. The DOM renderer
+   checks the window's dirty flag; clean windows are skipped entirely.
+   A `None` may mean *still loading* (bodies are on disk, not in
+   memory): render an empty or loading state, and the subscription
+   repaints when the body lands.
+3. **Interact** — a DOM event handler pushes an `Action` →
+   `handle_action` asks `peers.read_for_write(path)` what the write
+   may build on (`Here` / `Absent` / `NotYet`), writes nothing on
+   `NotYet`, and otherwise writes the modified state with
+   `peers.dispatch_write` (a dispatched, capability-checked put,
+   spawned rather than awaited).
 4. **Refresh** — every `put` (local or remote, via the event bridge)
    fires the matching subscription callbacks, which flip the
    relevant window's dirty flag. Next frame the DOM renderer
@@ -135,7 +148,8 @@ registry signalling goes through `peer_registry::sync()`.
 - Path: `app_paths::settings_path(peer_id, "ui")`
   → `/{peer_id}/app/entity-browser/settings/ui`
 - All instances read/write the same entity
-- Uses `ensure_state` pattern — write defaults only if absent
+- Uses the `ensure_state` pattern — write defaults only if absent,
+  through `put_if_absent` (a stored-but-unread value is *not* absent)
 - Persists across window instances (second Settings window does not
   overwrite first window's changes)
 
@@ -167,26 +181,32 @@ levels (see `ENTITY-SDK-API.md` for the L0/L1 operations split):
   — bypasses dispatch. Every `store()` call is a visible opt-out from the
   security boundary.
 
-Because `handle_action` is currently synchronous, views use L0 via
-`store()` in both reads and writes. Making the action pipeline async
-is the remaining gap — once done, writes migrate to `ctx.put().await`.
+Windows use neither directly: they go through the `Peers` router,
+which picks the peer's arm. Reads are synchronous (`get_entity`,
+`read_for_write`, `has_entity`, `entity_header`); writes are L1
+(`dispatch_write` spawns a dispatched `put`).
 
 ```
-Window              PeerContext (L0 store)      Peer Tree
+Window              Peers router                Peer Tree (store)
   |                     |                         |
-  |-- read_state() ---->|                         |
-  |                     |-- store().get(path) --->|
-  |<--- entity ---------|<--- entity -------------|
+  |-- read_for_write -->|                         |
+  |                     |-- synchronous read ---->|
+  |<-- Here/Absent/NotYet --|<-- held? read? -----|
   |                     |                         |
-  |-- write_state() --->|                         |
-  |                     |-- store().put(path,e) ->|
-  |                     |-- broadcast event ----->|
-  |                     |                         |
+  |-- dispatch_write -->|                         |
+  |                     |-- execute system/tree:put (L1) -->|
+  |                     |                         |-- committed to disk
+  |                     |<-- broadcast event -----|
   |   (subscription callback flips window dirty flag)
   |<--- per-window DOM rebuild ---|                |
 ```
 
-Every `put` (L0 or L1) broadcasts a tree-mutation event. Windows
+A synchronous read answers one of four things: here, loading,
+unreadable, or not held. `get_entity` folds the middle two into
+`None`, which is why a write derived from a read asks
+`read_for_write` instead (`../guides/DEVELOPER-GUIDE.md`, "Reads").
+
+Every `put` broadcasts a tree-mutation event. Windows
 that subscribed to the mutated prefix have their dirty flag flipped;
 the next frame the DOM renderer rebuilds only those windows. The
 generation counter / global snapshot mechanism has been removed.
@@ -195,8 +215,8 @@ On WASM, the event bridge (`ctx.event_bridge()`) delivers remote
 mutations into the same broadcast path, so remote changes drive
 dirty flags identically.
 
-Windows access their `PeerContext` via
-`peers.peer_context_or_default(&self.peer_id)`. Path construction
+Windows do not hold a `PeerContext`; every per-peer call goes through
+the `Peers` router with the window's `peer_id`. Path construction
 goes through `app_paths::*` helpers, not the SDK — the SDK provides
 generic primitives, the application defines namespace conventions.
 
@@ -467,12 +487,16 @@ See `../guides/DEVELOPER-GUIDE.md` for the step-by-step guide. Summary:
 
 1. Create `src/views/my_window.rs` with state struct + WindowView impl
 2. Register module in `src/views/mod.rs`
-3. Register type in `src/app.rs` (both WASM and native paths)
+3. Register type in `src/app.rs` (`build_wasm_app`; there is no native path)
 4. Define state struct with `from_entity()` / `to_entity()` for CBOR
-5. Implement `read_state()` / `write_state()` using PeerManager + SDK paths
+5. Read through `peers.get_entity` (render) and `peers.read_for_write`
+   (before a write); write through `peers.dispatch_write`
 6. Implement `render_dom()` using DomCtx helpers and theme constants
-7. Implement `handle_action()` — read state, modify, write back
-8. Factory writes initial state to tree at spawn time
+7. Implement `handle_action()` — `read_for_write`, modify, write back;
+   nothing on `NotYet`
+8. Factory subscribes the window's `WindowWatch` and seeds initial
+   state with `peers.seed_state_if_absent`; implement `hydrate_durable`
+   if the window restores persisted state
 
 ## Source Files
 

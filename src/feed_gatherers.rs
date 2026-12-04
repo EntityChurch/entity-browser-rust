@@ -167,10 +167,9 @@ pub fn add(peers: &Peers, our_peer_id: &str, gatherer: &str, since: u64) -> AddO
 }
 
 /// Whether this profile reads through `gatherer`.
+/// `has_entity`, not a body read (B-161): a row still on disk is a gatherer.
 pub fn is_gatherer(peers: &Peers, our_peer_id: &str, gatherer: &str) -> bool {
-    peers
-        .get_entity(our_peer_id, &app_paths::feed_gatherer_path(APP_ID, our_peer_id, gatherer))
-        .is_some()
+    peers.has_entity(our_peer_id, &app_paths::feed_gatherer_path(APP_ID, our_peer_id, gatherer))
 }
 
 /// Stop reading through `gatherer`. Removing what is not there is not an error.

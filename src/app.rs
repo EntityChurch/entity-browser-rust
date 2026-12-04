@@ -1246,16 +1246,20 @@ impl EntityApp {
 
         // THE FLIP (Brick 4): spawn the data peers from the system peer's
         // ROSTER (the authority for *which* peers exist), joining each id to
-        // its keypair in the vault (set A). On a durable IDB arm the roster
-        // tree is already replayed + synchronously readable here. Fall back to
+        // its keypair in the vault (set A). On a durable IDB arm the roster is
+        // read awaited (its bodies are on disk after a boot). Fall back to
         // set A directly when the roster isn't usable (ephemeral arm, or a
         // cold / not-yet-migrated profile whose roster is still empty — the
         // backfill in `boot_load` populates it for next boot). A roster entry
         // with no vault key is a failed/orphan identity: skipped + logged loud
         // (surfaced as a "stopped" row by the Peers window), never spawned.
         let spawn_entries: Vec<crate::persistence::PersistedPeerEntry> = {
+            // ⛔ Awaited (B-161): since core step 5 (e) the roster bodies are on
+            // disk after a boot, and a synchronous read skipped every one not
+            // read yet — each then looked vault-only and was re-shadowed below
+            // with the VAULT's mode over the roster's.
             let roster = if idb_active {
-                crate::roster::read_roster(&peer_manager)
+                crate::roster::read_roster_async(&peer_manager).await
             } else {
                 Vec::new()
             };
@@ -2548,11 +2552,11 @@ impl EntityApp {
         &mut self,
         entries: Vec<crate::window_index::WindowIndexEntry>,
         system_pid: &str,
+        enabled: bool,
     ) {
         if entries.is_empty() {
             return;
         }
-        let enabled = self.restore_windows_enabled();
         if !enabled {
             // D13: a boot that deliberately restored nothing must be
             // distinguishable from one where the walk silently did nothing.
@@ -2663,18 +2667,38 @@ impl EntityApp {
     /// the standing subscription at boot step (0e) is a prerequisite rather
     /// than a nicety: without it this read answers `None` on the Worker arm and
     /// the default is what you get whatever you chose.
+    ///
+    /// ⛔ **Awaited** (`B-171`): since core step 5 (e) the settings body is on
+    /// disk after a boot, and a synchronous read answered *loading*, which
+    /// `unwrap_or(true)` took for *restore on* — windows the person chose not
+    /// to restore came back about one boot in eight on Direct (measured,
+    /// d3de497c). This read loads, on both arms.
     #[cfg(target_arch = "wasm32")]
-    fn restore_windows_enabled(&self) -> bool {
-        let sys = self.peer_manager.system_peer_id();
+    async fn restore_windows_enabled(&self) -> bool {
+        let sys = self.peer_manager.system_peer_id().to_string();
         let path = crate::app_paths::settings_path(
             crate::app_paths::APP_ID,
-            sys,
+            &sys,
             crate::views::settings::model::SETTINGS_PATH,
         );
-        self.peer_manager
-            .get_entity(sys, &path)
-            .map(|e| crate::views::settings::model::SettingsState::from_entity(&e).restore_windows)
-            .unwrap_or(true)
+        let read = self.peer_manager.get_entity_async(&sys, &path).await;
+        tracing::info!(
+            answer = match &read {
+                Ok(Some(_)) => "read",
+                Ok(None) => "absent",
+                Err(_) => "unreadable",
+            },
+            "window restore: preference read"
+        );
+        match read {
+            Ok(Some(e)) => crate::views::settings::model::SettingsState::from_entity(&e).restore_windows,
+            // Nothing chosen: the default, which is on.
+            Ok(None) => true,
+            Err(e) => {
+                tracing::warn!(error = %e, "window restore: the preference could not be read; restoring, the default");
+                true
+            }
+        }
     }
 
     /// Apply a [`BootSurface::Window`] surface: spawn the window on its peer and
@@ -3888,7 +3912,10 @@ impl EntityApp {
             // A FIRST visit: no durable config and nothing to put back. Taken
             // before the restore consumes the list.
             let first_visit = config_was_absent && restorable.is_empty();
-            self.restore_windows(restorable, &system_pid);
+            // Awaited before the restore decides (B-171), and only when there is
+            // something to restore.
+            let enabled = restorable.is_empty() || self.restore_windows_enabled().await;
+            self.restore_windows(restorable, &system_pid, enabled);
 
             // ⭐ **Steps — the deployment's `startup`, then a link's `?open=` /
             // `?layout=`** (`B-134`, `crate::open_link`, design §4). After the
@@ -7471,6 +7498,13 @@ impl EntityApp {
         if self.url_rendezvous_adopted {
             return;
         }
+        // ⛔ B-161: not until the registry is read. The adoption compares
+        // against the existing row and may take the selection, and a row or a
+        // selection still on disk read as absent was overwritten. Runs every
+        // frame, so waiting costs one frame per pass, not the adoption.
+        if crate::connectors::add_context(&self.peer_manager, self.peer_manager.system_peer_id()).is_err() {
+            return;
+        }
         self.url_rendezvous_adopted = true;
         let Some(p) = crate::session_config::webrtc_provisioning_from_query(&webrtc_url_query())
         else {
@@ -7588,6 +7622,13 @@ impl EntityApp {
             return;
         };
         let sys = self.peer_manager.system_peer_id().to_string();
+        // ⛔ B-161: not until the registry is read (the label kept below and
+        // the selection the add may take are read from it). Back on the queue,
+        // so the next frame's drain tries again; re-registering is idempotent.
+        if crate::connectors::add_context(&self.peer_manager, &sys).is_err() {
+            self.pending_backend_peers.lock().unwrap().push(info.clone());
+            return;
+        }
         // **A label is the user's; an address is the backend's.**
         //
         // This used to skip outright when a row with this peer-id existed, to

@@ -46,7 +46,7 @@ D12–D16 here are ours, earned on our own bugs.
   points and converse — read the entry, never this line**, and the converse is half of several of
   them (D27's: an uncovered read is **not** automatically a defect). The per-diff review
   questions (**nine + 5b, and candidate 10: NAME THE OPERATION this verb is**), anti-pattern
-  catalog **AP1–AP95** (AP54–AP56 here; AP57–AP95 in the charter). ⛔ **One-liners for them lived
+  catalog **AP1–AP96** (AP57+ in the charter; AP54–AP56 only in `memory/` entries). ⛔ **One-liners for them lived
   here and were removed 2026-11-10** — tier-0 names triggers and does not carry content, and a
   one-liner was being cited in place of the entry. **Grep the charter for `AP<n>`.** The four that
   bite at design time: **AP77** derive the population · **AP82** take the FACT · **AP83** COUNTS

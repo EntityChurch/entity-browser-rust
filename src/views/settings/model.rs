@@ -50,6 +50,18 @@ pub fn read_state_for(peers: &Peers, peer_id: &str) -> SettingsState {
         .unwrap_or_default()
 }
 
+/// [`read_state_for`] for a read-modify-write (`B-161`): `None` while the
+/// record is held and not read yet. ⛔ Every setter writes the WHOLE record
+/// back, so the render's `unwrap_or_default` reset every setting with one
+/// click when the body was still on disk (every body is, after a boot).
+fn state_to_change(peers: &Peers, peer_id: &str, path: &str) -> Option<SettingsState> {
+    match peers.read_for_write(peer_id, path) {
+        crate::peers::WriteBase::Here(e) => Some(SettingsState::from_entity(&e)),
+        crate::peers::WriteBase::Absent => Some(SettingsState::default()),
+        crate::peers::WriteBase::NotYet => None,
+    }
+}
+
 /// Set the tiled mode's arrangement from outside a Settings window.
 ///
 /// ⚠ **Read-modify-write of the WHOLE entity**, which is what every other
@@ -58,7 +70,7 @@ pub fn read_state_for(peers: &Peers, peer_id: &str) -> SettingsState {
 /// held a `SettingsState` across a frame and wrote it back would clobber any
 /// other field changed meanwhile.
 pub fn set_tile_preset(peers: &Peers, peer_id: &str, key: &str) {
-    let mut state = read_state_for(peers, peer_id);
+    let Some(mut state) = state_to_change(peers, peer_id, &state_path_for(peer_id)) else { return };
     state.tile_preset = crate::tiling::TilePreset::from_key(key).key().into();
     peers.dispatch_write(peer_id, state_path_for(peer_id), state.to_entity());
 }
@@ -336,6 +348,10 @@ impl SettingsModel {
             .unwrap_or_default()
     }
 
+    fn state_to_change(&self, peers: &Peers) -> Option<SettingsState> {
+        state_to_change(peers, &self.peer_id, &self.state_path(peers))
+    }
+
     fn write_state(&self, peers: &Peers, state: &SettingsState) {
         let path = self.state_path(peers);
         peers.dispatch_write(&self.peer_id, path, state.to_entity());
@@ -344,7 +360,7 @@ impl SettingsModel {
     // -- Action methods (read-modify-write directly to tree) --
 
     pub fn set_theme(&self, value: &str, peers: &Peers) {
-        let mut state = self.read_state(peers);
+        let Some(mut state) = self.state_to_change(peers) else { return };
         state.theme = value.to_string();
         self.write_state(peers, &state);
         // Recolor the live page + mirror the choice for next boot. The tree
@@ -356,7 +372,7 @@ impl SettingsModel {
     /// write is the durable record, `i18n::apply` drives `lang`/`dir` live +
     /// mirrors the choice for boot.
     pub fn set_language(&self, value: &str, peers: &Peers) {
-        let mut state = self.read_state(peers);
+        let Some(mut state) = self.state_to_change(peers) else { return };
         state.language = value.to_string();
         self.write_state(peers, &state);
         crate::i18n::apply(value);
@@ -367,20 +383,20 @@ impl SettingsModel {
     /// tree write is the durable record, `apply_site_appearance` recolors the
     /// live overlay (rewrites `#site-theme-vars`) + mirrors the choice for boot.
     pub fn set_site_appearance(&self, value: &str, peers: &Peers) {
-        let mut state = self.read_state(peers);
+        let Some(mut state) = self.state_to_change(peers) else { return };
         state.site_appearance = value.to_string();
         self.write_state(peers, &state);
         crate::theme_tokens::apply_site_appearance(value);
     }
 
     pub fn toggle_inspector(&self, peers: &Peers) {
-        let mut state = self.read_state(peers);
+        let Some(mut state) = self.state_to_change(peers) else { return };
         state.show_inspector = !state.show_inspector;
         self.write_state(peers, &state);
     }
 
     pub fn toggle_autoconnect(&self, peers: &Peers) {
-        let mut state = self.read_state(peers);
+        let Some(mut state) = self.state_to_change(peers) else { return };
         state.auto_connect = !state.auto_connect;
         self.write_state(peers, &state);
     }
@@ -388,13 +404,13 @@ impl SettingsModel {
     /// Flip the status bar's live gauges. See [`SettingsState::status_gauges`]:
     /// off drops the sampler hold, it does not merely hide a drawing.
     pub fn toggle_status_gauges(&self, peers: &Peers) {
-        let mut state = self.read_state(peers);
+        let Some(mut state) = self.state_to_change(peers) else { return };
         state.status_gauges = !state.status_gauges;
         self.write_state(peers, &state);
     }
 
     pub fn toggle_singleton_windows(&self, peers: &Peers) {
-        let mut state = self.read_state(peers);
+        let Some(mut state) = self.state_to_change(peers) else { return };
         state.singleton_windows = !state.singleton_windows;
         self.write_state(peers, &state);
     }
@@ -403,7 +419,7 @@ impl SettingsModel {
     /// the boot path, so flipping it changes the *next* boot and nothing on
     /// screen now — which is why its control carries a hint saying so.
     pub fn toggle_restore_windows(&self, peers: &Peers) {
-        let mut state = self.read_state(peers);
+        let Some(mut state) = self.state_to_change(peers) else { return };
         state.restore_windows = !state.restore_windows;
         self.write_state(peers, &state);
     }
@@ -412,7 +428,7 @@ impl SettingsModel {
     /// key (the `<select>`'s value); an unknown one normalizes to `stack`
     /// rather than being stored verbatim.
     pub fn set_windowing_mode(&self, peers: &Peers, key: &str) {
-        let mut state = self.read_state(peers);
+        let Some(mut state) = self.state_to_change(peers) else { return };
         state.windowing_mode = crate::windowing_mode::WindowingMode::from_key(key).key().into();
         self.write_state(peers, &state);
     }
@@ -428,7 +444,7 @@ impl SettingsModel {
     /// stable key in, normalized on the way to the tree
     /// (`crate::window_order`).
     pub fn set_new_window_at(&self, peers: &Peers, key: &str) {
-        let mut state = self.read_state(peers);
+        let Some(mut state) = self.state_to_change(peers) else { return };
         state.new_window_at = crate::window_order::NewWindowAt::from_key(key).key().into();
         self.write_state(peers, &state);
     }
@@ -669,7 +685,7 @@ impl SettingsModel {
     /// mirror so the very next reload honors it (the durable config the toggle
     /// writes isn't readable before the peer exists).
     pub fn toggle_fast_paint(&self, peers: &Peers) {
-        let value = session_config::toggle_fast_paint(peers, &self.peer_id);
+        let Some(value) = session_config::toggle_fast_paint(peers, &self.peer_id) else { return };
         #[cfg(target_arch = "wasm32")]
         crate::boot_fast_paint::write_enabled_mirror(value);
         #[cfg(not(target_arch = "wasm32"))]
@@ -909,6 +925,30 @@ impl SettingsModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ⛔ `B-161`: a setter writes the WHOLE record back. With the record held
+    /// and not read yet (every body after a boot, since core step 5 (e)) it
+    /// wrote the defaults and its one field — one click reset every setting.
+    #[tokio::test]
+    async fn a_setter_never_writes_the_defaults_over_a_record_still_being_read() {
+        let store = std::sync::Arc::new(crate::writer_handle::tests::WaitsOnceStore::default());
+        let (peers, pid) = Peers::new_direct_over_store(store.clone());
+        let path = state_path_for(&pid);
+        let chosen = SettingsState { theme: "b161-chosen-theme".into(), ..SettingsState::default() };
+        let entity = chosen.to_entity();
+        store.keep_on_medium(entity.content_hash);
+        peers.seed_write(&pid, &path, entity);
+
+        set_tile_preset(&peers, &pid, "columns");
+        for _ in 0..64 {
+            if peers.get_entity(&pid, &path).is_some() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        let kept = read_state_for(&peers, &pid);
+        assert_eq!(kept.theme, "b161-chosen-theme", "a setter reset the record it could not read yet");
+    }
 
     fn pm() -> Peers {
         Peers::new_direct()

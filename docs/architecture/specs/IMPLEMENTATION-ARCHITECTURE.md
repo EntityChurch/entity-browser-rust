@@ -194,6 +194,10 @@ holding a clonable `Arc<PeerShared>`) — **not** struct fields on `Peers`/the S
   in the durable primary tree; boot reads it and spawns data peers.
 - **Vault** — private keys stay in localStorage (`entity_peers`, set A); boot
   joins each roster id to its vault key. `src/vault_codec.rs` owns the codec.
+  The system peer's seed has a second, strict IndexedDB copy
+  (`src/persistence/identity_keep.rs`), committed before the peer is built,
+  because Firefox writes `localStorage` to disk lazily and a crash soon after
+  a first boot could otherwise keep the database and lose the identity.
 - A peer is identified everywhere by its **seed-derived id**
   (`Keypair::from_seed(seed).peer_id()`), not a stored field — delete/boot match
   on the derived id (the BUG-A delete-durability fix).
@@ -209,24 +213,76 @@ Authoritative identity/lifecycle model:
 
 ## Storage & durability
 
-`src/storage_durability.rs` models the boot storage status honestly:
+### The store
 
-| Arm | Meaning |
+Each profile's tree is one IndexedDB database (main thread, the default) or,
+under `?worker=1`, two OPFS journals in a dedicated worker. Both run on the
+same store core in `entity-core-rust` (`core/store`: `write_behind` over an
+`idb` or `opfs` medium), so the contract below holds on both.
+
+- **A write is kept before it answers.** A write the app dispatches is
+  answered only after the commit holding it has landed: IndexedDB with
+  `durability: "strict"`, OPFS with its journals flushed. Concurrent writes
+  are queued and group-committed, so they share one transaction rather than
+  waiting on each other.
+- **A failed write leaves nothing applied.** A commit that fails answers
+  `507 storage_full` or `500 storage_error`, and none of what it wrote landed.
+- **One transaction per batch.** On IndexedDB a batch writes `entities`,
+  `locations` and `headers` together, so a header is on disk exactly when its
+  entity is. On OPFS a batch is atomic against a failure and prefix-safe
+  against a crash: never a binding to a body that is not there.
+- **What is in memory is the index, not the data.** Every header (type, size)
+  and every path binding is resident; entity bodies are on disk at any size
+  and are read on demand through one bounded cache, re-hashed on every read.
+  Memory therefore tracks what is open, not what is stored.
+- **Damage is quarantined, not deleted.** A stored record that does not
+  decode, or whose bytes do not re-hash to their key, is kept on disk and
+  never served: a read of it answers *unreadable*, never *absent*, and a
+  later fetch of the same content replaces it. At every boot the headers are
+  checked against the stored entities; a missing header is rebuilt from its
+  entity, and an orphan header is dropped.
+
+What that means for code that reads: a synchronous read of a stored entity
+that is not in the cache starts loading it and answers *not yet*. The window
+repaints when it lands. A write derived from a read asks
+`Peers::read_for_write` first and writes nothing until the read is in hand
+(`../guides/DEVELOPER-GUIDE.md`, "Reads").
+
+### Profiles and upgrades
+
+A profile written by 0.10.0 (two IndexedDB databases) is converted to the
+current one-database layout the first time this build opens it. **The
+upgrade is one way**: 0.10.0 cannot read the converted profile. Nothing is
+deleted, but changes made after the upgrade are not visible to the older
+build. A build that finds a profile saved by a **newer** build refuses to open
+it, on every surface, rather than booting an empty profile over it.
+
+### Boot storage status
+
+`src/storage_durability.rs` names which store this boot got, and says so
+honestly when it is not a durable one:
+
+| Status | Meaning |
 |---|---|
-| `DurableDirectIdb` | **Default.** Main-thread IndexedDB-journaled primary (plain browser `?worker=0`, Tauri). Durable across reload. |
-| `DurableWorker` | `?worker=1` — OPFS sync-handle-journaled primary (flush-on-write, strictly durable). |
-| `EphemeralDirect` | IDB unavailable or `?worker=0` with no IDB — in-memory only → honest "not saved" banner. |
-| `DowngradedToDirect` | Worker wanted but bootstrap failed → fell back to Direct + banner. |
-| `SecondaryTabEphemeral` | A multi-tab secondary (a single Web-Lock leader keyed on the system-seed id holds the durable store; secondaries stay in-memory **on purpose** to avoid silent last-writer-wins corruption). |
+| `DurableDirectIdb` | **Default.** Main-thread IndexedDB (plain browser, Tauri WebView). Durable across reload. |
+| `DurableWorker` | `?worker=1` — OPFS journals in a worker, on the same store core. Durable across reload. |
+| `EphemeralDirect` | No IndexedDB available — in-memory only, with a "not saved" banner. |
+| `DowngradedToDirect` | Worker wanted but its bootstrap failed — fell back to Direct, with a warning banner (an OPFS tree it cannot see would otherwise look wiped). |
+| `SecondaryTabEphemeral` | A second tab of the same profile. One tab, elected through a Web Lock keyed on the system peer's id, holds the durable store; others stay in-memory **on purpose**, to avoid silent last-writer-wins corruption. |
 
-`navigator.storage.persist()` is requested at boot; both durable arms are
-evictable until granted (the D16 "saved but evictable" soft banner). Identity-
-critical writes (create/delete/mode-change) checkpoint-flush (await-durable);
-incidental writes ride a debounce. Multi-tab election lives in `src/multitab.rs`.
+While saving is failing, a banner stays up until it recovers; it has no
+dismiss button, because the writes it describes are still not on disk.
+Multi-tab election lives in `src/multitab.rs`.
 
-> **Caveat:** WebKitGTK (Tauri WebView) IndexedDB durability is **unverified**
-> (Firefox-confirmed only); the durability banner is suppressed under Tauri
-> pending a `make tauri-run` drive.
+`navigator.storage.persist()` is requested at boot in a browser. Until the
+origin is granted persistent storage, the browser may evict it (the "saved
+but evictable" notice).
+
+**On the desktop (Tauri, WebKitGTK)** the WebView's IndexedDB store has been
+measured durable across relaunch. WebKitGTK has no `navigator.storage` at
+all, so the desktop cannot request persistence or read its quota; nothing
+there depends on `persist()` having been granted. Backend peers the desktop
+process runs are stored separately, in SQLite under `~/.entity/peers/`.
 
 ---
 

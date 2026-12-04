@@ -847,13 +847,21 @@ pub fn all_grants_prefix(me: &str) -> String {
 }
 
 /// One folder's snapshot, or `NotFound` when nothing is bound under it.
+///
+/// ⛔ `Unavailable` while a listed record is not read yet (`B-161`). Every
+/// caller WRITES from this snapshot (make a directory, remove, move), and a
+/// record left out of it is a file the write cannot see: a directory record
+/// went over a file, a move planned onto a target that was there.
 pub fn folder_snapshot(t: &dyn FsTree, me: &str, folder: &str) -> Result<Snapshot, Reason> {
     let prefix = crate::person_files::folder_prefix(me, folder);
-    let entries: Vec<(String, Entity)> = t
-        .list(&prefix)
-        .into_iter()
-        .filter_map(|p| Some((p.strip_prefix(&prefix)?.to_string(), t.get(&p)?)))
-        .collect();
+    let mut entries: Vec<(String, Entity)> = Vec::new();
+    for p in t.list(&prefix) {
+        let Some(rel) = p.strip_prefix(&prefix) else { continue };
+        let Some(entity) = t.get(&p) else {
+            return Err(Reason::Unavailable(format!("{p} is still being read"))); // i18n-ignore — log detail, never the wire
+        };
+        entries.push((rel.to_string(), entity));
+    }
     if entries.is_empty() {
         return Err(Reason::NotFound);
     }

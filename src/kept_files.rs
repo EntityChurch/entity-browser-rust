@@ -26,12 +26,11 @@
 //! offers **"Offer to peers"**, which runs the ordinary offer path on the bytes.
 //!
 //! **What "private" means here, stated so nobody reads it wider:** the file is
-//! not *advertised* — no peer can discover it by listing our offers. It is not
-//! *sealed*: this build still runs with `debug_open_grants` (see `share.rs`),
-//! under which a connected peer can read any path in our tree if it knows where
-//! to look, and anyone holding a content hash can `get` its bytes. When grant
-//! enforcement lands, what a share grants is the offers prefix, and the app files
-//! prefix is not in it.
+//! not *advertised* — no peer can discover it by listing our offers. Grants are
+//! enforced on both arms (`B-163`), so a connected peer reads a path only when a
+//! grant covers it (what a share grants is `share.rs`'s to say). Whether a
+//! content hash alone fetches its bytes under enforcement is not established
+//! here.
 
 use crate::app_paths::{app_file_path, app_files_prefix, offer_path, APP_ID};
 use crate::dispatch_handle::DispatchHandle;

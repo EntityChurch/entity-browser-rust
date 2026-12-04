@@ -17,7 +17,7 @@
 
 use std::sync::Arc;
 
-use entity_content::blob_chunk_hashes;
+use entity_content::blob_chunk_hashes_async;
 use entity_handler::HandlerResult;
 use entity_store::{ContentStore, MemoryContentStore};
 
@@ -41,7 +41,9 @@ pub fn materialize(result: &HandlerResult) -> Result<Vec<u8>, String> {
     let blob_hash = result
         .included
         .keys()
-        .find(|h| blob_chunk_hashes(&store, h).is_ok())
+        .find(|h| {
+            crate::writer_handle::poll_now(blob_chunk_hashes_async(&store, h)).is_some_and(|r| r.is_ok())
+        })
         .copied()
         .ok_or_else(|| "no content blob in read response".to_string())?;
 

@@ -1389,23 +1389,14 @@ mod tests {
 // The IndexedDB store's options (`B-153` P2c-2, `DESIGN-2026-11-15-b`)
 // ---------------------------------------------------------------------------
 
-/// `sessionStorage` key: how many times, in this tab, a reader asked the store
-/// synchronously for a large body it keeps on disk. It survives a reload, so a
-/// gate reading it after any boot sees every page of the session before it.
-pub const SYNC_LARGE_GETS_KEY: &str = "entity.store.sync_large_gets";
-/// `sessionStorage` key: the entity type of the last such read — who asked.
-pub const SYNC_LARGE_GETS_LAST_KEY: &str = "entity.store.sync_large_gets.last";
-
 /// Set the IndexedDB store's options before any peer opens one.
 ///
 /// - `?storecache=<MiB>` bounds the cold-body cache (default
 ///   `entity_store::idb::DEFAULT_CACHE_BYTES`). ⚠ A tuning and test affordance,
-///   not a setting a person is told about — `0` makes every synchronous read of
-///   a large body a miss, which is how a missed reader is made to show.
+///   not a setting a person is told about — `0` makes every read after a write
+///   has drained go to the disk.
 /// - The one-time header-index build of an existing profile reports on the boot
 ///   screen, because it reads every stored body once and can take a while.
-/// - Every synchronous read of a large body is counted in `sessionStorage`
-///   (`SYNC_LARGE_GETS_KEY`) as it happens: such a reader should `load`.
 #[cfg(target_arch = "wasm32")]
 pub fn configure_idb_store() {
     use entity_store::idb;
@@ -1435,19 +1426,6 @@ pub fn configure_idb_store() {
     idb::set_default_options(options);
     idb::set_index_progress_hook(|done, total| {
         crate::boot_progress::step(&format!("Updating storage: {done} of {total}"));
-    });
-    idb::set_sync_large_get_hook(|header| {
-        let Some(store) = web_sys::window().and_then(|w| w.session_storage().ok().flatten()) else {
-            return;
-        };
-        let n = store
-            .get_item(SYNC_LARGE_GETS_KEY)
-            .ok()
-            .flatten()
-            .and_then(|v| v.parse::<u64>().ok())
-            .unwrap_or(0);
-        let _ = store.set_item(SYNC_LARGE_GETS_KEY, &(n + 1).to_string());
-        let _ = store.set_item(SYNC_LARGE_GETS_LAST_KEY, &header.entity_type);
     });
 }
 

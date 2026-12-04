@@ -82,6 +82,35 @@ impl<'a> PeerBinding for PeersBinding<'a> {
         self.peers.entity_header(peer_id, path).map(|h| (h.entity_type, h.size))
     }
 
+    /// What `cat` awaits when the synchronous read misses (`B-168`): since core
+    /// step 5 (e) every body is on disk after a boot, so a small note's first
+    /// read is a disk read, and the copy answers *loading*. Both arms through
+    /// [`crate::writer_handle::WriterHandle::load_at`]. Native keeps the trait's
+    /// default: a native store answers the synchronous read at once.
+    #[cfg(target_arch = "wasm32")]
+    fn load_entity(
+        &self,
+        peer_id: &str,
+        path: &str,
+    ) -> entity_shell::runtime::BoxFuture<'static, Result<Option<EntityRead>, String>> {
+        let writer = self.peers.writer_handle_for(peer_id);
+        let path = path.to_string();
+        Box::pin(async move {
+            let Some(writer) = writer else { return Ok(None) };
+            writer
+                .load_at(&path)
+                .await
+                .map(|read| {
+                    read.map(|e| EntityRead {
+                        entity_type: e.entity_type,
+                        data: e.data,
+                        content_hash: e.content_hash.to_string(),
+                    })
+                })
+                .map_err(|e| e.to_string())
+        })
+    }
+
     fn primary_arm(&self) -> &'static str {
         if self.peers.primary_as_direct().is_some() {
             "Direct" // i18n-ignore — SDK arm identifier, not UI text
@@ -138,8 +167,55 @@ impl<'a> PeerBinding for PeersBinding<'a> {
         Ok(())
     }
 
+    /// What `put` awaits and reports (`B-176`, the `put` half of `B-170`): *kept*,
+    /// or the failure, both arms, through
+    /// [`crate::dispatch_handle::DispatchHandle::put`], which answers only once
+    /// the write is committed. Fire-and-forget printed `put: <path>` whatever
+    /// happened.
+    fn put_entity_awaited(
+        &self,
+        peer_id: &str,
+        path: &str,
+        entity_type: &str,
+        params_text: Option<String>,
+    ) -> entity_shell::runtime::BoxFuture<'static, Result<bool, String>> {
+        let entity = match params_text
+            .map(|text| super::model::parse_json_to_ecf(&text).map_err(|e| format!("invalid JSON body: {}", e))) // i18n-ignore — shell command error (§6)
+            .unwrap_or_else(|| Ok(entity_ecf::to_ecf(&entity_ecf::Value::Null)))
+            .and_then(|data| {
+                entity_entity::Entity::new(entity_type, data)
+                    .map_err(|e| format!("entity construction failed: {}", e)) // i18n-ignore — shell command error (§6)
+            }) {
+            Ok(e) => e,
+            Err(e) => return Box::pin(async move { Err(e) }),
+        };
+        let Some(handle) = self.peers.dispatch_handle(peer_id) else {
+            let peer_id = peer_id.to_string();
+            return Box::pin(async move { Err(format!("no peer {peer_id} on this page")) }); // i18n-ignore — shell command error (§6)
+        };
+        let writing = handle.put(path.to_string(), entity);
+        Box::pin(async move { writing.await.map(|()| true) })
+    }
+
     fn remove_entity(&self, peer_id: &str, path: &str) {
         self.peers.dispatch_remove(peer_id, path.to_string());
+    }
+
+    /// What `rm` awaits and reports (`B-170`): *removed* or *nothing there*,
+    /// both arms, through [`crate::dispatch_handle::DispatchHandle::remove_reporting`].
+    /// It was fire-and-forget, so a remove of a path not in the bound peer's
+    /// tree printed `rm: <path>` and removed nothing.
+    fn remove_entity_awaited(
+        &self,
+        peer_id: &str,
+        path: &str,
+    ) -> entity_shell::runtime::BoxFuture<'static, Result<Option<bool>, String>> {
+        let Some(handle) = self.peers.dispatch_handle(peer_id) else {
+            let peer_id = peer_id.to_string();
+            return Box::pin(async move { Err(format!("no peer {peer_id} on this page")) }); // i18n-ignore — shell command error (§6)
+        };
+        let removing = handle.remove_reporting(path.to_string());
+        Box::pin(async move { removing.await.map(Some) })
     }
 
     fn query(
@@ -681,14 +757,15 @@ mod tests {
     fn cat_of_a_large_entity_on_disk_describes_it_not_missing() {
         let cold = Arc::new(entity_store::testing::ColdBodiesStore::new());
         let (peers, pid) = Peers::new_direct_over_store(cold.clone());
-        let big = entity_entity::Entity::new("app/app-save", vec![7u8; entity_store::LARGE_BODY_BYTES + 1]).unwrap();
+        let big = entity_entity::Entity::new("app/app-save", vec![7u8; 4097]).unwrap();
+        cold.make_cold(big.content_hash);
         let path = format!("/{pid}/app/test/big");
         peers.seed_write(&pid, &path, big);
         let binding = PeersBinding::new(&peers, &pid);
         match entity_shell::verbs::cat::cat_op(&binding, &path).expect("held") {
             entity_shell::VerbOutput::Entity(v) => {
                 assert_eq!(v.entity_type, "app/app-save");
-                assert_eq!(v.byte_len, entity_store::LARGE_BODY_BYTES + 1);
+                assert_eq!(v.byte_len, 4097);
             }
             other => panic!("{other:?}"),
         }

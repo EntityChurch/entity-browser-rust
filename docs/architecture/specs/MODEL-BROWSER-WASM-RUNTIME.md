@@ -85,25 +85,33 @@ What boots once and lives until the tab closes, in construction order
 - App-tier writers (`event_log_writer`, `connections`, `listener_state`,
   `peer_registry_signal`) — each a clonable `WriterHandle`.
 
-**The content store is a process-lifetime singleton too, and it was the largest one** (measured 2026-11-15, `B-153`).
-- **Direct arm (`IdbStore`, since core `8206de8`): a body over 64 KiB is NOT in memory.** Boot reads a derived header
-  index (a second database, `entity-peer-{id}-index`, reconciled against `entities` at every boot) and every small
-  body; a large body is read by `ContentStore::load` into a 32 MiB LRU cache, and stays resident only while it is
-  queued for write. **A synchronous `get` of a large body is a reader bug**: counted (`sync_large_gets`), shown in
-  the Monitor, and failed by the e2e suite. Probe: 200 MiB stored, reload **18.9 MiB grown / 0.2 MiB stored in
-  memory**, was 225.6 / 200.1 (`DESIGN-2026-11-15-b` §4a).
-- **Worker arm (`OpfsStore`, P2d): a body over 64 KiB is NOT in memory either**, and there is no cache and no cold
-  miss: OPFS reads synchronously in a worker, so a large `get` is a positioned read of the journal. Boot streams
-  `entities.log` through a 1 MiB window and never reads a large body (it used to read the whole file into one
-  buffer: a 200 MiB journal was a 200 MiB allocation per boot). A `remove` appends a remove record (frame version
-  2, which an older build skips), so a delete survives a restart on both arms now.
-- **The derived header index never fails a boot** (`AUDIT` of P2c-2): a failed store open boots the profile empty
-  and unsaved, so an index that cannot be read falls back to every body in memory, and one that cannot be written
-  (a full disk on the cutover) is not written that session and is rebuilt at the next boot.
-- **An unchanged write writes nothing** on either arm: the kernel re-seeds ~750 identical values at every boot
-  (316 core types + handler interfaces), and each was a queued write (Direct) or a journal append (Worker).
-- On both arms nothing collects an unreachable entity yet (`K-37b`, P4), so a deleted file is still on disk, and
-  the Worker arm's journal is never compacted.
+**The content store is a process-lifetime singleton too, and it used to be the largest one** (measured 2026-11-15,
+`B-153`). Both arms now run one store core (`entity-core-rust` `core/store`: `write_behind` over an `idb` or `opfs`
+medium), and what it keeps in memory is the same on both:
+- **Resident: the index.** Every entity's header (type, size) and every path binding. Boot reads headers only, never a
+  body (OPFS streams its journal through a 1 MiB window; IndexedDB reads `headers` and checks it against a keys-only
+  scan of `entities`).
+- **Not resident: the bodies, at any size.** A body is in memory only while it is queued for write (the only copy then)
+  or while the store's one bounded cache keeps it (32 MiB by default, oldest out). Any other read is a disk read,
+  re-hashed. There used to be a 64 KiB line under which bodies stayed resident so a synchronous `get` could answer
+  them; the synchronous `get` and the line are both gone.
+- **The synchronous read the frame loop needs** is answered by the SDK's body copy (`bindings/sdk` `body_copy`): one
+  copy for the process, keyed by hash, bounded at 64 MiB, holding only bodies that had to be waited for. A miss answers
+  *loading* for this frame, spawns the read, and advances a generation counter when it lands, which the frame loop
+  compares to rebuild. A failed read is *unreadable*, kept per store, and retried after 5 s — never *absent*.
+  ⇒ **A synchronous read has four answers** (here, loading, unreadable, not held), and only the last is absence
+  (invariant 15).
+- **A write is kept before it answers** on both media (group commit; IndexedDB `strict`, OPFS journals flushed); a
+  failed commit applies nothing (invariant 16).
+- **Damage is quarantined, not deleted:** a record that does not decode or does not re-hash is kept, never served, and
+  reads as unreadable.
+- **An unchanged write writes nothing:** the kernel re-seeds ~750 identical values at every boot (316 core types +
+  handler interfaces), and each used to be a queued write or a journal append.
+- **Nothing collects an unreachable entity yet** (`K-37b`, P4): a deleted file's bytes stay on disk, and the OPFS
+  journal is never compacted.
+
+Measured before the cut (Direct, 2026-11-15): 200 MiB stored, reload grew 18.9 MiB with 0.2 MiB of it stored bodies,
+against 225.6 / 200.1 when every body was resident (`DESIGN-2026-11-15-b` §4a). Re-measure with `make memory-probe`.
 
 **Linear memory only grows.** `memory.grow` has no inverse: a Rust `free` returns bytes to the allocator, never to
 the browser. **A peak is a permanent cost for the session**, so an operation that briefly holds 2× its payload costs
@@ -282,7 +290,23 @@ every other section justifies one line.
     files** — same-origin single-writer coordination is *ours*. Two tabs share
     one keypair → one peer_id → one OPFS root, so the second tab must be detected
     and held off (the multi-tab guard, `src/multitab.rs`, is the enforcement
-    point — a Web Locks leader election keyed on the peer_id). [D16, D9]
+    point — a Web Locks leader election keyed on the peer_id). The IndexedDB
+    default needs the same guard for a different reason: the database would
+    accept two writers, but each tab holds the index in memory, so a second
+    writing tab would answer from, and write against, a stale index. [D16, D9]
+15. **A synchronous `None` is not absence.** Bodies are on disk; a synchronous
+    read answers here, loading, unreadable or not held, and the router's
+    `get_entity` folds the middle two into `None`. A write derived from a read
+    asks `Peers::read_for_write` and writes nothing on `NotYet`; existence and
+    size are asked with `has_entity` / `entity_header`, which read no body.
+    Enforcement: `tools/write-over-read-lint.py` (`make lint`), the
+    `read_for_write` rows. ⚠ The Worker arm's mirror cannot yet tell *not
+    seeded* from *absent* (`B-177`). [D27, AP96]
+16. **A write is kept before it answers, and a failed one leaves nothing.** A
+    dispatched write is answered after the commit holding it lands; a failed
+    commit is `507 storage_full` / `500 storage_error` with nothing applied.
+    So "saved" in the UI may be said on a dispatched write's answer and not
+    before. [D16]
 
 ---
 
@@ -354,6 +378,10 @@ release build; `MessageChannel`-vs-rAF delivery ordering (low priority).
 ---
 
 ## 15. Changelog
+- 2026-11-20: §3's content-store bullets rewritten as one model for both arms (the store core, the index resident,
+  no size line, the SDK body copy, quarantine), replacing the 11-15 per-arm bullets and their superseded notes.
+  Invariant 14 gains the IndexedDB reason for the multi-tab guard; invariants 15 (a synchronous `None` is not absence)
+  and 16 (kept before it answers) added.
 - 2026-11-15: §3 names the content store as the largest singleton (whole-store mirror, no collection) and states
   that linear memory only grows, so a peak is a session-long cost. Measured, `B-153` / `K-37`.
 - 2026-11-15 (later): §3's Direct-arm half corrected — `IdbStore` keeps large bodies on disk (core `8206de8`); the

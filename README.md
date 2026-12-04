@@ -334,7 +334,7 @@ measured peak; override per-machine via env vars or an untracked
 
 ## Release posture — research preview
 
-`0.9` is a **research preview**, not a 1.0. It is a worked reference
+`0.10` is a **research preview**, not a 1.0. It is a worked reference
 application on top of the entity substrate, suitable for evaluation and
 exploration — not a hardened production deployment.
 

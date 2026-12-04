@@ -15,18 +15,14 @@ pub struct SaveHealth {
     pub stores: usize,
     /// Bytes of entity bodies the stores hold in memory.
     pub resident_bytes: u64,
-    /// Of those, in large bodies (over 64 KiB): the ones queued for writing and
-    /// the ones in the cold-body cache. Every large body is on disk otherwise.
-    pub resident_large_bytes: u64,
-    /// Large items held on disk and not in memory, and their bytes.
-    pub held_large_count: usize,
-    pub held_large_bytes: u64,
+    /// Items held on disk, and their bytes. Every body is on disk and in memory
+    /// only as far as the write queue and the cache hold it (step 5 (e) removed
+    /// the size line these once counted from).
+    pub held_count: usize,
+    pub held_bytes: u64,
     /// The cold-body cache: what it holds, and its bound.
     pub cache_bytes: u64,
     pub cache_limit_bytes: u64,
-    /// ⛔ Synchronous reads of a large body: a reader that should `load` it. A
-    /// bug every time, and the Monitor says so (`DESIGN-2026-11-15-b` §2).
-    pub sync_large_gets: u64,
     /// ⛔ Large bodies a store holds and could not read from disk. A bug every
     /// time (a missing one is forgotten, a corrupt one quarantined — either way
     /// a fetch repairs it).
@@ -68,12 +64,10 @@ impl SaveHealth {
     pub fn add(&mut self, h: &store_flush::Health) {
         self.stores += 1;
         self.resident_bytes += h.resident_bytes;
-        self.resident_large_bytes += h.resident_large_bytes;
-        self.held_large_count += h.held_large_count;
-        self.held_large_bytes += h.held_large_bytes;
+        self.held_count += h.held_count;
+        self.held_bytes += h.held_bytes;
         self.cache_bytes += h.cache_bytes;
         self.cache_limit_bytes += h.cache_limit_bytes;
-        self.sync_large_gets += h.sync_large_gets;
         self.disk_read_errors += h.disk_read_errors;
         self.quarantined += h.quarantined;
         self.index_unavailable |= h.index_unavailable;
@@ -107,12 +101,10 @@ pub mod store_flush {
     #[derive(Debug, Clone, Default)]
     pub struct Health {
         pub resident_bytes: u64,
-        pub resident_large_bytes: u64,
-        pub held_large_count: usize,
-        pub held_large_bytes: u64,
+        pub held_count: usize,
+        pub held_bytes: u64,
         pub cache_bytes: u64,
         pub cache_limit_bytes: u64,
-        pub sync_large_gets: u64,
         pub disk_read_errors: u64,
         pub quarantined: usize,
         pub index_unavailable: bool,
@@ -128,12 +120,10 @@ pub mod store_flush {
         fn from(h: entity_store::idb::FlushHealth) -> Self {
             Health {
                 resident_bytes: h.resident_bytes,
-                resident_large_bytes: h.resident_large_bytes,
-                held_large_count: h.held_large_count,
-                held_large_bytes: h.held_large_bytes,
+                held_count: h.held_count,
+                held_bytes: h.held_bytes,
                 cache_bytes: h.cache_bytes,
                 cache_limit_bytes: h.cache_limit_bytes,
-                sync_large_gets: h.sync_large_gets,
                 disk_read_errors: h.disk_read_errors,
                 quarantined: h.quarantined,
                 index_unavailable: h.index_unavailable,
@@ -160,8 +150,8 @@ pub struct WorkerMemory {
     /// OPFS stores reported, and what they hold.
     pub stores: usize,
     pub resident_bytes: u64,
-    pub held_large_count: u64,
-    pub held_large_bytes: u64,
+    pub held_count: u64,
+    pub held_bytes: u64,
     /// ⛔ Large bodies a store holds and could not read. A bug every time.
     pub disk_read_errors: u64,
     /// Bytes the stores' journals take on disk, removed entities included.
@@ -174,8 +164,8 @@ pub mod worker_stats {
     #[derive(Debug, Clone, Default)]
     pub struct Store {
         pub resident_bytes: u64,
-        pub held_large_count: u64,
-        pub held_large_bytes: u64,
+        pub held_count: u64,
+        pub held_bytes: u64,
         pub disk_read_errors: u64,
         pub journal_bytes: u64,
     }
@@ -196,8 +186,10 @@ pub mod worker_stats {
                     .into_iter()
                     .map(|s| Store {
                         resident_bytes: s.resident_bytes,
-                        held_large_count: s.held_large_count,
-                        held_large_bytes: s.held_large_bytes,
+                        // The wire keeps its `held_large_*` names; since step 5 (e)
+                        // they carry every held body.
+                        held_count: s.held_large_count,
+                        held_bytes: s.held_large_bytes,
                         disk_read_errors: s.disk_read_errors,
                         journal_bytes: s.journal_bytes,
                     })
@@ -214,8 +206,8 @@ impl WorkerMemory {
         for s in &w.stores {
             self.stores += 1;
             self.resident_bytes += s.resident_bytes;
-            self.held_large_count += s.held_large_count;
-            self.held_large_bytes += s.held_large_bytes;
+            self.held_count += s.held_count;
+            self.held_bytes += s.held_bytes;
             self.disk_read_errors += s.disk_read_errors;
             self.journal_bytes += s.journal_bytes;
         }
@@ -259,8 +251,8 @@ mod tests {
         use super::worker_stats::{Store, Worker};
         let store = |r, n, b| Store {
             resident_bytes: r,
-            held_large_count: n,
-            held_large_bytes: b,
+            held_count: n,
+            held_bytes: b,
             disk_read_errors: 0,
             journal_bytes: r + b,
         };
@@ -271,8 +263,8 @@ mod tests {
         assert_eq!(m.wasm_bytes, 27);
         assert_eq!(m.stores, 2);
         assert_eq!(m.resident_bytes, 5);
-        assert_eq!(m.held_large_count, 3);
-        assert_eq!(m.held_large_bytes, 350);
+        assert_eq!(m.held_count, 3);
+        assert_eq!(m.held_bytes, 350);
         assert_eq!(m.journal_bytes, 355);
     }
 

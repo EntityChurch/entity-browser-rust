@@ -1147,9 +1147,17 @@ impl FilesWindow {
         writer.put(crate::app_fs::open_request_path(me, &app_key), crate::app_fs::open_request_entity(&grant.handle)?);
         if let Some(ext) = &choices.ext {
             let path = crate::app_fs::remembered_path(me);
-            let mut map = peers.get_entity(me, &path).map(|e| crate::app_fs::remembered_from_entity(&e)).unwrap_or_default();
-            map.insert(ext.clone(), selection.to_string());
-            writer.put(path, crate::app_fs::remembered_entity(&map)?);
+            // ⛔ B-161: the whole map is written back; one still being read is
+            // left alone (the open goes ahead, this choice is not remembered).
+            let map = match peers.read_for_write(me, &path) {
+                crate::peers::WriteBase::Here(e) => Some(crate::app_fs::remembered_from_entity(&e)),
+                crate::peers::WriteBase::Absent => Some(Default::default()),
+                crate::peers::WriteBase::NotYet => None,
+            };
+            if let Some(mut map) = map {
+                map.insert(ext.clone(), selection.to_string());
+                writer.put(path, crate::app_fs::remembered_entity(&map)?);
+            }
         }
         tracing::info!(app = %app_key, mode = mode.as_str(), "files: open with");
         *self.form.borrow_mut() = None;
@@ -1275,8 +1283,11 @@ impl FilesWindow {
         *self.form.borrow_mut() = None;
         match entry {
             output::Entry::Folder { id } => {
-                if crate::person_files::root_folder_id(peers, &self.peer_id).as_deref() == Some(id.as_str()) {
-                    return;
+                // ⛔ B-161: the guard needs the root read, not a render's `None`.
+                match crate::person_files::root_folder_id_for_write(peers, &self.peer_id) {
+                    Err(()) => return self.say(FilesNotice::Error(crate::i18n::t("state.loading", &[]))),
+                    Ok(root) if root.as_deref() == Some(id.as_str()) => return,
+                    Ok(_) => {}
                 }
                 let Some(fs) = self.fs(peers) else {
                     return self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
@@ -2463,7 +2474,9 @@ impl WindowView for FilesWindow {
             shared::STOP_KEEP_EVENT => {
                 if let Some(writer) = peers.writer_handle_for(&self.peer_id) {
                     crate::folder_sync::stop_keeping(&writer, &self.peer_id, value);
-                    self.say(FilesNotice::Info(crate::i18n::t("files.stopped_keeping", &[])));
+                    // `B-176`: said once the stop is on disk, as every other
+                    // write this window acknowledges; `say` claimed it at once.
+                    self.say_saved(peers, crate::i18n::t("files.stopped_keeping", &[]));
                 }
             }
             shared::RESOLVE_EVENT => self.resolve_conflict(peers, value),

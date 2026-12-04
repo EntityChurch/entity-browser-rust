@@ -195,9 +195,11 @@ This is the step that breaks our #1 failure (§0.5). Before building, state:
   have no durable-backend-with-site e2e — these are *standing* holes; new work
   that lands in those cells must name that it's landing there.)
 
-A feature whose arm matrix is "Direct, single-peer" but which ships to the
-Worker default is mis-scoped *by construction* — that mismatch is exactly how
-every §0.5 bug shipped.
+A feature whose arm matrix is "one arm, single-peer" but which ships to both
+arms is mis-scoped *by construction* — that mismatch is exactly how every §0.5
+bug shipped. (When §0.5's bugs shipped, Worker was the default and Direct-only
+coverage missed them; the default is Direct on IndexedDB now, and the same
+reasoning runs the other way for `?worker=1`.)
 
 ### Step F3 — Decide the D13 observability surface BEFORE writing the loop
 
@@ -524,7 +526,7 @@ Both doctrines share five anchors:
    a D13 channel; every audit verifies it was usable.
 4. **The arm × state matrix is the test contract.** Feature declares it (F2-arm)
    and tests in it (F5); audit reproduces the bug *in the cell where it broke*
-   (A6-C). Single-peer Direct green is not coverage for a Worker-default ship.
+   (A6-C). Single-peer green on one arm is not coverage for a ship to both.
 5. **The ratchet.** Both end in a learning-extraction step (F7 / A10→A11). The
    disciplines grow via this ratchet only — no drift between what we know and
    what's written down.

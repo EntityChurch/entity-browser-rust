@@ -171,7 +171,7 @@ fn build_manager_grant_entity(backend_pid: &str, manager_pid: &str) -> Result<En
 /// a failure is logged, not fatal (the backend still runs; observability just
 /// won't work once debug grants are retired). No-op when `manager_pid` is empty
 /// (no designated manager — e.g. a headless spawn with no frontend).
-pub fn seed_manager_grant(shared: &PeerShared, backend_pid: &str, manager_pid: &str) {
+pub async fn seed_manager_grant(shared: &PeerShared, backend_pid: &str, manager_pid: &str) {
     if manager_pid.is_empty() {
         log::warn!("no manager peer designated for backend {}; skipping manager-grant seed", short(backend_pid));
         return;
@@ -184,7 +184,7 @@ pub fn seed_manager_grant(shared: &PeerShared, backend_pid: &str, manager_pid: &
         }
     };
     let path = format!("/{}/system/capability/policy/{}", backend_pid, manager_pid);
-    match shared.tree.put(&path, entity) {
+    match shared.tree.put_async(&path, entity).await {
         Ok(_hash) => log::info!(
             "seeded manager grant for {} on backend {}",
             short(manager_pid),

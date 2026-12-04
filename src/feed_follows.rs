@@ -69,10 +69,10 @@ pub fn list(peers: &Peers, our_peer_id: &str) -> Vec<Follow> {
 }
 
 /// Whether this profile follows `subject`.
+/// `has_entity`, not a body read (B-161): a row still on disk is a follow, and
+/// reading it as none let [`follow`] write a new `since` over it.
 pub fn is_following(peers: &Peers, our_peer_id: &str, subject: &str) -> bool {
-    peers
-        .get_entity(our_peer_id, &app_paths::feed_follow_path(APP_ID, our_peer_id, subject))
-        .is_some()
+    peers.has_entity(our_peer_id, &app_paths::feed_follow_path(APP_ID, our_peer_id, subject))
 }
 
 /// Start following `subject`.

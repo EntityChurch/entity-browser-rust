@@ -139,7 +139,16 @@ pub fn delete_theme(peers: &Peers, name: &str) -> Result<ThemeWrite, String> {
         &pid,
         crate::views::settings::model::SETTINGS_PATH,
     );
-    if let Some(entity) = peers.get_entity(&pid, &settings_path) {
+    // ⛔ B-161: the in-use guard needs the settings read; not read yet is a
+    // refusal, never "not in use".
+    let settings = match peers.read_for_write(&pid, &settings_path) {
+        crate::peers::WriteBase::Here(e) => Some(e),
+        crate::peers::WriteBase::Absent => None,
+        crate::peers::WriteBase::NotYet => {
+            return Err("the settings are still loading — try again in a moment".to_string());
+        }
+    };
+    if let Some(entity) = settings {
         let state = crate::views::settings::model::SettingsState::from_entity(&entity);
         if state.theme == name {
             return Err(format!("\"{name}\" is the current theme — switch themes first"));

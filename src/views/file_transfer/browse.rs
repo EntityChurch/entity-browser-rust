@@ -72,6 +72,13 @@ pub enum ShareState {
     /// The peer has a share and the listing genuinely failed — a denial, a
     /// broken directory, anything that came back as an answer. Loud (D13).
     Failed(String),
+    /// The device answered and refused us (`401`/`403`): it has a share and has
+    /// not authorized this device. Not `Failed`: the remedy is an authorization
+    /// on the sharing device, which the window says in a sentence with the
+    /// authorize affordance, never as the protocol error. Since the desktop
+    /// enforces by default (`B-107`) this is the first answer an unauthorized
+    /// browser gets, and it used to render as a raw `status=403` dump.
+    Denied(String),
     /// We never heard an answer: the dispatch failed below the handler, or the
     /// load outlived [`LOAD_DEADLINE_MS`]. Carries the underlying detail for a
     /// tooltip. Kept apart from `Failed` because the remedy differs — this one
@@ -124,6 +131,8 @@ pub struct OffersTicket {
 pub fn classify_share_failure(status: u32, code: Option<&str>, summary: &str) -> ShareState {
     if status == 404 && code == Some("handler_not_found") {
         ShareState::Absent
+    } else if status == 401 || status == 403 {
+        ShareState::Denied(summary.to_string())
     } else {
         ShareState::Failed(summary.to_string())
     }
@@ -580,8 +589,15 @@ impl FsBrowseCache {
     pub fn error(&self) -> Option<String> {
         match &self.inner.lock().unwrap().share {
             ShareState::Failed(msg) => Some(msg.clone()),
-            ShareState::Fine | ShareState::Absent | ShareState::Unreachable(_) => None,
+            ShareState::Fine | ShareState::Absent | ShareState::Denied(_) | ShareState::Unreachable(_) => None,
         }
+    }
+
+    /// Did the device refuse this device's listing (`401`/`403`)? Direct
+    /// evidence of a denial, newer than the event log, as
+    /// [`share_root_ok`](Self::share_root_ok) is of an authorization.
+    pub fn share_denied(&self) -> bool {
+        matches!(self.inner.lock().unwrap().share, ShareState::Denied(_))
     }
 
     /// The device could not be reached (no answer, or no answer in time), with
@@ -1065,8 +1081,7 @@ mod share_state_tests {
     #[test]
     fn every_other_refusal_stays_loud() {
         for (status, code) in [
-            (403u32, Some("capability_denied")),
-            (500, Some("internal")),
+            (500u32, Some("internal")),
             (404, Some("not_found")),
             (404, None),
             (503, None),
@@ -1082,6 +1097,26 @@ mod share_state_tests {
             cache.fail_load("", state);
             assert_eq!(cache.error().as_deref(), Some("boom"));
             assert!(!cache.share_absent());
+        }
+    }
+
+    /// **A refusal is a denial, and it is not absent and not a protocol dump.**
+    /// Since `B-107` the desktop enforces by default, so an unauthorized
+    /// browser's first listing is `403 capability_denied` — measured in
+    /// `worker_boots` Phase 14b, where the pane printed `✗ status=403 …` and no
+    /// authorize affordance, because access was derived from the event log alone.
+    #[test]
+    fn a_refused_listing_is_denied_never_absent_and_never_a_raw_error() {
+        for status in [401u32, 403] {
+            let state = classify_share_failure(status, Some("capability_denied"), "boom");
+            assert_eq!(state, ShareState::Denied("boom".into()), "status {status}");
+            let cache = FsBrowseCache::new();
+            assert!(cache.begin_load("", false));
+            cache.fail_load("", state);
+            assert!(cache.share_denied(), "status {status}: the window's access reads this");
+            assert!(!cache.share_absent(), "status {status}: a refusal is not an absent share");
+            assert_eq!(cache.error(), None, "status {status}: said as a sentence, not the protocol error");
+            assert!(!cache.root_loading(), "an answer clears the spinner");
         }
     }
 

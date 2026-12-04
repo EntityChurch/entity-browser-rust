@@ -15,6 +15,12 @@
 # (`cfg.active = cfg.active_from_boot_surface()`), written back. We author it,
 # so our encoding is canonical for it.
 src/app.rs cfg deliberate-our-own-session-config
+# `B-161` moved two read-modify-writes of our own state off a render read onto
+# `Peers::read_for_write`, which decodes at the write site. Same values as
+# before, same author: a site's preferences in MY namespace (bookmark, home,
+# offline) and the Apps window's own view state. We author both.
+src/content_site/prefs.rs prefs deliberate-our-own-site-prefs
+src/views/games/mod.rs st deliberate-our-own-window-state
 
 # -- The site editor: the rewrite IS the feature -------------------------------
 # `rebuild_nav` and the page-rename path decode our own site's manifest, change

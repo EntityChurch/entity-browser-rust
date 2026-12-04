@@ -785,7 +785,7 @@ mod tests {
     use entity_registry::data::ResolverChainEntry;
     use entity_registry::{peer_issued, BACKEND_KIND_PEER_ISSUED};
     use entity_store::{ContentStore, LocationIndex, MemoryContentStore, MemoryLocationIndex};
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::fs;
     use std::sync::Arc;
 
@@ -1125,7 +1125,10 @@ mod tests {
         );
         let root = client.fetch_root().expect("the registry root verifies");
 
-        let recovered = recovered_names(cs.as_ref(), root.root_hash, &report.registry_peer_id);
+        // A warmed memory store: the awaited walk answers at once.
+        let recovered =
+            crate::writer_handle::poll_now(recovered_names(cs.as_ref(), root.root_hash, &report.registry_peer_id))
+                .expect("a memory store answers at once");
         let want: BTreeSet<String> = names.iter().map(|n| (*n).to_string()).collect();
         assert_eq!(
             recovered, want,
@@ -1185,7 +1188,7 @@ mod tests {
             Some(report.registry_peer_id.clone()),
         );
         let root = client.fetch_root().expect("the registry root verifies");
-        let full = recovered_names(cs.as_ref(), root.root_hash, &report.registry_peer_id);
+        let full = recovered_names(cs.as_ref(), root.root_hash, &report.registry_peer_id).await;
         assert_eq!(full.len(), names.len(), "precondition: the full walk sees every name");
 
         // Withhold exactly one interior node that is NOT the root — the move a
@@ -1194,10 +1197,14 @@ mod tests {
         // a link is only a witness if hiding it actually hides a name, and which
         // link that is depends on the HAMT shape.
         let victim = hiding_link_below_root(cs.as_ref(), root.root_hash, &report.registry_peer_id)
+            .await
             .expect("a 24-name registry must have a link whose subtree holds a name");
 
         let starved: Arc<dyn ContentStore> = Arc::new(MemoryContentStore::new());
-        for h in entity_tree::trie::collect_all_hashes(cs.as_ref(), root.root_hash) {
+        let all = entity_tree::trie::collect_all_hashes_async(cs.as_ref(), root.root_hash)
+            .await
+            .expect("the projected trie reads");
+        for h in all {
             if h == victim {
                 continue;
             }
@@ -1209,7 +1216,7 @@ mod tests {
             let _ = starved.put(e);
         }
 
-        let short = recovered_names(starved.as_ref(), root.root_hash, &report.registry_peer_id);
+        let short = recovered_names(starved.as_ref(), root.root_hash, &report.registry_peer_id).await;
         assert!(
             short.len() < full.len(),
             "withholding a node must actually hide names (hid {} of {})",
@@ -1218,20 +1225,33 @@ mod tests {
         );
 
         // THE FINDING: no error, no signal, no gap marker. Just fewer names.
-        // `collect_all_bindings` returns a `BTreeMap`, not a `Result`, so there
-        // is nowhere for the miss to be reported even if it were noticed.
+        // The skipping walk (`collect_all_bindings_with`) returns a `BTreeMap`,
+        // not a `Result`, so there is nowhere for the miss to be reported even
+        // if it were noticed.
         println!(
             "F4/D9 measured: withholding 1 interior node hid {} of {} names \
-             with NO error from collect_all_bindings",
+             with NO error from collect_all_bindings_with",
             full.len() - short.len(),
             full.len()
         );
+
+        // ...and the awaited walk production reads through REFUSES the same
+        // starved store (K-58, entity-core-rust step 4): a node not held is
+        // `NotHeld`, never a shorter map. The seam this test pins is closed
+        // upstream for every caller that takes the awaited form.
+        match entity_tree::trie::collect_all_bindings_async(starved.as_ref(), root.root_hash).await {
+            Err(entity_tree::trie::TrieWalkError::NotHeld(h)) => assert_eq!(h, victim),
+            other => panic!("the awaited walk must refuse a withheld node, got {other:?}"),
+        }
     }
 
     /// The by-name keys under a registry's signed root, as names.
-    fn recovered_names(store: &dyn ContentStore, root_hash: Hash, rid: &str) -> BTreeSet<String> {
+    ///
+    /// Through the SKIPPING walk on purpose: the test measures what it hides.
+    async fn recovered_names(store: &dyn ContentStore, root_hash: Hash, rid: &str) -> BTreeSet<String> {
         let prefix = rel(rid, &by_name_pointer_path(rid, ""));
-        entity_tree::trie::collect_all_bindings(store, root_hash, "")
+        bindings_skipping(store, root_hash)
+            .await
             .into_keys()
             .filter_map(|k| k.strip_prefix(&prefix).map(|n| n.to_string()))
             .filter(|n| !n.is_empty())
@@ -1245,24 +1265,36 @@ mod tests {
     /// scatter, so some links under the root hold only binding bodies and
     /// signatures. Withholding one of those hides nothing and would make this
     /// test assert on a no-op.
-    fn hiding_link_below_root(
+    async fn hiding_link_below_root(
         store: &dyn ContentStore,
         root_hash: Hash,
         rid: &str,
     ) -> Option<Hash> {
-        let node = entity_tree::trie::load_trie_node(store, root_hash)?;
-        let before = recovered_names(store, root_hash, rid);
-        node.data.iter().find_map(|e| match e {
-            entity_tree::trie::Entry::Link(h) => {
-                let sub = entity_tree::trie::collect_all_bindings(store, *h, "");
-                let prefix = rel(rid, &by_name_pointer_path(rid, ""));
+        let node = entity_tree::trie::load_trie_node_async(store, root_hash).await.ok()??;
+        let before = recovered_names(store, root_hash, rid).await;
+        let prefix = rel(rid, &by_name_pointer_path(rid, ""));
+        for e in &node.data {
+            if let entity_tree::trie::Entry::Link(h) = e {
+                let sub = bindings_skipping(store, *h).await;
                 let hides = sub.keys().any(|k| {
                     k.strip_prefix(&prefix).is_some_and(|n| !n.is_empty() && before.contains(n))
                 });
-                hides.then_some(*h)
+                if hides {
+                    return Some(*h);
+                }
             }
-            _ => None,
+        }
+        None
+    }
+
+    /// `collect_all_bindings_with` over every node `store` holds, read ahead:
+    /// a node not held ends its branch, silently — the property measured above.
+    async fn bindings_skipping(store: &dyn ContentStore, root_hash: Hash) -> BTreeMap<String, Hash> {
+        entity_store::load_for_sync_walk(store, &Default::default(), |read| {
+            entity_tree::trie::collect_all_bindings_with(read, root_hash)
         })
+        .await
+        .expect("the store reads")
     }
 
     // ===================================================================
@@ -1446,8 +1478,10 @@ mod tests {
             Some(report.registry_peer_id.clone()),
         );
         let root = client.fetch_root().expect("root verifies");
-        let victim = hiding_link_below_root(cs.as_ref(), root.root_hash, &report.registry_peer_id)
-            .expect("a 24-name registry has such a link");
+        let victim =
+            crate::writer_handle::poll_now(hiding_link_below_root(cs.as_ref(), root.root_hash, &report.registry_peer_id))
+                .expect("a memory store answers at once")
+                .expect("a 24-name registry has such a link");
         let removed = remove_blob(dir.path(), &victim);
         assert!(removed, "the victim node must exist on disk as a content blob");
 

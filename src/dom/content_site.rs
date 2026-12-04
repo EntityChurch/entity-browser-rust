@@ -119,7 +119,8 @@ pub fn make_asset_resolver<'a>(
                 };
             }
             if let Some(writer) = peers.writer_handle_for(&selector) {
-                if writer.closure_held(&blob) {
+                // `B-72`: a warm that found it not held is not asked again.
+                if !warm.absent(&blob) && writer.closure_held(&blob) {
                     let ready = ready.clone();
                     warm.warm(&writer, blob, move || ready());
                     if let Some(closure) = warm.get(&blob) {

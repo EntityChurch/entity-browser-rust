@@ -598,9 +598,8 @@ mod tests {
         peers.seed_write(pid, app_paths::app_save_path(APP_ID, pid, key), AppSave::new(state).to_entity());
     }
 
-    /// ⛔ A save over the large-body line, on a store that keeps it on disk
-    /// (`ColdBodiesStore`: a synchronous read of it is `None`, as on IndexedDB
-    /// after a reload). It is listed, its backup is detected, it backs up and
+    /// ⛔ A save on a store that keeps it on disk (`ColdBodiesStore::make_cold`:
+    /// held, read only through `load`, as on IndexedDB after a reload). It is listed, its backup is detected, it backs up and
     /// restores whole, and it bundles to its own state. Each of these read the
     /// body synchronously and answered "no save" (`B-153`).
     #[tokio::test]
@@ -608,17 +607,16 @@ mod tests {
         let cold = std::sync::Arc::new(entity_store::testing::ColdBodiesStore::new());
         let (peers, pid) = Peers::new_direct_over_store(cold.clone());
         let writer = peers.writer_handle_for(&pid).expect("writer");
-        let state = format!("{{\"tape\":\"{}\"}}", "x".repeat(entity_store::LARGE_BODY_BYTES));
+        let state = format!("{{\"tape\":\"{}\"}}", "x".repeat(4096));
+        cold.make_cold(AppSave::new(&state).to_entity().content_hash);
         let live = app_paths::app_save_path(APP_ID, &pid, &k("emu"));
         seed_save(&peers, &pid, &k("emu"), &state);
         // B-161: a render's read of the cold save is the awaited load, answered
-        // at once on native — never the synchronous `get` (`cold_misses`).
-        let misses = cold.cold_misses();
+        // at once on native — there is no synchronous `get` to take (step 5 deleted it).
 
         let rows = list_all_saves(&peers, &pid);
         assert_eq!(rows.len(), 1, "a large save is listed");
-        assert!(rows[0].bytes > entity_store::LARGE_BODY_BYTES);
-        assert_eq!(cold.cold_misses(), misses, "listing read no body");
+        assert_eq!(rows[0].bytes, state.len(), "its size is the whole save's");
 
         assert_eq!(backup_live(&peers, &writer, &pid, &k("emu"), 9, |_| {}), BackupOutcome::BackedUp);
         assert_eq!(list_backups(&peers, &pid, &k("emu")).len(), 1, "the backup was written");
@@ -643,10 +641,11 @@ mod tests {
     #[tokio::test]
     async fn an_unreadable_save_is_not_no_save_and_an_import_will_not_replace_it() {
         use crate::writer_handle::Copied;
-        let (peers, pid) =
-            Peers::new_direct_over_store(std::sync::Arc::new(crate::writer_handle::UnreadableBodiesStore::default()));
+        let store = std::sync::Arc::new(entity_store::testing::ColdBodiesStore::new());
+        let (peers, pid) = Peers::new_direct_over_store(store.clone());
         let writer = peers.writer_handle_for(&pid).expect("writer");
-        let state = format!("{{\"tape\":\"{}\"}}", "x".repeat(entity_store::LARGE_BODY_BYTES));
+        let state = format!("{{\"tape\":\"{}\"}}", "x".repeat(4096));
+        store.make_unreadable(AppSave::new(&state).to_entity().content_hash);
         let live = app_paths::app_save_path(APP_ID, &pid, &k("emu"));
         seed_save(&peers, &pid, &k("emu"), &state);
         let held = peers.entity_hash(&pid, &live);

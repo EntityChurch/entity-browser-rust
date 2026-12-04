@@ -779,8 +779,8 @@ Authoritative deeper docs (these win where they overlap with this guide):
   `docs/architecture/specs/REFERENCE-ENTITY-JS-APPS-PLATFORM.md`
 - **Peer lifecycle, identity, the three peer sets, startup/delete:**
   `docs/architecture/reviews/MODEL-PEER-LIFECYCLE-AND-STARTUP.md`
-- **Persistent system peer + durability substrate (IDB default, roster):**
-  `docs/plans/DESIGN-PERSISTENT-SYSTEM-PEER-AND-DURABILITY-SUBSTRATE.md`
+- **Storage and durability (IDB default, the store contract, upgrades):**
+  `docs/architecture/specs/IMPLEMENTATION-ARCHITECTURE.md` §Storage & durability
 
 Code entry points:
 

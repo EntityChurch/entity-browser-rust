@@ -703,13 +703,11 @@ monitor.store_failing 074823b6f01b022d translated
 monitor.store_full 1fafe7dec9c0d14a translated
 monitor.store_in_worker 073dab42755ef4e5 translated
 monitor.store_index_unavailable 6519544f71bb7b61 translated
-monitor.store_on_disk c75b4a1463a6d9fa translated
+monitor.store_on_disk f3c2e1ace712c10d translated
 monitor.store_pending 68a75e6301ad4718 translated
 monitor.store_quarantined dec79a6bd5bf9dd5 translated
 monitor.store_read_errors 8d032daa0583a635 translated
 monitor.store_resident d80754d89f3efad9 translated
-monitor.store_resident_large 11f0075bfd37ca25 translated
-monitor.store_sync_reads ec5fc95d5c13ff1f translated
 monitor.this_monitor d74824080b44b594 translated
 monitor.timers 234bd8b9fbf77be6 translated
 monitor.wasm 34ea169b3c20a0a0 translated

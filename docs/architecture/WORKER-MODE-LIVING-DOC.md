@@ -20,14 +20,20 @@ arm-split footgun, and the lifecycle-API refactor, see
 Each `Sdk` in `Peers::sdks` is one of two arms:
 
 - **Direct (`Sdk::Direct`)** — a `PeerManager` on the main thread.
-  Sync L0 store access, sync L1 dispatch (under tokio). The boot SDK
-  is Direct for native builds, `make wasm` (no worker), Tauri
-  Linux, tests, and as the **fallback** when worker bootstrap fails.
+  **The default boot SDK** in the browser and in Tauri, on a durable
+  IndexedDB store; also native builds, tests, and the **fallback**
+  when a `?worker=1` bootstrap fails.
 - **Worker (`Sdk::Worker`)** — a `WorkerPeerStore` over a dedicated
-  Web Worker (`WorkerProxy` / postMessage). The boot SDK is Worker
-  for browser worker boot; **every `BackendMemory`/`BackendOpfs`
+  Web Worker (`WorkerProxy` / postMessage), on OPFS. The boot SDK
+  only under `?worker=1` (opt-in); **every `BackendMemory`/`BackendOpfs`
   peer additionally gets its own dedicated Worker SDK**, regardless
   of the boot arm.
+
+Both arms' stores run the same core (`entity-core-rust` `core/store`): a
+write is committed before it answers, and bodies are on disk, read on
+demand. Worker-arm content reads (`content_get`/`has`/`put`) go over the
+proxy's content verbs (protocol v13+; the wire is at v16). The protocol
+history in §3/§7 below stops around v6.
 
 Router (`peer_id`-taking) methods present the same `Peers` API on
 both arms — view code must not branch on arm. **Lifecycle ops
@@ -455,7 +461,11 @@ across deployment targets, exercise each runtime, not just one.
    visibility. WebKitGTK's WebKit roll-forward isn't tracked
    in any public-facing roadmap we know of.
 
-**Current call:** Option 1 (status quo for Tauri,
+**Resolved by the IndexedDB default.** Tauri runs the Direct arm on
+main-thread IndexedDB, which is durable on WebKitGTK (measured across
+relaunch), so the missing worker OPFS no longer costs persistence.
+
+**Original call:** Option 1 (status quo for Tauri,
 worker+OPFS for browser). Browser is the primary deployment;
 Tauri Linux is for developer use and tolerates in-memory state.
 Revisit if/when Tauri Linux becomes a user-facing target — at

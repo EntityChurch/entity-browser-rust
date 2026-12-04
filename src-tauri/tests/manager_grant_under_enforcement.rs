@@ -117,7 +117,7 @@ async fn enforced_backend_seeded_for(
     // ⭐ THE PRODUCT'S OWN SEED. Not a fixture, not a copy — the function
     // `start_backend_peer` calls, at the same point in the sequence (after
     // `start_engines`, before the listener accepts).
-    entity_browser_tauri::manager_grant::seed_manager_grant(&shared, &pid, manager_pid);
+    entity_browser_tauri::manager_grant::seed_manager_grant(&shared, &pid, manager_pid).await;
 
     let listener = WebSocketListener::bind("127.0.0.1:0").await.expect("ws bind");
     // `local_addr()` already carries the scheme (`backend_composition.rs` has

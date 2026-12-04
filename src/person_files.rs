@@ -773,6 +773,18 @@ pub fn root_folder_id(peers: &crate::peers::Peers, peer_id: &str) -> Option<Stri
     peers.get_entity(peer_id, &root_pointer_path(peer_id)).as_ref().and_then(root_from_entity)
 }
 
+/// [`root_folder_id`] for a write that must know which folder is the root
+/// (`B-161`): `Err(())` while the pointer is held and not read yet. ⛔ The
+/// *never delete the root* guard read the render's `None` as *no root*, and a
+/// delete of the root folder then removed everything in it.
+pub fn root_folder_id_for_write(peers: &crate::peers::Peers, peer_id: &str) -> Result<Option<String>, ()> {
+    match peers.read_for_write(peer_id, &root_pointer_path(peer_id)) {
+        crate::peers::WriteBase::Here(e) => Ok(root_from_entity(&e)),
+        crate::peers::WriteBase::Absent => Ok(None),
+        crate::peers::WriteBase::NotYet => Err(()),
+    }
+}
+
 /// Roots this process has already resolved, and the peers whose root is being
 /// made right now. **Global, not thread-local**: native tests run multi-thread.
 static ROOTS: std::sync::Mutex<Option<std::collections::HashMap<String, String>>> = std::sync::Mutex::new(None);

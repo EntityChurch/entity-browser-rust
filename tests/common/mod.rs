@@ -166,7 +166,7 @@ impl Publisher {
 
         // Default prefix is the peer-qualified `/{peer_id}/`, which is what the
         // keys above are relative to.
-        let head = self.peer.publish_root(root).expect("publishes a signed root");
+        let head = self.peer.publish_root_async(root).await.expect("publishes a signed root");
         assert_eq!(
             self.peer.published_root_head_async().await.expect("the head pointer reads"),
             Some(head),

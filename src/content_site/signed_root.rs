@@ -328,13 +328,20 @@ impl RootProjector {
             .map_err(|e| format!("trie builds: {e}"))?;
         // ⭐ `K-3`: pinned instant → byte-reproducible head. The prefix is the
         // one `publish_root` itself defaults to, restated here because the `_at`
-        // variant has no defaulting overload.
-        let head = match self.published_at {
-            Some(at) => self
-                .peer
-                .publish_root_with_prefix_at(root, format!("/{}/", self.peer_id), at),
-            None => self.peer.publish_root(root),
-        }
+        // variant has no defaulting overload. The `_async` forms, run to the
+        // end: the synchronous ones are them polled once, and a head write whose
+        // cascade would wait binds the head and still reports failure
+        // (`entity-core-rust` `-19-a` §4.2).
+        let head = run_to_end(async {
+            match self.published_at {
+                Some(at) => {
+                    self.peer
+                        .publish_root_with_prefix_at_async(root, format!("/{}/", self.peer_id), at)
+                        .await
+                }
+                None => self.peer.publish_root_async(root).await,
+            }
+        })?
         .map_err(|e| format!("publishes a signed root: {e}"))?;
 
         // The manifest is the 3-key WIRE entity — `verify_signed_root` reads
@@ -503,6 +510,22 @@ pub fn trie_closure(store: &dyn ContentStore, root: Hash) -> Result<BTreeSet<Has
         }
     }
     Ok(seen)
+}
+
+/// `fut` driven to its end. Outside a runtime (the CLI's publish) on a
+/// current-thread one of its own; inside one (a caller already async), where
+/// blocking would panic, polled once — the native stores this module runs over
+/// answer at once, so `Pending` there is a store that should not be here, and
+/// is refused rather than dropped half done.
+fn run_to_end<F: std::future::Future>(fut: F) -> Result<F::Output, String> {
+    if tokio::runtime::Handle::try_current().is_ok() {
+        return crate::writer_handle::poll_now(fut)
+            .ok_or_else(|| "publishing would wait: publish runs over a native store".to_string());
+    }
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .map_err(|e| format!("a runtime to publish on: {e}"))
+        .map(|rt| rt.block_on(fut))
 }
 
 /// The entity `hash` names, through the awaited `load` polled once (K-57).

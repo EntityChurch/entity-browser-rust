@@ -204,7 +204,11 @@ fn our_bindings() -> BTreeMap<String, Hash> {
 async fn every_authored_page_hashes_to_what_the_go_publisher_bound() {
     let store = their_store();
     let (_, root, prefix, published_at) = their_signed_root(&store).await;
-    let theirs = entity_tree::trie::collect_all_bindings(&store, root, "");
+    // The refusing walk: a fixture missing a node is a broken fixture, never
+    // a shorter key set to compare.
+    let theirs = entity_tree::trie::collect_all_bindings_async(&store, root)
+        .await
+        .expect("the go fixture holds its whole trie");
     let ours = our_bindings();
 
     eprintln!(

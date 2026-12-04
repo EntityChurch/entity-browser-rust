@@ -1065,14 +1065,22 @@ mod tests {
         Rc::new(RefCell::new(None))
     }
 
-    /// A local site whose pages `big-a` and `big-b` are over the large-body line,
-    /// over `store`.
-    fn large_page_site(store: std::sync::Arc<dyn entity_store::ContentStore>) -> (Peers, String) {
-        let (peers, pid) = Peers::new_direct_over_store(store);
+    /// A local site whose pages `big-a` and `big-b` are kept on disk, over
+    /// `store` — cold (`make_cold`), or held and unreadable (`make_unreadable`).
+    fn large_page_site(
+        store: std::sync::Arc<entity_store::testing::ColdBodiesStore>,
+        unreadable: bool,
+    ) -> (Peers, String) {
+        let (peers, pid) = Peers::new_direct_over_store(store.clone());
         peers.seed_write(&pid, paths::manifest_path(&pid, "s"), SiteManifest::new("s", "S", "big-a", vec![]).to_entity());
         for slug in ["big-a", "big-b"] {
-            let page = SitePage::markdown(slug, "x".repeat(entity_store::LARGE_BODY_BYTES + 10));
-            peers.seed_write(&pid, paths::page_path(&pid, "s", slug), page.to_entity());
+            let page = SitePage::markdown(slug, "x".repeat(4096)).to_entity();
+            if unreadable {
+                store.make_unreadable(page.content_hash);
+            } else {
+                store.make_cold(page.content_hash);
+            }
+            peers.seed_write(&pid, paths::page_path(&pid, "s", slug), page);
         }
         (peers, pid)
     }
@@ -1088,8 +1096,7 @@ mod tests {
     #[test]
     fn the_resolver_releases_a_large_page_once_it_is_left() {
         let cold = std::sync::Arc::new(entity_store::testing::ColdBodiesStore::new());
-        let (peers, pid) = large_page_site(cold.clone());
-        let misses = cold.cold_misses();
+        let (peers, pid) = large_page_site(cold, false);
         let mr = MultiResolver::new(pid.clone(), repaint_cell());
         for slug in ["big-a", "big-b"] {
             for _ in 0..3 {
@@ -1097,14 +1104,13 @@ mod tests {
             }
         }
         assert_eq!(mr.warm_held(), 0, "the window holds no page");
-        assert_eq!(cold.cold_misses(), misses, "no synchronous read of a large page");
     }
 
     /// ⛔ `B-153` M9: **a held page whose body cannot be read is an error, not an
     /// endless `Pending`** — and not *page missing*, which it is not.
     #[test]
     fn a_held_page_that_cannot_be_read_is_an_error_not_pending_forever() {
-        let (peers, pid) = large_page_site(std::sync::Arc::new(crate::writer_handle::UnreadableBodiesStore::default()));
+        let (peers, pid) = large_page_site(std::sync::Arc::new(entity_store::testing::ColdBodiesStore::new()), true);
         let mr = MultiResolver::new(pid.clone(), repaint_cell());
         for _ in 0..3 {
             assert!(

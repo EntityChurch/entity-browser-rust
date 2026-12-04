@@ -104,8 +104,8 @@ fn decode_interface(entity: &entity_entity::Entity) -> Option<(String, Vec<Strin
 /// registry advertises — because `K-21` says they disagree in the browser build
 /// and *"a different process with its own build"* is exactly where you check
 /// whether a kernel defect is a kernel defect.
-#[test]
-fn the_desktop_backend_carries_the_extensions_the_browser_does() {
+#[tokio::test]
+async fn the_desktop_backend_carries_the_extensions_the_browser_does() {
     let peer = backend_peer(51, false);
     let shared = peer.shared();
     let pid = shared.peer_id.to_string();
@@ -130,7 +130,7 @@ fn the_desktop_backend_carries_the_extensions_the_browser_does() {
     let mut advertised: std::collections::BTreeMap<String, Vec<String>> = Default::default();
     for entry in shared.location_index.list(&format!("/{pid}/system/handler/")) {
         let Some(hash) = shared.location_index.get(&entry.path) else { continue };
-        let Some(entity) = shared.content_store.get(&hash) else { continue };
+        let Ok(Some(entity)) = shared.content_store.load(&hash).await else { continue };
         if let Some((pattern, ops)) = decode_interface(&entity) {
             advertised.insert(pattern, ops);
         }
@@ -397,11 +397,12 @@ async fn an_authored_policy_entry_cannot_narrow_the_composition_floor() {
     ]));
     backend_shared
         .tree
-        .put(
+        .put_async(
             &format!("/{backend_pid}/system/capability/policy/{reader_pid}"),
             entity_entity::Entity::new(entity_types::TYPE_CAP_POLICY_ENTRY, body)
                 .expect("policy entity"),
         )
+        .await
         .expect("the backend authors on its own tree with no grant");
 
     let listener = WebSocketListener::bind("127.0.0.1:0").await.expect("ws bind");

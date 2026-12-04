@@ -664,7 +664,7 @@ pub fn plan_self_adoption(
 /// — so the validating path would refuse the row it is being asked about. Here
 /// the row is known to exist because we are the one writing it.
 pub fn add_connector(peers: &Peers, peer_id: &str, c: &Connector) -> Result<AddOutcome, String> {
-    let write = plan_write(&add_context(peers, peer_id), c)?;
+    let write = plan_write(&add_context(peers, peer_id)?, c)?;
     let path = app_paths::connector_path(app_paths::APP_ID, peer_id, &write.row.node_peer_id);
     peers.dispatch_write(peer_id, path, connector_to_entity(&write.row));
     if write.select {
@@ -689,15 +689,35 @@ pub struct AddContext {
 }
 
 /// Snapshot [`AddContext`] from the live registry.
-pub fn add_context(peers: &Peers, peer_id: &str) -> AddContext {
-    AddContext {
+///
+/// ⛔ `Err` while a row or the selection is held and not read yet (`B-161`):
+/// the add decides *nothing is selected, so this node becomes the selection*
+/// off this snapshot, and an automatic adopt at boot read a selection still on
+/// disk as none and overwrote the person's choice.
+pub fn add_context(peers: &Peers, peer_id: &str) -> Result<AddContext, String> {
+    let still_reading = || "the connector registry is still loading".to_string(); // i18n-ignore — operator-surface refusal, same register as plan_write's
+    let sel = app_paths::connector_selection_path(app_paths::APP_ID, peer_id);
+    let had_selection = match peers.read_for_write(peer_id, &sel) {
+        crate::peers::WriteBase::Here(e) => selection_from_entity(&e).is_some(),
+        crate::peers::WriteBase::Absent => false,
+        crate::peers::WriteBase::NotYet => return Err(still_reading()),
+    };
+    let prefix = app_paths::connectors_prefix(app_paths::APP_ID, peer_id);
+    let unread = peers
+        .tree_listing(peer_id, &prefix)
+        .iter()
+        .any(|e| matches!(peers.read_for_write(peer_id, &e.path), crate::peers::WriteBase::NotYet));
+    if unread {
+        return Err(still_reading());
+    }
+    Ok(AddContext {
         existing: read_connectors(peers, peer_id),
         // The *marker*, not the resolved connector: a selection left dangling by
         // a removed node is still a choice, and repointing it at whatever gets
         // added next is the silent substitution `selected_connector` exists to
         // refuse.
-        had_selection: selection_marker(peers, peer_id).is_some(),
-    }
+        had_selection,
+    })
 }
 
 /// What an add must write: the normalized row, and whether it also becomes the
@@ -867,7 +887,7 @@ pub fn add_connector_by_address(
     let handle = peers
         .dispatch_handle(peer_id)
         .ok_or_else(|| "the registry peer has no dispatcher".to_string())?;
-    let ctx = add_context(peers, peer_id);
+    let ctx = add_context(peers, peer_id)?;
     let addr = draft.node_addr.trim().to_string();
     // The dial rides the SAME peer the registry lives on, which is the peer
     // every other node call in this module dispatches from (`reach_node`,

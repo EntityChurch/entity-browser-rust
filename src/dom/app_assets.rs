@@ -231,31 +231,21 @@ impl AssetHost {
             self.reply(&id, &bundle, &key, Err(Refusal::NotFound));
             return;
         };
-        let missing = assets::missing_content(&entry, |h| self.writer.content_get(h), |h| self.writer.content_has(h));
-        match (missing, &self.source.origin) {
-            (Err(r), _) => self.reply(&id, &bundle, &key, Err(r)),
-            // Held: read the closure with `load` (a chunk may be on disk, not
-            // in memory), then resolve it synchronously as before. Replies are
-            // matched by `id`, so answering after an await is safe.
-            (Ok(m), _) if m.is_empty() => {
-                let host = self.clone();
-                wasm_bindgen_futures::spawn_local(async move {
-                    let out = host.resolve_held(&entry).await;
-                    host.reply(&id, &bundle, &key, out);
-                });
-            }
-            (Ok(_), None) => self.reply(
-                &id,
-                &bundle,
-                &key,
-                Err(Refusal::Unavailable("the file's bytes are not held and there is no origin to ask".into())),
-            ),
-            (Ok(_), Some(origin)) => {
-                let host = self.clone();
-                let origin = origin.clone();
-                wasm_bindgen_futures::spawn_local(async move {
+        // Every reply is matched by `id`, so answering after an await is safe.
+        let host = self.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let missing = host.missing_of(&entry).await;
+            let out = match (missing, host.source.origin.clone()) {
+                (Err(r), _) => Err(r),
+                // Held: read the closure with `load` (a chunk may be on disk, not
+                // in memory), then resolve it synchronously as before.
+                (Ok(m), _) if m.is_empty() => host.resolve_held(&entry).await,
+                (Ok(_), None) => Err(Refusal::Unavailable(
+                    "the file's bytes are not held and there is no origin to ask".into(),
+                )),
+                (Ok(_), Some(origin)) => {
                     let src = crate::content_site::http_poll::FetchBinSource;
-                    let out = match foreign_cache::ensure_content(&src, &host.writer, &origin, &entry.blob).await {
+                    match foreign_cache::ensure_content(&src, &host.writer, &origin, &entry.blob).await {
                         Ok(()) => {
                             let out = host.resolve_held(&entry).await;
                             if let Ok(bytes) = &out {
@@ -264,11 +254,33 @@ impl AssetHost {
                             out
                         }
                         Err(e) => Err(Refusal::Unavailable(e.to_string())),
-                    };
-                    host.reply(&id, &bundle, &key, out);
-                });
+                    }
+                }
+            };
+            host.reply(&id, &bundle, &key, out);
+        });
+    }
+
+    /// What of an entry's closure this peer does not hold, **asked with an
+    /// await** (`B-175`, `B-72`): the blob is read with `load` (a held blob on
+    /// disk reads `None` synchronously, and on the Worker arm every synchronous
+    /// read does), each chunk with `content_held`. A blob that is held and
+    /// unreadable is an answer, not *missing*, which would refetch over it.
+    async fn missing_of(&self, entry: &assets::AssetEntry) -> Result<Vec<entity_hash::Hash>, Refusal> {
+        let blob = match self.writer.content_load(&entry.blob).await {
+            Ok(Some(b)) => b,
+            Ok(None) => return Ok(vec![entry.blob]),
+            Err(e) => return Err(Refusal::Unreadable(format!("the file's bytes are held and could not be read: {e}"))),
+        };
+        let chunks = crate::content_site::asset_store::chunk_hashes_of(&blob).map_err(Refusal::Unreadable)?;
+        let mut missing = Vec::new();
+        for ch in chunks {
+            // No answer is not *not held*; fetching then is a verified refetch.
+            if !self.writer.content_held(&ch).await.unwrap_or(false) {
+                missing.push(ch);
             }
         }
+        Ok(missing)
     }
 
     /// An entry's bytes from what this peer holds: the closure is read with
@@ -354,46 +366,43 @@ fn mount_pinned(
                 "the dataset index is chained and this host serves one page".into(),
             ))
     };
-    // Held: read with an await (a dataset index page can be over the large-body
-    // line, and then a synchronous read answered "not held", `B-153`).
-    if host.writer.content_has(&hash) {
-        host.bundles.borrow_mut().insert(bundle.clone(), BundleState::Settling(Vec::new()));
-        let host = host.clone();
-        wasm_bindgen_futures::spawn_local(async move {
-            let state = match host.writer.content_load(&hash).await {
-                Ok(Some(held)) => match decode(&held) {
-                    Ok(i) => BundleState::Ready(i),
-                    Err(r) => BundleState::Failed(r),
-                },
-                Ok(None) => BundleState::Failed(Refusal::Unreadable("the held dataset index is no longer held".into())),
-                Err(e) => BundleState::Failed(Refusal::Unreadable(format!("the held dataset index could not be read: {e}"))),
-            };
-            report_settled(&host.source, &bundle, "pinned-held", &state);
-            host.settle(&bundle, state);
-        });
-        return;
-    }
-    let Some(origin) = source.origin.clone() else {
-        let state = BundleState::Failed(Refusal::Unavailable(
-            "the release pins a dataset index this profile does not hold, and there is no              origin to fetch it from"
-                .into(),
-        ));
+    // Read with an await (a dataset index page can be over the large-body line,
+    // and then a synchronous read answered "not held", `B-153`); and on the
+    // Worker arm no synchronous read can answer at all (`B-72`), so the load
+    // is the question there. Not held → fetch from the origin, or say there is
+    // none.
+    if host.writer.answers_content_sync() && !host.writer.content_has(&hash) && source.origin.is_none() {
+        let state = BundleState::Failed(Refusal::Unavailable(PINNED_ABSENT.into()));
         report_settled(source, &bundle, "pinned-absent", &state);
         host.bundles.borrow_mut().insert(bundle, state);
         return;
-    };
+    }
     host.bundles.borrow_mut().insert(bundle.clone(), BundleState::Settling(Vec::new()));
     let host = host.clone();
     wasm_bindgen_futures::spawn_local(async move {
-        let src = crate::content_site::http_poll::FetchBinSource;
-        let outcome = foreign_cache::ensure_content_entity(&src, &host.writer, &origin, &hash).await;
-        let (state, how) = match outcome {
-            Ok(e) => match decode(&e) {
-                Ok(i) => (BundleState::Ready(i), "pinned-fetched"),
-                Err(r) => (BundleState::Failed(r), "pinned-fetched-unreadable"),
+        let (state, how) = match host.writer.content_load(&hash).await {
+            Ok(Some(held)) => match decode(&held) {
+                Ok(i) => (BundleState::Ready(i), "pinned-held"),
+                Err(r) => (BundleState::Failed(r), "pinned-held"),
             },
-            Err(e) if e.is_terminal() => (BundleState::Failed(Refusal::NotFound), "pinned-withheld"),
-            Err(e) => (BundleState::Failed(Refusal::Unavailable(e.to_string())), "pinned-unreachable"),
+            Err(e) => (
+                BundleState::Failed(Refusal::Unreadable(format!("the held dataset index could not be read: {e}"))),
+                "pinned-held",
+            ),
+            Ok(None) => match host.source.origin.clone() {
+                None => (BundleState::Failed(Refusal::Unavailable(PINNED_ABSENT.into())), "pinned-absent"),
+                Some(origin) => {
+                    let src = crate::content_site::http_poll::FetchBinSource;
+                    match foreign_cache::ensure_content_entity(&src, &host.writer, &origin, &hash).await {
+                        Ok(e) => match decode(&e) {
+                            Ok(i) => (BundleState::Ready(i), "pinned-fetched"),
+                            Err(r) => (BundleState::Failed(r), "pinned-fetched-unreadable"),
+                        },
+                        Err(e) if e.is_terminal() => (BundleState::Failed(Refusal::NotFound), "pinned-withheld"),
+                        Err(e) => (BundleState::Failed(Refusal::Unavailable(e.to_string())), "pinned-unreachable"),
+                    }
+                }
+            },
         };
         report_settled(&host.source, &bundle, how, &state);
         host.settle(&bundle, state);
@@ -435,3 +444,7 @@ fn report_settled(source: &AssetSource, bundle: &str, how: &str, state: &BundleS
         BundleState::Settling(_) => {}
     }
 }
+
+/// A pinned dataset index this profile does not hold, with no origin to ask.
+const PINNED_ABSENT: &str =
+    "the release pins a dataset index this profile does not hold, and there is no origin to fetch it from";

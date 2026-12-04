@@ -65,6 +65,11 @@ pub struct SiteOverlay {
     /// though the output is unchanged.
     warm: crate::writer_handle::WarmClosures,
     last_warm_landed: u64,
+    /// `entity_sdk::body_copy::generation` at the last rebuild: a body a render
+    /// read as *loading* has landed since (B-161). The window loop forces its
+    /// windows on it; the overlay is not one of them, and without this a figure
+    /// read cold on the first render after a boot stayed blank (2026-11-19).
+    last_body_copy_generation: u64,
     /// Last `can_exit` (exposed chrome↔site toggle) rendered — folded into the
     /// rebuild guard so flipping `show_toggle`/`enabled` in Settings while the
     /// overlay is live updates the Exit affordance even when `output` is
@@ -144,6 +149,7 @@ impl SiteOverlay {
             last_can_exit: None,
             warm: crate::writer_handle::WarmClosures::new(),
             last_warm_landed: 0,
+            last_body_copy_generation: 0,
         }
     }
 
@@ -235,6 +241,7 @@ impl SiteOverlay {
         if self.last_output.as_ref() == Some(&output)
             && self.last_can_exit == Some(can_exit)
             && self.last_warm_landed == self.warm.landed()
+            && self.last_body_copy_generation == entity_sdk::body_copy::generation()
         {
             return; // unchanged — leave the mounted DOM (and its scroll) alone
         }
@@ -271,6 +278,7 @@ impl SiteOverlay {
         );
         self.warm.sweep();
         self.last_warm_landed = self.warm.landed();
+        self.last_body_copy_generation = entity_sdk::body_copy::generation();
         self.last_output = Some(output);
         self.last_can_exit = Some(can_exit);
     }

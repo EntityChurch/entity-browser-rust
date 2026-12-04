@@ -125,7 +125,8 @@ pub fn add(peers: &Peers, me: &str, publisher: &str, since: u64, via: Option<&st
         return AddOutcome::ThatIsYou;
     }
     let path = app_paths::app_source_path(APP_ID, me, publisher);
-    if peers.get_entity(me, &path).is_some() {
+    // `has_entity`, not a body read (B-161): a row still on disk is added.
+    if peers.has_entity(me, &path) {
         return AddOutcome::AlreadyAdded;
     }
     let source = AddedSource { publisher: publisher.to_string(), since, via: via.map(str::to_string).filter(|v| !v.is_empty()) };

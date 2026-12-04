@@ -69,10 +69,17 @@ pub fn is_public(peers: &crate::peers::Peers, peer_id: &str) -> bool {
 
 /// Has the default already been applied to this profile? See the module note on
 /// why this is not the same question as [`is_public`].
+///
+/// ⛔ A marker that is held and not read yet counts as applied (`B-161`): the
+/// marker is read only here, so after a reload its body is always cold, and
+/// reading that as *not applied* re-published a feed the person made private
+/// on their first post.
 pub fn default_applied(peers: &crate::peers::Peers, peer_id: &str) -> bool {
-    peers
-        .get_entity(peer_id, &marker_path(peer_id))
-        .is_some_and(|e| e.entity_type == MARKER_TYPE)
+    match peers.read_for_write(peer_id, &marker_path(peer_id)) {
+        crate::peers::WriteBase::Here(e) => e.entity_type == MARKER_TYPE,
+        crate::peers::WriteBase::Absent => false,
+        crate::peers::WriteBase::NotYet => true,
+    }
 }
 
 /// The marker entity. No fields: its **presence** is the whole content, and a
@@ -179,6 +186,23 @@ mod tests {
         // Turning it on again is their act too, and it sticks.
         set_public(&writer, &pid, true, NOW + 2);
         assert!(is_public(&peers, &pid));
+    }
+
+    /// ⛔⛔ `B-161`: after a reload the marker's body is on disk and its first
+    /// read is *loading*. The default must not read that as *never applied*:
+    /// it re-published, on their next post, a feed the person had made private.
+    #[tokio::test]
+    async fn a_marker_still_being_read_is_not_a_default_never_applied() {
+        let store = std::sync::Arc::new(crate::writer_handle::tests::WaitsOnceStore::default());
+        let (peers, pid) = Peers::new_direct_over_store(store.clone());
+        let writer = peers.writer_handle_for(&pid).expect("a local writer");
+        let marker = marker_entity().unwrap();
+        store.keep_on_medium(marker.content_hash);
+        peers.seed_write(&pid, &marker_path(&pid), marker);
+
+        assert!(default_applied(&peers, &pid), "held and not read yet is applied, never re-defaulted");
+        assert!(!apply_default(&peers, &writer, &pid, NOW), "the default ran over a held marker");
+        assert!(!is_public(&peers, &pid), "a feed the person made private was re-published");
     }
 
     /// ⛔ **A share naming individual readers is not *public*.** The two answer

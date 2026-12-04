@@ -261,6 +261,14 @@ endif
 # rather than the parse-time value being baked in.
 CARGO_TARGET = $(TARGET_DIR)$(CORE_PIN_SUFFIX)
 
+# The desktop binary THIS invocation builds. `cd src-tauri && cargo build` runs
+# under the same relative CARGO_TARGET_DIR, so a pinned build lands in
+# `src-tauri/target-pin-<sha7>/`, not `src-tauri/target/`. Every launcher and the
+# e2e's Tauri phases read it from here. Before 2026-11-19 (f) each spelled
+# `./src-tauri/target/debug/…`, so under CORE_RUST_REF they all ran whatever
+# UNPINNED build was last made (measured: an 11-16 binary beside a fresh pin).
+TAURI_BIN = ./src-tauri/$(CARGO_TARGET)/debug/entity-browser-tauri
+
 .PHONY: core-pin core-pin-clean core-pin-clean-builds prune-incremental reclaim
 core-pin:
 	@./tools/core-pin.sh
@@ -1089,7 +1097,7 @@ lint: image
 # The linter tail is independent scripts, so it runs in parallel (tools/run-parallel.sh,
 # B-132): output stays in this order, and every red is named, not just the first.
 LINT_CHECKS := ./tools/ui-lint.sh ./tools/net-lint.sh ./tools/foreign-cache-lint.sh ./tools/cache-policy-lint.sh \
-  "python3 tools/publish-doc-check.py" "python3 tools/share-prefix-check.py" "python3 tools/listing-arm-check.py" "python3 tools/open-grants-lint.py" \
+  "python3 tools/publish-doc-check.py" "python3 tools/share-prefix-check.py" "python3 tools/listing-arm-check.py" "python3 tools/open-grants-lint.py" "python3 tools/write-over-read-lint.py" \
   ./tools/ecf-lint.sh "python3 tools/fidelity-lint.py" ./tools/vocab-lint.sh ./tools/webrtc-slot-check.sh \
   ./tools/i18n-lint.sh "python3 tools/i18n_locale_check.py" "python3 tools/i18n_callsite_check.py" \
   "python3 tools/i18n_untranslated_check.py" "python3 tools/i18n_drift_check.py" \
@@ -1429,7 +1437,29 @@ endif
 	# never fires on one; it exists so a hang FAILS instead of sitting silent
 	# forever in CI or an agent loop. --signal=KILL because a wedged podman
 	# child may not honour TERM.
-	$(call RUN,timeout --signal=KILL $(E2E_TIMEOUT) cargo test --features e2e --test e2e_worker $(strip $(T)) -- --nocapture --test-threads=1 $(strip $(E2E_EXTRA)),--network host $(E2E_DISPLAY_ARGS) $(E2E_UNTIL_ENV) $(E2E_WD_ENV) $(E2E_PORT_ENV))
+	# ⛔ The nested fixtures run a SNAPSHOT of the bin's test binary, built here
+	# before the suite starts (`tools/e2e/fixture-bin.sh`), so an edit to `src/`
+	# during a run cannot reach them (the trap that broke 11 baseline rows).
+	$(call RUN,E2E_FIXTURE_BIN=$$(./tools/e2e/fixture-bin.sh) && export E2E_FIXTURE_BIN && echo "fixtures: $$E2E_FIXTURE_BIN" && timeout --signal=KILL $(E2E_TIMEOUT) cargo test --features e2e --test e2e_worker $(strip $(T)) -- --nocapture --test-threads=1 $(strip $(E2E_EXTRA)),--network host $(E2E_DISPLAY_ARGS) $(E2E_UNTIL_ENV) $(E2E_WD_ENV) $(E2E_PORT_ENV) -e E2E_TAURI_BIN=$(TAURI_BIN) $(if $(strip $(UPGRADE_FROM_DIST)),-e E2E_UPGRADE_FROM_DIST=$(strip $(UPGRADE_FROM_DIST)),))
+
+# === e2e-upgrade — a profile the REAL 0.10.0 wrote, booted on this build (B-174) ===
+# The old build is `release/0.10.0` over core-rust `bfe4b99`, built in a sibling
+# worktree (its path deps resolve against the sibling `entity-core-rust`, and the
+# pin mounts the right kernel over it):
+#
+#   git worktree add --detach "$$(cd .. && pwd)/entity-browser-rust-v010" origin/release/0.10.0
+#   make -C ../entity-browser-rust-v010 wasm CORE_RUST_REF=bfe4b99
+#   make e2e-upgrade WEBDRIVER=http://localhost:<yours> CORE_RUST_REF=<ref>
+#
+# ⚠ Use an ABSOLUTE path for the worktree: `git -C <repo> worktree add <rel>`
+# resolves `<rel>` against `<repo>`, and lands it inside this tree.
+UPGRADE_FROM_DIST ?= ../entity-browser-rust-v010/dist
+.PHONY: e2e-upgrade
+e2e-upgrade:
+	@test -f $(UPGRADE_FROM_DIST)/index.html || { \
+	  echo "FATAL: no 0.10.0 build at $(UPGRADE_FROM_DIST). Build it (see the comment above"; \
+	  echo "       this target in the Makefile), or set UPGRADE_FROM_DIST."; exit 1; }
+	@$(MAKE) --no-print-directory e2e-worker T=a_profile_written_by_0_10_0 E2E_EXTRA=--ignored UPGRADE_FROM_DIST=$(UPGRADE_FROM_DIST)
 
 # The MULTI-HOST federation origin — the publisher on its own host, so a
 # consumer's fetches are real network hops rather than loopback ones. Prints the
@@ -2586,7 +2616,7 @@ _tauri: $(TAURI_WASM)
 	# rewrites dist/), so this is never a wasted no-op.
 	$(call RUN,touch src-tauri/src/lib.rs && cd src-tauri && cargo build)
 	@echo ""
-	@echo "Built: ./src-tauri/target/debug/entity-browser-tauri"
+	@echo "Built: $(TAURI_BIN)"
 	@echo "Launch (containerized, needs a display on the host): make tauri-run"
 	@echo "Inspector: right-click → Inspect Element in the WebView"
 
@@ -2595,7 +2625,7 @@ _tauri: $(TAURI_WASM)
 # display to present the window (Wayland or X11). rm -rf .tauri-home for a fresh
 # cold-boot profile. See the RUN_GUI macro for the passthrough mechanics.
 tauri-run: tauri-port-preflight tauri
-	$(call RUN_GUI,./src-tauri/target/debug/entity-browser-tauri)
+	$(call RUN_GUI,$(TAURI_BIN))
 
 # Build in the container, RUN NATIVELY on the host — the conventional desktop
 # model, and the SIMPLE one: the container-built binary is a normal host process,
@@ -2637,7 +2667,7 @@ host-run: tauri-port-preflight tauri
 	  echo "   (or run fully containerized: make tauri-run)"; \
 	fi
 	@echo "==> running the container-built binary NATIVELY on the host"
-	./src-tauri/target/debug/entity-browser-tauri
+	$(TAURI_BIN)
 
 # Build a portable **AppImage** — a single self-contained file bundling the
 # binary + webkit2gtk + every runtime lib (Tauri's bundler). This is the
@@ -2795,11 +2825,11 @@ _tauri-bundle: _tauri-bundle-args wasm-release
 	$(unstage_publish_sources)
 	$(call RUN,touch src-tauri/src/lib.rs && cd src-tauri && cargo build)
 	@echo ""
-	@echo "Built content-baked desktop app: ./src-tauri/target/debug/entity-browser-tauri"
+	@echo "Built content-baked desktop app: $(TAURI_BIN)"
 	@echo "Launch: make tauri-bundle-run  (or run the binary directly on a desktop session)"
 
 tauri-bundle-run: tauri-bundle
-	$(call RUN_GUI,./src-tauri/target/debug/entity-browser-tauri)
+	$(call RUN_GUI,$(TAURI_BIN))
 
 # The desktop with the entity-apps baked in — the apps demo in one command.
 # Rendezvous and the app server are on by default (memory/desktop-tauri), so a
@@ -2833,7 +2863,7 @@ _tauri-apps:
 
 tauri-apps-run: tauri-port-preflight tauri-apps
 	$(if $(FRESH),rm -rf $(TAURI_HOME),)
-	$(call RUN_GUI,./src-tauri/target/debug/entity-browser-tauri)
+	$(call RUN_GUI,$(TAURI_BIN))
 
 # Regenerate the compute-program fixture bundles (assets/programs/*.json)
 # by running the UNCHANGED workbench-go authoring code in the pinned golang

@@ -450,7 +450,9 @@ let exists: bool          = peer.has("path/to/entity").await?;
 // -- L0: direct store, sync, bypasses dispatch (escape hatch) --
 
 let store = peer.store();
-let entity: Option<Entity> = store.get("path/to/entity");
+let entity: Option<Entity> = store.get("path/to/entity"); // ⚠ None may mean "still loading"
+                                                         // (bodies are on disk): ask
+                                                         // store.read(..) for the four answers
 let hash: Hash             = store.put("path/to/entity", entity)?;
 let entries                = store.list("path/prefix/");
 let removed: bool          = store.remove("path/to/entity");

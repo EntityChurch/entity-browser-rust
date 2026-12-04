@@ -11,7 +11,7 @@ guide + the code.
 ## Quick Reference
 
 ```bash
-make test          # ~595 native unit + integration suites (peer/sdk/shell/inspectability)
+make test          # native unit + integration suites (peer/sdk/shell/inspectability)
 make lint          # clippy
 make wasm          # WASM debug → dist/  (ALWAYS run after changes)
 make wasm-release  # WASM release → dist/
@@ -84,7 +84,7 @@ Views live in `src/views/<name>/` as a module (`mod.rs`, `model.rs`,
 
 ```rust
 use crate::action::Action;
-use crate::peers::Peers;
+use crate::peers::{Peers, WriteBase};
 use crate::window::{WindowId, WindowType, WindowView, WindowScope};
 use crate::window_watch::WindowWatch;
 
@@ -135,9 +135,21 @@ impl WindowView for MyWindow {
         if let Action::WindowEvent { window_id, event, value }
             = action {
             if *window_id != self.window_id { return; }
-            // read state from tree (peers.get_entity), mutate,
-            // write back (peers.dispatch_write) — the write fires the
-            // subscription which flips this window's dirty flag.
+            let path = crate::app_paths::window_state_path(
+                crate::app_paths::APP_ID, &self.peer_id, self.window_id);
+            // Ask what the write may build on — never
+            // `get_entity(..).unwrap_or_default()` (see "Reads" below).
+            let base = match peers.read_for_write(&self.peer_id, &path) {
+                WriteBase::Here(e) => MyState::from_entity(&e),
+                WriteBase::Absent => MyState::default(),
+                // Stored, not read yet: write nothing. The read has
+                // started; the next event finds it.
+                WriteBase::NotYet => return,
+            };
+            let next = base.apply(event, value);
+            // The write fires the subscription, which flips this
+            // window's dirty flag.
+            peers.dispatch_write(&self.peer_id, &path, next.to_entity());
         }
     }
 
@@ -187,9 +199,13 @@ window_manager.register_type(MyWindow::window_type());
 
 Per-window: `app_paths::window_state_path(APP_ID, peer_id, window_id)`
 — unique per instance, removed on close. Global/shared:
-`app_paths::settings_path(APP_ID, peer_id, "feature")` — use an
-ensure-if-absent write so a second window doesn't clobber the first.
-Entity types use the `app/state/` prefix (e.g. `app/state/setting`).
+`app_paths::settings_path(APP_ID, peer_id, "feature")` — seed it with
+`peers.seed_state_if_absent`, never a `get_entity` miss followed by a
+write, so a second window (or a reload whose read has not landed yet)
+doesn't clobber the first. A window that restores persisted state
+implements `hydrate_durable`: `WindowManager::spawn` calls it with the
+authoritative async read. Entity types use the `app/state/` prefix
+(e.g. `app/state/setting`).
 
 ### DOM event handlers — use `DomCtx`, never `Closure::forget()`
 
@@ -226,8 +242,34 @@ any style. The short form for a new window:
 - **L1 (dispatched)**: `ctx.get/.put(...).await` — async,
   capability-checked, routes through `execute("system/tree", …)`.
 - **L0 (direct store)**: `ctx.store().get/.put(...)` — sync, bypasses
-  dispatch. Use in render/bootstrapping. Every `store()` call is a
-  visible opt-out from the security boundary.
+  dispatch. Every `store()` call is a visible opt-out from the security
+  boundary; window code does not call it (use the router methods below).
+
+### Reads: a synchronous `None` is not "nothing there"
+
+Entity bodies live on disk, not in memory. After a reload, the first
+synchronous read of a stored entity starts loading it and answers
+*not yet*; the window re-renders when the body arrives. So a
+synchronous read has four answers, and `get_entity`'s `None` stands for
+three of them:
+
+| answer | means | `entity_read` | `read_for_write` |
+|---|---|---|---|
+| here | read, in hand | `HeldRead::Ready(e)` | `WriteBase::Here(e)` |
+| loading | stored, being read | `HeldRead::Loading` | `WriteBase::NotYet` |
+| unreadable | stored, failed to read | `HeldRead::Unreadable` | `WriteBase::NotYet` |
+| not held | nothing at that path | `HeldRead::NotHeld` | `WriteBase::Absent` |
+
+- **Rendering** may use `get_entity` and show an empty or loading state
+  on `None`: the subscription repaints when the body lands.
+- **Writing anything derived from a read** asks `read_for_write` first
+  and writes nothing on `NotYet`. Taking a not-yet-loaded `None` for
+  "absent" and writing a default over it is how one click can reset a
+  whole settings record. `make lint` runs `tools/write-over-read-lint.py`,
+  which flags a new `get_entity` → default → write chain.
+- **Asking whether something exists, or how big it is,** uses
+  `has_entity`, `entity_header` or `entity_hash`. None of these reads
+  the body.
 
 App code reaches these via `Peers` router methods (`get_entity`,
 `dispatch_write`, `query`, `count`, `execute`, `watch_prefix`,
@@ -284,6 +326,8 @@ src/
   app_host/            the host for embedded HTML/JS apps (iframe tiers, input)
   monitor/             sampling and graphing what this tab is spending time on
   ops/                 thin wrappers over substrate operations
+  persistence/         keeping the identity seed durable beside persistence.rs
+                       (a strict IndexedDB copy written before the peer is built)
   bin/                 the Worker binary
 ```
 
@@ -323,7 +367,7 @@ locations, its renderer types) into the SDK; those stay in `app_paths.rs` and
 
 ## Testing
 
-`make test` runs ~595 native unit tests + the integration suites
+`make test` runs the native unit tests and the integration suites
 (peer-integration, sdk-consumer, shell-verb, inspectability). Worker-mode
 behaviour (peer routing, worker-boot async route registration,
 shadow-DOM, KB persistence, backend-peer create/classify/delete) is
@@ -331,9 +375,10 @@ only exercised by `make e2e-worker` — **mandatory** for any change to
 peer routing / arm dispatch (compile + unit tests structurally cannot
 catch those). See `tests/e2e_worker.rs`.
 
-`make e2e-worker` needs the Selenium-firefox container on :4444; it
-serves its own dist on **:8092** (`E2E_HTTP_PORT`), deliberately not
-:8081, so it runs alongside `make serve`. Build the **default** wasm
+`make e2e-worker` needs a Selenium Firefox node: `make e2e-grid` stands up
+a correctly configured one (`:4444` by default, which other checkouts may
+share; `GRID_PORT=<port>` with `WEBDRIVER=http://localhost:<port>` picks
+another). It serves its own dist on **:8092** (`E2E_HTTP_PORT`), not :8081, so it runs alongside `make serve`. Build the **default** wasm
 for it — never `KB_DOCS_ROOT=...` (a large embedded corpus floods the
 worker OPFS and destabilises the KB-persistence phases). Full setup,
 troubleshooting (stuck-session restart), and the **raw-WebDriver

@@ -9,8 +9,11 @@ so the planned **IndexedDB front-end / persistent system-peer** migration is
 designed against reality, not the stale mental model. Read this before touching
 boot, persistence, or peer management.
 
-Scope: **browser Worker mode** (the default + the arm where this lives). Direct
-mode and Tauri differences are called out inline. Companion docs: the arm-split
+Scope: **browser Worker mode** (`?worker=1`, opt-in — the arm where BUG-A
+lived). ⚠ When this was written Worker was the default; since then the default
+is the **Direct arm on a durable main-thread IndexedDB system peer**, which is
+the migration this doc anticipated (§6, "Migration framing"). Direct mode and
+Tauri differences are called out inline. Companion docs: the arm-split
 canonical model `PEER-SDK-ARM-ARCHITECTURE-REVIEW.md`; the boot
 reframe `SYSTEM-REFRAME-BOOT-CONFIG-SURFACES.md`; the durability
 substrate `RESEARCH-BROWSER-STORAGE-SUBSTRATE.md`.
@@ -86,8 +89,11 @@ localStorage; the tree/journal lives in OPFS** — two different durability
 substrates with different lifetimes. That split is central to the migration.
 
 Direct mode / Tauri WebView: same `entity_peers` localStorage record. The
-difference is the *tree* store (in-memory ephemeral on Direct), not the peer
-record.
+difference is the *tree* store — IndexedDB on Direct (durable, the default),
+OPFS on Worker — not the peer record. The system peer's seed also has a strict
+IndexedDB copy (`src/persistence/identity_keep.rs`), committed before the peer
+is built, so a crash soon after a first boot cannot keep the tree and lose the
+identity.
 
 ---
 
@@ -146,8 +152,9 @@ whole class of drift — but only if identity is keyed on the seed-derived id.
 
 ## 4. Startup sequence (Worker mode), end to end
 
-`main.rs` → mode decision (`?worker=1` / default → Worker; OPFS-unavailable →
-Direct fallback with the honest "not saved" banner) → `EntityApp::new_wasm_worker`:
+`main.rs` → mode decision (`?worker=1` → Worker; the default is Direct on
+IndexedDB; a Worker whose bootstrap fails falls back to Direct with a warning
+banner) → `EntityApp::new_wasm_worker`:
 
 1. **Drain OPFS tombstones** (`opfs_cleanup::run_at_boot`) *before* any worker
    grabs OPFS sync handles — race-free dir removal of previously-deleted
@@ -248,7 +255,11 @@ single + multi-tab (`deleted_backend_peers_stay_deleted_*`) and the drift case
   the seed; if the IDB migration changes how the primary/system peer is chosen,
   re-audit that this key still matches the actually-hosted primary.
 
-**Migration framing.** The stated plan is an **IndexedDB front-end + persistent
+**Migration framing** (✅ the IndexedDB front-end is built and is the default;
+the roster lives at `system/roster/` in the system peer's durable tree,
+`src/roster.rs`, with localStorage kept as the keypair vault. The paragraph
+below is the plan as written, kept for its two re-validation rules.)
+The stated plan is an **IndexedDB front-end + persistent
 system peer**. The cleanest target: make the system peer's store the *single
 durable authority* for both the spawn list (A) and the roster (C), keyed on the
 **seed-derived id**, with localStorage retained only as the keypair vault (or

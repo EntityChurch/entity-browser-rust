@@ -170,6 +170,9 @@ pub enum AdoptRefusal {
     /// held, or one that does not check out.
     Unattributed,
     NotAnAppId,
+    /// The installed record is held and not read yet (`B-161`): a rewrite now
+    /// would drop `granted` and every other field it does not set.
+    NotReadYet,
 }
 
 /// **Install** — or move an installed app to `release` (an update, or a
@@ -191,7 +194,12 @@ pub fn adopt(
     if !crate::apps::release::is_app_id(id) {
         return Err(AdoptRefusal::NotAnAppId);
     }
-    let record = match get(peers, me, publisher, id) {
+    let prior = match peers.read_for_write(me, &adoption_path(me, publisher, id)) {
+        crate::peers::WriteBase::Here(e) => Adoption::from_entity(&e).ok().filter(|a| a.publisher == publisher && a.id == id),
+        crate::peers::WriteBase::Absent => None,
+        crate::peers::WriteBase::NotYet => return Err(AdoptRefusal::NotReadYet),
+    };
+    let record = match prior {
         Some(prior) => Adoption { release, taken_at: Some(now_ms), ..prior },
         None => Adoption { publisher: publisher.into(), id: id.into(), release, taken_at: Some(now_ms), extra: Vec::new() },
     };

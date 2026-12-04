@@ -376,9 +376,9 @@ impl Sdk {
     /// [`Peers::put_if_absent`] for the full contract; this is the per-arm
     /// dispatch. `Ok(true)` = seeded, `Ok(false)` = already present.
     ///
-    /// Direct arm: the in-process store is authoritative — a sync
-    /// `store().get` decides absence, `store().put` seeds; wrapped in a
-    /// ready future for a uniform signature. Worker arm: delegates to
+    /// Direct arm: the awaited location probe decides absence (a body on disk
+    /// and not read yet is bound, so never seeded over), then an awaited
+    /// `tree.put_async` seeds. Worker arm: delegates to
     /// [`WorkerPeerStore::put_if_absent`] (L1 durable get → `put_and_wait`).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn put_if_absent(
@@ -997,11 +997,16 @@ impl Sdk {
         }
     }
 
-    /// On-demand async tree get, branched. Direct resolves synchronously
-    /// from the store (wrapped in a ready future); Worker issues a `Get`
+    /// On-demand async tree get, branched. Direct **loads**
+    /// (`WriterHandle::load_at`) on both targets; Worker issues a `Get`
     /// round-trip. `Ok(None)` for a missing path. Unlike the sync mirror
     /// read `get_entity`, this works for paths the caller never
     /// subscribed to on the Worker arm — needed by `compute show`.
+    ///
+    /// ⛔ Native loads too, as wasm does. It used to `get` synchronously, so a
+    /// native row over a store whose bodies are on disk (`ColdBodiesStore`)
+    /// read *missing* where the browser reads the body — the program host's
+    /// seed said *"state0 missing (not materialized?)"* (2026-11-19).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn get_entity_async(
         &self,
@@ -1010,10 +1015,13 @@ impl Sdk {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<Entity>, String>> + Send>>
     {
         match self {
-            Sdk::Direct(pm) => {
-                let e = pm.peer_context(peer_id).and_then(|c| c.store().get(path));
-                Box::pin(async move { Ok(e) })
-            }
+            Sdk::Direct(pm) => match pm.peer_shared(peer_id) {
+                Some(shared) => {
+                    let (writer, path) = (crate::writer_handle::WriterHandle::Direct(shared), path.to_string());
+                    Box::pin(async move { writer.load_at(&path).await.map_err(|e| e.to_string()) })
+                }
+                None => Box::pin(async move { Ok(None) }),
+            },
         }
     }
 
@@ -1338,6 +1346,18 @@ impl std::fmt::Display for UnknownPeer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "unrouted peer: {}", self.0)
     }
+}
+
+/// [`Peers::read_for_write`]'s answer: what a write derived from a read may
+/// build on.
+#[derive(Debug)]
+pub enum WriteBase {
+    /// It is here, read.
+    Here(Entity),
+    /// Nothing is bound there: a default or a create is the right write.
+    Absent,
+    /// ⛔ Held, and not read yet (or unreadable). **Write nothing.**
+    NotYet,
 }
 
 /// Multi-SDK router. Holds the SDK instances that host peers and
@@ -1840,6 +1860,31 @@ impl Peers {
         }
     }
 
+    /// **What a read-modify-write may build on** (`B-161`) — ask this, never
+    /// `get_entity(..).unwrap_or_default()`, before writing anything derived
+    /// from what is there. Since core step 5 (e) every body is on disk after a
+    /// boot, so the first synchronous read of a held one is *loading*, and a
+    /// caller that took that `None` for *absent* wrote a default over it: a
+    /// private feed re-published, a share's grant revoked, a whole settings
+    /// record reset (`MEASUREMENT-2026-11-18-b`, 24 sites).
+    /// [`WriteBase::NotYet`] means **do not write**; the read has been started,
+    /// so the next pass finds it.
+    pub fn read_for_write(&self, peer_id: &str, path: &str) -> WriteBase {
+        use entity_sdk::body_copy::HeldRead;
+        match self.entity_read(peer_id, path) {
+            HeldRead::Ready(e) => WriteBase::Here(e),
+            HeldRead::NotHeld => WriteBase::Absent,
+            held @ (HeldRead::Loading | HeldRead::Unreadable) => {
+                tracing::debug!(
+                    path,
+                    unreadable = matches!(held, HeldRead::Unreadable),
+                    "read for write: held and not read yet; nothing is written over it"
+                );
+                WriteBase::NotYet
+            }
+        }
+    }
+
     /// *Is anything at this path* — ask this, never `get_entity(..).is_some()`,
     /// for anything that may be large (a save, a file).
     pub fn has_entity(&self, peer_id: &str, path: &str) -> bool {
@@ -2106,7 +2151,9 @@ impl Peers {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let _ = label;
-            if self.get_entity(peer_id, &path).is_none() {
+            // `has_entity` (the index), never `get_entity(..).is_none()`: a
+            // body not read yet is not absent (AP96).
+            if !self.has_entity(peer_id, &path) {
                 self.dispatch_write(peer_id, path, default);
             }
         }
@@ -2509,7 +2556,9 @@ impl Peers {
     /// await it before acking, so a roster write survives an immediate reload.
     /// The SDK's `PeerContext::keep`, which waits on every store this tab holds,
     /// so it does not matter which Direct peer asks. `None` on the Worker arm:
-    /// OPFS has written by the time a put returns. An owned future, so a
+    /// the host answers a put only once the dispatched write is saved (OPFS is
+    /// write-behind, *"a dispatched write before it answers"*, core `f116480`;
+    /// `B-176`). An owned future, so a
     /// `spawn_local` can take it without borrowing `self`.
     #[cfg(target_arch = "wasm32")]
     pub fn keep_unscoped(&self) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>>>>> {

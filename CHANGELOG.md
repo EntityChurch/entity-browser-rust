@@ -12,7 +12,47 @@ downloading the artifact.
 
 ## [Unreleased]
 
-Nothing yet.
+### ⚠ Upgrading from 0.10.0 is one way
+
+This release changes how your profile is saved in the browser, and **0.10.0
+cannot read the new format.** Read this before you upgrade if you might want
+to go back.
+
+- **The first time this version opens your profile, it converts it** to the new
+  format: one IndexedDB database per profile instead of two. The conversion
+  happens once and needs no action from you. With a large profile, the first
+  start can take noticeably longer, and other open tabs of the app wait while
+  it runs.
+- **If you go back to 0.10.0 afterwards, it opens with an empty profile.** In a
+  browser it shows the *not saved* banner. In the desktop app it shows nothing
+  at all. Your data is **not deleted**: open this version again and your
+  profile is back. But anything you create or change while running 0.10.0 is
+  not kept.
+- **From this version on, an older build refuses a profile a newer one saved**,
+  and says so on every surface, the desktop app included, instead of starting
+  empty. That protects the next upgrade. It cannot protect this one, because
+  0.10.0 does not have the check.
+- This applies to the default storage. Going back to 0.10.0 has not been tested
+  for the experimental `?worker=1` mode.
+
+### Changed
+
+- **Saving means on disk.** A change the app confirms has been committed to
+  the browser's storage before it says so. If saving starts failing (a full
+  disk, for example), a banner says so and stays up until saving recovers.
+- **Memory follows what is open, not what is stored.** The app no longer holds
+  every stored item in memory; it reads items from disk as they are opened.
+  A large profile starts and runs in far less memory. After a reload, a
+  window can show its content as loading for a moment while it is read.
+- **Damaged records are kept, not deleted.** A stored record that fails its
+  integrity check is set aside and reported as unreadable, rather than
+  treated as missing or removed.
+- **Apps open in the experimental `?worker=1` mode.** They previously failed
+  to start there.
+- The three URL-triggered test probes (`?revision_probe`, `?share_probe`,
+  `?commit_probe`) are no longer in a default build. They are compiled only
+  with the `probes` feature, which the end-to-end suite turns on. A deployed
+  build no longer answers them.
 
 ## [0.10.0] — 2026-09-20
 

@@ -167,8 +167,12 @@ impl DispatchHandle {
     /// L0 `seed_write`, a `WriterHandle` write. A dispatched write needs none of
     /// this, since it answers only once it is committed. What a surface awaits
     /// before telling the person a reload is safe (`B-153` H5): a reload loses
-    /// whatever the store still queues. The Worker arm's OPFS has written by the
-    /// time a put returns, and an in-memory store has nothing to keep.
+    /// whatever the store still queues. The Worker arm: every write reaches the
+    /// worker as a request the host answers only after the SDK's dispatched put
+    /// returns `Committed`, and OPFS is write-behind with *"a dispatched write
+    /// [saved] before it answers"* (core `f116480`), so there is nothing left
+    /// to wait for here (`B-176`, verified at `8c3b7ce`). An in-memory store has
+    /// nothing to keep.
     pub async fn keep(&self) -> Result<(), String> {
         #[cfg(test)]
         if let Some(why) = keep_test::failing() {
@@ -185,15 +189,22 @@ impl DispatchHandle {
     /// the remove is committed. It was an L0 store remove that resolved at
     /// once: a "settled" that a reload could undo.
     pub fn remove(&self, path: String) -> DispatchFuture<()> {
+        let removing = self.remove_reporting(path);
+        Box::pin(async move { removing.await.map(|_| ()) })
+    }
+
+    /// [`Self::remove`], keeping what both arms report: `Ok(true)` *removed*,
+    /// `Ok(false)` *nothing was there*. What the shell's `rm` says (`B-170`).
+    pub fn remove_reporting(&self, path: String) -> DispatchFuture<bool> {
         match self {
             DispatchHandle::Direct(ctx) => {
                 let ctx = ctx.clone();
-                Box::pin(async move { ctx.remove(&path).await.map(|_| ()).map_err(|e| e.to_string()) })
+                Box::pin(async move { ctx.remove(&path).await.map_err(|e| e.to_string()) })
             }
             #[cfg(target_arch = "wasm32")]
             DispatchHandle::Worker { proxy, peer_id } => {
                 let (proxy, peer_id) = (proxy.clone(), peer_id.clone());
-                Box::pin(async move { proxy.remove(peer_id, path).await.map(|_| ()).map_err(|e| format!("proxy.remove: {e:?}")) })
+                Box::pin(async move { proxy.remove(peer_id, path).await.map_err(|e| format!("proxy.remove: {e:?}")) })
             }
         }
     }

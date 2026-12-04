@@ -144,12 +144,16 @@ Two active modes (there is **no** native UI mode).
 
 Primary focus. The WASM `entity-peer` runs in the browser sandbox (outbound
 WebSocket only — no TCP, no listener, no mDNS, no filesystem). **The default is a
-durable main-thread IndexedDB *system peer*** (the Direct/IDB arm): the primary
-tree persists across reload via an async write-behind IDB journal under a sync
-in-memory mirror, keyed on a stable system seed.
+durable main-thread IndexedDB *system peer*** (the Direct/IDB arm), keyed on a
+stable system seed. A write is committed to disk before it is answered; the
+index (types, sizes, path bindings) stays in memory and entity bodies are read
+from disk on demand through one bounded cache, so memory tracks what is open,
+not what is stored. The store contract is in `IMPLEMENTATION-ARCHITECTURE.md`
+§Storage & durability.
 
-- **Worker + OPFS is opt-in via `?worker=1`** (heavy data peers / testing). OPFS
-  sync handles are Worker-only (flush-on-write, strictly durable).
+- **Worker + OPFS is opt-in via `?worker=1`** (heavy data peers / testing). It
+  runs on the same store core, with OPFS sync access handles (Worker-only) as the
+  medium, and keeps the same contract.
 - **Storage honesty** (`src/storage_durability.rs`): arms are `DurableWorker`,
   `DurableDirectIdb` (default), `EphemeralDirect`, `DowngradedToDirect`, and
   `SecondaryTabEphemeral` (a single Web-Lock leader keyed on the system-seed id
@@ -165,10 +169,10 @@ A **separate Tauri-side Rust backend** (`src-tauri/`) can spawn native peers via
 IPC; those backend peers ARE durably tree-persisted using the GUIDE-PERSISTENCE
 spec layout `~/.entity/peers/{name}/{keypair,config.toml,store.db}` (SQLite tree).
 
-> **Caveat:** WebKitGTK IndexedDB durability for the WebView frontend is
-> **unverified** (Firefox-confirmed only); the durability banner is suppressed
-> under Tauri pending a `make tauri-run` drive. Backend-peer SQLite persistence
-> **is** verified.
+WebKitGTK IndexedDB durability for the WebView frontend has been measured
+(files kept across relaunch), as has backend-peer SQLite persistence.
+WebKitGTK has no `navigator.storage`, so the desktop cannot request persistent
+storage or read its quota.
 
 The frontend is the same code in both modes; what differs is what's connected at
 startup and which storage arm is active. **The protocol is the interface** —

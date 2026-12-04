@@ -62,8 +62,11 @@ const ORIGIN_TYPE: &str = "app/state/site_origin";
 /// or where the row is already the person's.
 pub fn set_origin(peers: &Peers, our_peer_id: &str, target_peer_id: &str, origin: &str) {
     let path = origin_path(our_peer_id, target_peer_id);
-    if peers.get_entity(our_peer_id, &path).is_some_and(|existing| decode_source(&existing) == SOURCE_DEPLOYMENT) {
-        return;
+    // ⛔ B-161: a row still being read may be the deployment's; write nothing.
+    match peers.read_for_write(our_peer_id, &path) {
+        crate::peers::WriteBase::Here(existing) if decode_source(&existing) == SOURCE_DEPLOYMENT => return,
+        crate::peers::WriteBase::NotYet => return,
+        _ => {}
     }
     // Arm-aware seed write via the blessed router method: Direct → sync L0
     // (readable in the same pass; sync tests + immediate boot-seed depend

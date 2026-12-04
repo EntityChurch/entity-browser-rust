@@ -648,7 +648,7 @@ async fn start_backend_peer(
     // own backend. That it confers exactly the reads `app.rs` issues is proven
     // over the wire by `tests/manager_grant_under_enforcement.rs`, which calls
     // this same function rather than describing it.
-    manager_grant::seed_manager_grant(&shared, &peer_id, &manager_peer_id);
+    manager_grant::seed_manager_grant(&shared, &peer_id, &manager_peer_id).await;
 
     // Mount the demo share root so a paired phone can list/read files over
     // the connection (DESIGN-CROSS-DEVICE-FILE-TRANSFER §7, Slice 0). The
@@ -671,7 +671,7 @@ async fn start_backend_peer(
             read_only: false,
             ..Default::default()
         };
-        match peer.local_files_handler().add_root("shared", cfg) {
+        match peer.local_files_handler().add_root_async("shared", cfg).await {
             Ok(()) => log::info!(
                 "Backend peer {} sharing {:?} at {}",
                 &peer_id[..12.min(peer_id.len())],

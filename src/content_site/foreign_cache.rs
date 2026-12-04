@@ -328,9 +328,12 @@ pub async fn ensure_current(
 ///
 /// Walks a `system/content/blob`'s declared chunks when the blob arrives or is
 /// already held, so one call brings a whole file's closure in. Writes land in
-/// `writer`'s content store; on the Worker arm that store has no put verb
-/// (`WriterHandle::content_put`), so this returns `Unavailable`-shaped errors
-/// rather than claiming success.
+/// `writer`'s content store, each one waited for (`content_put_kept`).
+///
+/// ⛔ **Every "is it held" here is asked with an await** (`B-175`, `B-72`): a
+/// held blob on disk reads `None` synchronously, and on the Worker arm every
+/// synchronous read does. Read as *missing*, that was a refetch of bytes we
+/// hold, or an error offline.
 ///
 /// Not recorded in the refresh ledger: the ledger is about whether a
 /// *publisher* answers for a *named* artifact, and a content fetch always
@@ -341,26 +344,29 @@ pub async fn ensure_content(
     origin: &str,
     blob_hash: &Hash,
 ) -> Result<(), PollError> {
-    let blob = match writer.content_get(blob_hash) {
-        Some(b) => b,
-        None => {
+    let kept = |r: Result<(), String>| r.map_err(|e| PollError::Decode(format!("content fetched and not kept: {e}")));
+    let blob = match writer.content_load(blob_hash).await {
+        Ok(Some(b)) => b,
+        held_or_not => {
+            // Held and unreadable: a verified copy's put is what repairs it
+            // (`DESIGN-2026-11-16-b` §1), as in `ensure_content_entity`.
+            if let Err(e) = held_or_not {
+                tracing::warn!(%blob_hash, error = %e, "foreign cache: the held blob could not be read — fetching it again");
+            }
             let b = http_poll::fetch_content(src, origin, blob_hash).await?;
-            writer.content_put(b.clone());
+            kept(writer.content_put_kept(b.clone()).await)?;
             b
         }
     };
     let chunks = crate::content_site::asset_store::chunk_hashes_of(&blob)
         .map_err(PollError::Decode)?;
     for ch in chunks {
-        if !writer.content_has(&ch) {
+        // No answer is not *not held*: fetching then is only a refetch of a
+        // hash-verified body, so it is safe, and it is never a write over one.
+        if !writer.content_held(&ch).await.unwrap_or(false) {
             let e = http_poll::fetch_content(src, origin, &ch).await?;
-            writer.content_put(e);
+            kept(writer.content_put_kept(e).await)?;
         }
-    }
-    if !writer.content_has(blob_hash) {
-        return Err(PollError::Decode(
-            "content fetched and not held afterwards — this arm cannot store content".into(),
-        ));
     }
     Ok(())
 }
@@ -373,11 +379,10 @@ pub async fn ensure_content(
 /// [`ensure_content`]'s walk would refuse it as undecodable. D24-exempt for
 /// [`ensure_hashed_entity`]'s reason — the caller can only name a hash.
 ///
-/// ⚠ **The entity comes back even when the store could not keep it.** On the
-/// Worker arm `content_put` is a no-op (no proxy verb), so this is *"fetched,
-/// usable for this session, not held"* — which is exactly what a player needs
-/// to serve a bundle it will re-fetch next launch, and is why the return value
-/// is the entity rather than `()`.
+/// ⚠ **The entity comes back even when the store could not keep it**: *"fetched,
+/// usable for this session, not held"* (logged), which is what a player needs to
+/// serve a bundle it will re-fetch next launch, and is why the return value is
+/// the entity rather than `()`.
 pub async fn ensure_content_entity(
     src: &dyn BinSource,
     writer: &WriterHandle,
@@ -394,7 +399,9 @@ pub async fn ensure_content_entity(
         Err(e) => tracing::warn!(%hash, error = %e, "foreign cache: the held copy could not be read — fetching it again"),
     }
     let entity = http_poll::fetch_content(src, origin, hash).await?;
-    writer.content_put(entity.clone());
+    if let Err(e) = writer.content_put_kept(entity.clone()).await {
+        tracing::warn!(%hash, error = %e, "foreign cache: fetched and not kept — usable this session only");
+    }
     Ok(entity)
 }
 

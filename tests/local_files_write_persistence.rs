@@ -168,6 +168,7 @@ async fn write_then_watcher_debounce_does_not_delete() {
     // rehydrated root in the Tauri backend.
     peer.local_files_handler()
         .start_watcher("shared", 300)
+        .await
         .expect("start watcher");
     // Let the watcher's initial scan settle before we write.
     tokio::time::sleep(Duration::from_millis(400)).await;

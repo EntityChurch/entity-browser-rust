@@ -3753,8 +3753,8 @@ mod tests {
         assert_eq!(e.entity_type, "app/marker");
     }
 
-    #[test]
-    fn put_with_invalid_json_errors() {
+    #[tokio::test]
+    async fn put_with_invalid_json_errors() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
         let model = ShellModel::new(1, pid.clone());
@@ -3765,6 +3765,8 @@ mod tests {
             1,
             flag(),
         );
+        // `put` streams its answer since `B-176`.
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         let s = model.state_snapshot();
         assert!(s.scrollback.iter().any(|l|
             l.is_error() && l.text_contains("invalid JSON")
@@ -3803,6 +3805,28 @@ mod tests {
             peers.get_entity(&pid, &path).is_none(),
             "rm should drop the entity"
         );
+        let s = model.state_snapshot();
+        assert!(
+            s.scrollback.iter().any(|l| !l.is_error() && l.text_contains("rm: removed")),
+            "rm says what it removed (B-170)"
+        );
+    }
+
+    /// ⛔ `B-170`: `rm` of a path with nothing there printed `rm: <path>`, as if
+    /// it had removed it — the shape that hid a Shell bound to the wrong peer.
+    #[tokio::test]
+    async fn rm_of_a_path_with_nothing_there_says_so() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let model = ShellModel::new(1, pid.clone());
+        model.handle_submit(&format!("rm /{pid}/scratch/never-written"), &peers, 1, flag());
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let s = model.state_snapshot();
+        assert!(
+            s.scrollback.iter().any(|l| l.is_error() && l.text_contains("nothing there")),
+            "rm reports a path with nothing there as an error: {:?}",
+            s.scrollback.iter().map(|l| l.render_text()).collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -3817,8 +3841,8 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn put_and_rm_respect_alias_expansion() {
+    #[tokio::test]
+    async fn put_and_rm_respect_alias_expansion() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
         let model = ShellModel::new(1, pid.clone());
@@ -3829,13 +3853,17 @@ mod tests {
             1,
             flag(),
         );
+        // `put` streams its answer since `B-176`.
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         let s = model.state_snapshot();
-        let success_row = s.scrollback.iter().find(|l|
-            l.is_info() && l.render_text().starts_with("put:")
-        );
-        assert!(success_row.is_some(), "put should succeed with alias");
+        let success_row = s.scrollback.iter().find(|l| !l.is_error() && l.text_contains("put: kept"));
+        assert!(success_row.is_some(), "put says the write was kept, with the alias (B-176)");
         // Output should show resolved path with the real peer id.
         assert!(success_row.unwrap().text_contains(&pid));
+        assert!(
+            peers.get_entity(&pid, &format!("/{pid}/scratch/note")).is_some(),
+            "and it is there"
+        );
     }
 
     #[test]

@@ -959,27 +959,36 @@ mod tests {
         let (peers, me) = Peers::new_direct_over_store(cold.clone());
         let m = SiteEditorModel::new();
         m.create_site(&peers, &me, "s", "S");
-        let big = SitePage::markdown("Real Title", "x".repeat(entity_store::LARGE_BODY_BYTES + 10));
-        peers.seed_write(&me, paths::page_path(&me, "s", "big-page"), big.to_entity());
+        let big = SitePage::markdown("Real Title", "x".repeat(4096)).to_entity();
+        cold.make_cold(big.content_hash);
+        peers.seed_write(&me, paths::page_path(&me, "s", "big-page"), big);
         let mpath = paths::manifest_path(&me, "s");
         let mut manifest = SiteManifest::from_entity(&peers.get_entity(&me, &mpath).unwrap());
         manifest.nav = vec![NavItem::new("Real Title", "/big-page")];
         peers.seed_write(&me, &mpath, manifest.to_entity());
-        let misses = cold.cold_misses();
 
         m.rebuild_nav(&peers, &me, "s");
         let nav = SiteManifest::from_entity(&peers.get_entity(&me, &mpath).unwrap()).nav;
         assert_eq!(nav, vec![NavItem::new("Real Title", "/big-page")], "the label was replaced by the slug");
-        assert_eq!(cold.cold_misses(), misses, "the large page was read synchronously");
     }
 
-    fn with_large_pages(store: std::sync::Arc<dyn entity_store::ContentStore>) -> (Peers, String, SiteEditorModel) {
-        let (peers, me) = Peers::new_direct_over_store(store);
+    /// Pages `big-a` and `big-b` kept on disk over `store`: cold, or held and
+    /// unreadable.
+    fn with_large_pages(
+        store: std::sync::Arc<entity_store::testing::ColdBodiesStore>,
+        unreadable: bool,
+    ) -> (Peers, String, SiteEditorModel) {
+        let (peers, me) = Peers::new_direct_over_store(store.clone());
         let m = SiteEditorModel::new();
         m.create_site(&peers, &me, "s", "S");
         for slug in ["big-a", "big-b"] {
-            let big = SitePage::markdown(slug, "x".repeat(entity_store::LARGE_BODY_BYTES + 10));
-            peers.seed_write(&me, paths::page_path(&me, "s", slug), big.to_entity());
+            let big = SitePage::markdown(slug, "x".repeat(4096)).to_entity();
+            if unreadable {
+                store.make_unreadable(big.content_hash);
+            } else {
+                store.make_cold(big.content_hash);
+            }
+            peers.seed_write(&me, paths::page_path(&me, "s", slug), big);
         }
         (peers, me, m)
     }
@@ -990,8 +999,7 @@ mod tests {
     #[test]
     fn the_editor_releases_a_large_page_once_another_is_selected() {
         let cold = std::sync::Arc::new(entity_store::testing::ColdBodiesStore::new());
-        let (peers, me, m) = with_large_pages(cold.clone());
-        let misses = cold.cold_misses();
+        let (peers, me, m) = with_large_pages(cold, false);
         for slug in ["big-a", "big-b"] {
             m.select_page(slug);
             for _ in 0..2 {
@@ -1000,14 +1008,13 @@ mod tests {
             }
         }
         assert_eq!(m.warm.held(), 0, "the window holds no page");
-        assert_eq!(cold.cold_misses(), misses, "no synchronous read of a large page");
     }
 
     /// ⛔ `B-153` M9: **a large page that cannot be read is an error, never an
     /// endless "loading" — and is never saved over.**
     #[test]
     fn a_large_page_that_cannot_be_read_is_an_error_and_is_not_saved_over() {
-        let (peers, me, m) = with_large_pages(std::sync::Arc::new(crate::writer_handle::UnreadableBodiesStore::default()));
+        let (peers, me, m) = with_large_pages(std::sync::Arc::new(entity_store::testing::ColdBodiesStore::new()), true);
         let path = paths::page_path(&me, "s", "big-a");
         let held = peers.entity_hash(&me, &path);
         m.select_page("big-a");

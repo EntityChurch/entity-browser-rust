@@ -153,7 +153,14 @@ pub fn update_prefs(
     site_id: &str,
     mutate: impl FnOnce(&mut SitePrefs),
 ) {
-    let mut prefs = read_prefs(peers, my_peer_id, site_peer_id, site_id);
+    // ⛔ B-161: read-modify-write of the whole record — a record still being
+    // read is left alone, never reset to the defaults and written back.
+    let path = app_paths::site_cache_prefs_path(APP_ID, my_peer_id, site_peer_id, site_id);
+    let mut prefs = match peers.read_for_write(my_peer_id, &path) {
+        crate::peers::WriteBase::Here(e) => SitePrefs::from_entity(&e),
+        crate::peers::WriteBase::Absent => SitePrefs::default(),
+        crate::peers::WriteBase::NotYet => return,
+    };
     mutate(&mut prefs);
     write_prefs(peers, my_peer_id, site_peer_id, site_id, &prefs);
 }

@@ -1713,6 +1713,18 @@ pub fn read_opt(peers: &Peers, peer_id: &str) -> Option<SessionConfig> {
         .map(|e| SessionConfig::from_entity(&e))
 }
 
+/// [`read`] for a read-modify-write (`B-161`): `None` while the config is held
+/// and not read yet. ⛔ Every mutator below writes the WHOLE config back, so a
+/// `read` that answered the defaults for a body still on disk reset the home
+/// site, the boot surface and every posture override with one click.
+fn read_to_change(peers: &Peers, peer_id: &str) -> Option<SessionConfig> {
+    match peers.read_for_write(peer_id, &state_path(peer_id)) {
+        crate::peers::WriteBase::Here(e) => Some(SessionConfig::from_entity(&e)),
+        crate::peers::WriteBase::Absent => Some(SessionConfig::default()),
+        crate::peers::WriteBase::NotYet => None,
+    }
+}
+
 /// Persist `cfg` for `peer_id`. Arm-aware (D15) via the blessed
 /// [`Peers::seed_write`] router method — Direct → sync L0 (readable same
 /// frame), Worker → async `dispatch_write`. The write fires any subscription
@@ -1728,7 +1740,7 @@ pub fn write(peers: &Peers, peer_id: &str, cfg: &SessionConfig) {
 /// persisted flag from the visible surface — a blind toggle then no-ops or
 /// inverts wrong (the "Exit Site won't exit after a `?site=` boot" bug).
 pub fn set_active(peers: &Peers, peer_id: &str, value: bool) -> bool {
-    let mut cfg = read(peers, peer_id);
+    let Some(mut cfg) = read_to_change(peers, peer_id) else { return value };
     cfg.active = value;
     write(peers, peer_id, &cfg);
     value
@@ -1750,7 +1762,7 @@ pub fn set_active(peers: &Peers, peer_id: &str, value: bool) -> bool {
 /// deployment's own adoption writes `cfg.home_site` directly in `boot_load` and
 /// stamps `Deployment` there.
 pub fn set_home_site(peers: &Peers, peer_id: &str, target_peer: &str, id: &str) {
-    let mut cfg = read(peers, peer_id);
+    let Some(mut cfg) = read_to_change(peers, peer_id) else { return };
     cfg.home_site.peer_id = target_peer.to_string();
     cfg.home_site.id = id.to_string();
     cfg.home_site_source = HomeSource::User;
@@ -1790,7 +1802,7 @@ pub fn set_home_site(peers: &Peers, peer_id: &str, target_peer: &str, id: &str) 
 /// not a choice, and marking there would let a vanished peer permanently freeze
 /// a field the user never touched.
 pub fn set_boot_surface(peers: &Peers, peer_id: &str, surface: BootSurface) {
-    let mut cfg = read(peers, peer_id);
+    let Some(mut cfg) = read_to_change(peers, peer_id) else { return };
     cfg.boot_surface = surface;
     cfg.posture_overrides.mark(posture::SURFACE);
     write(peers, peer_id, &cfg);
@@ -1803,7 +1815,8 @@ pub fn set_boot_surface(peers: &Peers, peer_id: &str, surface: BootSurface) {
 /// only on change). Called from the peer-delete path so the boot surface stays
 /// predictable; the boot-time validation in `boot_load` is the backstop.
 pub fn repair_for_deleted_peer(peers: &Peers, system_peer_id: &str, deleted: &str) -> bool {
-    let mut cfg = read(peers, system_peer_id);
+    // Not read yet: the boot-time validation in `boot_load` is the backstop.
+    let Some(mut cfg) = read_to_change(peers, system_peer_id) else { return false };
     let mut changed = false;
     if let BootSurface::Window { peer_id, .. } = &cfg.boot_surface {
         if peer_id == deleted {
@@ -1828,7 +1841,7 @@ pub fn repair_for_deleted_peer(peers: &Peers, system_peer_id: &str, deleted: &st
 /// stays refreshable, which is the point of marking per field rather than
 /// freezing the whole posture.
 pub fn toggle_show_toggle(peers: &Peers, peer_id: &str) {
-    let mut cfg = read(peers, peer_id);
+    let Some(mut cfg) = read_to_change(peers, peer_id) else { return };
     cfg.site_mode.show_toggle = !cfg.site_mode.show_toggle;
     cfg.posture_overrides.mark(posture::SITE_MODE_SHOW_TOGGLE);
     write(peers, peer_id, &cfg);
@@ -1837,9 +1850,10 @@ pub fn toggle_show_toggle(peers: &Peers, peer_id: &str) {
 /// Toggle Phase-1 fast paint (cut 2c). Writes the durable config; the caller
 /// (the wasm settings surface) also refreshes the pre-peer localStorage mirror
 /// via [`crate::boot_fast_paint::write_enabled_mirror`] so the next reload's
-/// pre-peer boot honors the change immediately. Returns the new value.
-pub fn toggle_fast_paint(peers: &Peers, peer_id: &str) -> bool {
-    let mut cfg = read(peers, peer_id);
+/// pre-peer boot honors the change immediately. Returns the new value, or
+/// `None` when the config is not read yet and nothing was toggled.
+pub fn toggle_fast_paint(peers: &Peers, peer_id: &str) -> Option<bool> {
+    let mut cfg = read_to_change(peers, peer_id)?;
     cfg.fast_paint = !cfg.fast_paint;
     // Marks the override even though the checkbox is not currently rendered
     // (held seam — `dom/settings.rs`). The mark belongs on the writer, not on
@@ -1849,12 +1863,37 @@ pub fn toggle_fast_paint(peers: &Peers, peer_id: &str) -> bool {
     cfg.posture_overrides.mark(posture::FAST_PAINT);
     let value = cfg.fast_paint;
     write(peers, peer_id, &cfg);
-    value
+    Some(value)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ⛔ `B-161`: every mutator writes the WHOLE config back. With the config
+    /// held and not read yet, one click wrote the defaults over the boot
+    /// surface, the home site and every posture override.
+    #[tokio::test]
+    async fn a_mutator_never_writes_the_defaults_over_a_config_still_being_read() {
+        let store = std::sync::Arc::new(crate::writer_handle::tests::WaitsOnceStore::default());
+        let (peers, pid) = Peers::new_direct_over_store(store.clone());
+        let chosen = SessionConfig { boot_surface: BootSurface::Site, fast_paint: false, ..SessionConfig::default() };
+        let entity = chosen.to_entity();
+        store.keep_on_medium(entity.content_hash);
+        peers.seed_write(&pid, &state_path(&pid), entity);
+
+        set_home_site(&peers, &pid, "", "b161-home");
+        assert_eq!(toggle_fast_paint(&peers, &pid), None, "not read yet: nothing toggled");
+        for _ in 0..64 {
+            if read_opt(&peers, &pid).is_some() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        let kept = read(&peers, &pid);
+        assert_eq!(kept.boot_surface, BootSurface::Site, "a mutator reset the config it could not read yet");
+        assert!(!kept.fast_paint);
+    }
 
     #[test]
     fn default_is_chrome_and_reproduces_legacy_site_mode() {
@@ -2699,9 +2738,9 @@ mod tests {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
         assert!(read(&peers, &pid).fast_paint, "default on");
-        assert!(!toggle_fast_paint(&peers, &pid), "returns the new value (off)");
+        assert_eq!(toggle_fast_paint(&peers, &pid), Some(false), "returns the new value (off)");
         assert!(!read(&peers, &pid).fast_paint, "persisted off");
-        assert!(toggle_fast_paint(&peers, &pid), "back on");
+        assert_eq!(toggle_fast_paint(&peers, &pid), Some(true), "back on");
     }
 
     /// The reflector parser — the whole of what stands between a typed URL and

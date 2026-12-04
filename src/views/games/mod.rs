@@ -2308,6 +2308,7 @@ impl AppWindow {
         self.fetching.borrow_mut().insert(key.clone());
         let fetching = self.fetching.clone();
         let dirty = self.watch.flag();
+        let warm = self.warm.clone();
         let window_id = self.window_id;
         let app_id = app.id.clone();
         wasm_bindgen_futures::spawn_local(async move {
@@ -2319,6 +2320,8 @@ impl AppWindow {
                 attempt += 1;
                 match foreign_cache::ensure_content(&src, &writer, &origin, &payload).await {
                     Ok(()) => {
+                        // Held now: a warm that found it absent is stale.
+                        warm.forget(&payload);
                         dirty.mark();
                         break;
                     }
@@ -2508,8 +2511,11 @@ impl AppWindow {
         let html = match self.warm.get(&payload) {
             Some(closure) => release_view.html_from(crate::writer_handle::closure_lookup(&closure)),
             None => {
+                // ⭐ `B-72`: on the Worker arm `closure_held` cannot answer, so it
+                // says *warm*, and the warm is the question. A warm that found
+                // it not held falls through to the fetch below.
                 if let Some(writer) = peers.writer_handle_for(&self.peer_id) {
-                    if writer.closure_held(&payload) {
+                    if !self.warm.absent(&payload) && writer.closure_held(&payload) {
                         let dirty = self.watch.flag();
                         self.warm.warm(&writer, payload, move || dirty.mark());
                         return Ok(None);
@@ -2524,12 +2530,9 @@ impl AppWindow {
             // WAIT or an ANSWER is the arm's question, not the release's.**
             //
             // §2.1 puts an app's own document in **content** (R3: never
-            // inline), and `WriterHandle::holds_content` is false on the
-            // Worker/OPFS arm: the proxy has no content verb, so a release's
-            // payload can never be held there. Measured in a browser by
-            // `2h.2r` — on `?worker=1` every §2 app is **listable and not
-            // openable**, which the deployed shape never was (its bundle is a
-            // tree entity, and the mirror carries those).
+            // inline). Until `B-72` the Worker arm held no content, and on
+            // `?worker=1` every §2 app was **listable and not openable**
+            // (measured by `2h.2r`); it now holds it through the proxy.
             //
             // ⇒ three facts, not one `None`: fetchable (wait, grid, the write
             // flips this window dirty) · this arm cannot hold it (an answer,
@@ -2599,10 +2602,12 @@ impl AppWindow {
 /// the reason these are `// i18n-ignore`: a translated frame with the specific
 /// reason dropped is worse than one English clause.
 #[cfg(target_arch = "wasm32")]
+///
+/// Since `B-72` both storage modes hold content, so this is reached only for a
+/// peer no arm routes.
 const WHY_THIS_ARM_HOLDS_NO_PAYLOAD: &str = concat!(
-    "this profile's storage mode cannot hold an app's own bytes ", // i18n-ignore
-    "(Worker/OPFS has no content verb), so a release's payload cannot be ", // i18n-ignore
-    "opened here — the default storage mode can", // i18n-ignore
+    "this peer has no storage this window can reach, so a release's ", // i18n-ignore
+    "payload cannot be opened here", // i18n-ignore
 );
 
 /// The other half: the bytes are absent and **nothing will bring them**, because
@@ -3127,7 +3132,14 @@ impl WindowView for AppWindow {
             // action taken inside it.
             SELECT_EVENT | FILTER_EVENT | PUBLISHER_FILTER_EVENT | SAVES_PANEL_EVENT | SAVES_FOCUS_EVENT
             | SUBJECT_EVENT | DETAIL_EVENT | SOURCES_PANEL_EVENT => {
-                let mut st = self.view_state(peers);
+                // ⛔ B-161: the whole state is written back below; a state still
+                // being read is left alone (the window drew from defaults, and
+                // its next frame draws what is there).
+                let mut st = match peers.read_for_write(&self.peer_id, &self.state_path()) {
+                    crate::peers::WriteBase::Here(e) => AppViewState::from_entity(&e),
+                    crate::peers::WriteBase::Absent => AppViewState::default(),
+                    crate::peers::WriteBase::NotYet => return,
+                };
                 match event.as_str() {
                     // ⭐ **Picking an app to run LEAVES whatever view you were
                     // in.** The panel check runs before the player in

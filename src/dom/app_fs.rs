@@ -676,7 +676,7 @@ impl FsHost {
                     let mut tries = 0;
                     // A presence question, asked as one (`B-153` H8): the whole
                     // file read up to 60 times only to learn it was there.
-                    while !host.writer.closure_held(&record.content) && tries < 60 {
+                    while !host.writer.closure_held_awaited(&record.content).await && tries < 60 {
                         tries += 1;
                         crate::dom::programs::sleep_ms(1000).await;
                     }

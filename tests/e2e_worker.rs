@@ -78,7 +78,13 @@ fn app_base() -> String {
     std::env::var("E2E_APP_ORIGIN")
         .unwrap_or_else(|_| format!("http://localhost:{}", http_server_port()))
 }
-const TAURI_BIN: &str = "./src-tauri/target/debug/entity-browser-tauri";
+/// The desktop binary to spawn. `make e2e-worker` passes `E2E_TAURI_BIN`, the
+/// Makefile's `TAURI_BIN`: under `CORE_RUST_REF` that is the pin's own target
+/// dir. The fallback is the unpinned path, which a pinned run must never use.
+fn tauri_bin() -> String {
+    std::env::var("E2E_TAURI_BIN")
+        .unwrap_or_else(|_| "./src-tauri/target/debug/entity-browser-tauri".into())
+}
 
 /// Upper bound for a poll loop waiting on an **async round-trip** — a connect
 /// handshake, a worker `CreatePeer`, a spawned listener answering, a
@@ -1215,12 +1221,24 @@ fn start_tauri_listener() -> Result<Option<TauriListener>, Box<dyn std::error::E
     // display failure, a store error print there, not on stdout).
     let stderr_path = "target/e2e-tauri-stderr.log";
     let stderr_file = std::fs::File::create(stderr_path)?;
-    let mut child = Command::new(TAURI_BIN)
+    let tauri_bin = tauri_bin();
+    let mut child = Command::new(&tauri_bin)
         .env("ENTITY_BROWSER_AUTOSTART_LISTENER", "1")
         // Keep the listener on loopback for the test — the production
         // default now binds 0.0.0.0 and reports the LAN IP (phone
         // pairing), but this suite asserts against a same-host connect.
         .env("ENTITY_BROWSER_LOOPBACK_ONLY", "1")
+        // ⛔ The OPEN posture, on purpose and named. The desktop enforces by
+        // default since `B-107` (2026-11-10), and authorizing a device is done
+        // in the DESKTOP's own window, which this harness cannot drive (it is
+        // a WebKitGTK view, not a Selenium session). Without this every phase
+        // below reads `403 capability_denied` (measured 2026-11-19 (f): Phase
+        // 14b red on every display run since the flip, unseen because every run
+        // was headless). These phases gate the transfer and the bytes on disk;
+        // the enforced authorize is gated by `src-tauri/tests/authorize_gate.rs`
+        // and `manager_grant_under_enforcement.rs`, and is not covered end to
+        // end here.
+        .env("ENTITY_BROWSER_OPEN_GRANTS", "1")
         // Any free port for both: the operator's own desktop may be running
         // on 8081/4041, and the desktop refuses a held fixed port.
         .env("ENTITY_BROWSER_APP_PORT", "0")
@@ -1230,8 +1248,8 @@ fn start_tauri_listener() -> Result<Option<TauriListener>, Box<dyn std::error::E
         .spawn()
         .map_err(|e| {
             format!(
-                "failed to spawn Tauri binary at {TAURI_BIN}: {e}\n\
-                Build it first: cd src-tauri && cargo build"
+                "failed to spawn Tauri binary at {tauri_bin}: {e}\n\
+                Build it first: make tauri (with the same CORE_RUST_REF)"
             )
         })?;
 
@@ -1604,10 +1622,9 @@ async fn shell_scrollback_for_peer(
             const [pid] = arguments;
             const layer = document.getElementById('dom-layer');
             const root = layer.shadowRoot || layer;
-            const sec = root.querySelector(`section.window[data-peer-id="${pid}"]`);
+            const sec = Array.from(root.querySelectorAll(`section.window[data-peer-id="${pid}"]`))
+                .find(s => s.querySelector('header h3')?.textContent.trim() === 'Shell');
             if (!sec) return '';
-            const title = sec.querySelector('header h3');
-            if (!title || title.textContent.trim() !== 'Shell') return '';
             const pre = sec.querySelector("[data-field='shell-scrollback']");
             return pre ? pre.textContent : '';
             "#,
@@ -1632,12 +1649,11 @@ async fn shell_submit_for_peer(
             const [pid, line] = arguments;
             const layer = document.getElementById('dom-layer');
             const root = layer.shadowRoot || layer;
-            const sec = root.querySelector(`section.window[data-peer-id="${pid}"]`);
-            if (!sec) return { ok: false, reason: 'no-section-for-peer' };
-            const title = sec.querySelector('header h3');
-            if (!title || title.textContent.trim() !== 'Shell') {
-                return { ok: false, reason: 'section-not-shell' };
-            }
+            // The Shell among every window bound to `pid` — not the first
+            // window bound to it, which need not be a Shell.
+            const sec = Array.from(root.querySelectorAll(`section.window[data-peer-id="${pid}"]`))
+                .find(s => s.querySelector('header h3')?.textContent.trim() === 'Shell');
+            if (!sec) return { ok: false, reason: 'no-shell-for-peer' };
             const input = sec.querySelector("[data-field='shell-input']");
             if (!input) return { ok: false, reason: 'no-shell-input' };
             input.value = line;
@@ -1839,7 +1855,6 @@ async fn wait_for_boot(
                      fixed 8000ms budget used to deliver as a false failure."
                 );
             }
-            assert_no_sync_large_reads(client).await?;
             return Ok(elapsed);
         }
         if elapsed > timeout_ms {
@@ -1869,42 +1884,6 @@ async fn wait_for_boot(
         }
         sleep(Duration::from_millis(100)).await;
     }
-}
-
-/// ⛔ **No reader in this session asked the store synchronously for a large body**
-/// (`B-153` P2c-2, `DESIGN-2026-11-15-b` §2). The IndexedDB store keeps bodies over
-/// 64 KiB on disk, and a sync `get` of one is a reader that should `load` it: it
-/// works only while the cold-body cache happens to hold the body, and returns
-/// `None` when it does not — a heisenbug, which is why the count is taken on
-/// every such read, cache hit or not. The app adds each one to `sessionStorage`
-/// as it happens (`persistence::SYNC_LARGE_GETS_KEY`), which a reload keeps, so
-/// checking after every boot covers every earlier page of the session too.
-/// Called from [`wait_for_boot`], which every navigation goes through.
-async fn assert_no_sync_large_reads(client: &Client) -> Result<(), Box<dyn std::error::Error>> {
-    let v = client
-        .execute(
-            "try { return [sessionStorage.getItem('entity.store.sync_large_gets'), \
-                           sessionStorage.getItem('entity.store.sync_large_gets.last')]; } \
-             catch (e) { return [null, null]; }",
-            vec![],
-        )
-        .await?;
-    let n: u64 = v
-        .get(0)
-        .and_then(|x| x.as_str())
-        .and_then(|x| x.parse().ok())
-        .unwrap_or(0);
-    if n > 0 {
-        let last = v.get(1).and_then(|x| x.as_str()).unwrap_or("?").to_string();
-        return Err(format!(
-            "RED — {n} synchronous read(s) of a large body in this session (last: an entity \
-             of type `{last}`). That reader must `load` the body: the store keeps it on disk \
-             (DESIGN-2026-11-15-b §2). The browser log names each one: \
-             \"a synchronous get of a large body\"."
-        )
-        .into());
-    }
-    Ok(())
 }
 
 /// Poll until **phase 2 has handed the page over** — i.e. `boot_phase2` ran to
@@ -2187,8 +2166,7 @@ const READ_APPS_JS: &str = r#"
 /// ## Why this is a standalone test and not a phase
 ///
 /// The thing that decides it is the **arm**: §2.1 puts an app's own document in
-/// content (R3), and only this arm holds content
-/// (`WriterHandle::holds_content`). The monolith's Direct section is Phase 18,
+/// content (R3), and until `B-72` only this arm held content. The monolith's Direct section is Phase 18,
 /// **behind Phase 17** — and Phase 17 is in `B-51`'s known-unstable set on this
 /// box (*"four runs of that one test gave THREE different failure points"*), so
 /// a gate for the shipped default arm placed after it is a gate that cannot be
@@ -2205,8 +2183,8 @@ const READ_APPS_JS: &str = r#"
 /// inside the payload blob, so its presence is the proof the frame carries the
 /// release's own document and not a placeholder.
 ///
-/// ⚠ The Worker arm's half of the same question is the monolith's `2h.2r`,
-/// which asserts the app is **listed and refused with the reason named**.
+/// The Worker arm's half of the same question is the monolith's `2h.2r`,
+/// which asserts the same app **opens there too** (`B-72`).
 /// ⭐ `B-146` §5–§6 in a real browser — **the maturity marker and the search
 /// box**, which shipped with native coverage only (`apps::facets`).
 ///
@@ -3424,6 +3402,14 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
          last `ls app/e2e_deltest` output: {present_out:?}"
     );
     println!("  delete-reflect present after {present_tries} listing(s)");
+    // `B-176`: the shell's `put` waits for the write and says so. It printed
+    // `put: <path>` whatever happened. By the time the listing shows the entity
+    // the answer is in the scrollback, which is the whole transcript.
+    assert!(
+        del_ls_present.contains("put: kept /") && del_ls_present.contains("/app/e2e_deltest/marker"),
+        "the shell's `put` must report the write KEPT (`put: kept <path>`), not \
+         the fire-and-forget `put: <path>`. Scrollback: {del_ls_present:?}"
+    );
 
     let del_rm = shell_submit(&client, "rm app/e2e_deltest/marker", 800).await?;
     println!("  delete-reflect rm: {del_rm:?}");
@@ -3993,19 +3979,13 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
          list it twice. Got: {release_grid:?}"
     );
 
-    // ⛔⛔ **And on THIS arm it is listable and not openable, which is the
-    // finding this phase exists to pin.** §2.1 puts an app's own document in
-    // CONTENT (R3: never inline), and the Worker/OPFS proxy has no content
-    // verb (`WriterHandle::holds_content` is false) — so a release's payload
-    // can never be held here. The deployed shape never had this property: its
-    // bundle is a tree entity, and the cache mirror carries tree entities.
-    //
-    // ⚠ What is gated is therefore the SURFACE, not the capability: launching
-    // must produce a named refusal rather than silently bouncing back to the
-    // grid, because a person on `?worker=1` who clicks an app and gets the grid
-    // has been told nothing (D13). The positive case — the same app opening on
-    // the shipped-default Direct arm — is
-    // `a_release_read_app_runs_on_the_direct_arm`.
+    // ⭐ **And on THIS arm it OPENS (`B-72`, 2026-11-19 (f)).** §2.1 puts an
+    // app's own document in CONTENT (R3: never inline). Until `B-72` the Worker
+    // arm held no content, and this phase pinned the named refusal instead
+    // (listable, not openable). The arm now reads its payload through the
+    // proxy's content verbs, and the launcher warms it, so the phase asserts
+    // the same thing `a_release_read_app_runs_on_the_direct_arm` does on the
+    // Direct arm: a sandboxed frame carrying the payload blob's own bytes.
     let launched_release = client
         .execute(
             r#"
@@ -4044,6 +4024,7 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
             if (!h3 || h3.textContent.trim() !== 'Apps') continue;
             const fr = sec.querySelector('iframe[sandbox]');
             const txt = (sec.innerText || '');
+            const doc = fr ? (fr.getAttribute('srcdoc') || '') : '';
             // ⚠ "Settled" is NOT "the name is on screen": the GRID carries the
             // card's text, so polling for it returns the pre-click paint
             // immediately and the phase reads the launcher as the outcome. The
@@ -4052,6 +4033,7 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
             return {
                 settled: !!fr || chips === 0,
                 framed: !!fr,
+                carries_marker: doc.includes('release-probe-ran'),
                 text: txt,
                 chips,
             };
@@ -4068,24 +4050,21 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
         .unwrap_or("")
         .to_string();
     assert!(
-        !release_outcome.get("framed").and_then(|v| v.as_bool()).unwrap_or(false),
-        "Phase 2h.2r: a release's payload CANNOT be held on the Worker arm, so a \
-         mounted frame here means the host ran bytes it could not have read from \
-         content — look at `WriterHandle::holds_content` before believing this \
-         is good news. Got: {release_outcome:?}"
+        release_outcome.get("framed").and_then(|v| v.as_bool()).unwrap_or(false),
+        "Phase 2h.2r: launching an app read off a release must mount the sandboxed \
+         frame on the Worker arm too (`B-72`). A sentence instead of a frame is the \
+         host's reason, and the text IS it: {outcome_text:?}. Got: {release_outcome:?}"
     );
     assert!(
-        outcome_text.contains("storage mode"),
-        "Phase 2h.2r: the refusal must NAME the reason (the localized \
-         `apphost.cannot_run` frame carries the storage-mode detail). A grid with \
-         no sentence is the silent-bounce this phase exists to forbid. \
-         Got: {release_outcome:?}"
+        release_outcome.get("carries_marker").and_then(|v| v.as_bool()).unwrap_or(false),
+        "Phase 2h.2r: the frame must carry the PAYLOAD BLOB's own bytes (the marker \
+         is in the document the release names by hash), read out of the worker's \
+         content store. Got: {release_outcome:?}"
     );
     eprintln!(
         "Phase 2h.2r: the launcher read `app/application/catalog`, drew the card \
-         from its display copies, and refused to open it with the reason named — \
-         the Worker arm holds no content, so a §2.1 payload cannot be resolved \
-         here (`a_release_read_app_runs_on_the_direct_arm` is the positive)"
+         from its display copies, and opened it on the Worker arm, the payload read \
+         through the proxy's content verbs (`B-72`)"
     );
 
     // Back to the grid, so the phases after this one see the launcher and not a
@@ -8404,9 +8383,20 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
                 if (refresh) refresh.click();
             }
             const results = sec.querySelector('[data-field="ft-results"]');
+            // B-51 14b: what the PANE says about the share, not only its log —
+            // an unreachable note, an offers failure, an error, or a spinner
+            // each name a different layer.
+            const note = (f) => {
+                const el = sec.querySelector(`[data-field="${f}"]`);
+                return el ? (el.getAttribute('title') || el.textContent || '').slice(0, 300) : null;
+            };
+            const browser = sec.querySelector('.file-transfer');
             return {
                 found: !!row,
                 results: results ? results.textContent.slice(-300) : '',
+                unreachable: note('ft-unreachable'),
+                offers_failed: note('ft-offers-failed'),
+                pane: browser ? browser.textContent.replace(/\s+/g, ' ').slice(0, 600) : null,
             };
             "#,
             ASYNC_ROUND_TRIP_BUDGET,
@@ -10749,8 +10739,10 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
         return -1;
         "#,
     );
-    let opfs_rows_pre = client
-        .execute(&count_opfs_rows_js, vec![])
+    // Polled, not read once: after the Phase 16 reload the registry mirror
+    // fills from the backend peers' stores, and since core step 5 (e) those
+    // are disk reads — measured landing at ~1.4 s (2026-11-19).
+    let opfs_rows_pre = poll_json(&client, &count_opfs_rows_js, Duration::from_secs(15), |v| v.as_i64().is_some_and(|n| n >= 1))
         .await?
         .as_i64()
         .unwrap_or(-1);
@@ -12731,8 +12723,7 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
     // Emit the remote fixture into dist/remote-fixture/ (kept in lockstep
     // with the encoder; the running dist server serves it same-origin).
     // Best-effort: if the bin-test build is cold this compiles it once.
-    match Command::new(env!("CARGO"))
-        .args(["test", "--bin", "entity-browser", "emit_e2e_fixture", "--", "--ignored"])
+    match fixture_cmd("emit_e2e_fixture", &["--ignored"])
         .output()
     {
         Ok(o) if o.status.success() => {}
@@ -13051,12 +13042,20 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
             r#"
             const layer = document.getElementById('dom-layer');
             const root = layer.shadowRoot || layer;
+            // The boot-kind group of the NEWEST Settings window, by its radio
+            // `name` (`boot_kind-{window_id}`): since the desks work (10-26)
+            // the windowing-mode radios carry `data-kind` too, and an earlier
+            // Settings window is still open (B-51, 2026-11-18 (d)).
+            const id = (r) => Number(r.name.slice('boot_kind-'.length));
+            const all = Array.from(root.querySelectorAll('input[name^="boot_kind-"]'));
+            const newest = Math.max(...all.map(id));
+            const mine = all.filter(r => id(r) === newest);
             const kindChecked = (() => {
-                const r = root.querySelector('input[data-kind][checked], input[data-kind]:checked');
+                const r = mine.find(r => r.checked || r.hasAttribute('checked'));
                 return r ? r.getAttribute('data-kind') : null;
             })();
             return {
-                kinds: Array.from(root.querySelectorAll('input[data-kind]')).map(r => r.getAttribute('data-kind')),
+                kinds: mine.map(r => r.getAttribute('data-kind')),
                 kind_checked: kindChecked,
                 has_peer_select: !!root.querySelector('select[name="boot_peer"]'),
                 has_target_select: !!root.querySelector('select[name="boot_target"]'),
@@ -13456,25 +13455,32 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
         Some("clicked"),
         "Phase 25: couldn't find the Window boot-kind radio in Settings"
     );
-    sleep(Duration::from_millis(700)).await;
     // Now the target dropdown lists window types; pick Shell (Peer-scoped,
-    // valid on the system peer) and fire change.
-    let set_target = client
-        .execute(
-            r#"
+    // valid on the system peer) and fire change. **In the Settings window
+    // whose Window radio is now checked**, not the page's first dropdown, and
+    // POLLED for the rebuild rather than slept on: a second Settings window
+    // is open by here (Phase 22's class; red once in a full run, 2026-11-19).
+    let set_target = poll_json(
+        &client,
+        r#"
             const layer = document.getElementById('dom-layer');
             const root = layer.shadowRoot || layer;
-            const sel = root.querySelector('select[name="boot_target"]');
+            const radio = Array.from(root.querySelectorAll('input[name^="boot_kind-"][data-kind="window"]'))
+                .find(r => r.checked || r.hasAttribute('checked'));
+            if (!radio) return 'no-checked-window-radio';
+            const sec = radio.closest('section.window');
+            const sel = sec && sec.querySelector('select[name="boot_target"]');
             if (!sel) return 'no-target-select';
             const has = Array.from(sel.options).some(o => o.value === 'Shell');
             if (!has) return 'no-shell-option';
             sel.value = 'Shell';
             sel.dispatchEvent(new Event('change', { bubbles: true }));
             return 'set';
-            "#,
-            vec![],
-        )
-        .await?;
+        "#,
+        Duration::from_secs(5),
+        |v| v.as_str() == Some("set"),
+    )
+    .await?;
     assert_eq!(
         set_target.as_str(),
         Some("set"),
@@ -14178,7 +14184,29 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
 
     // The tree-side delete. `@primary` expands to the bound peer, which is
     // where `user_themes` writes (`system_peer_id` == `primary_peer_id`).
-    let rm_sb = shell_submit(&client, "rm @primary/app/entity-browser/themes/e2e-ghost", 600).await?;
+    // From a Shell BOUND TO THE PRIMARY: `rm` removes from the bound peer's
+    // tree, and the first Shell on the page may be bound to another peer an
+    // earlier phase opened — then `rm` of the primary's path is a silent no-op
+    // there (2026-11-19, four runs red at core `4e6e467`; `B-170`).
+    let has_primary_shell = client
+        .execute(
+            r#"
+            const [pid] = arguments;
+            const layer = document.getElementById('dom-layer');
+            const root = layer.shadowRoot || layer;
+            if (Array.from(root.querySelectorAll(`section.window[data-peer-id="${pid}"]`))
+                .some(s => s.querySelector('header h3')?.textContent.trim() === 'Shell')) return 'present';
+            for (const b of root.querySelectorAll('button.spawn-btn')) {
+                if (b.textContent.trim() === '+ Shell') { b.click(); return 'spawned'; }
+            }
+            return 'no-shell-btn';
+            "#,
+            vec![serde_json::Value::String(system_pid.clone())],
+        )
+        .await?;
+    assert_ne!(has_primary_shell.as_str(), Some("no-shell-btn"), "Phase 26.9: no way to open a Shell on the primary");
+    sleep(Duration::from_millis(500)).await;
+    let rm_sb = shell_submit_for_peer(&client, &system_pid, "rm @primary/app/entity-browser/themes/e2e-ghost", 600).await?;
     assert!(
         !rm_sb.contains("usage: rm"),
         "Phase 26.9: the shell rejected the remove — path/alias wrong, so the \
@@ -14231,6 +14259,15 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
          Dropdown: {ghost_gone:?}\n--- theme reconcile/render trace ---\n{}",
         ghost_trace.join("\n")
     );
+    // ⛔ `B-170`: the shell said `rm: <path>` whatever happened, so a Shell bound
+    // to the wrong peer removed nothing and the phase still read as a delete.
+    // `rm` reports now; the removal must be the one this phase made.
+    let rm_said = shell_scrollback_for_peer(&client, &system_pid).await?;
+    assert!(
+        rm_said.contains("rm: removed") && !rm_said.contains("nothing there"),
+        "Phase 26.9: the primary's Shell did not report removing the theme. \
+         Scrollback: {rm_said:?}"
+    );
     println!("  Phase 26.9 OK — a tree-side delete reaches the dropdown");
 
     // ====================================================================
@@ -14249,17 +14286,18 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
     // ====================================================================
     println!("--- Phase 27: per-domain /entity-deployment.json (cut 2b) ---");
 
+    // ⛔ What this phase publishes into dist/ is taken back out when the test
+    // ends, panics included. It was left there: a peer subtree, `content/`,
+    // `sites/`, `transport-profile`. This test sorts LAST, so a full run never
+    // saw it — but a `SKIP_BUILD=1` rerun did, and the stranded-location pair
+    // red deterministically on a third publisher copied in from dist/
+    // (2026-11-19 (e)). `setup()` already removes the deployment document for
+    // the same reason; this covers the rest of what the phase wrote.
+    let _phase27_leftovers = DistAdditions::since_now();
+
     // Publish the demo + a locked-site same-origin config into dist/ (the
     // served origin). Same nested-cargo fixture pattern as Phase 21.
-    match Command::new(env!("CARGO"))
-        .args([
-            "test",
-            "--bin",
-            "entity-browser",
-            "emit_deployment_config_fixture",
-            "--",
-            "--ignored",
-        ])
+    match fixture_cmd("emit_deployment_config_fixture", &["--ignored"])
         .output()
     {
         Ok(o) if o.status.success() => {}
@@ -16225,15 +16263,7 @@ async fn default_idb_boots_into_remote_deployment_home(
 
     // Publish the demo under a foreign publish-peer + a locked-site same-origin
     // entity-deployment.json into dist/ (identical to Phase 27's fixture).
-    let out = Command::new(env!("CARGO"))
-        .args([
-            "test",
-            "--bin",
-            "entity-browser",
-            "emit_deployment_config_fixture",
-            "--",
-            "--ignored",
-        ])
+    let out = fixture_cmd("emit_deployment_config_fixture", &["--ignored"])
         .output()
         .expect("run emit_deployment_config_fixture");
     assert!(
@@ -16309,6 +16339,35 @@ async fn default_idb_boots_into_remote_deployment_home(
 /// LOUDLY if it did not. A fixture that silently no-ops would leave the next
 /// boot reading a stale `dist/`, and the test would then measure the wrong
 /// thing while looking like it ran.
+/// A nested fixture run: the bin crate's libtest binary, a `filter` and its
+/// libtest `flags`.
+///
+/// ⛔ **From the snapshot `make e2e-worker` built BEFORE the run**
+/// (`E2E_FIXTURE_BIN`), never a `cargo test` that compiles the live tree in the
+/// middle of one. Editing `src/` while the suite ran made these compile what
+/// was on disk at that moment, and broke 11 rows of a baseline that had
+/// nothing wrong with them: the third session that trap caught (memory:
+/// testing-and-the-gates). Run without the snapshot (a bare `cargo test`), it
+/// falls back to cargo and says so.
+fn fixture_cmd(filter: &str, flags: &[&str]) -> Command {
+    match std::env::var("E2E_FIXTURE_BIN") {
+        Ok(bin) if !bin.is_empty() => {
+            let mut c = Command::new(bin);
+            c.arg(filter).args(flags);
+            c
+        }
+        _ => {
+            eprintln!(
+                "  NOTE: no E2E_FIXTURE_BIN — fixture {filter} compiles the LIVE tree (run through \
+                 `make e2e-worker` for a snapshot)"
+            );
+            let mut c = Command::new(env!("CARGO"));
+            c.args(["test", "--bin", "entity-browser", filter, "--"]).args(flags);
+            c
+        }
+    }
+}
+
 fn run_rekey_fixture(name: &str, out_dir: &str) {
     // Two things here, both earned in one sitting.
     //
@@ -16342,8 +16401,7 @@ fn run_rekey_fixture(name: &str, out_dir: &str) {
     let full = format!("content_site::publish::tests::{name}");
     let data_dir = std::env::temp_dir().join(format!("entity-rekey-fixture-{name}"));
     let _ = std::fs::create_dir_all(&data_dir);
-    let out = Command::new(env!("CARGO"))
-        .args(["test", "--bin", "entity-browser", &full, "--", "--ignored", "--exact"])
+    let out = fixture_cmd(&full, &["--ignored", "--exact"])
         .env("ENTITY_DATA_DIR", &data_dir)
         .env("ENTITY_REKEY_OUT", out_dir)
         .output()
@@ -17974,6 +18032,10 @@ async fn shell_wd_survives_reload_scenario(
         // A plain reload.
         client.goto(&url).await?;
         wait_for_boot(&client, 30_000).await?;
+        // B-171: which answer the boot's preference read got, on a pass too.
+        for l in capture_log(&client).await?.iter().filter(|l| l.contains("window restore:")) {
+            println!("  [{label}] after reload: {l}");
+        }
 
         // **Windows are NOT restored by a reload — measured, and by design:**
         // `app.rs` says *"No default window spawn. A Chrome/Full boot opens ZERO
@@ -18473,6 +18535,10 @@ async fn window_restore_scenario(
         wait_for_boot(&client, 30_000).await?;
         tokio::time::sleep(Duration::from_millis(1500)).await;
         let off = open_window_headers(&client).await?;
+        // B-171: which answer the boot's preference read got, on a pass too.
+        for l in capture_log(&client).await?.iter().filter(|l| l.contains("window restore:")) {
+            println!("  [{label}] session 3: {l}");
+        }
         assert!(
             off.is_empty(),
             "[{label}] with restore OFF the surface must come back clean; got {off:?}"
@@ -20040,6 +20106,38 @@ async fn a_lone_file_transfer_window_lists_what_it_offers() -> Result<(), Box<dy
 
     client.close().await.ok();
     Ok(())
+}
+
+/// Whatever a phase adds at the top of `dist/`, removed again on drop.
+///
+/// For a phase that has to publish into the served origin itself (Phase 27).
+/// Only entries that were not there when it was taken are removed, so the
+/// build's own files are never touched.
+struct DistAdditions(std::collections::HashSet<std::ffi::OsString>);
+
+impl DistAdditions {
+    fn since_now() -> Self {
+        Self(Self::entries())
+    }
+
+    fn entries() -> std::collections::HashSet<std::ffi::OsString> {
+        std::fs::read_dir("dist")
+            .map(|rd| rd.filter_map(|e| e.ok().map(|e| e.file_name())).collect())
+            .unwrap_or_default()
+    }
+}
+
+impl Drop for DistAdditions {
+    fn drop(&mut self) {
+        for name in Self::entries().difference(&self.0) {
+            let path = std::path::Path::new("dist").join(name);
+            let _ = if path.is_dir() {
+                std::fs::remove_dir_all(&path)
+            } else {
+                std::fs::remove_file(&path)
+            };
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -22813,8 +22911,7 @@ async fn a_large_file_comes_back_from_disk_after_a_reload(
     "#);
     let monitor = format!(r#"{WIN}
         return {{ on_disk: mon('monitor-store-on-disk'), pending: mon('monitor-store-pending'),
-                  resident_large: mon('monitor-store-resident-large'), cache: mon('monitor-store-cache'),
-                  sync_reads: mon('monitor-store-sync-reads') }};
+                  resident: mon('monitor-store-resident'), cache: mon('monitor-store-cache') }};
     "#);
     const TOTAL: f64 = (300.0 + 3072.0) * 1024.0;
 
@@ -22843,8 +22940,10 @@ async fn a_large_file_comes_back_from_disk_after_a_reload(
     println!("  after the reload: {booted}");
     assert!(booted["on_disk"].as_f64().is_some_and(|b| b >= TOTAL),
         "after a reload the files are not held on disk: {booted}");
-    assert!(booted["resident_large"].as_f64().is_some_and(|b| b < TOTAL),
-        "after a reload the large bodies are in memory again — the boot read them: {booted}");
+    // Step 5 (e): every body is on disk after a boot, so what the store holds
+    // in memory (queue + cache) is the figure, not a large-only one.
+    assert!(booted["resident"].as_f64().is_some_and(|b| b < TOTAL),
+        "after a reload the bodies are in memory again — the boot read them: {booted}");
 
     // ── save each back to the device, capturing the bytes the browser is handed
     client.execute(&open("File Manager"), vec![]).await?;
@@ -22880,13 +22979,13 @@ async fn a_large_file_comes_back_from_disk_after_a_reload(
             "{name} came back different from what went in (a cold body read wrong, or not at all): {check}");
     }
 
-    // ── they came from disk, and nothing read them synchronously
+    // ── they came from disk (a synchronous read of a body no longer exists:
+    //    step 5 (d) deleted it, so there is no reader left to catch)
     client.execute(&open("System Monitor"), vec![]).await?;
     let after = poll_json(&client, &monitor, Duration::from_secs(10), |v| v["cache"].as_f64().is_some_and(|b| b > 0.0)).await?;
     println!("  after the saves: {after}");
     assert!(after["cache"].as_f64().is_some_and(|b| b > 0.0),
         "the saves did not read the bodies from disk into the cache — what did they read? {after}");
-    assert_no_sync_large_reads(&client).await?;
 
     client.close().await.ok();
     Ok(())
@@ -26242,6 +26341,241 @@ async fn an_app_republished_under_a_stable_identity_reaches_a_returning_profile(
 ///
 /// It is also the first time any of this work has executed on the arm a real
 /// browser defaults to, which is what §4 asked for.
+/// 📏 **`B-169`, measured: an app host's first ticks after a reload.** A
+/// measurement, not a gate (it asserts only that Life ran): it prints, per
+/// launch, the time from the click to Life's first and second distinct state
+/// (`data-app-state-seq` 1 and 2). Launch 1 is on a fresh profile, where the
+/// e2e's app-host phases always run (bodies just written); launches 2 and 3
+/// each follow a page reload, where every body is on disk (core step 5 (e)).
+/// `program_host::oracle_tests` measured the worst case natively; this is the
+/// browser half. Run by name: `make e2e-worker T=b169 E2E_EXTRA=--ignored`.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "a measurement: run by name"]
+async fn b169_measure_an_app_hosts_first_ticks_after_a_reload() -> Result<(), Box<dyn std::error::Error>> {
+    let (client, _server) = setup().await?;
+    let url = format!("http://localhost:{}/?worker=0&log=trace", http_server_port());
+    client.goto(&url).await?;
+    wipe_all_storage(&client).await?;
+    let read_seq = r#"
+        const layer = document.getElementById('dom-layer');
+        const root = layer.shadowRoot || layer;
+        for (const sec of root.querySelectorAll('section.window')) {
+            const h3 = sec.querySelector('header h3');
+            if (!h3 || h3.textContent.trim() !== 'Entity Native Apps') continue;
+            const fr = sec.querySelector('iframe[sandbox]');
+            return fr ? parseInt(fr.getAttribute('data-app-state-seq') || '0', 10) : -1;
+        }
+        return -2;
+    "#;
+    let launch = r#"
+        const layer = document.getElementById('dom-layer');
+        const root = layer.shadowRoot || layer;
+        for (const sec of root.querySelectorAll('section.window')) {
+            const h3 = sec.querySelector('header h3');
+            if (!h3 || h3.textContent.trim() !== 'Entity Native Apps') continue;
+            const card = Array.from(sec.querySelectorAll('button')).find(b => b.textContent.includes('Life'));
+            if (!card) {
+                // A reload restores the window showing the player: back to the grid first.
+                const back = Array.from(sec.querySelectorAll('button')).find(b => b.textContent.trim().startsWith('←'));
+                if (back) { back.click(); return 'back'; }
+                return 'no-life-card';
+            }
+            card.click();
+            return 'clicked';
+        }
+        return 'no-programs-window';
+    "#;
+    let mut rows = Vec::new();
+    for run in 1..=3 {
+        client.goto(&url).await?;
+        wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+        sleep(Duration::from_millis(1500)).await;
+        let has_window = client.execute(read_seq, vec![]).await?.as_i64().unwrap_or(-2) != -2;
+        if !has_window {
+            spawn_window_labeled(&client, "+ Entity Native Apps").await?;
+        }
+        let mut clicked = String::new();
+        for _ in 0..50 {
+            clicked = client.execute(launch, vec![]).await?.as_str().unwrap_or("").to_string();
+            if clicked == "clicked" {
+                break;
+            }
+            sleep(Duration::from_millis(200)).await;
+        }
+        assert_eq!(clicked, "clicked", "run {run}: Life could not be launched");
+        let t0 = std::time::Instant::now();
+        let (mut first, mut second) = (None, None);
+        while t0.elapsed() < Duration::from_secs(60) && second.is_none() {
+            let seq = client.execute(read_seq, vec![]).await?.as_i64().unwrap_or(-1);
+            let ms = t0.elapsed().as_millis();
+            if seq >= 1 && first.is_none() {
+                first = Some(ms);
+            }
+            if seq >= 2 {
+                second = Some(ms);
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+        let kind = if run == 1 { "fresh profile" } else { "after a reload" };
+        println!("  B-169 run {run} ({kind}): first state {first:?} ms, second state {second:?} ms");
+        rows.push((run, first, second));
+    }
+    assert!(rows.iter().all(|r| r.2.is_some()), "Life must reach a second state every run: {rows:?}");
+    let _ = client.close().await;
+    Ok(())
+}
+
+/// ⭐⭐ **A profile the real 0.10.0 release wrote boots on this build, whole**
+/// (`B-174`). The public surface's own definition of *breaking* is a stored
+/// profile that worked at the last version and does not now, and the upgrade
+/// rows in core (`idb_cases`) build their v1 profile with
+/// `testing::write_v1_profile`, which also creates the `-index` database 0.10.0
+/// never had. Nothing ran the bytes a real 0.10.0 wrote.
+///
+/// The old build is `release/0.10.0` over core-rust `bfe4b99`
+/// (`RELEASE-PREP-2026-09-20-0.10.0`), built beside this repo; `make
+/// e2e-upgrade` says how. Both builds are served on ONE port in turn, so they
+/// share an origin and its IndexedDB, as a deployment that upgrades does.
+///
+/// 1. 0.10.0 boots fresh, its Shell writes a probe entity, and a reload ON
+///    0.10.0 reads it back: the control, that the old build kept it.
+/// 2. Its service worker and caches are dropped (never IndexedDB), so the next
+///    load is this build; the build id on the page proves which one ran. The
+///    update path through the service worker is gated elsewhere.
+/// 3. This build boots the same profile: no newer-profile refusal, no
+///    *not saved* banner, the same peer, and the probe reads back.
+///
+/// Direct arm only (the shipped default); `?worker=1` going back or forward is
+/// not covered, and `CHANGELOG.md` says so.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "needs the 0.10.0 build on disk: run through `make e2e-upgrade`"]
+async fn a_profile_written_by_0_10_0_boots_on_this_build_with_its_data() -> Result<(), Box<dyn std::error::Error>> {
+    let old_dist = std::env::var("E2E_UPGRADE_FROM_DIST")
+        .unwrap_or_else(|_| "../entity-browser-rust-v010/dist".to_string());
+    assert!(
+        std::path::Path::new(&format!("{old_dist}/index.html")).exists(),
+        "no 0.10.0 build at {old_dist}: build it first (`make e2e-upgrade` prints how)"
+    );
+    let (client, _server) = setup().await?;
+    let root = "target/e2e-upgrade-v010";
+    let _ = std::fs::remove_dir_all(root);
+    for (side, from) in [("old", old_dist.as_str()), ("new", "dist")] {
+        std::fs::create_dir_all(format!("{root}/{side}"))?;
+        let cp = Command::new("cp").args(["-a", &format!("{from}/."), &format!("{root}/{side}")]).status()?;
+        assert!(cp.success(), "could not stage the {side} build from {from}");
+        let _ = std::fs::remove_file(format!("{root}/{side}/entity-deployment.json"));
+    }
+    let build_id = |side: &str| -> String {
+        let html = std::fs::read_to_string(format!("{root}/{side}/index.html")).unwrap_or_default();
+        html.split("name=\"entity-build-id\" content=\"")
+            .nth(1)
+            .and_then(|t| t.split('"').next())
+            .unwrap_or("")
+            .to_string()
+    };
+    let (old_id, new_id) = (build_id("old"), build_id("new"));
+    assert!(!old_id.is_empty() && !new_id.is_empty() && old_id != new_id, "staging: two different builds ({old_id} / {new_id})");
+
+    let port = pick_free_port()?;
+    let serve = |side: &str| -> Result<FederationServer, std::io::Error> {
+        Command::new("python3")
+            .args(["tools/cors-serve.py", &format!("{root}/{side}"), &port.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .map(FederationServer)
+    };
+    let url = format!("http://localhost:{port}/?worker=0&log=trace");
+    let page_build = || async {
+        client
+            .execute(
+                "const m = document.querySelector('meta[name=\"entity-build-id\"]'); return m ? m.content : '';",
+                vec![],
+            )
+            .await
+            .map(|v| v.as_str().unwrap_or("").to_string())
+    };
+    let probe = "app/upgrade-probe/note";
+    let marker = "written-by-0-10-0";
+
+    let r = async {
+        // ── 1. 0.10.0 writes, and keeps ─────────────────────────────────
+        let old = serve("old")?;
+        sleep(Duration::from_millis(400)).await;
+        client.goto(&url).await?;
+        wipe_all_storage(&client).await?;
+        client.goto(&url).await?;
+        wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+        assert_eq!(page_build().await?, old_id, "step 1 must be running 0.10.0");
+        spawn_window_labeled(&client, "+ Shell").await?;
+        let put_line = format!("put {probe} note/text {{\"v\":\"{marker}\"}}");
+        let after_put = shell_submit(&client, &put_line, 800).await?;
+        let old_peer = first_peer_path(&after_put).expect("the 0.10.0 Shell shows its peer in the prompt");
+        println!("  upgrade: 0.10.0 ({old_id}) wrote {probe} as {old_peer}");
+        // 0.10.0's IndexedDB flush is debounced; give it time, then prove it.
+        sleep(Duration::from_millis(3000)).await;
+        client.goto(&url).await?;
+        wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+        spawn_window_labeled(&client, "+ Shell").await.ok();
+        let (kept_old, _) = shell_poll(&client, &format!("cat {probe}"), 10_000, |o| o.contains(marker)).await?;
+        assert!(
+            last_shell_output_strict(&kept_old, &format!("cat {probe}")).is_some_and(|o| o.contains(marker)),
+            "control: 0.10.0 did not read its own write back after a reload, so the test proves nothing. {kept_old:?}"
+        );
+
+        // ── 2. Only the service worker and caches go, never IndexedDB ───
+        let _ = client
+            .execute_async(
+                r#"const cb = arguments[arguments.length - 1];
+                (async () => {
+                    try { for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister(); } catch (e) {}
+                    try { for (const k of await caches.keys()) await caches.delete(k); } catch (e) {}
+                    cb('ok');
+                })();"#,
+                vec![],
+            )
+            .await?;
+        drop(old);
+        sleep(Duration::from_millis(300)).await;
+
+        // ── 3. This build opens the same profile ────────────────────────
+        let _new = serve("new")?;
+        sleep(Duration::from_millis(400)).await;
+        client.goto(&url).await?;
+        wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+        assert_eq!(page_build().await?, new_id, "step 3 must be running THIS build, not a cached 0.10.0");
+        let refused = client
+            .execute(
+                "return !!document.querySelector('[role=alert][data-found]') || \
+                 /not saved/i.test(document.body.innerText || '');",
+                vec![],
+            )
+            .await?;
+        assert_eq!(refused.as_bool(), Some(false), "the upgraded profile must open saved, not refused and not ephemeral");
+        spawn_window_labeled(&client, "+ Shell").await.ok();
+        let (kept_new, tries) = shell_poll(&client, &format!("cat {probe}"), 15_000, |o| o.contains(marker)).await?;
+        let new_peer = first_peer_path(&kept_new).expect("this build's Shell shows its peer in the prompt");
+        assert_eq!(new_peer, old_peer, "the upgrade must keep the same peer (identity), not mint a new one");
+        assert!(
+            last_shell_output_strict(&kept_new, &format!("cat {probe}")).is_some_and(|o| o.contains(marker)),
+            "the entity 0.10.0 wrote did not read back on this build after {tries} tries: data lost across the upgrade. {kept_new:?}"
+        );
+        println!("  upgrade: this build ({new_id}) read {probe} back as {new_peer} after {tries} tries");
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+    let _ = client.close().await;
+    r
+}
+
+/// The first `/<peer id>/` in a Shell transcript (its prompt carries it).
+fn first_peer_path(text: &str) -> Option<String> {
+    const B58: &str = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+    text.split('/')
+        .find(|seg| seg.len() >= 40 && seg.chars().all(|c| B58.contains(c)))
+        .map(str::to_string)
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn an_app_republished_reaches_a_returning_profile_on_the_worker_arm(
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -26337,20 +26671,14 @@ async fn app_republish_scenario(
             cold_body.contains("APP-MARKER-V1"),
             "app-republish: the V1 bundle did not reach the player's srcdoc on the cold \
              boot. Got {} character(s).\n\n\
-             ⛔⛔ **IF THIS IS THE `[worker]` ARM, THE CAUSE IS KNOWN AND IT IS `B-72`** — \
-             do not re-walk `B-54`. Since the writer flip (`B-62` increment 6c) an app's \
-             own document lives in CONTENT (§2.1 R3, never inline), and the Worker/OPFS \
-             proxy has no content verb: `WriterHandle::content_put` logs-and-skips and \
-             `content_get` is `None`, so the payload cannot be resolved on that arm AT \
-             ALL. The shipped behaviour is a named refusal \
-             (`WHY_THIS_ARM_HOLDS_NO_PAYLOAD`), gated by phase `2h.2r`; the Direct \
-             default runs the same app, gated by `18r` and by this test's own \
-             `an_app_republished_under_a_stable_identity_…` twin.\n\
-             ⇒ this arm cannot pass until `K-13`/`K-14` land in `entity-core-rust`'s \
-             `bindings/` ({{ContentGet, ContentPut}} + the keyless `StoreAccess::put_content` \
-             under them). ⚠ It was ALSO red before the flip for an undetermined reason \
-             (`B-54`, bisected 2026-11-01) — what changed is that the red now has a \
-             determinate cause and a named unblocking condition.",
+             ⛔ **IF THIS IS THE `[worker]` ARM: it was `B-72` until 2026-11-19 (f)**, \
+             when the Worker arm began reading content through the proxy's v13 verbs \
+             (core-rust `8c3b7ce`). Red here now is a NEW failure: start at \
+             `WriterHandle::content_load` and `WarmClosures::absent`, and do not re-walk \
+             `B-54`. The history: since the writer flip (`B-62` increment 6c) an app's \
+             own document lives in CONTENT (§2.1 R3, never inline), and the Worker \
+             arm held none. Phase `2h.2r` gates the same arm opening a release-read app; \
+             the Direct twin is `an_app_republished_under_a_stable_identity_…`.",
             cold_body.chars().count()
         );
         println!("  {label}: V1 is on screen");
@@ -30430,8 +30758,7 @@ fn stage_gathered_feed_spa(
     let data_dir = std::env::temp_dir().join("entity-gathered-feed-fixture");
     let _ = std::fs::create_dir_all(&data_dir);
     let full = "content_site::publish::tests::emit_gathered_feed_fixture";
-    let out = Command::new(env!("CARGO"))
-        .args(["test", "--bin", "entity-browser", full, "--", "--ignored", "--exact"])
+    let out = fixture_cmd(full, &["--ignored", "--exact"])
         .env("ENTITY_DATA_DIR", &data_dir)
         .env("ENTITY_GATHER_OUT", &root)
         .output()?;
@@ -30804,8 +31131,7 @@ fn stage_published_feed_spa(
     let data_dir = std::env::temp_dir().join("entity-published-feed-fixture");
     let _ = std::fs::create_dir_all(&data_dir);
     let full = "content_site::publish::tests::emit_published_feed_fixture";
-    let out = Command::new(env!("CARGO"))
-        .args(["test", "--bin", "entity-browser", full, "--", "--ignored", "--exact"])
+    let out = fixture_cmd(full, &["--ignored", "--exact"])
         .env("ENTITY_DATA_DIR", &data_dir)
         .env("ENTITY_PUBLISHED_FEED_OUT", &root)
         .output()?;
@@ -31550,8 +31876,7 @@ fn stage_registry_walk_spa(
     let data_dir = std::env::temp_dir().join("entity-registry-walk-fixture");
     let _ = std::fs::create_dir_all(&data_dir);
     let full = "content_site::registry_publish::tests::emit_registry_walk_fixture";
-    let out = Command::new(env!("CARGO"))
-        .args(["test", "--bin", "entity-browser", full, "--", "--ignored", "--exact"])
+    let out = fixture_cmd(full, &["--ignored", "--exact"])
         .env("ENTITY_DATA_DIR", &data_dir)
         .env("ENTITY_REGISTRY_WALK_OUT", &root)
         .output()?;

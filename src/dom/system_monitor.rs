@@ -273,9 +273,9 @@ fn worker_lines(p: &Element, w: &crate::monitor::save::WorkerMemory) {
     );
     line(
         p,
-        &t("monitor.store_on_disk", &[("n", &w.held_large_count.to_string()), ("bytes", &bytes(w.held_large_bytes as f64))]),
+        &t("monitor.store_on_disk", &[("n", &w.held_count.to_string()), ("bytes", &bytes(w.held_bytes as f64))]),
         Source::Counted,
-        Some(("monitor-worker-store-on-disk", w.held_large_bytes.to_string())),
+        Some(("monitor-worker-store-on-disk", w.held_bytes.to_string())),
     );
     line(
         p,
@@ -322,15 +322,9 @@ fn store_lines(
     );
     line(
         p,
-        &t("monitor.store_resident_large", &[("bytes", &bytes(h.resident_large_bytes as f64))]),
+        &t("monitor.store_on_disk", &[("n", &h.held_count.to_string()), ("bytes", &bytes(h.held_bytes as f64))]),
         Source::Counted,
-        Some(("monitor-store-resident-large", h.resident_large_bytes.to_string())),
-    );
-    line(
-        p,
-        &t("monitor.store_on_disk", &[("n", &h.held_large_count.to_string()), ("bytes", &bytes(h.held_large_bytes as f64))]),
-        Source::Counted,
-        Some(("monitor-store-on-disk", h.held_large_bytes.to_string())),
+        Some(("monitor-store-on-disk", h.held_bytes.to_string())),
     );
     line(
         p,
@@ -338,14 +332,6 @@ fn store_lines(
         Source::Counted,
         Some(("monitor-store-cache", h.cache_bytes.to_string())),
     );
-    if h.sync_large_gets > 0 {
-        line(
-            p,
-            &t("monitor.store_sync_reads", &[("n", &h.sync_large_gets.to_string())]),
-            Source::Counted,
-            Some(("monitor-store-sync-reads", h.sync_large_gets.to_string())),
-        );
-    }
     if h.disk_read_errors > 0 {
         line(
             p,

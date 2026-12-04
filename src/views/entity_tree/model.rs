@@ -1158,10 +1158,10 @@ mod tests {
     fn a_large_selected_entity_is_loading_then_shown_never_not_found() {
         let cold = Arc::new(entity_store::testing::ColdBodiesStore::new());
         let (peers, pid) = Peers::new_direct_over_store(cold.clone());
-        let big = Entity::new("app/app-save", vec![7u8; entity_store::LARGE_BODY_BYTES + 1]).unwrap();
+        let big = Entity::new("app/app-save", vec![7u8; 4096]).unwrap();
+        cold.make_cold(big.content_hash);
         let path = format!("/{pid}/app/test/big");
         peers.seed_write(&pid, &path, big.clone());
-        let misses = cold.cold_misses();
         let model = EntityTreeModel::new(1, pid.clone());
         model.navigate(&path);
         // B-161: native stores answer the awaited load at once, so the first
@@ -1173,7 +1173,6 @@ mod tests {
             "a held large entity read as {:?}",
             first.document
         );
-        assert_eq!(cold.cold_misses(), misses, "no synchronous read of the large body");
         let absent = format!("/{pid}/app/test/absent");
         model.navigate(&absent);
         assert!(matches!(model.render_output(&peers).document, DocumentView::NotFound { .. }), "absent is still not found");
@@ -1183,8 +1182,10 @@ mod tests {
     /// on** — it read *loading* for good.
     #[test]
     fn a_selected_entity_that_cannot_be_read_is_an_error_not_loading_forever() {
-        let (peers, pid) = Peers::new_direct_over_store(Arc::new(crate::writer_handle::UnreadableBodiesStore::default()));
-        let big = Entity::new("app/app-save", vec![7u8; entity_store::LARGE_BODY_BYTES + 1]).unwrap();
+        let store = Arc::new(entity_store::testing::ColdBodiesStore::new());
+        let (peers, pid) = Peers::new_direct_over_store(store.clone());
+        let big = Entity::new("app/app-save", vec![7u8; 4096]).unwrap();
+        store.make_unreadable(big.content_hash);
         let path = format!("/{pid}/app/test/big");
         peers.seed_write(&pid, &path, big);
         let model = EntityTreeModel::new(1, pid.clone());

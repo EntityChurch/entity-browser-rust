@@ -26,8 +26,9 @@ The only previously-accurate description lived in code
   primary_peer_id }`. `Sdk = Direct(PeerManager) | Worker(WorkerPeerStore)`
   (`Worker` is `cfg(wasm32)`).
 - **Slot 0** is the boot/primary SDK. Its arm is decided once at
-  boot: `new_direct` (native, plain `make wasm`, Tauri Linux,
-  tests) or `new_worker` (browser worker boot) — and can **fall back
+  boot: `new_direct` (**the default** — the browser and Tauri on a
+  durable main-thread IndexedDB store; also native and tests) or
+  `new_worker` (`?worker=1`, opt-in, on OPFS) — and can **fall back
   Direct** if the primary's worker bootstrap fails (e.g. OPFS lock →
   `NoModificationAllowedError`).
 - Each `BackendMemory` / `BackendOpfs` peer spawns its **own
@@ -40,9 +41,11 @@ The only previously-accurate description lived in code
   "the app runs in one of two arms" mental model is false.
 
 `PeerMode` (`src/peer_mode.rs`) = `Frontend` (main thread, in-mem) /
+`FrontendIdb` (main thread, per-peer IndexedDB, durable; Direct only) /
 `BackendMemory` (worker, in-mem) / `BackendOpfs` (worker, OPFS).
 `PeerMode` does **not** 1:1 map to an arm: Backend* ⇒ always Worker
-(own slot); Frontend ⇒ boot SDK's arm (Direct *or* Worker).
+(own slot); Frontend* ⇒ boot SDK's arm (Direct *or* Worker; `FrontendIdb`
+is Direct only).
 
 ## 2. What is sound
 

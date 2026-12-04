@@ -1762,7 +1762,26 @@ pub fn now_epoch_ms() -> u64 {
 /// subscription (every window is open and two subscribe the whole tree), so a
 /// surface reading this owes a lone-window test.
 pub fn read_own_shares(peers: &crate::peers::Peers, peer_id: &str) -> Vec<Share> {
+    read_own_shares_settled_or_not(peers, peer_id).0
+}
+
+/// [`read_own_shares`], or `None` while **any** share is held and not read yet
+/// (`B-161`). ⛔ Anything that AUTHORS from the share set asks this: a share
+/// left out of the set is a grant the policy no longer carries, so authoring
+/// from a partial set **revokes** the shares that had not loaded. Since core
+/// step 5 (e) every share body is cold after a boot, so the first pass is
+/// partial whenever more than one share exists.
+pub fn read_own_shares_settled(peers: &crate::peers::Peers, peer_id: &str) -> Option<Vec<Share>> {
+    match read_own_shares_settled_or_not(peers, peer_id) {
+        (shares, true) => Some(shares),
+        (_, false) => None,
+    }
+}
+
+/// The share set, and whether every share in the listing was read.
+fn read_own_shares_settled_or_not(peers: &crate::peers::Peers, peer_id: &str) -> (Vec<Share>, bool) {
     let prefix = crate::app_paths::shares_prefix(crate::app_paths::APP_ID, peer_id);
+    let mut settled = true;
     let mut out: Vec<Share> = peers
         .tree_listing(peer_id, &prefix)
         .into_iter()
@@ -1771,7 +1790,14 @@ pub fn read_own_shares(peers: &crate::peers::Peers, peer_id: &str) -> Vec<Share>
             if id.is_empty() || id.contains('/') {
                 return None; // one level; defensive — it never nests today
             }
-            let entity = peers.get_entity(peer_id, &entry.path)?;
+            let entity = match peers.read_for_write(peer_id, &entry.path) {
+                crate::peers::WriteBase::Here(e) => e,
+                crate::peers::WriteBase::Absent => return None, // unbound since the listing
+                crate::peers::WriteBase::NotYet => {
+                    settled = false;
+                    return None;
+                }
+            };
             // The publisher is the namespace we just read, which is what makes
             // it a fact rather than a claim (§4).
             match decode_share(&entity, peer_id) {
@@ -1796,7 +1822,7 @@ pub fn read_own_shares(peers: &crate::peers::Peers, peer_id: &str) -> Vec<Share>
         })
         .collect();
     out.sort_by(|a, b| a.title.cmp(&b.title).then(a.id().cmp(&b.id())));
-    out
+    (out, settled)
 }
 
 /// Publish a share: write its manifest. **That is all it does** — the grant is
@@ -2027,7 +2053,13 @@ impl ShareSync {
         if !self.watch.take_dirty() {
             return None;
         }
-        let shares = read_own_shares(peers, &self.peer_id);
+        // ⛔ B-161: never author from a partial set — it would revoke the
+        // shares that had not loaded. Stay dirty; the next pass finds them read.
+        let Some(shares) = read_own_shares_settled(peers, &self.peer_id) else {
+            tracing::debug!(peer = %self.peer_id, "share policy: a share is not read yet; not authoring");
+            self.watch.mark_dirty();
+            return None;
+        };
         let live: std::collections::BTreeSet<String> = shares
             .iter()
             .flat_map(|s| policy_keys(&s.audience))
@@ -2135,6 +2167,41 @@ impl ShareSync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ⛔⛔ `B-161`: the reconcile never authors from a partial share set. Two
+    /// shares, one held and not read yet (every share after a boot, since core
+    /// step 5 (e)): authoring then would leave the unread one's grant out of
+    /// the policy — a revocation nobody asked for. The first pass authors
+    /// nothing and stays dirty; once the body lands the pass sees both.
+    #[tokio::test]
+    async fn the_policy_is_never_authored_from_a_share_set_still_being_read() {
+        let store = std::sync::Arc::new(crate::writer_handle::tests::WaitsOnceStore::default());
+        let (peers, pid) = crate::peers::Peers::new_direct_over_store(store.clone());
+        let reader = "2KReaderOfTheSecondShareB161xxxxxxxxxxxxxxxxx";
+        let member = || vec![AudienceMember::direct(reader, 1)];
+        let read = Share::folder(&pid, "b161-read", "Read at once", member(), 1);
+        let cold = Share::folder(&pid, "b161-cold", "Still on disk", member(), 2);
+        let path_of = |s: &Share| crate::app_paths::share_path(crate::app_paths::APP_ID, &pid, &s.id());
+        let cold_entity = share_entity(&cold).unwrap();
+        store.keep_on_medium(cold_entity.content_hash);
+        peers.seed_write(&pid, &path_of(&read), share_entity(&read).unwrap());
+        peers.seed_write(&pid, &path_of(&cold), cold_entity);
+        let _ = read_own_shares(&peers, &pid); // the render's read: warms `read`
+        let mut sync = ShareSync::new(&peers, &pid);
+
+        assert!(read_own_shares_settled(&peers, &pid).is_none(), "fixture: one share is not read yet");
+        assert!(sync.plan(&peers).is_none(), "a partial set authors nothing");
+        // Wait for THIS read, not the process-wide generation: another test's
+        // read can advance that first.
+        for _ in 0..64 {
+            if read_own_shares_settled(&peers, &pid).is_some() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        let (shares, _, _) = sync.plan(&peers).expect("still dirty, and now settled");
+        assert_eq!(shares.len(), 2, "both shares are in the set the policy is authored from");
+    }
 
     const CREATED: u64 = 1_760_000_000_000;
     const ADDED: u64 = 1_760_000_000_001;

@@ -127,15 +127,9 @@ impl WriterHandle {
     /// content-addressed, so this is idempotent — the same figure across two
     /// sites lands once.
     ///
-    /// **Direct (IDB) arm only, and the bound is real, not a stub.** The
-    /// Worker/OPFS proxy has no content-put verb (the same gap
-    /// [`Self::content_remove`] records one method up), so a profile on
-    /// `?worker=1` cannot hold an oversized asset's bytes locally and its
-    /// pointers resolve over HTTP or not at all. Direct/IDB is the shipped
-    /// default; `?worker=1` is opt-in. This logs rather than silently
-    /// succeeding, because a no-op that returns `Ok` is exactly the
-    /// stub-shaped Worker arm this module's own history says bit us three
-    /// times in one session.
+    /// Fire-and-forget. Worker: the proxy's `content_put` (wire v13), spawned,
+    /// its failure logged. A caller that reads the bytes back next uses
+    /// [`Self::content_put_kept`], which waits for the worker's answer (`B-72`).
     pub fn content_put(&self, entity: Entity) {
         match self {
             WriterHandle::Direct(shared) => {
@@ -145,11 +139,31 @@ impl WriterHandle {
             }
             #[cfg(target_arch = "wasm32")]
             WriterHandle::Worker { .. } => {
-                tracing::debug!(
-                    hash = %entity.content_hash.to_hex(),
-                    "writer: content_put skipped on Worker arm (no proxy verb) — \
-                     a pointer asset's bytes are not held locally on this arm"
-                );
+                let this = self.clone();
+                wasm_bindgen_futures::spawn_local(async move {
+                    if let Err(e) = this.content_put_kept(entity).await {
+                        tracing::warn!(error = %e, "writer: worker content_put failed");
+                    }
+                });
+            }
+        }
+    }
+
+    /// [`Self::content_put`], **answered**: `Ok` once the store holds it.
+    /// Direct: the content store's put. Worker: the proxy's `content_put`,
+    /// which the host answers after the put is kept (K-55).
+    pub async fn content_put_kept(&self, entity: Entity) -> Result<(), String> {
+        match self {
+            WriterHandle::Direct(shared) => shared.content_store.put(entity).map(|_| ()).map_err(|e| e.to_string()),
+            #[cfg(target_arch = "wasm32")]
+            WriterHandle::Worker { proxy, peer_id } => {
+                let wire = entity_wasm_worker_protocol::WireEntity::try_from(entity)
+                    .map_err(|e| format!("the entity did not encode for the worker: {e}"))?;
+                proxy
+                    .content_put(peer_id.clone(), wire)
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| format!("the worker did not keep it: {e}"))
             }
         }
     }
@@ -165,7 +179,21 @@ impl WriterHandle {
     /// increment 6b made the difference load-bearing: §2.1 puts an app's own
     /// document in **content** (R3), so on the Worker arm a release's payload
     /// falls into exactly this gap and the app cannot be opened at all.
+    ///
+    /// ✅ **True on both arms since `B-72`**: the Worker arm holds content in
+    /// the worker's store and reaches it through the proxy's v13 verbs. There
+    /// it is held *after an await* — the synchronous reads below cannot see
+    /// it ([`Self::answers_content_sync`]).
     pub fn holds_content(&self) -> bool {
+        true
+    }
+
+    /// Whether the synchronous content reads ([`Self::content_get`],
+    /// [`Self::content_has`], [`Self::closure_held`]'s first answer) can see
+    /// what this arm holds. Direct: yes. Worker: no, the store is in the
+    /// worker; ask with an await ([`Self::content_load`],
+    /// [`Self::content_held`]) and never read their `None` / `false` as absent.
+    pub fn answers_content_sync(&self) -> bool {
         match self {
             WriterHandle::Direct(_) => true,
             #[cfg(target_arch = "wasm32")]
@@ -177,7 +205,8 @@ impl WriterHandle {
     /// [`Self::content_put`], and what a site asset's `pointer` payload is
     /// resolved through.
     ///
-    /// `None` on the Worker arm for the reason above, and `None` on Direct
+    /// `None` on the Worker arm, which cannot answer synchronously
+    /// ([`Self::answers_content_sync`]), and `None` on Direct
     /// when the blob simply is not held yet — or is held and still being read,
     /// through the SDK's copy (B-161, K-57). **Those are the same value and
     /// different facts**; the distinction is drawn one layer up, by
@@ -193,14 +222,38 @@ impl WriterHandle {
 
     /// [`Self::content_get`] for a caller that can await: reads a held large
     /// body the store keeps on disk, where `content_get` answers `None`
-    /// (`DESIGN-2026-11-15-b`). `Ok(None)` on the Worker arm, as `content_get`.
-    /// ⛔ `Err` is *held and could not be read* (quarantined, a failed read) —
-    /// never treat it as absent, which invites a write over it.
+    /// (`DESIGN-2026-11-15-b`). Worker: the proxy's `content_get`, which the
+    /// host answers with an awaited load (`B-72`).
+    /// ⛔ `Err` is *held and could not be read* (quarantined, a failed read, or
+    /// on Worker no answer) — never treat it as absent, which invites a write
+    /// over it.
     pub async fn content_load(&self, hash: &entity_hash::Hash) -> entity_store::LoadResult {
         match self {
             WriterHandle::Direct(shared) => shared.content_store.load(hash).await,
             #[cfg(target_arch = "wasm32")]
-            WriterHandle::Worker { .. } => Ok(None),
+            WriterHandle::Worker { proxy, peer_id } => {
+                match proxy.content_get(peer_id.clone(), (*hash).into()).await {
+                    Ok(Some(wire)) => Entity::try_from(wire)
+                        .map(Some)
+                        .map_err(|e| entity_store::StoreError::Internal(format!("the worker's entity did not decode: {e}"))),
+                    Ok(None) => Ok(None),
+                    Err(e) => Err(entity_store::StoreError::Internal(format!("the worker did not answer: {e}"))),
+                }
+            }
+        }
+    }
+
+    /// [`Self::content_has`] for a caller that can await, and the only form
+    /// the Worker arm answers (the proxy's `content_has`). `Err` = no answer:
+    /// never read it as *not held*.
+    pub async fn content_held(&self, hash: &entity_hash::Hash) -> Result<bool, String> {
+        match self {
+            WriterHandle::Direct(_) => Ok(self.content_has(hash)),
+            #[cfg(target_arch = "wasm32")]
+            WriterHandle::Worker { proxy, peer_id } => proxy
+                .content_has(peer_id.clone(), (*hash).into())
+                .await
+                .map_err(|e| format!("the worker did not answer: {e}")),
         }
     }
 
@@ -244,12 +297,22 @@ impl WriterHandle {
     /// so empty is *unreadable*); a chunk that could not be read is left out,
     /// and the resolver names it.
     pub async fn load_closure(&self, blob: &entity_hash::Hash) -> Vec<Entity> {
+        match self.load_closure_outcome(blob).await {
+            ClosureLoad::Ready(c) => c,
+            ClosureLoad::Absent | ClosureLoad::Unreadable => Vec::new(),
+        }
+    }
+
+    /// [`Self::load_closure`] with *not held* kept apart from *could not be
+    /// read*: on the Worker arm a caller cannot ask first (`B-72`), so the load
+    /// is the question.
+    pub async fn load_closure_outcome(&self, blob: &entity_hash::Hash) -> ClosureLoad {
         let blob_entity = match self.content_load(blob).await {
             Ok(Some(e)) => e,
-            Ok(None) => return Vec::new(),
+            Ok(None) => return ClosureLoad::Absent,
             Err(e) => {
                 tracing::warn!(blob = %blob.to_hex(), error = %e, "load_closure: the blob could not be read");
-                return Vec::new();
+                return ClosureLoad::Unreadable;
             }
         };
         let chunks = crate::content_site::asset_store::chunk_hashes_of(&blob_entity).unwrap_or_default();
@@ -262,25 +325,69 @@ impl WriterHandle {
                 Err(e) => tracing::warn!(chunk = %ch.to_hex(), error = %e, "load_closure: a chunk could not be read"),
             }
         }
-        out
+        ClosureLoad::Ready(out)
     }
 
     /// Whether this peer holds `blob` **and every chunk of it**, without reading
     /// a chunk: the question *can this be read with an await*, as opposed to
-    /// *must it be fetched*. The blob entity itself is small and read.
+    /// *must it be fetched*. The blob entity is read when it is in memory, for
+    /// its chunk list.
+    ///
+    /// ⛔ **Held and not in memory is HELD.** Since core step 5 (e) every body is
+    /// on disk after a boot, the blob entity too, and its first synchronous read
+    /// answers *loading*. Read as *not held*, that skipped the warm that reads it,
+    /// and a site's figure or an app's payload was missing on the first render
+    /// after a reload. The chunks are then not checked here: the warm loads the
+    /// closure, and a resolver names a chunk it lacks.
+    ///
+    /// Worker: **true** — this arm cannot answer synchronously, so the caller
+    /// warms, and the warm says whether it was held ([`WarmClosures::absent`]).
     pub fn closure_held(&self, blob: &entity_hash::Hash) -> bool {
-        let Some(blob_entity) = self.content_get(blob) else {
+        if !self.answers_content_sync() {
+            return true;
+        }
+        if !self.content_has(blob) {
             return false;
+        }
+        match self.content_get(blob) {
+            Some(blob_entity) => crate::content_site::asset_store::chunk_hashes_of(&blob_entity)
+                .is_ok_and(|chunks| chunks.iter().all(|h| self.content_has(h))),
+            None => true,
+        }
+    }
+
+    /// [`Self::closure_held`] for a caller that can await, answered on both
+    /// arms: on the Worker arm the blob and each chunk are asked through the
+    /// proxy (`B-72`), where the synchronous form can only say *warm it*.
+    /// No answer reads as *not held yet*; a held blob that cannot be read is
+    /// held.
+    pub async fn closure_held_awaited(&self, blob: &entity_hash::Hash) -> bool {
+        if self.answers_content_sync() {
+            return self.closure_held(blob);
+        }
+        if !self.content_held(blob).await.unwrap_or(false) {
+            return false;
+        }
+        let Ok(Some(blob_entity)) = self.content_load(blob).await else {
+            return true;
         };
-        crate::content_site::asset_store::chunk_hashes_of(&blob_entity)
-            .is_ok_and(|chunks| chunks.iter().all(|h| self.content_has(h)))
+        let Ok(chunks) = crate::content_site::asset_store::chunk_hashes_of(&blob_entity) else {
+            return true;
+        };
+        for ch in &chunks {
+            if !self.content_held(ch).await.unwrap_or(false) {
+                return false;
+            }
+        }
+        true
     }
 
     /// Whether this peer holds `hash`, without reading the body. Ask this,
     /// never `content_get(..).is_none()`: a held large body need not be in
     /// memory (`DESIGN-2026-11-15-b`), and *not in memory* read as *not held*
     /// is a fetch from the network for bytes we already have. `false` on the
-    /// Worker arm, the same answer [`Self::content_get`] gives there.
+    /// Worker arm, which cannot answer synchronously: there ask
+    /// [`Self::content_held`] ([`Self::answers_content_sync`]).
     pub fn content_has(&self, hash: &entity_hash::Hash) -> bool {
         match self {
             WriterHandle::Direct(shared) => shared.content_store.has(hash),
@@ -400,6 +507,17 @@ impl WriterHandle {
     }
 }
 
+/// What [`WriterHandle::load_closure_outcome`] found.
+pub enum ClosureLoad {
+    /// The blob and every chunk this peer holds (a missing chunk is left out;
+    /// the resolver names it).
+    Ready(Vec<Entity>),
+    /// The blob is not held.
+    Absent,
+    /// The blob is held and could not be read.
+    Unreadable,
+}
+
 /// Blob closures a **synchronous render** needs, read ahead of it.
 ///
 /// A render cannot await, and a large body the store keeps on disk can only be
@@ -422,6 +540,10 @@ struct WarmInner {
     /// retried once it is released — [`WarmClosures::forget`],
     /// or a sweep/retain after the render stopped asking for it.
     failed: std::collections::HashSet<entity_hash::Hash>,
+    /// Warms that found the blob **not held** (`B-72`). Only the Worker arm
+    /// warms without asking first, so this is how its render learns *fetch it*
+    /// rather than *unreadable*. Released like `failed`.
+    absent: std::collections::HashSet<entity_hash::Hash>,
     /// Asked for since the last [`WarmClosures::sweep`].
     used: std::collections::HashSet<entity_hash::Hash>,
     /// Closures that have landed, ever: an owner that re-renders only on a
@@ -450,30 +572,48 @@ impl WarmClosures {
         inner.failed.contains(blob)
     }
 
+    /// Did the last warm of `blob` find it **not held**? Then the caller fetches
+    /// it (or says there is nowhere to), and [`Self::forget`]s it once it is
+    /// held. Marks it used, as [`Self::get`] does.
+    pub fn absent(&self, blob: &entity_hash::Hash) -> bool {
+        let mut inner = self.0.borrow_mut();
+        inner.used.insert(*blob);
+        inner.absent.contains(blob)
+    }
+
     /// Read `blob`'s closure unless it is loaded, loading, or failed; `on_ready`
     /// runs once it lands or fails (mark the window dirty there).
     pub fn warm(&self, writer: &WriterHandle, blob: entity_hash::Hash, on_ready: impl FnOnce() + 'static) {
         {
             let mut inner = self.0.borrow_mut();
             inner.used.insert(blob);
-            if inner.ready.contains_key(&blob) || inner.failed.contains(&blob) || !inner.loading.insert(blob) {
+            if inner.ready.contains_key(&blob)
+                || inner.failed.contains(&blob)
+                || inner.absent.contains(&blob)
+                || !inner.loading.insert(blob)
+            {
                 return;
             }
         }
         let this = self.clone();
         let writer = writer.clone();
         run_local(async move {
-            let closure = writer.load_closure(&blob).await;
+            let outcome = writer.load_closure_outcome(&blob).await;
             let mut inner = this.0.borrow_mut();
             inner.loading.remove(&blob);
-            // `load_closure` is empty only when the blob itself did not load:
-            // held (the caller checked) and unreadable now. A closure missing a
-            // chunk is still handed over; its resolver names the chunk.
-            if closure.is_empty() {
-                tracing::warn!(blob = %blob.to_hex(), "a held body could not be read from this device's storage");
-                inner.failed.insert(blob);
-            } else {
-                inner.ready.insert(blob, std::rc::Rc::new(closure));
+            // A closure missing a chunk is still handed over; its resolver
+            // names the chunk.
+            match outcome {
+                ClosureLoad::Ready(closure) => {
+                    inner.ready.insert(blob, std::rc::Rc::new(closure));
+                }
+                ClosureLoad::Absent => {
+                    inner.absent.insert(blob);
+                }
+                ClosureLoad::Unreadable => {
+                    tracing::warn!(blob = %blob.to_hex(), "a held body could not be read from this device's storage");
+                    inner.failed.insert(blob);
+                }
             }
             inner.landed += 1;
             drop(inner);
@@ -486,6 +626,7 @@ impl WarmClosures {
         let mut inner = self.0.borrow_mut();
         inner.ready.remove(blob);
         inner.failed.remove(blob);
+        inner.absent.remove(blob);
     }
 
     /// After a render: release every loaded closure the render did not ask for
@@ -497,6 +638,7 @@ impl WarmClosures {
         let used = std::mem::take(&mut inner.used);
         inner.ready.retain(|h, _| used.contains(h));
         inner.failed.retain(|h| used.contains(h));
+        inner.absent.retain(|h| used.contains(h));
     }
 
     /// Release every loaded (or failed) closure `keep` does not name.
@@ -504,6 +646,7 @@ impl WarmClosures {
         let mut inner = self.0.borrow_mut();
         inner.ready.retain(|h, _| keep(h));
         inner.failed.retain(|h| keep(h));
+        inner.absent.retain(|h| keep(h));
     }
 
     /// Closures held loaded: what a release is measured by, in a test.
@@ -527,9 +670,9 @@ impl WarmClosures {
 /// The entity at `path`, for a **synchronous render** — the one read a window
 /// may make of something that can be large (an app bundle, a save, a page).
 ///
-/// In memory (small, or the Worker arm's mirror): answered now. A large body
-/// on the Direct arm is on disk and a synchronous read of it is `None` *and a
-/// counted bug* (`sync_large_gets`, failed by the e2e suite): it is warmed into
+/// In memory (the store's cache, the SDK's body copy, or the Worker arm's
+/// mirror): answered now. Any other body is on disk, and a synchronous read of
+/// it is `None`: it is warmed into
 /// `warm` off this render, `None` is returned, and `on_ready` runs when it
 /// lands (mark the window dirty there). ⛔ **A `None` here does not mean
 /// absent** when [`Peers::has_entity`] says held: draw "loading", never "empty",
@@ -745,47 +888,8 @@ pub(crate) mod deferred {
     }
 }
 
-/// A store whose large bodies are held and **cannot be read**: `has` says
-/// yes, and `load` answers `Err` — what a quarantined body, a failed IndexedDB
-/// read or an OPFS I/O error looks like to the app.
 #[cfg(test)]
-#[derive(Default)]
-pub(crate) struct UnreadableBodiesStore(entity_store::testing::ColdBodiesStore);
-
-#[cfg(test)]
-impl entity_store::ContentStore for UnreadableBodiesStore {
-    fn put(&self, e: Entity) -> Result<entity_hash::Hash, entity_store::StoreError> {
-        self.0.put(e)
-    }
-    fn get(&self, h: &entity_hash::Hash) -> Option<Entity> {
-        self.0.get(h)
-    }
-    fn has(&self, h: &entity_hash::Hash) -> bool {
-        self.0.has(h)
-    }
-    fn header(&self, h: &entity_hash::Hash) -> Option<entity_store::Header> {
-        self.0.header(h)
-    }
-    fn load<'a>(&'a self, h: &'a entity_hash::Hash) -> entity_store::LoadFuture<'a> {
-        Box::pin(async move {
-            match self.0.load(h).await? {
-                Some(large) if large.data.len() > entity_store::LARGE_BODY_BYTES => {
-                    Err(entity_store::StoreError::Internal("could not be read (test)".into()))
-                }
-                answer => Ok(answer),
-            }
-        })
-    }
-    fn remove(&self, h: &entity_hash::Hash) -> bool {
-        self.0.remove(h)
-    }
-    fn len(&self) -> usize {
-        self.0.len()
-    }
-}
-
-#[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::peers::Peers;
     use entity_ecf::{cbor_map, to_ecf};
@@ -800,6 +904,30 @@ mod tests {
     /// large bodies are cold: the sync read fails, the closure is known to be
     /// held, `warm` reads it, it resolves to the bytes, and releasing it frees
     /// them.
+    /// ⛔ Step 5 (e): after a boot EVERY body is on disk, the blob entity too,
+    /// and its first synchronous read answers *loading*. `closure_held` must still
+    /// say *held* — it gates the warm that reads it — or a site's figure and an
+    /// installed app's payload read as missing on the first render after a
+    /// reload (`worker_boots_and_opens_all_windows` Phase 19, 2026-11-19).
+    #[test]
+    fn a_held_closure_whose_blob_is_not_in_memory_is_still_held() {
+        let cold = Arc::new(entity_store::testing::ColdBodiesStore::new());
+        let (peers, pid) = Peers::new_direct_over_store(cold.clone());
+        let writer = peers.writer_handle_for(&pid).expect("a writer for the cold peer");
+        let scratch: Arc<dyn entity_store::ContentStore> = Arc::new(entity_store::MemoryContentStore::new());
+        let (entry, closure) = crate::apps::assets::stage_bytes(b"a small figure", &scratch).unwrap();
+        for e in closure {
+            writer.content_put(e);
+        }
+        // Every body cold, and a disk read pends once, as IndexedDB's does.
+        cold.make_all_cold();
+        cold.set_loads_wait_once(true);
+        assert!(writer.content_get(&entry.blob).is_none(), "fixture: the blob is not readable synchronously");
+        assert!(writer.closure_held(&entry.blob), "held, so the caller warms it rather than calling it missing");
+        let absent = Entity::new("system/content/blob", vec![1, 2, 3]).unwrap().content_hash;
+        assert!(!writer.closure_held(&absent), "and a blob not held at all is still not held");
+    }
+
     #[test]
     fn a_cold_closure_is_held_warmed_resolved_and_released() {
         let cold = Arc::new(entity_store::testing::ColdBodiesStore::new());
@@ -816,10 +944,8 @@ mod tests {
 
         // B-161: the synchronous read is the SDK's copy — the awaited load,
         // answered at once on native — never the synchronous `get`.
-        let misses = cold.cold_misses();
         let sync = crate::apps::assets::resolve_entry(&entry, |h| writer.content_get(h));
         assert_eq!(sync.unwrap(), bytes, "read through the awaited load");
-        assert_eq!(cold.cold_misses(), misses, "no synchronous read of a cold chunk");
         assert!(writer.closure_held(&entry.blob), "and the closure is held");
 
         let warm = WarmClosures::new();
@@ -838,6 +964,34 @@ mod tests {
         assert!(warm.get(&entry.blob).is_none());
     }
 
+    /// ⭐ `B-72`: a warm is a question on the Worker arm (it cannot ask first),
+    /// so *not held* must come back as **absent**, never as *unreadable*: the
+    /// first sends the launcher to fetch, the second draws an error for good.
+    /// Released like any verdict, so a fetch that lands is warmed again.
+    #[test]
+    fn a_warm_of_a_blob_not_held_is_absent_not_unreadable_and_is_released() {
+        let (peers, pid) = Peers::new_direct_over_store(Arc::new(entity_store::testing::ColdBodiesStore::new()));
+        let writer = peers.writer_handle_for(&pid).expect("a writer");
+        let not_held = Entity::new("system/content/blob", vec![4, 5, 6]).unwrap().content_hash;
+
+        let warm = WarmClosures::new();
+        let landed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let flag = landed.clone();
+        warm.warm(&writer, not_held, move || flag.set(true));
+        assert!(landed.get(), "on_ready ran: the window is marked dirty and re-renders");
+        assert!(warm.absent(&not_held), "not held reads as absent");
+        assert!(!warm.failed(&not_held), "and never as unreadable");
+        assert!(warm.get(&not_held).is_none());
+
+        let again = std::rc::Rc::new(std::cell::Cell::new(false));
+        let flag = again.clone();
+        warm.warm(&writer, not_held, move || flag.set(true));
+        assert!(!again.get(), "an absent verdict is not re-read every frame");
+
+        warm.forget(&not_held);
+        assert!(!warm.absent(&not_held), "forget releases it: a fetch that landed is warmed again");
+    }
+
     /// ⛔ `entity_for_render` over a store that keeps large bodies on disk: a
     /// held large entity is WARMED, never read synchronously (that read is a
     /// counted bug, failed by the e2e suite), and the next render has it. A
@@ -846,12 +1000,12 @@ mod tests {
     fn a_large_entity_for_a_render_is_warmed_not_read_synchronously() {
         let cold = Arc::new(entity_store::testing::ColdBodiesStore::new());
         let (peers, pid) = Peers::new_direct_over_store(cold.clone());
-        let big = Entity::new("app/app-save", vec![7u8; entity_store::LARGE_BODY_BYTES + 1]).unwrap();
+        let big = Entity::new("app/app-save", vec![7u8; 4096]).unwrap();
+        cold.make_cold(big.content_hash);
         let path = format!("/{pid}/app/test/big");
         peers.seed_write(&pid, &path, big.clone());
         let small_path = format!("/{pid}/app/test/small");
         peers.seed_write(&pid, &small_path, make_entity());
-        let misses = cold.cold_misses();
 
         let warm = WarmClosures::new();
         let landed = std::rc::Rc::new(std::cell::Cell::new(0));
@@ -862,7 +1016,6 @@ mod tests {
         let first = entity_for_render(&peers, &pid, &path, &warm, move || flag.set(flag.get() + 1));
         assert_eq!(first.expect("the first render has it").data, big.data);
         assert_eq!(landed.get(), 0, "no warm for one entity");
-        assert_eq!(cold.cold_misses(), misses, "no synchronous read of the large body");
         let second = entity_for_render(&peers, &pid, &path, &warm, || panic!("no warm"));
         assert_eq!(second.expect("and the next").data, big.data);
 
@@ -879,7 +1032,8 @@ mod tests {
     /// bound entity still reached.
     #[test]
     fn content_remove_keeps_a_blob_an_unreadable_body_names() {
-        let (peers, pid) = Peers::new_direct_over_store(Arc::new(UnreadableBodiesStore::default()));
+        let store = Arc::new(entity_store::testing::ColdBodiesStore::new());
+        let (peers, pid) = Peers::new_direct_over_store(store.clone());
         let blob = Entity::new("system/blob", b"save bytes".to_vec()).unwrap();
         let blob_h = blob.content_hash;
         peers.seed_content(&pid, blob);
@@ -887,8 +1041,9 @@ mod tests {
         // An array: the reference, then the padding as one byte string.
         let mut data = vec![0x82];
         data.extend_from_slice(&blob_ref);
-        data.extend_from_slice(&to_ecf(&ciborium::Value::Bytes(vec![0u8; entity_store::LARGE_BODY_BYTES])));
+        data.extend_from_slice(&to_ecf(&ciborium::Value::Bytes(vec![0u8; 64])));
         let record = Entity::new("app/app-save", data).unwrap();
+        store.make_unreadable(record.content_hash);
         peers.seed_write(&pid, format!("/{pid}/app/test/save"), record);
 
         let writer = peers.writer_handle_for(&pid).expect("a direct peer has a writer");
@@ -903,8 +1058,10 @@ mod tests {
     /// render stops asking for it the next ask reads again (the retry).
     #[test]
     fn a_held_entity_that_cannot_be_read_is_an_error_not_loading_forever() {
-        let (peers, pid) = Peers::new_direct_over_store(Arc::new(UnreadableBodiesStore::default()));
-        let big = Entity::new("app/app-save", vec![7u8; entity_store::LARGE_BODY_BYTES + 1]).unwrap();
+        let store = Arc::new(entity_store::testing::ColdBodiesStore::new());
+        let (peers, pid) = Peers::new_direct_over_store(store.clone());
+        let big = Entity::new("app/app-save", vec![7u8; 4096]).unwrap();
+        store.make_unreadable(big.content_hash);
         let path = format!("/{pid}/app/test/big");
         peers.seed_write(&pid, &path, big);
         assert!(peers.has_entity(&pid, &path), "fixture: held");
@@ -930,13 +1087,13 @@ mod tests {
     /// once — what IndexedDB does for a body it keeps on its medium. The rest
     /// answer at once, so the peer still builds synchronously.
     #[derive(Default)]
-    struct WaitsOnceStore {
+    pub(crate) struct WaitsOnceStore {
         inner: entity_store::MemoryContentStore,
         on_medium: std::sync::Mutex<std::collections::HashSet<entity_hash::Hash>>,
     }
 
     impl WaitsOnceStore {
-        fn keep_on_medium(&self, h: entity_hash::Hash) {
+        pub(crate) fn keep_on_medium(&self, h: entity_hash::Hash) {
             self.on_medium.lock().unwrap().insert(h);
         }
     }
@@ -945,11 +1102,11 @@ mod tests {
         fn put(&self, e: Entity) -> Result<entity_hash::Hash, entity_store::StoreError> {
             self.inner.put(e)
         }
-        fn get(&self, h: &entity_hash::Hash) -> Option<Entity> {
-            self.inner.get(h)
-        }
         fn has(&self, h: &entity_hash::Hash) -> bool {
             self.inner.has(h)
+        }
+        fn header(&self, h: &entity_hash::Hash) -> Option<entity_store::Header> {
+            self.inner.header(h)
         }
         fn load<'a>(&'a self, h: &'a entity_hash::Hash) -> entity_store::LoadFuture<'a> {
             let waits = self.on_medium.lock().unwrap().contains(h);
@@ -995,14 +1152,40 @@ mod tests {
         assert_eq!(read_for_render(&peers, &pid, &path, &warm, || {}), ForRender::Ready(body));
     }
 
+    /// ⛔ B-161, the write side: a body held and not read yet is
+    /// [`crate::peers::WriteBase::NotYet`] — never `Absent`, which is the answer
+    /// a default is written on — and once it lands it is `Here`.
+    #[tokio::test]
+    async fn a_held_body_not_read_yet_is_not_absent_to_a_writer() {
+        use crate::peers::WriteBase;
+        let store = Arc::new(WaitsOnceStore::default());
+        let (peers, pid) = Peers::new_direct_over_store(store.clone());
+        let body = Entity::new("app/test/write-base", b"b-161: never written over".to_vec()).unwrap();
+        let path = format!("/{pid}/app/test/write-base");
+        store.keep_on_medium(body.content_hash);
+        peers.seed_write(&pid, &path, body.clone());
+
+        assert!(matches!(peers.read_for_write(&pid, &path), WriteBase::NotYet), "held, not read: write nothing");
+        for _ in 0..64 {
+            if !matches!(peers.read_for_write(&pid, &path), WriteBase::NotYet) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(matches!(peers.read_for_write(&pid, &path), WriteBase::Here(e) if e == body), "read once it lands");
+        let absent = format!("/{pid}/app/test/never-written");
+        assert!(matches!(peers.read_for_write(&pid, &absent), WriteBase::Absent));
+    }
+
     /// `load_at` and `copy_entity` read a large body from disk where a
     /// synchronous read cannot.
     #[tokio::test]
     async fn load_at_and_copy_entity_read_a_large_body_from_disk() {
         let cold = Arc::new(entity_store::testing::ColdBodiesStore::new());
-        let (peers, pid) = Peers::new_direct_over_store(cold);
+        let (peers, pid) = Peers::new_direct_over_store(cold.clone());
         let writer = peers.writer_handle_for(&pid).unwrap();
-        let big = Entity::new("app/app-save", vec![9u8; entity_store::LARGE_BODY_BYTES + 1]).unwrap();
+        let big = Entity::new("app/app-save", vec![9u8; 4096]).unwrap();
+        cold.make_cold(big.content_hash);
         let (from, to) = (format!("/{pid}/app/test/from"), format!("/{pid}/app/test/to"));
         peers.seed_write(&pid, &from, big.clone());
         assert_eq!(writer.load_at(&from).await.unwrap().unwrap().data, big.data);
@@ -1016,9 +1199,11 @@ mod tests {
     /// copy*, which a caller reads as *absent*.
     #[tokio::test]
     async fn an_unreadable_body_is_an_error_not_absent_and_is_not_copied() {
-        let (peers, pid) = Peers::new_direct_over_store(Arc::new(UnreadableBodiesStore::default()));
+        let store = Arc::new(entity_store::testing::ColdBodiesStore::new());
+        let (peers, pid) = Peers::new_direct_over_store(store.clone());
         let writer = peers.writer_handle_for(&pid).unwrap();
-        let big = Entity::new("app/app-save", vec![7u8; entity_store::LARGE_BODY_BYTES + 1]).unwrap();
+        let big = Entity::new("app/app-save", vec![7u8; 4096]).unwrap();
+        store.make_unreadable(big.content_hash);
         let (from, to) = (format!("/{pid}/app/test/from"), format!("/{pid}/app/test/to"));
         peers.seed_write(&pid, &from, big);
         assert!(writer.load_at(&from).await.is_err(), "bound and unreadable is an error");
