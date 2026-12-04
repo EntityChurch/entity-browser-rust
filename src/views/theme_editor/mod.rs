@@ -33,7 +33,9 @@ pub struct ThemeEditorWindow {
 impl ThemeEditorWindow {
     pub fn new(window_id: WindowId, peer_id: String) -> Self {
         let model = ThemeEditorModel::new(window_id, peer_id.clone());
-        Self { window_id, peer_id, model, watch: WindowWatch::new() }
+        let watch = WindowWatch::new();
+        model.set_wake(watch.flag());
+        Self { window_id, peer_id, model, watch }
     }
 
     pub fn window_type() -> WindowType {

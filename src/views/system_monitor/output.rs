@@ -69,6 +69,8 @@ pub struct Probes {
     /// Bytes our code holds right now (the allocator's own count), and the
     /// ceiling the binary was linked with (`B-153`).
     pub wasm_in_use: Option<f64>,
+    /// The most ever in use at once since load ([`crate::monitor::alloc::peak_in_use_bytes`]).
+    pub wasm_peak_in_use: Option<f64>,
     pub wasm_ceiling: Option<f64>,
     /// The app-wide save watcher's last snapshot (`storage_durability`).
     pub save: Option<crate::monitor::save::SaveHealth>,

@@ -697,6 +697,11 @@ pub enum ComposeNotice {
     Refused,
     /// §7.5's sentence. **Unpublication, never deletion.**
     Removed,
+    /// `Posted` or `Removed`, not on disk yet (`DESIGN-2026-11-16-b` §1b) —
+    /// drawn in their place until it is.
+    Saving,
+    /// The disk refused; the write is held and retried.
+    NotSavedYet,
 }
 
 impl ComposeNotice {
@@ -710,6 +715,8 @@ impl ComposeNotice {
             ComposeNotice::NotOurPeer => "feed.compose.not_our_peer",
             ComposeNotice::Refused => "feed.compose.refused",
             ComposeNotice::Removed => crate::feed_compose::RemovalMeaning::COPY_KEY,
+            ComposeNotice::Saving => "save.saving",
+            ComposeNotice::NotSavedYet => "save.not_yet",
         }
     }
 }

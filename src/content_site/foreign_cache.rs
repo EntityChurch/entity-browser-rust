@@ -386,8 +386,12 @@ pub async fn ensure_content_entity(
 ) -> Result<Entity, PollError> {
     // `load`: a held entity may be a large one kept on disk, which a
     // synchronous read answers `None`, and that would refetch it.
-    if let Some(held) = writer.content_load(hash).await {
-        return Ok(held);
+    match writer.content_load(hash).await {
+        Ok(Some(held)) => return Ok(held),
+        Ok(None) => {}
+        // Held and unreadable (quarantined): fetch it again — the put of a
+        // verified copy is what repairs it (`DESIGN-2026-11-16-b` §1).
+        Err(e) => tracing::warn!(%hash, error = %e, "foreign cache: the held copy could not be read — fetching it again"),
     }
     let entity = http_poll::fetch_content(src, origin, hash).await?;
     writer.content_put(entity.clone());

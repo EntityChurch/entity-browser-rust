@@ -200,13 +200,12 @@ impl GridCard {
     }
 }
 
-/// ⭐ **The search box over the grid** (`B-146` §6) — what it holds, and
-/// whether the rebuild being drawn was a keystroke in it (so it gets its focus
-/// back; Files' rule).
+/// ⭐ **The search box over the grid** (`B-146` §6) — what it holds. Its
+/// focus survives the keystroke's rebuild through `util::capture_focus`, as
+/// every draft-tracked field's does.
 #[derive(Debug, Clone, Copy)]
 pub struct SearchBox<'a> {
     pub query: &'a str,
-    pub typing: bool,
 }
 
 /// ⭐ **The toggle that lists `maturity:debug` apps** (`B-146` §5) — drawn only
@@ -372,11 +371,10 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
     // unreachable from the only surface that manages it.
     // ⭐ The search box first — it is the control a person reaches for when
     // the grid is long, and it narrows what every chip below counts.
-    let search_input = search.map(|s| {
-        let (row, input) = search_row(ctx, s.query);
+    if let Some(s) = search {
+        let (row, _input) = search_row(ctx, s.query);
         util::append(&wrap, &row);
-        (input, s.typing)
-    });
+    }
     util::append(&wrap, &controls_row(ctx, chips, filter, chrome, debug));
     if publishers.len() >= 2 {
         util::append(&wrap, &publisher_row(ctx, publishers, publisher_filter));
@@ -388,7 +386,6 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
         util::set_text(&hint, empty_msg);
         util::append(&wrap, &hint);
         util::append(container, &wrap);
-        refocus(search_input);
         return;
     }
 
@@ -541,7 +538,6 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
         util::append(&wrap, &grid);
     }
     util::append(container, &wrap);
-    refocus(search_input);
 }
 
 /// The search row: one draft-tracked box (`components::text_input`) whose
@@ -575,18 +571,6 @@ fn search_row(ctx: &DomCtx, query: &str) -> (Element, Element) {
     }
     util::append(&row, &input);
     (row, input)
-}
-
-/// A rebuild replaces the box; the one the person is typing in gets its focus
-/// back with the cursor at the end, or every keystroke would end the typing.
-fn refocus(search: Option<(Element, bool)>) {
-    if let Some((input, true)) = search {
-        if let Ok(input) = input.dyn_into::<web_sys::HtmlInputElement>() {
-            let _ = input.focus();
-            let end = input.value().chars().count() as u32;
-            let _ = input.set_selection_range(end, end);
-        }
-    }
 }
 
 /// **The player's place, when the app a person picked cannot be run** — with

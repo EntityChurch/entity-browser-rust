@@ -435,6 +435,7 @@ files.err_gone d54b25af9fa21516 translated
 files.err_into_itself 9818e3186c3691a0 translated
 files.err_not_folder fb31a9c149c4229f translated
 files.err_other 9b7d8a536c24bd35 translated
+files.export_no_room d8ba29424261fbf8 translated
 files.export_tar 7fd612ce7f53bd7f translated
 files.export_zip 15f8b458e0ada410 translated
 files.exported fd26c54b2158d0d7 translated
@@ -701,10 +702,10 @@ monitor.store_cache 2032f88615359899 translated
 monitor.store_failing 074823b6f01b022d translated
 monitor.store_full 1fafe7dec9c0d14a translated
 monitor.store_in_worker 073dab42755ef4e5 translated
-monitor.store_index_stopped 21c5ef7a25ea5b5a translated
-monitor.store_index_unavailable ff53eee8bea95fa6 translated
+monitor.store_index_unavailable 6519544f71bb7b61 translated
 monitor.store_on_disk c75b4a1463a6d9fa translated
 monitor.store_pending 68a75e6301ad4718 translated
+monitor.store_quarantined dec79a6bd5bf9dd5 translated
 monitor.store_read_errors 8d032daa0583a635 translated
 monitor.store_resident d80754d89f3efad9 translated
 monitor.store_resident_large 11f0075bfd37ca25 translated
@@ -714,6 +715,7 @@ monitor.timers 234bd8b9fbf77be6 translated
 monitor.wasm 34ea169b3c20a0a0 translated
 monitor.wasm_explain 3ee97f273df995ab translated
 monitor.wasm_in_use d5259631898941be translated
+monitor.wasm_peak 2a194c02b9b002ef translated
 monitor.window_fetched 310ef96e83041231 translated
 monitor.window_number 8433f0b4ff50bccf translated
 monitor.windows dc7ed73f8d7055ba translated
@@ -832,6 +834,9 @@ peers.scan_qr 9a178dded9381b15 translated
 peers.show_qr 66f86e35a3da5702 translated
 peers.start b579218ff559b062 translated
 peers.stop ca008aa81c64a99a translated
+profile.newer.body eeff6f648f8bd40b translated
+profile.newer.detail 7231d38674f8e31b translated
+profile.newer.title 9a21e5e32b607cff translated
 programs.display_waiting a753ee9eed6ca6bc translated
 programs.empty ad3cfd22a0e401e6 translated
 programs.install 4ca43b2bee476ed4 translated
@@ -908,6 +913,9 @@ registry.this_origin 8c3b93916d92cbab translated
 registry.truncated 249f0f24f3a03152 translated
 registry.unpin_btn 9d6311c5a8976b3a translated
 registry.walking c9964dce9ec302d3 translated
+save.not_yet 0d9c4e638e4b15c5 translated
+save.refused a4a1e367831cf09a translated
+save.saving 2bf17aa5aece7e30 translated
 saves.backed_up d536d434f75bc376 translated
 saves.backup 352252e2dad370cf translated
 saves.backup_dropped 25038d25925e14eb translated
@@ -918,10 +926,12 @@ saves.err_no_peer 1190388684d6ca8d translated
 saves.err_no_save 682cbdea3038894b translated
 saves.err_offer 3bb27c1579820833 translated
 saves.err_scan 8edbe87ba3fbaa80 translated
+saves.err_unreadable 10b72f1a6e2619a1 translated
 saves.file_heading 1d0b4d15155216c7 translated
 saves.file_hint eabbe18869604d1e translated
 saves.import 977b39ae2fa8188f translated
 saves.import_heading 283ce5cee0020cf6 translated
+saves.import_kept_unreadable 68284ea8c61544e2 translated
 saves.import_unattributed 93980c58db585672 stale
 saves.imported fd12bc1eff5d41a0 translated
 saves.imported_replacing 926737568ae681ac translated
@@ -988,6 +998,7 @@ settings.site_appearance.hint 60ea9c6f4fbe729d translated
 settings.site_surface 793ecabf15443f33 translated
 settings.status_gauges 3c595d2ec157ef66 translated
 settings.status_gauges.hint 7bdc4ade69e33df6 translated
+settings.storage 06bac8b3ce704af4 translated
 settings.theme 144afde8de5741b6 translated
 settings.tile_preset d6df2eda5a49471c translated
 settings.tile_preset.columns 8c4bb86c138634ea translated
@@ -996,6 +1007,11 @@ settings.tile_preset.hint bb7caaa59063ccbb translated
 settings.tile_preset.hint_dormant 322a72f10f17587d translated
 settings.tile_preset.main_left 5b02005b57910afb translated
 settings.tile_preset.rows 84be7efcf58dcd06 translated
+settings.unsaved_limit 2e360a3054edda5b translated
+settings.unsaved_limit.counts 8482d5e1425acf1c translated
+settings.unsaved_limit.hint c5daa53cce6d622c translated
+settings.unsaved_limit.in_force f9ee72bfae54f659 translated
+settings.unsaved_limit.off acd5609aad3c3d68 translated
 settings.windowing_mode c35a5aaa561b80c5 translated
 settings.windowing_mode.desks 3d1bcaeed15fed89 translated
 settings.windowing_mode.desks_desc 5977b95f2696624a translated
@@ -1111,6 +1127,7 @@ siteeditor.unsaved 2a1600544c0f202d translated
 siteeditor.wont_render 978de2087c4be1d7 translated
 siteeditor.your_sites 1e96e3763c492c80 translated
 state.loading 3f0aa4770d6fc6ad translated
+state.unreadable 5ca72db40e3a1e0e translated
 status.copied 57d03c457d43cad4 translated
 status.granted 9da8b0c65a629d4f translated
 status.loading 3f0aa4770d6fc6ad translated

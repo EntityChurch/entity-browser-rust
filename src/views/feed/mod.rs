@@ -57,12 +57,10 @@ pub struct FeedWindow {
 
 impl FeedWindow {
     pub fn new(window_id: WindowId, peer_id: &str, repaint: crate::content_site::resolver::RepaintCell) -> Self {
-        Self {
-            model: FeedModel::new(window_id, repaint),
-            watch: WindowWatch::new(),
-            window_id,
-            peer_id: peer_id.to_string(),
-        }
+        let watch = WindowWatch::new();
+        let mut model = FeedModel::new(window_id, repaint);
+        model.set_wake(watch.flag());
+        Self { model, watch, window_id, peer_id: peer_id.to_string() }
     }
 
     pub fn window_type() -> WindowType {

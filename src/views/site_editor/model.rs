@@ -133,6 +133,29 @@ fn ancestor_slugs(slug: &str) -> Vec<String> {
     out
 }
 
+/// [`SiteEditorModel`]'s notice line as a [`crate::monitor::save_ack::NoticeSlot`].
+struct SiteNotice {
+    inner: Arc<Mutex<Inner>>,
+    dirty: Option<crate::window_watch::DirtyFlag>,
+}
+
+impl crate::monitor::save_ack::NoticeSlot for SiteNotice {
+    fn key(&self) -> usize {
+        Arc::as_ptr(&self.inner) as *const () as usize
+    }
+
+    fn current(&self) -> Option<String> {
+        self.inner.lock().unwrap().notice.as_ref().map(|n| n.text.clone())
+    }
+
+    fn show(&self, text: String, is_error: bool) {
+        self.inner.lock().unwrap().notice = Some(Notice { text, is_error });
+        if let Some(d) = &self.dirty {
+            d.mark();
+        }
+    }
+}
+
 pub struct SiteEditorModel {
     inner: Arc<Mutex<Inner>>,
     /// The selected page's body, when it is large and had to be read from disk.
@@ -155,10 +178,10 @@ impl SiteEditorModel {
     }
 
     /// The page at `path` for the editor: read now, or warmed off the render
-    /// (`entity_for_render`). `None` with the page held = still loading.
-    fn page_for_edit(&self, peers: &Peers, peer_id: &str, path: &str) -> Option<Entity> {
+    /// (`read_for_render`) — and whether it is still loading or could not be read.
+    fn page_for_edit(&self, peers: &Peers, peer_id: &str, path: &str) -> crate::writer_handle::ForRender {
         let flag = self.on_ready.borrow().clone();
-        crate::writer_handle::entity_for_render(peers, peer_id, path, &self.warm, move || {
+        crate::writer_handle::read_for_render(peers, peer_id, path, &self.warm, move || {
             if let Some(f) = flag {
                 f.mark();
             }
@@ -174,6 +197,8 @@ impl SiteEditorModel {
     /// moment the site becomes enumerable (manifest present) its root page
     /// already exists.
     pub fn create_site(&self, peers: &Peers, peer_id: &str, site_id: &str, title: &str) {
+        // The save mark, BEFORE the writes (`save_ack::Written`).
+        let mark = peers.written_so_far(peer_id);
         let site_id = site_id.trim();
         if let Err(reason) = validate::validate_site_id(site_id) {
             self.set_notice(reason, true);
@@ -210,8 +235,13 @@ impl SiteEditorModel {
             inner.create_open = false; // collapse the create card; the new site is now open
             inner.expanded.clear();
             inner.pending_folders.clear();
-            inner.notice = Some(Notice { text: crate::i18n::t("siteeditor.site_created", &[("site_id", site_id)]), is_error: false });
         }
+        // ⛔ *Created* once both writes are on disk (`DESIGN-2026-11-16-b` §1b, §13).
+        crate::monitor::save_ack::acknowledge(
+            mark.again(),
+            crate::i18n::t("siteeditor.site_created", &[("site_id", site_id)]),
+            self.notice_slot(),
+        );
     }
 
     /// Select an existing owned site for editing; opens it at its manifest root.
@@ -330,6 +360,8 @@ impl SiteEditorModel {
     /// page — its auto-derived nav label. No-op with a notice if nothing is
     /// selected.
     pub fn save_page(&self, peers: &Peers, peer_id: &str, title: &str, body: &str) {
+        // The save mark, BEFORE the writes (`save_ack::Written`).
+        let mark = peers.written_so_far(peer_id);
         let (site, page) = {
             let inner = self.inner.lock().unwrap();
             match (inner.selected_site.clone(), inner.selected_page.clone()) {
@@ -342,13 +374,21 @@ impl SiteEditorModel {
             }
         };
         let path = paths::page_path(peer_id, &site, &page);
-        let existing = self.page_for_edit(peers, peer_id, &path);
-        // ⛔ Held and not read yet: saving now would drop its frontmatter and
-        // supersede a page the person has not seen (`B-153`). Say so and wait.
-        if existing.is_none() && peers.has_entity(peer_id, &path) {
-            self.set_notice(crate::i18n::t("state.loading", &[]), true);
-            return;
-        }
+        // ⛔ Held and not read yet (or not readable): saving now would drop its
+        // frontmatter and supersede a page the person has not seen (`B-153`).
+        // Say so and wait.
+        let existing = match self.page_for_edit(peers, peer_id, &path) {
+            crate::writer_handle::ForRender::Ready(e) => Some(e),
+            crate::writer_handle::ForRender::Absent => None,
+            crate::writer_handle::ForRender::Loading => {
+                self.set_notice(crate::i18n::t("state.loading", &[]), true);
+                return;
+            }
+            crate::writer_handle::ForRender::Unreadable => {
+                self.set_notice(crate::i18n::t("state.unreadable", &[]), true);
+                return;
+            }
+        };
         // Hash of the body we're about to supersede — reclaimed after the write.
         let old_hash = existing.as_ref().map(entity_content_hash);
         let mut sp = existing.map(|e| SitePage::from_entity(&e)).unwrap_or_default();
@@ -370,7 +410,12 @@ impl SiteEditorModel {
         // A save can change a top-level page's title → its nav label; keep the
         // browser nav in sync (a no-op when the derived nav is unchanged).
         self.rebuild_nav(peers, peer_id, &site);
-        self.set_notice(crate::i18n::t("siteeditor.page_saved", &[("page", &page)]), false);
+        // ⛔ *Saved* once it is on disk, not once it is queued (`DESIGN-2026-11-16-b` §1b).
+        crate::monitor::save_ack::acknowledge(
+            mark.again(),
+            crate::i18n::t("siteeditor.page_saved", &[("page", &page)]),
+            self.notice_slot(),
+        );
     }
 
     /// Add a new (empty) page in the **add-target directory** (derived from the
@@ -378,6 +423,8 @@ impl SiteEditorModel {
     /// the resulting slug and refuses to clobber an existing page; selects the
     /// new page on success.
     pub fn add_page(&self, peers: &Peers, peer_id: &str, name: &str) {
+        // The save mark, BEFORE the writes (`save_ack::Written`).
+        let mark = peers.written_so_far(peer_id);
         let (site, slug) = {
             let inner = self.inner.lock().unwrap();
             match inner.selected_site.clone() {
@@ -406,8 +453,12 @@ impl SiteEditorModel {
             inner.cursor = slug.clone();
             inner.cursor_is_page = true;
             inner.selected_page = Some(slug.clone());
-            inner.notice = Some(Notice { text: crate::i18n::t("siteeditor.page_added", &[("slug", &slug)]), is_error: false });
         }
+        crate::monitor::save_ack::acknowledge(
+            mark.again(),
+            crate::i18n::t("siteeditor.page_added", &[("slug", &slug)]),
+            self.notice_slot(),
+        );
     }
 
     /// Delete a page from the current site (and reclaim its blob). If it was the
@@ -415,6 +466,8 @@ impl SiteEditorModel {
     /// allowed — the D13 health line then warns the site won't render until it's
     /// recreated (the browser shows an honest not-found; nothing breaks).
     pub fn delete_page(&self, peers: &Peers, peer_id: &str, slug: &str) {
+        // The save mark, BEFORE the writes (`save_ack::Written`).
+        let mark = peers.written_so_far(peer_id);
         let site = match self.inner.lock().unwrap().selected_site.clone() {
             Some(s) => s,
             None => return,
@@ -433,8 +486,12 @@ impl SiteEditorModel {
                 inner.cursor_is_page = root.is_some();
                 inner.selected_page = root;
             }
-            inner.notice = Some(Notice { text: crate::i18n::t("siteeditor.page_deleted", &[("slug", slug)]), is_error: false });
         }
+        crate::monitor::save_ack::acknowledge(
+            mark.again(),
+            crate::i18n::t("siteeditor.page_deleted", &[("slug", slug)]),
+            self.notice_slot(),
+        );
     }
 
     /// Delete an entire site — the whole `/{me}/sites/{site}/…` subgraph
@@ -442,6 +499,8 @@ impl SiteEditorModel {
     /// orphaned tree entities behind (D9). Clears the selection if it was this
     /// site.
     pub fn delete_site(&self, peers: &Peers, peer_id: &str, site_id: &str) {
+        // The save mark, BEFORE the writes (`save_ack::Written`).
+        let mark = peers.written_so_far(peer_id);
         let prefix = paths::site_prefix(peer_id, site_id);
         // The sync `tree_listing` here is DELIBERATE, and swapping it for the
         // async listing is a known trap — tried, measured, reverted
@@ -496,8 +555,12 @@ impl SiteEditorModel {
                 inner.selected_site = None;
                 inner.selected_page = None;
             }
-            inner.notice = Some(Notice { text: crate::i18n::t("siteeditor.site_deleted", &[("site_id", site_id)]), is_error: false });
         }
+        crate::monitor::save_ack::acknowledge(
+            mark.again(),
+            crate::i18n::t("siteeditor.site_deleted", &[("site_id", site_id)]),
+            self.notice_slot(),
+        );
     }
 
     /// Re-derive the site's `manifest.nav` from its **top-level** pages and
@@ -517,7 +580,7 @@ impl SiteEditorModel {
             return; // No manifest (e.g. mid-delete) → nothing to keep in sync.
         };
         let mut manifest = SiteManifest::from_entity(&existing);
-        let nav = build_nav(peers, peer_id, site_id, manifest.root());
+        let nav = build_nav(peers, peer_id, site_id, manifest.root(), &manifest.nav);
         if nav == manifest.nav {
             return;
         }
@@ -535,6 +598,8 @@ impl SiteEditorModel {
     /// and re-points the selection. No-op (with a notice) if the source page is
     /// gone or the target is unchanged.
     pub fn rename_page(&self, peers: &Peers, peer_id: &str, from: &str, to: &str) {
+        // The save mark, BEFORE the writes (`save_ack::Written`).
+        let mark = peers.written_so_far(peer_id);
         let site = match self.inner.lock().unwrap().selected_site.clone() {
             Some(s) => s,
             None => return self.set_notice(crate::i18n::t("siteeditor.select_site", &[]), true),
@@ -548,12 +613,17 @@ impl SiteEditorModel {
         }
         let from_path = paths::page_path(peer_id, &site, from);
         let entity = match self.page_for_edit(peers, peer_id, &from_path) {
-            Some(e) => e,
+            crate::writer_handle::ForRender::Ready(e) => e,
             // Held, still being read from disk: not "no page" — try again.
-            None if peers.has_entity(peer_id, &from_path) => {
+            crate::writer_handle::ForRender::Loading => {
                 return self.set_notice(crate::i18n::t("state.loading", &[]), true)
             }
-            None => return self.set_notice(crate::i18n::t("siteeditor.no_page_to_move", &[("from", from)]), true),
+            crate::writer_handle::ForRender::Unreadable => {
+                return self.set_notice(crate::i18n::t("state.unreadable", &[]), true)
+            }
+            crate::writer_handle::ForRender::Absent => {
+                return self.set_notice(crate::i18n::t("siteeditor.no_page_to_move", &[("from", from)]), true)
+            }
         };
         let to_path = paths::page_path(peer_id, &site, &to);
         // A presence check, never a read: a large page at the target read as
@@ -579,7 +649,7 @@ impl SiteEditorModel {
                 manifest.params.insert("root".to_string(), to.clone());
                 changed = true;
             }
-            let nav = build_nav(peers, peer_id, &site, manifest.root());
+            let nav = build_nav(peers, peer_id, &site, manifest.root(), &manifest.nav);
             if nav != manifest.nav {
                 manifest.nav = nav;
                 changed = true;
@@ -600,12 +670,24 @@ impl SiteEditorModel {
                 inner.cursor = to.clone();
                 inner.cursor_is_page = true;
             }
-            inner.notice = Some(Notice { text: crate::i18n::t("siteeditor.page_moved", &[("from", from), ("to", &to)]), is_error: false });
         }
+        crate::monitor::save_ack::acknowledge(
+            mark.again(),
+            crate::i18n::t("siteeditor.page_moved", &[("from", from), ("to", &to)]),
+            self.notice_slot(),
+        );
     }
 
     fn set_notice(&self, text: String, is_error: bool) {
         self.inner.lock().unwrap().notice = Some(Notice { text, is_error });
+    }
+
+    /// The notice line, where a save's outcome lands once it is on disk.
+    fn notice_slot(&self) -> SiteNotice {
+        SiteNotice {
+            inner: self.inner.clone(),
+            dirty: self.on_ready.borrow().clone(),
+        }
     }
 
     // ---- read ----
@@ -615,6 +697,12 @@ impl SiteEditorModel {
         use super::output::SiteListItem;
         use super::validate::SiteHealth;
 
+        // ⛔ `B-153` M10: **what is warmed is what is shown.** Release every page
+        // body not asked for since the last render (this one re-asks for the
+        // selected page below), so a large page left behind does not stay held
+        // until the window closes — and a failed read, once off screen, is
+        // read again when it comes back.
+        self.warm.sweep();
         let site_ids = discovery::list_sites(peers, peer_id);
         let inner = self.inner.lock().unwrap();
 
@@ -656,10 +744,10 @@ impl SiteEditorModel {
 
                 let selected_page = inner.selected_page.clone();
                 let page_path = selected_page.as_ref().map(|p| paths::page_path(peer_id, site, p));
-                let page_entity = page_path.as_ref().and_then(|p| self.page_for_edit(peers, peer_id, p));
-                let page_loading = page_entity.is_none()
-                    && page_path.as_ref().is_some_and(|p| peers.has_entity(peer_id, p));
-                let page = page_entity.map(|e| SitePage::from_entity(&e));
+                let read = page_path.as_ref().map(|p| self.page_for_edit(peers, peer_id, p));
+                let page_loading = matches!(read, Some(crate::writer_handle::ForRender::Loading));
+                let page_unreadable = matches!(read, Some(crate::writer_handle::ForRender::Unreadable));
+                let page = read.and_then(|r| r.entity()).map(|e| SitePage::from_entity(&e));
                 let page_title = page.as_ref().map(|p| p.title().to_string()).unwrap_or_default();
                 let page_body = page.map(|p| p.body).unwrap_or_default();
                 SelectedSite {
@@ -672,6 +760,7 @@ impl SiteEditorModel {
                     page_title,
                     page_body,
                     page_loading,
+                    page_unreadable,
                     show_preview: inner.show_preview,
                 }
             });
@@ -728,29 +817,51 @@ fn entity_content_hash(e: &entity_entity::Entity) -> Hash {
 /// title; a folder's (or a page-that-is-also-a-section's) label is the
 /// humanized segment, and `/{name}` resolves to the browser's generated
 /// section-index. A site with only its root page derives an empty nav.
-fn build_nav(peers: &Peers, peer_id: &str, site_id: &str, root: &str) -> Vec<NavItem> {
+///
+/// `previous` is the nav the manifest has now. ⛔ A page whose title cannot be
+/// read now keeps the label it has there (`B-153`): a large page is on disk on
+/// the Direct arm, and the humanized slug in its place was WRITTEN into the
+/// published manifest over the page's real title.
+fn build_nav(peers: &Peers, peer_id: &str, site_id: &str, root: &str, previous: &[NavItem]) -> Vec<NavItem> {
     discovery::list_child_pages(peers, peer_id, site_id, "")
         .into_iter()
         .filter(|c| c.name != root)
         .map(|c| {
+            let target = format!("/{}", c.name);
             let label = if c.is_page && !c.is_section {
                 page_title(peers, peer_id, site_id, &c.name)
+                    .or_else(|| previous.iter().find(|n| n.target == target).map(|n| n.label.clone()))
+                    .unwrap_or_else(|| humanize(&c.name))
             } else {
                 humanize(&c.name)
             };
-            NavItem::new(label, format!("/{}", c.name))
+            NavItem::new(label, target)
         })
         .collect()
 }
 
 /// The human title of a top-level page: its frontmatter `title`, falling back
-/// to the humanized slug when unset.
-fn page_title(peers: &Peers, peer_id: &str, site_id: &str, slug: &str) -> String {
-    peers
-        .get_entity(peer_id, &paths::page_path(peer_id, site_id, slug))
-        .map(|e| SitePage::from_entity(&e))
-        .map(|p| if p.title().is_empty() { humanize(slug) } else { p.title().to_string() })
-        .unwrap_or_else(|| humanize(slug))
+/// to the humanized slug when unset. `None` when the page cannot be read
+/// synchronously (a large body on disk), so the caller keeps what it had.
+fn page_title(peers: &Peers, peer_id: &str, site_id: &str, slug: &str) -> Option<String> {
+    let path = paths::page_path(peer_id, site_id, slug);
+    let large = peers.entity_size(peer_id, &path).is_some_and(|n| n > entity_store::LARGE_BODY_BYTES as u64);
+    // The test `entity_for_render` makes: a large body in a store that keeps it
+    // on disk is not read here (a synchronous read of it is `None` and a
+    // counted bug). The Worker arm's mirror holds the body, so it is read.
+    if large && peers.writer_handle_for(peer_id).is_some_and(|w| w.holds_content()) {
+        return None;
+    }
+    Some(peers.get_entity(peer_id, &path).map(|e| title_or_slug(&e, slug)).unwrap_or_else(|| humanize(slug)))
+}
+
+fn title_or_slug(e: &Entity, slug: &str) -> String {
+    let p = SitePage::from_entity(e);
+    if p.title().is_empty() {
+        humanize(slug)
+    } else {
+        p.title().to_string()
+    }
 }
 
 /// Reclaim a superseded/removed content blob by hash, binding-safe. `None` (no
@@ -837,6 +948,78 @@ mod tests {
             &peers.get_entity(&me, &paths::manifest_path(&me, "site")).unwrap(),
         );
         assert_eq!(mani.title, "First", "the colliding create did not overwrite");
+    }
+
+    /// ⛔ `B-153`: a large top-level page is on disk on the Direct arm. Deriving
+    /// the nav must keep its label from the manifest — it wrote the humanized
+    /// slug over the page's real title in the PUBLISHED nav — and must not read
+    /// it synchronously (a counted bug).
+    #[test]
+    fn a_large_page_keeps_its_nav_label_and_is_not_read_synchronously() {
+        let cold = std::sync::Arc::new(entity_store::testing::ColdBodiesStore::new());
+        let (peers, me) = Peers::new_direct_over_store(cold.clone());
+        let m = SiteEditorModel::new();
+        m.create_site(&peers, &me, "s", "S");
+        let big = SitePage::markdown("Real Title", "x".repeat(entity_store::LARGE_BODY_BYTES + 10));
+        peers.seed_write(&me, paths::page_path(&me, "s", "big-page"), big.to_entity());
+        let mpath = paths::manifest_path(&me, "s");
+        let mut manifest = SiteManifest::from_entity(&peers.get_entity(&me, &mpath).unwrap());
+        manifest.nav = vec![NavItem::new("Real Title", "/big-page")];
+        peers.seed_write(&me, &mpath, manifest.to_entity());
+        let misses = cold.cold_misses();
+
+        m.rebuild_nav(&peers, &me, "s");
+        let nav = SiteManifest::from_entity(&peers.get_entity(&me, &mpath).unwrap()).nav;
+        assert_eq!(nav, vec![NavItem::new("Real Title", "/big-page")], "the label was replaced by the slug");
+        assert_eq!(cold.cold_misses(), misses, "the large page was read synchronously");
+    }
+
+    fn with_large_pages(store: std::sync::Arc<dyn entity_store::ContentStore>) -> (Peers, String, SiteEditorModel) {
+        let (peers, me) = Peers::new_direct_over_store(store);
+        let m = SiteEditorModel::new();
+        m.create_site(&peers, &me, "s", "S");
+        for slug in ["big-a", "big-b"] {
+            let big = SitePage::markdown(slug, "x".repeat(entity_store::LARGE_BODY_BYTES + 10));
+            peers.seed_write(&me, paths::page_path(&me, "s", slug), big.to_entity());
+        }
+        (peers, me, m)
+    }
+
+    /// ⛔ `B-153` M10: **the editor holds the page being edited, not every page
+    /// opened.** Each large page is warmed off the render; selecting another
+    /// releases the first, which was held until the window closed.
+    #[test]
+    fn the_editor_releases_a_large_page_once_another_is_selected() {
+        let (peers, me, m) = with_large_pages(std::sync::Arc::new(entity_store::testing::ColdBodiesStore::new()));
+        for slug in ["big-a", "big-b"] {
+            m.select_page(slug);
+            let first = m.render_output(&peers, &me).selected.unwrap();
+            assert!(first.page_loading, "{slug} warms first");
+            for _ in 0..2 {
+                let sel = m.render_output(&peers, &me).selected.unwrap();
+                assert!(!sel.page_loading && sel.page_title == slug, "{slug} then renders");
+            }
+        }
+        assert_eq!(m.warm.held(), 1, "only the page being edited is held");
+    }
+
+    /// ⛔ `B-153` M9: **a large page that cannot be read is an error, never an
+    /// endless "loading" — and is never saved over.**
+    #[test]
+    fn a_large_page_that_cannot_be_read_is_an_error_and_is_not_saved_over() {
+        let (peers, me, m) = with_large_pages(std::sync::Arc::new(crate::writer_handle::UnreadableBodiesStore::default()));
+        let path = paths::page_path(&me, "s", "big-a");
+        let held = peers.entity_hash(&me, &path);
+        m.select_page("big-a");
+        for _ in 0..3 {
+            let sel = m.render_output(&peers, &me).selected.unwrap();
+            assert!(sel.page_unreadable && !sel.page_loading, "unreadable {} loading {}", sel.page_unreadable, sel.page_loading);
+            assert!(sel.page_body.is_empty(), "nothing to type over");
+        }
+        m.save_page(&peers, &me, "", "typed over a page nobody could read");
+        assert_eq!(peers.entity_hash(&me, &path), held, "the held page was not superseded");
+        let notice = m.render_output(&peers, &me).notice.expect("the save says why");
+        assert!(notice.is_error, "{notice:?}");
     }
 
     #[test]

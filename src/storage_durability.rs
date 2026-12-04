@@ -150,6 +150,64 @@ pub fn show_storage_banner(status: BootStorageStatus, in_tauri: bool) {
     inject_banner(&crate::i18n::t(key, &[]), bg, border);
 }
 
+/// The format a newer build saved this profile in, when this build cannot read
+/// it — `None` when it can, when there is no profile yet, or when the probe
+/// could not tell (then boot goes on as before, and the store's own open is the
+/// judge). Asked **before** either arm opens anything (`DESIGN-2026-11-16-b` §4,
+/// gate 12): a build that met a newer database booted an empty, unsaved
+/// profile, silently under Tauri, and the Worker arm would have read the stale
+/// journals an import leaves behind.
+pub async fn newer_profile(system_peer_id: &str) -> Option<u32> {
+    let reads = entity_store::idb::IDB_VERSION;
+    match entity_store::idb::stored_version(&crate::peers::idb_name(system_peer_id)).await {
+        Ok(Some(found)) if found > reads => Some(found),
+        Ok(_) => None,
+        Err(e) => {
+            tracing::warn!(error = %e, "boot: could not read the profile's format; opening as usual");
+            None
+        }
+    }
+}
+
+/// Refuse to open a profile a newer build saved — **on every surface, Tauri
+/// included** — instead of booting it empty. Nothing has been opened, so
+/// nothing is changed; boot stops here.
+pub fn refuse_newer_profile(found: u32) {
+    let reads = entity_store::idb::IDB_VERSION;
+    tracing::error!(found, reads, "boot: REFUSED — this profile was saved by a newer build; nothing opened");
+    crate::boot_progress::surface_down("refused: newer profile"); // i18n-ignore — a log reason, not copy
+    let Some(doc) = web_sys::window().and_then(|w| w.document()) else { return };
+    let Some(body) = doc.body() else { return };
+    let Ok(page) = doc.create_element("div") else { return };
+    page.set_id(NEWER_PROFILE_ID);
+    let _ = page.set_attribute("role", "alert");
+    let _ = page.set_attribute("data-found", &found.to_string());
+    let _ = page.set_attribute(
+        "style",
+        "position:fixed;inset:0;display:flex;flex-direction:column;justify-content:center;\
+         gap:14px;padding:32px max(32px, calc(50% - 300px));background:var(--bg, #14161a);\
+         color:var(--fg, #e8e8e8);font:15px/1.5 system-ui,-apple-system,sans-serif;z-index:2147483647;",
+    );
+    for (tag, text) in [
+        ("h1", crate::i18n::t("profile.newer.title", &[])),
+        ("p", crate::i18n::t("profile.newer.body", &[])),
+        (
+            "p",
+            crate::i18n::t("profile.newer.detail", &[("found", &found.to_string()), ("reads", &reads.to_string())]),
+        ),
+    ] {
+        if let Ok(el) = doc.create_element(tag) {
+            el.set_text_content(Some(&text));
+            let _ = el.set_attribute("style", "margin:0;");
+            let _ = page.append_child(&el);
+        }
+    }
+    let _ = body.append_child(&page);
+}
+
+/// The refusal page's DOM id — what gate 12 looks for.
+pub const NEWER_PROFILE_ID: &str = "newer-profile-refused";
+
 /// C5d — durable-but-evictable honesty (D16).
 ///
 /// Worker mode IS durable on a normal reload (OPFS-journaled), so it gets no
@@ -295,6 +353,13 @@ impl SaveWatch {
         }
         render_save_banner(&verdict);
         self.shown = Some(verdict);
+    }
+
+    /// Is saving working, by the verdict the banner shows — what the status
+    /// bar's *Saved* must agree with (AP83): a bar that read *Saved* under a
+    /// *saving is failing* banner said two things at once (`DESIGN-2026-11-16-b` §13).
+    pub fn saving(&self) -> bool {
+        matches!(self.shown, None | Some(SaveVerdict::Ok))
     }
 
     /// The Worker arm's half: each distinct worker is asked what it holds

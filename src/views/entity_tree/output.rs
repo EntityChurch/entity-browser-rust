@@ -81,6 +81,12 @@ pub enum DocumentView {
     Empty,
     /// Path was selected but no entity is bound there.
     NotFound { path: String },
+    /// An entity is bound there and its body is still being read (a large body
+    /// is on disk on the Direct arm).
+    Loading { path: String },
+    /// An entity is bound there and its body could not be read (`B-153` M9):
+    /// an error, never an endless *loading*. Selecting it again re-reads it.
+    Unreadable { path: String },
     /// Entity resolved.
     Entity {
         path: String,
@@ -105,6 +111,12 @@ pub enum DocumentBody {
 pub enum InspectorView {
     Empty,
     NotFound {
+        path: String,
+    },
+    Loading {
+        path: String,
+    },
+    Unreadable {
         path: String,
     },
     Entity {

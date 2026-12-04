@@ -361,11 +361,12 @@ fn mount_pinned(
         let host = host.clone();
         wasm_bindgen_futures::spawn_local(async move {
             let state = match host.writer.content_load(&hash).await {
-                Some(held) => match decode(&held) {
+                Ok(Some(held)) => match decode(&held) {
                     Ok(i) => BundleState::Ready(i),
                     Err(r) => BundleState::Failed(r),
                 },
-                None => BundleState::Failed(Refusal::Unreadable("the held dataset index could not be read".into())),
+                Ok(None) => BundleState::Failed(Refusal::Unreadable("the held dataset index is no longer held".into())),
+                Err(e) => BundleState::Failed(Refusal::Unreadable(format!("the held dataset index could not be read: {e}"))),
             };
             report_settled(&host.source, &bundle, "pinned-held", &state);
             host.settle(&bundle, state);
@@ -402,7 +403,14 @@ fn mount_pinned(
 /// The asset index this profile holds for `bundle` at `path`, read with an await
 /// (it is large, and on disk). `None` = not held, or held and unreadable (said).
 async fn held_asset_index(host: &Rc<AssetHost>, bundle: &str, path: &str) -> Option<Rc<AssetIndex>> {
-    let entity = host.writer.load_at(path).await?;
+    let entity = match host.writer.load_at(path).await {
+        Ok(Some(e)) => e,
+        Ok(None) => return None,
+        Err(err) => {
+            tracing::warn!(app = %host.source.app_id, bundle = %bundle, error = %err, "app assets: held index could not be read");
+            return None;
+        }
+    };
     match AssetIndex::from_entity(&entity) {
         Ok(i) => Some(Rc::new(i)),
         Err(err) => {

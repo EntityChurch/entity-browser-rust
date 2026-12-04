@@ -238,7 +238,9 @@ fn editor_block(sel: &SelectedSite, ctx: &DomCtx) -> Element {
     }
 
     // Markdown editor for the selected page.
-    if sel.page_loading {
+    if sel.page_unreadable {
+        util::append(&block, &components::error(&crate::i18n::t("state.unreadable", &[])));
+    } else if sel.page_loading {
         util::append(&block, &components::loading(&crate::i18n::t("state.loading", &[])));
     } else if let Some(page) = &sel.selected_page {
         util::append(

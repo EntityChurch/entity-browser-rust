@@ -28,13 +28,14 @@ pub struct SaveHealth {
     /// bug every time, and the Monitor says so (`DESIGN-2026-11-15-b` §2).
     pub sync_large_gets: u64,
     /// ⛔ Large bodies a store holds and could not read from disk. A bug every
-    /// time (a missing or corrupt one is forgotten, so a fetch repairs it).
+    /// time (a missing one is forgotten, a corrupt one quarantined — either way
+    /// a fetch repairs it).
     pub disk_read_errors: u64,
-    /// A store's header index is not being written this session (it kept
-    /// failing); nothing is lost and the next boot rebuilds it.
-    pub index_stopped: bool,
-    /// A store's header index would not open or read, so that store keeps every
-    /// body in memory this session.
+    /// ⛔ Bodies whose bytes on disk do not re-hash: kept, never served, and
+    /// repaired by fetching them again (`DESIGN-2026-11-16-b` §1). Should be 0.
+    pub quarantined: usize,
+    /// A store's headers could not be read at boot, so it read every entity
+    /// a batch at a time instead; large bodies are still kept on disk.
     pub index_unavailable: bool,
     /// Writes queued and not yet on disk, and their bytes.
     pub pending_count: usize,
@@ -74,7 +75,7 @@ impl SaveHealth {
         self.cache_limit_bytes += h.cache_limit_bytes;
         self.sync_large_gets += h.sync_large_gets;
         self.disk_read_errors += h.disk_read_errors;
-        self.index_stopped |= h.index_stopped;
+        self.quarantined += h.quarantined;
         self.index_unavailable |= h.index_unavailable;
         self.pending_count += h.pending_count;
         self.pending_bytes += h.pending_bytes;
@@ -113,7 +114,7 @@ pub mod store_flush {
         pub cache_limit_bytes: u64,
         pub sync_large_gets: u64,
         pub disk_read_errors: u64,
-        pub index_stopped: bool,
+        pub quarantined: usize,
         pub index_unavailable: bool,
         pub pending_count: usize,
         pub pending_bytes: u64,
@@ -134,7 +135,7 @@ pub mod store_flush {
                 cache_limit_bytes: h.cache_limit_bytes,
                 sync_large_gets: h.sync_large_gets,
                 disk_read_errors: h.disk_read_errors,
-                index_stopped: h.index_stopped,
+                quarantined: h.quarantined,
                 index_unavailable: h.index_unavailable,
                 pending_count: h.pending_count,
                 pending_bytes: h.pending_bytes,

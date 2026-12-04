@@ -392,6 +392,39 @@ impl BinSource for FetchBinSource {
     }
 }
 
+/// ⛔ **The most one cross-site fetch may hand this tab** (`B-153` M14) — one
+/// URL is one entity, and nothing a publisher can name is bigger: a file is
+/// chunked (FastCDC's largest chunk is 2 MiB), and the largest single entity
+/// shipped, a deployed app bundle, is ~15 MB. Twice [`crate::file_offer::MAX_OFFER_BYTES`]
+/// — the ceiling a whole file is held at — leaves that room and still refuses
+/// an origin that answers with a gigabyte, which before this was copied into
+/// wasm whole and killed the tab.
+pub const MAX_FETCH_BYTES: u64 = 2 * crate::file_offer::MAX_OFFER_BYTES;
+
+/// Refuse a response that **declares** more than [`MAX_FETCH_BYTES`] — read off
+/// `Content-Length` before the body is read. `None` (no header, or not a
+/// number) admits: [`admit_body`] is the check that cannot be skipped.
+pub fn admit_declared(url: &str, content_length: Option<&str>) -> Result<(), PollError> {
+    match content_length.and_then(|v| v.trim().parse::<u64>().ok()) {
+        Some(n) => admit_body(url, n),
+        None => Ok(()),
+    }
+}
+
+/// Refuse a body of `len` bytes over [`MAX_FETCH_BYTES`] — checked before it is
+/// copied into wasm. (A compressed response's `Content-Length` is the wire size,
+/// and a chunked one has none, so this runs on every body.)
+pub fn admit_body(url: &str, len: u64) -> Result<(), PollError> {
+    if len > MAX_FETCH_BYTES {
+        return Err(PollError::Decode(format!(
+            "{url} answered with {}, over the {} one fetch may bring in",
+            crate::file_offer::human_bytes(len),
+            crate::file_offer::human_bytes(MAX_FETCH_BYTES),
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(target_arch = "wasm32")]
 async fn fetch_bytes(url: &str, freshness: Freshness) -> Result<Vec<u8>, PollError> {
     use wasm_bindgen::JsCast;
@@ -427,13 +460,19 @@ async fn fetch_bytes(url: &str, freshness: Freshness) -> Result<Vec<u8>, PollErr
         }
         return Err(PollError::Decode(format!("HTTP {status} for {url}")));
     }
+    // ⛔ `B-153` M14: the declared size before the body, and the real size
+    // before the copy into wasm. (A streamed running total would need the
+    // `ReadableStream` reader; the body sits in the JS heap until refused.)
+    admit_declared(url, resp.headers().get("content-length").ok().flatten().as_deref())?;
     let buf_promise =
         resp.array_buffer().map_err(|e| PollError::Decode(format!("array_buffer: {e:?}")))?;
     let buf = JsFuture::from(buf_promise)
         .await
         .map_err(|e| PollError::Decode(format!("array_buffer await: {e:?}")))?;
+    let bytes = js_sys::Uint8Array::new(&buf);
+    admit_body(url, bytes.length() as u64)?;
     tracing::debug!(url, "http_poll fetch ok");
-    Ok(js_sys::Uint8Array::new(&buf).to_vec())
+    Ok(bytes.to_vec())
 }
 
 /// Resolve the **render closure** (manifest + page) for `loc` over a
@@ -779,6 +818,24 @@ mod tests {
     use super::*;
     use crate::content_site::format::{NavItem, SiteManifest, SitePage};
     use crate::content_site::http_poll::fixture::PublishedFixture;
+
+    /// ⛔ `B-153` M14: **a cross-site fetch has a ceiling.** Over it, a declared
+    /// `Content-Length` is refused before the body is read, and a body is refused
+    /// before it is copied into wasm; the largest entity a publisher ships (a
+    /// ~15 MB app bundle) and the 2 MiB chunk ceiling fit under it.
+    #[test]
+    fn a_cross_site_fetch_over_the_ceiling_is_refused() {
+        let url = "https://example.org/content/abc";
+        const { assert!(MAX_FETCH_BYTES >= 15_000_000 + (1 << 20), "a shipped bundle must fit") };
+        assert_eq!(admit_declared(url, Some("1048576")), Ok(()));
+        assert_eq!(admit_declared(url, Some(&MAX_FETCH_BYTES.to_string())), Ok(()), "exactly the ceiling");
+        assert_eq!(admit_declared(url, None), Ok(()), "no header: the body check decides");
+        assert_eq!(admit_declared(url, Some("not a number")), Ok(()));
+        let err = admit_declared(url, Some(&(MAX_FETCH_BYTES + 1).to_string())).expect_err("declared over");
+        assert!(matches!(&err, PollError::Decode(m) if m.contains("over the 32.0 MB") && m.contains(url)), "{err:?}");
+        assert!(admit_body(url, 1 << 30).is_err(), "a gigabyte answer is refused before the copy");
+        assert_eq!(admit_body(url, 15_000_000), Ok(()));
+    }
 
     /// The exact two-hop the async `HttpPollResolver` will run, driven
     /// synchronously over the fixture (no async, no network): fetch the

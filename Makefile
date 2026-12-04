@@ -1750,6 +1750,25 @@ memory-probe: wasm
 	  --webdriver=$(strip $(WEBDRIVER)) --files=$(MEMORY_PROBE_FILES) --mb=$(MEMORY_PROBE_MB) --budget-boot-mib=32 \
 	  $(if $(MEMORY_PROBE_RESIDENCY),--budget-reload-over-boot-mib=8,) $(MEMORY_PROBE_ARGS),--network host)
 
+# `make memory-probe-webkit` — the same probe in WebKitGTK, the engine the Tauri desktop app runs
+# (`B-153` P0.6; every figure before it was Firefox, then Chromium). Debian's webkit2gtk-4.1 under Xvfb,
+# from entity-core-rust's probe image (`tools/browser-probes/Dockerfile.webkit`), driven through
+# WebKit's own JS API (`memory_probe.py`, `WebKitGtk`): no WebDriver. Direct arm, as the desktop runs.
+# ⛔ NOT `--network host`: X11's abstract sockets live in the network namespace, so on the host's
+# another seat's `:99` answers, our Xvfb exits ("server already running", hidden by the redirect),
+# and WebKit dies on that foreign server's MIT-SHM (`BadValue`). The page is served in here anyway.
+WEBKIT_PROBE_IMAGE ?= entity-browser-webkit-probe
+.PHONY: memory-probe-webkit
+memory-probe-webkit: wasm
+	@podman build -q -t $(WEBKIT_PROBE_IMAGE) -f ../entity-core-rust/tools/browser-probes/Dockerfile.webkit \
+	  ../entity-core-rust/tools/browser-probes >/dev/null
+	@podman run --rm -e DISPLAY=:99 -e WEBKIT_DISABLE_DMABUF_RENDERER=1 -e WEBKIT_DISABLE_COMPOSITING_MODE=1 -v $(CURDIR):/work:Z -w /work \
+	  --entrypoint /bin/sh $(WEBKIT_PROBE_IMAGE) -c 'Xvfb :99 -screen 0 1920x1200x24 -nolisten tcp >/dev/null 2>&1 & \
+	  for _ in $$(seq 1 100); do [ -e /tmp/.X11-unix/X99 ] && break; sleep 0.1; done; \
+	  exec dbus-run-session -- sh tools/e2e/memory-probe/run.sh $(DIST) $(MEMORY_PROBE_PORT) "$(MEMORY_PROBE_QUERY)" \
+	  --engine=webkit --files=$(MEMORY_PROBE_FILES) --mb=$(MEMORY_PROBE_MB) --budget-boot-mib=32 \
+	  $(if $(MEMORY_PROBE_RESIDENCY),--budget-reload-over-boot-mib=8,) $(MEMORY_PROBE_ARGS)'
+
 # `make save-full-probe` — a REAL full disk, and saving comes back (`B-153` P0.5). Firefox is given a
 # 250 MiB limit (an origin gets a fifth: ~50 MiB), 40 MiB of it is filled by another database, two
 # 10 MiB files are added and cannot be saved. Then the filler is deleted. Asserted: the person is told

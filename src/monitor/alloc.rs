@@ -39,6 +39,10 @@ static REFUSE_FROM: AtomicUsize = AtomicUsize::new(0);
 /// memory it tells a high-water mark from live use: WASM memory never shrinks,
 /// so *grown* keeps a peak for the session while *in use* comes back down.
 static IN_USE: AtomicUsize = AtomicUsize::new(0);
+/// The most [`IN_USE`] has been since the page loaded: the live peak, which
+/// *grown* overstates by whatever the allocator could not reuse. The two apart
+/// say whether a high-water mark was held or fragmented (`B-153` P3).
+static PEAK_IN_USE: AtomicUsize = AtomicUsize::new(0);
 
 /// The ceiling `build.rs` linked this binary with (`emit_wasm_memory_limits`).
 pub const MAX_MEMORY_BYTES: usize = {
@@ -63,7 +67,8 @@ fn note(size: usize, p: *mut u8) -> *mut u8 {
         FAILED_BYTES.store(size, Relaxed);
         FAILURES.fetch_add(1, Relaxed);
     } else {
-        IN_USE.fetch_add(size, Relaxed);
+        let now = IN_USE.fetch_add(size, Relaxed) + size;
+        PEAK_IN_USE.fetch_max(now, Relaxed);
     }
     p
 }
@@ -93,10 +98,18 @@ unsafe impl GlobalAlloc for Watched {
         if refused(new_size) {
             return note(new_size, std::ptr::null_mut());
         }
-        let p = note(new_size, System.realloc(ptr, layout, new_size));
-        if !p.is_null() {
-            // The old block is gone (moved or resized in place): `note` counted the new size.
-            IN_USE.fetch_sub(layout.size(), Relaxed);
+        let p = System.realloc(ptr, layout, new_size);
+        if p.is_null() {
+            return note(new_size, p);
+        }
+        // The old block is gone (moved or resized in place): count the change.
+        // (A move holds both for an instant; the peak does not count that.)
+        if new_size >= layout.size() {
+            let grew = new_size - layout.size();
+            let now = IN_USE.fetch_add(grew, Relaxed) + grew;
+            PEAK_IN_USE.fetch_max(now, Relaxed);
+        } else {
+            IN_USE.fetch_sub(layout.size() - new_size, Relaxed);
         }
         p
     }
@@ -120,6 +133,11 @@ pub fn arm_from_url() {
         REFUSE_FROM.store(n, Relaxed);
         tracing::warn!(refuse_from = n, "alloc: ?allocfail is set — any single allocation of at least this many bytes will fail (a test affordance)");
     }
+}
+
+/// The most [`in_use_bytes`] has been since the page loaded.
+pub fn peak_in_use_bytes() -> usize {
+    PEAK_IN_USE.load(Relaxed)
 }
 
 /// Bytes our code holds right now: every allocation not yet freed. Exact for

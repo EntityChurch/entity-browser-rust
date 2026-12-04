@@ -18,7 +18,7 @@ use crate::action::Action;
 use crate::dom::components::{self, ButtonKind};
 use crate::dom::theme;
 use crate::dom::util::{self, DomCtx};
-use crate::monitor::graph::{braille_axis, bytes, meter};
+use crate::monitor::graph::{braille_axis, byte_scale, bytes, meter, Ring};
 use crate::monitor::sampler::WindowHistory;
 use crate::monitor::{app_load, feel, load, Feel, Load};
 use crate::views::storage::output::EstimateUnavailable;
@@ -34,6 +34,8 @@ const FROZEN_ROWS: usize = 3;
 const DRAWING_ROWS: usize = 1;
 /// Cells in a window row's graph: the last 40 seconds.
 const ROW_GRAPH_CELLS: usize = 20;
+/// Rows in the memory pane's graphs.
+const MEMORY_ROWS: usize = 2;
 /// Cells in a meter.
 const METER_CELLS: usize = 16;
 
@@ -244,6 +246,13 @@ fn cpu_pane(out: &MonitorOutput) -> Element {
     p
 }
 
+/// Two minutes of a byte level, topped at [`byte_scale`] of its own maximum.
+/// The line beneath it says the figure in words; this is its shape over time.
+fn memory_graph(ring: &Ring, warn: bool) -> Element {
+    let samples = ring.tail(GRAPH_CELLS * 2);
+    graph(&braille_axis(&samples, byte_scale(ring.max()), GRAPH_CELLS, MEMORY_ROWS), warn)
+}
+
 /// The background worker's own heap and its stores (the Worker arm, `B-153` P2d-2):
 /// the page's figures above include neither.
 fn worker_lines(p: &Element, w: &crate::monitor::save::WorkerMemory) {
@@ -291,6 +300,7 @@ fn store_lines(
     p: &Element,
     save: Option<&crate::monitor::save::SaveHealth>,
     worker: Option<&crate::monitor::save::WorkerMemory>,
+    unsaved: &Ring,
 ) {
     use crate::monitor::save::SaveVerdict;
     if let Some(w) = worker {
@@ -344,11 +354,18 @@ fn store_lines(
             Some(("monitor-store-read-errors", h.disk_read_errors.to_string())),
         );
     }
+    if h.quarantined > 0 {
+        line(
+            p,
+            &t("monitor.store_quarantined", &[("n", &h.quarantined.to_string())]),
+            Source::Counted,
+            Some(("monitor-store-quarantined", h.quarantined.to_string())),
+        );
+    }
     if h.index_unavailable {
         note(p, &t("monitor.store_index_unavailable", &[]));
-    } else if h.index_stopped {
-        note(p, &t("monitor.store_index_stopped", &[]));
     }
+    util::append(p, &memory_graph(unsaved, h.verdict() != SaveVerdict::Ok));
     line(
         p,
         &t("monitor.store_pending", &[("n", &h.pending_count.to_string()), ("bytes", &bytes(h.pending_bytes as f64))]),
@@ -373,6 +390,7 @@ fn memory_pane(out: &MonitorOutput) -> Element {
         Some(b) => {
             line(&p, &format!("{} {}", t("monitor.wasm", &[]), bytes(b)), Source::Browser, Some(("monitor-wasm", format!("{b:.0}")))); // i18n-ignore — label + figure
             if let (Some(used), Some(ceiling)) = (out.probes.wasm_in_use, out.probes.wasm_ceiling) {
+                util::append(&p, &memory_graph(&out.history.heap_in_use, false));
                 line(
                     &p,
                     &t("monitor.wasm_in_use", &[("used", &bytes(used)), ("ceiling", &bytes(ceiling))]),
@@ -380,11 +398,19 @@ fn memory_pane(out: &MonitorOutput) -> Element {
                     Some(("monitor-wasm-in-use", format!("{used:.0}"))),
                 );
             }
+            if let Some(peak) = out.probes.wasm_peak_in_use {
+                line(
+                    &p,
+                    &t("monitor.wasm_peak", &[("peak", &bytes(peak))]),
+                    Source::Counted,
+                    Some(("monitor-wasm-peak", format!("{peak:.0}"))),
+                );
+            }
             note(&p, &t("monitor.wasm_explain", &[]));
         }
         None => line(&p, &t("state.loading", &[]), Source::Unavailable, None),
     }
-    store_lines(&p, out.probes.save.as_ref(), out.probes.worker_memory.as_ref());
+    store_lines(&p, out.probes.save.as_ref(), out.probes.worker_memory.as_ref(), &out.history.unsaved);
     let device = out.probes.facts.as_ref().and_then(|f| f.device_memory_gb);
     match out.probes.js_heap {
         Some(heap) => {

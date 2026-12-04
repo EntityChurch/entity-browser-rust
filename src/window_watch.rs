@@ -99,6 +99,12 @@ pub struct DirtyFlag {
     gate: Option<RebuildGate>,
 }
 
+impl std::fmt::Debug for DirtyFlag {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DirtyFlag").field("dirty", &self.inner.load(Ordering::Relaxed)).finish_non_exhaustive()
+    }
+}
+
 #[allow(dead_code)] // public surface; not used on native (dom is WASM-only)
 impl DirtyFlag {
     /// Mark the watch dirty so the next frame rebuilds the window's section.

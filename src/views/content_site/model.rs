@@ -1306,6 +1306,8 @@ impl ContentSiteModel {
                 "contentsite.err_unreachable",
                 &[("peer", &loc.peer_id.clone().unwrap_or_else(|| self.peer_id.clone()))],
             ),
+            // `B-153` M9: held here and not readable — this device's storage.
+            ResolveError::PageUnreadable => crate::i18n::t("state.unreadable", &[]),
         };
         SiteRenderOutput {
             site_id: loc.site_id.clone(),
@@ -1349,6 +1351,9 @@ impl ContentSiteModel {
             // "the origin answered 404" cannot be told apart from "we asked the
             // wrong host".
             ResolveError::SiteWithdrawn => "contentsite.offline_source_withdrawn",
+            // Held in this browser, and this device's storage could not read it:
+            // not the origin's fault, and not a wait (`B-153` M9).
+            ResolveError::PageUnreadable => "state.unreadable",
             // We genuinely could not reach it, or never asked (a cache miss on a
             // site we hold the manifest for). The old sentence is right here.
             ResolveError::Unreachable

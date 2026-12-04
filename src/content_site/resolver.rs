@@ -117,6 +117,10 @@ pub enum ResolveError {
     /// *registered* origin that fails to fetch (that path errors via the
     /// HTTP-poll failure backoff).
     Unreachable,
+    /// ⛔ **The page is held in this browser and its body could not be read**
+    /// (`B-153` M9) — a fact about this device's storage, never about the
+    /// publisher or the network. It was an endless `Pending`.
+    PageUnreadable,
 }
 
 /// The result of beginning a resolve.
@@ -333,34 +337,50 @@ impl MultiResolver {
     }
 
     /// A page reader that warms a large page instead of reading it synchronously,
-    /// and the flag it raises when a held page is still being read (answer
-    /// `Pending` then; the repaint fires when it lands).
-    fn page_reader<'a>(&'a self, peers: &'a Peers) -> (impl Fn(&str, &str) -> Option<Entity> + 'a, Rc<std::cell::Cell<bool>>) {
-        let loading = Rc::new(std::cell::Cell::new(false));
-        let flag = loading.clone();
+    /// and the state it raises when a held page has no body to give: still being
+    /// read (answer `Pending`; the repaint fires when it lands), or unreadable
+    /// (answer [`ResolveError::PageUnreadable`], never an endless `Pending`).
+    fn page_reader<'a>(&'a self, peers: &'a Peers) -> (impl Fn(&str, &str) -> Option<Entity> + 'a, Rc<std::cell::Cell<PageWait>>) {
+        use crate::writer_handle::ForRender;
+        let wait = Rc::new(std::cell::Cell::new(PageWait::No));
+        let flag = wait.clone();
         let read = move |pid: &str, path: &str| {
             let repaint = self.repaint.clone();
-            let e = crate::writer_handle::entity_for_render(peers, pid, path, &self.warm, move || {
+            match crate::writer_handle::read_for_render(peers, pid, path, &self.warm, move || {
                 if let Some(rp) = repaint.borrow().clone() {
                     rp();
                 }
-            });
-            if e.is_none() && peers.has_entity(pid, path) {
-                flag.set(true);
+            }) {
+                ForRender::Ready(e) => Some(e),
+                ForRender::Loading => {
+                    flag.set(PageWait::Loading);
+                    None
+                }
+                ForRender::Unreadable => {
+                    flag.set(PageWait::Unreadable);
+                    None
+                }
+                ForRender::Absent => None,
             }
-            e
         };
-        (read, loading)
+        (read, wait)
     }
 
     /// The local tree, read through [`Self::page_reader`].
     fn resolve_owned(&self, peers: &Peers, loc: &Location) -> ResolveOutcome {
-        let (read, loading) = self.page_reader(peers);
+        let (read, wait) = self.page_reader(peers);
         let resolved = resolve_local_via(peers, loc, &read);
-        if loading.get() {
-            return ResolveOutcome::Pending;
+        match wait.get() {
+            PageWait::Loading => ResolveOutcome::Pending,
+            PageWait::Unreadable => ResolveOutcome::Ready(Err(ResolveError::PageUnreadable)),
+            PageWait::No => ResolveOutcome::Ready(resolved),
         }
-        ResolveOutcome::Ready(resolved)
+    }
+
+    /// Page bodies held warm right now: what a release is measured by, in a test.
+    #[cfg(test)]
+    fn warm_held(&self) -> usize {
+        self.warm.held()
     }
 
     /// Schedule a one-shot repaint just past the unreachable grace so a Pending
@@ -581,6 +601,15 @@ fn resolve_from_my_store(
     })
 }
 
+/// Why a page read through [`MultiResolver::page_reader`] gave no entity for a
+/// page that is held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PageWait {
+    No,
+    Loading,
+    Unreadable,
+}
+
 /// Grace before an unregistered remote (no origin ever resolved, not local)
 /// is reported [`ResolveError::Unreachable`] rather than spinning on `loading`.
 /// Long enough to absorb the Worker-arm async origin-registry write (finding
@@ -595,6 +624,11 @@ fn grace_elapsed(first_seen_ms: f64, now: f64) -> bool {
 
 impl ContentResolver for MultiResolver {
     fn resolve_page(&self, peers: &Peers, loc: &Location) -> ResolveOutcome {
+        // ⛔ `B-153` M10: **what is warmed is what is shown.** Every render
+        // resolves its page, so release each body the last resolve did not ask
+        // for: a large page visited once is not held until the window closes,
+        // and a page whose read failed is read again when it is next visited.
+        self.warm.sweep();
         // Remote peer. We never look up an origin for our own peer (that
         // content is local).
         if let Some(pid) = loc.peer_id.as_deref() {
@@ -604,15 +638,17 @@ impl ContentResolver for MultiResolver {
                 // network. Read-before-route: a cache hit needs no origin, so a
                 // reload/offline read works even if the route was since dropped.
                 // This is what dissolves the "exit site ⇒ can't get back" trap.
-                let (read, loading) = self.page_reader(peers);
+                let (read, wait) = self.page_reader(peers);
                 if let Ok(rp) = resolve_from_my_store(peers, &self.our_peer_id, loc, &read) {
                     self.pending_since.borrow_mut().remove(loc);
                     return ResolveOutcome::Ready(Ok(rp));
                 }
-                // Held in my store and still being read from disk: not a miss, so
-                // not a fetch either.
-                if loading.get() {
-                    return ResolveOutcome::Pending;
+                // Held in my store and still being read from disk (or not readable
+                // from it): not a miss, so not a fetch either.
+                match wait.get() {
+                    PageWait::Loading => return ResolveOutcome::Pending,
+                    PageWait::Unreadable => return ResolveOutcome::Ready(Err(ResolveError::PageUnreadable)),
+                    PageWait::No => {}
                 }
                 if let Some(origin) = super::origins::get_origin(peers, &self.our_peer_id, pid) {
                     self.pending_since.borrow_mut().remove(loc); // a route appeared
@@ -1022,6 +1058,52 @@ mod tests {
 
     fn repaint_cell() -> RepaintCell {
         Rc::new(RefCell::new(None))
+    }
+
+    /// A local site whose pages `big-a` and `big-b` are over the large-body line,
+    /// over `store`.
+    fn large_page_site(store: std::sync::Arc<dyn entity_store::ContentStore>) -> (Peers, String) {
+        let (peers, pid) = Peers::new_direct_over_store(store);
+        peers.seed_write(&pid, paths::manifest_path(&pid, "s"), SiteManifest::new("s", "S", "big-a", vec![]).to_entity());
+        for slug in ["big-a", "big-b"] {
+            let page = SitePage::markdown(slug, "x".repeat(entity_store::LARGE_BODY_BYTES + 10));
+            peers.seed_write(&pid, paths::page_path(&pid, "s", slug), page.to_entity());
+        }
+        (peers, pid)
+    }
+
+    fn page(pid: &str, slug: &str) -> Location {
+        Location { peer_id: Some(pid.to_string()), site_id: "s".into(), page: slug.into() }
+    }
+
+    /// ⛔ `B-153` M10: **the resolver holds the page on screen, not every page
+    /// visited.** Each large page is warmed off the render; navigating on
+    /// releases the one left behind, which was held until the window closed.
+    #[test]
+    fn the_resolver_releases_a_large_page_once_it_is_left() {
+        let (peers, pid) = large_page_site(std::sync::Arc::new(entity_store::testing::ColdBodiesStore::new()));
+        let mr = MultiResolver::new(pid.clone(), repaint_cell());
+        for slug in ["big-a", "big-b"] {
+            assert!(matches!(mr.resolve_page(&peers, &page(&pid, slug)), ResolveOutcome::Pending), "{slug} warms first");
+            for _ in 0..3 {
+                assert!(matches!(mr.resolve_page(&peers, &page(&pid, slug)), ResolveOutcome::Ready(Ok(_))), "{slug} then renders");
+            }
+        }
+        assert_eq!(mr.warm_held(), 1, "only the page on screen is held");
+    }
+
+    /// ⛔ `B-153` M9: **a held page whose body cannot be read is an error, not an
+    /// endless `Pending`** — and not *page missing*, which it is not.
+    #[test]
+    fn a_held_page_that_cannot_be_read_is_an_error_not_pending_forever() {
+        let (peers, pid) = large_page_site(std::sync::Arc::new(crate::writer_handle::UnreadableBodiesStore::default()));
+        let mr = MultiResolver::new(pid.clone(), repaint_cell());
+        for _ in 0..3 {
+            assert!(
+                matches!(mr.resolve_page(&peers, &page(&pid, "big-a")), ResolveOutcome::Ready(Err(ResolveError::PageUnreadable))),
+                "every render says it could not be read"
+            );
+        }
     }
 
     #[test]

@@ -127,6 +127,18 @@ pub fn braille_rows(samples: &[f64], scale: f64, cells: usize, rows: usize) -> S
         .join("\n")
 }
 
+/// The top of a byte graph: the next power of two at or above `max`, and at
+/// least 1 MiB. A level graph scaled to its own maximum fills the box when it
+/// is flat, which reads as *full*; a power of two leaves the shape and room
+/// above it, and does not rescale on every small change.
+pub fn byte_scale(max: f64) -> f64 {
+    const FLOOR: f64 = 1024.0 * 1024.0;
+    if max.is_nan() || max <= FLOOR {
+        return FLOOR;
+    }
+    2f64.powi(max.log2().ceil() as i32)
+}
+
 /// A block meter `cells` wide: `█` for the filled fraction, `░` for the rest,
 /// with one partial block at the boundary so a small change still moves it.
 pub fn meter(fraction: f64, cells: usize) -> String {
@@ -246,6 +258,16 @@ mod tests {
         assert_eq!(r.last(), Some((RING_SAMPLES + 4) as f64));
         assert_eq!(r.tail(3), vec![(RING_SAMPLES + 2) as f64, (RING_SAMPLES + 3) as f64, (RING_SAMPLES + 4) as f64]);
         assert_eq!(r.max(), (RING_SAMPLES + 4) as f64);
+    }
+
+    #[test]
+    fn a_byte_graph_tops_out_at_the_next_power_of_two() {
+        let mib = 1024.0 * 1024.0;
+        assert_eq!(byte_scale(0.0), mib, "nothing still has a scale");
+        assert_eq!(byte_scale(f64::NAN), mib);
+        assert_eq!(byte_scale(50.0 * mib), 64.0 * mib);
+        assert_eq!(byte_scale(64.0 * mib), 64.0 * mib, "a power of two is its own top");
+        assert_eq!(byte_scale(65.0 * mib), 128.0 * mib);
     }
 
     #[test]

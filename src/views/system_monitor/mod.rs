@@ -214,6 +214,7 @@ impl SystemMonitorWindow {
             let mut p = self.probes.borrow_mut();
             p.wasm_memory = crate::monitor::probe::wasm_memory_bytes();
             p.wasm_in_use = Some(crate::monitor::alloc::in_use_bytes() as f64);
+            p.wasm_peak_in_use = Some(crate::monitor::alloc::peak_in_use_bytes() as f64);
             p.wasm_ceiling = Some(crate::monitor::alloc::MAX_MEMORY_BYTES as f64);
             p.save = crate::monitor::save::last_save_health();
             p.worker_memory = crate::monitor::save::last_worker_memory();
@@ -284,6 +285,8 @@ impl WindowView for SystemMonitorWindow {
             let rolls = sampler::rolls();
             if rolls != self.seen_rolls.get() {
                 self.seen_rolls.set(rolls);
+                let unsaved = crate::monitor::save::last_save_health().map(|h| h.pending_bytes as f64).unwrap_or(0.0);
+                sampler::note_memory(crate::monitor::alloc::in_use_bytes() as f64, unsaved);
                 self.refresh_probes();
                 self.watch.mark_dirty();
             }

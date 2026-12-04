@@ -38,6 +38,13 @@ pub struct SettingsOutput {
     pub restore_windows: bool,
     /// Whether the status bar's live performance gauges are on.
     pub status_gauges: bool,
+    /// "Memory for changes not yet saved" — the device's bound on unsaved bytes
+    /// ([`crate::persistence::unsaved_limit`]), pre-flagged `selected`. Not in
+    /// the tree: a device setting, read before any peer opens.
+    pub unsaved_limit: Vec<TargetOption>,
+    /// The bound the store was opened with this load, as a label — what is in
+    /// force until the next reload. `None` where there is no such store (native).
+    pub unsaved_limit_in_force: Option<String>,
     /// "Window arrangement" options — how the window area lays its windows out
     /// (pre-flagged `selected`).
     pub windowing_modes: Vec<WindowingModeOption>,

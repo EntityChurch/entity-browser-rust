@@ -245,6 +245,20 @@ fn render_document_panel(container: &Element, view: &DocumentView, ctx: &DomCtx)
             util::set_text(&h1, &crate::i18n::t("entitytree.no_entity_at", &[("path", path)]));
             util::append(container, &h1);
         }
+        DocumentView::Loading { path } => {
+            let h1 = util::create_element("h1");
+            util::set_text(&h1, path);
+            util::append(container, &h1);
+            let p = util::create_element_with_class("p", "placeholder");
+            util::set_text(&p, &crate::i18n::t("state.loading", &[]));
+            util::append(container, &p);
+        }
+        DocumentView::Unreadable { path } => {
+            let h1 = util::create_element("h1");
+            util::set_text(&h1, path);
+            util::append(container, &h1);
+            util::append(container, &crate::dom::components::error(&crate::i18n::t("state.unreadable", &[])));
+        }
         DocumentView::Entity {
             path,
             entity_type,
@@ -313,6 +327,14 @@ fn render_inspector_panel(container: &Element, view: &InspectorView) {
             let p = util::create_element("p");
             util::set_text(&p, &crate::i18n::t("entitytree.no_entity_at", &[("path", path)]));
             util::append(container, &p);
+        }
+        InspectorView::Loading { .. } => {
+            let p = util::create_element("p");
+            util::set_text(&p, &crate::i18n::t("state.loading", &[]));
+            util::append(container, &p);
+        }
+        InspectorView::Unreadable { .. } => {
+            util::append(container, &crate::dom::components::error(&crate::i18n::t("state.unreadable", &[])));
         }
         InspectorView::Entity {
             fields,

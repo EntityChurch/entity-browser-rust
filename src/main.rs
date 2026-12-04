@@ -891,6 +891,14 @@ pub async fn start() -> Result<(), JsValue> {
     };
     let try_worker = try_worker && !multitab_secondary;
 
+    // ⛔ Gate 12: a profile a newer build saved is REFUSED here, on both arms
+    // and under Tauri, before anything opens it (`DESIGN-2026-11-16-b` §4).
+    boot_progress::step("checking storage");
+    if let Some(found) = storage_durability::newer_profile(&multitab_key).await {
+        storage_durability::refuse_newer_profile(found);
+        return Ok(());
+    }
+
     use storage_durability::BootStorageStatus;
     boot_progress::step("opening storage");
     let (app, boot_plan, storage_status) = if try_worker {

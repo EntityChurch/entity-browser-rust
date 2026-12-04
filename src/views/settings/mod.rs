@@ -177,6 +177,7 @@ impl WindowView for SettingsWindow {
                 "set_boot_target" => self.model.set_boot_target(value, peers),
                 "toggle_show_toggle" => self.model.toggle_show_toggle(peers),
                 "toggle_fast_paint" => self.model.toggle_fast_paint(peers),
+                "set_unsaved_limit" => self.model.set_unsaved_limit(value),
                 _ => {}
             }
         }
@@ -245,6 +246,47 @@ mod tests {
 
         let entity = peers.get_entity(peers.primary_peer_id(), &settings_path(&peers)).unwrap();
         assert_eq!(SettingsState::from_entity(&entity).theme, "light");
+    }
+
+    /// The unsaved-bytes bound is the DEVICE's, off by default, and not a tree
+    /// write: choosing one shows as chosen, and nothing under the settings path
+    /// changes (`persistence::unsaved_limit`).
+    #[tokio::test]
+    async fn the_unsaved_limit_is_off_by_default_and_chosen_outside_the_tree() {
+        let peers = make_peers();
+        let wt = SettingsWindow::window_type();
+        let mut view = (wt.create)(1, peers.primary_peer_id(), &peers);
+        let model = model::SettingsModel::new(1, peers.primary_peer_id().to_string());
+        let selected = |m: &model::SettingsModel| {
+            m.render_output(&peers)
+                .unsaved_limit
+                .into_iter()
+                .find(|o| o.selected)
+                .map(|o| o.value)
+        };
+        assert_eq!(selected(&model).as_deref(), Some("0"), "off by default");
+        flush_writes().await; // the window seeds its defaults as it opens
+        let before = peers.get_entity(peers.primary_peer_id(), &settings_path(&peers));
+
+        view.handle_action(
+            &Action::WindowEvent {
+                window_id: 1,
+                event: "set_unsaved_limit".into(),
+                value: "256".into(),
+            },
+            &peers,
+        );
+        flush_writes().await;
+        assert_eq!(selected(&model).as_deref(), Some("256"));
+        assert_eq!(
+            peers.get_entity(peers.primary_peer_id(), &settings_path(&peers)),
+            before,
+            "a device setting: the tree is unchanged"
+        );
+        // An earlier build offered 64 MiB: still in force, so still shown.
+        crate::persistence::unsaved_limit::choose_mib(64);
+        assert_eq!(selected(&model).as_deref(), Some("64"), "not shown as off");
+        crate::persistence::unsaved_limit::choose_mib(0);
     }
 
     #[tokio::test]

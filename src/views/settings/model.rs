@@ -656,6 +656,15 @@ impl SettingsModel {
         session_config::toggle_show_toggle(peers, &self.peer_id);
     }
 
+    /// The device's bound on unsaved bytes, in MiB (`"0"`: off). Not a tree
+    /// write — see [`crate::persistence::unsaved_limit`] — and it applies at the
+    /// next reload, which the control says.
+    pub fn set_unsaved_limit(&self, value: &str) {
+        if let Ok(mib) = value.parse::<u64>() {
+            crate::persistence::unsaved_limit::choose_mib(mib);
+        }
+    }
+
     /// Toggle Phase-1 fast paint (cut 2c) and refresh the pre-peer localStorage
     /// mirror so the very next reload honors it (the durable config the toggle
     /// writes isn't readable before the peer exists).
@@ -806,6 +815,25 @@ impl SettingsModel {
             singleton_windows: state.singleton_windows,
             restore_windows: state.restore_windows,
             status_gauges: state.status_gauges,
+            unsaved_limit: {
+                let chosen = crate::persistence::unsaved_limit::chosen_mib();
+                // A choice no longer offered (an earlier build's) is still the
+                // one in force: list it, so the control does not read "off".
+                let mut choices = crate::persistence::unsaved_limit::CHOICES_MIB.to_vec();
+                if !choices.contains(&chosen) {
+                    choices.push(chosen);
+                }
+                choices
+                    .into_iter()
+                    .map(|mib| TargetOption {
+                        value: mib.to_string(),
+                        label: unsaved_limit_label(mib),
+                        selected: mib == chosen,
+                    })
+                    .collect()
+            },
+            unsaved_limit_in_force: crate::persistence::unsaved_limit::in_force_mib()
+                .map(unsaved_limit_label),
             windowing_modes: {
                 let stored = crate::windowing_mode::WindowingMode::from_key(&state.windowing_mode);
                 crate::windowing_mode::WindowingMode::ALL
@@ -1525,5 +1553,14 @@ mod tests {
         let cfg = crate::session_config::read(&pm, &pid);
         assert_eq!(cfg.home_site.peer_id, "FOREIGNPEER", "bare id keeps current peer");
         assert_eq!(cfg.home_site.id, "aboutme");
+    }
+}
+
+/// How an unsaved-bytes bound reads in Settings: off, or a size.
+fn unsaved_limit_label(mib: u64) -> String {
+    if mib == 0 {
+        crate::i18n::t("settings.unsaved_limit.off", &[])
+    } else {
+        crate::persistence::unsaved_limit::size_label(mib)
     }
 }

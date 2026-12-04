@@ -286,8 +286,6 @@ pub struct Browse {
     pub moving: Option<(Entry, String)>,
     /// Can what is being moved be put down here?
     pub can_drop_here: bool,
-    /// Give the search box its focus back after this rebuild.
-    pub searching: bool,
     /// ⭐ `B-148`: the upload running now, for its progress line and *Stop*.
     pub upload: Option<super::upload::Progress>,
 }

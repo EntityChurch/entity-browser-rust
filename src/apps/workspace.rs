@@ -95,7 +95,14 @@ pub const MSG_FILE: &str = "x-work-file";
 /// app → host: `{id, put: [{path, mode, mtime, data}], remove: [path], expect?: {path: version | null}}`
 pub const MSG_SAVE: &str = "x-work-save";
 /// host → app: `{id, ok, saved, removed, bytes, failed: [{path, reason}], versions: {path: version}, reason?}`
+///
+/// Sent once the saved files are **on disk**. When the disk refuses, `ok` is
+/// false and `reason` is [`NOT_SAVED_YET`]: the files are held and retried,
+/// so a second save of the same bytes is safe.
 pub const MSG_SAVED: &str = "x-work-saved";
+/// `x-work-saved`'s `reason` when the files are written but not yet on disk
+/// (`DESIGN-2026-11-16-b` §1b).
+pub const NOT_SAVED_YET: &str = "not-saved-yet";
 
 /// Largest single file a save accepts. The app holds it in memory to send it,
 /// and so does the host to chunk it.

@@ -1359,18 +1359,40 @@ pub async fn place_bytes(
     modified_at: Option<u64>,
     bound: Option<&FileRecord>,
 ) -> Result<FileRecord, String> {
+    let read = |start: u64, end: u64| std::future::ready(Ok(raw[start as usize..end as usize].to_vec()));
+    place_stream(dispatch, folder_id, rel, raw.len() as u64, read, media_type, modified_at, bound).await
+}
+
+/// [`place_bytes`] for a file of `size` bytes read a piece at a time through
+/// `read(start, end)` ([`file_offer::ingest_stream`]): a file the tab never
+/// holds whole (`B-153` P3).
+#[allow(clippy::too_many_arguments)]
+pub async fn place_stream<F, R>(
+    dispatch: &DispatchHandle,
+    folder_id: &str,
+    rel: &str,
+    size: u64,
+    read: F,
+    media_type: Option<String>,
+    modified_at: Option<u64>,
+    bound: Option<&FileRecord>,
+) -> Result<FileRecord, String>
+where
+    F: FnMut(u64, u64) -> R,
+    R: std::future::Future<Output = Result<Vec<u8>, String>>,
+{
     if !valid_folder_id(folder_id) {
         return Err(format!("not a folder id: {folder_id:?}"));
     }
     let rel = normalize_relative(rel)?;
-    if raw.len() as u64 > MAX_OFFER_BYTES {
-        return Err(file_offer::too_large_message(&rel, raw.len() as u64));
+    if size > MAX_OFFER_BYTES {
+        return Err(file_offer::too_large_message(&rel, size));
     }
     let peer_id = dispatch.local_peer_id();
-    let blob = file_offer::ingest_into(dispatch, NAMESPACE, raw).await?;
+    let blob = file_offer::ingest_stream(dispatch, NAMESPACE, size, read).await?;
     let record = FileRecord {
         content: blob.content_hash,
-        size: raw.len() as u64,
+        size,
         media_type,
         modified_at,
     };
@@ -1722,6 +1744,20 @@ pub async fn read_peer_file_bytes(
 /// bound by us. No share this host authors takes writes.
 pub async fn read_bytes(dispatch: &DispatchHandle, record: &FileRecord) -> Result<Vec<u8>, String> {
     file_offer::read_own_in(dispatch, NAMESPACE, &record.content).await
+}
+
+/// Bytes `start..end` of a file in one of the person's folders, reading only the
+/// chunks that cover them ([`file_offer::read_range_in`]); `known` carries the
+/// chunk lengths learned between reads of the same file. Returns the bytes and
+/// the file's size. Local, as [`read_bytes`].
+pub async fn read_range(
+    dispatch: &DispatchHandle,
+    record: &FileRecord,
+    start: u64,
+    end: u64,
+    known: &mut file_offer::ChunkLengths,
+) -> Result<(Vec<u8>, u64), String> {
+    file_offer::read_range_in(dispatch, NAMESPACE, &record.content, start, end, known).await
 }
 
 /// ⭐⭐⭐ **THE SYNC ROAD'S FIRST LEG, END TO END, BETWEEN TWO PEERS** — and the

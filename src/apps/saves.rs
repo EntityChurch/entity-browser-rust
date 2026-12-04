@@ -280,13 +280,15 @@ pub enum BackupOutcome {
     NoSave,
 }
 
-/// Snapshot one app's live save under `now_ms`.
+/// Snapshot one app's live save under `now_ms`. `copied` runs once the copy
+/// is written (see [`crate::writer_handle::copy_entity`]) — only for `BackedUp`.
 pub fn backup_live(
     peers: &Peers,
     writer: &crate::writer_handle::WriterHandle,
     peer_id: &str,
     key: &str,
     now_ms: u64,
+    copied: impl FnOnce(crate::writer_handle::Copied) + 'static,
 ) -> BackupOutcome {
     let live = app_paths::app_save_path(APP_ID, peer_id, key);
     if !peers.has_entity(peer_id, &live) {
@@ -296,24 +298,26 @@ pub fn backup_live(
         return BackupOutcome::Unchanged;
     }
     // Copied with an await: a large save is on disk (`B-153`).
-    crate::writer_handle::copy_entity(writer, live, app_paths::app_backup_path(APP_ID, peer_id, key, now_ms));
+    crate::writer_handle::copy_entity(writer, live, app_paths::app_backup_path(APP_ID, peer_id, key, now_ms), copied);
     BackupOutcome::BackedUp
 }
 
 /// Copy a backup back over the live save. The backup entity is written
 /// unchanged, so the two share one content blob. `false` = no such backup.
+/// `copied` as for [`backup_live`].
 pub fn restore_backup(
     peers: &Peers,
     writer: &crate::writer_handle::WriterHandle,
     peer_id: &str,
     key: &str,
     stamp: u64,
+    copied: impl FnOnce(crate::writer_handle::Copied) + 'static,
 ) -> bool {
     let from = app_paths::app_backup_path(APP_ID, peer_id, key, stamp);
     if !peers.has_entity(peer_id, &from) {
         return false;
     }
-    crate::writer_handle::copy_entity(writer, from, app_paths::app_save_path(APP_ID, peer_id, key));
+    crate::writer_handle::copy_entity(writer, from, app_paths::app_save_path(APP_ID, peer_id, key), copied);
     true
 }
 
@@ -347,6 +351,11 @@ pub enum ImportOutcome {
     /// id — so which app it belongs to is NOT a fact, and filing it by its id
     /// would be the impersonation R18 forbids. Nothing is written.
     Unattributed,
+    /// ⛔ The save it would replace is here and **could not be read**, so it
+    /// could not be backed up first — and an import that replaced it anyway
+    /// would destroy the only copy while saying it was backed up. Nothing is
+    /// written. Only ever passed to `written`, never returned.
+    NotImportedUnreadable,
 }
 
 /// File a bundle as this peer's save for the app it names.
@@ -361,6 +370,15 @@ pub enum ImportOutcome {
 /// bundle's id from. Read only for a key-less (pre-`S-1`) bundle, through
 /// [`super::identity::rekey_decision`]: exactly one is a fact, anything else
 /// is [`ImportOutcome::Unattributed`].
+///
+/// `written` runs with the outcome once the import is written (queued — say
+/// *imported* through [`crate::monitor::save_ack`], once it is on disk), and
+/// may run before this returns; never for `Unattributed`, which is returned.
+/// ⛔ **`written`'s outcome is the answer**: the returned `ImportedReplacing` is
+/// what was attempted, and `written` may yet say
+/// [`ImportOutcome::NotImportedUnreadable`] instead.
+/// ⛔ The import is put only **after** the backup's read: that read is spawned,
+/// and a put made beside it replaced the save before it was copied.
 pub fn import_bundle(
     peers: &Peers,
     writer: &crate::writer_handle::WriterHandle,
@@ -368,6 +386,7 @@ pub fn import_bundle(
     bundle: &SaveBundle,
     publishers_of_id: &[String],
     now_ms: u64,
+    written: impl FnOnce(ImportOutcome) + 'static,
 ) -> ImportOutcome {
     let key = if !bundle.key.is_empty() {
         bundle.key.clone()
@@ -379,19 +398,50 @@ pub fn import_bundle(
     };
     let live = app_paths::app_save_path(APP_ID, peer_id, &key);
     let replaced = peers.has_entity(peer_id, &live);
-    if replaced {
-        backup_live(peers, writer, peer_id, &key, now_ms);
+    let outcome = if replaced { ImportOutcome::ImportedReplacing } else { ImportOutcome::Imported };
+    type Pending<W> = std::rc::Rc<
+        std::cell::RefCell<Option<(crate::writer_handle::WriterHandle, String, entity_entity::Entity, W)>>,
+    >;
+    // Settled once: by the put (after the backup's copy, when there is one),
+    // or by a refusal that writes nothing.
+    fn settle<W: FnOnce(ImportOutcome)>(pending: &Pending<W>, outcome: ImportOutcome) {
+        let taken = pending.borrow_mut().take();
+        if let Some((writer, live, entity, written)) = taken {
+            if outcome != ImportOutcome::NotImportedUnreadable {
+                writer.put(live, entity);
+            }
+            written(outcome);
+        }
     }
-    writer.put(live, AppSave::new(&bundle.state).to_entity());
-    if replaced {
-        ImportOutcome::ImportedReplacing
-    } else {
-        ImportOutcome::Imported
+    let pending: Pending<_> = std::rc::Rc::new(std::cell::RefCell::new(Some((
+        writer.clone(),
+        live,
+        AppSave::new(&bundle.state).to_entity(),
+        written,
+    ))));
+    let after_copy = pending.clone();
+    let attempted = outcome.clone();
+    let copying = replaced
+        && backup_live(peers, writer, peer_id, &key, now_ms, move |copied| {
+            settle(
+                &after_copy,
+                match copied {
+                    crate::writer_handle::Copied::Done => attempted,
+                    // Nothing there by the time it was read: nothing is replaced.
+                    crate::writer_handle::Copied::Nothing => ImportOutcome::Imported,
+                    crate::writer_handle::Copied::Unreadable => ImportOutcome::NotImportedUnreadable,
+                },
+            )
+        }) == BackupOutcome::BackedUp;
+    if !copying {
+        settle(&pending, outcome.clone());
     }
+    outcome
 }
 
 /// Package one app's live save (`stamp: None`) or one backup as a bundle, ready
-/// to leave the device. `None` = no such save. Read with an await: a large save
+/// to leave the device. `Ok(None)` = no such save; ⛔ `Err` = there is one and
+/// it could not be read — say so, never *no save*. Read with an await: a large save
 /// is on disk, and a synchronous read of it answered "no save" (`B-153`). A
 /// backup's `saved_at_ms` is its own stamp — when the state was captured, which
 /// is what a person importing it later wants to know; a live save's is `now_ms`.
@@ -403,23 +453,25 @@ pub async fn bundle_at(
     stamp: Option<u64>,
     app_name: &str,
     now_ms: u64,
-) -> Option<SaveBundle> {
+) -> Result<Option<SaveBundle>, entity_store::StoreError> {
     let path = match stamp {
         Some(s) => app_paths::app_backup_path(APP_ID, peer_id, key, s),
         None => app_paths::app_save_path(APP_ID, peer_id, key),
     };
-    let ent = writer.load_at(&path).await?;
+    let Some(ent) = writer.load_at(&path).await? else {
+        return Ok(None);
+    };
     if ent.entity_type != APP_SAVE_TYPE {
-        return None;
+        return Ok(None);
     }
-    Some(SaveBundle {
+    Ok(Some(SaveBundle {
         set: String::new(),
         id: super::identity::id_of_state_key(key).unwrap_or(key).to_string(),
         key: key.to_string(),
         app_name: app_name.to_string(),
         state: AppSave::from_entity(&ent).state,
         saved_at_ms: stamp.unwrap_or(now_ms),
-    })
+    }))
 }
 
 /// What reading a picked file as a save did — the file-picker half of the USB
@@ -436,6 +488,8 @@ pub enum FileImport {
     /// A pre-`S-1` save file whose app is not a fact here — see
     /// [`ImportOutcome::Unattributed`].
     Unattributed { app: String },
+    /// See [`ImportOutcome::NotImportedUnreadable`].
+    NotImportedUnreadable { app: String },
 }
 
 impl FileImport {
@@ -446,15 +500,23 @@ impl FileImport {
             FileImport::Imported { app } => crate::i18n::t("saves.imported", &[("app", app)]),
             FileImport::ImportedReplacing { app } => crate::i18n::t("saves.imported_replacing", &[("app", app)]),
             FileImport::Unattributed { app } => crate::i18n::t("saves.import_unattributed", &[("app", app)]),
+            FileImport::NotImportedUnreadable { app } => crate::i18n::t("saves.import_kept_unreadable", &[("app", app)]),
         }
     }
 
     pub fn is_error(&self) -> bool {
-        matches!(self, FileImport::NotASave { .. } | FileImport::Unattributed { .. })
+        matches!(
+            self,
+            FileImport::NotASave { .. } | FileImport::Unattributed { .. } | FileImport::NotImportedUnreadable { .. }
+        )
     }
 }
 
 /// Import a picked file as a save ([`import_bundle`], which backs up first).
+/// `written` as for [`import_bundle`]: show an imported outcome from it, and
+/// only an [`FileImport::is_error`] one from the return — except that `written`
+/// may itself carry an error ([`FileImport::NotImportedUnreadable`]).
+#[allow(clippy::too_many_arguments)] // `import_bundle`'s facts, plus the file's
 pub fn import_file(
     peers: &Peers,
     writer: &crate::writer_handle::WriterHandle,
@@ -463,6 +525,7 @@ pub fn import_file(
     bytes: &[u8],
     publishers_of_id: impl FnOnce(&str) -> Vec<String>,
     now_ms: u64,
+    written: impl FnOnce(FileImport) + 'static,
 ) -> FileImport {
     let Some(bundle) = SaveBundle::from_bytes(bytes) else {
         return FileImport::NotASave { file_name: file_name.to_string() };
@@ -470,11 +533,14 @@ pub fn import_file(
     // The bundle's advisory name, else its id: a save is filed by its key.
     let app = if bundle.app_name.is_empty() { bundle.id.clone() } else { bundle.app_name.clone() };
     let held = if bundle.key.is_empty() { publishers_of_id(&bundle.id) } else { Vec::new() };
-    match import_bundle(peers, writer, peer_id, &bundle, &held, now_ms) {
+    let as_file = move |outcome: ImportOutcome, app: String| match outcome {
         ImportOutcome::ImportedReplacing => FileImport::ImportedReplacing { app },
         ImportOutcome::Imported => FileImport::Imported { app },
         ImportOutcome::Unattributed => FileImport::Unattributed { app },
-    }
+        ImportOutcome::NotImportedUnreadable => FileImport::NotImportedUnreadable { app },
+    };
+    let named = app.clone();
+    as_file(import_bundle(peers, writer, peer_id, &bundle, &held, now_ms, move |o| written(as_file(o, named))), app)
 }
 
 #[cfg(test)]
@@ -491,6 +557,40 @@ mod tests {
 
     fn none(_: &str) -> Vec<String> {
         Vec::new()
+    }
+
+    /// ⛔ An import backs up the save it replaces **before** replacing it, as
+    /// the browser schedules it: the backup's read is spawned, and runs after
+    /// the synchronous code that asked for it. It read the save the import had
+    /// just put, so the "backup" was the incoming save and the outgoing one was
+    /// gone (`B-153`, from `b571670b`). Natively the read ran inline and hid it.
+    #[test]
+    fn an_import_backs_up_what_it_replaces_not_what_it_imports() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let writer = peers.writer_handle_for(&pid).expect("writer");
+        seed_save(&peers, &pid, &k("chess"), "{\"board\":\"d4\"}");
+        let bundle = SaveBundle {
+            set: String::new(),
+            id: "chess".into(),
+            key: k("chess"),
+            app_name: "Chess".into(),
+            state: "{\"board\":\"e4\"}".into(),
+            saved_at_ms: 1,
+        };
+        let done = std::rc::Rc::new(std::cell::Cell::new(false));
+        let outcome = crate::writer_handle::deferred::spawn_after(|| {
+            let d = done.clone();
+            import_bundle(&peers, &writer, &pid, &bundle, &[], 2_000, move |_| d.set(true))
+        });
+        assert_eq!(outcome, ImportOutcome::ImportedReplacing);
+        assert!(done.get(), "the caller is told once the import is written");
+        let backup = peers
+            .get_entity(&pid, &app_paths::app_backup_path(APP_ID, &pid, &k("chess"), 2_000))
+            .expect("the replaced save was backed up");
+        assert_eq!(AppSave::from_entity(&backup).state, "{\"board\":\"d4\"}", "the backup is the OUTGOING save");
+        let live = peers.get_entity(&pid, &app_paths::app_save_path(APP_ID, &pid, &k("chess"))).expect("live");
+        assert_eq!(AppSave::from_entity(&live).state, "{\"board\":\"e4\"}", "the imported state is live");
     }
 
     fn seed_save(peers: &Peers, pid: &str, key: &str, state: &str) {
@@ -518,20 +618,58 @@ mod tests {
         assert!(rows[0].bytes > entity_store::LARGE_BODY_BYTES);
         assert_eq!(cold.cold_misses(), misses, "listing read no body");
 
-        assert_eq!(backup_live(&peers, &writer, &pid, &k("emu"), 9), BackupOutcome::BackedUp);
+        assert_eq!(backup_live(&peers, &writer, &pid, &k("emu"), 9, |_| {}), BackupOutcome::BackedUp);
         assert_eq!(list_backups(&peers, &pid, &k("emu")).len(), 1, "the backup was written");
         assert!(already_backed_up(&peers, &pid, &k("emu")));
-        assert_eq!(backup_live(&peers, &writer, &pid, &k("emu"), 10), BackupOutcome::Unchanged);
+        assert_eq!(backup_live(&peers, &writer, &pid, &k("emu"), 10, |_| {}), BackupOutcome::Unchanged);
 
-        let b = bundle_at(&writer, &pid, &k("emu"), None, "Emu", 1).await.expect("a large save bundles");
+        let b = bundle_at(&writer, &pid, &k("emu"), None, "Emu", 1).await.unwrap().expect("a large save bundles");
         assert_eq!(b.state, state);
-        let b = bundle_at(&writer, &pid, &k("emu"), Some(9), "Emu", 1).await.expect("its backup bundles");
+        let b = bundle_at(&writer, &pid, &k("emu"), Some(9), "Emu", 1).await.unwrap().expect("its backup bundles");
         assert_eq!(b.state, state);
 
         seed_save(&peers, &pid, &k("emu"), "{}");
-        assert!(restore_backup(&peers, &writer, &pid, &k("emu"), 9));
-        let restored = writer.load_at(&live).await.expect("the live save is back");
+        assert!(restore_backup(&peers, &writer, &pid, &k("emu"), 9, |_| {}));
+        let restored = writer.load_at(&live).await.unwrap().expect("the live save is back");
         assert_eq!(AppSave::from_entity(&restored).state, state, "restored whole");
+    }
+
+    /// ⛔ A save that is here and **could not be read** is never treated as no
+    /// save: it bundles to an error, its backup says *unreadable*, and an import
+    /// over it is REFUSED — it could not be backed up first, so replacing it
+    /// would destroy the only copy while saying it was backed up.
+    #[tokio::test]
+    async fn an_unreadable_save_is_not_no_save_and_an_import_will_not_replace_it() {
+        use crate::writer_handle::Copied;
+        let (peers, pid) =
+            Peers::new_direct_over_store(std::sync::Arc::new(crate::writer_handle::UnreadableBodiesStore::default()));
+        let writer = peers.writer_handle_for(&pid).expect("writer");
+        let state = format!("{{\"tape\":\"{}\"}}", "x".repeat(entity_store::LARGE_BODY_BYTES));
+        let live = app_paths::app_save_path(APP_ID, &pid, &k("emu"));
+        seed_save(&peers, &pid, &k("emu"), &state);
+        let held = peers.entity_hash(&pid, &live);
+
+        assert!(bundle_at(&writer, &pid, &k("emu"), None, "Emu", 1).await.is_err(), "an error, not None");
+
+        let copied = std::rc::Rc::new(std::cell::Cell::new(None));
+        let c = copied.clone();
+        assert_eq!(backup_live(&peers, &writer, &pid, &k("emu"), 9, move |x| c.set(Some(x))), BackupOutcome::BackedUp);
+        assert_eq!(copied.get(), Some(Copied::Unreadable));
+        assert!(list_backups(&peers, &pid, &k("emu")).is_empty(), "no backup was written");
+
+        let bundle = SaveBundle {
+            set: String::new(),
+            id: "emu".into(),
+            key: k("emu"),
+            app_name: "Emu".into(),
+            state: "{}".into(),
+            saved_at_ms: 1,
+        };
+        let said = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let s = said.clone();
+        import_bundle(&peers, &writer, &pid, &bundle, &[], 10, move |o| *s.borrow_mut() = Some(o));
+        assert_eq!(*said.borrow(), Some(ImportOutcome::NotImportedUnreadable));
+        assert_eq!(peers.entity_hash(&pid, &live), held, "the unreadable save is still the live one");
     }
 
     #[tokio::test]
@@ -540,21 +678,21 @@ mod tests {
         let pid = peers.primary_peer_id().to_string();
         let writer = peers.writer_handle_for(&pid).expect("writer");
         peers.seed_write(&pid, app_paths::app_backup_path(APP_ID, &pid, &k("chess"), 42), AppSave::new("old").to_entity());
-        let b = bundle_at(&writer, &pid, &k("chess"), Some(42), "Chess", 1).await.expect("a backup bundles");
+        let b = bundle_at(&writer, &pid, &k("chess"), Some(42), "Chess", 1).await.unwrap().expect("a backup bundles");
         assert_eq!((b.state.as_str(), b.saved_at_ms, b.app_name.as_str()), ("old", 42, "Chess"));
         assert_eq!((b.id.as_str(), b.key.as_str()), ("chess", k("chess").as_str()), "a bundle names its key");
-        assert!(bundle_at(&writer, &pid, &k("chess"), Some(43), "Chess", 1).await.is_none());
+        assert!(bundle_at(&writer, &pid, &k("chess"), Some(43), "Chess", 1).await.unwrap().is_none());
 
         assert_eq!(
-            import_file(&peers, &writer, &pid, "photo.jpg", b"\xff\xd8", none, 1),
+            import_file(&peers, &writer, &pid, "photo.jpg", b"\xff\xd8", none, 1, |_| {}),
             FileImport::NotASave { file_name: "photo.jpg".into() }
         );
         assert_eq!(
-            import_file(&peers, &writer, &pid, "x.entitysave", &b.to_bytes(), none, 1),
+            import_file(&peers, &writer, &pid, "x.entitysave", &b.to_bytes(), none, 1, |_| {}),
             FileImport::Imported { app: "Chess".into() }
         );
         assert_eq!(
-            import_file(&peers, &writer, &pid, "x.entitysave", &b.to_bytes(), none, 2),
+            import_file(&peers, &writer, &pid, "x.entitysave", &b.to_bytes(), none, 2, |_| {}),
             FileImport::ImportedReplacing { app: "Chess".into() }
         );
     }
@@ -570,6 +708,7 @@ mod tests {
         let from_writer = from.writer_handle_for(&from_pid).expect("writer");
         let bytes = bundle_at(&from_writer, &from_pid, &k("chess"), None, "Chess", 7)
             .await
+            .unwrap()
             .expect("a live save bundles")
             .to_bytes();
 
@@ -578,11 +717,11 @@ mod tests {
         let writer = to.writer_handle_for(&to_pid).expect("writer");
         let bundle = SaveBundle::from_bytes(&bytes).expect("the bytes are a bundle");
 
-        assert_eq!(import_bundle(&to, &writer, &to_pid, &bundle, &[], 1_000), ImportOutcome::Imported);
+        assert_eq!(import_bundle(&to, &writer, &to_pid, &bundle, &[], 1_000, |_| {}), ImportOutcome::Imported);
         assert!(list_backups(&to, &to_pid, &k("chess")).is_empty(), "nothing replaced, nothing backed up");
 
         seed_save(&to, &to_pid, &k("chess"), "{\"board\":\"d4\"}");
-        assert_eq!(import_bundle(&to, &writer, &to_pid, &bundle, &[], 2_000), ImportOutcome::ImportedReplacing);
+        assert_eq!(import_bundle(&to, &writer, &to_pid, &bundle, &[], 2_000, |_| {}), ImportOutcome::ImportedReplacing);
         assert_eq!(list_backups(&to, &to_pid, &k("chess")).len(), 1, "the replaced save was backed up first");
         let saves = list_all_saves(&to, &to_pid);
         assert_eq!(saves[0].key, k("chess"));
@@ -601,18 +740,18 @@ mod tests {
         let bytes = old.to_bytes();
         assert_eq!(SaveBundle::from_bytes(&bytes).map(|b| b.key), Some(String::new()), "an old bundle has no key");
 
-        assert_eq!(import_bundle(&peers, &writer, &pid, &old, &[], 1), ImportOutcome::Unattributed);
+        assert_eq!(import_bundle(&peers, &writer, &pid, &old, &[], 1, |_| {}), ImportOutcome::Unattributed);
         assert_eq!(
-            import_bundle(&peers, &writer, &pid, &old, &[PUB_A.into(), PUB_B.into()], 1),
+            import_bundle(&peers, &writer, &pid, &old, &[PUB_A.into(), PUB_B.into()], 1, |_| {}),
             ImportOutcome::Unattributed,
             "two publishers of `chess`: filing by id would hand the save to either"
         );
         assert!(list_all_saves(&peers, &pid).is_empty(), "a refusal writes nothing");
 
-        assert_eq!(import_bundle(&peers, &writer, &pid, &old, &[PUB_A.into()], 1), ImportOutcome::Imported);
+        assert_eq!(import_bundle(&peers, &writer, &pid, &old, &[PUB_A.into()], 1, |_| {}), ImportOutcome::Imported);
         assert_eq!(list_all_saves(&peers, &pid).iter().map(|r| r.key.clone()).collect::<Vec<_>>(), [k("chess")]);
         assert_eq!(
-            import_file(&peers, &writer, &pid, "chess.entitysave", &bytes, |_| vec![PUB_A.into(), PUB_B.into()], 2),
+            import_file(&peers, &writer, &pid, "chess.entitysave", &bytes, |_| vec![PUB_A.into(), PUB_B.into()], 2, |_| {}),
             FileImport::Unattributed { app: "chess".into() }
         );
     }
@@ -622,10 +761,10 @@ mod tests {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
         let writer = peers.writer_handle_for(&pid).expect("writer");
-        assert_eq!(backup_live(&peers, &writer, &pid, &k("chess"), 1), BackupOutcome::NoSave);
+        assert_eq!(backup_live(&peers, &writer, &pid, &k("chess"), 1, |_| {}), BackupOutcome::NoSave);
         seed_save(&peers, &pid, &k("chess"), "s");
-        assert_eq!(backup_live(&peers, &writer, &pid, &k("chess"), 2), BackupOutcome::BackedUp);
-        assert_eq!(backup_live(&peers, &writer, &pid, &k("chess"), 3), BackupOutcome::Unchanged);
+        assert_eq!(backup_live(&peers, &writer, &pid, &k("chess"), 2, |_| {}), BackupOutcome::BackedUp);
+        assert_eq!(backup_live(&peers, &writer, &pid, &k("chess"), 3, |_| {}), BackupOutcome::Unchanged);
     }
 
     #[tokio::test]

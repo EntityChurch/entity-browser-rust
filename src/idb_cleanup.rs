@@ -40,11 +40,12 @@ pub async fn run_at_boot() {
 
     let mut surviving: Vec<String> = Vec::new();
     for peer_id in tombstones {
-        let db_name = format!("entity-peer-{peer_id}");
-        // The store keeps its header index in a second database beside the
-        // first (`entity_store::idb::index_db_name`): both go, or the tombstone
-        // stays and both are tried again. Deleting one that does not exist
-        // succeeds, so a retry after a half-done delete is safe.
+        let db_name = crate::peers::idb_name(&peer_id);
+        // A version 1 store kept its headers in a second database
+        // (`entity_store::idb::index_db_name`); the v2 upgrade deletes it, but
+        // an upgrade whose delete was blocked by another tab can leave it. Both
+        // go, or the tombstone stays and both are tried again. Deleting one
+        // that does not exist succeeds, so a retry after a half-done delete is safe.
         let index_name = entity_store::idb::index_db_name(&db_name);
         let deleted = match delete_database(&idb, &index_name).await {
             Ok(()) => delete_database(&idb, &db_name).await,

@@ -82,29 +82,57 @@ pub fn spec_from_entity(entity: &Entity) -> Option<UserThemeSpec> {
     (!spec.name.is_empty() && !spec.vars.is_empty()).then_some(spec)
 }
 
+/// The durable half of a theme save or delete, still under way: on wasm the
+/// dispatched write, to follow to the disk ([`crate::monitor::save_ack::track_saved`];
+/// `None` = not routed, written fire-and-forget). ⛔ It must be polled —
+/// nothing else drives it.
+#[cfg(target_arch = "wasm32")]
+pub type ThemeWrite = Option<crate::dispatch_handle::SavedFuture>;
+#[cfg(not(target_arch = "wasm32"))]
+pub type ThemeWrite = ();
+
+/// Write `path` through the typed dispatch where there is one.
+fn theme_write(peers: &Peers, pid: &str, path: String, entity: Option<Entity>) -> ThemeWrite {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(handle) = peers.dispatch_handle(pid) {
+        return Some(match entity {
+            Some(e) => handle.put_saved(path, e),
+            None => handle.remove_saved(path),
+        });
+    }
+    match entity {
+        Some(e) => peers.dispatch_write(pid, path, e),
+        None => peers.dispatch_remove(pid, path),
+    }
+    #[cfg(target_arch = "wasm32")]
+    return None;
+}
+
 /// Save (create or overwrite) a user theme: validate + register into the
 /// runtime registry NOW (instant dropdowns/preview), then write the durable
 /// entity. The subscription round-trip re-syncs idempotently (the sync's
 /// same-content compare skips a re-leak).
-pub fn save_theme(peers: &Peers, spec: UserThemeSpec) -> Result<(), String> {
+#[cfg_attr(not(target_arch = "wasm32"), allow(clippy::let_unit_value, clippy::unit_arg))] // `ThemeWrite` is `()` off wasm
+pub fn save_theme(peers: &Peers, spec: UserThemeSpec) -> Result<ThemeWrite, String> {
     let entity = spec_to_entity(&spec);
     let name = spec.name.clone();
     theme_tokens::register_user_theme(spec)?;
     let pid = peers.system_peer_id().to_string();
-    peers.dispatch_write(&pid, app_paths::user_theme_path(app_paths::APP_ID, &pid, &name), entity);
+    let write = theme_write(peers, &pid, app_paths::user_theme_path(app_paths::APP_ID, &pid, &name), Some(entity));
     // If the saved theme IS the current chrome theme / site override, this
     // recolors the live page and refreshes the boot paint-hint mirror NOW —
     // the subscription round-trip won't (its same-content compare sees the
     // registration we just made and skips).
     theme_tokens::reinstall_current();
-    Ok(())
+    Ok(write)
 }
 
 /// Delete a user theme. Refused (with the reason, D13) while it is the
 /// current chrome theme or the site-appearance strict override — the
 /// settings that reference it live in `SettingsState`, read here from the
 /// tree so the check works on both arms and in native tests.
-pub fn delete_theme(peers: &Peers, name: &str) -> Result<(), String> {
+#[cfg_attr(not(target_arch = "wasm32"), allow(clippy::let_unit_value, clippy::unit_arg))] // `ThemeWrite` is `()` off wasm
+pub fn delete_theme(peers: &Peers, name: &str) -> Result<ThemeWrite, String> {
     let pid = peers.system_peer_id().to_string();
     let settings_path = app_paths::settings_path(
         app_paths::APP_ID,
@@ -130,8 +158,7 @@ pub fn delete_theme(peers: &Peers, name: &str) -> Result<(), String> {
         registry = ?theme_tokens::user_theme_names(),
         "user-themes: delete — unregistered locally, remove dispatched"
     );
-    peers.dispatch_remove(&pid, app_paths::user_theme_path(app_paths::APP_ID, &pid, name));
-    Ok(())
+    Ok(theme_write(peers, &pid, app_paths::user_theme_path(app_paths::APP_ID, &pid, name), None))
 }
 
 /// App-held sync state: the themes-prefix watch. One instance for the app

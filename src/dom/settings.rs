@@ -29,6 +29,7 @@ pub fn render(container: &Element, output: &SettingsOutput, ctx: &DomCtx) {
     render_site_surface(&wrapper, output, ctx);
     render_rendering(&wrapper, output, ctx);
     render_network(&wrapper, output, ctx);
+    render_storage(&wrapper, output, ctx);
 
     let info = util::create_element("p");
     info.set_attribute("style", "color:var(--text-faint, #666);margin-top:12px;font-size:11px").ok();
@@ -444,6 +445,58 @@ fn render_rendering(parent: &Element, output: &SettingsOutput, ctx: &DomCtx) {
     hint.set_attribute("style", theme::HINT).ok();
     util::set_text(&hint, &crate::i18n::t("settings.status_gauges.hint", &[]));
     util::append(&card, &hint);
+    util::append(parent, &card);
+}
+
+/// "Storage" — the device's bound on memory waiting for the disk. Off by
+/// default; the hint says what it does and that it applies after a reload,
+/// and the line under it says what is in force now (`persistence::unsaved_limit`).
+fn render_storage(parent: &Element, output: &SettingsOutput, ctx: &DomCtx) {
+    let card = components::card(&crate::i18n::t("settings.storage", &[]));
+    let options: Vec<(&str, &str)> = output
+        .unsaved_limit
+        .iter()
+        .map(|o| (o.value.as_str(), o.label.as_str()))
+        .collect();
+    let selected = output
+        .unsaved_limit
+        .iter()
+        .find(|o| o.selected)
+        .map(|o| o.value.as_str())
+        .unwrap_or("0");
+    let select = components::select(ctx, &options, selected, "set_unsaved_limit");
+    select
+        .set_attribute("name", &format!("unsaved-limit-{}", output.window_id))
+        .ok();
+    util::append(
+        &card,
+        &components::field(
+            &crate::i18n::t("settings.unsaved_limit", &[]),
+            &crate::i18n::t("settings.unsaved_limit.hint", &[]),
+            &select,
+        ),
+    );
+    util::append(
+        &card,
+        &components::hint_line(&crate::i18n::t(
+            "settings.unsaved_limit.counts",
+            &[(
+                "ceiling",
+                &crate::persistence::unsaved_limit::size_label(
+                    crate::monitor::alloc::MAX_MEMORY_BYTES as u64 >> 20,
+                ),
+            )],
+        )),
+    );
+    if let Some(now) = &output.unsaved_limit_in_force {
+        util::append(
+            &card,
+            &components::hint_line(&crate::i18n::t(
+                "settings.unsaved_limit.in_force",
+                &[("limit", now)],
+            )),
+        );
+    }
     util::append(parent, &card);
 }
 

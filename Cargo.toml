@@ -433,6 +433,9 @@ web-sys = { version = "0.3", features = [
     "AbortSignal",
     "RequestCache",
     "Response",
+    # `B-153` M14: a cross-site fetch reads `Content-Length` to refuse an
+    # oversized answer before its body is read (content_site::http_poll).
+    "Headers",
     # OPFS for boot-time orphan cleanup (Stage 2C). We only need the
     # directory-handle + removeEntry surface — the actual sync access
     # handles live in `entity-store::opfs`.
@@ -554,6 +557,16 @@ opt-level = 2
 [profile.release.package.entity-tree]
 opt-level = 2
 [profile.release.package.entity-store]
+opt-level = 2
+# The SHA-256 compression loop lives in `sha2`, not `entity-hash`, so pinning
+# entity-hash alone left every content hash in the shipping build at "z" — half
+# speed, measured on three engines (core `tools/browser-probes/hash-at-boot.html`,
+# 2026-11-16: ~85 ms vs ~45 ms per 20 MiB; +4 KiB of wasm). The dev profile
+# already pins both; release had not. Every upload chunk and every hash-on-load
+# runs through it (DESIGN-2026-11-16-b §8 q8).
+[profile.release.package.sha2]
+opt-level = 2
+[profile.release.package.block-buffer]
 opt-level = 2
 
 # The DESKTOP DEV profile: the release profile's semantics (panic = "unwind" for C1,

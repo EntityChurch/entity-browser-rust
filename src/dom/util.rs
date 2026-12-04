@@ -483,6 +483,125 @@ pub fn schedule_scroll_to_bottom(el: &Element) {
     }
 }
 
+/// The text field a person was typing in when a section was torn down: which
+/// one (`data-field`) and where the cursor was. See [`capture_focus`].
+pub struct HeldFocus {
+    field: String,
+    start: Option<u32>,
+    end: Option<u32>,
+}
+
+/// ⭐ **A rebuild never takes the field a person is typing in** (2026-11-16,
+/// the operator: *"every time you use a key it breaks the focus"*). A window
+/// rebuild replaces every element in its section, so the focused `<input>` is
+/// detached and focus falls to nothing. Read here, before the teardown —
+/// **the root's** `activeElement`, because the windows live in a shadow root
+/// and the document's is only ever the host — and put back by
+/// [`restore_focus`] once the new content is attached.
+///
+/// Only a draft-tracked field (`data-field`, `components::text_input` /
+/// `tracked_textarea`) is followed; the new render finds its twin by that id.
+/// ⛔ Why not in the view: `focus()` inside `render_dom` does nothing (the
+/// content is attached after it returns), and a view's *was this rebuild a
+/// keystroke* flag also fires on later rebuilds the keystroke did not cause,
+/// taking focus back after the person has left.
+pub fn capture_focus(section: &Element) -> Option<HeldFocus> {
+    let root = section.get_root_node().dyn_into::<web_sys::ShadowRoot>().ok();
+    let active = match root {
+        Some(r) => r.active_element(),
+        None => document().active_element(),
+    }?;
+    if !section.contains(Some(&active)) {
+        return None;
+    }
+    let field = active.get_attribute("data-field")?;
+    if let Some(i) = active.dyn_ref::<web_sys::HtmlInputElement>() {
+        return Some(HeldFocus {
+            field,
+            start: i.selection_start().ok().flatten(),
+            end: i.selection_end().ok().flatten(),
+        });
+    }
+    if let Some(t) = active.dyn_ref::<web_sys::HtmlTextAreaElement>() {
+        return Some(HeldFocus {
+            field,
+            start: t.selection_start().ok().flatten(),
+            end: t.selection_end().ok().flatten(),
+        });
+    }
+    None
+}
+
+/// [`capture_focus`]'s other half: focus the rebuilt twin and put the cursor
+/// back (clamped to what the field now holds). Call it after the content is
+/// attached. A field the new render no longer draws is simply not found.
+pub fn restore_focus(section: &Element, held: Option<HeldFocus>) {
+    let Some(held) = held else { return };
+    if held.field.contains(['"', '\\']) {
+        return;
+    }
+    let Ok(Some(el)) = section.query_selector(&format!("[data-field=\"{}\"]", held.field)) else {
+        return;
+    };
+    let clamp = |len: usize, v: Option<u32>| v.map(|v| v.min(len as u32));
+    if let Some(i) = el.dyn_ref::<web_sys::HtmlInputElement>() {
+        let _ = i.focus();
+        let len = i.value().encode_utf16().count();
+        if let (Some(a), Some(b)) = (clamp(len, held.start), clamp(len, held.end)) {
+            let _ = i.set_selection_range(a, b);
+        }
+    } else if let Some(t) = el.dyn_ref::<web_sys::HtmlTextAreaElement>() {
+        let _ = t.focus();
+        let len = t.value().encode_utf16().count();
+        if let (Some(a), Some(b)) = (clamp(len, held.start), clamp(len, held.end)) {
+            let _ = t.set_selection_range(a, b);
+        }
+    }
+}
+
+/// Focus `el` once it is on the page, cursor at the end — for a field that
+/// should take focus when it first **appears** (an opened form, the shell's
+/// prompt). Following focus across a rebuild is [`capture_focus`]'s job, not
+/// this one's.
+///
+/// ⛔ `focus()` inside `render_dom` does nothing (the content is attached
+/// after it returns), so this waits for a microtask. It takes focus only when
+/// nobody holds it — judged at **the shadow root**, where the windows live:
+/// the document's `activeElement` is the host whenever anything in any window
+/// is focused, and reading that as *nobody* took focus from other windows.
+pub fn refocus_when_attached(el: &Element) {
+    let el = el.clone();
+    let cb = Closure::once_into_js(move || {
+        if !el.is_connected() {
+            return;
+        }
+        let root = el.get_root_node().dyn_into::<web_sys::ShadowRoot>().ok();
+        let active = match &root {
+            Some(r) => r.active_element(),
+            None => document().active_element(),
+        };
+        let orphaned = match active {
+            None => true,
+            Some(a) => {
+                let tag = a.tag_name().to_uppercase();
+                tag == "BODY" || tag == "HTML"
+            }
+        };
+        if !orphaned {
+            return;
+        }
+        if let Ok(input) = el.dyn_into::<web_sys::HtmlInputElement>() {
+            let _ = input.focus();
+            let end = input.value().encode_utf16().count() as u32;
+            let _ = input.set_selection_range(end, end);
+        }
+    });
+    // One-shot: `once_into_js` frees the closure when it runs.
+    if let Some(win) = web_sys::window() {
+        win.queue_microtask(cb.unchecked_ref());
+    }
+}
+
 pub fn get_element_by_id(id: &str) -> Option<Element> {
     document().get_element_by_id(id)
 }

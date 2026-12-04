@@ -54,6 +54,115 @@ def wd(method, url, body=None, timeout=600):
         return json.loads(r.read() or b"{}")
 
 
+class Selenium:
+    """A WebDriver session: Firefox or Chromium on a Selenium node."""
+
+    def __init__(self, base, caps):
+        self.base = base
+        self.sid = wd("POST", f"{base}/session", caps)["value"]["sessionId"]
+        wd("POST", f"{base}/session/{self.sid}/timeouts", {"script": 300000})
+
+    def js(self, src, args=None):
+        return wd("POST", f"{self.base}/session/{self.sid}/execute/sync", {"script": src, "args": args or []})["value"]
+
+    def jsa(self, src, args=None):
+        return wd("POST", f"{self.base}/session/{self.sid}/execute/async", {"script": src, "args": args or []})["value"]
+
+    def goto(self, url):
+        wd("POST", f"{self.base}/session/{self.sid}/url", {"url": url})
+
+    def refresh(self):
+        wd("POST", f"{self.base}/session/{self.sid}/refresh", {})
+
+    def sleep(self, secs):
+        time.sleep(secs)
+
+    def quit(self):
+        wd("DELETE", f"{self.base}/session/{self.sid}")
+
+
+class WebKitGtk:
+    """⭐ `B-153` P0.6: the engine the Tauri desktop app runs, driven directly.
+
+    WebKitGTK (webkit2gtk 4.1, what Tauri 2 links) in a GTK window under xvfb, with
+    a persistent data directory so a reload reads back what was saved. The same JS
+    the Selenium arms run, through `run_javascript`; a script's `return` and its
+    `arguments` are kept by wrapping it in a function. The GTK main loop is pumped
+    whenever this waits, so the UI process keeps serving the page.
+    """
+
+    def __init__(self, data_dir="/tmp/memory-probe-webkit"):
+        import gi
+        gi.require_version("WebKit2", "4.1")
+        gi.require_version("Gtk", "3.0")
+        from gi.repository import GLib, Gtk, WebKit2
+        self.GLib = GLib
+        Gtk.init(None)
+        manager = WebKit2.WebsiteDataManager(base_data_directory=data_dir + "/data",
+                                             base_cache_directory=data_dir + "/cache")
+        context = WebKit2.WebContext.new_with_website_data_manager(manager)
+        self.view = WebKit2.WebView.new_with_context(context)
+        settings = self.view.get_settings()
+        settings.set_enable_write_console_messages_to_stdout(False)
+        settings.set_enable_developer_extras(True)
+        self.window = Gtk.Window()
+        self.window.set_default_size(1400, 1000)
+        self.window.add(self.view)
+        self.window.show_all()
+        print(f"  webkit    {WebKit2.get_major_version()}.{WebKit2.get_minor_version()}.{WebKit2.get_micro_version()}", flush=True)
+
+    def sleep(self, secs):
+        end = time.time() + secs
+        ctx = self.GLib.MainContext.default()
+        while time.time() < end:
+            while ctx.pending():
+                ctx.iteration(False)
+            time.sleep(0.01)
+
+    def _eval(self, script):
+        box = {}
+
+        def done(view, result, _data):
+            try:
+                box["v"] = view.run_javascript_finish(result).get_js_value().to_string()
+            except Exception as e:  # a thrown script is a value to report, not a crash
+                box["e"] = str(e)
+
+        self.view.run_javascript(script, None, done, None)
+        ctx = self.GLib.MainContext.default()
+        while not box:
+            ctx.iteration(True)
+        if "e" in box:
+            raise RuntimeError(f"script failed: {box['e']}")
+        v = box["v"]
+        return None if v in (None, "undefined", "null") else json.loads(v)
+
+    def js(self, src, args=None):
+        return self._eval(f"JSON.stringify((function(){{{src}\n}}).apply(null,{json.dumps(args or [])}))")
+
+    def jsa(self, src, args=None, timeout=300):
+        self._eval("window.__probeAsync=undefined;(function(){" + src + "\n}).apply(null," + json.dumps(args or [])
+                   + ".concat([v=>{window.__probeAsync=JSON.stringify(v===undefined?null:v);}]));'started'")
+        end = time.time() + timeout
+        while time.time() < end:
+            v = self._eval("window.__probeAsync===undefined?'\"__pending__\"':window.__probeAsync")
+            if v != "__pending__":
+                return v
+            self.sleep(0.2)
+        raise RuntimeError("async script did not finish")
+
+    def goto(self, url):
+        self.view.load_uri(url)
+        self.sleep(1)
+
+    def refresh(self):
+        self.view.reload()
+        self.sleep(1)
+
+    def quit(self):
+        self.window.destroy()
+
+
 def windows(title):
     return SR + ("const out=[];for(const sec of r.querySelectorAll('section.window')){"
                  "const h=sec.querySelector('header h3');"
@@ -113,19 +222,31 @@ def main(argv):
     opt = {a.split("=", 1)[0][2:]: a.split("=", 1)[1] for a in argv[1:] if a.startswith("--") and "=" in a}
     base = opt.get("webdriver", "http://localhost:4481").rstrip("/")
     n, mb = int(opt.get("files", "20")), int(opt.get("mb", "10"))
-    ff = {"args": ["-headless", "-width", "1400", "-height", "1000"]}
-    if "quota-kib" in opt:
-        # A small, REAL quota: Firefox's own limit, so IndexedDB refuses with a genuine QuotaExceededError.
-        ff["prefs"] = {"dom.quotaManager.temporaryStorage.fixedLimit": int(opt["quota-kib"])}
-    caps = {"capabilities": {"alwaysMatch": {"browserName": "firefox", "moz:firefoxOptions": ff}}}
-    sid = wd("POST", f"{base}/session", caps)["value"]["sessionId"]
-    wd("POST", f"{base}/session/{sid}/timeouts", {"script": 300000})
-
-    def js(src, args=None):
-        return wd("POST", f"{base}/session/{sid}/execute/sync", {"script": src, "args": args or []})["value"]
-
-    def jsa(src, args=None):
-        return wd("POST", f"{base}/session/{sid}/execute/async", {"script": src, "args": args or []})["value"]
+    # `--engine=chrome` (B-153 P0.6): the same probe in Chromium. Every figure before it was Firefox.
+    engine = opt.get("engine", "firefox")
+    if engine == "chrome":
+        if "quota-kib" in opt:
+            print("--quota-kib is a Firefox pref; refusing rather than measuring an unlimited disk", flush=True)
+            return 2
+        caps = {"capabilities": {"alwaysMatch": {"browserName": "chrome", "goog:chromeOptions": {
+            "args": ["--headless=new", "--window-size=1400,1000"]}}}}
+    elif engine == "webkit":
+        if "quota-kib" in opt:
+            print("--quota-kib is a Firefox pref; refusing rather than measuring an unlimited disk", flush=True)
+            return 2
+        caps = None
+    elif engine == "firefox":
+        ff = {"args": ["-headless", "-width", "1400", "-height", "1000"]}
+        if "quota-kib" in opt:
+            # A small, REAL quota: Firefox's own limit, so IndexedDB refuses with a genuine QuotaExceededError.
+            ff["prefs"] = {"dom.quotaManager.temporaryStorage.fixedLimit": int(opt["quota-kib"])}
+        caps = {"capabilities": {"alwaysMatch": {"browserName": "firefox", "moz:firefoxOptions": ff}}}
+    else:
+        print(f"--engine must be firefox, chrome or webkit (got {engine!r})", flush=True)
+        return 2
+    drv = WebKitGtk() if engine == "webkit" else Selenium(base, caps)
+    print(f"  engine    {engine}", flush=True)
+    js, jsa, sleep = drv.js, drv.jsa, drv.sleep
 
     def poll(fn, secs, every=1.0):
         end = time.time() + secs
@@ -133,7 +254,7 @@ def main(argv):
             v = fn()
             if v:
                 return v
-            time.sleep(every)
+            sleep(every)
         return None
 
     # ⛔ A probe that claims an arm must ASSERT the arm it got (Makefile, `desktop-probe`): an insecure
@@ -159,17 +280,17 @@ def main(argv):
     save_gate = {}
 
     def read(label, settle=5):
-        time.sleep(settle)
+        sleep(settle)
         v = js(WASM)
         readings.append((label, v))
         extra = js(SR + "const f=k=>{const e=r.querySelector('[data-field=\\\"'+k+'\\\"]');return e?Number(e.getAttribute('data-value')):null;};"
-                   "return [f('monitor-wasm-in-use'), f('monitor-store-resident'), f('monitor-store-pending'), f('monitor-store-resident-large')];") or [None] * 4
+                   "return [f('monitor-wasm-in-use'), f('monitor-store-resident'), f('monitor-store-pending'), f('monitor-store-resident-large'), f('monitor-wasm-peak')];") or [None] * 5
         mib = lambda b: "—" if b is None else f"{b / 1048576:.1f}"
-        print(f"  {label:<9} wasm {v / 1048576:8.1f} MiB   in use {mib(extra[0]):>6}   stored in memory {mib(extra[1]):>6}"
+        print(f"  {label:<9} wasm {v / 1048576:8.1f} MiB   in use {mib(extra[0]):>6} (peak {mib(extra[4])})   stored in memory {mib(extra[1]):>6}"
               f" (large {mib(extra[3])})   pending {extra[2]}   iframes {js(IFRAMES)}", flush=True)
 
     try:
-        wd("POST", f"{base}/session/{sid}/url", {"url": url})
+        drv.goto(url)
         boot()
         read("boot")
         if "quota-filler-mib" in opt:
@@ -187,7 +308,7 @@ def main(argv):
         # Is the page still alive, and what did it say? A trapped WASM instance leaves its last DOM in place,
         # so a reading after a failure can be stale: count log entries 3 s apart and print every warn/error.
         n0 = js("return (window.__entity_browser_log||[]).length")
-        time.sleep(3)
+        sleep(3)
         n1 = js("return (window.__entity_browser_log||[]).length")
         bad = js("return (window.__entity_browser_log||[]).filter(e=>/warn|error/i.test(JSON.stringify(e).slice(0,80)))"
                  ".slice(-25).map(e=>JSON.stringify(e).slice(0,300))") or []
@@ -235,7 +356,7 @@ def main(argv):
         for _ in range(0 if "keep" in opt else 4 * n + 4):
             if js(REMOVE_ONE) == "none":
                 break
-            time.sleep(0.4)
+            sleep(0.4)
         print(f"  listed after delete: {js(ROWS)}", flush=True)
         if "quota-filler-mib" in opt:
             print(f"  filler    {jsa(UNFILL)}; {jsa(ESTIMATE)}", flush=True)
@@ -255,18 +376,18 @@ def main(argv):
                 print("    " + line, flush=True)
         js(CLOSE)
         read("deleted")
-        wd("POST", f"{base}/session/{sid}/refresh", {})
+        drv.refresh()
         boot()
         read("reloaded")
         js(spawn("File Manager"))
         poll(lambda: js(FILES + "return !!w;"), 30)
-        time.sleep(3)
+        sleep(3)
         after_reload = js(ROWS)
         print(f"  listed after reload: {after_reload}", flush=True)
         if "quota-filler-mib" in opt:
             save_gate[f"all {n} files survive the reload"] = after_reload == n
     finally:
-        wd("DELETE", f"{base}/session/{sid}")
+        drv.quit()
     print(json.dumps({"files": n, "mb": mb, "readings": readings}))
     if not all(v for _, v in readings):
         return 1

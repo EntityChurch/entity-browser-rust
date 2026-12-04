@@ -85,6 +85,8 @@ pub struct FsHost {
     source: FsSource,
     writer: WriterHandle,
     dispatch: DispatchHandle,
+    /// This peer's store, for "is the change on disk" (`DESIGN-2026-11-16-b` §1b).
+    disk: crate::monitor::save_ack::Written,
     frame: web_sys::HtmlIFrameElement,
     ui: PickerUi,
     pick: RefCell<Option<Pick>>,
@@ -99,7 +101,15 @@ pub struct FsHost {
     moves: RefCell<Vec<(String, String, String)>>,
     /// The launch offer went out — from then on an Open with is `x-fs-open`.
     offered: Cell<bool>,
+    /// Chunk lengths learned by ranged reads, per file content: an app reading a
+    /// file a range at a time pays for the chunks each range covers, not a walk
+    /// from the start every time (`B-153` H8). Content-addressed, so never
+    /// stale; bounded by [`MAX_RANGED_FILES`].
+    ranges: RefCell<BTreeMap<entity_hash::Hash, crate::file_offer::ChunkLengths>>,
 }
+
+/// Files whose chunk lengths a host remembers at once (a few bytes per chunk).
+const MAX_RANGED_FILES: usize = 64;
 
 thread_local! {
     /// How many mounted hosts each app (by R12's key) has right now. DOM-layer
@@ -164,11 +174,13 @@ impl FsHost {
             peers.watch_prefix(&mut files_watch, me, prefix);
         }
         let ui = build_picker(ctx, stage);
+        let disk = peers.written_so_far(me);
         let host = Rc::new(Self {
             me: me.to_string(),
             source,
             writer,
             dispatch,
+            disk,
             frame: frame.clone(),
             ui,
             pick: RefCell::new(None),
@@ -178,6 +190,7 @@ impl FsHost {
             draining: Cell::new(false),
             moves: RefCell::new(Vec::new()),
             offered: Cell::new(false),
+            ranges: RefCell::new(BTreeMap::new()),
         });
         RUNNING.with(|r| *r.borrow_mut().entry(host.source.app_key.clone()).or_insert(0) += 1);
         host.wire(ctx);
@@ -415,19 +428,33 @@ impl FsHost {
                 return;
             }
         };
+        // ⭐ `B-153` H8: **only the chunks the range covers are read.** The range
+        // is resolved against the record's size (a negative offset counts from
+        // the end, a missing length runs to it), then read as a range: it was
+        // the whole file reassembled per range, O(n²) for an app reading in pieces.
+        let size = record.size as f64;
+        let start = if offset < 0.0 { (size + offset).max(0.0) } else { offset.min(size) } as u64;
+        let end = length.map(|l| (start as f64 + l.max(0.0)).min(size) as u64).unwrap_or(record.size).max(start);
         let host = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            match person_files::read_bytes(&host.dispatch, &record).await {
-                Ok(bytes) => {
-                    let size = bytes.len() as f64;
-                    let start = if offset < 0.0 { (size + offset).max(0.0) } else { offset.min(size) } as usize;
-                    let end = length.map(|l| (start as f64 + l.max(0.0)).min(size) as usize).unwrap_or(bytes.len());
-                    let buf = js_sys::Uint8Array::from(&bytes[start..end.max(start)]).buffer();
+            let key = record.content;
+            let mut known = host.ranges.borrow_mut().remove(&key).unwrap_or_default();
+            let read = person_files::read_range(&host.dispatch, &record, start, end, &mut known).await;
+            {
+                let mut ranges = host.ranges.borrow_mut();
+                if ranges.len() >= MAX_RANGED_FILES {
+                    ranges.clear();
+                }
+                ranges.insert(key, known);
+            }
+            match read {
+                Ok((bytes, size)) => {
+                    let buf = js_sys::Uint8Array::from(&bytes[..]).buffer();
                     set(&msg, "ok", &JsValue::TRUE);
                     set(&msg, "data", &buf);
-                    set(&msg, "offset", &JsValue::from_f64(start as f64));
-                    set(&msg, "size", &JsValue::from_f64(size));
-                    set(&msg, "eof", &JsValue::from_bool(end >= bytes.len()));
+                    set(&msg, "offset", &JsValue::from_f64(start.min(size) as f64));
+                    set(&msg, "size", &JsValue::from_f64(size as f64));
+                    set(&msg, "eof", &JsValue::from_bool(start.min(size) + bytes.len() as u64 >= size));
                     set(&msg, "version", &node.version.as_deref().map(JsValue::from_str).unwrap_or(JsValue::NULL));
                     set(&msg, "media", &JsValue::from_str(&node.media));
                     host.post(&msg, Some(&buf));
@@ -454,10 +481,15 @@ impl FsHost {
                 let Some((mtype, data)) = next else { break };
                 let msg = host.reply(&mtype, &data);
                 let outcome = match mtype.as_str() {
+                    // Dispatched: the SDK answers once it is on disk.
                     app_fs::MSG_WRITE => host.write(&data).await,
-                    app_fs::MSG_MKDIR => host.mkdir(&data),
-                    app_fs::MSG_MOVE => host.move_to(&data),
-                    _ => host.remove(&data),
+                    // ⛔ L0 writes: `x-fs-done` waits for the disk, as `x-fs-written`
+                    // does (`DESIGN-2026-11-16-b` §1b). A refusal is §10's
+                    // `unavailable` — no new code; the change is held and retried.
+                    // The mark is taken BEFORE the change (`save_ack::Written`).
+                    app_fs::MSG_MKDIR => host.on_disk(host.disk.mark(), host.mkdir(&data)).await,
+                    app_fs::MSG_MOVE => host.on_disk(host.disk.mark(), host.move_to(&data)).await,
+                    _ => host.on_disk(host.disk.mark(), host.remove(&data)).await,
                 };
                 match outcome {
                     Ok(fields) => {
@@ -500,6 +532,18 @@ impl FsHost {
         set(&o, "size", &JsValue::from_f64(record.size as f64));
         let _ = self.frame.set_attribute("data-app-fs-writes", &bump(&self.frame, "data-app-fs-writes"));
         Ok(o)
+    }
+
+    /// `done`, once what this peer has queued since `mark` is on disk.
+    async fn on_disk(&self, mark: crate::monitor::save_ack::Written, done: Result<js_sys::Object, Reason>) -> Result<js_sys::Object, Reason> {
+        use crate::monitor::save_ack::NotSaved;
+        let fields = done?;
+        // The detail is for the log, never the wire (`Reason::Unavailable`).
+        mark.again().durable().await.map_err(|why| match why {
+            NotSaved::NotYet(why) => Reason::Unavailable(format!("not on disk yet: {why}")), // i18n-ignore
+            NotSaved::Refused => Reason::Unavailable("refused: the bound on unsaved data is reached".into()), // i18n-ignore
+        })?;
+        Ok(fields)
     }
 
     fn mkdir(&self, data: &JsValue) -> Result<js_sys::Object, Reason> {
@@ -630,7 +674,9 @@ impl FsHost {
             wasm_bindgen_futures::spawn_local(async move {
                 for record in &pending {
                     let mut tries = 0;
-                    while person_files::read_bytes(&host.dispatch, record).await.is_err() && tries < 60 {
+                    // A presence question, asked as one (`B-153` H8): the whole
+                    // file read up to 60 times only to learn it was there.
+                    while !host.writer.closure_held(&record.content) && tries < 60 {
                         tries += 1;
                         crate::dom::programs::sleep_ms(1000).await;
                     }
@@ -1195,14 +1241,26 @@ fn entry_js(e: &app_fs::EntryOut) -> js_sys::Object {
 }
 
 /// `data` as bytes: an `ArrayBuffer` / typed array, or a `Blob` (read once).
+///
+/// ⛔ **The size is checked before a byte is copied into wasm** (`B-153` H8): a
+/// `Blob`'s `size` and a typed array's `length` are free, and the copy of a
+/// 1.5 GiB Blob was what killed the shell — the write's own limit
+/// ([`crate::file_offer::MAX_OFFER_BYTES`], refused as `quota`, as the write
+/// refuses it) only ran after it.
 async fn bytes_from(v: JsValue) -> Result<Vec<u8>, Reason> {
+    let admit = |n: f64| if n > crate::file_offer::MAX_OFFER_BYTES as f64 { Err(Reason::Quota) } else { Ok(()) };
     if let Some(blob) = v.dyn_ref::<web_sys::Blob>() {
+        admit(blob.size())?;
         let buf = wasm_bindgen_futures::JsFuture::from(blob.array_buffer())
             .await
             .map_err(|_| Reason::Unavailable("the Blob could not be read".into()))?; // i18n-ignore — a refusal detail for the log
-        return Ok(js_sys::Uint8Array::new(&buf).to_vec());
+        let bytes = js_sys::Uint8Array::new(&buf);
+        admit(bytes.length() as f64)?;
+        return Ok(bytes.to_vec());
     }
-    crate::dom::games::bytes_of(&v).map(|a| a.to_vec()).ok_or(Reason::BadRequest)
+    let bytes = crate::dom::games::bytes_of(&v).ok_or(Reason::BadRequest)?;
+    admit(bytes.length() as f64)?;
+    Ok(bytes.to_vec())
 }
 
 fn set_input(el: &web_sys::Element, value: &str) {

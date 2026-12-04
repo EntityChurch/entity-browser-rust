@@ -569,6 +569,9 @@ pub async fn mark_unsettled(dispatch: &DispatchHandle, folder_id: &str) {
 }
 
 async fn hold(dispatch: &DispatchHandle, from: &str, record: &FileRecord) -> Result<crate::file_offer::Held, String> {
+    // The record's size first, free: a file over the limit costs no round trip.
+    // `hold_from` checks the manifest's own size too, which is the authority.
+    crate::file_offer::admit_received(record.size)?;
     crate::file_offer::hold_from(dispatch, from, person_files::NAMESPACE, &record.content).await
 }
 
@@ -2009,6 +2012,44 @@ mod two_peer_tests {
         let found = discover_follow_backs(&dispatch_a, &own_a, &occupied(&owner, &pid_a), ask).await;
         assert_eq!(found.len(), 1, "A did not find B's copy of its folder");
         TwoWay { owner, follower, pid_a, pid_b, dispatch_a, dispatch_b, folder_a: made.id, folder_b: fb, _hosts: (h_a, h_b) }
+    }
+
+    /// ⛔ `B-153` H6: **a file another peer offers over the limit is refused on
+    /// the way in, before a chunk moves** — kept (`hold_from`) or read through
+    /// (`pull_in`). The owner's manifest declares one byte over the limit over a
+    /// chunk it really holds: a walk that fetched it would have ingested it
+    /// here, then failed on the sum; this one never asks for it.
+    #[tokio::test]
+    async fn a_file_over_the_limit_is_refused_on_the_way_in_before_a_chunk_moves() {
+        let w = two_way().await;
+        let raw = noise(4096, 0xb16);
+        let real = person_files::place_bytes(&w.dispatch_a, &w.folder_a, "real.bin", &raw, None, None, None).await.expect("placed");
+        let (_, chunks) = crate::file_offer::chunk_bytes(&raw).unwrap();
+        let chunk = chunks[0].content_hash;
+        let big = crate::file_offer::declared_manifest(crate::file_offer::MAX_OFFER_BYTES + 1, &[chunk]);
+        let ns_a = crate::file_offer::namespace_resource_for(&w.pid_a, person_files::NAMESPACE);
+        crate::file_offer::ingest_batch(&w.dispatch_a, &ns_a, Some(&big), Vec::new()).await.unwrap();
+        let writer_b = w.follower.writer_handle_for(&w.pid_b).unwrap();
+        let _ = real;
+        assert!(!writer_b.content_has(&chunk), "fixture: B does not hold the chunk yet");
+
+        let err = crate::file_offer::hold_from(&w.dispatch_b, &w.pid_a, person_files::NAMESPACE, &big.content_hash)
+            .await
+            .expect_err("over the limit");
+        assert!(err.contains("files up to 16.0 MB are supported"), "{err}");
+        assert!(!writer_b.content_has(&chunk), "no chunk of it was kept");
+        assert!(!writer_b.content_has(&big.content_hash), "and no manifest");
+
+        let record = FileRecord { content: big.content_hash, size: 1, media_type: None, modified_at: None };
+        let err = person_files::read_peer_file_bytes(&w.dispatch_b, &w.pid_a, &record).await.expect_err("over the limit");
+        assert!(err.contains("files up to 16.0 MB are supported"), "a read-through refuses it too: {err}");
+
+        // A record that states its size is refused before anything is asked:
+        // its bytes are held nowhere, so a hold that asked would say *not held*.
+        let (ghost, _) = crate::file_offer::chunk_bytes(b"held by nobody").unwrap();
+        let honest = FileRecord { content: ghost.content_hash, size: crate::file_offer::MAX_OFFER_BYTES + 1, media_type: None, modified_at: None };
+        let err = hold(&w.dispatch_b, &w.pid_a, &honest).await.expect_err("over the limit");
+        assert!(err.contains("files up to 16.0 MB are supported"), "{err}");
     }
 
     /// A real wall clock natively (`person_files::now_ms` is 0 off the browser).

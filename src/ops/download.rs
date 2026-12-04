@@ -59,12 +59,42 @@ pub fn materialize(result: &HandlerResult) -> Result<Vec<u8>, String> {
 /// closure walk (`file_offer::pull_offer`) returns bytes, not a `HandlerResult`,
 /// so it needs the save half without the `local/files` half.
 pub fn save_bytes(filename: &str, bytes: &[u8]) -> Result<(), String> {
-    trigger_browser_download(filename, bytes)
+    let mut parts = Parts::new();
+    parts.push(bytes);
+    parts.save(filename)
 }
 
-/// Hand `bytes` to the browser as a download named `filename`, using an
+/// ⭐ A download assembled from parts as they arrive (`B-153` P3b-2): each part
+/// is copied out of wasm memory when it is pushed, so a file saved through this
+/// is never whole in wasm. The browser joins the parts into one `Blob`.
+pub struct Parts {
+    array: js_sys::Array,
+}
+
+impl Parts {
+    pub fn new() -> Self {
+        Parts { array: js_sys::Array::new() }
+    }
+
+    pub fn push(&mut self, bytes: &[u8]) {
+        self.array.push(&js_sys::Uint8Array::from(bytes));
+    }
+
+    /// Start the download named `filename`.
+    pub fn save(self, filename: &str) -> Result<(), String> {
+        trigger_browser_download(filename, &self.array)
+    }
+}
+
+impl Default for Parts {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Hand `parts` to the browser as a download named `filename`, using an
 /// object-URL + a synthetic anchor click. Revokes the URL after.
-fn trigger_browser_download(filename: &str, bytes: &[u8]) -> Result<(), String> {
+fn trigger_browser_download(filename: &str, array: &js_sys::Array) -> Result<(), String> {
     use wasm_bindgen::JsCast;
 
     let window = web_sys::window().ok_or("no window")?;
@@ -72,9 +102,7 @@ fn trigger_browser_download(filename: &str, bytes: &[u8]) -> Result<(), String> 
 
     // Blob from a [Uint8Array] sequence (no BlobPropertyBag needed — the
     // download attribute carries the filename/extension).
-    let array = js_sys::Array::new();
-    array.push(&js_sys::Uint8Array::from(bytes));
-    let blob = web_sys::Blob::new_with_u8_array_sequence(&array)
+    let blob = web_sys::Blob::new_with_u8_array_sequence(array)
         .map_err(|e| format!("blob create failed: {e:?}"))?;
 
     let url = web_sys::Url::create_object_url_with_blob(&blob)

@@ -195,6 +195,10 @@ pub struct EntityTreeInner {
     /// Cached entity for `current_path`. Updated lazily in
     /// `render_output` when `selected_dirty` is true.
     selected_entity: Option<Entity>,
+    /// The selected path is held but its body is still being read.
+    selected_loading: bool,
+    /// The selected path is held and its body could not be read (`B-153` M9).
+    selected_unreadable: bool,
     selected_dirty: bool,
 
     /// Search filter — empty when not filtering. Stage A2; not yet
@@ -236,6 +240,8 @@ impl EntityTreeInner {
             visible_dirty: true,
             needs_resync: false,
             selected_entity: None,
+            selected_loading: false,
+            selected_unreadable: false,
             selected_dirty: false,
             search: String::new(),
             pending_expand_restore: None,
@@ -255,6 +261,12 @@ pub struct EntityTreeModel {
     /// the in-process store is authoritative, so a surface hydrated there needs
     /// no round-trip (AP41).
     hydrated: Arc<AtomicBool>,
+    /// A large selected entity, read off the render (`entity_for_render`): on
+    /// the Direct arm its body is on disk, and a synchronous read of it is
+    /// `None` (`B-153`). Released once the selection holds its own copy.
+    warm: crate::writer_handle::WarmClosures,
+    /// Dirties the owning window when a warmed entity lands.
+    on_ready: std::cell::RefCell<Option<crate::window_watch::DirtyFlag>>,
 }
 
 impl std::fmt::Debug for EntityTreeModel {
@@ -273,6 +285,44 @@ impl EntityTreeModel {
             peer_id,
             inner: Arc::new(Mutex::new(EntityTreeInner::new())),
             hydrated: Arc::new(AtomicBool::new(false)),
+            warm: crate::writer_handle::WarmClosures::new(),
+            on_ready: std::cell::RefCell::new(None),
+        }
+    }
+
+    pub fn set_on_ready(&self, flag: crate::window_watch::DirtyFlag) {
+        *self.on_ready.borrow_mut() = Some(flag);
+    }
+
+    /// The entity at `path` for the panes, and what to draw when there is none:
+    /// `(entity, loading, unreadable)`. ⛔ Never *not found* for a held entity: a
+    /// large body on the Direct arm is on disk, so it is warmed and the window
+    /// redrawn when it lands — and a read that FAILED is said, not waited on.
+    fn read_selected(&self, peers: &Peers, path: &str) -> (Option<Entity>, bool, bool) {
+        use crate::writer_handle::ForRender;
+        // Whatever is not this path's is not on screen any more — including a
+        // failure, so going back to a path that failed reads it again.
+        let current = peers.entity_hash(&self.peer_id, path);
+        self.warm.retain(|h| Some(*h) == current);
+        let inner = self.inner.clone();
+        let flag = self.on_ready.borrow().clone();
+        let read = crate::writer_handle::read_for_render(peers, &self.peer_id, path, &self.warm, move || {
+            if let Ok(mut g) = inner.lock() {
+                g.selected_dirty = true;
+            }
+            if let Some(f) = flag {
+                f.mark();
+            }
+        });
+        match read {
+            ForRender::Ready(entity) => {
+                // The selection keeps its own copy; nothing else needs the warmed one.
+                self.warm.retain(|_| false);
+                (Some(entity), false, false)
+            }
+            ForRender::Loading => (None, true, false),
+            ForRender::Unreadable => (None, false, true),
+            ForRender::Absent => (None, false, false),
         }
     }
 
@@ -701,17 +751,28 @@ impl EntityTreeModel {
 
         // Selected-entity lazy refresh. Costs 0 or 1 get_entity call
         // per render.
-        let (current_path, selected_entity_clone) = {
+        // Read outside the lock: a warm that lands at once (native) takes it.
+        let reread = {
             let mut inner = self.inner.lock().unwrap();
-            if inner.selected_dirty {
-                inner.selected_entity = inner
-                    .current_path
-                    .as_deref()
-                    .and_then(|p| peers.get_entity(&self.peer_id, p));
-                inner.selected_dirty = false;
-            }
-            (inner.current_path.clone(), inner.selected_entity.clone())
+            let path = inner.selected_dirty.then(|| inner.current_path.clone());
+            inner.selected_dirty = false;
+            path
         };
+        if let Some(path) = reread {
+            let (entity, loading, unreadable) = match path.as_deref() {
+                Some(p) => self.read_selected(peers, p),
+                None => (None, false, false),
+            };
+            let mut inner = self.inner.lock().unwrap();
+            inner.selected_entity = entity;
+            inner.selected_loading = loading;
+            inner.selected_unreadable = unreadable;
+        }
+        let (current_path, selected_entity_clone, selected_loading, selected_unreadable) = {
+            let inner = self.inner.lock().unwrap();
+            (inner.current_path.clone(), inner.selected_entity.clone(), inner.selected_loading, inner.selected_unreadable)
+        };
+        let waiting = Waiting { loading: selected_loading, unreadable: selected_unreadable };
 
         let inner = self.inner.lock().unwrap();
 
@@ -737,9 +798,8 @@ impl EntityTreeModel {
             path_count: peers.path_count(&self.peer_id),
         };
 
-        let document = build_document_view(current_path.as_deref(), selected_entity_clone.as_ref());
-        let inspector =
-            build_inspector_view(current_path.as_deref(), selected_entity_clone.as_ref());
+        let document = build_document_view(current_path.as_deref(), selected_entity_clone.as_ref(), waiting);
+        let inspector = build_inspector_view(current_path.as_deref(), selected_entity_clone.as_ref(), waiting);
 
         EntityTreeOutput {
             peer_label: crate::views::display_name(peers, &self.peer_id),
@@ -861,11 +921,24 @@ fn toggle_expanded_recursive(node: &mut TreeNode, parts: &[&str]) -> bool {
     toggle_expanded_recursive(child, &parts[1..])
 }
 
-fn build_document_view(current_path: Option<&str>, entity: Option<&Entity>) -> DocumentView {
+/// Why a held selection has no entity to show.
+#[derive(Debug, Clone, Copy, Default)]
+struct Waiting {
+    loading: bool,
+    unreadable: bool,
+}
+
+fn build_document_view(current_path: Option<&str>, entity: Option<&Entity>, waiting: Waiting) -> DocumentView {
     let Some(path) = current_path else {
         return DocumentView::Empty;
     };
     let Some(entity) = entity else {
+        if waiting.unreadable {
+            return DocumentView::Unreadable { path: path.to_string() };
+        }
+        if waiting.loading {
+            return DocumentView::Loading { path: path.to_string() };
+        }
         return DocumentView::NotFound { path: path.to_string() };
     };
 
@@ -891,11 +964,17 @@ fn build_document_view(current_path: Option<&str>, entity: Option<&Entity>) -> D
     }
 }
 
-fn build_inspector_view(current_path: Option<&str>, entity: Option<&Entity>) -> InspectorView {
+fn build_inspector_view(current_path: Option<&str>, entity: Option<&Entity>, waiting: Waiting) -> InspectorView {
     let Some(path) = current_path else {
         return InspectorView::Empty;
     };
     let Some(entity) = entity else {
+        if waiting.unreadable {
+            return InspectorView::Unreadable { path: path.to_string() };
+        }
+        if waiting.loading {
+            return InspectorView::Loading { path: path.to_string() };
+        }
         return InspectorView::NotFound { path: path.to_string() };
     };
 
@@ -1071,6 +1150,54 @@ mod tests {
             "what-the-user-just-typed",
             "the older durable read must not drag the user backwards"
         );
+    }
+
+    /// ⛔ `B-153`: a held large entity is *loading* and then shown, never *not
+    /// found*, and never read synchronously (a counted bug).
+    #[test]
+    fn a_large_selected_entity_is_loading_then_shown_never_not_found() {
+        let cold = Arc::new(entity_store::testing::ColdBodiesStore::new());
+        let (peers, pid) = Peers::new_direct_over_store(cold.clone());
+        let big = Entity::new("app/app-save", vec![7u8; entity_store::LARGE_BODY_BYTES + 1]).unwrap();
+        let path = format!("/{pid}/app/test/big");
+        peers.seed_write(&pid, &path, big.clone());
+        let misses = cold.cold_misses();
+        let model = EntityTreeModel::new(1, pid.clone());
+        model.navigate(&path);
+        let first = model.render_output(&peers);
+        assert!(
+            matches!(&first.document, DocumentView::Loading { path: p } if *p == path),
+            "a held large entity read as {:?}",
+            first.document
+        );
+        assert!(matches!(first.inspector, InspectorView::Loading { .. }));
+        let second = model.render_output(&peers);
+        assert!(
+            matches!(&second.document, DocumentView::Entity { entity_type, .. } if entity_type == "app/app-save"),
+            "once it landed the next render shows it: {:?}",
+            second.document
+        );
+        assert_eq!(cold.cold_misses(), misses, "no synchronous read of the large body");
+        let absent = format!("/{pid}/app/test/absent");
+        model.navigate(&absent);
+        assert!(matches!(model.render_output(&peers).document, DocumentView::NotFound { .. }), "absent is still not found");
+    }
+
+    /// ⛔ `B-153` M9: **a held entity that cannot be read is said, not waited
+    /// on** — it read *loading* for good.
+    #[test]
+    fn a_selected_entity_that_cannot_be_read_is_an_error_not_loading_forever() {
+        let (peers, pid) = Peers::new_direct_over_store(Arc::new(crate::writer_handle::UnreadableBodiesStore::default()));
+        let big = Entity::new("app/app-save", vec![7u8; entity_store::LARGE_BODY_BYTES + 1]).unwrap();
+        let path = format!("/{pid}/app/test/big");
+        peers.seed_write(&pid, &path, big);
+        let model = EntityTreeModel::new(1, pid.clone());
+        model.navigate(&path);
+        for _ in 0..3 {
+            let out = model.render_output(&peers);
+            assert!(matches!(&out.document, DocumentView::Unreadable { path: p } if *p == path), "{:?}", out.document);
+            assert!(matches!(out.inspector, InspectorView::Unreadable { .. }), "{:?}", out.inspector);
+        }
     }
 
     #[test]

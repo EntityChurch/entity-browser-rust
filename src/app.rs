@@ -1190,7 +1190,7 @@ impl EntityApp {
             // renames `entity-peer-{id}` and ORPHANS every user's durable tree
             // (the BUG-A class). Never change identity derivation without a
             // data migration that re-keys the old database.
-            let db_name = format!("entity-peer-{}", keypair.peer_id());
+            let db_name = crate::peers::idb_name(&keypair.peer_id().to_string());
             // Direct-arm §6.5. The seam must be captured before the peer's
             // `PeerShared` clones, so it is a constructor argument — and that
             // used to mean the establisher was decided entirely at boot, from a
@@ -4466,7 +4466,10 @@ impl EntityApp {
     fn update_status_bar(&mut self) {
         let windows = self.window_manager.open_count();
         let peers = self.peer_manager.peer_ids().len();
-        let summary = status_summary(windows, peers, self.can_persist);
+        // ✓ *Saved* only while saving works — never under a *saving is failing*
+        // banner (AP83). Both readings below take this one value.
+        let saved = self.can_persist && self.save_watch.saving();
+        let summary = status_summary(windows, peers, saved);
 
         // ⚠ **Holding the sampler is not enough — something has to ROLL it.**
         // The hooks accumulate into a current-second bucket and `roll` is what
@@ -4513,7 +4516,7 @@ impl EntityApp {
             &history,
             windows,
             peers,
-            self.can_persist,
+            saved,
             &self.status_app_order,
         );
         // Carry the ranking forward — this is the state half of the bar's
@@ -4901,12 +4904,17 @@ impl EntityApp {
                     }
                 }
                 Action::SetWindowSize(id, pref) => {
-                    let Some(win) = self.window_manager.get(*id) else { continue };
+                    let Some(win) = self.window_manager.get(*id) else {
+                        crate::window_size::clear_live(*id);
+                        continue;
+                    };
                     let key = crate::window_size::size_key(
                         win.view.type_name(),
                         win.view.running_app_key().as_deref(),
                     );
                     let map = crate::window_size::set_pref(&key, *pref);
+                    // The grip kept its live size until now, so no frame drew the old one.
+                    crate::window_size::clear_live(*id);
                     let pid = self.peer_manager.primary_peer_id().to_string();
                     let path = crate::app_paths::settings_path(
                         crate::app_paths::APP_ID,
@@ -4920,12 +4928,16 @@ impl EntityApp {
                 // height above — one row per size key, two fields — so the two
                 // writers cannot disagree about where a window's size lives.
                 Action::SetWindowWidth(id, px) => {
-                    let Some(win) = self.window_manager.get(*id) else { continue };
+                    let Some(win) = self.window_manager.get(*id) else {
+                        crate::window_size::clear_live_width(*id);
+                        continue;
+                    };
                     let key = crate::window_size::size_key(
                         win.view.type_name(),
                         win.view.running_app_key().as_deref(),
                     );
                     let map = crate::window_size::set_width(&key, *px);
+                    crate::window_size::clear_live_width(*id);
                     let pid = self.peer_manager.primary_peer_id().to_string();
                     let path = crate::app_paths::settings_path(
                         crate::app_paths::APP_ID,
@@ -6073,19 +6085,23 @@ impl EntityApp {
         attempt.set_saving(&filename);
         wake(&watchers);
         wasm_bindgen_futures::spawn_local(async move {
-            let read = match store {
-                Some(store) => crate::file_offer::read_own_in(&dispatch, store.namespace(), &blob).await,
-                None => crate::file_offer::read_own_offer(&dispatch, &blob).await,
-            };
-            let outcome = match read {
-                Ok(bytes) => crate::ops::download::save_bytes(&filename, &bytes).map(|()| bytes.len()),
-                Err(e) => Err(e),
-            };
+            // A batch at a time into the download's parts: the file is never
+            // whole in wasm (`B-153` P3b-2).
+            let namespace = store.map_or(crate::file_offer::NAMESPACE, |s| s.namespace());
+            let outcome = crate::file_offer::save_to_device(
+                &dispatch,
+                crate::file_offer::Holder::Local,
+                namespace,
+                &blob,
+                &filename,
+                |_, _| {},
+            )
+            .await;
             match outcome {
                 Ok(n) => {
                     log.log(format!("✓ saved {filename} to this device ({n} bytes)"));
                     tracing::info!(file = %filename, bytes = n, "saved to this device");
-                    attempt.set_saved(&filename, n as u64);
+                    attempt.set_saved(&filename, n);
                 }
                 Err(why) => {
                     log.log(format!("✗ save {filename} → {why}"));

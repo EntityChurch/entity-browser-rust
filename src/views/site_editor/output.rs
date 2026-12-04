@@ -53,6 +53,9 @@ pub struct SelectedSite {
     /// disk, `B-153`): the editor shows "loading", never an empty page to type
     /// over.
     pub page_loading: bool,
+    /// ⛔ The selected page is held and its body could NOT be read (`B-153` M9):
+    /// an error, never an endless "loading" — and never an empty page to type over.
+    pub page_unreadable: bool,
     /// Is the live-preview pane shown? (Off = focus mode, textarea only.)
     pub show_preview: bool,
 }

@@ -284,6 +284,9 @@ pub struct FilesWindow {
     hydrated: Arc<AtomicBool>,
     /// Shared with the async keep of an added file, which reports when it lands.
     notice: Rc<RefCell<Option<FilesNotice>>>,
+    /// The save mark for the action being handled, taken BEFORE its writes
+    /// ([`crate::monitor::save_ack::Written`]); [`Self::say_saved`] reads it.
+    save_mark: RefCell<Option<crate::monitor::save_ack::Written>>,
     /// ⭐ `B-148`: **closed while an upload batch runs**, so the folder's own
     /// writes stop rebuilding this window once per landed file — the batch
     /// repaints on its own clock instead ([`UPLOAD_REPAINT_MS`]) and once at
@@ -306,9 +309,6 @@ pub struct FilesWindow {
     moving: RefCell<Option<output::Entry>>,
     search: RefCell<String>,
     find: Cell<Option<crate::file_types::Find>>,
-    /// The last event was typing in the search box: the rebuild it causes must
-    /// hand the box its focus back, or every keystroke ends the typing.
-    searching: Cell<bool>,
     /// Releases *Open with* has asked for this session (`{publisher}:{hex}`),
     /// so a render does not ask twice — the Apps window's `refreshed` rule.
     #[allow(dead_code)] // filled on the wasm render path
@@ -335,6 +335,49 @@ fn app_running(_app_key: &str) -> bool {
     false
 }
 
+/// [`FilesWindow`]'s notice line as a [`crate::monitor::save_ack::NoticeSlot`].
+struct FilesSlot {
+    notice: Rc<RefCell<Option<FilesNotice>>>,
+    dirty: crate::window_watch::DirtyFlag,
+}
+
+/// [`FilesWindow::saying`]'s result: say a flow's outcome against its mark.
+#[cfg(target_arch = "wasm32")]
+struct Saying {
+    written: crate::monitor::save_ack::Written,
+    slot: FilesSlot,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Saying {
+    /// A done notice once its writes are on disk (*Saving…* until then, *Not
+    /// saved yet* while the disk refuses, *not saved* for a refusal); an error
+    /// at once.
+    fn say(self, said: FilesNotice) {
+        match said {
+            FilesNotice::Info(done) => crate::monitor::save_ack::acknowledge(self.written.again(), done, self.slot),
+            FilesNotice::Error(why) => crate::monitor::save_ack::NoticeSlot::show(&self.slot, why, true),
+        }
+    }
+}
+
+impl crate::monitor::save_ack::NoticeSlot for FilesSlot {
+    fn key(&self) -> usize {
+        Rc::as_ptr(&self.notice) as *const () as usize
+    }
+
+    fn current(&self) -> Option<String> {
+        self.notice.borrow().as_ref().map(|n| match n {
+            FilesNotice::Info(t) | FilesNotice::Error(t) => t.clone(),
+        })
+    }
+
+    fn show(&self, text: String, is_error: bool) {
+        *self.notice.borrow_mut() = Some(if is_error { FilesNotice::Error(text) } else { FilesNotice::Info(text) });
+        self.dirty.mark();
+    }
+}
+
 impl FilesWindow {
     pub fn new(window_id: WindowId, peer_id: String) -> Self {
         Self {
@@ -347,6 +390,7 @@ impl FilesWindow {
             share_target: RefCell::new(String::new()),
             hydrated: Arc::new(AtomicBool::new(false)),
             notice: Rc::new(RefCell::new(None)),
+            save_mark: RefCell::new(None),
             upload_gate: crate::window_watch::RebuildGate::open(),
             inbox: Rc::new(RefCell::new(None)),
             adds: Rc::new(RefCell::new(Vec::new())),
@@ -357,7 +401,6 @@ impl FilesWindow {
             moving: RefCell::new(None),
             search: RefCell::new(String::new()),
             find: Cell::new(None),
-            searching: Cell::new(false),
             releases_asked: Rc::new(RefCell::new(std::collections::BTreeSet::new())),
             conflicts_watched: std::collections::BTreeSet::new(),
             compare: Rc::new(RefCell::new(None)),
@@ -504,6 +547,34 @@ impl FilesWindow {
     fn say(&self, notice: FilesNotice) {
         *self.notice.borrow_mut() = Some(notice);
         self.watch.mark_dirty();
+    }
+
+    /// Say `done` about the writes this action queued — once they are **on
+    /// disk** (`DESIGN-2026-11-16-b` §1b), *Saving…* until then — against the
+    /// mark [`WindowView::handle_action`] took before them.
+    fn say_saved(&self, peers: &Peers, done: String) {
+        let written = match self.save_mark.borrow().as_ref() {
+            Some(mark) => mark.again(),
+            None => peers.written_so_far(&self.peer_id),
+        };
+        crate::monitor::save_ack::acknowledge(written, done, self.notice_slot());
+    }
+
+    /// ⭐ For a flow that writes **later, in a spawned task, through a
+    /// [`holding`](crate::dispatch_handle::DispatchHandle::holding) handle**: a
+    /// mark taken now, before any of its writes, and the notice line — so its
+    /// outcome is said once the disk has it ([`Saying::say`]). Without the
+    /// mark a holding handle would say *done* about a write that is not on disk;
+    /// without the holding handle a struggling disk stops the flow half-done at
+    /// its first write and reads as *could not* (audit (h) item 4).
+    #[cfg(target_arch = "wasm32")]
+    fn saying(&self, peers: &Peers) -> Saying {
+        Saying { written: peers.written_so_far(&self.peer_id), slot: self.notice_slot() }
+    }
+
+    /// The notice line, where a save's outcome lands once it is on disk.
+    fn notice_slot(&self) -> FilesSlot {
+        FilesSlot { notice: self.notice.clone(), dirty: self.watch.flag() }
     }
 
     pub fn output(&self, peers: &Peers) -> FilesOutput {
@@ -660,9 +731,11 @@ impl FilesWindow {
         };
         #[cfg(target_arch = "wasm32")]
         {
-            let (notice, flag, id) = (self.notice.clone(), self.watch.flag(), folder_id.to_string());
+            // Holding: a held write is the rule set (the toggle redraws from the
+            // tree); the status bar and its banner say whether it is on disk.
+            let (notice, flag, id, dispatch) = (self.notice.clone(), self.watch.flag(), folder_id.to_string(), _dispatch.holding());
             wasm_bindgen_futures::spawn_local(async move {
-                if let Err(why) = crate::person_files::set_merge_rule(&_dispatch, &id, rule).await {
+                if let Err(why) = crate::person_files::set_merge_rule(&dispatch, &id, rule).await {
                     *notice.borrow_mut() = Some(FilesNotice::Error(why));
                 }
                 flag.mark();
@@ -689,14 +762,13 @@ impl FilesWindow {
         *self.compare.borrow_mut() = None;
         #[cfg(target_arch = "wasm32")]
         {
-            let (notice, flag, id, copy) = (self.notice.clone(), self.watch.flag(), folder_id.to_string(), copy.to_string());
+            let (saying, id, copy, dispatch) = (self.saying(peers), folder_id.to_string(), copy.to_string(), _dispatch.holding());
             wasm_bindgen_futures::spawn_local(async move {
-                let said = match crate::folder_sync::keep_one_copy(&_dispatch, &id, &original, &copy, keep_copy).await {
+                let said = match crate::folder_sync::keep_one_copy(&dispatch, &id, &original, &copy, keep_copy).await {
                     Ok(()) => FilesNotice::Info(crate::i18n::t("files.keep_both_settled", &[("name", &original)])),
                     Err(why) => FilesNotice::Error(crate::i18n::t("files.conflict_failed", &[("name", &original), ("why", &why)])),
                 };
-                *notice.borrow_mut() = Some(said);
-                flag.mark();
+                saying.say(said);
             });
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -954,7 +1026,6 @@ impl FilesWindow {
             open_with: None,
             moving,
             can_drop_here,
-            searching: self.searching.get(),
             upload: Some(self.upload.progress()).filter(|p| p.running),
         }
     }
@@ -1146,7 +1217,7 @@ impl FilesWindow {
                 };
                 let at = if within.is_empty() { name.clone() } else { format!("{within}/{name}") };
                 match crate::app_fs::make_directory(&fs, &self.peer_id, &folder, &at) {
-                    Ok(()) => self.say(FilesNotice::Info(crate::i18n::t("files.folder_added", &[("name", &name)]))),
+                    Ok(()) => self.say_saved(peers, crate::i18n::t("files.folder_added", &[("name", &name)])),
                     Err(r) => self.say(FilesNotice::Error(reason_text(&r, &name))),
                 }
             }
@@ -1172,14 +1243,13 @@ impl FilesWindow {
                 };
                 #[cfg(target_arch = "wasm32")]
                 {
-                    let (id, notice, flag) = (id.clone(), self.notice.clone(), self.watch.flag());
+                    let (id, saying, dispatch) = (id.clone(), self.saying(peers), _dispatch.holding());
                     wasm_bindgen_futures::spawn_local(async move {
-                        let said = match crate::person_files::relabel(&_dispatch, &id, &new_name).await {
+                        let said = match crate::person_files::relabel(&dispatch, &id, &new_name).await {
                             Ok(()) => FilesNotice::Info(crate::i18n::t("files.renamed", &[("name", &new_name)])),
                             Err(why) => FilesNotice::Error(crate::i18n::t("files.rename_failed", &[("name", &old), ("why", &why)])),
                         };
-                        *notice.borrow_mut() = Some(said);
-                        flag.mark();
+                        saying.say(said);
                     });
                 }
                 #[cfg(not(target_arch = "wasm32"))]
@@ -1195,7 +1265,7 @@ impl FilesWindow {
                     return self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
                 };
                 match crate::app_fs::move_entry(&fs, &self.peer_id, folder, rel, folder, &to) {
-                    Ok(_) => self.say(FilesNotice::Info(crate::i18n::t("files.renamed", &[("name", &new_name)]))),
+                    Ok(_) => self.say_saved(peers, crate::i18n::t("files.renamed", &[("name", &new_name)])),
                     Err(r) => self.say(FilesNotice::Error(reason_text(&r, &new_name))),
                 }
             }
@@ -1230,7 +1300,7 @@ impl FilesWindow {
                     crate::folder_sync::stop_keeping(&fs.writer, &self.peer_id, id);
                 }
                 self.cwd.borrow_mut().clear();
-                self.say(FilesNotice::Info(crate::i18n::t("files.deleted", &[("name", &label)])));
+                self.say_saved(peers, crate::i18n::t("files.deleted", &[("name", &label)]));
             }
             output::Entry::File(file) if entry.in_folder().is_none() => self.remove(peers, file),
             _ => {
@@ -1240,7 +1310,7 @@ impl FilesWindow {
                     return self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
                 };
                 match crate::app_fs::remove_entry(&fs, &self.peer_id, folder, rel) {
-                    Ok(()) => self.say(FilesNotice::Info(crate::i18n::t("files.deleted", &[("name", &name)]))),
+                    Ok(()) => self.say_saved(peers, crate::i18n::t("files.deleted", &[("name", &name)])),
                     Err(r) => self.say(FilesNotice::Error(reason_text(&r, &name))),
                 }
             }
@@ -1258,7 +1328,7 @@ impl FilesWindow {
             return self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
         };
         match crate::app_fs::move_entry(&fs, &self.peer_id, from, rel, &to, &dest) {
-            Ok(_) => self.say(FilesNotice::Info(crate::i18n::t("files.moved", &[("name", &name)]))),
+            Ok(_) => self.say_saved(peers, crate::i18n::t("files.moved", &[("name", &name)])),
             Err(r) => self.say(FilesNotice::Error(reason_text(&r, &name))),
         }
     }
@@ -1271,11 +1341,11 @@ impl FilesWindow {
             // notice says so rather than promising a delete.
             FileRef::Kept { set, app, blob_hex } => {
                 writer.remove(app_paths_kept(&self.peer_id, set, app, blob_hex));
-                self.say(FilesNotice::Info(crate::i18n::t("files.removed_kept", &[])));
+                self.say_saved(peers, crate::i18n::t("files.removed_kept", &[]));
             }
             FileRef::Mine { blob_hex } => {
                 writer.remove(crate::app_paths::user_file_path(crate::app_paths::APP_ID, &self.peer_id, blob_hex));
-                self.say(FilesNotice::Info(crate::i18n::t("files.removed_kept", &[])));
+                self.say_saved(peers, crate::i18n::t("files.removed_kept", &[]));
             }
             // ⚠ **Unbind, not delete** — the same promise the arms above make,
             // for the same reason: the bytes stay in this device's content
@@ -1283,11 +1353,11 @@ impl FilesWindow {
             // explicit that *delete*, for a person's data, means unbind.
             FileRef::InFolder { folder, rel } => {
                 writer.remove(crate::person_files::file_path(&self.peer_id, folder, rel));
-                self.say(FilesNotice::Info(crate::i18n::t("files.removed_kept", &[])));
+                self.say_saved(peers, crate::i18n::t("files.removed_kept", &[]));
             }
             FileRef::Backup { key, stamp } => {
                 crate::apps::saves::drop_backup(peers, &writer, &self.peer_id, key, *stamp);
-                self.say(FilesNotice::Info(crate::i18n::t("saves.backup_dropped", &[])));
+                self.say_saved(peers, crate::i18n::t("saves.backup_dropped", &[]));
             }
             // Refused by `FileRef::actions`; a hand-made event is ignored.
             FileRef::Save { .. } | FileRef::Work { .. } | FileRef::Offer { .. } => {}
@@ -1311,7 +1381,7 @@ impl FilesWindow {
         let flag = self.watch.flag();
         crate::writer_handle::run_local(async move {
             let said = match crate::apps::saves::bundle_at(&writer, &me, &key, stamp, &name, now_ms()).await {
-                Some(bundle) => {
+                Ok(Some(bundle)) => {
                     let file = bundle.file_name();
                     match save_file_bytes(&file, &bundle.to_bytes()) {
                         Ok(()) => FilesNotice::Info(crate::i18n::t("files.downloaded", &[("name", &file)])),
@@ -1321,7 +1391,8 @@ impl FilesWindow {
                         )),
                     }
                 }
-                None => FilesNotice::Error(crate::i18n::t("saves.err_no_save", &[("app", &value)])),
+                Ok(None) => FilesNotice::Error(crate::i18n::t("saves.err_no_save", &[("app", &value)])),
+                Err(_) => FilesNotice::Error(crate::i18n::t("saves.err_unreadable", &[("app", &value)])),
             };
             *notice.borrow_mut() = Some(said);
             flag.mark();
@@ -1340,14 +1411,34 @@ impl FilesWindow {
             &bytes,
             |id| crate::views::games::publishers_of_id(peers, &me, id),
             now_ms(),
+            {
+                let (written, slot) = (peers.written_so_far(&self.peer_id), self.notice_slot());
+                move |o: crate::apps::saves::FileImport| {
+                    // A refusal wrote nothing: an error now, not a save to wait on.
+                    if o.is_error() {
+                        crate::monitor::save_ack::NoticeSlot::show(&slot, o.message(), true);
+                    } else {
+                        crate::monitor::save_ack::acknowledge(written.again(), o.message(), slot)
+                    }
+                }
+            },
         );
-        let msg = outcome.message();
-        self.say(if outcome.is_error() { FilesNotice::Error(msg) } else { FilesNotice::Info(msg) });
+        if outcome.is_error() {
+            self.say(FilesNotice::Error(outcome.message()));
+        }
     }
 
     /// Every file in `place`, as the archive will hold it. Sync: the bytes that
     /// need a round trip are named, not fetched ([`ExportSource::Stored`]).
+    #[cfg(test)]
     pub fn export_plan(&self, peers: &Peers, place: Place) -> ExportPlan {
+        self.export_plan_sized(peers, place).into_iter().map(|(item, _)| item).collect()
+    }
+
+    /// [`Self::export_plan`] with each file's size — off its row (a record's
+    /// `size`, a save's header), **never by reading a body**, so an export can be
+    /// refused before it holds anything (`B-153` H7).
+    fn export_plan_sized(&self, peers: &Peers, place: Place) -> Vec<((String, u64, ExportSource), u64)> {
         let stored = |namespace: &'static str, hex: &str| match crate::file_offer::hash_from_id(hex) {
             Ok(blob) => ExportSource::Stored { namespace, blob },
             Err(e) => ExportSource::Unreadable(e),
@@ -1358,7 +1449,7 @@ impl FilesWindow {
             .filter(|r| r.place() == place)
             .map(|row| {
                 let secs = row.when_ms.map(|ms| ms / 1000).unwrap_or(0);
-                match &row.file {
+                let item = match &row.file {
                     FileRef::Mine { blob_hex } => (row.name.clone(), secs, stored(crate::user_files::NAMESPACE, blob_hex)),
                     // ⭐ `B-106`: under the folder, by the path it is bound at —
                     // which is what makes an export of *My files* hold the
@@ -1400,7 +1491,8 @@ impl FilesWindow {
                         };
                         (format!("{key}/{path}"), secs, source)
                     }
-                }
+                };
+                (item, row.size)
             })
             .collect()
     }
@@ -1411,27 +1503,32 @@ impl FilesWindow {
     /// in the notice — never a silently short archive.
     /// The archive plan for one folder of `place`: every file under `path`,
     /// named by its path inside that folder.
+    #[cfg(test)]
     pub fn export_folder_plan(&self, peers: &Peers, place: Place, path: &str) -> ExportPlan {
+        self.export_folder_plan_sized(peers, place, path).into_iter().map(|(item, _)| item).collect()
+    }
+
+    fn export_folder_plan_sized(&self, peers: &Peers, place: Place, path: &str) -> Vec<((String, u64, ExportSource), u64)> {
         let root = crate::person_files::root_folder_id(peers, &self.peer_id);
         let rows: Vec<crate::file_kinds::FileRow> =
             file_kinds::list(peers, &self.peer_id).into_iter().filter(|r| r.place() == place).collect();
         let prefix = format!("{}/", path.trim_matches('/'));
         rows.iter()
-            .zip(self.export_plan(peers, place))
-            .filter_map(|(row, (_, secs, source))| {
+            .zip(self.export_plan_sized(peers, place))
+            .filter_map(|(row, ((_, secs, source), size))| {
                 // The path a person sees: the root folder's files sit at the top.
                 let full = crate::file_tree::path_of(row);
                 let shown = match (&row.file, root.as_deref()) {
                     (FileRef::InFolder { folder, rel }, Some(r)) if folder == r => rel.clone(),
                     _ => full,
                 };
-                shown.strip_prefix(&prefix).map(|inside| (inside.to_string(), secs, source))
+                shown.strip_prefix(&prefix).map(|inside| ((inside.to_string(), secs, source), size))
             })
             .collect()
     }
 
     fn export_archive(&self, peers: &Peers, place: Place, format: ArchiveFormat) {
-        self.export_with(peers, self.export_plan(peers, place), place.key().to_string(), format)
+        self.export_with(peers, self.export_plan_sized(peers, place), place.key().to_string(), format)
     }
 
     fn export_folder(&self, peers: &Peers, path: &str) {
@@ -1440,14 +1537,30 @@ impl FilesWindow {
         let last = path.rsplit('/').next().unwrap_or(path);
         let stem = labels.iter().find(|(id, _)| id == last).map(|(_, l)| l.clone()).unwrap_or_else(|| last.to_string());
         let stem: String = stem.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' { c } else { '_' }).collect();
-        self.export_with(peers, self.export_folder_plan(peers, place, path), stem, ArchiveFormat::Zip)
+        self.export_with(peers, self.export_folder_plan_sized(peers, place, path), stem, ArchiveFormat::Zip)
     }
 
-    fn export_with(&self, peers: &Peers, plan: ExportPlan, stem: String, format: ArchiveFormat) {
-        if plan.is_empty() {
+    /// ⛔ **Refuse an export this tab cannot hold, before reading a file of it**
+    /// (`B-153` H7). Until the archive streams, it holds every file, their
+    /// deflated copies and the archive at once; running out of memory is an
+    /// abort, not an error the export can report. The total comes off the rows'
+    /// sizes ([`Self::export_plan_sized`]), never off the bodies. `None`: it
+    /// fits, or there is nothing to export.
+    fn export_refusal(sized: &[((String, u64, ExportSource), u64)], growable: u64) -> Option<String> {
+        let total = sized.iter().map(|(_, n)| *n).fold(0u64, u64::saturating_add);
+        upload::no_room_to_export(total, growable)
+    }
+
+    fn export_with(&self, peers: &Peers, sized: Vec<((String, u64, ExportSource), u64)>, stem: String, format: ArchiveFormat) {
+        if sized.is_empty() {
             self.say(FilesNotice::Info(crate::i18n::t("files.empty", &[])));
             return;
         }
+        if let Some(why) = Self::export_refusal(&sized, upload::growable_bytes()) {
+            self.say(FilesNotice::Error(why));
+            return;
+        }
+        let plan: ExportPlan = sized.into_iter().map(|(item, _)| item).collect();
         #[cfg(target_arch = "wasm32")]
         {
             let Some(dispatch) = peers.dispatch_handle(&self.peer_id) else {
@@ -1474,8 +1587,9 @@ impl FilesWindow {
                         },
                         ExportSource::Save { path } => match &writer {
                             Some(w) => match w.load_at(&path).await {
-                                Some(e) => Ok(crate::apps::format::AppSave::from_entity(&e).state.into_bytes()),
-                                None => Err("gone".to_string()), // i18n-ignore — an export log diagnostic, not a person's sentence
+                                Ok(Some(e)) => Ok(crate::apps::format::AppSave::from_entity(&e).state.into_bytes()),
+                                Ok(None) => Err("gone".to_string()), // i18n-ignore — an export log diagnostic, not a person's sentence
+                                Err(e) => Err(format!("could not be read: {e}")), // i18n-ignore — an export log diagnostic
                             },
                             None => Err(crate::file_offer::not_routed_message(&self_peer)),
                         },
@@ -1532,7 +1646,7 @@ impl FilesWindow {
             });
         }
         #[cfg(not(target_arch = "wasm32"))]
-        let _ = (peers, format, stem);
+        let _ = (peers, format, stem, plan);
     }
 
     /// ⭐ Make one of the person's folders — `APP-CONVENTION-FILES` F-1's
@@ -1548,10 +1662,9 @@ impl FilesWindow {
         };
         #[cfg(target_arch = "wasm32")]
         {
-            let notice = self.notice.clone();
-            let flag = self.watch.flag();
+            let (saying, dispatch) = (self.saying(peers), _dispatch.holding());
             wasm_bindgen_futures::spawn_local(async move {
-                let said = match crate::person_files::create_folder(&_dispatch, &label).await {
+                let said = match crate::person_files::create_folder(&dispatch, &label).await {
                     // ⛔⛔ **Two success surfaces, because there are two success
                     // states.** `create_folder` switches the folder's history on
                     // before it writes the label (`B-103` increment 0), and a
@@ -1577,8 +1690,7 @@ impl FilesWindow {
                         FilesNotice::Error(crate::i18n::t("files.add_failed", &[("name", &label), ("why", &why)]))
                     }
                 };
-                *notice.borrow_mut() = Some(said);
-                flag.mark();
+                saying.say(said);
             });
         }
     }
@@ -1625,19 +1737,28 @@ impl FilesWindow {
         let share_id = crate::share::Share::folder(&self.peer_id, &folder_id, &label, Vec::new(), 0).id();
         let path = crate::app_paths::share_path(crate::app_paths::APP_ID, &self.peer_id, &share_id);
         let existing = peers.get_entity_async(&self.peer_id, &path);
-        let (peer_id, notice, flag) = (self.peer_id.clone(), self.notice.clone(), self.watch.flag());
+        let (peer_id, slot, written) = (self.peer_id.clone(), self.notice_slot(), peers.written_so_far(&self.peer_id));
         let now = now_ms();
         #[cfg(target_arch = "wasm32")]
         wasm_bindgen_futures::spawn_local(async move {
+            let existing = existing.await;
+            // The mark goes right before the write, after the read: a mark taken
+            // at the click spans the await, and a refusal of anybody else's put
+            // during it would be told as this share's (audit (i)).
+            let written = written.mark();
             let said = crate::views::files::apply_folder_share(
-                &writer, &peer_id, &folder_id, &label, &verb, &grantee, existing.await, now,
+                &writer, &peer_id, &folder_id, &label, &verb, &grantee, existing, now,
             );
-            *notice.borrow_mut() = Some(said);
-            flag.mark();
+            // ⛔ *Shared / stopped sharing* once the row is on disk (`DESIGN-2026-11-16-b`
+            // §13): the write landed inside `apply_folder_share`, so `again()` covers it.
+            match said {
+                FilesNotice::Info(done) => crate::monitor::save_ack::acknowledge(written.again(), done, slot),
+                FilesNotice::Error(why) => crate::monitor::save_ack::NoticeSlot::show(&slot, why, true),
+            }
         });
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let _ = (writer, peer_id, folder_id, label, verb, grantee, existing, now, notice, flag);
+            let _ = (writer, peer_id, folder_id, label, verb, grantee, existing, now, slot, written);
         }
     }
 
@@ -1737,7 +1858,10 @@ impl FilesWindow {
         {
             let batch = self.upload.clone();
             let root_label = crate::i18n::t("files.place_hub", &[]);
-            let notice = self.notice.clone();
+            // Holding, and said against a mark taken before the first file: a
+            // file the disk has not taken yet is placed (held and retried), not
+            // *could not be added*, and *Uploaded N files* waits for the disk.
+            let (saying, dispatch) = (self.saying(peers), dispatch.holding());
             let flag = self.watch.flag();
             let tick_flag = flag.clone();
             let gate = self.upload_gate.clone();
@@ -1754,7 +1878,7 @@ impl FilesWindow {
                 .await;
                 let (ok, said) = upload::summary(&done);
                 batch.clear_finished();
-                *notice.borrow_mut() = Some(if ok { FilesNotice::Info(said) } else { FilesNotice::Error(said) });
+                saying.say(if ok { FilesNotice::Info(said) } else { FilesNotice::Error(said) });
                 gate.set_open(true);
                 flag.mark();
             });
@@ -1836,14 +1960,18 @@ impl FilesWindow {
         {
             let (notice, flag) = (self.notice.clone(), self.watch.flag());
             wasm_bindgen_futures::spawn_local(async move {
-                let said = match crate::person_files::read_peer_file_bytes(&_dispatch, &owner, &record).await {
-                    Ok(bytes) => match crate::ops::download::save_bytes(&name, &bytes) {
-                        Ok(()) => FilesNotice::Info(crate::i18n::t("files.downloaded", &[("name", &name)])),
-                        Err(why) => FilesNotice::Error(crate::i18n::t(
-                            "filetransfer.save_failed",
-                            &[("name", &name), ("why", &why)],
-                        )),
-                    },
+                // A batch at a time into the download (`B-153` P3b-2).
+                let saved = crate::file_offer::save_to_device(
+                    &_dispatch,
+                    crate::file_offer::Holder::Peer(&owner),
+                    crate::person_files::NAMESPACE,
+                    &record.content,
+                    &name,
+                    |_, _| {},
+                )
+                .await;
+                let said = match saved {
+                    Ok(_) => FilesNotice::Info(crate::i18n::t("files.downloaded", &[("name", &name)])),
                     Err(why) => FilesNotice::Error(crate::i18n::t(
                         "filetransfer.save_failed",
                         &[("name", &name), ("why", &why)],
@@ -1870,13 +1998,13 @@ impl FilesWindow {
         self.say(FilesNotice::Info(crate::i18n::t("files.keeping", &[("name", &folder.label)])));
         #[cfg(target_arch = "wasm32")]
         {
-            let (notice, flag) = (self.notice.clone(), self.watch.flag());
+            let (saying, dispatch) = (self.saying(peers), _dispatch.holding());
             wasm_bindgen_futures::spawn_local(async move {
                 use crate::folder_sync::KeepRefused;
-                let said = match crate::folder_sync::keep(&_dispatch, &folder).await {
+                let said = match crate::folder_sync::keep(&dispatch, &folder).await {
                     Ok(id) => {
                         let kept = crate::folder_sync::Kept { from: folder.owner.clone(), folder: folder.folder_id.clone() };
-                        match crate::folder_sync::sync_once(&_dispatch, &id, &kept, renew).await {
+                        match crate::folder_sync::sync_once(&dispatch, &id, &kept, renew).await {
                             Some((r, status)) => sync_notice(&folder.label, &owner, &r, &status),
                             None => FilesNotice::Info(crate::i18n::t("files.keeping", &[("name", &folder.label)])),
                         }
@@ -1888,8 +2016,7 @@ impl FilesWindow {
                         crate::i18n::t("files.keep_failed", &[("name", &folder.label), ("why", &why)]),
                     ),
                 };
-                *notice.borrow_mut() = Some(said);
-                flag.mark();
+                saying.say(said);
             });
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -1959,19 +2086,18 @@ impl FilesWindow {
         *self.compare.borrow_mut() = None;
         #[cfg(target_arch = "wasm32")]
         {
-            let (notice, flag, id) = (self.notice.clone(), self.watch.flag(), folder_id.to_string());
+            let (saying, id, dispatch) = (self.saying(peers), folder_id.to_string(), _dispatch.holding());
             let label = crate::i18n::t("files.conflict_copy_label", &[]);
             wasm_bindgen_futures::spawn_local(async move {
                 let name = conflict.path.clone();
-                let said = match crate::folder_sync::resolve(&_dispatch, &id, &kept, &conflict, side, &label).await {
+                let said = match crate::folder_sync::resolve(&dispatch, &id, &kept, &conflict, side, &label).await {
                     Ok(Some(copy)) => {
                         FilesNotice::Info(crate::i18n::t("files.conflict_kept_both", &[("name", &name), ("copy", &copy)]))
                     }
                     Ok(None) => FilesNotice::Info(crate::i18n::t("files.conflict_settled", &[("name", &name)])),
                     Err(why) => FilesNotice::Error(crate::i18n::t("files.conflict_failed", &[("name", &name), ("why", &why)])),
                 };
-                *notice.borrow_mut() = Some(said);
-                flag.mark();
+                saying.say(said);
             });
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -2299,11 +2425,11 @@ impl WindowView for FilesWindow {
     }
 
     fn handle_action(&mut self, action: &Action, peers: &Peers) {
+        *self.save_mark.borrow_mut() = Some(peers.written_so_far(&self.peer_id));
         self.watch_kept_conflicts(peers);
         let Action::WindowEvent { event, value, .. } = action else {
             return;
         };
-        self.searching.set(event == SEARCH_EVENT);
         match event.as_str() {
             PLACE_EVENT => {
                 if let Some(place) = Place::from_key(value) {
@@ -2805,7 +2931,6 @@ mod tests {
         w.handle_action(&event(PLACE_EVENT, Place::MyFiles.key()), &peers);
         w.handle_action(&event(SEARCH_EVENT, "beach"), &peers);
         let out = w.output(&peers);
-        assert!(out.browse.searching, "a keystroke hands the box its focus back");
         let found: Vec<(String, Option<String>)> =
             out.browse.items.iter().map(|i| (i.name.clone(), i.detail.clone())).collect();
         assert_eq!(found.len(), 2, "{found:?}");
@@ -2813,7 +2938,6 @@ mod tests {
         assert_eq!(jpg.1.as_deref(), Some(crate::i18n::t("files.found_in", &[("where", "Trip/day1")]).as_str()));
         w.handle_action(&event(FIND_EVENT, "pictures"), &peers);
         assert_eq!(rows_named(&w, &peers), vec!["beach.jpg"]);
-        assert!(!w.output(&peers).browse.searching);
         // Opening a folder ends the search.
         w.handle_action(&event(FOLDER_EVENT, ""), &peers);
         assert!(w.output(&peers).browse.search.is_empty() && w.output(&peers).browse.find.is_none());
@@ -3277,6 +3401,34 @@ mod tests {
     }
 
     /// The archive plan names every file in a place, where its bytes are, and
+    /// ⛔ `B-153` H7: **an export this tab cannot hold is refused before a file
+    /// of it is read**, and its size comes off the rows: the records here name
+    /// bytes this peer does not even hold, so a total read off the bodies would
+    /// be zero and nothing would be refused. With room, it starts.
+    #[test]
+    fn an_export_past_the_headroom_is_refused_from_the_row_sizes_before_a_read() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let ten = vec![0u8; 10 << 20];
+        seed_person_folder(&peers, &pid, "Big", &[("a.bin", &ten), ("b.bin", &ten)]);
+        let w = FilesWindow::new(1, pid.clone());
+        let sized = w.export_plan_sized(&peers, Place::MyFiles);
+        assert_eq!(sized.iter().map(|(_, n)| n).sum::<u64>(), 20 << 20, "the total is the records' sizes");
+        let why = FilesWindow::export_refusal(&sized, 64 << 20).expect("3 × 20 MiB + a peak does not fit in 64 MiB");
+        assert!(why.contains("export was not started") && why.contains("20.0 MB"), "{why}");
+        assert!(!why.contains("Reload"), "a reload cannot make a folder fit: {why}");
+        assert_eq!(FilesWindow::export_refusal(&sized, 1 << 30), None, "with room it starts");
+
+        upload::set_growable_for_test(Some(64 << 20));
+        w.export_archive(&peers, Place::MyFiles, ArchiveFormat::Zip);
+        upload::set_growable_for_test(None);
+        assert!(
+            matches!(w.notice.borrow().clone(), Some(FilesNotice::Error(m)) if m.contains("export was not started")),
+            "the window says so: {:?}",
+            w.notice.borrow()
+        );
+    }
+
     /// a path no two apps' files share.
     #[tokio::test]
     async fn an_export_plan_names_every_file_in_the_place_with_distinct_paths() {
@@ -3302,7 +3454,7 @@ mod tests {
         // (a large one is on disk), to the save's own state.
         let writer = peers.writer_handle_for(&pid).unwrap();
         let ExportSource::Save { path } = &plan[0].2 else { panic!("not a save source") };
-        let read = writer.load_at(path).await.expect("the save reads back");
+        let read = writer.load_at(path).await.unwrap().expect("the save reads back");
         assert_eq!(AppSave::from_entity(&read).state, "{\"a\":1}");
         assert!(w.export_plan(&peers, Place::MyFiles).is_empty());
     }

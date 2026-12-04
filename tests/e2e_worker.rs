@@ -2309,6 +2309,94 @@ async fn the_apps_search_box_narrows_and_a_labs_app_is_marked() -> Result<(), Bo
     Ok(())
 }
 
+/// ⭐ **Typing in a search box keeps its focus** — the operator, 2026-11-16:
+/// *"every time you use a key it breaks the focus on the text box."*
+///
+/// Every keystroke in the Apps and Files search boxes rebuilds the window, which
+/// replaces the box; each view called `focus()` on the new one **inside
+/// `render_dom`**, before the content was attached, where it does nothing. The
+/// test above never saw it: it sets `value` from script, which needs no focus.
+/// This one types through the driver, one key at a time with a rebuild between
+/// each, so a lost focus sends the rest of the keys to `<body>` and the box
+/// holds only the first letter. The second window's typing also proves the
+/// first does not take focus back on a later rebuild of its own.
+#[tokio::test(flavor = "current_thread")]
+async fn typing_in_a_search_box_keeps_its_focus() -> Result<(), Box<dyn std::error::Error>> {
+    let (client, _server) = setup().await?;
+    client
+        .goto(&format!("http://localhost:{}/?worker=0&log=trace", http_server_port()))
+        .await?;
+    wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+    for (spawn, title, field) in [
+        ("+ Apps", "Apps", "apps-search"),
+        ("+ File Manager", "File Manager", "files-search"),
+    ] {
+        spawn_window_labeled(&client, spawn).await?;
+        // The box exists once the window has drawn; focus it the way a click would.
+        let focused = poll_json(
+            &client,
+            &format!(
+                r#"
+                const layer = document.getElementById('dom-layer');
+                const root = layer.shadowRoot || layer;
+                for (const sec of root.querySelectorAll('section.window')) {{
+                    const h3 = sec.querySelector('header h3');
+                    if (!h3 || h3.textContent.trim() !== {title:?}) continue;
+                    const box = sec.querySelector('[data-field={field:?}]');
+                    if (!box) return {{ ok: false, why: 'no-box' }};
+                    box.focus();
+                    return {{ ok: root.activeElement === box || document.activeElement === box }};
+                }}
+                return {{ ok: false, why: 'no-window' }};
+                "#
+            ),
+            ASYNC_ROUND_TRIP_BUDGET,
+            |v| v.get("ok").and_then(|o| o.as_bool()).unwrap_or(false),
+        )
+        .await?;
+        assert_eq!(focused.get("ok").and_then(|o| o.as_bool()), Some(true), "{title}: could not focus the box: {focused}");
+
+        // Two left-arrows and a letter: the cursor must stay where the person
+        // put it, not jump to the end, across the rebuild the letter causes.
+        let (keys, want) = ("zzqx\u{E012}\u{E012}YW", "zzYWqx");
+        for c in keys.chars() {
+            use fantoccini::actions::{InputSource, KeyAction, KeyActions};
+            let keys = KeyActions::new("keyboard".to_string())
+                .then(KeyAction::Down { value: c })
+                .then(KeyAction::Up { value: c });
+            client.perform_actions(keys).await?;
+            // Long enough for the keystroke's rebuild to land before the next key.
+            sleep(Duration::from_millis(400)).await;
+        }
+        let after = client
+            .execute(
+                &format!(
+                    r#"
+                    const layer = document.getElementById('dom-layer');
+                    const root = layer.shadowRoot || layer;
+                    for (const sec of root.querySelectorAll('section.window')) {{
+                        const h3 = sec.querySelector('header h3');
+                        if (!h3 || h3.textContent.trim() !== {title:?}) continue;
+                        const box = sec.querySelector('[data-field={field:?}]');
+                        return {{ value: box ? box.value : null, focused: !!box && root.activeElement === box }};
+                    }}
+                    return null;
+                    "#
+                ),
+                vec![],
+            )
+            .await?;
+        assert_eq!(
+            after.get("value").and_then(|v| v.as_str()),
+            Some(want),
+            "{title}: every key must land in the search box, at the cursor (a lost focus keeps only the first; a \
+             cursor sent to the end after Y gives zzYqxW). Got: {after}"
+        );
+        assert_eq!(after.get("focused").and_then(|v| v.as_bool()), Some(true), "{title}: the box must still have focus. Got: {after}");
+    }
+    Ok(())
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_release_read_app_runs_on_the_direct_arm() -> Result<(), Box<dyn std::error::Error>> {
     let (client, _server) = setup().await?;
@@ -22568,6 +22656,12 @@ async fn a_drag_on_a_windows_grip_survives_the_window_rebuilding_under_it(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use fantoccini::actions::{InputSource, MouseActions, PointerAction, MOUSE_BUTTON_LEFT};
     let (client, _server) = setup().await?;
+    // ⛔ A viewport the System Monitor FITS in. Every Monitor line makes it taller,
+    // and once it overruns the viewport its grip is off screen: the press lands
+    // beside it, nothing is held, and this reads as a lost drag shield (the
+    // third time: two lines at `B-153` P2c-2, the peak line at P3a; 722 px tall
+    // in a 682 px headless viewport).
+    client.set_window_size(1400, 1100).await?;
     let url = format!("http://localhost:{}/?log=trace", http_server_port());
     client.goto(&url).await?;
     wait_for_boot(&client, BOOT_BUDGET_MS).await?;
@@ -22590,13 +22684,16 @@ async fn a_drag_on_a_windows_grip_survives_the_window_rebuilding_under_it(
         window.__gripObs.observe(sec, {{ childList: true }});
         // Count from the press itself: the monitor rebuilds every second, so one can
         // land between this script and the press, before anything is held.
-        root.addEventListener('pointerdown', () => {{ window.__gripSwaps = 0; }}, {{ capture: true, once: true }});
+        root.addEventListener('pointerdown', () => {{ window.__gripSwaps = 0; window.__gripSwapsAtUp = null; }}, {{ capture: true, once: true }});
+        // …and up to the RELEASE: the rebuild the hold deferred runs on the next
+        // frame after it, which can land before the read below.
+        root.addEventListener('pointerup', () => {{ window.__gripSwapsAtUp = window.__gripSwaps; }}, {{ capture: true, once: true }});
         return true;
     "#);
     let state = format!(r#"{SEC}
         const g = sec && sec.querySelector('[data-field="window-size-grip"]');
         const b = g && g.getBoundingClientRect();
-        return {{ swaps: window.__gripSwaps, height: sec ? sec.offsetHeight : null,
+        return {{ swaps: window.__gripSwaps, swaps_at_up: window.__gripSwapsAtUp, height: sec ? sec.offsetHeight : null,
                   shield: !!(sec && sec.parentElement.classList.contains('grip-drag')),
                   // Pressed where the grip and the viewport overlap: a window as tall as
                   // the viewport is clamped to it, which puts the grip's CENTRE on the bottom
@@ -22636,11 +22733,14 @@ async fn a_drag_on_a_windows_grip_survives_the_window_rebuilding_under_it(
     println!("  released (from {h0}): {after}");
     assert!(held["shield"].as_bool() == Some(true),
         "while the grip was held the window area did not take iframes out of hit-testing, so a drag across a running app goes to the app in Chromium: {held}");
-    assert_eq!(after["swaps"].as_u64(), Some(0),
+    assert_eq!(after["swaps_at_up"].as_u64(), Some(0),
         "the grip was replaced while it was held — a rebuild mid-drag, which ends the drag in Chromium: {after}");
+    // ⛔ Read at once, so a frame that draws the OLD size between the release and
+    // the remembered size being applied is caught (a snap-back, then a jump).
     let want = h0 - 125.0;
     assert!(after["height"].as_f64().is_some_and(|h| (h - want).abs() <= 3.0),
-        "a slow 125 px drag over ~4.5 s did not land its distance (was {h0}, want {want}): {after}");
+        "a slow 125 px drag over ~4.5 s did not land its distance, or the window snapped back to its old \
+         size on the frame after the release (was {h0}, want {want}): {after}");
 
     // ── 2
     let resumed = poll_json(&client, &state, Duration::from_secs(6), |v| v["swaps"].as_u64().is_some_and(|n| n >= 1) && v["shield"].as_bool() == Some(false)).await?;
@@ -24159,6 +24259,94 @@ async fn a_running_app_can_hold_a_screen_wake_lock() -> Result<(), Box<dyn std::
 // They cover brick-matrix cells #1 and #2 — two of the six live E6 cells — and
 // they are the enforcement point that makes D23 a discipline rather than an
 // assertion.
+
+/// ⛔ **Gate 12 — a build that meets a profile a newer build saved REFUSES it,
+/// visibly, on both arms** (`DESIGN-2026-11-16-b` §4). Before this the open
+/// failed with `VersionError` and the profile booted **empty and unsaved** —
+/// silently under Tauri — which reads as *my data is gone*. The refusal comes
+/// before either arm opens anything, so the database is left exactly as the
+/// newer build wrote it.
+///
+/// **Anti-vacuity:** the same profile boots normally first (no refusal), and
+/// the upgrade is checked to have happened before the reload is judged.
+#[tokio::test(flavor = "current_thread")]
+async fn a_profile_saved_by_a_newer_build_is_refused_not_booted_empty() -> Result<(), Box<dyn std::error::Error>> {
+    let (client, _server) = setup().await?;
+    let port = http_server_port();
+    let direct = format!("http://localhost:{port}/?worker=0");
+    client.goto(&direct).await?;
+    wipe_all_storage(&client).await?;
+    client.goto(&direct).await?;
+    sleep(Duration::from_millis(3000)).await;
+    let refused = r#"const p = document.getElementById('newer-profile-refused'); return p ? p.getAttribute('data-found') : '';"#;
+    assert_eq!(client.execute(refused, vec![]).await?.as_str().unwrap_or("?"), "", "a profile this build wrote is opened");
+
+    // What a newer build does: open the primary's database at a higher version —
+    // 3, one past this build's `entity_store::idb::IDB_VERSION` (2 since B-153 step 2).
+    // The running app's connection closes on `versionchange` (the store's guard),
+    // so the upgrade goes through.
+    let upgraded = client
+        .execute_async(
+            r#"
+            const cb = arguments[arguments.length - 1];
+            (async () => {
+                const names = (await indexedDB.databases())
+                    .map(d => d.name)
+                    .filter(n => n && n.startsWith('entity-peer-') && !n.endsWith('-index'));
+                for (const name of names) {
+                    await new Promise((ok, no) => {
+                        const r = indexedDB.open(name, 3);
+                        r.onsuccess = () => { r.result.close(); ok(); };
+                        r.onerror = () => no(r.error);
+                        r.onblocked = () => no(new Error('blocked'));
+                    });
+                }
+                const after = (await indexedDB.databases()).filter(d => names.includes(d.name));
+                cb(after.map(d => d.name + '@' + d.version).join(','));
+            })().catch(e => cb('error: ' + e));
+            "#,
+            vec![],
+        )
+        .await?;
+    let upgraded = upgraded.as_str().unwrap_or("").to_string();
+    assert!(
+        !upgraded.is_empty() && upgraded.split(',').all(|d| d.ends_with("@3")),
+        "the profile's databases are at version 3 before the reload is judged: {upgraded:?}"
+    );
+
+    for (arm, url) in [("Direct", direct.clone()), ("Worker", format!("http://localhost:{port}/?worker=1"))] {
+        client.goto(&url).await?;
+        sleep(Duration::from_millis(3000)).await;
+        assert_eq!(
+            client.execute(refused, vec![]).await?.as_str().unwrap_or("?"),
+            "3",
+            "{arm} arm: a profile at format 3 is refused, not booted empty"
+        );
+        let loading = client
+            .execute(
+                r#"const l = document.getElementById('loading'); return l ? getComputedStyle(l).display : 'gone';"#,
+                vec![],
+            )
+            .await?;
+        assert_ne!(loading.as_str(), Some("block"), "{arm} arm: the refusal owns the page, not the boot surface");
+        let still = client
+            .execute_async(
+                r#"
+                const cb = arguments[arguments.length - 1];
+                indexedDB.databases().then(ds => cb(ds
+                    .filter(d => d.name && d.name.startsWith('entity-peer-') && !d.name.endsWith('-index'))
+                    .map(d => d.name + '@' + d.version).join(',')));
+                "#,
+                vec![],
+            )
+            .await?;
+        assert_eq!(still.as_str().unwrap_or(""), upgraded, "{arm} arm: the refusal changed nothing on disk");
+    }
+
+    wipe_all_storage(&client).await?;
+    client.close().await?;
+    Ok(())
+}
 
 /// Connect a browser session, without starting the dist server.
 ///
@@ -32427,7 +32615,12 @@ async fn a_dead_wasm_instance_is_reported_from_outside_the_wasm(
 #[tokio::test]
 async fn running_out_of_memory_is_a_reported_death_not_a_frozen_screen(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    const LIMIT: usize = 8 * 1024 * 1024;
+    // ⚠ The upload streams (`B-153` P3a), so no allocation in it grows with the
+    // file: its largest is the chunker's window, reserved once a file passes one
+    // max chunk (2 × 2 MiB). 3 MiB selects THAT allocation for a file over 2 MiB
+    // and nothing in a 64 KiB upload. At 8 MiB (written when the upload held the
+    // whole file) row 2 no longer failed anything.
+    const LIMIT: usize = 3 * 1024 * 1024;
     let (client, _server) = setup().await?;
     let port = http_server_port();
     let url = format!("http://localhost:{port}/?log=trace&allocfail={LIMIT}");

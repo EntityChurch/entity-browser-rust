@@ -8,6 +8,8 @@
 //! runtime registry (`theme_tokens`) + the tree (`user_themes`); this model
 //! never mirrors them.
 
+use std::cell::RefCell;
+
 use entity_entity::Entity;
 
 use crate::peers::Peers;
@@ -166,11 +168,42 @@ fn default_label(name: &str) -> String {
 pub struct ThemeEditorModel {
     window_id: WindowId,
     peer_id: String,
+    /// The write behind the status line, **paired with the status it is
+    /// about**: drawn only while that status is still the one shown
+    /// (`DESIGN-2026-11-16-b` §1b). In memory, never in the tree state — a
+    /// status rewrite would bump the revision and reset the drafts.
+    saved: RefCell<Option<(String, crate::monitor::save_ack::Tracked)>>,
+    /// Marks the window dirty when a save reaches the disk.
+    wake: RefCell<Option<crate::window_watch::DirtyFlag>>,
 }
 
 impl ThemeEditorModel {
     pub fn new(window_id: WindowId, peer_id: String) -> Self {
-        Self { window_id, peer_id }
+        Self { window_id, peer_id, saved: RefCell::new(None), wake: RefCell::new(None) }
+    }
+
+    /// What marks the window dirty when a save reaches the disk.
+    pub fn set_wake(&self, wake: crate::window_watch::DirtyFlag) {
+        *self.wake.borrow_mut() = Some(wake);
+    }
+
+    /// Show `status` once `write` is on disk; *Saving…* until then.
+    fn follow(&self, peers: &Peers, status: String, write: user_themes::ThemeWrite) {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(put) = write {
+            let store = peers.written_so_far(peers.system_peer_id());
+            match self.wake.borrow().clone() {
+                Some(wake) => {
+                    let t = crate::monitor::save_ack::track_saved(put, store, wake);
+                    *self.saved.borrow_mut() = Some((status, t));
+                }
+                None => wasm_bindgen_futures::spawn_local(async move {
+                    let _ = put.await;
+                }),
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (peers, status, write);
     }
 
     pub fn state_path(&self) -> String {
@@ -223,7 +256,11 @@ impl ThemeEditorModel {
             vars: base_theme.vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
         };
         match user_themes::save_theme(peers, spec) {
-            Ok(()) => self.transition(peers, name.clone(), crate::i18n::t("theme.status_created", &[("name", &name)])),
+            Ok(write) => {
+                let said = crate::i18n::t("theme.status_created", &[("name", &name)]);
+                self.transition(peers, name.clone(), said.clone());
+                self.follow(peers, said, write);
+            }
             Err(reason) => {
                 let editing = self.read_state(peers).editing;
                 self.transition(peers, editing, reason);
@@ -252,8 +289,10 @@ impl ThemeEditorModel {
             vars,
         };
         match user_themes::save_theme(peers, spec) {
-            Ok(()) => {
-                self.transition(peers, state.editing.clone(), crate::i18n::t("theme.status_saved", &[("name", &state.editing)]))
+            Ok(write) => {
+                let said = crate::i18n::t("theme.status_saved", &[("name", &state.editing)]);
+                self.transition(peers, state.editing.clone(), said.clone());
+                self.follow(peers, said, write);
             }
             Err(reason) => self.transition(peers, state.editing.clone(), reason),
         }
@@ -273,11 +312,13 @@ impl ThemeEditorModel {
             return;
         }
         match user_themes::delete_theme(peers, &state.editing) {
-            Ok(()) => {
+            Ok(write) => {
                 theme_tokens::reinstall_current();
                 let next =
                     theme_tokens::user_theme_names().first().map(|n| n.to_string()).unwrap_or_default();
-                self.transition(peers, next, crate::i18n::t("theme.status_deleted", &[("name", &state.editing)]));
+                let said = crate::i18n::t("theme.status_deleted", &[("name", &state.editing)]);
+                self.transition(peers, next, said.clone());
+                self.follow(peers, said, write);
             }
             Err(reason) => self.transition(peers, state.editing.clone(), reason),
         }
@@ -353,7 +394,10 @@ impl ThemeEditorModel {
 
         ThemeEditorOutput {
             window_id: self.window_id,
-            status: state.status,
+            status: match &*self.saved.borrow() {
+                Some((about, t)) if *about == state.status => t.now().copy(state.status.clone()).0,
+                _ => state.status,
+            },
             revision: state.revision,
             user_themes,
             base_themes,

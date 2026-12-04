@@ -75,6 +75,13 @@ impl<'a> PeerBinding for PeersBinding<'a> {
             })
     }
 
+    /// From the header (`B-153`): on the Direct arm a large body is on disk and
+    /// `get_entity` cannot read it synchronously, which `cat` must not call
+    /// *not found*.
+    fn entity_header(&self, peer_id: &str, path: &str) -> Option<(String, u64)> {
+        self.peers.entity_header(peer_id, path).map(|h| (h.entity_type, h.size))
+    }
+
     fn primary_arm(&self) -> &'static str {
         if self.peers.primary_as_direct().is_some() {
             "Direct" // i18n-ignore — SDK arm identifier, not UI text
@@ -649,4 +656,28 @@ impl<'a> AppActionSink for ShellActionSink<'a> {
 
 fn resolve_static_window_name(name: &str) -> Option<&'static str> {
     super::model::WINDOW_TYPES.iter().copied().find(|s| *s == name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// ⛔ `B-153`: `cat` of a held large entity on the Direct arm (its body on
+    /// disk) describes it from the header; it said *not found*.
+    #[test]
+    fn cat_of_a_large_entity_on_disk_describes_it_not_missing() {
+        let cold = Arc::new(entity_store::testing::ColdBodiesStore::new());
+        let (peers, pid) = Peers::new_direct_over_store(cold.clone());
+        let big = entity_entity::Entity::new("app/app-save", vec![7u8; entity_store::LARGE_BODY_BYTES + 1]).unwrap();
+        let path = format!("/{pid}/app/test/big");
+        peers.seed_write(&pid, &path, big);
+        let binding = PeersBinding::new(&peers, &pid);
+        match entity_shell::verbs::cat::cat_op(&binding, &path).expect("held") {
+            entity_shell::VerbOutput::Entity(v) => {
+                assert_eq!(v.entity_type, "app/app-save");
+                assert_eq!(v.byte_len, entity_store::LARGE_BODY_BYTES + 1);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
 }

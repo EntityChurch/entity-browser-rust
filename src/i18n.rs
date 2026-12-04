@@ -650,6 +650,9 @@ pub const EN: &[(&str, Message)] = &[
     ("files.exporting", Message::Simple("Packing {n} files…")),
     ("files.exported", Message::Simple("Saved {name} to this device: {n} files.")),
     ("files.exported_partial", Message::Simple("Saved {name} with {n} files; {left} could not be read and were left out.")),
+    // `B-153` H7: refused before a file is read. No reload advice: a reload
+    // cannot make a folder fit, and it discards writes still waiting for the disk.
+    ("files.export_no_room", Message::Simple("This export was not started: it holds every file in memory at once, about {needs} for {total} of files, and this tab has {left} left. Export one folder at a time.")),
     ("files.place_hub", Message::Simple("Files Hub")),
     ("files.hint_hub", Message::Simple("Files you added from this device. Private: not listed to other devices.")),
     ("files.add_file", Message::Simple("Add a file from this device")),
@@ -923,18 +926,26 @@ pub const EN: &[(&str, Message)] = &[
     ("monitor.pressure_name", Message::Simple("System CPU pressure")),
     ("monitor.not_available", Message::Simple("{what}: not available in this browser")),
     ("monitor.wasm", Message::Simple("App code (WebAssembly)")),
+    ("monitor.wasm_peak", Message::Simple("The most in use at once since this page loaded: {peak}. Memory grown well above this is space the allocator could not reuse, not data still held.")),
     ("monitor.wasm_in_use", Message::Simple("In use now: {used}, of a limit of {ceiling}. The figure above keeps its peak; this one comes back down.")),
     ("monitor.store_resident", Message::Simple("Stored data held in memory: {bytes}")),
     ("monitor.store_resident_large", Message::Simple("of which large items (file pieces over 64 KB): {bytes}")),
     ("monitor.store_on_disk", Message::Simple("Large items kept on disk, not in memory: {n} ({bytes})")),
     ("monitor.store_cache", Message::Simple("Read back from disk and kept for reuse: {bytes} of {limit}")),
     ("monitor.store_sync_reads", Message::Simple("A part of the app asked for a large item without waiting for the disk, {n} times. This is a bug; please report it.")),
+    ("monitor.store_quarantined", Message::Simple("{n} item(s) on this device's storage are damaged: the bytes no longer match. They are kept and not used; getting them again from where they came from replaces them.")),
     ("monitor.store_read_errors", Message::Simple("A large item this browser holds could not be read from the disk, {n} times. This is a bug; please report it.")),
-    ("monitor.store_index_stopped", Message::Simple("The storage index is not being updated this session. Nothing is lost; it is rebuilt at the next start.")),
-    ("monitor.store_index_unavailable", Message::Simple("The storage index could not be opened, so all stored data is kept in memory this session.")),
+    ("monitor.store_index_unavailable", Message::Simple("The storage index could not be opened, so this start read every stored item to find what it holds. Large items are still kept on disk, and the next start rebuilds the index.")),
     ("monitor.worker_wasm", Message::Simple("Background worker's memory (its own WebAssembly heap): {bytes}")),
     ("monitor.worker_journal", Message::Simple("Saved on disk by the background worker, removed items included: {bytes}")),
     ("monitor.store_pending", Message::Simple("Waiting to be saved: {n} ({bytes})")),
+    ("save.saving", Message::Simple("Saving…")),
+    ("save.not_yet", Message::Simple("Not saved yet — it is kept, and saved as soon as this device allows.")),
+    ("save.refused", Message::Simple("Not saved — too much is already waiting to be saved. Try again in a moment.")),
+    // The refusal a build gives a profile a newer build saved (`DESIGN-2026-11-16-b` §4, gate 12).
+    ("profile.newer.title", Message::Simple("This profile was saved by a newer version")),
+    ("profile.newer.body", Message::Simple("A newer version of Entity Browser saved this profile, and this version cannot read it. Nothing has been opened or changed — your data is safe. Open the newest version to continue.")),
+    ("profile.newer.detail", Message::Simple("Profile format {found}; this version reads format {reads}.")),
     ("monitor.store_full", Message::Simple("Storage is full: changes are not being saved.")),
     ("monitor.store_failing", Message::Simple("Saving is failing: {reason}")),
     ("monitor.store_in_worker", Message::Simple("Stored data is held by the background worker, which does not report its memory here yet.")),
@@ -1658,6 +1669,22 @@ pub const EN: &[(&str, Message)] = &[
         Message::Simple("Auto-connect to known peers on startup"),
     ),
     ("settings.no_targets", Message::Simple("(none available)")),
+    ("settings.storage", Message::Simple("Storage")),
+    ("settings.unsaved_limit", Message::Simple("Memory for changes not yet saved")),
+    (
+        "settings.unsaved_limit.hint",
+        Message::Simple(
+            "For a device short on memory. Past this, saving waits for the disk to catch up, and while the disk is refusing a change is turned away with an error instead of held. Applies after a reload.",
+        ),
+    ),
+    (
+        "settings.unsaved_limit.counts",
+        Message::Simple(
+            "It counts only changes and files waiting to be written to disk, not the app itself. The whole app has {ceiling} of memory, so the limit must stay well under that.",
+        ),
+    ),
+    ("settings.unsaved_limit.off", Message::Simple("No limit (default)")),
+    ("settings.unsaved_limit.in_force", Message::Simple("In force now: {limit}")),
     // -- theme editor surface --
     ("theme.themes", Message::Simple("Themes")),
     ("theme.new_from", Message::Simple("New theme from")),
@@ -2075,6 +2102,14 @@ pub const EN: &[(&str, Message)] = &[
         Message::Simple("{app} has no save on this peer."),
     ),
     (
+        "saves.err_unreadable",
+        Message::Simple("{app}'s save is here but could not be read from this device's storage."),
+    ),
+    (
+        "saves.import_kept_unreadable",
+        Message::Simple("Not imported: the {app} save already here could not be read, so it could not be backed up first. Nothing was changed."),
+    ),
+    (
         "saves.err_no_peer",
         Message::Simple("Connect to a peer first."),
     ),
@@ -2469,6 +2504,9 @@ pub const EN: &[(&str, Message)] = &[
     // windows to parity rather than leaving them half-translated.
     ("devtools.no_events", Message::Simple("(no events yet)")),
     ("state.loading", Message::Simple("Loading…")),
+    // `B-153` M9: a held body whose read FAILED — an answer, never an endless
+    // "Loading…". Reopening it is the retry (the failure is released once off screen).
+    ("state.unreadable", Message::Simple("This could not be read from this device's storage. Open it again to try again.")),
     ("storage.unavailable_insecure", Message::Simple("Browsers report storage only to pages opened over https or from this device. This page was opened over plain http from another address, so it cannot see how much space it uses or whether its data is protected. Your data is stored normally.")),
     ("storage.unavailable_api", Message::Simple("This browser does not tell a page how much storage it uses.")),
     ("storage.unavailable_failed", Message::Simple("The browser did not answer when asked how much storage this page uses.")),

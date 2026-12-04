@@ -67,7 +67,7 @@ pub fn render(container: &Element, output: &FilesOutput, ctx: &DomCtx, inbox: In
     }
 
     let b = &output.browse;
-    let search_input = render_toolbar(&main, output, ctx, inbox, adds.clone());
+    render_toolbar(&main, output, ctx, inbox, adds.clone());
     // A file dropped anywhere on the window lands in the folder being shown
     // when that is one of the person's, else at the top of My files.
     wire_drop(&wrapper, ctx, adds);
@@ -152,17 +152,11 @@ pub fn render(container: &Element, output: &FilesOutput, ctx: &DomCtx, inbox: In
 
     util::append(container, &wrapper);
 
-    // A rebuild replaces the inputs. The one the person is typing in gets its
-    // focus back, cursor at the end: the open form's, else the search box when
-    // the rebuild was a keystroke in it.
-    let refocus = form_input.or(b.searching.then_some(search_input));
-    if let Some(input) = refocus {
-        use wasm_bindgen::JsCast;
-        if let Ok(input) = input.dyn_into::<web_sys::HtmlInputElement>() {
-            let _ = input.focus();
-            let end = input.value().chars().count() as u32;
-            let _ = input.set_selection_range(end, end);
-        }
+    // An open form's field takes focus when nobody holds it (the form just
+    // opened). The field a person is typing in — this one, or the search box —
+    // keeps its focus across the rebuild through `util::capture_focus`.
+    if let Some(input) = form_input {
+        util::refocus_when_attached(&input);
     }
 }
 
@@ -344,11 +338,15 @@ fn lazy(name: String, file: web_sys::File) -> files::upload::Pending {
     files::upload::Pending {
         name,
         size,
-        read: Box::new(move || {
+        // A slice of the file at a time (`B-153` P3): `slice` costs nothing, and
+        // only the piece asked for is read out of it.
+        read: Box::new(move |start, end| {
+            let piece = file.slice_with_f64_and_f64(start as f64, end as f64);
             Box::pin(async move {
+                let piece = piece.map_err(|e| format!("{e:?}"))?;
                 // Consume the (fallible) promise: a dropped rejecting promise
                 // reloads the app (index.html's unhandledrejection guard).
-                wasm_bindgen_futures::JsFuture::from(file.array_buffer())
+                wasm_bindgen_futures::JsFuture::from(piece.array_buffer())
                     .await
                     .map(|buf| js_sys::Uint8Array::new(&buf).to_vec())
                     .map_err(|e| format!("{e:?}"))

@@ -22,6 +22,8 @@ use crate::writer_handle::WriterHandle;
 pub struct WorkspaceHost {
     source: WorkspaceSource,
     writer: WriterHandle,
+    /// This peer's store, for "is the save on disk" (`DESIGN-2026-11-16-b` §1b).
+    disk: crate::monitor::save_ack::Written,
     frame: web_sys::HtmlIFrameElement,
 }
 
@@ -40,7 +42,8 @@ impl WorkspaceHost {
             return None;
         };
         tracing::info!(app = %source.app_id, prefix = %source.prefix, "app workspace: mounted");
-        Some(Rc::new(Self { source, writer, frame: frame.clone() }))
+        let disk = peers.written_so_far(me);
+        Some(Rc::new(Self { source, writer, disk, frame: frame.clone() }))
     }
 
     /// What `init` should say: `true` only when a save could actually land.
@@ -118,9 +121,11 @@ impl WorkspaceHost {
         });
     }
 
-    fn save(&self, data: &JsValue) {
+    fn save(self: &Rc<Self>, data: &JsValue) {
         let id = field(data, "id").unwrap_or(JsValue::NULL);
         let msg = reply(workspace::MSG_SAVED, &id);
+        // The mark is taken BEFORE the writes (`save_ack::Written`).
+        let mark = self.disk.mark();
         let outcome = parse_save(data).and_then(|(put, remove, expect)| {
             workspace::save_expecting(&self.writer, &self.source.prefix, &put, &remove, &expect)
         });
@@ -150,6 +155,34 @@ impl WorkspaceHost {
                 );
                 self.stamp("data-app-work-saves", 1);
                 self.stamp("data-app-work-files-saved", report.saved as u32);
+                // ⛔ The app hears `x-work-saved` once its files are ON DISK, not
+                // once they are queued (`DESIGN-2026-11-16-b` §1b). If the disk
+                // refuses, `ok: false, reason: "not-saved-yet"` — the files are
+                // held and retried, so saving again is safe and loses nothing.
+                // If the STORE refused a file (the opt-in bound on unsaved data),
+                // nothing is held: `reason: "unavailable"`, §10's existing code.
+                let disk = mark.again();
+                if report.saved + report.removed > 0 && !disk.on_disk() {
+                    let host = self.clone();
+                    wasm_bindgen_futures::spawn_local(async move {
+                        use crate::monitor::save_ack::NotSaved;
+                        match disk.durable().await {
+                            Ok(()) => {}
+                            Err(NotSaved::NotYet(why)) => {
+                                set(&msg, "ok", &JsValue::FALSE);
+                                set(&msg, "reason", &JsValue::from_str(workspace::NOT_SAVED_YET));
+                                tracing::warn!(app = %host.source.app_id, error = %why, "app workspace: not on disk yet — held and retried");
+                            }
+                            Err(NotSaved::Refused) => {
+                                set(&msg, "ok", &JsValue::FALSE);
+                                set(&msg, "reason", &JsValue::from_str(workspace::Refusal::Unavailable(String::new()).code()));
+                                tracing::warn!(app = %host.source.app_id, "app workspace: refused — the bound on unsaved data is reached; nothing held");
+                            }
+                        }
+                        host.post(&msg, None);
+                    });
+                    return;
+                }
             }
             Err(r) => self.refuse(&msg, "save", &r),
         }

@@ -1321,14 +1321,24 @@ pub fn configure_idb_store() {
     let search = web_sys::window()
         .and_then(|w| w.location().search().ok())
         .unwrap_or_default();
-    let mib = search
-        .trim_start_matches('?')
-        .split('&')
-        .find_map(|pair| pair.strip_prefix("storecache="))
-        .and_then(|v| v.parse::<u64>().ok());
-    if let Some(mib) = mib {
+    let query = |name: &str| {
+        search
+            .trim_start_matches('?')
+            .split('&')
+            .find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))
+            .and_then(|v| v.parse::<u64>().ok())
+    };
+    if let Some(mib) = query("storecache") {
         options.cache_bytes = mib * 1024 * 1024;
         tracing::warn!(cache_mib = mib, "store: ?storecache is set (a tuning and test affordance)");
+    }
+    // The bound on unsaved bytes: `?storequeue=<MiB>` (a test affordance, `0`
+    // is off) over the device's own choice (`unsaved_limit`).
+    let limit_mib = query("storequeue").unwrap_or_else(unsaved_limit::chosen_mib);
+    unsaved_limit::applied(limit_mib);
+    if limit_mib > 0 {
+        options.unsaved_limit_bytes = Some(limit_mib * 1024 * 1024);
+        tracing::info!(limit_mib, "store: unsaved changes are bounded in memory");
     }
     idb::set_default_options(options);
     idb::set_index_progress_hook(|done, total| {
@@ -1347,4 +1357,92 @@ pub fn configure_idb_store() {
         let _ = store.set_item(SYNC_LARGE_GETS_KEY, &(n + 1).to_string());
         let _ = store.set_item(SYNC_LARGE_GETS_LAST_KEY, &header.entity_type);
     });
+}
+
+/// ⭐ **How much unsaved data may wait in memory for the disk** — a setting of
+/// this DEVICE, not of any peer (`DESIGN-2026-11-16-b` §1, back-pressure; gate 5).
+///
+/// - **Off by default.** A browser does not say how much memory the machine has,
+///   so there is no value we could defend for everyone; it is for a device that
+///   is short of it (the operator, 2026-11-16).
+/// - **The device's, for now — not a rule.** It configures the store the tree is
+///   read from, so it must be known before any peer opens; localStorage is this
+///   browser profile's. A per-peer limit may be added beside it (the operator,
+///   2026-11-16: *"we may add specific limitations for peers too"*).
+/// - **Applies at the next reload**: the store takes it when it opens.
+///
+/// With a bound, a write through the app waits until the disk has taken half
+/// of it; one that cannot wait is refused `storage_full`; while the disk is
+/// refusing, both are refused — never dropped, never held unbounded.
+pub mod unsaved_limit {
+    use std::cell::Cell;
+
+    /// localStorage key, in MiB; absent or `0` is off.
+    pub const KEY: &str = "entity.store.unsaved_limit_mib";
+
+    /// What Settings offers, in MiB. `0` is off, the default. All under the
+    /// wasm instance's 2 GiB ceiling (`build.rs`, `ENTITY_WASM_MAX_MEMORY`),
+    /// which the app's own heap shares: a bound at or past it never binds.
+    pub const CHOICES_MIB: &[u64] = &[0, 256, 512, 1024];
+
+    thread_local! {
+        #[cfg(target_arch = "wasm32")]
+        static APPLIED: Cell<Option<u64>> = const { Cell::new(None) };
+        /// Native has no localStorage: the choice is kept here, for tests.
+        #[cfg(not(target_arch = "wasm32"))]
+        static CHOSEN: Cell<u64> = const { Cell::new(0) };
+    }
+
+    /// A size in MiB as Settings shows it: whole GiB where it is one.
+    pub fn size_label(mib: u64) -> String {
+        if mib >= 1024 && mib % 1024 == 0 {
+            format!("{} GiB", mib / 1024) // i18n-ignore — byte unit, language-neutral
+        } else {
+            format!("{mib} MiB") // i18n-ignore — byte unit, language-neutral
+        }
+    }
+
+    /// The device's choice, in MiB (0: off).
+    pub fn chosen_mib() -> u64 {
+        #[cfg(target_arch = "wasm32")]
+        {
+            web_sys::window()
+                .and_then(|w| w.local_storage().ok().flatten())
+                .and_then(|s| s.get_item(KEY).ok().flatten())
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(0)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        CHOSEN.with(Cell::get)
+    }
+
+    /// Record the device's choice. Off removes the key.
+    pub fn choose_mib(mib: u64) {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            let _ = if mib == 0 {
+                storage.remove_item(KEY)
+            } else {
+                storage.set_item(KEY, &mib.to_string())
+            };
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        CHOSEN.with(|c| c.set(mib));
+    }
+
+    /// What the store was opened with this load, in MiB (0: off). `None` before
+    /// the store is configured, and on native, where there is no such store.
+    pub fn in_force_mib() -> Option<u64> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            APPLIED.with(Cell::get)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        None
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn applied(mib: u64) {
+        APPLIED.with(|a| a.set(Some(mib)));
+    }
 }

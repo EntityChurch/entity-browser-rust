@@ -164,12 +164,14 @@ impl WriterHandle {
 
     /// [`Self::content_get`] for a caller that can await: reads a held large
     /// body the store keeps on disk, where `content_get` answers `None`
-    /// (`DESIGN-2026-11-15-b`). `None` on the Worker arm, as `content_get`.
-    pub async fn content_load(&self, hash: &entity_hash::Hash) -> Option<Entity> {
+    /// (`DESIGN-2026-11-15-b`). `Ok(None)` on the Worker arm, as `content_get`.
+    /// ⛔ `Err` is *held and could not be read* (quarantined, a failed read) —
+    /// never treat it as absent, which invites a write over it.
+    pub async fn content_load(&self, hash: &entity_hash::Hash) -> entity_store::LoadResult {
         match self {
             WriterHandle::Direct(shared) => shared.content_store.load(hash).await,
             #[cfg(target_arch = "wasm32")]
-            WriterHandle::Worker { .. } => None,
+            WriterHandle::Worker { .. } => Ok(None),
         }
     }
 
@@ -178,22 +180,25 @@ impl WriterHandle {
     /// spawned flow). Direct: the binding, then `ContentStore::load`, so a large
     /// body the store keeps on disk is read rather than answered `None` (`B-153`).
     /// Worker: the worker's own tree `get` (OPFS reads a large body in place).
-    /// `None` = nothing bound at `path`, or (Worker) the request failed.
-    pub async fn load_at(&self, path: &str) -> Option<Entity> {
+    /// `Ok(None)` = nothing bound at `path`. ⛔ `Err` = bound, and it could not
+    /// be read (Direct: quarantined or a failed read; Worker: the request
+    /// failed) — say *could not be read*, never *absent*.
+    pub async fn load_at(&self, path: &str) -> entity_store::LoadResult {
         match self {
             WriterHandle::Direct(shared) => {
-                let hash = shared.location_index.get(path)?;
+                let Some(hash) = shared.location_index.get(path) else {
+                    return Ok(None);
+                };
                 shared.content_store.load(&hash).await
             }
             #[cfg(target_arch = "wasm32")]
             WriterHandle::Worker { proxy, peer_id } => {
                 match proxy.get(peer_id.clone(), path.to_string()).await {
-                    Ok(Some(wire)) => Entity::try_from(wire).ok(),
-                    Ok(None) => None,
-                    Err(e) => {
-                        tracing::warn!(path, error = %e, "load_at: the worker did not answer");
-                        None
-                    }
+                    Ok(Some(wire)) => Entity::try_from(wire)
+                        .map(Some)
+                        .map_err(|e| entity_store::StoreError::Internal(format!("the worker's entity did not decode: {e}"))),
+                    Ok(None) => Ok(None),
+                    Err(e) => Err(entity_store::StoreError::Internal(format!("the worker did not answer: {e}"))),
                 }
             }
         }
@@ -206,16 +211,26 @@ impl WriterHandle {
     /// (`assets::resolve_entry`, `release::resolve_payload`, `asset_store::resolve`)
     /// run unchanged over bytes that were cold. What is not held is simply
     /// absent, so the resolver reports it missing exactly as before.
+    /// A blob that could not be read is an empty closure (the caller held it,
+    /// so empty is *unreadable*); a chunk that could not be read is left out,
+    /// and the resolver names it.
     pub async fn load_closure(&self, blob: &entity_hash::Hash) -> Vec<Entity> {
-        let Some(blob_entity) = self.content_load(blob).await else {
-            return Vec::new();
+        let blob_entity = match self.content_load(blob).await {
+            Ok(Some(e)) => e,
+            Ok(None) => return Vec::new(),
+            Err(e) => {
+                tracing::warn!(blob = %blob.to_hex(), error = %e, "load_closure: the blob could not be read");
+                return Vec::new();
+            }
         };
         let chunks = crate::content_site::asset_store::chunk_hashes_of(&blob_entity).unwrap_or_default();
         let mut out = Vec::with_capacity(chunks.len() + 1);
         out.push(blob_entity);
         for ch in &chunks {
-            if let Some(e) = self.content_load(ch).await {
-                out.push(e);
+            match self.content_load(ch).await {
+                Ok(Some(e)) => out.push(e),
+                Ok(None) => {}
+                Err(e) => tracing::warn!(chunk = %ch.to_hex(), error = %e, "load_closure: a chunk could not be read"),
             }
         }
         out
@@ -355,6 +370,13 @@ pub struct WarmClosures(std::rc::Rc<std::cell::RefCell<WarmInner>>);
 struct WarmInner {
     ready: std::collections::HashMap<entity_hash::Hash, std::rc::Rc<Vec<Entity>>>,
     loading: std::collections::HashSet<entity_hash::Hash>,
+    /// ⛔ Warms whose blob could not be read (`B-153` M9). Not *loading*: a read
+    /// that came back empty was cached as a closure with nothing in it, and a
+    /// render waited on it for good. Not retried by [`WarmClosures::warm`] (a
+    /// render that re-asks every frame would read the disk every frame); it is
+    /// retried once it is released — [`WarmClosures::forget`],
+    /// or a sweep/retain after the render stopped asking for it.
+    failed: std::collections::HashSet<entity_hash::Hash>,
     /// Asked for since the last [`WarmClosures::sweep`].
     used: std::collections::HashSet<entity_hash::Hash>,
     /// Closures that have landed, ever: an owner that re-renders only on a
@@ -375,13 +397,21 @@ impl WarmClosures {
         inner.ready.get(blob).cloned()
     }
 
-    /// Read `blob`'s closure unless it is loaded or loading; `on_ready` runs once
-    /// it lands (mark the window dirty there).
+    /// Did the last warm of `blob` fail to read it? An **answer**, not a wait:
+    /// draw an error, never *loading*. Marks it used, as [`Self::get`] does.
+    pub fn failed(&self, blob: &entity_hash::Hash) -> bool {
+        let mut inner = self.0.borrow_mut();
+        inner.used.insert(*blob);
+        inner.failed.contains(blob)
+    }
+
+    /// Read `blob`'s closure unless it is loaded, loading, or failed; `on_ready`
+    /// runs once it lands or fails (mark the window dirty there).
     pub fn warm(&self, writer: &WriterHandle, blob: entity_hash::Hash, on_ready: impl FnOnce() + 'static) {
         {
             let mut inner = self.0.borrow_mut();
             inner.used.insert(blob);
-            if inner.ready.contains_key(&blob) || !inner.loading.insert(blob) {
+            if inner.ready.contains_key(&blob) || inner.failed.contains(&blob) || !inner.loading.insert(blob) {
                 return;
             }
         }
@@ -391,29 +421,50 @@ impl WarmClosures {
             let closure = writer.load_closure(&blob).await;
             let mut inner = this.0.borrow_mut();
             inner.loading.remove(&blob);
-            inner.ready.insert(blob, std::rc::Rc::new(closure));
+            // `load_closure` is empty only when the blob itself did not load:
+            // held (the caller checked) and unreadable now. A closure missing a
+            // chunk is still handed over; its resolver names the chunk.
+            if closure.is_empty() {
+                tracing::warn!(blob = %blob.to_hex(), "a held body could not be read from this device's storage");
+                inner.failed.insert(blob);
+            } else {
+                inner.ready.insert(blob, std::rc::Rc::new(closure));
+            }
             inner.landed += 1;
             drop(inner);
             on_ready();
         });
     }
 
-    /// Release one loaded closure.
+    /// Release one loaded (or failed) closure.
     pub fn forget(&self, blob: &entity_hash::Hash) {
-        self.0.borrow_mut().ready.remove(blob);
+        let mut inner = self.0.borrow_mut();
+        inner.ready.remove(blob);
+        inner.failed.remove(blob);
     }
 
     /// After a render: release every loaded closure the render did not ask for
-    /// ([`Self::get`] / [`Self::warm`]), so what is held is what is on screen.
+    /// ([`Self::get`] / [`Self::warm`] / [`Self::failed`]), so what is held is
+    /// what is on screen — and a failure no longer on screen is retried when
+    /// it is next asked for.
     pub fn sweep(&self) {
         let mut inner = self.0.borrow_mut();
         let used = std::mem::take(&mut inner.used);
         inner.ready.retain(|h, _| used.contains(h));
+        inner.failed.retain(|h| used.contains(h));
     }
 
-    /// Release every loaded closure `keep` does not name.
+    /// Release every loaded (or failed) closure `keep` does not name.
     pub fn retain(&self, keep: impl Fn(&entity_hash::Hash) -> bool) {
-        self.0.borrow_mut().ready.retain(|h, _| keep(h));
+        let mut inner = self.0.borrow_mut();
+        inner.ready.retain(|h, _| keep(h));
+        inner.failed.retain(|h| keep(h));
+    }
+
+    /// Closures held loaded: what a release is measured by, in a test.
+    #[cfg(test)]
+    pub fn held(&self) -> usize {
+        self.0.borrow().ready.len()
     }
 
     /// How many closures have landed, ever. Changes when a render would now draw
@@ -438,6 +489,9 @@ impl WarmClosures {
 /// lands (mark the window dirty there). ⛔ **A `None` here does not mean
 /// absent** when [`Peers::has_entity`] says held: draw "loading", never "empty",
 /// and never write over it.
+/// Every product caller asks [`read_for_render`] since `B-153` M9 (a `None`
+/// here cannot say *unreadable*); this stays as the shorthand its tests use.
+#[cfg(test)]
 pub fn entity_for_render(
     peers: &crate::peers::Peers,
     peer_id: &str,
@@ -445,9 +499,51 @@ pub fn entity_for_render(
     warm: &WarmClosures,
     on_ready: impl FnOnce() + 'static,
 ) -> Option<Entity> {
-    let hash = peers.entity_hash(peer_id, path)?;
+    read_for_render(peers, peer_id, path, warm, on_ready).entity()
+}
+
+/// What a synchronous render can draw for the entity at a path — the four
+/// facts `entity_for_render`'s `None` stood for, kept apart (`B-153` M9).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ForRender {
+    /// Here: draw it.
+    Ready(Entity),
+    /// Held, and still being read: draw *loading*, and never write over it.
+    Loading,
+    /// ⛔ Held, and the read FAILED: draw an error. Not *loading*, which would
+    /// wait for good, and not *absent*, which invites a write over it. Read
+    /// again once the render stops asking for it ([`WarmClosures::sweep`]).
+    Unreadable,
+    /// Nothing bound at the path.
+    Absent,
+}
+
+impl ForRender {
+    pub fn entity(self) -> Option<Entity> {
+        match self {
+            ForRender::Ready(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+/// The entity at `path` for a synchronous render, saying which of
+/// [`ForRender`]'s states it is in. ⛔ Only `Ready` may be drawn as the entity;
+/// `Loading` and `Unreadable` must never be drawn as empty or written over.
+pub fn read_for_render(
+    peers: &crate::peers::Peers,
+    peer_id: &str,
+    path: &str,
+    warm: &WarmClosures,
+    on_ready: impl FnOnce() + 'static,
+) -> ForRender {
+    let Some(hash) = peers.entity_hash(peer_id, path) else {
+        return ForRender::Absent;
+    };
     if let Some(closure) = warm.get(&hash) {
-        return closure.first().cloned();
+        if let Some(e) = closure.first().cloned() {
+            return ForRender::Ready(e);
+        }
     }
     let large = peers
         .entity_size(peer_id, path)
@@ -455,23 +551,58 @@ pub fn entity_for_render(
     if large {
         if let Some(writer) = peers.writer_handle_for(peer_id) {
             if writer.holds_content() {
+                if warm.failed(&hash) {
+                    return ForRender::Unreadable;
+                }
                 warm.warm(&writer, hash, on_ready);
-                return None;
+                // Native, the read finished inside `warm`; a success is still
+                // drawn by the next render (`on_ready` asked for one), a failure
+                // is an answer now.
+                return if warm.failed(&hash) { ForRender::Unreadable } else { ForRender::Loading };
             }
         }
     }
-    peers.get_entity(peer_id, path)
+    match peers.get_entity(peer_id, path) {
+        Some(e) => ForRender::Ready(e),
+        None if peers.has_entity(peer_id, path) => ForRender::Loading,
+        None => ForRender::Absent,
+    }
+}
+
+/// What [`copy_entity`] did. Three answers, because *nothing there* and
+/// *there, and it could not be read* are different sentences — and the second
+/// must stop whatever was waiting on the copy (an import that backs up first).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Copied {
+    /// Written (queued: [`crate::monitor::save_ack`] says when it is on disk).
+    Done,
+    /// Nothing was bound at `from`.
+    Nothing,
+    /// Something is bound at `from` and could not be read. Nothing was written.
+    Unreadable,
 }
 
 /// Bind the entity at `from` at `to` as well (a backup, a restore): read with
 /// [`WriterHandle::load_at`], since a large body is on disk, then `put`.
-/// Fire-and-forget like `put` on the Worker arm; on native it completes now.
-pub fn copy_entity(writer: &WriterHandle, from: String, to: String) {
+/// `done` says which [`Copied`] it was. On native it completes now. ⛔ Say
+/// nothing about the copy before `done`: it is spawned, and "Backed up" used to
+/// be said before it was even in memory.
+pub fn copy_entity(writer: &WriterHandle, from: String, to: String, done: impl FnOnce(Copied) + 'static) {
     let writer = writer.clone();
     run_local(async move {
         match writer.load_at(&from).await {
-            Some(e) => writer.put(to, e),
-            None => tracing::warn!(from = %from, "copy_entity: nothing to copy"),
+            Ok(Some(e)) => {
+                writer.put(to, e);
+                done(Copied::Done);
+            }
+            Ok(None) => {
+                tracing::warn!(from = %from, "copy_entity: nothing to copy");
+                done(Copied::Nothing);
+            }
+            Err(e) => {
+                tracing::error!(from = %from, error = %e, "copy_entity: it could not be read — nothing copied");
+                done(Copied::Unreadable);
+            }
         }
     });
 }
@@ -486,6 +617,11 @@ pub fn closure_lookup(closure: &[Entity]) -> impl Fn(&entity_hash::Hash) -> Opti
 pub(crate) fn run_local(fut: impl std::future::Future<Output = ()> + 'static) {
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_futures::spawn_local(fut);
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    if let Some(queue) = deferred::QUEUE.with(|q| q.borrow().is_some().then(|| q.clone())) {
+        queue.borrow_mut().as_mut().expect("checked").push(Box::pin(fut));
+        return;
+    }
     #[cfg(not(target_arch = "wasm32"))]
     {
         let mut fut = std::pin::pin!(fut);
@@ -493,6 +629,81 @@ pub(crate) fn run_local(fut: impl std::future::Future<Output = ()> + 'static) {
         if fut.as_mut().poll(&mut cx).is_pending() {
             tracing::error!("WarmClosures: a native store pended on load; nothing was warmed");
         }
+    }
+}
+
+/// [`run_local`] **as wasm runs it**, for a test: a spawned future runs after
+/// the synchronous code that spawned it, not inside it. Native `run_local`
+/// polls inline, so a caller that writes right after spawning a read of the
+/// same path passes natively and is wrong in the browser — an import's backup
+/// read the save the import had just put (`B-153`).
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) mod deferred {
+    use std::cell::RefCell;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::rc::Rc;
+
+    type Queue = Rc<RefCell<Option<Vec<Pin<Box<dyn Future<Output = ()>>>>>>>;
+
+    thread_local! {
+        pub(super) static QUEUE: Queue = Rc::new(RefCell::new(None));
+    }
+
+    /// Run `f` with spawning deferred, then run what it spawned (and what
+    /// that spawned) until nothing is left.
+    pub fn spawn_after<R>(f: impl FnOnce() -> R) -> R {
+        QUEUE.with(|q| *q.borrow_mut() = Some(Vec::new()));
+        let out = f();
+        loop {
+            let batch = QUEUE.with(|q| std::mem::take(q.borrow_mut().as_mut().expect("set above")));
+            if batch.is_empty() {
+                break;
+            }
+            for mut fut in batch {
+                let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                assert!(fut.as_mut().poll(&mut cx).is_ready(), "a native store pended");
+            }
+        }
+        QUEUE.with(|q| *q.borrow_mut() = None);
+        out
+    }
+}
+
+/// A store whose large bodies are held and **cannot be read**: `has` says
+/// yes, and `load` answers `Err` — what a quarantined body, a failed IndexedDB
+/// read or an OPFS I/O error looks like to the app.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct UnreadableBodiesStore(entity_store::testing::ColdBodiesStore);
+
+#[cfg(test)]
+impl entity_store::ContentStore for UnreadableBodiesStore {
+    fn put(&self, e: Entity) -> Result<entity_hash::Hash, entity_store::StoreError> {
+        self.0.put(e)
+    }
+    fn get(&self, h: &entity_hash::Hash) -> Option<Entity> {
+        self.0.get(h)
+    }
+    fn has(&self, h: &entity_hash::Hash) -> bool {
+        self.0.has(h)
+    }
+    fn header(&self, h: &entity_hash::Hash) -> Option<entity_store::Header> {
+        self.0.header(h)
+    }
+    fn load<'a>(&'a self, h: &'a entity_hash::Hash) -> entity_store::LoadFuture<'a> {
+        let answer = match self.0.get(h) {
+            Some(small) => Ok(Some(small)),
+            None if self.0.has(h) => Err(entity_store::StoreError::Internal("could not be read (test)".into())),
+            None => Ok(None),
+        };
+        Box::pin(std::future::ready(answer))
+    }
+    fn remove(&self, h: &entity_hash::Hash) -> bool {
+        self.0.remove(h)
+    }
+    fn len(&self) -> usize {
+        self.0.len()
     }
 }
 
@@ -577,6 +788,51 @@ mod tests {
         assert!(entity_for_render(&peers, &pid, &absent, &warm, || panic!("absent: no warm")).is_none());
     }
 
+    /// ⛔ `B-153` M9: **a held entity that cannot be read is an error, not an
+    /// eternal *loading*.** The failed read was cached as an empty closure, so
+    /// every render after it said *loading* while `has_entity` said held. Now it
+    /// is `Unreadable` at once, it is not re-read every frame, and once the
+    /// render stops asking for it the next ask reads again (the retry).
+    #[test]
+    fn a_held_entity_that_cannot_be_read_is_an_error_not_loading_forever() {
+        let (peers, pid) = Peers::new_direct_over_store(Arc::new(UnreadableBodiesStore::default()));
+        let big = Entity::new("app/app-save", vec![7u8; entity_store::LARGE_BODY_BYTES + 1]).unwrap();
+        let path = format!("/{pid}/app/test/big");
+        peers.seed_write(&pid, &path, big);
+        assert!(peers.has_entity(&pid, &path), "fixture: held");
+
+        let warm = WarmClosures::new();
+        let readies = std::rc::Rc::new(std::cell::Cell::new(0));
+        let r = readies.clone();
+        assert_eq!(read_for_render(&peers, &pid, &path, &warm, move || r.set(r.get() + 1)), ForRender::Unreadable);
+        assert_eq!(readies.get(), 1, "the window is told the read is over");
+        for _ in 0..3 {
+            assert_eq!(
+                read_for_render(&peers, &pid, &path, &warm, || panic!("a failed read is not re-read every frame")),
+                ForRender::Unreadable,
+                "every render after the failure draws the error, never loading"
+            );
+        }
+        assert_eq!(warm.held(), 0, "nothing empty is cached as a closure");
+
+        warm.sweep(); // asked for during this render: the failure stands
+        assert_eq!(read_for_render(&peers, &pid, &path, &warm, || {}), ForRender::Unreadable);
+        warm.sweep();
+        warm.sweep(); // not asked for since: released
+        let retried = std::rc::Rc::new(std::cell::Cell::new(false));
+        let r = retried.clone();
+        assert_eq!(read_for_render(&peers, &pid, &path, &warm, move || r.set(true)), ForRender::Unreadable);
+        assert!(retried.get(), "once released, the next ask reads again");
+        warm.forget(&peers.entity_hash(&pid, &path).unwrap());
+        let r = retried.clone();
+        r.set(false);
+        let _ = read_for_render(&peers, &pid, &path, &warm, move || r.set(true));
+        assert!(retried.get(), "forgotten, it reads again");
+
+        let absent = format!("/{pid}/app/test/absent");
+        assert_eq!(read_for_render(&peers, &pid, &absent, &warm, || panic!("absent")), ForRender::Absent);
+    }
+
     /// `load_at` and `copy_entity` read a large body from disk where a
     /// synchronous read cannot.
     #[tokio::test]
@@ -588,10 +844,28 @@ mod tests {
         let (from, to) = (format!("/{pid}/app/test/from"), format!("/{pid}/app/test/to"));
         peers.seed_write(&pid, &from, big.clone());
         assert!(peers.get_entity(&pid, &from).is_none(), "fixture: cold");
-        assert_eq!(writer.load_at(&from).await.unwrap().data, big.data);
-        copy_entity(&writer, from, to.clone());
+        assert_eq!(writer.load_at(&from).await.unwrap().unwrap().data, big.data);
+        copy_entity(&writer, from, to.clone(), |c| assert_eq!(c, Copied::Done));
         assert_eq!(peers.entity_hash(&pid, &to), Some(big.content_hash), "copied whole");
-        assert!(writer.load_at(&format!("/{pid}/app/test/absent")).await.is_none());
+        assert!(writer.load_at(&format!("/{pid}/app/test/absent")).await.unwrap().is_none());
+    }
+
+    /// ⛔ A body that is bound and cannot be read is `Err` from `load_at`, and
+    /// `copy_entity` says `Unreadable` and writes nothing — never *nothing to
+    /// copy*, which a caller reads as *absent*.
+    #[tokio::test]
+    async fn an_unreadable_body_is_an_error_not_absent_and_is_not_copied() {
+        let (peers, pid) = Peers::new_direct_over_store(Arc::new(UnreadableBodiesStore::default()));
+        let writer = peers.writer_handle_for(&pid).unwrap();
+        let big = Entity::new("app/app-save", vec![7u8; entity_store::LARGE_BODY_BYTES + 1]).unwrap();
+        let (from, to) = (format!("/{pid}/app/test/from"), format!("/{pid}/app/test/to"));
+        peers.seed_write(&pid, &from, big);
+        assert!(writer.load_at(&from).await.is_err(), "bound and unreadable is an error");
+        let said = std::rc::Rc::new(std::cell::Cell::new(None));
+        let s = said.clone();
+        copy_entity(&writer, from, to.clone(), move |c| s.set(Some(c)));
+        assert_eq!(said.get(), Some(Copied::Unreadable));
+        assert_eq!(peers.entity_hash(&pid, &to), None, "nothing written");
     }
 
     /// Constructing a handle from a Direct `Peers` returns the

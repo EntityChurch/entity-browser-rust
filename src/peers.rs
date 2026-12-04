@@ -821,7 +821,7 @@ impl Sdk {
             Sdk::Direct(pm) => pm
                 .sdk()
                 .peer_arc(peer_id)
-                .map(crate::dispatch_handle::DispatchHandle::Direct),
+                .map(|ctx| crate::dispatch_handle::DispatchHandle::Direct(ctx, false)),
             #[cfg(target_arch = "wasm32")]
             Sdk::Worker(w) => Some(crate::dispatch_handle::DispatchHandle::Worker {
                 proxy: w.proxy_handle(),
@@ -983,6 +983,11 @@ impl Sdk {
         }
     }
 
+    /// ⛔ On wasm the Direct arm **loads** (`WriterHandle::load_at`), it does not
+    /// `get`: a synchronous `get` answers `None` for a large body that is on disk
+    /// and not in memory, and for a body quarantined because it did not re-hash
+    /// — and a caller that reads-then-writes (`apply_folder_share`) took that
+    /// `None` for *nothing there* and overwrote it (audit (h), 2026-11-16).
     #[cfg(target_arch = "wasm32")]
     pub fn get_entity_async(
         &self,
@@ -990,10 +995,13 @@ impl Sdk {
         path: &str,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<Entity>, String>>>> {
         match self {
-            Sdk::Direct(pm) => {
-                let e = pm.peer_context(peer_id).and_then(|c| c.store().get(path));
-                Box::pin(async move { Ok(e) })
-            }
+            Sdk::Direct(pm) => match pm.peer_shared(peer_id) {
+                Some(shared) => {
+                    let (writer, path) = (crate::writer_handle::WriterHandle::Direct(shared), path.to_string());
+                    Box::pin(async move { writer.load_at(&path).await.map_err(|e| e.to_string()) })
+                }
+                None => Box::pin(async move { Ok(None) }),
+            },
             #[cfg(target_arch = "wasm32")]
             Sdk::Worker(w) => Box::pin(w.get_entity_async(peer_id.to_string(), path.to_string())),
         }
@@ -1326,6 +1334,14 @@ pub struct Peers {
     /// meet run from it hands strangers an id that has no way to be connected
     /// back to, and nothing anywhere says so. [AP22]
     webrtc_peers: std::collections::HashSet<String>,
+}
+
+/// The IndexedDB database a durable peer's tree lives in — **the identity
+/// danger site** (MAP §8 #1): the seed → peer-id derivation names it, so a
+/// change to either renames every user's database and orphans their tree.
+/// One place, for the primary, a this-tab peer, the cleanup and the boot probe.
+pub fn idb_name(peer_id: &str) -> String {
+    format!("entity-peer-{peer_id}")
 }
 
 impl Peers {
@@ -2550,7 +2566,7 @@ impl Peers {
         keypair: entity_crypto::Keypair,
     ) -> Result<entity_sdk::PeerContext, String> {
         let peer_id = keypair.peer_id().to_string();
-        let db_name = format!("entity-peer-{peer_id}");
+        let db_name = idb_name(&peer_id);
         let config = entity_peer::PeerConfig {
             debug_open_grants: true,
             ..entity_peer::PeerConfig::default()

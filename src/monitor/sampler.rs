@@ -93,6 +93,9 @@ struct State {
     last_frame_start: Option<f64>,
     last_frame_elapsed: f64,
     last_roll: Option<f64>,
+    /// The roll the memory rings last took a sample for: with two monitors
+    /// open, each calls [`note_memory`], and a second is sampled once.
+    memory_roll: Option<u64>,
     // -- history
     history: History,
 }
@@ -120,6 +123,10 @@ pub struct History {
     pub paused_total: u64,
     /// Per open window: its render milliseconds per second, and what it is.
     pub windows: Vec<WindowHistory>,
+    /// Bytes this app's heap holds (the allocator's count), once a second.
+    pub heap_in_use: Ring,
+    /// Bytes written and not yet on disk, once a second (`B-153`).
+    pub unsaved: Ring,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -389,6 +396,22 @@ pub fn roll(now_ms: f64) -> bool {
     rolled
 }
 
+/// Sample memory for the second that just rolled — once per roll, however
+/// many monitors call it. Sampled, not accumulated: a heap is a level, not a
+/// rate, so the reading at the roll is the second's figure.
+pub fn note_memory(heap_in_use: f64, unsaved: f64) {
+    with_active(|s| {
+        let rolls = s.history.rolls;
+        if rolls == 0 || s.memory_roll == Some(rolls) {
+            return;
+        }
+        s.memory_roll = Some(rolls);
+        let h = &mut s.history;
+        h.heap_in_use.push(heap_in_use);
+        h.unsaved.push(unsaved);
+    });
+}
+
 /// How many seconds have rolled, without cloning the history.
 pub fn rolls() -> u64 {
     STATE.with(|s| s.try_borrow().map(|s| s.history.rolls).unwrap_or(0))
@@ -405,6 +428,22 @@ mod tests {
 
     fn open(id: WindowId, type_name: &'static str, app: Option<&str>) -> OpenWindow<'static> {
         OpenWindow { id, type_name, title: type_name.to_string(), app: app.map(String::from) }
+    }
+
+    #[test]
+    fn memory_is_sampled_once_per_second_however_many_monitors_ask() {
+        let _hold = hold();
+        note_memory(1.0, 1.0);
+        assert_eq!(history().heap_in_use.count(), 0, "before the first second there is nothing to sample");
+        roll(0.0);
+        roll(1_000.0);
+        note_memory(10.0, 2.0);
+        note_memory(99.0, 99.0);
+        roll(2_000.0);
+        note_memory(20.0, 0.0);
+        let h = history();
+        assert_eq!(h.heap_in_use.tail(10), vec![10.0, 20.0], "a second monitor's call in the same second is not a sample");
+        assert_eq!(h.unsaved.tail(10), vec![2.0, 0.0]);
     }
 
     fn frames(from: f64, step: f64, n: usize, work: f64) -> f64 {

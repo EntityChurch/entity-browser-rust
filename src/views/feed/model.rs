@@ -68,6 +68,13 @@ pub struct FeedModel {
     /// no sentence beside it is the thing
     /// `a_withheld_composer_always_says_why` exists to refuse.
     caveat_dismissed: bool,
+    /// The write behind [`Self::notice`] / [`Self::compose_notice`], **paired
+    /// with the notice it is about**: drawn only while that notice is still the
+    /// one shown, so a later notice is never covered by an earlier save.
+    notice_saved: Option<(Notice, crate::monitor::save_ack::Tracked)>,
+    compose_saved: Option<(ComposeNotice, crate::monitor::save_ack::Tracked)>,
+    /// Marks the window dirty when a save reaches the disk.
+    wake: Option<crate::window_watch::DirtyFlag>,
 }
 
 impl FeedModel {
@@ -80,6 +87,49 @@ impl FeedModel {
             compose_notice: None,
             tab: super::output::FeedTab::Read,
             caveat_dismissed: false,
+            notice_saved: None,
+            compose_saved: None,
+            wake: None,
+        }
+    }
+
+    /// What marks the window dirty when a save reaches the disk.
+    pub fn set_wake(&mut self, wake: crate::window_watch::DirtyFlag) {
+        self.wake = Some(wake);
+    }
+
+    /// Follow what was queued since `mark` to the disk (`DESIGN-2026-11-16-b`
+    /// §1b). `mark` is taken BEFORE the writes (`save_ack::Written`).
+    fn saved(&self, mark: crate::monitor::save_ack::Written) -> crate::monitor::save_ack::Tracked {
+        match &self.wake {
+            Some(w) => crate::monitor::save_ack::track(mark.again(), w.clone()),
+            None => crate::monitor::save_ack::Tracked::on_disk(),
+        }
+    }
+
+    /// The notice to draw: *Saving…* / *Not saved yet* in place of one whose
+    /// write is not on disk.
+    fn shown_notice(&self) -> Option<Notice> {
+        use crate::monitor::save_ack::Progress;
+        match (self.notice, &self.notice_saved) {
+            (Some(n), Some((about, t))) if n == *about => Some(match t.now() {
+                Progress::OnDisk | Progress::Failed(_) => n,
+                Progress::Saving => Notice("save.saving"),
+                Progress::NotYet => Notice("save.not_yet"),
+            }),
+            (n, _) => n,
+        }
+    }
+
+    fn shown_compose_notice(&self) -> Option<ComposeNotice> {
+        use crate::monitor::save_ack::Progress;
+        match (self.compose_notice, &self.compose_saved) {
+            (Some(n), Some((about, t))) if n == *about => Some(match t.now() {
+                Progress::OnDisk | Progress::Failed(_) => n,
+                Progress::Saving => ComposeNotice::Saving,
+                Progress::NotYet => ComposeNotice::NotSavedYet,
+            }),
+            (n, _) => n,
         }
     }
 
@@ -169,8 +219,12 @@ impl FeedModel {
         now: u64,
     ) {
         let subject = typed.trim();
+        let mark = peers.written_so_far(our_peer_id);
         let outcome = feed_follows::follow_via(peers, our_peer_id, subject, now, via);
         self.notice = Some(notice_for(outcome));
+        if outcome == FollowOutcome::Followed {
+            self.notice_saved = Some((notice_for(outcome), self.saved(mark)));
+        }
         if matches!(outcome, FollowOutcome::Followed | FollowOutcome::AlreadyFollowing) {
             self.selected = Some(subject.to_string());
         }
@@ -228,9 +282,11 @@ impl FeedModel {
     /// way to know their change took effect. It does not select anybody: naming
     /// a source is not asking to read them.
     pub fn add_gatherer(&mut self, peers: &Peers, our_peer_id: &str, typed: &str, now: u64) {
+        let mark = peers.written_so_far(our_peer_id);
         let outcome = feed_gatherers::add(peers, our_peer_id, typed.trim(), now);
         self.notice = Some(gatherer_notice(outcome));
         if matches!(outcome, AddOutcome::Added) {
+            self.notice_saved = Some((gatherer_notice(outcome), self.saved(mark)));
             self.poller.forget_all();
         }
     }
@@ -314,6 +370,7 @@ impl FeedModel {
         match crate::feed_compose::plan_add_entry(signer, &entry) {
             Ok(minted) => match peers.writer_handle_for(our_peer_id) {
                 Some(writer) => {
+                    let mark = peers.written_so_far(our_peer_id);
                     crate::feed_compose::apply(&writer, our_peer_id, &minted.plan);
                     // ⭐⭐ `B-110`: the first post is the moment this profile
                     // has a feed, so it is where the disclosure default is
@@ -324,6 +381,7 @@ impl FeedModel {
                     // (`feed_disclosure`'s module note).
                     crate::feed_disclosure::apply_default(peers, &writer, our_peer_id, now);
                     self.compose_notice = Some(ComposeNotice::Posted);
+                    self.compose_saved = Some((ComposeNotice::Posted, self.saved(mark)));
                 }
                 None => self.compose_notice = Some(ComposeNotice::Refused),
             },
@@ -353,9 +411,11 @@ impl FeedModel {
         let (plan, meaning) = crate::feed_compose::plan_remove_entry(our_peer_id, &hash);
         match peers.writer_handle_for(our_peer_id) {
             Some(writer) => {
+                let mark = peers.written_so_far(our_peer_id);
                 crate::feed_compose::apply(&writer, our_peer_id, &plan);
                 let _ = meaning;
                 self.compose_notice = Some(ComposeNotice::Removed);
+                self.compose_saved = Some((ComposeNotice::Removed, self.saved(mark)));
             }
             None => self.compose_notice = Some(ComposeNotice::Refused),
         }
@@ -609,9 +669,9 @@ impl FeedModel {
             // [`Self::effective_selection`].
             selected: selection,
             panel,
-            notice: self.notice,
+            notice: self.shown_notice(),
             own_posts,
-            compose_notice: self.compose_notice,
+            compose_notice: self.shown_compose_notice(),
             tab: self.tab,
             // Read per render, not captured: a profile can gain the key for a
             // peer between frames, and a composer that decided once would stay

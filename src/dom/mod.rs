@@ -2483,6 +2483,8 @@ impl DomRenderer {
             // (`data-scroll-key`) across the teardown below, so e.g. expanding a
             // deep Entity Tree node doesn't snap the user back to the top.
             let saved_scroll = util::capture_scroll_positions(&state.section_el);
+            // …and the field a person is typing in, with its cursor.
+            let held_focus = util::capture_focus(&state.section_el);
 
             // Clear contents and closures of the existing section.
             util::clear_children(&state.section_el);
@@ -2688,6 +2690,8 @@ impl DomRenderer {
 
             // Re-anchor any preserved scrollers now that the rebuilt content is
             // attached (matched by `data-scroll-key`; clamps if content shrank).
+            // Focus first: focusing can scroll, and the scroll restore wins.
+            util::restore_focus(&state.section_el, held_focus);
             util::restore_scroll_positions(&state.section_el, &saved_scroll);
 
             timings_out.push((
@@ -2935,10 +2939,16 @@ fn build_size_grip(
                     return;
                 }
                 drag.set(None);
-                set_live(wid, None);
                 // A press that did not move is a click, not a size.
                 if px != clamp(s0) {
+                    // ⛔ The live size STAYS until the app has applied the
+                    // remembered one (`window_size::clear_live`, in the action):
+                    // the rebuild the drag held back runs on the next frame, and
+                    // if that comes before the action it drew the OLD size — the
+                    // window snapped back, then jumped to where it was dropped.
                     actions.borrow_mut().push(remember(wid, Some(px)));
+                } else {
+                    set_live(wid, None);
                 }
                 rp();
             },

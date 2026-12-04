@@ -5,7 +5,7 @@
 //! Rust-side keydown handling gives history, completion, copy-paste,
 //! and accessibility for free.
 
-use wasm_bindgen::{closure::Closure, JsCast};
+use wasm_bindgen::JsCast;
 use web_sys::{Element, HtmlInputElement, KeyboardEvent};
 
 use crate::action::Action;
@@ -288,32 +288,7 @@ fn render_prompt(parent: &Element, output: &ShellOutput, ctx: &DomCtx) {
     // `autofocus` only fires reliably on the first connection of an
     // element; subsequent rebuilds (Enter, history nav, exec
     // completion) lose focus because the prior input was detached.
-    //
-    // Heuristic: only refocus when focus is *orphaned* — `document
-    // .activeElement` is BODY/HTML/the shadow host. If the user has
-    // since clicked into another input/button, leave them alone.
-    let input_for_focus = input.clone();
-    let cb = Closure::once_into_js(move || {
-        let Some(doc) = web_sys::window().and_then(|w| w.document()) else { return };
-        let orphaned = match doc.active_element() {
-            None => true,
-            Some(el) => {
-                let tag = el.tag_name().to_uppercase();
-                tag == "BODY" || tag == "HTML" || el.id() == "dom-layer"
-            }
-        };
-        if orphaned {
-            if let Ok(input) = input_for_focus.dyn_into::<HtmlInputElement>() {
-                input.focus().ok();
-            }
-        }
-    });
-    if let Some(win) = web_sys::window() {
-        let _ = win.set_timeout_with_callback_and_timeout_and_arguments_0(
-            cb.unchecked_ref(),
-            0,
-        );
-    }
+    util::refocus_when_attached(&input);
 }
 
 fn render_footer(parent: &Element, output: &ShellOutput) {

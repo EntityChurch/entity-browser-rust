@@ -58,7 +58,7 @@
 
 use std::sync::Arc;
 
-use entity_content::{blob_chunk_hashes, create_blob_fastcdc, reassemble};
+use entity_content::{blob_chunk_hashes, create_blob_fastcdc};
 use entity_ecf::{bytes as ecf_bytes, integer, text, to_ecf, Value};
 use entity_entity::Entity;
 use entity_hash::Hash;
@@ -295,6 +295,7 @@ pub fn namespace_resource_for(peer_id: &str, namespace: &str) -> String {
 /// (`{type, data}`). The handler re-encodes `data` through ECF and re-hashes,
 /// so the value we hand it must be the entity's own canonical body decoded —
 /// not a re-serialization of something else.
+#[cfg(test)]
 fn inline_entity(entity: &Entity) -> Result<Value, String> {
     let data: Value = ciborium::from_reader(entity.data.as_slice())
         .map_err(|e| format!("entity body is not CBOR: {e}"))?;
@@ -308,16 +309,46 @@ fn inline_entity(entity: &Entity) -> Result<Value, String> {
 /// carries every chunk keyed by its own content hash (the handler validates
 /// `content_hash(entity) == key` and rejects a mismatch).
 pub fn ingest_params(blob: &Entity, chunks: &[Entity]) -> Result<Entity, String> {
-    let included: Vec<(Value, Value)> = chunks
-        .iter()
-        .map(|c| Ok((ecf_bytes(c.content_hash.to_bytes()), inline_entity(c)?)))
-        .collect::<Result<_, String>>()?;
-    let envelope = Value::Map(vec![
-        (text("root"), inline_entity(blob)?),
-        (text("included"), Value::Map(included)),
-    ]);
-    let data = to_ecf(&Value::Map(vec![(text("envelope"), envelope)]));
-    Entity::new("system/content/ingest-request", data).map_err(|e| format!("ingest params: {e}"))
+    ingest_batch_params(Some(blob), chunks)
+}
+
+/// [`ingest_params`] for one batch of a file: chunks only, until the last batch
+/// carries the manifest as `root`.
+///
+/// ⭐ **Written as bytes, never as a `Value`** (`B-153` P3): each body is
+/// spliced in as the ECF item it already is, so a batch costs its params and
+/// nothing more. Decoding every chunk into a `Value` and encoding the envelope
+/// back was two more copies of the batch at the upload's peak. The bytes are the
+/// ones `to_ecf` would write for the same envelope (map keys in ECF order:
+/// length first, then bytewise), which a test holds.
+pub fn ingest_batch_params(root: Option<&Entity>, chunks: &[Entity]) -> Result<Entity, String> {
+    const MAP: u8 = 5 << 5;
+    let mut included: Vec<(Vec<u8>, &Entity)> = chunks.iter().map(|c| (c.content_hash.to_bytes(), c)).collect();
+    included.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.cmp(&b.0)));
+    included.dedup_by(|a, b| a.0 == b.0);
+    let bodies: usize = root.map_or(0, |r| r.data.len()) + included.iter().map(|(_, c)| c.data.len()).sum::<usize>();
+    let mut out = Vec::with_capacity(bodies + 128 * (included.len() + 2));
+    let inline = |out: &mut Vec<u8>, e: &Entity| {
+        entity_ecf::encode_head(out, MAP, 2);
+        entity_ecf::encode_cbor_text(out, "data");
+        out.extend_from_slice(&e.data);
+        entity_ecf::encode_cbor_text(out, "type");
+        entity_ecf::encode_cbor_text(out, &e.entity_type);
+    };
+    entity_ecf::encode_head(&mut out, MAP, 1);
+    entity_ecf::encode_cbor_text(&mut out, "envelope");
+    entity_ecf::encode_head(&mut out, MAP, if root.is_some() { 2 } else { 1 });
+    if let Some(blob) = root {
+        entity_ecf::encode_cbor_text(&mut out, "root");
+        inline(&mut out, blob);
+    }
+    entity_ecf::encode_cbor_text(&mut out, "included");
+    entity_ecf::encode_head(&mut out, MAP, included.len() as u64);
+    for (key, chunk) in &included {
+        entity_ecf::encode_cbor_bstr(&mut out, key);
+        inline(&mut out, chunk);
+    }
+    Entity::new("system/content/ingest-request", out).map_err(|e| format!("ingest params: {e}"))
 }
 
 /// `get` params: the hashes to fetch, each as a bstr hash record.
@@ -414,6 +445,34 @@ pub fn too_large_message(name: &str, size: u64) -> String {
         human_bytes(size),
         human_bytes(MAX_OFFER_BYTES),
     )
+}
+
+/// Why a file of `size` bytes is **not received** here — pulled from another
+/// peer, kept from a shared folder, or read whole out of our own store. The
+/// receiving twin of [`too_large_message`], for the same one-home reason, and
+/// it names no file because the walk that refuses it has only a hash.
+///
+/// ⛔ `B-153` H6: the produce side always refused past [`MAX_OFFER_BYTES`], and
+/// nothing refused on the way in, so a peer that offered more (native, Go, a
+/// modified build) killed this tab on *Pull*. The size is the manifest's
+/// declared `total_size`, read **before any chunk is fetched**; a manifest that
+/// declares less than its chunks carry is caught by the walk's running total.
+pub fn too_large_to_receive_message(size: u64) -> String {
+    format!(
+        "this file is {}; files up to {} are supported here \
+         (it would be held whole in this tab's memory)",
+        human_bytes(size),
+        human_bytes(MAX_OFFER_BYTES),
+    )
+}
+
+/// `Err` with [`too_large_to_receive_message`] when a declared `size` is over
+/// [`MAX_OFFER_BYTES`]: the one check every inbound whole-file path makes.
+pub fn admit_received(size: u64) -> Result<(), String> {
+    if size > MAX_OFFER_BYTES {
+        return Err(too_large_to_receive_message(size));
+    }
+    Ok(())
 }
 
 /// Why an offer could not start at all: this device's own peer has no dispatch
@@ -514,23 +573,108 @@ pub async fn offer_file_from(
 
 /// Chunk `raw` and ingest it into this peer's own `system/content` `namespace`;
 /// returns the blob manifest (its content hash is the file's id). No size check:
-/// callers state their own ceiling first.
+/// callers state their own ceiling first. [`ingest_stream`] over bytes already
+/// in memory, so it costs a chunk at a time on top of `raw`, not a copy per stage.
 pub async fn ingest_into(dispatch: &DispatchHandle, namespace: &str, raw: &[u8]) -> Result<Entity, String> {
-    let local_pid = dispatch.local_peer_id();
-    let (blob, chunks) = chunk_bytes(raw)?;
-    let params = ingest_params(&blob, &chunks)?;
+    ingest_stream(dispatch, namespace, raw.len() as u64, |start, end| {
+        std::future::ready(Ok(raw[start as usize..end as usize].to_vec()))
+    })
+    .await
+}
+
+/// How much of a file is read at once. With FastCDC's 2 MiB max chunk, the
+/// chunker holds at most ~3 MiB of it.
+pub const READ_PIECE_BYTES: u64 = 1 << 20;
+
+/// More bytes than this waiting to be saved, and [`ingest_stream`] waits for
+/// them before it ingests the next chunk.
+pub const SETTLE_ABOVE_BYTES: u64 = 4 << 20;
+
+/// ⭐ **Ingest a file of `size` bytes a chunk at a time**, reading it through
+/// `read(start, end)` (`end` exclusive, never past `size`). Returns the blob
+/// manifest, as [`ingest_into`] does.
+///
+/// `B-153` P3: the whole-file path held the file, a scratch store of its chunks,
+/// the chunks again, the envelope as a value and as bytes, and the handler's
+/// decoded copies, ~10× the file at the peak, kept by wasm for the session.
+/// Here the chunks go in batches of at most [`CHUNK_TARGET`] (or one chunk
+/// larger than it) and the manifest goes in the last batch, so a small file is still one `ingest` and the
+/// file is never named before all its chunks are held. The cut is
+/// [`entity_content::FastCdcChunker`]'s, byte-identical to [`chunk_bytes`]'s, so
+/// the same file has the same id however it was read. Between batches the store
+/// is let catch up ([`DispatchHandle::settle_writes`]): on the main-thread store
+/// writes queue in memory, and an upload faster than the disk would hold the
+/// whole file there again.
+pub async fn ingest_stream<F, R>(dispatch: &DispatchHandle, namespace: &str, size: u64, mut read: F) -> Result<Entity, String>
+where
+    F: FnMut(u64, u64) -> R,
+    R: std::future::Future<Output = Result<Vec<u8>, String>>,
+{
+    let resource = namespace_resource_for(&dispatch.local_peer_id(), namespace);
+    let mut chunker = entity_content::FastCdcChunker::new(CHUNK_TARGET).map_err(|e| format!("chunking failed: {e}"))?;
+    let mut batch: Vec<Entity> = Vec::new();
+    let mut batch_bytes = 0usize;
+    let mut at = 0u64;
+    loop {
+        while at < size && chunker.wants_more() {
+            let end = (at + READ_PIECE_BYTES).min(size);
+            let piece = read(at, end).await?;
+            if piece.len() as u64 != end - at {
+                return Err(format!(
+                    "the file changed while it was read ({} bytes at {at}, expected {})",
+                    piece.len(),
+                    end - at
+                ));
+            }
+            chunker.push(&piece);
+            at = end;
+        }
+        let eof = at == size;
+        match chunker.next_chunk(eof).map_err(|e| format!("chunking failed: {e}"))? {
+            Some(chunk) => {
+                // A batch is at most CHUNK_TARGET, or one larger chunk: a
+                // dispatch holds several copies of what it carries. The last
+                // batch is held back for the manifest, below.
+                if !batch.is_empty() && batch_bytes + chunk.data.len() > CHUNK_TARGET {
+                    ingest_batch(dispatch, &resource, None, std::mem::take(&mut batch)).await?;
+                    batch_bytes = 0;
+                    dispatch.settle_writes(SETTLE_ABOVE_BYTES).await?;
+                }
+                batch_bytes += chunk.data.len();
+                batch.push(chunk);
+            }
+            None if eof => break,
+            None => {}
+        }
+    }
+    let blob = chunker.blob().map_err(|e| format!("chunking failed: {e}"))?;
+    ingest_batch(dispatch, &resource, Some(&blob), batch).await?;
+    // ⛔ `B-153` H5: **and after the last batch, so after every file.** A file of
+    // one batch (every file up to ~1–2 MiB) never reached the settle above, so
+    // ten thousand small files queued in memory on a full disk and were all
+    // reported added. Below the threshold this returns at once; a failed save
+    // is this file's `Err`, never an *added*.
+    dispatch.settle_writes(SETTLE_ABOVE_BYTES).await?;
+    Ok(blob)
+}
+
+/// One `ingest` of `chunks`, and of the manifest `root` when it is the last.
+pub(crate) async fn ingest_batch(
+    dispatch: &DispatchHandle,
+    resource: &str,
+    root: Option<&Entity>,
+    chunks: Vec<Entity>,
+) -> Result<(), String> {
+    let params = ingest_batch_params(root, &chunks)?;
+    // The params carry the bytes now; the chunks are not held through the dispatch.
+    drop(chunks);
     let result = dispatch
-        .execute(
-            "system/content".to_string(),
-            "ingest".to_string(),
-            params,
-            resource_opts(&namespace_resource_for(&local_pid, namespace)),
-        )
+        .execute("system/content".to_string(), "ingest".to_string(), params, resource_opts(resource))
         .await?;
     if result.status != 200 {
         return Err(format!("ingest refused: status {}", result.status));
     }
-    Ok(blob)
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -729,6 +873,115 @@ pub async fn read_own_in(dispatch: &DispatchHandle, namespace: &str, blob: &Hash
     walk_closure(dispatch, Holder::Local, namespace, blob, |_, _| {}).await
 }
 
+/// What a ranged read has learned about one blob: the payload length of each of
+/// its first `lens.len()` chunks, in order. Kept by the caller between reads of
+/// the same file, so a sequence of ranges costs the chunks each one covers and
+/// not a walk from the start every time. Content-addressed: it is never stale.
+///
+/// ⚠ **Why a walk at all.** A `system/content/blob` manifest lists chunk hashes
+/// and a `total_size`, not chunk sizes; a FastCDC chunk's length is known only
+/// from the chunk itself. So the first read past a point learns the lengths up
+/// to it, a batch at a time and dropped; every later read jumps straight to the
+/// chunks it covers. (A store header by hash would make even the first read
+/// free; this tier has none through a dispatch.)
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChunkLengths {
+    lens: Vec<u64>,
+}
+
+/// ⭐ **Bytes `start..end` of one of our own files, reading only the chunks
+/// that cover them** (`B-153` H8). The range is clamped to the file, as a
+/// `slice` would be; returns the bytes and the file's size. Never holds more
+/// than one batch of chunks plus the range.
+pub async fn read_range_in(
+    dispatch: &DispatchHandle,
+    namespace: &str,
+    blob: &Hash,
+    start: u64,
+    end: u64,
+    known: &mut ChunkLengths,
+) -> Result<(Vec<u8>, u64), String> {
+    let ns = namespace_resource_for(&dispatch.local_peer_id(), namespace);
+    let head: Arc<dyn ContentStore> = Arc::new(MemoryContentStore::new());
+    fetch_into(dispatch, Holder::Local, &ns, &head, &[*blob]).await?;
+    if !head.has(blob) {
+        return Err(format!("this browser no longer holds the file's contents ({})", blob.to_hex()));
+    }
+    let (size, chunks) = blob_chunk_hashes(&head, blob).map_err(|e| format!("blob decode: {e}"))?;
+    if known.lens.len() > chunks.len() {
+        known.lens.clear();
+    }
+    let end = end.min(size);
+    let start = start.min(end);
+    if start == end {
+        return Ok((Vec::new(), size));
+    }
+    let mut out = Vec::with_capacity((end - start) as usize);
+    // Skip what is known to lie wholly before the range.
+    let (mut i, mut at) = (0usize, 0u64);
+    while i < known.lens.len() && at + known.lens[i] <= start {
+        at += known.lens[i];
+        i += 1;
+    }
+    while i < chunks.len() && at < end {
+        let batch = &chunks[i..(i + FETCH_BATCH).min(chunks.len())];
+        let store: Arc<dyn ContentStore> = Arc::new(MemoryContentStore::new());
+        let mut missing: Vec<Hash> = batch.to_vec();
+        missing.dedup();
+        while !missing.is_empty() {
+            let before = missing.len();
+            fetch_into(dispatch, Holder::Local, &ns, &store, &missing).await?;
+            missing.retain(|h| !store.has(h));
+            if missing.len() == before {
+                return Err(format!("{} chunk(s) of {} are not held here", missing.len(), blob.to_hex()));
+            }
+        }
+        for h in batch {
+            let chunk = store.get(h).ok_or_else(|| format!("chunk {} left the scratch store", h.to_hex()))?;
+            let payload = chunk_payload(&chunk)?;
+            let n = payload.len() as u64;
+            if i == known.lens.len() {
+                known.lens.push(n);
+            }
+            if at + n > start && at < end {
+                let from = start.saturating_sub(at) as usize;
+                let to = (end.min(at + n) - at) as usize;
+                out.extend_from_slice(&payload[from..to]);
+            }
+            at += n;
+            i += 1;
+            if at > size {
+                return Err(more_than_declared(blob, size));
+            }
+            if at >= end {
+                break;
+            }
+        }
+    }
+    if out.len() as u64 != end - start {
+        return Err(format!(
+            "the chunks of {} add up to less than its manifest says ({} of {} bytes read)",
+            blob.to_hex(),
+            out.len(),
+            end - start
+        ));
+    }
+    Ok((out, size))
+}
+
+/// The payload of a `system/content/chunk`, or why it is not one.
+fn chunk_payload(chunk: &Entity) -> Result<Vec<u8>, String> {
+    use entity_ecf::ValueExt;
+    if chunk.entity_type != entity_types::TYPE_CONTENT_CHUNK {
+        return Err(format!("{} is a {}, not a chunk", chunk.content_hash.to_hex(), chunk.entity_type));
+    }
+    let v: Value = ciborium::from_reader(chunk.data.as_slice()).map_err(|e| format!("chunk body: {e}"))?;
+    match v.get("payload") {
+        Some(Value::Bytes(b)) => Ok(b.clone()),
+        _ => Err(format!("chunk {} has no payload", chunk.content_hash.to_hex())),
+    }
+}
+
 /// One entity from this peer's own store, by hash — through `system/content:get`
 /// under `namespace`, so it answers on either arm. `Ok(None)`: not held here.
 pub async fn get_own_entity(dispatch: &DispatchHandle, namespace: &str, hash: &Hash) -> Result<Option<Entity>, String> {
@@ -767,73 +1020,114 @@ pub async fn hold_from(
     namespace: &str,
     blob: &Hash,
 ) -> Result<Held, String> {
-    let store: Arc<dyn ContentStore> = Arc::new(MemoryContentStore::new());
     let local_ns = namespace_resource_for(&dispatch.local_peer_id(), namespace);
     let remote_ns = namespace_resource_for(remote_pid, namespace);
 
-    // What we already hold. A local refusal is read as *not held*: the worst
-    // it costs is a fetch, never a wrong answer.
-    let _ = fetch_into(dispatch, Holder::Local, &local_ns, &store, &[*blob]).await;
-    let blob_was_held = store.has(blob);
+    // The manifest: small, read whole. A local refusal is read as *not held*:
+    // the worst it costs is a fetch, never a wrong answer.
+    let head: Arc<dyn ContentStore> = Arc::new(MemoryContentStore::new());
+    let _ = fetch_into(dispatch, Holder::Local, &local_ns, &head, &[*blob]).await;
+    let blob_was_held = head.has(blob);
     if !blob_was_held {
-        fetch_into(dispatch, Holder::Peer(remote_pid), &remote_ns, &store, &[*blob]).await?;
-        if !store.has(blob) {
+        fetch_into(dispatch, Holder::Peer(remote_pid), &remote_ns, &head, &[*blob]).await?;
+        if !head.has(blob) {
             return Err(format!("peer {remote_pid} does not hold this file's contents ({})", blob.to_hex()));
         }
     }
-    let (_size, chunk_hashes) = blob_chunk_hashes(&store, blob).map_err(|e| format!("blob decode: {e}"))?;
+    let (size, chunk_hashes) = blob_chunk_hashes(&head, blob).map_err(|e| format!("blob decode: {e}"))?;
+    // ⛔ `B-153` H6: **before any chunk is read or fetched.** A kept file over the
+    // limit lands in a folder whose whole-file readers die on it later.
+    admit_received(size)?;
+    let blob_entity = head.get(blob).ok_or("the blob left the scratch store")?;
     let total = chunk_hashes.len();
-    let mut missing: Vec<Hash> = chunk_hashes.iter().filter(|h| !store.has(h)).copied().collect();
-    for batch in missing.clone().chunks(FETCH_BATCH) {
-        let _ = fetch_into(dispatch, Holder::Local, &local_ns, &store, batch).await;
-    }
-    missing.retain(|h| !store.has(h));
-    if blob_was_held && missing.is_empty() {
-        return Ok(Held { fetched: 0, total });
-    }
-    let fetched = missing.len();
-    while !missing.is_empty() {
-        let batch: Vec<Hash> = missing.iter().take(FETCH_BATCH).copied().collect();
-        let before = missing.len();
-        fetch_into(dispatch, Holder::Peer(remote_pid), &remote_ns, &store, &batch).await?;
-        missing.retain(|h| !store.has(h));
-        if missing.len() == before {
-            return Err(format!(
-                "closure stalled: {} chunk(s) still missing from peer {remote_pid} after a full batch",
-                missing.len()
-            ));
-        }
-    }
-    reassemble(&store, blob).map_err(|e| format!("reassemble failed: {e}"))?;
 
-    let blob_entity = store.get(blob).ok_or("the blob left the scratch store")?;
-    let chunks = chunk_hashes
-        .iter()
-        .map(|h| store.get(h).ok_or_else(|| format!("chunk {} left the scratch store", h.to_hex())))
-        .collect::<Result<Vec<_>, String>>()?;
-    let result = dispatch
-        .execute(
-            "system/content".to_string(),
-            "ingest".to_string(),
-            ingest_params(&blob_entity, &chunks)?,
-            resource_opts(&local_ns),
-        )
-        .await?;
-    if result.status != 200 {
-        return Err(format!("ingest refused: status {}", result.status));
+    // ⭐ `B-153` P3b: **a batch at a time, never the file.** Each batch is read
+    // from here, the rest fetched from the peer, ingested, and dropped; the
+    // manifest goes last, so this peer never names a file whose chunks it does
+    // not hold. (The whole closure in a scratch store and one envelope was the
+    // file, twice over, at the peak.)
+    let mut fetched = 0usize;
+    let mut bytes = 0u64;
+    for batch in chunk_hashes.chunks(FETCH_BATCH) {
+        let store: Arc<dyn ContentStore> = Arc::new(MemoryContentStore::new());
+        let _ = fetch_into(dispatch, Holder::Local, &local_ns, &store, batch).await;
+        let mut missing: Vec<Hash> = batch.iter().filter(|h| !store.has(h)).copied().collect();
+        let from_peer = missing.len();
+        while !missing.is_empty() {
+            let before = missing.len();
+            fetch_into(dispatch, Holder::Peer(remote_pid), &remote_ns, &store, &missing).await?;
+            missing.retain(|h| !store.has(h));
+            if missing.len() == before {
+                return Err(format!(
+                    "closure stalled: {} chunk(s) still missing from peer {remote_pid} after a full batch",
+                    missing.len()
+                ));
+            }
+        }
+        let chunks = batch
+            .iter()
+            .map(|h| store.get(h).ok_or_else(|| format!("chunk {} left the scratch store", h.to_hex())))
+            .collect::<Result<Vec<_>, String>>()?;
+        for chunk in &chunks {
+            bytes += chunk_payload_len(chunk)?;
+            // A manifest that declares less than its chunks carry is refused at
+            // the first byte over, never ingested on its word.
+            if bytes > size {
+                return Err(more_than_declared(blob, size));
+            }
+        }
+        // Held here already, and the manifest too: nothing to write. Otherwise the
+        // whole batch, held chunks included, so each is bound in this namespace.
+        if blob_was_held && from_peer == 0 {
+            continue;
+        }
+        fetched += from_peer;
+        ingest_batch(dispatch, &local_ns, None, chunks).await?;
+        dispatch.settle_writes(SETTLE_ABOVE_BYTES).await?;
+    }
+    // What the whole-file reassembly checked, without the whole file: every
+    // chunk is a chunk, and together they are the size the manifest says.
+    if bytes != size {
+        return Err(format!(
+            "the chunks of {} add up to {bytes} bytes, and its manifest says {size}",
+            blob.to_hex()
+        ));
+    }
+    if !blob_was_held || fetched > 0 {
+        ingest_batch(dispatch, &local_ns, Some(&blob_entity), Vec::new()).await?;
+        // `B-153` H5: the last write waits for the store too, or a folder of
+        // small files is all queued in memory and reported held.
+        dispatch.settle_writes(SETTLE_ABOVE_BYTES).await?;
     }
     Ok(Held { fetched, total })
 }
 
+/// The payload length of a `system/content/chunk`, or why it is not one.
+fn chunk_payload_len(chunk: &Entity) -> Result<u64, String> {
+    use entity_ecf::ValueExt;
+    if chunk.entity_type != entity_types::TYPE_CONTENT_CHUNK {
+        return Err(format!("{} is a {}, not a chunk", chunk.content_hash.to_hex(), chunk.entity_type));
+    }
+    let v: Value = ciborium::from_reader(chunk.data.as_slice()).map_err(|e| format!("chunk body: {e}"))?;
+    match v.get("payload") {
+        Some(Value::Bytes(b)) => Ok(b.len() as u64),
+        _ => Err(format!("chunk {} has no payload", chunk.content_hash.to_hex())),
+    }
+}
+
 /// Whose `system/content` a closure walk reads.
 #[derive(Clone, Copy)]
-enum Holder<'a> {
+pub enum Holder<'a> {
     /// This peer's own store, dispatched locally.
     Local,
     /// A remote peer, dispatched through the connection pool.
     Peer(&'a str),
 }
 
+/// The whole file as one `Vec`. ⛔ **Refuses a manifest over
+/// [`MAX_OFFER_BYTES`] before reading a chunk** (`B-153` H6): this form holds
+/// the file, so the size a remote manifest *claims* is the allocation it asks
+/// for. Every pull, every read-through and every `read_own_*` comes here.
 async fn walk_closure<P: Fn(usize, usize)>(
     dispatch: &DispatchHandle,
     holder: Holder<'_>,
@@ -841,15 +1135,73 @@ async fn walk_closure<P: Fn(usize, usize)>(
     blob: &Hash,
     progress: P,
 ) -> Result<Vec<u8>, String> {
-    let store: Arc<dyn ContentStore> = Arc::new(MemoryContentStore::new());
+    let mut bytes = Vec::new();
+    walk_closure_bounded(dispatch, holder, namespace, blob, Some(MAX_OFFER_BYTES), progress, |payload| {
+        bytes.extend_from_slice(payload)
+    })
+    .await?;
+    Ok(bytes)
+}
+
+/// The chunks of `blob` carry more than its manifest's `size` says.
+fn more_than_declared(blob: &Hash, size: u64) -> String {
+    format!("the chunks of {} carry more than the {size} bytes its manifest says", blob.to_hex())
+}
+
+/// ⭐ **A blob's bytes, in order, a batch at a time, into `sink`** (`B-153`
+/// P3b-2). Nothing here holds more than one batch ([`FETCH_BATCH`] chunks): a
+/// sink that moves each payload out of wasm (a download's `Blob` parts,
+/// [`crate::ops::download::Parts`]) makes reading a file cost a batch, not the
+/// file. ⛔ **`Err` after the sink has been fed** (a chunk that is not one, a
+/// manifest whose size the chunks do not add up to): the caller must throw away
+/// what it was given, never save it. Returns the bytes fed.
+///
+/// The sink is generic, not `&mut dyn FnMut`, for the reason
+/// [`pull_offer_with`]'s callback is: a trait object makes the future `!Send`,
+/// and the Shell's native `spawn_task` needs `Send`.
+///
+/// ⭐ **No size limit here, and that is a decision** (`B-153` H6): this form
+/// never holds the file in wasm (a batch at a time), so [`MAX_OFFER_BYTES`] —
+/// a ceiling on what one tab holds WHOLE — is not its bound. Its one product
+/// sink, *Save to this device* ([`save_to_device`]), moves each payload into a
+/// download's `Blob` parts. ⚠ Those live in the JS heap, which is not paged in
+/// every engine (`M13`/`S4`), so a save is bounded by the browser, not by us.
+/// What it does bound: **a lying manifest feeds nothing past its declared
+/// size** — the walk stops at the first chunk that would go over, so the
+/// declared size the person was shown is the most a sink is ever fed.
+pub async fn walk_closure_into<P: Fn(usize, usize), S: FnMut(&[u8])>(
+    dispatch: &DispatchHandle,
+    holder: Holder<'_>,
+    namespace: &str,
+    blob: &Hash,
+    progress: P,
+    sink: S,
+) -> Result<u64, String> {
+    walk_closure_bounded(dispatch, holder, namespace, blob, None, progress, sink).await
+}
+
+/// [`walk_closure_into`], refusing a declared size over `limit` before the
+/// first chunk is fetched.
+#[allow(clippy::too_many_arguments)]
+async fn walk_closure_bounded<P: Fn(usize, usize), S: FnMut(&[u8])>(
+    dispatch: &DispatchHandle,
+    holder: Holder<'_>,
+    namespace: &str,
+    blob: &Hash,
+    limit: Option<u64>,
+    progress: P,
+    mut sink: S,
+) -> Result<u64, String> {
+    use entity_ecf::ValueExt;
+    let head: Arc<dyn ContentStore> = Arc::new(MemoryContentStore::new());
     let holder_pid = match holder {
         Holder::Local => dispatch.local_peer_id(),
         Holder::Peer(pid) => pid.to_string(),
     };
     let namespace = namespace_resource_for(&holder_pid, namespace);
 
-    fetch_into(dispatch, holder, &namespace, &store, &[*blob]).await?;
-    if !store.has(blob) {
+    fetch_into(dispatch, holder, &namespace, &head, &[*blob]).await?;
+    if !head.has(blob) {
         return Err(match holder {
             Holder::Peer(pid) => format!(
                 "peer {pid} did not return the offered blob {} — the offer is stale",
@@ -861,32 +1213,73 @@ async fn walk_closure<P: Fn(usize, usize)>(
             ),
         });
     }
-
-    let (_total, chunk_hashes) =
-        blob_chunk_hashes(&store, blob).map_err(|e| format!("blob decode: {e}"))?;
-    let total = chunk_hashes.len();
-    let mut missing: Vec<Hash> = chunk_hashes
-        .iter()
-        .filter(|h| !store.has(h))
-        .copied()
-        .collect();
-    progress(total - missing.len(), total);
-    while !missing.is_empty() {
-        let batch: Vec<Hash> = missing.iter().take(FETCH_BATCH).copied().collect();
-        let before = missing.len();
-        fetch_into(dispatch, holder, &namespace, &store, &batch).await?;
-        missing.retain(|h| !store.has(h));
-        progress(total - missing.len(), total);
-        if missing.len() == before {
-            return Err(format!(
-                "closure stalled: {} chunk(s) still missing after a full batch \
-                 (the peer no longer holds them, or one chunk exceeds the frame budget)",
-                missing.len()
-            ));
-        }
+    let (size, chunk_hashes) = blob_chunk_hashes(&head, blob).map_err(|e| format!("blob decode: {e}"))?;
+    if limit.is_some_and(|limit| size > limit) {
+        return Err(too_large_to_receive_message(size));
     }
+    let total = chunk_hashes.len();
+    progress(0, total);
+    let mut fed = 0u64;
+    let mut held = 0usize;
+    for batch in chunk_hashes.chunks(FETCH_BATCH) {
+        let store: Arc<dyn ContentStore> = Arc::new(MemoryContentStore::new());
+        let mut missing: Vec<Hash> = batch.to_vec();
+        missing.dedup();
+        while !missing.is_empty() {
+            let before = missing.len();
+            fetch_into(dispatch, holder, &namespace, &store, &missing).await?;
+            missing.retain(|h| !store.has(h));
+            if missing.len() == before {
+                return Err(format!(
+                    "closure stalled: {} chunk(s) still missing after a full batch \
+                     (the peer no longer holds them, or one chunk exceeds the frame budget)",
+                    missing.len()
+                ));
+            }
+        }
+        for h in batch {
+            let chunk = store.get(h).ok_or_else(|| format!("chunk {} left the scratch store", h.to_hex()))?;
+            if chunk.entity_type != entity_types::TYPE_CONTENT_CHUNK {
+                return Err(format!("{} is a {}, not a chunk", h.to_hex(), chunk.entity_type));
+            }
+            let v: Value = ciborium::from_reader(chunk.data.as_slice()).map_err(|e| format!("chunk body: {e}"))?;
+            let Some(Value::Bytes(payload)) = v.get("payload") else {
+                return Err(format!("chunk {} has no payload", h.to_hex()));
+            };
+            // ⛔ Never past the declared size: a manifest that lists more than
+            // it declares must not feed the sink on its word.
+            if fed + payload.len() as u64 > size {
+                return Err(more_than_declared(blob, size));
+            }
+            sink(payload);
+            fed += payload.len() as u64;
+        }
+        held += batch.len();
+        progress(held, total);
+    }
+    if fed != size {
+        return Err(format!("the chunks of {} add up to {fed} bytes, and its manifest says {size}", blob.to_hex()));
+    }
+    Ok(fed)
+}
 
-    reassemble(&store, blob).map_err(|e| format!("reassemble failed: {e}"))
+/// ⭐ **Save a held or pulled file to this device without holding it whole**
+/// (`B-153` P3b-2): the closure is walked a batch at a time into a download's
+/// parts, which live in the browser, and the download starts only if every
+/// chunk checked out. Returns the bytes saved.
+#[cfg(target_arch = "wasm32")]
+pub async fn save_to_device<P: Fn(usize, usize)>(
+    dispatch: &DispatchHandle,
+    holder: Holder<'_>,
+    namespace: &str,
+    blob: &Hash,
+    filename: &str,
+    progress: P,
+) -> Result<u64, String> {
+    let mut parts = crate::ops::download::Parts::new();
+    let n = walk_closure_into(dispatch, holder, namespace, blob, progress, |payload| parts.push(payload)).await?;
+    parts.save(filename)?;
+    Ok(n)
 }
 
 /// One `system/content:get` against `remote_pid`, folding every returned entity
@@ -900,6 +1293,8 @@ async fn fetch_into(
     store: &Arc<dyn ContentStore>,
     hashes: &[Hash],
 ) -> Result<(), String> {
+    #[cfg(test)]
+    FETCHED.with(|f| f.set(f.get() + hashes.len()));
     let params = get_params(hashes)?;
     let opts = resource_opts(namespace);
     let result = match holder {
@@ -1051,10 +1446,273 @@ pub fn publish_offer_shares(
 }
 
 #[cfg(test)]
+thread_local! {
+    /// Hashes asked for by [`fetch_into`] on this thread: what a read cost.
+    static FETCHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// A `system/content/blob` that DECLARES `total_size` over `chunks` — whatever
+/// they really add up to. What a modified build or a careless implementation
+/// can send; the receiving walks must not take it at its word.
+#[cfg(test)]
+pub(crate) fn declared_manifest(total_size: u64, chunks: &[Hash]) -> Entity {
+    Entity::new(
+        entity_types::TYPE_CONTENT_BLOB,
+        to_ecf(&Value::Map(vec![
+            (text("total_size"), integer(total_size as i64)),
+            (text("chunk_size"), integer(CHUNK_TARGET as i64)),
+            (text("chunking"), integer(1)),
+            (text("chunks"), Value::Array(chunks.iter().map(|c| ecf_bytes(c.to_bytes())).collect())),
+        ])),
+    )
+    .unwrap()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     // `.get(field)` on a CBOR map — used only by the wire-shape assertions.
     use entity_ecf::ValueExt;
+
+    /// ⛔ `B-153` H6: **a whole-file read refuses a manifest over the limit
+    /// before it fetches a chunk.** The manifest names a chunk nobody holds, so
+    /// a walk that fetched anything would say *stalled*; this one says the size.
+    /// And the streaming form, which has no limit, is not refused by it.
+    #[tokio::test]
+    async fn a_whole_file_read_refuses_a_manifest_over_the_limit_before_a_chunk() {
+        let peers = crate::peers::Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let dispatch = peers.dispatch_handle(&pid).expect("routed");
+        let (ghost, _) = chunk_bytes(b"a chunk nobody holds").unwrap();
+        let big = declared_manifest(MAX_OFFER_BYTES + 1, &[ghost.content_hash]);
+        ingest_batch(&dispatch, &namespace_resource_for(&pid, NAMESPACE), Some(&big), Vec::new()).await.unwrap();
+
+        let err = read_own_offer(&dispatch, &big.content_hash).await.expect_err("over the limit");
+        assert!(err.contains("files up to 16.0 MB are supported"), "refused for its size, before a chunk: {err}");
+        assert!(err.contains("16.0 MB"), "{err}");
+
+        let at_limit = declared_manifest(MAX_OFFER_BYTES, &[ghost.content_hash]);
+        ingest_batch(&dispatch, &namespace_resource_for(&pid, NAMESPACE), Some(&at_limit), Vec::new()).await.unwrap();
+        let err = read_own_offer(&dispatch, &at_limit.content_hash).await.expect_err("its chunk is not held");
+        assert!(err.contains("stalled"), "exactly the limit is admitted, and then walked: {err}");
+
+        let err = walk_closure_into(&dispatch, Holder::Local, NAMESPACE, &big.content_hash, |_, _| {}, |_| {})
+            .await
+            .expect_err("its chunk is not held");
+        assert!(err.contains("stalled"), "the streaming form has no whole-file limit: {err}");
+    }
+
+    /// ⛔ `B-153` H6: **a lying manifest feeds nothing past its declared size.**
+    /// It declares 10 bytes over three real chunks: the walk stops at the first
+    /// chunk that would go over, and the sink was never fed a byte of it.
+    #[tokio::test]
+    async fn a_lying_manifest_feeds_nothing_past_its_declared_size() {
+        let peers = crate::peers::Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let dispatch = peers.dispatch_handle(&pid).expect("routed");
+        let raw = noise(CHUNK_TARGET * 3, 0x11e5);
+        ingest_into(&dispatch, NAMESPACE, &raw).await.unwrap();
+        let (_, chunks) = chunk_bytes(&raw).unwrap();
+        let hashes: Vec<Hash> = chunks.iter().map(|c| c.content_hash).collect();
+        let lie = declared_manifest(10, &hashes);
+        ingest_batch(&dispatch, &namespace_resource_for(&pid, NAMESPACE), Some(&lie), Vec::new()).await.unwrap();
+
+        let mut fed = 0usize;
+        let err = walk_closure_into(&dispatch, Holder::Local, NAMESPACE, &lie.content_hash, |_, _| {}, |p| fed += p.len())
+            .await
+            .expect_err("more than it declared");
+        assert!(err.contains("carry more than the 10 bytes"), "{err}");
+        assert!(fed <= 10, "the sink was fed {fed} bytes of a file that declared 10");
+        assert!(read_own_offer(&dispatch, &lie.content_hash).await.is_err());
+        // Keeping it stops at the same byte (everything is here, so no peer is asked).
+        let err = hold_from(&dispatch, "nobody", NAMESPACE, &lie.content_hash).await.expect_err("more than it declared");
+        assert!(err.contains("carry more than the 10 bytes"), "{err}");
+    }
+
+    /// ⭐ `B-153` H8: **a ranged read reads only the chunks that cover it** —
+    /// the bytes are `raw[start..end]` for every range, clamped like a slice,
+    /// and once the lengths are known a range inside one chunk asks for that
+    /// chunk and the manifest, not the file. (It reassembled the whole file per
+    /// range: an app reading 64 KiB at a time was O(n²).)
+    #[tokio::test]
+    async fn a_ranged_read_reads_only_the_chunks_that_cover_it() {
+        let peers = crate::peers::Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let dispatch = peers.dispatch_handle(&pid).expect("routed");
+        let raw = noise(CHUNK_TARGET * 6 + 333, 0x4a9e);
+        let blob = ingest_into(&dispatch, NAMESPACE, &raw).await.unwrap().content_hash;
+        let (_, chunks) = chunk_bytes(&raw).unwrap();
+        assert!(chunks.len() >= 5, "fixture: several chunks, got {}", chunks.len());
+        let len = raw.len() as u64;
+        let mut known = ChunkLengths::default();
+        for (start, end) in [(0, 10), (len - 5, len), (len - 5, len + 100), (len + 1, len + 9), (77, 77), (1000, 3 * CHUNK_TARGET as u64 + 17), (0, len)] {
+            let (got, size) = read_range_in(&dispatch, NAMESPACE, &blob, start, end, &mut known).await.unwrap();
+            let (s, e) = (start.min(len) as usize, end.min(len) as usize);
+            assert_eq!(size, len);
+            assert!(got == raw[s.min(e)..e], "bytes {start}..{end}");
+        }
+        assert_eq!(known.lens.len(), chunks.len(), "a whole read learned every length");
+
+        // The last chunk alone: one chunk and the manifest, not the file.
+        let last = len - 1;
+        let before = FETCHED.with(|f| f.get());
+        let (got, _) = read_range_in(&dispatch, NAMESPACE, &blob, last, len, &mut known).await.unwrap();
+        assert_eq!(got, raw[last as usize..]);
+        let asked = FETCHED.with(|f| f.get()) - before;
+        assert_eq!(asked, 2, "a range in the last chunk asked for {asked} hashes of a {}-chunk file", chunks.len());
+    }
+
+    /// ⛔ `B-153` H5: **a small file waits for the store too, and a failed save
+    /// is that file's error.** One batch never reached the between-batches
+    /// settle, so on a full disk it was queued in memory and reported added.
+    #[tokio::test]
+    async fn a_small_file_waits_for_the_store_and_a_failed_save_is_its_error() {
+        let peers = crate::peers::Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let dispatch = peers.dispatch_handle(&pid).expect("routed");
+        let before = crate::dispatch_handle::settle_test::calls();
+        ingest_into(&dispatch, NAMESPACE, b"one small file").await.expect("a small file");
+        assert!(crate::dispatch_handle::settle_test::calls() > before, "a one-batch file asked the store to settle");
+
+        let _full = crate::dispatch_handle::settle_test::fail_with("the disk is full");
+        let err = ingest_into(&dispatch, NAMESPACE, b"another small file").await.expect_err("its save failed");
+        assert!(err.contains("the disk is full"), "{err}");
+        let err = offer_file(&dispatch, "notes.txt", b"a third").await.expect_err("an offer of it too");
+        assert!(err.contains("the disk is full"), "{err}");
+        assert!(read_own_offers(&peers, &pid).is_empty(), "a file whose save failed is never listed");
+    }
+
+    /// ⭐ `B-153` P3: **a file ingested a piece at a time is the same file** — the
+    /// id [`chunk_bytes`] gives it, every chunk held, the bytes back exact — and
+    /// it was read in order, never more than [`READ_PIECE_BYTES`] at once, and
+    /// never whole.
+    #[tokio::test]
+    async fn a_file_ingested_a_piece_at_a_time_is_the_same_file() {
+        let peers = crate::peers::Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let dispatch = peers.dispatch_handle(&pid).expect("routed");
+        let writer = peers.writer_handle_for(&pid).expect("writer");
+        for len in [0usize, 5, CHUNK_TARGET * 5 + 7] {
+            let raw = noise(len, 0xf11e + len as u64);
+            let reads = std::cell::RefCell::new(Vec::new());
+            let blob = ingest_stream(&dispatch, NAMESPACE, len as u64, |start, end| {
+                reads.borrow_mut().push((start, end));
+                std::future::ready(Ok(raw[start as usize..end as usize].to_vec()))
+            })
+            .await
+            .expect("ingested");
+            let (whole, chunks) = chunk_bytes(&raw).unwrap();
+            assert_eq!(blob.content_hash, whole.content_hash, "len {len}: a different file id");
+            for c in &chunks {
+                assert!(writer.content_has(&c.content_hash), "len {len}: a chunk was not ingested");
+            }
+            let record = crate::person_files::FileRecord {
+                content: blob.content_hash,
+                size: len as u64,
+                media_type: None,
+                modified_at: None,
+            };
+            assert_eq!(crate::person_files::read_bytes(&dispatch, &record).await.unwrap(), raw, "len {len}");
+            let reads = reads.into_inner();
+            let mut at = 0;
+            for (start, end) in &reads {
+                assert_eq!(*start, at, "read in order, each piece once");
+                assert!(end - start <= READ_PIECE_BYTES, "a piece, never the file");
+                at = *end;
+            }
+            assert_eq!(at, len as u64, "read to the end");
+        }
+    }
+
+    /// The hand-written params are byte-for-byte the envelope `to_ecf` writes
+    /// from values, with and without a manifest, and the handler takes them.
+    #[test]
+    fn batch_params_are_the_ecf_of_the_envelope() {
+        let raw = noise(CHUNK_TARGET * 3 + 11, 0xba7c);
+        let (blob, chunks) = chunk_bytes(&raw).unwrap();
+        for root in [None, Some(&blob)] {
+            let included: Vec<(Value, Value)> = chunks
+                .iter()
+                .map(|c| (ecf_bytes(c.content_hash.to_bytes()), inline_entity(c).unwrap()))
+                .collect();
+            let mut envelope = Vec::new();
+            if let Some(b) = root {
+                envelope.push((text("root"), inline_entity(b).unwrap()));
+            }
+            envelope.push((text("included"), Value::Map(included)));
+            let want = to_ecf(&Value::Map(vec![(text("envelope"), Value::Map(envelope))]));
+            assert_eq!(ingest_batch_params(root, &chunks).unwrap().data, want, "root: {}", root.is_some());
+        }
+    }
+
+    /// `B-153` P3b: the pull checks a closure without reassembling it — a chunk
+    /// is a chunk with a payload, and their sizes are what its manifest says.
+    #[test]
+    fn a_pulled_closure_is_checked_chunk_by_chunk() {
+        let raw = noise(CHUNK_TARGET * 2 + 5, 0xc10e);
+        let (blob, chunks) = chunk_bytes(&raw).unwrap();
+        let sum: u64 = chunks.iter().map(|c| chunk_payload_len(c).unwrap()).sum();
+        assert_eq!(sum, raw.len() as u64, "the payloads are the file");
+        let store: Arc<dyn ContentStore> = Arc::new(MemoryContentStore::new());
+        store.put(blob.clone()).unwrap();
+        assert_eq!(blob_chunk_hashes(&store, &blob.content_hash).unwrap().0, raw.len() as u64);
+        let err = chunk_payload_len(&blob).expect_err("a manifest is not a chunk");
+        assert!(err.contains("not a chunk"), "{err}");
+        let no_payload = Entity::new(entity_types::TYPE_CONTENT_CHUNK, to_ecf(&Value::Map(vec![(text("other"), ecf_bytes(vec![1]))]))).unwrap();
+        assert!(chunk_payload_len(&no_payload).unwrap_err().contains("no payload"));
+    }
+
+    /// `B-153` P3b-2: a read feeds the bytes in order, a batch at a time, and a
+    /// manifest whose size its chunks do not add up to is an `Err` (the caller
+    /// throws away what it was fed, and saves nothing).
+    #[tokio::test]
+    async fn a_closure_is_read_in_order_and_a_lying_manifest_is_refused() {
+        let peers = crate::peers::Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let dispatch = peers.dispatch_handle(&pid).expect("routed");
+        let raw = noise(CHUNK_TARGET * (FETCH_BATCH + 2), 0x0de5);
+        let blob = ingest_into(&dispatch, NAMESPACE, &raw).await.unwrap();
+        let mut got = Vec::new();
+        let n = walk_closure_into(&dispatch, Holder::Local, NAMESPACE, &blob.content_hash, |_, _| {}, |p| {
+            got.extend_from_slice(p)
+        })
+        .await
+        .unwrap();
+        assert_eq!((n, got == raw), (raw.len() as u64, true), "fed in order, every byte");
+
+        let (_, chunks) = chunk_bytes(&raw).unwrap();
+        let lie = Entity::new(
+            entity_types::TYPE_CONTENT_BLOB,
+            to_ecf(&Value::Map(vec![
+                (text("total_size"), integer(raw.len() as i64 + 1)),
+                (text("chunk_size"), integer(CHUNK_TARGET as i64)),
+                (text("chunking"), integer(1)),
+                (text("chunks"), Value::Array(chunks.iter().map(|c| ecf_bytes(c.content_hash.to_bytes())).collect())),
+            ])),
+        )
+        .unwrap();
+        ingest_batch(&dispatch, &namespace_resource_for(&pid, NAMESPACE), Some(&lie), Vec::new()).await.unwrap();
+        let err = walk_closure_into(&dispatch, Holder::Local, NAMESPACE, &lie.content_hash, |_, _| {}, |_| {})
+            .await
+            .expect_err("a manifest one byte longer than its chunks");
+        assert!(err.contains("add up to"), "{err}");
+    }
+
+    /// A file that is shorter than it said (changed on disk while being read) is
+    /// refused, never stored as a different file under the old size.
+    #[tokio::test]
+    async fn a_file_that_changes_while_it_is_read_is_refused() {
+        let peers = crate::peers::Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let dispatch = peers.dispatch_handle(&pid).expect("routed");
+        let err = ingest_stream(&dispatch, NAMESPACE, 3 * READ_PIECE_BYTES, |start, end| {
+            let short = if start > 0 { (end - start) as usize - 1 } else { (end - start) as usize };
+            std::future::ready(Ok(vec![7u8; short]))
+        })
+        .await
+        .expect_err("a short piece");
+        assert!(err.contains("changed while it was read"), "{err}");
+    }
 
     #[test]
     fn a_manifest_round_trips() {
@@ -1202,7 +1860,7 @@ mod tests {
             listed,
             chunks.iter().map(|c| c.content_hash).collect::<Vec<_>>()
         );
-        assert_eq!(reassemble(&store, &blob.content_hash).unwrap(), raw);
+        assert_eq!(entity_content::reassemble(&store, &blob.content_hash).unwrap(), raw);
 
         // Identical bytes chunk to an identical blob — this is what makes the
         // blob hash usable as the offer id (re-offering overwrites one row).
@@ -1288,7 +1946,7 @@ mod tests {
                 for c in &chunks {
                     store.put(c.clone()).unwrap();
                 }
-                assert_eq!(reassemble(&store, &blob.content_hash).unwrap(), Vec::<u8>::new());
+                assert_eq!(entity_content::reassemble(&store, &blob.content_hash).unwrap(), Vec::<u8>::new());
                 assert!(
                     chunks.len() as u64 <= chunk_estimate(0),
                     "an empty file must not claim more chunks than the count the \

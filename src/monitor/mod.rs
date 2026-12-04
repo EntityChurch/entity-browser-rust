@@ -8,7 +8,8 @@
 //! - [`load`] — the one decision the window makes about a row;
 //! - [`alloc`] — the allocator, watched, so running out of memory is a reported
 //!   death rather than a frozen screen (wasm only, `B-153`);
-//! - [`save`] — is saving working: the store figures and the verdict (`B-153`).
+//! - [`save`] — is saving working: the store figures and the verdict (`B-153`);
+//! - [`save_ack`] — saying *saved* only once it is on disk (`DESIGN-2026-11-16-b` §1b).
 
 #[cfg(target_arch = "wasm32")]
 pub mod alloc;
@@ -17,6 +18,7 @@ pub mod graph;
 pub mod probe;
 pub mod sampler;
 pub mod save;
+pub mod save_ack;
 
 /// App → host: *here is what I did since my last report* — `busy_ms` of work
 /// over `span_ms`, and optionally `instructions` executed and `memory_bytes`

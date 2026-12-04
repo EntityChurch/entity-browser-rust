@@ -48,11 +48,15 @@ pub struct EntityTreeWindow {
 impl EntityTreeWindow {
     pub fn new(window_id: WindowId, peer_id: String) -> Self {
         let model = EntityTreeModel::new(window_id, peer_id.clone());
+        let watch = WindowWatch::new();
+        // The model warms a large selected entity off the render; it dirties
+        // this window when the entity lands.
+        model.set_on_ready(watch.flag());
         Self {
             window_id,
             peer_id,
             model,
-            watch: WindowWatch::new(),
+            watch,
         }
     }
 

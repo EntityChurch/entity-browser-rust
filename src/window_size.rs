@@ -454,6 +454,27 @@ pub fn set_live(id: WindowId, px: Option<u32>) {
     REG.with(|r| r.borrow_mut().live = px.map(|p| (id, p)));
 }
 
+/// The remembered size of `id` is in force: its live size is no longer needed.
+/// Only `id`'s — another window's drag may have started since.
+pub fn clear_live(id: WindowId) {
+    REG.with(|r| {
+        let mut r = r.borrow_mut();
+        if r.live.is_some_and(|(w, _)| w == id) {
+            r.live = None;
+        }
+    });
+}
+
+/// [`clear_live`] for the width.
+pub fn clear_live_width(id: WindowId) {
+    REG.with(|r| {
+        let mut r = r.borrow_mut();
+        if r.live_w.is_some_and(|(w, _)| w == id) {
+            r.live_w = None;
+        }
+    });
+}
+
 pub fn live(id: WindowId) -> Option<u32> {
     REG.with(|r| r.borrow().live.filter(|(w, _)| *w == id).map(|(_, p)| p))
 }
@@ -728,6 +749,22 @@ mod tests {
 
     /// A drag outranks the remembered width; with neither, the layout's own
     /// width stands (`Natural` — this module declines to invent one).
+    /// A released drag keeps its live size until the remembered one is applied,
+    /// and applying window 3's never clears window 4's drag.
+    #[test]
+    fn the_live_size_is_cleared_for_its_own_window_only() {
+        set_live(3, Some(500));
+        clear_live(4);
+        assert_eq!(live(3), Some(500), "another window's commit does not end this drag");
+        clear_live(3);
+        assert_eq!(live(3), None);
+        set_live_width(3, Some(400));
+        clear_live_width(4);
+        assert_eq!(live_width(3), Some(400));
+        clear_live_width(3);
+        assert_eq!(live_width(3), None);
+    }
+
     #[test]
     fn a_width_drag_outranks_the_remembered_width() {
         set_width("Row/live", Some(700));

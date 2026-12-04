@@ -15,6 +15,16 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
 
 ## Windows, DOM & rendering
 
+- ⛔ **A GESTURE'S TRANSIENT STATE IS CLEARED WHEN ITS RESULT IS IN FORCE, NOT WHEN THE GESTURE ENDS** (2026-11-16,
+  `B-153` P3a's e2e). A window-grip release cleared the live drag height and pushed `SetWindowSize`; the rebuild
+  the drag had held back ran on the next frame, and when that frame came before the action it drew the OLD height:
+  the window snapped back, then jumped to where it was dropped. Measured in headless Firefox: 2 of 4 releases drew
+  707 px for a 582 px drop. Now the live size stays until the action applies the remembered one
+  (`window_size::clear_live(id)`, for that window only). ⇒ **Anything a release hands to an action must stay
+  visible until the action lands**: the frame between them is drawn. *Gate:*
+  `a_drag_on_a_windows_grip_survives_the_window_rebuilding_under_it` reads the height at once after the release
+  (red ~1 in 2 with the fix undone; the timing decides).
+
 - ⛔⭐ **`Closure::into_js_value()` IS A LEAK UNDER REBUILD: the Rust half waits for the JS GC, and wasm memory
   pressure does not run it** (`B-148`, 2026-11-14). `dom::util::listen` stored `into_js_value()` in `ClosureVec`.
   Clearing the vec only dropped the JS handle, and the Rust capture was freed by wasm-bindgen's
@@ -258,6 +268,18 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   snapshot rebuild that recreates the element and **destroys focus**. Use
   `data-field="..."` + read values via DOM query at save time, pack multi-field
   saves with `\x1f`.
+- **A rebuild keeps the field a person is typing in — the SECTION does it, not the view.** A
+  section rebuild replaces every element, so the focused `<input>` is detached and focus falls to
+  nothing. `dom::mod`'s rebuild calls `util::capture_focus` before the teardown (the focused
+  `data-field` and its cursor) and `util::restore_focus` after the content is attached. Two
+  traps, both shipped 2026-11-16: ⛔ **`focus()` inside `render_dom` is a no-op** — the content
+  is attached after it returns (Files' and Apps' search boxes did that; every keystroke ended the
+  typing). ⛔ **`document.activeElement` is the shadow HOST whenever anything in any window has
+  focus** — read the shadow root's, or *"nobody has focus"* takes focus from another window. And
+  a view's *this rebuild was a keystroke* flag also fires on later rebuilds the keystroke did not
+  cause, taking focus back after the person left. `refocus_when_attached` is only for a field that
+  should take focus when it first appears. Gate: `typing_in_a_search_box_keeps_its_focus` (types
+  through the driver, moves the cursor mid-word), red with `restore_focus` neutered.
 - **CHANGING AN `<details>` INTO AN ATOM RATCHETED THE UI-LINT BASELINE — `components::disclosure`.**
   Three surfaces had hand-rolled the same `<details>` + inline-styled `<summary>` (the QR scanner,
   the QR display, and now the connector form's Advanced section), which is how one affordance ends

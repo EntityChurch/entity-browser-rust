@@ -229,6 +229,27 @@ pub struct SavesUi {
     pub picked: Option<(String, Vec<u8>)>,
 }
 
+/// [`SavesUi::status`] as a [`crate::monitor::save_ack::NoticeSlot`].
+struct SavesNotice {
+    ui: std::rc::Rc<std::cell::RefCell<SavesUi>>,
+    dirty: crate::window_watch::DirtyFlag,
+}
+
+impl crate::monitor::save_ack::NoticeSlot for SavesNotice {
+    fn key(&self) -> usize {
+        std::rc::Rc::as_ptr(&self.ui) as *const () as usize
+    }
+
+    fn current(&self) -> Option<String> {
+        Some(self.ui.borrow().status.clone())
+    }
+
+    fn show(&self, text: String, _is_error: bool) {
+        self.ui.borrow_mut().status = text;
+        self.dirty.mark();
+    }
+}
+
 /// Split a selection into `(set, id)`, **with any `@{publisher}` stripped**.
 /// Returns `None` for `""` (the grid).
 ///
@@ -1171,9 +1192,6 @@ pub struct AppWindow {
     /// ⭐ `B-146` §6 — what the search box holds. Session-only
     /// ([`SEARCH_EVENT`]).
     search: std::cell::RefCell<String>,
-    /// The last event was a keystroke in the search box, so the rebuild it
-    /// causes hands the box its focus back (Files' rule).
-    searching: std::cell::Cell<bool>,
     /// ⭐ `B-146` §5 — the `maturity:debug` apps are listed. Off by default.
     show_debug: std::cell::Cell<bool>,
 }
@@ -1203,7 +1221,6 @@ impl AppWindow {
             running: std::cell::RefCell::new(None),
             running_key: std::cell::RefCell::new(None),
             search: std::cell::RefCell::new(String::new()),
-            searching: std::cell::Cell::new(false),
             show_debug: std::cell::Cell::new(false),
         }
     }
@@ -1249,20 +1266,31 @@ impl AppWindow {
         self.watch.mark_dirty();
     }
 
+    /// The saves status line, where a save's outcome lands once it is on disk.
+    fn saves_notice(&self) -> SavesNotice {
+        SavesNotice {
+            ui: self.saves_ui.clone(),
+            dirty: self.watch.flag(),
+        }
+    }
+
     /// Snapshot the live save under a fresh timestamp (`saves::backup_live`).
     fn backup_save(&self, peers: &Peers, key: &str) {
         let Some(writer) = peers.writer_handle_for(&self.peer_id) else {
             return;
         };
         use crate::apps::saves::BackupOutcome;
+        let app = self.app_display_name(peers, key);
+        let say_copied = self.copied_then_saved(peers, crate::i18n::t("saves.backed_up", &[("app", &app)]), &app);
         // Unchanged is said rather than silently doing nothing, which reads as a
         // dead button.
-        let msg = match crate::apps::saves::backup_live(peers, &writer, &self.peer_id, key, now_ms()) {
-            BackupOutcome::BackedUp => "saves.backed_up",
+        let msg = match crate::apps::saves::backup_live(peers, &writer, &self.peer_id, key, now_ms(), say_copied) {
+            // Said by the copy, once it exists and is on disk.
+            BackupOutcome::BackedUp => return,
             BackupOutcome::Unchanged => "saves.unchanged",
             BackupOutcome::NoSave => "saves.err_no_save",
         };
-        self.say(crate::i18n::t(msg, &[("app", &self.app_display_name(peers, key))]));
+        self.say(crate::i18n::t(msg, &[("app", &app)]));
     }
 
     /// Copy a snapshot back over the live save (`saves::restore_backup`).
@@ -1273,12 +1301,54 @@ impl AppWindow {
         // The backup list is rendered from the tree it lives in, so a missing
         // backup is reachable only if it went away between paint and click — the
         // same sentence as a missing save.
-        let msg = if crate::apps::saves::restore_backup(peers, &writer, &self.peer_id, key, stamp) {
-            "saves.restored"
-        } else {
-            "saves.err_no_save"
-        };
-        self.say(crate::i18n::t(msg, &[("app", &self.app_display_name(peers, key))]));
+        let app = self.app_display_name(peers, key);
+        let say_copied = self.copied_then_saved(peers, crate::i18n::t("saves.restored", &[("app", &app)]), &app);
+        if !crate::apps::saves::restore_backup(peers, &writer, &self.peer_id, key, stamp, say_copied) {
+            self.say(crate::i18n::t("saves.err_no_save", &[("app", &app)]));
+        }
+    }
+
+    /// What a spawned copy calls when it is done: `saved` once the copy is on
+    /// disk (`DESIGN-2026-11-16-b` §1b), *no save* if there was nothing, and
+    /// *could not be read* if there was and it could not.
+    fn copied_then_saved(
+        &self,
+        peers: &Peers,
+        saved: String,
+        app: &str,
+    ) -> impl FnOnce(crate::writer_handle::Copied) + 'static {
+        let written = peers.written_so_far(&self.peer_id);
+        let slot = self.saves_notice();
+        let app = app.to_string();
+        move |copied| match copied {
+            crate::writer_handle::Copied::Done => crate::monitor::save_ack::acknowledge(written.again(), saved, slot),
+            crate::writer_handle::Copied::Nothing => crate::monitor::save_ack::NoticeSlot::show(
+                &slot,
+                crate::i18n::t("saves.err_no_save", &[("app", &app)]),
+                true,
+            ),
+            crate::writer_handle::Copied::Unreadable => crate::monitor::save_ack::NoticeSlot::show(
+                &slot,
+                crate::i18n::t("saves.err_unreadable", &[("app", &app)]),
+                true,
+            ),
+        }
+    }
+
+    /// What an import calls once it is settled: its sentence, once on disk —
+    /// or, when `said` answers `(text, true)`, a refusal that wrote nothing,
+    /// shown as an error now rather than waited on.
+    fn imported_then_saved<O>(
+        &self,
+        peers: &Peers,
+        said: impl FnOnce(O) -> (String, bool) + 'static,
+    ) -> impl FnOnce(O) + 'static {
+        let written = peers.written_so_far(&self.peer_id);
+        let slot = self.saves_notice();
+        move |outcome| match said(outcome) {
+            (text, true) => crate::monitor::save_ack::NoticeSlot::show(&slot, text, true),
+            (text, false) => crate::monitor::save_ack::acknowledge(written.again(), text, slot),
+        }
     }
 
     /// Forget a snapshot, and reclaim its bytes if nothing else binds them.
@@ -1286,8 +1356,13 @@ impl AppWindow {
         let Some(writer) = peers.writer_handle_for(&self.peer_id) else {
             return;
         };
+        let mark = peers.written_so_far(&self.peer_id);
         crate::apps::saves::drop_backup(peers, &writer, &self.peer_id, key, stamp);
-        self.say(crate::i18n::t("saves.backup_dropped", &[]));
+        crate::monitor::save_ack::acknowledge(
+            mark.again(),
+            crate::i18n::t("saves.backup_dropped", &[]),
+            self.saves_notice(),
+        );
     }
 
     /// The display name the catalogs give an app, else its id. Advisory — it
@@ -1314,7 +1389,7 @@ impl AppWindow {
         // Read with an await (`saves::bundle_at`): a large save is on disk.
         crate::writer_handle::run_local(async move {
             let said = match crate::apps::saves::bundle_at(&writer, &me, &key, stamp, &name, now_ms()).await {
-                Some(bundle) => {
+                Ok(Some(bundle)) => {
                     let file = bundle.file_name();
                     #[cfg(target_arch = "wasm32")]
                     let result = crate::ops::download::save_bytes(&file, &bundle.to_bytes());
@@ -1325,7 +1400,8 @@ impl AppWindow {
                         Err(why) => crate::i18n::t("filetransfer.save_failed", &[("name", &file), ("why", &why)]),
                     }
                 }
-                None => crate::i18n::t("saves.err_no_save", &[("app", &value)]),
+                Ok(None) => crate::i18n::t("saves.err_no_save", &[("app", &value)]),
+                Err(_) => crate::i18n::t("saves.err_unreadable", &[("app", &value)]),
             };
             ui.borrow_mut().status = said;
             dirty.mark();
@@ -1346,8 +1422,11 @@ impl AppWindow {
             &bytes,
             |id| publishers_of_id(peers, &me, id),
             now_ms(),
+            self.imported_then_saved(peers, |o: crate::apps::saves::FileImport| (o.message(), o.is_error())),
         );
-        self.say(outcome.message());
+        if outcome.is_error() {
+            self.say(outcome.message());
+        }
     }
 
     /// Offer this save to the chosen peer, who pulls it.
@@ -1397,8 +1476,9 @@ impl AppWindow {
             // Read with an await (`saves::bundle_at`): a large save is on disk,
             // and a synchronous read of it said "no save" (`B-153`).
             let said = match crate::apps::saves::bundle_at(&writer, &me, &key, None, &app_name, now_ms()).await {
-                None => crate::i18n::t("saves.err_no_save", &[("app", &key)]),
-                Some(bundle) => {
+                Ok(None) => crate::i18n::t("saves.err_no_save", &[("app", &key)]),
+                Err(_) => crate::i18n::t("saves.err_unreadable", &[("app", &key)]),
+                Ok(Some(bundle)) => {
                     let name = bundle.file_name();
                     match crate::file_offer::offer_file(&dispatch, &name, &bundle.to_bytes()).await {
                         Ok(_) => crate::i18n::t("saves.offered", &[("app", &bundle.app_name)]),
@@ -1492,12 +1572,27 @@ impl AppWindow {
             return;
         };
         let held = if bundle.key.is_empty() { publishers_of_id(peers, &self.peer_id, &bundle.id) } else { Vec::new() };
-        let msg = match crate::apps::saves::import_bundle(peers, &writer, &self.peer_id, &bundle, &held, now_ms()) {
-            crate::apps::saves::ImportOutcome::ImportedReplacing => "saves.imported_replacing",
-            crate::apps::saves::ImportOutcome::Imported => "saves.imported",
-            crate::apps::saves::ImportOutcome::Unattributed => "saves.import_unattributed",
+        let app = bundle.app_name.clone();
+        let said = move |o: crate::apps::saves::ImportOutcome| {
+            let msg = match o {
+                crate::apps::saves::ImportOutcome::ImportedReplacing => "saves.imported_replacing",
+                crate::apps::saves::ImportOutcome::Imported => "saves.imported",
+                crate::apps::saves::ImportOutcome::Unattributed => "saves.import_unattributed",
+                crate::apps::saves::ImportOutcome::NotImportedUnreadable => "saves.import_kept_unreadable",
+            };
+            crate::i18n::t(msg, &[("app", &app)])
         };
-        self.say(crate::i18n::t(msg, &[("app", &bundle.app_name)]));
+        let on_disk = self.imported_then_saved(peers, {
+            let said = said.clone();
+            move |o: crate::apps::saves::ImportOutcome| {
+                let refused = o == crate::apps::saves::ImportOutcome::NotImportedUnreadable;
+                (said(o), refused)
+            }
+        });
+        let outcome = crate::apps::saves::import_bundle(peers, &writer, &self.peer_id, &bundle, &held, now_ms(), on_disk);
+        if outcome == crate::apps::saves::ImportOutcome::Unattributed {
+            self.say(said(outcome));
+        }
     }
 
     /// Assemble and draw the Saves panel.
@@ -2244,8 +2339,9 @@ impl AppWindow {
     }
 
     /// What the player needs from the **deployed** shape — today's path
-    /// unchanged. `None` = the bundle is not here yet (a fetch was just kicked),
-    /// which renders the grid.
+    /// unchanged. `Ok(None)` = the bundle is not here yet (a fetch was just
+    /// kicked), which renders the grid. `Err` = the bundle is held and could not
+    /// be read (`B-153` M9): an answer, never a grid shown for good.
     #[cfg(target_arch = "wasm32")]
     fn deployed_runnable(
         &self,
@@ -2253,7 +2349,7 @@ impl AppWindow {
         app: &crate::apps::launcher::LauncherApp,
         entry: &AppEntry,
         vocabulary: crate::app_reach::CatalogVocabulary,
-    ) -> Option<Runnable> {
+    ) -> Result<Option<Runnable>, String> {
         // **The bundle is refreshed once per window-open, NOT "only when
         // absent".** That gate is the defect that wedged every returning
         // visitor: a profile ran the app code it first downloaded, forever,
@@ -2278,15 +2374,18 @@ impl AppWindow {
         // synchronous read of it is `None`, so the app sat on the grid for good
         // (`B-153`). Warmed off the render; the window is dirtied when it lands.
         let dirty = self.watch.flag();
-        let bundle = crate::writer_handle::entity_for_render(
+        let bundle = match crate::writer_handle::read_for_render(
             peers,
             &self.peer_id,
             &paths::bundle_path(&app.publisher, app.set, &app.id),
             &self.warm,
             move || dirty.mark(),
-        )
-        .map(|e| AppBundle::from_entity(&e))?;
-        Some(Runnable {
+        ) {
+            crate::writer_handle::ForRender::Ready(e) => AppBundle::from_entity(&e),
+            crate::writer_handle::ForRender::Unreadable => return Err(crate::i18n::t("state.unreadable", &[])),
+            crate::writer_handle::ForRender::Loading | crate::writer_handle::ForRender::Absent => return Ok(None),
+        };
+        Ok(Some(Runnable {
             html: bundle.html,
             size: entry.size,
             // What the catalog declared, which today is also what is granted
@@ -2341,7 +2440,7 @@ impl AppWindow {
             }),
             workspace: entry.workspace,
             fs: entry.fs,
-        })
+        }))
     }
 
     /// What the player needs from a **§2.1 release** — `B-62` increment 6b.
@@ -2401,6 +2500,11 @@ impl AppWindow {
         // answers *not held* (B-153 P2c). The grid shows until it lands and the
         // window is marked dirty. Not held at all: the arms below decide.
         let payload = release_view.release.payload;
+        // ⛔ `B-153` M9: a payload held and NOT readable is an answer, not a wait —
+        // the grid shown for good was the old *loading*.
+        if self.warm.failed(&payload) {
+            return Err(crate::i18n::t("state.unreadable", &[]));
+        }
         let html = match self.warm.get(&payload) {
             Some(closure) => release_view.html_from(crate::writer_handle::closure_lookup(&closure)),
             None => {
@@ -3004,7 +3108,6 @@ impl WindowView for AppWindow {
         let Action::WindowEvent { event, value, .. } = action else {
             return;
         };
-        self.searching.set(event == SEARCH_EVENT);
         match event.as_str() {
             // -- session-only narrowing (`B-146`): no view-state write ---------
             SEARCH_EVENT => {
@@ -3395,10 +3498,7 @@ impl WindowView for AppWindow {
                     publishers: &publisher_chips,
                     publisher_filter,
                     // No box over a list with nothing in it to search.
-                    search: any_listed.then_some(crate::dom::games::SearchBox {
-                        query: &query,
-                        typing: self.searching.get(),
-                    }),
+                    search: any_listed.then_some(crate::dom::games::SearchBox { query: &query }),
                     debug: (narrowing.debug > 0).then_some(crate::dom::games::DebugToggle {
                         shown: self.show_debug.get(),
                         count: narrowing.debug,
@@ -3436,22 +3536,16 @@ impl WindowView for AppWindow {
             crate::apps::launcher::AppPin::Deployed(entry, vocabulary) => {
                 self.deployed_runnable(peers, app, entry, *vocabulary)
             }
-            crate::apps::launcher::AppPin::Release(hash) => {
-                match self.release_runnable(peers, app, *hash) {
-                    Ok(r) => r,
-                    // ⛔ An ANSWER, not a wait — R4, APP-12, R2 and R1 all land
-                    // here, with the reason and the way back.
-                    Err(why) => {
-                        crate::dom::games::render_refusal(
-                            container,
-                            ctx,
-                            &grid_title,
-                            &app.name,
-                            &why,
-                        );
-                        return;
-                    }
-                }
+            crate::apps::launcher::AppPin::Release(hash) => self.release_runnable(peers, app, *hash),
+        };
+        let runnable = match runnable {
+            Ok(r) => r,
+            // ⛔ An ANSWER, not a wait — R4, APP-12, R2 and R1 all land here, with
+            // the reason and the way back; and since `B-153` M9 a held bundle or
+            // payload that could not be read.
+            Err(why) => {
+                crate::dom::games::render_refusal(container, ctx, &grid_title, &app.name, &why);
+                return;
             }
         };
         let Some(runnable) = runnable else {
@@ -3469,20 +3563,36 @@ impl WindowView for AppWindow {
         let state_key = app.state_key();
         let save_path = crate::app_paths::app_save_path(crate::app_paths::APP_ID, &self.peer_id, &state_key);
         let dirty = self.watch.flag();
-        let save_ent = crate::writer_handle::entity_for_render(
+        let save_ent = match crate::writer_handle::read_for_render(
             peers,
             &self.peer_id,
             &save_path,
             &self.warm,
             move || dirty.mark(),
-        );
-        // ⛔⛔ A save that is HELD and not yet read is not an empty save. Launching
-        // with an empty state here is how a large save was lost: the app's first
-        // save wrote over it (`B-153`). Wait for it: the grid shows until it lands.
-        if save_ent.is_none() && peers.has_entity(&self.peer_id, &save_path) {
-            grid();
-            return;
-        }
+        ) {
+            crate::writer_handle::ForRender::Ready(e) => Some(e),
+            crate::writer_handle::ForRender::Absent => None,
+            // ⛔⛔ A save that is HELD and not yet read is not an empty save.
+            // Launching with an empty state here is how a large save was lost:
+            // the app's first save wrote over it (`B-153`). Wait for it: the grid
+            // shows until it lands.
+            crate::writer_handle::ForRender::Loading => {
+                grid();
+                return;
+            }
+            // …and one that could not be read is said, never launched over
+            // (`B-153` M9): the app would start empty and save over it.
+            crate::writer_handle::ForRender::Unreadable => {
+                crate::dom::games::render_refusal(
+                    container,
+                    ctx,
+                    &grid_title,
+                    &app.name,
+                    &crate::i18n::t("state.unreadable", &[]),
+                );
+                return;
+            }
+        };
         let init_save_hash = save_ent.as_ref().map(|e| e.content_hash);
         let init_state = save_ent
             .map(|e| AppSave::from_entity(&e).state)
