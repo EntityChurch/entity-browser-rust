@@ -58,8 +58,24 @@
 # Usage:
 #   core-pin.sh --resolve   → print the full sha CORE_RUST_REF names (no I/O)
 #   core-pin.sh --ensure    → materialize if needed; print the host path
-#   core-pin.sh --prune     → remove every materialized pin
+#   core-pin.sh --prune     → remove every materialized pin SOURCE (~13 MB each)
+#   core-pin.sh --prune-builds [--yes]
+#                           → the OTHER half: the per-pin BUILD dirs in our tree
+#                             (`<TARGET_DIR>-pin-<sha7>`, ~23 GB each). Dry run
+#                             unless `--yes`. Keeps the pin CORE_RUST_REF names.
 #   core-pin.sh             → say what is pinned and what is on disk
+#
+# ⛔ WHY `--prune-builds` EXISTS, measured 2026-11-03. `--prune` empties the
+# source cache and prints *"removed N materialized pin(s)"* — which reads as
+# *the pins are reclaimed* while the expensive half is untouched and invisible
+# to it. Each pin also owns `target-pin-<sha7>`, `src-tauri/target-pin-<sha7>`
+# and `target-publish-pin-<sha7>` **inside this tree**, because
+# `CARGO_TARGET = $(TARGET_DIR)$(CORE_PIN_SUFFIX)` (Makefile:241) gives every
+# pin its own cargo target root — which is the whole point: it is what keeps
+# two pins' artifacts from overwriting each other. Nothing ever collected them.
+# **Thirteen retired pins held 86 GB on this box** while `--prune`'s accounting
+# said the pins were 13 MB apiece. A cleanup command that reports success over
+# the cheap half of what it names is worse than no command.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -72,6 +88,13 @@ sibling="$(cd "$root/.." 2>/dev/null && pwd)/entity-core-rust"
 pin_root="${CORE_PIN_ROOT:-${XDG_CACHE_HOME:-$HOME/.cache}/entity-browser-core-pin}"
 
 say() { printf '%s\n' "$1" >&2; }
+
+# KiB → a unit a person reads. Integer GB alone reports a 424 MB reclaim as
+# "0 GB", which is a true number that reads as "nothing to do".
+human() {
+    if [ "$1" -ge 1048576 ]; then printf '%s GB' "$(( $1 / 1048576 ))"
+    else printf '%s MB' "$(( $1 / 1024 ))"; fi
+}
 
 resolve() {
     local ref="${CORE_RUST_REF:-}" sha
@@ -136,7 +159,56 @@ case "${1:-}" in
     fi
     n=$(find "$pin_root" -mindepth 1 -maxdepth 1 -type d | wc -l)
     rm -rf "$pin_root"
-    say "core-pin: removed $n materialized pin(s)."
+    say "core-pin: removed $n materialized pin SOURCE export(s) (~13 MB each)."
+    # Say what this did NOT do, in the same breath. The old message stopped at
+    # the line above and was read as "the pins are gone" for eight weeks.
+    if find "$root" -maxdepth 2 -type d -name '*-pin-*' 2>/dev/null | grep -q .; then
+        say "core-pin: ⚠ the per-pin BUILD dirs in this tree are UNTOUCHED and are the"
+        say "          expensive half (~23 GB each). Run: core-pin.sh --prune-builds"
+    fi
+    ;;
+
+--prune-builds)
+    # A pin build dir is `<TARGET_DIR>-pin-<sha7>`; TARGET_DIR is `target` by
+    # default and is relocated per-target (`target-publish`, src-tauri's own),
+    # so match the SUFFIX rather than enumerating the roots. Depth 2 covers the
+    # repo root and `src-tauri/`, which is every place the Makefile puts one.
+    keep=""
+    if [ -n "${CORE_RUST_REF:-}" ]; then
+        if sha=$(resolve); then
+            keep="-pin-${sha:0:7}"
+            say "core-pin: keeping $keep (CORE_RUST_REF=$CORE_RUST_REF)"
+        else
+            say "core-pin: REFUSED — CORE_RUST_REF is set and does not resolve."
+            say "          Refusing to choose what to keep from an unresolvable ref."
+            exit 1
+        fi
+    else
+        say "core-pin: ⚠ CORE_RUST_REF is not set, so NOTHING is kept as current."
+        say "          Set it to the pin your measurements are quoted at before --yes."
+    fi
+    found=0 total_kb=0
+    while IFS= read -r d; do
+        rel="${d#"$root"/}"
+        case "$d" in *"$keep") [ -n "$keep" ] && { say "  keep    $rel"; continue; } ;; esac
+        kb=$(du -sk "$d" 2>/dev/null | cut -f1)
+        total_kb=$((total_kb + kb))
+        found=$((found + 1))
+        if [ "${2:-}" = "--yes" ]; then
+            rm -rf "$d"
+            say "  removed $rel  $(( kb / 1024 )) MB"
+        else
+            say "  would remove $rel  $(( kb / 1024 )) MB"
+        fi
+    done < <(find "$root" -maxdepth 2 -type d -name '*-pin-*' 2>/dev/null | sort)
+    if [ "$found" -eq 0 ]; then
+        say "core-pin: no retired pin build dirs."
+    elif [ "${2:-}" = "--yes" ]; then
+        say "core-pin: removed $found retired pin build dir(s), $(human "$total_kb")."
+    else
+        say "core-pin: $found retired pin build dir(s), $(human "$total_kb") — DRY RUN."
+        say "          Re-run with --prune-builds --yes to remove them."
+    fi
     ;;
 
 "")
@@ -157,7 +229,7 @@ case "${1:-}" in
     ;;
 
 *)
-    say "usage: core-pin.sh [--resolve|--ensure|--prune]"
+    say "usage: core-pin.sh [--resolve|--ensure|--prune|--prune-builds [--yes]]"
     exit 2
     ;;
 esac

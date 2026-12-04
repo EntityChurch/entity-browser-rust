@@ -3868,6 +3868,34 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
 
 ## Apps & embedded programs
 
+- ⛔⛔ **THE APP FLOOR PINS THE PAYLOAD'S SCRIPTS BY HASH NOW (2026-11-03, `B-71`), AND THREE THINGS
+  BREAK IF YOU FORGET IT.** `script-src` is no longer a constant — `app_reach::csp_for` takes a
+  [`ScriptSources`] shape and `policed_document` computes the hashes from the bundle it is about to
+  hand the frame (`src/script_pin.rs`). The rule came from
+  `PROPOSAL-APP-CONVENTION-APPLICATION` DRAFT 3 **amendment 1**: `eval` is *any* script source that
+  runs code the release does not contain, so unpinned `'unsafe-inline'` and a `blob:` script source
+  **were** the `eval` capability (`AP73`).
+  1. **The hashes and the document must come from the same value.** A policy pinned to a different
+     document refuses every script in it — a blank app, no console error a person will see. That is
+     why one function holds both halves; do not compute a policy anywhere a payload is not in hand.
+  2. ⚠ **A hash and `'unsafe-inline'` cannot be combined** — a `script-src` containing any hash
+     makes `'unsafe-inline'` inert in every engine. So the two shapes are *alternatives*: a release
+     that declares `eval` gets the unpinned shape **instead of** pinning, never beside it.
+  3. ⛔ **A pinned policy governs documents the payload GENERATES.** A nested `about:srcdoc` child
+     inherits the embedder's policy and its scripts are not in the hash list, so they do not run —
+     measured in both engines (the probe's S1 vs S8 `nested-srcdoc` arms). `iade` is the only
+     bundle in the corpus that does this and it declares `x-eval`, so it gets the unpinned shape.
+     **A publisher that builds documents with scripts declares `eval`.**
+  ⇒ Reading a live deployment: `tools/e2e/apps-sweep/probe.py --caps` prints a `scr:` line per
+  intersecting policy with the hash count — *"28 hash(es), unpinned ['blob:']"* is the legacy
+  cutover working, *"0 hash(es), unpinned ['unsafe-inline','blob:']"* is a release that declared
+  `eval`, and *"0 hash(es), nothing unpinned"* is an app whose own scripts cannot run.
+  ⏳ The deployed corpus runs the **dated cutover** shape (pinned + `blob:`, because 27 of 52
+  bundles load the SDK recorder worklet from a `blob:` URL and a legacy `app/app-catalog` entry
+  cannot declare it), so **the floor still provides `eval` on that path** and
+  `ScriptSources::provides_eval()` is the predicate that says so. `A-111` is the open spec question
+  (`addModule` takes a URL; an opaque origin has no `'self'`).
+
 - ⛔⛔ **DENY IS THE DEFAULT REACH AND NOTHING ON ANY SURFACE SAYS SO, SO AN UNDECLARED APP IS
   INDISTINGUISHABLE FROM A BROKEN ONE (measured 2026-11-02, `B-55`).** `app_reach` grants an app
   only what its catalog entry declares, and `Reach::DENY` — no `connect`, no `image`, no `media` —

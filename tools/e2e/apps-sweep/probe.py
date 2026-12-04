@@ -225,10 +225,20 @@ PROBE_ORIGINS = {
 # in the summary so the gap is visible rather than inferred.
 ALIASES = {"llm-chat": ["ai chat"]}
 
-# Read the policy that actually governs this document, and say what network it
-# leaves open. `data:`/`blob:` are the app FLOOR and are not network, so a grant
-# is what remains after they are removed — which is the difference between
-# "deny" and "deny-looking".
+# Read the policy that actually governs this document, and say what it leaves
+# open — on **both axes**.
+#
+# *Network:* `data:`/`blob:` are the app FLOOR and are not network, so a grant
+# is what remains after they are removed — the difference between "deny" and
+# "deny-looking".
+#
+# ⭐ *Code:* added 2026-11-03, when `eval`, `wasm` and `worker` stopped being
+# ambient and became per-release declarations (`PROPOSAL-APP-CONVENTION-APPLICATION`
+# DRAFT 3 §5.1, R5). Before that the three were in every policy and reading
+# them told you nothing; now **this is the only instrument that can say whether
+# the app running in front of a person got the capability it needs**, and 14 of
+# the 52 corpus apps need one. A worker app whose `worker-src` reads `'none'`
+# renders a perfectly good shell and then does nothing — `els` cannot see it.
 GRANT = """
 const out = {};
 for (const m of document.querySelectorAll('meta[http-equiv="Content-Security-Policy"]')) {
@@ -236,27 +246,79 @@ for (const m of document.querySelectorAll('meta[http-equiv="Content-Security-Pol
     const t = d.trim().split(/\\s+/).filter(Boolean);
     if (!t.length) continue;
     const kind = t[0];
-    if (!['connect-src', 'img-src', 'media-src'].includes(kind)) continue;
-    const net = t.slice(1).filter(s => s !== 'data:' && s !== 'blob:');
-    // Several policies intersect (ours + any the bundle ships). Report each.
-    (out[kind] = out[kind] || []).push(net.length ? net : ["(none)"]);
+    if (['connect-src', 'img-src', 'media-src'].includes(kind)) {
+      const net = t.slice(1).filter(s => s !== 'data:' && s !== 'blob:');
+      // Several policies intersect (ours + any the bundle ships). Report each.
+      (out[kind] = out[kind] || []).push(net.length ? net : ["(none)"]);
+    } else if (kind === 'script-src' || kind === 'worker-src') {
+      (out[kind] = out[kind] || []).push(t.slice(1));
+    }
   }
 }
 return out;
 """
 
-# A live request to a declared origin. Async: the verdict needs the outcome, and
-# the ELAPSED TIME is part of it — an instant TypeError is a CSP refusal, a slow
-# one is somebody's server.
-FETCH = """
-const url = arguments[0];
+# ⛔⛔ **A WEBDRIVER-INJECTED SCRIPT IS NOT GOVERNED BY THE DOCUMENT'S CSP, so a
+# driver-run capability probe measures the DRIVER** (measured 2026-11-03, and
+# the first cut of this arm shipped the wrong answer for two apps before the
+# contradiction gave it away).
+#
+# The evidence, which is why this is stated rather than assumed: `calculator`
+# ships its own lockdown policy whose `script-src` is a list of `sha256-…`
+# hashes with **no `'unsafe-eval'` and no `'wasm-unsafe-eval'`** — and a driver
+# `executeAsyncScript` calling `(0, eval)` and `WebAssembly.compile` inside it
+# reported **both working**. A capability that the document's policy cannot
+# permit cannot be working in the document.
+#
+# ⇒ **`eval` and `wasm` are read off the EFFECTIVE POLICY, not run.** The
+# `tools/e2e/csp-probe` arms that *do* run them are sound for the opposite
+# reason: there the probe source is injected **into the bundle**, so it is page
+# script under the page's policy.
+#
+# **`worker` is still run, and it is sound**: creating a `Worker` from a `blob:`
+# URL is a *document fetch* checked against `worker-src` whoever started it, so
+# the driver cannot smuggle it in. It is kept as the one live cross-check — and
+# it is the capability most likely to be silently revoked by an intersection.
+CODE_WORKER = """
 const done = arguments[arguments.length - 1];
-const t0 = Date.now();
-fetch(url, {method: 'GET'})
-  .then(r => done({ok: true, status: r.status, ms: Date.now() - t0}))
-  .catch(e => done({ok: false, err: (e && e.name) + ': ' + (e && e.message),
-                    ms: Date.now() - t0}));
+try {
+  const w = new Worker(URL.createObjectURL(new Blob(['self.postMessage(1)'],
+    {type: 'text/javascript'})));
+  w.onmessage = () => { done(true); w.terminate(); };
+  w.onerror = () => done(false);
+  setTimeout(() => done(false), 1500);
+} catch (e) { done(false); }
 """
+
+
+def effective(grant, directive, fallback="default-src"):
+    """Every policy's value for `directive`, following one fallback hop.
+
+    **CSP composes by INTERSECTION**: a document under two policies may do only
+    what both allow. In this corpus that is not hypothetical — **9 of the 52
+    apps ship their own lockdown `<meta>`** (`calculator`, `code-editor`,
+    `diagram`, `doc-converter`, `pdf-tools`, `photo-editor`, `slides`,
+    `spreadsheets`, `wordsmith`), with `connect-src 'none'` and
+    `worker-src 'none'` of their own. So "the host granted it" is not the
+    question a person cares about; "is it available" is.
+    """
+    vals = grant.get(directive) or []
+    if not vals:
+        vals = grant.get(fallback) or []
+    return vals
+
+
+def code_posture(grant):
+    """What the frame's policies, intersected, actually permit — per §5.1 word."""
+    scripts = effective(grant, "script-src")
+    workers = effective(grant, "worker-src") or effective(grant, "script-src")
+    allows = lambda vals, tok: bool(vals) and all(tok in v for v in vals)
+    return {
+        "eval": allows(scripts, "'unsafe-eval'"),
+        "wasm": allows(scripts, "'wasm-unsafe-eval'"),
+        "worker": allows(workers, "blob:"),
+    }
+
 
 # Ask the HOST for a folder, the way `sdk/hostext.js` `fs` does, and wait.
 # **Silence is the measurement.** A host that implements `x-fs` answers either
@@ -369,6 +431,7 @@ def main(argv):
                         if hit:
                             caps["origin"] = PROBE_ORIGINS[hit[0]]
                             caps["net"] = js_async(FETCH, [caps["origin"]])
+                        caps["worker_ran"] = js_async(CODE_WORKER)
                         caps["fs"] = js_async(FS_PICK)
                         inner["caps"] = caps
                     wd("POST", f"{base}/session/{sid}/frame/parent", {})
@@ -390,10 +453,39 @@ def main(argv):
                          f"BLOCKED after {net.get('ms')} ms — {net.get('err')}")
                     print(f"         net: {v}\n"
                           f"              connect-src grant={json.dumps(cs)[:90]}")
+                g = c.get("grant", {})
+                post = code_posture(g)
+                n_pol = len(g.get("script-src") or [])
+                ran = c.get("worker_ran")
+                print(
+                    "         code: "
+                    + " ".join(f"{k}={'yes' if post.get(k) else 'NO '}" for k in post)
+                    + f"   [{n_pol} policy(ies) intersecting]"
+                    + f"   worker RAN={ran}"
+                    + ("  ⚠ a worker ran that the policy does not permit"
+                       if ran and not post["worker"] else
+                       "  ⚠ the policy permits a worker and none ran"
+                       if post["worker"] and ran is False else "")
+                )
                 print(f"         fs : " + ("answered " + str(fs.get("type"))
                                            if fs.get("answered")
                                            else f"NO ANSWER in {fs.get('ms')} ms"
                                                 " — this host offers no x-fs"))
+                # ⭐ Is the HOST's own policy pinned (amendment 1), in the
+                # deployment a person is looking at? Added 2026-11-03 with the
+                # pinned floor: "the app rendered" proves the hashes matched,
+                # and this line says whether there were any — the difference
+                # between a floor that pins and one that fell back to unpinned
+                # inline without anybody noticing. The host's policy is the one
+                # carrying `data: blob:` in `img-src`; a bundle's own lockdown
+                # is reported beside it as a second row.
+                for k, srcs in enumerate(g.get("script-src") or []):
+                    pinned = [t for t in srcs if t.startswith("'sha256-")]
+                    unpinned = [t for t in srcs if t in ("'unsafe-inline'", "blob:")]
+                    print(f"         scr: policy#{k} {len(pinned)} hash(es)"
+                          + (f", unpinned {unpinned}" if unpinned else ", nothing unpinned")
+                          + (" ⚠ NO hashes and nothing unpinned — this document's own"
+                             " scripts cannot run" if not pinned and not unpinned else ""))
             js(BACK)
             time.sleep(1.5)
     finally:
@@ -417,6 +509,18 @@ def main(argv):
         netted = [(a, c["net"]) for a, c in caps if c.get("net") is not None]
         reached = [a for a, n in netted if n.get("ok")]
         answered = [a for a, c in caps if (c.get("fs") or {}).get("answered")]
+        # The code axis, per §5.1 word, read off the effective policy — and
+        # the live worker arm beside it, because a disagreement between the two
+        # is a finding either way.
+        posts = [(a, code_posture(c.get("grant", {}))) for a, c in caps]
+        for word in ("eval", "wasm", "worker"):
+            got = [a.split("  ")[0][:22] for a, pp in posts if pp.get(word)]
+            print(f"=== caps: the effective policy permits {word} in "
+                  f"{len(got)} / {len(posts)} probed app(s)"
+                  + (f" — {got}" if got and len(got) <= 16 else ""))
+        ran = [a for a, c in caps if c.get("worker_ran")]
+        print(f"=== caps: a blob worker actually RAN in {len(ran)} / {len(caps)} "
+              "(the one live arm a driver cannot smuggle past CSP)")
         print(f"=== caps: net {len(reached)} / {len(netted)} reached their declared "
               f"origin; x-fs answered for {len(answered)} / {len(caps)} apps asked")
         # Name what was NOT probed. A networked app the name match missed looks

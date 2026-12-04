@@ -90,6 +90,24 @@ pub enum ForeignArtifact {
     /// is fetched by content hash through [`ensure_content`], which cannot go
     /// stale. A republished bundle moves exactly this pointer.
     AppAssetIndex { peer: String, set: String, id: String, bundle: String },
+    /// `PROPOSAL-APP-CONVENTION-APPLICATION` §2.4's catalog — **the app
+    /// convention's one and only mutable pointer**, one per publisher at
+    /// `/{publisher}/app/application/catalog` (§3).
+    ///
+    /// ⭐ **The currency answer this enum exists to force: yes, and it is the
+    /// only one in the convention.** Everything else the app plane fetches is
+    /// named by a hash — a release lives at a path that *contains* its own hash
+    /// and is immutable under R2, its signature is keyed by that same hex, and
+    /// the payload is content-addressed. So one trigger per publisher covers
+    /// the whole subgraph, and ⛔ **a release deliberately has no variant
+    /// here** — see [`crate::apps::foreign`], which argues it and holds the
+    /// verification that replaces it.
+    ///
+    /// ⚠ **Not a second spelling of [`Self::AppCatalog`].** That one is the
+    /// deployed `app/app-catalog` under `/{peer}/apps/{set}/`, per set; this is
+    /// the convention's, per publisher, and the two coexist for exactly as long
+    /// as `apps::catalog::DUAL_READ_UNTIL`.
+    ApplicationCatalog { peer: String },
 }
 
 impl ForeignArtifact {
@@ -104,6 +122,11 @@ impl ForeignArtifact {
             Self::AppAssetIndex { peer, set, id, bundle } => {
                 http_poll::app_asset_index_bin_url(origin, peer, set, id, bundle)
             }
+            // §3's path, through the generic tree-key builder rather than a
+            // fifth hand-rolled join (C15).
+            Self::ApplicationCatalog { peer } => {
+                http_poll::tree_bin_url(origin, peer, crate::apps::foreign::CATALOG_KEY)
+            }
         }
     }
 
@@ -117,6 +140,7 @@ impl ForeignArtifact {
             Self::AppAssetIndex { peer, set, id, bundle } => {
                 crate::apps::paths::asset_index_path(peer, set, id, bundle)
             }
+            Self::ApplicationCatalog { peer } => crate::apps::catalog::catalog_path(peer),
         }
     }
 
@@ -130,7 +154,8 @@ impl ForeignArtifact {
             Self::Manifest { peer, .. }
             | Self::AppCatalog { peer, .. }
             | Self::AppBundle { peer, .. }
-            | Self::AppAssetIndex { peer, .. } => peer,
+            | Self::AppAssetIndex { peer, .. }
+            | Self::ApplicationCatalog { peer } => peer,
         }
     }
 
@@ -147,6 +172,9 @@ impl ForeignArtifact {
             Self::AppCatalog { set, .. } => set.clone(),
             Self::AppBundle { set, id, .. } => format!("{set}/{id}"),
             Self::AppAssetIndex { set, id, bundle, .. } => format!("{set}/{id}/assets/{bundle}"),
+            // No set segment: §2.4's catalog is per PUBLISHER, and the peer is
+            // already the ledger's join key.
+            Self::ApplicationCatalog { .. } => "app/application".to_string(),
         }
     }
 }

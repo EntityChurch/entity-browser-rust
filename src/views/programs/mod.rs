@@ -243,6 +243,16 @@ impl WindowView for ProgramsWindow {
             // match in `dom::games`). A compute program has no reach anyway:
             // §7 gives `compute-program` no network except host-provided ports.
             reach: crate::app_reach::Reach::DENY,
+            // Ignored for the same reason, and `NONE` is also the right value
+            // on the merits: a built-in compute program is our own payload and
+            // declares no code capability — `x-eval` is a THIRD-PARTY app's
+            // declaration, and nothing here reads one.
+            requires: crate::app_reach::Requires::NONE,
+            // Ignored for `Src` delivery too (there is no `<meta>` to pin
+            // anything in), and `Declared` is the right value on the merits:
+            // a built-in program is not a legacy catalog entry, so none of the
+            // dated cutover applies to it.
+            script_posture: crate::app_reach::ScriptPosture::Declared,
             delivery: crate::dom::games::AppDelivery::Src(format!(
                 "index.html?app-host={}",
                 program.key

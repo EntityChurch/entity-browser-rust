@@ -22,12 +22,49 @@ Needs a Selenium node — `make e2e-grid` stands up a correct one.
 
 | # | frame policy | page policy | what it establishes |
 |---|---|---|---|
-| S1 | derived from `Reach::DENY` | none | the default denies all three kinds, and the floor still runs the app |
+| S1 | the **pinned** floor (`Reach::DENY`, no capability, the frame's own scripts by hash) | none | the default denies all three kinds, **the payload's own script still runs**, and nothing can assemble code |
 | S2 | `connect` granted to origin B | none | a grant in one kind is that kind only (the draft's APP-5 / APP-6) |
 | S3 | `connect` granted to origin B | `connect-src 'none'` | **inheritance** — does the embedder's policy narrow the frame's? |
 | S4 | **none** | none | **the control** |
-| S5 | derived, report-only | none | is a measure-first posture available via `<meta>` at all? |
-| S6 | derived from `Reach::DENY` | **the desktop shell's own, read from `src-tauri/tauri.conf.json`** | ⭐ does the delivery we ship on the desktop revoke what the floor grants? |
+| S5 | the pinned floor, report-only | none | is a measure-first posture available via `<meta>` at all? |
+| S6 | the **widest** policy we emit (unpinned + every capability) | **the desktop shell's own, read from `src-tauri/tauri.conf.json`** | ⭐ does the delivery we ship on the desktop revoke what we grant? |
+| S7 | `connect` granted to origin B | the desktop shell's own | does a GRANT still reach its origin there? |
+| S8 | derived with **`Requires::eval`** granted (the unpinned shape) | none | ⭐ the CODE axis: is `eval` a real grant, and is it *only* that? |
+| S9 | the **legacy-catalog cutover** — pinned + `blob:` + `wasm` + `worker` | none | ⭐⭐ **the posture the live 52-app corpus runs under** |
+| S10 | the **old unpinned floor** (`'unsafe-inline' blob:`, nothing declared) | none | ⛔ **amendment 1's defect, measured**: `eval` refused by name, an assembled script admitted |
+
+## ⭐ The script axis, since `PROPOSAL-APP-CONVENTION-APPLICATION` DRAFT 3 amendment 1
+
+`eval` is **any** script source that runs code the release does not contain —
+`'unsafe-eval'`, unpinned `'unsafe-inline'`, or a `blob:`/`data:` script source
+— and *"the conformant floor admits the release's own scripts by hash"*. So
+every scenario's policy carries **the hashes of the frame document's own
+script**, computed by `script_hashes()` from the exact text the frame will
+carry. Three consequences for anyone reading a run:
+
+- `inline-script ran` is no longer a formality. It is the arm that says a real
+  engine accepts the digests this host computes (`src/script_pin.rs`, validated
+  against `entity-apps`' own `build.py` lockdown over 225 hashes).
+- **If the `script-src` splice is ever missed, every arm in that scenario reads
+  `missing`** — the pinned file carries `script-src 'none'`, deliberately, so a
+  forgotten substitution runs nothing instead of everything.
+- `worklet-blob` **inverted**: a `blob:` module is `eval`, so the floor refuses
+  it and the dated legacy cutover (S9) is what keeps the 27 recording bundles
+  working until a catalog entry can declare. `A-111` is the open question
+  underneath it — `addModule` takes a URL and an opaque origin has no `'self'`.
+
+**The code axis is read as a PAIR of arms per capability**, S1 against S8/S9: the
+same probe must be *blocked* under a release that declared nothing and *allowed*
+under one that declared it. One arm alone proves nothing — a grant that reads as
+one and denies in fact is this module's oldest failure mode, and so is a denial
+that was never enforced.
+
+**Two of the probes are read as QUESTIONS keyed on the violation event, not as
+checks:** a run-time `@font-face` with a `data:` src (`pdf-tools`' shape, which
+`AE-2` widened the floor for) and a **nested** sandboxed `srcdoc` frame
+(`iade`'s shape, which `frame-src 'none'` may refuse — `B-67`). For both, a
+load failure has two possible causes and only the engine's own
+`securitypolicyviolation` report tells them apart.
 
 **S6 exists because S3's answer was acted on in only one of our two
 deliveries.** S3 established that inheritance happens; the note recording it
@@ -64,6 +101,8 @@ another cause.
 """
 
 import argparse
+import base64
+import hashlib
 import http.server
 import json
 import os
@@ -121,6 +160,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._send(b'{"ok":true}', "application/json")
         if path == "/pixel.png":
             return self._send(PNG, "image/png")
+        if path == "/child.html":
+            # A nested frame's child that REPORTS ITSELF, for the frame-src
+            # control arm. ⚠ `onload` is not evidence a frame loaded: when CSP
+            # refuses a frame the engine puts `about:blank` in it and `onload`
+            # fires for THAT — measured here, where the first cut of the arm
+            # read 'allowed' for a frame the policy had blocked. A document
+            # that posts can only post if it ran.
+            return self._send(
+                b"<!doctype html><script>top.postMessage(JSON.stringify("
+                b'{"kind":"probe","data":{"probe":"nested-url","result":"allowed",'
+                b'"detail":"a URL child RAN"}}), \'*\');</script>',
+                "text/html",
+            )
         if path == "/tone.wav":
             # 44-byte WAV header + one sample of silence: enough for `canplay`.
             body = (
@@ -261,6 +313,115 @@ FRAME_PROBES = """
       .then(function (t) { say('fetch-blob', t === 'ok' ? 'allowed' : 'odd'); })
       .catch(function (e) { say('fetch-blob', 'blocked', String(e).slice(0, 70)); });
   } catch (e) { say('fetch-blob', 'blocked', 'threw: ' + String(e).slice(0, 60)); }
+
+  // ⭐⭐ **A script element the payload BUILDS FROM A STRING** — the construct
+  // `PROPOSAL-APP-CONVENTION-APPLICATION` DRAFT 3 **amendment 1** rules is
+  // `eval`: *"code the release ships is format; code a payload assembles is
+  // eval"*. Under an unpinned `'unsafe-inline'` policy it runs, and
+  // `'unsafe-eval'` is not needed for it — which is exactly why the floor we
+  // shipped until 2026-11-03 PROVIDED eval while refusing the token by name.
+  // Read as a pair against `eval-string`: under the old floor (S10) one is
+  // refused and the other is admitted, and they are the same capability.
+  try {
+    var inj = document.createElement('script');
+    inj.textContent = "window.__INJECTED__ = 1;";
+    document.head.appendChild(inj);
+    say('inline-injected', window.__INJECTED__ === 1 ? 'allowed' : 'blocked',
+        window.__INJECTED__ === 1 ? '' : 'the element was appended and did not run');
+  } catch (e) { say('inline-injected', 'blocked', 'threw: ' + String(e).slice(0, 60)); }
+
+  // The same capability by the other route the amendment names: a script
+  // element whose `src` is a blob of the payload's own bytes. `script-src
+  // blob:` governs it, which is the source the 27 recording bundles need for
+  // their worklet — so this arm is what says whether pinning the floor and
+  // keeping `blob:` are separable at all.
+  try {
+    var bs = document.createElement('script');
+    bs.src = URL.createObjectURL(new Blob(['window.__BLOBSCRIPT__ = 1;'],
+      {type: 'text/javascript'}));
+    bs.onload = function () {
+      say('script-blob', window.__BLOBSCRIPT__ === 1 ? 'allowed' : 'odd');
+    };
+    bs.onerror = function () { say('script-blob', 'blocked'); };
+    document.head.appendChild(bs);
+    setTimeout(function () {
+      if (window.__BLOBSCRIPT__ !== 1) say('script-blob-timeout', 'no-verdict');
+    }, 2000);
+  } catch (e) { say('script-blob', 'blocked', 'threw: ' + String(e).slice(0, 60)); }
+
+  // ── the CODE axis (`x-eval` → Requires::eval), both arms ──
+  // **The app's own spelling**, not a synthetic one: `iade` and `runner` both
+  // evaluate the person's typed line as `(0, eval)(String(code))` — indirect
+  // eval. Under the floor this must be BLOCKED (the denial is real) and under
+  // the eval grant it must be ALLOWED (the grant is real). A grant that reads
+  // as one and denies in fact is the failure mode this whole module is about.
+  try {
+    var ev = (0, eval)('1 + 1');
+    say('eval-string', ev === 2 ? 'allowed' : 'odd');
+  } catch (e) { say('eval-string', 'blocked', String(e.name || e).slice(0, 60)); }
+
+  // A `@font-face` whose `src` is a `data:` URL, built at run time and handed
+  // to `insertRule` — **`pdf-tools`' real shape** (vendored pdf.js does exactly
+  // this for a PDF's embedded fonts, 1/52 bundles). `font-src 'none'` denied
+  // it until 2026-11-03; `AE-2` widened the floor to the local schemes, and
+  // this is the arm that says whether the widening was needed and whether it
+  // works. ⚠ `document.fonts.load` resolves either way in some engines, so the
+  // verdict is the VIOLATION EVENT, not the promise — a `font-src` violation
+  // arriving is the direct evidence, and its absence is the grant holding.
+  try {
+    var st = document.createElement('style');
+    document.head.appendChild(st);
+    // A minimal valid WOFF is not needed: the directive is checked when the
+    // rule's src is FETCHED, which is what we are measuring.
+    st.sheet.insertRule("@font-face{font-family:probe;src:url(data:font/woff;base64,d09GRgABAAAAAAAQAAA=)}", 0);
+    var probeEl = document.createElement('span');
+    probeEl.style.font = '12px probe';
+    probeEl.textContent = 'x';
+    document.body.appendChild(probeEl);
+    document.fonts.load('12px probe').then(function () {
+      say('font-data', 'allowed');
+    }).catch(function (e) { say('font-data', 'blocked', String(e).slice(0, 60)); });
+  } catch (e) { say('font-data', 'blocked', 'threw: ' + String(e).slice(0, 60)); }
+
+  // ⭐ A NESTED sandboxed `srcdoc` frame — **`iade`'s real shape**, and the one
+  // thing in the corpus the floor's `frame-src 'none'` might refuse (`B-67`).
+  // IADE builds `createElement('iframe')` + `sandbox="allow-scripts"` +
+  // `srcdoc` to run the app being edited. Whether `frame-src` governs an
+  // `about:srcdoc` child at all is a fact about the engines, not about us, and
+  // guessing it decides whether landing `x-eval` actually makes IADE run.
+  // The child posts to `top`, because `parent` is this frame.
+  try {
+    var nf = document.createElement('iframe');
+    nf.setAttribute('sandbox', 'allow-scripts');
+    nf.onload = function () { say('nested-srcdoc-onload', 'fired'); };
+    document.body.appendChild(nf);
+    nf.srcdoc = '<!doctype html><script>top.postMessage(JSON.stringify('
+      + '{kind:"probe",data:{probe:"nested-srcdoc",result:"allowed",detail:"the child ran"}}'
+      + '), "*");<\\/script>';
+    setTimeout(function () { say('nested-srcdoc-timeout', 'no-verdict'); }, 2000);
+  } catch (e) { say('nested-srcdoc', 'blocked', 'threw: ' + String(e).slice(0, 60)); }
+
+  // ⭐⭐ **The control arm for the one above, and without it that probe proves
+  // nothing.** "No `frame-src` violation arrived" has two causes: the directive
+  // does not govern an `about:srcdoc` child, or this rig cannot observe a frame
+  // block at all. So load a nested frame from a real URL under the same
+  // `frame-src 'none'`: if THAT is blocked and reports the directive, the rig
+  // can see frame blocks, and the srcdoc result above is about the local scheme
+  // rather than about our instruments. Same rule as S4 for the whole run —
+  // *when a probe refuses, put something you already know is refused through
+  // the same call.*
+  // ⚠ The verdict is the CHILD POSTING, never `onload`: a frame the policy
+  // refuses gets `about:blank` and fires `onload` anyway. The first cut of this
+  // arm read 'allowed' off that, which would have made the srcdoc answer above
+  // look proven by an arm that proved nothing.
+  try {
+    var uf = document.createElement('iframe');
+    uf.setAttribute('sandbox', 'allow-scripts');
+    uf.onload = function () { say('nested-url-onload', 'fired (NOT evidence)'); };
+    document.body.appendChild(uf);
+    uf.src = url(C, '/child.html');
+    setTimeout(function () { say('nested-url-timeout', 'no-verdict'); }, 2000);
+  } catch (e) { say('nested-url', 'blocked', 'threw: ' + String(e).slice(0, 60)); }
 </script>
 """
 
@@ -288,9 +449,19 @@ PAGE = """<!doctype html>
 """
 
 
-def frame_doc(policy, b, c, report_only=False):
+def probes_text(b, c):
+    """The frame's script, with the run's origins in it.
+
+    One spelling, because the **hashes a pinned policy carries are a property of
+    this text** — a policy computed from a different substitution of it pins
+    nothing the frame contains and the frame simply never runs.
+    """
     probes = FRAME_PROBES.replace("__B__", b).replace("__C__", c)
-    probes = probes.replace("__PNGBYTES__", json.dumps(list(PNG)))
+    return probes.replace("__PNGBYTES__", json.dumps(list(PNG)))
+
+
+def frame_doc(policy, b, c, report_only=False):
+    probes = probes_text(b, c)
     tag = ""
     if policy:
         header = "Content-Security-Policy-Report-Only" if report_only else "Content-Security-Policy"
@@ -387,9 +558,13 @@ def run_scenario(base, sid, origin_a, scenario, pages, b, c):
 
 SCENARIOS = [
     {
+        # ⭐ Since amendment 1 this is the PINNED floor: the frame's own script
+        # by hash, and nothing else. `inline-script ran` is therefore no longer
+        # a formality — it is the arm that says a real engine accepts the hashes
+        # this host computes, which is what the whole corpus depends on.
         "id": "S1",
-        "name": "derived from Reach::DENY, no page policy",
-        "frame_policy": POLICY_DENY,
+        "name": "the PINNED floor (Reach::DENY, no capability, scripts by hash)",
+        "frame_policy": "pinned",
         "page_policy": "",
     },
     {
@@ -420,7 +595,7 @@ SCENARIOS = [
         # because the answer decides a shipping sequence.
         "id": "S5",
         "name": "report-only via <meta> — is an interim posture available at all?",
-        "frame_policy": POLICY_DENY,
+        "frame_policy": "pinned",
         "page_policy": "",
         "report_only": True,
     },
@@ -438,8 +613,15 @@ SCENARIOS = [
         # scenario carrying its own copy of the subject proves the copy, which
         # is this repo's most-repeated gate failure.
         "id": "S6",
-        "name": "the floor under THE DESKTOP SHELL's own page policy",
-        "frame_policy": POLICY_DENY,
+        "name": "the WIDEST policy we ship, under THE DESKTOP SHELL's own page policy",
+        # ⚠ The cutover policy, not `POLICY_DENY`: on 2026-11-03 the floor
+        # stopped granting `wasm` and `worker` (R5), and a scenario pinned to the
+        # narrow floor would have stopped asking the shell about them while the
+        # desktop went on revoking them for every app that gets them. **An
+        # intersection is measured from the widest arm.** Amendment 1 widened
+        # what "widest" means again: the unpinned shape, which is what an
+        # `eval` declaration buys — see `widest_policy`.
+        "frame_policy": "widest",
         "page_policy": None,  # filled from tauri.conf.json in main()
     },
     {
@@ -454,6 +636,46 @@ SCENARIOS = [
         "name": "a GRANTED origin under the desktop shell's page policy",
         "frame_policy": None,  # granted to B, filled in main()
         "page_policy": None,  # filled from tauri.conf.json in main()
+    },
+    {
+        # ⭐ The CODE axis, added 2026-11-03 with `AE-1`. Every scenario above
+        # varies the NETWORK grant; this one varies nothing else and adds the
+        # one token `Requires::eval` appends. Read it against S1: the same
+        # `eval-string` probe must be BLOCKED there and ALLOWED here, or the
+        # host is shipping a declaration that changes nothing.
+        #
+        # It matters more than a usual pair because the denial is the thing
+        # protecting the other 50 bundles: `'unsafe-eval'` is the token that
+        # would make the whole policy decorative if it were in the floor.
+        "id": "S8",
+        "name": "the eval capability GRANTED (x-eval), network unchanged",
+        "frame_policy": "eval",  # spliced in main()
+        "page_policy": "",
+    },
+    {
+        # ⭐ The other two words of §5.1's vocabulary, which were AMBIENT in the
+        # floor until 2026-11-03 and are now per-release (R5, APP-19). Read it
+        # against S1: the same `wasm-compile` and `worker-blob` probes must be
+        # BLOCKED there and ALLOWED here. It is also the posture the live corpus
+        # runs under while the catalog cannot declare them — so if this arm
+        # fails, 9 worker apps and 5 wasm apps are dark in production.
+        "id": "S9",
+        "name": "the LEGACY-CATALOG CUTOVER posture — what the live 52-app corpus runs under",
+        "frame_policy": "cutover",  # spliced in main()
+        "page_policy": "",
+    },
+    {
+        # ⛔⛔ **The floor this host shipped until 2026-11-03**, kept as a
+        # scenario because it is the measurement behind DRAFT 3 amendment 1:
+        # `eval-string` is REFUSED here and `inline-injected` is ADMITTED, and
+        # they are the same capability. The pair is the evidence that a host
+        # reporting `eval` off the absence of `'unsafe-eval'` reports a boundary
+        # it does not have — arch's ruling, measured in two engines rather than
+        # taken on the text.
+        "id": "S10",
+        "name": "the OLD unpinned floor — amendment 1's defect, measured",
+        "frame_policy": "old-floor",
+        "page_policy": "",
     },
 ]
 
@@ -474,12 +696,136 @@ def shell_page_policy():
         return json.load(f)["app"]["security"]["csp"]
 
 
-def granted_policy(origin_b):
+def granted_policy(origin_b, hashes):
     """`csp_for` with `connect` granted to one origin, spelled by splicing the
-    pinned DENY text — the same transformation the native gate asserts."""
+    pinned DENY text — the same transformation the native gate asserts.
+
+    ⚠ **On top of the script pinning**, not instead of it: a network scenario
+    whose frame cannot run its own script measures nothing, which is how a
+    missing `script-src` splice presents (every arm `missing`, including the
+    control's).
+    """
     needle = "connect-src data: blob:;"
     assert needle in POLICY_DENY, f"the pinned policy no longer contains {needle!r}"
-    return POLICY_DENY.replace(needle, f"connect-src data: blob: {origin_b};")
+    return pinned_policy(hashes).replace(needle, f"connect-src data: blob: {origin_b};")
+
+
+SCRIPT_DENY = "script-src 'none';"
+
+
+def script_hashes(html):
+    """The `'sha256-…'` sources for every inline `<script>` in `html`.
+
+    **The same rule as `src/script_pin.rs`**, re-implemented here because a
+    probe cannot call into Rust — raw text up to `</script`, read with the
+    stdlib tokenizer so a comment is a comment, LF-normalised, sorted and
+    deduplicated. `entity-apps`' `build.py` is a third implementation of it, and
+    the three agree over the built corpus (225 hashes; the Rust census is
+    `script_pin::tests::the_extraction_rule_agrees_with_the_publishers_own_policy_over_a_built_corpus`).
+    """
+    from html.parser import HTMLParser
+
+    class P(HTMLParser):
+        def __init__(self):
+            super().__init__(convert_charrefs=False)
+            self.bodies, self.cur = [], None
+
+        def handle_starttag(self, tag, attrs):
+            if tag == "script" and not dict(attrs).get("src"):
+                self.cur = []
+
+        def handle_endtag(self, tag):
+            if tag == "script" and self.cur is not None:
+                self.bodies.append("".join(self.cur))
+                self.cur = None
+
+        def handle_data(self, data):
+            if self.cur is not None:
+                self.cur.append(data)
+
+    p = P()
+    p.feed(html.replace("\r\n", "\n").replace("\r", "\n"))
+    p.close()
+    return sorted(
+        {
+            "'sha256-"
+            + base64.b64encode(hashlib.sha256(b.encode("utf-8")).digest()).decode()
+            + "'"
+            for b in p.bodies
+        }
+    )
+
+
+def pinned_policy(hashes):
+    """The floor, with the frame document's own scripts pinned by hash —
+    `ScriptSources::Pinned`, which is what a release that declared nothing gets
+    since amendment 1.
+
+    ⚠ **Every scenario needs this splice or its frame does not run at all**:
+    the pinned file carries `script-src 'none'` (the denial, so a forgotten
+    substitution runs nothing rather than everything), and the hashes are a
+    property of the document, which only the rig knows.
+    """
+    assert SCRIPT_DENY in POLICY_DENY, f"the pinned policy no longer contains {SCRIPT_DENY!r}"
+    return POLICY_DENY.replace(SCRIPT_DENY, "script-src " + " ".join(hashes) + ";")
+
+
+def old_floor_policy():
+    """⛔ **The floor this host shipped until 2026-11-03** — unpinned
+    `'unsafe-inline' blob:`, no capability declared.
+
+    It is a scenario rather than history because **it is the measurement behind
+    amendment 1**: under it `eval-string` is refused and `inline-injected` is
+    admitted, and those are the same capability. A host reporting `eval` off the
+    absence of `'unsafe-eval'` reports a boundary it does not have.
+    """
+    assert SCRIPT_DENY in POLICY_DENY
+    return POLICY_DENY.replace(SCRIPT_DENY, "script-src 'unsafe-inline' blob:;")
+
+
+def eval_policy():
+    """`csp_for` with the **eval** capability granted — the unpinned shape plus
+    the token, spelled by splicing the pinned DENY text (the same transformation
+    the native gate asserts).
+
+    The splice, not a hand-written policy: a scenario carrying its own copy of
+    the subject proves the copy.
+    """
+    assert SCRIPT_DENY in POLICY_DENY
+    return POLICY_DENY.replace(SCRIPT_DENY, "script-src 'unsafe-inline' blob: 'unsafe-eval';")
+
+
+def cutover_policy(hashes):
+    """`Requires::legacy_catalog_cutover` + `ScriptSources::legacy_catalog_cutover`
+    — **the policy the live 52-app corpus actually runs under.**
+
+    A legacy `app/app-catalog` entry can declare nothing, so the host reads
+    `wasm` and `worker` as declared and pins the payload's scripts **plus
+    `blob:`** (27 of 52 bundles load the SDK recorder worklet from one). It is
+    the arm that says whether the deployment still works after the floor moved.
+    """
+    assert SCRIPT_DENY in POLICY_DENY
+    return POLICY_DENY.replace(
+        SCRIPT_DENY, "script-src " + " ".join(hashes) + " blob: 'wasm-unsafe-eval';"
+    ).replace("worker-src 'none';", "worker-src blob:;")
+
+
+def widest_policy():
+    """**The widest policy this host can emit** — the unpinned shape (what an
+    `eval` declaration buys) with every capability token, worker included.
+
+    ⚠ This, not the floor, is what the DESKTOP SHELL scenario must be measured
+    against. *An intersection is measured from the widest arm*: a shell checked
+    against the pinned floor would stop asking about `'unsafe-inline'`, `blob:`,
+    `'wasm-unsafe-eval'` and `worker-src blob:` the day the floor narrowed, and
+    the desktop would go on revoking them for every declaring app with every
+    arm green. The same lesson added `wasm`+`worker` here on 2026-11-03; this is
+    its second instance, one axis over.
+    """
+    assert SCRIPT_DENY in POLICY_DENY
+    return POLICY_DENY.replace(
+        SCRIPT_DENY, "script-src 'unsafe-inline' blob: 'wasm-unsafe-eval' 'unsafe-eval';"
+    ).replace("worker-src 'none';", "worker-src blob:;")
 
 
 def main(argv):
@@ -500,15 +846,30 @@ def main(argv):
     servers = [serve(args.port_a, pages), serve(args.port_b), serve(args.port_c)]
     base = args.webdriver.rstrip("/")
 
+    # ⭐ The frame's own script hashes, from the exact text the frame will
+    # carry. Every pinned scenario needs them or its frame does not run at all.
+    hashes = script_hashes(probes_text(origin_b, origin_c))
+
     for s in SCENARIOS:
-        if s["frame_policy"] is None:
-            s["frame_policy"] = granted_policy(origin_b)
+        if s["frame_policy"] == "pinned":
+            s["frame_policy"] = pinned_policy(hashes)
+        elif s["frame_policy"] == "eval":
+            s["frame_policy"] = eval_policy()
+        elif s["frame_policy"] == "cutover":
+            s["frame_policy"] = cutover_policy(hashes)
+        elif s["frame_policy"] == "widest":
+            s["frame_policy"] = widest_policy()
+        elif s["frame_policy"] == "old-floor":
+            s["frame_policy"] = old_floor_policy()
+        elif s["frame_policy"] is None:
+            s["frame_policy"] = granted_policy(origin_b, hashes)
         if s["page_policy"] is None:
             s["page_policy"] = shell_page_policy()
 
     print(f">>> csp-probe: {args.browser} via {base}")
     print(f"    A(page)={origin_a}  B(granted)={origin_b}  C(ungranted)={origin_c}")
     print(f"    pinned DENY policy: {POLICY_DENY}")
+    print(f"    the frame's own script(s): {len(hashes)} hash(es), {hashes[0]}")
     sid = new_session(base, args.browser)
     results = {}
     try:
@@ -543,6 +904,23 @@ def verdict(results):
                 return p["result"]
         return "missing"
 
+    def blocked_by(sid, directive):
+        """Did the engine report a violation of `directive` in this scenario?
+
+        **The violation event is the direct evidence, and for two of the probes
+        it is the ONLY evidence that means anything.** A `@font-face` whose
+        bytes do not parse fails to load whether or not CSP allowed the fetch,
+        and a nested frame that never posts could have been blocked or could
+        have been slow. Reading the engine's own report of *which directive
+        did it* is what keeps those two apart — the same rule the module doc
+        states for a census: a failure is not a cause.
+        """
+        return [
+            v
+            for v in results.get(sid, {}).get("violations", [])
+            if directive in (v.get("directive") or "")
+        ]
+
     print("\n=== VERDICT")
     fails = []
 
@@ -560,11 +938,28 @@ def verdict(results):
         ("S1 default denies connect", r("S1", "fetch-C"), "blocked"),
         ("S1 default denies image", r("S1", "img-B"), "blocked"),
         ("S1 default denies media", r("S1", "media-B"), "blocked"),
-        ("S1 floor still runs the app", r("S1", "inline-script"), "ran"),
+        # ⭐⭐ THE arm of this run since amendment 1: the payload's own script,
+        # admitted by a hash THIS HOST computed, in a real engine. If it reds,
+        # the pinned floor serves blank apps — and the three implementations
+        # that agree on the digest offline all agree about the wrong thing.
+        ("S1 the PINNED floor still runs the payload's own script", r("S1", "inline-script"), "ran"),
         ("S1 floor keeps blob images", r("S1", "img-blob"), "allowed"),
-        ("S1 floor keeps wasm", r("S1", "wasm-compile"), "allowed"),
-        ("S1 floor keeps blob workers", r("S1", "worker-blob"), "allowed"),
-        ("S1 floor keeps blob audio worklets", r("S1", "worklet-blob"), "allowed"),
+        # ⭐ Amendment 1's class, both routes. A release that declared nothing
+        # may not assemble code: not from a string into a `<script>`, and not
+        # from a blob. These are the arms the OLD floor admitted (S10).
+        ("S1 the floor DENIES a script assembled from a string", r("S1", "inline-injected"), "blocked"),
+        ("S1 the floor DENIES a script loaded from a blob", r("S1", "script-blob"), "blocked"),
+        # ⛔ R5, 2026-11-03: these two were "floor keeps …" until §5.1 gave them
+        # a vocabulary. A release that declared nothing gets NEITHER, and S9 is
+        # the arm that says the declaration turns them back on.
+        ("S1 the floor DENIES wasm to a release that did not ask", r("S1", "wasm-compile"), "blocked"),
+        ("S1 the floor DENIES a blob worker", r("S1", "worker-blob"), "blocked"),
+        # ⚠ **This arm INVERTED on 2026-11-03** (amendment 1). A `blob:`
+        # AudioWorklet module is `script-src blob:`, which the amendment rules
+        # IS `eval` — so a release that declared nothing no longer gets it, and
+        # the 27 bundles that record keep it through the dated legacy cutover
+        # (S9) until the catalog can declare. `A-111` is the open question.
+        ("S1 the floor DENIES a blob AudioWorklet module", r("S1", "worklet-blob"), "blocked"),
         ("S1 floor keeps a fetch of own bytes", r("S1", "fetch-blob"), "allowed"),
         ("S2 a granted origin is reached", r("S2", "fetch-B"), "allowed"),
         ("S2 an ungranted origin is not", r("S2", "fetch-C"), "blocked"),
@@ -577,8 +972,11 @@ def verdict(results):
         # questions like S3 — the shell is ours.
         ("S6 the shell still runs the app at all", r("S6", "inline-script"), "ran"),
         ("S6 the shell keeps blob images", r("S6", "img-blob"), "allowed"),
-        ("S6 the shell keeps wasm", r("S6", "wasm-compile"), "allowed"),
-        ("S6 the shell keeps blob workers", r("S6", "worker-blob"), "allowed"),
+        # ⚠ S6 now runs the CUTOVER policy, which is what the live corpus gets.
+        # These two therefore still read "keeps": the frame grants them, and the
+        # question is only whether the shell takes them away again.
+        ("S6 the shell keeps wasm WHEN THE FRAME GRANTS IT", r("S6", "wasm-compile"), "allowed"),
+        ("S6 the shell keeps a blob worker WHEN THE FRAME GRANTS IT", r("S6", "worker-blob"), "allowed"),
         ("S6 the shell keeps blob audio worklets", r("S6", "worklet-blob"), "allowed"),
         ("S6 the shell keeps a fetch of own bytes", r("S6", "fetch-blob"), "allowed"),
         # …and it must still DENY what the floor denies. A repair that widened
@@ -587,6 +985,41 @@ def verdict(results):
         ("S6 the shell does not grant the network", r("S6", "fetch-C"), "blocked"),
         ("S7 a grant still reaches its origin on the desktop", r("S7", "fetch-B"), "allowed"),
         ("S7 and an ungranted origin still does not", r("S7", "fetch-C"), "blocked"),
+        # ⭐ The code axis, both arms. The DENIAL is the load-bearing one: it is
+        # what the other 50 bundles are protected by, and it is the assertion
+        # that would have to be deliberately deleted.
+        ("S1 the floor DENIES a runtime-string eval", r("S1", "eval-string"), "blocked"),
+        ("S8 a declared app (x-eval) MAY eval", r("S8", "eval-string"), "allowed"),
+        # …and the grant is the SHAPE, which is what amendment 1 says it is:
+        # a declaring release may also assemble a script and load one from a
+        # blob. Three arms for one capability, which is the point.
+        ("S8 a declared app MAY assemble a script", r("S8", "inline-injected"), "allowed"),
+        ("S8 a declared app MAY load a blob script", r("S8", "script-blob"), "allowed"),
+        ("S8 and the eval grant is not a network grant", r("S8", "fetch-C"), "blocked"),
+        # ⭐ S9 — the other two words, and the posture the live 52-app corpus
+        # runs under. If either of these reds, 9 worker apps and 5 wasm apps are
+        # dark in production, not in a hypothetical.
+        ("S9 a release requiring wasm MAY compile it", r("S9", "wasm-compile"), "allowed"),
+        ("S9 a release requiring worker MAY start one", r("S9", "worker-blob"), "allowed"),
+        ("S9 and neither is an eval grant", r("S9", "eval-string"), "blocked"),
+        ("S9 nor a network grant", r("S9", "fetch-C"), "blocked"),
+        # ⭐⭐ The cutover posture IS the production posture, so these four are
+        # the arms that say the live 52-app deployment still works after the
+        # floor moved: its own scripts run, its worklet loads (27 bundles
+        # record through one), and the half the pinning takes away — an
+        # assembled script — is gone.
+        ("S9 the live corpus's own scripts still run", r("S9", "inline-script"), "ran"),
+        ("S9 the cutover keeps the blob AudioWorklet module", r("S9", "worklet-blob"), "allowed"),
+        ("S9 and it still DENIES a script assembled from a string", r("S9", "inline-injected"), "blocked"),
+        # ⛔⛔ S10 — **the measurement behind amendment 1.** Under the floor
+        # this host shipped until 2026-11-03, the engine refuses `eval` and
+        # admits an assembled script. Same capability, two verdicts: the
+        # refusal was about a token, not a boundary. If the second arm ever
+        # reads 'blocked' then this scenario has stopped being the old floor
+        # and the pair proves nothing.
+        ("S10 the old floor refused the eval TOKEN", r("S10", "eval-string"), "blocked"),
+        ("S10 …and admitted an assembled script anyway", r("S10", "inline-injected"), "allowed"),
+        ("S10 …and a blob script", r("S10", "script-blob"), "allowed"),
     ]
     for name, got, want in checks:
         ok = got == want
@@ -604,6 +1037,55 @@ def verdict(results):
         f"         ignored whole, so there is no measure-first mode and no interim posture. The\n"
         f"         choice is enforce or don't, and it has to be a deployment switch.\n"
         f"       'allowed' + >0 ⇒ report-only works: measure real sessions, then flip."
+    )
+
+    # `AE-2` and `B-67` are QUESTIONS keyed on the violation event, for the
+    # reason `blocked_by` states: the load result alone cannot tell a CSP
+    # refusal from a font that does not parse or a frame that was slow.
+    font_v = blocked_by("S1", "font")
+    print(
+        f"  ❓ AE-2 a run-time `@font-face` with a `data:` src (pdf-tools' shape) under the "
+        f"widened floor — font-src violations: {len(font_v)}, load: {r('S1', 'font-data')}\n"
+        f"       0 violations ⇒ `font-src data: blob:` admits it; the AE-2 widening holds.\n"
+        f"       ≥1 ⇒ the floor still refuses a local font and `pdf-tools`' fallback path is dark.\n"
+        f"       ⚠ `load: blocked` with 0 violations is the EXPECTED reading: the stub's base64\n"
+        f"         is not a parseable font, so the load fails for a reason CSP has nothing to do\n"
+        f"         with. FALSIFIED 2026-11-03 (Firefox 149): pinning the policy back to\n"
+        f"         `font-src 'none'` and re-running produced `violation: font-src blocked data`,\n"
+        f"         so this arm does see a refusal when there is one."
+    )
+    # B-67, read as a PAIR — and **read in S8, not S1**, since 2026-11-03.
+    # IADE is the only bundle in the corpus that builds a nested `srcdoc`, it
+    # declares `x-eval`, and a declaring release gets the UNPINNED shape: S8 is
+    # the policy it actually runs under. The URL arm is the control and says
+    # whether this rig can see a frame refusal at all.
+    #
+    # ⚠⚠ **And the S1 arm now answers a different question, which is the finding
+    # of this run:** under a PINNED policy the generated child's own script is
+    # not in the hash list, and a local-scheme child inherits the policy — so
+    # the child does not run, for a `script-src` reason and not a `frame-src`
+    # one. That is amendment 1 being consistent (*"code a payload assembles is
+    # eval"*), and it means **a payload that generates documents with scripts
+    # needs `eval`**. One bundle does, and it declares it.
+    srcdoc, ctl_frame = r("S8", "nested-srcdoc"), r("S8", "nested-url")
+    print(
+        f"  ❓ B-67 nested frames under `frame-src 'none'`, in IADE's own shape (S8, which\n"
+        f"       declares x-eval ⇒ the unpinned script shape) — "
+        f"srcdoc child: {srcdoc} · URL child (the control): {ctl_frame} · "
+        f"frame-src violations: {len(blocked_by('S8', 'frame'))}\n"
+        f"       srcdoc 'allowed' + control 'missing' ⇒ ⭐ `frame-src` governs a URL child and\n"
+        f"         NOT an `about:srcdoc` one: IADE's preview frames run, the floor's denial\n"
+        f"         costs the corpus nothing, and the rig is demonstrably able to see a block.\n"
+        f"       srcdoc 'missing' ⇒ the floor BREAKS IADE: landing x-eval was necessary and not\n"
+        f"         sufficient, and the next directive over has to be decided.\n"
+        f"       control 'allowed' ⇒ ⛔ this pair is INCONCLUSIVE whatever the srcdoc arm says —\n"
+        f"         `frame-src` is governing nothing here and the rig cannot see a frame block.\n"
+        f"       ⚠ `onload` is NOT either arm's verdict (srcdoc: {r('S8', 'nested-srcdoc-onload')}, "
+        f"url: {r('S8', 'nested-url-onload')}): a refused frame gets `about:blank` and fires it\n"
+        f"         anyway. Both arms report by POSTING, which only a child that ran can do.\n"
+        f"       ⇒ under the PINNED floor the same child reports {r('S1', 'nested-srcdoc')!r}: a\n"
+        f"         generated document's scripts are not the release's scripts, so pinning\n"
+        f"         refuses them. A publisher that builds documents declares `eval`."
     )
 
     # S3 is a QUESTION, not a check: whichever way it comes out is the answer to

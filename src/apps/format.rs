@@ -77,6 +77,19 @@ pub struct AppEntry {
     /// does not move is the value's shape, which is why the enforcement in
     /// `app_reach` is written against the shape and not against the location.
     pub reach: crate::app_reach::Reach,
+    /// The **code capabilities** the app declared it requires (today: catalog
+    /// key [`crate::app_reach::EVAL_KEY`], `x-eval`). Default
+    /// [`Requires::NONE`](crate::app_reach::Requires::NONE) — no capability
+    /// beyond what the payload format itself forces — and a `NONE` requires
+    /// encodes to the pre-existing catalog bytes.
+    ///
+    /// **A second axis, not a corner of `reach`.** `reach` says *where*; this
+    /// says *what it may do with code*. `entity-apps` puts `x-eval` at the top
+    /// level of a manifest, sibling to `reach`, and that is the structure —
+    /// `app_reach`'s module doc has the argument. A `Requires` rather than a
+    /// bare `bool` because §2.1's `requires` is a list and this entry is what
+    /// it decodes into when its vocabulary lands.
+    pub requires: crate::app_reach::Requires,
 }
 
 /// The catalog key carrying §7's reach declaration.
@@ -226,6 +239,16 @@ fn encode_entry(e: &AppEntry) -> entity_ecf::Value {
             crate::app_reach::encode(&e.reach),
         ));
     }
+    // Last, and only when the app asked: 2 of the 52 built bundles declare
+    // `x-eval`, so the other 50 keep the bytes they had before this key
+    // existed. Same rule as `files`/`assets`/`workspace`/`reach` above — an
+    // explicit "no" is the same fact as an absent key and gets the same bytes.
+    if e.requires.eval {
+        fields.push((
+            entity_ecf::Value::Text(crate::app_reach::EVAL_KEY.into()),
+            entity_ecf::Value::Bool(true),
+        ));
+    }
     entity_ecf::Value::Map(fields)
 }
 
@@ -248,6 +271,15 @@ fn decode_entry(item: &ciborium::Value) -> AppEntry {
                 Some(crate::apps::workspace::MANIFEST_KEY) => e.workspace = v.as_bool().unwrap_or(false),
                 Some(REACH_KEY) => {
                     e.reach = crate::app_reach::decode(v).unwrap_or(crate::app_reach::Reach::DENY)
+                }
+                // Only a CBOR `true` grants it. Anything else — a text "true",
+                // a 1, a map — decodes to no capability, which is the safe
+                // direction and the same lossy-narrowing rule the rest of this
+                // decoder follows (the catalog is untrusted input; the
+                // publisher-side check that a wrong value is an ERROR lives in
+                // `apps::ingest`).
+                Some(crate::app_reach::EVAL_KEY) => {
+                    e.requires.eval = v.as_bool().unwrap_or(false)
                 }
                 _ => {}
             }
@@ -408,6 +440,7 @@ mod tests {
                     assets: vec!["guest".into(), "packages".into()],
                     workspace: true,
                     reach: crate::app_reach::Reach::DENY,
+                    requires: crate::app_reach::Requires { eval: true, ..crate::app_reach::Requires::NONE },
                 },
                 // width-only cap (height fills), and no hints at all.
                 AppEntry {
@@ -469,7 +502,7 @@ mod tests {
         };
         assert_eq!(no_assets.to_entity().data, legacy);
 
-        // Nor does a DENYING reach. 33 of the 37 catalogued bundles reach no
+        // Nor does a DENYING reach. 46 of the 52 built bundles reach no
         // network, so the default posture must not re-address a single catalog.
         let denied = AppCatalog {
             entries: vec![AppEntry {
@@ -478,6 +511,52 @@ mod tests {
             }],
         };
         assert_eq!(denied.to_entity().data, legacy);
+
+        // Nor does an app that requires no code capability — 50 of the 52.
+        let plain = AppCatalog {
+            entries: vec![AppEntry {
+                requires: crate::app_reach::Requires::NONE,
+                ..bare.entries[0].clone()
+            }],
+        };
+        assert_eq!(plain.to_entity().data, legacy);
+    }
+
+    /// **`AE-1` on the wire.** The declaration survives the catalog round-trip
+    /// under the key the producer actually ships, by literal — a rename is
+    /// caught here rather than by two apps quietly losing their console.
+    #[test]
+    fn an_eval_declaration_is_encoded_under_the_extension_key_and_only_when_set() {
+        let opted = AppCatalog {
+            entries: vec![AppEntry {
+                id: "runner".into(),
+                requires: crate::app_reach::Requires { eval: true, ..crate::app_reach::Requires::NONE },
+                ..Default::default()
+            }],
+        };
+        let data = opted.to_entity().data;
+        let v: ciborium::Value = ciborium::from_reader(data.as_slice()).unwrap();
+        let entry = &v.as_map().unwrap()[0].1.as_array().unwrap()[0];
+        let keys: Vec<&str> = entry.as_map().unwrap().iter().filter_map(|(k, _)| k.as_text()).collect();
+        assert!(keys.contains(&"x-eval"), "declaration not encoded under x-eval: {keys:?}");
+        assert_eq!(AppCatalog::from_entity(&opted.to_entity()), opted);
+
+        // A hand-built entry whose value is not a CBOR boolean grants nothing:
+        // the reader narrows, and the publisher-side error is `apps::ingest`'s.
+        for junk in [entity_ecf::text("true"), entity_ecf::integer(1)] {
+            let data = entity_ecf::to_ecf(&entity_ecf::Value::Map(vec![(
+                entity_ecf::Value::Text("entries".into()),
+                entity_ecf::Value::Array(vec![entity_ecf::Value::Map(vec![
+                    (entity_ecf::Value::Text("id".into()), entity_ecf::text("runner")),
+                    (entity_ecf::Value::Text("x-eval".into()), junk),
+                ])]),
+            )]));
+            let decoded = AppCatalog::from_entity(&Entity::new(APP_CATALOG_TYPE, data).unwrap());
+            assert!(
+                decoded.entries[0].requires.is_plain(),
+                "a non-boolean x-eval granted the code capability"
+            );
+        }
     }
 
     /// A declared reach survives the catalog round-trip, under the key §7

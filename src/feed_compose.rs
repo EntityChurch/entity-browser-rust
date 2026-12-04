@@ -199,10 +199,13 @@ pub fn plan_add_entry(
     let entity = entry.to_entity().map_err(ComposeError::Encoding)?;
     let hash = entity.content_hash;
 
+    // No `algorithm` field: the kernel deleted it (upstream F174) because the
+    // signature does not cover it, so anybody holding the entity could rewrite
+    // it. The real verifier is the signer's `key_type`, which the identity
+    // entity binds — `signer` above is the pointer to it.
     let signature = entity_types::SignatureData {
         target: hash,
         signer: signer.peer_identity_hash(),
-        algorithm: signer.key_type().label().to_string(),
         signature: signer.sign(&hash.to_bytes()),
     }
     .to_entity()

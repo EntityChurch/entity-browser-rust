@@ -147,15 +147,19 @@ pub const DEFAULT_PAGE_SIZE: usize = 32;
 /// The `system/signature` entity `FEED-R2` requires, for one entry.
 ///
 /// The **only** thing this module adds to `registry_publish`'s emitter is the
-/// target: same projector, same algorithm, same identity hash, same invariant
-/// pointer. That sameness is the point — a second expression of *"how this
-/// system signs one entity"* is what C15 exists to stop.
+/// target: same projector, same identity hash, same invariant pointer. That
+/// sameness is the point — a second expression of *"how this system signs one
+/// entity"* is what C15 exists to stop.
+///
+/// The entity carries no `algorithm` field: the kernel deleted it (upstream
+/// F174) because the signature does not cover it, so a holder could rewrite it.
+/// `RootProjector::algorithm()` still exists for its other callers — it is the
+/// *emitter's* label, not a verified property of the signature.
 pub fn signature_entity(root: &RootProjector, entry_hash: &Hash) -> Result<Entity, String> {
     let (signature, signer) = root.sign_detached(entry_hash);
     entity_types::SignatureData {
         target: *entry_hash,
         signer,
-        algorithm: root.algorithm().into(),
         signature,
     }
     .to_entity()

@@ -240,12 +240,39 @@ endif
 # rather than the parse-time value being baked in.
 CARGO_TARGET = $(TARGET_DIR)$(CORE_PIN_SUFFIX)
 
-.PHONY: core-pin core-pin-clean
+.PHONY: core-pin core-pin-clean core-pin-clean-builds prune-incremental reclaim
 core-pin:
 	@./tools/core-pin.sh
 
 core-pin-clean:
 	@./tools/core-pin.sh --prune
+
+# The EXPENSIVE half of core-pin-clean. Every pin gets its own cargo target root
+# ($(CARGO_TARGET) above), and nothing ever collected the retired ones: 13 of
+# them held 86 GB here on 2026-11-03 while `core-pin-clean` reported pins at
+# ~13 MB apiece. DRY RUN by default; pass YES=1 to remove. Set CORE_RUST_REF to
+# the pin your current measurements are quoted at or it keeps nothing.
+core-pin-clean-builds:
+	@./tools/core-pin.sh --prune-builds $(if $(YES),--yes,)
+
+# Cargo's incremental caches, across this tree AND every git worktree beside it.
+# PURE CACHE — cargo recreates them, `deps/` is untouched, and the only cost is
+# that the next build of our own crates is non-incremental. 171 GB across four
+# trees on 2026-11-03, 1,800 of 2,203 dirs cold for 14+ days. Growth is by
+# feature-permutation × target × kernel pin, and nothing bounds it.
+prune-incremental:
+	@n=0; kb=0; \
+	for d in $$(find "$(CURDIR)" $$(git worktree list --porcelain | awk '/^worktree /{print $$2}' | grep -v "^$(CURDIR)$$") \
+	           -maxdepth 4 -type d -name incremental 2>/dev/null); do \
+	  s=$$(du -sk "$$d" | cut -f1); kb=$$((kb+s)); n=$$((n+1)); \
+	  if [ -n "$(YES)" ]; then rm -rf "$$d"; fi; \
+	done; \
+	if [ -n "$(YES)" ]; then echo "prune-incremental: removed $$n dir(s), $$((kb/1024)) MB."; \
+	else echo "prune-incremental: $$n dir(s), $$((kb/1024)) MB — DRY RUN. Re-run with YES=1."; fi
+
+# Both at once, which is the shape a person actually wants. Still a dry run
+# without YES=1, and it still keeps the pin CORE_RUST_REF names.
+reclaim: prune-incremental core-pin-clean-builds
 
 .DEFAULT_GOAL := help
 
@@ -286,7 +313,12 @@ help:
 	@echo "    CORE_RUST_REF=<ref>  BUILD that kernel commit — exported with git"
 	@echo "                         archive and mounted over the sibling path, so a"
 	@echo "                         seat working in entity-core-rust cannot reach it."
-	@echo "    core-pin[-clean]     what is materialized / drop it (~13 MB per commit)"
+	@echo "    core-pin[-clean]     what is materialized / drop the SOURCE exports"
+	@echo "                         (~13 MB per commit — the cheap half)"
+	@echo "    reclaim [YES=1]      the EXPENSIVE half: cargo incremental caches across"
+	@echo "                         every worktree + retired per-pin target dirs (~23 GB"
+	@echo "                         each). DRY RUN without YES=1; keeps CORE_RUST_REF's"
+	@echo "                         pin. = prune-incremental + core-pin-clean-builds"
 	@echo "  cross-implementation (find divergences HERE, not in a packet round trip):"
 	@echo "    crossimpl-site       G-PIN-4: our joint fixture through entity-workbench-go's"
 	@echo "                         own site types + entity-core-go's trie; per-key report"

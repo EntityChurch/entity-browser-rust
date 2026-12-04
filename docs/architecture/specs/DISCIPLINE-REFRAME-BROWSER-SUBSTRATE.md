@@ -2806,8 +2806,183 @@ these shipped in this repo.
   citing agreement between two implementers as evidence, name the canonical document and say whether
   either of you opened it.** A review that compares two drafts to each other has measured their
   similarity and nothing else.
-  [D12, AP56, AP68, `A-97`–`A-103`, `AP-13`, `B-56`, `B-61`,
-  `docs/plans/REVIEW-2026-11-02-b-…`, `cross-impl-and-vocabulary`]
+  ⚠⚠ **NARROWED 2026-11-03 by the counterpart this was earned against, and their correction is more
+  precise than the rule was.** `entity-apps` had **read** `DOMAIN-LOCAL-FILES` — `MODEL.md`,
+  `DATAFLOW.md` and their 10-26 storage research all cite it, §4.1's lazy-by-read included. What
+  neither seat had done was **project its record**. ⇒ the test is not *"did either of you open it"*
+  but ***"did either of you BUILD ON it"*** — citing a canonical source and deriving your shape from
+  it are different acts, and this entry conflated them for a day. The conclusion is untouched: two
+  seats drafting a parallel record while citing the normative one is the same blind spot, and the
+  citation made it *harder* to see, not easier.
+  ⭐⭐ **THE CONVERSE, added 2026-11-03, and it is what keeps this rule from forbidding the thing it
+  should encourage.** This entry says agreement between two implementers measures their similarity.
+  **It does not say convergence is worthless — it says convergence is worth exactly as much as the
+  independence of the lineages.** Measured the same day, in the other direction: our `AP-15` ask to
+  `entity-apps` (*`available()` must distinguish **no host** from **host present and declining**, and
+  a standalone fallback must not fire in the second case*) turns out to be **iOS's `.restricted` vs
+  `.denied` distinction**, one layer up — a four-state authorization Apple has shipped to hundreds of
+  millions of people, documented, and published the dead-end for (*deep-linking to Settings is useless
+  in the `.restricted` case*). Likewise our 07-12 object-capability research and the 11-03 mainstream
+  pass landed on **one mechanism** (*the person's choice is the grant*) from opposite directions.
+  ⇒ ***Convergence with mature prior art that has already shipped the thing and published its own
+  failures is the strongest evidence available to us*** — the opposite end of the same axis from two
+  app-tier seats agreeing. **The test is not "did we agree" but "could we have agreed by sharing a
+  blind spot":** two seats reading each other can; a seat and a decade-old shipped platform cannot.
+  ⚠ And the practical consequence, which is the part that changes behaviour: **when a rule of ours
+  turns out to match a mainstream platform's, go and read what that platform learned NEXT** — `AP-15`
+  was right and iOS had already found the two further consequences we had not (the deprecated query
+  that answers the new world in the old vocabulary, and metadata needing the same scoping as data).
+  [`RESEARCH-2026-11-03-a`, `AP-15`, `B-64`]
+  ⭐ **Second instance, 2026-11-03, and this one is ours alone:** we reviewed
+  `PROPOSAL-APP-CONVENTION-APPLICATION` DRAFT 2 in full on 2026-10-20, filed twelve findings
+  (`A-81`…`A-92`), implemented §7 — and never asked what the other eleven sections would cost us to
+  implement. The operator then described §§0–6 from scratch, in their own words, as a new idea
+  (`B-62`). ⇒ ***Reviewing a specification is not reading it as its implementer, and the review that
+  produces findings is the one most likely to feel like it did.*** ~~Candidate; not promoted until a
+  third shape.~~ **The third shape arrived the same day — see AP72, which is where this class now
+  lives.**
+  [D12, AP56, AP68, AP72, `A-97`–`A-103`, `AP-13`, `AE-3`, `B-56`, `B-61`, `B-62`,
+  `docs/plans/REVIEW-2026-11-02-b-…`, `docs/plans/REVIEW-2026-11-03-a-…`,
+  `cross-impl-and-vocabulary`]
+
+- **AP72 — A document's account of your system is not evidence about your system.** The third shape
+  of AP71's class, and the sharpest: not *we did not read the canonical source*, and not *we read it
+  without reading it as its implementer*, but ***we read it and let its summary of us stand in for
+  us.*** A specification's description of the deployed state is a **claim about your code**, and the
+  only thing that settles it is your code.
+  ⇒ Measured 2026-11-03. `PROPOSAL-APP-CONVENTION-APPLICATION` §8 says of its own cutover: *"No
+  compatibility shim … **both sides move once**."* Two documents of ours — `DESIGN-2026-11-03-a` §5
+  and `B-62` — read *both sides* as *both repos*, concluded the format change touches `entity-apps`'
+  build, and held the whole exchange plane out of a release window on that basis. ⛔ **`entity-apps`
+  mints no entities.** Their build emits `dist/index.json` + `dist/<id>.html`; **this repo authors
+  every entity in §8's "deployed" column from them** — `publish --ingest-apps`
+  (`content_site/publish.rs:220`) → `apps/ingest.rs` → `apps/format.rs:16,18`. The two sides of that
+  sentence are **our own publisher and our own reader**, the corpus cutover is **one republish of
+  ours**, and the release-sequencing decision inverted once the file was opened
+  (`REVIEW-2026-11-03-b` §2).
+  ⚠ **What makes this worth its own entry rather than a line on AP71:** the document was *right*.
+  §8's migration table is accurate line for line — we verified it against seven of our own source
+  files nine days earlier and it matched every row. **The error was reading its scope instead of
+  deriving it.** An accurate table is the most likely thing in the world to be over-trusted on the
+  one sentence beside it that nobody checked, and a wrong *scope* is invisible to exactly the
+  verification that confirms the *contents*.
+  ⭐ **The tell, and it is cheap to look for:** a sentence about your system that you cannot name the
+  file for. "Both sides move once" had no file behind it in either of our documents; every other
+  claim in both had one. ⇒ **When a plan rests on a spec's statement about who does what, cite the
+  symbol and path that implements it** — the charter's own `(symbol, path, commit)` rule, applied to
+  a premise rather than to a finding.
+  *Three instances, three shapes, nine days: a parallel record drafted beside a normative one
+  (AP71) · a spec reviewed but never read as its implementer (AP71's second) · a spec's account of
+  our code trusted over our code (this one).* ⚠ **The class refines universal `D12` (read canonical
+  sources), which is not ours to renumber**, so it stays an anti-pattern here and the
+  generalization is **owed upstream** to the methodology rather than minted as a local discipline —
+  recorded on `TRACKER-<coordination-tree>.md`. It has also now bitten two other seats
+  (`entity-apps`, and `entity-workbench-go` via `AP58`), which is the argument for sending it.
+  *Per-diff question:* **does this diff rest on a claim about our own code that I got from somebody
+  else's document — and did I open the file?**
+  ⛔⛔ **FOURTH INSTANCE, 2026-11-03, hours after this entry was written, and it is the one that
+  produces the enforcement point.** Two research documents were authored on *application
+  permissions* and *onboarding / identity / provisioning*: five external platforms read from their
+  own documentation, our own `src/` measured — and **the ecosystem's canon on the same two subjects
+  never opened.** What was there: `EXTENSION-IDENTITY` v3.10 + `EXTENSION-QUORUM` v1.2 +
+  `EXTENSION-ATTESTATION` v1.2 (all Active) · `ARCHITECTURE-IDENTITY-INFRASTRUCTURE.md` (629 lines,
+  a five-rung deployment progression naming **our exact position** as *"§5.1 V7-only (floor) …
+  single-device, acceptable-loss, no recovery … **conformant**"*) · `EXTENSION-ROLE` v1.5 (templated
+  grant derivation — the answer to the operator's *"grants grow and grow with no way to mix and
+  match"*) · `EXPLORATION-DEPLOYMENT-SHAPES.md` (1168 lines, **eight** deployment shapes, each with
+  its own failure mode) · and **the whole stack implemented in `bindings/sdk/src/`, the crate this
+  app links**, reaching our own Shell as the **`bootstrap`** verb we ourselves bound at
+  `src/views/shell/binding.rs:416`. ⇒ Three of the four questions the documents routed to arch were
+  already answered, one backlog row (`B-66`) asserted the absence of a path **that is in our own
+  tree**, and the operator corrected every one of them from memory.
+  ⚠ **Note what the first three instances could not teach and this one does: the trigger is not
+  "writing about someone else's system" — it is *the subject being one somebody else already
+  specified*.** Reading five platforms' docs carefully is what made it feel like research rather
+  than guessing. ***Diligence on the outside of a question is the most reliable way to miss that the
+  inside is already answered.***
+  *Enforcement — a checkable rule rather than an intention:* ⭐ **a document of ours that cites
+  external prior art MUST first name the internal canonical document for the same subject, or record
+  the named search that found none** — searching `../entity-system-architecture/specs/`,
+  `../entity-core-architecture/docs/`, and `../entity-core-rust/bindings/sdk/src/` for the subject
+  noun, and saying so. ⚠ Both arch trees, because `EXPLORATION-DEPLOYMENT-SHAPES.md` is cited by five
+  documents in `entity-system-architecture` and **lives in `entity-core-architecture`** — a
+  single-tree search finds nothing and prints identically to a clean scan, which is
+  `AGENTS-STANDARD`'s path-keyed-scanner warning in a new place.
+  [AP71, D12, AP56, AP58, `B-62`, `B-63`, `B-66`, `src/apps/ingest.rs`,
+  `src/views/shell/binding.rs`, `docs/plans/REVIEW-2026-11-03-b-…`,
+  `docs/plans/RESEARCH-2026-11-03-{a,b}-…`, `docs/plans/DESIGN-2026-11-03-a-…` §5,
+  `cross-repo-routing-and-claims`]
+
+- **AP73 — A capability denied BY NAME is not a capability denied. Ask what else grants it.**
+  Our app floor was `script-src 'unsafe-inline' blob:` and we measured, in two engines, that
+  `(0, eval)('1+1')` throws and the engine reports `script-src blocked eval`. That measurement was
+  **correct and the conclusion drawn from it was false**: an app under that policy can
+  `createElement('script')`, assign `textContent`, and run anything it likes — no `'unsafe-eval'`
+  required. We shipped the floor calling it *"no code capability is ambient"*, routed `A-109`
+  asking which `requires` word covers the *other* route we had noticed (a `blob:` AudioWorklet
+  module), and arch answered that the hole was theirs and larger than we had seen:
+  `PROPOSAL-APP-CONVENTION-APPLICATION` **DRAFT 3 amendment 1** now defines `eval` as **any script
+  source that runs code the release does not contain** — `'unsafe-eval'`, unpinned
+  `'unsafe-inline'`, or a `blob:`/`data:` script source.
+  ⚠ **What makes this its own entry and not an instance of "a derivation is not an enforcement":**
+  the enforcement *was* measured, in both engines, with a control arm. The probe asked *is this
+  token refused* and the answer was yes. **The defect was in the question** — one of several routes
+  to the same capability, chosen because it was the one with a name. A refusal arm is only as
+  honest as the enumeration of what else would do.
+  ⭐ **The tell, and it is checkable:** a grant whose arm count is **one**. The `eval` arm was a
+  single probe; `connect` had three (fetch · image · media) because §7 made us enumerate the kinds.
+  ⇒ **For any capability you claim to deny, name at least two mechanisms that would deliver it and
+  probe both** — here `eval-string` and `inline-injected`, which is the pair the probe's S10 now
+  keeps side by side: under the old floor the first is refused and the second is admitted, in
+  Firefox 149 and Chrome.
+  *Enforcement:* `tools/e2e/csp-probe` scenario **S10** (the old floor, kept as a scenario
+  precisely so the pair stays visible) and
+  `app_reach::tests::the_capability_is_the_shape_and_not_the_token`, which asserts
+  `ScriptSources::provides_eval()` off the **shape** and never off a token.
+  *Per-diff question:* **this diff refuses a capability — by what name, and what else in the
+  policy, the sandbox or the payload would deliver the same thing?**
+  ⚠ Candidate, not a discipline: one instance. The adjacent one is `AE-2`'s `font-src 'none'`
+  (a denial for one element kind while the three beside it granted the same local schemes), which
+  is the mirror image — *granted everywhere but here* rather than *refused by name only* — and if
+  a third arrives in either shape this becomes **D28**.
+  [`src/app_reach.rs`, `src/script_pin.rs`, `tools/e2e/csp-probe/probe.py` S1/S9/S10, `B-71`,
+  `A-109`, `A-111`, `AE-5`, arch `ROUTING-2026-11-03-e-entity-browser-rust-entity-apps-…` §3]
+
+- **AP74 — A cutover to a new format is safe only once the new format can express everything the
+  old one DECLARED. Count the declarations, not the types.** `PROPOSAL-APP-CONVENTION-APPLICATION`
+  §8 is a migration table with one row per deployed shape, and our plan of record — written into
+  `B-62` and into the 11-03-c handoff as *"increment 2b: wire the live publish to emit the §2.4
+  shape"* — read it as a set of renames and scheduled the writer flip next. **It is not.** Our
+  writer emits one shape (§8 forbids a dual encoding), so the flip is atomic for **every**
+  declaration at once, and at DRAFT 3 the new shape could carry exactly one of the six things the
+  deployed catalog entry declares (`x-eval` → `requires`). ⇒ **flipping would have dropped `reach`
+  for the whole corpus** — which is `B-55` (*every networked app is dead*) reintroduced **as a
+  format change**, on a path where the app's own failure points at the app rather than at the
+  publish that caused it.
+  ⚠ **What makes this its own entry rather than an instance of "read the canonical source"
+  (D12/AP72):** the table was read, and it is **correct in every row**. Five rows are renames and
+  one (`x-assets` → `datasets`, §2.3) is a **new subsystem**, and nothing in a table's shape
+  distinguishes those — a row is a row. The failure is counting *types* (two entity types move) when
+  the atomic unit is *declarations* (six keys must all have somewhere to go).
+  ⭐ **The tell, and it is cheap:** for each key the old shape carries, name the field it lands in
+  **and whether that field exists**. Six rows, six answers; the one answer that was *"a subsystem
+  nobody has built"* is the schedule. We did this as a `git grep` over the publisher's 58 manifests
+  and it cost minutes: `x-files` 14 · `x-workspace` 12 · `reach` 7 · `x-assets` **5** · `x-eval` 2 ·
+  `x-opens` 1 · `x-mounts` 0.
+  *Enforcement:* `AppRequests::from_legacy_entry` destructures the deployed entry **exhaustively,
+  with no `..`** — a field added to `AppEntry` is a compile error until someone decides where §8
+  sends it (AP44's shape, applied to a format migration) — plus
+  `Service::provided_by_this_host`, which makes *"can we actually back this declaration today"* a
+  predicate with the mechanism named in each arm, so the blocker cannot decay into a remembered fact
+  in a handoff.
+  *Per-diff question:* **this diff moves a stored or published shape — list what the old shape
+  declared, and name the field each declaration lands in on the other side.**
+  ⚠ Candidate, not a discipline: one instance, and it was caught before any code shipped (the wrong
+  step was in a committed plan and a handoff, not in a release). The adjacent shape to watch for is
+  the same error on a *reader* rollover rather than a writer flip. Second instance in either shape
+  promotes it.
+  [`src/apps/requests.rs`, `src/apps/release.rs`, `B-62` increment 3, `B-55`, `B-57`, `A-112`,
+  `entity-apps` `3b3b9a7f`, `PROPOSAL-APP-CONVENTION-APPLICATION` DRAFT 3 §6/§8]
 
 ---
 

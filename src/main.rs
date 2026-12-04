@@ -20,6 +20,11 @@ mod app_paths;
 // sandbox tokens beside it (`sandbox` does not govern outbound `fetch`).
 mod app_reach;
 mod app_sandbox;
+// The payload's own scripts, by hash — the conformant `script-src` floor of
+// `PROPOSAL-APP-CONVENTION-APPLICATION` DRAFT 3 amendment 1. Separate from
+// `app_reach` because it is a fact about the HTML tokenizer, validated against
+// the publisher's own lockdown policies, not a fact about a grant.
+mod script_pin;
 mod archive;
 mod apps;
 mod boot;

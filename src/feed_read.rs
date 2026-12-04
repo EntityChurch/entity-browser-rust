@@ -172,6 +172,17 @@ impl std::fmt::Display for Unattributed {
 /// `signature` is `None` when nothing is published at the invariant pointer —
 /// which is `FEED-R4`'s named case and **not** an error the caller should have
 /// converted into one first.
+///
+/// ⭐ **A SECOND convention now depends on this function** (2026-11-03):
+/// `PROPOSAL-APP-CONVENTION-APPLICATION` **R13** is the same shape with a
+/// different noun — *(publisher, release entity's hash, detached signature at
+/// `/{publisher}/system/signature/{hex}`)* — and
+/// [`crate::apps::foreign::ExchangeDisposition`] is built on it rather than on
+/// a second implementation of signature checking. ⚠ **So do not narrow this
+/// to the feed**: the parameter is `author` because the feed named it that, and
+/// the thing it means is *the identity the artifact says it is by*. The one
+/// thing R13 adds is a **second question** — it governs *adopting* as well as
+/// *presenting* — which lives at the caller, not here.
 pub fn attribute(author: &str, entry_hash: &Hash, signature: Option<&Entity>) -> Attribution {
     let Some(sig_entity) = signature else {
         return Attribution::Unattributed(Unattributed::NoSignature);

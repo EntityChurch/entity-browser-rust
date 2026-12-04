@@ -166,11 +166,20 @@ async fn quorumops_create_1of1_returns_quorum_id() {
         name: None,
         metadata: None,
     };
+    // ⚠ The code is `invalid_request`, the status's DEFAULT code — not
+    // `invalid_threshold`, which this assertion wanted until 2026-11-03 and
+    // which is **defined in no code set**. The kernel retired it deliberately
+    // (companion DRAFT 12 item 38, core §3.3's default-code force;
+    // `extensions/quorum/src/handler.rs`'s `CODE_INVALID_REQUEST`, and their
+    // own SDK test `create_threshold_above_signers_rejects_400` asserts the
+    // same string). So the stale end was ours, and this is the `B-45` class
+    // again: a conformance move upstream lands as a red in a consumer
+    // assertion, with nothing naming the two together.
     let err = ctx.quorum().create(bad).await;
     match err {
         Err(SdkError::BadRequest { status: 400, code, .. })
-            if code.as_deref() == Some("invalid_threshold") => {}
-        other => panic!("expected 400 invalid_threshold, got {:?}", other),
+            if code.as_deref() == Some("invalid_request") => {}
+        other => panic!("expected 400 invalid_request, got {:?}", other),
     }
 }
 

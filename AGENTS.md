@@ -54,8 +54,9 @@ D12–D16 here are ours, earned on our own bugs.
   prefix. ⚠ The converse is half the rule: an uncovered read is **not** automatically a
   defect); candidates at D17, D18, D22. **Every entry carries its own ratification terms,
   enforcement points and converse — read the entry, never this line.** The per-diff review
-  questions (nine + 5b), anti-pattern catalog AP1–AP71 (AP54–AP56 live in this file;
-  AP57–AP71 in the charter).
+  questions (nine + 5b), anti-pattern catalog AP1–AP74 (AP54–AP56 live in this file;
+  AP57–AP74 in the charter — **AP74**: a cutover is safe only once the new shape can express every
+  declaration the old one carried; count declarations, not types).
 - **Doctrines** (Feature/Audit procedures — the *how*):
   `docs/architecture/specs/DOCTRINES-BROWSER-SUBSTRATE.md` — open the Feature
   Development Doctrine (F0–F8) for "build X", the Audit Doctrine (A0–A12) for "Y is broken".
@@ -343,17 +344,21 @@ sections (Open — asks · Corrections we owe them · Filed, nothing owed back t
 ids that are never renumbered**, one sentence per ask naming what must be *decided*.
 Per `SEAT-CLEANUP-INSTRUCTIONS-2026-09-09` (arch's tree).
 
-Four rules that carry the weight:
-- **"Filed, nothing owed back" is a real section, and most documents belong there.** Treating a
-  for-information review as an open ask is the specific error that made arch report 44 open items
-  against a seat whose true number was eleven.
-- ***Filed* ≠ *routed* ≠ *answered*. Default to not established** — and evidence delivery by a named
-  search of *their* tree for the packet stem or its subject, never by our own filename existing.
-- **Archived is not delivered.** Close on their receipt or their reply, never on our own work
-  finishing. (`entity-workbench-go`'s rule, and it is the best sentence anyone has written about
-  this channel.)
+⭐ **The canonical `AGENTS-STANDARD.md` has since ABSORBED this convention** — its
+`## Routing packets` section now carries the outbox path and naming, the addressee block, the
+full-stem citation rule, the four tracker sections, stable ids, *filed ≠ routed ≠ answered*,
+*archived is not delivered*, the deliberately-not-sent section and the watermark protocol. **Read it
+there; it is tier-0 and already loaded.** (It did not when this section was written — measured
+2026-09-09 at 231 lines with no such section, which is why the rules lived here. **That condition is
+spent.**) What stays below is only what is OURS:
+
 - **An implementation defect in a spec that is already clear is not arch's** — it goes on the
   implementing seat's tracker.
+- **Evidence delivery by a named search of *their* tree** for the packet stem or its subject — never
+  by our own filename existing.
+- **An ask we answer *yes* gets a BACKLOG row in the same commit as the packet.** A `◻ ours` on
+  *their* tracker tracks the ask; `BACKLOG.md` schedules the work, and a release scope is assembled
+  from the second (`B-63`: two asks answered yes, zero lines changed, no row).
 
 **New packets go to `docs/outbox/`** — packets we have SENT, and nothing else; archived to
 `docs/archive/outbox/` once acknowledged. The 132 `ROUTING-*` files still under `docs/status/`
@@ -369,14 +374,6 @@ documents stay where they are; this applies going forward.
 dep resolved against another seat's uncommitted edit:**
 `docs/agents/memory/cross-repo-routing-and-claims.md`.
 
-> **Where this convention is *not* written down, measured 2026-09-09.** Arch's instruction says it
-> is already in `AGENTS-STANDARD.md`. It is in **arch's copy** — the canonical
-> master copy of `AGENTS-STANDARD.md` is 231 lines with **no** `## Routing packets` section,
-> **ours is byte-identical to canonical**, and 14 of 16 repos here carry no such section. The only
-> other holder is `entity-system-generator`, whose copy says so in its own provenance note (*"arch's
-> local edit of 2026-09-08 … not yet reconciled"*). The standard forbids editing our copy, so **this
-> section is where it lives for us** until the canonical file moves. Do not "fix" `AGENTS-STANDARD.md`
-> here; propose it upstream.
 
 ## Commit & PR
 

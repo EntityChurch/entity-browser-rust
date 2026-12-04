@@ -120,7 +120,6 @@ fn issue_binding(registry: &Publisher, name: &str, target_peer_id: &str) -> Hash
     let sig = entity_types::SignatureData {
         target: binding_hash,
         signer: kp.peer_identity_hash(),
-        algorithm: "ed25519".into(),
         signature: kp.sign(&binding_hash.to_bytes()).to_vec(),
     };
     registry.bind(
@@ -444,7 +443,6 @@ fn a_binding_forged_with_the_hosts_own_key_is_rejected_the_swap_is_not() {
     let rogue_sig = entity_types::SignatureData {
         target: rogue_hash,
         signer: rogue.peer_identity_hash(),
-        algorithm: "ed25519".into(),
         signature: rogue.sign(&rogue_hash.to_bytes()).to_vec(),
     }
     .to_entity()
@@ -516,7 +514,6 @@ fn a_static_host_that_withholds_a_revocation_serves_the_revoked_name() {
     let rev_sig = entity_types::SignatureData {
         target: rev_hash,
         signer: kp.peer_identity_hash(),
-        algorithm: "ed25519".into(),
         signature: kp.sign(&rev_hash.to_bytes()).to_vec(),
     };
     registry.bind(

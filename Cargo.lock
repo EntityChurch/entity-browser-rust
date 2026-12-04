@@ -862,6 +862,7 @@ version = "0.10.0"
 dependencies = [
  "base64",
  "bs58",
+ "curve25519-dalek",
  "ed25519-dalek",
  "ed448-goldilocks",
  "entity-ecf",
@@ -1323,6 +1324,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "web-time",
 ]
 
 [[package]]

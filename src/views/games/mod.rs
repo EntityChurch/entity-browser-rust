@@ -1696,6 +1696,25 @@ impl WindowView for AppWindow {
             // (there is no consent surface yet, and `Reach::DENY` is what every
             // catalog shipped so far produces).
             reach: entry.reach.clone(),
+            // Same sentence as `reach` above, on the code axis: what the
+            // catalog declared is what is granted, because there is no consent
+            // surface yet. `x-eval` is declared by 2 of 52 bundles.
+            //
+            // ⏳ **`.legacy_catalog_cutover()` is the ONE dated exception to
+            // R5 in this crate**, and it is here rather than in the floor
+            // because this is the call site that knows it is reading a legacy
+            // `app/app-catalog` — a shape with no way to say `wasm` or
+            // `worker`. It reads them as declared; a `release` will not get
+            // that. Deleted by `B-62` increment 4, in the commit that reads
+            // `requires` off a release.
+            requires: entry.requires.legacy_catalog_cutover(),
+            // ⏳ The same dated exception on the `script-src` SHAPE axis, and
+            // the same one call site: a legacy entry's payload is pinned to its
+            // own scripts by hash **plus `blob:`**, because 27 of the 52
+            // bundles load the SDK's recorder worklet from one and no legacy
+            // entry can declare it. `ScriptSources::legacy_catalog_cutover`
+            // carries the measurement and the delete condition.
+            script_posture: crate::app_reach::ScriptPosture::LegacyCatalog,
             delivery,
             init_state,
             init_save_hash,

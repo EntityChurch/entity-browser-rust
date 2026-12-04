@@ -525,6 +525,23 @@ pub struct GamesHostConfig {
     /// there is no consent surface yet; when there is one, this field is what
     /// it writes, and `app_reach` does not need to change.
     pub reach: crate::app_reach::Reach,
+    /// The **code capabilities** granted to this app (catalog `x-eval` today,
+    /// §2.1 `requires` when it lands). The default —
+    /// [`Requires::NONE`](crate::app_reach::Requires::NONE) — is an app that
+    /// cannot turn a runtime string into code; 50 of the 52 built bundles are
+    /// that, and the two that are not say so in their manifest.
+    ///
+    /// ⚠ **Granted, not declared**, exactly as for [`Self::reach`] — the same
+    /// consent surface writes both, and `B-58` is where it has to be visible.
+    pub requires: crate::app_reach::Requires,
+    /// Whether this payload came from a §2.1 `release` (whose `requires`
+    /// decides the `script-src` shape) or from a legacy `app/app-catalog`
+    /// entry, which cannot declare one.
+    ///
+    /// ⏳ Only the call site knows, which is why it is a field and not a
+    /// derivation — see
+    /// [`ScriptSources::legacy_catalog_cutover`](crate::app_reach::ScriptSources::legacy_catalog_cutover).
+    pub script_posture: crate::app_reach::ScriptPosture,
     /// How `bundle_html` (or a served URL) reaches the iframe. See [`AppDelivery`].
     pub delivery: AppDelivery,
     /// The opaque saved-state JSON read at render time (empty = none).
@@ -841,7 +858,13 @@ pub fn render_player(
         AppDelivery::Srcdoc => util::set_attr(
             &frame,
             "srcdoc",
-            &crate::app_reach::policed_document(&cfg.delivery, &cfg.bundle_html, &cfg.reach),
+            &crate::app_reach::policed_document(
+                &cfg.delivery,
+                &cfg.bundle_html,
+                &cfg.reach,
+                &cfg.requires,
+                cfg.script_posture,
+            ),
         ),
         AppDelivery::Src(url) => util::set_attr(&frame, "src", url),
     }

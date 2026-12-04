@@ -1,11 +1,25 @@
-//! `app_reach` — an app's **declared network reach**, and the per-frame
-//! content-security policy derived from what the person granted.
+//! `app_reach` — an app's **declared network reach**, the **code capabilities
+//! it requires**, and the per-frame content-security policy derived from what
+//! the person granted.
 //!
 //! The enforcement half of `PROPOSAL-APP-CONVENTION-APPLICATION` §7. The
 //! declaration is format (theirs); **the enforcement point is ours and did not
 //! exist** — `ANALYSIS-2026-10-19-APPS-ARE-THE-ONE-SLOT-WITH-NO-CONVENTION…` §3
 //! named it as the one gap in the app tier that needs no ruling from anybody,
 //! and this module is it.
+//!
+//! ## Two axes, one policy string — and [`Requires`] is NOT a field of [`Reach`]
+//!
+//! One CSP governs both *where an app may go* (reach, §7, per element kind) and
+//! *what it may do with code* (`'unsafe-eval'`, `'wasm-unsafe-eval'`,
+//! `worker-src`). They derive into one string here because one `<meta>` carries
+//! them, and they are **separate types** because they are separate grants: a
+//! reach-derived CSP is a NETWORK policy and cannot be a CODE policy (below).
+//! `entity-apps` reached the same shape independently — their `x-eval` is a
+//! manifest key **sibling to** `reach`, not inside it — and
+//! `ROUTING-2026-11-03-a-entity-apps-…` says so to them in those words. Folding
+//! `eval` into `Reach` would retract that in code while the packet said it in
+//! prose.
 //!
 //! ## What the `sandbox` attribute cannot do, and why this is a second mechanism
 //!
@@ -21,44 +35,81 @@
 //! ## cannot carry
 //!
 //! A policy derived only from the reach declaration breaks every app, because
-//! the payload format is *one self-contained HTML document*. Measured over the
-//! **37 apps `entity-apps`' catalog actually names** (`master` @ `d078c4ad`,
-//! each `dist/{id}.html` for an `id` in `dist/index.json` — the artifact, not
-//! the source, for the reason their own `[x-]` gate learned; `dist/` also holds
-//! `index.html`, which is their preview shell and not an app):
+//! the payload format is *one self-contained HTML document*. The floor is
+//! therefore a **census of the corpus**, re-run whenever the corpus moves.
 //!
-//! ⚠ **RE-MEASURED 2026-10-25 at master `8997239d`, built fresh — the
-//! denominator is 41, not 37.** The 37 was a `dist/` on one machine built at an
-//! older commit; `entity-apps` stopped committing `dist/` on 2026-09-21, so it
-//! was reproducible from no tip of theirs. Every ratio below survived the
-//! correction; two rows moved and the conclusion did not.
+//! **RE-MEASURED 2026-11-03** (`B-63` step 3, the third run of this census).
+//! The invocation, because a census without one is a reading of somebody's
+//! disk:
 //!
-//! | measured | bundles | what the policy therefore MUST grant |
+//! ```text
+//! cd <entity-apps>; git archive 8a665467 | tar -x -C <tmp>   # master, built fresh
+//! cd <tmp>; python3 build.py                                 # → "55 apps"
+//! ```
+//!
+//! ⚠ **55 apps are DECLARED in `dist/index.json` and 52 bundles exist** —
+//! `alpine`, `kolibri` and `tinycore` are skipped by their own build
+//! (`tools/vm/v86-m1/build/libv86.js` is absent in a plain checkout; it wants
+//! `./run.sh vmbuild`). **Every ratio below is over the 52 that were built**,
+//! and the three absent ones are the v86 VMs — i.e. exactly the class that
+//! carries `WebAssembly`, `new Worker` and a run-time-typed `wss://` relay. So
+//! two rows are **floors, not counts**, and are marked `+3?`.
+//!
+//! | measured (52 built bundles) | bundles | what the policy therefore grants |
 //! |---|---|---|
-//! | inline `<script>` | **41 / 41** | `script-src 'unsafe-inline'` |
-//! | `<script src=…>` | 0 / 41 | — (so a nonce/hash list is *possible*; see below) |
-//! | inline event handler (`onclick=`…) | **0 / 41** | no `'unsafe-hashes'` needed |
-//! | `eval` / `new Function` | **0 / 41** | **no `'unsafe-eval'`** |
-//! | `WebAssembly` | 3 / 41 (the v86 VMs) | `script-src 'wasm-unsafe-eval'` |
-//! | `new Worker` | 3 / 41 (the same three) | `worker-src blob:` |
-//! | `createObjectURL` | 38 / 41 | `img-src`/`media-src` `blob:` |
-//! | inline `<style>` | 41 / 41 | `style-src 'unsafe-inline'` |
-//! | real `@font-face` | **0 / 41** | `font-src 'none'` is safe |
-//! | real nested `<iframe>` | **0 / 41** | `frame-src 'none'` is safe |
-//! | real `<form>` | **0 / 41** | `form-action 'none'` is safe |
-//! | any network API at all | **4 / 41** — `weather` · `world-weather` · `world-radio` · `iptv` | — the set this policy is *about* |
-//!
-//! ⚠ **One row needed a second look and that is why it is stated this way.** A
-//! literal scan reports `1 / 37` for `eval`, in `odins-maze`, and the hit is a
-//! **log string** (`'[boot] script eval ('`). Read before believed; the real
-//! count is zero, and `'unsafe-eval'` is the token whose presence would make
-//! the whole policy decorative.
+//! | inline `<script>` | **52 / 52**, 1000 blocks | **`script-src 'sha256-…'` per block** — pinned since amendment 1, *not* `'unsafe-inline'` |
+//! | `<script src=…>` | 0 / 52 | — (which is why the hash list is not only possible but complete) |
+//! | inline event handler (`onclick=`…) | **0 / 52** | no `'unsafe-hashes'` needed |
+//! | **a runtime string evaluated as code** | **2 / 52** — `iade` · `runner`, and **both declare `x-eval`** | `'unsafe-eval'`, **per app, on declaration only** ([`Requires`]) |
+//! | `WebAssembly.compile`/`instantiate` | 5 / 52 `+3?` — ⚠ **3 of them cannot use it** (below) | `'wasm-unsafe-eval'`, **per release** ([`Requires`]) |
+//! | `new Worker` | 9 / 52 `+3?` — ⚠ **7 of them cannot use it** (below) | `worker-src blob:`, **per release** |
+//! | `createObjectURL` | 48 / 52 | `data: blob:` in every granting kind |
+//! | inline `<style>` | 52 / 52 | `style-src 'unsafe-inline'` |
+//! | **a real `@font-face` whose `src` is a `data:` URL** | **1 / 52** — `pdf-tools` | **`font-src data: blob:`** (was `'none'`) |
+//! | a nested `<iframe>` in authored markup | 0 / 52 | — |
+//! | **a nested frame built at RUN TIME** | **1 / 52** — `iade` (`createElement('iframe')` + `srcdoc`) | `frame-src 'none'` **kept** — measured not to govern an `about:srcdoc` child (below) |
+//! | real `<form>` | **0 / 52** | `form-action 'none'` is safe |
+//! | a `fetch`/XHR/socket call site | 10 / 52 raw, **6 of them declare `reach`** | — the set this policy is *about* |
 //!
 //! ⇒ **A reach-derived CSP is a NETWORK policy and cannot be a CODE policy.**
-//! `script-src` is not derivable from reach at any granularity: 41 of 41 bundles
-//! need `'unsafe-inline'` to run at all. What the policy buys is that an app
-//! which did not declare an origin cannot contact one — which is exactly the
-//! operator's isolation concern and is worth having on its own.
+//! `script-src` is not derivable from reach at any granularity. What the policy
+//! buys is that an app which did not declare an origin cannot contact one —
+//! which is exactly the operator's isolation concern and is worth having on its
+//! own. The **code** half is a separate declaration ([`Requires`]), per app,
+//! plus the `script-src` **shape** ([`ScriptSources`]).
+//!
+//! ⚠ This paragraph said *"52 of 52 bundles need `'unsafe-inline'` to run at
+//! all"* until 2026-11-03. **They need their own scripts to run**, which is a
+//! different requirement and one a host can meet by hash — see the
+//! amendment-1 section below. The sentence was true of the mechanism we had
+//! reached for and false of the need.
+//!
+//! ### ⚠ Four rows needed a second look, and that is why they are worded this way
+//!
+//! **Read every hit before believing a count.** A text scan over inlined
+//! single-file bundles over-reports in two specific ways, and both bit this
+//! census:
+//!
+//! 1. **A string or a comment is not a call.** `odins-maze`'s `eval` is a log
+//!    string (`'[boot] script eval ('`) — it has cost two sessions now.
+//!    `calculator`'s `new Function` is a comment *saying it uses none*.
+//!    `photo-editor`'s `fetch` hit is a comment saying the policy refuses it.
+//!    `code-editor`/`iade`/`runner`'s `@font-face` hits are CodeMirror's CSS
+//!    tokenizer plus a comment stating there is no web font.
+//! 2. ⭐ **A shared SDK comment is inlined into every bundle that imports it, so
+//!    one comment reads as a corpus-wide pattern.** The raw scan reported
+//!    `<iframe` in **7 / 52** bundles. All seven are the *same* `sdk/` comment
+//!    about the sandbox constraint. Authored nested frames: **zero**. The one
+//!    real nested frame in the corpus (`iade`) has no `<iframe` in its markup at
+//!    all — it builds one at run time, so the scan that over-reported by seven
+//!    also **under-reported the only true positive**.
+//!
+//! **And the spelling of a call is not one spelling.** The real `eval` in both
+//! declaring apps is `(0, eval)(String(m.code))` — indirect eval, which
+//! `\beval\s*\(` does not match. A census regex that finds nothing is a claim
+//! about the regex. Both were found by starting from the two manifests that
+//! declare `x-eval` and reading the source, then widening the pattern until it
+//! agreed.
 //!
 //! ⚠ **Name the commit and BUILD IT, because `dist/` is not in their repo.**
 //! The 2026-10-20 reading of this corpus was taken from an untracked local
@@ -69,8 +120,8 @@
 //! `("games", "apps")`, so `python3 build.py` at a named commit is the census;
 //! **a `dist/` you did not just build is a census of your own disk.** And note
 //! `build.py` rewrites `index.json` for every discovered app even when it
-//! builds no bundles — so a declared count and a present count can differ
-//! silently. `docs/agents/memory/method-how-we-measure.md`.
+//! builds no bundles — which is why *declared 55* and *present 52* are both
+//! stated above. `docs/agents/memory/method-how-we-measure.md`.
 //!
 //! **`'self'` is inert here and naming it would read as a grant.** A sandboxed
 //! `srcdoc` frame has an **opaque** origin, so `'self'` matches nothing; every
@@ -78,13 +129,94 @@
 //! `allow="screen-wake-lock"` without the `*` in `dom::games` — the obvious
 //! spelling is the one that silently denies.
 //!
-//! **Two grants go to every app and the reason is not laziness.**
-//! `'wasm-unsafe-eval'` and `worker-src blob:` are needed by three bundles and
-//! **no declaration can say so** — `requires` (§2.1) is the field that could,
-//! and it does not have the vocabulary yet. Neither widens network reach: a
-//! worker and a wasm module inherit this frame's policy. Withholding them from
-//! apps that did not ask would need the `requires` entry first, which is on the
-//! list routed to arch.
+//! ## ⛔ No code capability is ambient — R5, landed 2026-11-03
+//!
+//! **This paragraph used to say two grants go to every app** —
+//! `'wasm-unsafe-eval'` and `worker-src blob:` — *"and no declaration can say
+//! so"*. A declaration can say so now. `PROPOSAL-APP-CONVENTION-APPLICATION`
+//! **DRAFT 3 §5.1** seeded `requires` with `eval` · `wasm` · `worker`, the day
+//! we asked for it (`A-104`), and **R5 makes the old floor non-conformant**:
+//! *"A host **[MUST NOT]** provide … a `requires` capability that the release
+//! did not declare."* All three now come from [`Requires`], per release.
+//! **APP-19** is the check.
+//!
+//! ## ⛔⛔ AMENDMENT 1, hours later: our floor **provided `eval`** while
+//! ## refusing `'unsafe-eval'` by name — and the capability is the SHAPE
+//!
+//! We routed `A-109` asking which §5.1 word covers a `blob:` AudioWorklet
+//! module. Arch answered that the **defect was in their own §5.1**, not in what
+//! we built, and amended DRAFT 3 the same day:
+//!
+//! > `eval` is **any** script source that runs code the release does not
+//! > contain: `'unsafe-eval'`, unpinned `'unsafe-inline'`, or a `blob:` /
+//! > `data:` script source. … **The conformant floor admits the release's own
+//! > scripts by hash.** Code the release ships is format; code a payload
+//! > assembles is `eval`.
+//!
+//! ⇒ The floor we had shipped (`script-src 'unsafe-inline' blob:`) **was** the
+//! `eval` capability: a payload can build a `<script>` from a string, or a
+//! blob, and neither needs `'unsafe-eval'`. *"The eval denial is real"* was a
+//! measured fact about a token and a false claim about a boundary. **The
+//! capability is the shape of `script-src`, not the tokens in it** — gated by
+//! [`the_capability_is_the_shape_and_not_the_token`](tests), measured in both
+//! engines by the probe's `inline-injected` pair.
+//!
+//! **The repair, landed the same day as the amendment** —
+//! [`ScriptSources`] is the shape axis beside [`Requires`]' capability axis,
+//! and [`crate::script_pin`] computes the hashes from the payload we are about
+//! to hand the frame:
+//!
+//! | a release that declared… | `script-src` |
+//! |---|---|
+//! | nothing | **its own scripts, by hash** — the conformant floor |
+//! | `wasm` / `worker` | the same, plus that word's own token |
+//! | **`eval`** | unpinned `'unsafe-inline' blob: 'unsafe-eval'` — the shape *is* the grant |
+//!
+//! **What it costs, measured at `entity-apps` master `3b3b9a7f`** (52 built
+//! bundles — the full table is in [`crate::script_pin`]): the markup half costs
+//! **nothing** (0 external scripts, 0 inline event handlers, 0 `javascript:`
+//! URLs, 1000 inline blocks all pinnable), and `entity-apps` **already
+//! hash-pins nine of these bundles itself**, which is where the rule was
+//! validated — 225 hashes, set-identical, two implementations.
+//!
+//! ⏳ **The dated cutover, with one call site per axis.** A legacy
+//! `app/app-catalog` entry cannot declare anything, so
+//! [`Requires::legacy_catalog_cutover`] reads `wasm` and `worker` as declared
+//! and [`ScriptSources::legacy_catalog_cutover`] pins its payload **plus
+//! `blob:`** — because **27 of 52 bundles load the SDK's recorder worklet from
+//! a `blob:` URL** and nothing in the corpus needs unpinned inline. Both are
+//! deleted when the catalog carries `requires` (`B-62` increment 4).
+//!
+//! ⚠⚠ **The conformance note, because arch asked for it in those words**
+//! (*"say in your conformance notes that the floor provides `eval` until it
+//! lands, rather than claiming R5"*): **the deployed 52-app corpus is served a
+//! policy that still provides `eval`**, through that `blob:`, and
+//! [`ScriptSources::provides_eval`] is the predicate that says so. A §2.1
+//! release is **not** — it gets the pinned floor unless it declares. ⇒ R5 holds
+//! on the release path and is waived, dated and visibly, on the legacy one.
+//!
+//! ⭐ **And the open question amendment 1 does not answer, routed as `A-111`:**
+//! `addModule` takes a **URL**, and a sandboxed `srcdoc` document has an opaque
+//! origin where `'self'` matches nothing — so there is **no URL for a
+//! payload's own bytes other than a `blob:`**, and *"ship it as a file and pass
+//! its URL to `addModule`"* has no file to point at in a single-document
+//! payload. Either `web-document` gains a multi-resource payload or §5.1 needs
+//! a word for *a module built from the release's own bytes* (which is what
+//! `worker` already is, one directive over).
+//!
+//! ⚠⚠ **And the census row is not the blast radius — measured in the shipped UI,
+//! 2026-11-03.** 9 bundles call `new Worker` and 5 compile WebAssembly, but
+//! **9 of the 52 apps ship their OWN lockdown `<meta>` policy** (`calculator`,
+//! `code-editor`, `diagram`, `doc-converter`, `pdf-tools`, `photo-editor`,
+//! `slides`, `spreadsheets`, `wordsmith`) with `connect-src 'none'`,
+//! `worker-src 'none'` and a `sha256-…` script list. **CSP composes by
+//! intersection**, so for those nine *their own policy is the narrower arm* and
+//! the capability is unavailable whatever we grant — 7 of the 9 worker callers
+//! and 3 of the 5 wasm callers are in that set. ⇒ only `iade` and `llm-chat`
+//! can actually use either, and the audio corpus's worklet rides the floor's
+//! `blob:`. **"What the host granted" and "what the app can do" are different
+//! questions**, which is also why `B-58`'s disclosure cannot be written off a
+//! grant alone.
 //!
 //! ## What is NOT enforced here, and must not be read as enforced
 //!
@@ -137,6 +269,22 @@
 //!   an *unpoliced* frame reaches the same origin. Re-run it when this
 //!   derivation changes: `make e2e-grid GRID_PORT=4455 && make csp-probe
 //!   WEBDRIVER=http://localhost:4455`.
+//!
+//!   **Measured 2026-11-03 for this change, both engines, 24/24 checks and the
+//!   control holding** (Firefox 149 and Chrome, `GRID_PORT=4455`/`4466`):
+//!
+//!   | asked | answer |
+//!   |---|---|
+//!   | is the floor's eval denial real? | **yes** — `(0, eval)('1+1')` throws, and the engine names `script-src blocked eval` |
+//!   | is the `x-eval` grant real? | **yes** — the same call returns `2` under `Requires { eval: true, ..Requires::NONE }`, with the network arms unchanged |
+//!   | does `font-src data: blob:` admit a run-time `data:` `@font-face`? | **yes** — no `font-src` violation. ⚠ **Falsified**: pinning the policy back to `font-src 'none'` reproduces `violation: font-src blocked data`, so the arm sees a refusal when there is one |
+//!   | does `frame-src 'none'` break IADE's nested `srcdoc` frame? | **no** — the child runs and no violation fires, **while the control arm (same directive, a frame from a URL) is refused and reported**. The directive governs a URL child, not an `about:srcdoc` one |
+//!
+//!   ⚠ **Two of those four needed a control arm of their own**, because a
+//!   failed load and a refused load are indistinguishable from the outside: a
+//!   font whose bytes do not parse fails exactly like one CSP blocked, and a
+//!   frame the policy refuses is handed `about:blank` and **fires `onload`
+//!   anyway**. The first cut of the frame arm read that `onload` as success.
 
 use std::fmt::Write as _;
 
@@ -215,6 +363,147 @@ impl Reach {
             .any(|k| matches!(k, Some(Origins::Any)))
     }
 }
+
+/// The **code capabilities** a release declared it requires — the other axis of
+/// the policy, and deliberately not part of [`Reach`] (see the module doc).
+///
+/// **`PROPOSAL-APP-CONVENTION-APPLICATION` DRAFT 3 §5.1 is the vocabulary**, and
+/// it is the three entries we asked for, answered the day we asked
+/// (`A-104` → `ROUTING-2026-11-03-b-entity-system-architecture-…`, answered in
+/// arch's `ROUTING-2026-11-03-b-entity-browser-rust-entity-apps-…` §1):
+///
+/// | entry | the release means | `web-document` binding (§5.1's own table) |
+/// |---|---|---|
+/// | `eval` | turns run-time strings into code | `'unsafe-eval'` |
+/// | `wasm` | compiles WebAssembly | `'wasm-unsafe-eval'` |
+/// | `worker` | starts a worker from its own bytes | a worker policy admitting `blob:` |
+///
+/// ⛔ **R5 is why these are fields and not a floor.** *"A host **[MUST NOT]**
+/// provide … a `requires` capability that the release did not declare."* Until
+/// 2026-11-03 we granted `wasm` and `worker` to every app because nothing could
+/// declare them — which §12 names as one of the two findings that earned the
+/// vocabulary. **APP-19** is its check: two releases, one requiring `wasm` and
+/// one not, each compiling WebAssembly; the first runs it and the second is
+/// refused.
+///
+/// ⚠ **The words are kind-neutral; the tokens are `web-document`'s.** A
+/// `compute-program` runner reads the same three words and means something else
+/// by them, which is why the entry names a capability and not a CSP token.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Requires {
+    /// The app turns a **runtime string** into code (`eval`, `new Function`).
+    /// Granted as `script-src 'unsafe-eval'`, per app, on declaration only.
+    ///
+    /// ⚠ **This is a real grant and the host says so out loud** — §5.1 says it
+    /// too, in its own words (*"a real widening, not a formality"*), and
+    /// **[SHOULD]** be told to the person before running.
+    ///
+    /// ⛔ **It buys the unpinned SHAPE, not one token** (amendment 1): a
+    /// declaring release's scripts stop being pinned, so it may assemble code
+    /// as well as `eval` a string. This doc said *"the floor already grants
+    /// `'unsafe-inline'` … this adds exactly one capability"* until
+    /// 2026-11-03 — both halves of which are now the other way round.
+    /// Both apps that declare it also declare `connect: "any"`, and
+    /// `'unsafe-eval'` + `any` is precisely *fetch a string from anywhere and
+    /// run it*. For `iade` and `runner` that string is the person's own typed
+    /// line, which is the whole point of the app. The disclosure surface that
+    /// has to say so is `B-58`.
+    pub eval: bool,
+    /// The app compiles WebAssembly (`'wasm-unsafe-eval'`). **5 / 52 built
+    /// bundles**, plus the three v86 VMs a plain checkout cannot build.
+    pub wasm: bool,
+    /// The app starts a worker from its own bytes (`worker-src blob:`).
+    /// **9 / 52**, same caveat.
+    pub worker: bool,
+}
+
+/// A `requires` entry this host does not understand — **R4 fails closed**:
+/// *"A host **[MUST NOT]** run a release with a `requires` entry it does not
+/// understand or will not meet."* Held, shown and served, never run (APP-12).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownRequirement(pub String);
+
+impl std::fmt::Display for UnknownRequirement {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "requires an unknown capability {:?}", self.0)
+    }
+}
+
+impl Requires {
+    /// The posture a release that declared nothing runs at: no code capability
+    /// beyond what the payload format itself forces. **The default, and R5's
+    /// floor.**
+    pub const NONE: Self = Self { eval: false, wasm: false, worker: false };
+
+    /// ⏳ **The cutover posture for a LEGACY `app/app-catalog` entry** — and a
+    /// dated exception to R5 with exactly one call site.
+    ///
+    /// A `releases` catalog declares `requires` per app. The **deployed**
+    /// catalog shape cannot: `entity-apps`' `index.json` carries `x-eval` and
+    /// nothing for the other two, because the rename to `requires: ["wasm",
+    /// "worker"]` happens on their side when both hosts read the new shape
+    /// (arch's packet, §2 *Renames*). Withholding them from a legacy entry
+    /// would take **the three VM apps, every audio app and all five wasm apps**
+    /// dark with no declaration anywhere that could turn them back on.
+    ///
+    /// ⇒ **A legacy entry is read as if it declared `wasm` and `worker`**, here,
+    /// visibly, in one function — rather than by leaving them ambient in
+    /// [`FLOOR`] where no release could ever opt out.
+    ///
+    /// ⛔ **Delete this the day the catalog carries `requires`** (`B-62`
+    /// increment 4). The grep that finds it is its own name; the gate that
+    /// fails if the floor starts granting them again is
+    /// `a_release_that_declared_nothing_gets_no_code_capability`.
+    pub fn legacy_catalog_cutover(self) -> Self {
+        Self { eval: self.eval, wasm: true, worker: true }
+    }
+
+    /// Read §2.1's `requires: [* requirement]`, **failing closed on an entry we
+    /// do not understand** (R4, APP-12). `Ok` means every word was one of
+    /// §5.1's three; `Err` names the first that was not, and the caller's only
+    /// conformant move is to not run the release.
+    pub fn from_entries<S: AsRef<str>>(entries: &[S]) -> Result<Self, UnknownRequirement> {
+        let mut out = Self::NONE;
+        for e in entries {
+            match e.as_ref() {
+                "eval" => out.eval = true,
+                "wasm" => out.wasm = true,
+                "worker" => out.worker = true,
+                other => return Err(UnknownRequirement(other.to_string())),
+            }
+        }
+        Ok(out)
+    }
+
+    /// The §2.1 spelling, in the fixed order the vocabulary lists, for a
+    /// release we mint.
+    pub fn to_entries(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        for (on, word) in [(self.eval, "eval"), (self.wasm, "wasm"), (self.worker, "worker")] {
+            if on {
+                out.push(word);
+            }
+        }
+        out
+    }
+
+    /// Does this app ask for any code capability at all? The predicate a
+    /// disclosure surface needs before it decides whether to say anything —
+    /// [`Reach::is_offline`]'s counterpart on this axis.
+    pub fn is_plain(&self) -> bool {
+        !self.eval && !self.wasm && !self.worker
+    }
+}
+
+/// The catalog/manifest key carrying the eval declaration — `entity-apps`'
+/// local extension, a **top-level key sibling to `reach`** (their build passes
+/// the whole `x-` family through, so it costs them nothing).
+///
+/// ⏳ **Retire this when §2.1 `requires` has a vocabulary**: then an app writes
+/// `requires: ["eval"]`, we read that, and the rename happens once, with them,
+/// the way §8 renames the other `x-` families. Until then this is the only
+/// spelling a deployed producer can carry.
+pub const EVAL_KEY: &str = "x-eval";
 
 /// Why an origin was refused. **A refusal, never a normalization** — `§7`'s
 /// comparison rules are a MUST on the *reader*, and rewriting a publisher's
@@ -309,16 +598,39 @@ const FLOOR: &[(&str, &str)] = &[
     // Nothing is ambient (R5). Every directive below is an exception to this
     // line, and a directive we forgot falls back to it rather than to open.
     ("default-src", "'none'"),
-    // 37/37 bundles are inline script; 0/37 use `eval`, so NO `'unsafe-eval'`.
-    // `'wasm-unsafe-eval'` and `blob:` are the two the three VM bundles need
-    // and no field can declare — see the module doc.
-    ("script-src", "'unsafe-inline' 'wasm-unsafe-eval' blob:"),
+    // ⛔⛔ **COMPUTED, never this literal.** `csp_for` always replaces this
+    // value, from [`ScriptSources`]: the payload's own scripts by hash (the
+    // conformant floor, amendment 1), or the unpinned shape an `eval`
+    // declaration buys. The literal kept here is the **denial**, so a loop that
+    // ever forgot to substitute emits a policy that runs nothing rather than
+    // one that runs everything — and the directive keeps its position, which is
+    // part of the gate-able string.
+    //
+    // ⚠ It said `'unsafe-inline' blob:` until 2026-11-03, and that was a floor
+    // which **provided `eval` to every app while refusing `'unsafe-eval'` by
+    // name**. See the module doc's amendment-1 section: the capability is the
+    // thing R5 governs, not the token.
+    ("script-src", "'none'"),
     ("style-src", "'unsafe-inline'"),
-    ("worker-src", "blob:"),
-    // Measured zero across 37 bundles, so these are real denials and not
-    // guesses: the first app that needs one will say so in a bug, and the
-    // answer will be a declaration rather than widening the floor.
-    ("font-src", "'none'"),
+    // Present and DENYING: a release that does not require `worker` gets no
+    // worker source at all. `csp_for` replaces this value when it does.
+    ("worker-src", "'none'"),
+    // A font built out of the bundle's own bytes — `pdf-tools` constructs
+    // `@font-face { src: url(data:font/opentype;base64,…) }` at run time for a
+    // PDF's embedded fonts (1/52, measured). `LOCAL`, not a new spelling: §7 is
+    // normative that *"local schemes such as `data:` and `blob:` are not
+    // reach"*, and `font-src 'none'` denied for one element kind exactly what
+    // the three granting kinds below hand out. That inconsistency was ours;
+    // `entity-apps` found it (their own host floor says `font-src data:`) and
+    // `AE-2` is this line. **A `data:` font has no URL to fetch.**
+    ("font-src", LOCAL),
+    // ⚠ NOT a measured zero any more, and kept denying on EVIDENCE rather than
+    // on the old zero: `iade` builds a sandboxed `srcdoc` frame at run time
+    // (1/52, and no `<iframe` appears in its markup). The probe asked both
+    // engines — `frame-src 'none'` refuses a frame loaded from a **URL** and
+    // does **not** govern an `about:srcdoc` child, so IADE's preview frames
+    // run and this denial costs the corpus nothing. Two arms, because "no
+    // violation arrived" alone cannot tell that from a rig that sees nothing.
     ("frame-src", "'none'"),
     ("object-src", "'none'"),
     ("form-action", "'none'"),
@@ -328,19 +640,177 @@ const FLOOR: &[(&str, &str)] = &[
 /// The three kinds that carry granted origins, in policy order.
 const KINDS: &[&str] = &["connect-src", "img-src", "media-src"];
 
-/// Local sources granted to every kind: a bundle's own generated bytes.
-/// `34/37` bundles call `createObjectURL`, and **`'self'` is not available** —
-/// an opaque origin matches nothing.
+/// Local sources granted to every kind that grants anything: a bundle's own
+/// generated bytes. `48/52` bundles call `createObjectURL`, and **`'self'` is
+/// not available** — an opaque origin matches nothing.
+///
+/// Used by the three granting kinds *and* by `font-src` (a `data:` font is the
+/// same class of local bytes — §7: *"local schemes … are not reach"*), so the
+/// rule has one spelling and a kind cannot drift from it silently.
 const LOCAL: &str = "data: blob:";
 
+/// The three tokens §5.1's three words bind to **for `web-document`**. Spelled
+/// once each, so the grep that asks *"where could this ever be granted"* has
+/// one answer per capability.
+const EVAL_TOKEN: &str = "'unsafe-eval'";
+const WASM_TOKEN: &str = "'wasm-unsafe-eval'";
+/// Not a token but a whole directive value: `worker-src` denies in [`FLOOR`]
+/// and is replaced, rather than widened, when the release requires a worker.
+const WORKER_SRC_GRANTED: &str = "blob:";
+
+/// The **unpinned** `script-src` sources — what an `eval` declaration buys.
+///
+/// ⛔ **This shape IS the `eval` capability**, by amendment 1's definition and
+/// not by its own tokens: unpinned `'unsafe-inline'` lets a payload build a
+/// script element from a string, and `blob:` lets it build a module. Neither
+/// needs `'unsafe-eval'`. It is spelled once, here, so the grep for *"where
+/// could a release ever be handed eval"* has one answer.
+const SCRIPT_UNPINNED: &str = "'unsafe-inline' blob:";
+
+/// How `script-src` is spelled for one payload — the **shape** axis, alongside
+/// [`Requires`]' capability axis.
+///
+/// `PROPOSAL-APP-CONVENTION-APPLICATION` **DRAFT 3 amendment 1**: *"The
+/// conformant floor admits the release's own scripts by hash. Code the release
+/// ships is format; code a payload assembles is `eval`."* The host holds the
+/// verified payload, so it can compute the hashes — [`crate::script_pin`] is
+/// the rule and its validation.
+///
+/// ⚠ **The two shapes are mutually exclusive, and that is a fact about CSP, not
+/// a choice:** a `script-src` containing a hash makes `'unsafe-inline'` inert
+/// in every engine. So a payload that needs an unpinned inline script needs the
+/// unpinned shape *instead of* pinning, never beside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScriptSources<'a> {
+    /// Only the scripts the payload ships, by hash. **The conformant floor:** a
+    /// release that declared nothing gets no way to run code it does not
+    /// contain.
+    ///
+    /// `own_modules` additionally admits `blob:`, which is a module the payload
+    /// builds from its own bytes — the SDK recorder worklet, 27 of 52 bundles.
+    /// ⏳ **That is still `eval` under amendment 1** and is reachable only from
+    /// [`ScriptSources::legacy_catalog_cutover`], dated, with one call site.
+    Pinned { hashes: &'a [String], own_modules: bool },
+    /// Unpinned ([`SCRIPT_UNPINNED`]) — what an `eval` declaration buys, and
+    /// the shape every app ran under until 2026-11-03.
+    Unpinned,
+}
+
+impl<'a> ScriptSources<'a> {
+    /// The shape a **release's own declaration** selects (R5). Two values, and
+    /// the third is not reachable from a declaration.
+    pub fn for_release(requires: &Requires, hashes: &'a [String]) -> Self {
+        if requires.eval {
+            Self::Unpinned
+        } else {
+            Self::Pinned { hashes, own_modules: false }
+        }
+    }
+
+    /// ⏳ **The shape for a legacy `app/app-catalog` entry** — pinned, plus
+    /// `blob:`. A dated host posture with one call site, like
+    /// [`Requires::legacy_catalog_cutover`] beside it.
+    ///
+    /// **Why `blob:` and not the unpinned shape, measured at `entity-apps`
+    /// master `3b3b9a7f`** (52 built bundles):
+    ///
+    /// - **27 bundles load an AudioWorklet module from a `blob:`** — the SDK's
+    ///   recorder (`sdk/audio.js`: `createObjectURL(new Blob([REC_SRC], …))` →
+    ///   `audioWorklet.addModule`). `addModule` takes a **URL**, and a
+    ///   sandboxed `srcdoc` document has an opaque origin where `'self'` matches
+    ///   nothing — so **there is no URL for a payload's own bytes other than a
+    ///   `blob:`**, and amendment 1's *"ship it as a file and pass its URL"* has
+    ///   no file to point at in a single-document payload. Routed as `A-111`.
+    /// - **Nothing in the corpus needs unpinned inline.** The only two bundles
+    ///   that build a script element (`doc-converter`, `wordsmith`) do it in
+    ///   `setImmediate`'s feature-detection fallback, behind a `MessageChannel`
+    ///   branch every modern engine takes — and **both already ship their own
+    ///   hash-only policy**, so a pinned shape refuses nothing they can use
+    ///   today.
+    ///
+    /// ⇒ pinning the legacy corpus costs nothing measurable and takes away the
+    /// class amendment 1 is about (a string from a document turning into code).
+    /// ⛔ **Delete with `Requires::legacy_catalog_cutover`** when the catalog
+    /// carries `requires` (`B-62` increment 4): then an app that records
+    /// declares it, and the ones that do not stop being handed it.
+    pub fn legacy_catalog_cutover(hashes: &'a [String]) -> Self {
+        Self::Pinned { hashes, own_modules: true }
+    }
+
+    /// Does this shape hand the payload a way to run code it does not contain —
+    /// amendment 1's `eval`, whatever the tokens say? The predicate a
+    /// conformance note has to be written against.
+    pub fn provides_eval(&self) -> bool {
+        match self {
+            Self::Unpinned => true,
+            Self::Pinned { own_modules, .. } => *own_modules,
+        }
+    }
+}
+
+/// Which shape a **caller** selects, because only the call site knows what it
+/// is reading: a §2.1 `release` (whose declaration decides) or a legacy
+/// `app/app-catalog` entry (which cannot declare).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScriptPosture {
+    /// A release: `requires` decides (R5).
+    Declared,
+    /// ⏳ A legacy `app/app-catalog` entry. Dated — see
+    /// [`ScriptSources::legacy_catalog_cutover`].
+    LegacyCatalog,
+}
+
 /// Derive the per-frame policy from what the person **granted** (§7:
-/// *"built from what was granted"*, never from what was declared).
+/// *"built from what was granted"*, never from what was declared) — the network
+/// axis in `granted`, the code axis in `requires`, and the `script-src` **shape**
+/// in `scripts` (amendment 1: the payload's own scripts are format, anything
+/// else is `eval`).
 ///
 /// Deterministic order and single spaces, so the string is a gate-able value.
-pub fn csp_for(granted: &Reach) -> String {
+pub fn csp_for(granted: &Reach, requires: &Requires, scripts: &ScriptSources) -> String {
     let mut out = String::new();
     for (name, value) in FLOOR {
-        let _ = write!(out, "{name} {value}; ");
+        // **The code axis, and the only place it is spelled.** Each of these is
+        // a capability the release had to declare (§5.1) — appended to, or
+        // substituted for, a floor that denies it. The floor stays the thing
+        // every release gets; these stay the things one asked for (R5).
+        match (*name, requires) {
+            // `script-src` is the one directive whose floor value is COMPUTED.
+            // Built as a list so a `'none'` is emitted only when the list would
+            // otherwise be empty: `'none'` beside another source is not a
+            // narrowing, it is a token engines disagree about.
+            ("script-src", r) => {
+                let mut sources: Vec<String> = Vec::new();
+                match scripts {
+                    ScriptSources::Pinned { hashes, own_modules } => {
+                        sources.extend(hashes.iter().cloned());
+                        if *own_modules {
+                            sources.push("blob:".to_string());
+                        }
+                    }
+                    ScriptSources::Unpinned => sources.push(SCRIPT_UNPINNED.to_string()),
+                }
+                if r.wasm {
+                    sources.push(WASM_TOKEN.to_string());
+                }
+                if r.eval {
+                    sources.push(EVAL_TOKEN.to_string());
+                }
+                if sources.is_empty() {
+                    sources.push("'none'".to_string());
+                }
+                let _ = write!(out, "{name} {}", sources.join(" "));
+            }
+            // Replaced, not widened: `'none' blob:` is not a narrowing of
+            // `'none'`, it is a policy with a dead token in it.
+            ("worker-src", r) if r.worker => {
+                let _ = write!(out, "{name} {WORKER_SRC_GRANTED}");
+            }
+            _ => {
+                let _ = write!(out, "{name} {value}");
+            }
+        }
+        out.push_str("; ");
     }
     for (i, kind) in KINDS.iter().enumerate() {
         let origins = match i {
@@ -431,9 +901,35 @@ pub fn policed_document(
     delivery: &crate::app_sandbox::AppDelivery,
     bundle_html: &str,
     granted: &Reach,
+    requires: &Requires,
+    posture: ScriptPosture,
 ) -> String {
     match delivery {
-        crate::app_sandbox::AppDelivery::Srcdoc => with_policy(bundle_html, &csp_for(granted)),
+        crate::app_sandbox::AppDelivery::Srcdoc => {
+            // ⭐ The hashes come from the bytes we are about to hand the frame,
+            // computed here and nowhere else: a policy pinned to a *different*
+            // document than the one it travels with refuses everything, and the
+            // only way to be sure they are the same document is to take them
+            // from the same value.
+            let hashes = match (posture, requires.eval) {
+                // Unpinned either way — the declaration already bought it, so
+                // there is nothing to pin and nothing to compute.
+                (_, true) => Vec::new(),
+                (ScriptPosture::Declared | ScriptPosture::LegacyCatalog, false) => {
+                    crate::script_pin::script_source_list(bundle_html)
+                }
+            };
+            let scripts = match (posture, requires.eval) {
+                (_, true) => ScriptSources::Unpinned,
+                (ScriptPosture::Declared, false) => {
+                    ScriptSources::for_release(requires, &hashes)
+                }
+                (ScriptPosture::LegacyCatalog, false) => {
+                    ScriptSources::legacy_catalog_cutover(&hashes)
+                }
+            };
+            with_policy(bundle_html, &csp_for(granted, requires, &scripts))
+        }
         // Not "policy omitted" — there is no carrier at this tier. Returning
         // the bytes unchanged is the honest result, and the caller does not use
         // it (a `Src` frame takes a URL), so this is the statement a gate reads.
@@ -512,12 +1008,26 @@ mod tests {
         Some(Origins::Listed(v.iter().map(|s| s.to_string()).collect()))
     }
 
+    /// The pinned shape for a payload carrying **no** scripts: the shortest
+    /// spelling of the floor, and the one the probe's pinned file holds. Every
+    /// scenario below that is about the network axis uses it, so a policy's
+    /// `script-src` cannot quietly become the subject of a reach assertion.
+    const NO_SCRIPTS: ScriptSources<'static> =
+        ScriptSources::Pinned { hashes: &[], own_modules: false };
+
+    /// A one-script payload, and the source its policy must carry.
+    fn one_script() -> (&'static str, Vec<String>) {
+        let html = "<!doctype html>\n<html><head><meta charset=\"utf-8\">\
+                    <script>go()</script></head><body></body></html>";
+        (html, crate::script_pin::script_source_list(html))
+    }
+
     /// **The defect this module exists for.** An app that declared nothing must
     /// not be able to contact anything, in any of the three kinds. This is the
     /// assertion that would have to be deliberately deleted.
     #[test]
     fn an_app_that_declared_nothing_reaches_no_network_in_any_kind() {
-        let p = csp_for(&Reach::DENY);
+        let p = csp_for(&Reach::DENY, &Requires::NONE, &NO_SCRIPTS);
         for kind in ["connect-src", "img-src", "media-src"] {
             let d = directive(&p, kind);
             assert_eq!(
@@ -534,7 +1044,7 @@ mod tests {
     #[test]
     fn a_grant_in_one_kind_does_not_leak_into_another() {
         let r = Reach { connect: listed(&["https://api.weather.gov"]), ..Reach::DENY };
-        let p = csp_for(&r);
+        let p = csp_for(&r, &Requires::NONE, &NO_SCRIPTS);
         assert!(directive(&p, "connect-src").contains("https://api.weather.gov"));
         assert_eq!(directive(&p, "img-src"), LOCAL, "{p}");
         assert_eq!(directive(&p, "media-src"), LOCAL, "{p}");
@@ -546,36 +1056,305 @@ mod tests {
     #[test]
     fn any_in_one_kind_is_that_kind_only() {
         let r = Reach { media: Some(Origins::Any), ..Reach::DENY };
-        let p = csp_for(&r);
+        let p = csp_for(&r, &Requires::NONE, &NO_SCRIPTS);
         assert!(directive(&p, "media-src").split(' ').any(|t| t == "*"), "{p}");
         assert!(!directive(&p, "connect-src").split(' ').any(|t| t == "*"), "{p}");
         assert!(!directive(&p, "img-src").split(' ').any(|t| t == "*"), "{p}");
     }
 
-    /// The floor is what lets the payload format run at all. Each of these was
-    /// measured over the 37 catalogued bundles; the inverse assertion is the one
-    /// that matters — **no `'unsafe-eval'`**, because 0/37 need it and it is
-    /// the token that would make the policy decorative.
+    /// The floor is what lets the payload **format** run at all — and nothing
+    /// more. The inverse assertions are the ones that matter: **none of §5.1's
+    /// three capabilities is in it**, because R5 forbids providing one a
+    /// release did not declare, and `'unsafe-eval'` in particular is the token
+    /// that would make the whole policy decorative.
+    ///
+    /// ⛔ **Rewritten 2026-11-03 (amendment 1).** It used to assert
+    /// `'unsafe-inline'` and `blob:` were IN the floor, on the ground that the
+    /// format needs them — and that floor **provided `eval` to every app**
+    /// (unpinned inline builds a script element from a string; `blob:` builds a
+    /// module). The format's real need is *the payload's own scripts*, which a
+    /// host can pin because it holds the payload.
     #[test]
     fn the_floor_grants_what_the_single_file_format_needs_and_nothing_more() {
-        let p = csp_for(&Reach::DENY);
+        let (html, sources) = one_script();
+        let p = csp_for(&Reach::DENY, &Requires::NONE, &ScriptSources::Pinned {
+            hashes: &sources,
+            own_modules: false,
+        });
         let script = directive(&p, "script-src");
-        assert!(script.contains("'unsafe-inline'"), "37/37 bundles are inline script: {script}");
-        assert!(script.contains("'wasm-unsafe-eval'"), "the three v86 bundles: {script}");
+        // The payload's own script, by hash — the format, and the whole of it.
+        assert_eq!(sources.len(), 1, "{html}");
+        assert_eq!(script, sources[0], "the pinned floor is exactly the payload's scripts: {p}");
         assert!(
-            !script.contains("'unsafe-eval'") || script.contains("'wasm-unsafe-eval'"),
-            "{script}"
+            !script.contains("'unsafe-inline'"),
+            "unpinned inline IS the eval capability (amendment 1), and no release declared it: {script}"
         );
         assert!(
-            !script.split(' ').any(|t| t == "'unsafe-eval'"),
-            "0/37 bundles use eval or new Function — this token buys nothing and costs the \
-             whole argument: {script}"
+            !script.split(' ').any(|t| t == "blob:"),
+            "a blob: script source IS the eval capability (amendment 1): {script}"
         );
-        assert_eq!(directive(&p, "font-src"), "'none'");
+        for token in [EVAL_TOKEN, WASM_TOKEN] {
+            assert!(
+                !script.split(' ').any(|t| t == token),
+                "the FLOOR must not carry {token} — R5: a host MUST NOT provide a capability the \
+                 release did not declare. A release that needs it says so (§5.1): {script}"
+            );
+        }
+        assert_eq!(
+            directive(&p, "worker-src"),
+            "'none'",
+            "the FLOOR must not grant a worker source: 43 of 52 bundles start no worker, and the \
+             9 that do declare `worker` (§5.1). R5."
+        );
+        // `font-src` GRANTS the local schemes now (AE-2, `pdf-tools`), and it
+        // grants exactly what the three network kinds grant — one spelling of
+        // "a bundle's own bytes are not reach".
+        assert_eq!(directive(&p, "font-src"), LOCAL);
         assert_eq!(directive(&p, "frame-src"), "'none'");
         assert_eq!(directive(&p, "form-action"), "'none'");
         assert_eq!(directive(&p, "object-src"), "'none'");
         assert_eq!(directive(&p, "base-uri"), "'none'");
+    }
+
+    /// **`AE-1`.** The code axis is a declaration, so it must be *off* by
+    /// default and *on* only for the app that said so — and it must not touch
+    /// the network axis in either direction.
+    ///
+    /// The population is `iade` and `runner` (2/52, measured — both
+    /// `(0, eval)(String(m.code))`, both also declaring `connect: "any"`, which
+    /// is why `B-58` has to say so in words).
+    #[test]
+    fn eval_is_granted_only_to_an_app_that_declared_it_and_grants_nothing_else() {
+        let (_, sources) = one_script();
+        let declared = Requires { eval: true, ..Requires::NONE };
+        let plain = csp_for(
+            &Reach::DENY,
+            &Requires::NONE,
+            &ScriptSources::for_release(&Requires::NONE, &sources),
+        );
+        let asked =
+            csp_for(&Reach::DENY, &declared, &ScriptSources::for_release(&declared, &sources));
+
+        assert!(!directive(&plain, "script-src").split(' ').any(|t| t == EVAL_TOKEN), "{plain}");
+        assert!(
+            directive(&asked, "script-src").split(' ').any(|t| t == EVAL_TOKEN),
+            "an app that declared x-eval did not get {EVAL_TOKEN}: {asked}"
+        );
+
+        // ⭐ **The declaration changes the SHAPE, not only the token** — that is
+        // amendment 1. The plain app's scripts are pinned to what it ships; the
+        // declaring app's are unpinned, which is the capability it asked for.
+        assert_eq!(directive(&plain, "script-src"), sources[0], "{plain}");
+        assert_eq!(
+            directive(&asked, "script-src"),
+            format!("{SCRIPT_UNPINNED} {EVAL_TOKEN}"),
+            "{asked}"
+        );
+        assert!(ScriptSources::for_release(&declared, &sources).provides_eval());
+        assert!(!ScriptSources::for_release(&Requires::NONE, &sources).provides_eval());
+
+        // The NETWORK axis is untouched in both directions. A code grant that
+        // also widened a network kind is the failure this asserts against, and
+        // it is the whole reason `Requires` is not a field of `Reach`.
+        for kind in KINDS {
+            assert_eq!(
+                directive(&asked, kind),
+                directive(&plain, kind),
+                "granting eval widened {kind}:\n  plain: {plain}\n  asked: {asked}"
+            );
+        }
+        assert_eq!(
+            directive(&asked, "worker-src"),
+            directive(&plain, "worker-src"),
+            "eval is not a worker grant"
+        );
+        assert!(Requires::NONE.is_plain());
+        assert!(!declared.is_plain());
+    }
+
+    /// ⛔⛔ **Amendment 1, as a gate: the floor we shipped until 2026-11-03
+    /// PROVIDED `eval` while refusing `'unsafe-eval'` by name.**
+    ///
+    /// *"`eval` is **any** script source that runs code the release does not
+    /// contain: `'unsafe-eval'`, unpinned `'unsafe-inline'`, or a `blob:` /
+    /// `data:` script source."* So the capability is a property of the SHAPE,
+    /// and a host that reports it off the token reports a boundary it does not
+    /// have. We found the hole from one end (`A-109`, the `blob:` worklet);
+    /// arch ruled the whole class.
+    ///
+    /// The probe measures the same statement in two real engines: under the old
+    /// floor `eval-string` is refused and `inline-injected` is admitted — the
+    /// same capability, one arm green and one arm red.
+    #[test]
+    fn the_capability_is_the_shape_and_not_the_token() {
+        // Neither of these names `'unsafe-eval'`, and both hand the payload a
+        // way to run code it does not contain.
+        assert!(ScriptSources::Unpinned.provides_eval());
+        assert!(ScriptSources::legacy_catalog_cutover(&[]).provides_eval());
+        // The conformant floor is the only shape that does not.
+        assert!(!NO_SCRIPTS.provides_eval());
+        let (_, sources) = one_script();
+        assert!(!ScriptSources::Pinned { hashes: &sources, own_modules: false }.provides_eval());
+
+        // …and the old floor's string is still reachable, exactly once, from the
+        // one shape that is allowed to emit it.
+        let unpinned = csp_for(&Reach::DENY, &Requires::NONE, &ScriptSources::Unpinned);
+        assert_eq!(directive(&unpinned, "script-src"), SCRIPT_UNPINNED);
+    }
+
+    /// A payload with no scripts at all gets a `script-src` that runs nothing —
+    /// and `'none'` is emitted **only** when it would otherwise be empty,
+    /// because `'none'` beside another source is a token engines disagree
+    /// about.
+    #[test]
+    fn a_payload_with_no_scripts_denies_rather_than_omitting_the_directive() {
+        let p = csp_for(&Reach::DENY, &Requires::NONE, &NO_SCRIPTS);
+        assert_eq!(directive(&p, "script-src"), "'none'", "{p}");
+
+        let wasm = csp_for(&Reach::DENY, &Requires { wasm: true, ..Requires::NONE }, &NO_SCRIPTS);
+        assert_eq!(
+            directive(&wasm, "script-src"),
+            WASM_TOKEN,
+            "'none' must not sit beside a capability token: {wasm}"
+        );
+    }
+
+    /// The policy and the document it travels with are derived from the **same
+    /// value**. A policy pinned to a different document refuses everything, and
+    /// the only structural defence is that one function holds both.
+    #[test]
+    fn the_pinned_policy_covers_the_document_it_is_injected_into() {
+        use crate::app_sandbox::AppDelivery;
+        let (html, sources) = one_script();
+        let out = policed_document(
+            &AppDelivery::Srcdoc,
+            html,
+            &Reach::DENY,
+            &Requires::NONE,
+            ScriptPosture::Declared,
+        );
+        assert!(out.contains(&sources[0]), "the policy does not carry the payload's hash: {out}");
+        // And the injected `<meta>` did not change the script it pins — the
+        // hash of the policed document's own script is still the one in it.
+        assert_eq!(crate::script_pin::script_source_list(&out), sources, "{out}");
+    }
+
+    /// ⛔ **R5 / APP-19, the whole vocabulary.** *"A host **[MUST NOT]** provide
+    /// … a `requires` capability that the release did not declare."* Each of
+    /// §5.1's three words turns on exactly its own token, and a release that
+    /// declared nothing gets none of them — which is the assertion that would
+    /// have to be deliberately deleted to make any of these ambient again, as
+    /// `wasm` and `worker` were until 2026-11-03.
+    #[test]
+    fn a_release_that_declared_nothing_gets_no_code_capability() {
+        let (_, sources) = one_script();
+        let pinned = ScriptSources::Pinned { hashes: &sources, own_modules: false };
+        let none = csp_for(&Reach::DENY, &Requires::NONE, &pinned);
+        assert!(!none.contains(EVAL_TOKEN), "{none}");
+        assert!(!none.contains(WASM_TOKEN), "{none}");
+        assert_eq!(directive(&none, "worker-src"), "'none'", "{none}");
+        // ⭐ And the `eval` capability in the shape amendment 1 defines it —
+        // not the token. This is the line that would have to be deleted to
+        // make the old floor come back. ⚠ Scoped to `script-src`: `style-src`
+        // keeps `'unsafe-inline'` and always will (52/52 bundles are inline
+        // style, and a style is not code).
+        assert!(!directive(&none, "script-src").contains("'unsafe-inline'"), "{none}");
+        assert!(!directive(&none, "script-src").split(' ').any(|t| t == "blob:"), "{none}");
+        assert!(!ScriptSources::for_release(&Requires::NONE, &sources).provides_eval());
+
+        // One word at a time: each grants its own and nothing else. APP-19 is
+        // the two-release form of this — one requiring `wasm`, one not, each
+        // compiling WebAssembly.
+        let wasm = csp_for(&Reach::DENY, &Requires { wasm: true, ..Requires::NONE }, &pinned);
+        assert!(directive(&wasm, "script-src").split(' ').any(|t| t == WASM_TOKEN), "{wasm}");
+        assert!(!wasm.contains(EVAL_TOKEN), "{wasm}");
+        assert_eq!(directive(&wasm, "worker-src"), "'none'", "wasm is not worker: {wasm}");
+
+        let worker = csp_for(&Reach::DENY, &Requires { worker: true, ..Requires::NONE }, &pinned);
+        assert_eq!(directive(&worker, "worker-src"), WORKER_SRC_GRANTED, "{worker}");
+        assert!(!worker.contains(WASM_TOKEN), "worker is not wasm: {worker}");
+        // ⚠ Replaced, not widened: a policy reading `'none' blob:` is a dead
+        // token beside a denial, and whether an engine honours the pair is not
+        // a thing to find out in production.
+        assert!(
+            !directive(&worker, "worker-src").contains("'none'"),
+            "the worker grant was appended to a denial instead of replacing it: {worker}"
+        );
+
+        // All three, and the network axis still untouched in every arm.
+        let all = csp_for(
+            &Reach::DENY,
+            &Requires { eval: true, wasm: true, worker: true },
+            &ScriptSources::Unpinned,
+        );
+        for kind in KINDS {
+            assert_eq!(directive(&all, kind), LOCAL, "a code grant widened {kind}: {all}");
+        }
+        assert!(!Requires { wasm: true, ..Requires::NONE }.is_plain());
+        assert!(!Requires { worker: true, ..Requires::NONE }.is_plain());
+    }
+
+    /// ⏳ **The cutover, and the thing it must not break.** A legacy
+    /// `app/app-catalog` entry cannot say `wasm` or `worker`, so
+    /// [`Requires::legacy_catalog_cutover`] reads them as declared — and that
+    /// is the posture the 52-app corpus actually runs under today. **9 worker
+    /// apps, 5 wasm apps and every audio app are what this gate is standing in
+    /// for**, because withholding them with no declaration anywhere would take
+    /// them dark with nothing to turn them back on.
+    ///
+    /// ⚠ It asserts the cutover is **exactly two words wide**: it must not
+    /// become a second floor.
+    #[test]
+    fn the_legacy_catalog_cutover_grants_wasm_and_worker_and_nothing_else() {
+        let cut = Requires::NONE.legacy_catalog_cutover();
+        assert_eq!(cut, Requires { eval: false, wasm: true, worker: true });
+        // It does not invent the one word a legacy catalog CAN carry.
+        assert!(!cut.eval, "the cutover granted eval, which `x-eval` is for");
+        assert_eq!(
+            Requires { eval: true, ..Requires::NONE }.legacy_catalog_cutover(),
+            Requires { eval: true, wasm: true, worker: true },
+            "the cutover dropped a declaration it found"
+        );
+
+        let (_, sources) = one_script();
+        let p = csp_for(&Reach::DENY, &cut, &ScriptSources::legacy_catalog_cutover(&sources));
+        assert!(directive(&p, "script-src").split(' ').any(|t| t == WASM_TOKEN), "{p}");
+        assert_eq!(directive(&p, "worker-src"), WORKER_SRC_GRANTED, "{p}");
+        assert!(!p.contains(EVAL_TOKEN), "{p}");
+    }
+
+    /// ⏳ **The cutover's SHAPE half, and what it does and does not take away.**
+    ///
+    /// A legacy `app/app-catalog` entry's payload is pinned to its own scripts
+    /// **plus `blob:`** — because 27 of 52 bundles load the SDK recorder
+    /// worklet from a `blob:` URL and no legacy entry can declare it, while
+    /// nothing in the corpus needs unpinned inline (the measurement is on
+    /// [`ScriptSources::legacy_catalog_cutover`]).
+    ///
+    /// ⚠ It is therefore **still `eval`** by amendment 1, and
+    /// [`ScriptSources::provides_eval`] says so — which is what a conformance
+    /// note has to be written from, rather than from the absence of
+    /// `'unsafe-eval'`.
+    #[test]
+    fn the_legacy_cutover_pins_the_payload_and_keeps_only_the_module_source() {
+        let (_, sources) = one_script();
+        let cut = ScriptSources::legacy_catalog_cutover(&sources);
+        let p = csp_for(&Reach::DENY, &Requires::NONE.legacy_catalog_cutover(), &cut);
+        let script = directive(&p, "script-src");
+
+        assert!(script.contains(&sources[0]), "the payload's own script is not pinned: {p}");
+        assert!(
+            script.split(' ').any(|t| t == "blob:"),
+            "the worklet module source is gone — 27 bundles record through it: {p}"
+        );
+        assert!(
+            !script.contains("'unsafe-inline'"),
+            "the cutover must not keep the UNPINNED shape: it is the half that costs nothing \
+             to take away (both bundles that inject a script element already refuse it in \
+             their own policy): {p}"
+        );
+        // Honest about what it still is.
+        assert!(cut.provides_eval());
     }
 
     /// `'self'` is inert in an opaque origin, so naming it would be a grant
@@ -584,7 +1363,7 @@ mod tests {
     #[test]
     fn the_policy_never_names_self_because_an_opaque_origin_has_none() {
         let r = Reach { connect: Some(Origins::Any), image: listed(&["https://x.test"]), ..Reach::DENY };
-        let p = csp_for(&r);
+        let p = csp_for(&r, &Requires::NONE, &NO_SCRIPTS);
         assert!(!p.contains("'self'"), "{p}");
     }
 
@@ -681,7 +1460,7 @@ mod tests {
     fn the_probes_pinned_policy_is_the_one_the_product_derives() {
         let pinned = include_str!("../tools/e2e/csp-probe/policy-deny.txt").trim();
         assert_eq!(
-            csp_for(&Reach::DENY),
+            csp_for(&Reach::DENY, &Requires::NONE, &NO_SCRIPTS),
             pinned,
             "the derived default policy and the probe's pinned copy have drifted — \
              update tools/e2e/csp-probe/policy-deny.txt in this commit"
@@ -691,13 +1470,77 @@ mod tests {
         // measuring a policy `csp_for` would never emit.
         let granted = Reach { connect: listed(&["http://127.0.0.1:8702"]), ..Reach::DENY };
         assert_eq!(
-            csp_for(&granted),
+            csp_for(&granted, &Requires::NONE, &NO_SCRIPTS),
             pinned.replace(
                 "connect-src data: blob:;",
                 "connect-src data: blob: http://127.0.0.1:8702;"
             ),
             "the probe splices a granted origin into the pinned policy; csp_for no longer \
              agrees with that splice"
+        );
+        // …and every splice the probe performs on the SCRIPT axis. Each is a
+        // transformation on the pinned text, asserted here so a scenario cannot
+        // end up measuring a policy `csp_for` would never emit — the failure
+        // this whole two-file contract exists to prevent.
+        //
+        // ⭐ The probe's own hash is not knowable here (it is the digest of the
+        // probe's script), so the splices are asserted with a stand-in source:
+        // what is pinned is the SHAPE of each substitution, which is the part a
+        // scenario can get wrong.
+        let h = vec!["'sha256-PROBE'".to_string()];
+        assert_eq!(
+            csp_for(&Reach::DENY, &Requires::NONE, &ScriptSources::Pinned {
+                hashes: &h,
+                own_modules: false,
+            }),
+            pinned.replace("script-src 'none';", "script-src 'sha256-PROBE';"),
+            "the probe splices its own script's hash into the pinned policy (every scenario \
+             needs it, or the frame does not run at all); csp_for no longer agrees"
+        );
+        assert_eq!(
+            csp_for(&Reach::DENY, &Requires { eval: true, ..Requires::NONE }, &ScriptSources::Unpinned),
+            pinned.replace("script-src 'none';", "script-src 'unsafe-inline' blob: 'unsafe-eval';"),
+            "the probe splices the eval grant into the pinned policy; csp_for no longer \
+             agrees with that splice"
+        );
+        assert_eq!(
+            csp_for(
+                &Reach::DENY,
+                &Requires::NONE.legacy_catalog_cutover(),
+                &ScriptSources::legacy_catalog_cutover(&h)
+            ),
+            pinned
+                .replace("script-src 'none';", "script-src 'sha256-PROBE' blob: 'wasm-unsafe-eval';")
+                .replace("worker-src 'none';", "worker-src blob:;"),
+            "the probe splices the legacy-catalog cutover posture (what the live corpus runs \
+             under) into the pinned policy; csp_for no longer agrees with that splice"
+        );
+        // The WIDEST policy this host can emit — the probe's S6, the arm the
+        // desktop shell is measured against.
+        assert_eq!(
+            csp_for(
+                &Reach::DENY,
+                &Requires { eval: true, wasm: true, worker: true },
+                &ScriptSources::Unpinned
+            ),
+            pinned
+                .replace(
+                    "script-src 'none';",
+                    "script-src 'unsafe-inline' blob: 'wasm-unsafe-eval' 'unsafe-eval';"
+                )
+                .replace("worker-src 'none';", "worker-src blob:;"),
+            "the probe's S6 splices the WIDEST policy we emit; csp_for no longer agrees — and \
+             a shell gate computed from a narrower arm stops asking about what it dropped"
+        );
+        // ⛔ And the OLD floor, which the probe keeps as S10 to measure
+        // amendment 1's defect. It is spelled from this module's own constant,
+        // so *"the floor used to be this"* cannot drift into a policy we never
+        // shipped.
+        assert_eq!(
+            csp_for(&Reach::DENY, &Requires::NONE, &ScriptSources::Unpinned),
+            pinned.replace("script-src 'none';", &format!("script-src {SCRIPT_UNPINNED};")),
+            "the probe's S10 is the floor this host shipped until 2026-11-03; the unpinned \
+             shape no longer spells it"
         );
     }
 
@@ -708,11 +1551,23 @@ mod tests {
     fn only_the_inlined_tier_can_carry_a_policy() {
         use crate::app_sandbox::AppDelivery;
         let html = "<!doctype html>\n<html><head><meta charset=\"utf-8\"></head><body>b</body></html>";
-        let inlined = policed_document(&AppDelivery::Srcdoc, html, &Reach::DENY);
+        let inlined = policed_document(
+            &AppDelivery::Srcdoc,
+            html,
+            &Reach::DENY,
+            &Requires::NONE,
+            ScriptPosture::Declared,
+        );
         assert!(inlined.contains("Content-Security-Policy"), "{inlined}");
         assert!(inlined.contains("default-src 'none'"), "{inlined}");
 
-        let served = policed_document(&AppDelivery::Src("index.html?app-host=x".into()), html, &Reach::DENY);
+        let served = policed_document(
+            &AppDelivery::Src("index.html?app-host=x".into()),
+            html,
+            &Reach::DENY,
+            &Requires::NONE,
+            ScriptPosture::Declared,
+        );
         assert_eq!(
             served, html,
             "a served document gained a policy it cannot carry — if this ever becomes \
@@ -819,12 +1674,47 @@ mod tests {
              stopped sending a page policy then this gate is moot and should be deleted \
              deliberately, in the commit that stops it",
         );
-        let floor = csp_for(&Reach::DENY);
+        // ⚠ **The WIDEST policy this host actually emits, not the narrowest.**
+        // On 2026-11-03 the floor stopped granting `wasm` and `worker` (R5), so
+        // a gate reading `Requires::NONE` would have quietly stopped asking the
+        // shell for `'wasm-unsafe-eval'` and `worker-src blob:` — and the
+        // desktop would have gone on revoking them for the 14 apps that get
+        // them, with this gate green. **A gate on an intersection must be
+        // computed from the widest arm**, or narrowing the other arm weakens
+        // the gate instead of failing it.
+        // ⚠ …and the widest arm is now the **shape** too, not only the three
+        // words: the widest `script-src` this host emits is the UNPINNED one
+        // (what an `eval` declaration buys). A gate computed from the pinned
+        // shape would stop asking the shell for `'unsafe-inline'` and `blob:`
+        // on the day the floor started pinning — and the desktop would revoke
+        // them for every declaring app, green. Second instance of the same
+        // lesson that added `Requires { eval, wasm, worker }` below it.
+        let floor = csp_for(
+            &Reach::DENY,
+            &Requires { eval: true, wasm: true, worker: true },
+            &ScriptSources::Unpinned,
+        );
 
         // Every local source the floor grants must survive the intersection.
         // `'none'` is a denial and grants nothing, so it is not a requirement.
-        for kind in ["script-src", "style-src", "worker-src", "connect-src", "img-src", "media-src"]
-        {
+        //
+        // ⚠ `font-src` joined this list on 2026-11-03 **because it started
+        // granting** (`AE-2`). It was absent while it said `'none'`, which was
+        // correct then and would have been a hole the moment the floor widened:
+        // the shell shipped `font-src 'self' data:` — no `blob:` — so a
+        // `blob:` font would have been revoked on the desktop only, which is
+        // the exact six-capability failure this gate was written for, arriving
+        // a seventh time. **A kind that changes from denying to granting has to
+        // be added here in the same commit.**
+        for kind in [
+            "script-src",
+            "style-src",
+            "worker-src",
+            "font-src",
+            "connect-src",
+            "img-src",
+            "media-src",
+        ] {
             for token in directive(&floor, kind).split_whitespace() {
                 if token == "'none'" {
                     continue;
@@ -857,6 +1747,18 @@ mod tests {
                 );
             }
         }
+
+        // The same argument for the CODE axis: `Requires::eval` is a grant the
+        // host can make, so the shell must not be the thing that refuses it.
+        // (It already carries the token — this is here so that stays true, and
+        // so a shell policy tightened for a good reason fails loudly instead of
+        // dimming IADE and Runner on one delivery.)
+        assert!(
+            page_allows(page, "script-src", EVAL_TOKEN),
+            "the desktop shell's page policy does not allow {EVAL_TOKEN} for script-src: an app \
+             granted the eval capability (x-eval → Requires::eval) would be refused in the \
+             desktop app only, and its console would simply stop working.\n  shell: {page}"
+        );
     }
 
     /// Whether a policy string allows `token` for `name`, following CSP's

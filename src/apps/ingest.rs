@@ -64,6 +64,43 @@ fn parse_bundle_names(v: Option<&serde_json::Value>) -> Result<Vec<String>, Stri
     Ok(out)
 }
 
+/// Parse the manifest's code-capability declaration (`x-eval` today, §2.1's
+/// `requires` when it has a vocabulary). Absent → [`Requires::NONE`](crate::app_reach::Requires::NONE).
+///
+/// **Present and wrong is an error**, like `parse_reach` and for the inverse
+/// reason: a value we cannot read means *no capability*, the app's console
+/// stops evaluating, and the symptom is the app looking broken rather than the
+/// manifest looking wrong. The publisher is the only party who can tell those
+/// apart, and only while the manifest is open — which is here.
+///
+/// ⚠ **A truthy-looking non-boolean is the case this is really about.**
+/// `"x-eval": "true"` is the mistake a hand-edited manifest makes, and silently
+/// reading it as `false` would deny the capability while *looking* declared
+/// from the publisher's side.
+fn parse_requires(
+    v: Option<&serde_json::Value>,
+    app_id: &str,
+) -> Result<crate::app_reach::Requires, String> {
+    // `null` is absent, for `parse_reach`'s reason. ⚠ `x-eval` is an `x-`
+    // family key, which `build.py` passes through only when present — so it
+    // cannot be null-filled *today*. Written anyway: the key's whole future is
+    // to stop being an `x-` key (→ `requires`, §5.1), and a hand-written
+    // `index.json` can spell it `null` now.
+    let Some(v) = v.filter(|v| !v.is_null()) else { return Ok(crate::app_reach::Requires::NONE) };
+    let eval = v.as_bool().ok_or_else(|| {
+        format!(
+            "app '{app_id}': {} must be a boolean (it is the code-capability declaration, not a \
+             list of origins)",
+            crate::app_reach::EVAL_KEY
+        )
+    })?;
+    // Only the one word a legacy catalog can carry. `wasm` and `worker` are
+    // NOT inferred here — they are the cutover's business, at the one call site
+    // that knows it is reading a legacy catalog
+    // (`Requires::legacy_catalog_cutover`), not the publisher's.
+    Ok(crate::app_reach::Requires { eval, ..crate::app_reach::Requires::NONE })
+}
+
 /// Parse a manifest `reach` value into `PROPOSAL-APP-CONVENTION-APPLICATION`
 /// §7's shape. Absent → [`Reach::DENY`](crate::app_reach::Reach::DENY).
 ///
@@ -74,7 +111,20 @@ fn parse_bundle_names(v: Option<&serde_json::Value>) -> Result<Vec<String>, Stri
 /// manifest is open.
 fn parse_reach(v: Option<&serde_json::Value>, app_id: &str) -> Result<crate::app_reach::Reach, String> {
     use crate::app_reach::{normalize_origin, Origins, Reach};
-    let Some(v) = v else { return Ok(Reach::DENY) };
+    // ⛔⛔ **A JSON `null` IS ABSENT HERE, and reading it as present-and-wrong
+    // refused the whole corpus** (found 2026-11-03 by building `entity-apps`
+    // master `8a665467` and publishing it — `B-69`).
+    //
+    // `build.py` writes its catalog as `{k: m.get(k) for k in CATALOG_KEYS}`,
+    // so **every key in that closed list is emitted for every app**, as `null`
+    // when the manifest does not carry it. `reach` joined `CATALOG_KEYS` the
+    // same day we started reading it, which put `"reach": null` on **48 of the
+    // 55 entries** — and this parser's *"present and wrong is an error"* rule
+    // then stopped `publish --ingest-apps` on the first app alphabetically,
+    // with a message about element kinds. ⚠ The rule is right and the reading
+    // was wrong: `null` is how their serializer spells *this app declared
+    // nothing*, which is `Reach::DENY`.
+    let Some(v) = v.filter(|v| !v.is_null()) else { return Ok(Reach::DENY) };
     let map = v
         .as_object()
         .ok_or_else(|| format!("app '{app_id}': reach must be an object of element kinds"))?;
@@ -320,6 +370,11 @@ pub fn read_dist(dir: &Path) -> Result<IngestedSets, String> {
                     .or_else(|| item.get(crate::apps::format::REACH_KEY_X)),
                 &id,
             )?,
+            // The code axis (`x-eval`), read here rather than dropped: until
+            // 2026-11-03 this key reached the ingest and was thrown away with
+            // every other unknown key, so `iade` and `runner` were published
+            // with a policy that refuses the one thing they are for.
+            requires: parse_requires(item.get(crate::app_reach::EVAL_KEY), &id)?,
         };
 
         let html_path = dir.join(format!("{id}.html"));
@@ -714,6 +769,55 @@ mod tests {
         assert!(hosts_named_in("<script>var x=1</script>").is_empty());
     }
 
+    /// ⛔⛔ **`B-69`.** A `null` is how `entity-apps`' serializer spells *this
+    /// app declared nothing* — `build.py` emits every `CATALOG_KEYS` entry for
+    /// every app — and reading it as *present and wrong* refused **the whole
+    /// 55-app corpus** at the first app alphabetically.
+    ///
+    /// The gate drives the real shape: a null `reach` beside a real one, and
+    /// the null-filled optional hints that come with it.
+    #[test]
+    fn a_null_catalog_value_is_absent_and_does_not_stop_the_ingest() {
+        let tmp = std::env::temp_dir().join(format!("apps-ingest-null-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        // Exactly what `{k: m.get(k) for k in CATALOG_KEYS}` produces for an app
+        // whose manifest carries none of them.
+        write(
+            &tmp,
+            "index.json",
+            r#"[{"id":"algo-art","name":"Algo Art","description":"d","saves":null,"type":"tool",
+                 "category":"art","debug":null,"glyph":null,"icon":null,"size":null,"reach":null},
+                {"id":"weather","name":"Weather","description":"d","saves":true,"type":"tool",
+                 "category":null,"debug":null,"glyph":null,"icon":null,
+                 "size":{"width":900,"height":null},
+                 "reach":{"connect":["https://api.weather.gov"]}}]"#,
+        );
+        for id in ["algo-art", "weather"] {
+            write(&tmp, &format!("{id}.html"), "<html>x</html>");
+        }
+        let sets = read_dist(&tmp).expect("a null-filled catalog refused the ingest");
+        let apps = sets.get(paths::APPS_SET).unwrap();
+        let get = |id: &str| apps.catalog.entries.iter().find(|e| e.id == id).unwrap().clone();
+
+        let a = get("algo-art");
+        assert!(a.reach.is_offline(), "a null reach must be DENY, not an error");
+        assert!(!a.saves, "a null `saves` is false");
+        assert_eq!(a.size, None);
+        assert_eq!(a.glyph, None);
+        assert_eq!(a.icon, None);
+        assert_eq!(a.category.as_deref(), Some("art"));
+
+        // …and the app that DID declare still gets exactly what it wrote.
+        let w = get("weather");
+        assert_eq!(
+            w.reach.connect,
+            Some(crate::app_reach::Origins::Listed(vec!["https://api.weather.gov".into()]))
+        );
+        assert_eq!(w.size.unwrap().width, Some(900));
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
     /// Present and wrong stops the ingest — each of these ships a catalog that
     /// silently denies what the publisher meant to allow.
     #[test]
@@ -744,6 +848,83 @@ mod tests {
             assert!(err.contains("reach"), "{err}");
             std::fs::remove_dir_all(&d).ok();
         }
+    }
+
+    /// **`AE-1` at the ingest.** `x-eval` is the declaration two apps in the
+    /// corpus carry (`iade`, `runner`); it reached this reader and was dropped
+    /// with every other unknown key until 2026-11-03, which is why those two
+    /// were published under a policy that refuses the one thing they are for.
+    ///
+    /// Present and wrong is an **error**, and the case that matters is the
+    /// truthy-looking non-boolean: `"x-eval": "true"` read as `false` would
+    /// deny the capability while looking declared from the publisher's side.
+    #[test]
+    fn an_eval_declaration_is_ingested_and_a_non_boolean_stops_the_ingest() {
+        let tmp = std::env::temp_dir().join(format!("apps-ingest-eval-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        write(
+            &tmp,
+            "index.json",
+            r#"[{"id":"runner","name":"Runner","type":"tool","x-eval":true,
+                 "reach":{"connect":"any"}},
+                {"id":"declined","name":"D","type":"tool","x-eval":false},
+                {"id":"calc","name":"Calc","type":"tool"}]"#,
+        );
+        for id in ["runner", "declined", "calc"] {
+            write(&tmp, &format!("{id}.html"), "<html>x</html>");
+        }
+        let sets = read_dist(&tmp).unwrap();
+        let apps = sets.get(paths::APPS_SET).unwrap();
+        let get = |id: &str| apps.catalog.entries.iter().find(|e| e.id == id).unwrap().clone();
+
+        assert!(get("runner").requires.eval, "the declaration was dropped at ingest");
+        // An explicit `false` and an absent key are the same fact.
+        assert!(get("declined").requires.is_plain());
+        assert!(get("calc").requires.is_plain());
+
+        // …and the policy the player derives differs in exactly that token —
+        // and, since amendment 1, in the SHAPE: the declaring app's scripts are
+        // unpinned, the plain app's are pinned to what it ships.
+        let hashes = crate::script_pin::script_source_list("<html><script>x()</script></html>");
+        let granted = crate::app_reach::csp_for(
+            &get("runner").reach,
+            &get("runner").requires,
+            &crate::app_reach::ScriptSources::for_release(&get("runner").requires, &hashes),
+        );
+        let plain = crate::app_reach::csp_for(
+            &get("calc").reach,
+            &get("calc").requires,
+            &crate::app_reach::ScriptSources::for_release(&get("calc").requires, &hashes),
+        );
+        assert!(granted.contains("'unsafe-eval'"), "{granted}");
+        assert!(!plain.contains("'unsafe-eval'"), "{plain}");
+        // ⚠ `script-src` only — `style-src 'unsafe-inline'` stays, and always
+        // will (52/52 bundles are inline style, and a style is not code).
+        assert!(
+            !plain.contains("script-src 'unsafe-inline'"),
+            "the plain app's scripts are pinned: {plain}"
+        );
+        assert!(plain.contains(&hashes[0]), "{plain}");
+        assert!(granted.contains("script-src 'unsafe-inline'"), "{granted}");
+
+        for bad in [r#""true""#, "1", "{}"] {
+            let d = tmp.with_extension("bad");
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).unwrap();
+            write(&d, "index.json", &format!(r#"[{{"id":"r","name":"R","type":"tool","x-eval":{bad}}}]"#));
+            write(&d, "r.html", "<html>r</html>");
+            let err = match read_dist(&d) {
+                Ok(_) => panic!(
+                    "ingest ACCEPTED x-eval: {bad} and would publish an app whose console \
+                     silently stops evaluating"
+                ),
+                Err(e) => e,
+            };
+            assert!(err.contains("x-eval"), "{err}");
+            std::fs::remove_dir_all(&d).ok();
+        }
+        std::fs::remove_dir_all(&tmp).ok();
     }
 
     #[test]

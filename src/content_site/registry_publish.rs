@@ -234,10 +234,11 @@ pub fn emit_registry(
         // the commitment to `name → target_peer_id` — the body it covers carries
         // both.
         let (signature, signer) = root.sign_detached(&binding_hash);
+        // No `algorithm`: deleted upstream (F174) — the signature does not
+        // cover it, and the signer's identity entity binds the real key type.
         let sig = entity_types::SignatureData {
             target: binding_hash,
             signer,
-            algorithm: root.algorithm().into(),
             signature,
         };
         let sig_entity = sig.to_entity().map_err(|e| format!("signature encodes: {e:?}"))?;
