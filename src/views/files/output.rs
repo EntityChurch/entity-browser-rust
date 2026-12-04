@@ -238,6 +238,9 @@ pub enum Form {
     Delete { entry: Entry, name: String },
     /// ⭐ *Open with…* (HOST-FILES §8): which app should open this file.
     OpenWith { entry: Entry, name: String },
+    /// ⭐ `B-148`: *this is N files, X — upload them?* Asked before a big batch
+    /// starts; the files wait in the window until the answer.
+    ConfirmUpload { files: usize, bytes: u64 },
 }
 
 /// The *Open with…* list for the file the form names — computed each render,
@@ -285,4 +288,6 @@ pub struct Browse {
     pub can_drop_here: bool,
     /// Give the search box its focus back after this rebuild.
     pub searching: bool,
+    /// ⭐ `B-148`: the upload running now, for its progress line and *Stop*.
+    pub upload: Option<super::upload::Progress>,
 }

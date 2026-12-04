@@ -15,6 +15,15 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
 
 ## Windows, DOM & rendering
 
+- ⛔⭐ **`Closure::into_js_value()` IS A LEAK UNDER REBUILD: the Rust half waits for the JS GC, and wasm memory
+  pressure does not run it** (`B-148`, 2026-11-14). `dom::util::listen` stored `into_js_value()` in `ClosureVec`.
+  Clearing the vec only dropped the JS handle, and the Rust capture was freed by wasm-bindgen's
+  `FinalizationRegistry` whenever the JS GC got round to it. A File Manager rebuilt per landed file (1,500 rows ×
+  1,500 rebuilds) trapped `rust_oom` in Firefox. Native probes were flat, which is the tell: **browser-only growth
+  is the DOM.** Now `ClosureVec` holds the owned `Closure` (`ade1e9c8`). ⇒ **Never `into_js_value()` a closure
+  you mean to drop at a rebuild**, and when a trap's last frame is an innocent `Vec::push`, measure natively
+  before blaming it.
+
 - **A NEW STATE GOES ABOVE THE STATES IT IS AN EXCEPTION TO, OR IT NEVER SHOWS** (`B-136` §3, 2026-11-13).
   `waiting` was added below `!s.kept => "missing"`. The first pull a follower ever makes can be the held one,
   so the folder had never *landed*, `kept` was false with 2 of 2 files here, and the card said *missing* on
@@ -5788,9 +5797,11 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   `perl -pi` over every file with a `copy_of: None,` literal touched `src/views/sharing/mod.rs`, which was not in
   the explicit `git add` list. `make test` was green on disk; the pushed commit did not build its tests
   (`91b53c9c` → fixed `57f89a05`). A scripted edit's file list is the script's, not the commit's.
-- **§11.5's deposit bound varies run to run on identical code**: 12/side on both arms at `372b109f`, then
-  4/side on a rerun with nothing changed (16 once at `98cda6df`). Before blaming a change, rerun it, and read the
-  per-side dial/close/sync dump the shared-folder gate now prints.
+- **§11.5's deposit bound varied run to run on identical code** (12/side, then 4 on a rerun) **because the rig
+  counted the surviving peer's re-reach after the spike removed the other one** — `B-135` §3, measured 2026-11-13:
+  4/side before the cut, up to 20 after. A spike that cuts a peer on purpose calls `mark_departure()`; the rig then
+  asserts the bound on the window before it and prints the rest. A new spike that removes a peer without marking it
+  will read as a single-flight regression.
 - ⛔ **Never edit `rung1_repro.sh` (or any shell script) while a gate is running it** (2026-11-13). Bash reads a
   script as it executes, so an insertion above the current line shifts its offset: the running rig printed
   `line 560: xt: command not found` and then **launched the spike a second time** against its own live slot,

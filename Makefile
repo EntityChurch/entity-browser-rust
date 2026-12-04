@@ -730,6 +730,17 @@ test: image
 test-one: image
 	$(call RUN,cargo test $(if $(BIN),--test $(BIN),) -- --nocapture --test-threads=1 $(T))
 
+# B-146 §2 — the dataset census DERIVED from entity-apps' own dist/index.json:
+# every x-assets value of every declaring app must have a §2.3 dataset spelling
+# (the mint refuses one that does not). Their tree is outside the build mount,
+# so it is mounted read-only here. Exit 2 = INCONCLUSIVE when the index is not
+# there: could not look is not nothing to see.
+#   make apps-census                      # APPS_SRC defaults to their dist/
+#   make apps-census APPS_SRC=/path/to/dist
+apps-census: image
+	@test -f $(APPS_SRC)/index.json || { echo ">>> apps-census INCONCLUSIVE: no $(APPS_SRC)/index.json (set APPS_SRC=…/entity-apps/dist)"; exit 2; }
+	$(call RUN,cargo test every_x_assets_value_in_their_index -- --ignored --nocapture,-v $(abspath $(APPS_SRC)):/apps-src:ro -e ENTITY_APPS_INDEX=/apps-src/index.json)
+
 # The desktop backend (src-tauri) is workspace-EXCLUDED (Cargo.toml `exclude`),
 # so `make test` does NOT run its unit tests — including the authorize-gate
 # manager-grant seeding (manager_grant.rs) and persistence.rs. Run them here,
@@ -1079,7 +1090,7 @@ LINT_CHECKS := ./tools/ui-lint.sh ./tools/net-lint.sh ./tools/foreign-cache-lint
   ./tools/ecf-lint.sh "python3 tools/fidelity-lint.py" ./tools/vocab-lint.sh ./tools/webrtc-slot-check.sh \
   ./tools/i18n-lint.sh "python3 tools/i18n_locale_check.py" "python3 tools/i18n_callsite_check.py" \
   "python3 tools/i18n_untranslated_check.py" "python3 tools/i18n_drift_check.py" \
-  ./tools/agents-size-lint.sh ./tools/tree-hygiene.sh
+  ./tools/agents-size-lint.sh ./tools/tree-hygiene.sh ./tools/structure-lint.sh
 lint: image
 	$(call RUN,cargo clippy && cargo clippy --features e2e --tests && ./tools/run-parallel.sh $(LINT_CHECKS))
 

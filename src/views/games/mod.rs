@@ -97,6 +97,16 @@ pub const TAKE_EVENT: &str = "apps_take";
 /// **Uninstall** the app the value names — the adoption record only (R8).
 pub const UNINSTALL_EVENT: &str = "apps_uninstall";
 
+/// ⭐ **A keystroke in the Apps search box** (`B-146` §6). Value = the box's
+/// whole text. **Session-only**, like Files' search: what a person is looking
+/// for right now is navigation, not a structural choice a reload should keep.
+pub const SEARCH_EVENT: &str = "apps_search";
+/// The search box's draft-tracked field id (`components::text_input`).
+pub const SEARCH_FIELD: &str = "apps-search";
+/// List (`"1"`) or hide (`""`) the `maturity:debug` apps (`B-146` §5).
+/// Session-only, for [`SEARCH_EVENT`]'s reason.
+pub const DEBUG_EVENT: &str = "apps_show_debug";
+
 /// Open (`"1"`) or leave (`""`) the Saves panel.
 pub const SAVES_PANEL_EVENT: &str = "apps_saves";
 /// Expand one save's backup list. Value = `"{set}/{id}"`, `""` to collapse.
@@ -282,6 +292,8 @@ struct Token {
     app_type: &'static str,
     /// Declares the host's file verbs (`x-files`, [`crate::app_files`]).
     files: bool,
+    /// The release's `tags` (`B-146`; `key:value` facets and bare words).
+    tags: &'static [&'static str],
 }
 
 /// The minimal baked token(s) for a set (e2e-only; see [`Token`]). One small
@@ -299,6 +311,7 @@ fn demo_tokens(set: &str) -> &'static [Token] {
             html: include_str!("fixtures/war.html"),
             app_type: "",
             files: false,
+            tags: &[],
         }],
         paths::APPS_SET => &[
             Token {
@@ -311,6 +324,7 @@ fn demo_tokens(set: &str) -> &'static [Token] {
                 html: include_str!("fixtures/calculator.html"),
                 app_type: "",
                 files: false,
+                tags: &[],
             },
             // L5 delivery smoke: browser-rust booted in stripped `?app-host=ping`
             // mode inside the sandboxed iframe, proving a WASM-peer payload can
@@ -326,6 +340,7 @@ fn demo_tokens(set: &str) -> &'static [Token] {
                 html: "<!doctype html><title>l5-placeholder</title>",
                 app_type: paths::APP_TYPE_L5,
                 files: false,
+                tags: &[],
             },
             // The app side of the host's `x-file` verbs — the ONE fixture that
             // declares `x-files`, so the others double as the not-declared case.
@@ -339,6 +354,9 @@ fn demo_tokens(set: &str) -> &'static [Token] {
                 html: include_str!("fixtures/file_probe.html"),
                 app_type: "",
                 files: true,
+                // `B-146` §5: the one fixture marked `labs`, so a browser sees the marker
+                // (`data-maturity`). Not `debug`: that hides it, and later phases launch it.
+                tags: &["maturity:labs"],
             },
             // NOTE: the built-in COMPUTE programs (Life / Snake / Asteroids) are
             // NOT baked here anymore. They are the production `EMBEDDED_PROGRAMS`
@@ -375,6 +393,7 @@ pub fn ensure_demo_set(peers: &Peers, peer_id: &str, set: &str) {
                 glyph: (!t.glyph.is_empty()).then(|| t.glyph.to_string()),
                 app_type: (!t.app_type.is_empty()).then(|| t.app_type.to_string()),
                 files: t.files,
+                tags: t.tags.iter().map(|t| t.to_string()).collect(),
                 ..Default::default()
             })
             .collect(),
@@ -1063,6 +1082,7 @@ fn grid_cards(launcher: &crate::apps::launcher::Launcher) -> Vec<crate::dom::gam
             glyph: a.glyph.clone(),
             icon: a.icon.clone(),
             category: a.category.clone(),
+            tags: a.tags.clone(),
         })
         .collect()
 }
@@ -1143,6 +1163,14 @@ pub struct AppWindow {
     running: std::cell::RefCell<Option<String>>,
     /// `{set}/{id}` of the same app — [`WindowView::running_app_key`].
     running_key: std::cell::RefCell<Option<String>>,
+    /// ⭐ `B-146` §6 — what the search box holds. Session-only
+    /// ([`SEARCH_EVENT`]).
+    search: std::cell::RefCell<String>,
+    /// The last event was a keystroke in the search box, so the rebuild it
+    /// causes hands the box its focus back (Files' rule).
+    searching: std::cell::Cell<bool>,
+    /// ⭐ `B-146` §5 — the `maturity:debug` apps are listed. Off by default.
+    show_debug: std::cell::Cell<bool>,
 }
 
 impl AppWindow {
@@ -1167,6 +1195,9 @@ impl AppWindow {
             _retry_holder: crate::refresh_ledger::RetryHolder::new(),
             running: std::cell::RefCell::new(None),
             running_key: std::cell::RefCell::new(None),
+            search: std::cell::RefCell::new(String::new()),
+            searching: std::cell::Cell::new(false),
+            show_debug: std::cell::Cell::new(false),
         }
     }
 
@@ -1640,6 +1671,7 @@ impl AppWindow {
                     glyph: None,
                     category: None,
                     description: None,
+                    tags: Vec::new(),
                 };
                 match crate::apps::view::read_app(peers, &self.peer_id, &app.publisher, &entry) {
                     Ok(v) => Some(v),
@@ -1799,6 +1831,7 @@ impl AppWindow {
             glyph: None,
             category: None,
             description: None,
+            tags: Vec::new(),
         };
         match crate::apps::view::read_app(peers, &self.peer_id, &app.publisher, &entry) {
             Ok(v) => Some(v.disposition),
@@ -2321,6 +2354,7 @@ impl AppWindow {
             glyph: None,
             category: None,
             description: None,
+            tags: Vec::new(),
         };
         let release_view = match view::read_app(peers, &self.peer_id, &app.publisher, &entry) {
             Ok(v) => v,
@@ -2930,7 +2964,17 @@ impl WindowView for AppWindow {
         let Action::WindowEvent { event, value, .. } = action else {
             return;
         };
+        self.searching.set(event == SEARCH_EVENT);
         match event.as_str() {
+            // -- session-only narrowing (`B-146`): no view-state write ---------
+            SEARCH_EVENT => {
+                *self.search.borrow_mut() = value.clone();
+                self.watch.mark_dirty();
+            }
+            DEBUG_EVENT => {
+                self.show_debug.set(!value.is_empty());
+                self.watch.mark_dirty();
+            }
             // -- view state: four fields, ONE entity --------------------------
             //
             // Each of these edits the same state entity, so each must carry the
@@ -3024,6 +3068,7 @@ impl WindowView for AppWindow {
                     glyph: None,
                     category: None,
                     description: None,
+                    tags: Vec::new(),
                 };
                 // R13, from the tree, at the moment of the act — never from
                 // what the view drew.
@@ -3256,7 +3301,30 @@ impl WindowView for AppWindow {
             let publisher_filter = crate::apps::sources::effective_publisher(&publisher_chips, &view.publisher);
             let cards: Vec<_> =
                 all_cards.into_iter().filter(|c| publisher_filter.is_empty() || c.publisher == publisher_filter).collect();
-            let chips = category::chips_for(cards.iter().map(|c| (c.set, c.category.as_deref())));
+            // ⭐ `B-146` §5–§6: debug apps out of the default view, then the
+            // search box — over every card the estate lists (all publishers
+            // the chip above leaves). Chips are drawn off the LISTED population
+            // so the row does not reshape under typing, and COUNT what the
+            // search leaves, so a count never promises cards the grid hides
+            // (`AP83`). The chip, the publisher and the search AND together.
+            let query = self.search.borrow().clone();
+            let narrowing = crate::apps::facets::narrow(
+                cards.iter().map(|c| (c.name.as_str(), c.description.as_str(), c.tags.as_slice())),
+                &query,
+                self.show_debug.get(),
+            );
+            let mut chips = category::chips_for(
+                cards.iter().zip(&narrowing.listed).filter(|(_, l)| **l).map(|(c, _)| (c.set, c.chip_category())),
+            );
+            category::recount(
+                &mut chips,
+                cards.iter().zip(&narrowing.matches).filter(|(_, m)| **m).map(|(c, _)| (c.set, c.chip_category())),
+            );
+            let any_listed = narrowing.listed.iter().any(|l| *l);
+            let cards: Vec<_> =
+                cards.into_iter().zip(narrowing.matches.iter()).filter(|(_, m)| **m).map(|(c, _)| c).collect();
+            let no_results = crate::i18n::t("apps.no_results", &[]);
+            let empty_msg = if any_listed { &no_results } else { &empty_msg };
             crate::dom::games::render_grid(
                 container,
                 ctx,
@@ -3272,7 +3340,7 @@ impl WindowView for AppWindow {
                         stage::LauncherKind::OwnList
                     }),
                     title: &grid_title,
-                    empty_msg: &empty_msg,
+                    empty_msg,
                     // ⚠ Captioned *my apps*, not the window's name: *"← Apps"*
                     // over somebody else's grid named the window a person was
                     // already in, which is the operator's *"how do I get in and
@@ -3282,6 +3350,15 @@ impl WindowView for AppWindow {
                     list_control: list_control.clone(),
                     publishers: &publisher_chips,
                     publisher_filter,
+                    // No box over a list with nothing in it to search.
+                    search: any_listed.then_some(crate::dom::games::SearchBox {
+                        query: &query,
+                        typing: self.searching.get(),
+                    }),
+                    debug: (narrowing.debug > 0).then_some(crate::dom::games::DebugToggle {
+                        shown: self.show_debug.get(),
+                        count: narrowing.debug,
+                    }),
                 },
             );
         };
@@ -3858,6 +3935,15 @@ mod tests {
         assert_eq!(st.panel, "");
         assert_eq!(st.focus, "", "the expanded row is not remembered across a leave");
         assert_eq!(st.filter, "games", "the chip choice is");
+
+        // ⭐ `B-146`: the search box and the debug toggle are SESSION-only —
+        // no view-state write, so the persisted chip key is untouched and a
+        // reload does not reopen the grid narrowed to a half-typed word.
+        let before = peers.get_entity(&pid, &state_path).unwrap().content_hash;
+        fire(&mut w, &peers, SEARCH_EVENT, "calc");
+        fire(&mut w, &peers, DEBUG_EVENT, "1");
+        assert_eq!(peers.get_entity(&pid, &state_path).unwrap().content_hash, before);
+        assert_eq!(read(&peers).filter, "games", "a search ANDs with the chip, never replaces it");
     }
 
     #[test]

@@ -37,6 +37,7 @@
 
 pub mod output;
 pub mod shared;
+pub mod upload;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -112,12 +113,15 @@ pub const MOVE_EVENT: &str = "files_move";
 pub const SEARCH_EVENT: &str = "files_search";
 /// Find by kind (`value` = [`crate::file_types::Find::key`], or `""` for any).
 pub const FIND_EVENT: &str = "files_find";
+/// ⭐ `B-148`: `"go"` starts the batch the person was asked about, `"stop"` ends
+/// the running one at its next file.
+pub const UPLOAD_EVENT: &str = "files_upload";
 
 /// What a person calls a place — the sidebar entry and the root crumb.
 pub fn place_label(place: Place) -> String {
     crate::i18n::t(
         match place {
-            Place::MyFiles => "files.place_my_files",
+            Place::MyFiles => "files.place_hub",
             Place::AppFiles => "files.place_app_files",
             Place::Saves => "files.place_saves",
             Place::Workspace => "files.place_workspace",
@@ -155,9 +159,17 @@ pub type ExportPlan = Vec<(String, u64, ExportSource)>;
 /// `Action` carrying bytes, because the only consumer is this window.
 pub type Inbox = Rc<RefCell<Option<(String, Vec<u8>)>>>;
 
-/// Files on their way into My files: each a name and its bytes, or why the
-/// bytes could not be had (too large to read, a read that failed).
-pub type AddInbox = Rc<RefCell<Vec<(String, Result<Vec<u8>, String>)>>>;
+/// Files on their way into the Files Hub, **as handles, not bytes** (`B-148`):
+/// each is read on its turn by [`upload::run`].
+pub type AddInbox = Rc<RefCell<Vec<upload::Pending>>>;
+
+/// How often a running upload batch repaints the window (`B-148`). Each landed
+/// file used to rebuild the whole listing, which is O(n) per file and O(n²) over
+/// a folder's worth (`render_cost_while_uploading`: renders were 10.4 s of a
+/// 13.1 s 1,500-file batch natively, and the browser's slowest page round trip
+/// was 5.4 s). A counter that moves once a second reads as live.
+#[cfg(target_arch = "wasm32")]
+const UPLOAD_REPAINT_MS: f64 = 1_000.0;
 
 /// Entity type of this window's persisted view-state. Window ids are **reused**
 /// across a reload, so another window type's state can sit at this path — the
@@ -254,10 +266,18 @@ pub struct FilesWindow {
     hydrated: Arc<AtomicBool>,
     /// Shared with the async keep of an added file, which reports when it lands.
     notice: Rc<RefCell<Option<FilesNotice>>>,
+    /// ⭐ `B-148`: **closed while an upload batch runs**, so the folder's own
+    /// writes stop rebuilding this window once per landed file — the batch
+    /// repaints on its own clock instead ([`UPLOAD_REPAINT_MS`]) and once at
+    /// the end. Gates only the `files/` domain subscription.
+    upload_gate: crate::window_watch::RebuildGate,
     #[allow(dead_code)] // read on the wasm render path
     inbox: Inbox,
     #[allow(dead_code)] // filled on the wasm render path
     adds: AddInbox,
+    /// ⭐ `B-148`: the running upload, and a big one waiting on the person's yes.
+    upload: Rc<upload::Batch>,
+    held: RefCell<Vec<upload::Pending>>,
     /// ⭐ *Shared with me* — session-only, and shared with the loads that fill
     /// it ([`shared`]).
     shared: Rc<RefCell<shared::SharedState>>,
@@ -309,8 +329,11 @@ impl FilesWindow {
             share_target: RefCell::new(String::new()),
             hydrated: Arc::new(AtomicBool::new(false)),
             notice: Rc::new(RefCell::new(None)),
+            upload_gate: crate::window_watch::RebuildGate::open(),
             inbox: Rc::new(RefCell::new(None)),
             adds: Rc::new(RefCell::new(Vec::new())),
+            upload: Rc::new(upload::Batch::default()),
+            held: RefCell::new(Vec::new()),
             shared: Rc::new(RefCell::new(shared::SharedState::default())),
             form: RefCell::new(None),
             moving: RefCell::new(None),
@@ -363,8 +386,10 @@ impl FilesWindow {
                 #[cfg(all(feature = "demo-apps", target_arch = "wasm32"))]
                 crate::views::games::ensure_demo_workspace(pm, peer_id);
                 let mut window = FilesWindow::new(id, peer_id.to_string());
+                let domain = crate::person_files::watch_prefixes(peer_id);
                 for prefix in file_kinds::watch_prefixes(peer_id) {
-                    pm.watch_prefix(&mut window.watch, peer_id, prefix);
+                    let gate = domain.contains(&prefix).then(|| window.upload_gate.clone());
+                    pm.watch_prefix_gated(&mut window.watch, peer_id, prefix, gate);
                 }
                 // ⛔ `D27` — *who can see this folder* is read synchronously
                 // from the share set, so this window subscribes the shares
@@ -400,6 +425,8 @@ impl FilesWindow {
                 // `tick` and after every action (`watch_kept_conflicts`).
                 pm.watch_prefix(&mut window.watch, peer_id, crate::folder_sync::kept_prefix(peer_id));
                 pm.watch_prefix(&mut window.watch, peer_id, crate::folder_sync::status_prefix(peer_id));
+                // *Syncing…* is memory, not the tree (`is_syncing`).
+                crate::folder_sync::watch_syncing(window.watch.flag());
                 window.watch_kept_conflicts(pm);
                 // The cold read; `hydrate_durable` is the authoritative
                 // correction. No subscription on the state path: this window is
@@ -602,8 +629,11 @@ impl FilesWindow {
     fn set_keep_both(&self, peers: &Peers, value: &str) {
         let Some((on, folder_id)) = value.split_once('|') else { return };
         let rule = match on {
-            "on" => Some(crate::person_files::MergeRule::keep_both()),
-            "off" => None,
+            // ⭐ DRAFT 6: keeping both IS the default, so *on* clears the field
+            // (an absent rule equals the explicit default, F-13) and *off*
+            // writes the one rule that differs from it.
+            "on" => None,
+            "off" => Some(crate::person_files::MergeRule::choose()),
             _ => return,
         };
         let Some(_dispatch) = peers.dispatch_handle(&self.peer_id) else {
@@ -907,6 +937,7 @@ impl FilesWindow {
             moving,
             can_drop_here,
             searching: self.searching.get(),
+            upload: Some(self.upload.progress()).filter(|p| p.running),
         }
     }
 
@@ -937,6 +968,7 @@ impl FilesWindow {
                 glyph: None,
                 category: None,
                 description: None,
+                tags: Vec::new(),
             };
             match crate::apps::view::read_app(peers, &self.peer_id, &app.publisher, &entry) {
                 Ok(v) => known.push((app, v.release.requests.opens.clone())),
@@ -1606,78 +1638,84 @@ impl FilesWindow {
         }
     }
 
-    /// Keep what was picked or dropped in My files. Each file is its own
-    /// dispatch; the notice names the last one to land, or the first refusal.
+    /// Queue what was picked or dropped (`B-148`). A big batch is put to the
+    /// person first; one arriving while a batch runs joins it.
     fn add(&self, peers: &Peers) {
-        let queued: Vec<_> = self.adds.borrow_mut().drain(..).collect();
+        let queued: Vec<upload::Pending> = self.adds.borrow_mut().drain(..).collect();
         if queued.is_empty() {
             return;
         }
-        let dispatch = peers.dispatch_handle(&self.peer_id);
-        for (name, got) in queued {
-            let bytes = match (got, &dispatch) {
-                (Err(why), _) => {
-                    self.say(FilesNotice::Error(crate::i18n::t("files.add_failed", &[("name", &name), ("why", &why)])));
-                    continue;
-                }
-                (Ok(_), None) => {
-                    let why = crate::file_offer::not_routed_message(&self.peer_id);
-                    self.say(FilesNotice::Error(crate::i18n::t("files.add_failed", &[("name", &name), ("why", &why)])));
-                    continue;
-                }
-                (Ok(bytes), Some(_)) => bytes,
-            };
-            // ⭐ `B-106` step 2 — which of the two live sources this lands in.
-            // The bound record is read HERE, synchronously, because F-3's
-            // decision needs it and a `DispatchHandle` has no tree read.
-            let target = self.add_target(peers, &name);
-            let _bound = match &target {
-                AddTarget::Folder { folder, rel } => peers
-                    .get_entity(&self.peer_id, &crate::person_files::file_path(&self.peer_id, folder, rel))
-                    .and_then(|e| crate::person_files::FileRecord::from_entity(&e).ok()),
-                // A root that does not exist yet binds nothing.
-                AddTarget::NewRoot { .. } => None,
-            };
-            #[cfg(target_arch = "wasm32")]
-            {
-                let dispatch = dispatch.clone().expect("checked above");
-                let root_label = crate::i18n::t("files.place_my_files", &[]);
-                let notice = self.notice.clone();
-                let flag = self.watch.flag();
-                wasm_bindgen_futures::spawn_local(async move {
-                    // ⛔ `media_type: None` — F-2 forbids writing a guess, and a
-                    // browser `File`'s `type` is the engine's extension lookup,
-                    // not a declaration by whoever wrote the file.
-                    // `modified_at: None` for the same shape of reason: absent
-                    // means *nobody declared one*, which is true, and a
-                    // replica's own observation is what the rule forbids.
-                    // ⭐ `S-2`: every file lands in one of the person's folders —
-                    // the root when none is open — never the legacy `user-file`.
-                    let placed = async {
-                        let (folder, rel) = match &target {
-                            AddTarget::Folder { folder, rel } => (folder.clone(), rel.clone()),
-                            AddTarget::NewRoot { rel } => (
-                                crate::person_files::ensure_root_folder(&dispatch, &root_label).await?,
-                                rel.clone(),
-                            ),
-                        };
-                        crate::person_files::place_bytes(&dispatch, &folder, &rel, &bytes, None, None, _bound.as_ref())
-                            .await
-                            .map(|_| rel)
-                    };
-                    let said = match placed.await {
-                        Ok(rel) => FilesNotice::Info(crate::i18n::t("files.added", &[("name", &rel)])),
-                        Err(why) => {
-                            FilesNotice::Error(crate::i18n::t("files.add_failed", &[("name", &name), ("why", &why)]))
-                        }
-                    };
-                    *notice.borrow_mut() = Some(said);
-                    flag.mark();
-                });
+        if !self.upload.progress().running {
+            let files = queued.len() + self.held.borrow().len();
+            let bytes: u64 = queued.iter().chain(self.held.borrow().iter()).map(|p| p.size).sum();
+            if upload::needs_asking(files, bytes) {
+                self.held.borrow_mut().extend(queued);
+                *self.form.borrow_mut() = Some(output::Form::ConfirmUpload { files, bytes });
+                return;
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            let _ = (name, bytes, target);
         }
+        self.start_upload(peers, queued);
+    }
+
+    /// Resolve where each file lands, NOW (the folder being shown can change
+    /// under a long batch), and hand the jobs to the batch.
+    fn start_upload(&self, peers: &Peers, pending: Vec<upload::Pending>) {
+        let Some(dispatch) = peers.dispatch_handle(&self.peer_id) else {
+            let why = crate::file_offer::not_routed_message(&self.peer_id);
+            let name = pending.first().map(|p| p.name.clone()).unwrap_or_default();
+            self.say(FilesNotice::Error(crate::i18n::t("files.add_failed", &[("name", &name), ("why", &why)])));
+            return;
+        };
+        let jobs: Vec<upload::Job> = pending
+            .into_iter()
+            .map(|p| {
+                // ⭐ `B-106` step 2 — which of the two live sources this lands in.
+                // The bound record is read HERE, synchronously, because F-3's
+                // decision needs it and a `DispatchHandle` has no tree read.
+                let (dest, bound) = match self.add_target(peers, &p.name) {
+                    AddTarget::Folder { folder, rel } => {
+                        let bound = peers
+                            .get_entity(&self.peer_id, &crate::person_files::file_path(&self.peer_id, &folder, &rel))
+                            .and_then(|e| crate::person_files::FileRecord::from_entity(&e).ok());
+                        (upload::Dest::Folder { folder, rel }, bound)
+                    }
+                    // A root that does not exist yet binds nothing.
+                    AddTarget::NewRoot { rel } => (upload::Dest::Root { rel }, None),
+                };
+                upload::Job { pending: p, dest, bound }
+            })
+            .collect();
+        if !self.upload.enqueue(jobs) {
+            return; // the running batch takes them
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let batch = self.upload.clone();
+            let root_label = crate::i18n::t("files.place_hub", &[]);
+            let notice = self.notice.clone();
+            let flag = self.watch.flag();
+            let tick_flag = flag.clone();
+            let gate = self.upload_gate.clone();
+            gate.set_open(false);
+            let last = Cell::new(0.0_f64);
+            wasm_bindgen_futures::spawn_local(async move {
+                let done = upload::run(dispatch, batch.clone(), root_label, move || {
+                    let now = js_sys::Date::now();
+                    if now - last.get() >= UPLOAD_REPAINT_MS {
+                        last.set(now);
+                        tick_flag.mark();
+                    }
+                })
+                .await;
+                let (ok, said) = upload::summary(&done);
+                batch.clear_finished();
+                *notice.borrow_mut() = Some(if ok { FilesNotice::Info(said) } else { FilesNotice::Error(said) });
+                gate.set_open(true);
+                flag.mark();
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = dispatch;
     }
 
     /// ⭐ Show *Shared with me* and ask every known peer what it shares with us.
@@ -2268,6 +2306,15 @@ impl WindowView for FilesWindow {
             }
             IMPORT_EVENT => self.import(peers),
             ADD_EVENT => self.add(peers),
+            UPLOAD_EVENT => match value.as_str() {
+                "go" => {
+                    *self.form.borrow_mut() = None;
+                    let held: Vec<_> = self.held.borrow_mut().drain(..).collect();
+                    self.start_upload(peers, held);
+                }
+                "stop" => self.upload.stop(),
+                _ => {}
+            },
             NEW_FOLDER_EVENT => {
                 *self.form.borrow_mut() = None;
                 self.make_folder(peers, value);
@@ -2289,6 +2336,10 @@ impl WindowView for FilesWindow {
                     }),
                     _ => None,
                 };
+                // Closing the question about a big upload drops what it held.
+                if form.is_none() {
+                    self.held.borrow_mut().clear();
+                }
                 *self.form.borrow_mut() = form;
             }
             RENAME_EVENT => self.rename(peers, value),
@@ -2624,7 +2675,7 @@ mod tests {
         w.handle_action(&event(FOLDER_EVENT, &format!("{id}/Day 1")), &peers);
         assert_eq!(w.output(&peers).cwd, format!("{id}/Day 1"), "the empty directory can be opened");
         let crumbs: Vec<String> = w.output(&peers).browse.crumbs.iter().map(|(_, l)| l.clone()).collect();
-        assert_eq!(crumbs, vec![crate::i18n::t("files.place_my_files", &[]), "Trip".into(), "Day 1".into()]);
+        assert_eq!(crumbs, vec![crate::i18n::t("files.place_hub", &[]), "Trip".into(), "Day 1".into()]);
     }
 
     #[tokio::test]
@@ -2756,7 +2807,7 @@ mod tests {
 
         // With a root: the top of My files IS the root folder, and a directory
         // in it is walked into by the path a person sees.
-        let root = seed_person_folder(&peers, &pid, "My files", &[("scans/a.pdf", b"aa")]);
+        let root = seed_person_folder(&peers, &pid, "Files Hub", &[("scans/a.pdf", b"aa")]);
         seed_root_pointer(&peers, &pid, &root);
         w.handle_action(&event(FOLDER_EVENT, ""), &peers);
         assert_eq!(w.add_target(&peers, "notes.txt"), AddTarget::Folder { folder: root.clone(), rel: "notes.txt".into() });
@@ -2793,7 +2844,7 @@ mod tests {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
         let holiday = seed_person_folder(&peers, &pid, "Holiday", &[("b.txt", b"bb")]);
-        let root = seed_person_folder(&peers, &pid, "My files", &[("notes.txt", b"n"), ("scans/a.pdf", b"aa")]);
+        let root = seed_person_folder(&peers, &pid, "Files Hub", &[("notes.txt", b"n"), ("scans/a.pdf", b"aa")]);
         seed_root_pointer(&peers, &pid, &root);
         let mut w = FilesWindow::new(1, pid.clone());
         w.handle_action(&event(PLACE_EVENT, Place::MyFiles.key()), &peers);
@@ -3318,5 +3369,99 @@ mod tests {
             &entity_entity::Entity::new(STATE_TYPE, data).expect("well-formed"),
         );
         assert_eq!(decoded.chosen, None);
+    }
+
+    /// `B-148` probe: what one render costs while an upload lands, at several N.
+    /// The browser trapped OOM in `read_folder` under `output()` at ~1,500 files.
+    /// Not a gate: `make test-one T="--ignored render_cost_while_uploading"`.
+    #[tokio::test]
+    #[ignore = "measurement probe; run by hand"]
+    async fn render_cost_while_uploading() {
+        fn rss_mb() -> f64 {
+            let s = std::fs::read_to_string("/proc/self/statm").unwrap_or_default();
+            s.split_whitespace().nth(1).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) * 4096.0 / 1_048_576.0
+        }
+        for n in [500usize, 1000, 1500] {
+            let peers = Peers::new_direct();
+            let pid = peers.primary_peer_id().to_string();
+            let dispatch = peers.dispatch_handle(&pid).expect("routed");
+            let made = crate::person_files::create_folder(&dispatch, "Holiday").await.expect("folder");
+            let mut w = FilesWindow::new(1, pid.clone());
+            w.handle_action(&event(PLACE_EVENT, Place::MyFiles.key()), &peers);
+            w.handle_action(&event(FOLDER_EVENT, &made.id), &peers);
+            let jobs: Vec<upload::Job> = (0..n)
+                .map(|i| upload::Job {
+                    pending: upload::Pending::ready(format!("small-{i:04}.txt"), vec![b'x'; 200 + (i * 997) % 3800]),
+                    dest: upload::Dest::Folder { folder: made.id.clone(), rel: format!("small-{i:04}.txt") },
+                    bound: None,
+                })
+                .collect();
+            let batch = Rc::new(upload::Batch::default());
+            batch.enqueue(jobs);
+            let start_rss = rss_mb();
+            let worst = Rc::new(Cell::new(0f64));
+            let total = Rc::new(Cell::new(0f64));
+            // The widest gap between two ticks. Each file ends in a tick, and so
+            // does the batch AFTER its one `resume` (the commit over every path),
+            // so the last gap is the commit — the handoff's first suspect for
+            // the browser's 5.4 s stall.
+            let (gap, last_gap, prev) = (Rc::new(Cell::new(0f64)), Rc::new(Cell::new(0f64)), Rc::new(Cell::new(None::<std::time::Instant>)));
+            let (wr, tr, ww, pp) = (worst.clone(), total.clone(), &w, &peers);
+            let (gr, lg, pv) = (gap.clone(), last_gap.clone(), prev.clone());
+            let t0 = std::time::Instant::now();
+            upload::run(dispatch.clone(), batch, "Files Hub".into(), move || {
+                let t = std::time::Instant::now();
+                if let Some(p) = pv.get() {
+                    let g = t.duration_since(p).as_secs_f64();
+                    gr.set(gr.get().max(g));
+                    lg.set(g);
+                }
+                let out = ww.output(pp);
+                std::hint::black_box(&out);
+                let dt = t.elapsed().as_secs_f64();
+                wr.set(wr.get().max(dt));
+                tr.set(tr.get() + dt);
+                pv.set(Some(std::time::Instant::now()));
+            })
+            .await;
+            let out = w.output(&peers);
+            eprintln!(
+                "[B-148] n={n}: listed {} · upload+renders {:.1}s · renders {:.1}s · worst render {:.0} ms · widest tick gap {:.0} ms · the commit (last gap) {:.0} ms · rss {:.0} → {:.0} MB",
+                out.browse.items.len(),
+                t0.elapsed().as_secs_f64(),
+                total.get(),
+                worst.get() * 1000.0,
+                gap.get() * 1000.0,
+                last_gap.get() * 1000.0,
+                start_rss,
+                rss_mb()
+            );
+        }
+    }
+
+    /// `B-148` probe, second half: memory when every file is its own version
+    /// (the pre-fix upload, or any write after a pull RESUMED versioning mid-batch).
+    #[tokio::test]
+    #[ignore = "measurement probe; run by hand"]
+    async fn memory_when_each_file_is_a_version() {
+        fn rss_mb() -> f64 {
+            let s = std::fs::read_to_string("/proc/self/statm").unwrap_or_default();
+            s.split_whitespace().nth(1).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) * 4096.0 / 1_048_576.0
+        }
+        for n in [500usize, 1000, 1500] {
+            let peers = Peers::new_direct();
+            let pid = peers.primary_peer_id().to_string();
+            let dispatch = peers.dispatch_handle(&pid).expect("routed");
+            let made = crate::person_files::create_folder(&dispatch, "Holiday").await.expect("folder");
+            let before = rss_mb();
+            let t0 = std::time::Instant::now();
+            for i in 0..n {
+                let bytes = vec![b'x'; 200 + (i * 997) % 3800];
+                crate::person_files::place_bytes(&dispatch, &made.id, &format!("small-{i:04}.txt"), &bytes, None, None, None)
+                    .await
+                    .expect("placed");
+            }
+            eprintln!("[B-148 versioned] n={n}: {:.1}s · rss {:.0} → {:.0} MB", t0.elapsed().as_secs_f64(), before, rss_mb());
+        }
     }
 }

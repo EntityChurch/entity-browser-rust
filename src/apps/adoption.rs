@@ -427,6 +427,7 @@ mod tests {
             glyph: None,
             icon: None,
             category: None,
+            tags: Vec::new(),
             pin: AppPin::Release(pin),
         };
         let mut l = Launcher { apps: vec![app("P", h(3)), app("Q", h(3))], notes: vec![] };

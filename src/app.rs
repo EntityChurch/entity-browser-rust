@@ -6111,14 +6111,14 @@ impl EntityApp {
                         // files — one of the person's folders, never the legacy
                         // `user-file`. Same name again is a new version of it.
                         let kept = async {
-                            let label = crate::i18n::t("files.place_my_files", &[]);
+                            let label = crate::i18n::t("files.place_hub", &[]);
                             let root = crate::person_files::ensure_root_folder(&dispatch, &label).await?;
                             let rel = crate::user_files::clean_name(&filename);
                             crate::person_files::place_bytes(&dispatch, &root, &rel, &bytes, None, None, None).await
                         };
                         match kept.await {
                             Ok(_) => {
-                                log.log(format!("✓ kept {filename} in My files ({n} bytes)"));
+                                log.log(format!("✓ kept {filename} in the Files Hub ({n} bytes)"));
                                 report.iter().for_each(PullReport::done);
                             }
                             Err(e) => {

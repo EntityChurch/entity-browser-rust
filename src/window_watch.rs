@@ -109,6 +109,12 @@ impl DirtyFlag {
         }
         self.inner.store(true, Ordering::Relaxed);
     }
+
+    /// Nobody but this handle holds the flag: its window is gone, so a
+    /// registry of flags can drop it.
+    pub fn is_orphaned(&self) -> bool {
+        Arc::strong_count(&self.inner) == 1
+    }
 }
 
 /// Whether a (possibly absent) gate permits marking. An absent gate always

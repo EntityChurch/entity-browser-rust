@@ -802,7 +802,41 @@ mod tests {
                 n += 1;
             }
         }
-        assert_eq!(n, 13, "the census moved — re-measure entity-apps' x-assets");
+        // A PIN of five known apps, not the census: the census is derived from
+        // their index by `every_x_assets_value_in_their_index_is_a_dataset_name`.
+        assert_eq!(n, 13, "the pinned list changed — the census is `make apps-census`");
+    }
+
+    /// ⭐ `B-146` §2 — **the census DERIVED from entity-apps' own `dist/index.json`**,
+    /// every `x-assets` value of every declaring app, rather than the hand list
+    /// above (which cannot notice an app it does not name, `AP77`). Their tree is
+    /// outside the build container's mount, so this runs through `make
+    /// apps-census`, which mounts `APPS_SRC` read-only and sets
+    /// `ENTITY_APPS_INDEX`. Without that variable it fails, never passes: *could
+    /// not look* is not *nothing to see*.
+    #[test]
+    #[ignore = "reads a sibling tree; run with `make apps-census`"]
+    fn every_x_assets_value_in_their_index_is_a_dataset_name() {
+        let path = std::env::var("ENTITY_APPS_INDEX")
+            .expect("ENTITY_APPS_INDEX unset — run `make apps-census` (it mounts entity-apps' dist/)");
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let apps: Vec<serde_json::Value> = serde_json::from_str(&text).expect("their index is a JSON array of apps");
+        let (mut declaring, mut values, mut bad) = (0, 0, Vec::new());
+        for app in &apps {
+            // An array of bundle names (their index's shape, read 2026-11-14).
+            let Some(assets) = app.get("x-assets").and_then(|v| v.as_array()) else { continue };
+            declaring += 1;
+            let id = app.get("id").and_then(|v| v.as_str()).unwrap_or("?");
+            for name in assets.iter().map(|v| v.as_str().unwrap_or("")) {
+                values += 1;
+                if !valid_dataset_name(name) {
+                    bad.push(format!("{id}:{name}"));
+                }
+            }
+        }
+        eprintln!("[B-146 §2] {} apps in their index · {declaring} declare x-assets · {values} values", apps.len());
+        assert!(declaring > 0, "no app in {path} declares x-assets — the wrong file, or the field moved");
+        assert!(bad.is_empty(), "x-assets names with no §2.3 spelling (the mint would refuse them): {bad:?}");
     }
 
     #[test]

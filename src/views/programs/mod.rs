@@ -201,6 +201,7 @@ impl WindowView for ProgramsWindow {
                     glyph: (!p.glyph.is_empty()).then(|| p.glyph.to_string()),
                     icon: None,
                     category: None,
+                    tags: Vec::new(),
                 })
                 .collect();
             let empty = crate::i18n::t("programs.empty", &[]);
@@ -238,6 +239,10 @@ impl WindowView for ProgramsWindow {
                     list_control: None,
                     publishers: &[],
                     publisher_filter: "",
+                    // A built-in program list is short and carries no tags:
+                    // no search box, no debug toggle.
+                    search: None,
+                    debug: None,
                 },
             );
             return;

@@ -348,6 +348,17 @@ pub const WINDOW_APP_LABEL: &str = "color:var(--text-dim,#888);font-size:12px;ma
 pub const APP_CARD_SOURCE: &str = "font-size:11px;color:var(--text-muted,#9aa3b2);\
     white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0";
 
+/// ⭐ **An app card's maturity marker** — `maturity:labs` / `maturity:debug`
+/// (`B-146`, `crate::apps::facets::Maturity`). A small outlined pill beside the
+/// name, in the warning tone: it says *this is not finished*, and it must not
+/// compete with the name for the card.
+pub const APP_CARD_MATURITY: &str = "flex:0 0 auto;font-size:10px;font-weight:600;\
+    text-transform:uppercase;letter-spacing:0.04em;padding:1px 6px;border-radius:999px;\
+    border:1px solid var(--status-warn,#fc9);color:var(--status-warn,#fc9);white-space:nowrap";
+
+/// The Apps window's search row: the one box, full width, above the chips.
+pub const APP_SEARCH_ROW: &str = "display:flex;align-items:center;gap:8px;margin:0 0 8px;min-width:0";
+
 /// ⭐ **The grid item that holds one app card plus its way in** (`B-77`(2)).
 ///
 /// The card itself stays the launching `button.app-card` — *most people just

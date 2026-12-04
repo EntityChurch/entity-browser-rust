@@ -415,6 +415,14 @@ pub fn read_dist(dir: &Path) -> Result<IngestedSets, String> {
             // `x-wasm`/`x-worker` joined 2026-11-05 (`B-82`) and retire a
             // widening that had been granting both to all 55 apps.
             requires: parse_requires(item, &id)?,
+            // `B-146`: the manifest's `tags`, when it carries them — every
+            // string element, normalized. Absent, `null` or not an array is no
+            // tags (presentation, never a reason to stop the ingest).
+            tags: item
+                .get(crate::apps::format::TAGS_KEY)
+                .and_then(|v| v.as_array())
+                .map(|a| crate::apps::facets::normalize(a.iter().filter_map(|x| x.as_str())))
+                .unwrap_or_default(),
         };
 
         let html_path = dir.join(format!("{id}.html"));
@@ -692,9 +700,10 @@ mod tests {
             r#"[{"id":"audio-lab","name":"Audio Lab","saves":false,"type":"tool",
                  "category":"audio","glyph":"🎛️",
                  "icon":{"type":"svg","body":"<path d='M6 4v16'/>"},
-                 "size":{"width":460,"height":600}},
+                 "size":{"width":460,"height":600},
+                 "tags":["Maturity:Labs","synth",7,"synth"]},
                 {"id":"beat-maker","name":"Beat Maker","saves":true,"type":"tool",
-                 "size":{"width":680,"height":null}},
+                 "size":{"width":680,"height":null},"tags":null},
                 {"id":"war","name":"War","saves":true,"type":"canvas-game"}]"#,
         );
         write(&tmp, "audio-lab.html", "<html>al</html>");
@@ -709,14 +718,18 @@ mod tests {
         assert_eq!(al.icon.as_deref(), Some("<path d='M6 4v16'/>"));
         assert_eq!(al.size.unwrap().width, Some(460));
         assert_eq!(al.size.unwrap().height, Some(600));
+        // `B-146`: tags read, normalized, non-strings and repeats dropped.
+        assert_eq!(al.tags, vec!["maturity:labs".to_string(), "synth".to_string()]);
         // height:null → fill that axis (None), width still capped.
         let bm = apps.catalog.entries.iter().find(|e| e.id == "beat-maker").unwrap();
         assert_eq!(bm.size.unwrap().width, Some(680));
         assert_eq!(bm.size.unwrap().height, None);
+        assert!(bm.tags.is_empty(), "a null tags is no tags");
         // No hints at all → all None.
         let games = sets.get(paths::GAMES_SET).expect("games set present");
         let war = &games.catalog.entries[0];
         assert!(war.category.is_none() && war.glyph.is_none() && war.icon.is_none() && war.size.is_none());
+        assert!(war.tags.is_empty(), "an absent tags is no tags");
         std::fs::remove_dir_all(&tmp).ok();
     }
 

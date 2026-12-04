@@ -300,6 +300,7 @@ mod tests {
             name: "Weather".into(),
             description: None,
             category: None,
+            tags: Vec::new(),
             glyph: None,
             icon: None,
             preferred_size: None,

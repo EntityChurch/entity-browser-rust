@@ -688,6 +688,13 @@ impl Status {
     }
 }
 
+/// Where the subscription engine binds each remote subscription to our tree
+/// (`EXTENSION-SUBSCRIPTION`; `/{local}/system/subscription/{id}`). Watched, not
+/// read: a new one is when a peer started following something of ours.
+pub fn subscribers_prefix(peer_id: &str) -> String {
+    format!("/{peer_id}/system/subscription/")
+}
+
 /// The prefix a surface subscribes for [`status`] (`D27`).
 pub fn status_prefix(peer_id: &str) -> String {
     crate::app_paths::folder_sync_status_prefix(crate::app_paths::APP_ID, peer_id)
@@ -722,12 +729,43 @@ async fn record(dispatch: &DispatchHandle, folder_id: &str, report: &SyncReport)
 
 thread_local! {
     static RUNNING: std::cell::RefCell<std::collections::BTreeSet<String>> = Default::default();
+    /// Every surface that renders [`is_syncing`] ([`watch_syncing`]).
+    static RUNNING_WATCHERS: std::cell::RefCell<Vec<crate::window_watch::DirtyFlag>> = Default::default();
 }
 
 /// Is a sync of this folder running now? The *Sync now* control says so rather
 /// than starting a second.
+///
+/// ⛔ **A render that reads this must [`watch_syncing`]** (`D27`): it is memory,
+/// not the tree, so no subscription fires when it changes. Measured 2026-11-14
+/// (`e2e-webrtc-shared-folder` 12k/13): a doorbell sync that changed files
+/// rebuilt B's File Manager mid-sync, the sync then ended with its status
+/// unchanged — which writes nothing — and *Syncing…* stayed on a disabled
+/// button for good. Before the doorbell nearly every sync was a *Sync now*
+/// press, whose own completion repainted, which is what hid it.
 pub fn is_syncing(folder_id: &str) -> bool {
     RUNNING.with(|r| r.borrow().contains(folder_id))
+}
+
+/// Mark `flag` whenever any folder's sync starts or ends. Dropped by itself
+/// once its window is gone.
+pub fn watch_syncing(flag: crate::window_watch::DirtyFlag) {
+    RUNNING_WATCHERS.with(|w| w.borrow_mut().push(flag));
+}
+
+fn set_running(folder_id: &str, on: bool) -> bool {
+    let changed = RUNNING.with(|r| {
+        let mut r = r.borrow_mut();
+        if on { r.insert(folder_id.to_string()) } else { r.remove(folder_id) }
+    });
+    if changed {
+        RUNNING_WATCHERS.with(|w| {
+            let mut w = w.borrow_mut();
+            w.retain(|f| !f.is_orphaned());
+            w.iter().for_each(|f| f.mark());
+        });
+    }
+    changed
 }
 
 /// [`sync`], **at most one per folder at once**, with its answer recorded.
@@ -756,7 +794,7 @@ pub async fn sync_once_with<R>(
 where
     R: std::future::Future<Output = Result<String, String>>,
 {
-    if !RUNNING.with(|r| r.borrow_mut().insert(folder_id.to_string())) {
+    if !set_running(folder_id, true) {
         return None;
     }
     // ⛔ **A sync that never finishes must not stop the folder syncing for good.**
@@ -767,11 +805,11 @@ where
     // (`person_files::PullVersioning`). The cause is not yet found (`B-123`).
     let Some(report) = within(SYNC_GIVE_UP_MS, sync_with(dispatch, folder_id, kept, renew, hold)).await else {
         tracing::warn!(folder_id, give_up_ms = SYNC_GIVE_UP_MS, "folder-sync: a sync did not finish; abandoned so the next one can run");
-        RUNNING.with(|r| r.borrow_mut().remove(folder_id));
+        set_running(folder_id, false);
         return None;
     };
     let status = record(dispatch, folder_id, &report).await;
-    RUNNING.with(|r| r.borrow_mut().remove(folder_id));
+    set_running(folder_id, false);
     Some((report, status))
 }
 
@@ -800,22 +838,187 @@ async fn within<F: std::future::Future>(ms: u32, fut: F) -> Option<F::Output> {
 
 /// How often a kept folder is synced in the background, and how soon after
 /// boot or a new keep. Slow is acceptable (the operator's ruling); a person who
-/// wants it now presses *Sync now*.
+/// wants it now presses *Sync now*. **Since `B-152` this is the FALLBACK**: the
+/// doorbell below brings one folder's sync forward when the other side writes,
+/// and the timer is what still runs when the doorbell cannot (the Worker arm, a
+/// refused or lost subscription, a direction a transport does not deliver).
 const SYNC_EVERY_MS: f64 = 30_000.0;
 const FIRST_SYNC_MS: f64 = 3_000.0;
 
+/// ⭐ **The doorbell's two bounds** (`B-152`). A ring waits `SETTLE` for the
+/// writes behind it — one file is several entities, and the first notification
+/// arrives before the last is written — and one folder's doorbell syncs start at
+/// least `MIN_GAP` apart, however often it rings. Rings in between coalesce into
+/// the next one, so a burst of writes is a sync or two, never a storm.
+const DOORBELL_SETTLE_MS: f64 = 300.0;
+const DOORBELL_MIN_GAP_MS: f64 = 1_500.0;
+/// A subscribe that has not answered in this long is given up (and asked again
+/// after the next sync that reaches them), so it can never hold a sync back.
+const DOORBELL_ASK_GIVE_UP_MS: u32 = 10_000;
+
+/// ⭐ **What a doorbell watches: the other peer's copy of the folder, whole** —
+/// exactly the resource the share's `system/subscription` grant names
+/// (`Share::grants`, `{prefix}*`), so a share that lets us keep a folder already
+/// lets us ring on it. Both halves of two-way sync are a [`Kept`], so one rule
+/// covers the follower's bell on the owner and the owner's on the follow-back.
+pub fn doorbell_pattern(kept: &Kept) -> String {
+    format!("{}*", person_files::folder_prefix(&kept.from, &kept.folder))
+}
+
+/// Where one kept folder's doorbell is.
+enum BellState {
+    /// Known, not asked: the subscribe needs a connection to them, so it waits
+    /// for a sync that reached them.
+    Idle,
+    /// A sync reached them; the next tick asks.
+    Wanted,
+    Asking,
+    /// Held. Dropping it unsubscribes (`L1SubscriptionHandle`'s `Drop`).
+    Ringing { _handle: entity_sdk::subscription::L1SubscriptionHandle },
+    /// Refused, failed or lost: asked again after the next sync that reaches
+    /// them. The timer covers the gap.
+    Deaf,
+    /// This arm has no remote subscribe (the Worker arm): the timer alone.
+    Unavailable,
+}
+
+struct Bell {
+    follows: Kept,
+    state: BellState,
+}
+
+#[derive(Default)]
+struct Bells {
+    by_folder: std::collections::BTreeMap<String, Bell>,
+    /// Folders whose doorbell trouble has been said once at warn/info; after
+    /// that it is debug, so a peer that never grants it is not a log flood.
+    said: std::collections::BTreeSet<String>,
+}
+
+impl Bells {
+    /// What one finished sync says about the folder's bell. A sync that reached
+    /// them is the moment to ask (the connection exists). A **timer** sync that
+    /// brought work over while the bell was held means the bell did not ring for
+    /// it — lost on their side (a reload drops their engine's subscriptions) or
+    /// on the road — so it is asked for again.
+    fn after_sync(&mut self, folder: &str, report: &SyncReport, by_doorbell: bool) {
+        let Some(bell) = self.by_folder.get_mut(folder) else { return };
+        if matches!(report.pull, PullOutcome::Refused(_)) {
+            return;
+        }
+        let brought = matches!(&report.pull, PullOutcome::Merged { changed, removed, .. } if *changed > 0 || *removed > 0);
+        match bell.state {
+            BellState::Idle | BellState::Deaf => bell.state = BellState::Wanted,
+            BellState::Ringing { .. } if !by_doorbell && brought => {
+                tracing::info!(folder, from = %bell.follows.from, "folder-sync: doorbell: the timer found work the doorbell did not announce; asking again");
+                bell.state = BellState::Wanted;
+            }
+            _ => {}
+        }
+    }
+
+    /// A subscribe answered. It lands only if the bell is still the one asked
+    /// for — a stop or a re-keep while it was in flight drops the handle here.
+    fn answered(
+        &mut self,
+        folder: &str,
+        follows: &Kept,
+        result: Option<Result<entity_sdk::subscription::L1SubscriptionHandle, String>>,
+    ) {
+        let Some(bell) = self.by_folder.get_mut(folder) else { return };
+        if bell.follows != *follows || !matches!(bell.state, BellState::Asking) {
+            return;
+        }
+        match result {
+            Some(Ok(handle)) => {
+                tracing::info!(folder, from = %follows.from, "folder-sync: doorbell: ringing on their changes");
+                bell.state = BellState::Ringing { _handle: handle };
+            }
+            failed => {
+                let why = match failed {
+                    Some(Err(e)) => e,
+                    _ => format!("no answer in {DOORBELL_ASK_GIVE_UP_MS} ms"),
+                };
+                if self.said.insert(folder.to_string()) {
+                    tracing::warn!(folder, from = %follows.from, %why, "folder-sync: doorbell: not subscribed; the folder syncs on the 30 s timer until it is");
+                } else {
+                    tracing::debug!(folder, from = %follows.from, %why, "folder-sync: doorbell: still not subscribed");
+                }
+                bell.state = BellState::Deaf;
+            }
+        }
+    }
+}
+
 /// ⭐ **The background half: every kept folder, on a timer, whatever window is
 /// open** — `device_authorizations`' lesson, that a poll a surface drives is
-/// only correct while somebody is looking at it.
+/// only correct while somebody is looking at it — **and a doorbell per folder,
+/// so a change on the other side is synced in seconds, not ≤30 s** (`B-152`).
 ///
 /// ⛔ `D27`: it holds its own subscription of [`kept_prefix`], so the list it
 /// syncs is populated on the Worker arm without any window open.
+///
+/// ⭐ **The doorbell** is a remote subscription on the other peer's copy
+/// ([`doorbell_pattern`], [`crate::peers::Peers::subscribe_remote_changes`]):
+/// when it fires, THAT folder's sync is due ([`DOORBELL_SETTLE_MS`],
+/// [`DOORBELL_MIN_GAP_MS`]). Nothing rides the notification and nothing is
+/// written at their paths — the sync is the same `pull` + byte pass the timer
+/// runs. It is dropped when the folder stops being kept (the record goes, or
+/// becomes a tombstone), and any failure to hold it is the timer, said once.
+/// ⚠ **Direct arm only**: the Worker arm has no remote subscribe and stays on
+/// the timer — logged once per folder.
 pub struct KeptSync {
-    #[allow(dead_code)] // the subscription is the point; read on the wasm tick
     watch: crate::window_watch::WindowWatch,
     peer_id: String,
-    #[allow(dead_code)] // read on the wasm tick
     next_at: f64,
+    bells: std::rc::Rc<std::cell::RefCell<Bells>>,
+    /// Our folder ids rung since the last tick — written by the subscription
+    /// callback, which may run on any thread natively, hence the lock.
+    rung: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
+    /// Rung and not yet served: when each first rang.
+    pending: std::collections::BTreeMap<String, f64>,
+    /// When each folder's last doorbell sync started.
+    last_rung_sync: std::collections::BTreeMap<String, f64>,
+    doorbell: bool,
+}
+
+/// One background sync's worth of work: subscriptions to ask for, and syncs
+/// to run. Built by [`KeptSync::plan`] (which needs the `Peers`), run by
+/// [`SyncJob::run`] (which must not hold it).
+pub struct SyncJob {
+    asks: Vec<(String, Kept, crate::peers::RemoteSubscribeFuture)>,
+    syncs: Option<Syncs>,
+    bells: std::rc::Rc<std::cell::RefCell<Bells>>,
+}
+
+struct Syncs {
+    dispatch: DispatchHandle,
+    own: Vec<crate::share::Share>,
+    occupied: std::collections::BTreeSet<String>,
+    ask: Vec<(String, crate::peers::ConnectPeerFuture<'static>)>,
+    /// `(our folder, whose, renew, rung)` — `rung`: the doorbell asked for it.
+    jobs: Vec<(String, Kept, crate::peers::ConnectPeerFuture<'static>, bool)>,
+}
+
+impl SyncJob {
+    pub async fn run(self) {
+        for (folder, follows, ask) in self.asks {
+            let result = within(DOORBELL_ASK_GIVE_UP_MS, ask).await;
+            self.bells.borrow_mut().answered(&folder, &follows, result);
+        }
+        let Some(s) = self.syncs else { return };
+        // A follow-back found here is synced next tick (its renew is built
+        // where the `Peers` is); the new record dirties the prefix, so that is
+        // FIRST_SYNC_MS away, not 30 s.
+        if !s.ask.is_empty() {
+            let _ = discover_follow_backs(&s.dispatch, &s.own, &s.occupied, s.ask).await;
+        }
+        for (id, k, renew, rung) in s.jobs {
+            if let Some((report, _)) = sync_once(&s.dispatch, &id, &k, renew).await {
+                self.bells.borrow_mut().after_sync(&id, &report, rung);
+            }
+        }
+    }
 }
 
 impl KeptSync {
@@ -824,13 +1027,40 @@ impl KeptSync {
         peers.watch_prefix(&mut watch, peer_id, kept_prefix(peer_id));
         // `follow_back_for` reads our own shares synchronously (`D27`).
         peers.watch_prefix(&mut watch, peer_id, crate::app_paths::shares_prefix(crate::app_paths::APP_ID, peer_id));
-        KeptSync { watch, peer_id: peer_id.to_string(), next_at: 0.0 }
+        // ⭐ `B-152`: a peer that keeps our folder subscribes to it (its doorbell),
+        // and that record is bound in OUR tree — the one signal we get that a
+        // copy now exists to follow back. Without it the follow-back is found on
+        // the 30 s timer, and the other side's FIRST edit waits for it: measured
+        // in two browsers, B saved 24.7 s before A's bell on B existed.
+        peers.watch_prefix(&mut watch, peer_id, subscribers_prefix(peer_id));
+        KeptSync {
+            watch,
+            peer_id: peer_id.to_string(),
+            next_at: 0.0,
+            bells: Default::default(),
+            rung: Default::default(),
+            pending: Default::default(),
+            last_rung_sync: Default::default(),
+            doorbell: true,
+        }
     }
 
     /// Called every frame. Cheap unless a sync is due.
     #[cfg(target_arch = "wasm32")]
     pub fn tick(&mut self, peers: &crate::peers::Peers) {
-        let now = js_sys::Date::now();
+        if let Some(job) = self.plan(peers, js_sys::Date::now()) {
+            wasm_bindgen_futures::spawn_local(job.run());
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn tick(&mut self, _peers: &crate::peers::Peers) {}
+
+    /// ⭐ **What is due at `now`**: the timer's sync of every kept folder, or the
+    /// doorbell's sync of the folders that rang, plus any subscription to ask
+    /// for. Clock and spawn are the caller's, so a native test drives this very
+    /// decision with a real clock ([`tick`](Self::tick) is the browser's).
+    pub fn plan(&mut self, peers: &crate::peers::Peers, now: f64) -> Option<SyncJob> {
         if self.next_at == 0.0 {
             self.next_at = now + FIRST_SYNC_MS;
         }
@@ -838,44 +1068,167 @@ impl KeptSync {
         if self.watch.take_dirty() {
             self.next_at = self.next_at.min(now + FIRST_SYNC_MS);
         }
-        if now < self.next_at {
-            return;
+        let rung = std::mem::take(&mut *self.rung.lock().unwrap_or_else(|e| e.into_inner()));
+        if self.doorbell {
+            for id in rung {
+                self.pending.entry(id).or_insert(now);
+            }
         }
-        self.next_at = now + SYNC_EVERY_MS;
+        let syncs = if now >= self.next_at {
+            self.next_at = now + SYNC_EVERY_MS;
+            self.everything(peers)
+        } else {
+            self.what_rang(peers, now)
+        };
+        let asks = self.asks(peers);
+        if asks.is_empty() && syncs.is_none() {
+            return None;
+        }
+        Some(SyncJob { asks, syncs, bells: self.bells.clone() })
+    }
+
+    /// The timer's sync: every kept folder, and the follow-back discovery.
+    fn everything(&mut self, peers: &crate::peers::Peers) -> Option<Syncs> {
         let kept = list_kept(peers, &self.peer_id);
+        self.keep_bells_for(&kept);
         let own = crate::share::read_own_shares(peers, &self.peer_id);
         let versioned_out = own.iter().any(|s| s.versions);
         if kept.is_empty() && !versioned_out {
-            return;
+            self.pending.clear();
+            return None;
         }
         let occupied = occupied(peers, &self.peer_id);
-        let Some(dispatch) = peers.dispatch_handle(&self.peer_id) else { return };
+        let dispatch = peers.dispatch_handle(&self.peer_id)?;
+        // What rang is served by this sync — unless that folder is mid-sync,
+        // in which case the ring is for after it (the change may have landed
+        // after that sync read their head).
+        let mut rang = std::collections::BTreeSet::new();
+        self.pending.retain(|id, _| {
+            if is_syncing(id) {
+                return true;
+            }
+            rang.insert(id.clone());
+            false
+        });
         let renew_for = |from: &str| peers.renew_peer(&self.peer_id, from);
-        let jobs: Vec<_> = kept.into_iter().map(|(id, k)| {
-            let renew = renew_for(&k.from);
-            (id, k, renew)
-        }).collect();
-        let ask: Vec<_> = if versioned_out {
+        let jobs = kept
+            .into_iter()
+            .map(|(id, k)| {
+                let renew = renew_for(&k.from);
+                let by_doorbell = rang.contains(&id);
+                (id, k, renew, by_doorbell)
+            })
+            .collect();
+        let ask = if versioned_out {
             follow_back_audience(&own).into_iter().map(|p| { let r = renew_for(&p); (p, r) }).collect()
         } else {
             Vec::new()
         };
-        // A follow-back found this tick is synced next tick (its renew is
-        // built here, where the `Peers` is); the new record dirties the
-        // prefix, so that is FIRST_SYNC_MS away, not 30 s.
-        wasm_bindgen_futures::spawn_local(async move {
-            if !ask.is_empty() {
-                let _ = discover_follow_backs(&dispatch, &own, &occupied, ask).await;
-            }
-            for (id, k, renew) in jobs {
-                let _ = sync_once(&dispatch, &id, &k, renew).await;
-            }
-        });
+        Some(Syncs { dispatch, own, occupied, ask, jobs })
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn tick(&mut self, _peers: &crate::peers::Peers) {
-        let _ = (&self.peer_id, SYNC_EVERY_MS, FIRST_SYNC_MS);
+    /// The doorbell's sync: only the folders that rang and are due.
+    fn what_rang(&mut self, peers: &crate::peers::Peers, now: f64) -> Option<Syncs> {
+        if self.pending.is_empty() {
+            return None;
+        }
+        let bells = self.bells.borrow();
+        // A ring for a folder no longer kept is nobody's.
+        self.pending.retain(|id, _| bells.by_folder.contains_key(id));
+        let due: Vec<(String, Kept)> = self
+            .pending
+            .iter()
+            .filter(|(id, rung_at)| {
+                now >= **rung_at + DOORBELL_SETTLE_MS
+                    && self.last_rung_sync.get(*id).is_none_or(|last| now >= last + DOORBELL_MIN_GAP_MS)
+                    && !is_syncing(id)
+            })
+            .filter_map(|(id, _)| bells.by_folder.get(id).map(|b| (id.clone(), b.follows.clone())))
+            .collect();
+        drop(bells);
+        if due.is_empty() {
+            return None;
+        }
+        let dispatch = peers.dispatch_handle(&self.peer_id)?;
+        let jobs = due
+            .into_iter()
+            .map(|(id, k)| {
+                self.pending.remove(&id);
+                self.last_rung_sync.insert(id.clone(), now);
+                tracing::debug!(folder = %id, from = %k.from, "folder-sync: doorbell: syncing now");
+                let renew = peers.renew_peer(&self.peer_id, &k.from);
+                (id, k, renew, true)
+            })
+            .collect();
+        Some(Syncs { dispatch, own: Vec::new(), occupied: Default::default(), ask: Vec::new(), jobs })
+    }
+
+    /// One bell per kept folder, following what the record says now. A folder
+    /// no longer kept — or kept from somewhere else — loses its bell, and the
+    /// handle's `Drop` unsubscribes.
+    fn keep_bells_for(&mut self, kept: &[(String, Kept)]) {
+        let mut bells = self.bells.borrow_mut();
+        bells.by_folder.retain(|id, bell| {
+            let still = kept.iter().any(|(k_id, k)| k_id == id && *k == bell.follows);
+            if !still && matches!(bell.state, BellState::Ringing { .. }) {
+                tracing::info!(folder = %id, "folder-sync: doorbell: no longer kept; unsubscribed");
+            }
+            still
+        });
+        for (id, k) in kept {
+            bells.by_folder.entry(id.clone()).or_insert_with(|| Bell { follows: k.clone(), state: BellState::Idle });
+        }
+    }
+
+    /// Build the subscribe for every bell that wants one.
+    fn asks(&mut self, peers: &crate::peers::Peers) -> Vec<(String, Kept, crate::peers::RemoteSubscribeFuture)> {
+        if !self.doorbell {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let mut bells = self.bells.borrow_mut();
+        let Bells { by_folder, said } = &mut *bells;
+        for (id, bell) in by_folder.iter_mut() {
+            if !matches!(bell.state, BellState::Wanted) {
+                continue;
+            }
+            let rung = self.rung.clone();
+            let ours = id.clone();
+            let ring = move |_path: String| {
+                rung.lock().unwrap_or_else(|e| e.into_inner()).insert(ours.clone());
+            };
+            match peers.subscribe_remote_changes(&self.peer_id, &bell.follows.from, doorbell_pattern(&bell.follows), ring) {
+                Some(ask) => {
+                    bell.state = BellState::Asking;
+                    out.push((id.clone(), bell.follows.clone(), ask));
+                }
+                None => {
+                    bell.state = BellState::Unavailable;
+                    if said.insert(id.clone()) {
+                        tracing::info!(folder = %id, "folder-sync: doorbell: this arm has no remote subscribe; the folder syncs on the 30 s timer");
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// How many doorbells are held now.
+    #[cfg(test)]
+    fn ringing(&self) -> usize {
+        self.bells.borrow().by_folder.values().filter(|b| matches!(b.state, BellState::Ringing { .. })).count()
+    }
+
+    /// The control arm: no doorbell, the timer alone (what shipped before `B-152`).
+    #[cfg(test)]
+    fn without_doorbell(mut self) -> Self {
+        self.doorbell = false;
+        self
+    }
+
+    #[cfg(test)]
+    fn next_timer_sync_at(&self) -> f64 {
+        self.next_at
     }
 }
 
@@ -1155,6 +1508,34 @@ async fn resolve_to(dispatch: &DispatchHandle, folder_id: &str, path: &str, reso
 }
 
 #[cfg(test)]
+mod syncing_watch_tests {
+    use super::*;
+    use crate::window_watch::WindowWatch;
+
+    /// The start AND the end of a sync each mark a watching window — the end is
+    /// the one that was missing (a stale *Syncing…*). A closed window's flag is
+    /// dropped rather than kept for good.
+    #[test]
+    fn a_sync_starting_and_ending_marks_the_watching_window() {
+        let watch = WindowWatch::new();
+        assert!(watch.take_dirty(), "a new watch starts dirty");
+        watch_syncing(watch.flag());
+
+        assert!(set_running("f-watch", true));
+        assert!(watch.take_dirty(), "the start did not mark the window");
+        assert!(!set_running("f-watch", true), "a second start of one folder must be refused");
+        assert!(!watch.take_dirty(), "a refused start changed nothing, so it must not mark");
+        assert!(set_running("f-watch", false));
+        assert!(watch.take_dirty(), "the END did not mark the window: Syncing… would stay");
+
+        drop(watch);
+        set_running("f-watch", true);
+        set_running("f-watch", false);
+        assert_eq!(RUNNING_WATCHERS.with(|w| w.borrow().len()), 0, "a closed window's flag was kept");
+    }
+}
+
+#[cfg(test)]
 mod two_peer_tests {
     use super::*;
     use crate::peers::memory_transport_tests::spawn_peer_on_registry;
@@ -1198,6 +1579,8 @@ mod two_peer_tests {
 
         let dispatch_a = owner.dispatch_handle(&pid_a).expect("owner routed");
         let made = person_files::create_folder(&dispatch_a, "Holiday").await.expect("a folder");
+        // *Let me choose*: this test is about a conflict, which DRAFT 6's default never makes.
+        person_files::set_merge_rule(&dispatch_a, &made.id, Some(person_files::MergeRule::choose())).await.expect("rule");
         let big = noise(4_500_000, 7);
         for (rel, bytes) in [("notes.md", b"the notes".to_vec()), ("trip/photo.bin", b"PHOTO".to_vec()), ("big.bin", big.clone())] {
             person_files::place_bytes(&dispatch_a, &made.id, rel, &bytes, None, None, None).await.expect("placed");
@@ -1355,6 +1738,8 @@ mod two_peer_tests {
         tokio::task::yield_now().await;
         let dispatch_a = owner.dispatch_handle(&pid_a).expect("owner routed");
         let made = person_files::create_folder(&dispatch_a, "P").await.expect("a folder");
+        // *Let me choose*: this test is about a conflict, which DRAFT 6's default never makes.
+        person_files::set_merge_rule(&dispatch_a, &made.id, Some(person_files::MergeRule::choose())).await.expect("rule");
         person_files::place_bytes(&dispatch_a, &made.id, "notes.md", b"base", None, None, None).await.expect("placed");
         let writer_a = owner.writer_handle_for(&pid_a).expect("writer");
         let share = crate::share::Share::folder(&pid_a, &made.id, "P", vec![crate::share::AudienceMember::direct(&pid_b, NOW)], NOW).with_versions(true);
@@ -1432,6 +1817,8 @@ mod two_peer_tests {
         tokio::task::yield_now().await;
         let dispatch_a = owner.dispatch_handle(&pid_a).expect("owner routed");
         let made = person_files::create_folder(&dispatch_a, "Notes").await.expect("a folder");
+        // *Let me choose*: the hold and the conflict below need it since DRAFT 6.
+        person_files::set_merge_rule(&dispatch_a, &made.id, Some(person_files::MergeRule::choose())).await.expect("rule");
         person_files::place_bytes(&dispatch_a, &made.id, "notes.md", b"v1 from A", None, None, None).await.expect("placed");
         let writer_a = owner.writer_handle_for(&pid_a).expect("writer");
         let share = crate::share::Share::folder(&pid_a, &made.id, "Notes", vec![crate::share::AudienceMember::direct(&pid_b, NOW)], NOW)
@@ -1572,6 +1959,267 @@ mod two_peer_tests {
         );
     }
 
+    /// Two peers in two-way sync on one folder, set up by the product's road
+    /// (the first half of [`a_kept_folder_syncs_both_ways_and_settles`]): A
+    /// shares `Notes` with versions, B keeps it (sharing its copy back), and A
+    /// discovers and follows the copy back.
+    struct TwoWay {
+        owner: Peers,
+        follower: Peers,
+        pid_a: String,
+        pid_b: String,
+        dispatch_a: DispatchHandle,
+        dispatch_b: DispatchHandle,
+        folder_a: String,
+        folder_b: String,
+        _hosts: (tokio::task::JoinHandle<()>, tokio::task::JoinHandle<()>),
+    }
+
+    async fn two_way() -> TwoWay {
+        let registry = MemoryTransportRegistry::new();
+        let (owner, pid_a, h_a) = spawn_peer_on_registry(registry.clone());
+        let (follower, pid_b, h_b) = spawn_peer_on_registry(registry.clone());
+        tokio::task::yield_now().await;
+        let dispatch_a = owner.dispatch_handle(&pid_a).expect("owner routed");
+        let made = person_files::create_folder(&dispatch_a, "Notes").await.expect("a folder");
+        person_files::place_bytes(&dispatch_a, &made.id, "notes.md", b"v1 from A", None, None, None).await.expect("placed");
+        let writer_a = owner.writer_handle_for(&pid_a).expect("writer");
+        let share = crate::share::Share::folder(&pid_a, &made.id, "Notes", vec![crate::share::AudienceMember::direct(&pid_b, NOW)], NOW)
+            .with_versions(true);
+        let mut rec_a = crate::share::ShareSync::new(&owner, &pid_a);
+        crate::share::publish_share(&writer_a, &pid_a, &share).expect("share");
+        for _ in 0..4 {
+            rec_a.sync_awaited(&owner).await;
+            crate::dispatch_handle::delay_ms(20).await;
+        }
+        follower.connect_peer(&pid_b, format!("memory://{pid_a}")).await.expect("connect");
+        let dispatch_b = follower.dispatch_handle(&pid_b).expect("follower routed");
+        owner.connect_peer(&pid_a, format!("memory://{pid_b}")).await.expect("A dials B");
+        let mut rec_b = crate::share::ShareSync::new(&follower, &pid_b);
+        let shared = SharedFolder { owner: pid_a.clone(), folder_id: made.id.clone(), label: "Notes".into(), versions: true, copy_of: None, unsettled: false };
+        let fb = keep(&dispatch_b, &shared).await.expect("kept");
+        for _ in 0..4 {
+            rec_b.sync_awaited(&follower).await;
+            crate::dispatch_handle::delay_ms(20).await;
+        }
+        let k_b = Kept { from: pid_a.clone(), folder: made.id.clone() };
+        assert!(sync(&dispatch_b, &fb, &k_b, follower.renew_peer(&pid_b, &pid_a)).await.kept());
+        let own_a = crate::share::read_own_shares(&owner, &pid_a);
+        let ask = follow_back_audience(&own_a).into_iter().map(|p| { let r = owner.renew_peer(&pid_a, &p); (p, r) }).collect::<Vec<_>>();
+        let found = discover_follow_backs(&dispatch_a, &own_a, &occupied(&owner, &pid_a), ask).await;
+        assert_eq!(found.len(), 1, "A did not find B's copy of its folder");
+        TwoWay { owner, follower, pid_a, pid_b, dispatch_a, dispatch_b, folder_a: made.id, folder_b: fb, _hosts: (h_a, h_b) }
+    }
+
+    /// A real wall clock natively (`person_files::now_ms` is 0 off the browser).
+    fn clock_ms() -> f64 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("clock").as_millis() as f64
+    }
+
+    /// One frame of the background job on one peer, with a real clock: plan,
+    /// and run what is due to the end (the browser spawns it instead).
+    async fn frame(ks: &mut KeptSync, peers: &Peers) {
+        if let Some(job) = ks.plan(peers, clock_ms()) {
+            tokio::time::timeout(Duration::from_secs(20), job.run())
+                .await
+                .expect("one background job ran for 20 s — a step is waiting on something that never answers");
+        }
+    }
+
+    /// Run both peers' background jobs until `done`, or `budget_ms`. The
+    /// milliseconds it took, or `None` if the budget ran out.
+    async fn frames_until<F, Fut>(w: &TwoWay, ks_a: &mut KeptSync, ks_b: &mut KeptSync, budget_ms: u64, mut done: F) -> Option<u64>
+    where
+        F: FnMut(&KeptSync, &KeptSync) -> Fut,
+        Fut: std::future::Future<Output = bool>,
+    {
+        let t0 = clock_ms() as u64;
+        loop {
+            frame(ks_b, &w.follower).await;
+            frame(ks_a, &w.owner).await;
+            if done(ks_a, ks_b).await {
+                return Some(clock_ms() as u64 - t0);
+            }
+            if clock_ms() as u64 - t0 > budget_ms {
+                return None;
+            }
+            crate::dispatch_handle::delay_ms(25).await;
+        }
+    }
+
+    /// Both background jobs past their first timer sync (so the next is ~30 s
+    /// away), the doorbells held if they are on, and the echo of that first
+    /// round settled.
+    async fn past_the_first_timer_sync(w: &TwoWay, ks_a: &mut KeptSync, ks_b: &mut KeptSync, bells: usize) {
+        let ready = frames_until(w, ks_a, ks_b, 15_000, |ks_a, ks_b| {
+            let ok = ks_a.ringing() == bells
+                && ks_b.ringing() == bells
+                && ks_a.next_timer_sync_at() > clock_ms() + 20_000.0
+                && ks_b.next_timer_sync_at() > clock_ms() + 20_000.0;
+            async move { ok }
+        })
+        .await;
+        assert!(ready.is_some(), "the background jobs never reached their first timer sync (bells held: A {} B {})", ks_a.ringing(), ks_b.ringing());
+        frames_until(w, ks_a, ks_b, 1_500, |_, _| async { false }).await;
+    }
+
+    /// How long a WINDOW is: well under the 30 s timer, so an arrival inside it
+    /// cannot have been the timer (asserted as well, off `next_timer_sync_at`).
+    const WINDOW_MS: u64 = 8_000;
+
+    /// ⭐ **`B-152`: the follower's FIRST edit after keeping reaches the owner in
+    /// seconds** — the gap the two-browser run measured (B saved 24.7 s before
+    /// A's bell on B existed). [`two_way`] cannot show it: it discovers the
+    /// follow-back by hand before any background job runs. Here A's job is
+    /// already past its first timer sync (the next ≥ 20 s away) when B keeps,
+    /// and B edits as soon as its own bell is held. Arrives only if B's subscribe
+    /// on A brings A's follow-back discovery forward ([`subscribers_prefix`]).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_first_edit_right_after_keeping_reaches_the_owner_in_seconds() {
+        let registry = MemoryTransportRegistry::new();
+        let (owner, pid_a, h_a) = spawn_peer_on_registry(registry.clone());
+        let (follower, pid_b, h_b) = spawn_peer_on_registry(registry.clone());
+        tokio::task::yield_now().await;
+        let dispatch_a = owner.dispatch_handle(&pid_a).expect("owner routed");
+        let made = person_files::create_folder(&dispatch_a, "Notes").await.expect("a folder");
+        person_files::place_bytes(&dispatch_a, &made.id, "notes.md", b"v1 from A", None, None, None).await.expect("placed");
+        let writer_a = owner.writer_handle_for(&pid_a).expect("writer");
+        let share = crate::share::Share::folder(&pid_a, &made.id, "Notes", vec![crate::share::AudienceMember::direct(&pid_b, NOW)], NOW)
+            .with_versions(true);
+        let mut rec_a = crate::share::ShareSync::new(&owner, &pid_a);
+        crate::share::publish_share(&writer_a, &pid_a, &share).expect("share");
+        for _ in 0..4 {
+            rec_a.sync_awaited(&owner).await;
+            crate::dispatch_handle::delay_ms(20).await;
+        }
+        follower.connect_peer(&pid_b, format!("memory://{pid_a}")).await.expect("connect");
+        owner.connect_peer(&pid_a, format!("memory://{pid_b}")).await.expect("A dials B");
+
+        // A's background job runs alone until its next timer sync is far off.
+        let mut ks_a = KeptSync::new(&owner, &pid_a);
+        let t0 = clock_ms();
+        while ks_a.next_timer_sync_at() < clock_ms() + 20_000.0 {
+            frame(&mut ks_a, &owner).await;
+            assert!(clock_ms() - t0 < 15_000.0, "A's job never reached its first timer sync");
+            crate::dispatch_handle::delay_ms(25).await;
+        }
+
+        // B keeps (and shares its copy back), syncs it, and holds its bell on A.
+        let dispatch_b = follower.dispatch_handle(&pid_b).expect("follower routed");
+        let mut rec_b = crate::share::ShareSync::new(&follower, &pid_b);
+        let shared = SharedFolder { owner: pid_a.clone(), folder_id: made.id.clone(), label: "Notes".into(), versions: true, copy_of: None, unsettled: false };
+        let folder_b = keep(&dispatch_b, &shared).await.expect("kept");
+        for _ in 0..4 {
+            rec_b.sync_awaited(&follower).await;
+            crate::dispatch_handle::delay_ms(20).await;
+        }
+        let mut ks_b = KeptSync::new(&follower, &pid_b);
+        let t1 = clock_ms();
+        while ks_b.ringing() < 1 {
+            frame(&mut ks_b, &follower).await;
+            assert!(clock_ms() - t1 < 15_000.0, "B never held its doorbell on A");
+            crate::dispatch_handle::delay_ms(25).await;
+        }
+        let timer_a = ks_a.next_timer_sync_at();
+
+        // B's first edit, at once.
+        let bound = person_files::read_folder(&follower, &pid_b, &folder_b).files.into_iter().find(|f| f.rel == "notes.md").map(|f| f.record);
+        person_files::place_bytes(&dispatch_b, &folder_b, "notes.md", b"v2 from B", None, None, bound.as_ref()).await.expect("B edits");
+        let w = TwoWay { owner, follower, pid_a, pid_b, dispatch_a, dispatch_b, folder_a: made.id, folder_b, _hosts: (h_a, h_b) };
+        let b_to_a = frames_until(&w, &mut ks_a, &mut ks_b, 12_000, |_, _| async {
+            bytes_here(&w.dispatch_a, &w.owner, &w.pid_a, &w.folder_a, "notes.md").await.as_deref() == Some(b"v2 from B".as_slice())
+        })
+        .await;
+        eprintln!("B-152 first edit after keeping: B->A {b_to_a:?} ms (A's timer was due at +{:.0} ms)", timer_a - clock_ms());
+        assert!(
+            b_to_a.is_some(),
+            "B's first edit after keeping did not reach A inside 12 s — A found B's copy only on its 30 s timer"
+        );
+    }
+
+    /// ⭐⭐⭐ **`B-152` item 1 — the doorbell: an edit on either side is synced in
+    /// seconds, not on the 30 s timer**, by the background job itself
+    /// ([`KeptSync::plan`] → [`SyncJob::run`]), both ways; and the bell is
+    /// dropped when the person stops syncing.
+    ///
+    /// The control arm is [`without_the_doorbell_an_edit_waits_for_the_timer`]:
+    /// the same road with the doorbell off does not deliver inside the window.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_doorbell_brings_an_edit_over_in_seconds_both_ways() {
+        let w = two_way().await;
+        let mut ks_a = KeptSync::new(&w.owner, &w.pid_a);
+        let mut ks_b = KeptSync::new(&w.follower, &w.pid_b);
+        past_the_first_timer_sync(&w, &mut ks_a, &mut ks_b, 1).await;
+        let (timer_a, timer_b) = (ks_a.next_timer_sync_at(), ks_b.next_timer_sync_at());
+
+        // ── A edits → B, with no sync called by the test.
+        let bound = person_files::read_folder(&w.owner, &w.pid_a, &w.folder_a).files.into_iter().find(|f| f.rel == "notes.md").map(|f| f.record);
+        person_files::place_bytes(&w.dispatch_a, &w.folder_a, "notes.md", b"v2 from A", None, None, bound.as_ref()).await.expect("A edits");
+        let a_to_b = frames_until(&w, &mut ks_a, &mut ks_b, WINDOW_MS, |_, _| async {
+            bytes_here(&w.dispatch_b, &w.follower, &w.pid_b, &w.folder_b, "notes.md").await.as_deref() == Some(b"v2 from A".as_slice())
+        })
+        .await;
+
+        // ── B edits → A.
+        let bound = person_files::read_folder(&w.follower, &w.pid_b, &w.folder_b).files.into_iter().find(|f| f.rel == "notes.md").map(|f| f.record);
+        person_files::place_bytes(&w.dispatch_b, &w.folder_b, "notes.md", b"v3 from B", None, None, bound.as_ref()).await.expect("B edits");
+        let b_to_a = frames_until(&w, &mut ks_a, &mut ks_b, WINDOW_MS, |_, _| async {
+            bytes_here(&w.dispatch_a, &w.owner, &w.pid_a, &w.folder_a, "notes.md").await.as_deref() == Some(b"v3 from B".as_slice())
+        })
+        .await;
+        eprintln!("B-152 doorbell: A->B {a_to_b:?} ms, B->A {b_to_a:?} ms (window {WINDOW_MS} ms, timer 30000 ms)");
+        assert!(a_to_b.is_some(), "A's edit did not reach B inside {WINDOW_MS} ms — the doorbell did not ring");
+        assert!(b_to_a.is_some(), "B's edit did not reach A inside {WINDOW_MS} ms — the follow-back's doorbell did not ring");
+        assert_eq!(
+            (ks_a.next_timer_sync_at(), ks_b.next_timer_sync_at()),
+            (timer_a, timer_b),
+            "a timer sync ran inside the window, so the arrival is not the doorbell's"
+        );
+
+        // ── It settles: the doorbell syncs' own writes ring the other side,
+        // whose sync then finds nothing, and the ringing stops.
+        frames_until(&w, &mut ks_a, &mut ks_b, 3_000, |_, _| async { false }).await;
+        for (peers, me, folder) in [(&w.owner, &w.pid_a, &w.folder_a), (&w.follower, &w.pid_b, &w.folder_b)] {
+            assert_eq!(names(peers, me, folder), ["notes.md"], "the two sides did not settle on one file");
+        }
+        assert!(!is_syncing(&w.folder_a) && !is_syncing(&w.folder_b));
+        let quiet = frames_until(&w, &mut ks_a, &mut ks_b, 2_000, |_, _| async {
+            is_syncing(&w.folder_a) || is_syncing(&w.folder_b)
+        })
+        .await;
+        assert!(quiet.is_none(), "the doorbells kept ringing each other after the edits settled");
+
+        // ── B stops syncing: its bell goes (and A's on B stays its own business).
+        let writer_b = w.follower.writer_handle_for(&w.pid_b).expect("writer");
+        stop_keeping(&writer_b, &w.pid_b, &w.folder_b);
+        let dropped = frames_until(&w, &mut ks_a, &mut ks_b, 6_000, |_, ks_b| {
+            let gone = ks_b.ringing() == 0;
+            async move { gone }
+        })
+        .await;
+        assert!(dropped.is_some(), "B stopped syncing and still holds its doorbell on A");
+    }
+
+    /// The control arm of [`the_doorbell_brings_an_edit_over_in_seconds_both_ways`]:
+    /// **the same road with the doorbell off** — the timer alone, which is what
+    /// shipped before `B-152` — does not bring A's edit over inside the window.
+    /// If this ever passes the doorbell test's window, that test measures
+    /// something other than the doorbell.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn without_the_doorbell_an_edit_waits_for_the_timer() {
+        let w = two_way().await;
+        let mut ks_a = KeptSync::new(&w.owner, &w.pid_a).without_doorbell();
+        let mut ks_b = KeptSync::new(&w.follower, &w.pid_b).without_doorbell();
+        past_the_first_timer_sync(&w, &mut ks_a, &mut ks_b, 0).await;
+        let bound = person_files::read_folder(&w.owner, &w.pid_a, &w.folder_a).files.into_iter().find(|f| f.rel == "notes.md").map(|f| f.record);
+        person_files::place_bytes(&w.dispatch_a, &w.folder_a, "notes.md", b"v2 from A", None, None, bound.as_ref()).await.expect("A edits");
+        let a_to_b = frames_until(&w, &mut ks_a, &mut ks_b, WINDOW_MS, |_, _| async {
+            bytes_here(&w.dispatch_b, &w.follower, &w.pid_b, &w.folder_b, "notes.md").await.as_deref() == Some(b"v2 from A".as_slice())
+        })
+        .await;
+        assert_eq!(a_to_b, None, "without the doorbell A's edit still arrived inside {WINDOW_MS} ms");
+    }
+
     /// ⭐⭐ **`B-136` §2 — a folder set to *keep both* keeps both, on both
     /// peers**, by F-13: the rule is the person's, written on one device's
     /// folder record; it travels with the next pull (under the DISAGREEMENT
@@ -1648,7 +2296,9 @@ mod two_peer_tests {
             peers
                 .get_entity(me, &person_files::folder_record_path(me, folder))
                 .and_then(|e| person_files::Folder::from_entity(&e).ok())
-                .is_some_and(|f| person_files::MergeRule::keeps_both(f.merge.as_ref()))
+                // The EXPLICIT record, so travel is visible: since DRAFT 6 an
+                // absent rule already keeps both.
+                .is_some_and(|f| f.merge == Some(person_files::MergeRule::keep_both()))
         };
         assert!(rule_on(&owner, &pid_a, &made.id) && !rule_on(&follower, &pid_b, &fb));
         let sb = sync(&dispatch_b, &fb, &k_b, follower.renew_peer(&pid_b, &pid_a)).await;
@@ -1709,6 +2359,91 @@ mod two_peer_tests {
         assert!(sa.conflicts.is_empty() && sa.kept(), "{sa:?}");
         assert_eq!(names(&owner, &pid_a, &made.id), ["notes.md"], "the choice did not reach A");
         assert_eq!(bytes_here(&dispatch_a, &owner, &pid_a, &made.id, "notes.md").await, Some(copy_bytes));
+    }
+
+    /// ⭐⭐ **`FILES-KEEP-BOTH` on DRAFT 6's DEFAULT** (arch `ROUTING-2026-11-13-h-…`
+    /// §1, the falsifier we owe): no rule written anywhere, two devices each
+    /// change one file while out of touch. After both pull, each holds the file
+    /// and its kept copy with the same two content hashes, neither holds a
+    /// conflict entity, and the two heads agree. Falsified: with
+    /// `DEFAULT_STRATEGY = "three-way"` B's pull raises a conflict.
+    #[tokio::test]
+    async fn files_keep_both_holds_on_the_default_rule() {
+        let registry = MemoryTransportRegistry::new();
+        let (owner, pid_a, _h_a) = spawn_peer_on_registry(registry.clone());
+        let (follower, pid_b, _h_b) = spawn_peer_on_registry(registry.clone());
+        tokio::task::yield_now().await;
+        let dispatch_a = owner.dispatch_handle(&pid_a).expect("owner routed");
+        let made = person_files::create_folder(&dispatch_a, "Default").await.expect("a folder");
+        person_files::place_bytes(&dispatch_a, &made.id, "notes.md", b"v1 from A", None, None, None).await.expect("placed");
+        let writer_a = owner.writer_handle_for(&pid_a).expect("writer");
+        let share = crate::share::Share::folder(&pid_a, &made.id, "Default", vec![crate::share::AudienceMember::direct(&pid_b, NOW)], NOW)
+            .with_versions(true);
+        let mut rec_a = crate::share::ShareSync::new(&owner, &pid_a);
+        crate::share::publish_share(&writer_a, &pid_a, &share).expect("share");
+        for _ in 0..4 {
+            rec_a.sync_awaited(&owner).await;
+            crate::dispatch_handle::delay_ms(20).await;
+        }
+        follower.connect_peer(&pid_b, format!("memory://{pid_a}")).await.expect("connect");
+        let dispatch_b = follower.dispatch_handle(&pid_b).expect("follower routed");
+        // A dials B too, before B keeps — see `a_folder_set_to_keep_both_keeps_both_on_both_peers`.
+        owner.connect_peer(&pid_a, format!("memory://{pid_b}")).await.expect("A dials B");
+        let mut rec_b = crate::share::ShareSync::new(&follower, &pid_b);
+        let shared = SharedFolder { owner: pid_a.clone(), folder_id: made.id.clone(), label: "Default".into(), versions: true, copy_of: None, unsettled: false };
+        let fb = keep(&dispatch_b, &shared).await.expect("kept");
+        for _ in 0..4 {
+            rec_b.sync_awaited(&follower).await;
+            crate::dispatch_handle::delay_ms(20).await;
+        }
+        let k_b = Kept { from: pid_a.clone(), folder: made.id.clone() };
+        assert!(sync(&dispatch_b, &fb, &k_b, follower.renew_peer(&pid_b, &pid_a)).await.kept());
+        let own_a = crate::share::read_own_shares(&owner, &pid_a);
+        let ask: Vec<_> = follow_back_audience(&own_a).into_iter().map(|p| { let r = owner.renew_peer(&pid_a, &p); (p, r) }).collect();
+        discover_follow_backs(&dispatch_a, &own_a, &occupied(&owner, &pid_a), ask).await;
+        let k_a = Kept { from: pid_b.clone(), folder: fb.clone() };
+        let no_rule = |peers: &Peers, me: &str, folder: &str| {
+            peers
+                .get_entity(me, &person_files::folder_record_path(me, folder))
+                .and_then(|e| person_files::Folder::from_entity(&e).ok())
+                .is_some_and(|f| f.merge.is_none())
+        };
+        assert!(no_rule(&owner, &pid_a, &made.id) && no_rule(&follower, &pid_b, &fb), "this is the DEFAULT rule's test");
+
+        // ── Both edit notes.md while apart.
+        let bound_a = person_files::read_folder(&owner, &pid_a, &made.id).files.into_iter().find(|f| f.rel == "notes.md").map(|f| f.record);
+        let bound_b = person_files::read_folder(&follower, &pid_b, &fb).files.into_iter().find(|f| f.rel == "notes.md").map(|f| f.record);
+        person_files::place_bytes(&dispatch_a, &made.id, "notes.md", b"A's edit", None, None, bound_a.as_ref()).await.expect("A edits");
+        person_files::place_bytes(&dispatch_b, &fb, "notes.md", b"B's edit", None, None, bound_b.as_ref()).await.expect("B edits");
+
+        let sb = sync(&dispatch_b, &fb, &k_b, follower.renew_peer(&pid_b, &pid_a)).await;
+        assert!(sb.conflicts.is_empty() && sb.kept(), "the default rule raised a conflict: {sb:?}");
+        let sa = sync(&dispatch_a, &made.id, &k_a, owner.renew_peer(&pid_a, &pid_b)).await;
+        assert!(sa.conflicts.is_empty() && sa.kept(), "{sa:?}");
+        assert!(conflicts(&follower, &pid_b, &fb).is_empty() && conflicts(&owner, &pid_a, &made.id).is_empty(), "a conflict entity is held");
+
+        let hashes = |peers: &Peers, me: &str, folder: &str| {
+            let mut h: Vec<_> = person_files::read_folder(peers, me, folder).files.into_iter().map(|f| f.record.content).collect();
+            h.sort();
+            h
+        };
+        let (ha, hb) = (hashes(&owner, &pid_a, &made.id), hashes(&follower, &pid_b, &fb));
+        assert_eq!(ha.len(), 2, "A holds the file and its kept copy: {:?}", names(&owner, &pid_a, &made.id));
+        assert_eq!(ha, hb, "A and B do not hold the same two content hashes");
+        let copy = names(&follower, &pid_b, &fb).into_iter().find(|n| person_files::keep_both_original(n) == Some("notes.md"));
+        assert!(copy.is_some(), "the copy is named REVISION §2.3's way");
+        for _ in 0..3 {
+            let sb = sync(&dispatch_b, &fb, &k_b, follower.renew_peer(&pid_b, &pid_a)).await;
+            let sa = sync(&dispatch_a, &made.id, &k_a, owner.renew_peer(&pid_a, &pid_b)).await;
+            if matches!(sb.pull, PullOutcome::NothingToBringOver { .. }) && matches!(sa.pull, PullOutcome::NothingToBringOver { .. }) {
+                break;
+            }
+        }
+        assert_eq!(
+            person_files::folder_head(&dispatch_a, &made.id).await,
+            person_files::folder_head(&dispatch_b, &fb).await,
+            "Q6: the two heads differ after keep-both settled"
+        );
     }
 
     /// `B-123` *many small files*, natively: where a sync of N files spends its

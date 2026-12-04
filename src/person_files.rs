@@ -357,7 +357,14 @@ pub struct MergeRule {
 }
 
 /// F-13's default — **a constant of the convention, never a host's setting.**
-pub const DEFAULT_STRATEGY: &str = "three-way";
+/// ⭐ FILES DRAFT 6 (Q6 closed, arch `ROUTING-2026-11-13-h-…` §1): absent
+/// `merge` means `keep-both` + `preserve-on-conflict`, so a folder on the
+/// default rule never holds an open conflict. *Let me choose* is an explicit
+/// `three-way` record ([`MergeRule::choose`]).
+pub const DEFAULT_STRATEGY: &str = "keep-both";
+/// What a pull carries when the two sides' rules DISAGREE — unchanged by DRAFT
+/// 6: a collision becomes a conflict entity and neither side's rule decides.
+const DISAGREE_STRATEGY: &str = "three-way";
 pub const DEFAULT_DELETION: &str = "preserve-on-conflict";
 /// The rule a pull carries when the two sides disagree: a collision becomes a
 /// conflict entity and nothing is resolved by either side's rule.
@@ -366,8 +373,15 @@ const KNOWN_STRATEGIES: [&str; 3] = ["three-way", "keep-both", "manual"];
 const KNOWN_DELETIONS: [&str; 3] = ["preserve-on-conflict", "deletion-wins", "three-way-fallthrough"];
 
 impl MergeRule {
+    #[cfg(test)]
     pub fn keep_both() -> Self {
         MergeRule { strategy: "keep-both".into(), deletion_resolution: None }
+    }
+
+    /// *Let me choose*: an edit on both sides becomes a conflict the person
+    /// settles. Explicit, because since DRAFT 6 the absent rule keeps both.
+    pub fn choose() -> Self {
+        MergeRule { strategy: "three-way".into(), deletion_resolution: None }
     }
 
     fn to_value(&self) -> Value {
@@ -425,7 +439,7 @@ pub fn agreed_rule(
     let (strategy, deletion) = if !unread_theirs && a == b && known(&a) {
         a
     } else {
-        (DEFAULT_STRATEGY.to_string(), DISAGREE_DELETION.to_string())
+        (DISAGREE_STRATEGY.to_string(), DISAGREE_DELETION.to_string())
     };
     entity_sdk::revision::PerCallMergeRule { strategy: Some(strategy), deletion_resolution: Some(deletion) }
 }
@@ -768,7 +782,18 @@ fn known_root(peer_id: &str) -> Option<String> {
     ROOTS.lock().unwrap().as_ref().and_then(|m| m.get(peer_id).cloned())
 }
 
-/// The root of *My files*, made on first need — `S-2`: every file the person
+/// What the root folder was labelled before `B-150` (*My files*, in English
+/// and in each locale's old translation). A root still carrying one of these is
+/// relabelled to the current name the next time it is looked up: a label is
+/// not an id (F-1), so nothing that names the folder moves.
+const LEGACY_ROOT_LABELS: [&str; 30] = [
+    "Berkas saya", "Dosyalarım", "Fișierele mele", "I miei file", "Meine Dateien", "Mes fichiers", "Mijn bestanden",
+    "Mina filer", "Mine filer", "Mis archivos", "Moje pliki", "Moje soubory", "My files", "Omat tiedostot",
+    "Os meus ficheiros", "Saját fájlok", "Tệp của tôi", "Τα αρχεία μου", "Мои файлы", "Мої файли", "הקבצים שלי",
+    "فایل‌های من", "ملفاتي", "میری فائلیں", "मेरी फ़ाइलें", "আমার ফাইল", "ไฟล์ของฉัน", "マイファイル", "我的文件", "내 파일",
+];
+
+/// The root of the person's Files Hub, made on first need — `S-2`: every file the person
 /// keeps is a record in one of their folders (F-1/F-2), never the legacy
 /// `user-file`.
 ///
@@ -783,6 +808,16 @@ pub async fn ensure_root_folder(dispatch: &DispatchHandle, label: &str) -> Resul
     let peer_id = dispatch.local_peer_id();
     once_per_peer(&peer_id, || async {
         if let Some(id) = read_own_entity(dispatch, &root_pointer_path(&peer_id)).await?.as_ref().and_then(root_from_entity) {
+            // ⭐ `B-150`: a root made under the old name takes the new one. A
+            // label the PERSON chose is left alone — only the legacy names move.
+            let record = read_own_entity(dispatch, &folder_record_path(&peer_id, &id)).await.ok().flatten();
+            if let Some(folder) = record.as_ref().and_then(|e| Folder::from_entity(e).ok()) {
+                if folder.label != label && LEGACY_ROOT_LABELS.contains(&folder.label.as_str()) {
+                    if let Err(e) = relabel(dispatch, &id, label).await {
+                        tracing::warn!(%e, "files: the root folder keeps its old name");
+                    }
+                }
+            }
             return Ok(id);
         }
         let id = create_folder(dispatch, label).await?.id;
@@ -1268,7 +1303,6 @@ impl PullVersioning {
 /// Rename a folder — **rewrites the label and nothing else** (F-1). Every
 /// attachment names the folder by its prefix, so a rename that moved the prefix
 /// would break each of them: the share, the app slot, the history, the mount.
-#[cfg_attr(not(test), allow(dead_code))] // next feature's building block; tests exercise it today
 pub async fn relabel(dispatch: &DispatchHandle, folder_id: &str, label: &str) -> Result<(), String> {
     let label = label.trim();
     if label.is_empty() {
@@ -2557,6 +2591,28 @@ mod versioning_tests {
         assert_eq!(ran.load(std::sync::atomic::Ordering::SeqCst), 1, "two overlapping callers ran it twice");
     }
 
+    /// ⭐ `B-150`: a root made under the old name (any locale's *My files*) takes
+    /// the new one on its next lookup; a name the person chose is left alone.
+    /// Falsified: without the relabel the first assertion reads "Meine Dateien".
+    #[tokio::test]
+    async fn a_root_made_as_my_files_is_renamed_and_a_chosen_name_is_not() {
+        let label = |peers: &Peers, pid: &str, id: &str| {
+            peers.get_entity(pid, &folder_record_path(pid, id)).and_then(|e| Folder::from_entity(&e).ok()).map(|f| f.label)
+        };
+        for (old, expect) in [("Meine Dateien", "Files Hub"), ("Holiday photos", "Holiday photos")] {
+            let peers = Peers::new_direct();
+            let pid = peers.primary_peer_id().to_string();
+            let dispatch = peers.dispatch_handle(&pid).expect("routed");
+            let id = ensure_root_folder(&dispatch, old).await.expect("a root");
+            if old != "Meine Dateien" {
+                relabel(&dispatch, &id, old).await.expect("the person renames it");
+            }
+            ROOTS.lock().unwrap().get_or_insert_with(Default::default).remove(&pid);
+            assert_eq!(ensure_root_folder(&dispatch, "Files Hub").await.expect("a root"), id, "the same root");
+            assert_eq!(label(&peers, &pid, &id).as_deref(), Some(expect), "{old}");
+        }
+    }
+
     /// ⭐ `S-2`: a root made through the product is one ordinary folder, the
     /// pointer names it, and a later session that has forgotten it finds the
     /// same one in the tree rather than minting a second.
@@ -2567,8 +2623,8 @@ mod versioning_tests {
         let dispatch = peers.dispatch_handle(&pid).expect("the primary peer is routed");
 
         let (a, b) = tokio::join!(
-            ensure_root_folder(&dispatch, "My files"),
-            ensure_root_folder(&dispatch, "My files")
+            ensure_root_folder(&dispatch, "Files Hub"),
+            ensure_root_folder(&dispatch, "Files Hub")
         );
         let (a, b) = (a.expect("a root"), b.expect("a root"));
         assert_eq!(a, b, "two racing callers made two roots");
@@ -2577,7 +2633,7 @@ mod versioning_tests {
 
         // A fresh session: the process cache is gone, the tree is not.
         ROOTS.lock().unwrap().get_or_insert_with(Default::default).remove(&pid);
-        assert_eq!(ensure_root_folder(&dispatch, "My files").await.expect("a root"), a);
+        assert_eq!(ensure_root_folder(&dispatch, "Files Hub").await.expect("a root"), a);
         assert_eq!(list_folders(&peers, &pid).len(), 1, "a fresh session did not mint a second root");
 
         // And a file placed at the root is an ordinary F-2 record in it.
@@ -2938,15 +2994,17 @@ mod tests {
     fn the_agreed_rule_is_both_halves_and_only_on_agreement() {
         let rule = |s: &str, d: &str| entity_sdk::revision::PerCallMergeRule { strategy: Some(s.into()), deletion_resolution: Some(d.into()) };
         let kb = MergeRule::keep_both();
-        let explicit_default = MergeRule { strategy: "three-way".into(), deletion_resolution: Some("preserve-on-conflict".into()) };
-        // Both absent: the default, BOTH halves passed.
-        assert_eq!(agreed_rule(None, None, false), rule("three-way", "preserve-on-conflict"));
-        // Absent == explicit default.
-        assert_eq!(agreed_rule(None, Some(&explicit_default), false), rule("three-way", "preserve-on-conflict"));
-        assert_eq!(agreed_rule(Some(&kb), Some(&kb), false), rule("keep-both", "preserve-on-conflict"));
+        let explicit_default = MergeRule { strategy: "keep-both".into(), deletion_resolution: Some("preserve-on-conflict".into()) };
+        let choose = MergeRule::choose();
+        // ⭐ DRAFT 6: both absent is keep-both, BOTH halves passed.
+        assert_eq!(agreed_rule(None, None, false), rule("keep-both", "preserve-on-conflict"));
+        // Absent == explicit default, in both spellings.
+        assert_eq!(agreed_rule(None, Some(&explicit_default), false), rule("keep-both", "preserve-on-conflict"));
+        assert_eq!(agreed_rule(None, Some(&kb), false), rule("keep-both", "preserve-on-conflict"));
+        assert_eq!(agreed_rule(Some(&choose), Some(&choose), false), rule("three-way", "preserve-on-conflict"));
         // Disagreement, an unknown value, or their record unread: nothing resolved by guessing.
         let disagree = rule("three-way", "three-way-fallthrough");
-        assert_eq!(agreed_rule(Some(&kb), None, false), disagree);
+        assert_eq!(agreed_rule(Some(&choose), None, false), disagree);
         assert_eq!(agreed_rule(Some(&kb), Some(&kb), true), disagree);
         let lww = MergeRule { strategy: "lww".into(), deletion_resolution: None };
         assert_eq!(agreed_rule(Some(&lww), Some(&lww), false), disagree);

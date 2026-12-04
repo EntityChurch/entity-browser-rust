@@ -197,6 +197,10 @@ pub struct CatalogEntry {
     /// `A-92`: the deployed catalog had no `description`, so browse-before-adopt
     /// had to fetch every release to show a line of text. DRAFT 3 added it.
     pub description: Option<String>,
+    /// APPLICATION DRAFT 7 am. 1's `tags` display copy (`B-146`), read by
+    /// [`crate::apps::facets`]. Empty when the entry carries none, and then
+    /// **absent on the wire** — a catalog without tags keeps its bytes.
+    pub tags: Vec<String>,
 }
 
 /// Why one entry was dropped. **Carried, not logged** — see the module doc.
@@ -328,6 +332,7 @@ impl AppCatalog {
                 glyph: release.glyph.clone(),
                 category: release.category.clone(),
                 description: release.description.clone(),
+                tags: release.tags.clone(),
             });
         }
         Ok(Self {
@@ -418,6 +423,12 @@ impl AppCatalog {
                         ef.push((Value::Text(k.into()), text(v)));
                     }
                 }
+                if !e.tags.is_empty() {
+                    ef.push((
+                        Value::Text(crate::apps::format::TAGS_KEY.into()),
+                        Value::Array(e.tags.iter().map(text).collect()),
+                    ));
+                }
                 Value::Map(ef)
             })
             .collect();
@@ -492,6 +503,11 @@ fn decode_entry(item: &ciborium::Value) -> Result<CatalogEntry, DroppedEntry> {
         glyph: text("glyph"),
         category: text("category"),
         description: text("description"),
+        // `B-146`: must-ignore when absent; a malformed list is no tags, never
+        // a dropped entry (tags decide nothing that runs).
+        tags: get(crate::apps::format::TAGS_KEY)
+            .map(crate::apps::format::decode_tags)
+            .unwrap_or_default(),
     })
 }
 
@@ -508,6 +524,7 @@ mod tests {
             name: format!("App {id}"),
             description: Some("a line".into()),
             category: Some("tool".into()),
+            tags: Vec::new(),
             glyph: Some("★".into()),
             icon: None,
             preferred_size: None,
@@ -604,6 +621,55 @@ mod tests {
         // Same list → same bytes → one blob in the store (dedup is the point).
         assert_eq!(cat.to_entity().content_hash, cat.to_entity().content_hash);
         assert_eq!(back.to_entity().content_hash, e.content_hash);
+    }
+
+    /// ⭐ `B-146` §4 — the release's `tags` reach the catalog entry, survive the
+    /// round trip, and an entry without them carries no key (so the catalog a
+    /// tagless publisher mints keeps its bytes). An entry written before tags
+    /// existed decodes with none.
+    #[test]
+    fn tags_flow_from_the_release_into_the_entry_and_are_absent_when_empty() {
+        let plain = release("2KOurs", "calc");
+        let tagged = AppRelease {
+            tags: vec!["category:tools".into(), "maturity:labs".into()],
+            ..release("2KOurs", "abacus")
+        };
+        let cat = AppCatalog::listing(
+            "2KOurs",
+            "/2KOurs/system/content",
+            None,
+            vec![(&plain, hash(b"p")), (&tagged, hash(b"t"))],
+        )
+        .unwrap();
+        assert_eq!(cat.entries[1].tags, tagged.tags, "the listing copies the release's tags");
+        let back = AppCatalog::from_entity(&cat.to_entity()).unwrap();
+        assert_eq!(back.entries[1].tags, tagged.tags);
+        assert!(back.entries[0].tags.is_empty());
+
+        // The tagless entry has no `tags` key on the wire.
+        let value: ciborium::Value =
+            ciborium::from_reader(cat.to_entity().data.as_slice()).unwrap();
+        let entries = value
+            .as_map()
+            .unwrap()
+            .iter()
+            .find(|(k, _)| k.as_text() == Some("entries"))
+            .and_then(|(_, v)| v.as_array())
+            .unwrap()
+            .clone();
+        let has_tags = |i: usize| {
+            entries[i].as_map().unwrap().iter().any(|(k, _)| k.as_text() == Some("tags"))
+        };
+        assert!(!has_tags(0) && has_tags(1));
+
+        // Without the field, the bytes are the pre-tags bytes: listing only the
+        // tagless release encodes exactly as it did before `B-146`.
+        let only_plain = AppCatalog::listing("2KOurs", "/2KOurs/system/content", None, vec![(&plain, hash(b"p"))])
+            .unwrap()
+            .to_entity();
+        let reread = AppCatalog::from_entity(&only_plain).unwrap();
+        assert!(reread.entries[0].tags.is_empty());
+        assert_eq!(reread.to_entity().content_hash, only_plain.content_hash);
     }
 
     /// The asymmetry: no `content_namespace` is a refusal (nothing to do with

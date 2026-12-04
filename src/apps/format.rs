@@ -95,6 +95,11 @@ pub struct AppEntry {
     /// bare `bool` because §2.1's `requires` is a list and this entry is what
     /// it decodes into when its vocabulary lands.
     pub requires: crate::app_reach::Requires,
+    /// APPLICATION DRAFT 7 am. 1's `tags` — open lowercase words, `key:value`
+    /// facets among them ([`crate::apps::facets`], `B-146`). **Empty for every
+    /// catalog that does not carry the key**, and an empty list encodes as an
+    /// absent key, so a catalog without tags keeps its pre-existing bytes.
+    pub tags: Vec<String>,
 }
 
 /// The catalog key carrying §7's reach declaration.
@@ -108,6 +113,22 @@ pub struct AppEntry {
 /// [`REACH_KEY_X`] is the second one we *read*, and only out of a source
 /// manifest.
 pub const REACH_KEY: &str = "reach";
+
+/// The catalog / release key carrying an app's tags (`B-146`; APPLICATION
+/// DRAFT 7 am. 1). One spelling, shared by the deployed entry, §2.1's release
+/// and §2.4's catalog entry.
+pub const TAGS_KEY: &str = "tags";
+
+/// Decode a `tags` array: every **text** element, normalized
+/// ([`crate::apps::facets::normalize`]). A non-text element is dropped and a
+/// non-array value reads as no tags — lossy and never a refusal, because tags
+/// are presentation and decide nothing that runs.
+pub fn decode_tags(v: &ciborium::Value) -> Vec<String> {
+    match v.as_array() {
+        Some(items) => crate::apps::facets::normalize(items.iter().filter_map(|x| x.as_text())),
+        None => Vec::new(),
+    }
+}
 
 /// The same declaration under the `x-` family — **the only spelling the deployed
 /// producer can carry today**, and an interim.
@@ -281,6 +302,14 @@ fn encode_entry(e: &AppEntry) -> entity_ecf::Value {
     // catalog that declares only `x-eval` encoding to its pre-`AP-16` bytes is
     // that `x-wasm` and `x-worker` are **not emitted at all** when false, which
     // is the same rule `files`/`assets`/`workspace`/`reach` follow above.
+    // `B-146`: only when non-empty, for `assets`' reason — a catalog whose
+    // publisher wrote no tags keeps the bytes it had before the key existed.
+    if !e.tags.is_empty() {
+        fields.push((
+            entity_ecf::Value::Text(TAGS_KEY.into()),
+            entity_ecf::Value::Array(e.tags.iter().map(entity_ecf::text).collect()),
+        ));
+    }
     for (declared, key) in [
         (e.requires.eval, crate::app_reach::EVAL_KEY),
         (e.requires.wasm, crate::app_reach::WASM_KEY),
@@ -307,6 +336,7 @@ fn decode_entry(item: &ciborium::Value) -> AppEntry {
                 Some("icon") => e.icon = v.as_text().map(str::to_string),
                 Some("size") => e.size = decode_size(v),
                 Some("type") => e.app_type = v.as_text().map(str::to_string),
+                Some(TAGS_KEY) => e.tags = decode_tags(v),
                 Some(crate::app_files::MANIFEST_KEY) => e.files = v.as_bool().unwrap_or(false),
                 Some(crate::apps::assets::MANIFEST_KEY) => e.assets = decode_bundle_names(v),
                 Some(crate::apps::workspace::MANIFEST_KEY) => e.workspace = v.as_bool().unwrap_or(false),
@@ -484,6 +514,7 @@ mod tests {
                     icon: Some("<path d='M6 4v16'/>".into()),
                     size: Some(AppSize { width: Some(460), height: Some(600) }),
                     app_type: Some("tool".into()),
+                    tags: vec!["maturity:labs".into(), "synth".into()],
                     files: true,
                     assets: vec!["guest".into(), "packages".into()],
                     workspace: true,

@@ -148,7 +148,8 @@ pub fn listen(
     let closure = Closure::wrap(Box::new(handler) as Box<dyn Fn(web_sys::Event)>);
     el.add_event_listener_with_callback(event, closure.as_ref().unchecked_ref())
         .ok();
-    closures.borrow_mut().push(closure.into_js_value());
+    // Owned, so a section's rebuild frees it (`ClosureVec`, B-148).
+    closures.borrow_mut().push(Box::new(closure));
 }
 
 pub fn document() -> Document {

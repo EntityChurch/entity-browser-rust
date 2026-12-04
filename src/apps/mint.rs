@@ -448,6 +448,8 @@ pub fn mint_release(
         // from these names: the names alone cannot carry an index.
         assets: declared_bundles,
         requires,
+        // `B-146`: presentation, copied to the release as authored.
+        tags,
     } = entry;
 
     let version = decls
@@ -564,7 +566,13 @@ pub fn mint_release(
     // fold's *set wins over category* rule means a canvas game's fine label
     // never decides a chip, so reporting it would be noise.
     let set = crate::apps::paths::set_for_type(app_type.as_deref().unwrap_or(""));
-    if let Some(c) = crate::apps::category::unmapped_category(set, category.as_deref()) {
+    // ⚠ Over the category the chips actually FOLD — a `category:` tag first,
+    // the field second (`apps::facets::category_of`) — so the note cannot
+    // name a value the launcher no longer reads.
+    if let Some(c) = crate::apps::category::unmapped_category(
+        set,
+        crate::apps::facets::category_of(tags, category.as_deref()),
+    ) {
         notes.push(MintNote::CategoryHasNoCoarseChip { category: c.to_string() });
     }
 
@@ -584,6 +592,7 @@ pub fn mint_release(
         // (runtime). The publisher's own `category` is the presentation half
         // already, so nothing is derived from `type` here but the kind.
         category: category.clone(),
+        tags: tags.clone(),
         glyph: glyph.clone(),
         icon: icon.clone(),
         preferred_size: *size,
@@ -819,6 +828,7 @@ mod tests {
             icon: Some("<path d='M0 0'/>".into()),
             size: Some(AppSize { width: Some(900), height: Some(640) }),
             app_type: Some("tool".into()),
+            tags: vec!["category:system".into(), "maturity:labs".into()],
             files: true,
             assets: vec!["image".into()],
             workspace: true,
@@ -894,6 +904,7 @@ mod tests {
         assert_eq!(r.description.as_deref(), Some("a tiny linux"));
         assert_eq!(r.category.as_deref(), Some("system"), "category is the presentation half");
         assert_eq!(r.glyph.as_deref(), Some("🐧"));
+        assert_eq!(r.tags, entry.tags, "`B-146`: the tags are copied as authored");
         assert!(r.icon.is_some());
         assert_eq!(r.preferred_size, Some(AppSize { width: Some(900), height: Some(640) }));
         // §8's split: `type` decides the runtime half only, and a tool is a

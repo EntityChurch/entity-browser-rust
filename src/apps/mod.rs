@@ -64,6 +64,7 @@ pub mod assets;
 pub mod catalog;
 pub mod category;
 pub mod datasets;
+pub mod facets;
 pub mod detail;
 /// `APP-EXCHANGE-1` leg one's committed publisher corpus, read back through the
 /// consumer's own two hops. Test-only: nothing in the product reads

@@ -2168,6 +2168,108 @@ const READ_APPS_JS: &str = r#"
 ///
 /// ⚠ The Worker arm's half of the same question is the monolith's `2h.2r`,
 /// which asserts the app is **listed and refused with the reason named**.
+/// ⭐ `B-146` §5–§6 in a real browser — **the maturity marker and the search
+/// box**, which shipped with native coverage only (`apps::facets`).
+///
+/// A standalone test, not a phase of the monolith, for the reason given on
+/// [`a_release_read_app_runs_on_the_direct_arm`] (`B-51`). The `demo-apps` build
+/// tags exactly one fixture `maturity:labs` (File Probe), so: its card carries
+/// `data-maturity="labs"` and no other card is marked; typing narrows the grid
+/// as a person types; a TAG is searchable (`labs` finds File Probe, whose name and
+/// description do not say it); and clearing the box brings every app back.
+#[tokio::test(flavor = "current_thread")]
+async fn the_apps_search_box_narrows_and_a_labs_app_is_marked() -> Result<(), Box<dyn std::error::Error>> {
+    let (client, _server) = setup().await?;
+    client
+        .goto(&format!("http://localhost:{}/?worker=0&log=trace", http_server_port()))
+        .await?;
+    wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+    spawn_window_labeled(&client, "+ Apps").await?;
+    let has = |g: &serde_json::Value, name: &str| {
+        g.get("cards")
+            .and_then(|v| v.as_array())
+            .map(|cards| cards.iter().any(|c| c.as_str().map(|s| s.contains(name)).unwrap_or(false)))
+            .unwrap_or(false)
+    };
+    let grid = poll_json(&client, READ_APPS_JS, ASYNC_ROUND_TRIP_BUDGET, |v| {
+        v.get("cards").and_then(|c| c.as_array()).map(|c| !c.is_empty()).unwrap_or(false)
+    })
+    .await?;
+    assert!(
+        has(&grid, "War") && has(&grid, "Calculator") && has(&grid, "File Probe"),
+        "the demo grid is not all there before searching (is the demo-apps build current?). Got: {grid:?}"
+    );
+
+    // The marker: on File Probe's card, and on no other.
+    let marks = client
+        .execute(
+            r#"
+            const layer = document.getElementById('dom-layer');
+            const root = layer.shadowRoot || layer;
+            for (const sec of root.querySelectorAll('section.window')) {
+                const h3 = sec.querySelector('header h3');
+                if (!h3 || h3.textContent.trim() !== 'Apps') continue;
+                return Array.from(sec.querySelectorAll('[data-maturity]')).map(m => {
+                    const card = m.closest('button');
+                    return [m.getAttribute('data-maturity'), card ? card.textContent.trim() : '(no card)'];
+                });
+            }
+            return null;
+            "#,
+            vec![],
+        )
+        .await?;
+    let marks: Vec<(String, String)> = serde_json::from_value(marks.clone()).unwrap_or_default();
+    assert_eq!(marks.len(), 1, "exactly one card is marked (File Probe, `maturity:labs`). Got: {marks:?}");
+    assert_eq!(marks[0].0, "labs", "the marker names the maturity. Got: {marks:?}");
+    assert!(marks[0].1.contains("File Probe"), "the marker is on File Probe's card. Got: {marks:?}");
+
+    let type_query = |q: &str| {
+        format!(
+            r#"
+            const layer = document.getElementById('dom-layer');
+            const root = layer.shadowRoot || layer;
+            for (const sec of root.querySelectorAll('section.window')) {{
+                const h3 = sec.querySelector('header h3');
+                if (!h3 || h3.textContent.trim() !== 'Apps') continue;
+                const box = sec.querySelector('[data-field="apps-search"]');
+                if (!box) return 'no-search-box';
+                box.value = {q:?};
+                box.dispatchEvent(new Event('input', {{ bubbles: true }}));
+                return 'typed';
+            }}
+            return 'no-apps-window';
+            "#
+        )
+    };
+
+    // A name narrows.
+    let typed = client.execute(&type_query("calcul"), vec![]).await?;
+    assert_eq!(typed.as_str(), Some("typed"), "could not type in the search box: {typed:?}");
+    let narrowed = poll_json(&client, READ_APPS_JS, ASYNC_ROUND_TRIP_BUDGET, |v| has(v, "Calculator") && !has(v, "War")).await?;
+    assert!(
+        has(&narrowed, "Calculator") && !has(&narrowed, "War") && !has(&narrowed, "File Probe"),
+        "`calcul` must leave Calculator and drop the rest. Got: {narrowed:?}"
+    );
+
+    // A tag is searchable: `labs` is in no name or description, only in a tag.
+    client.execute(&type_query("labs"), vec![]).await?;
+    let by_tag = poll_json(&client, READ_APPS_JS, ASYNC_ROUND_TRIP_BUDGET, |v| has(v, "File Probe") && !has(v, "Calculator")).await?;
+    assert!(
+        has(&by_tag, "File Probe") && !has(&by_tag, "Calculator") && !has(&by_tag, "War"),
+        "`labs` must find File Probe by its tag alone. Got: {by_tag:?}"
+    );
+
+    // Cleared: everything back.
+    client.execute(&type_query(""), vec![]).await?;
+    let back = poll_json(&client, READ_APPS_JS, ASYNC_ROUND_TRIP_BUDGET, |v| has(v, "War") && has(v, "Calculator")).await?;
+    assert!(
+        has(&back, "War") && has(&back, "Calculator") && has(&back, "File Probe"),
+        "clearing the box must bring every app back. Got: {back:?}"
+    );
+    Ok(())
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_release_read_app_runs_on_the_direct_arm() -> Result<(), Box<dyn std::error::Error>> {
     let (client, _server) = setup().await?;

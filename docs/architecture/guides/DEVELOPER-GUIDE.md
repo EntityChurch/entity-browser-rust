@@ -245,25 +245,81 @@ it panicked on the Worker arm — see
 
 ## File Organization
 
+### The code surfaces
+
+This is **one crate with two binaries**, plus two code surfaces that are not
+part of it. Knowing which you are in matters before you change anything:
+
+| | |
+|---|---|
+| `src/` | the application — both binaries, and the great majority of the code |
+| `src/main.rs` → `entity-browser` | on `wasm32`, the browser/WebView frontend. On native it is **not** the UI: it is the headless home of the `publish` command line, and `EntityApp` is never instantiated |
+| `src/bin/entity-worker.rs` → `entity-worker` | the Worker-arm binary, produced on `wasm32` builds and spawned by the main thread |
+| `src-tauri/` | the desktop backend (Rust over IPC). A **separate, workspace-excluded package** with its own test suite — a total from `make test` says nothing about it |
+| `index.html` | not just a shell. It carries the pre-WASM boot path and the recovery console in plain inline JavaScript, which no compiler checks |
+
+### Inside `src/`
+
 ```
 src/
-  main.rs            entry (WASM start + native deprecation stub)
-  app.rs             EntityApp (wasm-only): dispatch, async handlers, frame loop
-  peers.rs           Peers: multi-SDK router (Direct|Worker), per-peer routing
-  peers_worker.rs    Worker-arm store (wasm)
-  action.rs          Action enum
-  app_paths.rs       app/{APP_ID}/... path helpers
-  window.rs          WindowView trait, WindowType, WindowManager
-  window_watch.rs    WindowWatch (subscription-driven dirty flag)
-  views/<name>/      mod.rs + model.rs + output.rs per window
-  dom/               DOM renderer: mod.rs (shadow DOM, palette, sections),
-                     per-view builders, theme.rs, util.rs (DomCtx)
+  main.rs              entry: wasm_bindgen start, or the native `publish` verb
+  app.rs               EntityApp (wasm-only): dispatch, async handlers, frame loop
+  action.rs            the Action enum — every user intent
+  peers.rs             Peers: multi-SDK router (Direct|Worker), per-peer routing
+  peers_worker.rs      the Worker-arm store
+  app_paths.rs         app/{APP_ID}/... path helpers — the app's namespace
+  window.rs            WindowView trait, WindowType, WindowManager
+  window_watch.rs      WindowWatch (subscription-driven dirty flag)
+
+  views/<name>/        ONE DIRECTORY PER WINDOW: mod.rs + model.rs + output.rs
+  dom/                 the DOM renderer — mod.rs (shadow DOM, palette, sections),
+                       one builder per window, components.rs (the UI atoms),
+                       theme.rs + style.rs (tokens), util.rs (DomCtx), icons.rs
+  content_site/        publishing and reading content sites: the signed root and
+                       trust chain, asset/blob storage, ingest, static export,
+                       name resolution
+  apps/                the embedded-program catalog: ingest, releases, saves,
+                       datasets, sources, the launcher
+  program_host/        the host for declaratively described programs
+  app_host/            the host for embedded HTML/JS apps (iframe tiers, input)
+  monitor/             sampling and graphing what this tab is spending time on
+  ops/                 thin wrappers over substrate operations
+  bin/                 the Worker binary
 ```
 
-The SDK tier (`EntitySDK`, `PeerContext`, `PeerManager`,
-`register_handler`, subscription primitives) is **not in this repo** —
-it is the `entity-sdk` crate at `../entity-core-rust/bindings/sdk/`.
-Don't add SDK-tier code here.
+### The one contract to know before adding a window
+
+**`views/<name>/` and `dom/<name>.rs` are two halves of one window, and the
+split is deliberate.** `model.rs` holds the logic and decides everything;
+`output.rs` declares a renderer-neutral struct of **catalog keys, never
+sentences**; `dom/<name>.rs` is a pure consumer of that struct and decides
+nothing — not even which of several messages applies, because that choice is
+usually the rule itself and a renderer has no business making it.
+
+Every window directory has exactly one matching DOM builder. If you add one,
+add both. §"How to Add a New Window Type" above walks it through.
+
+### Conventions in the top level of `src/`
+
+The files directly under `src/` are grouped by **filename prefix** rather than
+by directory — `feed_*`, `peer_*`, `window_*`, `app_*`, `file_*`, `boot_*`,
+`build_*`, and the `*_probe` / `*_attempt` / `*_policy` suffix families. Each
+module carries its own doc comment explaining what it owns and what it
+deliberately does not.
+
+**For new code, prefer a directory over a new prefix.** A prefix family that
+has grown past a few files is a module waiting to be spelled as one, and the
+existing families are larger than they should be.
+
+### What is NOT here
+
+The SDK tier — `EntitySDK`, `PeerContext`, `PeerManager`, `register_handler`
+and the subscription primitives — is **not in this repo.** It is the
+`entity-sdk` crate at `../entity-core-rust/bindings/sdk/`, shared with other
+consumers of the same substrate. Don't add SDK-tier code here, and don't bake
+this application's conventions (its path namespaces, its persistence
+locations, its renderer types) into the SDK; those stay in `app_paths.rs` and
+`persistence.rs`.
 
 ## Testing
 

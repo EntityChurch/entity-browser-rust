@@ -174,7 +174,7 @@ pub fn create_scanner(
             }) as Box<dyn Fn()>);
 
             img.set_onload(Some(onload.as_ref().unchecked_ref()));
-            closures_for_nested.borrow_mut().push(onload.into_js_value());
+            closures_for_nested.borrow_mut().push(Box::new(onload));
 
             // Reset input so same file can be selected again.
             input.set_value("");

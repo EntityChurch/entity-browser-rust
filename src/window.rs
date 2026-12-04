@@ -19,8 +19,16 @@ pub type RepaintFn = std::rc::Rc<dyn Fn()>;
 /// Storage for closures that must be kept alive between DOM rebuilds.
 /// Cleared at the start of each render cycle, which drops old closures
 /// after their DOM elements have been removed.
+///
+/// ⛔ `B-148`: it holds the **owned** `Closure`, so clearing frees the Rust
+/// side NOW. It used to hold `Closure::into_js_value()`, which hands the Rust
+/// memory to the JS garbage collector's `FinalizationRegistry`, and that GC
+/// is not driven by wasm memory pressure. A File Manager rebuilt once per
+/// landed file (1,500 rows × several closures × 1,500 rebuilds) ran the
+/// tab out of wasm memory (`rust_oom`, measured in Firefox) long before the
+/// finalizers ran.
 #[cfg(target_arch = "wasm32")]
-pub type ClosureVec = std::rc::Rc<std::cell::RefCell<Vec<wasm_bindgen::JsValue>>>;
+pub type ClosureVec = std::rc::Rc<std::cell::RefCell<Vec<Box<dyn std::any::Any>>>>;
 
 /// Create a new empty ClosureVec.
 #[cfg(target_arch = "wasm32")]

@@ -160,6 +160,11 @@ pub struct AppRelease {
     pub description: Option<String>,
     /// Presentation only.
     pub category: Option<String>,
+    /// APPLICATION DRAFT 7 am. 1's `tags` — presentation only, read by
+    /// [`crate::apps::facets`] (`B-146`). ⚠ **Empty encodes as an ABSENT key**,
+    /// `datasets`' rule: every release minted before tags re-mints to the same
+    /// bytes, so no pinned release hash moves.
+    pub tags: Vec<String>,
     /// One grapheme a host may show as the icon.
     pub glyph: Option<String>,
     /// R14: an `svg` icon's `body`, drawn **inert** — no script, no external
@@ -295,6 +300,10 @@ impl AppRelease {
             name,
             description: text("description"),
             category: text("category"),
+            // Must-ignore when absent; lossy per element, never a refusal.
+            tags: get(crate::apps::format::TAGS_KEY)
+                .map(crate::apps::format::decode_tags)
+                .unwrap_or_default(),
             glyph: text("glyph"),
             icon: get("icon").and_then(icon_body),
             preferred_size: get("preferred_size").and_then(size_of),
@@ -340,6 +349,14 @@ impl AppRelease {
             if let Some(v) = v {
                 f.push((Value::Text(k.into()), text(v)));
             }
+        }
+        // `B-146`. Absent when empty — see the field. (`to_ecf` canonicalizes
+        // key order, so where this is pushed never reaches the wire.)
+        if !self.tags.is_empty() {
+            f.push((
+                Value::Text(crate::apps::format::TAGS_KEY.into()),
+                Value::Array(self.tags.iter().map(text).collect()),
+            ));
         }
         if let Some(body) = &self.icon {
             f.push((
@@ -540,6 +557,7 @@ mod tests {
             name: "Weather".into(),
             description: None,
             category: None,
+            tags: Vec::new(),
             glyph: None,
             icon: None,
             preferred_size: None,
@@ -560,6 +578,7 @@ mod tests {
             replaces: Some(prev),
             description: Some("forecasts".into()),
             category: Some("tool".into()),
+            tags: vec!["maturity:labs".into(), "weather".into()],
             glyph: Some("🌤️".into()),
             icon: Some("<path d='M1 1'/>".into()),
             preferred_size: Some(AppSize { width: Some(460), height: None }),
@@ -575,6 +594,43 @@ mod tests {
         // is the app's identity (§2.1), so an unstable encoding would make two
         // hosts disagree about what they are holding.
         assert_eq!(r.to_entity().data, r.to_entity().data);
+    }
+
+    /// ⭐ `B-146` §4 — `tags` is additive on the wire, both ways.
+    ///
+    /// 1. **A release with no tags carries no `tags` key**, so it re-mints to
+    ///    the bytes it had before the field existed and no pinned release hash
+    ///    moves. Falsified by encoding the empty list unconditionally.
+    /// 2. **A release written before tags decodes**, with none.
+    /// 3. **A reader that does not know `tags` still reads a tagged release** —
+    ///    the decoder below is a map lookup, so the extra key is ignored, which
+    ///    is what an old host does with it (§2's must-ignore).
+    #[test]
+    fn tags_are_additive_on_the_wire_and_absent_when_empty() {
+        let (h, _) = payload(b"<!doctype html><title>t</title>");
+        let plain = minimal(h);
+        let ent = plain.to_entity();
+        let value: ciborium::Value = ciborium::from_reader(ent.data.as_slice()).unwrap();
+        let keys: Vec<&str> =
+            value.as_map().unwrap().iter().filter_map(|(k, _)| k.as_text()).collect();
+        assert!(!keys.contains(&"tags"), "no tags, no key: {keys:?}");
+        assert!(AppRelease::from_entity(&ent).unwrap().tags.is_empty());
+
+        let tagged = AppRelease { tags: vec!["maturity:debug".into(), "probe".into()], ..minimal(h) };
+        let tent = tagged.to_entity();
+        assert_ne!(tent.data, ent.data, "the tags are on the wire");
+        assert_eq!(AppRelease::from_entity(&tent).unwrap().tags, tagged.tags);
+        // Everything else reads as it does without the key.
+        assert_eq!(
+            AppRelease { tags: Vec::new(), ..AppRelease::from_entity(&tent).unwrap() },
+            plain
+        );
+
+        // A tags value that is not a list of text is no tags, never a refusal.
+        let mut m = value.as_map().unwrap().clone();
+        m.push((ciborium::Value::Text("tags".into()), ciborium::Value::Integer(7.into())));
+        let odd = Entity::new(APP_RELEASE_TYPE, entity_ecf::to_ecf(&ciborium::Value::Map(m))).unwrap();
+        assert!(AppRelease::from_entity(&odd).unwrap().tags.is_empty());
     }
 
     /// §6 on the release: it survives a round trip, and ⛔ **a release that

@@ -187,6 +187,35 @@ pub struct GridCard {
     /// to the glyph and then the first letter.
     pub icon: Option<String>,
     pub category: Option<String>,
+    /// The app's `tags` (`B-146`): the category facet, the maturity marker and
+    /// what the search box reads. Empty when the publisher wrote none.
+    pub tags: Vec<String>,
+}
+
+impl GridCard {
+    /// The category value the chip filter folds — a `category:` tag first,
+    /// then the field ([`crate::apps::facets::category_of`]).
+    pub fn chip_category(&self) -> Option<&str> {
+        crate::apps::facets::category_of(&self.tags, self.category.as_deref())
+    }
+}
+
+/// ⭐ **The search box over the grid** (`B-146` §6) — what it holds, and
+/// whether the rebuild being drawn was a keystroke in it (so it gets its focus
+/// back; Files' rule).
+#[derive(Debug, Clone, Copy)]
+pub struct SearchBox<'a> {
+    pub query: &'a str,
+    pub typing: bool,
+}
+
+/// ⭐ **The toggle that lists `maturity:debug` apps** (`B-146` §5) — drawn only
+/// when the population holds some, so it never claims to control nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DebugToggle {
+    pub shown: bool,
+    /// How many debug apps the toggle would add (or is showing).
+    pub count: usize,
 }
 
 /// Everything the launcher grid draws.
@@ -237,6 +266,12 @@ pub struct GridView<'a> {
     /// The publisher the grid is narrowed to, already resolved against
     /// `publishers` — `""` = all.
     pub publisher_filter: &'a str,
+    /// The search box, or `None` for a grid that offers none (the built-in
+    /// programs). ⚠ `entries` arrive ALREADY searched — the box is drawn here,
+    /// the filtering is the window's (`apps::facets::matches_search`).
+    pub search: Option<SearchBox<'a>>,
+    /// The debug-apps toggle; `None` when the population holds none.
+    pub debug: Option<DebugToggle>,
 }
 
 /// The browse's one durable verb — see [`GridView::list_control`].
@@ -261,6 +296,8 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
         list_control: _,
         publishers,
         publisher_filter,
+        search,
+        debug,
     } = *view;
     // Resolve the persisted selection against the chips that will actually be
     // drawn: a key whose chip is absent from this catalog shows everything
@@ -333,7 +370,14 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
     // grid is empty while the saves are still there, and hiding the way into
     // them behind "no apps available" would make the user's own data
     // unreachable from the only surface that manages it.
-    util::append(&wrap, &controls_row(ctx, chips, filter, chrome));
+    // ⭐ The search box first — it is the control a person reaches for when
+    // the grid is long, and it narrows what every chip below counts.
+    let search_input = search.map(|s| {
+        let (row, input) = search_row(ctx, s.query);
+        util::append(&wrap, &row);
+        (input, s.typing)
+    });
+    util::append(&wrap, &controls_row(ctx, chips, filter, chrome, debug));
     if publishers.len() >= 2 {
         util::append(&wrap, &publisher_row(ctx, publishers, publisher_filter));
     }
@@ -344,6 +388,7 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
         util::set_text(&hint, empty_msg);
         util::append(&wrap, &hint);
         util::append(container, &wrap);
+        refocus(search_input);
         return;
     }
 
@@ -357,11 +402,13 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
         "display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));\
          grid-auto-rows:1fr;gap:14px;",
     );
+    let mut drawn = 0usize;
     for e in entries {
         let set = e.set;
-        if !crate::apps::category::passes(filter, set, e.category.as_deref()) {
+        if !crate::apps::category::passes(filter, set, e.chip_category()) {
             continue;
         }
+        drawn += 1;
         let (fg, bg) = accent_for(&e.id);
         let card = util::create_element_with_class("button", "app-card");
         util::set_attr(
@@ -393,6 +440,16 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
         );
         util::set_text(&name, &e.name);
         util::append(&head, &name);
+        // ⭐ `maturity:labs` / `maturity:debug` — marked, beside the name
+        // (`B-146` §5). The word is translated; `data-maturity` is the gate's.
+        let maturity = crate::apps::facets::maturity(&e.tags);
+        if let Some(key) = maturity.marker_key() {
+            let m = util::create_element("span");
+            util::set_attr(&m, "style", crate::dom::theme::APP_CARD_MATURITY);
+            util::set_attr(&m, "data-maturity", maturity.word());
+            util::set_text(&m, &crate::i18n::t(key, &[]));
+            util::append(&head, &m);
+        }
         util::append(&card, &head);
 
         // Native tooltip carries the full text the 2-line clamp may truncate —
@@ -473,8 +530,63 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
             util::append(&grid, &card);
         }
     }
-    util::append(&wrap, &grid);
+    if drawn == 0 {
+        // The search AND the chip leave nothing — say so rather than draw an
+        // empty grid nobody can explain.
+        let hint = util::create_element("div");
+        util::set_attr(&hint, "style", crate::dom::theme::HINT);
+        util::set_text(&hint, empty_msg);
+        util::append(&wrap, &hint);
+    } else {
+        util::append(&wrap, &grid);
+    }
     util::append(container, &wrap);
+    refocus(search_input);
+}
+
+/// The search row: one draft-tracked box (`components::text_input`) whose
+/// every keystroke is a window event, so the grid narrows as a person types.
+/// Files' search box is the same shape (`dom::files::render_toolbar`).
+fn search_row(ctx: &DomCtx, query: &str) -> (Element, Element) {
+    use crate::dom::components;
+    let row = util::create_element("div");
+    util::set_attr(&row, "style", crate::dom::theme::APP_SEARCH_ROW);
+    let placeholder = crate::i18n::t("apps.search_placeholder", &[]);
+    let input = components::text_input(ctx, crate::views::games::SEARCH_FIELD, query, &placeholder);
+    input.set_attribute("type", "search").ok();
+    input.set_attribute("aria-label", &placeholder).ok();
+    {
+        let actions = ctx.actions.clone();
+        let rp = ctx.repaint.clone();
+        let window_id = ctx.window_id;
+        ctx.listen(&input, "input", move |ev| {
+            let value = ev
+                .target()
+                .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+                .map(|i| i.value())
+                .unwrap_or_default();
+            actions.borrow_mut().push(crate::action::Action::WindowEvent {
+                window_id,
+                event: crate::views::games::SEARCH_EVENT.into(),
+                value,
+            });
+            rp();
+        });
+    }
+    util::append(&row, &input);
+    (row, input)
+}
+
+/// A rebuild replaces the box; the one the person is typing in gets its focus
+/// back with the cursor at the end, or every keystroke would end the typing.
+fn refocus(search: Option<(Element, bool)>) {
+    if let Some((input, true)) = search {
+        if let Ok(input) = input.dyn_into::<web_sys::HtmlInputElement>() {
+            let _ = input.focus();
+            let end = input.value().chars().count() as u32;
+            let _ = input.set_selection_range(end, end);
+        }
+    }
 }
 
 /// **The player's place, when the app a person picked cannot be run** — with
@@ -556,6 +668,7 @@ fn controls_row(
     chips: &[crate::apps::category::Chip],
     filter: &str,
     chrome: crate::views::games::stage::LauncherChrome,
+    debug: Option<DebugToggle>,
 ) -> Element {
     use crate::apps::category::ALL;
     use crate::dom::components;
@@ -575,6 +688,21 @@ fn controls_row(
                 chip.key,
             ),
         );
+    }
+    // ⭐ `maturity:debug` apps are out of the default view; this is the
+    // toggle that asks for them (`B-146` §5). A filter chip because it IS one —
+    // pressed, it lists more; its count is how many it adds.
+    if let Some(d) = debug.filter(|d| d.count > 0) {
+        let chip = components::filter_chip(
+            ctx,
+            &crate::i18n::t("apps.show_debug", &[]),
+            d.count,
+            d.shown,
+            crate::views::games::DEBUG_EVENT,
+            if d.shown { "" } else { "1" },
+        );
+        util::set_attr(&chip, "data-control", "debug");
+        util::append(&row, &chip);
     }
     if chrome.saves {
         let saves = components::button_value(

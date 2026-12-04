@@ -391,6 +391,7 @@ mod tests {
             glyph: None,
             icon: None,
             category: None,
+            tags: Vec::new(),
             pin: AppPin::Deployed(Box::new(entry), vocabulary),
         }
     }
@@ -563,6 +564,7 @@ mod tests {
             glyph: None,
             icon: None,
             category: None,
+            tags: Vec::new(),
             pin: AppPin::Release(hash),
         };
         let d = detail_of(&DetailInput {

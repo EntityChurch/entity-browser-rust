@@ -360,7 +360,12 @@ fn render_pull_selected(parent: &Element, output: &FileTransferOutput, ctx: &Dom
         (true, "filetransfer.keep_selected", "ft-keep"),
     ] {
         let kind = if keep { components::ButtonKind::Secondary } else { components::ButtonKind::Primary };
-        let btn = components::button_el(&crate::i18n::t(label, &[]), kind);
+        let text = if keep {
+            crate::i18n::t(label, &[("place", &crate::i18n::t("files.place_hub", &[]))])
+        } else {
+            crate::i18n::t(label, &[])
+        };
+        let btn = components::button_el(&text, kind);
         btn.set_attribute("data-field", field).ok();
         // The plan comes from the model already decided — a share `read` or an
         // offer's content-closure walk. This layer must never learn which.
@@ -459,17 +464,16 @@ pub(crate) enum Pick {
     Folder,
 }
 
-/// [`file_picker`], choosing several files or a whole folder. `on_file` is
-/// called once per file, with its name — or, for [`Pick::Folder`], its path.
-pub(crate) fn file_picker_with(
+/// The chooser's input and button, with the refusal and auto-dismiss reporting
+/// both choosers share. Returns the input, the offer slot and the wake.
+fn picker_shell(
     parent: &Element,
     ctx: &DomCtx,
     label: &str,
     kind: components::ButtonKind,
     field: &str,
     pick: Pick,
-    on_file: impl Fn(String, Vec<u8>) + 'static,
-) {
+) -> (Element, crate::offer_attempt::OfferAttempt, std::rc::Rc<dyn Fn()>) {
     // Visually hidden, not `display:none` — the why (and the measured limit of
     // the why) is on `components::hidden_file_input`.
     let input = components::hidden_file_input(&format!("{field}-input"));
@@ -485,8 +489,6 @@ pub(crate) fn file_picker_with(
     btn.set_attribute("data-field", field).ok();
     util::append(parent, &btn);
 
-    let on_file = std::rc::Rc::new(on_file);
-    let input_ref = input.clone();
     let attempt = ctx.offer_attempt.clone();
     // Waking the window is a **dirty mark, not a repaint**. Sections rebuild
     // only when their `WindowWatch` says so, and `offer_attempt` lives in
@@ -507,7 +509,7 @@ pub(crate) fn file_picker_with(
         });
         rp();
     };
-    let wake = std::rc::Rc::new(wake);
+    let wake: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(wake);
 
     // **The button opens the chooser through `show_file_picker`, which reports.**
     // This used to be a bare `el.click()` on the hidden input — fire-and-forget,
@@ -569,6 +571,66 @@ pub(crate) fn file_picker_with(
         });
     }
 
+    (input, attempt, wake)
+}
+
+/// ⭐ `B-148` — choose several files or a whole folder and get their **handles**,
+/// never their bytes: `on_files` gets `(name or folder path, File)` for the whole
+/// choice at once, and whoever takes them reads each on its turn. Reading every
+/// file of a folder here is what crashed a 1,300-file upload.
+pub(crate) fn file_picker_handles(
+    parent: &Element,
+    ctx: &DomCtx,
+    label: &str,
+    kind: components::ButtonKind,
+    field: &str,
+    pick: Pick,
+    on_files: impl Fn(Vec<(String, web_sys::File)>) + 'static,
+) {
+    let (input, _attempt, _wake) = picker_shell(parent, ctx, label, kind, field, pick);
+    let input_ref = input.clone();
+    ctx.listen(&input, "change", move |_| {
+        let Ok(inp) = input_ref.clone().dyn_into::<web_sys::HtmlInputElement>() else {
+            return;
+        };
+        let Some(files) = inp.files() else { return };
+        let picked: Vec<(String, web_sys::File)> = (0..files.length())
+            .filter_map(|i| files.get(i))
+            .map(|file| {
+                let name = if pick == Pick::Folder {
+                    js_sys::Reflect::get(&file, &wasm_bindgen::JsValue::from_str("webkitRelativePath"))
+                        .ok()
+                        .and_then(|v| v.as_string())
+                        .filter(|p| !p.is_empty())
+                        .unwrap_or_else(|| file.name())
+                } else {
+                    file.name()
+                };
+                (name, file)
+            })
+            .collect();
+        // The same files chosen again must fire `change` again.
+        inp.set_value("");
+        if !picked.is_empty() {
+            on_files(picked);
+        }
+    });
+}
+
+/// [`file_picker`], choosing several files or a whole folder. `on_file` is
+/// called once per file, with its name — or, for [`Pick::Folder`], its path.
+pub(crate) fn file_picker_with(
+    parent: &Element,
+    ctx: &DomCtx,
+    label: &str,
+    kind: components::ButtonKind,
+    field: &str,
+    pick: Pick,
+    on_file: impl Fn(String, Vec<u8>) + 'static,
+) {
+    let (input, attempt, wake) = picker_shell(parent, ctx, label, kind, field, pick);
+    let on_file = std::rc::Rc::new(on_file);
+    let input_ref = input.clone();
     ctx.listen(&input, "change", move |_| {
         let Ok(inp) = input_ref.clone().dyn_into::<web_sys::HtmlInputElement>() else {
             return;

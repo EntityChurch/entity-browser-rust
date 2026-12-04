@@ -697,6 +697,8 @@ impl AppRequests {
             name: _,
             description: _,
             category: _,
+            // `B-146`: presentation, copied to the release by the mint.
+            tags: _,
             glyph: _,
             icon: _,
             size: _,

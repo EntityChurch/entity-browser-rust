@@ -178,7 +178,19 @@ pub struct LauncherApp {
     pub glyph: Option<String>,
     pub icon: Option<String>,
     pub category: Option<String>,
+    /// The display copy of the app's `tags` (`B-146`) — what
+    /// [`crate::apps::facets`] reads for the category facet, the maturity
+    /// marker and the search box. Empty when the publisher wrote none.
+    pub tags: Vec<String>,
     pub pin: AppPin,
+}
+
+impl LauncherApp {
+    /// The category value the chips fold: a `category:` tag first, then the
+    /// `category` field ([`crate::apps::facets::category_of`]).
+    pub fn chip_category(&self) -> Option<&str> {
+        crate::apps::facets::category_of(&self.tags, self.category.as_deref())
+    }
 }
 
 impl LauncherApp {
@@ -501,6 +513,7 @@ pub fn read_launcher(peers: &Peers, me: &str, sources: &[SetOrigin]) -> Launcher
                 glyph: entry.glyph.clone(),
                 icon: entry.icon.clone(),
                 category: entry.category.clone(),
+                tags: entry.tags.clone(),
                 pin: AppPin::Deployed(Box::new(entry), vocabulary),
             });
         }
@@ -574,6 +587,7 @@ fn application_app(
         // existing ladder.
         icon: None,
         category: entry.category.clone(),
+        tags: entry.tags.clone(),
         pin: AppPin::Release(entry.release),
     }
 }
@@ -734,6 +748,34 @@ mod tests {
         // ⛔ And the row is reachable WITHOUT the release being read: the
         // declarations are not on it, by construction.
         assert!(matches!(app.pin, AppPin::Release(_)));
+    }
+
+    /// ⭐ `B-146` §4: `tags` reach the launcher row on **both** arms — the
+    /// deployed entry, and §2 through the minter (manifest → release → catalog
+    /// entry → row) — and the chips fold the `category:` tag over the field.
+    #[tokio::test]
+    async fn tags_reach_the_launcher_row_on_both_arms() {
+        let tagged = |id: &str, name: &str| AppEntry {
+            tags: vec!["category:games".into(), "maturity:labs".into()],
+            ..entry(id, name)
+        };
+        let peers = Peers::new_direct();
+        let me = peers.primary_peer_id().to_string();
+        seed_deployed(&peers, &me, paths::APPS_SET, vec![tagged("calculator", "Calculator")]);
+        seed_application(&peers, &me, vec![tagged("chess", "Chess"), entry("sudoku", "Sudoku")]);
+
+        let l = read_launcher(&peers, &me, &sources(&me));
+        let want = vec!["category:games".to_string(), "maturity:labs".to_string()];
+        let calc = l.find("apps/calculator").unwrap();
+        assert!(matches!(calc.pin, AppPin::Deployed(..)));
+        assert_eq!(calc.tags, want, "the deployed arm");
+        let chess = l.apps.iter().find(|a| a.id == "chess").unwrap();
+        assert!(matches!(chess.pin, AppPin::Release(_)));
+        assert_eq!(chess.tags, want, "the §2 arm, through the release and the catalog entry");
+        assert_eq!(chess.chip_category(), Some("games"), "the facet wins over `puzzle`");
+        let sudoku = l.apps.iter().find(|a| a.id == "sudoku").unwrap();
+        assert!(sudoku.tags.is_empty());
+        assert_eq!(sudoku.chip_category(), Some("puzzle"), "no tags: the field, as before");
     }
 
     /// ⭐⭐ **Mid-cutover, a profile holds both and the app appears ONCE** — from

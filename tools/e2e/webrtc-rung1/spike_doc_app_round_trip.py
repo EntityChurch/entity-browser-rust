@@ -269,7 +269,7 @@ def main():
         type_in_editor(B_BASE, sb, " " + B_WORDS)
         menu_item(B_BASE, sb, "doc-save")
         st = poll(lambda: (lambda s: s if s and "sav" in s.lower() and "not" not in s.lower() else None)(app_status(B_BASE, sb)), 20)
-        print(f"  B's status after Save: {st!r}")
+        print(f"  B's status after Save: {st!r}  (B's page clock at save: {ex(B_BASE, sb, 'return Date.now();')} ms)")
         checks["B saved the edit"] = bool(st)
 
         print("\n── 7. A: the open app reloads with B's words ──")
@@ -282,6 +282,48 @@ def main():
         # frame moved, and A's OPEN editor holds B's words with nothing pressed on A.
         notices = ex(A_BASE, sa, SR + "const f=sr.querySelector('iframe.gm-frame');return f?(f.getAttribute('data-app-fs-notices')||'0'):'0';")
         print(f"  x-fs-changed notices posted to A's app: {notices}")
+        # B-152: the doorbell's own account of this round — whether each side
+        # held a subscription on the other's copy, and which syncs it rang for.
+        # A latency near the 30 s timer with no `ringing` line on A is the
+        # doorbell not being there, not the doorbell being slow.
+        for base, sid, lbl in ((A_BASE, sa, "A"), (B_BASE, sb, "B")):
+            lines = ex(base, sid, "return (window.__entity_browser_log||[]).map(e=>JSON.stringify(e))") or []
+            said = [l for l in lines if "doorbell" in l or "folder-sync: pulled" in l
+                    or ("deliver" in l.lower() and ("WARN" in l or "ERROR" in l or "fail" in l.lower()))]
+            print(f"  {lbl}: {len(said)} doorbell/pull log line(s)")
+            for l in said[-15:]:
+                print(f"    {lbl} | {l[:320]}")
+            # B-152 B→A: the PUBLISHER's engine says whether it matched A's
+            # subscription, queued, sent, and how the send ended. A bell that is
+            # held but never rings is one of these stopping; only the engine's
+            # own lines say which (EXTENSION-SUBSCRIPTION engine debug points).
+            stages = ("subscription: created", "subscription: unsubscribe", "subscription: subscribe request_id",
+                      "subscription sync hook: processing event", "queuing notification for delivery",
+                      "subscription engine: delivering notification", "subscription engine: delivery succeeded",
+                      "subscription engine: delivery failed", "chain-error", "chain_error")
+            eng = [l for l in lines if any(k in l for k in stages)]
+            counts = {k: sum(k in l for l in eng) for k in stages}
+            print(f"  {lbl}: subscription engine, by stage: {counts}")
+            # WHOSE engine holds each subscription: the record's stored path is
+            # `/{that local peer}/system/subscription/…`. A profile runs more than
+            # one local peer over one tree; a subscription held by the peer the
+            # connection landed on, for paths another local peer writes, is never
+            # matched by the writer's engine.
+            held = sorted({l.split("stored path = ")[1].split("/system/subscription/")[0]
+                           for l in lines if "tree put: stored path = " in l and "/system/subscription/sub-" in l})
+            writers = sorted({l.split("stored path = ")[1].split("/files/")[0]
+                              for l in lines if "tree put: stored path = " in l and "/files/" in l})
+            print(f"  {lbl}: subscription records stored under {held}; files/ written under {writers}")
+            # Each `subscription: created` id is `sub-{ms}000000`: when the bell
+            # on THIS side's copy came to exist, to compare with B's save above. A
+            # bell created after the save had nothing to ring for.
+            made = [l.split("subscription_id = sub-")[1][:13] for l in lines
+                    if "subscription: created" in l and "subscription_id = sub-" in l]
+            print(f"  {lbl}: a bell on this side's copy was created at (ms): {made}")
+            # `matching = 0` on a files/ event is B's engine holding no
+            # subscription that covers the write — a pattern or routing miss.
+            for l in [l for l in eng if "processing event" not in l or "/files/" in l][-14:]:
+                print(f"    {lbl} engine | {l[:400]}")
         checks["A's open app reloaded it (x-fs-changed)"] = bool(back) and int(notices or 0) > 0
         return report(checks, sa, sb)
     finally:

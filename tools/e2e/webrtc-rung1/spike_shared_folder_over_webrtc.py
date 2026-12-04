@@ -50,6 +50,9 @@ SIZE = int(os.environ.get("SHARED_FILE_SIZE", "4500000") or 4500000)
 # B-123 "many small files": N files picked in ONE choice on A, then a tenth of
 # them changed. 0 (the default) skips the phase, so the standard run is unchanged.
 MANY = int(os.environ.get("MANY_FILES", "0") or 0)
+# B-148: stop after A's upload of the MANY files (no sync to B) — the upload is
+# the measurement, and B's sync of thousands is its own, much longer, run.
+UPLOAD_ONLY = os.environ.get("UPLOAD_ONLY", "") not in ("", "0")
 # B-123 "owner reloads / connection drops mid-sync": 1 runs phases 12c–12d.
 MID_SYNC = os.environ.get("MID_SYNC", "") not in ("", "0")
 # Several files just under the 16 MiB ceiling, picked at once: one alone syncs in
@@ -352,6 +355,29 @@ def add_text(base, sid, name, size, label):
     return bool(sent)
 
 
+def edit_both(sa, sb, name, a_size, b_size):
+    """Both peers change `name` AT ONCE — two threads, one per browser.
+
+    ⛔ A sleep between the two edits is no longer *both changed it*: with the
+    doorbell (`B-152`) B's edit reached A 0.4 s after it was written (measured
+    2026-11-14), so an A edit 2 s later was a plain edit ON TOP of B's — a fast
+    forward, no pair, no conflict, and phases 11/12k waited out their budget on a
+    premise that had expired (`D26`). Fired together, neither side can have
+    pulled the other's before writing its own."""
+    import threading
+    out = {}
+    def go(key, base, sid, size, who):
+        out[key] = bool(poll(lambda: ex(base, sid, ADD_TEXT, [name, size, who]) == "sent", 20))
+    ts = [threading.Thread(target=go, args=("A", A_BASE, sa, a_size, "A")),
+          threading.Thread(target=go, args=("B", B_BASE, sb, b_size, "B"))]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    print(f"  both edited {name} at once: A ({a_size} B) {out.get('A')}  B ({b_size} B) {out.get('B')}")
+    return out.get("A") and out.get("B")
+
+
 def notice(base, sid):
     return text(base, sid, '[data-field="files-notice"]')
 
@@ -363,6 +389,7 @@ def kept_state(base, sid):
 def sync_until(base, sid, cond, budget=90, label=""):
     """Press *Sync now* until `cond()` holds — a press while a background sync
     runs is a no-op by design (one sync per folder), so the loop re-presses."""
+    catch_errors(base, sid)
     t0 = time.time()
     while time.time() - t0 < budget:
         if cond():
@@ -377,7 +404,44 @@ def sync_until(base, sid, cond, budget=90, label=""):
                 except Exception:
                     pass
     print(f"  {label}: NOT within {budget}s — kept-state={kept_state(base, sid)!r} notice={notice(base, sid)!r}")
+    stalled(base, sid)
     return False
+
+
+def catch_errors(base, sid):
+    """An exception thrown out of an event handler never reaches the console
+    capture (it wraps `console.*` only), so a dropped closure is invisible to
+    `log_lines`. Idempotent; lost on a reload, which `stalled` then shows as None."""
+    ex(base, sid, "if(!window.__spike_errors){window.__spike_errors=[];"
+       "window.addEventListener('error',e=>window.__spike_errors.push(new Date().toISOString().slice(11,23)+' '+String(e.message)+' @'+(e.filename||'')+':'+(e.lineno||'')+' stack='+String((e.error&&e.error.stack)||'').slice(0,1500)));"
+       "window.addEventListener('unhandledrejection',e=>window.__spike_errors.push('rejection: '+String(e.reason)));}"
+       "return 1;")
+
+
+STALL_NEEDLES = ("folder-sync", "doorbell", "closure", "panicked", "unreachable", '"level":"error"', '"level":"warn"')
+
+
+def stalled(base, sid, n=40):
+    """Why a sync_until gave up, from the page: is *Sync now* live, and what did
+    folder-sync / the doorbell / a dropped closure say last. The checks table
+    alone cannot tell a sync that never ran from one that ran and said nothing."""
+    btn = ex(base, sid, q('[data-field="files-sync-now"]') +
+             "return e?{text:e.textContent,disabled:e.disabled,busy:e.getAttribute('aria-busy')}:null;")
+    print(f"    sync-now: {btn!r}")
+    # Is the window rebuilding at all? Tag the card, give it a reason to redraw,
+    # and see whether the tagged node is still the one on the page.
+    ex(base, sid, q('[data-field="files-kept"]') + "if(e)e.__spike_tag=1;return 1;")
+    click(base, sid, '[data-field="files-sync-now"]')
+    time.sleep(5)
+    same = ex(base, sid, q('[data-field="files-kept"]') + "return e?!!e.__spike_tag:null;")
+    print(f"    the kept card was {'NOT rebuilt' if same else 'rebuilt' if same is False else 'absent'} in 5 s"
+          f" (page time {ex(base, sid, 'return new Date().toISOString().slice(11,23);')})")
+    hits = [l for l in meet.log_lines(base, sid) if any(k in l for k in STALL_NEEDLES)]
+    errs = ex(base, sid, "return window.__spike_errors||null;")
+    print(f"    uncaught on the page since the first sync_until: {errs!r:.1200}")
+    print(f"    last {min(n, len(hits))} of {len(hits)} folder-sync/doorbell/closure/error lines:")
+    for l in hits[-n:]:
+        print(f"      {l[:400]}")
 
 
 def rows_with(base, sid, pre):
@@ -393,12 +457,33 @@ def many_small_files(checks, sa, sb):
     print(f"\n── 10b. A adds {MANY} small files in one pick; B syncs ─")
     t0 = time.time()
     sent = poll(lambda: ex(A_BASE, sa, ADD_MANY, [names, 1]) == "sent", 20)
-    on_a = poll(lambda: len(rows_with(A_BASE, sa, pre)) == MANY, 60 + MANY)
+    # ⭐ B-148: a pick over 500 files is put to the person first, inline.
+    if MANY > 500:
+        asked = poll(lambda: exists(A_BASE, sa, '[data-field="files-upload-go"]'), 20)
+        checks[f"a pick of {MANY} files is asked about before it starts"] = bool(asked)
+        click(A_BASE, sa, '[data-field="files-upload-go"]')
+    worst_a = [0.0]
+    saw_progress = [False]
+
+    def a_listed():
+        t = time.time()
+        n = len(rows_with(A_BASE, sa, pre))
+        saw_progress[0] = saw_progress[0] or exists(A_BASE, sa, '[data-field="files-upload-progress"]')
+        worst_a[0] = max(worst_a[0], time.time() - t)
+        return n == MANY
+
+    on_a = poll(a_listed, 60 + MANY)
     t_a = time.time() - t0
-    print(f"  picker driven: {bool(sent)}  all {MANY} listed on A: {bool(on_a)} in {t_a:.1f}s")
+    print(f"  picker driven: {bool(sent)}  all {MANY} listed on A: {bool(on_a)} in {t_a:.1f}s"
+          f"  progress shown: {saw_progress[0]}  slowest page round trip on A: {worst_a[0]:.2f}s"
+          f"  notice: {notice(A_BASE, sa)!r}")
     checks[f"A placed {MANY} small files from one pick"] = bool(on_a)
+    # A frozen tab (the operator's crash: audio stopped) shows as a long round trip.
+    checks["A's page stays responsive while it uploads them (< 2 s)"] = worst_a[0] < 2.0
     if not on_a:
         print(f"    listed on A: {len(rows_with(A_BASE, sa, pre))}")
+        return
+    if UPLOAD_ONLY:
         return
 
     worst = [0.0]
@@ -552,9 +637,7 @@ def keep_both_phase(checks, sa, sb):
         return
     add_text(A_BASE, sa, KB, 800, "A")
     sync_until(B_BASE, sb, lambda: exists(B_BASE, sb, row_sel(KB)), label=f"{KB} on B")
-    add_text(B_BASE, sb, KB, 2500, "B")
-    time.sleep(2)
-    add_text(A_BASE, sa, KB, 1500, "A")
+    edit_both(sa, sb, KB, 1500, 2500)
     time.sleep(2)
     pair = f'[data-field="files-keep-both-pair"][data-file-name="{KB}"]'
     got = sync_until(B_BASE, sb, lambda: exists(B_BASE, sb, pair), label=f"{KB} pair on B")
@@ -562,6 +645,8 @@ def keep_both_phase(checks, sa, sb):
     print(f"  pair row: {text(B_BASE, sb, pair)!r:.160}  conflict row too: {conflict}  copies: {copies_of(B_BASE, sb, KB)}")
     checks["an edit on both sides is a PAIR of files on B, not a conflict"] = got and not conflict
     if not got:
+        print("  ...and A's side:")
+        stalled(A_BASE, sa)
         return
     click(B_BASE, sb, pair + ' [data-field="files-keep-both-compare"]')
     shown = poll(lambda: (lambda t: t if t and "◀" in t and "▶" in t else None)(
@@ -688,12 +773,22 @@ def sync_phases(checks, sa, sb, pa, pb, folder_id):
     checks["a file A added arrives on B"] = arrived
     if MANY:
         many_small_files(checks, sa, sb)
+        if UPLOAD_ONLY:
+            # The rest of the gate would run while B syncs the MANY files in the
+            # background, and time out behind it (measured 2026-11-14).
+            return report(checks, sa, sb)
 
     # ── 11. Both change it while apart ───────────────────────────────
-    print(f"\n── 11. both change {NOTE} ───────────────────────")
-    add_text(B_BASE, sb, NOTE, 3000, "B")
-    time.sleep(3)
-    add_text(A_BASE, sa, NOTE, 5000, "A")
+    # ⭐ FILES DRAFT 6: a folder keeps both by default. This phase is about a
+    # conflict the person settles, so A first picks *Let me choose* and the rule
+    # travels to B; 12k turns keep-both back on.
+    print(f"\n── 11. A picks Let me choose; both change {NOTE} ─")
+    checks["a new folder keeps both by default (FILES DRAFT 6)"] = keep_both_state(A_BASE, sa) == "on"
+    click(A_BASE, sa, '[data-field="files-keep-both-toggle"]')
+    off_a = poll(lambda: keep_both_state(A_BASE, sa) == "off", 20)
+    off_b = sync_until(B_BASE, sb, lambda: keep_both_state(B_BASE, sb) == "off", label="Let me choose reached B")
+    checks["Let me choose travels to B with the folder"] = bool(off_a) and off_b
+    edit_both(sa, sb, NOTE, 5000, 3000)
     time.sleep(3)
     conflict = f'[data-field="files-conflict"][data-file-name="{NOTE}"]'
     raised = sync_until(B_BASE, sb, lambda: exists(B_BASE, sb, conflict), label="conflict on B")
@@ -839,6 +934,16 @@ def report(checks, sa, sb):
         print(f"\n[{lbl}] dials / closes / syncs / marks ({len(lines)}):")
         for l in lines[-40:]:
             print(f"  {l[:220]}")
+    # Uncaught throws since the first sync_until (`catch_errors`). Printed, not
+    # checked: a dropped closure here was a console error on every departure
+    # (entity-core-rust `0b3187c`), and a gate that only counts checks never saw it.
+    for base, sid, lbl in ((A_BASE, sa, "A"), (B_BASE, sb, "B")):
+        if sid is None:
+            continue
+        errs = ex(base, sid, "return window.__spike_errors||null;")
+        print(f"\n[{lbl}] uncaught on the page: {len(errs) if errs is not None else 'not captured'}")
+        for e in (errs or [])[:5]:
+            print(f"  {e[:300]}")
     print(f"\nRESULT: {'PASS ✅ a folder shared after connecting was found, opened, saved, kept, and stayed in sync' if ok else 'FAIL ❌'}")
     return 0 if ok else 1
 

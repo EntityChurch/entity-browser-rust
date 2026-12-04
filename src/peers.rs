@@ -100,6 +100,13 @@ pub type ConnectPeerFuture<'a> = std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<String, String>> + 'a>,
 >;
 
+/// Future yielding a remote subscription ([`Peers::subscribe_remote_changes`]).
+/// Not `Send`: it is awaited where it was built (a spawned local task in the
+/// browser, the test body natively).
+pub type RemoteSubscribeFuture = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<entity_sdk::subscription::L1SubscriptionHandle, String>>>,
+>;
+
 /// Future yielding the `maintain-peer` handler result. Used by
 /// `Peers::maintain_peer`; the caller keeps its own retry judgement, so the
 /// raw result travels rather than a bool.
@@ -2760,6 +2767,44 @@ impl Peers {
         let writer = self.writer_handle_for(peer_id);
         let inner = direct_connect_future(pm.peer_shared(peer_id), peer_id, address.clone());
         publishing_transport_profile(inner, writer, peer_id.to_string(), address)
+    }
+
+    /// ⭐ **Tell me when `remote`'s tree changes under `pattern`** — a remote
+    /// `system/subscription:subscribe` dispatched at `remote` (the SDK's
+    /// `PeerContext::subscribe_at`), its events reduced to *which path changed*.
+    /// Nothing is copied: this is a doorbell, never a mirror (that would be
+    /// `follow` with `FollowMode::Payload`, which writes at the other peer's
+    /// paths). Dropping the handle unsubscribes.
+    ///
+    /// ⛔ **Direct arm only, and it SAYS so: `None` on the Worker arm**, whose
+    /// proxy carries local subscriptions only — no remote subscribe crosses the
+    /// worker boundary (the same gap `views/chat/delivery.rs` names). A caller
+    /// treats `None` as *no doorbell here* and keeps its own timer. Routed here,
+    /// not through `direct_peer_context`, because answering both arms is the
+    /// router's job and the `None` is the answer, not a dropped write.
+    ///
+    /// ⚠ Build the future only once a connection to `remote` exists: the
+    /// subscribe's delivery grant is minted for `remote`'s identity at
+    /// construction, and an unknown identity mints the weaker shape.
+    pub fn subscribe_remote_changes<F>(
+        &self,
+        peer_id: &str,
+        remote: &str,
+        pattern: String,
+        on_change: F,
+    ) -> Option<RemoteSubscribeFuture>
+    where
+        F: Fn(String) + Send + Sync + 'static,
+    {
+        match self.sdk_for(peer_id).ok()? {
+            Sdk::Direct(pm) => {
+                let ctx = pm.peer_context(peer_id)?;
+                let fut = ctx.subscribe_at(remote.to_string(), pattern, move |ev| on_change(ev.path));
+                Some(Box::pin(async move { fut.await.map_err(|e| e.to_string()) }))
+            }
+            #[cfg(target_arch = "wasm32")]
+            Sdk::Worker(_) => None,
+        }
     }
 
     /// ⭐ **`connect:renew`** (core §4.4) — ask the already-connected `remote`

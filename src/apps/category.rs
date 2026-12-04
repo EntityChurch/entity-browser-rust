@@ -80,9 +80,12 @@ pub fn coarse_for(set: &str, category: Option<&str>) -> &'static str {
         return GAMES;
     }
     match category.unwrap_or("") {
+        // ⭐ `B-146`: a `category:games` / `category:tools` tag names the coarse
+        // chip itself, so the coarse word is an identity arm like `media`.
+        "games" => GAMES,
         "audio" | "music" => MUSIC,
         "art" => ART,
-        "utility" | "productivity" => TOOLS,
+        "utility" | "productivity" | "tools" => TOOLS,
         "media" => MEDIA,
         "developer" => DEVELOPER,
         "virtual-machine" => VM_APPS,
@@ -136,6 +139,29 @@ where
     }];
     out.extend(present);
     out
+}
+
+/// ⭐ **Re-count a drawn chip row against what the search leaves** (`B-146`
+/// §6). The row's SHAPE comes from [`chips_for`] over the listed population,
+/// so it does not reshape under typing and a persisted chip is not silently
+/// dropped to *All* mid-word; its COUNTS come from here, so a chip never
+/// promises cards the grid then hides (`AP83`). A chip may read 0 while a
+/// search is active — that is the honest answer to *Games AND "calc"*.
+pub fn recount<'a, I>(chips: &mut [Chip], matching: I)
+where
+    I: IntoIterator<Item = (&'a str, Option<&'a str>)>,
+{
+    for c in chips.iter_mut() {
+        c.count = 0;
+    }
+    for (set, category) in matching {
+        let key = coarse_for(set, category);
+        for c in chips.iter_mut() {
+            if c.key == ALL || c.key == key {
+                c.count += 1;
+            }
+        }
+    }
 }
 
 /// The selection to render with, given the chips that will actually be drawn.
@@ -625,5 +651,49 @@ mod tests {
         ];
         assert_eq!(fine_labels_in(all, GAMES), vec!["cards", "strategy"]);
         assert_eq!(fine_labels_in(all, MUSIC), vec!["audio"]);
+    }
+
+    /// ⭐ `B-146` §5: a `category:` tag decides the chip, and with no tags the
+    /// `category` field reads exactly as it did — so every current chip, and
+    /// the chip key a returning profile persisted, stay where they are.
+    #[test]
+    fn a_category_tag_decides_the_chip_and_the_field_is_the_fallback() {
+        use crate::apps::facets::category_of;
+        let none: Vec<String> = Vec::new();
+        let tagged = vec!["category:games".to_string(), "cards".to_string()];
+        // The fallback: untagged entries fold as before.
+        assert_eq!(coarse_for(paths::APPS_SET, category_of(&none, Some("audio"))), MUSIC);
+        assert_eq!(coarse_for(paths::APPS_SET, category_of(&none, Some("utility"))), TOOLS);
+        // The facet wins over the field, and its value may be the coarse word.
+        assert_eq!(coarse_for(paths::APPS_SET, category_of(&tagged, Some("utility"))), GAMES);
+        let tools = vec!["category:tools".to_string()];
+        assert_eq!(coarse_for(paths::APPS_SET, category_of(&tools, None)), TOOLS);
+        // A persisted `games` selection passes the tagged entry.
+        assert!(passes(GAMES, paths::APPS_SET, category_of(&tagged, None)));
+    }
+
+    /// ⭐ `B-146` §6: the row's shape is the listed population's, its counts are
+    /// what the search leaves — and a chip AND a search is an intersection.
+    #[test]
+    fn recount_counts_what_the_search_leaves_without_reshaping_the_row() {
+        let listed = [
+            (paths::GAMES_SET, Some("cards")),
+            (paths::APPS_SET, Some("utility")),
+            (paths::APPS_SET, Some("utility")),
+        ];
+        let mut chips = chips_for(listed);
+        assert_eq!(
+            chips.iter().map(|c| (c.key, c.count)).collect::<Vec<_>>(),
+            vec![(ALL, 3), (GAMES, 1), (TOOLS, 2)]
+        );
+        // The search left one tool.
+        recount(&mut chips, [(paths::APPS_SET, Some("utility"))]);
+        assert_eq!(
+            chips.iter().map(|c| (c.key, c.count)).collect::<Vec<_>>(),
+            vec![(ALL, 1), (GAMES, 0), (TOOLS, 1)],
+            "Games stays in the row, honestly at 0 — Games AND the search is nothing"
+        );
+        // The selection is still honoured: `effective` resolves against the row.
+        assert_eq!(effective(&chips, GAMES), GAMES);
     }
 }

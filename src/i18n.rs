@@ -591,7 +591,7 @@ pub const EN: &[(&str, Message)] = &[
     ("filetransfer.from_peer", Message::Simple("From peer")),
     ("filetransfer.results", Message::Simple("Results")),
     ("filetransfer.pull_selected", Message::Simple("\u{2b07} Pull selected file")),
-    ("filetransfer.keep_selected", Message::Simple("Keep in My files")),
+    ("filetransfer.keep_selected", Message::Simple("Keep in {place}")),
     // Renders verbatim on the Pull card (`PullOutcome::Failed`), so the frame is
     // a catalog string and `{why}` carries the model's own English detail —
     // `doctor.rs`'s rule: the reasoning stays in the model, the wording here.
@@ -650,12 +650,18 @@ pub const EN: &[(&str, Message)] = &[
     ("files.exporting", Message::Simple("Packing {n} files…")),
     ("files.exported", Message::Simple("Saved {name} to this device: {n} files.")),
     ("files.exported_partial", Message::Simple("Saved {name} with {n} files; {left} could not be read and were left out.")),
-    ("files.place_my_files", Message::Simple("My files")),
-    ("files.hint_my_files", Message::Simple("Files you added from this device. Private: not listed to other devices.")),
+    ("files.place_hub", Message::Simple("Files Hub")),
+    ("files.hint_hub", Message::Simple("Files you added from this device. Private: not listed to other devices.")),
     ("files.add_file", Message::Simple("Add a file from this device")),
     ("files.drop_hint", Message::Simple("…or drop files onto this window.")),
-    ("files.added", Message::Simple("Added {name} to My files.")),
     ("files.add_failed", Message::Simple("Could not add {name}: {why}")),
+    ("files.upload_confirm", Message::Simple("This upload is {n} files ({size}). It runs in the background and can take a while. Upload them?")),
+    ("files.upload_go", Message::Simple("Upload")),
+    ("files.upload_progress", Message::Simple("Uploading {done} of {total} files — {size_done} of {size_total}")),
+    ("files.upload_stop", Message::Simple("Stop")),
+    ("files.upload_done", Message::Simple("Uploaded {done} files.")),
+    ("files.upload_stopped", Message::Simple("Upload stopped: {done} of {total} files added; the rest were not.")),
+    ("files.upload_some_failed", Message::Simple("Uploaded {done} files; {failed} could not be added. First: {name}: {why}")),
     (
         "deviceauth.waiting",
         Message::Simple("{n} device(s) are connected and waiting for you to allow them."),
@@ -793,7 +799,7 @@ pub const EN: &[(&str, Message)] = &[
     ("files.sync_toggle_on", Message::Simple("Sync it with them")),
     ("files.sync_toggle_off", Message::Simple("Stop syncing with them")),
     ("files.keep_here", Message::Simple("Keep on this peer")),
-    ("files.kept_here", Message::Simple("Kept on this peer, in sync both ways. You\u{2019}ll find it in My files.")),
+    ("files.kept_here", Message::Simple("Kept on this peer, in sync both ways. You\u{2019}ll find it in {place}.")),
     ("files.keep_live_only", Message::Simple("{name} shares this as a live view. To keep it here, they need to let you sync it.")),
     ("files.keeping", Message::Simple("Keeping {name} on this peer\u{2026}")),
     ("files.keep_failed", Message::Simple("Couldn\u{2019}t keep {name}: {why}")),
@@ -1907,6 +1913,17 @@ pub const EN: &[(&str, Message)] = &[
     // owner named the genre. Allowlisted in `i18n_untranslated_check.py`.
     ("apps.filter.vm_apps", Message::Simple("VM-Apps")),
     ("apps.filter.other", Message::Simple("Other")),
+    // -- `B-146`: the search box, the maturity markers, the debug toggle --
+    //
+    // ⭐ Translators: `apps.maturity.*` is a short marker on an app's card —
+    // **Labs** = experimental, unfinished but usable; **Debug** = a tool for
+    // developers, hidden unless asked for. `apps.show_debug` is the toggle
+    // that lists those debug apps; a count follows it.
+    ("apps.search_placeholder", Message::Simple("Search apps")),
+    ("apps.no_results", Message::Simple("No apps match.")),
+    ("apps.maturity.labs", Message::Simple("Labs")),
+    ("apps.maturity.debug", Message::Simple("Debug")),
+    ("apps.show_debug", Message::Simple("Debug apps")),
     // -- digging into ONE app (`B-77`(2), `crate::apps::detail`) --
     //
     // ⭐ Translators: these are the facts a person reads **after** choosing to
@@ -1961,18 +1978,18 @@ pub const EN: &[(&str, Message)] = &[
     ("apps.route_person", Message::Simple("a name you looked up")),
     ("apps.route_added", Message::Simple("you added this")),
     ("apps.add_source", Message::Simple("Add to my apps")),
-    ("apps.install", Message::Simple("Install")),
+    ("apps.install", Message::Simple("Keep this version")),
     ("apps.update", Message::Simple("Update")),
     ("apps.switch_version", Message::Simple("Switch to the listed version")),
-    ("apps.uninstall", Message::Simple("Uninstall")),
-    ("apps.uninstall_keeps", Message::Simple("Uninstalling keeps your saves and everything in your files.")),
+    ("apps.uninstall", Message::Simple("Stop keeping this version")),
+    ("apps.uninstall_keeps", Message::Simple("Your saves and your files stay either way.")),
     ("apps.install_checking_sig", Message::Simple("Checking the publisher's signature on this version…")),
-    ("apps.install_unsigned", Message::Simple("Can't install: this version isn't signed by its publisher.")),
-    ("apps.standing.not_installed", Message::Simple("Not installed. Opening it runs the version the publisher lists now.")),
-    ("apps.standing.current", Message::Simple("Installed. You keep this version until you update it.")),
-    ("apps.standing.update", Message::Simple("Installed. The publisher has an update for it.")),
-    ("apps.standing.different", Message::Simple("Installed. The publisher now lists a different version that doesn't replace yours, so you keep yours unless you switch.")),
-    ("apps.standing.checking", Message::Simple("Installed. Checking whether the version listed now replaces yours…")),
+    ("apps.install_unsigned", Message::Simple("Can't keep this version: it isn't signed by its publisher.")),
+    ("apps.standing.not_installed", Message::Simple("Not kept. Opening it runs the version the publisher lists now.")),
+    ("apps.standing.current", Message::Simple("You keep this version until you update it.")),
+    ("apps.standing.update", Message::Simple("You keep an older version. The publisher has an update for it.")),
+    ("apps.standing.different", Message::Simple("You keep your version. The publisher now lists a different one that doesn't replace yours, so nothing changes unless you switch.")),
+    ("apps.standing.checking", Message::Simple("You keep a version. Checking whether the one listed now replaces it…")),
     ("apps.link_to_app", Message::Simple("Link to this app")),
     ("apps.remove_source", Message::Simple("Remove from my apps")),
     ("apps.route_none", Message::Simple("no address — showing what is already here")),
@@ -2036,7 +2053,7 @@ pub const EN: &[(&str, Message)] = &[
     ),
     (
         "saves.import_unattributed",
-        Message::Simple("Not imported: this {app} save file is from an older version and does not say which publisher's app it belongs to, and more than one (or none) is installed here."),
+        Message::Simple("Not imported: this {app} save file is from an older version and does not say which publisher's app it belongs to, and more than one (or none) is on this device."),
     ),
     (
         "saves.err_no_save",

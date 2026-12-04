@@ -319,6 +319,7 @@ mod tests {
             name: format!("App {id}"),
             description: None,
             category: None,
+            tags: Vec::new(),
             glyph: None,
             icon: None,
             preferred_size: None,

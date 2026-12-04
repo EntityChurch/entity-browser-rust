@@ -24,7 +24,7 @@ pub(crate) use crate::views::files::place_label;
 fn place_hint(place: Place) -> String {
     crate::i18n::t(
         match place {
-            Place::MyFiles => "files.hint_my_files",
+            Place::MyFiles => "files.hint_hub",
             Place::AppFiles => "files.hint_app_files",
             Place::Saves => "files.hint_saves",
             Place::Workspace => "files.hint_workspace",
@@ -77,6 +77,9 @@ pub fn render(container: &Element, output: &FilesOutput, ctx: &DomCtx, inbox: In
     util::append(&main, &hint);
 
     crate::dom::file_transfer::render_offer_status(&main, ctx);
+    if let Some(p) = &b.upload {
+        render_upload_progress(&main, p, ctx);
+    }
     notice(&main);
 
     if let Some((_, name)) = &b.moving {
@@ -306,25 +309,24 @@ fn render_toolbar(main: &Element, output: &FilesOutput, ctx: &DomCtx, inbox: Inb
 }
 
 /// Upload from this device into the folder being shown: several files, or a
-/// whole folder with its structure.
+/// whole folder with its structure. ⭐ `B-148`: what is queued is each file's
+/// **handle**; nothing is read until its turn ([`files::upload::run`]).
 fn render_add(parent: &Element, ctx: &DomCtx, adds: AddInbox) {
     use crate::dom::file_transfer::Pick;
     for (key, field, pick) in [("files.upload", "files-add", Pick::Many), ("files.upload_folder", "files-add-folder", Pick::Folder)] {
         let actions = ctx.actions.clone();
         let rp = ctx.repaint.clone();
         let window_id = ctx.window_id;
-        let attempt = ctx.offer_attempt.clone();
         let adds = adds.clone();
-        crate::dom::file_transfer::file_picker_with(
+        crate::dom::file_transfer::file_picker_handles(
             parent,
             ctx,
             &crate::i18n::t(key, &[]),
             ButtonKind::Plain,
             field,
             pick,
-            move |name, bytes| {
-                attempt.clear();
-                adds.borrow_mut().push((name, Ok(bytes)));
+            move |picked| {
+                adds.borrow_mut().extend(picked.into_iter().map(|(name, file)| lazy(name, file)));
                 actions.borrow_mut().push(Action::WindowEvent {
                     window_id,
                     event: files::ADD_EVENT.into(),
@@ -334,6 +336,58 @@ fn render_add(parent: &Element, ctx: &DomCtx, adds: AddInbox) {
             },
         );
     }
+}
+
+/// A picked file as a [`files::upload::Pending`] read on its turn.
+fn lazy(name: String, file: web_sys::File) -> files::upload::Pending {
+    let size = file.size() as u64;
+    files::upload::Pending {
+        name,
+        size,
+        read: Box::new(move || {
+            Box::pin(async move {
+                // Consume the (fallible) promise: a dropped rejecting promise
+                // reloads the app (index.html's unhandledrejection guard).
+                wasm_bindgen_futures::JsFuture::from(file.array_buffer())
+                    .await
+                    .map(|buf| js_sys::Uint8Array::new(&buf).to_vec())
+                    .map_err(|e| format!("{e:?}"))
+            })
+        }),
+    }
+}
+
+/// *Uploading 120 of 1,300 — 40 MB of 2.1 GB*, the file now, and *Stop*.
+fn render_upload_progress(parent: &Element, p: &files::upload::Progress, ctx: &DomCtx) {
+    let row = util::create_element("div");
+    row.set_attribute("style", theme::ROW_INLINE).ok();
+    row.set_attribute("data-field", "files-upload-progress").ok();
+    row.set_attribute("role", "status").ok();
+    let text = util::create_element("span");
+    util::set_text(
+        &text,
+        &crate::i18n::t(
+            "files.upload_progress",
+            &[
+                ("done", &(p.done + p.failed).to_string()),
+                ("total", &p.total.to_string()),
+                ("size_done", &crate::file_offer::human_bytes(p.bytes_done)),
+                ("size_total", &crate::file_offer::human_bytes(p.bytes_total)),
+            ],
+        ),
+    );
+    util::append(&row, &text);
+    if let Some(name) = &p.current {
+        let now = util::create_element("span");
+        now.set_attribute("style", theme::HINT).ok();
+        util::set_text(&now, name);
+        util::append(&row, &now);
+    }
+    let stop = components::button_el(&crate::i18n::t("files.upload_stop", &[]), ButtonKind::Small);
+    stop.set_attribute("data-field", "files-upload-stop").ok();
+    ctx.on_window_event(&stop, "click", files::UPLOAD_EVENT, "stop");
+    util::append(&row, &stop);
+    util::append(parent, &row);
 }
 
 /// The foot's inline form: a name to make or rename with, or the delete
@@ -451,6 +505,23 @@ fn render_form(
                 util::append(&foot, &el);
             }
         }
+        // ⭐ `B-148`: a big upload is asked about, never refused.
+        Form::ConfirmUpload { files: n, bytes } => {
+            foot.set_attribute("data-form", "upload-confirm").ok();
+            let text = util::create_element_with_class("span", "fm-foot-text");
+            util::set_text(
+                &text,
+                &crate::i18n::t(
+                    "files.upload_confirm",
+                    &[("n", &n.to_string()), ("size", &crate::file_offer::human_bytes(*bytes))],
+                ),
+            );
+            util::append(&foot, &text);
+            let go = components::button_el(&crate::i18n::t("files.upload_go", &[]), ButtonKind::Primary);
+            go.set_attribute("data-field", "files-upload-go").ok();
+            ctx.on_window_event(&go, "click", files::UPLOAD_EVENT, "go");
+            util::append(&foot, &go);
+        }
         Form::Delete { entry, name } => {
             foot.set_attribute("data-form", "delete").ok();
             let key = if matches!(entry, crate::views::files::output::Entry::Folder { .. }) {
@@ -527,28 +598,13 @@ fn wire_drop(wrapper: &Element, ctx: &DomCtx, adds: AddInbox) {
                 rp();
             }
         };
-        for i in 0..files.length() {
-            let Some(file) = files.get(i) else { continue };
-            let name = file.name();
-            let size = file.size() as u64;
-            if size > crate::file_offer::MAX_OFFER_BYTES {
-                adds.borrow_mut().push((name.clone(), Err(crate::file_offer::too_large_message(&name, size))));
-                wake();
-                continue;
-            }
-            let adds = adds.clone();
-            let wake = wake.clone();
-            // Consume the (fallible) promise: a dropped rejecting promise reloads
-            // the app (index.html's unhandledrejection guard).
-            wasm_bindgen_futures::spawn_local(async move {
-                let got = wasm_bindgen_futures::JsFuture::from(file.array_buffer())
-                    .await
-                    .map(|buf| js_sys::Uint8Array::new(&buf).to_vec())
-                    .map_err(|e| format!("{e:?}"));
-                adds.borrow_mut().push((name, got));
-                wake();
-            });
+        // ⭐ `B-148`: handles, not bytes. Nothing is read here.
+        let picked: Vec<_> = (0..files.length()).filter_map(|i| files.get(i)).map(|f| lazy(f.name(), f)).collect();
+        if picked.is_empty() {
+            return;
         }
+        adds.borrow_mut().extend(picked);
+        wake();
     });
 }
 
@@ -1387,7 +1443,7 @@ fn render_shared_folder(
 
     // ⭐ *Keep on this peer* — or why it cannot be, or that it already is.
     if kept_as.is_some() {
-        let el = components::hint_line(&crate::i18n::t("files.kept_here", &[]));
+        let el = components::hint_line(&crate::i18n::t("files.kept_here", &[("place", &crate::i18n::t("files.place_hub", &[]))]));
         el.set_attribute("data-field", "files-shared-kept").ok();
         util::append(section, &el);
     } else if folder.versions {

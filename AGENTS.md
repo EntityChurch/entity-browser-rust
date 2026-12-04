@@ -97,7 +97,7 @@ must make us stronger, not weaker*).
 ```bash
 make test          # native unit/integration suite, all test binaries
 make test-tauri    # the src-tauri backend suite (workspace-excluded from `make test`)
-make lint          # Clippy + the UI/i18n/boot-fetch/tree-hygiene/agents-size linters
+make lint          # Clippy + UI/i18n/boot-fetch/tree-hygiene/agents-size/structure linters
 make wasm          # WASM debug → dist/   ← MANDATORY after every change
 make build-pair    # which two commits is this build made of — and is dist/ made of them?
                    # **BRACKET EVERY MEASUREMENT CAMPAIGN WITH IT** (the false regression

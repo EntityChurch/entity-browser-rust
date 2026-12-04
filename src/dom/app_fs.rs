@@ -191,7 +191,7 @@ impl FsHost {
         set(&o, "v", &JsValue::from_f64(1.0));
         set(&o, "pick", &JsValue::TRUE);
         set(&o, "watch", &JsValue::TRUE);
-        set(&o, "label", &JsValue::from_str(&t("files.place_my_files", &[])));
+        set(&o, "label", &JsValue::from_str(&t("files.place_hub", &[])));
         // §8: launched by Open with — the file rides in the offer.
         if let Some(item) = self.take_open() {
             set(&o, "open", &js_sys::Array::of1(&item));
@@ -699,7 +699,7 @@ impl FsHost {
         set_input(&self.ui.name, &name);
         let why = field(data, "why").and_then(|v| v.as_string()).unwrap_or_default();
         let app = self.source.app_name.clone();
-        let place = t("files.place_my_files", &[]);
+        let place = t("files.place_hub", &[]);
         util::set_text(
             &self.ui.title,
             &match kind {
@@ -746,7 +746,7 @@ impl FsHost {
         }
         let host = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            match person_files::ensure_root_folder(&host.dispatch, &t("files.place_my_files", &[])).await {
+            match person_files::ensure_root_folder(&host.dispatch, &t("files.place_hub", &[])).await {
                 Ok(id) => {
                     if let Some(p) = host.pick.borrow_mut().as_mut() {
                         if p.folder.is_none() {
@@ -793,7 +793,7 @@ impl FsHost {
             .into_iter()
             .map(|id| {
                 let label = if root.as_deref() == Some(id.as_str()) {
-                    t("files.place_my_files", &[])
+                    t("files.place_hub", &[])
                 } else {
                     self.folder(&id).map(|(_, l)| l).unwrap_or_else(|_| id.clone())
                 };
@@ -817,7 +817,7 @@ impl FsHost {
         };
         match &p.folder {
             None => {
-                util::set_text(&self.ui.place, &t("files.place_my_files", &[]));
+                util::set_text(&self.ui.place, &t("files.place_hub", &[]));
                 let folders = self.my_folders();
                 if folders.is_empty() {
                     util::append(&self.ui.list, &components::empty(&t("files.empty", &[])));
@@ -882,7 +882,7 @@ impl FsHost {
                 // names" beside a line promising "nothing else in My files".
                 util::set_text(
                     &self.ui.choose,
-                    &if at_root_top { t("appfs.choose_all", &[("place", &t("files.place_my_files", &[]))]) } else { t("appfs.choose_folder", &[]) },
+                    &if at_root_top { t("appfs.choose_all", &[("place", &t("files.place_hub", &[]))]) } else { t("appfs.choose_folder", &[]) },
                 );
                 show(&self.ui.save, p.kind == PickKind::Save);
                 show(&self.ui.name, p.kind == PickKind::Save);
