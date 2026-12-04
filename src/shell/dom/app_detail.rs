@@ -43,6 +43,9 @@ pub struct DetailView<'a> {
     /// operator: *"it's hard to share a direct link to an app"*. `None` when
     /// the page has no address to build it from.
     pub link: Option<String>,
+    /// ⭐ Offer *Remove from My apps*: this app is on the person's list only
+    /// because they ran it (`B-257`, `views::games::listed_only_as_ran`).
+    pub remove_from_list: bool,
     /// ⭐ **Installed or not, and what pressing does** (`B-81`, §2.5). `None`
     /// for an app that cannot be installed at all (the deployed shape has no
     /// release to pin).
@@ -135,6 +138,27 @@ pub fn render(container: &Element, ctx: &DomCtx, view: &DetailView) {
 
     if let Some(install) = &view.install {
         util::append(&wrap, &install_section(ctx, install));
+    }
+
+    // ⭐ `B-257`: an app on the list only because the person ran it can leave
+    // it. The record only — the publisher still has it, and saves stay.
+    if view.remove_from_list {
+        let row = util::create_element("div");
+        util::set_attr(&row, "style", theme::ROW_START);
+        let b = components::button_value(
+            ctx,
+            &crate::i18n::t("apps.remove_from_list", &[]),
+            ButtonKind::Secondary,
+            crate::shell::views::games::REMOVE_RAN_EVENT,
+            &d.selection,
+        );
+        util::set_attr(&b, "data-control", "remove-from-list");
+        util::append(&row, &b);
+        util::append(&wrap, &row);
+        let hint = util::create_element("div");
+        util::set_attr(&hint, "style", theme::HINT);
+        util::set_text(&hint, &crate::i18n::t("apps.remove_from_list_hint", &[]));
+        util::append(&wrap, &hint);
     }
 
     if let Some(link) = &view.link {

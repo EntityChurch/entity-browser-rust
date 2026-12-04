@@ -121,3 +121,11 @@ AGENTS.local.md
 /target-*/
 /.build.lock
 /.preview/
+
+# Signing keys and the VM run environment (meta `ROUTING-2026-11-28-c-entity-browser-rust-YOUR-GITIGNORE-WOULD-NOT-
+# STOP-A-SIGNING-KEY-AND-TOMORROW-IS-A-HEAVY-COMMIT-DAY`): one box holds an untracked `tools/run-env/` with a private
+# package-signing key in `.keys/`. A pattern is a control; "nobody typed git add" is a habit.
+/tools/run-env/
+.keys/
+*.pem
+*.key

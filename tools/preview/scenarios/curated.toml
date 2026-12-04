@@ -23,7 +23,9 @@ spa = true
 sites = "demo"
 apps = ["wordsmith", "slides", "spreadsheets"]
 surface = "chrome"
-register = ["media"]
+# `media` is listed for its APPS only (B-257 chunk 4): on My apps, and its sites are
+# not fetched at boot, so landing's Site Browser does not fill with media's sites.
+register_apps = ["media"]
 # B-134 inc. 2: a FIRST visit opens the landing's site; `?layout=tour` opens two
 # apps from two publishers. `tools/e2e/apps-sweep/layout_check.py` walks both.
 startup = "open=entity+ref://{peer:landing}/sites/demo"

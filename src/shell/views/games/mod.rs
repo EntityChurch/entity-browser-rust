@@ -109,10 +109,16 @@ pub const PUBLISHER_FILTER_EVENT: &str = "apps_publisher_filter";
 pub const TAKE_EVENT: &str = "apps_take";
 /// **Uninstall** the app the value names — the adoption record only (R8).
 pub const UNINSTALL_EVENT: &str = "apps_uninstall";
+/// *Remove from My apps* — an app listed only because the person ran it
+/// (`B-257`, [`crate::domain::apps::ran`]). Value: the app's selection key.
+pub const REMOVE_RAN_EVENT: &str = "apps_remove_ran";
 
 /// ⭐ **A keystroke in the Apps search box** (`B-146` §6). Value = the box's
 /// whole text. **Session-only**, like Files' search: what a person is looking
 /// for right now is navigation, not a structural choice a reload should keep.
+/// *Read more publishers* — the next chunk of the registry walk (`B-257`).
+/// Session-only: it asks again, and writes no view-state.
+pub const WALK_MORE_EVENT: &str = "apps_walk_more";
 pub const SEARCH_EVENT: &str = "apps_search";
 /// The search box's draft-tracked field id (`components::text_input`).
 pub const SEARCH_FIELD: &str = "apps-search";
@@ -844,7 +850,20 @@ pub fn scoped_app_sources(
     scope: &crate::domain::apps::sources::AppScope,
 ) -> Vec<(String, Option<String>)> {
     let rows = crate::domain::content_site::origins::list_origins_marked(peers, me);
-    crate::domain::apps::sources::sources_for_added(&rows, me, scope, &crate::domain::apps::added::set(peers, me))
+    // The walk is read only for the scope that shows it.
+    let walked = match scope {
+        crate::domain::apps::sources::AppScope::Registry => pinned_registry_id()
+            .map(|reg| crate::domain::apps::registry_walk::sources(peers, me, &reg))
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    crate::domain::apps::sources::sources_for_added(&rows, me, scope, &crate::domain::apps::added::set(peers, me), &walked)
+}
+
+/// The pinned registry's peer id — the one the walk is keyed by. `None` when
+/// nothing is pinned, and then there is no registry to search.
+pub fn pinned_registry_id() -> Option<String> {
+    crate::shell::session_config::pinned_registry().map(|(p, _)| p.peer_id)
 }
 
 /// Per-window view-state: which app is open (`""` = the grid) and which
@@ -1171,6 +1190,11 @@ impl FetchWhat {
 /// resolves through `window.apps`.
 pub const TYPE_NAME: &str = "Apps"; // i18n-ignore — stable type identifier, not UI text
 
+/// The once-per-open and in-flight key of the registry walk, in the same two
+/// sets every fetch here uses. One walk per window at a time.
+#[cfg(target_arch = "wasm32")]
+const WALK_KEY: &str = "registry-walk"; // i18n-ignore — a de-dup key
+
 /// Where every set's apps come from — the **cross product** of
 /// [`paths::APP_SETS`] and [`app_sources`], in set order then publisher order.
 ///
@@ -1185,6 +1209,7 @@ pub const TYPE_NAME: &str = "Apps"; // i18n-ignore — stable type identifier, n
 /// the §2 arm themselves (each documents how), so handing them the full product
 /// is what lets one list cover both shapes without this function knowing which
 /// shape anybody holds.
+#[cfg(test)]
 pub fn set_origins(peers: &Peers, me: &str) -> Vec<crate::domain::apps::launcher::SetOrigin> {
     scoped_set_origins(peers, me, &crate::domain::apps::sources::AppScope::Estate)
 }
@@ -1208,11 +1233,62 @@ pub fn scoped_set_origins(
         .collect()
 }
 
+/// ⭐ **The list for a scope, with the apps the person ran** (`B-257` chunk 2,
+/// [`crate::domain::apps::ran`]) — and the origins it was read from, which
+/// `refresh_catalogs` keeps current. On the person's own list an app they ran
+/// from a publisher they never added is listed **alone**: its publisher's
+/// catalog is read, and only the ran apps are kept (`B-79`: looking is not
+/// adopting). Browsing one publisher reads that catalog whole, as before.
+pub fn scoped_launcher(
+    peers: &Peers,
+    me: &str,
+    scope: &crate::domain::apps::sources::AppScope,
+) -> (Vec<crate::domain::apps::launcher::SetOrigin>, crate::domain::apps::launcher::Launcher) {
+    let mut origins = scoped_set_origins(peers, me, scope);
+    let mut launcher = crate::domain::apps::launcher::read_launcher(peers, me, &origins);
+    if scope.is_browsing() {
+        return (origins, launcher);
+    }
+    let ran = crate::domain::apps::ran::list(peers, me);
+    let mut extra: Vec<crate::domain::apps::launcher::SetOrigin> = Vec::new();
+    for r in &ran {
+        if origins.iter().chain(&extra).any(|o| o.apps_peer == r.publisher) {
+            continue;
+        }
+        // A publisher the person never added nor looked up, found by the
+        // registry walk: the walk knows where it is served.
+        let origin = crate::domain::content_site::origins::get_origin(peers, me, &r.publisher).or_else(|| {
+            pinned_registry_id()
+                .and_then(|reg| crate::domain::apps::registry_walk::origin_of(peers, me, &reg, &r.publisher))
+        });
+        for set in paths::APP_SETS {
+            extra.push(crate::domain::apps::launcher::SetOrigin { set, apps_peer: r.publisher.clone(), origin: origin.clone() });
+        }
+    }
+    if !extra.is_empty() {
+        let more = crate::domain::apps::launcher::read_launcher(peers, me, &extra);
+        launcher.apps.extend(more.apps.into_iter().filter(|a| crate::domain::apps::ran::has(&ran, &a.publisher, &a.id)));
+        launcher.notes.extend(more.notes);
+        origins.extend(extra);
+    }
+    (origins, launcher)
+}
+
+/// Whether `{publisher, id}` is on the person's own list ONLY because they ran
+/// it — the one case *Remove from My apps* is offered (`B-257`). An app whose
+/// publisher is the person, the deployment's or one they added is listed by
+/// its publisher, and taking out one app of a listed publisher is not built.
+pub fn listed_only_as_ran(peers: &Peers, me: &str, publisher: &str, id: &str) -> bool {
+    let estate = scoped_app_sources(peers, me, &crate::domain::apps::sources::AppScope::Estate);
+    !estate.iter().any(|(p, _)| p == publisher)
+        && crate::domain::apps::ran::has(&crate::domain::apps::ran::list(peers, me), publisher, id)
+}
+
 /// **The launcher's list, off whichever shape this profile holds** — the
 /// deployed per-set catalog, §2.4's per-publisher one, or both mid-cutover
 /// (`crate::domain::apps::launcher`, `B-62` increment 6b).
 pub fn resolve_launcher(peers: &Peers, me: &str) -> crate::domain::apps::launcher::Launcher {
-    let mut launcher = crate::domain::apps::launcher::read_launcher(peers, me, &set_origins(peers, me));
+    let (_, mut launcher) = scoped_launcher(peers, me, &crate::domain::apps::sources::AppScope::Estate);
     // An installed app runs the release the person took (`B-81`) — here too,
     // so *Open with* and a link run the same bytes the Apps window does.
     crate::domain::apps::adoption::pin_taken(&mut launcher, &crate::domain::apps::adoption::list(peers, me));
@@ -1319,6 +1395,13 @@ pub struct AppWindow {
     /// keys, by the next pick, which is how a person retries.
     #[cfg(target_arch = "wasm32")]
     gave_up: std::rc::Rc<std::cell::RefCell<std::collections::HashSet<String>>>,
+    /// Publishers whose §2.4 catalog this window asked for and the origin
+    /// answered **absent**. Only these are asked for the 0.10.0 per-set
+    /// catalogs (`B-130` item 3): asking every publisher for both shapes on the
+    /// first open cost two 404s per publisher on the new format, and each 404
+    /// reached the health check as a withheld catalog.
+    #[cfg(target_arch = "wasm32")]
+    no_app_catalog: std::rc::Rc<std::cell::RefCell<std::collections::HashSet<String>>>,
     /// The selected app's payload closure, read ahead of the render when its
     /// chunks are held but kept on disk (B-153 P2c). Held while the app is the
     /// selection; swept on the first render that does not ask for it.
@@ -1371,6 +1454,8 @@ impl AppWindow {
             refreshed: std::cell::RefCell::new(std::collections::HashSet::new()),
             #[cfg(target_arch = "wasm32")]
             gave_up: std::rc::Rc::new(std::cell::RefCell::new(std::collections::HashSet::new())),
+            #[cfg(target_arch = "wasm32")]
+            no_app_catalog: std::rc::Rc::new(std::cell::RefCell::new(std::collections::HashSet::new())),
             #[cfg(target_arch = "wasm32")]
             warm: crate::adapters::entity::writer_handle::WarmClosures::new(),
             // Start at the CURRENT generation, not zero: a window opened after
@@ -1900,7 +1985,25 @@ impl AppWindow {
         for app in &launcher.apps {
             *held.entry(app.publisher.clone()).or_default() += 1;
         }
-        crate::domain::apps::sources::source_rows_added(&rows, &self.peer_id, &held, &added)
+        let mut out = crate::domain::apps::sources::source_rows_added(&rows, &self.peer_id, &held, &added);
+        // `B-257`: an app the person opened from a publisher whose catalog is
+        // not on their list — counted where it is held, so a ran record whose
+        // catalog is gone counts nothing (the grid cannot show it either).
+        let ran = crate::domain::apps::ran::list(peers, &self.peer_id);
+        for row in out.iter_mut() {
+            use crate::domain::apps::sources::AppRoute;
+            if matches!(row.route, AppRoute::Mine | AppRoute::Deployment | AppRoute::Added) {
+                continue;
+            }
+            row.ran = launcher
+                .apps
+                .iter()
+                .filter(|a| a.publisher == row.publisher && crate::domain::apps::ran::has(&ran, &a.publisher, &a.id))
+                .map(|a| (&a.publisher, &a.id))
+                .collect::<std::collections::BTreeSet<_>>()
+                .len();
+        }
+        out
     }
 
     /// **One app's detail view** (`B-77`(2)) — resolve the release it pins, then
@@ -1986,6 +2089,8 @@ impl AppWindow {
                 detail: &detail,
                 back_label,
                 browsing: scope.is_browsing(),
+                remove_from_list: !scope.is_browsing()
+                    && listed_only_as_ran(peers, &self.peer_id, &app.publisher, &app.id),
                 // The Saves panel is this profile's own state — the same rule
                 // the grid's `saves_entry` follows.
                 offer_saves: !scope.is_browsing(),
@@ -2166,8 +2271,7 @@ impl AppWindow {
     /// [`crate::domain::apps::adoption::pin_taken`], so its pin is the listed release.
     fn listed_app(&self, peers: &Peers, selection: &str) -> Option<crate::domain::apps::launcher::LauncherApp> {
         let scope = crate::domain::apps::sources::AppScope::from_subject(&self.view_state(peers).subject);
-        let origins = scoped_set_origins(peers, &self.peer_id, &scope);
-        crate::domain::apps::launcher::read_launcher(peers, &self.peer_id, &origins).find(selection).cloned()
+        scoped_launcher(peers, &self.peer_id, &scope).1.find(selection).cloned()
     }
 
     /// Native builds have no async runtime for these WASM-only UI paths.
@@ -2230,6 +2334,8 @@ impl AppWindow {
         // has to be read before the spawn, not inside it.
         let artifact = what.artifact(apps_peer, set);
         let held = crate::domain::content_site::foreign_cache::held_hash(peers, &self.peer_id, &artifact);
+        let app_catalog_absent =
+            matches!(what, FetchWhat::ApplicationCatalog).then(|| self.no_app_catalog.clone());
         self.fetching.borrow_mut().insert(key.clone());
         let fetching = self.fetching.clone();
         // A clonable handle to THIS window's dirty flag. On a successful fetch we
@@ -2323,6 +2429,12 @@ impl AppWindow {
                                      retried; the publisher withheld it (recorded for Entity Doctor)"
                                 );
                             }
+                            // No §2.4 catalog here: the next render asks for
+                            // the 0.10.0 per-set ones (`refresh_catalogs`).
+                            if let Some(absent) = &app_catalog_absent {
+                                absent.borrow_mut().insert(apps_peer.clone());
+                                dirty.mark();
+                            }
                             break;
                         }
                         // **Incident B's exact line.** Give up loudly (D13)
@@ -2343,6 +2455,90 @@ impl AppWindow {
             }
             fetching.borrow_mut().remove(&key);
         });
+    }
+
+    /// ⭐ **One pass of the registry walk, once per window-open** (`B-257`
+    /// chunk 3, [`crate::domain::apps::registry_walk`]) — and again on *Read
+    /// more publishers*. It reads at most [`registry_walk::CHUNK`] names and
+    /// repaints the grid as each lands.
+    ///
+    /// ⚠ **In this scope the walk is the catalogs' currency trigger**, not
+    /// `refresh_catalogs`: a publisher's catalog is asked (pointer-first) when
+    /// its name is read, and its name is read again once the read is
+    /// [`registry_walk::STALE_AFTER_MS`] old. Asking every walked publisher on
+    /// every open is the cost the chunks exist to bound.
+    ///
+    /// [`registry_walk::CHUNK`]: crate::domain::apps::registry_walk::CHUNK
+    /// [`registry_walk::STALE_AFTER_MS`]: crate::domain::apps::registry_walk::STALE_AFTER_MS
+    #[cfg(target_arch = "wasm32")]
+    fn walk_registry(&self, peers: &Peers) {
+        use crate::domain::apps::registry_walk;
+        if self.fetching.borrow().contains(WALK_KEY) || !self.refreshed.borrow_mut().insert(WALK_KEY.to_string()) {
+            return;
+        }
+        let Some((pin, _)) = crate::shell::session_config::pinned_registry() else { return };
+        let Some(session) = crate::domain::content_site::session_cache::session_for(&pin.peer_id, &pin.origin) else {
+            tracing::warn!(registry = %pin.peer_id, "registry walk: the pin carries no key");
+            return;
+        };
+        let Some(writer) = peers.writer_handle_for(&self.peer_id) else { return };
+        let me = self.peer_id.clone();
+        let names = registry_walk::names(peers, &me, &pin.peer_id);
+        let reads = registry_walk::reads(peers, &me, &pin.peer_id);
+        // What I hold of every catalog a walked publisher or a route names —
+        // captured now, because nothing borrows `Peers` across the await.
+        let mut held = std::collections::BTreeMap::new();
+        let known = reads
+            .values()
+            .filter_map(|r| r.publisher.clone())
+            .chain(crate::domain::content_site::origins::list_origins_marked(peers, &me).into_iter().map(|(p, _, _)| p));
+        for p in known {
+            let art = crate::domain::content_site::foreign_cache::ForeignArtifact::ApplicationCatalog { peer: p.clone() };
+            held.insert(p, crate::domain::content_site::foreign_cache::held_hash(peers, &me, &art));
+        }
+        let pass = registry_walk::Pass {
+            me,
+            registry: pin.peer_id.clone(),
+            session,
+            names,
+            reads,
+            held,
+            writer,
+            policy: crate::domain::content_site::named_site::ResolverPolicy {
+                max_ttl_ms: crate::shell::session_config::active_resolver_ceiling_ms(),
+            },
+            now: now_ms(),
+            chunk: registry_walk::CHUNK,
+        };
+        self.fetching.borrow_mut().insert(WALK_KEY.to_string());
+        let fetching = self.fetching.clone();
+        let dirty = self.watch.flag();
+        let window_id = self.window_id;
+        wasm_bindgen_futures::spawn_local(async move {
+            let src = crate::shell::monitor::CountingSource::new(
+                crate::domain::content_site::http_poll::FetchBinSource,
+                crate::shell::monitor::window_note(Some(window_id)),
+            );
+            let n = registry_walk::run_pass(&src, pass, || dirty.mark()).await;
+            tracing::info!(read = n, "registry walk: pass done");
+            fetching.borrow_mut().remove(WALK_KEY);
+            dirty.mark();
+        });
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn walk_registry(&self, _peers: &Peers) {}
+
+    /// What the registry scope says about its walk ([`stage::walk_line`]).
+    #[cfg(target_arch = "wasm32")]
+    fn walk_line(&self, peers: &Peers) -> stage::WalkLine {
+        use crate::domain::apps::registry_walk;
+        let reading = self.fetching.borrow().contains(WALK_KEY);
+        let status = pinned_registry_id().and_then(|reg| {
+            registry_walk::names(peers, &self.peer_id, &reg)
+                .map(|names| registry_walk::status(&names, &registry_walk::reads(peers, &self.peer_id, &reg)))
+        });
+        stage::walk_line(status.as_ref(), reading)
     }
 
     /// Refresh every mutable pointer the launcher renders from, **once per
@@ -2384,6 +2580,14 @@ impl AppWindow {
                 .get_entity(&self.peer_id, &crate::domain::apps::catalog::catalog_path(&src.apps_peer))
                 .is_some()
             {
+                continue;
+            }
+            // ⭐ `B-130` item 3: and not until the §2.4 catalog was asked for
+            // and found absent. A publisher on the new format serves no per-set
+            // catalog, so asking for one in the same pass bought two 404s per
+            // publisher on every first open, each filed as withheld for the
+            // health check to report.
+            if !self.no_app_catalog.borrow().contains(&src.apps_peer) {
                 continue;
             }
             // `FetchWhat::key` derives the scope; this call site only has to
@@ -3329,6 +3533,13 @@ impl WindowView for AppWindow {
                 self.show_debug.set(!value.is_empty());
                 self.watch.mark_dirty();
             }
+            // The guard is once per window-open; a press is a person asking for
+            // the next chunk now, so it is dropped and the render walks again.
+            WALK_MORE_EVENT => {
+                #[cfg(target_arch = "wasm32")]
+                self.refreshed.borrow_mut().remove(WALK_KEY);
+                self.watch.mark_dirty();
+            }
             // -- view state: four fields, ONE entity --------------------------
             //
             // Each of these edits the same state entity, so each must carry the
@@ -3345,6 +3556,14 @@ impl WindowView for AppWindow {
                     let mut refreshed = self.refreshed.borrow_mut();
                     for key in self.gave_up.borrow_mut().drain() {
                         refreshed.remove(&key);
+                    }
+                }
+                // ⭐ `B-257`: opening an app is what puts it on the person's own
+                // list — recorded against the app the press names, in the scope
+                // it was pressed in (a browsed catalog included).
+                if event == SELECT_EVENT && !value.is_empty() {
+                    if let Some(app) = self.listed_app(peers, value) {
+                        crate::domain::apps::ran::record(peers, &self.peer_id, &app.publisher, &app.id, now_ms());
                     }
                 }
                 // ⛔ B-161: a state still being read is read awaited, and the
@@ -3398,6 +3617,21 @@ impl WindowView for AppWindow {
                     crate::domain::apps::adoption::remove(peers, &self.peer_id, &app.publisher, &app.id);
                     tracing::info!(publisher = %app.publisher, app = %app.id, "apps: uninstall — the record only; saves and files kept");
                 }
+                self.watch.mark_dirty();
+            }
+
+            REMOVE_RAN_EVENT => {
+                if let Some(app) = self.listed_app(peers, value) {
+                    crate::domain::apps::ran::remove(peers, &self.peer_id, &app.publisher, &app.id);
+                    tracing::info!(publisher = %app.publisher, app = %app.id, "apps: removed from my apps — the record only; saves and files kept");
+                }
+                // Back to the grid: the detail named an app the list no longer has.
+                let (event, value) = (DETAIL_EVENT.to_string(), String::new());
+                peers.rewrite_act(&self.peer_id, self.state_path(), move |now| {
+                    let mut st = now.map(AppViewState::from_entity).unwrap_or_default();
+                    st.apply_event(&event, &value);
+                    Some(st.to_entity())
+                });
                 self.watch.mark_dirty();
             }
 
@@ -3511,15 +3745,28 @@ impl WindowView for AppWindow {
                 ),
                 crate::i18n::t("apps.browse_empty", &[]),
             ),
+            // ⚠ *Apps from publishers in {registry}*, never *all apps*
+            // (`EXTENSION-REGISTRY` §6a.3a): the scope is the registry's.
+            crate::domain::apps::sources::AppScope::Registry => match pinned_registry_id() {
+                Some(reg) => (
+                    crate::i18n::t(
+                        "apps.registry_title",
+                        &[("registry", &publisher_label(peers, &self.peer_id, &reg))],
+                    ),
+                    crate::i18n::t("apps.registry_empty", &[]),
+                ),
+                None => (crate::i18n::t("apps.search_registry", &[]), crate::i18n::t("apps.no_registry", &[])),
+            },
         };
+        let walk_line = (scope == crate::domain::apps::sources::AppScope::Registry).then(|| self.walk_line(peers));
+        let registry_pinned = pinned_registry_id().is_some();
 
         // Where every set's apps come from, then the list itself — off
         // whichever shape this profile holds (`apps::launcher`, and the dated
         // dual read `A-106`). Reads route by `self.peer_id` (MY store, where
         // foreign content is cached) at the publisher's own paths; saves stay
         // under `self.peer_id`.
-        let origins = scoped_set_origins(peers, &self.peer_id, &scope);
-        let mut launcher = crate::domain::apps::launcher::read_launcher(peers, &self.peer_id, &origins);
+        let (origins, mut launcher) = scoped_launcher(peers, &self.peer_id, &scope);
         // ⭐ **An installed app runs the release the person took** (`B-81`),
         // and `listed` keeps what the catalog lists now, for the update check.
         let listed =
@@ -3548,7 +3795,11 @@ impl WindowView for AppWindow {
         // window-open even when a cached copy already renders — see
         // `refresh_catalogs` for which shape is asked and why one of them is
         // conditional.
-        self.refresh_catalogs(peers, &origins);
+        if scope == crate::domain::apps::sources::AppScope::Registry {
+            self.walk_registry(peers);
+        } else {
+            self.refresh_catalogs(peers, &origins);
+        }
 
         // An entry the read could not use is not silent: it is one app's
         // problem and the other cards still render, so the launcher logs which
@@ -3629,11 +3880,11 @@ impl WindowView for AppWindow {
                 self.show_debug.get(),
             );
             let mut chips = category::chips_for(
-                cards.iter().zip(&narrowing.listed).filter(|(_, l)| **l).map(|(c, _)| (c.set, c.chip_category())),
+                cards.iter().zip(&narrowing.listed).filter(|(_, l)| **l).map(|(c, _)| c.chip_entry()),
             );
             category::recount(
                 &mut chips,
-                cards.iter().zip(&narrowing.matches).filter(|(_, m)| **m).map(|(c, _)| (c.set, c.chip_category())),
+                cards.iter().zip(&narrowing.matches).filter(|(_, m)| **m).map(|(c, _)| c.chip_entry()),
             );
             let any_listed = narrowing.listed.iter().any(|l| *l);
             let cards: Vec<_> =
@@ -3649,10 +3900,10 @@ impl WindowView for AppWindow {
                     filter: &view.filter,
                     // ⭐ Every affordance around the cards, from ONE fact:
                     // which launcher this is (`stage::launcher_chrome`).
-                    chrome: stage::launcher_chrome(if scope.is_browsing() {
-                        stage::LauncherKind::Browsing
-                    } else {
-                        stage::LauncherKind::OwnList
+                    chrome: stage::launcher_chrome(match scope {
+                        crate::domain::apps::sources::AppScope::Estate => stage::LauncherKind::OwnList,
+                        crate::domain::apps::sources::AppScope::Publisher(_) => stage::LauncherKind::Browsing,
+                        crate::domain::apps::sources::AppScope::Registry => stage::LauncherKind::Registry,
                     }),
                     title: &grid_title,
                     empty_msg,
@@ -3671,6 +3922,8 @@ impl WindowView for AppWindow {
                         shown: self.show_debug.get(),
                         count: narrowing.debug,
                     }),
+                    registry_pinned,
+                    walk: walk_line.clone(),
                 },
             );
         };
@@ -4399,7 +4652,7 @@ mod tests {
         // …and the chips fold those into the coarse row, counts included.
         let chips =
             category::chips_for(launcher.apps.iter().map(|a| (a.set, a.category.as_deref())));
-        let keys: Vec<&str> = chips.iter().map(|c| c.key).collect();
+        let keys: Vec<&str> = chips.iter().map(|c| c.key.as_str()).collect();
         assert_eq!(
             keys,
             vec![category::ALL, category::GAMES, category::TOOLS, category::OTHER],
@@ -4925,5 +5178,56 @@ mod tests {
                 "set {set} seeded"
             );
         }
+    }
+
+    /// ⭐ `B-257` chunk 2: **running an app from a publisher the person never
+    /// added lists THAT app, not the catalog** (`B-79`: looking is not
+    /// adopting), and *Remove from My apps* takes it out again. An app of a
+    /// publisher already on the list is listed by its publisher, so it is not
+    /// offered for removal.
+    #[tokio::test]
+    async fn a_ran_app_is_listed_alone_and_removing_it_takes_only_it() {
+        use crate::domain::apps::format::{AppBundle, AppCatalog as DeployedCatalog, AppEntry};
+        use crate::domain::apps::sources::AppScope;
+        let peers = Peers::new_direct();
+        let me = peers.primary_peer_id().to_string();
+        // A real peer id: the store refuses a write under a path that names no peer.
+        let stranger = Peers::new_direct().primary_peer_id().to_string();
+        let stranger = stranger.as_str();
+        let entry = |id: &str| AppEntry { id: id.into(), name: id.into(), ..Default::default() };
+        // A stranger's catalog, cached in MY tree at THEIR paths, as a browse leaves it.
+        let catalog = DeployedCatalog { entries: vec![entry("chess"), entry("go"), entry("war")] };
+        for e in &catalog.entries {
+            peers.seed_write(&me, paths::bundle_path(stranger, paths::APPS_SET, &e.id), AppBundle::new("<!doctype html>").to_entity());
+        }
+        peers.seed_write(&me, paths::catalog_path(stranger, paths::APPS_SET), catalog.to_entity());
+        crate::domain::content_site::origins::set_origin(&peers, &me, stranger, "http://stranger.example");
+
+        let ids = |l: &crate::domain::apps::launcher::Launcher| {
+            l.apps.iter().filter(|a| a.publisher == stranger).map(|a| a.id.clone()).collect::<Vec<_>>()
+        };
+        let (_, before) = scoped_launcher(&peers, &me, &AppScope::Estate);
+        assert!(ids(&before).is_empty(), "looked up, never run: nothing of theirs is listed");
+        let (_, browsing) = scoped_launcher(&peers, &me, &AppScope::Publisher(stranger.into()));
+        assert_eq!(ids(&browsing).len(), 3, "browsing reads the whole catalog");
+
+        crate::domain::apps::ran::record(&peers, &me, stranger, "go", 1);
+        let (origins, after) = scoped_launcher(&peers, &me, &AppScope::Estate);
+        assert_eq!(ids(&after), vec!["go".to_string()], "the ran app, and only it");
+        assert!(
+            origins.iter().any(|o| o.apps_peer == stranger && o.origin.as_deref() == Some("http://stranger.example")),
+            "its catalog is kept current from its address: {origins:?}"
+        );
+        assert!(listed_only_as_ran(&peers, &me, stranger, "go"));
+        assert!(!listed_only_as_ran(&peers, &me, stranger, "war"), "never ran");
+
+        // Added publisher: the app is listed by its publisher, not offered for removal.
+        crate::domain::apps::added::add(&peers, &me, stranger, 2, None);
+        assert!(!listed_only_as_ran(&peers, &me, stranger, "go"));
+        crate::domain::apps::added::remove(&peers, &me, stranger);
+
+        crate::domain::apps::ran::remove(&peers, &me, stranger, "go");
+        let (_, removed) = scoped_launcher(&peers, &me, &AppScope::Estate);
+        assert!(ids(&removed).is_empty(), "removed from My apps");
     }
 }

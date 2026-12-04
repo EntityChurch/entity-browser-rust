@@ -3043,7 +3043,7 @@ GATHER_STAGED_FLAG = $(foreach g,$(GATHER),--gather=$(call gather_peer,$(g))@$(G
 #   PUBLISH_LIVE_FLAG  `--live=$(LIVE)` only when LIVE is set; site-serve always passes
 #                   it, because an EMPTY --live= is its relative "open in live" banner
 PUBLISH_LIVE_FLAG = $(if $(LIVE),--live=$(LIVE),)
-PUBLISH_FLAGS = $(if $(PLAN),--plan,) $(if $(VERIFY),--verify,) $(SITE_ARM_FLAG) $(APPS_STAGED_FLAG) $(FEED_STAGED_FLAG) $(GATHER_STAGED_FLAG) $(if $(PREFIX),--prefix=$(PREFIX),) $(PUBLISH_LIVE_FLAG) $(if $(HTML_ONLY),--html-only,) $(if $(filter-out 0,$(DEPLOY_CONFIG)),--deployment-config,) $(if $(REGISTRY_PIN),--registry-pin=$(REGISTRY_PIN),) $(REGISTER_ORIGIN_FLAGS) $(SUPERSEDE_FLAGS) $(if $(ALLOW_OUT_OF_SET_LINKS),--allow-out-of-set-links,) $(if $(SURFACE),--surface=$(SURFACE),) $(if $(WINDOW_TYPE),--window-type=$(WINDOW_TYPE),) $(if $(WINDOW_TARGET),--window-target=$(WINDOW_TARGET),) $(if $(LOCKED),--locked,) $(if $(CONFIG_SITE),--config-site=$(CONFIG_SITE),) $(if $(SET_HOME),--set-home,) $(if $(IDENTITY_SEED),--identity-seed=$(IDENTITY_SEED),) $(if $(DEMO_IDENTITY),--demo-identity,) $(if $(PUBLISHED_AT),--published-at=$(PUBLISHED_AT),)
+PUBLISH_FLAGS = $(if $(PLAN),--plan,) $(if $(VERIFY),--verify,) $(SITE_ARM_FLAG) $(APPS_STAGED_FLAG) $(FEED_STAGED_FLAG) $(GATHER_STAGED_FLAG) $(if $(PREFIX),--prefix=$(PREFIX),) $(PUBLISH_LIVE_FLAG) $(if $(HTML_ONLY),--html-only,) $(if $(filter-out 0,$(DEPLOY_CONFIG)),--deployment-config,) $(if $(REGISTRY_PIN),--registry-pin=$(REGISTRY_PIN),) $(REGISTER_ORIGIN_FLAGS) $(REGISTER_APPS_ORIGIN_FLAGS) $(SUPERSEDE_FLAGS) $(if $(ALLOW_OUT_OF_SET_LINKS),--allow-out-of-set-links,) $(if $(SURFACE),--surface=$(SURFACE),) $(if $(WINDOW_TYPE),--window-type=$(WINDOW_TYPE),) $(if $(WINDOW_TARGET),--window-target=$(WINDOW_TARGET),) $(if $(LOCKED),--locked,) $(if $(CONFIG_SITE),--config-site=$(CONFIG_SITE),) $(if $(SET_HOME),--set-home,) $(if $(IDENTITY_SEED),--identity-seed=$(IDENTITY_SEED),) $(if $(DEMO_IDENTITY),--demo-identity,) $(if $(PUBLISHED_AT),--published-at=$(PUBLISHED_AT),)
 # SUPERSEDE="OLD=NEW OLD2=NEW2" → --supersede=… each (it had no make knob at all).
 SUPERSEDE_FLAGS = $(foreach x,$(SUPERSEDE),--supersede=$(x))
 _tauri-bundle: DEPLOY_CONFIG := 1
@@ -3400,6 +3400,13 @@ REGISTRY_PIN ?=
 # config at all.
 REGISTER_ORIGINS ?=
 REGISTER_ORIGIN_FLAGS = $(foreach o,$(REGISTER_ORIGINS),--register-origin=$(o))
+# REGISTER_APPS_ORIGINS=<PEER@ORIGIN> [<PEER@ORIGIN> …] — the same registration,
+# for a publisher this domain lists for its APPS only: on My apps, and its sites
+# are not fetched at boot, so they do not fill this domain's Site Browser
+# (`apps_only` in /entity-deployment.json, B-257 chunk 4). A peer may be in one
+# of the two lists, not both. Needs DEPLOY_CONFIG=1, like REGISTER_ORIGINS.
+REGISTER_APPS_ORIGINS ?=
+REGISTER_APPS_ORIGIN_FLAGS = $(foreach o,$(REGISTER_APPS_ORIGINS),--register-apps-origin=$(o))
 # An out-of-set `site:`/`entity://` link — one naming a target OUTSIDE this
 # export set — is a publish FAILURE. Such a link is resolved against THIS peer
 # and ships a 404 (measured on production; the projection href carries no host

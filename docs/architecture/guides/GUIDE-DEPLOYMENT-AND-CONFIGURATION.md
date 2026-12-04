@@ -186,6 +186,7 @@ what it names and inherits the rest. Unknown keys are ignored.
 | `startup` | `[{ "open": target } \| { "layout": name }, …]` | **What a visitor's first visit opens**, in order, after the surface — the same steps a `?open=` / `?layout=` link takes (see [§9](#9-gotchas--escape-hatches-read-before-shipping)). First visit only: a returning visitor's own windows win. Set with `publish --startup='open=app:<id>&layout=<name>'`. A step this build does not know is skipped. |
 | `layouts` | `{ name: [steps] }` | **Named step lists** that `?layout=<name>`, a `startup` step, or another layout applies (names `[a-z0-9-]`). Read on every visit, so editing one changes what the next link opens. Set with `publish --layout=<name>='open=…&open=…'` (repeatable); merged by name. |
 | `superseded` | `{ retiredPeerId: replacementPeerId }` | **Which of your peers was replaced by which** — see [§3.3](#33-declaring-that-a-peer-was-replaced). Set it with `publish --supersede=OLD=NEW`; you do not need it for the peer named in `home_site`. |
+| `apps_only` | `[peerId, …]` | **Publishers in `origins` this domain lists for their apps only.** Their apps are on *My apps*; their **sites are not fetched at startup**, so they do not fill this domain's Site Browser. A peer not in `origins` means nothing. Set it with `publish --register-apps-origin=PEER@ORIGIN` (`REGISTER_APPS_ORIGINS=` for `make site`); registering the peer again with `--register-origin` takes it off. Older builds ignore the key and load those sites as before. |
 
 ### 3.2 Precedence (highest wins)
 
@@ -203,7 +204,7 @@ table above mixes them, so this is the distinction to hold on to:
 | | Fields | When a visitor picks up a change |
 |---|---|---|
 | **Posture** — what the app *is* for this audience | `surface`, `window_type`, `site_mode`, `fast_paint`, `peer_creation_enabled` | **First visit only.** A browser that has already booted here keeps what it first saw. |
-| **Routing** — where the content *is* | `home_site`, `origins`, `superseded`, `name_registry_pin`, and the resolver TTL | **Every visit** that can reach this file. |
+| **Routing** — where the content *is* | `home_site`, `origins`, `apps_only`, `superseded`, `name_registry_pin`, and the resolver TTL | **Every visit** that can reach this file. |
 
 The split is deliberate. Moving a publisher, a CDN or an identity has to reach
 people who already visited, or a correct publish never arrives. Changing what

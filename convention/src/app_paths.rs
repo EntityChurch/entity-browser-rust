@@ -231,6 +231,48 @@ pub fn app_source_path(app_id: &str, peer_id: &str, publisher: &str) -> String {
     format!("{}{}", app_sources_prefix(app_id, peer_id), publisher)
 }
 
+/// Prefix for the apps a person **ran** (`B-257`): one record per app, keyed
+/// by R12's `{id}-{h}`. e.g. `"/{pid}/app/entity-browser/app-ran/"`
+///
+/// ⚠ Host-private, for [`app_sources_prefix`]'s reason. Running an app from a
+/// publisher the person never added is what puts **that one app** in their
+/// list — the operator, 2026-12-02: *"that would be enough of a signal to put
+/// it in."*
+pub fn app_ran_prefix(app_id: &str, peer_id: &str) -> String {
+    format!("/{}/app/{}/app-ran/", peer_id, app_id)
+}
+
+/// One ran app, keyed by its R12 state key `{id}-{h}`.
+pub fn app_ran_path(app_id: &str, peer_id: &str, state_key: &str) -> String {
+    format!("{}{}", app_ran_prefix(app_id, peer_id), state_key)
+}
+
+/// Prefix for **one registry's walk** (`B-257` chunk 3): which of the names a
+/// pinned registry binds publish apps, read a few at a time. e.g.
+/// `"/{pid}/app/entity-browser/registry-walk/{registry}/"`
+///
+/// ⚠ Cache class, host-private: every record under it is re-derivable from the
+/// registry's signed root and the publishers' own, and is re-read when stale.
+/// Keyed by the registry's peer id, so a second pin walks into its own prefix.
+fn registry_walk_prefix(app_id: &str, peer_id: &str, registry: &str) -> String {
+    format!("/{}/app/{}/registry-walk/{}/", peer_id, app_id, registry)
+}
+
+/// The registry's name listing, as last enumerated.
+pub fn registry_walk_names_path(app_id: &str, peer_id: &str, registry: &str) -> String {
+    format!("{}names", registry_walk_prefix(app_id, peer_id, registry))
+}
+
+/// Prefix for what each name was found to carry, one record per name.
+pub fn registry_walk_reads_prefix(app_id: &str, peer_id: &str, registry: &str) -> String {
+    format!("{}read/", registry_walk_prefix(app_id, peer_id, registry))
+}
+
+/// What one name was found to carry.
+pub fn registry_walk_read_path(app_id: &str, peer_id: &str, registry: &str, name: &str) -> String {
+    format!("{}{}", registry_walk_reads_prefix(app_id, peer_id, registry), name)
+}
+
 /// Prefix for the **gatherer** registry — peers this profile will read OTHER
 /// authors through (`APP-CONVENTION-FEED` §6). e.g.
 /// `"/{pid}/app/entity-browser/feed-gatherers/"`

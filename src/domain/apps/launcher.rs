@@ -192,6 +192,12 @@ impl LauncherApp {
     pub fn chip_category(&self) -> Option<&str> {
         crate::domain::apps::facets::category_of(&self.tags, self.category.as_deref())
     }
+
+    /// What the chip row reads off this app (`B-257`: its tags too).
+    #[cfg(test)]
+    pub fn chip_entry(&self) -> crate::domain::apps::category::Entry<'_> {
+        crate::domain::apps::category::Entry { set: self.set, category: self.chip_category(), tags: &self.tags }
+    }
 }
 
 impl LauncherApp {

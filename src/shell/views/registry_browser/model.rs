@@ -34,10 +34,9 @@ use super::output::{
 };
 use crate::adapters::entity::peers::Peers;
 
-/// The trie prefix a registry publishes its by-name index under. The trie's key
-/// set under this prefix **is** the name set (`EXTENSION-TREE` §3.1: a leaf is
-/// `[key, value_hash]`).
-const BY_NAME_PREFIX: &str = "system/registry/binding/by-name/";
+/// The trie prefix a registry publishes its by-name index under — one
+/// definition, shared with the Apps window's registry walk.
+use crate::domain::apps::registry_walk::BY_NAME_PREFIX;
 
 pub struct RegistryBrowserModel {
     listing: Rc<RefCell<Phase<NameListing>>>,

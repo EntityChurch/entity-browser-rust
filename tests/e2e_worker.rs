@@ -7468,6 +7468,10 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
     phase_gate!(client, "6");
     // -- Phase 6: Knowledge Base save → back → click round-trip --------
     //
+    // Opened through the Shell: it left the menu (`B-256`), so Phase 2's
+    // palette discovery no longer opens it.
+    let _ = shell_submit(&client, "open Knowledge Base", 800).await?;
+    //
     // Exercises the real user flow:
     //   1. Locate the Knowledge Base window section.
     //   2. Click "+ New article".
@@ -10314,33 +10318,11 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
             .join("\n---\n")
     );
 
-    // Spawn the KB window via the palette. After reload, no windows
-    // are auto-restored — we click the same spawn button Phase 2 uses.
-    let kb_respawn = client
-        .execute(
-            r#"
-            const layer = document.getElementById('dom-layer');
-            if (!layer) return 'no-dom-layer';
-            const root = layer.shadowRoot || layer;
-            const btns = root.querySelectorAll('button.spawn-btn');
-            for (const b of btns) {
-                if (b.textContent.trim() === '+ Knowledge Base') {
-                    b.click();
-                    return 'clicked';
-                }
-            }
-            return `no-match-of-${btns.length}-buttons`;
-            "#,
-            vec![],
-        )
-        .await?;
-    let kb_respawn_status = kb_respawn.as_str().unwrap_or("non-string");
-    println!("  post-reload kb spawn:  {kb_respawn_status}");
-    assert_eq!(
-        kb_respawn_status, "clicked",
-        "Could not respawn Knowledge Base window after reload. Palette \
-         may not have rendered yet, or the spawn button label changed."
-    );
+    // Respawn the KB window. After reload, no windows are auto-restored;
+    // it left the menu (`B-256`), so a Shell is opened from the palette and
+    // KB through the Shell's `open`.
+    spawn_window_labeled(&client, "+ Shell").await?;
+    let _ = shell_submit(&client, "open Knowledge Base", 800).await?;
     // Polled below, not `sleep(1200)` and one read (2026-11-23). Polled, the article appears 1.2-1.6 s
     // after the spawn on both sides of the start() move (1236-1366 ms before, 1316-1602 after), so a
     // fixed 1200 ms raced it: 0 of 4 red before the move, 3 of 5 after (the GOTCHAS shape). The elapsed
@@ -19214,7 +19196,8 @@ async fn window_restore_scenario(
         );
 
         // -- Session 1: open three windows ---------------------------------
-        for want in ["+ Shell", "+ Entity Tree", "+ Knowledge Base"] {
+        // Knowledge Base was the third until it left the menu (`B-256`).
+        for want in ["+ Shell", "+ Entity Tree", "+ Event Log"] {
             spawn_window_labeled(&client, want).await?;
         }
         tokio::time::sleep(Duration::from_millis(1200)).await;
@@ -23227,9 +23210,10 @@ async fn an_app_on_both_file_contracts_exports_by_choice_and_asks_through_the_pi
             const btn = sec && sec.querySelector('[data-field="app-file-send"]');
             const row = pk && pk.querySelector('[data-fs-row="file"][data-fs-value="probe.txt"]');
             return {{ open, device: shown('app-fs-device'), deviceText: open ? pk.querySelector('[data-field="app-fs-device"]').textContent : null,
-                      raised: !!(btn && btn.classList.contains('gm-file-requested')), row: !!row }};
+                      button: !!btn, raised: !!(btn && btn.classList.contains('gm-file-requested')), row: !!row }};
         "#), ASYNC_ROUND_TRIP_BUDGET, |v| v["row"].as_bool() == Some(true)).await?;
     println!("  x-request-file: {asked}");
+    assert_eq!(asked["button"].as_bool(), Some(false), "an app offered x-fs still has a Send a file button in its bar (B-255): {asked}");
     assert_eq!(asked["open"].as_bool(), Some(true), "x-request-file did not open the host's picker (B-242): {asked}");
     assert_eq!(asked["raised"].as_bool(), Some(false), "x-request-file still lights up Send a file: {asked}");
     assert_eq!(asked["device"].as_bool(), Some(true), "the picker has no From this device… for a request: {asked}");

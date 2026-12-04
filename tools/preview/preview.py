@@ -73,7 +73,7 @@ LIVE_CHECKS = {
 }
 REGISTRY_KEYS = {"seed", "served_by", "ttl_days"}
 ORIGIN_KEYS = {"id", "seed", "names", "spa", "sites", "apps", "deployment", "surface",
-               "register", "set_home", "builds_keep", "startup", "layouts"}
+               "register", "register_apps", "set_home", "builds_keep", "startup", "layouts"}
 
 
 def live_checks(live):
@@ -122,6 +122,13 @@ def load(path):
         for r in o.get("register", []):
             if r != "*" and r not in ids:
                 die(f"{path}: origin {o['id']}: register names unknown origin {r!r}")
+        # `register_apps` (B-257 chunk 4): listed for its apps only. No `*`, and
+        # never also in `register` — the emitter refuses that, so refuse it here.
+        for r in o.get("register_apps", []):
+            if r not in ids:
+                die(f"{path}: origin {o['id']}: register_apps names unknown origin {r!r}")
+            if r in o.get("register", []) or "*" in o.get("register", []):
+                die(f"{path}: origin {o['id']}: {r!r} is in register and register_apps")
     live = sc.get("live")
     if live is not None:
         if set(live) - LIVE_KEYS:
@@ -288,6 +295,8 @@ def build(scenario_path, out, spa):
             others = [x["id"] for x in origins if x["id"] != oid] if "*" in regs else regs
             for r in others:
                 args.append(f"--register-origin={peer[r]}@{url[r]}")
+            for r in o.get("register_apps", []):
+                args.append(f"--register-apps-origin={peer[r]}@{url[r]}")
             if o.get("set_home"):
                 args.append("--set-home")
             # The link vocabulary's document carriers (B-134 inc. 2), spelled as
@@ -309,9 +318,10 @@ def build(scenario_path, out, spa):
                                 "names": o.get("names", []), "spa": bool(o.get("spa")),
                                 "deployment": bool(deployment), "apps": o.get("apps", []),
                                 "builds": bool(o.get("builds_keep")),
-                                "registered": len(o.get("register", [])) and
+                                "registered": (len(o.get("register", [])) and
                                 (len(origins) - 1 if "*" in o.get("register", []) else
-                                 len(o.get("register", []))),
+                                 len(o.get("register", [])))) + len(o.get("register_apps", [])),
+                                "apps_only": len(o.get("register_apps", [])),
                                 "pin": pin if deployment else None})
         print(f"  origin {oid:<12} {url[oid]:<24} peer {peer[oid][:16]}…")
 
@@ -386,6 +396,9 @@ def check(out):
             if o["registered"]:
                 expect(len(doc.get("origins", {})) >= o["registered"],
                        f"registers the {o['registered']} other origin(s) declared")
+            if o.get("apps_only"):
+                expect(len(doc.get("apps_only", [])) == o["apps_only"],
+                       f"lists {o['apps_only']} origin(s) for their apps only")
         if o["builds"]:
             try:
                 st, _, body = get(o["url"] + "/builds.json")

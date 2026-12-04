@@ -96,6 +96,9 @@ pub enum LauncherKind {
     /// The Apps window showing a publisher's catalog
     /// ([`crate::domain::apps::sources::AppScope::Publisher`]).
     Browsing,
+    /// The Apps window showing every publisher the registry walk found
+    /// ([`crate::domain::apps::sources::AppScope::Registry`]). A browse, wider.
+    Registry,
     /// The Entity Native launcher — built-in programs, this build's own.
     BuiltIn,
 }
@@ -115,29 +118,87 @@ pub struct LauncherChrome {
     pub details: bool,
     /// The way back to the person's own list. Only when we are not on it.
     pub back_to_own: bool,
+    /// The way into *Search the registry*. Only from the person's own list —
+    /// and drawn only where a registry is pinned, which the grid is told.
+    pub registry: bool,
 }
 
 /// Resolve what a launcher grid offers.
 pub fn launcher_chrome(kind: LauncherKind) -> LauncherChrome {
     match kind {
         LauncherKind::OwnList => {
-            LauncherChrome { saves: true, sources: true, details: true, back_to_own: false }
+            LauncherChrome { saves: true, sources: true, details: true, back_to_own: false, registry: true }
         }
-        LauncherKind::Browsing => {
-            LauncherChrome { saves: false, sources: false, details: true, back_to_own: true }
+        LauncherKind::Browsing | LauncherKind::Registry => {
+            LauncherChrome { saves: false, sources: false, details: true, back_to_own: true, registry: false }
         }
         // A built-in program has no publisher, no origin, no route and no
         // release — every row of a detail view would read *not declared*,
         // which is a worse answer than not asking.
         LauncherKind::BuiltIn => {
-            LauncherChrome { saves: false, sources: false, details: false, back_to_own: false }
+            LauncherChrome { saves: false, sources: false, details: false, back_to_own: false, registry: false }
         }
     }
+}
+
+/// What the registry scope says about its walk (`B-257` chunk 3), worded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WalkLine {
+    pub lines: Vec<String>,
+    /// Names are left to read and no pass is running: offer the next chunk.
+    pub more: bool,
+}
+
+/// ⭐ **The registry scope's lines, from the walk's [`Status`] alone** — so
+/// what it counts is what the grid's publishers come from (AP83). `None` is
+/// *nothing listed yet* (no pin, or the first pass has not landed).
+///
+/// [`Status`]: crate::domain::apps::registry_walk::Status
+pub fn walk_line(status: Option<&crate::domain::apps::registry_walk::Status>, reading: bool) -> WalkLine {
+    let mut lines = vec![crate::i18n::t("apps.registry_note", &[])];
+    let mut more = false;
+    if let Some(st) = status {
+        lines.push(crate::i18n::t(
+            "apps.walk_read",
+            &[
+                ("read", &st.read.to_string()),
+                ("names", &st.names.to_string()),
+                ("publishers", &st.publishers_with_apps.to_string()),
+            ],
+        ));
+        if st.not_read() > 0 {
+            lines.push(crate::i18n::t("apps.walk_unread", &[("count", &st.not_read().to_string())]));
+            more = true;
+        }
+        if !st.listing_complete {
+            lines.push(crate::i18n::t("apps.walk_partial", &[]));
+        }
+    }
+    if reading {
+        lines.push(crate::i18n::t("apps.walk_reading", &[]));
+    }
+    WalkLine { lines, more: more && !reading }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// *Read more* is offered exactly when names are unread and no pass runs —
+    /// never a button that would start a second walk over the first.
+    #[test]
+    fn read_more_is_offered_only_with_names_left_and_no_pass_running() {
+        use crate::domain::apps::registry_walk::Status;
+        let left = Status { names: 12, read: 8, publishers_with_apps: 3, listing_complete: true };
+        let done = Status { read: 12, ..left.clone() };
+        assert!(walk_line(Some(&left), false).more);
+        assert!(!walk_line(Some(&left), true).more, "a pass is running");
+        assert!(!walk_line(Some(&done), false).more, "nothing left");
+        assert!(!walk_line(None, false).more, "nothing listed yet");
+        let partial = Status { listing_complete: false, ..done };
+        assert_eq!(walk_line(Some(&partial), false).lines.len(), 3, "the cut-short line is said");
+        assert_eq!(walk_line(Some(&left), true).lines.len(), 4, "note, counts, unread, reading");
+    }
 
     /// ⛔⛔ **The defect this enum was written for**: the accounting view was
     /// reachable from inside a publisher's catalog, because the flag that
@@ -157,11 +218,22 @@ mod tests {
         let builtin = launcher_chrome(LauncherKind::BuiltIn);
         assert_eq!(
             builtin,
-            LauncherChrome { saves: false, sources: false, details: false, back_to_own: false }
+            LauncherChrome { saves: false, sources: false, details: false, back_to_own: false, registry: false }
         );
     }
 
     /// The way back exists exactly where there is somewhere to go back to.
+    /// The registry scope is a browse: the person's own panels are not in it,
+    /// the way back is, and *Search the registry* is offered only from home.
+    #[test]
+    fn the_registry_scope_is_a_browse_and_is_entered_only_from_the_own_list() {
+        assert_eq!(launcher_chrome(LauncherKind::Registry), launcher_chrome(LauncherKind::Browsing));
+        assert!(launcher_chrome(LauncherKind::OwnList).registry);
+        assert!(!launcher_chrome(LauncherKind::Registry).registry);
+        assert!(!launcher_chrome(LauncherKind::Browsing).registry);
+        assert!(!launcher_chrome(LauncherKind::BuiltIn).registry);
+    }
+
     #[test]
     fn the_way_back_exists_only_off_the_persons_own_list() {
         assert!(launcher_chrome(LauncherKind::Browsing).back_to_own);

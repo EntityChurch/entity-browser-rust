@@ -1286,6 +1286,7 @@ impl EntityApp {
                         &system_pid,
                         target_peer,
                         &resolved,
+                        dc.apps_only.contains(target_peer),
                         SEED_TIMEOUT_MS,
                     )
                     .await
@@ -1355,10 +1356,18 @@ impl EntityApp {
                 // on FIRST paint instead of only after a manual navigate. The
                 // origin registration above records *where* a peer is; this
                 // enumerates *what* it hosts (fire-and-forget; manifest-pinned).
+                //
+                // ⭐ Except a publisher the document lists for its APPS only
+                // (`apps_only`, `B-257` chunk 4): it is registered above and on
+                // My apps, and its sites are not this domain's to show.
                 crate::domain::content_site::discovery::warm_peer_sites(
                     &self.peer_manager,
                     &system_pid,
-                    warm_targets,
+                    crate::domain::content_site::origins::site_warm_targets(
+                        &self.peer_manager,
+                        &system_pid,
+                        warm_targets,
+                    ),
                 );
             }
             // Make the origin writers reach every reader. Both production

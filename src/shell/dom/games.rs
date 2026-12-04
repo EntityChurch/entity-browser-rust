@@ -198,6 +198,11 @@ impl GridCard {
     pub fn chip_category(&self) -> Option<&str> {
         crate::domain::apps::facets::category_of(&self.tags, self.category.as_deref())
     }
+
+    /// What the chip row reads off this app (`B-257`: its tags too).
+    pub fn chip_entry(&self) -> crate::domain::apps::category::Entry<'_> {
+        crate::domain::apps::category::Entry { set: self.set, category: self.chip_category(), tags: &self.tags }
+    }
 }
 
 /// ⭐ **The search box over the grid** (`B-146` §6) — what it holds. Its
@@ -271,6 +276,12 @@ pub struct GridView<'a> {
     pub search: Option<SearchBox<'a>>,
     /// The debug-apps toggle; `None` when the population holds none.
     pub debug: Option<DebugToggle>,
+    /// A registry is pinned, so *Search the registry* can be offered — where
+    /// `chrome.registry` says this launcher offers it at all.
+    pub registry_pinned: bool,
+    /// In the registry scope: what the walk has read, in place of the browse
+    /// note. `None` everywhere else.
+    pub walk: Option<crate::shell::views::games::stage::WalkLine>,
 }
 
 /// The browse's one durable verb — see [`GridView::list_control`].
@@ -297,6 +308,8 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
         publisher_filter,
         search,
         debug,
+        registry_pinned,
+        walk: _,
     } = *view;
     // Resolve the persisted selection against the chips that will actually be
     // drawn: a key whose chip is absent from this catalog shows everything
@@ -353,10 +366,32 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
         // *you are in somebody else's catalog* are one fact, and two fields for
         // one fact is how a surface ends up with a note and no way out (or
         // worse, the other way round).
-        util::append(
-            &wrap,
-            &crate::shell::dom::components::notice(&crate::i18n::t("apps.browse_note", &[])),
-        );
+        match view.walk.as_ref() {
+            // The registry scope says what the walk has read, and offers the
+            // next chunk — the person decides when more is fetched.
+            Some(w) => {
+                for line in &w.lines {
+                    util::append(&wrap, &crate::shell::dom::components::notice(line));
+                }
+                if w.more {
+                    let row = crate::shell::dom::components::filter_bar();
+                    let b = crate::shell::dom::components::button_value(
+                        ctx,
+                        &crate::i18n::t("apps.walk_more", &[]),
+                        crate::shell::dom::components::ButtonKind::Small,
+                        crate::shell::views::games::WALK_MORE_EVENT,
+                        "1",
+                    );
+                    util::set_attr(&b, "data-control", "walk-more");
+                    util::append(&row, &b);
+                    util::append(&wrap, &row);
+                }
+            }
+            None => util::append(
+                &wrap,
+                &crate::shell::dom::components::notice(&crate::i18n::t("apps.browse_note", &[])),
+            ),
+        }
     }
 
     let title_el = util::create_element("div");
@@ -375,7 +410,7 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
         let (row, _input) = search_row(ctx, s.query);
         util::append(&wrap, &row);
     }
-    util::append(&wrap, &controls_row(ctx, chips, filter, chrome, debug));
+    util::append(&wrap, &controls_row(ctx, chips, filter, chrome, debug, registry_pinned));
     if publishers.len() >= 2 {
         util::append(&wrap, &publisher_row(ctx, publishers, publisher_filter));
     }
@@ -402,7 +437,7 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
     let mut drawn = 0usize;
     for e in entries {
         let set = e.set;
-        if !crate::domain::apps::category::passes(filter, set, e.chip_category()) {
+        if !crate::domain::apps::category::admits(filter, e.chip_entry()) {
             continue;
         }
         drawn += 1;
@@ -682,6 +717,7 @@ fn controls_row(
     filter: &str,
     chrome: crate::shell::views::games::stage::LauncherChrome,
     debug: Option<DebugToggle>,
+    registry_pinned: bool,
 ) -> Element {
     use crate::domain::apps::category::ALL;
     use crate::shell::dom::components;
@@ -694,11 +730,16 @@ fn controls_row(
             &row,
             &components::filter_chip(
                 ctx,
-                &crate::i18n::t(&format!("apps.filter.{}", chip.key), &[]),
+                // A `tag:` chip is labelled with the publisher's word as it
+                // is; a coarse chip with its translated name (`B-257`).
+                &match crate::domain::apps::category::tag_word(&chip.key) {
+                    Some(word) => word.to_string(),
+                    None => crate::i18n::t(&format!("apps.filter.{}", chip.key), &[]),
+                },
                 chip.count,
                 chip.key == active,
                 FILTER_EVENT,
-                chip.key,
+                &chip.key,
             ),
         );
     }
@@ -749,6 +790,19 @@ fn controls_row(
         );
         util::set_attr(&sources, "data-control", "sources");
         util::append(&row, &sources);
+    }
+    // ⭐ *Search the registry* (`B-257` chunk 3) — the second scope, entered
+    // from the person's own list, and only where there is a registry to search.
+    if chrome.registry && registry_pinned {
+        let b = components::button_value(
+            ctx,
+            &crate::i18n::t("apps.search_registry", &[]),
+            components::ButtonKind::Small,
+            crate::shell::views::games::SUBJECT_EVENT,
+            crate::domain::apps::sources::REGISTRY_SUBJECT,
+        );
+        util::set_attr(&b, "data-control", "registry");
+        util::append(&row, &b);
     }
     row
 }
@@ -1182,7 +1236,13 @@ pub fn render_player(
         util::set_attr(&save, "hidden", "");
         util::set_text(&save, &crate::i18n::t("filetransfer.save_to_device", &[]));
         util::append(&actions, &input);
-        util::append(&actions, &btn);
+        // An app we also offer `x-fs` asks for a file itself, through our picker
+        // (`B-242`), so a bar button would be a second way to do one thing — and
+        // on a phone it is the button that crowds the app's name out (`B-255`).
+        // The input stays: the picker's *From this device…* uses it.
+        if cfg.fs.is_none() {
+            util::append(&actions, &btn);
+        }
         util::append(&actions, &save);
         FileUi { input, btn, status, save }
     });

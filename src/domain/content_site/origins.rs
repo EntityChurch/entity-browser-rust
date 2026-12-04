@@ -105,11 +105,68 @@ pub fn origin_entity(origin: &str) -> Entity {
 
 /// Build the origin registry entity for `origin`, marked with who wrote it.
 pub fn origin_entity_from(origin: &str, source: &str) -> Entity {
-    let data = entity_ecf::to_ecf(&entity_ecf::cbor_map! {
-        "origin" => entity_ecf::text(origin.trim_end_matches('/')),
-        "source" => entity_ecf::text(source)
-    });
+    origin_entity_marked(origin, source, false)
+}
+
+/// The value of a row's `for` field when the deployment lists the publisher for
+/// its **apps only** (`apps_only`, `B-257` chunk 4).
+pub const FOR_APPS: &str = "apps"; // i18n-ignore — a stored token
+
+/// [`origin_entity_from`], with the apps-only mark. ⚠ **Its own field, not a
+/// third `source` value**: `source` says who wrote the row and `for` says what
+/// the domain lists the publisher for — two facts, two fields (AP40). A row
+/// without the mark is byte-identical to one written before it existed (AP43).
+pub fn origin_entity_marked(origin: &str, source: &str, apps_only: bool) -> Entity {
+    let data = if apps_only {
+        entity_ecf::to_ecf(&entity_ecf::cbor_map! {
+            "origin" => entity_ecf::text(origin.trim_end_matches('/')),
+            "source" => entity_ecf::text(source),
+            "for" => entity_ecf::text(FOR_APPS)
+        })
+    } else {
+        entity_ecf::to_ecf(&entity_ecf::cbor_map! {
+            "origin" => entity_ecf::text(origin.trim_end_matches('/')),
+            "source" => entity_ecf::text(source)
+        })
+    };
     Entity::new(ORIGIN_TYPE, data).unwrap()
+}
+
+/// Whether a row carries the apps-only mark.
+fn decode_apps_only(entity: &Entity) -> bool {
+    let Ok(value) = ciborium::from_reader::<ciborium::Value, _>(entity.data.as_slice()) else {
+        return false;
+    };
+    value.as_map().is_some_and(|m| {
+        m.iter().any(|(k, v)| k.as_text() == Some("for") && v.as_text() == Some(FOR_APPS))
+    })
+}
+
+/// ⭐ **The publishers this profile holds routes to for their apps only** —
+/// read off the rows, so it holds on a boot that read no deployment document
+/// (a returning local-home profile never re-reads one, and
+/// `precache_origin_sites` runs on every boot).
+pub fn apps_only_peers(peers: &Peers, our_peer_id: &str) -> std::collections::BTreeSet<String> {
+    let prefix = app_paths::site_origins_prefix(APP_ID, our_peer_id);
+    let mut out = std::collections::BTreeSet::new();
+    for entry in peers.tree_listing(our_peer_id, &prefix) {
+        let Some(target) = entry.path.strip_prefix(&prefix).map(|r| r.trim_start_matches('/')) else { continue };
+        if target.is_empty() || target.contains('/') {
+            continue;
+        }
+        if peers.get_entity(our_peer_id, &entry.path).is_some_and(|e| decode_apps_only(&e)) {
+            out.insert(target.to_string());
+        }
+    }
+    out
+}
+
+/// **Which registered publishers boot fetches the sites of**: every one of
+/// `targets` not listed for its apps only ([`apps_only_peers`]). The one
+/// filter both boot warm paths go through, so they cannot disagree.
+pub fn site_warm_targets(peers: &Peers, our_peer_id: &str, targets: Vec<(String, String)>) -> Vec<(String, String)> {
+    let skip = apps_only_peers(peers, our_peer_id);
+    targets.into_iter().filter(|(p, _)| !skip.contains(p)).collect()
 }
 
 /// Who wrote the record at this path — **an unmarked record reads as
@@ -170,6 +227,7 @@ pub async fn adopt_deployment_origin(
     our_peer_id: &str,
     target_peer_id: &str,
     origin: &str,
+    apps_only: bool,
     timeout_ms: u32,
 ) -> Result<Adoption, String> {
     let path = origin_path(our_peer_id, target_peer_id);
@@ -190,12 +248,16 @@ pub async fn adopt_deployment_origin(
     // again, and it puts the publisher back in their Apps list.
     let reclaim = outcome == Adoption::Unchanged
         && existing.as_ref().is_some_and(|e| decode_source(e) == SOURCE_USER);
-    if reclaim || matches!(outcome, Adoption::Seeded | Adoption::Updated { .. }) {
+    // ⭐ `B-257` chunk 4: the document's `apps_only` is the deployment's to set
+    // and to take back, so an unchanged route whose mark disagrees is written.
+    let remark = outcome == Adoption::Unchanged
+        && existing.as_ref().is_some_and(|e| decode_source(e) == SOURCE_DEPLOYMENT && decode_apps_only(e) != apps_only);
+    if reclaim || remark || matches!(outcome, Adoption::Seeded | Adoption::Updated { .. }) {
         peers
             .put_and_wait(
                 our_peer_id,
                 path,
-                origin_entity_from(&origin, SOURCE_DEPLOYMENT),
+                origin_entity_marked(&origin, SOURCE_DEPLOYMENT, apps_only),
                 timeout_ms,
             )
             .await
@@ -1011,6 +1073,30 @@ fn decode_origin(entity: &Entity) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// ⭐ `B-257` chunk 4: the document's `apps_only` lands on the row, both
+    /// warm paths read it off the row, and taking it out of the document takes
+    /// it off the row — while a row without the mark keeps its old bytes.
+    #[test]
+    fn an_apps_only_mark_is_written_by_the_adopt_read_by_the_warm_filter_and_taken_back() {
+        let peers = Peers::new_direct();
+        let me = peers.primary_peer_id().to_string();
+        block_on(adopt_deployment_origin(&peers, &me, "2KSites", "https://s.example", false, 5_000)).unwrap();
+        block_on(adopt_deployment_origin(&peers, &me, "2KApps", "https://a.example", true, 5_000)).unwrap();
+        assert_eq!(apps_only_peers(&peers, &me).into_iter().collect::<Vec<_>>(), vec!["2KApps".to_string()]);
+        let targets = vec![("2KSites".to_string(), "s".to_string()), ("2KApps".to_string(), "a".to_string())];
+        assert_eq!(site_warm_targets(&peers, &me, targets.clone()), vec![("2KSites".to_string(), "s".to_string())]);
+        assert_eq!(list_origins(&peers, &me).len(), 2, "both are routes");
+        // Unchanged origin, the mark taken back: the row is rewritten.
+        block_on(adopt_deployment_origin(&peers, &me, "2KApps", "https://a.example", false, 5_000)).unwrap();
+        assert!(apps_only_peers(&peers, &me).is_empty());
+        assert_eq!(site_warm_targets(&peers, &me, targets.clone()).len(), 2);
+        // A row without the mark is the bytes it always was (AP43).
+        assert_eq!(
+            origin_entity_marked("https://s.example", SOURCE_DEPLOYMENT, false),
+            origin_entity_from("https://s.example", SOURCE_DEPLOYMENT)
+        );
+    }
+
     /// ⭐ **One expression of *"name the host this came from"*, where there
     /// were three** — and the two it replaced disagreed, which is why this
     /// pins the stricter reading rather than either original.
@@ -1719,7 +1805,7 @@ mod tests {
     }
 
     fn adopt(peers: &Peers, pid: &str, target: &str, origin: &str) -> Adoption {
-        block_on(adopt_deployment_origin(peers, pid, target, origin, 5_000))
+        block_on(adopt_deployment_origin(peers, pid, target, origin, false, 5_000))
             .expect("the Direct arm always resolves")
     }
 
@@ -1909,7 +1995,7 @@ mod tests {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
         set_origin(&peers, &pid, "PEERB", "http://b.example/");
-        block_on(adopt_deployment_origin(&peers, &pid, "PEERA", "https://a.example", 5_000))
+        block_on(adopt_deployment_origin(&peers, &pid, "PEERA", "https://a.example", false, 5_000))
             .expect("seeds");
 
         let sync: Vec<(String, String)> = list_origins(&peers, &pid);

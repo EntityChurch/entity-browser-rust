@@ -148,7 +148,10 @@ impl EntityApp {
         use crate::domain::content_site::foreign_cache::{self, Currency, ForeignArtifact};
         use crate::domain::content_site::{cache, discovery, http_poll, origins};
 
-        let origins_list = origins::list_origins(&self.peer_manager, me);
+        // Not a publisher the deployment lists for its apps only (`B-257`
+        // chunk 4) — the same filter `warm_peer_sites`' caller uses.
+        let origins_list =
+            origins::site_warm_targets(&self.peer_manager, me, origins::list_origins(&self.peer_manager, me));
         // What we currently hold, as PINS rather than as a presence set — see
         // the doc comment. Foreign sites only; our own are not fetched over HTTP.
         let held_artifacts: Vec<ForeignArtifact> =

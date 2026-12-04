@@ -123,7 +123,8 @@ pub fn window_groups() -> Vec<(WindowCategory, Vec<&'static str>)> {
                 "Feed",
                 "Site Browser",
                 "Site Creator",
-                "Knowledge Base",
+                // Knowledge Base left the menu 2026-12-02 (`B-256`); still
+                // registered — see the tests' `RETIRED_WINDOW_TYPES`.
             ],
         ),
         (
@@ -185,6 +186,16 @@ pub fn window_groups() -> Vec<(WindowCategory, Vec<&'static str>)> {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    /// Windows still registered but no longer offered in the menu (`B-256`). A
+    /// desk that saved one still restores it and the Shell's `open` still spawns
+    /// it; nobody is shown it as something to choose.
+    ///
+    /// ⭐ Knowledge Base, 2026-12-02, the operator: *"we should probably just
+    /// deprecate knowledge base as an option"*.
+    const RETIRED_WINDOW_TYPES: &[&str] = &[
+        "Knowledge Base", // i18n-ignore — identity key; mirrors WindowType.name
+    ];
 
     #[test]
     fn meta_matches_registered_types_no_drift() {
@@ -264,9 +275,15 @@ mod tests {
             grouped_set.len(),
             "a window is listed under more than one group"
         );
+        let retired: HashSet<&'static str> = RETIRED_WINDOW_TYPES.iter().copied().collect();
+        assert!(
+            grouped_set.is_disjoint(&retired),
+            "a retired window is still offered in the menu"
+        );
         assert_eq!(
-            grouped_set, registered,
-            "menu groups must cover exactly the registered roster (missing or stale name)"
+            grouped_set.union(&retired).copied().collect::<HashSet<_>>(),
+            registered,
+            "menu groups + retired must cover exactly the registered roster (missing or stale name)"
         );
     }
 }

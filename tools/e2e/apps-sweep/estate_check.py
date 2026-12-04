@@ -19,6 +19,10 @@ Two checks, AP83 (COUNTS and SHOWS must agree):
    `games`), browsing it offers *Add to my apps*; pressing it grows the list by
    exactly that publisher's apps, which survives a reload, and *Remove* takes
    them out again. Skipped — and said so — when every publisher is the site's.
+4. (`B-257`) where a name's publisher is NOT in the list, OPENING one of its
+   apps from the browse puts exactly that app in the person's list — the
+   sources view counts it as *you opened* so (1) still holds — it survives a
+   reload, and *Remove from My apps* on its details takes it out again.
 
     python3 tools/e2e/apps-sweep/estate_check.py http://host:8600/ [--webdriver=http://localhost:4481] [--viewer="Site Browser"]
 
@@ -76,15 +80,21 @@ def main(argv):
                 break
             last = cards
         js(SR + "const b=[...sr.querySelectorAll('[data-control=\"sources\"]')].pop();if(b)b.click();")
-        rows = poll(lambda: js(SR + "return [...sr.querySelectorAll('[data-route]')].map(e=>[e.getAttribute('data-route'),"
-                                    "e.closest('tr').textContent.replace(/\\s+/g,' ').trim()])"), 15) or []
+        rows = poll(lambda: js(SR + "return [...sr.querySelectorAll('[data-route]')].map(e=>{const tr=e.closest('tr');"
+                                    "const r=tr.querySelector('[data-ran]');"
+                                    "return [e.getAttribute('data-route'),"
+                                    "tr.textContent.replace(/\\s+/g,' ').trim(),"
+                                    "r?parseInt(r.getAttribute('data-ran'),10):0]})"), 15) or []
         held, routes = 0, []
-        for route, text in rows:
-            m = re.search(r"(\d+)\D*$", text.split("Browse")[0])
-            n = int(m.group(1)) if m else 0
-            routes.append(f"{route}:{n}")
+        for route, text, ran in rows:
+            # The held count is the "Here: N" span; a ran span follows it.
+            m = re.findall(r"\d+", text.split("Browse")[0])
+            n = int(m[-2] if ran and len(m) >= 2 else (m[-1] if m else 0))
+            routes.append(f"{route}:{n}" + (f"+ran{ran}" if ran else ""))
             if route in ("mine", "deployment", "added"):
                 held += n
+            # `B-257`: apps of theirs on the list because the person opened them.
+            held += ran
         return cards, held, routes
 
     fails = []
@@ -176,6 +186,64 @@ def main(argv):
             print(f"  after Remove: {gone[0]} cards; {gone[2]}")
             if gone[0] != after[0]:
                 fails.append(f"Remove did not take the list back: {again[0]} -> {gone[0]}, expected {after[0]}")
+
+        # 4. (`B-257`) Open an app of a publisher the person never added.
+        ran_name, sel = None, None
+        for name in names:
+            close_all()
+            js(probe.OPEN_WINDOW, ["registry"])
+            time.sleep(2)
+            js(SR + "const b=sr.querySelector('[data-field=\"registry-browse\"]');if(b)b.click();")
+            poll(lambda: js(SR + "return sr.querySelectorAll('[data-field=\"registry-resolve\"]').length"), 30)
+            js(SR + "const b=[...sr.querySelectorAll('[data-field=\"registry-resolve\"]')].find(e=>e.getAttribute('data-name')===arguments[0]);if(b)b.click();", [name])
+            opened = poll(lambda: js(SR + "const b=sr.querySelector('[data-field=\"registry-open\"][data-viewer=\"Apps\"]');"
+                                          "const c=sr.querySelector('[data-field=\"registry-resolve-card\"]');"
+                                          "if(!b||!c||!c.textContent.includes(arguments[0]))return false;b.click();return true;", [name]), 30)
+            if not opened:
+                continue
+            # Only a publisher NOT on the list (its browse offers Add).
+            if not poll(lambda: js(SR + "return !!sr.querySelector('[data-field=\"apps-list-control\"][data-added=\"false\"]')"), 15):
+                continue
+            sel = poll(lambda: js(SR + "const d=sr.querySelector('[data-control=\"details\"][data-selection]');"
+                                       "if(!d)return false;const card=d.parentElement.parentElement.querySelector('button.app-card');"
+                                       "if(!card)return false;card.click();return d.getAttribute('data-selection');"), 30)
+            if sel:
+                ran_name = name
+                break
+        if not ran_name:
+            print("  step 4 skipped: every publisher in the registry is already on the list (nothing to open from outside it)")
+        else:
+            print(f"  opened {sel} from {ran_name}'s browse")
+            time.sleep(4)
+            with_ran = estate()
+            print(f"  after opening it: {with_ran[0]} cards; my publishers hold {with_ran[1]}; {with_ran[2]}")
+            if with_ran[0] != after[0] + 1:
+                fails.append(f"opening one app of an un-added publisher grew the list {after[0]} -> {with_ran[0]}, expected +1")
+            if with_ran[0] != with_ran[1]:
+                fails.append(f"ran: the grid shows {with_ran[0]} but the sources view accounts for {with_ran[1]}")
+            if not any("+ran1" in r for r in with_ran[2]):
+                fails.append(f"the sources view does not say one app is there because it was opened: {with_ran[2]}")
+            probe.wd("POST", f"{base}/session/{sid}/url", {"url": url})
+            poll(lambda: js("const h=document.getElementById('dom-layer');return !!(h&&h.shadowRoot&&h.shadowRoot.querySelector('.command-palette'))"), 30)
+            time.sleep(5)
+            kept = estate()
+            print(f"  after a reload: {kept[0]} cards")
+            if kept[0] != with_ran[0]:
+                fails.append(f"the opened app did not survive a reload: {with_ran[0]} -> {kept[0]}")
+            # Remove from My apps, from its details on the person's own list.
+            close_all()
+            time.sleep(1)
+            js(probe.OPEN_WINDOW, ["+ apps"])
+            got = poll(lambda: js(SR + "const d=[...sr.querySelectorAll('[data-control=\"details\"]')].find(e=>e.getAttribute('data-selection')===arguments[0]);"
+                                       "if(!d)return false;d.click();return true;", [sel]), 30)
+            removed = got and poll(lambda: js(SR + "const b=sr.querySelector('[data-control=\"remove-from-list\"]');if(!b)return false;b.click();return true;"), 20)
+            if not removed:
+                fails.append("the opened app's details offer no Remove from My apps")
+            time.sleep(3)
+            gone = estate()
+            print(f"  after Remove from My apps: {gone[0]} cards; {gone[2]}")
+            if gone[0] != after[0]:
+                fails.append(f"Remove from My apps did not take the list back: {with_ran[0]} -> {gone[0]}, expected {after[0]}")
     finally:
         probe.wd("DELETE", f"{base}/session/{sid}")
     for f in fails:

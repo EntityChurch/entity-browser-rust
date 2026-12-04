@@ -91,6 +91,7 @@ apps.install_unsigned f949af48080e2eb7 translated
 apps.link_to_app 87d93b292471ee83 translated
 apps.maturity.debug 3ac9fbd334960004 translated
 apps.maturity.labs f1080965baa5a082 translated
+apps.no_registry f0ab498a1ed3d52f translated
 apps.no_results 898d8bda707043dc translated
 apps.open 20d9a5c696082e57 translated
 apps.opening 723c92fdfb2f2742 translated
@@ -98,6 +99,11 @@ apps.pub_fp f6805aab43a81da9 translated
 apps.pub_from fca3d1d64f1b6244 translated
 apps.pub_from_fp abbddcbcf2f879b1 translated
 apps.pub_mine 8ef83d2d2aadd981 translated
+apps.registry_empty bbb849a02d87e9d7 translated
+apps.registry_note 201ae587a26fb474 translated
+apps.registry_title db9419d69302358e translated
+apps.remove_from_list cd6349b60f7ab91d translated
+apps.remove_from_list_hint ccb6a1158d3834fa translated
 apps.remove_source 8333bc9afa0e34dd translated
 apps.route_added 06d19b3f4ae5beed translated
 apps.route_deployment f756f37611d68fda translated
@@ -105,11 +111,13 @@ apps.route_mine 1f1dff69cb212015 translated
 apps.route_none 7cdf5fdb23442256 translated
 apps.route_person d8de2e1823df50ca translated
 apps.search_placeholder 9f3607eb3d482ad7 translated
+apps.search_registry 8a7ff962d73ad7f1 translated
 apps.show_debug 99b7b4a9cbe127be translated
 apps.sources_held bd821ab0d76d2776 translated
 apps.sources_hint cea075781eeff6a8 translated
 apps.sources_mine d88385ef353d4df3 translated
 apps.sources_open b90269d39cea1635 translated
+apps.sources_ran ef1c765d73040006 translated
 apps.sources_title cf4c2a5fd65844e5 translated
 apps.standing.checking 8f15055f59413700 translated
 apps.standing.current dca153867812db1f translated
@@ -133,6 +141,11 @@ apps.v_saves_no aff143c5a82cc061 translated
 apps.v_saves_yes b468e0f5eea1f301 translated
 apps.v_unattributed 5b013c2508298f96 translated
 apps.v_unknown a5b3cc0ca4808bae translated
+apps.walk_more 779a2d32248dee6a translated
+apps.walk_partial 2bded21bed64028a translated
+apps.walk_read 4b8f78eaaa6b0f65 translated
+apps.walk_reading c19d4a09e9430497 translated
+apps.walk_unread 45a18881077228d3 translated
 backend_auth.profile_file_transfer de7ba6e5373d131d translated
 backend_auth.profile_file_transfer_rw 53143c66e5032ed3 translated
 backend_auth.profile_trusted 25df62f3ad69123a translated

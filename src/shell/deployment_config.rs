@@ -160,6 +160,15 @@ pub struct DeploymentConfig {
     /// downstream, matching [`crate::adapters::storage::peer_supersession::record`]'s own rules: an
     /// entry with an empty side, and a self-loop (`A → A`).
     pub superseded: BTreeMap<String, String>,
+    /// ⭐ **`apps_only` — publishers in `origins` this domain lists for their
+    /// APPS only** (`B-257` chunk 4, design §5 Q2). Each is registered and on
+    /// My apps like any other, but boot does not fetch its **sites**
+    /// (`warm_peer_sites`), so listing a publisher's apps does not fill this
+    /// domain's Site Browser with that publisher's sites (`B-80`). A peer named
+    /// here and absent from `origins` means nothing. Boot writes it onto the
+    /// origin rows, so it holds on a boot that reads no document. Set it with `publish
+    /// --register-apps-origin=PEER@ORIGIN`.
+    pub apps_only: std::collections::BTreeSet<String>,
 }
 
 impl DeploymentConfig {
@@ -222,6 +231,11 @@ impl DeploymentConfig {
                     cfg.origins.insert(peer.clone(), o.trim().to_string());
                 }
             }
+        }
+
+        if let Some(list) = obj.get("apps_only").and_then(|v| v.as_array()) {
+            cfg.apps_only =
+                list.iter().filter_map(|v| v.as_str()).map(str::trim).filter(|p| !p.is_empty()).map(str::to_string).collect();
         }
 
         if let Some(sm) = obj.get("site_mode").and_then(|v| v.as_object()) {
@@ -307,7 +321,9 @@ impl DeploymentConfig {
             && self.name_registry_pin.is_none()
             && self.peer_creation_enabled.is_none()
             && self.superseded.is_empty()
+            && self.apps_only.is_empty()
     }
+
 
     /// Apply this deployment config over a `base` session config (the build
     /// default), producing the cold-boot config. A named `surface` sets the boot
@@ -921,6 +937,20 @@ mod tests {
         name
     }
 
+    /// `B-257` chunk 4: `apps_only` parses beside `origins`. Boot writes it onto
+    /// the origin rows (`origins::adopt_deployment_origin`), and the warm paths
+    /// read it there (`origins::site_warm_targets`).
+    #[test]
+    fn an_apps_only_publisher_is_not_warmed_for_its_sites() {
+        let cfg = DeploymentConfig::parse(
+            r#"{"origins": {"2KSite": "", "2KApps": "https://apps.example"}, "apps_only": ["2KApps", " ", 7]}"#,
+        )
+        .expect("parses");
+        assert_eq!(cfg.apps_only.iter().collect::<Vec<_>>(), vec!["2KApps"], "a blank or a non-string is dropped");
+        assert_eq!(cfg.origins.len(), 2, "still registered");
+        assert!(!DeploymentConfig::parse(r#"{"apps_only": ["2KA"]}"#).unwrap().is_empty());
+    }
+
     /// `B-134` inc. 2: `startup` and `layouts` parse into the link's steps; an
     /// unknown step is dropped and the document still stands.
     #[test]
@@ -976,6 +1006,7 @@ mod tests {
             name_resolver_max_ttl_ms,
             name_registry_pin,
             superseded,
+            apps_only,
         } = DeploymentConfig::default();
 
         // Every field the document may declare, named from its own binding.
@@ -993,6 +1024,7 @@ mod tests {
             field_of("name_resolver_max_ttl_ms", &name_resolver_max_ttl_ms),
             field_of("name_registry_pin", &name_registry_pin),
             field_of("superseded", &superseded),
+            field_of("apps_only", &apps_only),
         ];
 
         let rows: Vec<(&str, Owned, Refreshed)> = vec![
@@ -1135,6 +1167,15 @@ mod tests {
                      routing fact that must reach a returning profile, since a profile that \
                      never booted resolves the live peer anyway and only a returning one \
                      holds the dead id",
+                ),
+            ),
+            (
+                "apps_only",
+                Owned::DeployerOnly,
+                Refreshed::EveryWarmBoot(
+                    "origins::adopt_deployment_origin, in boot_load — written onto each \
+                     origin row (`for: apps`) and taken off when the document drops it; \
+                     origins::site_warm_targets reads the rows",
                 ),
             ),
         ];

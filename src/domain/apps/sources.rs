@@ -58,7 +58,18 @@ pub enum AppScope {
     /// **One publisher, being browsed.** Whatever put their address in the
     /// registry, a scope aimed at them shows their catalog and nothing else.
     Publisher(String),
+    /// ⭐ **Search the registry** (`B-257` chunk 3): every publisher the walk
+    /// of the pinned registry found carrying apps
+    /// ([`crate::domain::apps::registry_walk`]). Looking adds nothing to the
+    /// person's list (`B-79`); opening an app does, alone.
+    Registry,
 }
+
+/// The persisted subject that means [`AppScope::Registry`]. ⚠ **Never a peer
+/// id** — a peer id has no colon — so it cannot collide with
+/// [`AppScope::Publisher`]. An older build reads it as a publisher it cannot
+/// find, and shows an empty browse with its way back.
+pub const REGISTRY_SUBJECT: &str = ":registry"; // i18n-ignore — a stored token
 
 impl AppScope {
     /// Read a scope off a persisted field: the empty string is the estate.
@@ -70,6 +81,8 @@ impl AppScope {
         let subject = subject.trim();
         if subject.is_empty() {
             Self::Estate
+        } else if subject == REGISTRY_SUBJECT {
+            Self::Registry
         } else {
             Self::Publisher(subject.to_string())
         }
@@ -81,13 +94,14 @@ impl AppScope {
         match self {
             Self::Estate => "",
             Self::Publisher(p) => p,
+            Self::Registry => REGISTRY_SUBJECT,
         }
     }
 
     /// Is this a publisher the person went to look at, rather than their own
     /// list? Read by the surface so the title and the way back can exist.
     pub fn is_browsing(&self) -> bool {
-        matches!(self, Self::Publisher(_))
+        matches!(self, Self::Publisher(_) | Self::Registry)
     }
 }
 
@@ -118,7 +132,7 @@ pub fn sources_for(
     me: &str,
     scope: &AppScope,
 ) -> Vec<(String, Option<String>)> {
-    sources_for_added(rows, me, scope, &Added::new())
+    sources_for_added(rows, me, scope, &Added::new(), &[])
 }
 
 /// The publishers a person **added** to their own list (`crate::domain::apps::added`,
@@ -133,13 +147,32 @@ pub type Added = std::collections::BTreeSet<String>;
 /// `(them, None)`, for the [`AppScope::Publisher`] arm's reason: what is held
 /// still renders. ⛔ **Looking a name up still adds nothing** — only the
 /// record does, which is `B-79`'s line kept.
+///
+/// `walked` is the registry walk's publishers
+/// ([`crate::domain::apps::registry_walk::sources`]) and is read only by
+/// [`AppScope::Registry`]. A caller that never shows that scope passes `&[]`.
 pub fn sources_for_added(
     rows: &[(String, String, String)],
     me: &str,
     scope: &AppScope,
     added: &Added,
+    walked: &[(String, Option<String>)],
 ) -> Vec<(String, Option<String>)> {
     match scope {
+        // ⭐ Every publisher the walk found carrying apps, at the origin its
+        // signed binding gave — or, where the binding carried none, the route
+        // this profile already holds. Mine are not repeated: they are on my
+        // own list and this scope is the registry's.
+        AppScope::Registry => walked
+            .iter()
+            .filter(|(p, _)| p != me)
+            .map(|(p, origin)| {
+                let origin = origin.clone().or_else(|| {
+                    rows.iter().find(|(peer, _, _)| peer == p).map(|(_, o, _)| o.clone())
+                });
+                (p.clone(), origin)
+            })
+            .collect(),
         AppScope::Publisher(them) if them == me => vec![(me.to_string(), None)],
         AppScope::Publisher(them) => {
             let origin = rows
@@ -320,6 +353,12 @@ pub struct SourceRow {
     /// state, and saying *"0"* beside a Browse button is the honest version of
     /// it.
     pub held: usize,
+    /// ⭐ How many of their apps are on the person's own list **only because
+    /// the person opened them** (`B-257`, [`crate::domain::apps::ran`]) — set
+    /// by the caller, and only on a row whose route does not already list the
+    /// whole catalog. With it the panel accounts for every card the grid
+    /// shows (`AP83`): *mine + deployment + added* hold, plus this.
+    pub ran: usize,
 }
 
 /// Every publisher this profile has anything to say about, ordered so the
@@ -363,6 +402,7 @@ pub fn source_rows_added(
             route: route_for_added(rows, me, publisher, added),
             heading: publisher_heading(publisher, origin),
             held: held.get(publisher).copied().unwrap_or(0),
+            ran: 0,
         });
     };
 
@@ -774,7 +814,7 @@ mod tests {
             row("2KLookedUpAdded", "https://added.example", SOURCE_USER),
         ];
         let added: Added = ["2KLookedUpAdded", "2KNoAddress", "2KDeployedA"].iter().map(|s| s.to_string()).collect();
-        let listed = sources_for_added(&rows, ME, &AppScope::Estate, &added);
+        let listed = sources_for_added(&rows, ME, &AppScope::Estate, &added, &[]);
         let peers = peers_of(&listed);
         for peer in ["2KDeployedA", "2KLookedUp", "2KLookedUpAdded", "2KNoAddress", "2KGhost"] {
             assert_eq!(

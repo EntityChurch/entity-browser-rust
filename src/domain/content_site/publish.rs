@@ -102,6 +102,12 @@ const INFO_SITE_ID: &str = "entity-info";
 ///   the key that signed it; naming an origin authorizes nothing. The thing
 ///   that *would* be a trust decision — a person adding a publisher the
 ///   deployment did not supply — is a different surface entirely.
+/// - `--register-apps-origin=PEER_ID@ORIGIN` (repeatable, with
+///   `--deployment-config`) — the same registration, for a publisher this domain
+///   lists for its **apps only**: it is on My apps, and boot does not fetch its
+///   sites (the document's `apps_only`, `B-257` chunk 4). A peer given by both
+///   flags is refused; registering it again with `--register-origin` takes the
+///   mark back.
 /// - `--startup=STEPS` (with `--deployment-config`) — what a visitor's **first**
 ///   visit opens, spelled as a link's query: `open=app:sudoku&layout=reading`
 ///   (`B-134`; [`crate::domain::open_link`]). Replaces the domain's `startup`; a
@@ -219,6 +225,13 @@ pub fn run(args: &[String]) -> ExitCode {
     let register_origin_raw: Vec<String> = args
         .iter()
         .filter_map(|a| a.strip_prefix("--register-origin=").map(str::to_string))
+        .collect();
+    // `--register-apps-origin=PEER_ID@ORIGIN` (repeatable) — the same
+    // registration, for a publisher this domain lists for its APPS only: its
+    // sites are not fetched at boot (`apps_only`, `B-257` chunk 4).
+    let register_apps_origin_raw: Vec<String> = args
+        .iter()
+        .filter_map(|a| a.strip_prefix("--register-apps-origin=").map(str::to_string))
         .collect();
     // Publisher identity resolution (see `resolve_publish_keypair`):
     //   default            → the DURABLE publisher keypair under `{ENTITY_DATA_DIR}/publish/`
@@ -466,6 +479,13 @@ pub fn run(args: &[String]) -> ExitCode {
     // ⚠ The VALUE is parsed later, once `peer_id` is resolved — the
     // self-registration refusal needs it, and refusing a flag here while
     // accepting a bad value there would be two boundaries for one flag.
+    if !register_apps_origin_raw.is_empty() && !deployment_config {
+        eprintln!(
+            "publish --register-apps-origin: the registration rides in /entity-deployment.json, \
+             so it needs --deployment-config too (without it nothing would carry it)"
+        );
+        return ExitCode::FAILURE;
+    }
     if !register_origin_raw.is_empty() && !deployment_config {
         eprintln!(
             "publish --register-origin: the registration rides in /entity-deployment.json, \
@@ -529,13 +549,14 @@ pub fn run(args: &[String]) -> ExitCode {
     // self-registration against. Before the clean, like every other refusal
     // here: a flag that fails after the destructive step has already run is a
     // flag that cost the operator their output dir to be told it was wrong.
-    let registered_origins = match parse_registered_origins(&register_origin_raw, &peer_id) {
-        Ok(m) => m,
-        Err(msg) => {
-            eprintln!("publish --register-origin: {msg}");
-            return ExitCode::FAILURE;
-        }
-    };
+    let (registered_origins, apps_only) =
+        match parse_registered_origins_with_apps(&register_origin_raw, &register_apps_origin_raw, &peer_id) {
+            Ok(m) => m,
+            Err(msg) => {
+                eprintln!("publish --register-origin/--register-apps-origin: {msg}");
+                return ExitCode::FAILURE;
+            }
+        };
     let (startup, layouts) = match parse_step_flags(startup_raw.as_deref(), &layout_raw) {
         Ok(v) => v,
         Err(msg) => {
@@ -711,6 +732,7 @@ pub fn run(args: &[String]) -> ExitCode {
                 startup,
                 layouts,
                 registered_origins,
+                apps_only,
             }
         });
         run_projection(
@@ -839,6 +861,10 @@ struct DeployConfigSpec {
     /// because the emitter writes it from `origin` and two answers to *where
     /// are my bytes* is a split brain.
     registered_origins: std::collections::BTreeMap<String, String>,
+    /// **`--register-apps-origin` — which of [`Self::registered_origins`] this
+    /// domain lists for their apps only** (`B-257` chunk 4). Written as the
+    /// document's `apps_only`; every peer here is also in `registered_origins`.
+    apps_only: std::collections::BTreeSet<String>,
     /// **`--startup=STEPS` — what a first visit opens** ([`parse_step_flags`],
     /// `B-134`). `None` = the flag was not given: the domain's existing
     /// `startup` stays.
@@ -1005,6 +1031,30 @@ fn parse_registered_origins(
         out.insert(peer_id.to_string(), origin.to_string());
     }
     Ok(out)
+}
+
+/// [`parse_registered_origins`] over both registration flags, and which peers
+/// came from `--register-apps-origin`. One parse over both, so a peer given
+/// twice at two origins is refused whichever flags carried it.
+///
+/// ⛔ **A peer registered by both flags is refused**: *list it for everything*
+/// and *list it for its apps only* are two answers to one question.
+fn parse_registered_origins_with_apps(
+    plain: &[String],
+    apps: &[String],
+    self_peer: &str,
+) -> Result<(std::collections::BTreeMap<String, String>, std::collections::BTreeSet<String>), String> {
+    let plain_map = parse_registered_origins(plain, self_peer)?;
+    let apps_map = parse_registered_origins(apps, self_peer)?;
+    if let Some(both) = apps_map.keys().find(|p| plain_map.contains_key(*p)) {
+        return Err(format!(
+            "{both} is registered by --register-origin AND --register-apps-origin — say once \
+             whether this domain shows its sites too"
+        ));
+    }
+    let all: Vec<String> = plain.iter().chain(apps).cloned().collect();
+    let merged = parse_registered_origins(&all, self_peer)?;
+    Ok((merged, apps_map.into_keys().collect()))
 }
 
 /// Parse `--supersede=OLD=NEW` occurrences into a succession map.
@@ -3516,7 +3566,10 @@ fn emit_deployment_config(
                 // `startup` and `layouts` (`B-134`) are kept unless this publish
                 // restates them (below): a republish that forgot `--startup`
                 // must not silently ship a domain whose links open less.
-                for key in ["startup", "layouts"] {
+                // `apps_only` (`B-257` chunk 4) is kept for the origins' reason
+                // above: it qualifies origins this publish keeps, and dropping
+                // it would quietly start warming their sites again.
+                for key in ["startup", "layouts", "apps_only"] {
                     if let Some(v) = prior.get(key) {
                         out.insert(key.into(), v.clone());
                     }
@@ -3564,6 +3617,33 @@ fn emit_deployment_config(
         let map = origins.as_object_mut().expect("origins is an object");
         for (peer, origin) in &spec.registered_origins {
             map.insert(peer.clone(), serde_json::Value::String(origin.clone()));
+        }
+    }
+
+    // ⭐ `apps_only` (`B-257` chunk 4), onto `merged` for the same reason. A
+    // peer this publish registers for its apps joins the list; a peer it
+    // registers plainly leaves it, so re-registering is how a deployer takes
+    // the mark back. Another publish's marks stay.
+    if !spec.registered_origins.is_empty() {
+        let mut list: std::collections::BTreeSet<String> = merged
+            .get("apps_only")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|v| v.as_str()).map(str::to_string).collect())
+            .unwrap_or_default();
+        for peer in spec.registered_origins.keys() {
+            if spec.apps_only.contains(peer) {
+                list.insert(peer.clone());
+            } else {
+                list.remove(peer);
+            }
+        }
+        if list.is_empty() {
+            merged.remove("apps_only");
+        } else {
+            merged.insert(
+                "apps_only".into(),
+                serde_json::Value::Array(list.into_iter().map(serde_json::Value::String).collect()),
+            );
         }
     }
 
@@ -3623,7 +3703,11 @@ fn emit_deployment_config(
     // client will FETCH FROM on their behalf, so the operator reads back every
     // one of them rather than trusting that N flags produced N entries.
     for (peer, origin) in &spec.registered_origins {
-        println!("  deployment config: REGISTERED origin {peer} at {origin}");
+        if spec.apps_only.contains(peer) {
+            println!("  deployment config: REGISTERED origin {peer} at {origin} — for its apps only, its sites are not fetched at boot");
+        } else {
+            println!("  deployment config: REGISTERED origin {peer} at {origin}");
+        }
     }
     match &claim {
         HomeClaim::Defers { to } => println!(
@@ -8258,6 +8342,7 @@ mod tests {
             startup: None,
             layouts: Default::default(),
             registered_origins: Default::default(),
+            apps_only: Default::default(),
         };
         let path = emit_deployment_config(dir.path(), &peer_id, &sites, &spec).unwrap();
         assert_eq!(path.file_name().unwrap(), "entity-deployment.json");
@@ -8286,6 +8371,72 @@ mod tests {
         assert_eq!(applied.home_site.peer_id, peer_id);
         assert!(!applied.site_mode.show_toggle);
         assert!(!applied.peer_creation_enabled);
+    }
+
+    /// ⭐ `B-257` chunk 4: `--register-apps-origin` registers a publisher like
+    /// `--register-origin` and marks it `apps_only`, which the consumer reads;
+    /// a peer given by both flags is refused; registering it plainly again
+    /// takes the mark back, and a publish that registers nothing keeps it.
+    #[test]
+    fn an_apps_only_registration_reaches_the_consumer_and_can_be_taken_back() {
+        use crate::shell::deployment_config::DeploymentConfig;
+        let pid = |b: u8| entity_crypto::Keypair::from_seed([b; 32]).peer_id().as_str().to_string();
+        let (sites_pub, apps_pub, me) = (pid(0xE1), pid(0xE2), pid(0x5E));
+        let plain = vec![format!("{sites_pub}@https://sites.example")];
+        let apps = vec![format!("{apps_pub}@https://apps.example")];
+
+        let both = parse_registered_origins_with_apps(&plain, &[format!("{sites_pub}@https://sites.example")], &me)
+            .unwrap_err();
+        assert!(both.contains("AND --register-apps-origin"), "{both}");
+        let twice = parse_registered_origins_with_apps(
+            &[],
+            &[format!("{apps_pub}@https://apps.example"), format!("{apps_pub}@https://other.example")],
+            &me,
+        )
+        .unwrap_err();
+        assert!(twice.contains("registered twice"), "{twice}");
+
+        let (registered, apps_only) = parse_registered_origins_with_apps(&plain, &apps, &me).unwrap();
+        assert_eq!(registered.len(), 2, "both registered");
+        assert_eq!(apps_only.iter().collect::<Vec<_>>(), vec![&apps_pub]);
+
+        let dir = tempfile::tempdir().unwrap();
+        let PublishSource { peer_id, sites, .. } =
+            resolve_publish_source(entity_crypto::Keypair::from_seed(DEMO_PUBLISH_SEED), &SiteSource::Demo, None, None)
+                .unwrap();
+        let spec = |registered_origins, apps_only| DeployConfigSpec {
+            surface: "chrome".to_string(),
+            window_type: String::new(),
+            window_target: String::new(),
+            locked: false,
+            site: None,
+            origin: String::new(),
+            registry_pin: None,
+            set_home: false,
+            superseded: Default::default(),
+            startup: None,
+            layouts: Default::default(),
+            registered_origins,
+            apps_only,
+        };
+        let read = |path: &std::path::Path| DeploymentConfig::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+
+        let path = emit_deployment_config(dir.path(), &peer_id, &sites, &spec(registered.clone(), apps_only)).unwrap();
+        let cfg = read(&path);
+        assert_eq!(cfg.origins.len(), 3);
+        assert_eq!(cfg.apps_only.iter().collect::<Vec<_>>(), vec![&apps_pub], "the mark reaches the consumer");
+
+        // A publish that registers nothing leaves the mark.
+        emit_deployment_config(dir.path(), &peer_id, &sites, &spec(Default::default(), Default::default())).unwrap();
+        assert!(read(&path).apps_only.contains(&apps_pub), "another publish keeps it");
+
+        // Registering it plainly takes the mark back.
+        let again: std::collections::BTreeMap<String, String> =
+            [(apps_pub.clone(), "https://apps.example".to_string())].into_iter().collect();
+        emit_deployment_config(dir.path(), &peer_id, &sites, &spec(again, Default::default())).unwrap();
+        let cfg = read(&path);
+        assert!(cfg.apps_only.is_empty(), "{:?}", cfg.apps_only);
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("apps_only"), "an empty list is not written");
     }
 
     /// **The §7.4 pin, emitter to consumer, plus the refusals** — one test,
@@ -8398,6 +8549,7 @@ mod tests {
             startup: None,
             layouts: Default::default(),
             registered_origins: got.clone(),
+            apps_only: Default::default(),
         };
         let path = emit_deployment_config(dir.path(), &peer_id, &sites, &spec).unwrap();
         let cfg = DeploymentConfig::parse(&std::fs::read_to_string(&path).unwrap())
@@ -8503,6 +8655,7 @@ mod tests {
             startup,
             layouts,
             registered_origins: Default::default(),
+            apps_only: Default::default(),
         };
         let path = emit_deployment_config(dir.path(), &peer_id, &sites, &spec).unwrap();
         let cfg = DeploymentConfig::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -8586,6 +8739,7 @@ mod tests {
             startup: None,
             layouts: Default::default(),
             registered_origins: Default::default(),
+            apps_only: Default::default(),
         };
         let path = emit_deployment_config(dir.path(), &peer_id, &sites, &spec).unwrap();
         let cfg = DeploymentConfig::parse(&std::fs::read_to_string(&path).unwrap())
@@ -8610,6 +8764,7 @@ mod tests {
             startup: None,
             layouts: Default::default(),
             registered_origins: Default::default(),
+            apps_only: Default::default(),
         };
         let path = emit_deployment_config(dir.path(), &peer_id, &sites, &spec_none).unwrap();
         let raw = std::fs::read_to_string(&path).unwrap();
@@ -8648,6 +8803,7 @@ mod tests {
             startup: None,
             layouts: Default::default(),
             registered_origins: Default::default(),
+            apps_only: Default::default(),
         };
         let path = emit_deployment_config(dir.path(), &peer_id, &sites, &spec).unwrap();
         let cfg = DeploymentConfig::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -8704,6 +8860,7 @@ mod tests {
             startup: None,
             layouts: Default::default(),
             registered_origins: Default::default(),
+            apps_only: Default::default(),
         };
         let path = emit_deployment_config(dir.path(), &peer_id, &sites, &spec).unwrap();
         let raw = std::fs::read_to_string(&path).unwrap();
@@ -8759,6 +8916,7 @@ mod tests {
             startup: None,
             layouts: Default::default(),
             registered_origins: Default::default(),
+            apps_only: Default::default(),
         };
         let path = emit_deployment_config(dir.path(), &peer_id, &sites, &spec).unwrap();
         let raw = std::fs::read_to_string(&path).unwrap();

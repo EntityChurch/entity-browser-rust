@@ -2094,6 +2094,8 @@ pub const EN: &[(&str, Message)] = &[
     ("apps.update", Message::Simple("Update")),
     ("apps.switch_version", Message::Simple("Switch to the listed version")),
     ("apps.uninstall", Message::Simple("Stop keeping this version")),
+    ("apps.remove_from_list", Message::Simple("Remove from My apps")),
+    ("apps.remove_from_list_hint", Message::Simple("You opened this app, so it was added to your list. Removing it keeps your saves, and you can still find it from its publisher.")),
     ("apps.uninstall_keeps", Message::Simple("Your saves and your files stay either way.")),
     ("apps.install_checking_sig", Message::Simple("Checking the publisher's signature on this version…")),
     ("apps.install_unsigned", Message::Simple("Can't keep this version: it isn't signed by its publisher.")),
@@ -2113,6 +2115,7 @@ pub const EN: &[(&str, Message)] = &[
         Message::Simple("Your list holds what this site carries. A name you looked up is an address, not a list — browse it to see what they publish."),
     ),
     ("apps.sources_held", Message::Simple("Here: {n}")),
+    ("apps.sources_ran", Message::Simple("In your list: {n} you opened")),
     ("apps.sources_mine", Message::Simple("This profile")),
     // ⚠ The browse note says what has NOT happened, and that is its job: the
     // thing a person cannot see is that nothing was taken.
@@ -2120,6 +2123,20 @@ pub const EN: &[(&str, Message)] = &[
         "apps.browse_note",
         Message::Simple("You are looking at someone else's catalog. Nothing here has been added to your apps."),
     ),
+    // -- Search the registry (`B-257` chunk 3) --
+    ("apps.search_registry", Message::Simple("Search the registry")),
+    ("apps.registry_title", Message::Simple("Apps from publishers in {registry}")),
+    ("apps.registry_empty", Message::Simple("No publisher in this registry has been found with apps yet.")),
+    (
+        "apps.registry_note",
+        Message::Simple("These come from the publishers in this registry. Opening an app adds that one app to My apps; nothing else is added."),
+    ),
+    ("apps.walk_read", Message::Simple("Names read: {read} of {names} \u{b7} publishers with apps: {publishers}")),
+    ("apps.walk_unread", Message::Simple("Not yet read: {count}")),
+    ("apps.walk_partial", Message::Simple("The registry's list was cut short, so it may hold more names.")),
+    ("apps.walk_reading", Message::Simple("Reading the registry\u{2026}")),
+    ("apps.walk_more", Message::Simple("Read more publishers")),
+    ("apps.no_registry", Message::Simple("No registry is pinned, so there is nothing to search.")),
     // -- the Saves panel (back up / restore / hand to another peer) --
     ("saves.open", Message::Simple("Saves")),
     (

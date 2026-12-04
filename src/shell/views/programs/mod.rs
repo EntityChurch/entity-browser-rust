@@ -242,6 +242,8 @@ impl WindowView for ProgramsWindow {
                     // no search box, no debug toggle.
                     search: None,
                     debug: None,
+                    registry_pinned: false,
+                    walk: None,
                 },
             );
             return;

@@ -201,7 +201,7 @@ mod tests {
         crate::domain::content_site::origins::set_origin(&peers, &me, "2KAddedPub", "https://added.example");
         add(&peers, &me, "2KAddedPub", 1, None);
         let rows = crate::domain::content_site::origins::list_origins_marked(&peers, &me);
-        let estate = crate::domain::apps::sources::sources_for_added(&rows, &me, &crate::domain::apps::sources::AppScope::Estate, &set(&peers, &me));
+        let estate = crate::domain::apps::sources::sources_for_added(&rows, &me, &crate::domain::apps::sources::AppScope::Estate, &set(&peers, &me), &[]);
         let listed: Vec<&str> = estate.iter().map(|(p, _)| p.as_str()).collect();
         assert!(
             estate.contains(&("2KAddedPub".to_string(), Some("https://added.example".to_string()))),

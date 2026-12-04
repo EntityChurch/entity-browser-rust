@@ -99,6 +99,8 @@ pub mod ingest;
 pub mod launcher;
 pub mod mint;
 pub mod paths;
+pub mod ran;
+pub mod registry_walk;
 pub mod read;
 pub mod release;
 pub mod requests;

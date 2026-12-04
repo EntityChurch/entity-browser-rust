@@ -42,6 +42,11 @@ to go back.
   app's window opens at its default size the first time. A save you exported
   from 0.10.0 can still be imported if you hold exactly one publisher's copy
   of that app; otherwise the import is refused and nothing is written.
+- **An app that moves to another publisher starts with no saves.** Saves,
+  the files you let an app open and a version you chose to keep belong to
+  one app *from one publisher*. If the same app is later offered by a
+  different publisher, this device treats it as a new app: the earlier
+  publisher's saves stay in your profile, and the new one does not see them.
 
 ### ⚠ For deployers: the published apps format changed
 
@@ -70,6 +75,14 @@ to go back.
   publishers' apps in one list; open an app's detail view; search and filter by
   tag. Apps can open and save your files when you let them, and a file can be
   opened *with* an app.
+- **Search the registry.** The Apps window has a second view, *Search the
+  registry*, that lists the apps of every publisher in the registry this site
+  points at, not only the ones on your list. It reads a few publishers at a
+  time, says how many it has not read yet, and offers *Read more publishers*.
+  Looking adds nothing to your list. Opening an app adds that one app to *My
+  apps*, where *Remove from My apps* takes it off again. Apps sit under every
+  category their tags name, and a tag enough apps share gets a filter of its
+  own.
 - **Desktop mode.** Windows can be tiled, grouped onto desks and moved between
   them, and the windows you had open come back when you reload. A setting
   chooses where new windows open.
@@ -84,7 +97,11 @@ to go back.
   `--layout=NAME=STEPS`.
 - **For deployers, on the command line:** `publish --published-at=<unix-ms>`
   makes a publish byte-reproducible, and `publish --register-origin=PEER@ORIGIN`
-  names where another publisher's artifacts live. `ENTITY_LOG` sets the native
+  names where another publisher's artifacts live.
+  `publish --register-apps-origin=PEER@ORIGIN` does the same for a publisher
+  whose apps the site lists and whose sites it does not show: they appear in
+  *My apps*, and their sites are not loaded when the app starts (the
+  document's new `apps_only` list; `REGISTER_APPS_ORIGINS=` for `make site`). `ENTITY_LOG` sets the native
   binary's log filter (default `warn`, to standard error).
 - **Make targets:** `make preview SCENARIO=…` serves and checks a whole
   deployment (`preview-list`, `preview-stop`); `make tauri-apps` /

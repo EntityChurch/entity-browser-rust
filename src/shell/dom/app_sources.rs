@@ -120,6 +120,14 @@ fn source_row(ctx: &DomCtx, row: &SourceRow, me: &str) -> Element {
     util::set_attr(&held, "style", theme::FACT_LABEL);
     util::set_text(&held, &crate::i18n::t("apps.sources_held", &[("n", &row.held.to_string())]));
     util::append(&actions, &held);
+    // `B-257`: the apps of theirs on the person's list because they opened them.
+    if row.ran > 0 {
+        let ran = util::create_element("span");
+        util::set_attr(&ran, "style", theme::FACT_LABEL);
+        util::set_attr(&ran, "data-ran", &row.ran.to_string());
+        util::set_text(&ran, &crate::i18n::t("apps.sources_ran", &[("n", &row.ran.to_string())]));
+        util::append(&actions, &ran);
+    }
     // ⛔ No *Browse* for this profile's own tree: the grid already is that, and
     // a button whose whole effect is to return you where you are is the
     // operator's *"how do I get in and out of the view"* made worse.
