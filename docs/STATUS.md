@@ -1,8 +1,8 @@
 # entity-browser-rust — status
 
-_Updated **2026-11-24**. The manifests say **0.10.0**, the last release. The development branch
-carries the unreleased work listed under `[Unreleased]` in [`CHANGELOG.md`](../CHANGELOG.md),
-including changes that break compatibility with 0.10.0. Read that section before upgrading._
+_Updated **2026-12-04**, for **0.11.0**. This release breaks compatibility with 0.10.0: a profile
+it opens cannot be opened by 0.10.0 again, and the two versions cannot connect to each other. Read
+the 0.11.0 section of [`CHANGELOG.md`](../CHANGELOG.md) before upgrading._
 
 This page says where the product is, what was measured and how, and what is open. It cites files,
 symbols and measurements, not commits (see *Why there are no commit pins* below). Re-run a gate
@@ -33,31 +33,33 @@ clock, and run a static name registry that issues and revokes bindings (`entity-
 
 ## Gate state
 
-Measured **2026-11-24** on one build: this application's development tip, linked against a
-named `entity-core-rust` commit (`CORE_RUST_REF=<ref>`). Both halves are stamped into the built
-`index.html`, and `make build-pair` bracketed the browser runs.
+Measured **2026-12-04** on one build: the 0.11.0 candidate, linked against the
+`entity-core-rust` 0.11.0 candidate. Both halves are stamped into the built `index.html`, and
+`make build-pair` bracketed the browser runs.
 
 | Gate | Result |
 |---|---|
-| `make test` | **3015 passed / 0 failed / 34 ignored.** The ignored tests are fixture emitters the browser suite drives, plus tests that need a live publisher from another implementation |
-| `make test-tauri` | **67 / 0** across 6 binaries. The desktop backend is outside the workspace, so it is not in the number above |
-| `make lint` | **exit 0.** Clippy, the UI-atom, network, cache-policy, encoding and vocabulary linters, and the i18n set: 30 locales × 1339 keys, structurally clean |
-| `make wasm` | exit 0 |
-| `make e2e-worker` | **123 passed / 0 failed / 2 ignored**, 1123 s. **The invocation is part of the number:** `env -u WAYLAND_DISPLAY -u DISPLAY make e2e-worker WEBDRIVER=http://localhost:<port> E2E_HTTP_PORT=<port>`, headless, on a freshly created private Selenium node. With a display attached, the desktop WebView phase fails on the development host. The two ignored tests are the upgrade test, which needs a 0.10.0 build on disk (`make e2e-upgrade`), and a measurement run by name |
-| `e2e-webrtc-chat` · `-feed` · `-shared-folder` · `-doc-app` | **PASS** each: two browsers meeting through a rendezvous node. Chat runs both ways over one channel. A feed is read over the live channel with every post attributed. A folder shared after connecting is found, kept, and stays in sync. An app on one browser reloads with the words the other wrote. `-doc-app` passed 2 of 2 after one failure in the test's own wait, which is fixed |
+| `make check` | **exit 0.** Clippy, the linters below, and `make test`: **3329 passed / 0 failed / 41 ignored** across 51 test binaries. The ignored tests are fixture emitters the browser suite drives, plus tests that need a live publisher from another implementation |
+| `make lint` | **exit 0.** Clippy, the UI-atom, network, cache-policy, encoding and vocabulary linters, and the i18n set: 30 locales × 1509 keys, structurally clean. 135 of those keys changed in English after their translations were written, so some locales still show the older wording |
+| `make test-tauri` | **exit 0.** The desktop shell is compiled and linted (`make lint-tauri`); it has no tests of its own. The desktop's native peer and its services are tested inside `make test` |
+| `make wasm-release` | exit 0, from a clean tree |
+| `make e2e-worker` | **142 passed / 1 failed / 2 ignored**, 1244 s. **The invocation is part of the number:** `env -u WAYLAND_DISPLAY -u DISPLAY make e2e-worker WEBDRIVER=http://localhost:<port> E2E_HTTP_PORT=<port>`, headless, on a freshly created private Selenium node. **The failure is the known limit below:** in the experimental `?worker=1` mode a saved Knowledge Base article is lost on a reload. Every test of the default mode passed. The two ignored tests are the upgrade test (next row) and a measurement run by name |
+| `make e2e-upgrade` | **PASS.** A profile written by 0.10.0 opens in this version, converted, with its data |
+| `e2e-webrtc-comes-back` · `-chat` · `-pause` (twice) | **PASS** each: two browsers meeting through a rendezvous node. A chat comes back by itself after one side was away. Chat runs both ways over one channel. A page frozen for 150 s, as a phone in the background is, is back on *Connected* on both sides **1.1 s** after it wakes, run once with the frozen side having started the connection and once with the other side having started it; neither side showed *Connected* alone for longer than about a second |
 
 **Say which suite you mean.** `make test` does not compile the browser suite at all (it is behind
 the `e2e` feature), so a green `make test` says nothing about that file. `make lint` compiles it.
 
 ## What changed since the last snapshot, in one paragraph
 
-The last version of this page described 0.9.0. Since then: profiles are stored in one IndexedDB
-database per profile (one-way for 0.10.0, see the CHANGELOG), and stored items are read from disk
-as they are opened rather than held in memory. Peers enforce permissions: a connected peer reaches
-only what was shared with it. Folders can be shared and kept in sync. Apps install as signed
-releases with a catalog. Desktop mode and links that open things arrived. Live updates between
-peers are now authorized by the subscriber's own deliver token, so a share no longer gives the
-other peer permission to call into this app.
+The last version of this page described 0.10.0. In 0.11.0: folders can be shared with a named
+person and kept in sync across devices. Apps install as signed releases from a catalog, keep
+their saves per publisher, and can hand things to each other; the Apps window can search a name
+registry. Windows can be tiled and grouped onto desks, a reload brings the whole workspace back,
+and links can open apps and documents. Reaching another peer directly is something you start and
+that stops; a phone back from the background reconnects by itself, and a connection one side
+stops using is closed on both sides. The desktop app enforces permissions by default. The
+profile is stored in one IndexedDB database, which is a one-way conversion.
 
 ## Known limits
 
@@ -81,11 +83,11 @@ other peer permission to call into this app.
 - **A resolver that trusts the hosting server's index will serve a revoked registry binding if
   the host withholds the revocation.** This app's resolver walks the registry's signed root and
   is not affected. The registry emitter commits revocations to that root.
-- **On the desktop, a device can still be listed as connected after it has gone,** if the desktop app
-  was closed without a clean shutdown. The record of who is connected is not reset when the desktop starts
-  again. Browser-to-browser connections are not affected.
+- **On the desktop, a device could be listed as connected after it had gone** if the desktop app was
+  closed without a clean shutdown. The 0.11.0 kernel resets those records when a peer starts; that has
+  not yet been checked against a long-lived desktop profile.
 
-## Device verification — carried from 2026-09-20, not re-checked since
+## Device verification — carried from 2026-09-20; item 5 re-checked 2026-12-04
 
 None of these gates a release; each needs hardware or a person.
 
@@ -99,9 +101,10 @@ None of these gates a release; each needs hardware or a person.
    Scoped to *picking a file to send*. `tools/picker-probe.html` is the nine-way probe.
 4. **Full screen and wake lock in the Tauri WebView.** Both degrade honestly when absent. The
    outcomes to tell apart are *absent* and *works*.
-5. **The on-screen keyboard on a phone, and a phone returning from the background.** The page
-   shrinking to the area the keyboard leaves, and reconnecting after the phone was in the
-   background, are tested in a desktop browser that simulates both. A real phone is the check.
+5. **The on-screen keyboard on a phone, and a phone returning from the background.** Both are
+   tested in a desktop browser that simulates them. A phone returning from the background was also
+   checked on a real phone against a desktop browser on 2026-12-04: it reconnected within about a
+   second, whichever side had started the connection.
 6. **Two devices on two different networks.** Two devices on one network was run on real hardware.
    Crossing networks needs a second physical location.
 

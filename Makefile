@@ -3115,8 +3115,8 @@ tauri-bundle-run: tauri-bundle
 #   make tauri-apps-run FRESH=1    from a clean desktop profile (.tauri-home)
 #   make tauri-apps                build only
 #
-# APPS_SRC is the live entity-apps checkout (BR-9); the archive under
-# <archive-tree> lacked every app added since, Nix (unkernel) among them.
+# APPS_SRC is the live entity-apps checkout (BR-9); the old archived copy
+# lacked every app added since, Nix (unkernel) among them.
 # APPS_EXCLUDE drops the disk-image VMs: the full dist is 1.7 GB, ~1.3 GB of it
 # those six, and baking that in OOMs the build container (rustc SIGKILL,
 # 2026-11-11). Both Nix machines stay in — they fetch packages from
@@ -3863,7 +3863,7 @@ define check_cross_supported
 	fi
 endef
 
-# Guard: the version string lives in FIVE files that a release must agree on.
+# Guard: the version string lives in FIVE files plus every workspace member, and a release must agree on all.
 # Cheap to check, and the failure it prevents (an installer that advertises
 # 0.8.0 while the binary is 0.9.0) is invisible until a user reports it.
 #
@@ -3888,8 +3888,27 @@ define check_dist_version
 	[ "$$v" = "$$t" ] && [ "$$v" = "$$j" ] && [ "$$v" = "$$lr" ] && [ "$$v" = "$$lt" ] || { \
 	  echo "dist: version mismatch — Cargo.toml=$$v src-tauri/Cargo.toml=$$t tauri.conf.json=$$j"; \
 	  echo "                         Cargo.lock=$$lr src-tauri/Cargo.lock=$$lt"; \
-	  echo "      all five must match before a release can be built."; exit 1; }
+	  echo "      all five must match before a release can be built."; exit 1; }; \
+	ms=$$(sed -n '/^members *=/{s/.*\[//; s/\].*//; s/[",]/ /g; p;}' Cargo.toml); \
+	[ -n "$$ms" ] || { echo "dist: could not read the workspace members from Cargo.toml — a broken check, not a passing one."; exit 1; }; \
+	bad=''; for m in $$ms; do \
+	  mv=$$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' $$m/Cargo.toml | head -1); \
+	  mn=$$(sed -n 's/^name *= *"\([^"]*\)".*/\1/p' $$m/Cargo.toml | head -1); \
+	  [ -n "$$mn" ] && [ "$$mv" = "$$v" ] || bad="$$bad $$m/Cargo.toml=$$mv"; \
+	  for lf in Cargo.lock src-tauri/Cargo.lock; do \
+	    lv=$$(awk -v n="name = \"$$mn\"" '$$0==n{getline; sub(/^version = "/,""); sub(/"$$/,""); print; exit}' $$lf); \
+	    [ -z "$$lv" ] || [ "$$lv" = "$$v" ] || bad="$$bad $$lf:$$mn=$$lv"; \
+	  done; \
+	done; \
+	[ -z "$$bad" ] || { echo "dist: workspace member version mismatch (want $$v):$$bad"; exit 1; }; \
+	echo "dist: version $$v agrees across the five files and $$(echo $$ms | wc -w) workspace members"
 endef
+
+# The guard on its own — the members came in after it was written (`worker/`, `files-handler/`
+# sat at 0.10.0 in a 0.11.0 tree on 12-04), so the population is DERIVED from `members`, never listed.
+.PHONY: dist-version-check
+dist-version-check:
+	$(check_dist_version)
 
 # Preflight for the native runner: in the container these are guaranteed by
 # the image, on a host they are the contributor's to install, and the error

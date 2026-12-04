@@ -173,7 +173,7 @@ the entry removed, `grep -rl theory.html dist/` = 0.
 >
 > *(Corrected 2026-08-17, after a measurement run against the real content tree
 > reported four warnings while this guide still said the check did not exist.
-> The ratchet landed in `2a63435f`; the guide is where it failed to land.)*
+> The check itself had already landed; the guide is where it failed to land.)*
 
 ## 6. Case E — identity churn (the one that orphans)
 

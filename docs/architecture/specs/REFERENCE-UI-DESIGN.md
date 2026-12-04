@@ -221,8 +221,8 @@ statement of the rule; tables collapsed to single-letter columns on a phone.
   `viewport` sent **again on every resize, rotation and fullscreen change**, not once.
 
 Ground: entity-apps' phone work (`docs/MOBILE_UI.md`, `docs/plans/warlord/MOBILE-STRATEGY.md`
-I1–I5, `docs/plans/odins-maze/TOUCH-TARGETS.md`, `docs/EMBEDDING.md` §4), read 2026-12-01 at
-their `dev` @ `92d8b0388`. Their apps each run in their own frame, so a viewport `@media` IS
+I1–I5, `docs/plans/odins-maze/TOUCH-TARGETS.md`, `docs/EMBEDDING.md` §4), read 2026-12-01 on
+their development branch. Their apps each run in their own frame, so a viewport `@media` IS
 the window there; ours share one page, which is why ours is a container query.
 
 ---

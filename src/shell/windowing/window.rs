@@ -92,7 +92,7 @@ pub enum Hydration {
     /// `AUDIT-2026-10-01-a` exists because six surfaces reported health while
     /// one value was wrong, and this is the line that would have named it.
     ///
-    /// Earned 2026-10-01 on `BACKLOG.md` B-22 (`<coordination-tree>` `BR-W1`), a
+    /// Earned 2026-10-01 on `BACKLOG.md` B-22, a
     /// production defect on `entitychurchfoundation.org`: a stored location
     /// decoded before `peer_supersession::load` installed the records resolved
     /// against an empty map, and the corrective re-read was skipped **because**

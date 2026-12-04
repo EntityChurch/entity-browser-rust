@@ -7,7 +7,7 @@
 # and the target dir are the workspace root's.
 [package]
 name = "entity-browser-worker"
-version = "0.10.0"
+version = "0.11.0"
 edition = "2021"
 license = "Apache-2.0"
 description = "Entity Browser — the Web Worker that hosts the peer on the Worker arm"

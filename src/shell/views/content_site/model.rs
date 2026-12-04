@@ -1525,8 +1525,8 @@ mod tests {
     /// ⛔ **H1 — a stored location decoded BEFORE the records load keeps the
     /// retired peer, and the backstop cannot reach it.**
     ///
-    /// This is the shape of the production report (`BACKLOG.md` B-22,
-    /// `<coordination-tree>` `BR-W1`), reduced to the decision that produces it.
+    /// This is the shape of the production report (`BACKLOG.md` B-22),
+    /// reduced to the decision that produces it.
     ///
     /// **The ordering is not invented for this test — it is `boot_load`'s.**
     /// `SiteOverlay::new` runs `initialize` synchronously ~700 lines before

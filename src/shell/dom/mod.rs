@@ -1557,10 +1557,10 @@ impl DomRenderer {
             // way in (§1.3a — a layout you can build and cannot leave is worse
             // than no layout).
             //
-            // ⭐ **An `×` in the top-right corner, a correction from use**:
-            // a slot is removed the way a window is closed, from its top-right
-            // corner, not with a 'Remove slot' button in the middle of the card.
-            // Right on the merits, and the reason is a vocabulary
+            // ⭐ **An `×` in the top-right corner, the operator's own
+            // correction**: removing a slot belongs in its top-right corner,
+            // the way a window is closed, not in a button in the middle of the
+            // card. Right on the merits, and the reason is a vocabulary
             // one: **every other box on this surface is dismissed from its
             // top-right corner**, and a slot is a box. The mid-card button also
             // competed with `Open a window here` for the same glance, which

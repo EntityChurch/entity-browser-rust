@@ -292,8 +292,8 @@ pub fn held_replaces<'a>(peers: &'a Peers, me: &'a str, publisher: &str, id: &st
 /// `runs_listed` says the release the catalog lists now may run instead: the
 /// caller's answer is *an update ([`Standing::Update`]) and wholly held* — an
 /// update lands by being downloaded, with
-/// no version screen: a person does not need to see a version number to
-/// take an update. Returns what the catalog listed, by selection key.
+/// no version screen (the operator ruled on 12-02 (c) that a person is not shown
+/// a version screen at all). Returns what the catalog listed, by selection key.
 ///
 /// ⚠ So an installed app never runs a half-held release: offline, it runs the
 /// one it holds.

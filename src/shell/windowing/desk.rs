@@ -369,9 +369,9 @@ impl Desk {
         Some(occupant)
     }
 
-    /// Move a boundary — the drag, and **the loudest complaint about the
-    /// first version of this feature**: it divided the space into equal
-    /// shares, when a person wants to adjust each boundary themselves.
+    /// Move a boundary — the drag, and **the operator's loudest complaint
+    /// about the first version of this feature**: it only ever handed out equal
+    /// shares, and a person must be able to adjust them.
     ///
     /// `path` / `edge` name a line from [`Parcel::boundaries`]; `pos` is where
     /// it should sit inside its own split, as a fraction along that split's

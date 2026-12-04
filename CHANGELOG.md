@@ -12,7 +12,7 @@ downloading the artifact.
 
 ## [Unreleased]
 
-## [0.11.0] — 2026-12-03
+## [0.11.0] — 2026-12-04
 
 ### ⚠ Changed in ways that can break an existing profile or deployment
 

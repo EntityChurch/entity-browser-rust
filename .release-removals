@@ -19,6 +19,245 @@ docs/architecture/specs/DISCIPLINE-REFRAME-BROWSER-SUBSTRATE.md
 # are not published. The rules a contributor needs are in `AGENTS.md`.
 docs/architecture/guides/GOTCHAS.md
 
+# ── 0.11.0 reorganizes the source tree ────────────────────────────────────────
+# The source no longer sits flat in `src/`. It is grouped into five parts —
+# `src/base/`, `src/domain/`, `src/adapters/`, `src/probes/` and `src/shell/` —
+# and a few pieces became their own packages in the workspace. Almost every entry
+# below MOVED; the new location is given for each group. Two files were deleted
+# outright, and the test corpus under `tests/fixtures/` was regenerated.
+#
+# Moved under `src/base/` (shared vocabulary and small codecs). `app_paths.rs`
+# moved to the `convention/` package.
+src/ansi.rs
+src/app_paths.rs
+src/archive.rs
+src/cache_policy.rs
+src/cache_policy_rule.rs
+src/embed.rs
+src/entity_ref.rs
+src/format.rs
+src/frame_counters.rs
+src/i18n.rs
+src/obtained.rs
+src/peer_mode.rs
+src/percent.rs
+src/rebuild_attribution.rs
+src/render_policy.rs
+src/theme_tokens.rs
+src/vault_codec.rs
+src/watchdog_policy.rs
+#
+# Moved under `src/domain/` (apps, feed, files, sharing, program hosting).
+src/app_files.rs
+src/app_sandbox.rs
+src/apps
+src/feed.rs
+src/feed_body.rs
+src/feed_compose.rs
+src/feed_fetch.rs
+src/feed_follows.rs
+src/feed_gather.rs
+src/feed_gatherers.rs
+src/feed_ingest.rs
+src/feed_mirror.rs
+src/feed_peer.rs
+src/feed_publish.rs
+src/feed_read.rs
+src/feed_route.rs
+src/feed_tree.rs
+src/file_kinds.rs
+src/file_offer.rs
+src/kept_files.rs
+src/open_target.rs
+src/program_host
+src/publication_probe.rs
+src/publish_axes.rs
+src/share.rs
+src/user_files.rs
+#
+# Moved under `src/adapters/` (boot, connections, peers, persistence, the
+# platform). `dispatch_handle.rs` and `remote_read.rs` moved to the `dispatch/`
+# package.
+src/access_log_store.rs
+src/backend_auth.rs
+src/boot.rs
+src/boot_diagnostics.rs
+src/boot_progress.rs
+src/build_id.rs
+src/capabilities.rs
+src/connect_attempt.rs
+src/connections.rs
+src/connectors.rs
+src/diagnostics.rs
+src/dial_markers.rs
+src/dispatch_handle.rs
+src/event_log_writer.rs
+src/idb_cleanup.rs
+src/inspect_router.rs
+src/late_establish.rs
+src/multitab.rs
+src/net.rs
+src/offer_attempt.rs
+src/opfs_cleanup.rs
+src/ops
+src/peer_auth.rs
+src/peer_display.rs
+src/peer_liveness.rs
+src/peer_probe.rs
+src/peer_registry.rs
+src/peer_supersession.rs
+src/peers.rs
+src/peers_worker.rs
+src/persistence.rs
+src/pull_attempt.rs
+src/reach_keeper.rs
+src/reachability.rs
+src/readiness.rs
+src/refresh_ledger.rs
+src/remote_read.rs
+src/rendezvous.rs
+src/storage_durability.rs
+src/tauri_ipc.rs
+src/transport_profiles.rs
+src/wake_probe.rs
+src/watchdog.rs
+src/window_watch.rs
+src/writer_handle.rs
+#
+# Moved under `src/probes/` (cross-implementation fixtures and checks).
+src/crossimpl_feed.rs
+src/feed_joint_fixture.rs
+src/share_crossimpl_fixture.rs
+src/verification_ladder.rs
+#
+# Moved under `src/shell/` (windows, the DOM layer, and every view).
+src/action.rs
+src/app.rs
+src/app_host
+src/boot_fast_paint.rs
+src/build_slots.rs
+src/build_update.rs
+src/chain_trace_cache.rs
+src/deployment_config.rs
+src/doctor.rs
+src/dom
+src/event_log_cache.rs
+src/monitor
+src/roster.rs
+src/selection.rs
+src/selection_source.rs
+src/session_config.rs
+src/status_bar.rs
+src/tree_click.rs
+src/user_themes.rs
+src/window.rs
+src/window_hydration.rs
+src/window_index.rs
+src/window_registry.rs
+src/window_size.rs
+# The views, now `src/shell/views/<name>/`. Listed one by one rather than as
+# `src/views`, so a view that went missing for another reason would still show.
+src/views/mod.rs
+src/views/access_log
+src/views/chain_trace
+src/views/chat
+src/views/content_site
+src/views/content_stream
+src/views/entity_tree
+src/views/event_log
+src/views/execute_console
+src/views/feed
+src/views/file_transfer
+src/views/files
+src/views/games
+src/views/key_manager
+src/views/knowledge_base
+src/views/path_tap
+src/views/peer_connections
+src/views/peer_management
+src/views/programs
+src/views/query_console
+src/views/registry_browser
+src/views/settings
+src/views/shell
+src/views/site_editor
+src/views/storage
+src/views/system_monitor
+src/views/system_overview
+src/views/system_peers
+src/views/theme_editor
+src/views/wire_recorder
+#
+# The content-site builder was split by file across the parts above
+# (`src/base/`, `src/domain/`, `src/adapters/`, `src/probes/`); `publish_fixture`
+# is now `publish_writer`.
+src/content_site
+#
+# The app is now a library, and the Worker binary is its own package:
+# `src/bin/entity-worker.rs` is `worker/src/main.rs`.
+src/bin
+#
+# The native peer moved out of the desktop crate into the `backend/` package;
+# `src-tauri` is now only the desktop shell. Its test moved to `backend/tests/`.
+src-tauri/src/access_log.rs
+src-tauri/src/app_server.rs
+src-tauri/src/backend_log.rs
+src-tauri/src/manager_grant.rs
+src-tauri/src/persistence.rs
+src-tauri/src/port_mapping.rs
+src-tauri/src/signaling_node.rs
+src-tauri/tests
+#
+# Deleted, not moved: a second copy of an event vocabulary the app already
+# defines, and the state for a WebSocket listener that no build could run.
+src/action_event.rs
+src/listener_state.rs
+#
+# The registry-federation corpus was re-cut: its bindings now expire 2027-10-02
+# (the previous cut's had already lapsed). Its files are content-addressed, so a re-cut
+# replaces them under new names; the corpus itself is still in
+# `tests/fixtures/registry-federation/`. These are the files of the old cut.
+tests/fixtures/registry-federation/docs/2KFRBJ9feEPCZZiNaCEKsCAVkGkp1htWZk9a8jz5n5D2sS/system/signature/00b316cdf636e14e18e9f4ae0f77fd1caef5006a1dff97f673408c924977c87a0f.bin
+tests/fixtures/registry-federation/docs/content/00/5d/005d6fa991ee6f8a3f0c8a4d91fdf5ea6f8ad907f1061952f924ae9eb88f2107cb
+tests/fixtures/registry-federation/docs/content/00/8f/008f2e048d937d69fc6fad32828975912b4d1e38f41265270a965c55d31171a025
+tests/fixtures/registry-federation/docs/content/00/b3/00b316cdf636e14e18e9f4ae0f77fd1caef5006a1dff97f673408c924977c87a0f
+tests/fixtures/registry-federation/docs/content/00/db/00dbc4f9bdcfc96d4d56466018bcd46012d3b904cbe1d2095c4736472f2344e91f
+tests/fixtures/registry-federation/foundation/2KGTrr4LxfFJjUBUD74XJZoze74TrQFpXqWA19qeskz9sS/system/signature/007836eef30fb164035aa4f4695cf51b6f74f8c3d9dc5a3f9f860d013407d96458.bin
+tests/fixtures/registry-federation/foundation/content/00/5d/005d6fa991ee6f8a3f0c8a4d91fdf5ea6f8ad907f1061952f924ae9eb88f2107cb
+tests/fixtures/registry-federation/foundation/content/00/78/007836eef30fb164035aa4f4695cf51b6f74f8c3d9dc5a3f9f860d013407d96458
+tests/fixtures/registry-federation/foundation/content/00/db/00dbc4f9bdcfc96d4d56466018bcd46012d3b904cbe1d2095c4736472f2344e91f
+tests/fixtures/registry-federation/foundation/content/00/ec/00ecdb9088b69942e3f1e895506957240a0efb022c155b9dde53b9a16a26cc8d9b
+tests/fixtures/registry-federation/lab/2KEb7HgmoCRF1VpNeCYusiubnn94ke4uK1hUxBcQ1PTtNA/system/signature/00cd7041c4bd27afd14531892c21479e395c50c84f9498f4992e1e32e424741644.bin
+tests/fixtures/registry-federation/lab/content/00/5d/005d6fa991ee6f8a3f0c8a4d91fdf5ea6f8ad907f1061952f924ae9eb88f2107cb
+tests/fixtures/registry-federation/lab/content/00/72/0072cba12a00ee70c37c8f15789b9027c267cbba11001d521c28db6c10be4ce620
+tests/fixtures/registry-federation/lab/content/00/cd/00cd7041c4bd27afd14531892c21479e395c50c84f9498f4992e1e32e424741644
+tests/fixtures/registry-federation/lab/content/00/db/00dbc4f9bdcfc96d4d56466018bcd46012d3b904cbe1d2095c4736472f2344e91f
+tests/fixtures/registry-federation/protocol/2KAdu6wwTNAoQiqXmN93vbjHxk3QosG7hxhXGZtN8wZF31/system/signature/007ea5570ec2a0847ac7d459b1dee608f529facf1d69571fc47a10e67006fcfc2a.bin
+tests/fixtures/registry-federation/protocol/content/00/5d/005d6fa991ee6f8a3f0c8a4d91fdf5ea6f8ad907f1061952f924ae9eb88f2107cb
+tests/fixtures/registry-federation/protocol/content/00/7e/007ea5570ec2a0847ac7d459b1dee608f529facf1d69571fc47a10e67006fcfc2a
+tests/fixtures/registry-federation/protocol/content/00/a3/00a341d61f40c1a6b17c254ca923679cc6698f952fa092f0517410ad82e888f096
+tests/fixtures/registry-federation/protocol/content/00/db/00dbc4f9bdcfc96d4d56466018bcd46012d3b904cbe1d2095c4736472f2344e91f
+tests/fixtures/registry-federation/registry/2KBLkCxvkgobuauPA6zPfKarpuRRnnWHL98n8Gv1GNmybr/system/registry/binding/0024957791944cd4d7182a07c04b323b7bfc631d4e113d0f9b3e3d4229c6ee7d61.bin
+tests/fixtures/registry-federation/registry/2KBLkCxvkgobuauPA6zPfKarpuRRnnWHL98n8Gv1GNmybr/system/registry/binding/003edb25e102375aa18c880a2dba824c224972dd013a3a13575a7ec8b931002ad2.bin
+tests/fixtures/registry-federation/registry/2KBLkCxvkgobuauPA6zPfKarpuRRnnWHL98n8Gv1GNmybr/system/registry/binding/0086ba46c7f4ec3d7ab6b26ce6ebb86dba673d99be4216113e812fc44751a06fbe.bin
+tests/fixtures/registry-federation/registry/2KBLkCxvkgobuauPA6zPfKarpuRRnnWHL98n8Gv1GNmybr/system/registry/binding/00940d2e5dae7472722d759db2ffe9d3c82d6401ca7f0e08599aee8475d77736b3.bin
+tests/fixtures/registry-federation/registry/2KBLkCxvkgobuauPA6zPfKarpuRRnnWHL98n8Gv1GNmybr/system/signature/0024957791944cd4d7182a07c04b323b7bfc631d4e113d0f9b3e3d4229c6ee7d61.bin
+tests/fixtures/registry-federation/registry/2KBLkCxvkgobuauPA6zPfKarpuRRnnWHL98n8Gv1GNmybr/system/signature/003edb25e102375aa18c880a2dba824c224972dd013a3a13575a7ec8b931002ad2.bin
+tests/fixtures/registry-federation/registry/2KBLkCxvkgobuauPA6zPfKarpuRRnnWHL98n8Gv1GNmybr/system/signature/0086ba46c7f4ec3d7ab6b26ce6ebb86dba673d99be4216113e812fc44751a06fbe.bin
+tests/fixtures/registry-federation/registry/2KBLkCxvkgobuauPA6zPfKarpuRRnnWHL98n8Gv1GNmybr/system/signature/00940d2e5dae7472722d759db2ffe9d3c82d6401ca7f0e08599aee8475d77736b3.bin
+tests/fixtures/registry-federation/registry/2KBLkCxvkgobuauPA6zPfKarpuRRnnWHL98n8Gv1GNmybr/system/signature/00a05dbcaf577dffe21ba5869dc050adaab7ef01029d20782646bc856e4bc89b55.bin
+tests/fixtures/registry-federation/registry/content/00/24/0024957791944cd4d7182a07c04b323b7bfc631d4e113d0f9b3e3d4229c6ee7d61
+tests/fixtures/registry-federation/registry/content/00/3e/003edb25e102375aa18c880a2dba824c224972dd013a3a13575a7ec8b931002ad2
+tests/fixtures/registry-federation/registry/content/00/73/0073ddf7033380cf0dbb76aeb1af30686dcec3e79ef4168e7df8015326c092c330
+tests/fixtures/registry-federation/registry/content/00/80/008090e928403beaeaf1220fc4fc498b7463f0c239b39404013868f8846551fd10
+tests/fixtures/registry-federation/registry/content/00/86/0086ba46c7f4ec3d7ab6b26ce6ebb86dba673d99be4216113e812fc44751a06fbe
+tests/fixtures/registry-federation/registry/content/00/94/00940d2e5dae7472722d759db2ffe9d3c82d6401ca7f0e08599aee8475d77736b3
+tests/fixtures/registry-federation/registry/content/00/a0/00a05dbcaf577dffe21ba5869dc050adaab7ef01029d20782646bc856e4bc89b55
+tests/fixtures/registry-federation/registry/content/00/a0/00a0c9425f2ccc16aaf2e0cd8016e7e1cb8381bb1c9d9d41d08edef21fedf15d23
+tests/fixtures/registry-federation/registry/content/00/a9/00a960410c0a6766929072c281e6eca83b7a35b4f1198d27db1361b3f7a54ec2f0
+tests/fixtures/registry-federation/registry/content/00/ae/00ae7db2153b7426dde58156845d9b7fcd7d54e7eca8ebcde90f2c5eff12c62083
+tests/fixtures/registry-federation/registry/content/00/c7/00c7caef55b3c30ddeee72a31c79586afda565d19ce46b3c525f330d8b22736dad
+
 # ── 0.10.0 removes nothing ────────────────────────────────────────────────────
 # Measured against the 0.9.0 tree rather than assumed: every one of the 739 files
 # published at 0.9.0 is still here, and every document that was in the reading

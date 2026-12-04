@@ -388,7 +388,7 @@ release build; `MessageChannel`-vs-rAF delivery ordering (low priority).
   and 16 (kept before it answers) added.
 - 2026-11-15: §3 names the content store as the largest singleton (whole-store mirror, no collection) and states
   that linear memory only grows, so a peak is a session-long cost. Measured, `B-153` / `K-37`.
-- 2026-11-15 (later): §3's Direct-arm half corrected — `IdbStore` keeps large bodies on disk (core `8206de8`); the
+- 2026-11-15 (later): §3's Direct-arm half corrected — `IdbStore` keeps large bodies on disk (in `entity-core-rust`'s IndexedDB store); the
   Worker arm's OPFS mirror is unchanged until P2d. Measured with `make memory-probe MEMORY_PROBE_RESIDENCY=1`.
 - 2026-11-15 (h): §3's Worker-arm half — `OpfsStore` keeps large bodies on disk and reads them in place; the
   header index never fails a boot; an unchanged write writes nothing. Gated by core `make test-browser`.
