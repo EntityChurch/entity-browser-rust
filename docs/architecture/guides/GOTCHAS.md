@@ -15,6 +15,12 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
 
 ## Windows, DOM & rendering
 
+- **A NEW STATE GOES ABOVE THE STATES IT IS AN EXCEPTION TO, OR IT NEVER SHOWS** (`B-136` §3, 2026-11-13).
+  `waiting` was added below `!s.kept => "missing"`. The first pull a follower ever makes can be the held one,
+  so the folder had never *landed*, `kept` was false with 2 of 2 files here, and the card said *missing* on
+  both arms. A native test of `Status` passed, because it never rendered the match. ⇒ When a match arm is
+  added to a state ladder, read every arm above it for an earlier guard that also matches.
+
 - ⛔⭐ **A HIDDEN WINDOW KEEPS ITS TIMERS AND LOSES ITS ANIMATION LOOP — measured 2026-11-01, and the
   claim that stood in `style.rs` for a month was wrong in BOTH halves (W7/G7, `B-53`).** Minimized,
   benched and other-desk are one mechanism: `.window.hidden { display: none }`, document intact.
@@ -564,6 +570,13 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
 
 ## State, subscriptions & change detection
 
+- ⛔ **A revision conflict's `local` is the MERGE's side, not ours** (`B-135` §4, 2026-11-13). Under the default
+  `merge_order: "deterministic"` the kernel normalizes sides by **version** hash before recording, so `local` is our
+  edit only when our head is the lower version. Reading it as *mine* swapped the card's labels and made *keep mine*
+  keep theirs in 4/8 measured merges, and every gate missed it because it wrote fixed bytes, so the order never
+  flipped. ⇒ Name sides with the SDK's `RevisionConflict::caller_sides`. **A test of anything order-dependent varies
+  its content until both orders occur, and asserts that they did.**
+
 - ⭐⭐ **READING A SHARED REGISTRY WITHOUT SUBSCRIBING IT IS THE MOST-REPEATED DEFECT IN THIS REPO —
   eight instances, five registries — AND THE REASON IT KEEPS SHIPPING IS THAT IT USUALLY WORKS.**
   Ratified as **D27**; the standing gate is `tests/worker_read_coverage_census.rs`. On the Worker arm
@@ -769,6 +782,12 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   the gate is `MODE=worker make e2e-webrtc-shared-folder`.
 
 ## Peers, SDK arms & the WASM substrate
+
+- ⛔ **`remote_read::read_entity_at` RUNS THE ESTABLISH LADDER — a courtesy check through it costs seconds per
+  call with the peer away** (2026-11-13, measured). The share-mark read before every folder pull took a two-peer
+  gate from 1.8 s to 10.8 s, because the ladder retries with sleeps before giving up, while the `revision:pull`
+  right after it fails fast. ⇒ For a check whose failure the next call answers anyway, use
+  `read_entity_once` (one attempt). Use the ladder only where the read *is* the operation.
 
 - **`Peers` IS NOT `Clone`, AND `peers.clone()` COMPILES ANYWAY — it clones the reference.** A
   task spawned from a window factory that does `let peers = peers.clone(); spawn_local(async
@@ -3934,8 +3953,10 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   table is the authority — never a grep of the bundle for `fetch(`, which over-counts 13 against a
   gated 5.
 
-- ⛔ **`x-fs` IS NOT OFFERED BY THIS HOST, AND FOUR APPS ASK FOR IT (measured 2026-11-02, `B-56`).**
-  `init` carries `x-assets`, `x-workspace` and `x-files`; the string `x-fs` appears nowhere in this
+- ✅ **Retired 2026-11-11: `x-fs` IS offered now** (`a9686c7e`, `B-56`, `src/app_fs.rs`; Files check 82/0/0/1).
+  The entry stays for its diagnostic, which still holds. The original text:
+  **`x-fs` was NOT offered by this host, and four apps asked for it (measured 2026-11-02).**
+  `init` carried `x-assets`, `x-workspace` and `x-files`; the string `x-fs` appears nowhere in this
   repo. `sdk/hostext.js`'s `fs.available()` reads **`init['x-fs']` — the host's offer, not the
   manifest** — and needs an *object* (`{v, pick, watch}`), not `true`. So `runner` and `llm-chat` are
   inert, and `code-editor`/`iade` silently fall back to their standalone device-copy path.
@@ -5762,6 +5783,22 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
   direction is the one that ships somebody else's work under your name.
 
 ## Testing & the gates
+
+- **`git status --short` AFTER the commit, not only before** (2026-11-13). A field added to `Share` through a
+  `perl -pi` over every file with a `copy_of: None,` literal touched `src/views/sharing/mod.rs`, which was not in
+  the explicit `git add` list. `make test` was green on disk; the pushed commit did not build its tests
+  (`91b53c9c` → fixed `57f89a05`). A scripted edit's file list is the script's, not the commit's.
+- **§11.5's deposit bound varies run to run on identical code**: 12/side on both arms at `372b109f`, then
+  4/side on a rerun with nothing changed (16 once at `98cda6df`). Before blaming a change, rerun it, and read the
+  per-side dial/close/sync dump the shared-folder gate now prints.
+- ⛔ **Never edit `rung1_repro.sh` (or any shell script) while a gate is running it** (2026-11-13). Bash reads a
+  script as it executes, so an insertion above the current line shifts its offset: the running rig printed
+  `line 560: xt: command not found` and then **launched the spike a second time** against its own live slot,
+  holding the slot lock for another hour. Python spikes are copied to `$SCRATCH` at start and are safe to edit;
+  the rig script is not. Commit the rig change and wait, or run in another `RTC_SLOT`.
+- **A long wait on ONE browser lets the grid end the OTHER** (Selenium idles a session out at 300 s). It reads
+  exactly like the peer leaving. The shared-folder spike keeps both alive (`KEEPALIVE`); a new spike with a
+  multi-minute single-sided wait needs the same.
 
 - ⭐⭐ **A GRACEFUL DEGRADATION PATH HIDES THE DEFECT FROM EVERY ASSERTION KEYED ON FAILURE
   (B-24, 2026-10-01).** The B-24 gate's first version asserted *no error string* and *the page says

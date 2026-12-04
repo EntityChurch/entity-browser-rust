@@ -729,6 +729,15 @@ pub async fn read_own_in(dispatch: &DispatchHandle, namespace: &str, blob: &Hash
     walk_closure(dispatch, Holder::Local, namespace, blob, |_, _| {}).await
 }
 
+/// One entity from this peer's own store, by hash — through `system/content:get`
+/// under `namespace`, so it answers on either arm. `Ok(None)`: not held here.
+pub async fn get_own_entity(dispatch: &DispatchHandle, namespace: &str, hash: &Hash) -> Result<Option<Entity>, String> {
+    let store: Arc<dyn ContentStore> = Arc::new(MemoryContentStore::new());
+    let ns = namespace_resource_for(&dispatch.local_peer_id(), namespace);
+    fetch_into(dispatch, Holder::Local, &ns, &store, &[*hash]).await?;
+    Ok(store.get(hash))
+}
+
 /// What [`hold_from`] had to move: `fetched` of the blob's `total` chunks came
 /// from the other peer; the rest were already here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

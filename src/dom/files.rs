@@ -135,6 +135,9 @@ pub fn render(container: &Element, output: &FilesOutput, ctx: &DomCtx, inbox: In
     if let Some(kept) = &output.kept {
         util::append(&main, &render_kept(kept, ctx));
     }
+    if let Some(keep_both) = &output.keep_both {
+        util::append(&main, &render_keep_both(keep_both, ctx));
+    }
     if let Some(sharing) = &output.folder_sharing {
         util::append(&main, &render_folder_sharing(sharing, ctx));
     }
@@ -729,6 +732,9 @@ fn render_kept(kept: &crate::views::files::output::KeptView, ctx: &DomCtx) -> El
     let _ = card.set_attribute("data-folder-id", &kept.folder_id);
     let state = match &kept.status {
         None => "none",
+        // Held before the folder ever landed is still waiting, not missing,
+        // when every file it lists is here.
+        Some(s) if s.waiting && s.missing.is_empty() => "waiting",
         Some(s) if !s.kept => "missing",
         Some(s) if !s.current => "away",
         Some(_) => "current",
@@ -759,6 +765,7 @@ fn render_kept(kept: &crate::views::files::output::KeptView, ctx: &DomCtx) -> El
 
     let status = match &kept.status {
         None => t("files.kept_status_none", &[]),
+        Some(s) if s.waiting && s.missing.is_empty() => t("files.kept_status_waiting", &[("name", &kept.from_name)]),
         Some(s) if !s.kept => t(
             "files.kept_status_missing",
             &[
@@ -778,6 +785,23 @@ fn render_kept(kept: &crate::views::files::output::KeptView, ctx: &DomCtx) -> El
         line.set_attribute("title", why).ok();
     }
     util::append(&card, &line);
+    // ⭐ B-136 §5: the hold is unbounded while they are online and do not act,
+    // so the person waiting gets an escape — one sync past the mark.
+    if state == "waiting" {
+        let take = components::button_el(&t("files.take_anyway", &[("name", &kept.from_name)]), ButtonKind::Small);
+        let _ = take.set_attribute("data-field", "files-take-anyway");
+        if kept.syncing {
+            let _ = take.set_attribute("disabled", "");
+        }
+        ctx.on_window_event(&take, "click", files::shared::TAKE_ANYWAY_EVENT, &kept.folder_id);
+        util::append(&card, &take);
+    }
+    // ⭐ …and the person with the conflict is told someone is waiting on it.
+    if !kept.conflicts.is_empty() {
+        let holds = components::hint_line(&t("files.conflict_holds_them", &[("name", &kept.from_name)]));
+        holds.set_attribute("data-field", "files-conflict-holds").ok();
+        util::append(&card, &holds);
+    }
 
     for c in &kept.conflicts {
         let row = util::create_element("div");
@@ -787,9 +811,19 @@ fn render_kept(kept: &crate::views::files::output::KeptView, ctx: &DomCtx) -> El
         let what = util::create_element("span");
         util::set_text(&what, &t("files.conflict_row", &[("name", &c.path)]));
         util::append(&row, &what);
+        let comparing = kept.compare.as_ref().filter(|v| v.path == c.path);
+        let cmp = components::button_el(
+            &t(if comparing.is_some() { "btn.close" } else { "files.conflict_compare" }, &[]),
+            ButtonKind::Small,
+        );
+        let _ = cmp.set_attribute("data-field", "files-conflict-compare");
+        let cmp_value = if comparing.is_some() { String::new() } else { format!("{}|{}", kept.folder_id, c.path) };
+        ctx.on_window_event(&cmp, "click", files::shared::COMPARE_EVENT, &cmp_value);
+        util::append(&row, &cmp);
         for (side, label, field) in [
             ("ours", t("files.conflict_keep_ours", &[]), "files-conflict-ours"),
             ("theirs", t("files.conflict_keep_theirs", &[("name", &kept.from_name)]), "files-conflict-theirs"),
+            ("both", t("files.conflict_keep_both", &[]), "files-conflict-both"),
         ] {
             let b = components::button_el(&label, ButtonKind::Small);
             let _ = b.set_attribute("data-field", field);
@@ -802,8 +836,144 @@ fn render_kept(kept: &crate::views::files::output::KeptView, ctx: &DomCtx) -> El
             util::append(&row, &b);
         }
         util::append(&card, &row);
+        if let Some(view) = comparing {
+            util::append(&card, &render_compare(view, &kept.from_name, None));
+        }
     }
     card
+}
+
+/// ⭐ **A synced folder's *keep both* rule** (`B-136` §2, F-13): what happens
+/// when a file is changed on two devices, the switch, and every pair it made —
+/// with *Compare* and *keep this one* on each.
+fn render_keep_both(view: &crate::views::files::output::KeepBothView, ctx: &DomCtx) -> Element {
+    let t = crate::i18n::t;
+    let card = components::card("");
+    let _ = card.set_attribute("data-field", "files-keep-both");
+    let _ = card.set_attribute("data-keep-both", if view.on { "on" } else { "off" });
+    let row = util::create_element("div");
+    row.set_attribute("style", theme::ROW_INLINE).ok();
+    let line = util::create_element("span");
+    line.set_attribute("style", theme::HINT).ok();
+    let (said, press, value) = if view.on {
+        ("files.keep_both_on_note", "files.keep_both_turn_off", "off")
+    } else {
+        ("files.keep_both_off_note", "files.keep_both_turn_on", "on")
+    };
+    util::set_text(&line, &t(said, &[]));
+    util::append(&row, &line);
+    let toggle = components::button_el(&t(press, &[]), ButtonKind::Small);
+    let _ = toggle.set_attribute("data-field", "files-keep-both-toggle");
+    ctx.on_window_event(&toggle, "click", files::shared::KEEP_BOTH_RULE_EVENT, &format!("{value}|{}", view.folder_id));
+    util::append(&row, &toggle);
+    util::append(&card, &row);
+
+    for (original, copy) in &view.pairs {
+        let row = util::create_element("div");
+        row.set_attribute("style", theme::ROW_INLINE).ok();
+        let _ = row.set_attribute("data-field", "files-keep-both-pair");
+        let _ = row.set_attribute("data-file-name", original);
+        let what = util::create_element("span");
+        util::set_text(&what, &t("files.keep_both_pair", &[("name", original), ("copy", copy)]));
+        util::append(&row, &what);
+        let comparing = view.compare.as_ref().filter(|v| v.path == *copy);
+        let cmp = components::button_el(
+            &t(if comparing.is_some() { "btn.close" } else { "files.conflict_compare" }, &[]),
+            ButtonKind::Small,
+        );
+        let _ = cmp.set_attribute("data-field", "files-keep-both-compare");
+        let cmp_value = if comparing.is_some() { String::new() } else { format!("{}|{copy}", view.folder_id) };
+        ctx.on_window_event(&cmp, "click", files::shared::COMPARE_COPY_EVENT, &cmp_value);
+        util::append(&row, &cmp);
+        for (which, name, field) in [("original", original, "files-keep-both-original"), ("copy", copy, "files-keep-both-copy")] {
+            let b = components::button_el(&t("files.keep_both_keep", &[("name", name)]), ButtonKind::Small);
+            let _ = b.set_attribute("data-field", field);
+            ctx.on_window_event(&b, "click", files::shared::KEEP_COPY_EVENT, &format!("{which}|{}|{copy}", view.folder_id));
+            util::append(&row, &b);
+        }
+        util::append(&card, &row);
+        if let Some(v) = comparing {
+            util::append(&card, &render_compare(v, "", Some((original.as_str(), copy.as_str()))));
+        }
+    }
+    card
+}
+
+/// ⭐ Both versions of one conflict, for the person to choose between
+/// (`B-136`). Lines only in this peer's version carry ◀, lines only in theirs
+/// ▶, and the legend repeats the glyphs, so colour is never the only signal.
+/// `sides`: what to call the two sides when they are two FILES (a keep-both
+/// pair) rather than two peers' versions of one.
+fn render_compare(view: &files::output::CompareView, from_name: &str, sides: Option<(&str, &str)>) -> Element {
+    use crate::i18n::t;
+    use crate::line_diff::{Line, Row};
+    use files::output::CompareLoad;
+    let panel = util::create_element("div");
+    let _ = panel.set_attribute("data-field", "files-compare");
+    let _ = panel.set_attribute("data-file-name", &view.path);
+    let c = match &view.load {
+        CompareLoad::Loading => {
+            util::append(&panel, &components::hint_line(&t("files.compare_loading", &[])));
+            return panel;
+        }
+        CompareLoad::Failed(why) => {
+            util::append(&panel, &components::hint_line(&t("files.compare_failed", &[("why", why)])));
+            return panel;
+        }
+        CompareLoad::Ready(c) => c,
+    };
+    let size = |v: &crate::folder_sync::Version| crate::file_offer::human_bytes(v.size);
+    let (mine, theirs) = match (sides, &c.mine, &c.theirs) {
+        (Some((a, b)), Some(x), Some(y)) => (
+            t("files.compare_file", &[("name", a), ("size", &size(x))]),
+            t("files.compare_file", &[("name", b), ("size", &size(y))]),
+        ),
+        _ => (
+            match &c.mine {
+                Some(v) => t("files.compare_mine", &[("size", &size(v))]),
+                None => t("files.compare_mine_deleted", &[]),
+            },
+            match &c.theirs {
+                Some(v) => t("files.compare_theirs", &[("name", from_name), ("size", &size(v))]),
+                None => t("files.compare_theirs_deleted", &[("name", from_name)]),
+            },
+        ),
+    };
+    for (glyph, style, text, field) in [
+        ("◀", theme::DIFF_MINE, mine, "files-compare-mine"), // i18n-ignore — a marker glyph
+        ("▶", theme::DIFF_THEIRS, theirs, "files-compare-theirs"), // i18n-ignore — a marker glyph
+    ] {
+        let line = util::create_element("div");
+        line.set_attribute("style", style).ok();
+        let _ = line.set_attribute("data-field", field);
+        util::set_text(&line, &format!("{glyph} {text}"));
+        util::append(&panel, &line);
+    }
+    let Some(rows) = &c.diff else {
+        let both_text = c.mine.as_ref().is_some_and(|v| v.text.is_some()) && c.theirs.as_ref().is_some_and(|v| v.text.is_some());
+        let key = if both_text { "files.compare_too_many" } else { "files.compare_not_text" };
+        if c.mine.is_some() && c.theirs.is_some() {
+            util::append(&panel, &components::hint_line(&t(key, &[])));
+        }
+        return panel;
+    };
+    let body = util::create_element("div");
+    body.set_attribute("style", theme::DIFF_PANEL).ok();
+    let _ = body.set_attribute("data-field", "files-compare-diff");
+    for row in rows {
+        let line = util::create_element("div");
+        let (style, text) = match row {
+            Row::Line(Line::Same(x)) => (theme::DIFF_LINE, format!("  {x}")),
+            Row::Line(Line::Mine(x)) => (theme::DIFF_MINE, format!("◀ {x}")), // i18n-ignore — a marker glyph
+            Row::Line(Line::Theirs(x)) => (theme::DIFF_THEIRS, format!("▶ {x}")), // i18n-ignore — a marker glyph
+            Row::Skipped(n) => (theme::DIFF_SKIPPED, format!("  ⋯ {n} ⋯")), // i18n-ignore — a count between marker glyphs
+        };
+        line.set_attribute("style", style).ok();
+        util::set_text(&line, &text);
+        util::append(&body, &line);
+    }
+    util::append(&panel, &body);
+    panel
 }
 
 /// The list: Name · Kind · Size · actions, folders first. Folder rows and file

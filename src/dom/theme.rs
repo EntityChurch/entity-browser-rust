@@ -155,6 +155,19 @@ pub const COLLAPSIBLE_HEADER: &str = "display:flex;align-items:center;gap:8px;wi
 pub const PRE_OUTPUT: &str = "background:var(--surface-sunken,#0a0a1a);padding:8px;border-radius:4px;\
     font-size:11px;max-height:400px;overflow:auto;white-space:pre-wrap;margin:0";
 
+/// ⭐ The conflict compare panel (`B-136`): monospace lines, scrolled, sunken.
+pub const DIFF_PANEL: &str = "background:var(--surface-sunken,#0a0a1a);padding:8px;border-radius:4px;\
+    font-family:var(--font-mono,monospace);font-size:11px;max-height:360px;overflow:auto;margin:4px 0 8px 0";
+/// One line of the compare panel. `white-space:pre-wrap` keeps indentation.
+pub const DIFF_LINE: &str = "white-space:pre-wrap;overflow-wrap:anywhere;color:var(--text-muted,#c0c0c0)";
+/// A line only in this peer's version. ⚠ The glyph, not the colour, is the
+/// signal — the colour only repeats it.
+pub const DIFF_MINE: &str = "white-space:pre-wrap;overflow-wrap:anywhere;color:var(--accent,#90d0ff)";
+/// A line only in the other peer's version.
+pub const DIFF_THEIRS: &str = "white-space:pre-wrap;overflow-wrap:anywhere;color:var(--status-warn,#fc9)";
+/// A folded run of unchanged lines.
+pub const DIFF_SKIPPED: &str = "color:var(--text-dim,#888);font-style:italic";
+
 /// Window title inside a HEADER_ROW (an h2 sharing the row with controls).
 pub const TITLE_INLINE: &str = "margin:0;font-size:16px";
 

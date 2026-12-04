@@ -94,6 +94,7 @@ fn rows() -> Vec<(&'static str, &'static str, Share)> {
                 from: PUBLISHER.into(),
                 versions: false, // F-12: the person's act; default NO
                 copy_of: None,
+                unsettled: false,
             },
         ),
         (
@@ -112,6 +113,7 @@ fn rows() -> Vec<(&'static str, &'static str, Share)> {
                 from: PUBLISHER.into(),
                 versions: false, // F-12: the person's act; default NO
                 copy_of: None,
+                unsettled: false,
             },
         ),
         (
@@ -137,6 +139,7 @@ fn rows() -> Vec<(&'static str, &'static str, Share)> {
                 from: PUBLISHER.into(),
                 versions: false, // F-12: the person's act; default NO
                 copy_of: None,
+                unsettled: false,
             },
         ),
         (
@@ -158,6 +161,7 @@ fn rows() -> Vec<(&'static str, &'static str, Share)> {
                 from: PUBLISHER.into(),
                 versions: false, // F-12: the person's act; default NO
                 copy_of: None,
+                unsettled: false,
             },
         ),
         (
@@ -176,6 +180,7 @@ fn rows() -> Vec<(&'static str, &'static str, Share)> {
                 from: PUBLISHER.into(),
                 versions: false, // F-12: the person's act; default NO
                 copy_of: None,
+                unsettled: false,
             },
         ),
     ]

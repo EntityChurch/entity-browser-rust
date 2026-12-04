@@ -61,6 +61,8 @@ LOCALES = ROOT / "locales"
 # translation-policy choice; making the list longer to get to green is the
 # failure mode it exists to prevent.
 ALLOWLIST: dict[str, str] = {
+    # No words at all: two placeholders around a separator, the same in every script.
+    "files.compare_file": "a format with no words ({name} · {size}), identical in every locale",
     # ⛔ DEBT, not a policy: the operator's 2026-11-11 ruling — new strings ship
     # English-only until the release, and the drift baseline marks them
     # `stale`. Translate and DELETE these entries at the release sweep.

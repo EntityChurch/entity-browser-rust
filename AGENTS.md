@@ -256,16 +256,15 @@ extension ops are the **first** thing to read when building anything.
 | **`extensions/*`** | theirs to implement; **their ops are the parts we build with**, and arch's specs govern them |
 | **this repo** | the app tier and the veneer — windows, DOM, places, copy, app conventions (`app/entity-browser/…`) |
 
-**How an SDK change lands:** **patch + measure + route** (`K-13`/`K-14`/`K-17`; `K-13..K-21` landed
-in their tree as one commit by the accountable human). We write it and gate it; the commit is
-theirs to take. ⚠ `AGENTS-STANDARD`'s *stay in your tree* binds the **commit** — it never limited
-the **responsibility**.
+**How a core-rust change lands — WE COMMIT IT** (operator, 2026-11-13: *"you own Entity Core
+Rust"*): in their tree, gated by THEIR `make lint`/`make test`, `git -C` form, pushed to **`origin`
+ONLY** (the DO box — never `github`/`pub`/`codeberg`). No patch files. A kernel/extension
+*behaviour* change is still a proposal.
 
 ⛔⛔ **A SMALL FIX IS OURS TO TAKE, NOT TO SEND** — the operator, 2026-11-11: *"if it's just a
 reasonable size small little fix you're gonna have to take it yourself … we'll hold bigger changes
 for pulling in the core rust team."* **Do not spend a round trip of their attention on a three-site
-fix** — and it does **not** license deciding a `core/*` ruling for them. Its limits, and why a
-patch is still the artifact:
+fix** — and it does **not** license deciding a `core/*` ruling for them. Its limits:
 [`memory/cross-repo-routing-and-claims`](docs/agents/memory/cross-repo-routing-and-claims.md).
 
 ⇒ **So when something is missing the question is never *may we* — it is *where does it go*:** an

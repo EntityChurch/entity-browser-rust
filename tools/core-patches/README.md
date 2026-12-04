@@ -1,5 +1,13 @@
 # `tools/core-patches/` — our patches to `entity-core-rust`'s `bindings/`
 
+> ⛔ **RETIRED AS THE ROUTING ROAD, 2026-11-13.** The operator: *"you own Entity Core Rust … we can't
+> have these patches sitting around all over the place."* A change to `entity-core-rust` is now
+> **committed in their tree by us**, gated by their `make lint` / `make test`, and pushed to
+> **`origin` only** (`AGENTS.md`). Every patch that lived here had landed (K-29 `beb1324`, K-31/K-32
+> `b056bed`, K-33 `1d862ed`) and was deleted; git history has them. **What remains is the measuring
+> knob** — `CORE_RUST_PATCH=<file>` (`tools/core-pin.sh`) still builds a pinned `REF` + a patch for an
+> A/B, and that is the only reason to put a file here now. Nothing below this banner is the road.
+
 **A patch here is a deliverable, not a dependency.** It is work *we* owe the
 kernel seat, written and measured *here*, and routed to them to commit. Nothing
 in `src/` may depend on the symbols a patch adds until it has landed in their

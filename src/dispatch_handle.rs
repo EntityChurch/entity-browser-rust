@@ -161,4 +161,23 @@ impl DispatchHandle {
             }
         }
     }
+
+    /// Unbind `path` in the **local** peer's tree, awaited — [`Self::put`]'s
+    /// twin, through the same two roads [`crate::writer_handle::WriterHandle::remove`]
+    /// takes. ⚠ On Direct that is an L0 store remove (`store()` is the visible
+    /// opt-out, as it is in the writer); the tree's own cascade still runs, so an
+    /// auto-versioned prefix records the delete.
+    pub fn remove(&self, path: String) -> DispatchFuture<()> {
+        match self {
+            DispatchHandle::Direct(ctx) => {
+                ctx.store().remove(&path);
+                Box::pin(async { Ok(()) })
+            }
+            #[cfg(target_arch = "wasm32")]
+            DispatchHandle::Worker { proxy, peer_id } => {
+                let (proxy, peer_id) = (proxy.clone(), peer_id.clone());
+                Box::pin(async move { proxy.remove(peer_id, path).await.map(|_| ()).map_err(|e| format!("proxy.remove: {e:?}")) })
+            }
+        }
+    }
 }

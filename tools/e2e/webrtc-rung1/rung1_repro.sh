@@ -124,6 +124,8 @@ ADD_HOST=()
 export RTC_APP="${RIG_APP_EXTERNAL:-http://host.containers.internal:$DISTPORT}"
 export RTC_NODE_WS="ws://host.containers.internal:$WSPORT"
 export RTC_NODE_LOG="$NODE_LOG"
+export RIG_DEPART_MARK=/tmp/rig_depart_mark$SFX
+rm -f "$RIG_DEPART_MARK"
 # A STABLE NODE IDENTITY, so a restart is a restart and not a different node.
 # Ephemeral is the node's default and is right for a stateless introducer (§1.3:
 # losing a node drops in-flight handshakes and loses nothing that mattered) —
@@ -592,6 +594,34 @@ MAX_DEPOSITS=$(echo "$NODELOG" | grep "signaling offer: deposit" \
   | grep -oE 'caller="[^"]+" rendezvous_key=RendezvousKey\([0-9a-f]+\)' \
   | sort | uniq -c | awk '{print $1}' | sort -rn | head -1)
 MAX_DEPOSITS="${MAX_DEPOSITS:-0}"
+# B-135 §3: a spike that cuts a peer ON PURPOSE (closes or reloads it) writes the
+# node-log line count at its first cut to $RIG_DEPART_MARK. Deposits after it are
+# re-reach toward a peer the harness removed — a different quantity from one
+# establishment's. Printed split, so the tally can say which half went over;
+# the assertion below still counts the whole run.
+if [ -s "$RIG_DEPART_MARK" ]; then
+  MARK=$(cat "$RIG_DEPART_MARK")
+  echo "   -- the same deposits, split at the spike's first deliberate cut (node-log line $MARK) --"
+  echo "   before the cut:"
+  head -n "$MARK" "$NODE_LOG" | tail -n +$((BEFORE+1)) | sed $'s/\x1b\\[[0-9;]*m//g' | grep "signaling offer: deposit" \
+    | grep -oE 'caller="[^"]+" rendezvous_key=RendezvousKey\([0-9a-f]{12}' | sort | uniq -c | sed 's/^/     /' || true
+  echo "   after the cut (re-reach toward a peer the harness removed — printed, not bounded):"
+  tail -n +$((MARK+1)) "$NODE_LOG" | sed $'s/\x1b\\[[0-9;]*m//g' | grep "signaling offer: deposit" \
+    | grep -oE 'caller="[^"]+" rendezvous_key=RendezvousKey\([0-9a-f]{12}' | sort | uniq -c | sed 's/^/     /' || true
+  # ⚠ Every listing here ends `|| true`: under `set -euo pipefail` a grep that
+  # matches nothing exits 1 and killed the rig — so the cleanest run (zero
+  # re-reach after the cut) failed with every check green (2026-11-13, d2d42970).
+  # §11.5 bounds ONE establishment (arch-pinned, above). Measured 2026-11-13
+  # (B-135 §3): every over-bound run had its excess AFTER the cut — before it,
+  # 4/side; after, up to 20 from the surviving side re-reaching. So the bound is
+  # asserted on the establishment window, never on the re-reach after it.
+  MAX_DEPOSITS=$(head -n "$MARK" "$NODE_LOG" | tail -n +$((BEFORE+1)) | sed $'s/\x1b\\[[0-9;]*m//g' \
+    | grep "signaling offer: deposit" \
+    | grep -oE 'caller="[^"]+" rendezvous_key=RendezvousKey\([0-9a-f]+\)' \
+    | sort | uniq -c | awk '{print $1}' | sort -rn | head -1 || true)
+  MAX_DEPOSITS="${MAX_DEPOSITS:-0}"
+  echo "   (bound below is asserted on the window BEFORE the cut)"
+fi
 echo "   -- §11.5 deposit bound: max ${MAX_DEPOSITS}/side (O(1) bound ${SIG_DEPOSIT_BOUND}) --"
 if [ "$TOPOLOGY" = "split" ]; then
   # NOT APPLIED HERE, and not because it is inconvenient. §11.5's bound is a

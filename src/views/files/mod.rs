@@ -279,6 +279,9 @@ pub struct FilesWindow {
     /// (`D27`). Subscription bookkeeping, not state: see
     /// [`FilesWindow::watch_kept_conflicts`].
     conflicts_watched: std::collections::BTreeSet<String>,
+    /// ⭐ The conflict being compared — `(folder id, view)`. Session-only, and
+    /// shared with the read that fills it (`B-136`).
+    compare: Rc<RefCell<Option<(String, output::CompareView)>>>,
     /// When `tick` last looked for a newly kept folder (ms, wasm clock).
     #[allow(dead_code)] // read on the wasm tick
     kept_checked_at: f64,
@@ -316,6 +319,7 @@ impl FilesWindow {
             searching: Cell::new(false),
             releases_asked: Rc::new(RefCell::new(std::collections::BTreeSet::new())),
             conflicts_watched: std::collections::BTreeSet::new(),
+            compare: Rc::new(RefCell::new(None)),
             kept_checked_at: 0.0,
         }
     }
@@ -522,6 +526,11 @@ impl FilesWindow {
         if let Some(output::Form::OpenWith { name, .. }) = &browse.form {
             browse.open_with = Some(self.open_with_choices(peers, name));
         }
+        let keep_both = open.as_ref().and_then(|(id, _)| {
+            let synced = kept.iter().any(|(kid, _)| kid == id)
+                || folder_sharing.as_ref().is_some_and(|s| s.syncable && !s.shared_with.is_empty());
+            synced.then(|| self.keep_both_view(peers, id))
+        });
         FilesOutput {
             peer_id: self.peer_id.clone(),
             place,
@@ -547,15 +556,136 @@ impl FilesWindow {
             },
             kept: open.as_ref().and_then(|(id, _)| {
                 let (_, k) = kept.iter().find(|(kid, _)| kid == id)?;
+                let conflicts = crate::folder_sync::conflicts(peers, &self.peer_id, id);
+                // A comparison outlives its conflict only until the next render.
+                let compare = self
+                    .compare
+                    .borrow()
+                    .as_ref()
+                    .filter(|(f, c)| f == id && conflicts.iter().any(|x| x.path == c.path))
+                    .map(|(_, c)| c.clone());
                 Some(output::KeptView {
                     folder_id: id.clone(),
                     from_name: crate::views::display_name(peers, &k.from),
                     status: crate::folder_sync::status(peers, &self.peer_id, id),
                     syncing: crate::folder_sync::is_syncing(id),
-                    conflicts: crate::folder_sync::conflicts(peers, &self.peer_id, id),
+                    conflicts,
+                    compare,
                 })
             }),
+            keep_both,
         }
+    }
+
+    /// The open folder's keep-both rule and pairs (`B-136` §2). L0 reads of our
+    /// own folder, which the window already watches.
+    fn keep_both_view(&self, peers: &Peers, folder_id: &str) -> output::KeepBothView {
+        let record = peers
+            .get_entity(&self.peer_id, &crate::person_files::folder_record_path(&self.peer_id, folder_id))
+            .and_then(|e| crate::person_files::Folder::from_entity(&e).ok());
+        let pairs = crate::folder_sync::keep_both_pairs(&crate::person_files::read_folder(peers, &self.peer_id, folder_id).files);
+        let compare = self
+            .compare
+            .borrow()
+            .as_ref()
+            .filter(|(f, c)| f == folder_id && pairs.iter().any(|(_, copy)| *copy == c.path))
+            .map(|(_, c)| c.clone());
+        output::KeepBothView {
+            folder_id: folder_id.to_string(),
+            on: crate::person_files::MergeRule::keeps_both(record.as_ref().and_then(|f| f.merge.as_ref())),
+            pairs,
+            compare,
+        }
+    }
+
+    /// Turn the folder's keep-both rule on or off — the person's act (F-13).
+    fn set_keep_both(&self, peers: &Peers, value: &str) {
+        let Some((on, folder_id)) = value.split_once('|') else { return };
+        let rule = match on {
+            "on" => Some(crate::person_files::MergeRule::keep_both()),
+            "off" => None,
+            _ => return,
+        };
+        let Some(_dispatch) = peers.dispatch_handle(&self.peer_id) else {
+            self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
+            return;
+        };
+        #[cfg(target_arch = "wasm32")]
+        {
+            let (notice, flag, id) = (self.notice.clone(), self.watch.flag(), folder_id.to_string());
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Err(why) = crate::person_files::set_merge_rule(&_dispatch, &id, rule).await {
+                    *notice.borrow_mut() = Some(FilesNotice::Error(why));
+                }
+                flag.mark();
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (rule, folder_id);
+    }
+
+    /// Keep one file of a keep-both pair.
+    fn keep_copy(&self, peers: &Peers, value: &str) {
+        let mut parts = value.splitn(3, '|');
+        let (Some(which), Some(folder_id), Some(copy)) = (parts.next(), parts.next(), parts.next()) else { return };
+        let keep_copy = match which {
+            "original" => false,
+            "copy" => true,
+            _ => return,
+        };
+        let Some(original) = crate::person_files::keep_both_original(copy).map(str::to_string) else { return };
+        let Some(_dispatch) = peers.dispatch_handle(&self.peer_id) else {
+            self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
+            return;
+        };
+        *self.compare.borrow_mut() = None;
+        #[cfg(target_arch = "wasm32")]
+        {
+            let (notice, flag, id, copy) = (self.notice.clone(), self.watch.flag(), folder_id.to_string(), copy.to_string());
+            wasm_bindgen_futures::spawn_local(async move {
+                let said = match crate::folder_sync::keep_one_copy(&_dispatch, &id, &original, &copy, keep_copy).await {
+                    Ok(()) => FilesNotice::Info(crate::i18n::t("files.keep_both_settled", &[("name", &original)])),
+                    Err(why) => FilesNotice::Error(crate::i18n::t("files.conflict_failed", &[("name", &original), ("why", &why)])),
+                };
+                *notice.borrow_mut() = Some(said);
+                flag.mark();
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (keep_copy, original, folder_id);
+    }
+
+    /// Compare a keep-both pair, or close the comparison (`value` = `""`).
+    fn compare_copy(&self, peers: &Peers, value: &str) {
+        let Some((folder_id, copy)) = value.split_once('|') else {
+            *self.compare.borrow_mut() = None;
+            return;
+        };
+        let Some(original) = crate::person_files::keep_both_original(copy).map(str::to_string) else { return };
+        let Some(_dispatch) = peers.dispatch_handle(&self.peer_id) else {
+            self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
+            return;
+        };
+        let view = |load| output::CompareView { path: copy.to_string(), load };
+        *self.compare.borrow_mut() = Some((folder_id.to_string(), view(output::CompareLoad::Loading)));
+        #[cfg(target_arch = "wasm32")]
+        {
+            let (slot, flag, id, copy) = (self.compare.clone(), self.watch.flag(), folder_id.to_string(), copy.to_string());
+            wasm_bindgen_futures::spawn_local(async move {
+                let load = match crate::folder_sync::compare_copies(&_dispatch, &id, &original, &copy).await {
+                    Ok(c) => output::CompareLoad::Ready(c),
+                    Err(why) => output::CompareLoad::Failed(why),
+                };
+                let mut slot = slot.borrow_mut();
+                if matches!(slot.as_ref(), Some((f, c)) if *f == id && c.path == copy) {
+                    *slot = Some((id, output::CompareView { path: copy, load }));
+                }
+                drop(slot);
+                flag.mark();
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (original, view);
     }
 
     /// ⭐⭐ **Who can see this folder** — read from the share set, which is the
@@ -1685,6 +1815,12 @@ impl FilesWindow {
 
     /// *Sync now* on one kept folder.
     fn sync_now(&self, peers: &Peers, folder_id: &str) {
+        self.sync_now_with(peers, folder_id, crate::folder_sync::Hold::Respect)
+    }
+
+    /// *Sync now*, or *take their version anyway* past their open conflict
+    /// ([`crate::folder_sync::Hold`]).
+    fn sync_now_with(&self, peers: &Peers, folder_id: &str, hold: crate::folder_sync::Hold) {
         let kept = crate::folder_sync::list_kept(peers, &self.peer_id);
         let Some((_, k)) = kept.into_iter().find(|(id, _)| id == folder_id) else { return };
         let Some(_dispatch) = peers.dispatch_handle(&self.peer_id) else {
@@ -1705,49 +1841,51 @@ impl FilesWindow {
             let (notice, flag, id) = (self.notice.clone(), self.watch.flag(), folder_id.to_string());
             flag.mark();
             wasm_bindgen_futures::spawn_local(async move {
-                if let Some((r, status)) = crate::folder_sync::sync_once(&_dispatch, &id, &k, renew).await {
+                if let Some((r, status)) = crate::folder_sync::sync_once_with(&_dispatch, &id, &k, renew, hold).await {
                     *notice.borrow_mut() = Some(sync_notice(&label, &owner, &r, &status));
                 }
                 flag.mark();
             });
         }
         #[cfg(not(target_arch = "wasm32"))]
-        let _ = (k, label, owner, renew);
+        let _ = (k, label, owner, renew, hold);
     }
 
-    /// The person picked one version of a file changed on both peers.
+    /// The conflict named by `"{folder_id}|{path}"`, with the folder it is kept from.
+    fn find_conflict(&self, peers: &Peers, folder_id: &str, path: &str) -> Option<(crate::folder_sync::Kept, crate::folder_sync::Conflict)> {
+        let (_, kept) = crate::folder_sync::list_kept(peers, &self.peer_id).into_iter().find(|(id, _)| id == folder_id)?;
+        let conflict = crate::folder_sync::conflicts(peers, &self.peer_id, folder_id).into_iter().find(|c| c.path == path)?;
+        Some((kept, conflict))
+    }
+
+    /// The person picked: one version, the other, or both (`B-136`).
     fn resolve_conflict(&self, peers: &Peers, value: &str) {
         let mut parts = value.splitn(3, '|');
         let (Some(side), Some(folder_id), Some(path)) = (parts.next(), parts.next(), parts.next()) else { return };
         let side = match side {
             "ours" => crate::folder_sync::Side::Ours,
             "theirs" => crate::folder_sync::Side::Theirs,
+            "both" => crate::folder_sync::Side::Both,
             _ => return,
         };
-        let Some((_, kept)) =
-            crate::folder_sync::list_kept(peers, &self.peer_id).into_iter().find(|(id, _)| id == folder_id)
-        else {
-            return;
-        };
-        let Some(conflict) =
-            crate::folder_sync::conflicts(peers, &self.peer_id, folder_id).into_iter().find(|c| c.path == path)
-        else {
-            return;
-        };
+        let Some((kept, conflict)) = self.find_conflict(peers, folder_id, path) else { return };
         let Some(_dispatch) = peers.dispatch_handle(&self.peer_id) else {
             self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
             return;
         };
+        *self.compare.borrow_mut() = None;
         #[cfg(target_arch = "wasm32")]
         {
             let (notice, flag, id) = (self.notice.clone(), self.watch.flag(), folder_id.to_string());
+            let label = crate::i18n::t("files.conflict_copy_label", &[]);
             wasm_bindgen_futures::spawn_local(async move {
-                let said = match crate::folder_sync::resolve(&_dispatch, &id, &kept, &conflict, side).await {
-                    Ok(()) => FilesNotice::Info(crate::i18n::t("files.conflict_settled", &[("name", &conflict.path)])),
-                    Err(why) => FilesNotice::Error(crate::i18n::t(
-                        "files.conflict_failed",
-                        &[("name", &conflict.path), ("why", &why)],
-                    )),
+                let name = conflict.path.clone();
+                let said = match crate::folder_sync::resolve(&_dispatch, &id, &kept, &conflict, side, &label).await {
+                    Ok(Some(copy)) => {
+                        FilesNotice::Info(crate::i18n::t("files.conflict_kept_both", &[("name", &name), ("copy", &copy)]))
+                    }
+                    Ok(None) => FilesNotice::Info(crate::i18n::t("files.conflict_settled", &[("name", &name)])),
+                    Err(why) => FilesNotice::Error(crate::i18n::t("files.conflict_failed", &[("name", &name), ("why", &why)])),
                 };
                 *notice.borrow_mut() = Some(said);
                 flag.mark();
@@ -1755,6 +1893,41 @@ impl FilesWindow {
         }
         #[cfg(not(target_arch = "wasm32"))]
         let _ = (kept, conflict, side);
+    }
+
+    /// Read both versions of one conflict for the person to compare, or close
+    /// the comparison (`value` = `""`).
+    fn compare_conflict(&self, peers: &Peers, value: &str) {
+        let Some((folder_id, path)) = value.split_once('|') else {
+            *self.compare.borrow_mut() = None;
+            return;
+        };
+        let Some((kept, conflict)) = self.find_conflict(peers, folder_id, path) else { return };
+        let Some(_dispatch) = peers.dispatch_handle(&self.peer_id) else {
+            self.say(FilesNotice::Error(crate::file_offer::not_routed_message(&self.peer_id)));
+            return;
+        };
+        let view = |load| output::CompareView { path: path.to_string(), load };
+        *self.compare.borrow_mut() = Some((folder_id.to_string(), view(output::CompareLoad::Loading)));
+        #[cfg(target_arch = "wasm32")]
+        {
+            let (slot, flag, id) = (self.compare.clone(), self.watch.flag(), folder_id.to_string());
+            wasm_bindgen_futures::spawn_local(async move {
+                let load = match crate::folder_sync::compare(&_dispatch, &kept, &conflict).await {
+                    Ok(c) => output::CompareLoad::Ready(c),
+                    Err(why) => output::CompareLoad::Failed(why),
+                };
+                let mut slot = slot.borrow_mut();
+                // Only if the person is still comparing THIS one.
+                if matches!(slot.as_ref(), Some((f, c)) if *f == id && c.path == conflict.path) {
+                    *slot = Some((id, output::CompareView { path: conflict.path.clone(), load }));
+                }
+                drop(slot);
+                flag.mark();
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (kept, conflict, view);
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -1827,6 +2000,9 @@ fn sync_notice(
     let t = crate::i18n::t;
     if !r.conflicts.is_empty() {
         return FilesNotice::Error(t("files.sync_conflicts", &[("name", label), ("n", &r.conflicts.len().to_string())]));
+    }
+    if status.waiting && status.missing.is_empty() {
+        return FilesNotice::Info(t("files.sync_waiting", &[("name", label), ("owner", owner)]));
     }
     match (status.kept, status.current) {
         (true, true) => FilesNotice::Info(t("files.sync_current", &[("name", label), ("owner", owner)])),
@@ -2041,6 +2217,7 @@ impl WindowView for FilesWindow {
             shared::SHARED_SAVE_EVENT => self.save_shared(peers, value),
             shared::KEEP_EVENT => self.keep_shared(peers, value),
             shared::SYNC_NOW_EVENT => self.sync_now(peers, value),
+            shared::TAKE_ANYWAY_EVENT => self.sync_now_with(peers, value, crate::folder_sync::Hold::TakeAnyway),
             shared::STOP_KEEP_EVENT => {
                 if let Some(writer) = peers.writer_handle_for(&self.peer_id) {
                     crate::folder_sync::stop_keeping(&writer, &self.peer_id, value);
@@ -2048,6 +2225,10 @@ impl WindowView for FilesWindow {
                 }
             }
             shared::RESOLVE_EVENT => self.resolve_conflict(peers, value),
+            shared::COMPARE_EVENT => self.compare_conflict(peers, value),
+            shared::KEEP_BOTH_RULE_EVENT => self.set_keep_both(peers, value),
+            shared::KEEP_COPY_EVENT => self.keep_copy(peers, value),
+            shared::COMPARE_COPY_EVENT => self.compare_copy(peers, value),
             // ⭐ `B-83`. No validation here: an unresolvable path is handled in
             // `output`, which is the only place that knows the current tree, and
             // a second check here would be a second answer to one question.
@@ -2313,7 +2494,7 @@ mod tests {
         peers.seed_write(
             pid,
             crate::person_files::folder_record_path(pid, &id),
-            crate::person_files::Folder { label: label.into() }.to_entity().unwrap(),
+            crate::person_files::Folder::labelled(label).to_entity().unwrap(),
         );
         for (rel, bytes) in files {
             peers.seed_write(

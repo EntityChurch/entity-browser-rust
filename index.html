@@ -1819,7 +1819,7 @@
                             // The stack is the whole point: it names the
                             // closure shim, which is what turns "something
                             // died" into "THIS died".
-                            stack: String((event.error && event.error.stack) || '(no stack)').slice(0, 2000)
+                            stack: String((event.error && event.error.stack) || '(no stack)').slice(0, 12000)
                         };
                         try {
                             var m = document.querySelector('meta[name="entity-build-id"]');

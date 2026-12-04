@@ -26,8 +26,9 @@ Then folder sync, `B-123`'s table in the order a person meets it (`B-122`):
   9. B asks again, opens the folder, presses *Keep on this peer*: the notice
      says up to date, and the folder is in B's My files, kept, current.
  10. A adds a file; B presses *Sync now*; it arrives.
- 11. Both change that file while apart: B sees ONE conflict, its own version
-     still in place; B keeps A's; the conflict goes.
+ 11. Both change that text file while apart: B sees ONE conflict; while it
+     is open A keeps its own edit (`B-135` §2, open); *Compare* shows both
+     versions line by line; B keeps BOTH; both files reach A (`B-136`).
  12. A deletes the first file; B syncs; it is gone on B (K-31).
  13. A goes away. B syncs: *kept, not current* — and B still saves the file,
      which reads ONLY B's own store.
@@ -46,6 +47,16 @@ FOLDER = os.environ.get("SHARED_FOLDER_LABEL", "Holiday").strip()
 NAME = os.environ.get("SHARED_FILE_NAME", "photo.bin").strip()
 # > 2 × the 2 MiB FastCDC max chunk, so B's save walks several chunks (B-60).
 SIZE = int(os.environ.get("SHARED_FILE_SIZE", "4500000") or 4500000)
+# B-123 "many small files": N files picked in ONE choice on A, then a tenth of
+# them changed. 0 (the default) skips the phase, so the standard run is unchanged.
+MANY = int(os.environ.get("MANY_FILES", "0") or 0)
+# B-123 "owner reloads / connection drops mid-sync": 1 runs phases 12c–12d.
+MID_SYNC = os.environ.get("MID_SYNC", "") not in ("", "0")
+# Several files just under the 16 MiB ceiling, picked at once: one alone syncs in
+# under a second on the rig's link, and the cut then lands AFTER the sync
+# (measured 2026-11-13), which tests nothing.
+BIG_SIZE = int(os.environ.get("MID_SYNC_SIZE", "15000000") or 15000000)
+BIG_COUNT = int(os.environ.get("MID_SYNC_FILES", "4") or 4)
 
 
 def _files():
@@ -69,12 +80,25 @@ def click(base, sid, sel):
     return ex(base, sid, q(sel) + "if(!e)return 'no-el';e.click();return 'clicked';")
 
 
+# Sessions a long wait on ONE browser must keep alive: the grid ends a session
+# idle for 300 s, and a slow sync on B is exactly 300 s of not talking to A
+# (measured 2026-11-13: A "timed out due to inactivity" mid-run, MANY_FILES=1000).
+KEEPALIVE = []
+
+
 def poll(fn, budget, every=1.0):
-    t0 = time.time()
+    t0 = last = time.time()
     while time.time() - t0 < budget:
         v = fn()
         if v:
             return v
+        if time.time() - last > 60:
+            for base, sid in KEEPALIVE:
+                try:
+                    ex(base, sid, "return 1;")
+                except Exception:
+                    pass
+            last = time.time()
         time.sleep(every)
     return None
 
@@ -111,6 +135,51 @@ ADD_FILE = _files() + (
     "const dt=new DataTransfer();dt.items.add(f);inp.files=dt.files;"
     "inp.dispatchEvent(new Event('change'));return 'sent';")
 
+# A TEXT file of exactly n bytes: a first line naming who wrote it, then
+# numbered lines both writers share — so a conflict between two of these
+# compares line by line (B-136), not by size.
+ADD_TEXT = _files() + (
+    "if(!w)return 'no-window';const inp=w.querySelector('[data-field=\"files-add-input\"]');"
+    "if(!inp)return 'no-input';const [name,n,who]=arguments;let t=who+' edited this\\n';"
+    "for(let i=0;t.length<n;i++){t+='line '+i+'\\n';}t=t.slice(0,n);"
+    "const f=new File([t],name,{type:'text/plain'});"
+    "const dt=new DataTransfer();dt.items.add(f);inp.files=dt.files;"
+    "inp.dispatchEvent(new Event('change'));return 'sent';")
+
+# N files of varied size in ONE `change` — a person picking a folder's worth
+# at once (`Pick::Many`). Content is seeded per (name, round), so round 2
+# changes every byte of the files it touches.
+ADD_MANY = _files() + (
+    "if(!w)return 'no-window';const inp=w.querySelector('[data-field=\"files-add-input\"]');"
+    "if(!inp)return 'no-input';const [names,round]=arguments;const dt=new DataTransfer();"
+    "names.forEach((name,k)=>{const i0=parseInt((name.match(/(\d+)\.txt$/)||[])[1],10);const kk=isNaN(i0)?k:i0;const n=200+((kk*997)%3800)+(round-1)*1500;let t=name+' round '+round+'\\n';"
+    "for(let i=0;t.length<n;i++){t+='r'+round+' line '+i+'\\n';}"
+    "dt.items.add(new File([t.slice(0,n)],name,{type:'text/plain'}));});"
+    "inp.files=dt.files;inp.dispatchEvent(new Event('change'));return 'sent';")
+
+# ⚠ The size is keyed by the file's own INDEX (from its name), not its place in
+# this pick: 10c re-picks every tenth file, and a per-pick k gave small-0730 2210
+# bytes then 2281 — both "2.2 KB", so the row read unchanged and 10c waited out its
+# whole 2090 s budget on a file that had arrived (2026-11-13). Now round 2 is
+# always round 1 + 1500 bytes.
+# {name: row text} for every listed file whose name starts with the prefix.
+ROWS_WITH = _files() + (
+    "if(!w)return {};const [pre]=arguments;const o={};"
+    "for(const r of w.querySelectorAll('[data-field=\"files-row\"]')){"
+    "const n=r.getAttribute('data-file-name')||'';if(n.startsWith(pre))o[n]=r.textContent;}return o;")
+
+# Several binary files of n bytes each, in ONE pick, content seeded by NAME — a
+# per-index seed made the second batch byte-identical to the first, so B already
+# held every chunk and the "sync" the cut was aimed at moved four records.
+ADD_BIG = _files() + (
+    "if(!w)return 'no-window';const inp=w.querySelector('[data-field=\"files-add-input\"]');"
+    "if(!inp)return 'no-input';const [names,n]=arguments;const dt=new DataTransfer();"
+    "names.forEach((name,k)=>{const a=new Uint8Array(n);let x=0x9e3779b9;"
+    "for(const ch of name){x=(Math.imul(x^ch.charCodeAt(0),16777619))>>>0;}"
+    "for(let i=0;i<n;i++){x=(Math.imul(x,1664525)+1013904223)>>>0;a[i]=x>>>24;}"
+    "dt.items.add(new File([a],name,{type:'application/octet-stream'}));});"
+    "inp.files=dt.files;inp.dispatchEvent(new Event('change'));return 'sent';")
+
 PICK_TARGET = _files() + (
     "if(!w)return 'no-window';const s=w.querySelector('[data-field=\"files-share-target\"] select')"
     "||w.querySelector('select[data-field=\"files-share-target\"]');"
@@ -125,6 +194,7 @@ def main():
     sa = meet.new_session(A_BASE)
     sb = meet.new_session(B_BASE)
     checks = {}
+    KEEPALIVE[:] = [(A_BASE, sa), (B_BASE, sb)]
     try:
         if not (meet.wait_boot(A_BASE, sa, "A") and meet.wait_boot(B_BASE, sb, "B")):
             return 1
@@ -262,6 +332,7 @@ def main():
 
 
 NOTE = "notes.txt"
+COPY = "notes (conflict copy).txt"  # folder_sync::conflict_copy_name, en
 BACK = "from-b.txt"
 
 
@@ -272,6 +343,12 @@ def row_sel(name):
 def add_file(base, sid, name, size, label):
     sent = poll(lambda: ex(base, sid, ADD_FILE, [name, size]) == "sent", 20)
     print(f"  {label}: picker driven for {name} ({size} B): {bool(sent)}")
+    return bool(sent)
+
+
+def add_text(base, sid, name, size, label):
+    sent = poll(lambda: ex(base, sid, ADD_TEXT, [name, size, label]) == "sent", 20)
+    print(f"  {label}: picker driven for {name} (text, {size} B): {bool(sent)}")
     return bool(sent)
 
 
@@ -293,8 +370,260 @@ def sync_until(base, sid, cond, budget=90, label=""):
             return True
         click(base, sid, '[data-field="files-sync-now"]')
         time.sleep(3)
+        for kb, ks in KEEPALIVE:
+            if (kb, ks) != (base, sid):
+                try:
+                    ex(kb, ks, "return 1;")
+                except Exception:
+                    pass
     print(f"  {label}: NOT within {budget}s — kept-state={kept_state(base, sid)!r} notice={notice(base, sid)!r}")
     return False
+
+
+def rows_with(base, sid, pre):
+    return ex(base, sid, ROWS_WITH, [pre]) or {}
+
+
+def many_small_files(checks, sa, sb):
+    """B-123: many small files, then a change to a tenth of them. Passes on
+    convergence, not speed — but prints the times, and the slowest round trip
+    to B's page while B syncs, so a frozen tab is visible as a number."""
+    pre = "small-"
+    names = [f"{pre}{i:04d}.txt" for i in range(MANY)]
+    print(f"\n── 10b. A adds {MANY} small files in one pick; B syncs ─")
+    t0 = time.time()
+    sent = poll(lambda: ex(A_BASE, sa, ADD_MANY, [names, 1]) == "sent", 20)
+    on_a = poll(lambda: len(rows_with(A_BASE, sa, pre)) == MANY, 60 + MANY)
+    t_a = time.time() - t0
+    print(f"  picker driven: {bool(sent)}  all {MANY} listed on A: {bool(on_a)} in {t_a:.1f}s")
+    checks[f"A placed {MANY} small files from one pick"] = bool(on_a)
+    if not on_a:
+        print(f"    listed on A: {len(rows_with(A_BASE, sa, pre))}")
+        return
+
+    worst = [0.0]
+
+    def all_on_b(want):
+        t = time.time()
+        rows = rows_with(B_BASE, sb, pre)
+        worst[0] = max(worst[0], time.time() - t)
+        return want(rows)
+
+    budget = 90 + 2 * MANY
+    # A row is drawn when the RECORD lands (the pull); its BYTES come in the
+    # pass after it. So arrival is: all listed, that sync over, and the card
+    # *current* — which `Status::kept` says only once every file is held.
+    t0 = time.time()
+    listed = sync_until(B_BASE, sb, lambda: all_on_b(lambda r: len(r) == MANY), budget=budget,
+                        label=f"all {MANY} listed on B")
+    t_listed = time.time() - t0
+    held = poll(lambda: all_on_b(lambda r: len(r) == MANY) and not syncing(B_BASE, sb)
+                and kept_state(B_BASE, sb) == "current", budget, every=1.0)
+    t_b = time.time() - t0
+    have = rows_with(B_BASE, sb, pre)
+    print(f"  on B: {len(have)}/{MANY} listed at {t_listed:.1f}s, all held at {t_b:.1f}s"
+          f"  state={kept_state(B_BASE, sb)!r}  slowest page round trip on B: {worst[0]:.2f}s")
+    got = bool(listed) and bool(held)
+    checks[f"all {MANY} small files arrive on B, bytes held"] = got
+    # A frozen tab would show here as a multi-second round trip to the page.
+    checks["B's page stays responsive while it syncs them (< 5 s)"] = worst[0] < 5.0
+    if not got:
+        return
+
+    changed = names[::10]
+    print(f"\n── 10c. A changes {len(changed)} of them; B syncs ─")
+    before = {n: have[n] for n in changed}
+    worst[0] = 0.0
+    sent = poll(lambda: ex(A_BASE, sa, ADD_MANY, [changed, 2]) == "sent", 20)
+    poll(lambda: all(rows_with(A_BASE, sa, pre).get(n) != have.get(n) for n in changed), 60)
+    t0 = time.time()
+    moved = sync_until(B_BASE, sb, lambda: all_on_b(
+        lambda r: len(r) == MANY and all(r.get(n) != before[n] for n in changed)), budget=budget,
+        label=f"{len(changed)} changes listed on B")
+    moved = moved and poll(lambda: not syncing(B_BASE, sb) and kept_state(B_BASE, sb) == "current", budget)
+    after = rows_with(B_BASE, sb, pre)
+    stale = [n for n in changed if after.get(n) == before[n]]
+    print(f"  in {time.time() - t0:.1f}s; unchanged on B: {stale[:5]}{'…' if len(stale) > 5 else ''}"
+          f"  count on B: {len(after)}  slowest page round trip: {worst[0]:.2f}s")
+    checks[f"{len(changed)} changed files arrive changed on B, bytes held, none lost"] = bool(moved)
+
+
+BIG1 = "big-a-drops.bin"
+BIG2 = "big-b-reloads.bin"
+# The pick is BIG_COUNT files; BIG1/BIG2 is the first of each, and the check
+# covers all of them.
+def bigs(first):
+    stem = first[:-4]
+    return [first] + [f"{stem}-{i}.bin" for i in range(1, BIG_COUNT)]
+
+
+def mark_departure(why):
+    """The rig's §11.5 split (B-135 §3): the node-log line count at the FIRST
+    deliberate cut of a peer. Later calls keep the first mark."""
+    mark, log = os.environ.get("RIG_DEPART_MARK"), os.environ.get("RTC_NODE_LOG")
+    if not (mark and log) or os.path.exists(mark):
+        return
+    try:
+        with open(log, "rb") as f:
+            n = sum(1 for _ in f)
+        with open(mark, "w") as f:
+            f.write(str(n))
+        print(f"  [rig] first deliberate cut ({why}) at node-log line {n}")
+    except OSError:
+        pass
+
+
+def syncing(base, sid):
+    return bool(ex(base, sid, q('[data-field="files-sync-now"]') + "return !!(e&&e.hasAttribute('disabled'));"))
+
+
+def open_folder(base, sid, label, folder):
+    """After a reload: Files, My files, the folder — each a frame after the last."""
+    open_files(base, sid, label)
+    poll(lambda: click(base, sid, '[data-chip="my-files"]') == "clicked", 20)
+    sel = f'[data-field="files-folder"][data-folder-path="{folder}"]'
+    poll(lambda: click(base, sid, sel) == "clicked", 30)
+    return poll(lambda: exists(base, sid, '[data-field="files-folder-sharing"]')
+                or exists(base, sid, '[data-field="files-kept"]'), 30)
+
+
+def kept_status(base, sid):
+    return text(base, sid, '[data-field="files-kept-status"]')
+
+
+def start_sync_then(sb, base_cut, sid_cut, label_cut, names):
+    """Cut `label_cut` the moment B is seen syncing `names` in — whichever
+    started it, *Sync now* or B's own 30 s job (which otherwise gets there first
+    while A is still placing 60 MB: measured 2026-11-13). Returns whether the cut
+    landed WHILE B was syncing and before B held them all; a cut after that
+    tests nothing, and the caller's check says so rather than pass."""
+    t0 = last_press = time.time()
+    began = False
+    while time.time() - t0 < 120:
+        if syncing(B_BASE, sb):
+            began = True
+            break
+        if all(exists(B_BASE, sb, row_sel(n)) for n in names) and kept_state(B_BASE, sb) == "current":
+            break  # B already holds them: nothing left to cut
+        if time.time() - last_press > 4:
+            click(B_BASE, sb, '[data-field="files-sync-now"]')
+            last_press = time.time()
+        time.sleep(0.05)
+    still = syncing(B_BASE, sb)
+    print(f"  B syncing: began={began} still at the cut={still} (t={time.time() - t0:.1f}s) — now reloading {label_cut}")
+    mark_departure(f"{label_cut} reloads mid-sync")
+    meet.goto(base_cut, sid_cut)
+    return began and still
+
+
+def add_big(base, sid, names, label):
+    """Drive A's picker; does NOT wait for A's rows, so the cut can watch B
+    from the moment the bytes start existing."""
+    sent = poll(lambda: ex(base, sid, ADD_BIG, [names, BIG_SIZE]) == "sent", 30)
+    print(f"  {label}: picker driven for {len(names)} × {BIG_SIZE} B: {bool(sent)}")
+    return sent
+
+
+KB = "plan.txt"
+
+
+def keep_both_state(base, sid):
+    return ex(base, sid, q('[data-field="files-keep-both"]') + "return e?e.getAttribute('data-keep-both'):null;")
+
+
+def copies_of(base, sid, name):
+    return ex(base, sid, _files() + "if(!w)return [];const [n]=arguments;"
+              "return [...w.querySelectorAll('[data-field=\"files-row\"]')].map(r=>r.getAttribute('data-file-name'))"
+              ".filter(x=>x&&x.startsWith(n+'.keep-both-'));", [name]) or []
+
+
+def keep_both_phase(checks, sa, sb):
+    """B-136 §2, in the browsers: the rule is the person's act on ONE device,
+    travels with the folder record, and from then on an edit on both sides is a
+    pair of files, not a conflict; keeping one travels back."""
+    print(f"\n── 12k. A turns on keep-both; both edit {KB} ──")
+    click(A_BASE, sa, '[data-field="files-keep-both-toggle"]')
+    on_a = poll(lambda: keep_both_state(A_BASE, sa) == "on", 20)
+    print(f"  A's folder says keep-both: {keep_both_state(A_BASE, sa)!r}")
+    checks["A turns on keep-both for the folder (the person's act)"] = bool(on_a)
+    on_b = sync_until(B_BASE, sb, lambda: keep_both_state(B_BASE, sb) == "on", label="the rule reached B")
+    checks["the keep-both rule travels to B with the folder"] = on_b
+    if not (on_a and on_b):
+        return
+    add_text(A_BASE, sa, KB, 800, "A")
+    sync_until(B_BASE, sb, lambda: exists(B_BASE, sb, row_sel(KB)), label=f"{KB} on B")
+    add_text(B_BASE, sb, KB, 2500, "B")
+    time.sleep(2)
+    add_text(A_BASE, sa, KB, 1500, "A")
+    time.sleep(2)
+    pair = f'[data-field="files-keep-both-pair"][data-file-name="{KB}"]'
+    got = sync_until(B_BASE, sb, lambda: exists(B_BASE, sb, pair), label=f"{KB} pair on B")
+    conflict = exists(B_BASE, sb, f'[data-field="files-conflict"][data-file-name="{KB}"]')
+    print(f"  pair row: {text(B_BASE, sb, pair)!r:.160}  conflict row too: {conflict}  copies: {copies_of(B_BASE, sb, KB)}")
+    checks["an edit on both sides is a PAIR of files on B, not a conflict"] = got and not conflict
+    if not got:
+        return
+    click(B_BASE, sb, pair + ' [data-field="files-keep-both-compare"]')
+    shown = poll(lambda: (lambda t: t if t and "◀" in t and "▶" in t else None)(
+        text(B_BASE, sb, '[data-field="files-keep-both"] [data-field="files-compare-diff"]')), 60)
+    checks["Compare shows the two files of the pair line by line"] = bool(shown)
+    click(B_BASE, sb, pair + ' [data-field="files-keep-both-copy"]')
+    one_b = poll(lambda: not exists(B_BASE, sb, pair) and not copies_of(B_BASE, sb, KB) and exists(B_BASE, sb, row_sel(KB)), 60)
+    print(f"  after keeping the other version on B: one {KB}={bool(one_b)}  notice={notice(B_BASE, sb)!r}")
+    checks["keeping one version leaves one file on B"] = bool(one_b)
+    one_a = poll(lambda: exists(A_BASE, sa, row_sel(KB)) and not copies_of(A_BASE, sa, KB)
+                 and not exists(A_BASE, sa, f'[data-field="files-keep-both-pair"][data-file-name="{KB}"]'), 150, every=3)
+    print(f"  on A: {KB}={text(A_BASE, sa, row_sel(KB))!r:.60}  copies={copies_of(A_BASE, sa, KB)}")
+    checks["the choice travels: A ends with one file too"] = bool(one_a)
+
+
+def mid_sync_phases(checks, sa, sb, folder_id, kept_id):
+    # ── 12c. A drops mid-sync ────────────────────────────────────────
+    print(f"\n── 12c. A adds {BIG_COUNT} × {BIG_SIZE} B; A reloads mid-sync ─")
+    add_big(A_BASE, sa, bigs(BIG1), "A")
+    began = start_sync_then(sb, A_BASE, sa, "A", bigs(BIG1))
+    t0 = time.time()
+    ended = poll(lambda: not syncing(B_BASE, sb), 180, every=1.0)
+    print(f"  B's sync ended: {bool(ended)} after {time.time() - t0:.1f}s  "
+          f"state={kept_state(B_BASE, sb)!r}  status={kept_status(B_BASE, sb)!r:.140}")
+    checks["A's reload landed while B was syncing (else this phase tested nothing)"] = began
+    checks["B's sync ends when A drops mid-sync — no wedge"] = bool(ended)
+    if not meet.wait_boot(A_BASE, sa, "A"):
+        checks["A came back after its reload"] = False
+        return
+    open_folder(A_BASE, sa, "A", folder_id)
+    t0 = time.time()
+    done = sync_until(B_BASE, sb, lambda: all(exists(B_BASE, sb, row_sel(n)) for n in bigs(BIG1))
+                      and kept_state(B_BASE, sb) == "current" and not syncing(B_BASE, sb),
+                      budget=240, label=f"{BIG1} current on B after A came back")
+    checks["with A back, B's next sync completes the cut one"] = done
+    if not done:
+        for side, base, sid in (("A", A_BASE, sa), ("B", B_BASE, sb)):
+            keep = ("folder-sync", "renew", "reach", "connect", "data channel")
+            for l in [l for l in meet.log_lines(base, sid) if any(k in l for k in keep)][-15:]:
+                print(f"    {side}: {l[:300]}")
+        return
+
+    # ── 12d. B reloads mid-sync ──────────────────────────────────────
+    print(f"\n── 12d. A adds {BIG_COUNT} more; B reloads mid-sync ─")
+    add_big(A_BASE, sa, bigs(BIG2), "A")
+    began = start_sync_then(sb, B_BASE, sb, "B", bigs(BIG2))
+    if not meet.wait_boot(B_BASE, sb, "B"):
+        checks["B came back after its reload"] = False
+        return
+    open_folder(B_BASE, sb, "B", kept_id)
+    # No press: B's background job (3 s after boot, then every 30 s) owns this.
+    states = []
+    def finished():
+        st = kept_state(B_BASE, sb)
+        if not states or states[-1] != st:
+            states.append(st)
+        return all(exists(B_BASE, sb, row_sel(n)) for n in bigs(BIG2)) and st == "current" and not syncing(B_BASE, sb)
+    t0 = time.time()
+    done = poll(finished, 180, every=1.0)
+    print(f"  {BIG2} current on B with no press: {bool(done)} after {time.time() - t0:.1f}s  states seen: {states}")
+    checks["B's reload landed while it was syncing (else this phase tested nothing)"] = began
+    checks["after B reloads mid-sync, its background sync finishes it"] = bool(done)
 
 
 def sync_phases(checks, sa, sb, pa, pb, folder_id):
@@ -357,12 +686,14 @@ def sync_phases(checks, sa, sb, pa, pb, folder_id):
     poll(lambda: exists(A_BASE, sa, row_sel(NOTE)), 60)
     arrived = sync_until(B_BASE, sb, lambda: exists(B_BASE, sb, row_sel(NOTE)), label=f"{NOTE} on B")
     checks["a file A added arrives on B"] = arrived
+    if MANY:
+        many_small_files(checks, sa, sb)
 
     # ── 11. Both change it while apart ───────────────────────────────
     print(f"\n── 11. both change {NOTE} ───────────────────────")
-    add_file(B_BASE, sb, NOTE, 3000, "B")
+    add_text(B_BASE, sb, NOTE, 3000, "B")
     time.sleep(3)
-    add_file(A_BASE, sa, NOTE, 5000, "A")
+    add_text(A_BASE, sa, NOTE, 5000, "A")
     time.sleep(3)
     conflict = f'[data-field="files-conflict"][data-file-name="{NOTE}"]'
     raised = sync_until(B_BASE, sb, lambda: exists(B_BASE, sb, conflict), label="conflict on B")
@@ -388,10 +719,36 @@ def sync_phases(checks, sa, sb, pa, pb, folder_id):
                              label=f"A's {NOTE} replaced while B's conflict is open")
         print(f"  A's {NOTE} with B's conflict open: {a_size()!r:.60}")
         checks["while B's conflict is open, A keeps its own edit"] = not flipped
-        click(B_BASE, sb, conflict + ' [data-field="files-conflict-theirs"]')
+        # B-136 §3: not by luck of hash order — A's follow-back is HELD on B's
+        # share-back `unsettled` mark, and A's card says what it is waiting on.
+        a_state = kept_state(A_BASE, sa)
+        a_line = text(A_BASE, sa, '[data-field="files-kept-status"]')
+        print(f"  A's kept card with B's conflict open: state={a_state!r}  status={a_line!r:.120}")
+        checks["A is told it is waiting on B's conflict (B-136 §3)"] = a_state == "waiting"
+        # B-136 §5: the wait has an escape on A and a name on B. The escape is
+        # only LOOKED for here (pressing it would end the hold this step
+        # proves); what it does is gated natively (`Hold::TakeAnyway`).
+        a_take = exists(A_BASE, sa, '[data-field="files-take-anyway"]')
+        b_holds = text(B_BASE, sb, '[data-field="files-conflict-holds"]')
+        print(f"  A offers take-anyway={bool(a_take)}  B told who waits={b_holds!r:.100}")
+        checks["A can take B's version anyway; B is told A waits (B-136 §5)"] = bool(a_take) and bool(b_holds)
+        # ⭐ B-136: compare, then keep BOTH — nothing is overwritten.
+        click(B_BASE, sb, conflict + ' [data-field="files-conflict-compare"]')
+        diff = '[data-field="files-compare-diff"]'
+        shown = poll(lambda: (lambda t: t if t and "◀" in t and "▶" in t else None)(text(B_BASE, sb, diff)), 60)
+        panel = text(B_BASE, sb, '[data-field="files-compare"]')
+        print(f"  compare: panel={panel!r:.160}")
+        checks["Compare shows both versions line by line (B-136)"] = bool(shown)
+        click(B_BASE, sb, conflict + ' [data-field="files-conflict-both"]')
         gone = poll(lambda: not exists(B_BASE, sb, conflict), 60)
-        print(f"  after keeping A's: conflict gone={bool(gone)}  notice={notice(B_BASE, sb)!r}")
-        checks["keeping A's version settles the conflict"] = bool(gone) and "Couldn" not in (notice(B_BASE, sb) or "")
+        both_b = poll(lambda: exists(B_BASE, sb, row_sel(NOTE)) and exists(B_BASE, sb, row_sel(COPY)), 30)
+        print(f"  after keeping both: conflict gone={bool(gone)}  {COPY} on B={bool(both_b)}  notice={notice(B_BASE, sb)!r}")
+        checks["Keep both settles the conflict and keeps both files on B"] = bool(gone) and bool(both_b) \
+            and "Couldn" not in (notice(B_BASE, sb) or "")
+        # A's follow-back runs on A's own timer (30 s); two rounds of budget.
+        both_a = poll(lambda: exists(A_BASE, sa, row_sel(NOTE)) and exists(A_BASE, sa, row_sel(COPY)), 150, every=3)
+        print(f"  on A: {NOTE}={text(A_BASE, sa, row_sel(NOTE))!r:.60}  {COPY}={text(A_BASE, sa, row_sel(COPY))!r:.60}")
+        checks["both versions reach A (Keep both travels)"] = bool(both_a)
 
     # ── 12. A deletes the first file ─────────────────────────────────
     print(f"\n── 12. A deletes {NAME} ────────────────────────")
@@ -421,8 +778,15 @@ def sync_phases(checks, sa, sb, pa, pb, folder_id):
             for l in tail:
                 print(f"      {l[:300]}")
 
+    keep_both_phase(checks, sa, sb)
+
+    if MID_SYNC:
+        mid_sync_phases(checks, sa, sb, folder_id, kept_id)
+
     # ── 13. A goes away ──────────────────────────────────────────────
     print("\n── 13. A goes away; B still has everything ────")
+    mark_departure("A's session closed")
+    KEEPALIVE[:] = [(B_BASE, sb)]
     meet.rq(A_BASE, "DELETE", f"/session/{sa}")
     away = sync_until(B_BASE, sb, lambda: kept_state(B_BASE, sb) == "away", budget=180, label="kept, not current")
     status_line = text(B_BASE, sb, '[data-field="files-kept-status"]')
@@ -440,6 +804,16 @@ def sync_phases(checks, sa, sb, pa, pb, folder_id):
     outcome = poll(save_outcome, 60)
     print(f"  save outcome: {outcome!r}")
     checks["B saves the file with A gone (its bytes are B's own)"] = outcome == "saved"
+    if MID_SYNC:
+        # The file whose sync B's reload cut (12d): with A gone, a save can only
+        # be served from B's own store, so this proves the bytes landed.
+        click(B_BASE, sb, row_sel(BIG2) + ' [data-field="files-save"]')
+        def saved_big():
+            hit = [l for l in meet.log_lines(B_BASE, sb) if "saved to this device" in l and BIG2 in l]
+            return "saved" if hit else None
+        big_out = poll(saved_big, 90)
+        print(f"  save {BIG2} with A gone: {big_out!r}")
+        checks[f"B saves {BIG2} with A gone — the sync its reload cut finished"] = big_out == "saved"
     return report(checks, None, sb)  # A's session was deleted above
 
 
@@ -454,6 +828,17 @@ def report(checks, sa, sb):
                 continue
             tail = [l for l in meet.log_lines(base, sid) if "renew" in l or "shared-with-me" in l or "folder-sync" in l][-10:]
             print(f"\n[{lbl}] renew/shared log lines:\n  " + "\n  ".join(l[:300] for l in tail))
+    # §11.5 diagnostic (B-135 §3): each side's OFFER deposits and channel
+    # closes, interleaved with its syncs and conflict marks — so a deposit
+    # count over the bound names what preceded each dial.
+    keys = ("signaling offer: deposit", "data channel closed", "folder-sync: pulled", "folder-sync: marked")
+    for base, sid, lbl in ((A_BASE, sa, "A"), (B_BASE, sb, "B")):
+        if sid is None:
+            continue
+        lines = [l for l in meet.log_lines(base, sid) if any(k in l for k in keys)]
+        print(f"\n[{lbl}] dials / closes / syncs / marks ({len(lines)}):")
+        for l in lines[-40:]:
+            print(f"  {l[:220]}")
     print(f"\nRESULT: {'PASS ✅ a folder shared after connecting was found, opened, saved, kept, and stayed in sync' if ok else 'FAIL ❌'}")
     return 0 if ok else 1
 

@@ -251,6 +251,26 @@ pub async fn read_entity_at(
     }
 }
 
+/// [`read_entity_at`] with **one** attempt and no establish ladder — for a
+/// check whose failure the very next call answers anyway (`folder_sync`'s hold
+/// before a pull). The ladder's retries cost seconds per sync with the peer
+/// away, measured: a two-peer gate went 1.8 s → 10.8 s through it.
+pub async fn read_entity_once(
+    dispatch: &DispatchHandle,
+    peer: &str,
+    path: &str,
+) -> Result<Option<Entity>, RemoteReadError> {
+    let result = dispatch
+        .execute(format!("entity://{peer}/system/tree"), "get".to_string(), empty_params(), resource_opts(path))
+        .await
+        .map_err(|detail| RemoteReadError::Unreachable { detail })?;
+    match classify(result.status, path) {
+        ReadOutcome::Served => Ok(Some(result.result)),
+        ReadOutcome::Absent => Ok(None),
+        ReadOutcome::Refused(e) => Err(e),
+    }
+}
+
 /// List the immediate child key **names** bound under `prefix` in `peer`'s tree.
 ///
 /// `prefix` must be fully qualified and end in `/` — a trailing slash is what

@@ -416,6 +416,20 @@ pub struct Share {
     /// fail-closed reading is *not a copy of anything*, which makes the owner
     /// follow nothing.
     pub copy_of: Option<CopyOf>,
+    /// ⭐ **The sharer has conflicts open on this folder** — its head holds
+    /// placeholders a person has not settled yet, so a follower must not take it
+    /// as settled (`B-136` §3, arch `A-146`).
+    ///
+    /// `EXTENSION-REVISION` §2.2 makes a conflict peer-local, and a merge version
+    /// with open conflicts travels exactly like a settled one: a follower
+    /// fast-forwards onto the placeholder and is never told. Until arch rules on
+    /// how a version says so, the sharer says it here and a follower holds its
+    /// pull while it is set ([`crate::folder_sync::sync`]).
+    ///
+    /// ⚠ **Provisional, like [`Self::copy_of`].** Emitted only when `true`;
+    /// absent or anything but `true` decodes to `false` — the hold is a courtesy
+    /// a malformed record cannot turn into a stall.
+    pub unsettled: bool,
 }
 
 /// [`Share::copy_of`]: whose folder a shared folder is the kept copy of.
@@ -724,6 +738,7 @@ impl Share {
             from: offer.from.clone(),
             versions: false, // F-12: the person's act; default NO
             copy_of: None,
+            unsettled: false,
         }
     }
 
@@ -778,6 +793,7 @@ impl Share {
             // F-12: the person's act, so the default is NO.
             versions: false,
             copy_of: None,
+            unsettled: false,
         }
     }
 
@@ -846,6 +862,7 @@ impl Share {
             // F-12: the person's act, so the default is NO.
             versions: false,
             copy_of: None,
+            unsettled: false,
         }
     }
 
@@ -872,6 +889,19 @@ impl Share {
     /// ([`Self::copy_of`]).
     pub fn with_copy_of(&self, peer: &str, folder: &str) -> Share {
         Share { copy_of: Some(CopyOf { peer: peer.to_string(), folder: folder.to_string() }), ..self.clone() }
+    }
+
+    /// The same share, saying whether the sharer has conflicts open on it
+    /// ([`Self::unsettled`]).
+    pub fn with_unsettled(&self, unsettled: bool) -> Share {
+        Share { unsettled, ..self.clone() }
+    }
+
+    /// The id `owner`'s share of its folder `folder_id` is published under —
+    /// derived as [`Self::folder`] derives it, so a follower can read the one
+    /// record without listing.
+    pub fn folder_share_id(owner: &str, folder_id: &str) -> String {
+        Share::folder(owner, folder_id, "", Vec::new(), 0).id()
     }
 
     /// Add a grantee to this share's audience, **idempotently** — the same peer
@@ -963,6 +993,7 @@ impl Share {
             // F-12: the person's act, so the default is NO.
             versions: false,
             copy_of: None,
+            unsettled: false,
         }
     }
 
@@ -1001,6 +1032,7 @@ impl Share {
             // F-12: the person's act, so the default is NO.
             versions: false,
             copy_of: None,
+            unsettled: false,
         }
     }
 
@@ -1225,6 +1257,9 @@ pub fn share_entity(share: &Share) -> Result<Entity, String> {
             Value::Map(vec![(text("peer"), text(of.peer.clone())), (text("folder"), text(of.folder.clone()))]),
         ));
     }
+    if share.unsettled {
+        fields.push((text("unsettled"), Value::Bool(true)));
+    }
 
     Entity::new(share.audience.entity_type(), to_ecf(&Value::Map(fields)))
         .map_err(|e| format!("share entity: {e}"))
@@ -1316,6 +1351,8 @@ pub fn decode_share(entity: &Entity, publisher: &str) -> Result<Share, ShareDeco
         }
     });
 
+    let unsettled = field("unsettled").and_then(|v| v.as_bool()).unwrap_or(false);
+
     Ok(Share {
         title,
         target,
@@ -1327,6 +1364,7 @@ pub fn decode_share(entity: &Entity, publisher: &str) -> Result<Share, ShareDeco
         from: publisher.to_string(),
         versions,
         copy_of,
+        unsettled,
     })
 }
 
@@ -2118,6 +2156,7 @@ mod tests {
             from: ME.to_string(),
             versions: false, // F-12: the person's act; default NO
             copy_of: None,
+            unsettled: false,
         }
     }
 
@@ -2133,6 +2172,7 @@ mod tests {
             from: ME.to_string(),
             versions: false, // F-12: the person's act; default NO
             copy_of: None,
+            unsettled: false,
         }
     }
 

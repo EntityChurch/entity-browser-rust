@@ -62,6 +62,24 @@ pub struct FilesOutput {
     /// last sync found, and what is waiting for the person. `None` for a folder
     /// that is only ours.
     pub kept: Option<KeptView>,
+    /// ⭐ `B-136` §2 — the open folder's *keep both* rule and the pairs it made.
+    /// `None` when the folder is not synced with anyone (the rule decides
+    /// nothing for a folder only this peer writes).
+    pub keep_both: Option<KeepBothView>,
+}
+
+/// A synced folder's keep-both rule (F-13) and the copies it has made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeepBothView {
+    pub folder_id: String,
+    /// Does THIS peer's folder record say keep-both? (The other device's record
+    /// catches up with the next sync; until then pulls carry the disagreement
+    /// rule, so nothing is resolved by either.)
+    pub on: bool,
+    /// `(original, copy)`, as `folder_sync::keep_both_pairs` finds them.
+    pub pairs: Vec<(String, String)>,
+    /// The one pair being compared, keyed by the COPY's path.
+    pub compare: Option<CompareView>,
 }
 
 /// A kept folder, as its panel draws it.
@@ -75,6 +93,22 @@ pub struct KeptView {
     pub syncing: bool,
     /// Files changed on both peers, waiting for the person.
     pub conflicts: Vec<crate::folder_sync::Conflict>,
+    /// The one conflict being compared, if the person asked (`B-136`).
+    pub compare: Option<CompareView>,
+}
+
+/// A conflict being compared, and what reading both versions found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompareView {
+    pub path: String,
+    pub load: CompareLoad,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CompareLoad {
+    Loading,
+    Ready(crate::folder_sync::Comparison),
+    Failed(String),
 }
 
 /// ⭐⭐ **Who can see one of the person's folders** (`APP-CONVENTION-FILES` F-7,

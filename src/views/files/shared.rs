@@ -28,10 +28,24 @@ pub const SHARED_SAVE_EVENT: &str = "files_shared_save";
 pub const KEEP_EVENT: &str = "files_keep";
 /// Sync one kept folder now (`value` = our folder id).
 pub const SYNC_NOW_EVENT: &str = "files_sync_now";
+/// Sync one kept folder now **past the other peer's open conflict**, once
+/// (`value` = our folder id) — the person's escape from the hold (`B-136` §5).
+pub const TAKE_ANYWAY_EVENT: &str = "files_take_anyway";
 /// Stop syncing one kept folder (`value` = our folder id). The folder stays.
 pub const STOP_KEEP_EVENT: &str = "files_stop_keep";
-/// Settle one conflict (`value` = `"{ours|theirs}|{folder_id}|{path}"`).
+/// Settle one conflict (`value` = `"{ours|theirs|both}|{folder_id}|{path}"`).
 pub const RESOLVE_EVENT: &str = "files_resolve";
+/// Compare both versions of one conflict (`value` = `"{folder_id}|{path}"`), or
+/// close the comparison (`value` = `""`) — `B-136`.
+pub const COMPARE_EVENT: &str = "files_compare";
+/// Turn the open folder's *keep both* rule on or off (`value` =
+/// `"on|{folder_id}"` / `"off|{folder_id}"`) — the person's act (F-13).
+pub const KEEP_BOTH_RULE_EVENT: &str = "files_keep_both_rule";
+/// Keep one file of a keep-both pair (`value` = `"original|{folder_id}|{copy}"`
+/// or `"copy|{folder_id}|{copy}"`).
+pub const KEEP_COPY_EVENT: &str = "files_keep_copy";
+/// Compare a keep-both pair (`value` = `"{folder_id}|{copy}"`), or close it (`""`).
+pub const COMPARE_COPY_EVENT: &str = "files_compare_copy";
 
 /// One remote answer, with its outcomes kept apart: a refusal is not an empty
 /// answer, and neither is a peer that never answered.
@@ -138,7 +152,7 @@ mod tests {
     use super::*;
 
     fn folder(owner: &str, id: &str, label: &str) -> SharedFolder {
-        SharedFolder { owner: owner.into(), folder_id: id.into(), label: label.into(), versions: false, copy_of: None }
+        SharedFolder { owner: owner.into(), folder_id: id.into(), label: label.into(), versions: false, copy_of: None, unsettled: false }
     }
 
     #[test]

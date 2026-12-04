@@ -86,6 +86,7 @@ mod person_files;
 // ⭐⭐ Keep a folder another peer shared, on this peer: `pull` + a byte pass,
 // and *kept* only when every byte is here (`B-122`).
 mod folder_sync;
+mod line_diff;
 mod file_kinds;
 // ⭐ The directory noun over the five places (`B-83`) — pure, derived, and the
 // thing `dom::files` renders instead of a flat row list. Folders live INSIDE a
