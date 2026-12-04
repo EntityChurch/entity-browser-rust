@@ -604,7 +604,20 @@ test-tauri: image
 # directory. It must stay INSIDE the repo — the container's only bind mount is
 # the repo — so a `/tmp` path is not available here the way it is for SERVE_DIR.
 FED_OUT ?= dist-federation
-federation: EXTRA_RUN_ENV := $(if $(ISSUED_AT_MS),-e ISSUED_AT_MS=$(ISSUED_AT_MS),)
+# ⚠ **`TTL_DAYS` is forwarded, and its absence was the third recurrence of one
+# lesson.** `tools/local-federation.sh` has read `TTL_DAYS` (default 30) since it
+# shipped and passes it to `registry --ttl-days=`, but this line forwarded only
+# `ISSUED_AT_MS` — so inside the container the variable was always unset and
+# **the knob was reachable by nobody**, exactly as `--gather` shipped with no
+# `make` variable (tracker, eighth pass) and the compute corpus before that.
+# *A flag with no plumbing is a capability nobody has.*
+#
+# Found 2026-10-02 by reading `entity-workbench-go`'s
+# `ROUTING-2026-09-20-a-…`, whose option 2 is *"a longer TTL on the emission (or
+# a documented one), so the cadence is known rather than discovered"* — an ask we
+# could not have satisfied through `make` as it stood, while the flag that
+# satisfies it had existed all along.
+federation: EXTRA_RUN_ENV := $(if $(ISSUED_AT_MS),-e ISSUED_AT_MS=$(ISSUED_AT_MS),) $(if $(TTL_DAYS),-e TTL_DAYS=$(TTL_DAYS),)
 federation: image
 	$(call CHECK_IN_TREE,federation,$(FED_OUT),FED_OUT)
 	$(call RUN,./tools/local-federation.sh $(FED_OUT))
@@ -626,7 +639,29 @@ federation: image
 # regenerating produces a different corpus for identical content and the
 # fixture cannot be diffed against a fresh emit.
 FED_VECTORS := tests/fixtures/registry-federation
-FED_VECTORS_ISSUED_AT := 1756000000000
+# --- The pin, and the expiry it implies --------------------------------------
+# `1790899200000` is **2026-10-02T00:00:00Z**, and with `FED_VECTORS_TTL_DAYS`
+# below every binding in this corpus is valid until **2027-10-02**. Both numbers
+# are written into the corpus README, because `entity-workbench-go`'s `B-15`
+# earned that sentence: *a fixture with a TTL is a test that passes today and
+# fails on a date nobody wrote down, and the cheap fix is to write the EXPIRY
+# where a person scanning the tree will see it, not just the cut date.*
+#
+# It was `1756000000000` = **2025-08-24**, pinned when the corpus was committed.
+# At the 30-day operational default every binding in it expired **2025-09-23** —
+# over a year before anybody looked — and the README said only when it was cut, so
+# a lapsed corpus read as current. That is the half of `B-15` the committed corpus
+# did NOT close: **a committed corpus pins BYTES, not FRESHNESS.**
+#
+# ⚠ **Two TTLs on purpose, and they answer different questions.** 30 days stays
+# the operational default (`tools/local-federation.sh`, `make registry`) because a
+# short life is the right posture for a live name binding. **365 is for a corpus
+# whose job is provenance** — it is diffed, not dialled, and a consumer cutting
+# fixtures from it should not be re-cutting monthly. Freshness for this corpus
+# rides the **release cut**, not a timer: re-emit when a release is cut, which is
+# an event somebody is already present for.
+FED_VECTORS_ISSUED_AT := 1790899200000
+FED_VECTORS_TTL_DAYS  := 365
 # The corpus README is HAND-WRITTEN and lives inside the corpus directory, which
 # the regeneration below wipes — so the documented "regenerate with the same
 # command" workflow deleted the one file that explains the corpus, including its
@@ -640,7 +675,8 @@ FED_VECTORS_DOC := /tmp/entity-browser-fed-vectors-README.md
 federation-vectors:
 	@test -f $(FED_VECTORS)/README.md && cp $(FED_VECTORS)/README.md $(FED_VECTORS_DOC) || true
 	rm -rf $(FED_VECTORS)
-	$(MAKE) federation FED_OUT=$(FED_VECTORS) ISSUED_AT_MS=$(FED_VECTORS_ISSUED_AT)
+	$(MAKE) federation FED_OUT=$(FED_VECTORS) ISSUED_AT_MS=$(FED_VECTORS_ISSUED_AT) \
+	  TTL_DAYS=$(FED_VECTORS_TTL_DAYS)
 	@test -f $(FED_VECTORS_DOC) && mv $(FED_VECTORS_DOC) $(FED_VECTORS)/README.md || true
 	@echo ""
 	@echo "  wrote $(FED_VECTORS) — commit it; consumers cut fixtures from these bytes."
@@ -1035,6 +1071,67 @@ crossimpl-go: image
 # teardown. Without `GO_FED_ORIGIN` the gates skip loudly rather than passing.
 crossimpl-go-run:
 	$(call RUN,cargo test crossimpl_go_live -- --include-ignored --nocapture --test-threads=1,--network $(GO_FED_NET))
+
+# === crossimpl-wb-feed-live — the FIRST live cross-impl connection ===========
+# ============================================================================
+# A real browser dials a real `entity-workbench-go` peer over WebSocket and
+# reads its feed out of its LIVE tree. Every other cross-impl gate here is
+# *bytes somebody published* — a directory, or a signed root at an origin. This
+# one opens a connection to the other implementation's peer, which nothing in
+# this ecosystem had done.
+#
+# Three containers: THEIR `entity-shell` (a ws listener + N `post`s), our
+# `cors-serve.py` over `dist/`, one Selenium Firefox. The author is built from
+# their tree and never reimplemented — same boundary and same hard failure as
+# `crossimpl-go`.
+#
+# ⚠ **PIN THE COUNTERPART'S KERNEL.** `entity-workbench-go` links
+# `entity-core-go` by path with no cross-repo lockfile, exactly as we link
+# `entity-core-rust` — so "the author is workbench-go at X" is HALF a posture.
+# Measured 2026-10-02: two runs 44 minutes apart, both named refs unchanged,
+# one green and one refused at `hello`, because core-go's protocol handler was
+# edited (then committed as `0d70141`) in between. `XI_CORE_GO_REF=<ref>`
+# archives both trees at a ref into `target/` and builds there; unpinned runs
+# say so in their own output and are for iterating only.
+#
+#   make crossimpl-wb-feed-live                         # the checkouts as they are
+#   make crossimpl-wb-feed-live XI_CORE_GO_REF=HEAD      # reproducible
+#   make crossimpl-wb-feed-live XI_FALSIFY=no-listener   # the neuters — must FAIL
+#   make crossimpl-wb-feed-live XI_FALSIFY=wrong-peer
+#   make crossimpl-wb-feed-live XI_SLOT=1                # a parallel seat
+#
+# Host prerequisite it does NOT hide: `go`, because the author is THEIR
+# implementation built from THEIR tree with THEIR `replace` directives. Same
+# honest exception `crossimpl-go` already makes, and it belongs to their leg.
+.PHONY: crossimpl-wb-feed-live
+crossimpl-wb-feed-live: image
+	@command -v podman >/dev/null 2>&1 || { echo ">>> crossimpl-wb-feed-live SKIPPED: no podman"; exit 0; }
+ifneq ($(strip $(BUILD)),)
+	@$(MAKE) wasm
+endif
+	@echo ">>> crossimpl-wb-feed-live: a browser dials an entity-workbench-go peer and reads its feed LIVE"
+	@rc=0; bash tools/e2e/crossimpl-live/rig.sh || rc=$$?; \
+	 bash tools/e2e/crossimpl-live/rig.sh teardown >/dev/null 2>&1 || true; \
+	 echo; if [ $$rc -eq 0 ]; then \
+	   echo ">>> crossimpl-wb-feed-live: PASS — their entries crossed a live connection, and the LIVE leg served them"; \
+	 else \
+	   echo ">>> crossimpl-wb-feed-live: FAIL (rc=$$rc) — read the \`connect\` line FIRST: a refusal"; \
+	   echo "    before the feed rows is NOT a feed finding, and the pair printed at the top of the"; \
+	   echo "    run is what makes it attributable."; \
+	   echo "    ⛔ It does NOT follow that it is a finding about the two KERNELS. This banner used"; \
+	   echo "       to say so and was believed over the evidence (2026-10-15): a handshake error"; \
+	   echo "       naming §4.0 and an exact length was filed as a channel-migration/KEM gap, and"; \
+	   echo "       the real cause was an APP — entity-workbench-go's shell never calling"; \
+	   echo "       peer.WithSession(true), so its listener answered on the pre-session path."; \
+	   echo "    ⛔ A LENGTH IN THE MESSAGE MAY NOT BE A LENGTH. Two framings that agree on their"; \
+	   echo "       first byte diverge only at a length check, so the error wears the vocabulary of"; \
+	   echo "       the layer it reached, not the layer that failed. 'M2 is 1/3 bytes' was the HIGH"; \
+	   echo "       BYTE of the counterpart's 4-byte frame length — it varied with their hello's"; \
+	   echo "       size, which we misread as the counterpart moving."; \
+	   echo "    ⇒ Trace a byte before you name a cause (Audit Doctrine A1). Candidate causes are at"; \
+	   echo "       least: our kernel, their kernel, their APP's peer construction, or the rig."; \
+	   echo "       docs/agents/memory/cross-impl-and-vocabulary.md carries the worked instance."; \
+	 fi; exit $$rc
 
 # === crossimpl-site — G-PIN-4, run HERE instead of exchanged in packets =====
 # ============================================================================
@@ -1561,6 +1658,46 @@ endif
 	 bash tools/e2e/webrtc-rung1/rung1_repro.sh teardown >/dev/null 2>&1 || true; \
 	 echo; if [ $$rc -eq 0 ]; then echo ">>> e2e-webrtc-vanish: PASS — a vanished peer is noticed in seconds"; \
 	 else echo ">>> e2e-webrtc-vanish: FAIL (rc=$$rc) — read the premise lines first: a gate that never connected proves nothing"; fi; \
+	 exit $$rc
+
+# A FEED READ OVER THE LIVE CHANNEL — the third leg, which had no browser gate.
+#
+# `feed_route` plans three legs and two of them were gated end to end:
+#
+#   published  ->  a_published_feed_reaches_a_browser_over_its_authors_own_origin
+#   mirror     ->  a_gathered_feed_reaches_a_browser_that_cannot_reach_its_author
+#   live       ->  NOTHING, until this target
+#
+# `feed_peer::PeerFeedSource` is wired into the shipped Feed window and every
+# assertion about it was native, against a `FeedSource` double resolving a key
+# out of a map. This is the operator's question — *the transport isn't specific
+# to the feature* — made falsifiable: two browsers meet at a name, A posts to its
+# own feed, B follows A and reads it, with no origin registered for anybody.
+#
+# ⭐ THE ROW THAT MAKES IT NON-VACUOUS IS `data-via`. A gate that only checked
+# "B can see A's posts" would pass on an HTTP fallback and pass on a mirror. The
+# panel publishes which leg served it as a stable non-localized attribute, so
+# `via == feed.via.live` is the claim and entries arriving by any other leg is a
+# FAIL. The spike prints the leg it actually got.
+#
+# Run it for ANY change to `feed_peer`, `feed_route`, `feed_fetch`'s poller, or
+# the live dispatch path. FEED_POSTS=n varies how many entries A writes (>1 by
+# default on purpose: a one-element list does not exercise the enumeration
+# fallback's collect-sort-truncate at all).
+FEED_POSTS ?= 3
+e2e-webrtc-feed:
+	@command -v podman >/dev/null 2>&1 || { echo ">>> e2e-webrtc-feed SKIPPED: podman not found on host"; exit 0; }
+ifneq ($(strip $(BUILD)),)
+	@$(MAKE) wasm
+endif
+	$(call require_fresh_dist,e2e-webrtc-feed)
+	@echo ">>> e2e-webrtc-feed: two browsers meet at a name, then one READS THE OTHER'S FEED over the live channel ($(FEED_POSTS) posts)"
+	@bash tools/e2e/webrtc-rung1/rung1_repro.sh teardown >/dev/null 2>&1 || true
+	@rc=0; FEED_POSTS="$(FEED_POSTS)" SPIKE=spike_feed_over_webrtc.py SPIKE_ARGS="" \
+	   bash tools/e2e/webrtc-rung1/rung1_repro.sh || rc=$$?; \
+	 bash tools/e2e/webrtc-rung1/rung1_repro.sh teardown >/dev/null 2>&1 || true; \
+	 echo; if [ $$rc -eq 0 ]; then echo ">>> e2e-webrtc-feed: PASS — a feed was read over the live channel, and the LIVE leg is what served it"; \
+	 else echo ">>> e2e-webrtc-feed: FAIL (rc=$$rc) — read the via line FIRST: entries served by 'feed.via.published' is this gate working, not failing"; fi; \
 	 exit $$rc
 
 FILE_SIZE ?= 700000

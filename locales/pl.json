@@ -820,6 +820,7 @@
   "feed.via.live": "Odczytane na żywo, bezpośrednio od tego wydawcy.",
   "feed.via.published": "Odczytane z opublikowanej witryny tego wydawcy.",
   "feed.no_posts": "Ten wydawca niczego nie opublikował.",
+  "feed.no_feed": "Ten wydawca nie publikuje tutaj kanału.",
   "feed.failed": "Nie udało się odczytać tego kanału.",
   "feed.notice.followed": "Obserwujesz.",
   "feed.notice.already": "Już obserwujesz tego wydawcę.",

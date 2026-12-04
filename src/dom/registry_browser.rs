@@ -307,6 +307,30 @@ fn render_resolve(
     }
     util::append(&card, &go);
 
+    // ⭐ **Both phases, on the card, as values** — `B-28`'s second trace step.
+    //
+    // Every arm below renders *prose*: a spinner, a `pre_notice`, or an
+    // evidence table. So a gate reading the DOM cannot tell a resolve that
+    // failed from one that never ran, and `render_publications` draws zero rows
+    // in THREE of its four arms — which is why `B-28`'s red said `probe=[]`
+    // without being able to name a cause. A resolve that fails leaves
+    // `published` at `Idle` (the `else { return }` chain in `model.rs`), and
+    // *that* is indistinguishable at the DOM from a probe that answered
+    // nothing.
+    //
+    // The error text rides along because it is the whole finding when the
+    // phase is `failed`: `published_no_origin` and `published_no_key` are two
+    // different defects that both draw one grey sentence.
+    let _ = card.set_attribute("data-field", "registry-resolve-card");
+    let _ = card.set_attribute("data-resolve-phase", output.resolved.word());
+    if let Some(e) = output.resolved.failure() {
+        let _ = card.set_attribute("data-resolve-error", e);
+    }
+    let _ = card.set_attribute("data-publish-phase", output.published.word());
+    if let Some(e) = output.published.failure() {
+        let _ = card.set_attribute("data-publish-error", e);
+    }
+
     match &output.resolved {
         Phase::Idle => {}
         Phase::Running => util::append(
@@ -460,10 +484,32 @@ fn render_publications(
                 // The window type is an identity key AND the viewer's name on
                 // screen — the same string `window_registry` carries, so a row
                 // here cannot name a viewer the table does not have.
-                util::append(
-                    &tbody,
-                    &c::tr(vec![c::td_text(f.window_type), c::td_text(&said)]),
-                );
+                let row = c::tr(vec![c::td_text(f.window_type), c::td_text(&said)]);
+                // ⭐ **The probe's verdict, as a value and not only as a
+                // drawing.** `said` above is a sentence translated in thirty
+                // locales and `Publishes` has *seven* distinguishable answers
+                // behind it; a gate that can read neither can only report the
+                // absence of an *Open* button and not the reason for it. That
+                // is exactly what `B-28` cost: a red that said `opens=[]` and
+                // named two untraced hypotheses, while the answer was already
+                // on screen in a form nothing could assert on.
+                //
+                // `word()` is the stable key `probe_all` already logs (D13), so
+                // this adds no vocabulary — it puts the existing one where a
+                // browser gate can reach it. *A value that is only drawn is not
+                // a measurement.*
+                let _ = row.set_attribute("data-field", "registry-published");
+                let _ = row.set_attribute("data-viewer", f.window_type);
+                let _ = row.set_attribute("data-probe", f.outcome.word());
+                // The party and the detail ride along for the `Unknown` arms
+                // only, where *whose problem it is* is the whole finding — a
+                // `declined` from our own floor and an `unreachable` origin are
+                // one keystroke apart in a log and a different bug entirely.
+                if let Publishes::Unknown(u) = &f.outcome {
+                    let _ = row.set_attribute("data-probe-party", u.party());
+                    let _ = row.set_attribute("data-probe-detail", u.detail());
+                }
+                util::append(&tbody, &row);
             }
             util::append(card, &t);
 

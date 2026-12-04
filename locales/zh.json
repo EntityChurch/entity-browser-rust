@@ -806,6 +806,7 @@
   "feed.via.live": "已实时读取，直接来自该发布者。",
   "feed.via.published": "已从该发布者已发布的站点读取。",
   "feed.no_posts": "该发布者尚未发布任何内容。",
+  "feed.no_feed": "该发布者未在此处发布动态。",
   "feed.failed": "无法读取此动态。",
   "feed.notice.followed": "已关注。",
   "feed.notice.already": "你已经关注了该发布者。",

@@ -627,6 +627,12 @@ fn panel_for(resolution: &Resolution<crate::feed_read::ReadEntry>) -> FeedPanel 
             via: via_of(leg),
             rows: entries.iter().map(entry_row).collect(),
         },
+        // ⭐ **B-17: two sentences behind one resolution.** `no_feed_only` lives
+        // in `feed_route` beside the outcomes it reads, so this stays a lookup
+        // rather than a renderer re-deriving which claim it has earned.
+        Resolution::NoPosts { attempts } if feed_route::no_feed_only(attempts) => {
+            FeedPanel::NoFeed { detail: feed_route::attempt_details(attempts) }
+        }
         Resolution::NoPosts { .. } => FeedPanel::NoPosts,
         // **The detail is the legs' own words**, joined — a reader whose live
         // leg was refused and whose origin 504'd is looking at two different

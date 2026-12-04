@@ -813,6 +813,7 @@
   "feed.via.live": "Læst live, direkte fra denne udgiver.",
   "feed.via.published": "Læst fra denne udgivers publicerede websted.",
   "feed.no_posts": "Denne udgiver har ikke slået noget op.",
+  "feed.no_feed": "Denne udgiver offentliggør ikke et feed her.",
   "feed.failed": "Dette feed kunne ikke læses.",
   "feed.notice.followed": "Følger nu.",
   "feed.notice.already": "Du følger allerede denne udgiver.",

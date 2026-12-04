@@ -806,6 +806,7 @@
   "feed.via.live": "Dibaca langsung, dari penerbit ini.",
   "feed.via.published": "Dibaca dari situs terbitan penerbit ini.",
   "feed.no_posts": "Penerbit ini belum mengirim apa pun.",
+  "feed.no_feed": "Penerbit ini tidak menerbitkan umpan di sini.",
   "feed.failed": "Umpan ini tidak dapat dibaca.",
   "feed.notice.followed": "Mengikuti.",
   "feed.notice.already": "Anda sudah mengikuti penerbit ini.",

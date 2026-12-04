@@ -105,7 +105,7 @@ use crate::content_site::signed_fetch::{PinnedPublisher, SignedFetchError, Signe
 use crate::dispatch_handle::DispatchHandle;
 use crate::feed_body::BlobMiss;
 use crate::feed_read::{read_feed, FeedSource, ReadEntry};
-use crate::feed_route::{reduce, Leg, Resolution, Route};
+use crate::feed_route::{reduce, Leg, LegError, Resolution, Route};
 
 /// How long a failed read is shown before the next poll refetches.
 ///
@@ -154,6 +154,23 @@ impl FeedState {
     /// expression.** A call site deciding it for itself is C15's drift with a
     /// user-visible symptom: a surface that re-walks a publisher who simply has
     /// no posts hammers their origin for ever.
+    ///
+    /// ## ⚠ B-17 moved a case OUT of the retrying set, deliberately
+    ///
+    /// A publisher with no feed index used to resolve `Failed`, so it armed the
+    /// 4-second backoff: the window re-walked an ordinary non-poster's origin
+    /// for as long as it stayed open. It now resolves `NoPosts` and arms
+    /// nothing — which is the rule this doc already states, applied to a case
+    /// that was wrongly outside it.
+    ///
+    /// **The operator's follow-up is the thing to get right here:** *"maybe you
+    /// follow someone… then they publish later."* That is served by the
+    /// **Refresh control the window already has** (`feed_refresh` →
+    /// [`crate::views::feed::model`]'s `refresh`, which calls [`Self::forget`]
+    /// and lets the ordinary poll re-walk), by re-selecting the author, and by
+    /// the next session — not by a timer. A 4-second poll of somebody who has
+    /// not started posting is not freshness, it is traffic they did not ask for,
+    /// and the person who wants to check again has a button for it.
     pub fn done(resolution: Resolution<ReadEntry>, now: f64) -> Self {
         let retry_at_ms = matches!(resolution, Resolution::Failed { .. })
             .then_some(now + RETRY_BACKOFF_MS);
@@ -493,6 +510,58 @@ pub enum LegReader {
 /// skipped one: *this author's peer id cannot pin a tree* is a reason the reader
 /// deserves, and dropping the leg silently would make a two-leg route report as
 /// a one-leg one.
+/// Which kind of leg error a feed read is — the one place the mapping lives.
+///
+/// **Exactly one variant is an answer rather than a fault**, and keeping the
+/// match exhaustive is the point: a new `FeedReadError` has to make this
+/// decision at compile time instead of defaulting into *"the publisher does not
+/// feed"*, which is a claim about somebody else's deployment.
+fn classify(e: crate::feed_read::FeedReadError) -> LegError {
+    use crate::feed_read::FeedReadError as E;
+    let detail = e.to_string();
+    match e {
+        // The origin answered; there is no feed. B-17.
+        E::NoFeedPublished { .. } => LegError::NoFeed(detail),
+        // Everything else is a read we could not complete: an unreadable head,
+        // a page the publisher committed to and did not serve, an entry we
+        // could not fetch, a substitution, a malformed entity.
+        E::NoIndex { .. }
+        | E::PageMissing { .. }
+        | E::EntryUnreachable { .. }
+        | E::Substituted { .. }
+        | E::Malformed { .. } => LegError::Failed(detail),
+    }
+}
+
+/// The same decision for a mirror leg — **and the compiler found a second
+/// instance of B-17's defect here.**
+///
+/// [`crate::feed_mirror::MirrorReadError::NoMirror`]'s own doc already said what
+/// it was: *"an ordinary fact, and distinct from the next one: this gatherer has
+/// not gathered this is not we could not reach them."* It was nevertheless
+/// flattened to a `String` beside everything else, so a gatherer who simply does
+/// not carry an author resolved `Failed` — the identical misreport, with the
+/// identical 4-second re-walk behind it.
+///
+/// ⚠ **What this does NOT yet do is word it.** `no_feed_only` requires an
+/// *author* leg, so a mirror-only route that comes back `NoMirror` does not
+/// render B-17's sentence — *"this publisher does not publish a feed here"* is
+/// not what *"the gatherer you asked has not gathered them"* means, and a
+/// mirror-only route cannot arise in the product today (the gatherer list is
+/// always empty — `feed_route::Gatherer`'s note). Named rather than given
+/// somebody else's words; it is on B-17's backlog row.
+fn classify_mirror(e: crate::feed_mirror::MirrorReadError) -> LegError {
+    use crate::feed_mirror::MirrorReadError as E;
+    let detail = e.to_string();
+    match e {
+        // They answered: they have not gathered this subject.
+        E::NoMirror { .. } => LegError::NoFeed(detail),
+        E::Unreachable { .. } | E::Malformed { .. } | E::Substituted { .. } => {
+            LegError::Failed(detail)
+        }
+    }
+}
+
 pub async fn walk_route<F>(
     author: &str,
     route: &Route,
@@ -508,15 +577,22 @@ where
     let subject = crate::feed::MirrorSubject::timeline(author);
     let mut results = Vec::with_capacity(route.legs.len());
     for leg in &route.legs {
+        // ⭐ **`classify`, not `to_string()`** — B-17. Flattening the read error
+        // to a `String` here is what made *"this publisher does not publish a
+        // feed"* indistinguishable from *"we could not read their origin"*, and
+        // `reduce` then had no way to tell an ordinary non-poster from an
+        // outage. The typed variant exists precisely to survive this hop; see
+        // `feed_route::LegError`.
         let result = match make_source(leg) {
-            Err(why) => Err(why),
+            // A source we could not even construct is a failure of ours.
+            Err(why) => Err(LegError::Failed(why)),
             Ok(LegReader::Author(src)) => {
-                read_feed(src.as_ref(), author, LIMIT).await.map_err(|e| e.to_string())
+                read_feed(src.as_ref(), author, LIMIT).await.map_err(classify)
             }
             Ok(LegReader::Mirror { gatherer, src }) => {
                 crate::feed_mirror::read_mirror(src.as_ref(), &gatherer, &subject, LIMIT)
                     .await
-                    .map_err(|e| e.to_string())
+                    .map_err(classify_mirror)
             }
         };
         // **A leg that carried posts ENDS the walk.** That is what makes this a
@@ -867,6 +943,124 @@ mod tests {
         (resolution, consulted.into_inner())
     }
 
+    /// ⭐ **The classification table itself, asserted directly.**
+    ///
+    /// Written because falsifying the B-17 fix reddened exactly **one** test —
+    /// the walk-level one below. `feed_route`'s own unit tests construct a
+    /// `LegError` by hand, so they cannot see `classify` at all, and the central
+    /// mapping had a single gate reaching it by accident of fixture. Every arm
+    /// is named here, so flipping any one of them is a red.
+    #[test]
+    fn the_leg_error_classification_puts_exactly_one_read_error_on_the_answer_side() {
+        use crate::feed_read::FeedReadError as E;
+        use entity_hash::Hash;
+
+        let answers = [E::NoFeedPublished { detail: "no head, cannot enumerate".into() }];
+        for e in answers {
+            assert!(
+                matches!(classify(e.clone()), LegError::NoFeed(_)),
+                "{e:?} must be an ANSWER — it is what stops an ordinary non-poster \
+                 rendering as a failure"
+            );
+        }
+
+        let faults = [
+            E::NoIndex { detail: "504".into() },
+            E::PageMissing { page: 3, detail: "404".into() },
+            E::EntryUnreachable { entry: Hash::compute("t", b"e"), detail: "504".into() },
+            E::Substituted { named: Hash::compute("t", b"a"), served: Hash::compute("t", b"b") },
+        ];
+        for e in faults {
+            assert!(
+                matches!(classify(e.clone()), LegError::Failed(_)),
+                "{e:?} must stay a FAULT — reclassifying it would report every outage \
+                 as 'this publisher does not publish a feed'"
+            );
+        }
+
+        // And the detail survives either way: it is the panel's second line.
+        assert_eq!(
+            classify(E::NoFeedPublished { detail: "because X".into() }).detail(),
+            E::NoFeedPublished { detail: "because X".into() }.to_string(),
+        );
+    }
+
+    /// The same table for the mirror leg — `NoMirror` is the one answer there,
+    /// and its own doc said so long before it was classified as one.
+    #[test]
+    fn a_gatherer_that_has_not_gathered_the_subject_is_an_answer_not_a_fault() {
+        use crate::feed_mirror::MirrorReadError as M;
+        use entity_hash::Hash;
+
+        assert!(matches!(
+            classify_mirror(M::NoMirror { key: "k".into() }),
+            LegError::NoFeed(_)
+        ));
+        for e in [
+            M::Unreachable { key: "k".into(), detail: "504".into() },
+            M::Substituted { named: Hash::compute("t", b"a"), served: Hash::compute("t", b"b") },
+        ] {
+            assert!(
+                matches!(classify_mirror(e.clone()), LegError::Failed(_)),
+                "{e:?} must stay a fault"
+            );
+        }
+    }
+
+    /// A source shaped like the **live** leg: it can enumerate, and it finds
+    /// nothing. `PeerFeedSource` is the real one (`system/tree:get` at a
+    /// trailing-slashed prefix); this is the two lines of it that matter here.
+    #[derive(Clone, Default)]
+    struct Enumerable;
+
+    impl crate::feed_read::FeedSource for Enumerable {
+        fn get(
+            &self,
+            _relative_key: String,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<entity_entity::Entity>, String>>>>
+        {
+            Box::pin(std::future::ready(Ok(None)))
+        }
+        /// `Some(vec![])` — **it enumerated, and there is nothing there.** The
+        /// whole distinction from the default `None` (*cannot enumerate*).
+        fn list(
+            &self,
+            _relative_prefix: String,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<Vec<String>>, String>>>>
+        {
+            Box::pin(std::future::ready(Ok(Some(Vec::new()))))
+        }
+    }
+
+    /// ⭐ **B-17's precedence rule, at the walk level.** A connected author whose
+    /// tree really was enumerated and is empty, beside a published origin with no
+    /// feed index: the *enumerated* answer is better founded, so the surface gets
+    /// `NoPosts`'s wording and not the weaker *"they publish no feed here"*.
+    ///
+    /// This is the pair to `an_author_with_no_feed_on_either_leg_…`, and the two
+    /// together are what stop the fix from collapsing the two sentences in either
+    /// direction.
+    #[test]
+    fn a_live_leg_that_enumerated_outranks_the_published_legs_missing_feed() {
+        let route = both_legs();
+        let resolution = crate::feed_read::block_on(walk_route("QmAuthor", &route, |leg| {
+            Ok(match leg {
+                Leg::Live => LegReader::Author(Box::new(Enumerable)),
+                Leg::Published(_) => LegReader::Author(Box::new(Tree::default())),
+                Leg::Mirror { .. } => panic!("this harness has no mirror leg"),
+            })
+        }));
+        match &resolution {
+            Resolution::NoPosts { attempts } => {
+                assert!(
+                    !crate::feed_route::no_feed_only(attempts),
+                    "a leg that genuinely enumerated was overridden by one that could not: {attempts:?}"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
     /// ⭐ **The ladder's reason for existing, end to end.**
     ///
     /// A publisher who serves from a CDN *because they cannot carry the load*
@@ -1042,17 +1236,37 @@ mod tests {
         }
     }
 
-    /// An author who is genuinely silent everywhere. **The one case where
-    /// *"they have posted nothing"* is the true sentence** — and it is reached
-    /// only after every leg answered.
+    /// An author with **no feed on either leg** — and both legs were asked.
+    ///
+    /// ⭐ **This test's NAME was right and its assertion was wrong, which is how
+    /// B-17 survived having a gate pointed at it.** It read
+    /// `…_is_no_posts_and_both_were_asked` and asserted `Resolution::Failed`,
+    /// with a comment explaining that the mismatch was the honest answer. The
+    /// comment was wrong about the product, not about the code: neither tree has
+    /// an index, both sources answered, and *nothing could be read* was never
+    /// the fact — *there is no feed at either place* was.
+    ///
+    /// So it now asserts `NoPosts` with `no_feed_only`, which is the narrow
+    /// claim: we did not establish that this author has written nothing, only
+    /// that neither leg publishes a feed.
+    ///
+    /// ⚠ **The fixture is two published-shaped sources.** A real live leg
+    /// (`PeerFeedSource`) overrides `FeedSource::list`, so an actually-connected
+    /// author with an empty tree answers `Empty`, not `NoFeed` — see
+    /// `a_live_leg_that_enumerated_outranks_the_published_legs_missing_feed`.
     #[test]
-    fn an_author_with_nothing_on_either_leg_is_no_posts_and_both_were_asked() {
+    fn an_author_with_no_feed_on_either_leg_is_no_posts_and_both_were_asked() {
         let (resolution, consulted) =
             walk("QmAuthor", &both_legs(), Tree::default(), Tree::default());
-        // Neither tree has an index, so both legs report a read failure rather
-        // than an empty feed — which is the honest answer here and is NOT
-        // `NoPosts`: we could not read either one.
-        assert!(matches!(resolution, Resolution::Failed { .. }), "{resolution:?}");
+        match &resolution {
+            Resolution::NoPosts { attempts } => {
+                assert!(
+                    crate::feed_route::no_feed_only(attempts),
+                    "both legs answered 'no feed' and the narrow sentence was not chosen: {attempts:?}"
+                );
+            }
+            other => panic!("two reachable sources with no feed read as a failure: {other:?}"),
+        }
         assert_eq!(consulted, vec!["live", "published"]);
     }
 

@@ -104,6 +104,15 @@ pub enum Leg {
 }
 
 impl Leg {
+    /// [`Leg::Mirror`]'s word, as a constant.
+    ///
+    /// **So a predicate can ask *"was this a mirror leg?"* from an [`Attempt`],
+    /// which keeps only the name.** Spelled once here beside [`Self::name`], and
+    /// `the_mirror_leg_name_constant_matches_the_variant` holds the two
+    /// together — the pair is the kind that drifts apart silently and then
+    /// re-enables a sentence somebody deliberately disabled.
+    pub const MIRROR: &'static str = "mirror";
+
     /// The stable word for this leg — a log field and an i18n key suffix.
     ///
     /// **Not `Display`**, which would have to render the origin: a name that
@@ -224,6 +233,37 @@ pub fn plan(
 // Reducing what the legs said
 // ---------------------------------------------------------------------------
 
+/// Why a leg did not return entries.
+///
+/// **Two facts, and a `String` could not hold the difference.** The reader has
+/// to tell *we could not look* from *we looked and they publish no feed*, and
+/// the second is not a fault at all. This is the same three-state discipline
+/// `FeedSource::list` and `FeedSource::blob` carry one layer down, for the same
+/// stated reason: sniffing a message for it is what the typed error exists to
+/// stop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LegError {
+    /// **The source answered and there is no feed to read there.**
+    ///
+    /// Counts as an *answer* in [`reduce`], so a route whose only leg says this
+    /// resolves to [`Resolution::NoPosts`] rather than [`Resolution::Failed`] —
+    /// B-17, and the operator's ruling is quoted on
+    /// [`crate::feed_read::FeedReadError::NoFeedPublished`].
+    NoFeed(String),
+    /// We could not read this leg. The ordinary fallback case.
+    Failed(String),
+}
+
+impl LegError {
+    /// The detail, whichever kind this is — for the log line and the second
+    /// line of a panel, never for a verdict.
+    pub fn detail(&self) -> &str {
+        match self {
+            LegError::NoFeed(d) | LegError::Failed(d) => d.as_str(),
+        }
+    }
+}
+
 /// What one leg came back with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AttemptOutcome {
@@ -231,7 +271,20 @@ pub enum AttemptOutcome {
     Entries(usize),
     /// The leg answered and the author has nothing there. **A real answer**, and
     /// the reason the ladder does not stop here — see [`reduce`].
+    ///
+    /// ⚠ **This is the strong empty**: the leg *enumerated* and found nothing.
+    /// Only a source that can enumerate can produce it, which today is the live
+    /// leg. Do not render it with [`Self::NoFeed`]'s words or the other way
+    /// about — see [`no_feed_only`].
     Empty,
+    /// The leg answered, and there is **no feed published** there to read.
+    ///
+    /// **The weak empty, and the distinction is the whole of B-17.** We learned
+    /// that this source serves no feed index; we did *not* learn that the author
+    /// has written nothing. A surface may say *"they do not publish a feed
+    /// here"* and may not say *"they have posted nothing"* — the second is a
+    /// claim about somebody's work made on a check we did not run.
+    NoFeed(String),
     /// The leg could not be read.
     Failed(String),
 }
@@ -293,7 +346,17 @@ pub enum Resolution<T> {
 ///
 /// **A FAILED leg does not stop it either**, for the ordinary reason: that is
 /// what a fallback is.
-pub fn reduce<T>(results: Vec<(Leg, Result<Vec<T>, String>)>) -> Resolution<T> {
+///
+/// ## A `NoFeed` leg ANSWERED — B-17
+///
+/// [`LegError::NoFeed`] counts toward *somebody answered*, so a route whose legs
+/// all say it reduces to [`Resolution::NoPosts`] and not to
+/// [`Resolution::Failed`]. Two things follow, and both were user-visible bugs:
+/// the panel stops saying *"✗ this feed could not be read"* about an ordinary
+/// publisher who does not feed, and — because only a `Failed` arms the backoff
+/// in [`crate::feed_fetch::FeedState::done`] — the surface stops re-walking
+/// their origin every 4 seconds for the life of the window.
+pub fn reduce<T>(results: Vec<(Leg, Result<Vec<T>, LegError>)>) -> Resolution<T> {
     if results.is_empty() {
         return Resolution::Unreachable;
     }
@@ -315,7 +378,13 @@ pub fn reduce<T>(results: Vec<(Leg, Result<Vec<T>, String>)>) -> Resolution<T> {
                     served = Some((leg, entries));
                 }
             }
-            Err(detail) => {
+            // **An answer, not a fault.** The origin was reached; it has no
+            // feed. See the section above.
+            Err(LegError::NoFeed(detail)) => {
+                any_answered = true;
+                attempts.push(Attempt { leg: name, outcome: AttemptOutcome::NoFeed(detail) });
+            }
+            Err(LegError::Failed(detail)) => {
                 attempts.push(Attempt { leg: name, outcome: AttemptOutcome::Failed(detail) });
             }
         }
@@ -326,6 +395,64 @@ pub fn reduce<T>(results: Vec<(Leg, Result<Vec<T>, String>)>) -> Resolution<T> {
         None if any_answered => Resolution::NoPosts { attempts },
         None => Resolution::Failed { attempts },
     }
+}
+
+/// Of a [`Resolution::NoPosts`]'s attempts: did **every** leg that answered say
+/// *there is no feed here*, with none of them having enumerated?
+///
+/// **The predicate the surface branches on, living here rather than in the
+/// renderer**, because it decides between two sentences that must not be able to
+/// wear each other's words:
+///
+/// - `true` → *this publisher does not publish a feed at their origin.* All we
+///   established is the absence of an index.
+/// - `false` → at least one leg **enumerated and found nothing**, which is the
+///   stronger and narrower *they have not posted*.
+///
+/// A mixed route (live enumerated empty, published has no index) is `false`: the
+/// live leg really did look, and its answer is the better-founded one.
+///
+/// ⛔ **Only one of the AUTHOR's own legs can make this claim.** A mirror leg
+/// answering *"I have not gathered them"* ([`crate::feed_mirror::MirrorReadError::NoMirror`])
+/// is a fact about the **gatherer**, and letting it satisfy this predicate would
+/// put *"this publisher does not publish a feed"* on screen on the strength of a
+/// stranger's filing cabinet — §6.2's *"not a replacement for the author"*
+/// pointed at a sentence instead of at an ordering. A mirror-only route is
+/// unreachable in the product today ([`Gatherer`]'s note) and has no wording of
+/// its own yet; it is named on B-17's row rather than borrowing this one.
+pub fn no_feed_only(attempts: &[Attempt]) -> bool {
+    let mut saw_author_no_feed = false;
+    for a in attempts {
+        match &a.outcome {
+            // A gatherer's "I have not gathered them" is not the author's
+            // "I do not publish a feed" — see this function's doc.
+            AttemptOutcome::NoFeed(_) if a.leg == Leg::MIRROR => {}
+            AttemptOutcome::NoFeed(_) => saw_author_no_feed = true,
+            // A leg that enumerated, or that carried posts, outranks it.
+            AttemptOutcome::Empty | AttemptOutcome::Entries(_) => return false,
+            // A leg we could not read establishes nothing either way and must
+            // not promote the weak claim to the strong one.
+            AttemptOutcome::Failed(_) => {}
+        }
+    }
+    saw_author_no_feed
+}
+
+/// The detail lines of every leg that did not answer with entries — the second
+/// line of a panel, never the verdict.
+///
+/// **Both error kinds, because a `NoPosts` can carry a `Failed` attempt** (one
+/// leg had no feed, the other 504'd) and a reader looking at *"no feed here"*
+/// with an unchecked leg behind it is owed the unchecked leg.
+pub fn attempt_details(attempts: &[Attempt]) -> String {
+    attempts
+        .iter()
+        .filter_map(|a| match &a.outcome {
+            AttemptOutcome::Failed(d) | AttemptOutcome::NoFeed(d) => Some(format!("{}: {d}", a.leg)),
+            AttemptOutcome::Empty | AttemptOutcome::Entries(_) => None,
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 /// One line per leg, for the D13 channel.
@@ -340,6 +467,16 @@ pub fn describe<T>(author: &str, resolution: &Resolution<T>) -> String {
             // `Leg`'s `Display`, not `name()` — the log is where *"mirrored by
             // G at O"* belongs, and it was previously the bare word "mirror".
             format!("feed-route: {author} served {} entries via {leg}", entries.len())
+        }
+        // **Two sentences, because `no_feed_only` is two different facts.** The
+        // log is the D13 channel and the place a session reconstructs what the
+        // reader was told, so it may not flatten the distinction the panel is
+        // required to make.
+        Resolution::NoPosts { attempts } if no_feed_only(attempts) => {
+            format!(
+                "feed-route: {author} publishes no feed on any leg that answered — {}",
+                render_attempts(attempts)
+            )
         }
         Resolution::NoPosts { attempts } => {
             format!("feed-route: {author} has no posts — {}", render_attempts(attempts))
@@ -359,6 +496,10 @@ fn render_attempts(attempts: &[Attempt]) -> String {
         .map(|a| match &a.outcome {
             AttemptOutcome::Entries(n) => format!("{}={n}", a.leg),
             AttemptOutcome::Empty => format!("{}=empty", a.leg),
+            // Distinct from `empty` in the log too — the two are a different
+            // claim, and a session reading this line is doing so because
+            // somebody disputed what the screen said.
+            AttemptOutcome::NoFeed(d) => format!("{}=nofeed({d})", a.leg),
             AttemptOutcome::Failed(d) => format!("{}=failed({d})", a.leg),
         })
         .collect::<Vec<_>>()
@@ -447,11 +588,15 @@ mod tests {
 
     // -- reduce -----------------------------------------------------------
 
-    fn ok(n: usize) -> Result<Vec<u8>, String> {
+    fn ok(n: usize) -> Result<Vec<u8>, LegError> {
         Ok((0..n as u8).collect())
     }
-    fn err(d: &str) -> Result<Vec<u8>, String> {
-        Err(d.to_string())
+    fn err(d: &str) -> Result<Vec<u8>, LegError> {
+        Err(LegError::Failed(d.to_string()))
+    }
+    /// The origin answered and there is no feed there — B-17.
+    fn nofeed() -> Result<Vec<u8>, LegError> {
+        Err(LegError::NoFeed("no head at the pinned key, and this source cannot enumerate".into()))
     }
 
     #[test]
@@ -531,6 +676,143 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    // -- B-17: a publisher who does not feed ------------------------------
+
+    /// ⭐ **The whole of B-17.** A publisher with no feed index is an ordinary
+    /// publisher who does not post, not a read that failed. Before this, the
+    /// only leg erred and the route resolved `Failed`, which rendered
+    /// *"✗ This feed could not be read"* plus our own two mechanisms — and armed
+    /// a 4-second re-walk of their origin for the life of the window.
+    #[test]
+    fn a_publisher_with_no_feed_is_an_answer_and_not_a_failure() {
+        let r = reduce(vec![(Leg::Published("o".into()), nofeed())]);
+        match r {
+            Resolution::NoPosts { attempts } => {
+                assert!(no_feed_only(&attempts), "the narrow sentence was not selected");
+                assert!(matches!(attempts[0].outcome, AttemptOutcome::NoFeed(_)));
+            }
+            other => panic!("an ordinary non-poster rendered as a failure: {other:?}"),
+        }
+    }
+
+    /// The falsifier for the one above: a leg we genuinely could not read must
+    /// **still** be a failure, or the fix has turned every outage into
+    /// *"they don't publish a feed"* — which is AP54 in the other direction.
+    #[test]
+    fn a_leg_we_could_not_read_is_still_a_failure_and_not_a_missing_feed() {
+        let r = reduce(vec![(Leg::Published("o".into()), err("504"))]);
+        match r {
+            Resolution::Failed { attempts } => {
+                assert!(!no_feed_only(&attempts), "an outage claimed they publish no feed");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// **A `NoFeed` leg does not stop the ladder either**, which is the case the
+    /// operator described: somebody readable live who has not published a CDN
+    /// feed. Stopping here would hide the live leg's posts.
+    #[test]
+    fn a_leg_with_no_feed_falls_through_to_one_that_has_posts() {
+        let r = reduce(vec![(Leg::Published("o".into()), nofeed()), (Leg::Live, ok(3))]);
+        match r {
+            Resolution::Served { leg, entries } => {
+                assert_eq!(leg.name(), "live");
+                assert_eq!(entries.len(), 3);
+            }
+            other => panic!("a missing published feed swallowed a live feed: {other:?}"),
+        }
+    }
+
+    /// ⭐ **The mixed route picks the BETTER-FOUNDED sentence.** The live leg
+    /// enumerated and found nothing — that is a real *they have not posted* —
+    /// so the weaker *"they publish no feed"* must not win just by being present.
+    #[test]
+    fn a_leg_that_enumerated_empty_outranks_a_leg_with_no_feed() {
+        let r = reduce(vec![(Leg::Live, ok(0)), (Leg::Published("o".into()), nofeed())]);
+        match r {
+            Resolution::NoPosts { attempts } => {
+                assert!(
+                    !no_feed_only(&attempts),
+                    "a leg that really enumerated was overridden by one that could not"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// An unreadable leg beside a no-feed leg: still the weak claim, because the
+    /// failed leg established nothing. It must not promote to *"they have not
+    /// posted"*, and it must not demote the whole route to `Failed` either.
+    #[test]
+    fn an_unreadable_leg_beside_a_missing_feed_promotes_neither_claim() {
+        let r = reduce(vec![(Leg::Live, err("not granted")), (Leg::Published("o".into()), nofeed())]);
+        match r {
+            Resolution::NoPosts { attempts } => {
+                assert!(no_feed_only(&attempts));
+                // …and the leg we could not read survives into the detail.
+                let d = attempt_details(&attempts);
+                assert!(d.contains("not granted"), "the unchecked leg was dropped: {d}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// `no_feed_only` on attempts that contain no `NoFeed` at all is `false` —
+    /// the empty-route and all-empty cases must not fall into the B-17 sentence.
+    /// The constant and the variant are a two-place spelling of one word.
+    #[test]
+    fn the_mirror_leg_name_constant_matches_the_variant() {
+        let m = Leg::Mirror { gatherer: "2G".into(), origin: "https://g.example".into() };
+        assert_eq!(m.name(), Leg::MIRROR);
+    }
+
+    /// ⛔ **A gatherer who has not gathered somebody may not say the author
+    /// publishes no feed.** §6.2's *"not a replacement for the author"* applied
+    /// to a sentence: the mirror leg answered, so the route is `NoPosts` rather
+    /// than `Failed` — but the B-17 wording is the author's legs' to earn.
+    #[test]
+    fn a_mirror_that_has_not_gathered_them_does_not_speak_for_the_author() {
+        let mirror = Leg::Mirror { gatherer: "2G".into(), origin: "https://g.example".into() };
+        let r = reduce(vec![(mirror, nofeed())]);
+        match r {
+            Resolution::NoPosts { attempts } => {
+                assert!(
+                    !no_feed_only(&attempts),
+                    "a gatherer's empty shelf rendered as the author's own deployment"
+                );
+            }
+            other => panic!("an ordinary un-gathered subject rendered as a failure: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn no_feed_only_is_false_when_nothing_said_it() {
+        assert!(!no_feed_only(&[]));
+        assert!(!no_feed_only(&[Attempt { leg: "live", outcome: AttemptOutcome::Empty }]));
+    }
+
+    #[test]
+    fn the_two_no_posts_resolutions_do_not_render_the_same_line() {
+        let enumerated = describe(
+            "A",
+            &Resolution::<u8>::NoPosts {
+                attempts: vec![Attempt { leg: "live", outcome: AttemptOutcome::Empty }],
+            },
+        );
+        let unfed = describe(
+            "A",
+            &Resolution::<u8>::NoPosts {
+                attempts: vec![Attempt {
+                    leg: "published",
+                    outcome: AttemptOutcome::NoFeed("no head".into()),
+                }],
+            },
+        );
+        assert_ne!(enumerated, unfed, "the log flattened B-17's distinction");
+        assert!(unfed.contains("nofeed"), "{unfed}");
     }
 
     #[test]

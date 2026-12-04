@@ -813,6 +813,7 @@
   "feed.via.live": "Doğrudan bu yayıncıdan canlı olarak okundu.",
   "feed.via.published": "Bu yayıncının yayımlanmış sitesinden okundu.",
   "feed.no_posts": "Bu yayıncı hiçbir şey paylaşmamış.",
+  "feed.no_feed": "Bu yayıncı burada akış yayınlamıyor.",
   "feed.failed": "Bu akış okunamadı.",
   "feed.notice.followed": "Takip ediliyor.",
   "feed.notice.already": "Bu yayıncıyı zaten takip ediyorsunuz.",

@@ -820,6 +820,7 @@
   "feed.via.live": "Citit în direct, direct de la acest editor.",
   "feed.via.published": "Citit de pe site-ul publicat al acestui editor.",
   "feed.no_posts": "Acest editor nu a postat nimic.",
+  "feed.no_feed": "Acest editor nu publică un flux aici.",
   "feed.failed": "Acest flux nu a putut fi citit.",
   "feed.notice.followed": "Urmăriți.",
   "feed.notice.already": "Urmăriți deja acest editor.",

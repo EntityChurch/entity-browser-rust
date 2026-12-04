@@ -1062,6 +1062,20 @@ fn render_panel(parent: &Element, output: &FeedOutput, selected: &Selection, ctx
         FeedPanel::NoPosts => {
             util::append(parent, &components::empty(&crate::i18n::t("feed.no_posts", &[])));
         }
+        // ⭐ **B-17 — `empty`, not `error`.** A publisher who does not publish a
+        // feed is an ordinary publisher, so this takes the same quiet treatment
+        // as `NoPosts` and not the error one it used to get. The mechanism still
+        // reaches the screen, on the second line, under the same split the
+        // Problems card uses — the detail was never the problem, its promotion
+        // to the headline was.
+        FeedPanel::NoFeed { detail } => {
+            util::append(parent, &components::empty(&crate::i18n::t("feed.no_feed", &[])));
+            let d = util::create_element("div");
+            d.set_attribute("style", theme::HINT).ok();
+            let _ = d.set_attribute("data-field", "feed-no-feed-detail");
+            util::set_text(&d, detail); // i18n-ignore — verbatim transport detail
+            util::append(parent, &d);
+        }
         FeedPanel::Failed { detail } => {
             util::append(parent, &components::error(&crate::i18n::t("feed.failed", &[])));
             let d = util::create_element("div");

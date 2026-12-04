@@ -1655,16 +1655,65 @@ mod tests {
         // publish verb's flag surface, so the fix is the factoring and not a
         // row in somebody else's table.
         let registry_hex = crate::vault_codec::seed_to_hex(&REGISTRY_WALK_SEED);
+        // ⛔ **THIS FIXTURE MUST NOT PIN THE CLOCK, AND THE REASON IS `B-28`.**
+        //
+        // It used to pass `--issued-at=1789000000000` — 2026-09-10 — for the
+        // reason the flag exists: a pinned clock makes an emission
+        // byte-reproducible. **That reasoning does not apply here and the cost
+        // was a month-long fuse.** `DEFAULT_TTL_MS` is 30 days and
+        // `peer_issued::resolve_one` checks the binding against the *real*
+        // clock, so on **2026-10-10 00:26:40Z** this fixture began emitting a
+        // binding that was already expired. The browser gate downstream went
+        // red one day later, correctly refused the name, and reported it as a
+        // product defect in the publication probe — two hypotheses, a kernel
+        // bump as a suspect, and a whole session's budget pointed away from a
+        // rig that had simply gone out of date.
+        //
+        // **Byte-identity buys this rig nothing**: `stage_registry_walk_spa`
+        // re-cuts the fixture from scratch on every run and the browser
+        // consumes it in the same run. Nothing compares two cuts. The pin was
+        // load-bearing for *corpus* emission (see `--issued-at`'s own doc) and
+        // decorative here.
+        //
+        // ⇒ **issue at the real clock, so the binding is live by construction
+        // whenever the gate runs.** The note at `DEFAULT_TTL_MS` already warned
+        // that a wrong-unit `issued_at` is "resolvable in no test that uses a
+        // real clock"; this is the same hazard on the other axis — not the
+        // wrong unit, the wrong *age* — and it arrived in a fixture rather than
+        // in the product.
+        let issued_at_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .expect("the host clock is after the epoch");
         assert_eq!(
             run(&[
                 "registry".into(),
                 out.clone(),
                 format!("--bind={REGISTRY_WALK_NAME}={author_peer}@/"),
                 format!("--identity-seed={registry_hex}"),
-                "--issued-at=1789000000000".into(),
+                format!("--issued-at={issued_at_ms}"),
             ]),
             std::process::ExitCode::SUCCESS,
             "the registry publish failed, so the name cannot resolve"
+        );
+        // ⭐ **The enforcement point, so a re-pin cannot be silent.** A future
+        // session with a byte-reproducibility problem will reach for
+        // `--issued-at=<constant>` again; this makes that choice fail HERE, at
+        // the fixture, with its own reason — instead of three weeks later as a
+        // red in a browser gate about something else. A rig may not hand the
+        // product a premise that expired.
+        let expires_at_ms = issued_at_ms + DEFAULT_TTL_MS;
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .expect("the host clock is after the epoch");
+        assert!(
+            expires_at_ms > now_ms,
+            "this fixture emitted an ALREADY-EXPIRED binding (issued {issued_at_ms}, \
+             ttl {DEFAULT_TTL_MS} ms, expires {expires_at_ms}, now {now_ms}). The \
+             product will refuse the name and every gate downstream will red for a \
+             reason that has nothing to do with the product — that is B-28. If a \
+             pinned clock is genuinely needed here, the TTL has to be pinned with it."
         );
 
         // Every id comes out of the ARTIFACT side, not re-derived in the

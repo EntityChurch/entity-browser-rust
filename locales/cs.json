@@ -820,6 +820,7 @@
   "feed.via.live": "Načteno živě, přímo od tohoto vydavatele.",
   "feed.via.published": "Načteno z publikovaného webu tohoto vydavatele.",
   "feed.no_posts": "Tento vydavatel nic nezveřejnil.",
+  "feed.no_feed": "Tento vydavatel zde nezveřejňuje žádný kanál.",
   "feed.failed": "Tento kanál se nepodařilo načíst.",
   "feed.notice.followed": "Sledujete.",
   "feed.notice.already": "Tohoto vydavatele už sledujete.",

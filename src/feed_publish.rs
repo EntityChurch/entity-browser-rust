@@ -924,7 +924,10 @@ pub(crate) mod tests {
 
         let nothing = Tree::default();
         assert!(
-            matches!(block_on(read_feed(&nothing, &author, 10)), Err(FeedReadError::NoIndex { .. })),
+            matches!(
+                block_on(read_feed(&nothing, &author, 10)),
+                Err(FeedReadError::NoFeedPublished { .. })
+            ),
             "where an author with NO feed is a different answer"
         );
     }

@@ -55,6 +55,7 @@ fn empty_params() -> Entity {
 /// `configure` writer needs.
 fn file_transfer_policy(pid_b: &str, grantee: &str) -> Entity {
     let grant = GrantEntry {
+        readable: true,
         handlers: PathScope::new(vec!["local/files".into()]),
         resources: PathScope::new(vec![format!("/{}/local/files/shared/*", pid_b)]),
         operations: IdScope::new(vec!["list".into(), "read".into()]),
@@ -62,7 +63,7 @@ fn file_transfer_policy(pid_b: &str, grantee: &str) -> Entity {
         constraints: None,
         allowances: None,
     };
-    let arr = vec![encode_grant_entry(&grant)];
+    let arr = vec![encode_grant_entry(&grant).expect("a readable grant encodes")];
     let data = entity_ecf::to_ecf(&entity_ecf::Value::Map(vec![
         (entity_ecf::text("grants"), entity_ecf::Value::Array(arr)),
         (entity_ecf::text("peer_pattern"), entity_ecf::text(grantee)),
@@ -75,6 +76,7 @@ fn file_transfer_policy(pid_b: &str, grantee: &str) -> Entity {
 /// but `file_transfer_policy` does not, the scope is the bug, not the union.
 fn wildcard_policy(grantee: &str) -> Entity {
     let grant = GrantEntry {
+        readable: true,
         handlers: PathScope::new(vec!["*".into()]),
         resources: PathScope::new(vec!["/*/*".into()]),
         operations: IdScope::new(vec!["*".into()]),
@@ -82,7 +84,7 @@ fn wildcard_policy(grantee: &str) -> Entity {
         constraints: None,
         allowances: None,
     };
-    let arr = vec![encode_grant_entry(&grant)];
+    let arr = vec![encode_grant_entry(&grant).expect("a readable grant encodes")];
     let data = entity_ecf::to_ecf(&entity_ecf::Value::Map(vec![
         (entity_ecf::text("grants"), entity_ecf::Value::Array(arr)),
         (entity_ecf::text("peer_pattern"), entity_ecf::text(grantee)),
@@ -156,6 +158,11 @@ async fn dial(shared_a: &Arc<PeerShared>, addr: &str) -> String {
         // §4.4: dial-by-address test harness — no §3 rendezvous key, so no
         // reciprocal grant (asymmetric establishment, §6.6).
         false,
+        // §4.0a: the kernel now serves all three channel bindings, so the dialer
+        // NAMES one. `CHANNEL_ECS` is what `perform_connect` passes and is the
+        // only choice that keeps this harness dialing an ENCRYPTED channel —
+        // `plain` would compile and quietly test a weaker thing.
+        entity_protocol::channel::CHANNEL_ECS,
     )
     .await
     .expect("A handshakes B");
@@ -404,6 +411,7 @@ fn manager_grant_policy(pid_b: &str, grantee: &str) -> Entity {
     ];
     let grants = [
         GrantEntry {
+            readable: true,
             handlers: PathScope::new(vec!["system/tree".into()]),
             resources: PathScope::new(observe.clone()),
             operations: IdScope::new(vec!["get".into()]),
@@ -412,6 +420,7 @@ fn manager_grant_policy(pid_b: &str, grantee: &str) -> Entity {
             allowances: None,
         },
         GrantEntry {
+            readable: true,
             handlers: PathScope::new(vec!["system/subscription".into()]),
             resources: PathScope::new(observe),
             operations: IdScope::new(vec!["subscribe".into(), "unsubscribe".into()]),
@@ -420,6 +429,7 @@ fn manager_grant_policy(pid_b: &str, grantee: &str) -> Entity {
             allowances: None,
         },
         GrantEntry {
+            readable: true,
             handlers: PathScope::new(vec!["system/capability".into()]),
             resources: PathScope::new(vec![scoped("system/capability/policy/*")]),
             operations: IdScope::new(vec!["configure".into()]),
@@ -427,8 +437,39 @@ fn manager_grant_policy(pid_b: &str, grantee: &str) -> Entity {
             constraints: None,
             allowances: None,
         },
+        // ⭐ **The delegable entry — mirrors `manager_grant.rs` exactly, and it
+        // is what makes the authoring right above usable at all.**
+        //
+        // `entity-core-rust` revision 14's **S-15 rule 1**: *"a policy entry may
+        // not grant more than the configurer's presented capability."* Without
+        // this, S holds `configure` but no `local/files` scope, so authoring a
+        // file-transfer grant for D exceeds S's own authority and the kernel
+        // answers `403 scope_exceeds_authority` — which is exactly what `B-33`
+        // measured when the kernel moved to revision 14.
+        //
+        // ⚠ **This fixture's whole value is being the SAME grant the backend
+        // seeds** ("exactly `seed_manager_grant` at backend start", above). If
+        // the two drift, this gate measures a manager that does not exist.
+        GrantEntry {
+            readable: true,
+            handlers: PathScope::new(vec!["local/files".into()]),
+            resources: PathScope::new(vec![scoped("local/files/shared/*")]),
+            operations: IdScope::new(vec![
+                "list".into(),
+                "read".into(),
+                "write".into(),
+                "delete".into(),
+            ]),
+            peers: None,
+            constraints: None,
+            allowances: None,
+        },
     ];
-    let arr: Vec<_> = grants.iter().map(encode_grant_entry).collect();
+    let arr: Vec<_> = grants
+        .iter()
+        .map(encode_grant_entry)
+        .collect::<Result<_, _>>()
+        .expect("readable grants encode");
     let data = entity_ecf::to_ecf(&entity_ecf::Value::Map(vec![
         (entity_ecf::text("grants"), entity_ecf::Value::Array(arr)),
         (entity_ecf::text("peer_pattern"), entity_ecf::text(grantee)),

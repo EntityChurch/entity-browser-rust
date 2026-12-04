@@ -46,12 +46,16 @@ D12–D16 here are ours, earned on our own bugs.
   path — ratified 2026-08-27 on a reproduced run, with all three enforcement points)
   **D24** (any durable copy of someone else's bytes is a cache and needs a currency
   trigger — ratified 2026-08-29 on a gate observed red, with both enforcement points)
-  and **D25** (a refreshable value carries who set it; a heuristic on the value is not
+  **D25** (a refreshable value carries who set it; a heuristic on the value is not
   provenance — ratified 2026-09-02 on two instances in different subsystems, with both
   enforcement points, and **on the ladder's early-promotion terms**: reviewed against a
-  third instance found by someone else, removed if unearned within a release cycle);
-  candidates at D17, D18, D22. The per-diff review questions (nine + 5b), anti-pattern
-  catalog AP1–AP53.
+  third instance found by someone else, removed if unearned within a release cycle)
+  and **D26** (a rig may not hand the product a premise that expired: a fixture that pins a
+  clock pins its validity window too, and writes the expiry where a person will see it —
+  ratified 2026-10-14 on two instances, the first found a year late by another seat, with
+  three enforcement points, two of them falsified); candidates at D17, D18, D22. The
+  per-diff review questions (nine + 5b), anti-pattern catalog AP1–AP60 (AP54–AP56 live in
+  this file; AP57–AP60 in the charter).
 - **Doctrines** (Feature/Audit procedures — the *how*):
   `docs/architecture/specs/DOCTRINES-BROWSER-SUBSTRATE.md` — open the Feature
   Development Doctrine (F0–F8) for "build X", the Audit Doctrine (A0–A12) for "Y is broken".
@@ -123,8 +127,18 @@ make e2e-webrtc-idle       # survives-idle across two NATs — exits 0/1/**2=INC
 make e2e-webrtc-nat        # NEGATIVE control: rendezvous works, media must NOT cross
 make e2e-webrtc-file       # two browsers meet at a name, then one SERVES a file to the other
 make e2e-webrtc-file-crossengine  # the SAME transfer across TWO ENGINES (firefox↔chrome, 6.5 MB)
+make e2e-webrtc-feed       # a FEED read over the live channel — the third leg. Asserts
+                           # `data-via == feed.via.live`: entries by any other leg is a FAIL
 make e2e-federation        # publisher, app origin and browser as three separate hosts
 make crossimpl-go          # OUR reader vs core-go's LIVE publisher, two hosts
+make crossimpl-wb-feed-live # a browser DIALS an entity-workbench-go peer and reads its
+                   # feed out of its LIVE tree — the first connection between two
+                   # implementations' PEERS. Everything else cross-impl here is bytes
+                   # somebody published. ⚠ PIN THE COUNTERPART'S KERNEL:
+                   # XI_CORE_GO_REF=<ref>. workbench-go links core-go by path with no
+                   # lockfile, exactly as we link core-rust, so their app's ref is HALF
+                   # a posture — two runs 44 min apart, both named refs unchanged, gave
+                   # a green and a `hello` refusal. Needs `go` on the host (their leg).
 make dist          # RELEASE installers for THIS host → artifacts/ (ADR-0023 Mode 1)
 make dist-web      # the browser SPA as a release tarball → artifacts/
 make dist-native   # = make dist NATIVE=1 (host toolchain instead of the container)

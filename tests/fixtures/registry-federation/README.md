@@ -1,5 +1,28 @@
 # `registry-federation` — the committed cross-impl test vectors
 
+> ## ⏳ CUT 2026-10-02 · **EVERY BINDING IN HERE EXPIRES 2027-10-02**
+>
+> `issued_at` is pinned at `1790899200000` (2026-10-02T00:00:00Z) and every binding
+> carries `ttl = 31536000000` ms (**365 days**). After **2027-10-02** a resolver
+> refuses them with `NameError::Expired` and any test standing on them goes red —
+> **not because the bytes changed, because the date did.** Re-cut with
+> `make federation-vectors`; the TTL and the pin live together in the `Makefile`
+> beside `FED_VECTORS_ISSUED_AT`.
+>
+> **This banner exists because its absence cost a year.** The corpus was previously
+> pinned at 2025-08-24 against the 30-day operational default, so every binding in
+> it expired **2025-09-23** — and this README recorded only the *cut* date, so a
+> corpus that had lapsed over a year earlier read as current to anyone scanning the
+> tree. The sentence is `entity-workbench-go`'s, from their `B-15`: *a fixture with
+> a TTL is a test that passes today and fails on a date nobody wrote down, and the
+> cheap fix is to write the EXPIRY where a person scanning the tree will see it.*
+>
+> **365 days is deliberate and it is not the operational default.** 30 days stays
+> the default for a live name binding, where a short life is the right posture.
+> This corpus is **diffed, not dialled** — its job is provenance — and a consumer
+> cutting fixtures from it should not be re-cutting monthly. Freshness here rides
+> the **release cut**, not a timer.
+
 A full local federation as `entity-browser` emits it: four content domains, each published
 under its own key, plus a **registry** that binds one name to each. `MAPPING.txt` names the
 peer-ids; the registry peer-id is the only string a consumer holds a priori.

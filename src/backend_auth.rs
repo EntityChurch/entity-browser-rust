@@ -172,6 +172,7 @@ impl GrantProfile {
         let share = format!("/{}/local/files/shared/*", backend_pid);
         match self {
             GrantProfile::FileTransfer => vec![GrantEntry {
+                readable: true,
                 handlers: PathScope::new(vec!["local/files".into()]),
                 resources: PathScope::new(vec![share]),
                 operations: IdScope::new(vec!["list".into(), "read".into()]),
@@ -180,6 +181,7 @@ impl GrantProfile {
                 allowances: None,
             }],
             GrantProfile::FileTransferRw => vec![GrantEntry {
+                readable: true,
                 handlers: PathScope::new(vec!["local/files".into()]),
                 resources: PathScope::new(vec![share]),
                 operations: IdScope::new(vec![
@@ -195,6 +197,7 @@ impl GrantProfile {
             // Mirrors `debug_open_grants`: handler `*`, resources `/*/*`, ops
             // `*`, peers `*` (`tests/authorize_gate.rs::wildcard_grant`).
             GrantProfile::Trusted => vec![GrantEntry {
+                readable: true,
                 handlers: PathScope::new(vec!["*".into()]),
                 resources: PathScope::new(vec!["/*/*".into()]),
                 operations: IdScope::new(vec!["*".into()]),
@@ -219,11 +222,17 @@ pub fn build_authorize_params(
     target_pid: &str,
     profile: GrantProfile,
 ) -> Result<Entity, String> {
+    // `encode_grant_entry` refuses an unreadable grant (§5.2 `grant_readable`,
+    // 0.8.3.24) — it will not re-emit a well-formed grant the granter never
+    // signed. Unreachable here, because every entry `grants()` returns is
+    // `readable: true` by construction; propagated rather than unwrapped so the
+    // day a decoded grant reaches this path it is a refusal and not a panic.
     let arr: Vec<Value> = profile
         .grants(backend_pid)
         .iter()
         .map(encode_grant_entry)
-        .collect();
+        .collect::<Result<_, _>>()
+        .map_err(|e| format!("grant encoding failed: {e}"))?; // i18n-ignore: internal error
     let data = to_ecf(&Value::Map(vec![
         (text("grants"), Value::Array(arr)),
         (text("peer_pattern"), text(target_pid)),
@@ -484,6 +493,68 @@ mod tests {
         assert!(g.resources.include.contains(&"/*/*".to_string()));
         assert!(g.operations.include.contains(&"*".to_string()));
         assert!(g.peers.as_ref().unwrap().include.contains(&"*".to_string()));
+    }
+
+    /// ⭐ **S-15 rule 1's other half: a profile may not confer scope the MANAGER
+    /// does not hold** (`B-33`).
+    ///
+    /// `entity-core-rust` revision 14 refuses a `configure` whose entry exceeds
+    /// the configurer's presented capability (`scope_exceeds_authority`). The
+    /// manager's presented scope is seeded by
+    /// `src-tauri/src/manager_grant.rs::build_manager_grant_entity`, whose
+    /// delegable entry is `local/files` × `list|read|write|delete` over
+    /// `/{B}/local/files/shared/*`.
+    ///
+    /// ⚠ **Restated here rather than imported, and that is structural**: the
+    /// seed lives in `entity-browser-tauri`, this crate has no `[lib]` target,
+    /// and neither depends on the other — so the containment cannot be checked
+    /// in one place. The paired half is
+    /// `the_manager_holds_every_scope_the_authorize_profiles_confer` in
+    /// `manager_grant.rs`. **Widening an offered profile reds THIS test**;
+    /// failing to widen the seed reds that one. Both name each other.
+    ///
+    /// `Trusted` is deliberately not included: it confers the whole space, so no
+    /// manager short of `debug_open_grants` can author it, and no surface offers
+    /// it (`dom/system_overview.rs`'s picker lists the two tokens below).
+    #[test]
+    fn the_offered_profiles_confer_nothing_the_manager_does_not_hold() {
+        // The manager's delegable entry, as seeded.
+        let held_handler = "local/files";
+        let held_resource = "/BPID/local/files/shared/*";
+        let held_ops = ["list", "read", "write", "delete"];
+
+        for token in ["file-transfer", "file-transfer-rw"] {
+            let profile = GrantProfile::from_token(token).expect("the picker's token must parse");
+            for g in profile.grants("BPID") {
+                for h in &g.handlers.include {
+                    assert_eq!(
+                        h, held_handler,
+                        "profile '{token}' confers handler {h:?}, which the manager seed does \
+                         not hold — the authorize will 403 with `scope_exceeds_authority`. \
+                         Widen the delegable entry in `manager_grant.rs` in the same commit."
+                    );
+                }
+                for r in &g.resources.include {
+                    assert_eq!(
+                        r, held_resource,
+                        "profile '{token}' confers resource {r:?}, outside the manager's held \
+                         scope — see `manager_grant.rs`'s delegable entry."
+                    );
+                }
+                for op in &g.operations.include {
+                    assert!(
+                        held_ops.contains(&op.as_str()),
+                        "profile '{token}' confers op {op:?}, which the manager seed does not \
+                         hold (holds {held_ops:?}) — see `manager_grant.rs`'s delegable entry."
+                    );
+                }
+                assert!(
+                    g.peers.is_none(),
+                    "profile '{token}' names a peers scope; the manager's delegable entry \
+                     leaves `peers` absent, so conferring one exceeds what it presents."
+                );
+            }
+        }
     }
 
     #[test]

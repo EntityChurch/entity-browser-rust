@@ -813,6 +813,7 @@
   "feed.via.live": "Luettu suorana, suoraan tältä julkaisijalta.",
   "feed.via.published": "Luettu tämän julkaisijan julkaistulta sivustolta.",
   "feed.no_posts": "Tämä julkaisija ei ole julkaissut mitään.",
+  "feed.no_feed": "Tämä julkaisija ei julkaise syötettä täällä.",
   "feed.failed": "Tätä syötettä ei voitu lukea.",
   "feed.notice.followed": "Seurataan.",
   "feed.notice.already": "Seuraat jo tätä julkaisijaa.",

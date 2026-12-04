@@ -2089,6 +2089,16 @@ pub const EN: &[(&str, Message)] = &[
         "feed.no_posts",
         Message::Simple("This publisher has not posted anything."),
     ),
+    // ⭐ **B-17 — the narrower claim, and the reason it is a separate key.**
+    // `feed.no_posts` above is a statement about somebody's WORK ("they have
+    // written nothing"), earned only when a leg actually enumerated. This one
+    // is a statement about what we FOUND, which is all a source that cannot
+    // enumerate lets us say. "here" is load-bearing: it scopes the sentence to
+    // the legs that answered, which the detail line names.
+    (
+        "feed.no_feed",
+        Message::Simple("This publisher does not publish a feed here."),
+    ),
     (
         "feed.failed",
         Message::Simple("This feed could not be read."),

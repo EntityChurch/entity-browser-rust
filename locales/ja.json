@@ -806,6 +806,7 @@
   "feed.via.live": "この発行者から直接、ライブで読み込みました。",
   "feed.via.published": "この発行者の公開サイトから読み込みました。",
   "feed.no_posts": "この発行者はまだ何も投稿していません。",
+  "feed.no_feed": "この発行者はここでフィードを公開していません。",
   "feed.failed": "このフィードを読み込めませんでした。",
   "feed.notice.followed": "フォローしました。",
   "feed.notice.already": "この発行者はすでにフォローしています。",

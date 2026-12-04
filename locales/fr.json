@@ -813,6 +813,7 @@
   "feed.via.live": "Lu en direct, depuis cet éditeur.",
   "feed.via.published": "Lu depuis le site publié de cet éditeur.",
   "feed.no_posts": "Cet éditeur n'a rien publié.",
+  "feed.no_feed": "Cet éditeur ne publie pas de flux ici.",
   "feed.failed": "Ce flux n'a pas pu être lu.",
   "feed.notice.followed": "Abonné.",
   "feed.notice.already": "Vous suivez déjà cet éditeur.",

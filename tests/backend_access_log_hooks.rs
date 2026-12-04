@@ -148,6 +148,11 @@ async fn dial(shared_a: &Arc<PeerShared>, addr: &str) -> String {
         // §4.4: dial-by-address test harness — no §3 rendezvous key, so no
         // reciprocal grant (asymmetric establishment, §6.6).
         false,
+        // §4.0a: the kernel now serves all three channel bindings, so the dialer
+        // NAMES one. `CHANNEL_ECS` is what `perform_connect` passes and is the
+        // only choice that keeps this harness dialing an ENCRYPTED channel —
+        // `plain` would compile and quietly test a weaker thing.
+        entity_protocol::channel::CHANNEL_ECS,
     )
     .await
     .expect("A handshakes B");

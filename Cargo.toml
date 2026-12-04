@@ -255,6 +255,16 @@ fantoccini = "0.22"
 # first-class dependency — it is in `[dependencies]` now, so a second entry
 # would only be a place for the two to drift.)
 entity-wire = { path = "../entity-core-rust/core/wire" }
+# Test-only: §4.0a's channel-binding names. The kernel's
+# `perform_connect_with_dispatch` grew a `channel: &str` sixth argument when all
+# three bindings started being served (`entity-core-rust` 33d6e88), and the four
+# cross-peer harnesses here dial it directly rather than through
+# `Peer::connect_to`, so they must NAME the binding. `CHANNEL_ECS` — the same
+# one `perform_connect` passes — is the only value that keeps those harnesses on
+# an ENCRYPTED channel; `plain` compiles just as well and would quietly test a
+# weaker thing. `entity-peer` compiles this crate and re-exports none of it, so
+# the edge is ours to declare; dev-only, so `make wasm` is untouched.
+entity-protocol = { path = "../entity-core-rust/core/protocol" }
 # Test-only: the registry backend's own types + `peer_issued::resolve_one`, for
 # the static registry ↔ static domain chain (`tests/registry_static_resolve.rs`).
 # `entity-peer/registry` already compiles this crate but does not re-export it.

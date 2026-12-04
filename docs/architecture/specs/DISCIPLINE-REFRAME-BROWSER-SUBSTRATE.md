@@ -892,6 +892,79 @@ no third defect.** D25 stays.
 - **Standing limit, unchanged:** this review was a targeted sweep of adoption
   paths, not an exhaustive audit of every durable write.
 
+**D26 — A rig may not hand the product a premise that has expired. A fixture
+that pins a clock pins its validity window too, and writes the expiry where a
+person will see it.** Any test input carrying a lifetime — a registry binding, a
+signed root with a TTL, a token, a dated corpus — is emitted so that it is
+**live by construction at the moment the gate runs**, or it is pinned *with* a
+TTL long enough to outlive its use **and** a documented expiry date. The default
+is to issue at the real clock; pinning is the exception and needs the second
+half.
+
+*Why it is a discipline and not a note in a fixture.* Because the failure does
+not present as a broken fixture. **It presents as a product defect, with a
+plausible story already attached** — see `AP60`. The product does exactly the
+right thing (refuses a lapsed credential), every layer below is correct, and the
+red surfaces several steps downstream in whatever gate consumed the artifact. A
+lapsed premise is indistinguishable, from inside the gate, from the defect the
+gate was written to catch; the rig is the one place that can know, and it only
+knows at emit time.
+
+*Source: two instances, in different subsystems, and the first one's fix did not
+reach the second — which is what cleared the ladder.* **(a)** The cross-impl
+**vectors corpus** (`tests/fixtures/registry-federation`), pinned at
+`1756000000000` = 2025-08-24 and therefore expired 2025-09-23 at the 30-day
+operational default, **found over a year later** and from outside this repo, as
+`entity-workbench-go`'s `B-15`. The corpus had pinned its *bytes* and said so;
+**a committed corpus pins bytes, not freshness**, and its README recorded only
+the cut date. **(b)** The **registry-walk e2e rig**
+(`emit_registry_walk_fixture`), pinned at `1789000000000` = 2026-09-10 and
+expired **2026-10-10**, found one day later as `B-28` — and attributed, for a
+session, to a `seq` floor and a 58-commit kernel bump. Instance (b) was authored
+2026-09-22, *after* (a) was understood, by a session with no reason to read the
+Makefile block that carries the lesson. **Nothing swept the fixtures when (a)
+was fixed, because (a)'s fix was a comment.**
+
+*The corollary that decides the shape of the fix.* **Byte-reproducibility and
+freshness are different requirements, and only one of them is usually needed.**
+Ask what the pin buys: a corpus that is *diffed* against a fresh emit needs the
+pinned clock and pays for it with an explicit long TTL plus a written date; a
+fixture **re-cut on every run and consumed in the same run** — which is what
+nearly every e2e rig here is — gets nothing from the pin and should issue at the
+real clock. `B-28`'s rig pinned the clock for reproducibility it never used.
+
+*How / enforcement — three points, all in place rather than promised:*
+1. **`emit_registry_walk_fixture` asserts its own binding is live** before the
+   fixture is handed to a browser, and the message names `B-28` and the choice
+   that re-introduces it. **Falsified 2026-10-14:** re-pinning the clock reds at
+   the fixture in 6.9 s with its own reason instead of 32 s in a gate about a
+   publication probe.
+2. **The gate asserts the premise it depends on, not merely the click that set
+   it up** — `a_name_resolved_from_a_registry_opens_a_publisher_that_reads`
+   requires `phases.resolve == "done"` before grading the probe, and says in the
+   failure text that `binding expired at …` here is the rig and not the product.
+   Falsified independently by neutering point 1.
+3. **The vectors corpus carries its TTL and its expiry date in both the Makefile
+   block and the corpus README** (`FED_VECTORS_TTL_DAYS := 365`, live until
+   2027-10-02), from instance (a)'s fix.
+
+*What this does NOT close, stated rather than implied.* **Point 3 is still
+prose, and prose does not fire.** The corpus lapses on 2027-10-02 and nothing
+would announce it; point 1 covers exactly one fixture. `B-32` carries the two
+checks that would close it — a freshness test on the committed corpus, and a
+lint for `--issued-at=<literal>` in a fixture emitter — and until one of them
+exists this discipline is enforced by one assertion and two documents.
+
+*Candidate per-diff question:* **does this change give a test an input with a
+lifetime — and will that input still be valid a year from now, or does something
+say when it stops?**
+
+*Ratified 2026-10-14 on the ladder's ordinary terms* — two instances, different
+subsystems, different discovery paths, with the second found while closing a row
+that had mis-attributed it. The usual early-promotion caveat does **not** apply:
+instance (a) was found by another seat a year before, so this is not a rule
+written by the session that found its only example.
+
 ---
 
 ## 4. The review questions (run on every diff)
@@ -2324,6 +2397,73 @@ these shipped in this repo.
   (`PathScope { include, exclude }`; `system/capability:configure` via `share::author_policy`); what it
   lacks is namespace-scoped `system/content:get` (CONTENT §6.4.2, routed K-4), without which no grant
   keeps bytes private. [AP12, D1, `AUDIT-2026-09-14-d-MY-FILES-IS-IN-THE-TREE-AND-ITS-PRIVACY-IS-A-SECOND-PERMISSION-SYSTEM.md`]
+- **AP58 — A measurement pinned to the COUNTERPART'S APP and not to its kernel: half a posture,
+  printing as a whole one.** (2026-10-02.) `make crossimpl-wb-feed-live` dials an
+  `entity-workbench-go` peer and reads its feed. Its first build-posture line named *their* ref —
+  `workbench-go 1f0879b` — and that is **half** the pair: their app links `entity-core-go` by path
+  with **no cross-repo lockfile**, which is precisely how we link `entity-core-rust`. **Measured: two
+  runs 44 minutes apart, both named refs unchanged, our side unchanged — one green with three entries
+  read, one refused at `hello`.** Another seat had edited (and then committed) core-go in between.
+  Without a pin the gate reports a **wire-conformance break as a feed defect**, which is the most
+  expensive misattribution this rig can make: it points at the feature under test instead of at the
+  two kernels.
+  **This is `make build-pair`'s lesson arriving from the other direction, which makes it a second
+  instance in a different shape.** The first was ours and inward-facing — a clean, repeatable A/B
+  whose arms differed by kernel-at-build-time rather than by our code (2026-10-01) — and it produced
+  `CORE_RUST_REF` plus the instruction to bracket a campaign with `make build-pair`. The second is
+  outward-facing and about somebody else's tree, and nothing in the first fix covered it, because
+  every instrument we had was pointed at our own pair.
+  ⇒ **Promotion candidate** (*a cross-seat measurement names BOTH pairs or it is an anecdote*), with
+  an enforcement point already in place rather than promised: `XI_CORE_GO_REF` `git archive`s both
+  their trees at a ref into our `target/` and rewrites the kernel path with a `go work edit -replace`
+  in **our** copy, the gate prints both pairs in its own output, and an unpinned run says so in the
+  line a reader will quote. Candidate per-diff question: *does this diff measure another seat — and
+  does the result name every commit it depended on, theirs included?*
+  [AP44, `tools/e2e/crossimpl-live/go_author.sh` `resolve_sources`,
+  `ROUTING-2026-10-02-a-entity-core-rust-…-omits-the-member.md`,
+  `docs/agents/memory/cross-impl-and-vocabulary.md`]
+- **AP59 — A cohort uniformly permissive about a required member cannot see it missing, and every
+  seat's own suite is green.** (2026-10-02.) `hello.timestamp` is required by
+  `ENTITY-CORE-PROTOCOL` §3.8 / §4.7 step 4 (unit `0.8.3.22`). `entity-core-rust` **omits it at all
+  six hello construction sites and does not enforce its absence either**, so rust↔rust handshakes
+  perfectly and no gate in this repo, in the kernel, or in the conformance suite reds. `entity-core-go`
+  implemented the unit and now refuses **every** core-rust hello with `400 invalid_request`; `py`
+  emits it. **The defect was discoverable only by a live dial from a second implementation**, and the
+  thing that found it was a feed gate — a gate about an application-tier vocabulary, two layers up.
+  **This is the ADR-0012 overclaim warning with a measured instance behind it:** *cohort-consistent is
+  not independent convergence*, and a suite each seat runs against its own vectors is blind to a
+  member nobody emits. The structural lesson is not *"check timestamps"* — it is that **symmetric
+  leniency is invisible from inside the cohort**, so the instrument for it is a live cross-impl path
+  and not another test. [D8, D12, AP58, `ROUTING-2026-10-02-a-…`, `K-9` on
+  `docs/status/TRACKER-entity-core-rust.md`]
+- **AP60 — A rig's premise expires, and the red lands on the product with a plausible story already
+  attached.** (2026-10-14, `B-28`; owned by **D26**.) `emit_registry_walk_fixture` pinned
+  `--issued-at=1789000000000` (2026-09-10) so its cuts would be byte-identical. `DEFAULT_TTL_MS` is
+  30 days and `peer_issued::resolve_one` checks the **real** clock, so on **2026-10-10** the rig
+  began emitting an **already-expired** binding. The resolver refused the name — correctly — the
+  publication probe therefore **never ran**, and the gate reported *"the probe did not license a
+  Feed open for a publisher who publishes one."* **Every layer behaved correctly and the gate's own
+  message described a product defect.** The row opened against it named a `seq` floor and a
+  58-commit kernel bump as suspects, and a session's budget went to both.
+  **Three things made it expensive, and they are the generalisable part:**
+  (i) **the fuse was invisible** — a pinned constant is the most innocuous-looking line in a
+  fixture, and the expiry it implies is written nowhere;
+  (ii) **the failure surfaced three steps from its cause**, because a failed resolve leaves the
+  publish phase `Idle` and `Idle`/`Running`/`Failed`/`Done(vec![])` **all draw zero rows** — four
+  states collapsing into one DOM observation, so `probe=[]` could not name any of them; and
+  (iii) **the kernel had just moved 58 commits**, which supplied a story that fit. *When an
+  instrument can only be wrong in one direction, a plausible cause arriving at the same moment is
+  not corroboration.*
+  ⇒ the cause was found by **tracing the value one level up the chain it was drawn on** (A1), not by
+  testing either hypothesis: `Publishes::word()` onto the row, then `Phase::word()` onto the card,
+  and the answer was `resolve_error: "binding expired at 1791592000000"` — already on screen the
+  whole time, as prose nothing could assert on.
+  **Second instance in a different shape, which is what promoted D26:** the same bug sat in
+  `tests/fixtures/registry-federation` pinned at 2025-08-24, expired 2025-09-23, and was found **a
+  year later by another seat** (`entity-workbench-go`'s `B-15`). Its fix was a comment and a README
+  line; the e2e rig was authored *after* it and by a session with no reason to read either.
+  [D26, AP40, `B-28`/`B-31`/`B-32`, `docs/agents/memory/testing-and-the-gates.md`,
+  `Makefile` `FED_VECTORS_ISSUED_AT`]
 
 ---
 

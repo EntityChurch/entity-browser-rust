@@ -532,7 +532,29 @@ pub enum FeedPanel {
     ///
     /// **Distinct from `NoRoute`**, which is the same blank panel for the
     /// opposite reason: there we never asked.
+    ///
+    /// ⚠ **And distinct from [`Self::NoFeed`]**, which is the weaker claim —
+    /// this one is only rendered when a leg actually *enumerated*.
     NoPosts,
+    /// **The legs that answered publish no feed at all** — B-17.
+    ///
+    /// Its own panel rather than a [`Self::Failed`] with gentler words, and
+    /// rather than being folded into [`Self::NoPosts`]:
+    ///
+    /// - It is **not a failure.** The origin was reached and answered. A reader
+    ///   following somebody who has not started posting is the ordinary case,
+    ///   and the operator's ruling (B-17, 2026-10-02) is that it must read as
+    ///   such. The old panel said *"✗ This feed could not be read"* and quoted
+    ///   our two internal mechanisms at them.
+    /// - It is **not `NoPosts`.** That sentence claims they have written
+    ///   nothing; all we established is that they serve no feed index here.
+    ///   `feed_route::no_feed_only` is the predicate, and it deliberately lets
+    ///   a leg that enumerated win.
+    ///
+    /// `detail` carries the legs' own words for the second line — including any
+    /// leg we could not read at all, which is why a reader is not told *"no
+    /// feed"* flatly while a 504 sits behind it.
+    NoFeed { detail: String },
     /// Entries, and **which leg served them**.
     ///
     /// `via` is shown rather than kept for the log because the legs are not

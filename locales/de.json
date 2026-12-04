@@ -813,6 +813,7 @@
   "feed.via.live": "Live gelesen, direkt von diesem Herausgeber.",
   "feed.via.published": "Von der veröffentlichten Website dieses Herausgebers gelesen.",
   "feed.no_posts": "Dieser Herausgeber hat nichts veröffentlicht.",
+  "feed.no_feed": "Dieser Herausgeber veröffentlicht hier keinen Feed.",
   "feed.failed": "Dieser Feed konnte nicht gelesen werden.",
   "feed.notice.followed": "Wird gefolgt.",
   "feed.notice.already": "Sie folgen diesem Herausgeber bereits.",

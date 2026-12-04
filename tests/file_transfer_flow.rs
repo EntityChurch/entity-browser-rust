@@ -51,6 +51,7 @@ fn write_params(bytes: &[u8]) -> Entity {
 /// A file-transfer policy grant (`list`+`read` on B's share) keyed by `grantee`.
 fn file_transfer_policy(pid_b: &str, grantee: &str) -> Entity {
     let grant = GrantEntry {
+        readable: true,
         handlers: PathScope::new(vec!["local/files".into()]),
         resources: PathScope::new(vec![format!("/{}/local/files/shared/*", pid_b)]),
         operations: IdScope::new(vec!["list".into(), "read".into()]),
@@ -58,7 +59,7 @@ fn file_transfer_policy(pid_b: &str, grantee: &str) -> Entity {
         constraints: None,
         allowances: None,
     };
-    let arr = vec![encode_grant_entry(&grant)];
+    let arr = vec![encode_grant_entry(&grant).expect("a readable grant encodes")];
     let data = entity_ecf::to_ecf(&entity_ecf::Value::Map(vec![
         (entity_ecf::text("grants"), entity_ecf::Value::Array(arr)),
         (entity_ecf::text("peer_pattern"), entity_ecf::text(grantee)),
@@ -137,6 +138,11 @@ async fn dial(shared_a: &Arc<PeerShared>, addr: &str) -> String {
         // §4.4: dial-by-address test harness — no §3 rendezvous key, so no
         // reciprocal grant (asymmetric establishment, §6.6).
         false,
+        // §4.0a: the kernel now serves all three channel bindings, so the dialer
+        // NAMES one. `CHANNEL_ECS` is what `perform_connect` passes and is the
+        // only choice that keeps this harness dialing an ENCRYPTED channel —
+        // `plain` would compile and quietly test a weaker thing.
+        entity_protocol::channel::CHANNEL_ECS,
     )
     .await
     .expect("A handshakes B");

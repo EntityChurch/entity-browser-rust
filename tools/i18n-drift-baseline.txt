@@ -285,6 +285,7 @@ feed.known.own 6affcf0fdab21668 translated
 feed.loading 1ee3c8986792bdc3 translated
 feed.manage 911eca19fc0ea3b9 translated
 feed.newest_only 1f87832775978bec translated
+feed.no_feed 221ba480a4851ff4 translated
 feed.no_follows 4dc19741d6ce1adb translated
 feed.no_gatherers 0f823b0e406e7a41 translated
 feed.no_known aa72c4a06a4f73f0 translated

@@ -445,6 +445,30 @@ pub enum FeedReadError {
     /// The head is absent or unreadable. **Fatal for us and not for the
     /// convention** — see [`read_feed`]'s note on §4.3 rule 6.
     NoIndex { detail: String },
+    /// **The source answered, there is no feed index, and this source has no
+    /// enumeration fallback.** A fact about the publisher's deployment, not a
+    /// failure of ours — and that is the whole reason it is not [`Self::NoIndex`].
+    ///
+    /// ⭐ **Operator's ruling, 2026-10-02 (B-17).** *"Maybe you follow someone
+    /// that you don't know doesn't publish yet, then they publish later… Seems
+    /// like there should just be no data. They don't have any data. We tried to
+    /// check their feed. Doesn't exist."* Following somebody who does not feed
+    /// is **ordinary**, so it may not render as an error. The origin was reached
+    /// and gave a straight answer; the only thing missing is a feed.
+    ///
+    /// **Why it is still not `Ok(vec![])`.** An empty vector would claim the
+    /// stronger fact — *we enumerated and they have written nothing* — which we
+    /// have not earned here and which AP54's family is exactly about. What we
+    /// know is narrower: **they publish no feed index at this origin.** A leg
+    /// that enumerated and found nothing is `Ok(vec![])` and says the other
+    /// thing, honestly; see [`crate::feed_route::AttemptOutcome::NoFeed`] for
+    /// where the two part.
+    ///
+    /// Only [`read_by_enumeration`] constructs it, and only for the
+    /// cannot-enumerate arm. `A-38` is the item that would retire it: with a
+    /// prefix the convention blesses, the published leg enumerates like the live
+    /// one and this variant becomes unreachable.
+    NoFeedPublished { detail: String },
     /// The head decoded and a page it names did not. Its own outcome: the
     /// publisher committed to a page number in a signed root and then did not
     /// serve it, which is a different report from *"this author has no index"*.
@@ -476,6 +500,9 @@ impl std::fmt::Display for FeedReadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             FeedReadError::NoIndex { detail } => write!(f, "no readable feed index: {detail}"),
+            FeedReadError::NoFeedPublished { detail } => {
+                write!(f, "no feed published at this source: {detail}")
+            }
             FeedReadError::PageMissing { page, detail } => {
                 write!(f, "the head names page {page} and it does not resolve: {detail}")
             }
@@ -630,6 +657,22 @@ pub async fn read_feed_from<S: FeedSource + ?Sized>(
         // so an author's own tree holds entries and no index at all. A reader
         // that stopped here would tell you a peer with three posts has no feed.
         Ok(None) => {
+            // ⭐ **`B-14` — report WHICH path answered, not the answer.**
+            // `entity-workbench-go`'s ask, and the finding that earned it: their
+            // reader returned all 34 entries, correctly attributed, with no
+            // error — and every index lookup had missed. Rule 6's fallback did
+            // what the convention requires and hid a completely broken primary.
+            // *No assertion phrased over the answer can fail.* Our published leg
+            // could answer it structurally (`PublishedTree` does not override
+            // `list`, so an index miss there is a loud `NoIndex`); the LIVE leg
+            // cannot — `feed_peer` DOES implement `list`, so this is exactly the
+            // arm that can have their defect, and until this line it was silent.
+            // Logged on both arms, because a channel that reports only the
+            // fallback cannot be told from one that never ran.
+            tracing::info!(
+                "feed-read: {author} has no app/feed/index-head — reading by \
+                 §4.3 rule 6 ENUMERATION"
+            );
             return Ok(FeedWindow {
                 entries: read_by_enumeration(src, author, limit).await?,
                 // No pages, so no `{page, applied}`. Reported rather than
@@ -643,6 +686,16 @@ pub async fn read_feed_from<S: FeedSource + ?Sized>(
         key: index_head_key().into(),
         source,
     })?;
+    // The other half of `B-14`'s report. Pages are named so a reader of the log
+    // can tell a one-page feed (where rule 6 and the index reach the same
+    // answer, and a gate over the answer therefore proves nothing) from a
+    // multi-page one.
+    tracing::info!(
+        "feed-read: {author} resolved app/feed/index-head — reading by §4.2 \
+         INDEX, pages {}..={}",
+        head.oldest,
+        head.current
+    );
 
     // Where does the held position sit relative to what the publisher still
     // keeps? Only one of the three answers lets the walk stop early, and the
@@ -887,7 +940,16 @@ async fn read_by_enumeration<S: FeedSource + ?Sized>(
         // *This source cannot enumerate*, which is the published arm today —
         // so an absent index stays terminal there and the message says which
         // of the two facts it is.
-        return Err(FeedReadError::NoIndex {
+        //
+        // ⭐ **`NoFeedPublished`, not `NoIndex`** (B-17, operator's ruling
+        // 2026-10-02). The origin was reached and answered: there is no index
+        // here. That is a fact about their deployment, and a reader following
+        // somebody who has not started posting is the ORDINARY case, not a
+        // fault. It read as *"✗ This feed could not be read"* with our own two
+        // mechanisms quoted at a person who wanted to know whether their friend
+        // posts — and, because only a failure arms the backoff, it also
+        // re-walked that origin every 4 s for the life of the window.
+        return Err(FeedReadError::NoFeedPublished {
             detail: "no head at the pinned key, and this source cannot enumerate the \
                      entry prefix to fall back on"
                 .into(),
@@ -1029,15 +1091,45 @@ mod tests {
         assert!(read.iter().all(|r| r.attribution == Attribution::Signed));
     }
 
-    /// A feed that is simply not there is `NoIndex`, and it is a different
-    /// answer from an author who has published an empty one.
+    /// A feed that is simply not there is `NoFeedPublished`, and it is a
+    /// different answer from an author who has published an empty one.
+    ///
+    /// ⭐ **This was `NoIndex` until B-17.** The two had been one variant, so a
+    /// publisher who does not feed was indistinguishable from an origin we could
+    /// not read — and the surface showed the second's words for the first. The
+    /// assertion is on the variant and not on the message because the variant is
+    /// what `feed_fetch::classify` branches on.
     #[test]
     fn an_author_with_no_feed_at_all_is_its_own_answer() {
         let nothing = Tree::default();
         assert!(matches!(
             block_on(read_feed(&nothing, "QmAuthor", 10)),
-            Err(FeedReadError::NoIndex { .. })
+            Err(FeedReadError::NoFeedPublished { .. })
         ));
+    }
+
+    /// The falsifier for the one above: a head we **could not read** must stay
+    /// `NoIndex`. Without this, the B-17 fix is free to swallow every real
+    /// failure into *"they do not publish a feed"*.
+    #[test]
+    fn a_head_we_could_not_read_is_still_no_index() {
+        /// A source that fails the head fetch outright — *we could not look*.
+        struct Unreadable;
+        impl FeedSource for Unreadable {
+            fn get(
+                &self,
+                _relative_key: String,
+            ) -> Pin<Box<dyn Future<Output = Result<Option<Entity>, String>>>> {
+                Box::pin(std::future::ready(Err("origin served 504".to_string())))
+            }
+        }
+        assert!(
+            matches!(
+                block_on(read_feed(&Unreadable, "QmAuthor", 10)),
+                Err(FeedReadError::NoIndex { .. })
+            ),
+            "an unreadable origin was reclassified as a publisher with no feed"
+        );
     }
 
     // -- byte preservation, at the boundary bytes arrive at -----------------

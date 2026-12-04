@@ -413,6 +413,7 @@ impl Share {
         }
 
         GrantEntry {
+            readable: true,
             handlers: PathScope::new(vec![
                 "system/tree".to_string(),
                 "system/content".to_string(),
@@ -910,7 +911,17 @@ pub fn build_configure_params(
     policy_key: &str,
     grants: &[GrantEntry],
 ) -> Result<Entity, String> {
-    let arr: Vec<Value> = grants.iter().map(entity_capability::encode_grant_entry).collect();
+    // Refuses an unreadable grant rather than re-emitting one the granter never
+    // signed (§5.2 `grant_readable`, 0.8.3.24). Nothing in this crate decodes a
+    // grant — every entry reaching here was built by `ShareRow::grant` or a
+    // request baseline, so it is `readable: true` by construction — but the
+    // error is propagated, not unwrapped: this function already returns
+    // `Result`, and a panic here would be a share dialog that disappears.
+    let arr: Vec<Value> = grants
+        .iter()
+        .map(entity_capability::encode_grant_entry)
+        .collect::<Result<_, _>>()
+        .map_err(|e| format!("configure params: grant encoding failed: {e}"))?;
     let data = to_ecf(&Value::Map(vec![
         (text("grants"), Value::Array(arr)),
         (text("peer_pattern"), text(policy_key)),
@@ -1849,6 +1860,7 @@ mod tests {
     /// cannot pass by coincidence.
     fn request_baseline() -> Vec<GrantEntry> {
         vec![GrantEntry {
+            readable: true,
             handlers: PathScope::new(vec!["system/query".to_string()]),
             resources: PathScope::new(vec!["/MEPID/public/*".to_string()]),
             operations: IdScope::new(vec!["query".to_string()]),

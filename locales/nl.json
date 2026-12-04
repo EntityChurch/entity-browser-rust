@@ -813,6 +813,7 @@
   "feed.via.live": "Live gelezen, rechtstreeks van deze uitgever.",
   "feed.via.published": "Gelezen van de gepubliceerde site van deze uitgever.",
   "feed.no_posts": "Deze uitgever heeft niets gepost.",
+  "feed.no_feed": "Deze uitgever publiceert hier geen feed.",
   "feed.failed": "Deze feed kon niet gelezen worden.",
   "feed.notice.followed": "Je volgt ze nu.",
   "feed.notice.already": "Je volgt deze uitgever al.",

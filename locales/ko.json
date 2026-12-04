@@ -806,6 +806,7 @@
   "feed.via.live": "이 발행자로부터 실시간으로 직접 읽었습니다.",
   "feed.via.published": "이 발행자의 게시된 사이트에서 읽었습니다.",
   "feed.no_posts": "이 게시자는 아무것도 게시하지 않았습니다.",
+  "feed.no_feed": "이 게시자는 여기에 피드를 게시하지 않습니다.",
   "feed.failed": "이 피드를 읽을 수 없습니다.",
   "feed.notice.followed": "팔로우했습니다.",
   "feed.notice.already": "이미 이 게시자를 팔로우하고 있습니다.",

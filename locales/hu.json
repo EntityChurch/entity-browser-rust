@@ -813,6 +813,7 @@
   "feed.via.live": "Élőben olvasva, közvetlenül ettől a közzétevőtől.",
   "feed.via.published": "A közzétevő publikált webhelyéről olvasva.",
   "feed.no_posts": "Ez a közzétevő nem tett közzé semmit.",
+  "feed.no_feed": "Ez a közzétevő nem tesz közzé itt hírfolyamot.",
   "feed.failed": "Ezt a hírfolyamot nem sikerült elolvasni.",
   "feed.notice.followed": "Követed.",
   "feed.notice.already": "Ezt a közzétevőt már követed.",

@@ -97,6 +97,39 @@ pub enum Phase<T> {
     Failed(String),
 }
 
+impl<T> Phase<T> {
+    /// A stable word per state, for a diagnostic attribute and for a gate to
+    /// assert on — the same job [`crate::publication_probe::Publishes::word`]
+    /// does one level down.
+    ///
+    /// ⭐ **Earned by `B-28`.** That gate reported an empty *Open* roster and
+    /// could not say whether the probe had answered *no* or had never run at
+    /// all: `Idle`, `Running` and `Failed` all render as prose (a spinner, a
+    /// sentence, a `pre_notice`) and **all three draw zero probe rows**, which
+    /// is indistinguishable at the DOM from `Done(vec![])`. Four states
+    /// collapsing into one observation is what cost that red its cause.
+    ///
+    /// Lives here rather than in the wasm-only renderer so it is covered by
+    /// `make test` on the native target like the rest of this module.
+    pub fn word(&self) -> &'static str {
+        match self {
+            Phase::Idle => "idle",       // i18n-ignore — a diagnostic key
+            Phase::Running => "running", // i18n-ignore
+            Phase::Done(_) => "done",    // i18n-ignore
+            Phase::Failed(_) => "failed", // i18n-ignore
+        }
+    }
+
+    /// The failure text, for a diagnostic attribute — `None` in every other
+    /// state, so a surface cannot print a stale error beside a running probe.
+    pub fn failure(&self) -> Option<&str> {
+        match self {
+            Phase::Failed(e) => Some(e.as_str()),
+            _ => None,
+        }
+    }
+}
+
 /// ⭐ **What the resolved publisher actually publishes — and the reason this
 /// surface no longer guesses.**
 ///
@@ -380,5 +413,36 @@ mod open_target_tests {
             Phase::Done(Vec::new()),
             "nothing asked and asked-and-empty must not compare equal"
         );
+    }
+
+    /// ⭐ **Four states, four distinct words — `B-28`'s enforcement point.**
+    ///
+    /// That gate could not tell *the probe answered nothing* from *the probe
+    /// never ran*, because `Idle`, `Running` and `Failed` all render as prose
+    /// and all three draw zero rows. [`Phase::word`] is what a browser gate
+    /// reads instead, so a collapse here — two states sharing a word, or
+    /// `failure()` leaking a stale error into a non-`Failed` state — has to red
+    /// something on the native target rather than in a browser three steps
+    /// downstream.
+    #[test]
+    fn every_phase_has_its_own_word_and_only_failed_carries_a_reason() {
+        let idle: Phase<Publications> = Phase::Idle;
+        let running: Phase<Publications> = Phase::Running;
+        let done: Phase<Publications> = Phase::Done(Vec::new());
+        let failed: Phase<Publications> = Phase::Failed("binding expired at 1".into());
+
+        let words =
+            [idle.word(), running.word(), done.word(), failed.word()];
+        assert_eq!(words, ["idle", "running", "done", "failed"]);
+        let unique: std::collections::BTreeSet<_> = words.iter().collect();
+        assert_eq!(unique.len(), words.len(), "two phases must never share a word");
+
+        // Only the failed arm has a reason to give, and it gives the real one:
+        // `published_no_origin` and `published_no_key` are two different
+        // defects that draw one identical grey sentence on screen.
+        assert_eq!(failed.failure(), Some("binding expired at 1"));
+        for p in [&idle, &running, &done] {
+            assert_eq!(p.failure(), None, "{} must carry no failure text", p.word());
+        }
     }
 }

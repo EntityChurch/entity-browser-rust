@@ -24677,13 +24677,40 @@ async fn app_republish_scenario(
         // THE GATE. Both halves, and the negative one is not redundant: a
         // surface rendering the stale player beside a fresh one would satisfy
         // "contains V2" while being exactly as broken.
+        // ⭐ **SAY WHICH MARKER IS ON SCREEN, NOT HOW LONG THE BODY IS.**
+        //
+        // This message used to report `warm_body.chars().count()` — and the two
+        // states it exists to tell apart are **the same length by
+        // construction**: `emit_app_republish_fixture` writes one bundle whose
+        // only difference is `V1` vs `V2`, so both are exactly 101 characters.
+        // `B-29`'s red therefore read *"Player body was 101 character(s)"*,
+        // which is consistent with the stale bundle, with the fresh one, and
+        // with any 101-character placeholder — a number that cannot answer the
+        // question it is printed for. (It is the V1 bundle; that took counting
+        // the fixture's own format string to establish, which is not where a
+        // reader of a red should have to go.)
+        //
+        // `B-28`'s lesson one file over: *a value that is only drawn is not a
+        // measurement.* Here it was drawn, and still could not discriminate.
+        let marker = match (
+            warm_body.contains("APP-MARKER-V1"),
+            warm_body.contains("APP-MARKER-V2"),
+        ) {
+            (true, false) => "the STALE V1 bundle",
+            (false, true) => "the fresh V2 bundle",
+            (true, true) => "BOTH markers — V1 and V2 on screen together",
+            (false, false) => "NEITHER marker — the player rendered something else entirely",
+        };
         assert!(
             warm_body.contains("APP-MARKER-V2"),
             "RED — a returning profile is still running the app code it first downloaded. \
              The publisher republished under a STABLE identity and the new bundle never \
-             reached the player: this is AP30's cache shape, `if b.is_none()` in \
-             `src/views/games/mod.rs`. Player body was {} character(s)",
-            warm_body.chars().count()
+             reached the player: AP30's cache shape. \
+             ⭐ ON SCREEN: {marker} ({} chars). ⚠ The `if b.is_none()` in \
+             `src/views/games/mod.rs` that this message used to name NO LONGER EXISTS \
+             there (checked 2026-10-14) — do not start from it. Body: {:?}",
+            warm_body.chars().count(),
+            warm_body.chars().take(240).collect::<String>()
         );
         assert!(
             !warm_body.contains("APP-MARKER-V1"),
@@ -29623,6 +29650,34 @@ const READ_REGISTRY: &str = r#"
         // that puts one of these on screen.
         opens: Array.from(win.querySelectorAll('[data-field="registry-open"]'))
             .map(b => (b.getAttribute('data-viewer') || '').trim()),
+        // ⭐ **WHY, per viewer** — `Publishes::word()` off the row itself.
+        // `opens` is a licence and carries no reason, so an empty one used to
+        // leave a red naming two hypotheses and no cause (`B-28`). Seven
+        // answers are distinguishable here (`publishes` / `publishes-none` /
+        // `partial` / `unreachable` / `withheld` / `unproven` / `declined` /
+        // `exhausted`), and the `Unknown` arms carry whose problem it is.
+        probe: Array.from(win.querySelectorAll('[data-field="registry-published"]'))
+            .map(r => ({
+                viewer: (r.getAttribute('data-viewer') || '').trim(),
+                said: (r.getAttribute('data-probe') || '').trim(),
+                party: (r.getAttribute('data-probe-party') || '').trim(),
+                detail: (r.getAttribute('data-probe-detail') || '').trim(),
+            })),
+        // ⭐ **The two PHASES, because an empty `probe` is four states, not
+        // one.** `Idle` / `Running` / `Failed` all draw zero probe rows, and a
+        // resolve that fails leaves the publish phase at `Idle` — so without
+        // these, `probe=[]` cannot distinguish *the probe said nothing* from
+        // *the probe never ran* from *the resolve never produced a publisher*.
+        phases: (() => {
+            const c = win.querySelector('[data-field="registry-resolve-card"]');
+            if (!c) return {resolve: 'no-card', publish: 'no-card'};
+            return {
+                resolve: (c.getAttribute('data-resolve-phase') || '').trim(),
+                resolve_error: (c.getAttribute('data-resolve-error') || '').trim(),
+                publish: (c.getAttribute('data-publish-phase') || '').trim(),
+                publish_error: (c.getAttribute('data-publish-error') || '').trim(),
+            };
+        })(),
     });
 "#;
 
@@ -29899,19 +29954,77 @@ async fn a_name_resolved_from_a_registry_opens_a_publisher_that_reads(
             )
             .await?;
         assert_eq!(resolve.as_str(), Some("clicked"), "could not resolve: {resolve:?}");
+        // ⭐ **ASSERT THE RESOLVE RESOLVED, before grading what it produced.**
+        //
+        // `clicked` is that the button was pressed, not that a name resolved —
+        // and the step below grades the *probe*, which never runs when the
+        // resolve fails (`model.rs` returns early and leaves the publish phase
+        // `Idle`). So a lapsed premise used to surface three steps downstream
+        // as *"the probe licensed nothing"*: `B-28` in one sentence.
+        //
+        // This row exists so the next failure of that shape names itself. It
+        // carries the resolver's own error text, which is where
+        // `binding expired at …` was waiting the whole time.
+        let st = poll_json(&client, READ_REGISTRY, Duration::from_secs(25), |v| {
+            serde_json::from_str::<serde_json::Value>(v.as_str().unwrap_or(""))
+                .ok()
+                .map(|j| {
+                    matches!(j["phases"]["resolve"].as_str(), Some("done") | Some("failed"))
+                })
+                .unwrap_or(false)
+        })
+        .await?;
+        let st: serde_json::Value =
+            serde_json::from_str(st.as_str().unwrap_or("{}")).unwrap_or_default();
+        assert_eq!(
+            st["phases"]["resolve"].as_str().unwrap_or("(none)"),
+            "done",
+            "RED — the resolve did not produce a publisher, so nothing below it \
+             can be measured. ⚠ A `binding expired at <ms>` here is THE RIG, not \
+             the product: `emit_registry_walk_fixture` must issue at the real \
+             clock (B-28). phases={}",
+            st["phases"]
+        );
+        // ⚠ **Read `opens` STRUCTURALLY, not as a substring of the payload.**
+        // `READ_REGISTRY` now also returns one `probe` row per viewer, and
+        // those rows carry `"viewer":"Feed"` whatever the verdict — so a
+        // `contains("\"Feed\"")` here would be satisfied by the diagnostic that
+        // exists to explain the failure, and this gate would go green on the
+        // exact state it was written to catch. The instrumentation added for
+        // `B-28` nearly disabled `B-28`'s own gate.
         let st = poll_json(&client, READ_REGISTRY, Duration::from_secs(30), |v| {
-            v.as_str().is_some_and(|s| s.contains("\"Feed\""))
+            serde_json::from_str::<serde_json::Value>(v.as_str().unwrap_or(""))
+                .ok()
+                .and_then(|j| {
+                    j["opens"]
+                        .as_array()
+                        .map(|a| a.iter().any(|x| x.as_str() == Some("Feed")))
+                })
+                .unwrap_or(false)
         })
         .await?;
         let st: serde_json::Value =
             serde_json::from_str(st.as_str().unwrap_or("{}")).unwrap_or_default();
         let opens = st["opens"].to_string();
+        // The probe's own verdict per viewer — the value that turns this red
+        // from *"opens is empty and here are two hypotheses"* into a named
+        // cause. `declined` means our own `seq` floor refused a root that
+        // proved itself (`B-26`'s shape); `unreachable` / `withheld` /
+        // `unproven` each name a different party.
+        let probe = st["probe"].to_string();
+        let phases = st["phases"].to_string();
+        // Recorded on a GREEN run too, not only in the failure message: the
+        // verdicts are the evidence that this gate passed for the right reason
+        // (`publishes`) rather than by some viewer we were not thinking about.
+        println!("  registry probe verdicts: {probe} · phases: {phases}");
         assert!(
             opens.contains("Feed"),
             "RED — the probe did not license a Feed open for a publisher who \
-             publishes one. Only `Publishes::Yes` draws this control, so either \
-             the probe could not walk the publisher's root or it graded a \
-             present feed as absent: opens={opens}"
+             publishes one. Only `Publishes::Yes` draws this control. \
+             ⭐ THE CAUSE, as values: phases={phases} · probe={probe} · \
+             opens={opens}. An empty `probe` with `publish=idle` means the \
+             probe NEVER RAN (the resolve produced no publisher); `failed` \
+             carries its own reason; a verdict word means it ran and refused."
         );
 
         // 4 — ⭐ THE CONTROL. Nothing has opened a Feed window yet, so every

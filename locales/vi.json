@@ -806,6 +806,7 @@
   "feed.via.live": "Đọc trực tiếp, ngay từ nhà xuất bản này.",
   "feed.via.published": "Đọc từ trang đã xuất bản của nhà xuất bản này.",
   "feed.no_posts": "Nhà xuất bản này chưa đăng gì.",
+  "feed.no_feed": "Nhà xuất bản này không công bố nguồn cấp tại đây.",
   "feed.failed": "Không đọc được nguồn cấp này.",
   "feed.notice.followed": "Đã theo dõi.",
   "feed.notice.already": "Bạn đã theo dõi nhà xuất bản này rồi.",

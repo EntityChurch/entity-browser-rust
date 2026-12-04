@@ -29,6 +29,34 @@
 //! that default in the R-5 cross-namespace form `/*/*`
 //! (`entity_capability::default_handler_self_grant`).
 //!
+//! ## ⚠ THE DEFAULT THIS FILE IS NAMED AFTER NO LONGER EXISTS (2026-10-14)
+//!
+//! Re-pointed at core-rust `a4d4c2c`, where **revision 14's S-15 deleted the
+//! default self-grant outright** — *"every handler, the peer's built-ins
+//! included, receives exactly the scope it declares; a handler that declares
+//! none is the landed pure-functional handler, and its serve bound admits
+//! nothing. **A grant no one asked for is fail-open.**"* So:
+//!
+//! - `default_handler_self_grant` is renamed **`unrestricted_handler_scope`**.
+//!   Same bytes (`/*/*`, `peers` **absent**, which is not `*`), but it is now an
+//!   **explicit opt-in with two sanctioned callers** rather than what a handler
+//!   gets for declaring nothing — and the kernel's own doc names this file's
+//!   shape as caller 2, *"a test fixture that wants the serve bound out of the
+//!   way, so a row measures the principal half of §6.8 row 1 rather than the
+//!   ceiling."*
+//! - ⇒ **the sentence below about "the default the builder seeds" is history,
+//!   not current behaviour**, and is kept because the 2026-08-18 → 08-23 defect
+//!   it records is why these rows exist. What the last test measures is
+//!   unchanged: the two *encodings* still behave exactly as asserted under a
+//!   Handler ceiling. What changed is that nothing is seeded with either.
+//! - **The app was not hit by this one either, and for a stronger reason than
+//!   before:** it registers no handler of its own in this crate (its one
+//!   handler is upstream `entity_signaling::SignalingHandler`, seeded through
+//!   `signaling_seed_grants`), and with the default deleted there is no implicit
+//!   scope left to ride. Checked: nothing in `src/` or `src-tauri/src/`
+//!   references the removed symbol — this test file was its only consumer in
+//!   this repo.
+//!
 //! **We were not hit**, and these tests are the executed proof of both halves:
 //!
 //! - every foreign-namespace write this app performs runs under
@@ -51,7 +79,7 @@
 //! than importing app modules.
 
 use entity_capability::{
-    default_handler_self_grant, wildcard_handler_grant, CapabilityToken, Granter, ResourceTarget,
+    unrestricted_handler_scope, wildcard_handler_grant, CapabilityToken, Granter, ResourceTarget,
 };
 use entity_crypto::Keypair;
 use entity_ecf::{text, to_ecf, Value};
@@ -214,8 +242,13 @@ async fn follow_payload_mirror_write_shape_lands() {
 ///
 /// - the pre-fix encoding of §6.9's "all resources" — `wildcard_handler_grant`,
 ///   a bare `*` that canonicalizes to `/{local}/*` — DENIES the foreign path;
-/// - the post-fix encoding — `default_handler_self_grant`, the R-5 `/*/*` form
-///   that `db21e24` made the builder seed — ALLOWS it.
+/// - the post-fix encoding — `unrestricted_handler_scope` (was
+///   `default_handler_self_grant`), the R-5 `/*/*` form `db21e24` made the
+///   builder seed — ALLOWS it. ⚠ **As of core-rust `a4d4c2c` the builder seeds
+///   NOTHING**: revision 14 deleted the default and this is now an explicit
+///   opt-in a caller must ask for by name. The behavioural contrast asserted
+///   here is unaffected; only who gets this scope by default changed, and the
+///   answer is nobody.
 ///
 /// This app takes neither branch today (it registers one handler, with an
 /// explicit empty `internal_scope`), but the day a browser handler mirrors a
@@ -234,6 +267,13 @@ async fn handler_ceiling_denies_the_old_encoding_and_allows_the_fixed_one() {
         granter: Granter::Single(identity),
         grantee: identity,
         parent: None,
+        // ⛔ `None`, and not incidentally: this token is a dispatch CEILING, not
+        // a grant this peer minted because a caller asked, so S-15 rule 3's link
+        // has no value to carry (core-rust B C-10, ruled 2026-10-15). A token
+        // carrying it is additionally refused at every link of a PRESENTED chain
+        // — so `Some(..)` here would not be a different ceiling, it would be a
+        // `403` that makes both halves of the assertion below meaningless.
+        minted_under: None,
         created_at: 0,
         expires_at: None,
         not_before: None,
@@ -266,7 +306,7 @@ async fn handler_ceiling_denies_the_old_encoding_and_allows_the_fixed_one() {
          2026-08-18 → 2026-08-23 defect (core-rust 7c21d04)."
     );
 
-    let allowed = dispatch(default_handler_self_grant())(
+    let allowed = dispatch(unrestricted_handler_scope())(
         "system/tree".into(),
         "put".into(),
         put_params(&entity),

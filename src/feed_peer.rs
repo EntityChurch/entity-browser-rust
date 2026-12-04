@@ -528,6 +528,7 @@ mod live_tests {
             format!("/{author}/app/feed/"),
         ] {
             let grants = vec![GrantEntry {
+                readable: true,
                 handlers: PathScope::new(vec!["system/tree".to_string()]),
                 resources: PathScope::new(vec![pattern.clone()]),
                 operations: IdScope::new(vec!["get".to_string()]),

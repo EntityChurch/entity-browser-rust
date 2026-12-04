@@ -813,6 +813,7 @@
   "feed.via.live": "Läst live, direkt från denna utgivare.",
   "feed.via.published": "Läst från denna utgivares publicerade webbplats.",
   "feed.no_posts": "Den här utgivaren har inte publicerat något.",
+  "feed.no_feed": "Den här utgivaren publicerar inget flöde här.",
   "feed.failed": "Det här flödet kunde inte läsas.",
   "feed.notice.followed": "Följer nu.",
   "feed.notice.already": "Du följer redan den här utgivaren.",

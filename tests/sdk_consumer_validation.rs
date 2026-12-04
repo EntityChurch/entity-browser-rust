@@ -34,6 +34,7 @@ fn make_ctx() -> PeerContext {
 
 fn sample_grants() -> Vec<GrantEntry> {
     vec![GrantEntry {
+        readable: true,
         handlers: PathScope::new(vec!["system/tree".into()]),
         resources: PathScope::new(vec!["app/notes/*".into()]),
         operations: IdScope::all(),
