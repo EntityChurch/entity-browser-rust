@@ -194,17 +194,22 @@ pub fn adopt(
     if !crate::apps::release::is_app_id(id) {
         return Err(AdoptRefusal::NotAnAppId);
     }
-    let prior = match peers.read_for_write(me, &adoption_path(me, publisher, id)) {
-        crate::peers::WriteBase::Here(e) => Adoption::from_entity(&e).ok().filter(|a| a.publisher == publisher && a.id == id),
-        crate::peers::WriteBase::Absent => None,
-        crate::peers::WriteBase::NotYet => return Err(AdoptRefusal::NotReadYet),
-    };
-    let record = match prior {
-        Some(prior) => Adoption { release, taken_at: Some(now_ms), ..prior },
-        None => Adoption { publisher: publisher.into(), id: id.into(), release, taken_at: Some(now_ms), extra: Vec::new() },
-    };
-    peers.seed_write(me, adoption_path(me, publisher, id), record.to_entity());
-    Ok(())
+    // ⛔ B-178: over what was read, so a grant another host wrote meanwhile
+    // is re-read and kept, never written over.
+    let (publisher, id) = (publisher.to_string(), id.to_string());
+    let path = adoption_path(me, &publisher, &id);
+    let written = peers.rewrite(me, path, move |now| {
+        let prior = now.and_then(|e| Adoption::from_entity(e).ok()).filter(|a| a.publisher == publisher && a.id == id);
+        let record = match prior {
+            Some(prior) => Adoption { release, taken_at: Some(now_ms), ..prior },
+            None => Adoption { publisher: publisher.clone(), id: id.clone(), release, taken_at: Some(now_ms), extra: Vec::new() },
+        };
+        Some(record.to_entity())
+    });
+    match written {
+        crate::peers::Rewrite::NotYet => Err(AdoptRefusal::NotReadYet),
+        _ => Ok(()),
+    }
 }
 
 /// **Uninstall** — the record, and only the record (R8). The release and
@@ -418,6 +423,26 @@ mod tests {
         assert_eq!(list(&peers, &me).len(), 1);
         remove(&peers, &me, &pubr, "sudoku");
         assert!(list(&peers, &me).is_empty());
+    }
+
+    /// ⛔ **B-178, red first**: another host writes a grant beside the record
+    /// while this one takes an update. The blind write put back the record as
+    /// it had read it, so the update dropped the grant (R6: never dropped).
+    #[test]
+    fn a_grant_written_while_an_update_is_taken_is_kept() {
+        let peers = Peers::new_direct();
+        let me = peers.primary_peer_id().to_string();
+        let pubr = Peers::new_direct().primary_peer_id().to_string();
+        adopt(&peers, &me, &pubr, "sudoku", h(1), &ExchangeDisposition::Attributed, 1).unwrap();
+        let mut theirs = get(&peers, &me, &pubr, "sudoku").unwrap();
+        theirs.extra.push((ciborium::Value::Text("granted".into()), ciborium::Value::Map(vec![])));
+        let other = peers.writer_handle_for(&me).unwrap();
+        let raced = crate::peers::race::between_read_and_write(move |path| other.put(path.to_string(), theirs.to_entity()));
+        adopt(&peers, &me, &pubr, "sudoku", h(2), &ExchangeDisposition::Attributed, 9).unwrap();
+        assert!(raced.fired(), "the adoption's write is not bound to what it read");
+        let after = get(&peers, &me, &pubr, "sudoku").unwrap();
+        assert_eq!(after.release, h(2), "the update landed");
+        assert_eq!(after.extra.len(), 1, "the update dropped a grant written while it was taken");
     }
 
     /// The launcher runs the taken release; another publisher's same-id app is

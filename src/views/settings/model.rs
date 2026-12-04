@@ -50,16 +50,19 @@ pub fn read_state_for(peers: &Peers, peer_id: &str) -> SettingsState {
         .unwrap_or_default()
 }
 
-/// [`read_state_for`] for a read-modify-write (`B-161`): `None` while the
-/// record is held and not read yet. ⛔ Every setter writes the WHOLE record
-/// back, so the render's `unwrap_or_default` reset every setting with one
-/// click when the body was still on disk (every body is, after a boot).
-fn state_to_change(peers: &Peers, peer_id: &str, path: &str) -> Option<SettingsState> {
-    match peers.read_for_write(peer_id, path) {
-        crate::peers::WriteBase::Here(e) => Some(SettingsState::from_entity(&e)),
-        crate::peers::WriteBase::Absent => Some(SettingsState::default()),
-        crate::peers::WriteBase::NotYet => None,
-    }
+/// ⭐ **Change the settings over what was read** (`B-178`). Every setter
+/// writes the WHOLE record, so each goes through here: a record another window
+/// wrote meanwhile is re-read and `f` runs again on it, so `f` must SET a
+/// value, never invert one (a toggle decides from what its window shows). ⛔
+/// `B-161`: a record held and not read yet is left alone. Answers whether the
+/// write was taken, so a live apply (theme, locale) follows only a kept choice.
+fn change_state(peers: &Peers, peer_id: &str, f: impl Fn(&mut SettingsState) + 'static) -> bool {
+    let written = peers.rewrite(peer_id, state_path_for(peer_id), move |now| {
+        let mut state = now.map(SettingsState::from_entity).unwrap_or_default();
+        f(&mut state);
+        Some(state.to_entity())
+    });
+    matches!(written, crate::peers::Rewrite::Wrote | crate::peers::Rewrite::Sent)
 }
 
 /// Set the tiled mode's arrangement from outside a Settings window.
@@ -70,9 +73,8 @@ fn state_to_change(peers: &Peers, peer_id: &str, path: &str) -> Option<SettingsS
 /// held a `SettingsState` across a frame and wrote it back would clobber any
 /// other field changed meanwhile.
 pub fn set_tile_preset(peers: &Peers, peer_id: &str, key: &str) {
-    let Some(mut state) = state_to_change(peers, peer_id, &state_path_for(peer_id)) else { return };
-    state.tile_preset = crate::tiling::TilePreset::from_key(key).key().into();
-    peers.dispatch_write(peer_id, state_path_for(peer_id), state.to_entity());
+    let key = crate::tiling::TilePreset::from_key(key).key().to_string();
+    change_state(peers, peer_id, move |state| state.tile_preset = key.clone());
 }
 
 /// Persisted settings state.
@@ -348,34 +350,29 @@ impl SettingsModel {
             .unwrap_or_default()
     }
 
-    fn state_to_change(&self, peers: &Peers) -> Option<SettingsState> {
-        state_to_change(peers, &self.peer_id, &self.state_path(peers))
-    }
-
-    fn write_state(&self, peers: &Peers, state: &SettingsState) {
-        let path = self.state_path(peers);
-        peers.dispatch_write(&self.peer_id, path, state.to_entity());
+    fn change(&self, f: impl Fn(&mut SettingsState) + 'static, peers: &Peers) -> bool {
+        change_state(peers, &self.peer_id, f)
     }
 
     // -- Action methods (read-modify-write directly to tree) --
 
     pub fn set_theme(&self, value: &str, peers: &Peers) {
-        let Some(mut state) = self.state_to_change(peers) else { return };
-        state.theme = value.to_string();
-        self.write_state(peers, &state);
-        // Recolor the live page + mirror the choice for next boot. The tree
-        // write above is the durable record; this is the appearance side.
-        crate::theme_tokens::apply_and_persist(value);
+        let v = value.to_string();
+        if self.change(move |state| state.theme = v.clone(), peers) {
+            // Recolor the live page + mirror the choice for next boot. The tree
+            // write above is the durable record; this is the appearance side.
+            crate::theme_tokens::apply_and_persist(value);
+        }
     }
 
     /// Set the UI locale. Mirrors [`set_theme`](Self::set_theme): the tree
     /// write is the durable record, `i18n::apply` drives `lang`/`dir` live +
     /// mirrors the choice for boot.
     pub fn set_language(&self, value: &str, peers: &Peers) {
-        let Some(mut state) = self.state_to_change(peers) else { return };
-        state.language = value.to_string();
-        self.write_state(peers, &state);
-        crate::i18n::apply(value);
+        let v = value.to_string();
+        if self.change(move |state| state.language = v.clone(), peers) {
+            crate::i18n::apply(value);
+        }
     }
 
     /// Set how the Content Site overlay is themed (`"site"` / `"system"` /
@@ -383,54 +380,48 @@ impl SettingsModel {
     /// tree write is the durable record, `apply_site_appearance` recolors the
     /// live overlay (rewrites `#site-theme-vars`) + mirrors the choice for boot.
     pub fn set_site_appearance(&self, value: &str, peers: &Peers) {
-        let Some(mut state) = self.state_to_change(peers) else { return };
-        state.site_appearance = value.to_string();
-        self.write_state(peers, &state);
-        crate::theme_tokens::apply_site_appearance(value);
+        let v = value.to_string();
+        if self.change(move |state| state.site_appearance = v.clone(), peers) {
+            crate::theme_tokens::apply_site_appearance(value);
+        }
     }
 
     pub fn toggle_inspector(&self, peers: &Peers) {
-        let Some(mut state) = self.state_to_change(peers) else { return };
-        state.show_inspector = !state.show_inspector;
-        self.write_state(peers, &state);
+        let on = !self.read_state(peers).show_inspector;
+        self.change(move |state| state.show_inspector = on, peers);
     }
 
     pub fn toggle_autoconnect(&self, peers: &Peers) {
-        let Some(mut state) = self.state_to_change(peers) else { return };
-        state.auto_connect = !state.auto_connect;
-        self.write_state(peers, &state);
+        let on = !self.read_state(peers).auto_connect;
+        self.change(move |state| state.auto_connect = on, peers);
     }
 
     /// Flip the status bar's live gauges. See [`SettingsState::status_gauges`]:
     /// off drops the sampler hold, it does not merely hide a drawing.
     pub fn toggle_status_gauges(&self, peers: &Peers) {
-        let Some(mut state) = self.state_to_change(peers) else { return };
-        state.status_gauges = !state.status_gauges;
-        self.write_state(peers, &state);
+        let on = !self.read_state(peers).status_gauges;
+        self.change(move |state| state.status_gauges = on, peers);
     }
 
     pub fn toggle_singleton_windows(&self, peers: &Peers) {
-        let Some(mut state) = self.state_to_change(peers) else { return };
-        state.singleton_windows = !state.singleton_windows;
-        self.write_state(peers, &state);
+        let on = !self.read_state(peers).singleton_windows;
+        self.change(move |state| state.singleton_windows = on, peers);
     }
 
     /// Flip whether boot re-opens the previous session's windows. Read only on
     /// the boot path, so flipping it changes the *next* boot and nothing on
     /// screen now — which is why its control carries a hint saying so.
     pub fn toggle_restore_windows(&self, peers: &Peers) {
-        let Some(mut state) = self.state_to_change(peers) else { return };
-        state.restore_windows = !state.restore_windows;
-        self.write_state(peers, &state);
+        let on = !self.read_state(peers).restore_windows;
+        self.change(move |state| state.restore_windows = on, peers);
     }
 
     /// Choose how the window area arranges its windows. Takes the mode's stable
     /// key (the `<select>`'s value); an unknown one normalizes to `stack`
     /// rather than being stored verbatim.
     pub fn set_windowing_mode(&self, peers: &Peers, key: &str) {
-        let Some(mut state) = self.state_to_change(peers) else { return };
-        state.windowing_mode = crate::windowing_mode::WindowingMode::from_key(key).key().into();
-        self.write_state(peers, &state);
+        let mode = crate::windowing_mode::WindowingMode::from_key(key).key().to_string();
+        self.change(move |state| state.windowing_mode = mode.clone(), peers);
     }
 
     /// Choose the tiled mode's named arrangement. Same contract as
@@ -444,9 +435,8 @@ impl SettingsModel {
     /// stable key in, normalized on the way to the tree
     /// (`crate::window_order`).
     pub fn set_new_window_at(&self, peers: &Peers, key: &str) {
-        let Some(mut state) = self.state_to_change(peers) else { return };
-        state.new_window_at = crate::window_order::NewWindowAt::from_key(key).key().into();
-        self.write_state(peers, &state);
+        let at = crate::window_order::NewWindowAt::from_key(key).key().to_string();
+        self.change(move |state| state.new_window_at = at.clone(), peers);
     }
 
     // -- Session config (Site & Surface) — the startup-surface (peer, kind,
@@ -1266,6 +1256,48 @@ mod tests {
             .expect("system option present");
         assert!(sys.selected, "persisted system value is pre-selected");
         assert!(out.site_appearance.iter().any(|o| o.value == "site"));
+    }
+
+    /// ⛔ **B-178, red first**: one window picks a theme while another picks
+    /// a language. The record is written whole, so the blind write put the
+    /// language back as it had been read.
+    #[tokio::test]
+    async fn a_theme_and_a_language_chosen_in_two_windows_at_once_are_both_kept() {
+        let pm = pm();
+        let pid = pm.primary_peer_id().to_string();
+        let model = SettingsModel::new(1, pid.clone());
+        model.ensure_state(&pm);
+        flush_writes().await;
+        let other = pm.writer_handle_for(&pid).unwrap();
+        let raced = crate::peers::race::between_read_and_write(move |path| {
+            other.put(path.to_string(), SettingsState { language: "fr".into(), ..SettingsState::default() }.to_entity());
+        });
+        model.set_theme("light", &pm);
+        flush_writes().await;
+        assert!(raced.fired(), "the setting's write is not bound to what it read");
+        let st = SettingsState::from_entity(&pm.get_entity(&pid, &model.state_path(&pm)).unwrap());
+        assert_eq!(st.theme, "light", "this window's choice landed");
+        assert_eq!(st.language, "fr", "the other window's choice was written over");
+    }
+
+    /// ⛔ **B-178, red first**: two windows both turn the inspector off at once.
+    /// A flip inside the write re-flipped it on.
+    #[tokio::test]
+    async fn the_inspector_turned_off_in_two_windows_at_once_stays_off() {
+        let pm = pm();
+        let pid = pm.primary_peer_id().to_string();
+        let model = SettingsModel::new(1, pid.clone());
+        model.ensure_state(&pm);
+        flush_writes().await;
+        let other = pm.writer_handle_for(&pid).unwrap();
+        let raced = crate::peers::race::between_read_and_write(move |path| {
+            other.put(path.to_string(), SettingsState { show_inspector: false, ..SettingsState::default() }.to_entity());
+        });
+        model.toggle_inspector(&pm);
+        flush_writes().await;
+        assert!(raced.fired(), "the toggle's write is not bound to what it read");
+        let st = SettingsState::from_entity(&pm.get_entity(&pid, &model.state_path(&pm)).unwrap());
+        assert!(!st.show_inspector, "two clicks meaning off left it on");
     }
 
     #[tokio::test]

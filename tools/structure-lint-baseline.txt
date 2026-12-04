@@ -1,4 +1,4 @@
-src-root-modules 138
+src-root-modules 139
 src/action.rs dead=1 unused=0
 src/action_event.rs dead=1 unused=0
 src/app.rs dead=5 unused=0
@@ -82,6 +82,7 @@ src/reachability.rs dead=2 unused=0
 src/readiness.rs dead=3 unused=0
 src/render_policy.rs dead=1 unused=0
 src/roster.rs dead=6 unused=0
+src/same_pass_probe.rs dead=1 unused=0
 src/selection.rs dead=1 unused=0
 src/selection_source.rs dead=1 unused=0
 src/session_config.rs dead=4 unused=0

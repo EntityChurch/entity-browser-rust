@@ -182,6 +182,31 @@ impl WorkerPeerStore {
         }
     }
 
+    /// ⛔ **The mirror's answer for `path`, with its five cases apart**
+    /// (`B-177`, [`crate::peers::classify_mirror`]). [`Self::cache_get`] folds
+    /// *absent*, *not seeded yet* and *not covered* into one `None`; this is
+    /// what a read-modify-write and a render must ask instead.
+    pub fn cache_read(&self, path: &str) -> crate::peers::MirrorRead<Entity> {
+        let mut unconvertible = false;
+        let slots = self.proxy.cache_slots(path).into_iter().map(|slot| {
+            let held = slot.held.and_then(|wire| match Entity::try_from(wire) {
+                Ok(e) => Some(e),
+                Err(err) => {
+                    tracing::warn!(path = %path, error = %err, "cache_read: WireEntity→Entity conversion failed");
+                    unconvertible = true;
+                    None
+                }
+            });
+            (slot.seeded, held)
+        });
+        let read = crate::peers::classify_mirror(slots.collect::<Vec<_>>());
+        match read {
+            crate::peers::MirrorRead::Here(_) => read,
+            _ if unconvertible => crate::peers::MirrorRead::Unreadable,
+            _ => read,
+        }
+    }
+
     /// Synchronous prefix-scan over the cache mirror. Conversion errors
     /// drop the offending entry with a warning (same rationale as
     /// `cache_get`).
@@ -697,21 +722,20 @@ impl WorkerPeerStore {
     ) -> impl std::future::Future<Output = Result<bool, String>> + 'static {
         let proxy = self.proxy.clone();
         async move {
-            // Durable, authoritative absence check (NOT the cache mirror).
-            let existing = proxy
-                .get(peer_id.clone(), path.clone())
-                .await
-                .map_err(|e| format!("proxy.get (put_if_absent): {e:?}"))?;
-            if existing.is_some() {
-                return Ok(false);
-            }
+            // CAS-create (`B-178`): the kernel checks *absent* under the write,
+            // so a binding that lands between a read and this put is never
+            // written over. It was a durable get, then a put — two round trips.
             let wire = WireEntity::try_from(default)
                 .map_err(|e| format!("Entity→WireEntity conversion: {e}"))?;
-            proxy
-                .put_and_wait_for_cache(peer_id, path, wire, timeout_ms)
+            let zero = entity_wasm_worker_protocol::WireHash::from(entity_hash::Hash::zero());
+            match proxy
+                .put_cas_and_wait_for_cache(peer_id, path, wire, zero, timeout_ms)
                 .await
-                .map_err(|e| format!("proxy.put_and_wait_for_cache (put_if_absent): {e:?}"))?;
-            Ok(true)
+                .map_err(|e| format!("proxy.put_cas_and_wait_for_cache (put_if_absent): {e:?}"))?
+            {
+                Ok(_) => Ok(true),
+                Err(_already_bound) => Ok(false),
+            }
         }
     }
 

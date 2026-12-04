@@ -112,6 +112,9 @@ mod share_probe;
 // K-47's wire falsifier: a remote subscriber, a real deferred store, a failed commit.
 #[cfg(any(test, feature = "probes"))]
 mod commit_probe;
+// B-178 step 5's measurement: is a dispatched write on IndexedDB readable in the same pass?
+#[cfg(any(test, feature = "probes"))]
+mod same_pass_probe;
 mod monitor;
 // A file crossing an app sandbox, host side: the `x-file` verb pair, opt-in per
 // app via the catalog's `x-files`, landing as a `file_offer`. A local extension

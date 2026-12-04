@@ -1097,11 +1097,11 @@ lint: image
 # The linter tail is independent scripts, so it runs in parallel (tools/run-parallel.sh,
 # B-132): output stays in this order, and every red is named, not just the first.
 LINT_CHECKS := ./tools/ui-lint.sh ./tools/net-lint.sh ./tools/foreign-cache-lint.sh ./tools/cache-policy-lint.sh \
-  "python3 tools/publish-doc-check.py" "python3 tools/share-prefix-check.py" "python3 tools/listing-arm-check.py" "python3 tools/open-grants-lint.py" "python3 tools/write-over-read-lint.py" \
+  "python3 tools/publish-doc-check.py" "python3 tools/share-prefix-check.py" "python3 tools/listing-arm-check.py" "python3 tools/open-grants-lint.py" "python3 tools/write-over-read-lint.py" "python3 tools/rewrite-ledger.py" \
   ./tools/ecf-lint.sh "python3 tools/fidelity-lint.py" ./tools/vocab-lint.sh ./tools/webrtc-slot-check.sh \
   ./tools/i18n-lint.sh "python3 tools/i18n_locale_check.py" "python3 tools/i18n_callsite_check.py" \
   "python3 tools/i18n_untranslated_check.py" "python3 tools/i18n_drift_check.py" \
-  ./tools/agents-size-lint.sh ./tools/tree-hygiene.sh ./tools/structure-lint.sh
+  ./tools/agents-size-lint.sh ./tools/tree-hygiene.sh ./tools/structure-lint.sh "python3 tools/part-map.py --check"
 lint: image
 	$(call RUN,cargo clippy && cargo clippy --features e2e --tests && ./tools/run-parallel.sh $(LINT_CHECKS))
 

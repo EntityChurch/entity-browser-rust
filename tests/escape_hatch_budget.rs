@@ -38,7 +38,6 @@ const DIRECT_PEER_CONTEXT_ALLOWED: &[&str] = &[
 /// Files allowed to call `Peers::direct_peer_shared` (Direct-only
 /// `PeerShared`). All primary-bootstrap / engine-startup, `Option`-handled.
 const DIRECT_PEER_SHARED_ALLOWED: &[&str] = &[
-    "src/listener_state.rs",      // listener writer: primary shared state at startup
     "src/app.rs",                 // engine startup + fetch wiring (primary)
     "src/views/shell/model.rs",   // shell native ws-listen test/server path
 ];

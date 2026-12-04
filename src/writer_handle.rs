@@ -3,7 +3,7 @@
 //!
 //! Use this whenever a writer needs to be moved into a spawned future
 //! (event log appends, peer-registry bumps, connection records, etc.).
-//! The handle owns the underlying transport — `Arc<PeerShared>` for
+//! The handle owns the underlying transport — `Arc<PeerContext>` for
 //! Direct mode or `Rc<WorkerProxy>` for Worker mode — so the call
 //! site doesn't need to branch on `Peers` arm or hold a `&Peers`
 //! across `.await`.
@@ -30,7 +30,6 @@
 use std::sync::Arc;
 
 use entity_entity::Entity;
-use entity_peer::PeerShared;
 
 #[cfg(target_arch = "wasm32")]
 use std::rc::Rc;
@@ -39,11 +38,13 @@ use entity_wasm_worker_proxy::{WebTransport, WorkerProxy};
 
 #[derive(Clone)]
 pub enum WriterHandle {
-    /// Direct mode: writes go through `PeerShared::tree::put_async` /
-    /// `::remove_async`, awaited (K-57, `B-167`) through [`write_now`]: the
-    /// binding is visible at the call, as the synchronous write was, and on
-    /// wasm the rest (IndexedDB keeping it) runs spawned. Errors are logged.
-    Direct(Arc<PeerShared>),
+    /// Direct mode: the peer's own `PeerContext`. Tree writes are its
+    /// dispatched `system/tree:put` (`B-178` step 5, `B-165`'s one road), so a
+    /// write is **kept before it is seen**: on IndexedDB it is readable once
+    /// its answer is back, never in the pass that made it
+    /// (`same_pass_probe`). A caller that reads its own write back awaits
+    /// [`Self::put_wait`]. Errors are logged.
+    Direct(Arc<entity_sdk::PeerContext>),
     /// Worker mode: writes spawn a `WorkerProxy::put` (or `::remove`)
     /// fire-and-forget task. The peer_id targets which peer's tree the
     /// write lands in; for app-tier writers this is always the system
@@ -55,43 +56,47 @@ pub enum WriterHandle {
     },
 }
 
+/// [`WriterHandle::put_over`]'s future: `Send` off wasm, so a native flow
+/// spawned on a multi-thread runtime can await it.
+#[cfg(not(target_arch = "wasm32"))]
+pub type OverFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Result<Over, String>> + Send>>;
+#[cfg(target_arch = "wasm32")]
+pub type OverFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Result<Over, String>>>>;
+
+/// [`WriterHandle::put_over`]'s answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Over {
+    /// It landed over what was read.
+    Bound,
+    /// ⛔ The path is no longer what was read. Nothing was written.
+    Moved,
+}
+
 impl WriterHandle {
-    /// Fire-and-forget write at `path`. Direct: the awaited L0
-    /// `tree.put_async` through [`run_local`] (errors and halts logged).
-    /// Worker: spawns `proxy.put` on the local runtime; the consumer-side
-    /// `tree` reflects the value once the worker round-trips a Change event
-    /// back through any covering subscription (~10–20 ms). ⛔ On wasm neither
-    /// arm's write is visible to the code right after this call: a caller
-    /// that needs the value read back first awaits [`Self::put_wait`].
+    /// Fire-and-forget write at `path`. Direct: the dispatched put, spawned;
+    /// its refusal or halt is logged. Worker: spawns `proxy.put` on the local
+    /// runtime; the consumer-side `tree` reflects the value once the worker
+    /// round-trips a Change event back through any covering subscription
+    /// (~10–20 ms). ⛔ On wasm neither arm's write is visible to the code
+    /// right after this call: a caller that needs the value read back first
+    /// awaits [`Self::put_wait`].
     pub fn put(&self, path: String, entity: Entity) {
         match self {
-            WriterHandle::Direct(shared) => {
-                let shared = shared.clone();
-                write_now(async move {
-                    // ⛔ **Unscoped, as the synchronous put it replaces was** — the
-                    // pipeline's awaited `set_async` with no write scope around it,
-                    // so the binding is visible at the call and a same-pass read
-                    // finds it (`seed_write`'s contract; `follow_via`'s amend). The
-                    // scoped `tree.put_async` keeps the write invisible OUTSIDE the
-                    // scope until IndexedDB commits it, and three e2e rows went red
-                    // (2026-11-18 (f)). Visible-before-kept is the old behaviour,
-                    // not a new one; whether it may stay is the operator's and
-                    // arch's to rule (`-18-b`). `put_wait` is the kept write.
-                    let hash = match shared.content_store.put(entity) {
-                        Ok(h) => h,
+            WriterHandle::Direct(ctx) => {
+                let (fut, id) = (ctx.put(path.clone(), entity), fence::begin());
+                run_local(async move {
+                    let kept = match fut.await {
+                        Ok((_, entity_store::WriteOutcome::Committed)) => true,
+                        Ok((_, halted)) => {
+                            tracing::warn!(?halted, path = %path, "writer: direct put landed, a consumer halted");
+                            true
+                        }
                         Err(e) => {
-                            tracing::warn!(error = %e, path = %path, "writer: direct put failed: the entity was not stored");
-                            return;
+                            tracing::warn!(error = %e, path = %path, "writer: direct put refused");
+                            false
                         }
                     };
-                    let cascade = shared.pipeline.set_async(&path, hash, entity_store::EmitContext::default()).await;
-                    match entity_store::WriteOutcome::of(cascade) {
-                        Ok(entity_store::WriteOutcome::Committed) => {}
-                        Ok(halted) => {
-                            tracing::warn!(?halted, path = %path, "writer: direct put landed, a consumer halted");
-                        }
-                        Err(refused) => tracing::warn!(?refused, path = %path, "writer: direct put refused"),
-                    }
+                    fence::end(id, kept);
                 });
             }
             #[cfg(target_arch = "wasm32")]
@@ -106,10 +111,13 @@ impl WriterHandle {
                 let proxy_clone = proxy.clone();
                 let pid = peer_id.clone();
                 let path_for_log = path.clone();
+                let id = fence::begin();
                 wasm_bindgen_futures::spawn_local(async move {
-                    if let Err(err) = proxy_clone.put(pid, path, wire).await {
+                    let result = proxy_clone.put(pid, path, wire).await;
+                    if let Err(err) = &result {
                         tracing::warn!(error = ?err, path = %path_for_log, "writer: worker put failed");
                     }
+                    fence::end(id, result.is_ok());
                 });
             }
         }
@@ -132,8 +140,8 @@ impl WriterHandle {
     /// [`Self::content_put_kept`], which waits for the worker's answer (`B-72`).
     pub fn content_put(&self, entity: Entity) {
         match self {
-            WriterHandle::Direct(shared) => {
-                if let Err(e) = shared.content_store.put(entity) {
+            WriterHandle::Direct(ctx) => {
+                if let Err(e) = ctx.peer_shared().content_store.put(entity) {
                     tracing::warn!(error = %e, "writer: content_put failed");
                 }
             }
@@ -154,7 +162,7 @@ impl WriterHandle {
     /// which the host answers after the put is kept (K-55).
     pub async fn content_put_kept(&self, entity: Entity) -> Result<(), String> {
         match self {
-            WriterHandle::Direct(shared) => shared.content_store.put(entity).map(|_| ()).map_err(|e| e.to_string()),
+            WriterHandle::Direct(ctx) => ctx.peer_shared().content_store.put(entity).map(|_| ()).map_err(|e| e.to_string()),
             #[cfg(target_arch = "wasm32")]
             WriterHandle::Worker { proxy, peer_id } => {
                 let wire = entity_wasm_worker_protocol::WireEntity::try_from(entity)
@@ -214,7 +222,7 @@ impl WriterHandle {
     /// say about it.
     pub fn content_get(&self, hash: &entity_hash::Hash) -> Option<Entity> {
         match self {
-            WriterHandle::Direct(shared) => entity_sdk::body_copy::read_held(&shared.content_store, hash).entity(),
+            WriterHandle::Direct(ctx) => entity_sdk::body_copy::read_held(&ctx.peer_shared().content_store, hash).entity(),
             #[cfg(target_arch = "wasm32")]
             WriterHandle::Worker { .. } => None,
         }
@@ -229,7 +237,7 @@ impl WriterHandle {
     /// over it.
     pub async fn content_load(&self, hash: &entity_hash::Hash) -> entity_store::LoadResult {
         match self {
-            WriterHandle::Direct(shared) => shared.content_store.load(hash).await,
+            WriterHandle::Direct(ctx) => ctx.peer_shared().content_store.load(hash).await,
             #[cfg(target_arch = "wasm32")]
             WriterHandle::Worker { proxy, peer_id } => {
                 match proxy.content_get(peer_id.clone(), (*hash).into()).await {
@@ -267,7 +275,8 @@ impl WriterHandle {
     /// failed) — say *could not be read*, never *absent*.
     pub async fn load_at(&self, path: &str) -> entity_store::LoadResult {
         match self {
-            WriterHandle::Direct(shared) => {
+            WriterHandle::Direct(ctx) => {
+                let shared = ctx.peer_shared();
                 let Some(hash) = shared.location_index.get(path) else {
                     return Ok(None);
                 };
@@ -390,7 +399,7 @@ impl WriterHandle {
     /// [`Self::content_held`] ([`Self::answers_content_sync`]).
     pub fn content_has(&self, hash: &entity_hash::Hash) -> bool {
         match self {
-            WriterHandle::Direct(shared) => shared.content_store.has(hash),
+            WriterHandle::Direct(ctx) => ctx.peer_shared().content_store.has(hash),
             #[cfg(target_arch = "wasm32")]
             WriterHandle::Worker { .. } => false,
         }
@@ -411,8 +420,8 @@ impl WriterHandle {
     /// there is bounded later by kernel GC, not this handle.
     pub fn content_remove(&self, hash: entity_hash::Hash) {
         match self {
-            WriterHandle::Direct(shared) => {
-                let shared = shared.clone();
+            WriterHandle::Direct(ctx) => {
+                let shared = ctx.peer_shared();
                 run_local(async move {
                     let outcome = entity_sdk::content_remove_if_unbound(
                         shared.content_store.as_ref(),
@@ -435,7 +444,7 @@ impl WriterHandle {
     }
 
     /// Awaitable write at `path` — resolves once the write has been
-    /// applied by the owning store (Direct: once `tree.put_async` has kept
+    /// applied by the owning store (Direct: once the dispatched put has kept
     /// it; Worker: after the worker round-trips the put), so a
     /// dispatch created *after* awaiting this observes the value.
     ///
@@ -451,16 +460,9 @@ impl WriterHandle {
         entity: Entity,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>>>> {
         match self {
-            WriterHandle::Direct(shared) => {
-                let shared = shared.clone();
-                Box::pin(async move {
-                    shared
-                        .tree
-                        .put_async(&path, entity)
-                        .await
-                        .map(|_| ())
-                        .map_err(|e| format!("direct put {path}: {e}"))
-                })
+            WriterHandle::Direct(ctx) => {
+                let fut = ctx.put(path.clone(), entity);
+                Box::pin(async move { fut.await.map(|_| ()).map_err(|e| format!("direct put {path}: {e}")) })
             }
             #[cfg(target_arch = "wasm32")]
             WriterHandle::Worker { proxy, peer_id } => {
@@ -479,17 +481,64 @@ impl WriterHandle {
         }
     }
 
+    /// **A write bound to what was read** (`B-178`): it lands only if `path`
+    /// is still bound to `expected`, or is still unbound when `expected` is
+    /// `None` (CAS-create). Anything else answers [`Over::Moved`] and writes
+    /// nothing. Use [`crate::peers::Peers::rewrite`], which re-reads and
+    /// re-applies, rather than calling this directly.
+    ///
+    /// Direct: the dispatched `ctx.put_cas`, whose `expected_hash` the tree
+    /// handler checks under the write (`409` = [`Over::Moved`]). Kept before it
+    /// is seen, as [`Self::put`]. Worker: `proxy.put_cas`.
+    pub fn put_over(
+        &self,
+        path: String,
+        entity: Entity,
+        expected: Option<entity_hash::Hash>,
+    ) -> OverFuture {
+        match self {
+            WriterHandle::Direct(ctx) => {
+                let fut = ctx.put_cas(path.clone(), entity, expected);
+                Box::pin(async move {
+                    match fut.await {
+                        Ok((_, entity_store::WriteOutcome::Committed)) => Ok(Over::Bound),
+                        Ok((_, halted)) => {
+                            tracing::warn!(?halted, path = %path, "writer: bound put landed, a consumer halted");
+                            Ok(Over::Bound)
+                        }
+                        Err(entity_sdk::SdkError::Conflict { .. }) => Ok(Over::Moved),
+                        Err(e) => Err(format!("direct put {path}: {e}")),
+                    }
+                })
+            }
+            #[cfg(target_arch = "wasm32")]
+            WriterHandle::Worker { proxy, peer_id } => {
+                let (proxy, pid) = (proxy.clone(), peer_id.clone());
+                Box::pin(async move {
+                    let wire = entity_wasm_worker_protocol::WireEntity::try_from(entity)
+                        .map_err(|e| format!("WireEntity conversion {path}: {e}"))?;
+                    let expected = entity_wasm_worker_protocol::WireHash::from(expected.unwrap_or_else(entity_hash::Hash::zero));
+                    match proxy.put_cas(pid, path.clone(), wire, expected).await {
+                        Ok(Ok(_)) => Ok(Over::Bound),
+                        Ok(Err(_moved)) => Ok(Over::Moved),
+                        Err(e) => Err(format!("worker put {path}: {e:?}")),
+                    }
+                })
+            }
+        }
+    }
+
     /// Fire-and-forget remove at `path`. Same shape as `put`.
     pub fn remove(&self, path: String) {
         match self {
-            WriterHandle::Direct(shared) => {
-                let shared = shared.clone();
-                // Unscoped, as `put` above and for the same reason.
-                write_now(async move {
-                    let (_, cascade) = shared.pipeline.remove_async(&path, entity_store::EmitContext::default()).await;
-                    if let Err(refused) = entity_store::WriteOutcome::of(cascade) {
-                        tracing::warn!(?refused, path = %path, "writer: direct remove refused");
+            WriterHandle::Direct(ctx) => {
+                let (fut, id) = (ctx.remove(&path), fence::begin());
+                run_local(async move {
+                    let result = fut.await;
+                    if let Err(e) = &result {
+                        tracing::warn!(error = %e, path = %path, "writer: direct remove refused");
                     }
+                    fence::end(id, result.is_ok());
                 });
             }
             #[cfg(target_arch = "wasm32")]
@@ -497,13 +546,143 @@ impl WriterHandle {
                 let proxy_clone = proxy.clone();
                 let pid = peer_id.clone();
                 let path_for_log = path.clone();
+                let id = fence::begin();
                 wasm_bindgen_futures::spawn_local(async move {
-                    if let Err(err) = proxy_clone.remove(pid, path).await {
+                    let result = proxy_clone.remove(pid, path).await;
+                    if let Err(err) = &result {
                         tracing::warn!(error = ?err, path = %path_for_log, "writer: worker remove failed");
                     }
+                    fence::end(id, result.is_ok());
                 });
             }
         }
+    }
+}
+
+/// ⛔ **The writes [`WriterHandle`] has spawned and not yet had answered**
+/// (`B-178` step 5). A Direct write is dispatched and kept before it is seen,
+/// so until its answer a store mark (`save_ack::Written`, `keep`) cannot see
+/// it at all: it has not been polled, and nothing is queued. *Saved* taken
+/// then would be said about a write that has not happened. Every spawned tree
+/// write takes a number here; a mark holds the range taken between its start
+/// and its end, and waits on it ([`settled`]).
+///
+/// Per thread: writes are spawned on the thread that runs the page.
+pub mod fence {
+    use std::cell::RefCell;
+    use std::collections::BTreeSet;
+    use std::task::Waker;
+
+    #[derive(Default)]
+    struct State {
+        next: u64,
+        outstanding: BTreeSet<u64>,
+        /// Failed writes, kept for the marks that may still ask; the oldest
+        /// go first (a mark asks about writes it watched being spawned).
+        failed: BTreeSet<u64>,
+        waiting: Vec<Waker>,
+    }
+
+    const FAILED_KEPT: usize = 1024;
+
+    thread_local! {
+        static STATE: RefCell<State> = RefCell::new(State::default());
+    }
+
+    /// The number the next spawned write will take: a mark's bound.
+    pub fn now() -> u64 {
+        STATE.with(|s| s.borrow().next)
+    }
+
+    /// A spawned write starts. Answer it with [`end`].
+    pub fn begin() -> u64 {
+        STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            let id = s.next;
+            s.next += 1;
+            s.outstanding.insert(id);
+            id
+        })
+    }
+
+    /// Write `id` was answered: `ok` = kept.
+    pub fn end(id: u64, ok: bool) {
+        let waiting = STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            s.outstanding.remove(&id);
+            if !ok {
+                s.failed.insert(id);
+                while s.failed.len() > FAILED_KEPT {
+                    s.failed.pop_first();
+                }
+            }
+            std::mem::take(&mut s.waiting)
+        });
+        waiting.into_iter().for_each(Waker::wake);
+    }
+
+    /// Where the writes numbered `from..to` are.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Range {
+        Answered,
+        InFlight,
+        /// At least one was refused: nothing it carried was kept.
+        Refused,
+    }
+
+    pub fn range(from: u64, to: u64) -> Range {
+        STATE.with(|s| {
+            let s = s.borrow();
+            if s.failed.range(from..to).next().is_some() {
+                Range::Refused
+            } else if s.outstanding.range(from..to).next().is_some() {
+                Range::InFlight
+            } else {
+                Range::Answered
+            }
+        })
+    }
+
+    /// The writes in flight now: what a barrier with no mark waits on.
+    pub fn in_flight() -> Vec<u64> {
+        STATE.with(|s| s.borrow().outstanding.iter().copied().collect())
+    }
+
+    /// Resolves once every write in `ids` has been answered: `false` if one
+    /// was refused.
+    pub async fn all_kept(ids: Vec<u64>) -> bool {
+        std::future::poll_fn(|cx| {
+            STATE.with(|s| {
+                let mut s = s.borrow_mut();
+                if ids.iter().any(|id| s.outstanding.contains(id)) {
+                    s.waiting.push(cx.waker().clone());
+                    std::task::Poll::Pending
+                } else {
+                    std::task::Poll::Ready(!ids.iter().any(|id| s.failed.contains(id)))
+                }
+            })
+        })
+        .await
+    }
+
+    /// Spawn a flow of writes as ONE numbered write: a mark taken after this
+    /// call waits for the whole flow, and `false` from it is a refusal. For an
+    /// order the writes need (write the new binding, THEN remove the old one).
+    pub fn spawn_tracked(flow: impl std::future::Future<Output = bool> + 'static) {
+        let id = begin();
+        super::run_local(async move { end(id, flow.await) });
+    }
+
+    /// Resolves once every write numbered `from..to` has been answered.
+    pub async fn settled(from: u64, to: u64) -> Range {
+        std::future::poll_fn(|cx| match range(from, to) {
+            Range::InFlight => {
+                STATE.with(|s| s.borrow_mut().waiting.push(cx.waker().clone()));
+                std::task::Poll::Pending
+            }
+            done => std::task::Poll::Ready(done),
+        })
+        .await
     }
 }
 
@@ -816,8 +995,9 @@ pub(crate) fn held_now(store: &dyn entity_store::ContentStore, hash: &entity_has
 /// if it is still waiting (IndexedDB keeping the write), the rest is spawned.
 /// Native stores answer at once, so on native it completes here.
 ///
-/// ⚠ For writes whose callers read back in the same pass (`seed_write`, the
-/// writer's `put`). A read-then-act flow wants [`run_local`].
+/// ⚠ Nothing it runs is readable in the same pass on IndexedDB: a dispatched
+/// write is kept before it is seen (`B-178` step 5). A read-then-act flow
+/// wants [`run_local`].
 pub(crate) fn write_now(fut: impl std::future::Future<Output = ()> + 'static) {
     let mut fut = Box::pin(fut);
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
@@ -891,6 +1071,32 @@ pub(crate) mod deferred {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// ⭐ The fence: a range is in flight while any write in it is unanswered,
+    /// and refused if any was refused, which is what keeps a save mark from
+    /// saying *on disk* about a spawned write nobody has polled yet (`B-178`
+    /// step 5). Another range's refusal is not this one's.
+    #[test]
+    fn a_fenced_range_is_in_flight_until_answered_and_refused_if_one_was() {
+        use fence::Range;
+        let from = fence::now();
+        let (a, b) = (fence::begin(), fence::begin());
+        let to = fence::now();
+        assert_eq!(fence::range(from, to), Range::InFlight);
+        fence::end(a, true);
+        assert_eq!(fence::range(from, to), Range::InFlight, "one is still out");
+        let later = fence::begin();
+        fence::end(later, false);
+        fence::end(b, true);
+        assert_eq!(fence::range(from, to), Range::Answered, "a refusal after the range is not its");
+        assert_eq!(fence::range(to, fence::now()), Range::Refused);
+        let pending = fence::begin();
+        let mut waits = Box::pin(fence::all_kept(vec![pending]));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(std::future::Future::poll(waits.as_mut(), &mut cx).is_pending(), "a barrier waits for a write in flight");
+        fence::end(pending, true);
+        assert_eq!(std::future::Future::poll(waits.as_mut(), &mut cx), std::task::Poll::Ready(true));
+    }
     use crate::peers::Peers;
     use entity_ecf::{cbor_map, to_ecf};
 
@@ -1000,10 +1206,11 @@ pub(crate) mod tests {
     fn a_large_entity_for_a_render_is_warmed_not_read_synchronously() {
         let cold = Arc::new(entity_store::testing::ColdBodiesStore::new());
         let (peers, pid) = Peers::new_direct_over_store(cold.clone());
-        let big = Entity::new("app/app-save", vec![7u8; 4096]).unwrap();
+        let big = Entity::new("app/app-save", entity_ecf::to_ecf(&ciborium::Value::Bytes(vec![7u8; 4096]))).unwrap();
         cold.make_cold(big.content_hash);
         let path = format!("/{pid}/app/test/big");
-        peers.seed_write(&pid, &path, big.clone());
+        // Awaited: a seed is kept before it is seen (`B-178` step 5).
+        crate::feed_read::block_on(peers.put_and_wait(&pid, &path, big.clone(), 0)).expect("the fixture is kept");
         let small_path = format!("/{pid}/app/test/small");
         peers.seed_write(&pid, &small_path, make_entity());
 
@@ -1044,7 +1251,8 @@ pub(crate) mod tests {
         data.extend_from_slice(&to_ecf(&ciborium::Value::Bytes(vec![0u8; 64])));
         let record = Entity::new("app/app-save", data).unwrap();
         store.make_unreadable(record.content_hash);
-        peers.seed_write(&pid, format!("/{pid}/app/test/save"), record);
+        // Awaited: a seed is kept before it is seen (`B-178` step 5).
+        crate::feed_read::block_on(peers.put_and_wait(&pid, format!("/{pid}/app/test/save"), record, 0)).expect("the fixture is kept");
 
         let writer = peers.writer_handle_for(&pid).expect("a direct peer has a writer");
         writer.content_remove(blob_h);
@@ -1060,10 +1268,11 @@ pub(crate) mod tests {
     fn a_held_entity_that_cannot_be_read_is_an_error_not_loading_forever() {
         let store = Arc::new(entity_store::testing::ColdBodiesStore::new());
         let (peers, pid) = Peers::new_direct_over_store(store.clone());
-        let big = Entity::new("app/app-save", vec![7u8; 4096]).unwrap();
+        let big = Entity::new("app/app-save", entity_ecf::to_ecf(&ciborium::Value::Bytes(vec![7u8; 4096]))).unwrap();
         store.make_unreadable(big.content_hash);
         let path = format!("/{pid}/app/test/big");
-        peers.seed_write(&pid, &path, big);
+        // Awaited: a seed is kept before it is seen (`B-178` step 5).
+        crate::feed_read::block_on(peers.put_and_wait(&pid, &path, big, 0)).expect("the fixture is kept");
         assert!(peers.has_entity(&pid, &path), "fixture: held");
 
         // B-161: the copy says *unreadable* at once and keeps saying it (it is
@@ -1132,10 +1341,11 @@ pub(crate) mod tests {
     async fn a_body_read_later_is_loading_then_drawn_after_the_generation_advances() {
         let store = Arc::new(WaitsOnceStore::default());
         let (peers, pid) = Peers::new_direct_over_store(store.clone());
-        let body = Entity::new("app/test/read-later", b"b-161: drawn once it lands".to_vec()).unwrap();
+        let body = Entity::new("app/test/read-later", entity_ecf::to_ecf(&ciborium::Value::Bytes(b"b-161: drawn once it lands".to_vec()))).unwrap();
         let path = format!("/{pid}/app/test/read-later");
         store.keep_on_medium(body.content_hash);
-        peers.seed_write(&pid, &path, body.clone());
+        // Awaited: a seed is kept before it is seen (`B-178` step 5).
+        peers.put_and_wait(&pid, &path, body.clone(), 0).await.expect("the fixture is kept");
         assert!(peers.has_entity(&pid, &path), "fixture: held");
 
         let warm = WarmClosures::new();
@@ -1160,10 +1370,11 @@ pub(crate) mod tests {
         use crate::peers::WriteBase;
         let store = Arc::new(WaitsOnceStore::default());
         let (peers, pid) = Peers::new_direct_over_store(store.clone());
-        let body = Entity::new("app/test/write-base", b"b-161: never written over".to_vec()).unwrap();
+        let body = Entity::new("app/test/write-base", entity_ecf::to_ecf(&ciborium::Value::Bytes(b"b-161: never written over".to_vec()))).unwrap();
         let path = format!("/{pid}/app/test/write-base");
         store.keep_on_medium(body.content_hash);
-        peers.seed_write(&pid, &path, body.clone());
+        // Awaited: a seed is kept before it is seen (`B-178` step 5).
+        peers.put_and_wait(&pid, &path, body.clone(), 0).await.expect("the fixture is kept");
 
         assert!(matches!(peers.read_for_write(&pid, &path), WriteBase::NotYet), "held, not read: write nothing");
         for _ in 0..64 {
@@ -1184,10 +1395,11 @@ pub(crate) mod tests {
         let cold = Arc::new(entity_store::testing::ColdBodiesStore::new());
         let (peers, pid) = Peers::new_direct_over_store(cold.clone());
         let writer = peers.writer_handle_for(&pid).unwrap();
-        let big = Entity::new("app/app-save", vec![9u8; 4096]).unwrap();
+        let big = Entity::new("app/app-save", entity_ecf::to_ecf(&ciborium::Value::Bytes(vec![9u8; 4096]))).unwrap();
         cold.make_cold(big.content_hash);
         let (from, to) = (format!("/{pid}/app/test/from"), format!("/{pid}/app/test/to"));
-        peers.seed_write(&pid, &from, big.clone());
+        // Awaited: a seed is kept before it is seen (`B-178` step 5).
+        peers.put_and_wait(&pid, &from, big.clone(), 0).await.expect("the fixture is kept");
         assert_eq!(writer.load_at(&from).await.unwrap().unwrap().data, big.data);
         copy_entity(&writer, from, to.clone(), |c| assert_eq!(c, Copied::Done));
         assert_eq!(peers.entity_hash(&pid, &to), Some(big.content_hash), "copied whole");
@@ -1202,10 +1414,11 @@ pub(crate) mod tests {
         let store = Arc::new(entity_store::testing::ColdBodiesStore::new());
         let (peers, pid) = Peers::new_direct_over_store(store.clone());
         let writer = peers.writer_handle_for(&pid).unwrap();
-        let big = Entity::new("app/app-save", vec![7u8; 4096]).unwrap();
+        let big = Entity::new("app/app-save", entity_ecf::to_ecf(&ciborium::Value::Bytes(vec![7u8; 4096]))).unwrap();
         store.make_unreadable(big.content_hash);
         let (from, to) = (format!("/{pid}/app/test/from"), format!("/{pid}/app/test/to"));
-        peers.seed_write(&pid, &from, big);
+        // Awaited: a seed is kept before it is seen (`B-178` step 5).
+        peers.put_and_wait(&pid, &from, big, 0).await.expect("the fixture is kept");
         assert!(writer.load_at(&from).await.is_err(), "bound and unreadable is an error");
         let said = std::rc::Rc::new(std::cell::Cell::new(None));
         let s = said.clone();
@@ -1215,7 +1428,7 @@ pub(crate) mod tests {
     }
 
     /// Constructing a handle from a Direct `Peers` returns the
-    /// Direct variant wired to the primary peer's PeerShared.
+    /// Direct variant wired to the primary peer's PeerContext.
     #[test]
     fn direct_writer_handle_is_constructed() {
         let peers = Peers::new_direct();

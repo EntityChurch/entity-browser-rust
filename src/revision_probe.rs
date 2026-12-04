@@ -723,8 +723,19 @@ pub async fn run_one(peers: &Peers, peer_id: &str, prefix_form: PrefixForm) -> P
             ExecuteOptions::default(),
         )
         .await;
-    peers.dispatch_remove(peer_id, path);
-    peers.dispatch_remove(peer_id, outside);
+    // ⛔ Awaited: the next form writes these same paths, and a remove is kept
+    // before it is seen (`B-178` step 5). Fire-and-forget, it landed in the
+    // middle of the absolute form's writes and that form never fired.
+    match peers.dispatch_handle(peer_id) {
+        Some(handle) => {
+            for p in [path, outside] {
+                if let Err(e) = handle.remove(p).await {
+                    report.notes.push(format!("teardown remove failed: {e}"));
+                }
+            }
+        }
+        None => report.notes.push("teardown: no dispatch handle; probe entities left".into()),
+    }
     report.notes.push("config deleted, probe entities removed".into());
     report
 }

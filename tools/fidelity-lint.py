@@ -73,7 +73,11 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 BASELINE = ROOT / "tools" / "fidelity-lint-baseline.txt"
 
-WRITES = ("seed_write", "dispatch_write", "seed_content", "put_and_wait", "content_put", ".put(")
+# `.rewrite(` is `Peers::rewrite` (`B-178`), the bound write over a read: its
+# closure decodes what is there and re-encodes it, so it is a write, and every
+# read-modify-write moves onto it. Without it here this gate went blind the
+# commit the first site moved, and read the blindness as a retired row.
+WRITES = ("seed_write", "dispatch_write", "seed_content", "put_and_wait", "content_put", ".put(", ".rewrite(")
 
 
 def product_only(text: str) -> str:

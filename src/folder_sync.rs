@@ -1604,7 +1604,7 @@ mod two_peer_tests {
         let mut reconcile = crate::share::ShareSync::new(&owner, &pid_a);
         crate::share::publish_share(&writer_a, &pid_a, &share).expect("share encodes");
         for _ in 0..4 {
-            if reconcile.sync_awaited(&owner).await.iter().any(|(k, _)| *k == crate::share::policy_key_for(&pid_b)) {
+            if reconcile.sync_awaited(&owner).await.wrote.iter().any(|(k, _)| *k == crate::share::policy_key_for(&pid_b)) {
                 break;
             }
             crate::dispatch_handle::delay_ms(20).await;

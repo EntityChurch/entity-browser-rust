@@ -4074,8 +4074,10 @@ fn resolve_publish_source(
 /// ([`crate::views::content_site::ensure_demo_site`]) plus a second
 /// `entity-info` site that cross-links into it. Shared by the publish
 /// command and the `emit_live_tree_demo` test so both seed identically.
-/// Uses the arm-aware [`Peers::seed_write`] router (Direct → sync L0 put, so
-/// the same-pass read in [`read::read_all_sites`] sees it).
+/// Uses the arm-aware [`Peers::seed_write`] router. ⚠ The same-pass read in
+/// [`read::read_all_sites`] sees it because this runs on a native store, which
+/// answers a dispatched write in its first poll; a browser would not
+/// (`B-178` step 5: kept before seen).
 pub fn seed_demo_site_set(peers: &Peers, peer_id: &str) {
     crate::views::content_site::ensure_demo_site(peers, peer_id);
 

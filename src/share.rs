@@ -30,14 +30,18 @@
 //!
 //! - [`publish_share`] / [`withdraw_share`] write (or drop) the manifest. That
 //!   is all they do, which is why they are callable from a spawned ingest task.
-//! - [`ShareSync`] watches the shares prefix and re-authors the
-//!   `system/capability` policy entries the *complete* current set implies.
+//! - [`ShareSync`] watches the shares prefix and runs [`reconcile_pass`]: it
+//!   re-authors the `system/capability` policy entries the *complete* current
+//!   set implies, and for anything withdrawn **revokes the tokens already
+//!   issued** under it — narrowing an entry alone ends nothing for a peer
+//!   already connected (`B-164`).
 //!
-//! Authoring needs the whole set (the union rule, [`policy_entries`]) and on
-//! the Worker arm a tree read is a cache mirror seeded **asynchronously**. A
-//! write-at-publish would race that seeding, author a union computed from a
-//! partial read, and never correct itself. A reconcile is idempotent and
-//! converges: each seed event re-dirties the watch, the next pass sees more.
+//! Authoring needs the whole set (the union rule, [`policy_entries`]), and a
+//! withdrawal needs to know what was authored before — so the pass reads the
+//! shares **by dispatch** (never the Worker mirror, which can list nothing
+//! before its snapshot lands) and keeps what it authored in a **ledger in the
+//! tree**, never in a field. A crash at any point is finished by the next
+//! boot's pass.
 //!
 //! ⭐⭐ **ENFORCEMENT IS ON, ON BOTH ARMS, AND THESE GRANTS ARE NO LONGER INERT.**
 //! What stood here — *"enforcement is still off … do not read a `Peer` audience
@@ -1498,8 +1502,8 @@ pub fn policy_entries(
 /// entry is a ceiling of *nothing at all*, which is the safe direction.
 ///
 /// **Nothing supplies a baseline today, and that is measured rather than
-/// assumed:** `share::author_policy` is the only writer of any policy entry on
-/// our own peer (`backend_auth` writes to a *backend* peer, keyed by that
+/// assumed:** the reconcile ([`reconcile_pass`]) is the only writer of any
+/// policy entry on our own peer (`backend_auth` writes to a *backend* peer, keyed by that
 /// peer's id, never `default`). A deployment that grows a second writer must
 /// thread its intent through here — this is the seam, and the alternative
 /// (reading the live entry back before replacing it) is a sync read of a cache
@@ -1765,20 +1769,9 @@ pub fn read_own_shares(peers: &crate::peers::Peers, peer_id: &str) -> Vec<Share>
     read_own_shares_settled_or_not(peers, peer_id).0
 }
 
-/// [`read_own_shares`], or `None` while **any** share is held and not read yet
-/// (`B-161`). ⛔ Anything that AUTHORS from the share set asks this: a share
-/// left out of the set is a grant the policy no longer carries, so authoring
-/// from a partial set **revokes** the shares that had not loaded. Since core
-/// step 5 (e) every share body is cold after a boot, so the first pass is
-/// partial whenever more than one share exists.
-pub fn read_own_shares_settled(peers: &crate::peers::Peers, peer_id: &str) -> Option<Vec<Share>> {
-    match read_own_shares_settled_or_not(peers, peer_id) {
-        (shares, true) => Some(shares),
-        (_, false) => None,
-    }
-}
-
-/// The share set, and whether every share in the listing was read.
+/// The share set from the mirror: a share held and not read yet is left out
+/// (`B-161`), so this is for render, never for authoring — [`reconcile_pass`]
+/// reads by dispatch.
 fn read_own_shares_settled_or_not(peers: &crate::peers::Peers, peer_id: &str) -> (Vec<Share>, bool) {
     let prefix = crate::app_paths::shares_prefix(crate::app_paths::APP_ID, peer_id);
     let mut settled = true;
@@ -1826,7 +1819,9 @@ fn read_own_shares_settled_or_not(peers: &crate::peers::Peers, peer_id: &str) ->
 }
 
 /// Publish a share: write its manifest. **That is all it does** — the grant is
-/// authored by [`ShareSync`]'s reconcile, which the manifest write dirties.
+/// authored by [`ShareSync`]'s reconcile, which the manifest write dirties. A
+/// surface says *shared* on [`change_status`], read from the tree, not on this
+/// (`B-176` item 4).
 ///
 /// The split is deliberate and it is what makes this callable from a spawned
 /// ingest task. Authoring needs `&Peers` and the *complete* share set; a write
@@ -1846,9 +1841,15 @@ pub fn publish_share(
 }
 
 /// Withdraw a share: drop its manifest. As with [`publish_share`], the policy
-/// half is the reconcile's — the removal dirties the same prefix, the next pass
-/// recomputes the union without this share, and a key whose last share just
-/// went writes empty (which is what revocation consists of).
+/// half is the reconcile's — the removal dirties the same prefix, and the next
+/// pass ([`reconcile_pass`]) narrows the entry AND revokes every token already
+/// issued that carries what was withdrawn (`B-164`). Narrowing alone would not
+/// be a withdrawal: a connected grantee's token lives [`SHARE_TOKEN_TTL_MS`].
+///
+/// ⛔ **This returns when the row is written, which is not when the withdrawal
+/// is done**: the revoke lands with the next pass. A surface says what
+/// [`WithdrawalNotice::claim`] permits over [`change_status`] (`B-176` item 4),
+/// never on this call's return.
 ///
 /// Withdrawal removes the *name* and, once the reconcile lands, the *grant*. It
 /// does not unpublish the bytes: content is hash-addressed and `handle_get`
@@ -1867,300 +1868,782 @@ pub fn withdraw_share(
     ));
 }
 
-/// EXECUTE `system/capability:configure` on **our own** peer for each affected
-/// key. Fire-and-forget per key: a failed policy write is logged loudly and
-/// leaves the previous entry in place, which is the safe direction (the old
-/// entry is never wider than what we already published).
+// ---------------------------------------------------------------------------
+// The reconcile — policy authoring AND withdrawal, driven by the shares watch
+// ---------------------------------------------------------------------------
+//
+// ⛔⛔ `B-164`. A withdrawal used to be *drop the row; the next pass writes the
+// entry empty*. That ended nothing for a peer already connected: the token it
+// was handed at the handshake lives the entry's `ttl_ms` (an hour,
+// [`SHARE_TOKEN_TTL_MS`]), and narrowing an entry does not touch a token
+// already issued. And the pass that would have written the entry empty knew
+// which keys to write from a Rust field that started empty at every boot, so a
+// withdrawal followed by a reload before the next pass left the grant standing
+// with no end at all.
+//
+// So a withdrawal is two operations, and the reconcile now does both — and
+// keeps what it is doing **in the tree**, never in a field:
+//
+// 1. **The ledger** — one record per policy key it authored, at
+//    [`crate::app_paths::share_policy_ledger_path`]: the grants it wrote, and
+//    the grants it is withdrawing and has not yet seen revoked. Written
+//    `settled: false` **before** the `configure`, rewritten `settled: true`
+//    only after every revoke answered. A crash at any point leaves a record the
+//    next boot's pass finishes.
+// 2. **The revoke** — every issued token of that key's grantee carrying
+//    withdrawn authority ([`entity_sdk::capability::carries_withdrawn_authority`])
+//    gets `system/capability:revoke`. A token none of whose grants were
+//    withdrawn is not touched; one that also carried a kept grant is revoked
+//    whole, and the holder's `connect:renew` mints what policy gives now.
+//
+// ⛔ **Every read in a pass is a DISPATCHED read**, not the mirror. On the
+// Worker arm the mirror can list nothing before its snapshot lands (`B-177`):
+// a pass that read the shares from it would conclude every share was withdrawn
+// and revoke every grantee's token. A dispatched `system/tree:get` is the store
+// on both arms, and a cold body is awaited rather than skipped (`B-161`'s
+// partial set cannot happen). The watch is only the trigger.
+
+/// Entity type of a ledger record. App-local: the convention specifies no path
+/// and no record for this, and nobody else reads it.
+pub const SHARE_POLICY_LEDGER_TYPE: &str = "app/entity-browser/share-policy";
+
+/// What the reconcile authored for one policy key, and what it is withdrawing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LedgerRecord {
+    pub key: String,
+    /// The grants the entry was last written as — or is being written as,
+    /// while `settled` is false.
+    pub grants: Vec<GrantEntry>,
+    /// Grants withdrawn from this key whose tokens are not yet all revoked.
+    pub withdrawing: Vec<GrantEntry>,
+    /// `true` once the entry is written AND every revoke answered.
+    pub settled: bool,
+    /// Why the last attempt at this key did not complete, while `settled` is
+    /// false. A fact in the tree, so every surface (and a reload) reads the
+    /// same failure ([`key_status`]). Absent in records written before it.
+    pub last_error: Option<String>,
+}
+
+fn grants_value(grants: &[GrantEntry]) -> Result<Value, String> {
+    grants
+        .iter()
+        .map(entity_capability::encode_grant_entry)
+        .collect::<Result<Vec<_>, _>>()
+        .map(Value::Array)
+        .map_err(|e| format!("grant encoding failed: {e}"))
+}
+
+fn decode_grants(v: Option<&Value>, field: &str) -> Result<Vec<GrantEntry>, String> {
+    let Some(Value::Array(items)) = v else {
+        return Err(format!("ledger: `{field}` is not an array"));
+    };
+    items
+        .iter()
+        .map(|g| entity_capability::decode_grant_entry(g).map_err(|e| format!("ledger: `{field}`: {e}")))
+        .collect()
+}
+
+/// The ledger record as an entity.
+pub fn ledger_entity(rec: &LedgerRecord) -> Result<Entity, String> {
+    let mut fields = vec![
+        (text("grants"), grants_value(&rec.grants)?),
+        (text("key"), text(&rec.key)),
+    ];
+    if let Some(why) = &rec.last_error {
+        fields.push((text("last_error"), text(why)));
+    }
+    fields.push((text("settled"), Value::Bool(rec.settled)));
+    fields.push((text("withdrawing"), grants_value(&rec.withdrawing)?));
+    let data = to_ecf(&Value::Map(fields));
+    Entity::new(SHARE_POLICY_LEDGER_TYPE, data).map_err(|e| e.to_string())
+}
+
+/// ⛔ Strict: a record that does not decode is `Err`. The pass then refuses to
+/// act on that key — its grants are a fact it cannot establish (`D27`).
+pub fn decode_ledger(entity: &Entity) -> Result<LedgerRecord, String> {
+    if entity.entity_type != SHARE_POLICY_LEDGER_TYPE {
+        return Err(format!("ledger: not a ledger record: {}", entity.entity_type));
+    }
+    let v: Value = ciborium::from_reader(entity.data.as_slice()).map_err(|e| format!("ledger: {e}"))?;
+    let Value::Map(map) = v else {
+        return Err("ledger: not a map".into());
+    };
+    let field = |k: &str| map.iter().find(|(key, _)| key.as_text() == Some(k)).map(|(_, v)| v);
+    let key = field("key").and_then(Value::as_text).ok_or("ledger: no `key`")?.to_string();
+    let settled = field("settled").and_then(Value::as_bool).ok_or("ledger: no `settled`")?;
+    Ok(LedgerRecord {
+        key,
+        grants: decode_grants(field("grants"), "grants")?,
+        withdrawing: decode_grants(field("withdrawing"), "withdrawing")?,
+        settled,
+        last_error: match field("last_error") {
+            None => None,
+            Some(v) => Some(v.as_text().ok_or("ledger: `last_error` is not text")?.to_string()),
+        },
+    })
+}
+
+/// Grant identity for set arithmetic: the canonical encoding. Both sides were
+/// built by this module's constructors, so equal grants encode equal.
+fn grant_id(g: &GrantEntry) -> Vec<u8> {
+    entity_capability::encode_grant_entry(g).map(|v| to_ecf(&v)).unwrap_or_default()
+}
+
+/// `a` minus `b`, keeping `a`'s order and dropping duplicates.
+fn grants_minus(a: &[GrantEntry], b: &[GrantEntry]) -> Vec<GrantEntry> {
+    let drop: std::collections::BTreeSet<Vec<u8>> = b.iter().map(grant_id).collect();
+    let mut seen = std::collections::BTreeSet::new();
+    a.iter()
+        .filter(|g| {
+            let id = grant_id(g);
+            !drop.contains(&id) && seen.insert(id)
+        })
+        .cloned()
+        .collect()
+}
+
+fn same_grants(a: &[GrantEntry], b: &[GrantEntry]) -> bool {
+    let ids = |g: &[GrantEntry]| g.iter().map(grant_id).collect::<std::collections::BTreeSet<_>>();
+    ids(a) == ids(b)
+}
+
+/// One key a pass has to bring to its intended state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeyStep {
+    pub key: String,
+    /// What the entry is written as.
+    pub write: Vec<GrantEntry>,
+    /// What was withdrawn from it and must be revoked from issued tokens.
+    pub withdrawn: Vec<GrantEntry>,
+}
+
+/// The policy keys a pass visits: the live ones **and every key in the
+/// ledger** — the ledger is what replaced the in-memory "authored last time"
+/// set, so a key whose last share was withdrawn before a reload is still found.
 ///
-/// ## ⛔⛔ Who calls this — and the correction, because a stale sentence here
-/// cost a whole session
+/// **Stated bound:** an entry with neither a share nor a ledger record is not
+/// visited, so a grant left in one is not withdrawn. Only a pre-`B-164` dev
+/// profile can hold one (no release before the ledger wrote a share policy
+/// entry); visiting every entry under `system/capability/policy/` would make
+/// this pass the author of entries other hosts write, which is not ours to take.
+pub fn plan_keys(shares: &[Share], ledger: &std::collections::BTreeMap<String, LedgerRecord>) -> Vec<String> {
+    let mut keys: std::collections::BTreeSet<String> =
+        shares.iter().flat_map(|s| policy_keys(&s.audience)).collect();
+    keys.extend(ledger.keys().cloned());
+    keys.into_iter().collect()
+}
+
+/// ⭐ **The pure half of a pass**: given the complete share set, the ledger and
+/// the kernel's entry for each of [`plan_keys`] as read now, which keys need
+/// work, and what each is written as and withdraws.
 ///
-/// **This is called in production, every frame, by [`ShareSync::sync`]**, which
-/// `app.rs` holds for the app's lifetime (`app.rs`'s `share_sync` field, and
-/// the call in the update pass). It has been since the SHARE work landed.
+/// **What is withdrawn is what the write removes from the entry** — the entry
+/// as read immediately before it, with the ledger's `grants` and `withdrawing`
+/// (stopping proposal Amendment 1, `SHARE-12`). The ledger alone is not enough:
+/// a grant in the entry with no record of being written (a record lost, an
+/// entry another host wrote) is replaced by `configure` all the same, and a
+/// token carrying it would keep reading (`BR-20d-1`). A key needs work when its
+/// entry or its record differs from what the shares ask, when something is
+/// withdrawn from it, or when its record is not settled (a pass that a crash or
+/// a failure interrupted).
 ///
-/// ⚠ **The paragraph that used to be here said the opposite** — *"reachable
-/// only from tests today"* — and it was already false when it was written: the
-/// reconcile that discharges it is forty lines further down this same file.
-/// `peers.rs` then quoted it, `B-101` was opened on it, and a session spent its
-/// planning on *"nothing in this product authors a capability."* What the
-/// product actually lacked was narrower and entirely elsewhere: **which acts
-/// publish a share** (an offer list did not name the prefix the listing reads —
-/// `B-102`; a conversation published nothing at all), plus the fact that the
-/// *measurement* of the write landing has never been taken in a browser. ⇒
-/// `AP89`: **a doc comment is an enforcement point with no compiler** — when a
-/// deferral is discharged, the sentence that recorded it is part of the diff.
-///
-/// ## What the shape is, and why it is a reconcile
-///
-/// Wiring this to the offer path as a publish-time one-shot was attempted and
-/// **reverted**: the union rule needs the **complete** share set, and
-/// [`read_own_shares`] on the Worker arm reads a cache mirror seeded only for
-/// subscribed prefixes — **asynchronously**. A one-shot write would author a
-/// union computed from a partial read and never correct itself: exactly the
-/// last-write-wins bug the union exists to prevent, one layer up.
-///
-/// So authoring is a **watch-driven reconcile** ([`ShareSync`]) holding an
-/// app-lifetime [`crate::window_watch::WindowWatch`] on the shares prefix (the
-/// `user_themes::UserThemes` precedent). Idempotent, converges as the mirror
-/// seeds, self-heals a partial read instead of freezing one.
-///
-/// ⚠ **Natively this still writes nothing** — see [`spawn_policy_write`]'s
-/// native arm. A caller with an executor wants [`ShareSync::sync_awaited`],
-/// which is how the gates measure the real path instead of hand-authoring one.
-fn author_policy(
-    peers: &crate::peers::Peers,
-    peer_id: &str,
+/// `established` is whether every share row was read and decoded. When it is
+/// not, a step that WITHDRAWS anything is dropped (`D27`: an actor that cannot
+/// establish a fact does not act on it — a row it could not read may be the
+/// share that still grants this), and a step that only grants proceeds. A key
+/// whose **entry** is not established gets no step at all: writing over grants
+/// the pass cannot see removes them without revoking them.
+pub fn plan_steps(
     shares: &[Share],
-    keys: &[String],
+    owner: &str,
+    ledger: &std::collections::BTreeMap<String, LedgerRecord>,
+    entries: &std::collections::BTreeMap<String, Fact<Vec<GrantEntry>>>,
+    established: bool,
     request_baseline: &[GrantEntry],
-) {
-    for (key, grants) in policy_writes_for(shares, peer_id, keys, request_baseline) {
-        let params = match build_configure_params(&key, &grants) {
-            Ok(p) => p,
-            Err(e) => {
-                tracing::warn!(key = %key, error = %e, "share policy: encode failed");
-                continue;
+) -> Vec<KeyStep> {
+    let keys = plan_keys(shares, ledger);
+    let writes = policy_writes_for(shares, owner, &keys, request_baseline);
+    writes
+        .into_iter()
+        .filter_map(|(key, write)| {
+            let entry: &[GrantEntry] = match entries.get(&key) {
+                Some(Fact::Here(g)) => g,
+                Some(Fact::Absent) => &[],
+                Some(Fact::Loading) | None => return None,
+            };
+            let rec = ledger.get(&key);
+            let mut had = entry.to_vec();
+            had.extend(rec.map(|r| r.grants.clone()).unwrap_or_default());
+            had.extend(rec.map(|r| r.withdrawing.clone()).unwrap_or_default());
+            let withdrawn = grants_minus(&had, &write);
+            let needs = !same_grants(entry, &write)
+                || !withdrawn.is_empty()
+                || rec.is_some_and(|r| !r.settled || !same_grants(&r.grants, &write));
+            if !needs || (!established && !withdrawn.is_empty()) {
+                return None;
             }
-        };
-        let fut = peers.execute(
-            peer_id,
-            "system/capability".to_string(),
-            "configure".to_string(),
-            params,
-            Default::default(),
-        );
-        let key_for_log = key.clone();
-        let n = grants.len();
-        crate::share::spawn_policy_write(fut, key_for_log, n);
+            Some(KeyStep { key, write, withdrawn })
+        })
+        .collect()
+}
+
+/// What one pass did, for its log line and for a gate's `sync_awaited`. A
+/// surface reads [`change_status`] instead: the tree holds what a pass did.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PassOutcome {
+    /// `(key, configure status)` for every entry written.
+    pub wrote: Vec<(String, u32)>,
+    /// `(key, tokens revoked)` for every key whose withdrawal completed.
+    pub revoked: Vec<(String, usize)>,
+    /// `(key, why)` for every step that did not complete; its ledger record
+    /// stays unsettled and the next pass resumes it.
+    pub failed: Vec<(String, String)>,
+    /// A share row was unreadable or undecodable, so no withdrawal was acted on.
+    pub unestablished: bool,
+}
+
+impl PassOutcome {
+    /// Every step completed and nothing was held back.
+    pub fn settled(&self) -> bool {
+        self.failed.is_empty() && !self.unestablished
+    }
+
+}
+
+// ---------------------------------------------------------------------------
+// Status — what a surface may say, read from the tree (B-176 item 4)
+// ---------------------------------------------------------------------------
+//
+// `DESIGN-2026-11-20-f-SHARE-STATUS-IS-READ-FROM-THE-TREE-…`. Three facts, all
+// in the tree, so the answer is the same on every surface and after a reload:
+// the share rows (the person's intent), the ledger record per policy key (what
+// the pass is writing and withdrawing, and its last failure), and the kernel's
+// own policy entry at `system/capability/policy/{key}`. Nothing here runs a
+// pass — `ShareSync` is the only runner — so a surface never races it.
+
+/// One stored fact, as a status reads it. `Loading` is *could not look yet*
+/// (a cold body, an unseeded mirror, an unreadable record) — never absence.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Fact<T> {
+    Here(T),
+    Absent,
+    Loading,
+}
+
+/// Where one policy key is, against what the shares ask of it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum KeyStatus {
+    /// A fact it rests on is not read yet.
+    Loading,
+    /// The entry is not yet what the shares ask for. `failed`: the last attempt's error.
+    NotChangedYet { failed: Option<String> },
+    /// The entry is written; tokens carrying withdrawn grants are not all revoked.
+    Revoking { failed: Option<String> },
+    /// The entry is written and nothing is outstanding.
+    Settled,
+}
+
+/// ⭐ **The pure status of one key.** `shares` is the complete share set (a
+/// caller that could not establish it passes nothing and says `Loading`).
+pub fn key_status(
+    key: &str,
+    shares: &[Share],
+    owner: &str,
+    ledger: &Fact<LedgerRecord>,
+    entry: &Fact<Vec<GrantEntry>>,
+) -> KeyStatus {
+    if matches!(ledger, Fact::Loading) || matches!(entry, Fact::Loading) {
+        return KeyStatus::Loading;
+    }
+    let rec = match ledger {
+        Fact::Here(r) => Some(r),
+        _ => None,
+    };
+    let entry: &[GrantEntry] = match entry {
+        Fact::Here(g) => g,
+        _ => &[],
+    };
+    let failed = rec.and_then(|r| r.last_error.clone());
+    let want = policy_writes_for(shares, owner, &[key.to_string()], &[])
+        .into_iter()
+        .next()
+        .map(|(_, g)| g)
+        .unwrap_or_default();
+    // The kernel's entry is the fact; the ledger only says what is outstanding.
+    if !same_grants(entry, &want) {
+        return KeyStatus::NotChangedYet { failed };
+    }
+    let ledger_map = rec.map(|r| (key.to_string(), r.clone())).into_iter().collect();
+    let entry_map = [(key.to_string(), Fact::Here(entry.to_vec()))].into_iter().collect();
+    match plan_steps(shares, owner, &ledger_map, &entry_map, true, &[]).into_iter().find(|s| s.key == key) {
+        Some(step) if !step.withdrawn.is_empty() => KeyStatus::Revoking { failed },
+        _ => KeyStatus::Settled,
     }
 }
 
-/// Spawn the configure future on whichever executor this target has. Split out
-/// so the arm-specific spawn is in one place rather than at every call site.
-#[cfg(target_arch = "wasm32")]
-fn spawn_policy_write(
-    fut: std::pin::Pin<Box<dyn std::future::Future<Output = Result<entity_handler::HandlerResult, String>>>>,
-    key: String,
-    grants: usize,
-) {
-    wasm_bindgen_futures::spawn_local(async move {
-        match fut.await {
-            Ok(r) if r.status < 300 => {
-                tracing::debug!(key = %key, grants, "share policy: authored")
-            }
-            Ok(r) => tracing::warn!(key = %key, status = r.status, "share policy: refused"),
-            Err(e) => tracing::warn!(key = %key, error = %e, "share policy: failed"),
+/// ⭐ **A withdrawal's outcome as a typed value** (stopping-a-share proposal
+/// §3.2; field names are `entity-workbench-go`'s `ShareWithdrawalNotice`, so
+/// the two hosts' notices line up for `SHARE-6` / `SHARE-11`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct WithdrawalNotice {
+    /// The member's entry no longer carries the withdrawn grants: no new token.
+    pub policy_written: bool,
+    /// Every token carrying a withdrawn grant has been revoked, and answered.
+    pub delivered_capability_revoked: bool,
+    /// Always `false` here: under core -K a `request` token is recorded, and
+    /// the withdrawal revokes it with the rest. Kept for the shared shape.
+    pub request_minted_outstanding: bool,
+    /// An `app/share/publication`: withdrawal UNLISTS (§2.5), it does not retract.
+    pub publication: bool,
+    /// The last failure, while not complete.
+    pub failed: Option<String>,
+}
+
+impl WithdrawalNotice {
+    /// Over every key the withdrawal touched. `None`: a fact is not read yet.
+    pub fn of(statuses: &[KeyStatus], publication: bool) -> Option<Self> {
+        if statuses.contains(&KeyStatus::Loading) {
+            return None;
         }
-    });
+        let failed = statuses.iter().find_map(|s| match s {
+            KeyStatus::NotChangedYet { failed } | KeyStatus::Revoking { failed } => failed.clone(),
+            _ => None,
+        });
+        Some(Self {
+            policy_written: statuses.iter().all(|s| matches!(s, KeyStatus::Revoking { .. } | KeyStatus::Settled)),
+            delivered_capability_revoked: statuses.iter().all(|s| *s == KeyStatus::Settled),
+            request_minted_outstanding: false,
+            publication,
+            failed,
+        })
+    }
+
+    /// Done: nothing more will change what may be said.
+    pub fn complete(&self) -> bool {
+        self.policy_written && self.delivered_capability_revoked
+    }
+
+    /// ⛔ **The strongest sentence the convention permits**, shown verbatim; a
+    /// surface never composes its own. *Access ended* only once every revoke
+    /// has been answered; until then, at most *no new access* (§3.1).
+    pub fn claim(&self, name: &str) -> String {
+        use crate::i18n::t;
+        match (self.policy_written, self.delivered_capability_revoked, &self.failed) {
+            (true, true, _) if self.publication => t("share.unlisted", &[("name", name)]),
+            (true, true, _) => t("share.access_ended", &[("name", name)]),
+            (true, false, Some(why)) => t("share.no_new_access_failed", &[("name", name), ("why", why)]),
+            (true, false, None) => t("share.no_new_access", &[("name", name)]),
+            (false, _, Some(why)) => t("share.not_applied", &[("name", name), ("why", why)]),
+            (false, _, None) => t("share.applying", &[("name", name)]),
+        }
+    }
 }
 
-/// Native counterpart — a **no-op, and that is a stated coverage boundary, not
-/// an oversight.** `EntityApp` is wasm-only; natively there is no frame loop to
-/// spawn onto, so dropping the future here is the honest thing to do rather
-/// than block a test thread on a peer that may not exist.
-///
-/// What this costs: the native suite covers the **pure** half — which keys get
-/// written, which grants each carries, and that a withdrawal writes an empty
-/// entry — and does **not** cover the EXECUTE itself landing on our own
-/// `system/capability`. That half wants an e2e assertion reading
-/// `system/capability/policy/*` back after a share, and it does not exist yet.
-/// Do not read the green native tests as evidence the policy write happens.
-#[cfg(not(target_arch = "wasm32"))]
-fn spawn_policy_write(
-    fut: std::pin::Pin<Box<dyn std::future::Future<Output = Result<entity_handler::HandlerResult, String>> + Send>>,
-    key: String,
-    grants: usize,
-) {
-    let _ = (fut, key, grants);
+/// The status of each of `keys`, read from the tree. `row` is the share row
+/// the surface changed: read first, because on the Worker arm a mirror that
+/// has not seeded lists no shares at all, and a status built on that empty
+/// list would say *access ended* before anything happened (`B-177`).
+pub fn change_status(peers: &crate::peers::Peers, owner: &str, row: &str, keys: &[String]) -> Vec<KeyStatus> {
+    use entity_sdk::body_copy::HeldRead;
+    let loading = || keys.iter().map(|_| KeyStatus::Loading).collect();
+    if matches!(peers.entity_read(owner, row), HeldRead::Loading | HeldRead::Unreadable) {
+        return loading();
+    }
+    let (shares, established) = read_own_shares_settled_or_not(peers, owner);
+    if !established {
+        return loading();
+    }
+    let fact = |path: &str| match peers.entity_read(owner, path) {
+        HeldRead::Ready(e) => Fact::Here(e),
+        HeldRead::NotHeld => Fact::Absent,
+        HeldRead::Loading | HeldRead::Unreadable => Fact::Loading,
+    };
+    fn decoded<T>(f: Fact<Entity>, decode: impl Fn(&Entity) -> Result<T, String>) -> Fact<T> {
+        match f {
+            Fact::Here(e) => decode(&e).map(Fact::Here).unwrap_or_else(|why| {
+                tracing::warn!(error = %why, "share status: a record does not decode; not read as absent");
+                Fact::Loading
+            }),
+            Fact::Absent => Fact::Absent,
+            Fact::Loading => Fact::Loading,
+        }
+    }
+    keys.iter()
+        .map(|key| {
+            let ledger = decoded(
+                fact(&crate::app_paths::share_policy_ledger_path(crate::app_paths::APP_ID, owner, key)),
+                decode_ledger,
+            );
+            let entry = decoded(fact(&policy_entry_path(owner, key)), decode_policy_entry_grants);
+            key_status(key, &shares, owner, &ledger, &entry)
+        })
+        .collect()
 }
 
-// ---------------------------------------------------------------------------
-// The reconcile — policy authoring driven by the shares-prefix watch
-// ---------------------------------------------------------------------------
-
-/// Which policy keys a reconcile pass must write: every key that has shares
-/// **now**, plus every key we authored **last time** that no longer does.
-///
-/// The second half is the whole point. A key whose last share was withdrawn
-/// disappears from the live set, and if the pass only wrote live keys the old
-/// entry would survive — still granting access to a thing that is no longer
-/// shared. It has to be written empty, and only the previous pass knows it
-/// existed.
-///
-/// Sorted and deduped, so a pass is deterministic and diffable in a log.
-pub fn keys_to_author(
-    live: &std::collections::BTreeSet<String>,
-    previously_authored: &std::collections::BTreeSet<String>,
-) -> Vec<String> {
-    live.union(previously_authored).cloned().collect()
+/// What a surface following a share change must subscribe, beside the shares
+/// prefix it already watches: the ledger and the kernel's policy entries.
+pub fn status_watch_prefixes(owner: &str) -> [String; 2] {
+    [
+        crate::app_paths::share_policy_ledger_prefix(crate::app_paths::APP_ID, owner),
+        format!("/{owner}/system/capability/policy/"),
+    ]
 }
 
-/// App-held sync state: the shares-prefix watch plus the keys the last pass
-/// authored. One instance for the app lifetime (its subscription lives as long
-/// as it does — D9: that lifetime is the design, not a leak).
-///
-/// **Why a reconcile and not a write at publish time.** Authoring the policy
-/// needs the *complete* share set (the union rule), and on the Worker arm a
-/// tree read is a cache mirror seeded only for subscribed prefixes — seeded
-/// **asynchronously**. A one-shot write at publish would race the seeding,
-/// author a union computed from a partial read, and never correct itself. A
-/// reconcile driven by the watch is idempotent and converges: each seed event
-/// re-dirties, the next pass sees more, and the final pass sees everything.
-/// This is the `user_themes::UserThemes` shape, for the same substrate reason.
+/// The kernel's policy entry for `key` on `owner` (core §6.2 `configure`).
+pub fn policy_entry_path(owner: &str, key: &str) -> String {
+    format!("/{owner}/system/capability/policy/{key}")
+}
+
+/// The grants of a kernel policy entry (`{peer_pattern, grants}`), through
+/// the kernel's own grant decoder. Strict: a body that is not one is `Err`.
+pub fn decode_policy_entry_grants(entity: &Entity) -> Result<Vec<GrantEntry>, String> {
+    let v: Value = ciborium::from_reader(entity.data.as_slice()).map_err(|e| format!("policy entry: {e}"))?;
+    let Value::Map(map) = v else {
+        return Err("policy entry: not a map".into());
+    };
+    decode_grants(map.iter().find(|(k, _)| k.as_text() == Some("grants")).map(|(_, v)| v), "grants")
+}
+
+/// `system/tree:get` on our own peer, by dispatch. `Ok(None)` is a 404.
+async fn get_local(
+    dispatch: &crate::dispatch_handle::DispatchHandle,
+    path: &str,
+) -> Result<Option<Entity>, String> {
+    let r = dispatch
+        .execute(
+            "system/tree".into(),
+            "get".into(),
+            crate::remote_read::empty_params(),
+            crate::remote_read::resource_opts(path),
+        )
+        .await?;
+    match r.status {
+        200..=299 => Ok(Some(r.result)),
+        404 => Ok(None),
+        s => Err(format!("get {path}: status {s}")),
+    }
+}
+
+/// Every entity bound directly under `prefix` on our own peer, by dispatch:
+/// the listing (strict — [`entity_sdk::decode_tree_listing`]), then each body.
+/// `Err` if any read fails; a child unbound since the listing is skipped.
+async fn read_prefix(
+    dispatch: &crate::dispatch_handle::DispatchHandle,
+    prefix: &str,
+) -> Result<Vec<(String, Entity)>, String> {
+    let Some(listing) = get_local(dispatch, prefix).await? else {
+        return Ok(Vec::new());
+    };
+    let entries = entity_sdk::decode_tree_listing(&listing).map_err(|e| format!("{prefix}: {e}"))?;
+    let mut out = Vec::new();
+    for entry in entries.into_iter().filter(|e| e.hash.is_some()) {
+        let path = format!("{prefix}{}", entry.name);
+        if let Some(entity) = get_local(dispatch, &path).await? {
+            out.push((path, entity));
+        }
+    }
+    Ok(out)
+}
+
+/// The complete share set by dispatch, and whether every row was established.
+async fn read_shares_awaited(
+    dispatch: &crate::dispatch_handle::DispatchHandle,
+    owner: &str,
+) -> Result<(Vec<Share>, bool), String> {
+    let prefix = crate::app_paths::shares_prefix(crate::app_paths::APP_ID, owner);
+    let mut established = true;
+    let mut shares = Vec::new();
+    for (path, entity) in read_prefix(dispatch, &prefix).await? {
+        match decode_share(&entity, owner) {
+            Ok(s) => shares.push(s),
+            // Not a share at all (an old build's `app/share/manifest`): it never
+            // contributed a grant, so leaving it out withdraws nothing.
+            Err(ShareDecodeError::NotAShare { .. }) => {}
+            Err(e) => {
+                tracing::warn!(path = %path, error = %e, "share policy: a share row is unreadable; withdrawing nothing");
+                established = false;
+            }
+        }
+    }
+    Ok((shares, established))
+}
+
+async fn read_ledger_awaited(
+    dispatch: &crate::dispatch_handle::DispatchHandle,
+    owner: &str,
+) -> Result<std::collections::BTreeMap<String, LedgerRecord>, String> {
+    let prefix = crate::app_paths::share_policy_ledger_prefix(crate::app_paths::APP_ID, owner);
+    let mut out = std::collections::BTreeMap::new();
+    for (path, entity) in read_prefix(dispatch, &prefix).await? {
+        let rec = decode_ledger(&entity).map_err(|e| format!("{path}: {e}"))?;
+        out.insert(rec.key.clone(), rec);
+    }
+    Ok(out)
+}
+
+/// The kernel's entry for each key, by dispatch, read immediately before the
+/// pass plans — what a write would remove is read from here (`BR-20d-1`). An
+/// entry that cannot be read or decoded is `Loading`, and its key gets no step.
+async fn read_entries_awaited(
+    dispatch: &crate::dispatch_handle::DispatchHandle,
+    owner: &str,
+    keys: &[String],
+) -> std::collections::BTreeMap<String, Fact<Vec<GrantEntry>>> {
+    let mut out = std::collections::BTreeMap::new();
+    for key in keys {
+        let fact = match get_local(dispatch, &policy_entry_path(owner, key)).await {
+            Ok(None) => Fact::Absent,
+            Ok(Some(e)) => decode_policy_entry_grants(&e).map(Fact::Here).unwrap_or_else(|why| {
+                tracing::warn!(key = %key, error = %why, "share policy: an entry does not decode; not writing over it");
+                Fact::Loading
+            }),
+            Err(why) => {
+                tracing::warn!(key = %key, error = %why, "share policy: an entry is unreadable; not writing over it");
+                Fact::Loading
+            }
+        };
+        out.insert(key.clone(), fact);
+    }
+    out
+}
+
+/// Does a token issued to `grantee` belong to policy key `key`? The kernel
+/// keys an entry by `hex(identity_hash)`, which is `grantee.to_hex()`; the
+/// fallback entry covers anyone. A key that is not in hex form (a PeerID that
+/// does not derive locally) cannot be mapped, so it matches every grantee and
+/// the withdrawal rule alone decides.
+fn token_is_under_key(token: &entity_capability::CapabilityToken, key: &str) -> bool {
+    let hex_form = !key.is_empty() && key.bytes().all(|b| b.is_ascii_hexdigit());
+    key == POLICY_FALLBACK_SEGMENT || !hex_form || token.grantee.to_hex() == key
+}
+
+/// Revoke every live issued token under `key` that carries `withdrawn`
+/// authority `kept` does not give. The count revoked, or the first failure.
+async fn revoke_withdrawn(
+    dispatch: &crate::dispatch_handle::DispatchHandle,
+    owner: &str,
+    key: &str,
+    withdrawn: &[GrantEntry],
+    kept: &[GrantEntry],
+) -> Result<usize, String> {
+    let now = now_epoch_ms();
+    let mut revoked = 0;
+    // ⛔ `revoke` checks the caller's own grant against the marker it writes
+    // (§6.8 row 1), and a local dispatch's principal is `opts.capability` alone:
+    // present the owner capability or every revoke is a `403`. Read by dispatch,
+    // so it is the same on both arms. The owner acting as itself — an
+    // owner-road use (`B-165`'s census).
+    let owner_cap = get_local(dispatch, &entity_sdk::capability::owner_capability_path(owner))
+        .await?
+        .ok_or("the owner capability is not bound; nothing can be revoked")?;
+    let as_owner = || entity_handler::ExecuteOptions { capability: Some(owner_cap.clone()), ..Default::default() };
+    for (path, entity) in read_prefix(dispatch, &entity_sdk::capability::issued_prefix(owner)).await? {
+        let token = entity_capability::CapabilityToken::from_entity(&entity)
+            .map_err(|e| format!("{path}: not a token we can judge: {e}"))?;
+        if !entity_sdk::capability::is_live_root(&token, now)
+            || !token_is_under_key(&token, key)
+            || !entity_sdk::capability::carries_withdrawn_authority(&token, withdrawn, kept, owner)
+        {
+            continue;
+        }
+        let params = entity_sdk::capability::revoke_params(&entity.content_hash, Some("share withdrawn"))
+            .map_err(|e| e.to_string())?;
+        let r = dispatch
+            .execute("system/capability".into(), "revoke".into(), params, as_owner())
+            .await?;
+        if r.status >= 300 {
+            return Err(format!("revoke {}: status {}", entity.content_hash, r.status));
+        }
+        revoked += 1;
+    }
+    Ok(revoked)
+}
+
+/// Bring one key to its intended state: ledger (unsettled) → entry → revokes →
+/// ledger (settled, or gone if the key grants nothing). Each step is
+/// idempotent, so resuming from any of them is the same as running it whole.
+async fn apply_step(
+    dispatch: &crate::dispatch_handle::DispatchHandle,
+    owner: &str,
+    step: &KeyStep,
+    last_error: Option<String>,
+) -> Result<(u32, usize), String> {
+    let path = crate::app_paths::share_policy_ledger_path(crate::app_paths::APP_ID, owner, &step.key);
+    // A retry keeps the last failure until it succeeds, so a surface does not
+    // flicker between *retrying* and *changing* on every attempt.
+    let pending = LedgerRecord {
+        key: step.key.clone(),
+        grants: step.write.clone(),
+        withdrawing: step.withdrawn.clone(),
+        settled: false,
+        last_error,
+    };
+    dispatch.put(path.clone(), ledger_entity(&pending)?).await?;
+
+    let params = build_configure_params(&step.key, &step.write)?;
+    let r = dispatch
+        .execute("system/capability".into(), "configure".into(), params, Default::default())
+        .await?;
+    if r.status >= 300 {
+        return Err(format!("configure: status {}", r.status));
+    }
+
+    let revoked = if step.withdrawn.is_empty() {
+        0
+    } else {
+        revoke_withdrawn(dispatch, owner, &step.key, &step.withdrawn, &step.write).await?
+    };
+
+    if step.write.is_empty() {
+        dispatch.remove(path).await?;
+    } else {
+        let settled = LedgerRecord { withdrawing: Vec::new(), settled: true, last_error: None, ..pending };
+        dispatch.put(path, ledger_entity(&settled)?).await?;
+    }
+    Ok((r.status, revoked))
+}
+
+/// ⭐ **One reconcile pass**, awaited: read the shares and the ledger, plan,
+/// and apply each step. `Err` only if the pass could not read what it plans
+/// from; a step that fails is in [`PassOutcome::failed`] and does not stop the
+/// others.
+pub async fn reconcile_pass(
+    dispatch: &crate::dispatch_handle::DispatchHandle,
+    owner: &str,
+) -> Result<PassOutcome, String> {
+    let (shares, established) = read_shares_awaited(dispatch, owner).await?;
+    let ledger = read_ledger_awaited(dispatch, owner).await?;
+    let entries = read_entries_awaited(dispatch, owner, &plan_keys(&shares, &ledger)).await;
+    let steps = plan_steps(&shares, owner, &ledger, &entries, established, &[]);
+    let mut out = PassOutcome { unestablished: !established, ..Default::default() };
+    if !steps.is_empty() {
+        tracing::debug!(peer = %owner, shares = shares.len(), keys = ?steps.iter().map(|s| &s.key).collect::<Vec<_>>(), "share policy: reconciling");
+    }
+    for step in &steps {
+        let last_error = ledger.get(&step.key).and_then(|r| r.last_error.clone());
+        match apply_step(dispatch, owner, step, last_error.clone()).await {
+            Ok((status, revoked)) => {
+                out.wrote.push((step.key.clone(), status));
+                if !step.withdrawn.is_empty() {
+                    out.revoked.push((step.key.clone(), revoked));
+                }
+            }
+            Err(e) => {
+                tracing::warn!(key = %step.key, error = %e, "share policy: a step did not complete; it resumes on the next pass");
+                // The failure goes in the tree, where every surface reads it.
+                // Written only when it changed: a ledger write wakes the pass.
+                if last_error.as_deref() != Some(e.as_str()) {
+                    let rec = LedgerRecord {
+                        key: step.key.clone(),
+                        grants: step.write.clone(),
+                        withdrawing: step.withdrawn.clone(),
+                        settled: false,
+                        last_error: Some(e.clone()),
+                    };
+                    let path = crate::app_paths::share_policy_ledger_path(crate::app_paths::APP_ID, owner, &step.key);
+                    match ledger_entity(&rec) {
+                        Ok(entity) => {
+                            if let Err(w) = dispatch.put(path, entity).await {
+                                tracing::warn!(key = %step.key, error = %w, "share policy: the failure could not be recorded");
+                            }
+                        }
+                        Err(w) => tracing::warn!(key = %step.key, error = %w, "share policy: the failure could not be encoded"),
+                    }
+                }
+                out.failed.push((step.key.clone(), e));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// App-held reconcile: the watch that triggers a pass, and whether one is
+/// running. One instance for the app lifetime (D9: that lifetime is the
+/// design, not a leak). **It holds no memory of what it authored** — that is
+/// the ledger, in the tree (`B-164`).
 ///
 /// **Scope, stated:** one peer — the one whose shares this app publishes. A
-/// second local peer publishing its own shares would need its own watch, and
-/// nothing does that today; when something does, this becomes a per-peer sweep
-/// like `sync_peer_engines` rather than a second call site.
+/// second local peer publishing its own shares would need its own instance.
 pub struct ShareSync {
     watch: crate::window_watch::WindowWatch,
     peer_id: String,
-    /// Keys the previous pass wrote. Reconcile bookkeeping, not app state —
-    /// losing it costs one redundant (idempotent) write, never a stale grant,
-    /// because a fresh instance authors every live key anyway.
-    authored: std::collections::BTreeSet<String>,
+    /// A pass is in flight; the frame loop does not start a second one.
+    running: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl ShareSync {
-    /// Subscribe the shares prefix. The watch starts dirty, so the first
-    /// [`sync`](Self::sync) performs the boot pass.
+    /// Subscribe the shares prefix and the ledger. The watch starts dirty, so
+    /// the first [`sync`](Self::sync) performs the boot pass — which is what
+    /// finishes a withdrawal a crash interrupted.
     pub fn new(peers: &crate::peers::Peers, peer_id: &str) -> Self {
         let mut watch = crate::window_watch::WindowWatch::new();
-        peers.watch_prefix(
-            &mut watch,
-            peer_id,
-            crate::app_paths::shares_prefix(crate::app_paths::APP_ID, peer_id),
-        );
+        let app = crate::app_paths::APP_ID;
+        peers.watch_prefix(&mut watch, peer_id, crate::app_paths::shares_prefix(app, peer_id));
+        peers.watch_prefix(&mut watch, peer_id, crate::app_paths::share_policy_ledger_prefix(app, peer_id));
         Self {
             watch,
             peer_id: peer_id.to_string(),
-            authored: std::collections::BTreeSet::new(),
+            running: Default::default(),
         }
     }
 
-    /// The pure half of a pass: *is it dirty, and what does it have to write?*
-    ///
-    /// Split out so [`sync`](Self::sync) and [`sync_awaited`](Self::sync_awaited)
-    /// cannot disagree about **which keys** a pass touches — the one thing in
-    /// here it would be expensive to have two spellings of. `None` means
-    /// nothing to do; the dirty flag is consumed either way, which is the
-    /// take-dirty contract.
-    fn plan(
-        &mut self,
-        peers: &crate::peers::Peers,
-    ) -> Option<(Vec<Share>, Vec<String>, std::collections::BTreeSet<String>)> {
-        if !self.watch.take_dirty() {
-            return None;
-        }
-        // ⛔ B-161: never author from a partial set — it would revoke the
-        // shares that had not loaded. Stay dirty; the next pass finds them read.
-        let Some(shares) = read_own_shares_settled(peers, &self.peer_id) else {
-            tracing::debug!(peer = %self.peer_id, "share policy: a share is not read yet; not authoring");
-            self.watch.mark_dirty();
-            return None;
-        };
-        let live: std::collections::BTreeSet<String> = shares
-            .iter()
-            .flat_map(|s| policy_keys(&s.audience))
-            .collect();
-        let keys = keys_to_author(&live, &self.authored);
-        if keys.is_empty() {
-            return None;
-        }
-        tracing::debug!(
-            peer = %self.peer_id,
-            shares = shares.len(),
-            keys = ?keys,
-            "share policy: reconciling"
-        );
-        Some((shares, keys, live))
-    }
-
-    /// Re-author the policy from the tree, if the shares prefix changed since
-    /// the last call. Cheap no-op (one atomic check) otherwise.
-    ///
-    /// **The baseline is empty, and that is a measured statement rather than a
-    /// placeholder.** §2.5's `[SHOULD]` says a `default` entry must be the
-    /// union of the publication's read grants with what the deployment already
-    /// intends to allow at `request`. On our own peer nothing else writes a
-    /// policy entry — [`author_policy`] is the only writer, and `backend_auth`
-    /// writes to a *backend* peer keyed by that peer's id — so there is no
-    /// other intent to union in. `union_request_baseline` is the seam if a
-    /// second writer ever appears.
+    /// The frame loop's call: if the shares or the ledger changed and no pass
+    /// is running, spawn one. Cheap otherwise. A pass that did not settle is
+    /// retried after a pause, so a transient failure does not leave a
+    /// withdrawal half done until the next change.
+    #[cfg(target_arch = "wasm32")]
     pub fn sync(&mut self, peers: &crate::peers::Peers) {
-        let Some((shares, keys, live)) = self.plan(peers) else {
+        use std::sync::atomic::Ordering;
+        if self.running.load(Ordering::Acquire) || !self.watch.take_dirty() {
+            return;
+        }
+        let Some(dispatch) = peers.dispatch_handle(&self.peer_id) else {
+            self.watch.mark_dirty();
             return;
         };
-        author_policy(peers, &self.peer_id, &shares, &keys, &[]);
-        self.authored = live;
-    }
-
-    /// ⭐ **The awaited twin — and it exists so a gate measures the product's
-    /// own path instead of a hand-rolled copy of it.**
-    ///
-    /// [`sync`](Self::sync) spawns its `configure` dispatches, and on a native
-    /// target the spawn is a documented **no-op** ([`spawn_policy_write`]), so
-    /// the native suite could observe which keys a pass *chose* and never
-    /// whether the write *landed*. Every cross-peer gate therefore authored its
-    /// own policy with its own `Share` — which proves the reader works against
-    /// a grant the product may not produce, the exact failure
-    /// `feed_peer::share_feed_with`'s note warns about.
-    ///
-    /// This awaits each write and returns `(key, status)` per entry, so a gate
-    /// can assert the authoring happened **and** was accepted. Same `plan`, so
-    /// it can never drift from the frame-loop pass.
-    ///
-    /// ⚠ **Not for the frame loop** — `DispatchHandle`'s rule: an awaited flow
-    /// belongs in a spawned task or a test, never in a render pass.
-    ///
-    /// ⛔⛔ **AND ONE PASS IS NOT ENOUGH AFTER A WRITE — on BOTH arms**
-    /// (measured 2026-11-10 in a browser, `crate::share_probe`). A pass called
-    /// immediately after `publish_share` / `withdraw_share` can see a **clean**
-    /// watch and write nothing:
-    ///
-    /// - **Worker:** the boot pass consumes the dirty flag before the cache
-    ///   mirror has seeded, and the seed event re-dirties it — which is the
-    ///   convergence this whole design rests on, observed for the first time
-    ///   (`pass 1 wrote nothing` → `pass 2 wrote [(default, 200)]`).
-    /// - ⭐ **Direct, which nobody predicted:** `WriterHandle::put`/`remove`
-    ///   there is a synchronous in-process `tree.put`, but the **subscription
-    ///   notification that marks the watch dirty is delivered by the engine's
-    ///   broadcast loop** — so the same lateness appears, and it did on the
-    ///   *revocation* half of the probe's run.
-    ///
-    /// ⇒ **the frame loop IS the mechanism**, and it is free there. A non-frame
-    /// caller must *wait and call again* — and should report how many passes it
-    /// took, because "it wrote nothing" and "there was nothing to write" are
-    /// different answers.
-    pub async fn sync_awaited(&mut self, peers: &crate::peers::Peers) -> Vec<(String, u32)> {
-        let Some((shares, keys, live)) = self.plan(peers) else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        for (key, grants) in policy_writes_for(&shares, &self.peer_id, &keys, &[]) {
-            let params = match build_configure_params(&key, &grants) {
-                Ok(p) => p,
+        self.running.store(true, Ordering::Release);
+        let (running, again, owner) = (self.running.clone(), self.watch.flag(), self.peer_id.clone());
+        wasm_bindgen_futures::spawn_local(async move {
+            let settled = match reconcile_pass(&dispatch, &owner).await {
+                Ok(o) => {
+                    tracing::debug!(wrote = ?o.wrote, revoked = ?o.revoked, failed = ?o.failed, "share policy: pass");
+                    o.settled()
+                }
                 Err(e) => {
-                    tracing::warn!(key = %key, error = %e, "share policy: encode failed");
-                    continue;
+                    tracing::warn!(error = %e, "share policy: the pass could not read what it plans from");
+                    false
                 }
             };
-            let status = peers
-                .execute(
-                    &self.peer_id,
-                    "system/capability".to_string(),
-                    "configure".to_string(),
-                    params,
-                    Default::default(),
-                )
-                .await
-                .map(|r| r.status)
-                .unwrap_or(0);
-            out.push((key, status));
-        }
-        self.authored = live;
-        out
+            if !settled {
+                crate::dispatch_handle::delay_ms(5_000).await;
+                again.mark();
+            }
+            running.store(false, Ordering::Release);
+        });
+    }
+
+    /// Native: there is no frame loop to spawn onto (`EntityApp` is wasm-only).
+    /// A caller with an executor runs [`sync_awaited`](Self::sync_awaited).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn sync(&mut self, _peers: &crate::peers::Peers) {}
+
+    /// ⭐ **The awaited pass**, for a spawned flow or a gate: the product's own
+    /// path, so a gate measures what ships instead of a hand-rolled policy.
+    /// Runs a pass whether or not the watch is dirty, and consumes the flag.
+    ///
+    /// ⚠ **Not for the frame loop** — `DispatchHandle`'s rule.
+    pub async fn sync_awaited(&mut self, peers: &crate::peers::Peers) -> PassOutcome {
+        let _ = self.watch.take_dirty();
+        let Some(dispatch) = peers.dispatch_handle(&self.peer_id) else {
+            return PassOutcome {
+                failed: vec![(String::new(), "no dispatch handle for our own peer".into())],
+                ..Default::default()
+            };
+        };
+        reconcile_pass(&dispatch, &self.peer_id).await.unwrap_or_else(|e| PassOutcome {
+            failed: vec![(String::new(), e)],
+            ..Default::default()
+        })
     }
 }
 
@@ -2171,13 +2654,19 @@ mod tests {
     /// ⛔⛔ `B-161`: the reconcile never authors from a partial share set. Two
     /// shares, one held and not read yet (every share after a boot, since core
     /// step 5 (e)): authoring then would leave the unread one's grant out of
-    /// the policy — a revocation nobody asked for. The first pass authors
-    /// nothing and stays dirty; once the body lands the pass sees both.
+    /// the policy — a revocation nobody asked for. The pass reads by dispatch,
+    /// which AWAITS the cold body, so the entry it writes carries both.
+    ///
+    /// Falsify: read the share set from the mirror (`read_own_shares`); the
+    /// entry carries one share's grants.
     #[tokio::test]
     async fn the_policy_is_never_authored_from_a_share_set_still_being_read() {
         let store = std::sync::Arc::new(crate::writer_handle::tests::WaitsOnceStore::default());
         let (peers, pid) = crate::peers::Peers::new_direct_over_store(store.clone());
-        let reader = "2KReaderOfTheSecondShareB161xxxxxxxxxxxxxxxxx";
+        // A real PeerID: the pass dispatches `configure`, which refuses a key
+        // that is not one.
+        let reader = entity_crypto::Keypair::generate().peer_id().to_string();
+        let reader = reader.as_str();
         let member = || vec![AudienceMember::direct(reader, 1)];
         let read = Share::folder(&pid, "b161-read", "Read at once", member(), 1);
         let cold = Share::folder(&pid, "b161-cold", "Still on disk", member(), 2);
@@ -2186,21 +2675,19 @@ mod tests {
         store.keep_on_medium(cold_entity.content_hash);
         peers.seed_write(&pid, &path_of(&read), share_entity(&read).unwrap());
         peers.seed_write(&pid, &path_of(&cold), cold_entity);
-        let _ = read_own_shares(&peers, &pid); // the render's read: warms `read`
-        let mut sync = ShareSync::new(&peers, &pid);
+        assert_eq!(read_own_shares(&peers, &pid).len(), 1, "fixture: the mirror's read leaves the cold share out");
 
-        assert!(read_own_shares_settled(&peers, &pid).is_none(), "fixture: one share is not read yet");
-        assert!(sync.plan(&peers).is_none(), "a partial set authors nothing");
-        // Wait for THIS read, not the process-wide generation: another test's
-        // read can advance that first.
-        for _ in 0..64 {
-            if read_own_shares_settled(&peers, &pid).is_some() {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-        let (shares, _, _) = sync.plan(&peers).expect("still dirty, and now settled");
-        assert_eq!(shares.len(), 2, "both shares are in the set the policy is authored from");
+        let outcome = ShareSync::new(&peers, &pid).sync_awaited(&peers).await;
+        assert!(outcome.settled(), "{outcome:?}");
+        let key = policy_key_for(reader);
+        let dispatch = peers.dispatch_handle(&pid).unwrap();
+        let ledger = read_ledger_awaited(&dispatch, &pid).await.unwrap();
+        let want = policy_writes_for(&[read, cold], &pid, std::slice::from_ref(&key), &[]);
+        assert!(
+            same_grants(&ledger[&key].grants, &want[0].1),
+            "the entry was authored from a partial set: {:?}",
+            ledger[&key].grants.len()
+        );
     }
 
     const CREATED: u64 = 1_760_000_000_000;
@@ -2735,11 +3222,9 @@ mod tests {
         // a share entity still drives. An undecodable row contributes NO key,
         // so it cannot widen anyone's access — the fail-closed direction.
         //
-        // STATED BOUND, not a claim of cleanliness: a policy entry an old build
-        // already authored is not swept by this, because `ShareSync::authored`
-        // starts empty each session and only rewrites keys it has seen. That is
-        // unchanged by this commit and it is inert under `debug_open_grants`,
-        // which is the posture — do not read it as a live grant.
+        // STATED BOUND, not a claim of cleanliness: the reconcile sweeps only
+        // keys its ledger names (`B-164`), so an entry a build before the ledger
+        // authored, whose last share went with no pass after it, is not swept.
         assert!(
             decode_share(&pre_0b_manifest(), ME).is_err(),
             "precondition: the old row does not decode"
@@ -3375,41 +3860,261 @@ mod tests {
         );
     }
 
-    fn keyset(items: &[&str]) -> std::collections::BTreeSet<String> {
-        items.iter().map(|s| s.to_string()).collect()
+    fn ledger_of(recs: Vec<LedgerRecord>) -> std::collections::BTreeMap<String, LedgerRecord> {
+        recs.into_iter().map(|r| (r.key.clone(), r)).collect()
+    }
+
+    fn settled(key: &str, grants: Vec<GrantEntry>) -> LedgerRecord {
+        LedgerRecord { key: key.into(), grants, withdrawing: Vec::new(), settled: true, last_error: None }
+    }
+
+    /// The kernel's entries as the ledger last wrote them: a recorded key holds
+    /// its record's `grants`, every other key is unbound.
+    fn as_written(
+        shares: &[Share],
+        ledger: &std::collections::BTreeMap<String, LedgerRecord>,
+    ) -> std::collections::BTreeMap<String, Fact<Vec<GrantEntry>>> {
+        plan_keys(shares, ledger)
+            .into_iter()
+            .map(|k| {
+                let f = ledger.get(&k).map(|r| Fact::Here(r.grants.clone())).unwrap_or(Fact::Absent);
+                (k, f)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_grant_in_the_entry_with_no_record_of_writing_it_is_still_revoked() {
+        // SHARE-12 / BR-20d-1: the ledger records the site grant for ALICE's
+        // key; the entry also carries a file grant nobody recorded (a record
+        // overwritten, a grant another host wrote). Her share is withdrawn.
+        // Writing the entry empty removes BOTH, so both are revoked — from the
+        // ledger alone only the recorded one was.
+        let site = site_share();
+        let file = Share { audience: site.audience.clone(), ..file_share() };
+        let key = policy_keys(&site.audience).remove(0);
+        let recorded = entry_for(std::slice::from_ref(&site), &key);
+        let in_entry = entry_for(&[site, file], &key);
+        let ledger = ledger_of(vec![settled(&key, recorded.clone())]);
+        let entries = [(key.clone(), Fact::Here(in_entry.clone()))].into_iter().collect();
+        let steps = plan_steps(&[], ME, &ledger, &entries, true, &[]);
+        assert_eq!(steps.len(), 1);
+        assert!(steps[0].write.is_empty());
+        assert!(same_grants(&steps[0].withdrawn, &in_entry), "every grant the write removes");
+        assert!(in_entry.len() > recorded.len(), "the fixture has an unrecorded grant");
+    }
+
+    #[test]
+    fn narrowing_an_entry_with_no_ledger_record_revokes_what_it_removes() {
+        // Two shares to ALICE in the entry, no record at all; one share left.
+        // The write keeps one and removes the other — and the removed one is
+        // withdrawn, read from the entry (before the fix: withdrawn was empty,
+        // and the status then said *access ended*).
+        let site = site_share();
+        let file = Share { audience: site.audience.clone(), ..file_share() };
+        let key = policy_keys(&site.audience).remove(0);
+        let both = entry_for(&[site.clone(), file.clone()], &key);
+        let keep = entry_for(std::slice::from_ref(&site), &key);
+        let entries = [(key.clone(), Fact::Here(both.clone()))].into_iter().collect();
+        let steps = plan_steps(std::slice::from_ref(&site), ME, &Default::default(), &entries, true, &[]);
+        assert_eq!(steps.len(), 1);
+        assert!(same_grants(&steps[0].write, &keep));
+        assert!(same_grants(&steps[0].withdrawn, &grants_minus(&both, &keep)));
+        assert!(!steps[0].withdrawn.is_empty(), "the removed share's grants are withdrawn");
+    }
+
+    #[test]
+    fn an_entry_that_cannot_be_read_is_not_written_over() {
+        // Writing over grants the pass cannot see removes them unrevoked, so a
+        // key whose entry is not established waits — even a step that only grants.
+        let alice = site_share();
+        let key = policy_keys(&alice.audience).remove(0);
+        for fact in [Fact::Loading, Fact::Here(Vec::new())] {
+            let loading = matches!(fact, Fact::Loading);
+            let entries = [(key.clone(), fact)].into_iter().collect();
+            let steps = plan_steps(std::slice::from_ref(&alice), ME, &Default::default(), &entries, true, &[]);
+            assert_eq!(steps.is_empty(), loading, "loading waits; a read empty entry is written");
+        }
+        let none = plan_steps(std::slice::from_ref(&alice), ME, &Default::default(), &Default::default(), true, &[]);
+        assert!(none.is_empty(), "a key the pass did not read is not written");
+    }
+
+    /// The entry a set of shares implies for `key`.
+    fn entry_for(shares: &[Share], key: &str) -> Vec<GrantEntry> {
+        policy_writes_for(shares, ME, &[key.to_string()], &[]).remove(0).1
     }
 
     #[test]
     fn a_reconcile_pass_rewrites_a_key_whose_last_share_was_withdrawn() {
-        // Pass 1 authored `ALICE`; pass 2 has no shares for her. The key must
-        // still be written (empty ⇒ revoked). If the pass only wrote live keys,
-        // ALICE would keep the grant forever.
-        let live = keyset(&["default"]);
-        let previously = keyset(&["ALICE", "default"]);
-        assert_eq!(
-            keys_to_author(&live, &previously),
-            vec!["ALICE".to_string(), "default".to_string()]
-        );
+        // The ledger says ALICE was granted the site; the share set no longer
+        // names her. The key must be written empty AND what she had withdrawn —
+        // and this holds after a reload, because the ledger is in the tree.
+        let alice = site_share();
+        let key = policy_keys(&alice.audience).remove(0);
+        let had = entry_for(std::slice::from_ref(&alice), &key);
+        let steps = { let l = ledger_of(vec![settled(&key, had.clone())]); plan_steps(&[], ME, &l, &as_written(&[], &l), true, &[]) };
+        assert_eq!(steps, vec![KeyStep { key, write: Vec::new(), withdrawn: had }]);
     }
 
     #[test]
     fn a_first_pass_authors_every_live_key_with_no_history() {
-        let live = keyset(&["ALICE", "default"]);
-        let previously = std::collections::BTreeSet::new();
-        assert_eq!(
-            keys_to_author(&live, &previously),
-            vec!["ALICE".to_string(), "default".to_string()],
-            "losing the bookkeeping must never lose a grant"
+        let shares = [file_share(), site_share()];
+        let steps = plan_steps(&shares, ME, &Default::default(), &as_written(&shares, &Default::default()), true, &[]);
+        let keys: Vec<&str> = steps.iter().map(|s| s.key.as_str()).collect();
+        let mut want: Vec<String> = shares.iter().flat_map(|s| policy_keys(&s.audience)).collect();
+        want.sort();
+        assert_eq!(keys, want, "losing the ledger must never lose a grant");
+        assert!(steps.iter().all(|s| s.withdrawn.is_empty()), "with no history nothing is withdrawn");
+    }
+
+    #[test]
+    fn a_quiet_pass_writes_nothing() {
+        assert!(plan_steps(&[], ME, &Default::default(), &Default::default(), true, &[]).is_empty(), "no shares, no ledger");
+        let alice = site_share();
+        let key = policy_keys(&alice.audience).remove(0);
+        let ledger = ledger_of(vec![settled(&key, entry_for(std::slice::from_ref(&alice), &key))]);
+        assert!(
+            plan_steps(std::slice::from_ref(&alice), ME, &ledger, &as_written(std::slice::from_ref(&alice), &ledger), true, &[]).is_empty(),
+            "a settled record that matches the share set needs no traffic"
         );
     }
 
     #[test]
-    fn a_quiet_pass_with_nothing_ever_authored_writes_nothing() {
-        let empty = std::collections::BTreeSet::new();
-        assert!(
-            keys_to_author(&empty, &empty).is_empty(),
-            "no shares and no history ⇒ no policy traffic at all"
+    fn an_interrupted_step_is_resumed_even_when_its_grants_already_match() {
+        // A crash after the ledger write and before the revokes answered: the
+        // grants match, the record is not settled, and the withdrawal it
+        // carries is still owed.
+        let alice = site_share();
+        let key = policy_keys(&alice.audience).remove(0);
+        let gone = entry_for(&[file_share()], POLICY_FALLBACK_SEGMENT);
+        let rec = LedgerRecord { key: key.clone(), grants: Vec::new(), withdrawing: gone.clone(), settled: false, last_error: None };
+        let steps = { let l = ledger_of(vec![rec]); plan_steps(&[], ME, &l, &as_written(&[], &l), true, &[]) };
+        assert_eq!(steps, vec![KeyStep { key, write: Vec::new(), withdrawn: gone }]);
+    }
+
+    #[test]
+    fn a_share_set_not_established_withdraws_nothing_and_still_grants() {
+        // D27: a row the pass could not read may be the share that still grants
+        // ALICE, so her withdrawal waits. A brand-new key only grants, so it
+        // proceeds.
+        let alice = site_share();
+        let alice_key = policy_keys(&alice.audience).remove(0);
+        let ledger = ledger_of(vec![settled(&alice_key, entry_for(std::slice::from_ref(&alice), &alice_key))]);
+        let public = file_share();
+        let steps = plan_steps(std::slice::from_ref(&public), ME, &ledger, &as_written(std::slice::from_ref(&public), &ledger), false, &[]);
+        let keys: Vec<&str> = steps.iter().map(|s| s.key.as_str()).collect();
+        assert_eq!(keys, [POLICY_FALLBACK_SEGMENT], "only the step that withdraws nothing ran");
+    }
+
+    #[test]
+    fn re_sharing_a_grant_before_its_revoke_answered_takes_it_out_of_the_withdrawal() {
+        let alice = site_share();
+        let key = policy_keys(&alice.audience).remove(0);
+        let grants = entry_for(std::slice::from_ref(&alice), &key);
+        let rec = LedgerRecord { key: key.clone(), grants: Vec::new(), withdrawing: grants.clone(), settled: false, last_error: None };
+        let steps = { let l = ledger_of(vec![rec]); plan_steps(std::slice::from_ref(&alice), ME, &l, &as_written(std::slice::from_ref(&alice), &l), true, &[]) };
+        assert_eq!(steps, vec![KeyStep { key, write: grants, withdrawn: Vec::new() }]);
+    }
+
+    #[test]
+    fn a_ledger_record_round_trips_and_a_wrong_one_is_refused() {
+        let alice = site_share();
+        let key = policy_keys(&alice.audience).remove(0);
+        let rec = LedgerRecord {
+            key: key.clone(),
+            grants: entry_for(std::slice::from_ref(&alice), &key),
+            withdrawing: entry_for(&[file_share()], POLICY_FALLBACK_SEGMENT),
+            settled: false,
+            last_error: None,
+        };
+        assert_eq!(decode_ledger(&ledger_entity(&rec).unwrap()).unwrap(), rec);
+        assert!(decode_ledger(&share_entity(&alice).unwrap()).is_err(), "a share is not a ledger record");
+        let bare = Entity::new(SHARE_POLICY_LEDGER_TYPE, to_ecf(&Value::Map(vec![(text("key"), text(&key))]))).unwrap();
+        assert!(decode_ledger(&bare).is_err(), "a record missing its grants is refused, never read as empty");
+    }
+
+    /// `B-176` item 4: a withdrawal's status, read from the three tree facts,
+    /// at each point of its life — and never *ended* before the revokes.
+    #[test]
+    fn a_withdrawal_is_not_changed_then_revoking_then_settled_and_never_ended_early() {
+        let alice = site_share();
+        let key = policy_keys(&alice.audience).remove(0);
+        let had = entry_for(std::slice::from_ref(&alice), &key);
+        let status = |ledger: Fact<LedgerRecord>, entry: Fact<Vec<GrantEntry>>| key_status(&key, &[], ME, &ledger, &entry);
+
+        // The row is gone; the pass has not started: the entry still grants.
+        assert_eq!(
+            status(Fact::Here(settled(&key, had.clone())), Fact::Here(had.clone())),
+            KeyStatus::NotChangedYet { failed: None }
         );
+        // The pass wrote its pending record; configure has not answered.
+        let pending = LedgerRecord { key: key.clone(), grants: Vec::new(), withdrawing: had.clone(), settled: false, last_error: None };
+        assert_eq!(status(Fact::Here(pending.clone()), Fact::Here(had.clone())), KeyStatus::NotChangedYet { failed: None });
+        // The entry is emptied, the revokes are not answered: *no new access*, not *ended*.
+        assert_eq!(status(Fact::Here(pending.clone()), Fact::Here(Vec::new())), KeyStatus::Revoking { failed: None });
+        // A revoke failed, and the failure is in the record.
+        let failed = LedgerRecord { last_error: Some("revoke: status 500".into()), ..pending };
+        assert_eq!(
+            status(Fact::Here(failed), Fact::Absent),
+            KeyStatus::Revoking { failed: Some("revoke: status 500".into()) }
+        );
+        // Done: the pass removed the record of a key that grants nothing.
+        assert_eq!(status(Fact::Absent, Fact::Here(Vec::new())), KeyStatus::Settled);
+        // Any fact not read yet is *loading*, never absence.
+        assert_eq!(status(Fact::Loading, Fact::Absent), KeyStatus::Loading);
+        assert_eq!(status(Fact::Absent, Fact::Loading), KeyStatus::Loading);
+    }
+
+    #[test]
+    fn a_grant_is_shared_once_the_entry_carries_it() {
+        let alice = site_share();
+        let key = policy_keys(&alice.audience).remove(0);
+        let want = entry_for(std::slice::from_ref(&alice), &key);
+        let shares = std::slice::from_ref(&alice);
+        assert_eq!(
+            key_status(&key, shares, ME, &Fact::Absent, &Fact::Absent),
+            KeyStatus::NotChangedYet { failed: None },
+            "the row alone is the person's intent, not the share"
+        );
+        let pending = LedgerRecord { key: key.clone(), grants: want.clone(), withdrawing: Vec::new(), settled: false, last_error: None };
+        assert_eq!(key_status(&key, shares, ME, &Fact::Here(pending), &Fact::Here(want)), KeyStatus::Settled);
+    }
+
+    #[test]
+    fn a_withdrawal_says_access_ended_only_when_every_key_has_settled() {
+        let revoking = KeyStatus::Revoking { failed: None };
+        let n = |s: &[KeyStatus]| WithdrawalNotice::of(s, false).unwrap();
+        assert!(WithdrawalNotice::of(&[KeyStatus::Settled, KeyStatus::Loading], false).is_none());
+        assert_eq!(n(&[KeyStatus::Settled, revoking.clone()]).claim("x"), crate::i18n::t("share.no_new_access", &[("name", "x")]));
+        assert_eq!(n(&[KeyStatus::Settled, KeyStatus::Settled]).claim("x"), crate::i18n::t("share.access_ended", &[("name", "x")]));
+        assert!(!n(&[revoking]).request_minted_outstanding, "under -K every token is named, so none is outstanding");
+        assert_eq!(
+            WithdrawalNotice::of(&[KeyStatus::Settled], true).unwrap().claim("x"),
+            crate::i18n::t("share.unlisted", &[("name", "x")]),
+            "a publication is unlisted, never *access ended* (§2.5)"
+        );
+        assert_eq!(
+            n(&[KeyStatus::NotChangedYet { failed: Some("e".into()) }]).claim("x"),
+            crate::i18n::t("share.not_applied", &[("name", "x"), ("why", "e")])
+        );
+    }
+
+    #[test]
+    fn a_ledger_record_written_before_last_error_still_decodes() {
+        let rec = settled("k", Vec::new());
+        let old = Entity::new(
+            SHARE_POLICY_LEDGER_TYPE,
+            to_ecf(&Value::Map(vec![
+                (text("grants"), Value::Array(vec![])),
+                (text("key"), text("k")),
+                (text("settled"), Value::Bool(true)),
+                (text("withdrawing"), Value::Array(vec![])),
+            ])),
+        )
+        .unwrap();
+        assert_eq!(decode_ledger(&old).unwrap(), rec, "a returning profile's record is read, not refused");
+        let with = LedgerRecord { last_error: Some("why".into()), settled: false, ..rec };
+        assert_eq!(decode_ledger(&ledger_entity(&with).unwrap()).unwrap(), with);
     }
 
     #[test]
@@ -3421,3 +4126,253 @@ mod tests {
         assert_eq!(a, "mepid-sites-blog");
     }
 }
+
+/// ⛔⛔ `B-164`: **withdrawing a share ends the grantee's access** — on the token
+/// they already hold, across a crash, and without taking what is still shared.
+///
+/// Why each row exists: a handshake token lives the matched entry's `ttl_ms` —
+/// [`SHARE_TOKEN_TTL_MS`], an hour — and narrowing an entry does not touch a
+/// token already issued (`system/capability` `request` step 4: *the entry's
+/// `ttl_ms` is the withdrawal latency for tokens already issued*). So emptying
+/// the entry, which is all a withdrawal did, ends nothing for a peer that is
+/// already connected. Ending it is `system/capability:revoke`, and that is ours
+/// to compose.
+#[cfg(test)]
+mod withdrawal_tests {
+    use super::*;
+    use crate::peers::memory_transport_tests::spawn_peer_on_registry;
+    use crate::person_files::{create_folder, place_bytes, read_peer_folder};
+    use entity_peer::transport::MemoryTransportRegistry;
+    use std::time::Duration;
+
+    const NOW: u64 = 1_762_300_000_000;
+
+    /// One pass of the product's reconcile, which must settle. One is enough:
+    /// it reads by dispatch, so there is no mirror to wait for.
+    async fn reconcile(sync: &mut ShareSync, peers: &crate::peers::Peers) -> Vec<(String, u32)> {
+        let outcome = sync.sync_awaited(peers).await;
+        assert!(outcome.settled(), "the pass did not settle: {outcome:?}");
+        for (key, status) in &outcome.wrote {
+            assert!(*status < 300, "the policy write for {key} was refused: {status}");
+        }
+        outcome.wrote
+    }
+
+    struct Pair {
+        owner: crate::peers::Peers,
+        pid_owner: String,
+        reader: crate::peers::Peers,
+        pid_reader: String,
+        handles: Vec<tokio::task::JoinHandle<()>>,
+    }
+
+    impl Pair {
+        async fn new() -> Self {
+            let registry = MemoryTransportRegistry::new();
+            let (owner, pid_owner, h_a) = spawn_peer_on_registry(registry.clone());
+            let (reader, pid_reader, h_b) = spawn_peer_on_registry(registry);
+            tokio::task::yield_now().await;
+            Self { owner, pid_owner, reader, pid_reader, handles: vec![h_a, h_b] }
+        }
+
+        /// A folder holding one file, shared with the reader through the product.
+        async fn share_folder(&self, label: &str) -> (String, Share) {
+            let dispatch = self.owner.dispatch_handle(&self.pid_owner).expect("the owner is routed");
+            let id = create_folder(&dispatch, label).await.expect("a folder").id;
+            place_bytes(&dispatch, &id, "notes.md", b"the notes", None, None, None)
+                .await
+                .expect("a file is placed");
+            let share = Share::folder(
+                &self.pid_owner,
+                &id,
+                label,
+                vec![AudienceMember::direct(&self.pid_reader, NOW)],
+                NOW,
+            );
+            let writer = self.owner.writer_handle_for(&self.pid_owner).expect("a writer");
+            publish_share(&writer, &self.pid_owner, &share).expect("the share encodes");
+            (id, share)
+        }
+
+        async fn dial(&self) {
+            let connect = self.reader.connect_peer(&self.pid_reader, format!("memory://{}", self.pid_owner));
+            tokio::time::timeout(Duration::from_secs(2), connect)
+                .await
+                .expect("connect_peer timed out")
+                .expect("connect_peer must succeed");
+        }
+
+        /// `Ok(n)` files listed, or the refusal's kind (`not-shared` is a 403).
+        async fn read(&self, folder: &str) -> Result<usize, String> {
+            let dispatch = self.reader.dispatch_handle(&self.pid_reader).expect("the reader is routed");
+            read_peer_folder(&dispatch, &self.pid_owner, folder)
+                .await
+                .map(|l| l.files.len())
+                .map_err(|e| e.kind().to_string())
+        }
+
+        /// The reader asks for what the owner's policy gives it NOW
+        /// (`connect:renew`), through the product's own road.
+        async fn renew(&self) {
+            self.reader.renew_peer(&self.pid_reader, &self.pid_owner).await.expect("renew answers");
+        }
+
+        fn withdraw(&self, share: &Share) {
+            let writer = self.owner.writer_handle_for(&self.pid_owner).expect("a writer");
+            withdraw_share(&writer, &self.pid_owner, &share.id());
+        }
+    }
+
+    impl Drop for Pair {
+        fn drop(&mut self) {
+            for h in &self.handles {
+                h.abort();
+            }
+        }
+    }
+
+    /// The token the reader already holds stops reading once the withdrawal's
+    /// reconcile has answered. **Red before B-164**: the entry was emptied and
+    /// the 24 h token went on reading.
+    ///
+    /// Falsify: drop the revoke from the reconcile; the second read lists `1`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_withdrawn_share_is_refused_on_the_token_the_grantee_already_holds() {
+        let p = Pair::new().await;
+        let (folder, share) = p.share_folder("Holiday").await;
+        let mut sync = ShareSync::new(&p.owner, &p.pid_owner);
+        reconcile(&mut sync, &p.owner).await;
+        p.dial().await;
+        assert_eq!(p.read(&folder).await, Ok(1), "control: the share reads before the withdrawal");
+
+        p.withdraw(&share);
+        reconcile(&mut sync, &p.owner).await;
+        assert_eq!(
+            p.read(&folder).await,
+            Err("not-shared".to_string()),
+            "a withdrawn share still read on the grantee's existing token"
+        );
+    }
+
+    /// Withdraw, then **crash before any reconcile pass runs**: the next boot's
+    /// reconcile still ends access, on the old token and on a fresh renew.
+    /// **Red before B-164**: a fresh `ShareSync` remembered nothing it had
+    /// authored, saw no shares, and wrote nothing, so the entry kept granting.
+    ///
+    /// Falsify: start `ShareSync` from an empty memory of the stored policy;
+    /// both reads list `1`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_withdrawal_a_crash_interrupted_is_finished_by_the_next_boot() {
+        let p = Pair::new().await;
+        let (folder, share) = p.share_folder("Holiday").await;
+        let mut sync = ShareSync::new(&p.owner, &p.pid_owner);
+        reconcile(&mut sync, &p.owner).await;
+        p.dial().await;
+        assert_eq!(p.read(&folder).await, Ok(1), "control: the share reads before the withdrawal");
+
+        p.withdraw(&share);
+        drop(sync); // the crash: no pass ran after the manifest went
+
+        let mut boot = ShareSync::new(&p.owner, &p.pid_owner);
+        reconcile(&mut boot, &p.owner).await;
+        assert_eq!(
+            p.read(&folder).await,
+            Err("not-shared".to_string()),
+            "after a crash, the withdrawn share still read on the old token"
+        );
+        p.renew().await;
+        assert_eq!(
+            p.read(&folder).await,
+            Err("not-shared".to_string()),
+            "after a crash, a renew was handed the withdrawn grant again"
+        );
+    }
+
+    /// Withdrawing one of two shares with the same person ends that one and
+    /// **only** that one: after the revoke, a renew gives back what is still
+    /// shared. The control that the revoke is not "revoke everything they hold".
+    ///
+    /// Falsify: write the key's entry empty on a withdrawal (take everything);
+    /// the kept folder reads `not-shared` after the renew.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn withdrawing_one_share_leaves_the_other_readable_after_a_renew() {
+        let p = Pair::new().await;
+        let (kept, _) = p.share_folder("Work").await;
+        let (gone, share) = p.share_folder("Holiday").await;
+        let mut sync = ShareSync::new(&p.owner, &p.pid_owner);
+        reconcile(&mut sync, &p.owner).await;
+        p.dial().await;
+        assert_eq!(p.read(&kept).await, Ok(1), "control: the kept share reads");
+        assert_eq!(p.read(&gone).await, Ok(1), "control: the doomed share reads");
+
+        p.withdraw(&share);
+        reconcile(&mut sync, &p.owner).await;
+        p.renew().await;
+        assert_eq!(p.read(&kept).await, Ok(1), "the share that was NOT withdrawn stopped reading");
+        assert_eq!(
+            p.read(&gone).await,
+            Err("not-shared".to_string()),
+            "the withdrawn share read again after a renew"
+        );
+    }
+
+    /// The notice a surface would draw for `share`'s keys, read from the tree.
+    fn notice(p: &Pair, share: &Share) -> WithdrawalNotice {
+        let row = crate::app_paths::share_path(crate::app_paths::APP_ID, &p.pid_owner, &share.id());
+        let statuses = change_status(&p.owner, &p.pid_owner, &row, &policy_keys(&share.audience));
+        WithdrawalNotice::of(&statuses, false).expect("every fact is held on the Direct arm")
+    }
+
+    /// ⛔ `B-176` item 4: *Shared* is said when the PERMISSION exists, not when
+    /// the row is written. Between the two the grantee is refused, so saying
+    /// it then is a claim the product cannot back.
+    ///
+    /// Falsify: read status from the row alone (`policy_written` = true) — the
+    /// first assert goes red.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn shared_is_said_once_the_permission_exists_and_not_before() {
+        let p = Pair::new().await;
+        let (folder, share) = p.share_folder("Holiday").await;
+        p.dial().await;
+        assert!(!notice(&p, &share).policy_written, "*shared* before the policy entry exists");
+        assert_eq!(p.read(&folder).await, Err("not-shared".to_string()), "control: before a pass the grantee is refused");
+
+        let mut sync = ShareSync::new(&p.owner, &p.pid_owner);
+        reconcile(&mut sync, &p.owner).await;
+        assert!(notice(&p, &share).policy_written, "the pass wrote the entry and the status does not say so");
+        p.renew().await;
+        assert_eq!(p.read(&folder).await, Ok(1), "said *shared* and the grantee cannot read");
+    }
+
+    /// ⛔ `B-176` item 4, the withdrawal: *access ended* is said only once every
+    /// revoke has answered. Between the row and the pass the grantee still
+    /// READS on the token it holds.
+    ///
+    /// Falsify: a status that does not read the tree (`key_status` answering
+    /// `Settled`) — the first `complete` assert goes red. Each branch on the way
+    /// (the entry not yet written, revokes outstanding) is pinned by
+    /// `tests::a_withdrawal_is_not_changed_then_revoking_then_settled_…`: the
+    /// awaited pass here never stops between `configure` and `revoke`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn access_ended_is_said_once_the_revoke_has_and_not_before() {
+        let p = Pair::new().await;
+        let (folder, share) = p.share_folder("Holiday").await;
+        let mut sync = ShareSync::new(&p.owner, &p.pid_owner);
+        reconcile(&mut sync, &p.owner).await;
+        p.dial().await;
+        assert_eq!(p.read(&folder).await, Ok(1), "control: the share reads before the withdrawal");
+
+        p.withdraw(&share);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let before = notice(&p, &share);
+        assert!(!before.complete(), "*access ended* before the pass: {before:?}");
+        assert_eq!(p.read(&folder).await, Ok(1), "control: before the pass the grantee still reads");
+
+        reconcile(&mut sync, &p.owner).await;
+        let after = notice(&p, &share);
+        assert!(after.complete() && after.policy_written, "the pass revoked and the status does not say so: {after:?}");
+        assert_eq!(p.read(&folder).await, Err("not-shared".to_string()), "said *access ended* and the grantee reads");
+    }
+}
+
+

@@ -904,7 +904,8 @@ impl ContentSiteModel {
     /// of the app-tier preference record under MY namespace; the prefs-prefix
     /// subscription re-renders the directory.
     pub fn toggle_bookmark(&self, peer: &str, site: &str, peers: &Peers) {
-        self.toggle_pref(peer, site, peers, |p| p.bookmarked = !p.bookmarked);
+        let on = !self.shown_prefs(peer, site, peers).bookmarked;
+        self.set_pref(peer, site, peers, move |p| p.bookmarked = on);
     }
 
     /// Toggle "keep offline" for a cached site (O3): on = full page-body
@@ -912,18 +913,30 @@ impl ContentSiteModel {
     /// toggle (the resolver reads the pref at fetch time) — a full back-fill of
     /// already-visited pages happens on the next reload / re-browse.
     pub fn toggle_keep_offline(&self, peer: &str, site: &str, peers: &Peers) {
-        self.toggle_pref(peer, site, peers, |p| p.keep_offline = !p.keep_offline);
+        let on = !self.shown_prefs(peer, site, peers).keep_offline;
+        self.set_pref(peer, site, peers, move |p| p.keep_offline = on);
     }
 
-    fn toggle_pref(
+    /// The record as this window draws it: what a toggle inverts. ⛔ A toggle
+    /// is decided HERE, once. Flipping inside the write re-flips on the fresh
+    /// read when another window wrote first (`B-178`), and two clicks that
+    /// both meant *on* left it *off*.
+    fn shown_prefs(&self, peer: &str, site: &str, peers: &Peers) -> crate::content_site::prefs::SitePrefs {
+        crate::content_site::prefs::read_prefs(peers, &self.peer_id, &self.prefs_key_peer(peer), site)
+    }
+
+    fn prefs_key_peer(&self, peer: &str) -> String {
+        if peer.is_empty() { self.peer_id.clone() } else { peer.to_string() }
+    }
+
+    fn set_pref(
         &self,
         peer: &str,
         site: &str,
         peers: &Peers,
-        mutate: impl FnOnce(&mut crate::content_site::prefs::SitePrefs),
+        set: impl Fn(&mut crate::content_site::prefs::SitePrefs) + 'static,
     ) {
-        let key_peer = if peer.is_empty() { self.peer_id.clone() } else { peer.to_string() };
-        crate::content_site::prefs::update_prefs(peers, &self.peer_id, &key_peer, site, mutate);
+        crate::content_site::prefs::update_prefs(peers, &self.peer_id, &self.prefs_key_peer(peer), site, set);
     }
 
     /// Assemble the directory rail: every site my store holds (the derived
@@ -2624,6 +2637,25 @@ mod tests {
         assert!(prefs::read_prefs(&peers, &me, &me, DEMO_SITE_ID).bookmarked);
         m.toggle_bookmark("", DEMO_SITE_ID, &peers);
         assert!(!prefs::read_prefs(&peers, &me, &me, DEMO_SITE_ID).bookmarked, "second toggle clears");
+    }
+
+    /// ⛔ **B-178, red first**: another window bookmarks the site while this
+    /// one's bookmark click is in flight. Both meant *on*. A toggle re-applied
+    /// on the fresh read flipped it back *off*; the click is decided once,
+    /// from what this window showed.
+    #[test]
+    fn a_bookmark_clicked_on_in_two_windows_at_once_stays_on() {
+        use crate::content_site::prefs;
+        let peers = pm();
+        let m = model(&peers);
+        let me = peers.primary_peer_id().to_string();
+        let other = peers.writer_handle_for(&me).unwrap();
+        let raced = crate::peers::race::between_read_and_write(move |path| {
+            other.put(path.to_string(), prefs::SitePrefs { bookmarked: true, ..Default::default() }.to_entity());
+        });
+        m.toggle_bookmark("", DEMO_SITE_ID, &peers);
+        assert!(raced.fired(), "the click's write is not bound to what it read");
+        assert!(prefs::read_prefs(&peers, &me, &me, DEMO_SITE_ID).bookmarked, "two clicks meaning on left it off");
     }
 
     #[test]

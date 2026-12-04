@@ -148,6 +148,10 @@ impl AssetHost {
                                     "current-unreadable",
                                 ),
                             },
+                            Currency::NotKept(e) => match held_index {
+                                Some(i) => (BundleState::Ready(i), "not-kept-held-copy"),
+                                None => (BundleState::Failed(Refusal::Unavailable(e)), "not-kept"),
+                            },
                             Currency::Unavailable(e) => match held_index {
                                 Some(i) => (BundleState::Ready(i), "origin-silent-held-copy"),
                                 None if e.is_terminal() => (BundleState::Failed(Refusal::NotFound), "withheld"),

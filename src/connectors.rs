@@ -81,7 +81,7 @@
 use entity_entity::Entity;
 
 use crate::app_paths;
-use crate::peers::Peers;
+use crate::peers::{Peers, Rewrite};
 use crate::session_config::{resolve_webrtc_provisioning, WebRtcProvisioning};
 
 /// Entity type for a persisted connector.
@@ -666,12 +666,28 @@ pub fn plan_self_adoption(
 pub fn add_connector(peers: &Peers, peer_id: &str, c: &Connector) -> Result<AddOutcome, String> {
     let write = plan_write(&add_context(peers, peer_id)?, c)?;
     let path = app_paths::connector_path(app_paths::APP_ID, peer_id, &write.row.node_peer_id);
-    peers.dispatch_write(peer_id, path, connector_to_entity(&write.row));
-    if write.select {
-        let sel = app_paths::connector_selection_path(app_paths::APP_ID, peer_id);
-        peers.dispatch_write(peer_id, sel, selection_to_entity(&write.row.node_peer_id));
-    }
-    Ok(AddOutcome { selected: write.select, node_peer_id: write.row.node_peer_id })
+    let row = write.row.clone();
+    peers.rewrite(peer_id, path, move |now| Some(connector_to_entity(&row_over(now, &row))));
+    let selected = write.select && {
+        let (sel, id) = (app_paths::connector_selection_path(app_paths::APP_ID, peer_id), write.row.node_peer_id.clone());
+        matches!(peers.rewrite(peer_id, sel, select_if_none(id)), Rewrite::Wrote | Rewrite::Sent)
+    };
+    Ok(AddOutcome { selected, node_peer_id: write.row.node_peer_id })
+}
+
+/// ⛔ `B-178`: the row an add writes, over the row as it is NOW. What the node
+/// advertised is the one field the add never sets (`plan_write`), so it is
+/// taken from the fresh read: reflectors recorded while the add was planned,
+/// or while its dial was out, are kept.
+fn row_over(now: Option<&Entity>, planned: &Connector) -> Connector {
+    let learned = now.and_then(connector_from_entity).map(|c| c.ice_advertised).unwrap_or_default();
+    Connector { ice_advertised: learned, ..planned.clone() }
+}
+
+/// ⛔ `B-178`: *adding the first node selects it* is a CREATE. A selection made
+/// meanwhile (another window's first add) is a choice, and it stays.
+fn select_if_none(node_peer_id: String) -> impl Fn(Option<&Entity>) -> Option<Entity> {
+    move |now| now.is_none().then(|| selection_to_entity(&node_peer_id))
 }
 
 /// What the registry looked like just before an add, snapshotted so the decision
@@ -887,6 +903,9 @@ pub fn add_connector_by_address(
     let handle = peers
         .dispatch_handle(peer_id)
         .ok_or_else(|| "the registry peer has no dispatcher".to_string())?;
+    let writer = peers
+        .writer_handle_for(peer_id)
+        .ok_or_else(|| "the registry peer has no writer".to_string())?; // i18n-ignore — same register as the dispatcher refusal above
     let ctx = add_context(peers, peer_id)?;
     let addr = draft.node_addr.trim().to_string();
     // The dial rides the SAME peer the registry lives on, which is the peer
@@ -947,15 +966,26 @@ pub fn add_connector_by_address(
                 relay_credential: draft.relay_credential.clone(),
             },
         )?;
-        let select = write.select || draft.use_now;
         let path = app_paths::connector_path(app_paths::APP_ID, &owner, &write.row.node_peer_id);
-        handle.put(path.clone(), connector_to_entity(&write.row)).await?;
-        if select {
-            let sel = app_paths::connector_selection_path(app_paths::APP_ID, &owner);
-            handle
-                .put(sel, selection_to_entity(&write.row.node_peer_id))
-                .await?;
+        let row = write.row.clone();
+        let wrote = crate::peers::rewrite_awaited(writer.clone(), path.clone(), move |now| {
+            Some(connector_to_entity(&row_over(now, &row)))
+        })
+        .await;
+        if wrote != Rewrite::Wrote {
+            return Err(format!("connector: the row for {} was not written", write.row.node_peer_id)); // i18n-ignore — operator-surface refusal, same register as plan_write's
         }
+        let sel = app_paths::connector_selection_path(app_paths::APP_ID, &owner);
+        // *Use it now* is the person's choice and is set; the automatic first
+        // selection is a create, and a selection made meanwhile stays.
+        let select = if draft.use_now {
+            handle.put(sel, selection_to_entity(&write.row.node_peer_id)).await?;
+            true
+        } else {
+            write.select
+                && crate::peers::rewrite_awaited(writer.clone(), sel, select_if_none(write.row.node_peer_id.clone())).await
+                    == Rewrite::Wrote
+        };
         // §4.5.1's automatic half, on this path too — and **after** the outcome
         // is decided, not before it. Learning what the node advertises is
         // enrichment (`learn_node_reflectors` says why it is fire-and-forget);
@@ -1149,8 +1179,20 @@ pub fn record_advertised_reflectors(
     let Some(updated) = advertised_update(row, advertised) else {
         return false;
     };
+    let _ = updated;
+    // ⛔ `B-178`: applied to the row as it is NOW, never written from `row`,
+    // the snapshot the advertise started from. A row removed meanwhile is not
+    // brought back, and anything else changed meanwhile is kept.
     let path = app_paths::connector_path(app_paths::APP_ID, peer_id, &row.node_peer_id);
-    writer.put(path, connector_to_entity(&updated));
+    let advertised = advertised.to_vec();
+    let writer = writer.clone();
+    crate::writer_handle::write_now(async move {
+        crate::peers::rewrite_awaited(writer, path, move |now| {
+            let fresh = connector_from_entity(now?)?;
+            advertised_update(&fresh, &advertised).map(|u| connector_to_entity(&u))
+        })
+        .await;
+    });
     true
 }
 
@@ -2277,6 +2319,62 @@ pub(crate) mod tests {
     /// drop the next session to host-candidates-only until something happened to
     /// advertise again — a traversal regression with no visible cause.
     ///
+    /// ⛔ **B-178, red first**: the node's reflectors are recorded while the
+    /// person re-adds it (to fix a label). The add wrote the row from the read
+    /// it planned on, so the reflectors learned meanwhile were dropped.
+    #[tokio::test]
+    async fn reflectors_recorded_while_a_node_is_re_added_are_kept() {
+        let peers = Peers::new_direct();
+        let me = peers.primary_peer_id().to_string();
+        add_connector(&peers, &me, &conn("2KNode", "ws://node:1")).unwrap();
+        settle(|| !read_connectors(&peers, &me).is_empty()).await;
+        let other = peers.writer_handle_for(&me).unwrap();
+        let raced = crate::peers::race::between_read_and_write(move |path| {
+            let theirs = Connector { ice_advertised: "stun:node.example:3478".into(), ..conn("2KNode", "ws://node:1") };
+            other.put(path.to_string(), connector_to_entity(&theirs));
+        });
+        add_connector(&peers, &me, &Connector { label: "home".into(), ..conn("2KNode", "ws://node:1") }).unwrap();
+        assert!(raced.fired(), "the add's write is not bound to what it read");
+        let row = read_connectors(&peers, &me).into_iter().next().unwrap();
+        assert_eq!(row.label, "home", "the re-add landed");
+        assert_eq!(row.ice_advertised, "stun:node.example:3478", "reflectors learned meanwhile were dropped");
+    }
+
+    /// ⛔ **B-178, red first**: two first adds at once. Another window's add
+    /// selects its node while this add is in flight; this add found nothing
+    /// selected when it read, and the blind write took the selection over.
+    #[tokio::test]
+    async fn a_selection_made_while_a_first_add_is_in_flight_is_kept() {
+        let peers = Peers::new_direct();
+        let me = peers.primary_peer_id().to_string();
+        let other = peers.writer_handle_for(&me).unwrap();
+        let sel = app_paths::connector_selection_path(app_paths::APP_ID, &me);
+        let raced = crate::peers::race::between_read_and_write(move |_| other.put(sel, selection_to_entity("2KTheirs")));
+        add_connector(&peers, &me, &conn("2KMine", "ws://mine:1")).unwrap();
+        assert!(raced.fired(), "the add's writes are not bound to what it read");
+        assert_eq!(selection_marker(&peers, &me).as_deref(), Some("2KTheirs"), "a first add took over a selection made meanwhile");
+    }
+
+    /// ⛔ **B-178, red first**: an advertise answers after the person removed the
+    /// node. Recording it wrote the whole row from the snapshot it was handed,
+    /// and the removed connector came back.
+    #[tokio::test]
+    async fn a_late_advertise_does_not_bring_back_a_removed_node() {
+        let peers = Peers::new_direct();
+        let me = peers.primary_peer_id().to_string();
+        add_connector(&peers, &me, &conn("2KNode", "ws://node:1")).unwrap();
+        settle(|| !read_connectors(&peers, &me).is_empty()).await;
+        let row = read_connectors(&peers, &me).into_iter().next().unwrap();
+        remove_connector(&peers, &me, "2KNode");
+        settle(|| read_connectors(&peers, &me).is_empty()).await;
+        let writer = peers.writer_handle().expect("a direct writer");
+        record_advertised_reflectors(&writer, &me, &row, &["stun:node.example:3478".to_string()]);
+        for _ in 0..16 {
+            tokio::task::yield_now().await;
+        }
+        assert!(read_connectors(&peers, &me).is_empty(), "a removed connector was brought back by a late advertise");
+    }
+
     /// Mutation check: make `add_connector` take `c.ice_advertised` and the
     /// final assertion fails (the surfaces all pass `String::new()`).
     #[tokio::test]

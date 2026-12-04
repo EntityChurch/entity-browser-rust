@@ -768,8 +768,12 @@ async fn list_offers_classified(
         crate::remote_read::ReadOutcome::Refused(e) => return Err(ListFailure::Refused(e)),
     }
 
+    // ⛔ Strict: a listing that does not decode is a refusal to report, never
+    // "nothing offered" — the browse cache applies an empty answer as a
+    // withdrawal of everything they offered.
+    let ids = crate::remote_read::listing_keys(&listing.result, &prefix).map_err(ListFailure::Refused)?;
     let mut out = Vec::new();
-    for id in crate::backend_auth::parse_listing_keys(&listing.result) {
+    for id in ids {
         let leaf = remote_execute(
             dispatch,
             format!("entity://{remote_pid}/system/tree"),

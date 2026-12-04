@@ -757,15 +757,16 @@ mod tests {
     fn cat_of_a_large_entity_on_disk_describes_it_not_missing() {
         let cold = Arc::new(entity_store::testing::ColdBodiesStore::new());
         let (peers, pid) = Peers::new_direct_over_store(cold.clone());
-        let big = entity_entity::Entity::new("app/app-save", vec![7u8; 4097]).unwrap();
+        let big = entity_entity::Entity::new("app/app-save", entity_ecf::to_ecf(&ciborium::Value::Bytes(vec![7u8; 4097]))).unwrap();
         cold.make_cold(big.content_hash);
         let path = format!("/{pid}/app/test/big");
-        peers.seed_write(&pid, &path, big);
+        // Awaited: a seed is kept before it is seen (`B-178` step 5).
+        crate::feed_read::block_on(peers.put_and_wait(&pid, &path, big, 0)).expect("the fixture is kept");
         let binding = PeersBinding::new(&peers, &pid);
         match entity_shell::verbs::cat::cat_op(&binding, &path).expect("held") {
             entity_shell::VerbOutput::Entity(v) => {
                 assert_eq!(v.entity_type, "app/app-save");
-                assert_eq!(v.byte_len, 4097);
+                assert_eq!(v.byte_len, 4100, "4097 bytes and their ECF byte-string header");
             }
             other => panic!("{other:?}"),
         }

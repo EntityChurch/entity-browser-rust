@@ -145,6 +145,10 @@ pub enum RemoteReadError {
     Faulted { status: u32, path: String },
     /// The dispatch never landed, after the establish ladder gave up.
     Unreachable { detail: String },
+    /// A 2xx whose body could not be read as what was asked for — a listing
+    /// that does not decode. ⛔ Never *nothing there*: a caller that read it as
+    /// an empty listing would act on an absence nobody established (`D27`).
+    Malformed { path: String, detail: String },
 }
 
 impl RemoteReadError {
@@ -155,6 +159,7 @@ impl RemoteReadError {
             RemoteReadError::NotShared { .. } => "not-shared",
             RemoteReadError::Faulted { .. } => "faulted",
             RemoteReadError::Unreachable { .. } => "unreachable",
+            RemoteReadError::Malformed { .. } => "malformed",
         }
     }
 }
@@ -172,6 +177,9 @@ impl std::fmt::Display for RemoteReadError {
             }
             RemoteReadError::Unreachable { detail } => {
                 write!(f, "could not reach this peer: {detail}")
+            }
+            RemoteReadError::Malformed { path, detail } => {
+                write!(f, "this peer answered for {path}, and the answer could not be read: {detail}")
             }
         }
     }
@@ -271,6 +279,21 @@ pub async fn read_entity_once(
     }
 }
 
+/// The child names of a `system/tree` listing, **strictly**: a listing that
+/// does not decode is [`RemoteReadError::Malformed`], never an empty list. The
+/// one decode for every listing read here — local or remote, files or feed.
+pub(crate) fn listing_keys(listing: &Entity, prefix: &str) -> Result<Vec<String>, RemoteReadError> {
+    let mut keys: Vec<String> = entity_sdk::decode_tree_listing(listing)
+        .map_err(|e| RemoteReadError::Malformed { path: prefix.to_string(), detail: e.to_string() })?
+        .into_iter()
+        .map(|e| e.name)
+        .filter(|n| !n.is_empty())
+        .collect();
+    keys.sort();
+    keys.dedup();
+    Ok(keys)
+}
+
 /// List the immediate child key **names** bound under `prefix` in `peer`'s tree.
 ///
 /// `prefix` must be fully qualified and end in `/` — a trailing slash is what
@@ -299,7 +322,7 @@ pub async fn list_keys_at(
     .map_err(|detail| RemoteReadError::Unreachable { detail })?;
 
     match classify(result.status, prefix) {
-        ReadOutcome::Served => Ok(crate::backend_auth::parse_listing_keys(&result.result)),
+        ReadOutcome::Served => listing_keys(&result.result, prefix),
         ReadOutcome::Absent => Ok(Vec::new()),
         ReadOutcome::Refused(e) => Err(e),
     }
@@ -322,10 +345,11 @@ mod tests {
             RemoteReadError::NotShared { path: "/p/app/feed/index".into() },
             RemoteReadError::Faulted { status: 502, path: "/p/app/feed/index".into() },
             RemoteReadError::Unreachable { detail: "no route".into() },
+            RemoteReadError::Malformed { path: "/p/app/feed/".into(), detail: "no `entries`".into() },
         ];
         let kinds: std::collections::BTreeSet<_> = all.iter().map(|e| e.kind()).collect();
         assert_eq!(kinds.len(), all.len(), "two outcomes share a word");
-        assert_eq!(all.len(), 3, "a fourth outcome needs its own word and its own row here");
+        assert_eq!(all.len(), 4, "a fifth outcome needs its own word and its own row here");
 
         // The sentences differ too, and the one that matters most is that a
         // refusal never reads as an outage.
@@ -353,6 +377,30 @@ mod tests {
     /// ⇒ a two-peer gate **would** fail today, and a refusal arm over a real
     /// transport is now worth having somewhere; it is not needed *here*, because
     /// what this test covers is the mapping, not the dispatch.
+    /// ⛔ A listing that does not decode is `Malformed`, never an empty list —
+    /// the shape `backend_auth::parse_listing_keys` has, and these reads used.
+    /// Falsify: decode with `parse_listing_keys`; the wrong-type case is `Ok([])`.
+    #[test]
+    fn a_listing_that_does_not_decode_is_malformed_never_empty() {
+        let not_a_listing = Entity::new("app/whatever", entity_ecf::to_ecf(&ciborium::Value::Map(vec![]))).unwrap();
+        assert_eq!(listing_keys(&not_a_listing, "/p/x/").unwrap_err().kind(), "malformed");
+        let no_entries = Entity::new(
+            entity_types::TYPE_TREE_LISTING,
+            entity_ecf::to_ecf(&ciborium::Value::Map(vec![(ciborium::Value::Text("count".into()), ciborium::Value::Integer(0.into()))])),
+        )
+        .unwrap();
+        assert_eq!(listing_keys(&no_entries, "/p/x/").unwrap_err().kind(), "malformed");
+        let empty = Entity::new(
+            entity_types::TYPE_TREE_LISTING,
+            entity_ecf::to_ecf(&ciborium::Value::Map(vec![(
+                ciborium::Value::Text("entries".into()),
+                ciborium::Value::Map(vec![]),
+            )])),
+        )
+        .unwrap();
+        assert_eq!(listing_keys(&empty, "/p/x/"), Ok(Vec::new()), "an empty prefix is still an empty listing");
+    }
+
     #[test]
     fn a_refusal_and_an_absence_are_different_answers() {
         let p = "/PEER/app/feed/index";

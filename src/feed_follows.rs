@@ -84,6 +84,13 @@ pub fn is_following(peers: &Peers, our_peer_id: &str, subject: &str) -> bool {
 /// refuses to overwrite an existing row. Unfollow-then-follow is how you reset
 /// it, which is a deliberate act rather than a side effect of clicking twice.
 pub fn follow(peers: &Peers, our_peer_id: &str, subject: &str, since: u64) -> FollowOutcome {
+    follow_carrying(peers, our_peer_id, subject, since, None)
+}
+
+/// [`follow`], with `via` in the row's first write. ⛔ Never write the row and
+/// then amend it: a write is kept before it is seen (`B-178` step 5), so the
+/// amend reads nothing and `via` is lost.
+fn follow_carrying(peers: &Peers, our_peer_id: &str, subject: &str, since: u64, via: Option<&str>) -> FollowOutcome {
     if subject.trim().is_empty() {
         return FollowOutcome::NotAPeerId;
     }
@@ -101,7 +108,9 @@ pub fn follow(peers: &Peers, our_peer_id: &str, subject: &str, since: u64) -> Fo
     if is_following(peers, our_peer_id, subject) {
         return FollowOutcome::AlreadyFollowing;
     }
-    let entity = match Follow::new(subject, since).to_entity() {
+    let mut row = Follow::new(subject, since);
+    row.via = via.map(str::to_string);
+    let entity = match row.to_entity() {
         Ok(e) => e,
         Err(_) => return FollowOutcome::NotAPeerId,
     };
@@ -145,22 +154,20 @@ pub fn follow_via(
     since: u64,
     via: Option<&str>,
 ) -> FollowOutcome {
-    let outcome = follow(peers, our_peer_id, subject, since);
-    let Some(via) = via.map(str::trim).filter(|v| !v.is_empty()) else {
+    let via = via.map(str::trim).filter(|v| !v.is_empty());
+    let outcome = follow_carrying(peers, our_peer_id, subject, since, via);
+    let Some(via) = via else {
         return outcome;
     };
     match outcome {
-        // Just written, with no `via` — put it on.
-        FollowOutcome::Followed => {
-            amend(peers, our_peer_id, subject, |f| {
-                f.via = Some(via.to_string());
-            });
-        }
+        // Written with `via` in it.
+        FollowOutcome::Followed => {}
         // Already there. Absent-only; see the doc.
         FollowOutcome::AlreadyFollowing => {
-            amend(peers, our_peer_id, subject, |f| {
+            let via = via.to_string();
+            amend(peers, our_peer_id, subject, move |f| {
                 if f.via.is_none() {
-                    f.via = Some(via.to_string());
+                    f.via = Some(via.clone());
                 }
             });
         }
@@ -195,8 +202,9 @@ pub fn set_label(
         return LabelOutcome::NotFollowing;
     }
     let cleared = label.is_empty();
-    amend(peers, our_peer_id, subject, |f| {
-        f.label = if cleared { None } else { Some(label.to_string()) };
+    let set = (!cleared).then(|| label.to_string());
+    amend(peers, our_peer_id, subject, move |f| {
+        f.label = set.clone();
     });
     if cleared {
         LabelOutcome::Cleared
@@ -205,33 +213,34 @@ pub fn set_label(
     }
 }
 
-/// Read one follow row, change it, write it back.
+/// Change one follow row **over the row as it is now** (`Peers::rewrite`,
+/// `B-178`), so a change made meanwhile (another window, a sync) is kept.
 ///
-/// ⚠ **Read-modify-write, and the read is what makes it safe.** Rebuilding a
-/// `Follow` from the arguments to hand would silently drop whichever of `since`
-/// / `via` / `label` the caller did not think about — which is the shape of
-/// every *"we re-encoded rather than carrying"* defect in this tree, at the one
-/// size where it is invisible. A row that does not decode is left alone: an
-/// amendment is not a repair, and overwriting something we could not read is how
-/// a bad decode becomes a lost record.
-///
-/// Idempotent by content, like [`follow`]: writing back an unchanged `Follow`
-/// produces identical bytes, fires no subscription (AP43), and costs nothing.
-fn amend(peers: &Peers, our_peer_id: &str, subject: &str, change: impl FnOnce(&mut Follow)) {
+/// ⚠ Rebuilding a `Follow` from the arguments would silently drop whichever of
+/// `since` / `via` / `label` the caller did not think about, so `change` is
+/// applied to the row read. A row that does not decode is left alone: an
+/// amendment is not a repair. `change` SETS what it changes: on a conflict it
+/// runs again on the fresh row.
+fn amend(peers: &Peers, our_peer_id: &str, subject: &str, change: impl Fn(&mut Follow) + 'static) {
     let path = app_paths::feed_follow_path(APP_ID, our_peer_id, subject);
-    let Some(entity) = peers.get_entity(our_peer_id, &path) else { return };
-    let Ok(mut follow) = Follow::from_entity(&entity) else {
-        tracing::warn!(
-            subject = %subject,
-            "feed follow: the row did not decode; leaving it alone rather than overwriting it"
-        );
-        return;
-    };
-    change(&mut follow);
-    match follow.to_entity() {
-        Ok(e) => peers.seed_write(our_peer_id, path, e),
-        Err(why) => tracing::warn!(error = %why, "feed follow: the amended row would not encode"),
-    }
+    let subject = subject.to_string();
+    peers.rewrite(our_peer_id, path, move |now| {
+        let mut follow = match Follow::from_entity(now?) {
+            Ok(f) => f,
+            Err(_) => {
+                tracing::warn!(
+                    subject = %subject,
+                    "feed follow: the row did not decode; leaving it alone rather than overwriting it"
+                );
+                return None;
+            }
+        };
+        change(&mut follow);
+        follow
+            .to_entity()
+            .map_err(|why| tracing::warn!(error = %why, "feed follow: the amended row would not encode"))
+            .ok()
+    });
 }
 
 /// What happened when somebody set or cleared a petname.
@@ -295,6 +304,21 @@ mod tests {
         let p = Peers::new_direct();
         let me = p.system_peer_id().to_string();
         (p, me)
+    }
+
+    /// ⛔ `B-178` step 5: a write is kept before it is seen, and the follow used
+    /// to write its row, then amend `via` onto a row it could not read yet, so
+    /// the name was lost (the e2e `a_name_resolved_from_a_registry_…` row, red).
+    /// `spawn_after` holds every spawned write until the act returns, as
+    /// IndexedDB does.
+    #[test]
+    fn a_follow_by_a_name_keeps_the_name_when_its_write_is_not_seen_yet() {
+        let (p, me) = peers();
+        let them = peer_id(12);
+        let out = crate::writer_handle::deferred::spawn_after(|| follow_via(&p, &me, &them, NOW, Some("author.example")));
+        assert_eq!(out, FollowOutcome::Followed);
+        let row = list(&p, &me).into_iter().find(|r| r.subject == them).expect("the follow landed");
+        assert_eq!(row.via.as_deref(), Some("author.example"), "the name is in the row's first write");
     }
 
     #[test]

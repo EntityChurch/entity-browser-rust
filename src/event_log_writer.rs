@@ -75,9 +75,9 @@ impl EventLogWriter {
     pub fn clear(&self) {
         let Some(handle) = &self.handle else { return };
         match handle {
-            WriterHandle::Direct(shared) => {
+            WriterHandle::Direct(ctx) => {
                 let prefix = app_paths::event_log_prefix(app_paths::APP_ID, &self.system_peer_id);
-                let shared = shared.clone();
+                let (shared, ctx) = (ctx.peer_shared(), ctx.clone());
                 // Read and removed through the roads that wait and fail (K-57):
                 // a log that cannot be listed is left as it is, and said so.
                 crate::writer_handle::run_local(async move {
@@ -89,7 +89,7 @@ impl EventLogWriter {
                         }
                     };
                     for entry in entries {
-                        if let Err(e) = shared.tree.remove_async(&entry.path).await {
+                        if let Err(e) = ctx.remove(&entry.path).await {
                             tracing::warn!(error = %e, path = %entry.path, "event_log: clear could not remove an entry");
                         }
                     }

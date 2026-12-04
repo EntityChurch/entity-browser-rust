@@ -938,6 +938,15 @@ pub const EN: &[(&str, Message)] = &[
     ("monitor.worker_journal", Message::Simple("Saved on disk by the background worker, removed items included: {bytes}")),
     ("monitor.store_pending", Message::Simple("Waiting to be saved: {n} ({bytes})")),
     ("save.saving", Message::Simple("Saving…")),
+    // A share change waits for the permission, not only the row (`B-176` item 4).
+    ("share.applying", Message::Simple("Changing who can see {name}…")),
+    ("share.not_applied", Message::Simple("Who can see {name} has not changed yet — it is being retried. ({why})")),
+    // Withdrawal (`share::WithdrawalNotice::claim`, the stopping-a-share
+    // proposal §3.2): *access ended* only once every revoke has answered.
+    ("share.access_ended", Message::Simple("{name}: access ended.")),
+    ("share.no_new_access", Message::Simple("{name}: no new access. Ending access already given…")),
+    ("share.no_new_access_failed", Message::Simple("{name}: no new access. Ending access already given did not finish — it is being retried. ({why})")),
+    ("share.unlisted", Message::Simple("{name} is unlisted. Anyone who already has it can still fetch it.")),
     ("save.not_yet", Message::Simple("Not saved yet — it is kept, and saved as soon as this device allows.")),
     ("save.refused", Message::Simple("Not saved — too much is already waiting to be saved. Try again in a moment.")),
     // The refusal a build gives a profile a newer build saved (`DESIGN-2026-11-16-b` §4, gate 12).
@@ -1790,10 +1799,6 @@ pub const EN: &[(&str, Message)] = &[
     ("sharing.stop_sharing", Message::Simple("Stop sharing")),
     ("sharing.stop_offering", Message::Simple("Stop offering")),
     ("sharing.stop_listing", Message::Simple("Stop listing")),
-    (
-        "sharing.took_back",
-        Message::Simple("Stopped sharing {title}."),
-    ),
     (
         "sharing.err_gone",
         Message::Simple("That share is no longer here — nothing was changed."),

@@ -197,6 +197,12 @@ fn what_facts(input: &DetailInput) -> Vec<DetailFact> {
 
 /// *Where it came from* — §3's facts 2, 3, 4 and 6, which had no home before
 /// this view existed.
+/// A release hash as a person compares it (`A-129`): the first 16 hex of the
+/// **digest**, without the format code. Never a key and never the check.
+fn shown_release(hash: &entity_hash::Hash) -> String {
+    hash.digest().iter().take(8).map(|b| format!("{b:02x}")).collect()
+}
+
 fn whence_facts(input: &DetailInput) -> Vec<DetailFact> {
     let app = input.app;
 
@@ -241,30 +247,24 @@ fn whence_facts(input: &DetailInput) -> Vec<DetailFact> {
     // The release, which is also the hash an update has to descend from
     // (§2.5). ⚠ Truncated for a person to compare by eye and NEVER a key.
     //
-    // ⛔ **The sentence that used to be here — *"the same rule
-    // `display_fingerprint` carries"* — is retired: that rule is now *show
-    // every character* (`A-115`, 2026-11-09).** This value still truncates, and
-    // whether it should is a **separate, unruled question with a different
-    // threat model**: a publisher fingerprint is forged by generating keys
-    // until a prefix matches, while this is a content hash, so matching 12 hex
-    // characters is **48 bits** over bytes the attacker fully controls. That is
-    // dearer than `A-115`'s 32 and not out of reach, and it is the number a
-    // person compares when asking *"am I running the release I pinned"*.
-    // ⇒ routed to arch as `A-129`; not changed here, because the width of a
-    // provenance value in a card is theirs (R15 / the surfaces guide) and a
-    // 64-character hash in a detail row is a real design cost.
+    // The width is ruled (`APP-CONVENTION-APPLICATION` DRAFT 7 Am. 2, `A-129`):
+    // **64 bits, the first 16 hex of the digest after the format code**, the
+    // same at every host. Whether a held release IS the pinned one is decided
+    // on the full hash, never on this prefix. ⚠ `Hash::to_hex` is the wire
+    // form and starts with the format code (`00`), so its first 12 were 40
+    // bits of digest, not the 48 the old comment here claimed.
     out.push(match (input.release, &app.pin) {
         (Some(r), _) => DetailFact::raw(
             "apps.f_release",
             "release",
-            r.hash.to_hex().chars().take(12).collect(),
+            shown_release(&r.hash),
         ),
         (None, AppPin::Release(h)) => DetailFact::raw(
             "apps.f_release",
             "release-not-held",
             format!(
                 "{} \u{2014} {}",
-                h.to_hex().chars().take(12).collect::<String>(),
+                shown_release(h),
                 crate::i18n::t("apps.v_not_held", &[]),
             ),
         ),
@@ -577,7 +577,12 @@ mod tests {
         assert_eq!(word(&d.what, "apps.f_kind"), "kind-none");
         assert_eq!(word(&d.whence, "apps.f_release"), "release-not-held");
         let (_, value) = facts(&d.whence, "apps.f_release").remove(0);
-        assert!(value.contains(&hash.to_hex().chars().take(12).collect::<String>()), "{value}");
+        assert!(value.contains(&shown_release(&hash)), "{value}");
+        assert_eq!(shown_release(&hash).len(), 16, "64 bits (A-129)");
+        assert!(
+            hash.to_hex().starts_with("00") && !value.contains(&hash.to_hex()[..16]),
+            "the prefix is the digest's, not the wire form's with its format code: {value}"
+        );
         assert_eq!(word(&d.asked, "apps.f_requires"), "requires-none");
         assert_eq!(word(&d.asked, "apps.f_network"), "net-none-held");
     }

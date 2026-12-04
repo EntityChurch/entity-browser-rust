@@ -104,9 +104,11 @@ pub enum BootStorageStatus {
     /// primary tree (settings, window state, content) is durable across
     /// reload via the write-behind IDB journal, independent of any worker.
     /// This is the durable Direct arm (plain browser `?worker=0`, Tauri
-    /// WebView). Durability is best-effort on an *abrupt* kill (the last
-    /// unflushed ~250ms window), but identity/destructive ops checkpoint-
-    /// flush, so it is durable on a normal reload — no "not saved" banner.
+    /// WebView). Durable on a normal reload — no "not saved" banner. On an
+    /// *abrupt* kill, what is still queued or in its IndexedDB transaction is
+    /// lost (core's group commit; the old 250 ms debounce is gone), and
+    /// whether an answered write survives an OS crash is unmeasured on every
+    /// arm (`PEER-SHEET-2026-11-20-a-…`).
     DurableDirectIdb,
     /// Direct mode chosen up front (`?worker=0`, no Worker support, or
     /// Tauri) with no durable backend — tree is in-memory only.

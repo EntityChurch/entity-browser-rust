@@ -421,6 +421,20 @@ pub fn share_path(app_id: &str, peer_id: &str, share_id: &str) -> String {
     format!("{}{}", shares_prefix(app_id, peer_id), share_id)
 }
 
+/// The share reconcile's ledger: one record per `system/capability` policy key
+/// it authored — what it wrote there, and what it is withdrawing and has not
+/// yet seen revoked (`B-164`, `crate::share::LedgerRecord`). Beside the shares
+/// rather than under them, so a listing of the shares is only shares.
+pub fn share_policy_ledger_prefix(app_id: &str, peer_id: &str) -> String {
+    format!("/{}/app/{}/share-policy/", peer_id, app_id)
+}
+
+/// One ledger record. `policy_key` is a hex identity, a Base58 PeerID or
+/// `default` — each a safe single segment.
+pub fn share_policy_ledger_path(app_id: &str, peer_id: &str, policy_key: &str) -> String {
+    format!("{}{}", share_policy_ledger_prefix(app_id, peer_id), policy_key)
+}
+
 /// The folders this peer keeps from other peers (`B-122`): one record per kept
 /// folder, keyed by **our** folder id, naming whose folder it follows.
 ///

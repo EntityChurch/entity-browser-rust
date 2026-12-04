@@ -1,0 +1,23 @@
+# rewrite-ledger baseline — every production `read_for_write(` outside `src/peers.rs`,
+# keyed `<file> <innermost fn> <reason>`. Must match `tools/rewrite-ledger.py` EXACTLY.
+#
+# ⛔ A read of P then a write of P is never a row: it is `Peers::rewrite` (B-178).
+# A row is a read that decides a write of a DIFFERENT path, or decides no write.
+# A per-path `expected_hash` cannot bind one path's write to another's read, so
+# each of these is a stated bound, and its reason says what the read decides.
+
+# The add refuses while the registry is loading; what it then writes is bound on
+# its own paths (`row_over`, `select_if_none`), not on this read.
+src/connectors.rs add_context gate-refuses-while-loading
+# *Never delete the root*: the root pointer decides whether a folder delete is
+# refused. The delete is of the folder, not the pointer.
+src/person_files.rs root_folder_id_for_write guard-root-pointer-decides-a-folder-delete
+# A render read: the share list and whether it is settled. Writes nothing; it
+# borrows read_for_write for `NotYet`, which a render read folds into absent.
+src/share.rs read_own_shares_settled_or_not render-wants-notyet
+# The in-use check: the settings decide whether a theme delete is refused. The
+# delete is of the theme, not the settings.
+src/user_themes.rs delete_theme guard-settings-decide-a-theme-delete
+# A test instrument's measurement (`B-178` step 5, `probes` builds only): it reads
+# back what each road just wrote, through the read the sites decide on. No write.
+src/same_pass_probe.rs read_back measure-decides-no-write

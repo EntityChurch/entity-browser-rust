@@ -428,6 +428,22 @@ pub fn remembered_entity(map: &BTreeMap<String, String>) -> Result<Entity, Strin
     Entity::new(REMEMBERED_TYPE, data).map_err(|e| e.to_string())
 }
 
+/// *Choosing one remembers it*: `selection` becomes the opener for `ext`, and
+/// every other ending's choice is kept. ⛔ `B-178`: the whole map is written,
+/// so it is written over what was read, and a choice another window made
+/// meanwhile is re-read and kept. ⛔ `B-161`: a map still being read is left
+/// alone (the open goes ahead; this choice is not remembered).
+pub fn remember_opener(peers: &crate::peers::Peers, me: &str, ext: &str, selection: &str) -> crate::peers::Rewrite {
+    let (ext, selection) = (ext.to_string(), selection.to_string());
+    peers.rewrite(me, remembered_path(me), move |now| {
+        let mut map = now.map(remembered_from_entity).unwrap_or_default();
+        map.insert(ext.clone(), selection.clone());
+        remembered_entity(&map)
+            .map_err(|e| tracing::warn!(error = %e, "files: the open-with choice would not encode"))
+            .ok()
+    })
+}
+
 /// A file name's ending, as Open with compares it: lowercased, no dot.
 pub fn ext_of(name: &str) -> Option<String> {
     let (stem, ext) = name.rsplit_once('.')?;
@@ -996,6 +1012,25 @@ mod tests {
             ext: ext.iter().map(|e| e.to_string()).collect(),
             mode: if write { crate::apps::requests::AccessMode::Write } else { crate::apps::requests::AccessMode::Read },
         }
+    }
+
+    /// ⛔ **B-178, red first**: another window remembers an app for `.md`
+    /// while this one remembers one for `.txt`. Both are kept. The blind
+    /// write put back the map as it had read it, so `.md` was forgotten.
+    #[test]
+    fn two_endings_remembered_at_once_are_both_kept() {
+        let peers = crate::peers::Peers::new_direct();
+        let me = peers.primary_peer_id().to_string();
+        let other = peers.writer_handle_for(&me).unwrap();
+        let raced = crate::peers::race::between_read_and_write(move |path| {
+            let theirs = BTreeMap::from([("md".to_string(), "pub/notes".to_string())]);
+            other.put(path.to_string(), remembered_entity(&theirs).unwrap());
+        });
+        remember_opener(&peers, &me, "txt", "pub/editor");
+        assert!(raced.fired(), "the choice's write is not bound to what it read");
+        let map = peers.get_entity(&me, &remembered_path(&me)).map(|e| remembered_from_entity(&e)).unwrap_or_default();
+        assert_eq!(map.get("txt").map(String::as_str), Some("pub/editor"), "this choice was remembered");
+        assert_eq!(map.get("md").map(String::as_str), Some("pub/notes"), "the other window's choice was forgotten");
     }
 
     #[test]

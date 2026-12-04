@@ -67,21 +67,6 @@ pub fn is_public(peers: &crate::peers::Peers, peer_id: &str) -> bool {
         .any(|s| s.audience == Audience::Public && s.target == ShareTarget::Prefix(prefix.clone()))
 }
 
-/// Has the default already been applied to this profile? See the module note on
-/// why this is not the same question as [`is_public`].
-///
-/// ⛔ A marker that is held and not read yet counts as applied (`B-161`): the
-/// marker is read only here, so after a reload its body is always cold, and
-/// reading that as *not applied* re-published a feed the person made private
-/// on their first post.
-pub fn default_applied(peers: &crate::peers::Peers, peer_id: &str) -> bool {
-    match peers.read_for_write(peer_id, &marker_path(peer_id)) {
-        crate::peers::WriteBase::Here(e) => e.entity_type == MARKER_TYPE,
-        crate::peers::WriteBase::Absent => false,
-        crate::peers::WriteBase::NotYet => true,
-    }
-}
-
 /// The marker entity. No fields: its **presence** is the whole content, and a
 /// field would be a second thing to keep true.
 fn marker_entity() -> Result<entity_entity::Entity, String> {
@@ -125,11 +110,34 @@ pub fn apply_default(
     peer_id: &str,
     now: u64,
 ) -> bool {
-    if default_applied(peers, peer_id) {
+    // ⛔ B-178: the marker is the claim, and it is a create. The share follows
+    // only the claim that won, so a *private* the person chose in another
+    // window meanwhile (its marker lands first) is never overruled. ⛔ B-161:
+    // a marker held and not read yet is applied (`NotYet`: nothing written).
+    let Ok(marker) = marker_entity() else {
+        tracing::warn!("feed disclosure: the marker would not encode");
         return false;
+    };
+    let (writer, pid) = (writer.clone(), peer_id.to_string());
+    let claimed = peers.rewrite_then(
+        peer_id,
+        marker_path(peer_id),
+        move |now| now.is_none().then(|| marker.clone()),
+        move || publish_default(&writer, &pid, now),
+    );
+    matches!(claimed, crate::peers::Rewrite::Wrote | crate::peers::Rewrite::Sent)
+}
+
+/// The default's share, once its marker has been claimed.
+fn publish_default(writer: &WriterHandle, peer_id: &str, now: u64) {
+    let share = Share::feed(peer_id, now);
+    if PUBLIC_BY_DEFAULT {
+        if let Err(e) = share::publish_share(writer, peer_id, &share) {
+            tracing::warn!(error = %e, "feed disclosure: the share would not encode");
+        }
+    } else {
+        share::withdraw_share(writer, peer_id, &share.id());
     }
-    set_public(writer, peer_id, PUBLIC_BY_DEFAULT, now);
-    true
 }
 
 /// ⭐ **The default, as one named value.** The operator ruled a feed and a
@@ -150,6 +158,21 @@ pub const PUBLIC_BY_DEFAULT: bool = true;
 mod tests {
     use super::*;
     use crate::peers::Peers;
+
+    /// Has the default already been applied to this profile? See the module note on
+    /// why this is not the same question as [`is_public`].
+    ///
+    /// ⛔ A marker that is held and not read yet counts as applied (`B-161`): the
+    /// marker is read only here, so after a reload its body is always cold, and
+    /// reading that as *not applied* re-published a feed the person made private
+    /// on their first post.
+    fn default_applied(peers: &crate::peers::Peers, peer_id: &str) -> bool {
+        match peers.read_for_write(peer_id, &marker_path(peer_id)) {
+            crate::peers::WriteBase::Here(e) => e.entity_type == MARKER_TYPE,
+            crate::peers::WriteBase::Absent => false,
+            crate::peers::WriteBase::NotYet => true,
+        }
+    }
 
     const NOW: u64 = 1_762_300_000_000;
 
@@ -203,6 +226,22 @@ mod tests {
         assert!(default_applied(&peers, &pid), "held and not read yet is applied, never re-defaulted");
         assert!(!apply_default(&peers, &writer, &pid, NOW), "the default ran over a held marker");
         assert!(!is_public(&peers, &pid), "a feed the person made private was re-published");
+    }
+
+    /// ⛔ **B-178, red first**: the person makes the feed private in another
+    /// window while a post is applying the default. Their marker lands first,
+    /// so the default has been decided, and it must not publish.
+    #[tokio::test]
+    async fn a_feed_made_private_while_a_post_applies_the_default_stays_private() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let writer = peers.writer_handle_for(&pid).expect("a local writer");
+        let theirs = writer.clone();
+        let who = pid.clone();
+        let raced = crate::peers::race::between_read_and_write(move |_| set_public(&theirs, &who, false, NOW));
+        assert!(!apply_default(&peers, &writer, &pid, NOW), "the default claimed a marker the person had written");
+        assert!(raced.fired(), "the default's claim is not bound to what it read");
+        assert!(!is_public(&peers, &pid), "a feed the person made private was published by the default");
     }
 
     /// ⛔ **A share naming individual readers is not *public*.** The two answer

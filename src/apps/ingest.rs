@@ -515,8 +515,10 @@ pub fn read_dist(dir: &Path) -> Result<IngestedSets, String> {
 }
 
 /// Write one already-read app-set into a peer's tree under `/{peer}/apps/{set}/`
-/// via the arm-aware [`Peers::seed_write`] router (Direct → sync L0 put, so a
-/// same-pass read sees it). Returns the number of bundles written.
+/// via the arm-aware [`Peers::seed_write`] router. ⚠ A same-pass read sees it
+/// only on a native store (the CLI), which answers a dispatched write in its
+/// first poll; in a browser a write is kept before it is seen (`B-178` step 5).
+/// Returns the number of bundles written.
 pub fn write_set_into(peers: &Peers, peer_id: &str, set: &str, ing: &IngestedApps) -> usize {
     peers.seed_write(peer_id, paths::catalog_path(peer_id, set), ing.catalog.to_entity());
     for (id, bundle) in &ing.bundles {

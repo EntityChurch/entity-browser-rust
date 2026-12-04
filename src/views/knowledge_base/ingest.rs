@@ -110,17 +110,13 @@ fn store_seeded_keys(keys: &[&str]) {
 pub fn ingest_embedded_docs(peers: &Peers) {
     let pid = peers.primary_peer_id().to_string();
 
-    // Direct arm (in-process tree; also the native unit-test path): awaited
-    // L0 puts (K-57) run through `write_now` — complete here on native, and on
-    // wasm the rest is kept by IndexedDB after the call — idempotent via a
-    // per-path existence check.
-    if let Some(pm) = peers.primary_as_direct() {
-        // Primary on the Direct arm is proven by the guard above, so the
-        // primary's own `PeerShared` is always present — no per-peer
-        // arm routing, no default-to-primary footgun (the deleted
-        // `peer_context_or_default`).
-        let shared = pm
-            .peer_shared(&pid)
+    // Direct arm (in-process tree; also the native unit-test path): dispatched
+    // puts (`B-178` step 5), each awaited in turn, through `write_now` —
+    // complete here on native, and on wasm the rest runs after the call —
+    // idempotent via a per-path existence check.
+    if peers.primary_as_direct().is_some() {
+        let writer = peers
+            .writer_handle_for(&pid)
             .expect("knowledge_base ingest: primary present on Direct arm");
         // Presence, not a read: an article over the large-body line is on disk
         // and reads as absent, so it was rewritten at every boot (`B-153`).
@@ -136,7 +132,7 @@ pub fn ingest_embedded_docs(peers: &Peers) {
                 let Some(&(_, title, content)) = EMBEDDED_DOCS.iter().find(|d| d.0 == rel_path) else {
                     continue;
                 };
-                match shared.tree.put_async(&path, encode_article(title, content)).await {
+                match writer.put_wait(path, encode_article(title, content)).await {
                     Ok(_) => written += 1,
                     Err(e) => {
                         failed += 1;

@@ -113,12 +113,12 @@ entity-peer = { path = "../entity-core-rust/core/peer", default-features = false
     # crate (`extensions/capability`) carries ZERO `cfg(target_arch)` gates,
     # depends on `web-time`, and compiles clean for wasm32.
     #
-    # **Enabling it does NOT flip enforcement.** The open posture is
-    # `PeerConfig::debug_open_grants`, which the app sets true (`peers.rs`,
-    # `connectors.rs`) and the kernel checks at `connection.rs:557`
-    # independently of whether this handler is registered. What this buys is the
-    # ability to *author and read* a policy entry — which is where a Share's
-    # grant is written (`DESIGN-SHARE-FOLLOW-AND-THE-GRANT-AS-INTERFACE` §2).
+    # **Enforcement does not depend on it.** The kernel checks grants whether or
+    # not this handler is registered, and production peers run enforced on both
+    # arms (`debug_open_grants` is false; `I-1`, `B-163` — only test fixtures set
+    # it). What this buys is the ability to *author and read* a policy entry —
+    # which is where a Share's grant is written
+    # (`DESIGN-SHARE-FOLLOW-AND-THE-GRANT-AS-INTERFACE` §2).
     "capability-handler",
     # EXTENSION-REGISTRY: the `system/registry` meta-resolver (`:resolve` /
     # `:invalidate-cache`) + the local-name backend. This app had THREE partial

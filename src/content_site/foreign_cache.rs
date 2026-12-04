@@ -270,6 +270,9 @@ pub enum Currency {
     Unchanged,
     /// Nothing was heard. **The held copy is untouched** — see the module docs.
     Unavailable(PollError),
+    /// The bytes arrived and are current, and this peer did not keep them: the
+    /// store refused the write. Nothing was cached.
+    NotKept(String),
 }
 
 impl Currency {
@@ -306,10 +309,12 @@ pub async fn ensure_current(
     }
     // Hop 2 — content-addressed and hash-verified by `fetch_content`.
     match http_poll::fetch_content(src, origin, &remote).await {
-        Ok(entity) => {
-            writer.put(what.store_path(), entity.clone());
-            record(what, Currency::Fetched(entity))
-        }
+        // Awaited: a write is kept before it is seen (`B-178` step 5), and the
+        // caller repaints on `Fetched`, so the bytes must be readable by then.
+        Ok(entity) => match writer.put_wait(what.store_path(), entity.clone()).await {
+            Ok(()) => record(what, Currency::Fetched(entity)),
+            Err(e) => record(what, Currency::NotKept(e)),
+        },
         Err(e) => record(what, Currency::Unavailable(e)),
     }
 }
@@ -416,6 +421,8 @@ pub enum HashedEntity {
     /// check refused them. ⛔ **Nothing was written** — a cache that stores
     /// this serves it to the next reader as the publisher's.
     Refused(String),
+    /// Accepted, and the store refused the write: nothing was cached.
+    NotKept(String),
 }
 
 /// **Make a TREE ENTITY that is named by its own hash present at the path that
@@ -452,8 +459,11 @@ pub async fn ensure_hashed_entity(
     if let Err(why) = accept(&entity) {
         return Ok(HashedEntity::Refused(why));
     }
-    writer.put(store_path.to_string(), entity);
-    Ok(HashedEntity::Stored)
+    // Awaited, as `ensure_current`'s write: `Stored` is what a caller repaints on.
+    match writer.put_wait(store_path.to_string(), entity).await {
+        Ok(()) => Ok(HashedEntity::Stored),
+        Err(e) => Ok(HashedEntity::NotKept(e)),
+    }
 }
 
 /// **Bring a release's detached signature (R13) into the tree** — the half of
@@ -483,8 +493,10 @@ pub async fn ensure_signature(
     if let Err(why) = accept(&entity) {
         return Ok(HashedEntity::Refused(why));
     }
-    writer.put(format!("/{publisher}/{signature_key}"), entity);
-    Ok(HashedEntity::Stored)
+    match writer.put_wait(format!("/{publisher}/{signature_key}"), entity).await {
+        Ok(()) => Ok(HashedEntity::Stored),
+        Err(e) => Ok(HashedEntity::NotKept(e)),
+    }
 }
 
 /// **Every outcome lands in the refresh ledger, on the way out.**
@@ -515,6 +527,8 @@ fn record(what: &ForeignArtifact, outcome: Currency) -> Currency {
         // health section gives different advice.
         Currency::Unavailable(PollError::NotFound(_)) => RefreshOutcome::Withheld,
         Currency::Unavailable(e) => RefreshOutcome::Unreachable(e.to_string()),
+        // Our copy is not the current bytes: the fetch worked and the write did not.
+        Currency::NotKept(e) => RefreshOutcome::Unreachable(format!("fetched, and this device did not keep it: {e}")), // i18n-ignore — a ledger field, the Unavailable arm's register
     };
     crate::refresh_ledger::record(what.peer(), &what.ledger_name(), ledger_outcome);
     outcome

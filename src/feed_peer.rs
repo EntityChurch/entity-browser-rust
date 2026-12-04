@@ -533,7 +533,7 @@ mod live_tests {
         let mut sync = crate::share::ShareSync::new(&author, &pid_author);
         let mut wrote: Vec<(String, u32)> = Vec::new();
         for _ in 0..4 {
-            wrote.extend(sync.sync_awaited(&author).await);
+            wrote.extend(sync.sync_awaited(&author).await.wrote);
             if !wrote.is_empty() {
                 break;
             }
@@ -600,7 +600,7 @@ mod live_tests {
         let mut sync = crate::share::ShareSync::new(&author, &pid_author);
         let mut wrote: Vec<(String, u32)> = Vec::new();
         for _ in 0..4 {
-            wrote.extend(sync.sync_awaited(&author).await);
+            wrote.extend(sync.sync_awaited(&author).await.wrote);
             if !wrote.is_empty() {
                 break;
             }

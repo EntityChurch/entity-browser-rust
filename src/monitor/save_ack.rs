@@ -7,9 +7,12 @@
 //! then that copy; or *Not saved yet*, and the copy once the store's retry
 //! lands. **Never the copy before the commit holding the write completed.**
 //!
-//! A dispatched write (`DispatchHandle::put`) is kept before it answers and
-//! needs none of this: the marks are for L0 writes, which the store still
-//! queues (visible first, kept later). Off wasm, and on the Worker arm (OPFS writes inside
+//! An awaited dispatched write (`DispatchHandle::put`) is kept before it
+//! answers and needs none of this. A **spawned** one (`WriterHandle`,
+//! `seed_write`, a sync `rewrite`, `B-178` step 5) has not been polled when the
+//! handler takes [`Written::again`], so the store has queued nothing: the mark
+//! also holds the range of spawned writes (`writer_handle::fence`) and is not
+//! on disk while any of them is unanswered, or *refused* if one was. Off wasm, and on the Worker arm (OPFS writes inside
 //! the call; its own barrier is step 6), there is nothing to wait for.
 
 use crate::peers::Peers;
@@ -37,6 +40,12 @@ pub struct Written {
     /// *not saved*, for good, about a write that then committed (audit (i)).
     #[cfg(target_arch = "wasm32")]
     refused_end: Option<u64>,
+    /// The spawned writes since the mark: `from..to`, `to` read live on an
+    /// open mark (`writer_handle::fence`).
+    #[cfg(target_arch = "wasm32")]
+    from: u64,
+    #[cfg(target_arch = "wasm32")]
+    to: Option<u64>,
 }
 
 /// Where the writes since a mark are, as one fact.
@@ -79,7 +88,8 @@ impl Written {
         {
             let store = self.store.clone();
             let (seq, end) = store.as_ref().map_or((0, self.refused), |s| (s.seq(), s.health().unsaved_refused));
-            Written { store, seq, refused: self.refused, refused_end: Some(end) }
+            let (from, to) = (self.from, Some(crate::writer_handle::fence::now()));
+            Written { store, seq, refused: self.refused, refused_end: Some(end), from, to }
         }
         #[cfg(not(target_arch = "wasm32"))]
         Written {}
@@ -92,7 +102,8 @@ impl Written {
         {
             let store = self.store.clone();
             let (seq, refused) = store.as_ref().map_or((0, 0), |s| (s.seq(), s.health().unsaved_refused));
-            Written { store, seq, refused, refused_end: None }
+            let from = crate::writer_handle::fence::now();
+            Written { store, seq, refused, refused_end: None, from, to: None }
         }
         #[cfg(not(target_arch = "wasm32"))]
         Written {}
@@ -101,12 +112,29 @@ impl Written {
     /// Where the writes since the mark are.
     pub fn since(&self) -> Since {
         #[cfg(target_arch = "wasm32")]
+        match self.spawned() {
+            crate::writer_handle::fence::Range::Refused => return Since::Refused,
+            crate::writer_handle::fence::Range::InFlight => return Since::Queued,
+            crate::writer_handle::fence::Range::Answered => {}
+        }
+        #[cfg(target_arch = "wasm32")]
         if let Some(s) = &self.store {
             let h = s.health();
             let refused_now = self.refused_end.unwrap_or(h.unsaved_refused);
             return since(refused_now, self.refused, h.last_flushed_seq, self.seq);
         }
         Since::OnDisk
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn spawned(&self) -> crate::writer_handle::fence::Range {
+        crate::writer_handle::fence::range(self.from, self.to.unwrap_or_else(crate::writer_handle::fence::now))
+    }
+
+    /// The spawned writes since the mark, once each is answered.
+    #[cfg(target_arch = "wasm32")]
+    async fn spawned_settled(&self) -> crate::writer_handle::fence::Range {
+        crate::writer_handle::fence::settled(self.from, self.to.unwrap_or_else(crate::writer_handle::fence::now)).await
     }
 
     /// Nothing to wait for (no IndexedDB store, or already committed). False
@@ -120,6 +148,9 @@ impl Written {
     /// store refused a write outright.
     #[cfg(target_arch = "wasm32")]
     pub async fn durable(&self) -> Result<(), NotSaved> {
+        if self.spawned_settled().await == crate::writer_handle::fence::Range::Refused {
+            return Err(NotSaved::Refused);
+        }
         if self.since() == Since::Refused {
             return Err(NotSaved::Refused);
         }
@@ -131,6 +162,9 @@ impl Written {
 
     #[cfg(target_arch = "wasm32")]
     async fn eventually(&self) -> Result<(), String> {
+        if self.spawned_settled().await == crate::writer_handle::fence::Range::Refused {
+            return Err("a write was refused".into());
+        }
         match &self.store {
             Some(s) => s
                 .eventually_durable_through(self.seq)
@@ -149,7 +183,8 @@ impl Peers {
         {
             let store = self.idb_checkpoint_for(peer_id);
             let (seq, refused) = store.as_ref().map_or((0, 0), |s| (s.seq(), s.health().unsaved_refused));
-            Written { store, seq, refused, refused_end: None }
+            let from = crate::writer_handle::fence::now();
+            Written { store, seq, refused, refused_end: None, from, to: None }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -245,6 +280,68 @@ pub fn acknowledge(written: Written, saved: String, slot: impl NoticeSlot) {
     });
     #[cfg(not(target_arch = "wasm32"))]
     let _ = (saving, saved);
+}
+
+/// ⭐ **A share change being answered** (`B-176` item 4,
+/// `DESIGN-2026-11-20-f-SHARE-STATUS-IS-READ-FROM-THE-TREE-…`). The surface
+/// keeps one beside its notice line and calls [`ShareAck::follow`] each render:
+/// the line is drawn from [`crate::share::change_status`], which reads the tree,
+/// so it waits on nothing in memory, races no pass (it runs none) and reads the
+/// same after a reload. When the status says the change has landed, the done
+/// sentence goes to [`acknowledge`], which also waits for the row to be on disk.
+///
+/// ⛔ Its window must subscribe the ledger and policy prefixes
+/// ([`crate::share::status_watch_prefixes`]), or its render never re-runs when
+/// the pass writes.
+pub struct ShareAck {
+    pub owner: String,
+    /// The share row the change wrote (or removed).
+    pub row: String,
+    /// The policy keys it affects.
+    pub keys: Vec<String>,
+    /// A withdrawal: said by [`crate::share::WithdrawalNotice::claim`].
+    pub withdraws: bool,
+    /// An `app/share/publication` (unlisted, not *access ended*).
+    pub publication: bool,
+    pub name: String,
+    /// A grant's done sentence (a withdrawal's is the notice's claim).
+    pub done: String,
+    /// Taken right after the row write.
+    pub written: Written,
+    /// What this ack last drew, so a newer notice on the line wins.
+    shown: std::cell::RefCell<Option<String>>,
+}
+
+impl ShareAck {
+    /// `written` must be `.again()` of the mark, taken right after the write.
+    #[allow(clippy::too_many_arguments)] // each is a distinct fact the caller already holds; a params struct would be built once and destructured once
+    pub fn new(owner: &str, row: String, keys: Vec<String>, withdraws: bool, publication: bool, name: String, done: String, written: Written) -> Self {
+        Self { owner: owner.to_string(), row, keys, withdraws, publication, name, done, written, shown: Default::default() }
+    }
+
+    /// Draw the line from the tree. `true` = this ack is finished (answered,
+    /// or replaced by a newer notice on the line): drop it.
+    pub fn follow(&self, peers: &crate::peers::Peers, slot: impl NoticeSlot) -> bool {
+        if self.shown.borrow().is_some() && slot.current() != *self.shown.borrow() {
+            return true; // somebody newer owns the line
+        }
+        let statuses = crate::share::change_status(peers, &self.owner, &self.row, &self.keys);
+        let (line, error, landed) = match crate::share::WithdrawalNotice::of(&statuses, self.publication) {
+            None => (crate::i18n::t("share.applying", &[("name", &self.name)]), false, false),
+            Some(n) if self.withdraws => (n.claim(&self.name), n.failed.is_some(), n.complete()),
+            Some(n) if n.policy_written => (self.done.clone(), false, true),
+            Some(n) => (n.claim(&self.name), n.failed.is_some(), false),
+        };
+        if landed {
+            acknowledge(self.written.again(), line, slot);
+            return true;
+        }
+        if slot.current().as_deref() != Some(line.as_str()) {
+            slot.show(line.clone(), error);
+        }
+        *self.shown.borrow_mut() = Some(line);
+        false
+    }
 }
 
 /// Where a save is, for a surface that draws its notice from a model it owns

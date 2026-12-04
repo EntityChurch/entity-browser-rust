@@ -178,6 +178,11 @@ impl DispatchHandle {
         if let Some(why) = keep_test::failing() {
             return Err(why);
         }
+        // A `WriterHandle` write still in flight is invisible to the store's
+        // keep until it is answered (`B-178` step 5): wait for those first.
+        if !crate::writer_handle::fence::all_kept(crate::writer_handle::fence::in_flight()).await {
+            return Err("saving to this device failed: a write was refused".into());
+        }
         if let DispatchHandle::Direct(ctx) = self {
             return ctx.keep().await.map_err(|e| format!("saving to this device failed: {e}"));
         }

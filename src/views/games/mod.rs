@@ -838,6 +838,75 @@ pub struct AppViewState {
 pub const APP_VIEW_TYPE: &str = "app/state/games_view";
 
 impl AppViewState {
+    /// What one window event does to the view state. ⛔ Each arm SETS from
+    /// the event and never inverts what is there: `B-178`'s rewrite runs it
+    /// again on a state another writer changed meanwhile.
+    fn apply_event(&mut self, event: &str, value: &str) {
+        match event {
+            // ⭐ **Picking an app to run LEAVES whatever view you were
+            // in.** The panel check runs before the player in
+            // `render_dom`, so a selection made from the detail view
+            // would otherwise set `selected` and render the detail view
+            // again — a primary button that visibly does nothing, which
+            // is the operator-surface failure this repo keeps meeting.
+            // ⚠ Only a NON-EMPTY selection leaves: the empty one is the
+            // player's own way back to the grid, and it is already there.
+            SELECT_EVENT => {
+                self.selected = value.to_string();
+                if !value.is_empty() {
+                    self.panel.clear();
+                    self.detail.clear();
+                }
+            }
+            FILTER_EVENT => self.filter = value.to_string(),
+            PUBLISHER_FILTER_EVENT => self.publisher = value.trim().to_string(),
+            // Digging into one app, and the way back out of it. ⛔ The
+            // selection is deliberately NOT touched: a person who had
+            // an app open, pressed Details on another card and came
+            // back should land where they were.
+            DETAIL_EVENT => {
+                self.detail = value.trim().to_string();
+                self.panel = if self.detail.is_empty() { String::new() } else { "detail".into() };
+            }
+            SOURCES_PANEL_EVENT => {
+                self.panel = if value.is_empty() { String::new() } else { "sources".into() };
+                self.detail.clear();
+            }
+            // ⭐ **Leaving a publisher's catalog drops the selection
+            // with it**, for `aim`'s reason: a selection names a
+            // publisher, and the unqualified legacy form would resolve
+            // against whoever sorts first in the list we are returning
+            // to (R1).
+            SUBJECT_EVENT => {
+                self.subject = value.trim().to_string();
+                self.selected.clear();
+                // ⭐ A browse arrives at a GRID. Leaving the panel it
+                // was pressed from is the whole point of the press —
+                // the *where these come from* view offers Browse, and a
+                // press that changed the subject under the panel would
+                // look like it did nothing at all.
+                self.panel.clear();
+                self.detail.clear();
+                // A chip that only existed in their catalog would show
+                // an empty grid back home, which
+                // `category::effective` already repairs — so the filter
+                // is deliberately KEPT. One less thing a person loses
+                // for looking at somebody else's apps.
+            }
+            SAVES_PANEL_EVENT => {
+                self.panel = if value.is_empty() { String::new() } else { "saves".into() };
+                // Leaving the panel forgets which row was expanded;
+                // coming back to a half-open list you did not leave open
+                // reads as the panel remembering the wrong thing.
+                if self.panel.is_empty() {
+                    self.focus.clear();
+                }
+            }
+            _ => self.focus = value.to_string(),
+
+        }
+    }
+
     /// Decode a view-state written by the Apps window.
     pub fn from_entity(entity: &Entity) -> Self {
         Self::from_entity_as(entity, APP_VIEW_TYPE)
@@ -2113,6 +2182,12 @@ impl AppWindow {
                     // restart a running app for no reason (the same hazard the
                     // save-write gate in `create_apps` exists for).
                     Currency::Unchanged => break,
+                    // Current at the origin, and this device did not keep it:
+                    // nothing new to draw, and asking again re-fetches.
+                    Currency::NotKept(why) => {
+                        tracing::warn!(error = %why, "apps: the fetched catalog was not kept");
+                        break;
+                    }
                     // Whatever copy we already hold is still there and still
                     // renders either way — an origin that fails never removes a
                     // working app. What differs between the two stopping arms is
@@ -2685,6 +2760,10 @@ pub(crate) async fn fetch_release(
                 );
                 return false;
             }
+            Ok(HashedEntity::NotKept(why)) => {
+                tracing::warn!(publisher = %rref.publisher, app = %rref.id, why = %why, "apps: fetched release not kept by this device");
+                return false;
+            }
             Err(e) => match ladder_step(&e, attempt) {
                 LadderStep::Retry { backoff_ms } => sleep_ms(backoff_ms as i32).await,
                 LadderStep::Withheld => {
@@ -3061,19 +3140,11 @@ impl WindowView for AppWindow {
     /// at their paths (core §1.4) — `open_target`'s own doc has the window that
     /// shipped bound to the publisher and rendered an empty rail.
     ///
-    /// ⚠⚠ **Stated bound (D27), because this is a read-modify-write at SPAWN.**
-    /// `view_state` is a synchronous read, which on the Worker arm answers from
-    /// a per-subscription mirror that may not have filled yet — so an aim
-    /// arriving before it does carries `filter`/`focus` forward **as their
-    /// defaults** rather than as what was persisted. `handle_action`'s writers
-    /// have the same shape and accept it (their own comment: *"each must carry
-    /// the others forward"*), but a click happens after a frame and a spawn does
-    /// not, so this arm is the more exposed one. ⇒ **the cost is a chip choice
-    /// on one arm**, never the subject and never a save; `AppWindow` overrides
-    /// no `hydrate_durable`, so the next render re-reads and self-heals
-    /// everything except the fields this very write replaced. Named rather than
-    /// papered over — the fix is a merge-on-write for this entity, and it is
-    /// owed by whoever next touches the three writers together.
+    /// ⛔ **A read-modify-write at SPAWN, so it reads awaited and binds**
+    /// (`B-178`). The synchronous read it had answered from a Worker mirror not
+    /// filled yet, so an aim carried `filter`/`focus` forward as their defaults
+    /// and wrote them over what was persisted. Now the state is read from the
+    /// durable store and the aim is applied over it (`rewrite_awaited`).
     fn aim(&mut self, target: &crate::entity_ref::EntityRef, peers: &Peers) -> crate::window::Aim {
         use crate::window::Aim;
         // §3 pins `app/application/catalog` and the releases beneath it. A
@@ -3088,23 +3159,36 @@ impl WindowView for AppWindow {
             // An `Aim` detail is a D13 log field, never a label.
             return Aim::Unusable("names no publisher, and a catalog is somebody's"); // i18n-ignore
         }
-        let mut st = self.view_state(peers);
         // ⭐ **An address at THIS profile's own peer is "my list"** (`B-134`'s
         // `?open=app:<id>`): the person's whole estate, not a browse of
         // themselves — so the link a site shares opens the app from whichever
         // publisher the site carries it from, with no peer id in the URL.
         let mine = target.peer() == self.peer_id;
-        st.subject = if mine { String::new() } else { target.peer().to_string() };
-        st.selected.clear();
+        let subject = if mine { String::new() } else { target.peer().to_string() };
+        let mut selected = None;
         // ⭐ `releases/{id}/{hex}` names ONE app — run it (Files' *Open with*,
         // HOST-FILES §8). `{id}@{publisher}` is a selection `Launcher::find`
         // reads; the publisher is the address's, never a guess — and a bare
         // `{id}` for my list, which `find` resolves against what the list holds.
         if let Some(id) = payload.strip_prefix("releases/").and_then(|r| r.split('/').next()).filter(|id| crate::apps::release::is_app_id(id)) {
-            st.selected = if mine { id.to_string() } else { format!("{id}@{}", target.peer()) };
-            st.panel.clear();
+            selected = Some(if mine { id.to_string() } else { format!("{id}@{}", target.peer()) });
         }
-        peers.seed_write(&self.peer_id, self.state_path(), st.to_entity());
+        let Some(writer) = peers.writer_handle_for(&self.peer_id) else {
+            return Aim::Unusable("this profile cannot write its window state"); // i18n-ignore
+        };
+        let path = self.state_path();
+        crate::writer_handle::write_now(async move {
+            crate::peers::rewrite_awaited(writer, path, move |now| {
+                let mut st = now.map(AppViewState::from_entity).unwrap_or_default();
+                st.subject = subject.clone();
+                st.selected = selected.clone().unwrap_or_default();
+                if selected.is_some() {
+                    st.panel.clear();
+                }
+                Some(st.to_entity())
+            })
+            .await;
+        });
         self.watch.mark_dirty();
         Aim::Aimed
     }
@@ -3132,77 +3216,17 @@ impl WindowView for AppWindow {
             // action taken inside it.
             SELECT_EVENT | FILTER_EVENT | PUBLISHER_FILTER_EVENT | SAVES_PANEL_EVENT | SAVES_FOCUS_EVENT
             | SUBJECT_EVENT | DETAIL_EVENT | SOURCES_PANEL_EVENT => {
-                // ⛔ B-161: the whole state is written back below; a state still
-                // being read is left alone (the window drew from defaults, and
-                // its next frame draws what is there).
-                let mut st = match peers.read_for_write(&self.peer_id, &self.state_path()) {
-                    crate::peers::WriteBase::Here(e) => AppViewState::from_entity(&e),
-                    crate::peers::WriteBase::Absent => AppViewState::default(),
-                    crate::peers::WriteBase::NotYet => return,
-                };
-                match event.as_str() {
-                    // ⭐ **Picking an app to run LEAVES whatever view you were
-                    // in.** The panel check runs before the player in
-                    // `render_dom`, so a selection made from the detail view
-                    // would otherwise set `selected` and render the detail view
-                    // again — a primary button that visibly does nothing, which
-                    // is the operator-surface failure this repo keeps meeting.
-                    // ⚠ Only a NON-EMPTY selection leaves: the empty one is the
-                    // player's own way back to the grid, and it is already there.
-                    SELECT_EVENT => {
-                        st.selected = value.clone();
-                        if !value.is_empty() {
-                            st.panel.clear();
-                            st.detail.clear();
-                        }
-                    }
-                    FILTER_EVENT => st.filter = value.clone(),
-                    PUBLISHER_FILTER_EVENT => st.publisher = value.trim().to_string(),
-                    // Digging into one app, and the way back out of it. ⛔ The
-                    // selection is deliberately NOT touched: a person who had
-                    // an app open, pressed Details on another card and came
-                    // back should land where they were.
-                    DETAIL_EVENT => {
-                        st.detail = value.trim().to_string();
-                        st.panel = if st.detail.is_empty() { String::new() } else { "detail".into() };
-                    }
-                    SOURCES_PANEL_EVENT => {
-                        st.panel = if value.is_empty() { String::new() } else { "sources".into() };
-                        st.detail.clear();
-                    }
-                    // ⭐ **Leaving a publisher's catalog drops the selection
-                    // with it**, for `aim`'s reason: a selection names a
-                    // publisher, and the unqualified legacy form would resolve
-                    // against whoever sorts first in the list we are returning
-                    // to (R1).
-                    SUBJECT_EVENT => {
-                        st.subject = value.trim().to_string();
-                        st.selected.clear();
-                        // ⭐ A browse arrives at a GRID. Leaving the panel it
-                        // was pressed from is the whole point of the press —
-                        // the *where these come from* view offers Browse, and a
-                        // press that changed the subject under the panel would
-                        // look like it did nothing at all.
-                        st.panel.clear();
-                        st.detail.clear();
-                        // A chip that only existed in their catalog would show
-                        // an empty grid back home, which
-                        // `category::effective` already repairs — so the filter
-                        // is deliberately KEPT. One less thing a person loses
-                        // for looking at somebody else's apps.
-                    }
-                    SAVES_PANEL_EVENT => {
-                        st.panel = if value.is_empty() { String::new() } else { "saves".into() };
-                        // Leaving the panel forgets which row was expanded;
-                        // coming back to a half-open list you did not leave open
-                        // reads as the panel remembering the wrong thing.
-                        if st.panel.is_empty() {
-                            st.focus.clear();
-                        }
-                    }
-                    _ => st.focus = value.clone(),
-                }
-                peers.seed_write(&self.peer_id, self.state_path(), st.to_entity());
+                // ⛔ B-161: a state still being read is left alone (the window
+                // drew from defaults, and its next frame draws what is there).
+                // ⛔ B-178: the state is one entity written whole, so it is
+                // written over what was read, and every arm SETS a field from
+                // the event, so re-applying it on a fresh read is the same act.
+                let (event, value) = (event.clone(), value.clone());
+                peers.rewrite(&self.peer_id, self.state_path(), move |now| {
+                    let mut st = now.map(AppViewState::from_entity).unwrap_or_default();
+                    st.apply_event(&event, &value);
+                    Some(st.to_entity())
+                });
                 self.watch.mark_dirty();
             }
 
@@ -4065,6 +4089,46 @@ mod tests {
             "position-A",
             "deleting the snapshot must not take the live save's bytes with it"
         );
+    }
+
+    /// ⛔ **B-178, red first**: a link aims the window at a publisher while a
+    /// chip is chosen in it. The aim wrote the whole state from its own read,
+    /// and the chip was put back as it had been read.
+    #[tokio::test]
+    async fn an_aim_keeps_a_chip_chosen_while_it_is_applied() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let mut w = (AppWindow::apps_window_type().create)(1, &pid, &peers);
+        let other = peers.writer_handle_for(&pid).unwrap();
+        let raced = crate::peers::race::between_read_and_write(move |path| {
+            other.put(path.to_string(), AppViewState { filter: "games".into(), ..AppViewState::default() }.to_entity());
+        });
+        let target = crate::entity_ref::EntityRef::live("2KPublisher", "/app/application/catalog");
+        assert_eq!(w.aim(&target, &peers), crate::window::Aim::Aimed);
+        assert!(raced.fired(), "the aim's write is not bound to what it read");
+        let st = state_of(&peers, &pid);
+        assert_eq!(st.subject, "2KPublisher", "the aim landed");
+        assert_eq!(st.filter, "games", "a chip chosen meanwhile was written over");
+    }
+
+    /// ⛔ **B-178, red first**: something else selects an app while a filter
+    /// chip's write is in flight. The state is one entity written whole, so the
+    /// blind write put back the selection it had read: none.
+    #[tokio::test]
+    async fn a_selection_made_while_a_chip_is_pressed_is_kept() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let mut w = (AppWindow::apps_window_type().create)(1, &pid, &peers);
+        let other = peers.writer_handle_for(&pid).unwrap();
+        let raced = crate::peers::race::between_read_and_write(move |path| {
+            let theirs = AppViewState { selected: "apps/calculator@2KPub".into(), ..AppViewState::default() };
+            other.put(path.to_string(), theirs.to_entity());
+        });
+        fire(&mut w, &peers, FILTER_EVENT, "games");
+        assert!(raced.fired(), "the view state's write is not bound to what it read");
+        let st = state_of(&peers, &pid);
+        assert_eq!(st.filter, "games", "the chip landed");
+        assert_eq!(st.selected, "apps/calculator@2KPub", "the selection made meanwhile was written over");
     }
 
     /// The panel is a third view and its openness is durable. A reload must put

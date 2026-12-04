@@ -40,7 +40,7 @@
 
 use entity_entity::Entity;
 
-use crate::peers::Peers;
+use crate::peers::{Peers, Rewrite};
 
 /// Settings stem (under `app/{app-id}/settings/`) for the session entity.
 const SETTINGS_STEM: &str = "session";
@@ -1713,24 +1713,22 @@ pub fn read_opt(peers: &Peers, peer_id: &str) -> Option<SessionConfig> {
         .map(|e| SessionConfig::from_entity(&e))
 }
 
-/// [`read`] for a read-modify-write (`B-161`): `None` while the config is held
-/// and not read yet. ⛔ Every mutator below writes the WHOLE config back, so a
-/// `read` that answered the defaults for a body still on disk reset the home
-/// site, the boot surface and every posture override with one click.
-fn read_to_change(peers: &Peers, peer_id: &str) -> Option<SessionConfig> {
-    match peers.read_for_write(peer_id, &state_path(peer_id)) {
-        crate::peers::WriteBase::Here(e) => Some(SessionConfig::from_entity(&e)),
-        crate::peers::WriteBase::Absent => Some(SessionConfig::default()),
-        crate::peers::WriteBase::NotYet => None,
-    }
+/// ⭐ **Change the config over what was read** (`B-178`): every mutator below
+/// writes the WHOLE config, so each goes through here and never blind.
+/// `f` changes the config it is handed and answers whether it
+/// changed anything. A config another window wrote in between is re-read
+/// and `f` runs again on it, so `f` must SET a value, never invert one: a
+/// toggle decides its value first, from what is shown ([`read`]).
+fn change(peers: &Peers, peer_id: &str, f: impl Fn(&mut SessionConfig) -> bool + 'static) -> Rewrite {
+    peers.rewrite(peer_id, state_path(peer_id), move |now| {
+        let mut cfg = now.map(SessionConfig::from_entity).unwrap_or_default();
+        f(&mut cfg).then(|| cfg.to_entity())
+    })
 }
 
-/// Persist `cfg` for `peer_id`. Arm-aware (D15) via the blessed
-/// [`Peers::seed_write`] router method — Direct → sync L0 (readable same
-/// frame), Worker → async `dispatch_write`. The write fires any subscription
-/// on the settings prefix (reactivity seam for the settings surface, step 4).
-pub fn write(peers: &Peers, peer_id: &str, cfg: &SessionConfig) {
-    peers.seed_write(peer_id, state_path(peer_id), cfg.to_entity());
+/// Did a [`change`] write, or start to.
+fn changed(r: Rewrite) -> bool {
+    matches!(r, Rewrite::Wrote | Rewrite::Sent)
 }
 
 /// Set the runtime `active` overlay flag explicitly (NOT a blind toggle) and
@@ -1740,9 +1738,10 @@ pub fn write(peers: &Peers, peer_id: &str, cfg: &SessionConfig) {
 /// persisted flag from the visible surface — a blind toggle then no-ops or
 /// inverts wrong (the "Exit Site won't exit after a `?site=` boot" bug).
 pub fn set_active(peers: &Peers, peer_id: &str, value: bool) -> bool {
-    let Some(mut cfg) = read_to_change(peers, peer_id) else { return value };
-    cfg.active = value;
-    write(peers, peer_id, &cfg);
+    change(peers, peer_id, move |cfg| {
+        cfg.active = value;
+        true
+    });
     value
 }
 
@@ -1762,11 +1761,13 @@ pub fn set_active(peers: &Peers, peer_id: &str, value: bool) -> bool {
 /// deployment's own adoption writes `cfg.home_site` directly in `boot_load` and
 /// stamps `Deployment` there.
 pub fn set_home_site(peers: &Peers, peer_id: &str, target_peer: &str, id: &str) {
-    let Some(mut cfg) = read_to_change(peers, peer_id) else { return };
-    cfg.home_site.peer_id = target_peer.to_string();
-    cfg.home_site.id = id.to_string();
-    cfg.home_site_source = HomeSource::User;
-    write(peers, peer_id, &cfg);
+    let (target_peer, id) = (target_peer.to_string(), id.to_string());
+    change(peers, peer_id, move |cfg| {
+        cfg.home_site.peer_id = target_peer.clone();
+        cfg.home_site.id = id.clone();
+        cfg.home_site_source = HomeSource::User;
+        true
+    });
 }
 
 /// Set the whole boot surface (`Chrome` / `Site` / `Window{peer,type}`),
@@ -1802,10 +1803,11 @@ pub fn set_home_site(peers: &Peers, peer_id: &str, target_peer: &str, id: &str) 
 /// not a choice, and marking there would let a vanished peer permanently freeze
 /// a field the user never touched.
 pub fn set_boot_surface(peers: &Peers, peer_id: &str, surface: BootSurface) {
-    let Some(mut cfg) = read_to_change(peers, peer_id) else { return };
-    cfg.boot_surface = surface;
-    cfg.posture_overrides.mark(posture::SURFACE);
-    write(peers, peer_id, &cfg);
+    change(peers, peer_id, move |cfg| {
+        cfg.boot_surface = surface.clone();
+        cfg.posture_overrides.mark(posture::SURFACE);
+        true
+    });
 }
 
 /// Reactive self-heal: a config can't reference a peer that no longer exists.
@@ -1816,22 +1818,21 @@ pub fn set_boot_surface(peers: &Peers, peer_id: &str, surface: BootSurface) {
 /// predictable; the boot-time validation in `boot_load` is the backstop.
 pub fn repair_for_deleted_peer(peers: &Peers, system_peer_id: &str, deleted: &str) -> bool {
     // Not read yet: the boot-time validation in `boot_load` is the backstop.
-    let Some(mut cfg) = read_to_change(peers, system_peer_id) else { return false };
-    let mut changed = false;
-    if let BootSurface::Window { peer_id, .. } = &cfg.boot_surface {
-        if peer_id == deleted {
-            cfg.boot_surface = BootSurface::Chrome;
+    let deleted = deleted.to_string();
+    changed(change(peers, system_peer_id, move |cfg| {
+        let mut changed = false;
+        if let BootSurface::Window { peer_id, .. } = &cfg.boot_surface {
+            if *peer_id == deleted {
+                cfg.boot_surface = BootSurface::Chrome;
+                changed = true;
+            }
+        }
+        if cfg.home_site.peer_id == deleted {
+            cfg.home_site.peer_id = String::new();
             changed = true;
         }
-    }
-    if cfg.home_site.peer_id == deleted {
-        cfg.home_site.peer_id = String::new();
-        changed = true;
-    }
-    if changed {
-        write(peers, system_peer_id, &cfg);
-    }
-    changed
+        changed
+    }))
 }
 
 /// Toggle whether the chrome ↔ site status-bar toggle is shown.
@@ -1841,10 +1842,13 @@ pub fn repair_for_deleted_peer(peers: &Peers, system_peer_id: &str, deleted: &st
 /// stays refreshable, which is the point of marking per field rather than
 /// freezing the whole posture.
 pub fn toggle_show_toggle(peers: &Peers, peer_id: &str) {
-    let Some(mut cfg) = read_to_change(peers, peer_id) else { return };
-    cfg.site_mode.show_toggle = !cfg.site_mode.show_toggle;
-    cfg.posture_overrides.mark(posture::SITE_MODE_SHOW_TOGGLE);
-    write(peers, peer_id, &cfg);
+    // Decided from what is shown; a config not read yet is NotYet in `change`.
+    let show = !read(peers, peer_id).site_mode.show_toggle;
+    change(peers, peer_id, move |cfg| {
+        cfg.site_mode.show_toggle = show;
+        cfg.posture_overrides.mark(posture::SITE_MODE_SHOW_TOGGLE);
+        true
+    });
 }
 
 /// Toggle Phase-1 fast paint (cut 2c). Writes the durable config; the caller
@@ -1853,22 +1857,29 @@ pub fn toggle_show_toggle(peers: &Peers, peer_id: &str) {
 /// pre-peer boot honors the change immediately. Returns the new value, or
 /// `None` when the config is not read yet and nothing was toggled.
 pub fn toggle_fast_paint(peers: &Peers, peer_id: &str) -> Option<bool> {
-    let mut cfg = read_to_change(peers, peer_id)?;
-    cfg.fast_paint = !cfg.fast_paint;
+    let value = !read(peers, peer_id).fast_paint;
     // Marks the override even though the checkbox is not currently rendered
     // (held seam — `dom/settings.rs`). The mark belongs on the writer, not on
     // the surface that happens to reach it today: when the seam reopens, a user
     // flipping it must already be protected, and AP44's rule is that a
     // provenance stamp a caller can forget is one a caller will forget.
-    cfg.posture_overrides.mark(posture::FAST_PAINT);
-    let value = cfg.fast_paint;
-    write(peers, peer_id, &cfg);
-    Some(value)
+    let wrote = changed(change(peers, peer_id, move |cfg| {
+        cfg.fast_paint = value;
+        cfg.posture_overrides.mark(posture::FAST_PAINT);
+        true
+    }));
+    wrote.then_some(value)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Persist `cfg` blind, to set a test up. Every production write is
+    /// [`change`], bound to what it read (`B-178`).
+    fn write(peers: &Peers, peer_id: &str, cfg: &SessionConfig) {
+        peers.seed_write(peer_id, state_path(peer_id), cfg.to_entity());
+    }
 
     /// ⛔ `B-161`: every mutator writes the WHOLE config back. With the config
     /// held and not read yet, one click wrote the defaults over the boot
@@ -2655,6 +2666,44 @@ mod tests {
         // A peer with no explicit site id still falls back to demo (site id is
         // never empty — the overlay always needs a site to point at).
         assert_eq!(home_site_from(Some("p"), None, None).id, DEMO_SITE_ID);
+    }
+
+    /// ⛔ **B-178, red first**: the Settings window picks a home site while
+    /// another window changes the boot surface. Every mutator writes the WHOLE
+    /// config, so the blind write put back the surface it had read.
+    #[test]
+    fn a_home_site_chosen_while_another_window_writes_the_config_keeps_both() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        write(&peers, &pid, &SessionConfig::default());
+        let other = peers.writer_handle_for(&pid).unwrap();
+        let raced = crate::peers::race::between_read_and_write(move |path| {
+            let theirs = SessionConfig { boot_surface: BootSurface::Site, ..SessionConfig::default() };
+            other.put(path.to_string(), theirs.to_entity());
+        });
+        set_home_site(&peers, &pid, "labs-peer", "labs");
+        assert!(raced.fired(), "the config write is not bound to what it read");
+        let cfg = read(&peers, &pid);
+        assert_eq!(cfg.home_site.id, "labs", "this window's choice landed");
+        assert_eq!(cfg.boot_surface, BootSurface::Site, "the other window's surface was written over");
+    }
+
+    /// ⛔ **B-178, red first**: two windows both turn the site toggle off at
+    /// once. A flip inside the write re-flipped it on.
+    #[test]
+    fn the_site_toggle_turned_off_in_two_windows_at_once_stays_off() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        write(&peers, &pid, &SessionConfig::default());
+        let other = peers.writer_handle_for(&pid).unwrap();
+        let raced = crate::peers::race::between_read_and_write(move |path| {
+            let mut theirs = SessionConfig::default();
+            theirs.site_mode.show_toggle = false;
+            other.put(path.to_string(), theirs.to_entity());
+        });
+        toggle_show_toggle(&peers, &pid);
+        assert!(raced.fired(), "the toggle's write is not bound to what it read");
+        assert!(!read(&peers, &pid).site_mode.show_toggle, "two clicks meaning off left it on");
     }
 
     #[test]

@@ -7,11 +7,9 @@
 //!
 //! Single-valued: one entity, overwritten on each (re)bind.
 
-use std::sync::Arc;
 
 use entity_ecf::{cbor_map, text, to_ecf};
 use entity_entity::Entity;
-use entity_peer::PeerShared;
 use crate::peers::Peers;
 
 use crate::app_paths;
@@ -27,19 +25,17 @@ pub const LISTENER_TYPE: &str = "app/entity-browser/listener-state";
 #[derive(Clone)]
 pub struct ListenerStateWriter {
     system_peer_id: String,
-    shared: Arc<PeerShared>,
+    writer: crate::writer_handle::WriterHandle,
 }
 
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 impl ListenerStateWriter {
     pub fn new(peers: &Peers) -> Self {
         let pid = peers.system_peer_id().to_string();
-        let shared = peers
-            .direct_peer_shared(&pid)
-            .expect("system peer must exist at startup");
+        let writer = peers.writer_handle_for(&pid).expect("system peer must exist at startup");
         Self {
             system_peer_id: pid,
-            shared,
+            writer,
         }
     }
 
@@ -48,14 +44,14 @@ impl ListenerStateWriter {
         let path = app_paths::listener_state_path(app_paths::APP_ID, &self.system_peer_id);
         let entity = make_listener_entity(Some(addr));
         // The awaited write, through the app-tier writer (K-57).
-        crate::writer_handle::WriterHandle::Direct(self.shared.clone()).put(path, entity);
+        self.writer.put(path, entity);
     }
 
     /// Clear the published address (listener stopped or never started).
     #[allow(dead_code)] // wired up when stop/restart is implemented
     pub fn clear(&self) {
         let path = app_paths::listener_state_path(app_paths::APP_ID, &self.system_peer_id);
-        crate::writer_handle::WriterHandle::Direct(self.shared.clone()).remove(path);
+        self.writer.remove(path);
     }
 }
 

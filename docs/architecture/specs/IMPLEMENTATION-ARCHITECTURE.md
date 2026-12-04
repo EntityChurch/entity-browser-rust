@@ -46,18 +46,17 @@ their unoptimized code uses far more stack/memory (WASM OOM on peer bootstrap).
 `catch_unwind` (C1) only contains a frame panic under unwind; do **not** change
 it to `abort`.
 
-### WASM linker memory (`.cargo/config.toml`)
+### WASM linker memory (`build.rs` + `.cargo/config.toml`)
 
-```
-rustflags = -C link-args=--initial-memory=100663296 --max-memory=536870912 \
-            --stack-first -z stack-size=2097152
-```
+The memory limits are emitted by `build.rs` (`emit_wasm_memory_limits`), the only
+place they are set; `.cargo/config.toml` keeps only the stack flags:
 
-- **Initial 96 MB** — sized for the embedded Knowledge Base corpus. The default
-  `KB_DOCS_ROOT` (when set) can pull the whole workspace markdown as static data,
-  so initial-memory must exceed that floor just to *link*. Default builds embed
-  **0 docs** (KB is opt-in); narrowing the corpus lets these be dialed back.
-- **Max 512 MB** — safety cap (the ingest can hold the corpus 2–3× live).
+- **Initial: 16 MiB plus whatever the Knowledge Base embeds.** Default builds embed
+  **0 docs** (KB is opt-in), so the floor is 16 MiB; a KB build needs the room just
+  to link, so the floor follows the embed.
+- **Max: 2 GiB** — a reservation, not an allocation (at 512 MiB a large multi-file
+  upload trapped on `rust_oom`). Also handed to the program as
+  `ENTITY_WASM_MAX_MEMORY`, so headroom is computed from the one number.
 - **Stack 2 MB** — crypto and tree walks use deep stacks; `--stack-first` places
   it low so overflow faults instead of corrupting the heap.
 

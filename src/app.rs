@@ -4043,9 +4043,9 @@ impl EntityApp {
 
         // (2c) `?share_probe` — `B-105`. Does a share actually author a
         // capability **in a browser**, and does a withdrawal write the entry
-        // empty? The native suite cannot answer either: `spawn_policy_write`'s
-        // native arm is a documented no-op, so it sees which keys a pass chose
-        // and never whether the `configure` landed.
+        // empty? The native suite answers both for Direct over a memory
+        // transport (`ShareSync::sync_awaited`, `share::withdrawal_tests`); this
+        // is the same pass in a browser, on whichever arm is routing.
         //
         // ⛔ Same `D23` reading as the revision probe above: every step is a
         // **local** dispatch (our own `system/capability` and our own
@@ -4059,6 +4059,11 @@ impl EntityApp {
             let report = crate::share_probe::run(&self.peer_manager, &primary_pid).await;
             crate::share_probe::publish(&report);
         }
+
+        // (2c') `?same_pass_probe` — `B-178` step 5's measurement. Awaited, as
+        // the share probe is: it waits on IndexedDB's commit and nothing else.
+        #[cfg(all(target_arch = "wasm32", feature = "probes"))]
+        crate::same_pass_probe::run_if_requested(&self.peer_manager, &primary_pid).await;
 
         // (2d) `?commit_probe` — core-rust `K-47`'s wire falsifier. ⛔ **Spawned,
         // unlike the two above** (`D23`): it dials a network peer and then waits
@@ -4279,6 +4284,10 @@ impl EntityApp {
                             );
                         }
                         Currency::Unchanged => current += 1,
+                        Currency::NotKept(e) => tracing::warn!(
+                            peer = %foreign, site = %site, error = %e,
+                            "precache: the fetched manifest was not kept"
+                        ),
                         Currency::Unavailable(e) => tracing::debug!(
                             peer = %foreign, site = %site, error = ?e,
                             "precache: manifest check failed — the copy we hold stands"
@@ -4374,11 +4383,10 @@ impl EntityApp {
         // With this call below the render it fails deterministically.
         // AUDIT-THEME-DELETE-STALE-DROPDOWN-2026-08-13 §8 F1.
         self.user_themes.sync(&self.peer_manager);
-        // Re-author share policy when the shares prefix changed. Unlike
-        // `user_themes.sync` above, its position is NOT load-bearing — it
-        // reads the tree and writes policy, and touches no render input — but
-        // it must run every frame so the Worker mirror's async seeding
-        // converges (each seed event re-dirties the watch).
+        // Re-author share policy, and finish any withdrawal, when the shares
+        // prefix or the reconcile's ledger changed. Its position is NOT
+        // load-bearing — it spawns a pass that reads by dispatch and writes
+        // policy, and touches no render input (`B-164`).
         self.share_sync.sync(&self.peer_manager);
         self.kept_take_back.sync(&self.peer_manager);
         self.kept_sync.tick(&self.peer_manager);

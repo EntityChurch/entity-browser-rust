@@ -127,47 +127,45 @@ pub fn read_prefs(peers: &Peers, my_peer_id: &str, site_peer_id: &str, site_id: 
         .unwrap_or_default()
 }
 
-/// Write the preferences for `(site_peer, site)` to MY store via the arm-aware
-/// [`Peers::seed_write`] (Direct → sync L0; Worker → `dispatch_write`). The
-/// record lives under my own namespace, so no cross-namespace capability is
-/// involved (contrast the Category-A content write).
-pub fn write_prefs(
-    peers: &Peers,
-    my_peer_id: &str,
-    site_peer_id: &str,
-    site_id: &str,
-    prefs: &SitePrefs,
-) {
-    let path = app_paths::site_cache_prefs_path(APP_ID, my_peer_id, site_peer_id, site_id);
-    peers.seed_write(my_peer_id, path, prefs.to_entity());
-}
-
-/// Read-modify-write a single site's preferences. Reads the current record (or
-/// default), applies `mutate`, writes it back. Used by the site-list toggles
-/// (bookmark / set-home / keep-offline) — a small, deterministic update with no
-/// lost-update concern for the single-window UI that drives it.
+/// Read-modify-write a single site's preferences: the current record (or the
+/// default), `mutate`, written back over what was read. Used by the site-list
+/// toggles (bookmark / set-home / keep-offline) and the visit count.
+///
+/// ⛔ `B-178`: the write binds on the record read, so a second window (or a
+/// sync) that wrote in between is built on, never written over. `mutate` then
+/// runs again on the record as it is now, so it must apply a change, never set
+/// the whole record. ⛔ `B-161`: a record still being read is left alone.
 pub fn update_prefs(
     peers: &Peers,
     my_peer_id: &str,
     site_peer_id: &str,
     site_id: &str,
-    mutate: impl FnOnce(&mut SitePrefs),
+    mutate: impl Fn(&mut SitePrefs) + 'static,
 ) {
-    // ⛔ B-161: read-modify-write of the whole record — a record still being
-    // read is left alone, never reset to the defaults and written back.
     let path = app_paths::site_cache_prefs_path(APP_ID, my_peer_id, site_peer_id, site_id);
-    let mut prefs = match peers.read_for_write(my_peer_id, &path) {
-        crate::peers::WriteBase::Here(e) => SitePrefs::from_entity(&e),
-        crate::peers::WriteBase::Absent => SitePrefs::default(),
-        crate::peers::WriteBase::NotYet => return,
-    };
-    mutate(&mut prefs);
-    write_prefs(peers, my_peer_id, site_peer_id, site_id, &prefs);
+    peers.rewrite(my_peer_id, path, move |now| {
+        let mut prefs = now.map(SitePrefs::from_entity).unwrap_or_default();
+        mutate(&mut prefs);
+        Some(prefs.to_entity())
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Write the preferences blind, to set a test up. Every production write is
+    /// [`update_prefs`], bound to what it read (`B-178`).
+    fn write_prefs(
+        peers: &Peers,
+        my_peer_id: &str,
+        site_peer_id: &str,
+        site_id: &str,
+        prefs: &SitePrefs,
+    ) {
+        let path = app_paths::site_cache_prefs_path(APP_ID, my_peer_id, site_peer_id, site_id);
+        peers.seed_write(my_peer_id, path, prefs.to_entity());
+    }
 
     #[test]
     fn prefs_round_trip_through_entity() {
@@ -218,6 +216,26 @@ mod tests {
         let got = read_prefs(&peers, &me, "BOB", "blog");
         assert!(got.bookmarked, "first update persisted across the second");
         assert_eq!(got.visit_count, 1);
+    }
+
+    /// ⛔ **B-178, red first**: another window bookmarks the site between this
+    /// toggle's read and its write. Both survive. The blind write put back the
+    /// record as this toggle had read it, and the bookmark was gone.
+    #[test]
+    fn a_toggle_made_while_another_window_writes_keeps_both() {
+        let peers = Peers::new_direct();
+        let me = peers.primary_peer_id().to_string();
+        write_prefs(&peers, &me, "BOB", "blog", &SitePrefs { visit_count: 3, ..Default::default() });
+        let other = peers.writer_handle_for(&me).unwrap();
+        let raced = crate::peers::race::between_read_and_write(move |path| {
+            other.put(path.to_string(), SitePrefs { visit_count: 3, bookmarked: true, ..Default::default() }.to_entity());
+        });
+        update_prefs(&peers, &me, "BOB", "blog", |p| p.keep_offline = true);
+        assert!(raced.fired(), "the toggle's write is not bound to what it read");
+        let got = read_prefs(&peers, &me, "BOB", "blog");
+        assert!(got.keep_offline, "this toggle landed");
+        assert!(got.bookmarked, "the other window's bookmark was written over");
+        assert_eq!(got.visit_count, 3);
     }
 
     #[test]

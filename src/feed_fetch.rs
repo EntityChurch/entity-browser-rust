@@ -622,12 +622,20 @@ where
 /// durable yet.
 pub struct FeedPoller {
     cache: Rc<RefCell<HashMap<String, FeedState>>>,
+    /// The mirror legs each held walk was started with. A held answer is to
+    /// THAT route; a gatherer added or removed since is a different one.
+    walked_mirrors: RefCell<HashMap<String, Vec<Leg>>>,
     repaint: crate::content_site::resolver::RepaintCell,
+}
+
+/// A route's mirror legs: what the gatherer list decides.
+fn mirror_legs(route: &Route) -> Vec<Leg> {
+    route.legs.iter().filter(|l| !matches!(l, Leg::Live | Leg::Published(_))).cloned().collect()
 }
 
 impl FeedPoller {
     pub fn new(repaint: crate::content_site::resolver::RepaintCell) -> Self {
-        Self { cache: Rc::new(RefCell::new(HashMap::new())), repaint }
+        Self { cache: Rc::new(RefCell::new(HashMap::new())), walked_mirrors: RefCell::default(), repaint }
     }
 
     /// Fill the late-bound repaint handle from the render path.
@@ -688,6 +696,14 @@ impl FeedPoller {
                 retry_at_ms: None,
             });
         }
+        // ⛔ A walk held for another gatherer set is not this route's answer.
+        // The gatherer row lands after the add that wrote it (`B-178` step 5:
+        // kept before seen), so `forget_all` at the add is too early to be the
+        // only re-walk: the first poll after it still plans the old route.
+        let mirrors = mirror_legs(route);
+        if self.walked_mirrors.borrow().get(author).is_some_and(|m| *m != mirrors) {
+            self.cache.borrow_mut().remove(author);
+        }
         let step = {
             let cache = self.cache.borrow();
             feed_step(cache.get(author), now)
@@ -696,6 +712,7 @@ impl FeedPoller {
             FeedStep::Serve | FeedStep::Wait => {}
             FeedStep::Start | FeedStep::Retry => {
                 self.cache.borrow_mut().insert(author.to_string(), FeedState::Loading);
+                self.walked_mirrors.borrow_mut().insert(author.to_string(), mirrors);
                 let renew = route.legs.iter().any(|l| matches!(l, Leg::Live)).then(renew);
                 self.spawn_walk(author.to_string(), route.clone(), dispatch.cloned(), renew);
             }
@@ -919,6 +936,22 @@ mod tests {
         assert!(matches!(poller.poll("QmAuthor", &published(), None, no_renew, NOW), Some(FeedState::Done { .. })));
         poller.forget("QmAuthor");
         assert_eq!(poller.poll("QmAuthor", &published(), None, no_renew, NOW), Some(FeedState::Loading));
+    }
+
+    /// ⛔ **A walk held for one gatherer set is not the answer for another**
+    /// (`B-178` step 5). The gatherer row lands after the add that wrote it, so
+    /// `forget_all` at the add came too early: the next poll still planned the
+    /// old route, walked it, and served that for good. Under the cache alone,
+    /// the poll with the mirror served the held `Done`.
+    #[test]
+    fn a_route_that_gained_a_mirror_walks_again() {
+        let poller = FeedPoller::new(Default::default());
+        assert_eq!(poller.poll("QmAuthor", &published(), None, no_renew, NOW), Some(FeedState::Loading));
+        poller.seed("QmAuthor", served_nothing());
+        assert!(matches!(poller.poll("QmAuthor", &published(), None, no_renew, NOW), Some(FeedState::Done { .. })));
+        let mirror = crate::feed_route::Gatherer { peer_id: "QmGatherer".into(), origin: "http://gatherer.example".into() };
+        let with_mirror = crate::feed_route::plan(false, Some(ORIGIN), &[mirror], crate::feed_route::Preference::Unstated);
+        assert_eq!(poller.poll("QmAuthor", &with_mirror, None, no_renew, NOW), Some(FeedState::Loading), "a new route walks");
     }
 
     /// Two authors do not share a slot. Obvious, and the kind of thing a

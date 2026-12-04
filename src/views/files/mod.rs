@@ -284,6 +284,8 @@ pub struct FilesWindow {
     hydrated: Arc<AtomicBool>,
     /// Shared with the async keep of an added file, which reports when it lands.
     notice: Rc<RefCell<Option<FilesNotice>>>,
+    /// A folder-share change being answered from the tree (`B-176` item 4).
+    share_ack: Rc<RefCell<Option<crate::monitor::save_ack::ShareAck>>>,
     /// The save mark for the action being handled, taken BEFORE its writes
     /// ([`crate::monitor::save_ack::Written`]); [`Self::say_saved`] reads it.
     save_mark: RefCell<Option<crate::monitor::save_ack::Written>>,
@@ -390,6 +392,7 @@ impl FilesWindow {
             share_target: RefCell::new(String::new()),
             hydrated: Arc::new(AtomicBool::new(false)),
             notice: Rc::new(RefCell::new(None)),
+            share_ack: Rc::new(RefCell::new(None)),
             save_mark: RefCell::new(None),
             upload_gate: crate::window_watch::RebuildGate::open(),
             inbox: Rc::new(RefCell::new(None)),
@@ -465,6 +468,10 @@ impl FilesWindow {
                     peer_id,
                     crate::app_paths::shares_prefix(crate::app_paths::APP_ID, peer_id),
                 );
+                // What a share verb's answer is read from (`ShareAck`).
+                for prefix in crate::share::status_watch_prefixes(peer_id) {
+                    pm.watch_prefix(&mut window.watch, peer_id, prefix);
+                }
                 // ⛔ `D27` again, and **the census caught this one rather than a
                 // person** (`tests/worker_read_coverage_census.rs`): the share
                 // picker's candidate list reads the **connections** registry,
@@ -1146,18 +1153,7 @@ impl FilesWindow {
         writer.put(crate::app_fs::grant_path(me, &app_key, &grant.handle), grant.to_entity()?);
         writer.put(crate::app_fs::open_request_path(me, &app_key), crate::app_fs::open_request_entity(&grant.handle)?);
         if let Some(ext) = &choices.ext {
-            let path = crate::app_fs::remembered_path(me);
-            // ⛔ B-161: the whole map is written back; one still being read is
-            // left alone (the open goes ahead, this choice is not remembered).
-            let map = match peers.read_for_write(me, &path) {
-                crate::peers::WriteBase::Here(e) => Some(crate::app_fs::remembered_from_entity(&e)),
-                crate::peers::WriteBase::Absent => Some(Default::default()),
-                crate::peers::WriteBase::NotYet => None,
-            };
-            if let Some(mut map) = map {
-                map.insert(ext.clone(), selection.to_string());
-                writer.put(path, crate::app_fs::remembered_entity(&map)?);
-            }
+            crate::app_fs::remember_opener(peers, me, ext, selection);
         }
         tracing::info!(app = %app_key, mode = mode.as_str(), "files: open with");
         *self.form.borrow_mut() = None;
@@ -1746,6 +1742,7 @@ impl FilesWindow {
         let path = crate::app_paths::share_path(crate::app_paths::APP_ID, &self.peer_id, &share_id);
         let existing = peers.get_entity_async(&self.peer_id, &path);
         let (peer_id, slot, written) = (self.peer_id.clone(), self.notice_slot(), peers.written_so_far(&self.peer_id));
+        let share_ack = self.share_ack.clone();
         let now = now_ms();
         #[cfg(target_arch = "wasm32")]
         wasm_bindgen_futures::spawn_local(async move {
@@ -1754,19 +1751,33 @@ impl FilesWindow {
             // at the click spans the await, and a refusal of anybody else's put
             // during it would be told as this share's (audit (i)).
             let written = written.mark();
+            let (keys, withdraws) = folder_share_effect(&verb, &grantee, &existing, &peer_id);
             let said = crate::views::files::apply_folder_share(
                 &writer, &peer_id, &folder_id, &label, &verb, &grantee, existing, now,
             );
-            // ⛔ *Shared / stopped sharing* once the row is on disk (`DESIGN-2026-11-16-b`
-            // §13): the write landed inside `apply_folder_share`, so `again()` covers it.
+            // ⛔ *Shared* once the PERMISSION carries it, and a withdrawal said
+            // only as far as the tree shows (`B-176` item 4). The render follows
+            // the ack; nothing here waits.
             match said {
-                FilesNotice::Info(done) => crate::monitor::save_ack::acknowledge(written.again(), done, slot),
+                FilesNotice::Info(done) => {
+                    *share_ack.borrow_mut() = Some(crate::monitor::save_ack::ShareAck::new(
+                        &peer_id,
+                        path,
+                        keys,
+                        withdraws,
+                        false,
+                        label,
+                        done,
+                        written.again(),
+                    ));
+                    slot.dirty.mark();
+                }
                 FilesNotice::Error(why) => crate::monitor::save_ack::NoticeSlot::show(&slot, why, true),
             }
         });
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let _ = (writer, peer_id, folder_id, label, verb, grantee, existing, now, slot, written);
+            let _ = (writer, peer_id, folder_id, label, verb, grantee, existing, now, slot, written, share_ack);
         }
     }
 
@@ -2275,6 +2286,30 @@ enum AddTarget {
     NewRoot { rel: String },
 }
 
+/// Which policy keys a folder-share press changes, and whether it takes
+/// anything away — what [`crate::share::permission_landed`] waits on.
+/// *Add* and *drop* change the one grantee's key; *sync* changes every
+/// member's, and turning it off withdraws the versions grant.
+fn folder_share_effect(
+    verb: &str,
+    grantee: &str,
+    existing: &Result<Option<Entity>, String>,
+    peer_id: &str,
+) -> (Vec<String>, bool) {
+    match verb {
+        "sync" => {
+            let members = match existing {
+                Ok(Some(e)) => crate::share::decode_share(e, peer_id)
+                    .map(|s| crate::share::policy_keys(&s.audience))
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            (members, grantee == "off")
+        }
+        _ => (vec![crate::share::policy_key_for(grantee)], verb == "drop"),
+    }
+}
+
 /// ⭐⭐ **The folder-share decision, as one function** — so `make test` gates it
 /// on both arms rather than only a browser reaching it (`B-9`, `B-106`).
 ///
@@ -2588,6 +2623,10 @@ impl WindowView for FilesWindow {
 
     #[cfg(target_arch = "wasm32")]
     fn render_dom(&self, container: &web_sys::Element, peers: &Peers, ctx: &crate::dom::DomCtx) {
+        let finished = self.share_ack.borrow().as_ref().is_some_and(|ack| ack.follow(peers, self.notice_slot()));
+        if finished {
+            *self.share_ack.borrow_mut() = None;
+        }
         let output = self.output(peers);
         crate::dom::files::render(container, &output, ctx, self.inbox.clone(), self.adds.clone());
     }

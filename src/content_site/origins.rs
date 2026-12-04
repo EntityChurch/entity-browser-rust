@@ -63,15 +63,14 @@ const ORIGIN_TYPE: &str = "app/state/site_origin";
 pub fn set_origin(peers: &Peers, our_peer_id: &str, target_peer_id: &str, origin: &str) {
     let path = origin_path(our_peer_id, target_peer_id);
     // ⛔ B-161: a row still being read may be the deployment's; write nothing.
-    match peers.read_for_write(our_peer_id, &path) {
-        crate::peers::WriteBase::Here(existing) if decode_source(&existing) == SOURCE_DEPLOYMENT => return,
-        crate::peers::WriteBase::NotYet => return,
-        _ => {}
-    }
-    // Arm-aware seed write via the blessed router method: Direct → sync L0
-    // (readable in the same pass; sync tests + immediate boot-seed depend
-    // on it), Worker → async `dispatch_write`. No L0 hatch reach-through.
-    peers.seed_write(our_peer_id, path, origin_entity_from(origin, SOURCE_USER));
+    // ⛔ B-178: over what was read. A deployed row bound while this was in
+    // flight is re-read, and it is left alone. Direct is readable in the same
+    // pass (sync tests and the immediate boot seed depend on it).
+    let entity = origin_entity_from(origin, SOURCE_USER);
+    peers.rewrite(our_peer_id, path, move |now| match now {
+        Some(existing) if decode_source(existing) == SOURCE_DEPLOYMENT => None,
+        _ => Some(entity.clone()),
+    });
 }
 
 /// Tree path of `target_peer_id`'s origin entry under `our_peer_id`'s
@@ -1116,6 +1115,23 @@ mod tests {
 
         let estate = crate::apps::sources::sources_for(&list_origins_marked(&peers, &me), &me, &crate::apps::sources::AppScope::Estate);
         assert!(estate.iter().any(|(p, _)| p == "PUBA"), "the looked-up deployed publisher is still in the list: {estate:?}");
+    }
+
+    /// ⛔ **B-178, red first**: the deployment binds its row for a publisher
+    /// while a lookup of that publisher is in flight. A lookup never takes a
+    /// deployed row; the blind write took this one, because it had read none.
+    #[test]
+    fn a_deployed_row_bound_while_a_lookup_is_in_flight_stays_the_deployments() {
+        let peers = crate::peers::Peers::new_direct();
+        let me = peers.primary_peer_id().to_string();
+        let other = peers.writer_handle_for(&me).unwrap();
+        let raced = crate::peers::race::between_read_and_write(move |path| {
+            other.put(path.to_string(), origin_entity("https://deployed.example"));
+        });
+        set_origin(&peers, &me, "PUBD", "https://looked-up.example");
+        assert!(raced.fired(), "the lookup's write is not bound to what it read");
+        assert_eq!(origin_source(&peers, &me, "PUBD").as_deref(), Some(SOURCE_DEPLOYMENT), "a lookup took a deployed row");
+        assert_eq!(get_origin(&peers, &me, "PUBD").as_deref(), Some("https://deployed.example"));
     }
 
     /// The marked listing and the plain one agree about every row, and the

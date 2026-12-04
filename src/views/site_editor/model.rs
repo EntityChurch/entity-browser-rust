@@ -403,13 +403,14 @@ impl SiteEditorModel {
         }
         sp.format = "markdown".to_string();
         sp.body = body.to_string();
-        peers.seed_write(peer_id, &path, sp.to_entity());
+        let saved = sp.to_entity();
+        peers.seed_write(peer_id, &path, saved.clone());
         // GC: reclaim the now-superseded body blob (binding-safe — a no-op if
         // the save was identical/deduped, or the blob is still bound elsewhere).
         reclaim_blob(peers, peer_id, old_hash);
         // A save can change a top-level page's title → its nav label; keep the
         // browser nav in sync (a no-op when the derived nav is unchanged).
-        self.rebuild_nav(peers, peer_id, &site);
+        self.rebuild_nav(peers, peer_id, &site, &[Pending { slug: &page, page: Some(&saved) }]);
         // ⛔ *Saved* once it is on disk, not once it is queued (`DESIGN-2026-11-16-b` §1b).
         crate::monitor::save_ack::acknowledge(
             mark.again(),
@@ -444,9 +445,10 @@ impl SiteEditorModel {
         }
         let title = humanize(slug.rsplit('/').next().unwrap_or(&slug));
         let body = format!("# {title}\n\n");
-        peers.seed_write(peer_id, path, SitePage::markdown(&title, body).to_entity());
+        let added = SitePage::markdown(&title, body).to_entity();
+        peers.seed_write(peer_id, path, added.clone());
         // Keep the browser nav in sync with the top-level page set.
-        self.rebuild_nav(peers, peer_id, &site);
+        self.rebuild_nav(peers, peer_id, &site, &[Pending { slug: &slug, page: Some(&added) }]);
         {
             let mut inner = self.inner.lock().unwrap();
             expand_ancestors(&mut inner, &slug);
@@ -474,7 +476,7 @@ impl SiteEditorModel {
         };
         reclaim_path(peers, peer_id, &paths::page_path(peer_id, &site, slug));
         // Keep the browser nav in sync with the top-level page set.
-        self.rebuild_nav(peers, peer_id, &site);
+        self.rebuild_nav(peers, peer_id, &site, &[Pending { slug, page: None }]);
         {
             let mut inner = self.inner.lock().unwrap();
             if inner.selected_page.as_deref() == Some(slug) {
@@ -574,13 +576,15 @@ impl SiteEditorModel {
     /// Idempotent: a no-op (no write, no churn) when the derived nav already
     /// matches. On a real change it supersedes the manifest and reclaims the old
     /// manifest blob (D9), Direct/IDB arm.
-    fn rebuild_nav(&self, peers: &Peers, peer_id: &str, site_id: &str) {
+    /// `pending`: the page changes this pass made, which the tree does not show
+    /// yet ([`Pending`]).
+    fn rebuild_nav(&self, peers: &Peers, peer_id: &str, site_id: &str, pending: &[Pending]) {
         let path = paths::manifest_path(peer_id, site_id);
         let Some(existing) = peers.get_entity(peer_id, &path) else {
             return; // No manifest (e.g. mid-delete) → nothing to keep in sync.
         };
         let mut manifest = SiteManifest::from_entity(&existing);
-        let nav = build_nav(peers, peer_id, site_id, manifest.root(), &manifest.nav);
+        let nav = build_nav(peers, peer_id, site_id, manifest.root(), &manifest.nav, pending);
         if nav == manifest.nav {
             return;
         }
@@ -636,8 +640,32 @@ impl SiteEditorModel {
         // body blob is now bound at the new path, so reclaiming the old path's
         // hash is a binding-safe no-op (it's still referenced) — exactly what
         // `content_remove_if_unbound` guarantees.
-        peers.seed_write(peer_id, &to_path, entity);
-        reclaim_path(peers, peer_id, &from_path);
+        // ⛔ In order, as one tracked flow: the new binding is KEPT before the
+        // old one goes and its blob is reclaimed. Spawned apart, the remove
+        // could land first, the blob read as unbound, and the moved page lose
+        // its body (`B-178` step 5: a write is kept before it is seen).
+        let moved = entity.clone();
+        match (peers.writer_handle_for(peer_id), peers.dispatch_handle(peer_id)) {
+            (Some(writer), Some(dispatch)) => {
+                let old_hash = peers.entity_hash(peer_id, &from_path);
+                let (to_path, from_path) = (to_path.clone(), from_path.clone());
+                crate::writer_handle::fence::spawn_tracked(async move {
+                    if let Err(e) = writer.put_wait(to_path, entity).await {
+                        tracing::warn!(error = %e, "site editor: the moved page was not written; the original stays");
+                        return false;
+                    }
+                    if let Err(e) = dispatch.remove(from_path).await {
+                        tracing::warn!(error = %e, "site editor: the moved page's old path was not removed");
+                        return false;
+                    }
+                    if let Some(h) = old_hash {
+                        writer.content_remove(h);
+                    }
+                    true
+                });
+            }
+            _ => return self.set_notice(crate::i18n::t("siteeditor.select_site", &[]), true),
+        }
 
         // If the moved page was the manifest root, repoint it so the site still
         // renders; fold that together with the nav refresh in one manifest write.
@@ -649,7 +677,8 @@ impl SiteEditorModel {
                 manifest.params.insert("root".to_string(), to.clone());
                 changed = true;
             }
-            let nav = build_nav(peers, peer_id, &site, manifest.root(), &manifest.nav);
+            let pending = [Pending { slug: &to, page: Some(&moved) }, Pending { slug: from, page: None }];
+            let nav = build_nav(peers, peer_id, &site, manifest.root(), &manifest.nav, &pending);
             if nav != manifest.nav {
                 manifest.nav = nav;
                 changed = true;
@@ -822,14 +851,42 @@ fn entity_content_hash(e: &entity_entity::Entity) -> Hash {
 /// read now keeps the label it has there (`B-153`): a large page is on disk on
 /// the Direct arm, and the humanized slug in its place was WRITTEN into the
 /// published manifest over the page's real title.
-fn build_nav(peers: &Peers, peer_id: &str, site_id: &str, root: &str, previous: &[NavItem]) -> Vec<NavItem> {
-    discovery::list_child_pages(peers, peer_id, site_id, "")
+/// A page change made in this pass: `page` written at `slug`, or `None`,
+/// removed. ⛔ The tree does not show it yet (`B-178` step 5: a write is kept
+/// before it is seen), so a nav derived from the tree alone would miss it.
+struct Pending<'a> {
+    slug: &'a str,
+    page: Option<&'a Entity>,
+}
+
+fn build_nav(peers: &Peers, peer_id: &str, site_id: &str, root: &str, previous: &[NavItem], pending: &[Pending]) -> Vec<NavItem> {
+    // The page set as it will be: the tree's, with this pass's changes on it.
+    let prefix = paths::pages_prefix(peer_id, site_id);
+    let mut slugs: std::collections::BTreeSet<String> = peers
+        .tree_listing(peer_id, &prefix)
+        .into_iter()
+        .filter_map(|e| e.path.strip_prefix(&prefix).map(|r| r.trim_start_matches('/').to_string()))
+        .filter(|s| !s.is_empty())
+        .collect();
+    for p in pending {
+        match p.page {
+            Some(_) => slugs.insert(p.slug.to_string()),
+            None => slugs.remove(p.slug),
+        };
+    }
+    let slugs: Vec<String> = slugs.into_iter().collect();
+    discovery::children_from_slugs(&slugs, "")
         .into_iter()
         .filter(|c| c.name != root)
         .map(|c| {
             let target = format!("/{}", c.name);
             let label = if c.is_page && !c.is_section {
-                page_title(peers, peer_id, site_id, &c.name)
+                pending
+                    .iter()
+                    .find(|p| p.slug == c.name)
+                    .and_then(|p| p.page)
+                    .map(|e| title_or_slug(e, &c.name))
+                    .or_else(|| page_title(peers, peer_id, site_id, &c.name))
                     .or_else(|| previous.iter().find(|n| n.target == target).map(|n| n.label.clone()))
                     .unwrap_or_else(|| humanize(&c.name))
             } else {
@@ -967,7 +1024,7 @@ mod tests {
         manifest.nav = vec![NavItem::new("Real Title", "/big-page")];
         peers.seed_write(&me, &mpath, manifest.to_entity());
 
-        m.rebuild_nav(&peers, &me, "s");
+        m.rebuild_nav(&peers, &me, "s", &[]);
         let nav = SiteManifest::from_entity(&peers.get_entity(&me, &mpath).unwrap()).nav;
         assert_eq!(nav, vec![NavItem::new("Real Title", "/big-page")], "the label was replaced by the slug");
     }
@@ -1444,5 +1501,36 @@ mod tests {
         assert_eq!(out.site_title, "Proof Site");
         assert_eq!(out.current_page, "index");
         assert!(out.body.as_str().contains("Proof Site"), "rendered body: {}", out.body.as_str());
+    }
+
+    /// ⛔ `B-178` step 5: a write is kept before it is seen, so the nav is built
+    /// from the page set as it WILL be, not from a listing that cannot show this
+    /// pass's writes. `spawn_after` holds every spawned write until the act
+    /// returns, as IndexedDB does. Under the listing alone the nav kept none of
+    /// the three changes.
+    #[test]
+    fn a_page_added_saved_or_renamed_reaches_the_nav_while_its_write_is_not_seen() {
+        use crate::writer_handle::deferred::spawn_after;
+        let peers = Peers::new_direct();
+        let me = peers.primary_peer_id().to_string();
+        let m = SiteEditorModel::new();
+        m.create_site(&peers, &me, "s", "S");
+        let nav = || SiteManifest::from_entity(&peers.get_entity(&me, &paths::manifest_path(&me, "s")).unwrap()).nav;
+
+        spawn_after(|| m.add_page(&peers, &me, "about"));
+        assert!(nav().iter().any(|n| n.target == "/about"), "an added page is in the nav: {:?}", nav());
+
+        spawn_after(|| m.save_page(&peers, &me, "About Us", "# About\n\nHi."));
+        assert!(nav().iter().any(|n| n.label == "About Us" && n.target == "/about"), "a saved title is the label: {:?}", nav());
+
+        spawn_after(|| m.rename_page(&peers, &me, "about", "team"));
+        let after = nav();
+        assert!(after.iter().any(|n| n.target == "/team"), "the moved page is in the nav: {after:?}");
+        assert!(!after.iter().any(|n| n.target == "/about"), "the old slug left the nav: {after:?}");
+        // The ordered move: the body is bound at the new path before the old
+        // path goes and its blob is reclaimed.
+        let moved = peers.get_entity(&me, &paths::page_path(&me, "s", "team")).expect("the moved page is bound");
+        assert!(SitePage::from_entity(&moved).body.contains("Hi."), "the moved page kept its body");
+        assert!(!peers.has_entity(&me, &paths::page_path(&me, "s", "about")), "the old path is gone");
     }
 }

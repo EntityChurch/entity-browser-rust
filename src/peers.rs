@@ -217,7 +217,17 @@ impl Sdk {
                 .peer_context(peer_id)
                 .map_or(HeldRead::NotHeld, |c| c.store().read(path)),
             #[cfg(target_arch = "wasm32")]
-            Sdk::Worker(w) => w.cache_get(path).map_or(HeldRead::NotHeld, HeldRead::Ready),
+            Sdk::Worker(w) => held_read_of_mirror(w.cache_read(path)),
+        }
+    }
+
+    /// [`Peers::read_for_write`]'s per-arm answer. Direct: the store's four
+    /// answers. Worker: the mirror's five, through [`write_base_of_mirror`].
+    pub fn write_base(&self, peer_id: &str, path: &str) -> WriteBase {
+        match self {
+            Sdk::Direct(_) => write_base_of_held(self.entity_read(peer_id, path), path),
+            #[cfg(target_arch = "wasm32")]
+            Sdk::Worker(w) => write_base_of_mirror(w.cache_read(path), path),
         }
     }
 
@@ -415,43 +425,33 @@ impl Sdk {
         }
     }
 
-    /// Direct-arm check-and-set against the in-process store (the
-    /// authoritative tree on this arm). Shared by both `cfg` forms of
-    /// [`Self::put_if_absent`]. Owning, and awaited (K-57): the binding is
-    /// read through `probe`, which waits and fails, and the default is written
-    /// through `put_async`. ⛔ *Absent* is the binding's absence: a path bound
-    /// to a body this peer does not hold, or one it cannot read, is never
-    /// answered by writing the default over it.
+    /// Direct-arm **CAS-create** (`B-178`): a dispatched `system/tree:put`
+    /// expecting the zero hash, which the kernel checks under the write (core
+    /// §3.9) — a path bound by anyone in between answers `409`, and that is
+    /// `Ok(false)`. Shared by both `cfg` forms of [`Self::put_if_absent`].
+    /// It was a location probe then `put_async`: two awaits, and a writer
+    /// between them was written over. ⛔ *Absent* is still the binding's
+    /// absence: a path bound to a body this peer does not hold is bound.
     fn direct_put_if_absent(
         pm: &entity_sdk::PeerManager,
         peer_id: &str,
         path: String,
         default: Entity,
     ) -> PutIfAbsent {
-        let shared = pm
-            .peer_shared(peer_id)
-            .ok_or_else(|| format!("put_if_absent: no Direct context for peer {peer_id}"));
+        let put = pm.sdk().peer(peer_id).map(|ctx| ctx.put_cas(path, default, None));
+        let peer_id = peer_id.to_string();
         Box::pin(async move {
-            let shared = shared?;
-            let bound = shared
-                .location_index
-                .probe(&path)
-                .await
-                .map_err(|e| format!("put_if_absent: {path} could not be read: {e}"))?;
-            if bound {
-                return Ok(false);
+            let put = put.ok_or_else(|| format!("put_if_absent: no Direct context for peer {peer_id}"))?;
+            match put.await {
+                Ok(_) => Ok(true),
+                Err(entity_sdk::SdkError::Conflict { .. }) => Ok(false),
+                Err(e) => Err(format!("put_if_absent: {e}")),
             }
-            shared
-                .tree
-                .put_async(&path, default)
-                .await
-                .map(|_| true)
-                .map_err(|e| e.to_string())
         })
     }
 
-    /// Fire-and-forget remove. Direct arm: the awaited L0 `tree.remove_async`
-    /// through `run_local` (K-57).
+    /// Fire-and-forget remove. Direct arm: the dispatched remove, through
+    /// [`crate::writer_handle::WriterHandle::remove`].
     /// Worker arm spawns an async `proxy.remove(...)`. Like
     /// `dispatch_write`, the consumer learns the outcome via the next
     /// subscription event / cache read, not from a return value.
@@ -459,8 +459,8 @@ impl Sdk {
         let path: String = path.into();
         match self {
             Sdk::Direct(pm) => {
-                if let Some(shared) = pm.peer_shared(peer_id) {
-                    crate::writer_handle::WriterHandle::Direct(shared).remove(path);
+                if let Some(ctx) = pm.sdk().peer_arc(peer_id) {
+                    crate::writer_handle::WriterHandle::Direct(ctx).remove(path);
                 }
             }
             #[cfg(target_arch = "wasm32")]
@@ -827,7 +827,7 @@ impl Sdk {
         match self {
             Sdk::Direct(pm) => {
                 let pid = pm.primary_peer_id();
-                pm.peer_shared(pid).map(crate::writer_handle::WriterHandle::Direct)
+                pm.sdk().peer_arc(pid).map(crate::writer_handle::WriterHandle::Direct)
             }
             #[cfg(target_arch = "wasm32")]
             Sdk::Worker(w) => Some(crate::writer_handle::WriterHandle::Worker {
@@ -866,9 +866,7 @@ impl Sdk {
 
     fn writer_handle_for(&self, peer_id: &str) -> Option<crate::writer_handle::WriterHandle> {
         match self {
-            Sdk::Direct(pm) => pm
-                .peer_shared(peer_id)
-                .map(crate::writer_handle::WriterHandle::Direct),
+            Sdk::Direct(pm) => pm.sdk().peer_arc(peer_id).map(crate::writer_handle::WriterHandle::Direct),
             #[cfg(target_arch = "wasm32")]
             Sdk::Worker(w) => Some(crate::writer_handle::WriterHandle::Worker {
                 proxy: w.proxy_handle(),
@@ -1015,9 +1013,9 @@ impl Sdk {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<Entity>, String>> + Send>>
     {
         match self {
-            Sdk::Direct(pm) => match pm.peer_shared(peer_id) {
-                Some(shared) => {
-                    let (writer, path) = (crate::writer_handle::WriterHandle::Direct(shared), path.to_string());
+            Sdk::Direct(pm) => match pm.sdk().peer_arc(peer_id) {
+                Some(ctx) => {
+                    let (writer, path) = (crate::writer_handle::WriterHandle::Direct(ctx), path.to_string());
                     Box::pin(async move { writer.load_at(&path).await.map_err(|e| e.to_string()) })
                 }
                 None => Box::pin(async move { Ok(None) }),
@@ -1037,9 +1035,9 @@ impl Sdk {
         path: &str,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<Entity>, String>>>> {
         match self {
-            Sdk::Direct(pm) => match pm.peer_shared(peer_id) {
-                Some(shared) => {
-                    let (writer, path) = (crate::writer_handle::WriterHandle::Direct(shared), path.to_string());
+            Sdk::Direct(pm) => match pm.sdk().peer_arc(peer_id) {
+                Some(ctx) => {
+                    let (writer, path) = (crate::writer_handle::WriterHandle::Direct(ctx), path.to_string());
                     Box::pin(async move { writer.load_at(&path).await.map_err(|e| e.to_string()) })
                 }
                 None => Box::pin(async move { Ok(None) }),
@@ -1358,6 +1356,222 @@ pub enum WriteBase {
     Absent,
     /// ⛔ Held, and not read yet (or unreadable). **Write nothing.**
     NotYet,
+}
+
+/// How many times [`Peers::rewrite`] writes before it refuses. Each retry
+/// follows a write that landed between its read and its put. Three in a row
+/// is a writer that keeps moving the path, and it is said, not out-raced.
+pub const REWRITE_ATTEMPTS: usize = 3;
+
+/// [`Peers::rewrite`]'s answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rewrite {
+    /// Written over what was read and kept: the store answered in the pass
+    /// (a native store). Readable now.
+    Wrote,
+    /// `derive` saw what is there and asked for nothing.
+    Left,
+    /// ⛔ Held and not read yet: nothing derived, nothing written.
+    NotYet,
+    /// Sent bound to what was read: Worker, and Direct on IndexedDB, where a
+    /// write is kept before it is seen (`B-178` step 5). Its answer, and any
+    /// re-apply, is in flight, and a refusal is logged there.
+    Sent,
+    /// ⛔ Refused (logged): the path kept moving, could not be re-read, or the
+    /// store refused the write. Nothing was written over anything.
+    Refused,
+}
+
+/// ⭐ **A second writer between a read and its write, on demand** — the seam
+/// every `B-178` site's red-first row races its PRODUCTION code through.
+#[cfg(test)]
+pub(crate) mod race {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static BETWEEN: RefCell<Option<Box<dyn FnOnce(&str)>>> = RefCell::new(None);
+    }
+
+    /// Run `f` once, after the next [`super::Peers::rewrite`] on this thread
+    /// has read and derived and before it writes. `f` gets the path.
+    ///
+    /// ⛔ **Assert [`Raced::fired`].** A site that writes blind never reaches
+    /// the seam, and its row would pass without having raced anything.
+    pub fn between_read_and_write(f: impl FnOnce(&str) + 'static) -> Raced {
+        let fired = std::rc::Rc::new(std::cell::Cell::new(false));
+        let mark = fired.clone();
+        BETWEEN.with(|b| {
+            *b.borrow_mut() = Some(Box::new(move |path: &str| {
+                mark.set(true);
+                f(path)
+            }))
+        });
+        Raced(fired)
+    }
+
+    /// Whether the race ran. See [`between_read_and_write`].
+    pub struct Raced(std::rc::Rc<std::cell::Cell<bool>>);
+
+    impl Raced {
+        pub fn fired(&self) -> bool {
+            self.0.get()
+        }
+    }
+
+    pub(super) fn fire(path: &str) {
+        if let Some(f) = BETWEEN.with(|b| b.borrow_mut().take()) {
+            f(path);
+        }
+    }
+}
+
+/// ⭐ [`Peers::rewrite`] for a spawned flow that holds a writer and no
+/// `&Peers`. The first read is awaited (`load_at`), so there is no `NotYet`:
+/// a read that fails is `Refused`. Everything after is the same loop.
+pub async fn rewrite_awaited<F>(writer: crate::writer_handle::WriterHandle, path: String, derive: F) -> Rewrite
+where
+    F: Fn(Option<&Entity>) -> Option<Entity>,
+{
+    let read = match writer.load_at(&path).await {
+        Ok(read) => read,
+        Err(e) => {
+            tracing::warn!(path = %path, error = %e, "rewrite: could not be read; nothing is written");
+            return Rewrite::Refused;
+        }
+    };
+    let Some(entity) = derive(read.as_ref()) else { return Rewrite::Left };
+    #[cfg(test)]
+    race::fire(&path);
+    rewrite_over(writer, path, derive, entity, read.map(|e| e.content_hash)).await
+}
+
+/// [`Peers::rewrite`]'s write, and its re-reads on a conflict.
+async fn rewrite_over<F>(
+    writer: crate::writer_handle::WriterHandle,
+    path: String,
+    derive: F,
+    mut entity: Entity,
+    mut expected: Option<entity_hash::Hash>,
+) -> Rewrite
+where
+    F: Fn(Option<&Entity>) -> Option<Entity>,
+{
+    for attempt in 1..=REWRITE_ATTEMPTS {
+        match writer.put_over(path.clone(), entity, expected).await {
+            Ok(crate::writer_handle::Over::Bound) => return Rewrite::Wrote,
+            Ok(crate::writer_handle::Over::Moved) => {}
+            Err(e) => {
+                tracing::warn!(path = %path, error = %e, "rewrite: the write was refused");
+                return Rewrite::Refused;
+            }
+        }
+        if attempt == REWRITE_ATTEMPTS {
+            break;
+        }
+        // Awaited, never the Worker mirror: it lags the write that beat us.
+        let now = match writer.load_at(&path).await {
+            Ok(now) => now,
+            Err(e) => {
+                tracing::warn!(path = %path, error = %e, "rewrite: moved, and could not be re-read; nothing is written");
+                return Rewrite::Refused;
+            }
+        };
+        expected = now.as_ref().map(|e| e.content_hash);
+        entity = match derive(now.as_ref()) {
+            Some(e) => e,
+            None => return Rewrite::Left,
+        };
+    }
+    tracing::warn!(path = %path, attempts = REWRITE_ATTEMPTS, "rewrite: the path kept moving; nothing is written");
+    Rewrite::Refused
+}
+
+/// A store's four answers as a write reads them (the Direct arm).
+fn write_base_of_held(read: entity_sdk::body_copy::HeldRead, path: &str) -> WriteBase {
+    use entity_sdk::body_copy::HeldRead;
+    match read {
+        HeldRead::Ready(e) => WriteBase::Here(e),
+        HeldRead::NotHeld => WriteBase::Absent,
+        held @ (HeldRead::Loading | HeldRead::Unreadable) => {
+            tracing::debug!(
+                path,
+                unreadable = matches!(held, HeldRead::Unreadable),
+                "read for write: held and not read yet; nothing is written over it"
+            );
+            WriteBase::NotYet
+        }
+    }
+}
+
+/// ⛔ **What the Worker arm's cache mirror can say about one path** (`B-177`).
+/// Five answers, because the mirror holds only subscribed prefixes and fills
+/// each one when its snapshot lands, so *it has no entry* is three different
+/// facts. Folding them into one `None` (`cache_get`) made every
+/// read-modify-write on `?worker=1` take *not seeded yet* for *absent*, and
+/// write a default over the record the snapshot was about to deliver.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MirrorRead<T> {
+    /// A covering mirror holds it.
+    Here(T),
+    /// A covering subscription has its snapshot and does not hold it.
+    Absent,
+    /// Covering subscriptions exist, and none has its snapshot yet.
+    NotSeeded,
+    /// No subscription covers the path, so the mirror cannot know.
+    NotCovered,
+    /// A covering mirror holds something that would not convert.
+    Unreadable,
+}
+
+/// Classify what the covering subscriptions say: `(seeded, held)` per
+/// subscription that covers the path (the proxy's `cache_slots`). Pure, so
+/// both arms' gates reach it.
+pub fn classify_mirror<T>(slots: impl IntoIterator<Item = (bool, Option<T>)>) -> MirrorRead<T> {
+    let (mut covered, mut seeded) = (false, false);
+    for (slot_seeded, held) in slots {
+        if let Some(e) = held {
+            return MirrorRead::Here(e);
+        }
+        covered = true;
+        seeded |= slot_seeded;
+    }
+    match (covered, seeded) {
+        (false, _) => MirrorRead::NotCovered,
+        (true, true) => MirrorRead::Absent,
+        (true, false) => MirrorRead::NotSeeded,
+    }
+}
+
+/// The mirror's answer as a RENDER reads it. *Not seeded* is *loading*. *Not
+/// covered* stays *not held*: an uncovered render read is not automatically a
+/// defect (`D27`'s converse), and drawing *loading* forever would be one.
+pub fn held_read_of_mirror(read: MirrorRead<Entity>) -> entity_sdk::body_copy::HeldRead {
+    use entity_sdk::body_copy::HeldRead;
+    match read {
+        MirrorRead::Here(e) => HeldRead::Ready(e),
+        MirrorRead::Absent | MirrorRead::NotCovered => HeldRead::NotHeld,
+        MirrorRead::NotSeeded => HeldRead::Loading,
+        MirrorRead::Unreadable => HeldRead::Unreadable,
+    }
+}
+
+/// The mirror's answer as a WRITE reads it: only *absent* is absent. *Not
+/// covered* is `NotYet` too — nothing will ever establish it, and a writer
+/// must not act on a fact it cannot establish (`D27`). Subscribe the prefix.
+pub fn write_base_of_mirror(read: MirrorRead<Entity>, path: &str) -> WriteBase {
+    match read {
+        MirrorRead::Here(e) => WriteBase::Here(e),
+        MirrorRead::Absent => WriteBase::Absent,
+        MirrorRead::NotCovered => {
+            tracing::warn!(
+                path,
+                "read for write: no subscription covers this path on the Worker arm, so it cannot \
+                 be known absent; nothing is written. Subscribe its prefix (peers.watch_prefix)."
+            );
+            WriteBase::NotYet
+        }
+        MirrorRead::NotSeeded | MirrorRead::Unreadable => WriteBase::NotYet,
+    }
 }
 
 /// Multi-SDK router. Holds the SDK instances that host peers and
@@ -1869,18 +2083,88 @@ impl Peers {
     /// record reset (`MEASUREMENT-2026-11-18-b`, 24 sites).
     /// [`WriteBase::NotYet`] means **do not write**; the read has been started,
     /// so the next pass finds it.
+    ///
+    /// A peer this host does not route is *could not look*, so it is
+    /// [`WriteBase::NotYet`], never `Absent` (`B-179`, the F-4 sibling).
     pub fn read_for_write(&self, peer_id: &str, path: &str) -> WriteBase {
-        use entity_sdk::body_copy::HeldRead;
-        match self.entity_read(peer_id, path) {
-            HeldRead::Ready(e) => WriteBase::Here(e),
-            HeldRead::NotHeld => WriteBase::Absent,
-            held @ (HeldRead::Loading | HeldRead::Unreadable) => {
-                tracing::debug!(
-                    path,
-                    unreadable = matches!(held, HeldRead::Unreadable),
-                    "read for write: held and not read yet; nothing is written over it"
-                );
+        match self.sdk_for(peer_id) {
+            Ok(s) => s.write_base(peer_id, path),
+            Err(_) => {
+                tracing::warn!(peer_id, path, "read for write: no SDK routes this peer; nothing is written");
                 WriteBase::NotYet
+            }
+        }
+    }
+
+    /// ⭐ **Read, derive, write over what was read** (`B-178`). The one road for
+    /// a write derived from a read of the same path. `derive` sees what is
+    /// bound (`None` = nothing) and answers what to write (`None` = nothing).
+    /// The write binds on the hash read, so a write that landed in between
+    /// (another window, a sync) is never overwritten. The path is re-read
+    /// **awaited**, `derive` runs again on what is there now, and the write is
+    /// retried, at most [`REWRITE_ATTEMPTS`] times. `derive` must therefore
+    /// apply a change, never replay a snapshot.
+    ///
+    /// Held and not read is [`Rewrite::NotYet`], and nothing is derived
+    /// ([`Self::read_for_write`]). ⛔ Kept before it is seen: on IndexedDB and
+    /// on Worker the answer is [`Rewrite::Sent`], and the binding is readable
+    /// only once the write is kept. A native store answers in the pass.
+    ///
+    /// ⛔ This binds ONE path. A read of P that decides a write to Q is not
+    /// bound by it (`B-178`, step 4 design).
+    pub fn rewrite<F>(&self, peer_id: &str, path: impl Into<String>, derive: F) -> Rewrite
+    where
+        F: Fn(Option<&Entity>) -> Option<Entity> + 'static,
+    {
+        self.rewrite_then(peer_id, path, derive, || {})
+    }
+
+    /// [`Self::rewrite`], and `then` once the write is BOUND and kept: when the
+    /// store answers (in the pass only on a native store). For a write that is a claim
+    /// (*the default has been applied*) and an act that may follow only the
+    /// claim that won. `then` never runs for `Left`, `NotYet` or `Refused`.
+    pub fn rewrite_then<F>(&self, peer_id: &str, path: impl Into<String>, derive: F, then: impl FnOnce() + 'static) -> Rewrite
+    where
+        F: Fn(Option<&Entity>) -> Option<Entity> + 'static,
+    {
+        let path = path.into();
+        let read = match self.read_for_write(peer_id, &path) {
+            WriteBase::Here(e) => Some(e),
+            WriteBase::Absent => None,
+            WriteBase::NotYet => return Rewrite::NotYet,
+        };
+        let Some(entity) = derive(read.as_ref()) else { return Rewrite::Left };
+        #[cfg(test)]
+        race::fire(&path);
+        let Some(writer) = self.writer_handle_for(peer_id) else {
+            tracing::warn!(peer_id, path, "rewrite: no writer routes this peer; nothing is written");
+            return Rewrite::Refused;
+        };
+        let expected = read.map(|e| e.content_hash);
+        let mut fut = Box::pin(async move {
+            let done = rewrite_over(writer, path, derive, entity, expected).await;
+            if done == Rewrite::Wrote {
+                then();
+            }
+            done
+        });
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        match std::future::Future::poll(fut.as_mut(), &mut cx) {
+            std::task::Poll::Ready(done) => done,
+            std::task::Poll::Pending => {
+                // Numbered before this returns, so a save mark taken after the
+                // call waits for it (`writer_handle::fence`).
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let id = crate::writer_handle::fence::begin();
+                    wasm_bindgen_futures::spawn_local(async move {
+                        let done = fut.await;
+                        crate::writer_handle::fence::end(id, done != Rewrite::Refused);
+                    });
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                tracing::error!("rewrite: a native store pended on a write; it was not completed");
+                Rewrite::Sent
             }
         }
     }
@@ -1937,53 +2221,31 @@ impl Peers {
         }
     }
 
-    /// Arm-aware **seed write** — the one blessed home for the
-    /// "write synchronously on Direct, route on Worker" pattern that the
-    /// site-mode / content-site / origin seeds all need. On the Direct
-    /// arm it writes via the awaited L0 `tree.put_async`, polled at the call
-    /// (`write_now`, K-57), so the value is readable in the
-    /// **same render pass** (sync `#[test]`s + same-frame readback depend
-    /// on this); on the Worker arm (or any unrouted peer) it falls back
-    /// to async `dispatch_write` and lets the cache mirror catch up. The
-    /// arm is decided from the **target** peer's owning SDK, never the
-    /// primary.
+    /// Arm-aware **seed write**: the site-mode / content-site / origin seeds
+    /// write, on the **target** peer's owning SDK, never the primary's.
     ///
-    /// Callers MUST use this instead of open-coding the dance with
-    /// `direct_peer_context` — that reaches through the Direct-only L0
-    /// escape hatch (tripping its break-glass warning + the
-    /// `tests/escape_hatch_budget.rs` budget) when this router method is
-    /// the correct seam. The internal arm probe here is the non-warning
-    /// `Sdk`-level accessor precisely because routing-both-arms is its
-    /// job, not a leak.
+    /// ⛔ **Kept before it is seen, on both arms** (`B-178` step 5). Direct
+    /// writes through the dispatched put ([`crate::writer_handle::WriterHandle::put`]),
+    /// so on IndexedDB the binding is readable once IndexedDB has kept it and
+    /// never in the pass that wrote it (`same_pass_probe`). It used to be the
+    /// unscoped L0 write, readable at the call. A caller that reads its seed
+    /// back awaits [`Self::put_and_wait`]. Native stores still answer in the
+    /// first poll, so a native row reads it back at once: **that is not
+    /// evidence for the browser.**
     pub fn seed_write(&self, peer_id: &str, path: impl Into<String>, entity: Entity) {
-        let path = path.into();
-        match self.sdk_for(peer_id).ok().and_then(|sdk| sdk.direct_peer_shared(peer_id)) {
-            // The awaited write, polled at the call (`write_now`): the binding
-            // is readable in this pass, as the synchronous `store().put` was.
-            Some(shared) => crate::writer_handle::WriterHandle::Direct(shared).put(path, entity),
+        match self.writer_handle_for(peer_id) {
+            Some(writer) => writer.put(path.into(), entity),
             None => self.dispatch_write(peer_id, path, entity),
         }
     }
 
     /// [`seed_write`](Self::seed_write)'s twin for a **removal**, on exactly the
-    /// same arm rule and for the same reason.
-    ///
-    /// A surface that seeds through `seed_write` and deletes through
-    /// `dispatch_remove` is on two different arms for one registry: on Direct
-    /// the write lands in the same render pass and the delete does not, so a row
-    /// removed by a button reappears for a frame. Keeping the pair symmetric is
-    /// what makes *"follow then unfollow"* behave the same way round as
-    /// *"unfollow then follow"*.
+    /// same arm rule and for the same reason. What was there is deliberately
+    /// not consulted: removing what is absent reaches the state the caller
+    /// asked for.
     pub fn seed_remove(&self, peer_id: &str, path: impl Into<String>) {
-        let path = path.into();
-        match self.sdk_for(peer_id).ok().and_then(|sdk| sdk.direct_peer_shared(peer_id)) {
-            Some(shared) => {
-                // What was there is deliberately not consulted: removing what
-                // is absent reaches the state the caller asked for. Same reason
-                // `unname_withdrawn_origins` asserts the LISTING rather than
-                // what the removal returned. Awaited, polled at the call.
-                crate::writer_handle::WriterHandle::Direct(shared).remove(path);
-            }
+        match self.writer_handle_for(peer_id) {
+            Some(writer) => writer.remove(path.into()),
             None => self.dispatch_remove(peer_id, path),
         }
     }
@@ -2148,13 +2410,21 @@ impl Peers {
         label: &'static str,
     ) {
         let path = path.into();
+        // ⛔ B-178: a CAS-create on both arms. Native was `has_entity` then a
+        // spawned blind `dispatch_write`, which landed AFTER a setting made in
+        // the same pass and wrote the defaults over it.
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let _ = label;
-            // `has_entity` (the index), never `get_entity(..).is_none()`: a
-            // body not read yet is not absent (AP96).
-            if !self.has_entity(peer_id, &path) {
-                self.dispatch_write(peer_id, path, default);
+            let fut = self.put_if_absent(peer_id, path, default, 5_000);
+            match tokio::runtime::Handle::try_current() {
+                Ok(rt) => {
+                    rt.spawn(async move {
+                        if let Err(e) = fut.await {
+                            tracing::warn!(error = %e, surface = label, "seed_state_if_absent failed");
+                        }
+                    });
+                }
+                Err(_) => tracing::error!(surface = label, "seed_state_if_absent: no runtime; nothing seeded"),
             }
         }
         #[cfg(target_arch = "wasm32")]
@@ -2563,7 +2833,16 @@ impl Peers {
     #[cfg(target_arch = "wasm32")]
     pub fn keep_unscoped(&self) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>>>>> {
         let ctx = self.primary_as_direct()?.sdk().peer_arc(self.system_peer_id())?;
-        Some(Box::pin(async move { ctx.keep().await.map_err(|e| e.to_string()) }))
+        // Every write `WriterHandle` spawned before this call is answered first:
+        // a dispatched write is invisible to `keep` until then (`B-178` step 5).
+        let writes = crate::writer_handle::fence::in_flight();
+        Some(Box::pin(async move {
+            // A refused write is not kept, so this is never *saved* over one.
+            if !crate::writer_handle::fence::all_kept(writes).await {
+                return Err("a write was refused; it was not saved".to_string());
+            }
+            ctx.keep().await.map_err(|e| e.to_string())
+        }))
     }
 
     /// Mutable L0 SDK access on the **primary**. Panics on non-Direct.
@@ -3465,38 +3744,20 @@ pub(crate) mod memory_transport_tests {
         (peers, pid, handle)
     }
 
-    /// ⛔⛔ **Author on `owner` the policy entry its OFFER SET implies — and
-    /// the product does not do this yet, which is the finding, not the fix.**
+    /// ⛔⛔ **Author on `owner` the policy entry its OFFER SET implies, by hand.**
     ///
-    /// Since `entity-core-rust` `a46471c` (`I-1`) a connected peer gets
-    /// `default_connection_grants` and nothing else, so `list_offers` against
-    /// another peer answers **403** unless that peer authored a grant. **Nothing
-    /// in the product authors one:** `share::author_policy` has no production
-    /// caller, deliberately, and its own doc says why — the union rule needs the
-    /// *complete* share set, the Worker arm reads it from a cache mirror seeded
-    /// only for subscribed prefixes, and a publish-time one-shot would author a
-    /// union computed from an empty read and silently revoke every earlier
-    /// share. Wiring it was attempted and reverted. ⇒ the watch-driven
-    /// reconcile is the slice (`B-101`), and until it lands **file transfer
-    /// between two peers is dark under enforcement.**
+    /// ⚠ **What stood here said the product authors no such grant — false since
+    /// August, and closed as `B-101` (2026-11-10, *"the premise was false"*).**
+    /// The product authors it: `Share::offer_list` (`B-102`, closed the same
+    /// day) published through `publish_share`, and `ShareSync`'s reconcile turns
+    /// it into the entry. This helper hand-authors the entry so the rows that
+    /// use it measure the READER independently of the reconcile; a row that
+    /// wants the product's own path uses [`publish_and_reconcile`].
     ///
     /// ⚠ **This goes through `share::policy_entries`, never a hand-rolled
     /// `GrantEntry`** — the same discipline `feed_peer`'s `share_feed_with`
     /// states: a gate that invents its own grant proves the reader works
     /// against a grant nothing in the product produces.
-    ///
-    /// ⛔⛔ **But it CANNOT use `Share::from_file_offer`, and that is a second
-    /// finding** (`B-102`). A blob share's grant names
-    /// `app_paths::share_path` and `app_paths::shares_prefix`; `file_offer`
-    /// writes its manifests to `app_paths::offers_prefix`, and
-    /// `file_offer::list_offers` lists **that**. Two different prefixes —
-    /// `…/shares/` and `…/offers/` — and `offers_prefix`' own doc calls
-    /// `shares_prefix` *"the generalization of [it]"*. ⇒ **the generalization
-    /// never reached the live path:** wiring `author_policy` to the offer flow
-    /// exactly as written would author grants over a prefix no offer is stored
-    /// at, and authorize nothing. Either offers migrate onto the shares prefix
-    /// or a blob share's grant names where its manifest actually lives; that
-    /// is `B-102` and it is a decision, not a typo.
     ///
     /// So this authors the share a host must publish for its offers to be
     /// **discoverable at all** — `ShareTarget::Prefix(offers_prefix)`,
@@ -3513,9 +3774,9 @@ pub(crate) mod memory_transport_tests {
     /// is a fact about the product, not about this harness: a person who offers
     /// a file to a peer already connected has to be re-handshaked before that
     /// peer can see it.
-    /// ⭐⭐ **A CONVERSATION IS TWO SHARES, one each way** — and nothing in the
-    /// product authors either (`B-101`, the same hole as
-    /// [`author_offer_policy`]).
+    /// ⭐⭐ **A CONVERSATION IS TWO SHARES, one each way** — in the product,
+    /// `Share::conversation` through the reconcile; here by hand, for
+    /// [`author_offer_policy`]'s reason.
     ///
     /// Since `I-1`, `ctx.subscribe_at(other, "{their messages}/*", …)`
     /// dispatches `system/subscription:subscribe` at **their** peer and is
@@ -3587,12 +3848,12 @@ pub(crate) mod memory_transport_tests {
     /// `Share::grant`'s two-handler entry authorize nothing for months.
     ///
     /// So: `publish_share` (what the surface calls) → `ShareSync::sync_awaited`
-    /// (what `app.rs` calls every frame, awaited because the native
-    /// `spawn_policy_write` is a no-op). If the product stops authoring, these
-    /// gates go red.
+    /// (the pass `ShareSync::sync` spawns every frame it is dirty, awaited here
+    /// because natively there is no frame loop to spawn onto). If the product
+    /// stops authoring, these gates go red.
     ///
     /// ⚠ **The empty-write assertion is the load-bearing one.** A reconcile
-    /// that read **no** shares writes no keys and returns an empty vec — and
+    /// that read **no** shares writes no keys and returns an empty `wrote` — and
     /// every downstream assertion would then be measuring the default posture
     /// while looking like it measured a grant. `AP88`: assert the count.
     async fn publish_and_reconcile(
@@ -3610,7 +3871,7 @@ pub(crate) mod memory_transport_tests {
         // pass is the boot pass and reads everything just published. (Direct
         // arm: `WriterHandle::put` is a synchronous in-process `tree.put`.)
         let mut sync = crate::share::ShareSync::new(owner, owner_pid);
-        let wrote = sync.sync_awaited(owner).await;
+        let wrote = sync.sync_awaited(owner).await.wrote;
         assert!(
             !wrote.is_empty(),
             "the reconcile wrote NOTHING for {} shares — it read an empty share set, \
@@ -6512,5 +6773,187 @@ mod connect_browse_stale_repro {
             String::from_utf8_lossy(&healed.result.result.data).contains(SEED_NAME),
             "healed browse must show the seed"
         );
+    }
+}
+
+/// ⛔⛔ `B-177`: the Worker mirror's *no entry* is three facts, and only one of
+/// them is absence. Red before the fix: today's fold was
+/// `cache_get(path).map_or(NotHeld, Ready)`, so a covering subscription whose
+/// snapshot had not landed answered *absent* and `read_for_write` said
+/// `Absent` — a default written over the record the snapshot was delivering.
+#[cfg(test)]
+mod mirror_read_tests {
+    use super::*;
+    use entity_sdk::body_copy::HeldRead;
+
+    fn e() -> Entity {
+        Entity::new("app/test", entity_ecf::to_ecf(&ciborium::Value::Map(vec![]))).unwrap()
+    }
+
+    #[test]
+    fn a_covering_subscription_without_its_snapshot_is_not_absence() {
+        assert_eq!(classify_mirror::<Entity>([(false, None)]), MirrorRead::NotSeeded);
+        assert!(matches!(write_base_of_mirror(MirrorRead::NotSeeded, "/p/x"), WriteBase::NotYet));
+        assert_eq!(held_read_of_mirror(MirrorRead::NotSeeded), HeldRead::Loading, "a render draws loading");
+    }
+
+    #[test]
+    fn a_seeded_mirror_that_does_not_hold_it_is_absent() {
+        assert_eq!(classify_mirror::<Entity>([(true, None)]), MirrorRead::Absent);
+        assert_eq!(
+            classify_mirror::<Entity>([(false, None), (true, None)]),
+            MirrorRead::Absent,
+            "one seeded covering mirror is authoritative for the prefix"
+        );
+        assert!(matches!(write_base_of_mirror(MirrorRead::Absent, "/p/x"), WriteBase::Absent));
+    }
+
+    #[test]
+    fn a_held_entry_is_here_whatever_else_is_pending() {
+        assert_eq!(classify_mirror([(false, None), (false, Some(e()))]), MirrorRead::Here(e()));
+    }
+
+    #[test]
+    fn an_uncovered_path_is_not_written_over_and_renders_as_today() {
+        assert_eq!(classify_mirror::<Entity>([]), MirrorRead::NotCovered);
+        assert!(
+            matches!(write_base_of_mirror(MirrorRead::NotCovered, "/p/x"), WriteBase::NotYet),
+            "nothing will ever establish it, so a writer must not act on it"
+        );
+        assert_eq!(
+            held_read_of_mirror(MirrorRead::NotCovered),
+            HeldRead::NotHeld,
+            "an uncovered render read is not automatically a defect (D27's converse)"
+        );
+    }
+
+    /// `B-179` (the F-4 sibling): a peer this host does not route is *could not
+    /// look*, never *nothing is bound there* — a writer that took it for absent
+    /// would write a default over the peer's record once it is routed.
+    #[test]
+    fn an_unrouted_peer_is_not_absence() {
+        let peers = Peers::new_direct();
+        assert!(
+            matches!(peers.read_for_write("not-a-peer-here", "/not-a-peer-here/app/x"), WriteBase::NotYet),
+            "an unrouted peer was answered as absent"
+        );
+    }
+
+    fn seed(n: u8) -> Entity {
+        let data = entity_ecf::to_ecf(&ciborium::Value::Map(vec![(
+            ciborium::Value::Text("n".into()),
+            ciborium::Value::Integer(n.into()),
+        )]));
+        Entity::new("app/test", data).unwrap()
+    }
+
+    /// ⛔ **B-178, red first**: seeds that each find the path absent, run
+    /// together — exactly one may land. A probe then a put lets every one of
+    /// them see *absent* before any of them writes, and the last one wins.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn of_concurrent_seeds_on_one_path_exactly_one_lands() {
+        let peers = Peers::new_direct();
+        let pid = peers.system_peer_id().to_string();
+        for round in 0..20 {
+            let path = format!("/{pid}/app/test/seed_race_{round}");
+            let seeds: Vec<_> = (0..8u8).map(|i| tokio::spawn(peers.put_if_absent(&pid, path.clone(), seed(i), 1_000))).collect();
+            let mut landed = Vec::new();
+            for (i, s) in seeds.into_iter().enumerate() {
+                if s.await.unwrap().expect("a seed answers") {
+                    landed.push(i as u8);
+                }
+            }
+            assert_eq!(landed.len(), 1, "round {round}: seeded by {landed:?}");
+            let held = peers.sdk_for(&pid).unwrap().direct_peer_shared(&pid).unwrap();
+            let bound = held.location_index.lookup(&path).await.unwrap();
+            assert_eq!(bound, Some(seed(landed[0]).content_hash), "round {round}: the one that said it seeded is what is bound");
+        }
+    }
+
+    fn n_of(e: Option<&Entity>) -> u64 {
+        let Some(e) = e else { return 0 };
+        match ciborium::from_reader::<ciborium::Value, _>(e.data.as_slice()) {
+            Ok(ciborium::Value::Map(m)) => m
+                .into_iter()
+                .find_map(|(k, v)| (k.as_text() == Some("n")).then(|| v.as_integer().and_then(|i| u64::try_from(i).ok())).flatten())
+                .unwrap_or(0),
+            _ => 0,
+        }
+    }
+
+    fn n(v: u64) -> Entity {
+        let data = entity_ecf::to_ecf(&ciborium::Value::Map(vec![(
+            ciborium::Value::Text("n".into()),
+            ciborium::Value::Integer(v.into()),
+        )]));
+        Entity::new("app/test", data).unwrap()
+    }
+
+    /// ⛔ **B-178 step 4, red first**: a second window writes between this
+    /// writer's read and its write. Both changes survive: the write is
+    /// refused, the path re-read, and the change re-applied over what is
+    /// there now. A blind put keeps only this writer's, derived from a read
+    /// that was no longer true.
+    #[test]
+    fn a_write_between_the_read_and_the_write_is_built_on_not_written_over() {
+        let peers = Peers::new_direct();
+        let pid = peers.system_peer_id().to_string();
+        for (seeded, label) in [(true, "swap"), (false, "create")] {
+            let path = format!("/{pid}/app/test/rewrite_{label}");
+            if seeded {
+                peers.seed_write(&pid, path.clone(), n(1));
+            }
+            let other = peers.writer_handle_for(&pid).unwrap();
+            let (raced, calls) = (std::cell::Cell::new(false), std::rc::Rc::new(std::cell::Cell::new(0)));
+            let (theirs, seen) = (path.clone(), calls.clone());
+            let out = peers.rewrite(&pid, path.clone(), move |now| {
+                seen.set(seen.get() + 1);
+                if !raced.replace(true) {
+                    other.put(theirs.clone(), n(n_of(now) + 100)); // the other window
+                }
+                Some(n(n_of(now) + 1))
+            });
+            assert_eq!(out, Rewrite::Wrote, "{label}");
+            let base = if seeded { 1 } else { 0 };
+            assert_eq!(n_of(peers.get_entity(&pid, &path).as_ref()), base + 100 + 1, "{label}: both changes are kept");
+            assert_eq!(calls.get(), 2, "{label}: derived once on the stale read, once on what was there");
+        }
+    }
+
+    /// A path that moves on every attempt is refused after
+    /// [`REWRITE_ATTEMPTS`], and what the other writer put stays.
+    #[test]
+    fn a_path_that_keeps_moving_is_refused_not_out_raced() {
+        let peers = Peers::new_direct();
+        let pid = peers.system_peer_id().to_string();
+        let path = format!("/{pid}/app/test/rewrite_moving");
+        peers.seed_write(&pid, path.clone(), n(1));
+        let other = peers.writer_handle_for(&pid).unwrap();
+        let theirs = path.clone();
+        let out = peers.rewrite(&pid, path.clone(), move |now| {
+            other.put(theirs.clone(), n(n_of(now) + 100));
+            Some(n(7))
+        });
+        assert_eq!(out, Rewrite::Refused);
+        assert_eq!(n_of(peers.get_entity(&pid, &path).as_ref()), 1 + 100 * REWRITE_ATTEMPTS as u64);
+    }
+
+    /// `derive` answering `None` writes nothing, and an unrouted peer is
+    /// `NotYet` before `derive` is asked.
+    #[test]
+    fn a_rewrite_asked_for_nothing_or_that_cannot_read_writes_nothing() {
+        let peers = Peers::new_direct();
+        let pid = peers.system_peer_id().to_string();
+        let path = format!("/{pid}/app/test/rewrite_left");
+        assert_eq!(peers.rewrite(&pid, path.clone(), |_| None), Rewrite::Left);
+        assert!(peers.get_entity(&pid, &path).is_none());
+        let asked = std::rc::Rc::new(std::cell::Cell::new(false));
+        let a = asked.clone();
+        let out = peers.rewrite("not-a-peer-here", "/not-a-peer-here/app/x", move |_| {
+            a.set(true);
+            Some(n(1))
+        });
+        assert_eq!(out, Rewrite::NotYet);
+        assert!(!asked.get(), "nothing is derived from a read that did not happen");
     }
 }

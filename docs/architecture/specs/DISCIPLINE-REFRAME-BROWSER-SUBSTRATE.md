@@ -1093,8 +1093,10 @@ not act on either answer.*
 eight instances above; (2) **AP96** — the Direct arm's cold body after core step 5
 (e), 24 writers live at once, found by an audit review (`B-161`); (3) `B-175` —
 *absent* vs *unreadable* in `WarmClosures`, found by `B-72`'s design. And a fourth,
-open: **`B-177`**, the Worker mirror answering `read_for_write` with *Absent* for a
-path whose subscription has not seeded — shape (1) reaching the write path.
+**`B-177`**: the Worker mirror answered `read_for_write` with *Absent* for a path
+whose subscription had not seeded, or that nothing subscribed. That is shape (1)
+reaching the write path, closed 2026-11-20 (b): `MirrorRead` keeps the five answers
+apart.
 *How:* `Peers::read_for_write` (`Here` / `Absent` / `NotYet`), never
 `get_entity(..).unwrap_or_default()` before a write; `has_entity` /
 `entity_header` for existence and size; a seed through `put_if_absent`.
@@ -1102,8 +1104,9 @@ path whose subscription has not seeded — shape (1) reaching the write path.
 new `get_entity` → default → write chain fails); the `read_for_write` rows in
 `make test`; core's `core/store/tests/error_as_absent_sites.rs` and
 `core/peer/tests/a_failed_read_is_not_absence.rs` for the store-level half.
-⚠ **Not enforced:** the Worker arm's *not seeded* (`B-177`) — the lint passes the
-call, and the call's Worker answer is wrong.
+*Enforcement, the Worker arm:* `peers::mirror_read_tests` (native, over the
+classifier the arm calls). ⚠ **No browser row writes before a snapshot lands**: the
+suite measures that the stricter answer broke nothing, not that the race is closed.
 *Per-diff question:* **does this write build on a read — and could that read have
 answered "not yet"?**
 

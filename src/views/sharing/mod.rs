@@ -47,6 +47,7 @@ use crate::window_watch::WindowWatch;
 use output::{AudienceView, PeerView, ShareKind, ShareRow, SharingOutput};
 
 use std::cell::RefCell;
+use std::rc::Rc;
 
 /// The window's identity key. Display goes through `window.sharing`.
 pub const TYPE_NAME: &str = "Sharing"; // i18n-ignore — identity key
@@ -61,7 +62,29 @@ pub struct SharingWindow {
     /// notice is about the click, not about the peer, so persisting it would
     /// show a person the outcome of an act from a previous session
     /// (`B-50`'s lesson in the other direction: this is not a user *choice*).
-    notice: RefCell<Option<String>>,
+    notice: Rc<RefCell<Option<String>>>,
+    /// A take-back being answered from the tree (`B-176` item 4).
+    share_ack: RefCell<Option<crate::monitor::save_ack::ShareAck>>,
+}
+
+/// [`SharingWindow`]'s notice line, where a take-back is answered once the
+/// permission has changed (`B-176` item 4).
+struct SharingSlot {
+    notice: Rc<RefCell<Option<String>>>,
+    dirty: crate::window_watch::DirtyFlag,
+}
+
+impl crate::monitor::save_ack::NoticeSlot for SharingSlot {
+    fn key(&self) -> usize {
+        Rc::as_ptr(&self.notice) as *const () as usize
+    }
+    fn current(&self) -> Option<String> {
+        self.notice.borrow().clone()
+    }
+    fn show(&self, text: String, _is_error: bool) {
+        *self.notice.borrow_mut() = Some(text);
+        self.dirty.mark();
+    }
 }
 
 impl SharingWindow {
@@ -69,7 +92,8 @@ impl SharingWindow {
         Self {
             peer_id,
             watch: WindowWatch::new(),
-            notice: RefCell::new(None),
+            notice: Rc::new(RefCell::new(None)),
+            share_ack: RefCell::new(None),
         }
     }
 
@@ -91,6 +115,10 @@ impl SharingWindow {
                     peer_id,
                     crate::app_paths::shares_prefix(crate::app_paths::APP_ID, peer_id),
                 );
+                // What a take-back's answer is read from (`ShareAck`).
+                for prefix in crate::share::status_watch_prefixes(peer_id) {
+                    pm.watch_prefix(&mut window.watch, peer_id, prefix);
+                }
                 Box::new(window)
             },
         }
@@ -159,10 +187,12 @@ impl SharingWindow {
             *self.notice.borrow_mut() = Some(crate::i18n::t("sharing.err_unrouted", &[]));
             return;
         };
-        let rows = Self::rows_of(
-            crate::share::read_own_shares(peers, &self.peer_id),
-            &self.peer_id,
-        );
+        let shares = crate::share::read_own_shares(peers, &self.peer_id);
+        // Which policy keys the take-back narrows: what the answer is read from.
+        let taken = shares.iter().find(|s| s.id() == share_id);
+        let keys = taken.map(|s| crate::share::policy_keys(&s.audience)).unwrap_or_default();
+        let publication = taken.is_some_and(|s| matches!(s.audience, Audience::Public));
+        let rows = Self::rows_of(shares, &self.peer_id);
         let Some(row) = rows.iter().find(|r| r.id == share_id) else {
             // The row is gone — another surface took it back, or the mirror has
             // not seeded. Either way: say nothing happened rather than write a
@@ -170,17 +200,29 @@ impl SharingWindow {
             *self.notice.borrow_mut() = Some(crate::i18n::t("sharing.err_gone", &[]));
             return;
         };
+        // The save mark goes before the writes, so the answer covers them.
+        let written = peers.written_so_far(&self.peer_id);
         match row.kind {
             ShareKind::File => {
                 crate::file_offer::withdraw_offer_fully(peers, &writer, &self.peer_id, share_id)
             }
             _ => crate::share::withdraw_share(&writer, &self.peer_id, share_id),
         }
-        *self.notice.borrow_mut() = Some(crate::i18n::t(
-            "sharing.took_back",
-            &[("title", &row.title)],
+        // ⛔ Said from the tree, never on the row (`B-176` item 4): until every
+        // revoke has answered a connected grantee still reads, so the line is
+        // at most *no new access* until then. The render follows it.
+        let row_path = crate::app_paths::share_path(crate::app_paths::APP_ID, &self.peer_id, share_id);
+        *self.share_ack.borrow_mut() = Some(crate::monitor::save_ack::ShareAck::new(
+            &self.peer_id,
+            row_path,
+            keys,
+            true,
+            publication,
+            row.title.clone(),
+            String::new(),
+            written.again(),
         ));
-        self.watch.mark_dirty();
+        self.watch.flag().mark();
     }
 }
 
@@ -275,6 +317,12 @@ impl WindowView for SharingWindow {
         peers: &Peers,
         ctx: &crate::dom::DomCtx,
     ) {
+        let finished = self.share_ack.borrow().as_ref().is_some_and(|ack| {
+            ack.follow(peers, SharingSlot { notice: self.notice.clone(), dirty: self.watch.flag() })
+        });
+        if finished {
+            *self.share_ack.borrow_mut() = None;
+        }
         let output = self.render_output(peers);
         crate::dom::sharing::render(container, &output, ctx);
     }

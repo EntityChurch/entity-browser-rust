@@ -1522,7 +1522,7 @@ pub(crate) async fn list_keys(
                 .await
                 .map_err(|detail| RemoteReadError::Unreachable { detail })?;
             match classify(result.status, prefix) {
-                ReadOutcome::Served => Ok(crate::backend_auth::parse_listing_keys(&result.result)),
+                ReadOutcome::Served => crate::remote_read::listing_keys(&result.result, prefix),
                 ReadOutcome::Absent => Ok(Vec::new()),
                 ReadOutcome::Refused(e) => Err(e),
             }
@@ -1857,7 +1857,7 @@ mod two_peer_tests {
             let mut sync = crate::share::ShareSync::new(owner, pid_owner);
             let mut wrote: Vec<(String, u32)> = Vec::new();
             for _ in 0..4 {
-                wrote.extend(sync.sync_awaited(owner).await);
+                wrote.extend(sync.sync_awaited(owner).await.wrote);
                 if wrote.iter().any(|(k, _)| *k == crate::share::policy_key_for(&pid_reader)) {
                     break;
                 }
@@ -1972,7 +1972,7 @@ mod two_peer_tests {
         let mut sync = crate::share::ShareSync::new(&owner, &pid_owner);
         let mut wrote: Vec<(String, u32)> = Vec::new();
         for _ in 0..4 {
-            wrote.extend(sync.sync_awaited(&owner).await);
+            wrote.extend(sync.sync_awaited(&owner).await.wrote);
             if !wrote.is_empty() {
                 break;
             }
@@ -2074,7 +2074,7 @@ mod two_peer_tests {
         let mut sync = crate::share::ShareSync::new(&owner, &pid_owner);
         let mut wrote: Vec<(String, u32)> = Vec::new();
         for _ in 0..8 {
-            wrote.extend(sync.sync_awaited(&owner).await);
+            wrote.extend(sync.sync_awaited(&owner).await.wrote);
             if wrote.iter().any(|(k, _)| *k == crate::share::policy_key_for(&pid_reader)) && wrote.iter().any(|(k, _)| *k == crate::share::policy_key_for(&pid_other)) {
                 break;
             }
@@ -2275,7 +2275,7 @@ mod two_peer_tests {
         let mut sync = crate::share::ShareSync::new(&owner, &pid_owner);
         let mut wrote: Vec<(String, u32)> = Vec::new();
         for _ in 0..8 {
-            wrote.extend(sync.sync_awaited(&owner).await);
+            wrote.extend(sync.sync_awaited(&owner).await.wrote);
             if wrote.iter().any(|(k, _)| *k == crate::share::policy_key_for(&pid_reader)) {
                 break;
             }
@@ -2384,7 +2384,7 @@ mod two_peer_tests {
         let mut sync = crate::share::ShareSync::new(&owner, &pid_owner);
         let mut wrote: Vec<(String, u32)> = Vec::new();
         for _ in 0..4 {
-            wrote.extend(sync.sync_awaited(&owner).await);
+            wrote.extend(sync.sync_awaited(&owner).await.wrote);
             if wrote.iter().any(|(k, _)| *k == crate::share::policy_key_for(&pid_follower)) {
                 break;
             }

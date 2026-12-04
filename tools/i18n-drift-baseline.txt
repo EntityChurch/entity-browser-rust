@@ -1024,6 +1024,12 @@ settings.windowing_mode.stack_desc a0e2425ebd8e963f translated
 settings.windowing_mode.tiled dcee7917e9c570e0 translated
 settings.windowing_mode.tiled_desc 0faed98ae5ea1fc9 translated
 settings.windows dc7ed73f8d7055ba translated
+share.access_ended 9887fa4c19fe8c99 translated
+share.applying 519d7270a50c87ac translated
+share.no_new_access b875242f90e63f08 translated
+share.no_new_access_failed 08165bfdbe2c0a41 translated
+share.not_applied d8a1d3020bee0a22 translated
+share.unlisted 47a10870bba8ad89 translated
 sharing.caveat_bytes 1ec09ed68dc5fa23 translated
 sharing.caveat_elsewhere 4d93f5fb9ca3125d translated
 sharing.caveat_handshake 8ab22e23ae69bad0 translated
@@ -1047,7 +1053,6 @@ sharing.stop_listing 242e0a238d57c708 translated
 sharing.stop_offering 198ed7484344ce9d translated
 sharing.stop_sharing 611c1d878e276d75 translated
 sharing.subtitle 1c4f47a704f872e9 translated
-sharing.took_back d8fbd4c7b07fae31 translated
 sharing.who_anyone 78c5281765d18257 translated
 sharing.who_nobody d795ed444be0a3e6 translated
 shell.scrollback_cleared f4764fb613025420 translated

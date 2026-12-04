@@ -3,13 +3,10 @@
 //!
 //! ## The hole this closes, in one paragraph
 //!
-//! [`crate::share::spawn_policy_write`]'s native arm is a documented **no-op**
-//! (`EntityApp` is wasm-only, so natively there is no frame loop to spawn onto).
-//! ⇒ the native suite covers *which keys a pass writes* and *which grants each
-//! carries*, and **not that the `configure` lands.** Its own doc says so:
-//! *"Do not read the green native tests as evidence the policy write happens."*
-//! [`crate::share::ShareSync::sync_awaited`] closed that on native with a memory
-//! transport — and the arm that **ships** was still unmeasured by anybody:
+//! [`crate::share::ShareSync::sync`]'s native arm is a **no-op** (`EntityApp`
+//! is wasm-only, so natively there is no frame loop to spawn onto).
+//! [`crate::share::ShareSync::sync_awaited`] runs the same pass natively over a
+//! memory transport — and the arm that **ships** was still unmeasured by anybody:
 //!
 //! 1. ⛔ **a browser**, on either arm;
 //! 2. ⛔ **the Worker arm specifically**, which is where the `D27` precondition
@@ -281,17 +278,13 @@ pub async fn run(peers: &Peers, peer_id: &str) -> ShareProbeReport {
 
     // ── 2. Run the reconcile the frame loop runs — awaited.
     //
-    // ⚠ **A FRESH `ShareSync`, which is the Worker arm's whole difficulty.** Its
-    // watch starts dirty, so the first pass is the boot pass; on the Worker arm
-    // the read it performs is a cache mirror seeded **asynchronously** by the
-    // subscription this constructor just registered. ⇒ the first pass can
-    // legitimately see nothing, and the design answer is that each seed event
-    // re-dirties the watch and the next pass sees more. **So the probe runs the
-    // pass up to three times with a yield between**, and reports how many
-    // passes it took — which is the convergence nobody had observed.
+    // Since `B-164` the pass reads the shares BY DISPATCH, not from the Worker
+    // arm's cache mirror, so the first pass is expected to write: there is no
+    // seeding to converge with. The loop stays, and the report still says how
+    // many passes it took — a second pass being needed is now a finding.
     let mut sync = crate::share::ShareSync::new(peers, peer_id);
     for attempt in 1..=3u32 {
-        let wrote = sync.sync_awaited(peers).await;
+        let wrote = sync.sync_awaited(peers).await.wrote;
         if !wrote.is_empty() {
             report.notes.push(format!("reconcile pass {attempt} wrote {wrote:?}"));
             report.authored = wrote;
@@ -299,12 +292,7 @@ pub async fn run(peers: &Peers, peer_id: &str) -> ShareProbeReport {
         }
         report
             .notes
-            .push(format!("reconcile pass {attempt} wrote nothing (mirror not seeded yet?)"));
-        // ⛔ **No forced re-dirty, deliberately.** The designed convergence is
-        // that each cache-mirror seed event re-dirties the watch; forcing the
-        // flag here would bypass the one mechanism this probe exists to
-        // observe, and a green run would mean nothing. If the loop runs out,
-        // the report says the passes wrote nothing — which IS the measurement.
+            .push(format!("reconcile pass {attempt} wrote nothing"));
         crate::dispatch_handle::delay_ms(250).await;
     }
 
@@ -343,7 +331,7 @@ pub async fn run(peers: &Peers, peer_id: &str) -> ShareProbeReport {
     crate::share::withdraw_share(&writer, peer_id, &share_id);
     report.notes.push("withdrew the offer-list share".into());
     for attempt in 1..=3u32 {
-        let wrote = sync.sync_awaited(peers).await;
+        let wrote = sync.sync_awaited(peers).await.wrote;
         if !wrote.is_empty() {
             report
                 .notes

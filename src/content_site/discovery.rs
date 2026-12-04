@@ -567,6 +567,9 @@ pub fn warm_peer_sites(peers: &Peers, me: &str, targets: Vec<(String, String)>) 
                     // when a copy is CURRENT — and differ only on bookkeeping,
                     // for a stated reason. That difference is deliberate; the old
                     // one (disagreeing about whether to look at all) was not.
+                    Currency::NotKept(e) => {
+                        tracing::warn!(peer = %peer, site = %site, error = %e, "warm: the fetched manifest was not kept");
+                    }
                     Currency::Unchanged => {
                         current += 1;
                         let prov = crate::content_site::cache::CacheProvenance {

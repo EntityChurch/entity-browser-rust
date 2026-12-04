@@ -54,6 +54,15 @@ to go back.
   with the `probes` feature, which the end-to-end suite turns on. A deployed
   build no longer answers them.
 
+### Fixed
+
+- **Stopping a share now ends access for someone already connected.** Before,
+  a person you stopped sharing with could keep reading for up to an hour on
+  the permission they had already been given, and if the app closed right
+  after you stopped sharing, the permission stayed in place. Now the app
+  withdraws it, and finishes the job the next time it opens if it was
+  interrupted. Anything else you still share with that person stays shared.
+
 ## [0.10.0] — 2026-09-20
 
 Two themes, in the order they were built.

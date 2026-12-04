@@ -300,8 +300,12 @@ every other section justifies one line.
     asks `Peers::read_for_write` and writes nothing on `NotYet`; existence and
     size are asked with `has_entity` / `entity_header`, which read no body.
     Enforcement: `tools/write-over-read-lint.py` (`make lint`), the
-    `read_for_write` rows. ⚠ The Worker arm's mirror cannot yet tell *not
-    seeded* from *absent* (`B-177`). [D27, AP96]
+    `read_for_write` rows. The Worker arm's mirror has no entry for three
+    reasons, and only one of them is absence: a covering subscription has its
+    snapshot and does not hold the path. *Not seeded yet* is loading to every
+    reader. *Not covered* is not held to a render and `NotYet` to a write,
+    because nothing will ever establish it (`MirrorRead`, `peers::mirror_read_tests`,
+    `B-177`). [D27, AP96]
 16. **A write is kept before it answers, and a failed one leaves nothing.** A
     dispatched write is answered after the commit holding it lands; a failed
     commit is `507 storage_full` / `500 storage_error` with nothing applied.

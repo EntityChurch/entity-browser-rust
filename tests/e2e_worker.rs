@@ -35786,6 +35786,59 @@ async fn a_share_authors_a_policy_entry_in_a_browser_worker_arm(
     share_probe_scenario("share[worker]", "&worker=1").await
 }
 
+/// ⛔⛔ **`B-178` step 5: a Direct write on IndexedDB is kept before it is
+/// seen.** Measured first, before the move (2026-11-20 (i)): the dispatched put
+/// was pending at its first poll and a same-pass read answered absent, while the
+/// L0 put and rewrite read back at once. Step 5 then moved every Direct write
+/// onto the dispatched road. This row pins that contract: **no** Direct road is
+/// readable in the pass that wrote it, and **every** road is readable once kept.
+/// No native row can see this: a native store commits inside the first poll
+/// (`same_pass_probe`'s native row says *visible* on every road).
+///
+/// **The probe is `src/same_pass_probe.rs`** (`?same_pass_probe=1`). ⚠ The hook
+/// is a STRING (`__ENTITY_SAME_PASS_PROBE__`); grep both files together.
+#[tokio::test(flavor = "current_thread")]
+async fn a_dispatched_write_on_indexeddb_is_read_back_only_once_it_is_kept(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let label = "same-pass[direct]";
+    let (client, _server) = setup().await?;
+    let url = format!("http://localhost:{}/?log=info&same_pass_probe=1", http_server_port());
+    client.goto(&url).await?;
+    wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+
+    let raw = poll_json(
+        &client,
+        "return window.__ENTITY_SAME_PASS_PROBE__ || null;",
+        ASYNC_ROUND_TRIP_BUDGET,
+        |v| v.as_str().is_some(),
+    )
+    .await?;
+    let text = raw.as_str().unwrap_or_default();
+    println!("  [{label}] __ENTITY_SAME_PASS_PROBE__ = {text}");
+    let r: serde_json::Value = serde_json::from_str(text)?;
+    assert_eq!(r["stage"], "done", "[{label}] the probe did not finish; nothing below is a measurement: {text}");
+
+    // Controls: every road lands once kept. Without these, an `absent` below
+    // could be a lost write or the probe's own path, not a write not yet seen.
+    assert_eq!(r["dispatched_answer"], "ok", "[{label}] the dispatched write was refused: {text}");
+    for key in ["dispatched_after_answer", "put_landed", "rewrite_landed"] {
+        assert_eq!(r[key], "written", "[{label}] control `{key}`: a write did not land once kept: {text}");
+    }
+
+    // ⛔ The contract. ⭐ **If any of these reads `written`, a Direct road is
+    // visible before it is kept again** (an L0 write back on the road, or the
+    // dispatch's scope no longer hiding its writes). Re-read `B-178` step 5
+    // before changing an assertion here.
+    assert_eq!(r["dispatched_first_poll"], "pending", "[{label}] the dispatched write answered in its first poll: {text}");
+    assert_eq!(r["rewrite"], "sent", "[{label}] the rewrite answered in the pass: {text}");
+    for key in ["put_same_pass", "rewrite_same_pass", "dispatched_same_pass"] {
+        assert_eq!(r[key], "absent", "[{label}] `{key}`: a write was readable in the pass that made it: {text}");
+    }
+
+    client.close().await.ok();
+    Ok(())
+}
+
 /// ⛔⛔⛔ **K-47 on the wire: a remote subscriber hears nothing of a write whose
 /// commit failed** (core-rust `-17-g` §1: *"your falsifier … is still the one
 /// that measures the wire"*).

@@ -1500,11 +1500,19 @@ pub fn render_player(
             if ring.is_head(&hash) {
                 return; // identical to the last write — store already has it
             }
-            writer.put(save_path.clone(), entity);
+            // Counted once kept, not when sent: the write is dispatched and kept
+            // before it is seen (`B-178` step 5), and the gates read this count
+            // as *the save landed*.
+            let (kept, path) = (writer.clone(), save_path.clone());
+            wasm_bindgen_futures::spawn_local(async move {
+                match kept.put_wait(path, entity).await {
+                    Ok(()) => note_save_written(),
+                    Err(e) => tracing::warn!(error = %e, "app save: the write was refused"),
+                }
+            });
             if let Some(evicted) = ring.record(hash) {
                 writer.content_remove(evicted);
             }
-            note_save_written();
         })
     };
 

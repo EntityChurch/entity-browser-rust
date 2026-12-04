@@ -1158,10 +1158,11 @@ mod tests {
     fn a_large_selected_entity_is_loading_then_shown_never_not_found() {
         let cold = Arc::new(entity_store::testing::ColdBodiesStore::new());
         let (peers, pid) = Peers::new_direct_over_store(cold.clone());
-        let big = Entity::new("app/app-save", vec![7u8; 4096]).unwrap();
+        let big = Entity::new("app/app-save", entity_ecf::to_ecf(&ciborium::Value::Bytes(vec![7u8; 4096]))).unwrap();
         cold.make_cold(big.content_hash);
         let path = format!("/{pid}/app/test/big");
-        peers.seed_write(&pid, &path, big.clone());
+        // Awaited: a seed is kept before it is seen (`B-178` step 5).
+        crate::feed_read::block_on(peers.put_and_wait(&pid, &path, big.clone(), 0)).expect("the fixture is kept");
         let model = EntityTreeModel::new(1, pid.clone());
         model.navigate(&path);
         // B-161: native stores answer the awaited load at once, so the first
@@ -1184,10 +1185,11 @@ mod tests {
     fn a_selected_entity_that_cannot_be_read_is_an_error_not_loading_forever() {
         let store = Arc::new(entity_store::testing::ColdBodiesStore::new());
         let (peers, pid) = Peers::new_direct_over_store(store.clone());
-        let big = Entity::new("app/app-save", vec![7u8; 4096]).unwrap();
+        let big = Entity::new("app/app-save", entity_ecf::to_ecf(&ciborium::Value::Bytes(vec![7u8; 4096]))).unwrap();
         store.make_unreadable(big.content_hash);
         let path = format!("/{pid}/app/test/big");
-        peers.seed_write(&pid, &path, big);
+        // Awaited: a seed is kept before it is seen (`B-178` step 5).
+        crate::feed_read::block_on(peers.put_and_wait(&pid, &path, big, 0)).expect("the fixture is kept");
         let model = EntityTreeModel::new(1, pid.clone());
         model.navigate(&path);
         for _ in 0..3 {

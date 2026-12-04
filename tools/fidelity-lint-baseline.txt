@@ -20,7 +20,16 @@ src/app.rs cfg deliberate-our-own-session-config
 # before, same author: a site's preferences in MY namespace (bookmark, home,
 # offline) and the Apps window's own view state. We author both.
 src/content_site/prefs.rs prefs deliberate-our-own-site-prefs
+# `B-178` moved the session config's mutators onto `Peers::rewrite`, and the
+# gate saw a re-encode it never had: the old write went through a local
+# `write(`, which is not a verb here. It was always there. Our own config,
+# and every one of these writes IS an edit of it.
+src/session_config.rs cfg deliberate-our-own-session-config
 src/views/games/mod.rs st deliberate-our-own-window-state
+# `B-178` step 5 moved a follow's amend (`via`, a petname) onto `Peers::rewrite`;
+# the old write was `seed_write`, which this gate does not count. A follow row
+# is the reader's private record (FEED §2.4): ours, and the amend IS an edit.
+src/feed_follows.rs follow deliberate-our-own-follow-row
 
 # -- The site editor: the rewrite IS the feature -------------------------------
 # `rebuild_nav` and the page-rename path decode our own site's manifest, change
